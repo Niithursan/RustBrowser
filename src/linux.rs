@@ -68,6 +68,12 @@ use wry::{
 
 /// How often GTK (which runs WebKitGTK) is serviced while winit waits.
 const GTK_TICK: Duration = Duration::from_millis(8);
+/// How long a copy of the window stays over its views after they change, while
+/// WebKit draws the views now shown (see `Shaper::freeze`).
+const FREEZE_HOLD: Duration = Duration::from_millis(120);
+/// The hold when a tab or library column was just built: WebKit draws a new
+/// view's first frame later (about 260 ms with software rendering).
+const FIRST_FRAME_HOLD: Duration = Duration::from_millis(350);
 /// The toolbar's height until it reports its own.
 const DEFAULT_CHROME: f64 = 119.0;
 /// Zoom steps, as on Windows.
@@ -353,6 +359,19 @@ struct Shaper {
     display: *mut x11_dl::xlib::Display,
     /// What each window was last set to, so unchanged layouts cost nothing.
     applied: RefCell<Vec<(u64, Option<Rects>)>>,
+    /// Copies of what browser windows showed, held over them while their views
+    /// change (see `freeze`).
+    frozen: RefCell<Vec<Freeze>>,
+    /// Container windows already given no background (see `keep_pixels`).
+    no_background: RefCell<Vec<u64>>,
+}
+
+/// A copy of a browser window's pixels, shown in a child window above its views.
+struct Freeze {
+    parent: u64,
+    overlay: u64,
+    pixmap: u64,
+    until: Instant,
 }
 
 impl Shaper {
@@ -366,6 +385,8 @@ impl Shaper {
             xfixes,
             display,
             applied: RefCell::new(Vec::new()),
+            frozen: RefCell::new(Vec::new()),
+            no_background: RefCell::new(Vec::new()),
         })
     }
 
@@ -475,8 +496,195 @@ impl Shaper {
     }
 }
 
+impl Shaper {
+    /// Hold what `window` shows now over it for `hold`, while its views change.
+    ///
+    /// A WebKit view that is shown again, or that grows, draws black until WebKit
+    /// has rendered its next frame (30 to 90 ms with software rendering), and
+    /// wry's container window starts black too: without this, every tab switch,
+    /// new tab and panel flashed black. The copy is one pixmap of the window's
+    /// size on the X server, freed by `thaw`; no web view is kept. A freeze
+    /// already held is extended and keeps its first picture.
+    fn freeze(&self, window: &Window, hold: Duration) {
+        use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        use x11_dl::xlib;
+        let Ok(RawWindowHandle::Xlib(handle)) = window.window_handle().map(|h| h.as_raw()) else {
+            return;
+        };
+        let parent = handle.window;
+        let until = Instant::now() + hold;
+        let mut frozen = self.frozen.borrow_mut();
+        if let Some(freeze) = frozen.iter_mut().find(|f| f.parent == parent) {
+            freeze.until = until;
+            // SAFETY: this struct's own connection and overlay window.
+            unsafe { (self.xlib.XRaiseWindow)(self.display, freeze.overlay) };
+            return;
+        }
+        // SAFETY: `display` is this struct's own open connection and `parent` a
+        // live window of this process. The pixmap, GC and overlay are created
+        // here; the GC is freed here, the rest by `thaw`.
+        unsafe {
+            let mut attributes: xlib::XWindowAttributes = std::mem::zeroed();
+            if (self.xlib.XGetWindowAttributes)(self.display, parent, &mut attributes) == 0
+                || attributes.map_state != xlib::IsViewable
+                || attributes.width <= 0
+                || attributes.height <= 0
+            {
+                return;
+            }
+            let (width, height) = (attributes.width as u32, attributes.height as u32);
+            let pixmap = (self.xlib.XCreatePixmap)(
+                self.display,
+                parent,
+                width,
+                height,
+                attributes.depth as u32,
+            );
+            let gc = (self.xlib.XCreateGC)(self.display, pixmap, 0, std::ptr::null_mut());
+            // The window's own pixels and those of its views (its child windows).
+            (self.xlib.XSetSubwindowMode)(self.display, gc, xlib::IncludeInferiors);
+            (self.xlib.XCopyArea)(self.display, parent, pixmap, gc, 0, 0, width, height, 0, 0);
+            (self.xlib.XFreeGC)(self.display, gc);
+            let mut set: xlib::XSetWindowAttributes = std::mem::zeroed();
+            set.background_pixmap = pixmap;
+            let overlay = (self.xlib.XCreateWindow)(
+                self.display,
+                parent,
+                0,
+                0,
+                width,
+                height,
+                0,
+                xlib::CopyFromParent,
+                xlib::InputOutput as u32,
+                std::ptr::null_mut(),
+                xlib::CWBackPixmap,
+                &mut set,
+            );
+            // The copy only shows: the pointer and clicks pass through to the
+            // views under it, so no view sees the pointer leave and come back.
+            const SHAPE_INPUT: i32 = 2;
+            let empty = (self.xfixes.XFixesCreateRegion)(self.display, std::ptr::null_mut(), 0);
+            (self.xfixes.XFixesSetWindowShapeRegion)(
+                self.display,
+                overlay,
+                SHAPE_INPUT,
+                0,
+                0,
+                empty,
+            );
+            (self.xfixes.XFixesDestroyRegion)(self.display, empty);
+            (self.xlib.XMapRaised)(self.display, overlay);
+            (self.xlib.XFlush)(self.display);
+            frozen.push(Freeze {
+                parent,
+                overlay,
+                pixmap,
+                until,
+            });
+        }
+    }
+
+    /// Let `view`'s windows keep what the screen shows until WebKit draws them.
+    ///
+    /// wry makes each view's container window with a black background, and X
+    /// paints a window's background whenever it is mapped, raised or uncovered:
+    /// a view shown, or raised by GTK above a held copy, showed black until
+    /// WebKit drew it. With no background X leaves the pixels as they were.
+    fn keep_pixels(&self, view: &WebView) {
+        let Some(xid) = Self::window_of(view) else {
+            return;
+        };
+        if self.no_background.borrow().contains(&xid) {
+            return;
+        }
+        const NONE: u64 = 0;
+        // SAFETY: this struct's own connection and a live window of this process,
+        // and the windows under it, listed by the server and freed here.
+        let children = unsafe {
+            (self.xlib.XSetWindowBackgroundPixmap)(self.display, xid, NONE);
+            let (mut root, mut parent) = (0, 0);
+            let mut children = std::ptr::null_mut();
+            let mut count = 0;
+            if (self.xlib.XQueryTree)(
+                self.display,
+                xid,
+                &mut root,
+                &mut parent,
+                &mut children,
+                &mut count,
+            ) == 0
+                || children.is_null()
+            {
+                0
+            } else {
+                for &child in std::slice::from_raw_parts(children, count as usize) {
+                    (self.xlib.XSetWindowBackgroundPixmap)(self.display, child, NONE);
+                }
+                (self.xlib.XFree)(children.cast());
+                count
+            }
+        };
+        // WebKit's own window inside the container exists only once GTK has
+        // realized the view: until then, try again at the next layout.
+        if children > 0 {
+            let mut done = self.no_background.borrow_mut();
+            // Closed views leave their IDs behind; starting over only repeats
+            // the call for the views still open.
+            if done.len() >= 256 {
+                done.clear();
+            }
+            done.push(xid);
+        }
+    }
+
+    /// Keep a held copy above the views of `window` (a clip raises a view).
+    fn keep_frozen_on_top(&self, window: &Window) {
+        use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        let Ok(RawWindowHandle::Xlib(handle)) = window.window_handle().map(|h| h.as_raw()) else {
+            return;
+        };
+        if let Some(freeze) = self
+            .frozen
+            .borrow()
+            .iter()
+            .find(|f| f.parent == handle.window)
+        {
+            // SAFETY: this struct's own connection and overlay window.
+            unsafe { (self.xlib.XRaiseWindow)(self.display, freeze.overlay) };
+        }
+    }
+
+    /// Remove the held copies whose time is up, or all of them with `all`, and
+    /// raise the others again: GTK raises a view's window when it shows it, from
+    /// its own main loop, after `layout` has run.
+    fn thaw(&self, all: bool) {
+        let now = Instant::now();
+        let mut frozen = self.frozen.borrow_mut();
+        if frozen.is_empty() {
+            return;
+        }
+        frozen.retain(|freeze| {
+            if !all && freeze.until > now {
+                // SAFETY: this struct's own connection and overlay window.
+                unsafe { (self.xlib.XRaiseWindow)(self.display, freeze.overlay) };
+                return true;
+            }
+            // SAFETY: the overlay and pixmap `freeze` made on this connection.
+            unsafe {
+                (self.xlib.XDestroyWindow)(self.display, freeze.overlay);
+                (self.xlib.XFreePixmap)(self.display, freeze.pixmap);
+            }
+            false
+        });
+        // SAFETY: this struct's own open connection.
+        unsafe { (self.xlib.XFlush)(self.display) };
+    }
+}
+
 impl Drop for Shaper {
     fn drop(&mut self) {
+        self.thaw(true);
         // SAFETY: closes the connection `open` made; nothing uses it afterwards.
         unsafe { (self.xlib.XCloseDisplay)(self.display) };
     }
@@ -534,8 +742,18 @@ struct Win {
     /// The notice, while it is information rather than a problem.
     info: String,
     last_render: RefCell<String>,
+    /// Which views the last layout showed (see `Shown`).
+    shown: Cell<Option<Shown>>,
+    /// A tab or library column was just built: its first frame takes longer.
+    built_side: Cell<bool>,
     window: Window,
 }
+
+/// Which views a layout shows: the selected tab, whether its page is shown, the
+/// tab column, the library column's panel, and fullscreen. A change of any of
+/// them (not of the window's size, nor an open dropdown) is held behind a copy
+/// of the window while WebKit draws (`Shaper::freeze`).
+type Shown = (Option<TabId>, bool, bool, Option<Panel>, bool);
 
 /// The browser: its windows and what they share (one profile's store, library,
 /// settings, WebKit contexts, downloads and permissions). It dereferences to the
@@ -1126,6 +1344,8 @@ impl Browser {
             notice: String::new(),
             info: String::new(),
             last_render: RefCell::new(String::new()),
+            shown: Cell::new(None),
+            built_side: Cell::new(false),
             window,
         });
         self.current = self.windows.len() - 1;
@@ -2578,6 +2798,27 @@ impl Browser {
     /// Place and show the views for the current state.
     fn layout(&self) {
         let plan = self.current_layout();
+        let shown: Shown = (
+            self.tabs.active().map(|t| t.id),
+            plan.page.is_some(),
+            plan.tabs.is_some(),
+            plan.library.and(self.library_panel),
+            self.fullscreen,
+        );
+        let before = self.shown.replace(Some(shown));
+        // Entering or leaving fullscreen resizes the window, so a copy of it at
+        // the old size would be wrong: that change is not held.
+        if let (Some(shaper), Some(before)) = (&self.shaper, before)
+            && before != shown
+            && before.4 == shown.4
+        {
+            let hold = if self.built_side.take() {
+                FIRST_FRAME_HOLD
+            } else {
+                FREEZE_HOLD
+            };
+            shaper.freeze(&self.window, hold);
+        }
         let notice = self.fullscreen_notice_shown(&plan);
         // A hidden wry view on X11 has no window to resize, so it is shown before
         // its bounds are set; bounds set while hidden are lost on the next show.
@@ -2600,6 +2841,9 @@ impl Browser {
             let _ = view.set_visible(page.is_some());
             if let Some(page) = page {
                 let _ = view.set_bounds(rect(page));
+                if let Some(shaper) = &self.shaper {
+                    shaper.keep_pixels(view);
+                }
             }
         }
         for (side, place) in [
@@ -2610,6 +2854,9 @@ impl Browser {
                 let _ = view.set_visible(place.is_some());
                 if let Some(place) = place {
                     let _ = view.set_bounds(rect(place));
+                    if let Some(shaper) = &self.shaper {
+                        shaper.keep_pixels(view);
+                    }
                 }
             }
         }
@@ -2632,7 +2879,9 @@ impl Browser {
             })
         });
         if let Some(shaper) = &self.shaper {
+            shaper.keep_pixels(&self.toolbar);
             shaper.clip(&self.toolbar, areas.as_deref(), self.window.scale_factor());
+            shaper.keep_frozen_on_top(&self.window);
         }
     }
 
@@ -2654,6 +2903,7 @@ impl Browser {
             role,
         )?;
         view.set_visible(false)?;
+        self.built_side.set(true);
         let side = Some((view, RefCell::new(String::new())));
         match role {
             Role::Tabs => self.tabs_view = side,
@@ -4868,6 +5118,9 @@ impl ApplicationHandler<Event> for App {
             gtk::main_iteration_do(false);
         }
         if let Some(browser) = &mut self.browser {
+            if let Some(shaper) = &browser.shaper {
+                shaper.thaw(false);
+            }
             browser.poll_downloads();
             if browser.background_tick() {
                 browser.render_all();
