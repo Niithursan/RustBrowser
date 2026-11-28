@@ -6804,3 +6804,273 @@ fn native_profiles_switch_add_edit_and_delete() {
     });
     let _ = std::fs::remove_dir_all(root);
 }
+
+/// What the screen showed at the sample points, `ms` after the capture began.
+type Frame = (u128, Vec<u32>);
+
+/// A running screen capture: its stop flag and the thread that returns its frames.
+type Capture = (
+    Arc<std::sync::atomic::AtomicBool>,
+    std::thread::JoinHandle<Vec<Frame>>,
+);
+static CAPTURE: Mutex<Option<Capture>> = Mutex::new(None);
+
+/// Screen points (physical pixels) inside the page area of window 0: near the
+/// middle and near the bottom corners, where the solid fixture pages have no text.
+fn page_points(s: &Session) -> Result<Vec<(i32, i32)>, String> {
+    use windows::Win32::{
+        Foundation::{HWND, POINT},
+        Graphics::Gdi::ClientToScreen,
+    };
+    use wry::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    let window = &s.windows[0].window;
+    let hwnd = match window.window_handle().map(|h| h.as_raw()) {
+        Ok(RawWindowHandle::Win32(handle)) => HWND(handle.hwnd.get() as *mut _),
+        _ => return Err("No window handle".into()),
+    };
+    let mut origin = POINT::default();
+    // SAFETY: a read-only query on this fixture's own window.
+    unsafe { ClientToScreen(hwnd, &mut origin) }
+        .ok()
+        .map_err(|e| e.to_string())?;
+    let scale = window.scale_factor();
+    // While the new-tab page or a panel shows there is no page area: use the area
+    // below the toolbar's chrome, where the page would be.
+    let size = window.inner_size().to_logical::<f64>(scale);
+    let (x, y, w, h) = s.current_layout().page.unwrap_or((
+        0.0,
+        s.chrome_height,
+        size.width,
+        size.height - s.chrome_height,
+    ));
+    let points: Vec<(i32, i32)> = [(0.5, 0.6), (0.1, 0.9), (0.9, 0.9)]
+        .into_iter()
+        .map(|(fx, fy)| {
+            (
+                origin.x + ((x + w * fx) * scale) as i32,
+                origin.y + ((y + h * fy) * scale) as i32,
+            )
+        })
+        .collect();
+    // The screen is read as shown, so another window over these points would be
+    // read instead of the browser's.
+    for &(px, py) in &points {
+        use windows::Win32::UI::WindowsAndMessaging::{GA_ROOT, GetAncestor, WindowFromPoint};
+        // SAFETY: read-only window queries.
+        let root = unsafe { GetAncestor(WindowFromPoint(POINT { x: px, y: py }), GA_ROOT) };
+        if root != hwnd {
+            return Err(format!(
+                "Another window covers the browser at ({px}, {py}); keep the test window in front"
+            ));
+        }
+    }
+    Ok(points)
+}
+
+/// Start reading `points` off the screen as fast as GDI allows.
+fn start_capture(points: Vec<(i32, i32)>) {
+    use windows::Win32::Graphics::Gdi::{GetDC, GetPixel, ReleaseDC};
+    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let flag = stop.clone();
+    let thread = std::thread::spawn(move || {
+        let mut frames = Vec::new();
+        let began = Instant::now();
+        // SAFETY: the screen DC is taken and released on this thread only.
+        let dc = unsafe { GetDC(None) };
+        while !flag.load(std::sync::atomic::Ordering::Relaxed) {
+            let colours = points
+                .iter()
+                // SAFETY: a read of one screen pixel through the DC held above.
+                .map(|&(x, y)| unsafe { GetPixel(dc, x, y) }.0)
+                .collect();
+            frames.push((began.elapsed().as_millis(), colours));
+        }
+        // SAFETY: releases the DC taken above.
+        unsafe { ReleaseDC(None, dc) };
+        frames
+    });
+    *CAPTURE.lock().unwrap() = Some((stop, thread));
+}
+
+fn stop_capture() -> Vec<Frame> {
+    let Some((stop, thread)) = CAPTURE.lock().unwrap().take() else {
+        return Vec::new();
+    };
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    thread.join().unwrap_or_default()
+}
+
+/// Close colours count as one (anti-aliasing, colour management).
+fn same_colour(a: u32, b: u32) -> bool {
+    (0..3).all(|i| ((a >> (8 * i)) & 0xff).abs_diff((b >> (8 * i)) & 0xff) <= 12)
+}
+
+fn hex(c: u32) -> String {
+    format!(
+        "#{:02x}{:02x}{:02x}",
+        c & 0xff,
+        (c >> 8) & 0xff,
+        (c >> 16) & 0xff
+    )
+}
+
+/// The captured frames as runs of what was shown, and the runs that showed neither
+/// what the screen started with nor what it settled on (the flicker).
+fn flicker(frames: &[Frame]) -> (Vec<String>, Vec<String>) {
+    let (Some(first), Some(last)) = (frames.first(), frames.last()) else {
+        return (Vec::new(), vec!["no frames".into()]);
+    };
+    let matches = |a: &[u32], b: &[u32]| a.iter().zip(b).all(|(&x, &y)| same_colour(x, y));
+    let mut runs: Vec<(u128, u128, &[u32], usize)> = Vec::new();
+    for (ms, colours) in frames {
+        match runs.last_mut() {
+            Some(run) if matches(run.2, colours) => {
+                run.1 = *ms;
+                run.3 += 1;
+            }
+            _ => runs.push((*ms, *ms, colours, 1)),
+        }
+    }
+    let name = |c: &[u32]| c.iter().map(|&c| hex(c)).collect::<Vec<_>>().join(" ");
+    let all = runs
+        .iter()
+        .map(|(a, b, c, n)| format!("{a}-{b} ms ({n} reads): {}", name(c)))
+        .collect();
+    let bad = runs
+        .iter()
+        // Points are read one after another, so a read may catch some points on the
+        // old page and some on the new: only a point showing neither is flicker.
+        .filter(|(_, _, c, _)| {
+            c.iter()
+                .zip(first.1.iter().zip(&last.1))
+                .any(|(&c, (&a, &b))| !same_colour(c, a) && !same_colour(c, b))
+        })
+        .map(|(a, b, c, n)| format!("{a}-{b} ms ({n} reads): {}", name(c)))
+        .collect();
+    (all, bad)
+}
+
+const RED: &str = "e01010";
+const BLUE: &str = "1030e0";
+
+/// Switching between two loaded tabs, opening a new tab and leaving it, and opening
+/// and closing a panel show the old view until the new one is drawn: no frame of
+/// anything else (the window's white background, a blank view) in between.
+fn flicker_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
+    let solid = |p: &Probe, hex: &str| format!("{}solid.html?{hex}", p.url);
+    let settled = |p: &Probe| p.at.elapsed() > Duration::from_millis(800);
+    match p.phase {
+        0 => {
+            p.s()?.window.focus_window();
+            let red = solid(p, RED);
+            p.command(el, 0, Command::Navigate(red))?;
+            p.next();
+        }
+        1 => {
+            let s = p.s()?;
+            if s.tabs.items[0].url.contains(RED) && loaded(&s.windows[0]) {
+                p.command(el, 0, Command::NewTab)?;
+                p.next();
+            }
+        }
+        2 => {
+            if p.s()?.tabs.items.len() == 2 && settled(p) {
+                let blue = solid(p, BLUE);
+                p.command(el, 0, Command::Navigate(blue))?;
+                p.next();
+            }
+        }
+        3 => {
+            let s = p.s()?;
+            if s.tabs.items[1].url.contains(BLUE) && loaded(&s.windows[0]) && settled(p) {
+                p.next();
+            }
+        }
+        // Each step: capture from before the command until well after it.
+        phase if phase % 2 == 0 => {
+            if !settled(p) {
+                return Ok(());
+            }
+            let step = (phase as usize - 4) / 2;
+            start_capture(page_points(p.s()?)?);
+            std::thread::sleep(Duration::from_millis(50));
+            let s = p.s()?;
+            let command = match step {
+                0 => Command::SelectTab(s.tabs.items[0].id),
+                1 | 3 => Command::SelectTab(s.tabs.items[1].id),
+                2 => Command::NewTab,
+                4 => Command::ShowPanel(Panel::Settings),
+                _ => Command::ClosePanel,
+            };
+            p.command(el, 0, command)?;
+            p.next();
+        }
+        phase => {
+            if p.at.elapsed() < Duration::from_millis(1200) {
+                return Ok(());
+            }
+            const STEPS: [&str; 6] = [
+                "switch blue -> red",
+                "switch red -> blue",
+                "new tab over blue",
+                "new tab -> blue",
+                "Settings over blue",
+                "close Settings",
+            ];
+            let step = (phase as usize - 5) / 2;
+            let what = STEPS[step];
+            let frames = stop_capture();
+            let (runs, bad) = flicker(&frames);
+            p.log.push(format!(
+                "{what}:
+  {}",
+                runs.join(
+                    "
+  "
+                )
+            ));
+            // Every step changes what the page area shows; a capture that ends on
+            // its first colour saw the old page stay in front.
+            if let (Some(first), Some(last)) = (frames.first(), frames.last())
+                && same_colour(first.1[0], last.1[0])
+            {
+                return Err(format!(
+                    "{what} still shows the old page:
+{}",
+                    p.log.join(
+                        "
+"
+                    )
+                ));
+            }
+            if !bad.is_empty() {
+                p.marks.push(step);
+                p.log.push(format!("FLICKER in {what}: {}", bad.join("; ")));
+            }
+            if step + 1 == STEPS.len() {
+                p.done = true;
+                el.exit();
+                if !p.marks.is_empty() {
+                    return Err(format!(
+                        "Flicker seen:
+{}",
+                        p.log.join(
+                            "
+"
+                        )
+                    ));
+                }
+            } else {
+                p.next();
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "Requires Windows/WebView2; opens a real window and reads the screen"]
+fn native_tab_switch_and_new_tab_show_no_flicker() {
+    let (root, _) = run("flicker", flicker_steps, |_, _| {});
+    let _ = std::fs::remove_dir_all(root);
+}

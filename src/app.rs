@@ -150,6 +150,11 @@ fn content_target(url: &str) -> Result<LoadTarget, rust_browser::engine_api::Inv
 /// view that was visible moments earlier can crash the shared WebView2 browser
 /// process (measured in VALIDATION.md); 300 ms was the shortest safe delay observed.
 const RETIRE_DELAY: Duration = Duration::from_secs(1);
+/// How long the page shown before a tab switch stays above the newly selected one.
+/// WebView2 puts a view just made visible on screen only with its next frame, while
+/// a hidden view disappears at once: hiding the old page straight away left the
+/// window showing between the two for a frame (a flicker on every switch).
+const HANDOVER: Duration = Duration::from_millis(50);
 /// Hidden views kept for their delay. Closing every possible tab within the delay
 /// (holding Ctrl+W, for example) fits; only opening and closing more than this many
 /// tabs within one delay destroys the oldest hidden view early. A cap of 16 did that
@@ -510,6 +515,11 @@ struct WindowState {
     toolbar_alerts: usize,
     /// A failed toolbar view, hidden and kept for `RETIRE_DELAY` like a closed tab.
     retired_toolbar: Option<(Instant, WebView)>,
+    /// The tab whose page view is shown (`None` while a panel covers the page).
+    shown_page: Option<TabId>,
+    /// The page shown before the last tab switch, kept visible above the new one
+    /// until this time (see `HANDOVER`).
+    outgoing: Option<(Instant, TabId)>,
     toolbar_restarts: Vec<Instant>,
     /// Recent rebuilds of the tab column and of the library column, bounded like
     /// the toolbar's.
@@ -1381,6 +1391,8 @@ impl Session {
             #[cfg(test)]
             toolbar_alerts: 0,
             retired_toolbar: None,
+            shown_page: None,
+            outgoing: None,
             toolbar_restarts: Vec::new(),
             side_restarts: [Vec::new(), Vec::new()],
             window,
@@ -1976,6 +1988,8 @@ impl Session {
             #[cfg(test)]
             toolbar_alerts: 0,
             retired_toolbar: None,
+            shown_page: None,
+            outgoing: None,
             toolbar_restarts: Vec::new(),
             side_restarts: [Vec::new(), Vec::new()],
             window,
@@ -2832,6 +2846,30 @@ impl Session {
         });
     }
 
+    /// Hide the pages kept up for a tab switch once their time is up. Returns the
+    /// next deadline.
+    fn finish_handovers(&mut self) -> Option<Instant> {
+        let now = Instant::now();
+        let mut next: Option<Instant> = None;
+        for window in &mut self.windows {
+            let Some((until, id)) = window.outgoing else {
+                continue;
+            };
+            if until > now {
+                next = Some(next.map_or(until, |n| n.min(until)));
+                continue;
+            }
+            window.outgoing = None;
+            if window.shown_page != Some(id)
+                && let Some(tab) = window.tabs.items.iter().find(|t| t.id == id)
+                && tab.content.engine.set_visible(false).is_err()
+            {
+                self.diagnostics.record(DiagnosticCode::CommandFailed);
+            }
+        }
+        next
+    }
+
     /// Hide fullscreen notices whose time is up. Returns the next deadline.
     fn expire_fullscreen_notices(&mut self) -> Option<Instant> {
         let now = Instant::now();
@@ -2933,6 +2971,36 @@ impl Session {
         let panel = self.effective_panel();
         let now = self.started.elapsed();
         let window = &mut self.windows[self.current];
+        let incoming = window
+            .tabs
+            .items
+            .get(active)
+            .filter(|_| panel.is_none())
+            .map(|tab| tab.id);
+        // An earlier handover ends now; the page it kept may be the one coming back.
+        if let Some((_, id)) = window.outgoing.take()
+            && Some(id) != incoming
+            && let Some(tab) = window.tabs.items.iter().find(|t| t.id == id)
+        {
+            tab.content.engine.set_visible(false)?;
+        }
+        // From one shown page to another, the old one stays on top while the new
+        // one draws behind it.
+        let handover = window
+            .shown_page
+            .filter(|&id| incoming.is_some() && Some(id) != incoming)
+            .and_then(|id| window.tabs.items.iter().position(|t| t.id == id));
+        if let (Some(old), Some(new)) = (handover, incoming.map(|_| active))
+            && engine::place_behind(
+                &window.tabs.items[new].content.engine.view,
+                &window.tabs.items[old].content.engine.view,
+            )
+            .is_ok()
+        {
+            window.outgoing = Some((Instant::now() + HANDOVER, window.tabs.items[old].id));
+        }
+        let keep = window.outgoing.map(|(_, id)| id);
+        window.shown_page = incoming;
         for (index, tab) in window.tabs.items.iter_mut().enumerate() {
             tab.content.lifecycle.visible(index == active, now);
             if index == active
@@ -2947,9 +3015,11 @@ impl Session {
                     window.notice="This tab could not resume. Use Wake tab to retry; the page was kept intact.".into();
                 }
             }
-            tab.content
-                .engine
-                .set_visible(index == active && panel.is_none())?;
+            if Some(tab.id) != keep {
+                tab.content
+                    .engine
+                    .set_visible(index == active && panel.is_none())?;
+            }
         }
         self.resize()?;
         self.focus_active()
@@ -4542,6 +4612,10 @@ impl Session {
                 }
             };
             let protection = self.suspension_protection(id, audio);
+            let handing_over = self
+                .windows
+                .iter()
+                .any(|w| w.outgoing.is_some_and(|(_, kept)| kept == id));
             if let Some(tab) = tab_in(&mut self.windows, id)
                 && let Some(ticket) = tab.content.lifecycle.request(
                     now,
@@ -4550,6 +4624,11 @@ impl Session {
                     protection,
                 )
             {
+                // WebView2 suspends only a hidden view: a page still kept up for a
+                // tab switch is hidden now (its handover ending later hides it again).
+                if handing_over {
+                    let _ = tab.content.engine.set_visible(false);
+                }
                 if native_background::suspend(
                     &tab.content.engine.view,
                     self.proxy.clone(),
@@ -5472,6 +5551,10 @@ impl ApplicationHandler<Event> for App {
                 (a, b) => a.or(b),
             };
             let retiring = match (session.expire_fullscreen_notices(), retiring) {
+                (Some(a), Some(b)) => Some(a.min(b)),
+                (a, b) => a.or(b),
+            };
+            let retiring = match (session.finish_handovers(), retiring) {
                 (Some(a), Some(b)) => Some(a.min(b)),
                 (a, b) => a.or(b),
             };

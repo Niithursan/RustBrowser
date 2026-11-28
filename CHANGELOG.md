@@ -3,6 +3,7 @@
 ## Unreleased
 
 - **Black theme:** a fifth theme for OLED screens, in Settings > Appearance and the new-tab page's Customize page. Every surface of the browser's own interface is pure black, with neutral grey edges and Dark's text and amber signal; the Windows title bar and the profile picker follow it. Websites look as before. In Black, the Dusk and Panels new-tab backgrounds look like Plain.
+- **Fix (Windows):** switching tabs, opening a new tab and opening or closing a panel such as Settings no longer flash white. For a frame or more, no view covered the page area and the window's own white background showed: a view just made visible appears only with its next frame, while a hidden one disappears at once. The window is now painted in the theme's surface colour, and the page you leave stays in front of the one you switch to for 50 ms while that one draws, so a switch shows the new page about 50 ms later but never anything in between. No extra page is kept in memory.
 
 ## 0.23.0 (published 2026-11-27)
 
