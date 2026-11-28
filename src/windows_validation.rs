@@ -2176,20 +2176,44 @@ fn toolbar_cdp(s: &Session, method: &str, params: serde_json::Value) -> Result<(
 
 /// The layout has no Go button: pressing Enter in the address field still
 /// navigates (the form's implicit submission, through Chromium's own key input).
+///
+/// Enter is sent only once the toolbar has answered the script that fills the
+/// field: `evaluate_script` returns before the script runs, and DevTools key
+/// input can reach a busy, starting toolbar first, which was then a key press on
+/// an empty field (`main` CI on `b6b3796`).
 fn enter_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
     let url = p.url.clone();
     match p.phase {
-        0 if p.at.elapsed() > Duration::from_secs(1) => {
+        0 => {
             let s = p.app.session.as_mut().ok_or("No session")?;
-            if s.windows[0].toolbar.evaluate_script(&format!(
-                "(()=>{{if(document.querySelector('#nav button[type=submit]'))throw 'Go button present';const a=document.getElementById('address');a.focus();a.value={};}})()",
-                serde_json::to_string(&format!("{url}?entered")).unwrap()
-            )).is_err() {
-                return Err("Address field script failed".into());
+            if !loaded(&s.windows[0]) {
+                return Ok(());
             }
+            let answer = answer_slot(&p.result, &p.asked);
+            s.windows[0]
+                .toolbar
+                .evaluate_script_with_callback(
+                    &format!(
+                        "(()=>{{if(document.querySelector('#nav button[type=submit]'))return 'go-button';const a=document.getElementById('address');a.focus();a.value={};return document.activeElement===a?'ready':'unfocused';}})()",
+                        serde_json::to_string(&format!("{url}?entered")).map_err(|e| e.to_string())?
+                    ),
+                    answer,
+                )
+                .map_err(|_| "Address field script failed".to_string())?;
             p.next();
         }
-        1 if p.at.elapsed() > Duration::from_millis(300) => {
+        1 => {
+            let Some(answer) = p.result.lock().unwrap().clone() else {
+                if p.at.elapsed() > Duration::from_secs(10) {
+                    return Err("Address field script never answered".into());
+                }
+                return Ok(());
+            };
+            match answer.as_str() {
+                "\"ready\"" => {}
+                "\"go-button\"" => return Err("Go button present".into()),
+                other => return Err(format!("Address field not ready: {other}")),
+            }
             let s = p.app.session.as_mut().ok_or("No session")?;
             for kind in ["keyDown", "keyUp"] {
                 toolbar_cdp(
