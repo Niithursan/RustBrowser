@@ -154,6 +154,8 @@ jobs:
         run: cargo test --locked --bin rust-browser native_application_clear -- --ignored --test-threads=1
       - name: Native sleeping tabs and local new-tab boundary
         run: cargo test --locked --bin rust-browser native_tab_sleep_resume_and_local_page_security -- --ignored --test-threads=1
+      - name: Native tab switches, new tabs and panels without flicker
+        run: cargo test --locked --bin rust-browser native_tab_switch_and_new_tab_show_no_flicker -- --ignored --test-threads=1
       - name: Private new-tab isolation
         run: cargo test --locked --bin rust-browser native_private_newtab_settings_are_ephemeral -- --ignored --test-threads=1
       - name: Native linked popups, media and upload protection

@@ -334,6 +334,32 @@ pub fn clip_view(
     }
 }
 
+/// Stack `view`'s host window directly below `above`'s, so `above` keeps covering
+/// it while it draws its first frame.
+pub fn place_behind(view: &WebView, above: &WebView) -> windows::core::Result<()> {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetWindowPos,
+    };
+    let mut hwnd = HWND::default();
+    let mut over = HWND::default();
+    // SAFETY: reads the host windows of two live controllers and restacks one of
+    // this process's own child windows, on their UI thread.
+    unsafe {
+        view.controller().ParentWindow(&mut hwnd)?;
+        above.controller().ParentWindow(&mut over)?;
+        SetWindowPos(
+            hwnd,
+            Some(over),
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+        )
+    }
+}
+
 /// A data URL for PNG `bytes`, or `None` when they are empty, too large or not PNG.
 pub fn favicon_url(bytes: &[u8]) -> Option<String> {
     use base64::Engine as _;

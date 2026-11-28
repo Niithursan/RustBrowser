@@ -14,7 +14,64 @@ fn colors(theme: Theme) -> ([u8; 3], [u8; 3]) {
     }
 }
 
+/// The theme's `--surface` colour (the toolbar's body and the plain new-tab page).
+fn surface(theme: Theme) -> [u8; 3] {
+    match theme {
+        Theme::Dark => [0x1E, 0x22, 0x28],
+        Theme::Black => [0x00, 0x00, 0x00],
+        Theme::Light => [0xEE, 0xF0, 0xF2],
+        Theme::Slate => [0x1F, 0x2A, 0x33],
+        Theme::Plum => [0x2A, 0x21, 0x30],
+    }
+}
+
+/// Paint the window's own client area in the theme's surface colour.
+///
+/// The browser window shows through wherever no view covers it, which happens for
+/// a frame or more whenever views change: a view just made visible or resized
+/// appears only once WebView2 has presented its next frame, while a hidden view
+/// disappears at once. Unpainted, that gap is white and flashes on every tab
+/// switch, new tab and panel.
+fn paint_background(window: &Window, theme: Theme) {
+    use std::sync::OnceLock;
+    use windows::Win32::{
+        Foundation::{COLORREF, HWND},
+        Graphics::Gdi::{CreateSolidBrush, InvalidateRect},
+        UI::WindowsAndMessaging::{GCLP_HBRBACKGROUND, SetClassLongPtrW},
+    };
+    use wry::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    // One brush per theme for the life of the process (the window class keeps
+    // using whichever was set last, so none may be deleted).
+    static BRUSHES: [OnceLock<isize>; 5] = [const { OnceLock::new() }; 5];
+    let index = match theme {
+        Theme::Dark => 0,
+        Theme::Light => 1,
+        Theme::Slate => 2,
+        Theme::Plum => 3,
+        Theme::Black => 4,
+    };
+    let hwnd = match window.window_handle().map(|h| h.as_raw()) {
+        Ok(RawWindowHandle::Win32(handle)) => HWND(handle.hwnd.get() as *mut _),
+        _ => return,
+    };
+    let [r, g, b] = surface(theme);
+    let brush = *BRUSHES[index].get_or_init(|| {
+        // SAFETY: creates a plain GDI brush, kept for the life of the process.
+        unsafe { CreateSolidBrush(COLORREF(u32::from_le_bytes([r, g, b, 0]))) }.0 as isize
+    });
+    if brush == 0 {
+        return;
+    }
+    // SAFETY: `hwnd` is this thread's own live window. The class background is
+    // shared by the process's winit windows, all of which use the same theme.
+    unsafe {
+        SetClassLongPtrW(hwnd, GCLP_HBRBACKGROUND, brush);
+        let _ = InvalidateRect(Some(hwnd), None, true);
+    }
+}
+
 pub fn apply_theme(window: &Window, theme: Theme) {
+    paint_background(window, theme);
     let (background, foreground) = colors(theme);
     let background = Color::from_rgb(background[0], background[1], background[2]);
     window.set_title_background_color(Some(background));

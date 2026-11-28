@@ -105,6 +105,7 @@ fn serve(mut stream: TcpStream) -> std::io::Result<()> {
         // 300 small requests, to measure what the shield's counting costs.
         "/many.html"=>{let mut page=b"<!doctype html><title>Many requests</title>".to_vec();for i in 0..300{page.extend(format!("<img src='/allowed.js?{i}' alt=''>").bytes())}page},
         // A page with its own icon, for the new-tab tiles.
+        "/solid.html"=>{let hex:String=path.split('?').nth(1).unwrap_or("").chars().filter(char::is_ascii_hexdigit).take(6).collect();format!("<!doctype html><title>Solid {hex}</title><style>html,body{{margin:0;height:100%;background:#{hex}}}</style>").into_bytes()},
         "/tile.html"=>b"<!doctype html><title>Tile fixture</title><link rel='icon' type='image/png' href='/tile-icon.png'><h1>Tile fixture</h1>".to_vec(),
         "/tile-icon.png"=>{kind="image/png";include_bytes!("../tests/fixtures/tile-icon.png").to_vec()},
         // A frame from another site (localhost) whose own request the blocker stops.
