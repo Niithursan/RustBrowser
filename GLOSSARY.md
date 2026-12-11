@@ -21,3 +21,17 @@ _Avoid_: Accent, highlight, brand colour
 **Login**:
 A site, a username and a password the browser keeps for a profile and fills in when asked. The interface calls the list of them "Passwords"; each row is one login.
 _Avoid_: Credential, account, saved password (for the whole row)
+
+## Engines
+
+**Own engine**:
+The web engine this project writes itself, from HTML to JavaScript. It is experimental until it is on par with the system engine.
+_Avoid_: Rust engine, custom engine, the engine (alone)
+
+**System engine**:
+The web engine the browser gets from outside this project to show websites: WebView2 on Windows, WebKitGTK on Linux.
+_Avoid_: Main engine, Edge, the engine (alone)
+
+**On par**:
+The state in which the own engine may replace the system engine: the sites on the owner's list work for daily use, it is at least as fast and uses no more memory on them, it runs in a sandbox, the browser's own features work with it, and the owner approves.
+_Avoid_: Parity, finished, compatible
