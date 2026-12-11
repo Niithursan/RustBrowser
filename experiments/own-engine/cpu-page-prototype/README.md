@@ -28,7 +28,7 @@ Measured on 2026-12-11: Windows 11 build 26200, Ryzen 5 5600, RTX 3060 Ti, two 1
 | Shared memory, one buffer | 3.8 MiB | 6.9 MiB | 31.6 MiB |
 | The browser's own picture | 3.8 MiB | 6.9 MiB | 31.6 MiB |
 
-- **Isolation costs little.** The same drawing in an ordinary process took 0.7, 1.4 and 7.6 ms. Passing the picture over adds about 0.2 ms at 1200x820 and 1.5 ms at 4K.
+- **Isolation costs little.** The same drawing in an ordinary process took 0.7, 1.3 and 7.2 ms. Passing the picture over adds about 0.2 ms at 1200x820 and 1.5 ms at 4K.
 - **One shared buffer is enough.** A second one did not shorten the wait at any size, and at 4K did not raise the frame rate.
 - **The page process** used 0.6 MiB of its own before drawing. The prototype's font library adds 20 MiB; that is the library, not the method.
 - **Starting** a page process until its first picture: about 45 ms.
@@ -36,7 +36,7 @@ Measured on 2026-12-11: Windows 11 build 26200, Ryzen 5 5600, RTX 3060 Ti, two 1
 ### Resize
 
 - A new size was painted 7 ms after one resize at 1200x820, and about 40 ms near 4K.
-- 200 quick resizes ended with the right size, shared memory peaked at 21 MiB and was freed, and the window's thread never kept anything waiting longer than 4 ms.
+- 200 quick resizes ended with the right size, shared memory peaked at 21 MiB and was freed, and the window's thread never kept anything waiting longer than about 4 ms.
 
 ### When the page process misbehaves
 
@@ -47,7 +47,7 @@ Measured on 2026-12-11: Windows 11 build 26200, Ryzen 5 5600, RTX 3060 Ti, two 1
 | Sends bad data, 12 kinds | Ends the process within about 1.5 ms and keeps the last picture |
 | Keeps writing after handing a buffer over | Its own page shows mixed pictures. Nothing else is touched |
 
-In every case the window's thread kept nothing waiting longer than 4 ms. A new page process had a picture about 45 ms after being started.
+In every case the window's thread kept nothing waiting longer than about 4 ms. A new page process had a picture about 45 ms after being started.
 
 ### Tearing
 
@@ -63,7 +63,7 @@ With the page standing still, 0 of 1,349 looks at the screen were mixed. Paintin
 ## Limits
 
 - One machine and one Windows version.
-- No screen here is 4K. Of the 4K window only the visible part was painted, so the 1.0 ms is too low. Copying a whole 4K picture off screen with the same call took about 2.3 ms, so expect about 12 to 13 ms in total.
+- No screen here is 4K. Of the 4K window only the visible part was painted, so the 1.0 ms is too low. Copying a whole 4K picture off screen with the same call took about 2.1 ms, so expect about 12 ms in total.
 - "Painted" means that Windows accepted the picture, not that the light left the screen.
 - The page is made up: text, boxes and a colour pattern, redrawn whole, with the letters' shapes kept. Real pages can cost more. Nothing here reuses unchanged parts or draws on several cores.
-- One paint at 4K took 127 ms in an earlier run. It did not come back in four later series and was not explained.
+- One paint at 4K took 127 ms in an earlier run. It did not come back in six later series and was not explained.
