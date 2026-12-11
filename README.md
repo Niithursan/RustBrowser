@@ -1101,8 +1101,14 @@ measured timings: [CI.md](https://github.com/Niithursan/RustBrowser/blob/main/CI
 `engine/` holds the own engine, a web engine written from scratch in Rust (see
 `docs/adr/0003-build-our-own-web-engine.md`). It is a separate package that the
 browser does not use yet, so nothing in the browser changes because of it. So far
-it reads a small part of HTML, lays out blocks and lines of text and draws them on
-the CPU with the shipped Liberation fonts (SIL Open Font License, `engine/fonts/`).
+it reads HTML into a node tree by the standard's rules, lays out blocks and lines of
+text and draws them on the CPU with the shipped Liberation fonts (SIL Open Font
+License, `engine/fonts/`). The HTML tokenizer (`engine/src/html/tokenizer.rs`)
+passes the html5lib tokenizer tests (`engine/tests/html5lib/`), and the tree builder
+(`engine/src/html/tree_builder.rs`) passes the tree construction tests from
+web-platform-tests (`engine/tests/wpt-tree/`); each README lists the exceptions.
+Tables, SVG, MathML and templates are read but not drawn yet. Elements nest at most
+512 levels, and a page stops loading at 2 million nodes.
 Its own checks, which CI runs on Windows and Linux when `engine/` changes:
 
 ```powershell

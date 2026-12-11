@@ -1856,6 +1856,7 @@ name = "own-engine"
 version = "0.1.0"
 dependencies = [
  "png",
+ "serde_json",
  "sha2",
  "skrifa",
 ]

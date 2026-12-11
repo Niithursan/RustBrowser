@@ -4,7 +4,7 @@
 //! Styles live in their own table, written only here: equal styles are stored
 //! once, and each node points at one by number.
 
-use crate::dom::{Document, NodeData, NodeId};
+use crate::dom::{Document, Namespace, NodeData, NodeId};
 use crate::font::Family;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -111,7 +111,14 @@ pub fn compute(document: &Document) -> Styles {
             .and_then(|p| styles.of(p).copied())
             .unwrap_or(ComputedStyle::INITIAL);
         let style = match &node.data {
-            NodeData::Document => continue,
+            NodeData::Element(element) if element.namespace == Namespace::Html => {
+                element_default(&element.name, parent)
+            }
+            // SVG and MathML are read but not drawn yet.
+            NodeData::Element(_) => ComputedStyle {
+                display: Display::None,
+                ..parent
+            },
             NodeData::Text(_) => ComputedStyle {
                 display: Display::Inline,
                 margin_top: 0.0,
@@ -120,7 +127,7 @@ pub fn compute(document: &Document) -> Styles {
                 margin_right: 0.0,
                 ..parent
             },
-            NodeData::Element { name, .. } => element_default(name, parent),
+            _ => continue,
         };
         styles.by_node[id.index()] = styles.intern(style);
     }
@@ -195,7 +202,7 @@ mod tests {
 
     #[test]
     fn headings_scale_from_their_parent_and_equal_styles_are_shared() {
-        let document = html::read(b"<body><h1>A</h1><p>B</p><p>C</p></body>");
+        let document = html::read(b"<body><h1>A</h1><p>B</p><p>C</p></body>").document;
         let styles = compute(&document);
         let found: Vec<_> = document
             .in_order()
@@ -205,13 +212,14 @@ mod tests {
         let h1 = found.iter().find(|(n, _)| n == "h1").unwrap().1;
         assert_eq!(h1.font_size, 32.0);
         assert_eq!(h1.display, Display::Block);
-        // body, h1, p and the texts (two kinds) need few distinct styles.
-        assert!(styles.distinct() <= 6, "{}", styles.distinct());
+        // html, the hidden head, body, h1, p and the texts (two kinds) need
+        // few distinct styles.
+        assert!(styles.distinct() <= 7, "{}", styles.distinct());
     }
 
     #[test]
     fn hidden_elements_do_not_display() {
-        let document = html::read(b"<head><title>T</title></head>");
+        let document = html::read(b"<head><title>T</title></head>").document;
         let styles = compute(&document);
         for (id, _) in document.in_order() {
             if document.element_name(id) == Some("title") {
