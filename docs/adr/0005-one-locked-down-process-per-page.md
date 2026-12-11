@@ -1,0 +1,24 @@
+---
+status: accepted
+---
+
+# The own engine runs in one locked-down process per tab and site
+
+Web pages are untrusted, so a page that breaks the own engine must not reach the browser, the computer or another site. We decided that the own engine runs only in a page process (see `GLOSSARY.md`), from milestone 1 on, although that milestone opens only our own test pages. Each tab has its own, and it never holds two sites: going to another site starts a new one. Parsing, styles, layout, drawing, image decoding and later scripts all happen there. The browser keeps the window, input, tabs and history, and paints its own copy of each picture. The measurements are in `experiments/own-engine/cpu-page-prototype/README.md` on the branch `prototype/cpu-page-locked-process`.
+
+## Considered Options
+
+- **Run inside the browser first, and move out later**: rejected. The first page would come sooner, but the engine could come to depend on things the sandbox forbids. There is no such mode in the product; only the engine's tests run it without the page process.
+- **One process for all pages, or one per site shared by its tabs**: rejected. The first mixes sites; with the second, one crash loses several tabs. The price is more memory with many tabs.
+- **A separate process for decoding images**: rejected for now. The chosen decoders are Rust without C code and the page process is already locked down. A decoder written in C would reopen this.
+- **A spare page process kept ready**: rejected. It would save about 45 ms per start, but memory ranks above speed.
+- **Continue with weaker protection when the lockdown fails**: rejected. The page does not open, and no setting changes that.
+
+## Consequences
+
+- The page process opens no files and has no network. The browser gives it everything it needs, even where Windows would allow more. Fonts are shared read-only; page content and images are copied.
+- On Windows it runs under LPAC without capabilities, Win32k or child processes. It is a small program of its own, because `user32.dll` and `gdi32.dll` do not load there.
+- The engine stays a library without `unsafe` that knows nothing about processes. The `unsafe` code for processes and shared memory lives in one small Windows package used by both sides.
+- The browser treats every message as hostile. One that a correct page process could not send ends that process. A followed link is only a request.
+- A page process may use 1 GiB, a first estimate. Windows enforces it for ordinary memory only, so the browser also checks the total, shared memory included, once a second. A hostile page could still take much memory within that second and disturb the whole computer. This is accepted for our own test pages and must be looked at again before real sites open.
+- If drawing moves to the GPU, it needs another process, because Direct3D 11 does not work in this one.

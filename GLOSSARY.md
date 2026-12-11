@@ -1,6 +1,6 @@
 # Rust Browser
 
-A desktop web browser. This glossary names the parts of the browser's own interface (the chrome) and how people choose its look.
+A desktop web browser. This glossary names the parts of the browser's own interface (the chrome), how people choose its look, and what it keeps for them.
 
 ## Appearance
 
@@ -15,3 +15,39 @@ _Avoid_: OLED, AMOLED, Midnight, true black
 **Signal**:
 The one colour a theme reserves for what needs attention: focus, the selected tab, a bookmarked star.
 _Avoid_: Accent, highlight, brand colour
+
+## Passwords
+
+**Login**:
+A site, a username and a password the browser keeps for a profile and fills in when asked. The interface calls the list of them "Passwords"; each row is one login.
+_Avoid_: Credential, account, saved password (for the whole row)
+
+## Engines
+
+**Own engine**:
+The web engine this project writes itself, from HTML to JavaScript. It is experimental until it is on par with the system engine.
+_Avoid_: Rust engine, custom engine, the engine (alone)
+
+**System engine**:
+The web engine the browser gets from outside this project to show websites: WebView2 on Windows, WebKitGTK on Linux.
+_Avoid_: Main engine, Edge, the engine (alone)
+
+**Page process**:
+The separate, locked-down program in which the own engine runs. Each one serves a single site in a single tab.
+_Avoid_: Renderer, content process, worker, sandbox (for the program)
+
+**Stopped page**:
+What the browser itself shows in an own-engine tab whose page process ended or could not start, with one sentence saying why. Nothing on it comes from the page.
+_Avoid_: Crash page, error page, sad tab
+
+**Test page**:
+A page this project writes and ships with the browser for the own engine to open before it opens real sites. Tests written by others, such as web-platform-tests, are public tests, not test pages.
+_Avoid_: Demo page, sample page, fixture
+
+**Must-pass list**:
+The public tests the own engine must keep passing. A test joins once it passes and leaves only with a written reason.
+_Avoid_: Allow list, expectations, baseline
+
+**On par**:
+The state in which the own engine may become the default, with the system engine still available for sites people choose. The sites on the owner's list work, speed and memory match the system engine on them, it runs in a sandbox, the browser's own features work with it, and the owner approves after a trial.
+_Avoid_: Parity, finished, compatible
