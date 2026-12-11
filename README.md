@@ -1103,6 +1103,9 @@ measured timings: [CI.md](https://github.com/Niithursan/RustBrowser/blob/main/CI
 browser does not use yet, so nothing in the browser changes because of it. So far
 it reads a small part of HTML, lays out blocks and lines of text and draws them on
 the CPU with the shipped Liberation fonts (SIL Open Font License, `engine/fonts/`).
+The standard HTML tokenizer (`engine/src/html/tokenizer.rs`) passes the html5lib
+tokenizer tests, copied into `engine/tests/html5lib/` (see its README for the two
+exceptions); pages still go through the first reader until the tree builder uses it.
 Its own checks, which CI runs on Windows and Linux when `engine/` changes:
 
 ```powershell

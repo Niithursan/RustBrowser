@@ -7,6 +7,12 @@
 
 use crate::dom::{Document, NodeData, NodeId, NodeTable};
 
+mod entities;
+// The tree builder (#126) is the tokenizer's first user; until then only the
+// tests call it.
+#[allow(dead_code)]
+pub mod tokenizer;
+
 pub const MAX_DEPTH: usize = 512;
 
 /// Elements that never have contents.
