@@ -4,8 +4,8 @@
 
 - HTML parser: 6,824 tokenizer tests (html5lib-tests) and 1,959 of 1,973 tree tests (now in web-platform-tests, WPT). Only a parser is needed.
 - CSS parser: 305 syntax cases and 8,061 colour cases (css-parsing-tests). Only a CSS parser is needed.
-- Layout and drawing: 22,578 of 28,413 WPT reference tests run no script. 5,939 of them are the CSS 2 tests.
-- Smallest useful feature set: blocks, inline text, positioning, floats, images and backgrounds, plus an XHTML reader in the test runner. It makes 4,029 tests runnable, 57% of the script-free CSS 2 tests. Lists and generated content bring 4,526 (62%); tables bring 5,847 (82%).
+- Layout and drawing: 22,578 of 28,413 WPT reference tests for CSS and HTML run no script. 5,939 of them are the CSS 2 tests.
+- Smallest useful feature set: blocks, inline text, positioning, floats, images and backgrounds, plus an XHTML reader in the test runner. It makes 4,029 of the 22,578 runnable, including 57% of the CSS 2 ones. Adding lists and generated content gives 4,526 (62% of CSS 2); adding tables gives 5,847 (82%).
 - The XHTML reader matters most: 95% of the script-free CSS 2 tests are XHTML files. Without it, 4,526 falls to 800.
 - Copy in the parser tests (about 2.6 MB). Fetch WPT pages at a pinned commit in CI.
 
