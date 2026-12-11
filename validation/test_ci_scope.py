@@ -1,4 +1,5 @@
-"""The CI change classifier skips Windows jobs only for unpackaged documentation."""
+"""The CI change classifier skips platform jobs only for unpackaged documentation and
+unused engine files, and the audit only for pull requests that change no dependency."""
 import importlib.util
 from pathlib import Path
 import re
@@ -53,24 +54,93 @@ class DocsOnlyTests(unittest.TestCase):
                           if n.endswith('.md')}, set(SCOPE.PACKAGED_DOCS))
 
 
+BROWSER_ONLY = lambda head: '[package]\nname = "rust-browser"\n'
+BROWSER_WITH_ENGINE = lambda head: '[dependencies]\nown-engine = { path = "engine" }\n'
+
+
+class EngineTests(unittest.TestCase):
+    def test_engine_files_skip_platform_jobs_while_the_browser_does_not_use_them(self):
+        for paths in (['engine/src/lib.rs'], ['engine/Cargo.toml', 'engine/tests/pictures/start.png'],
+                      ['engine/src/lib.rs', 'docs/adr/0008-x.md']):
+            self.assertTrue(SCOPE.is_engine_or_docs_only(paths, False), paths)
+
+    def test_engine_files_run_everything_once_the_browser_uses_the_engine(self):
+        self.assertFalse(SCOPE.is_engine_or_docs_only(['engine/src/lib.rs'], True))
+        self.assertTrue(SCOPE.is_engine_or_docs_only(['CI.md'], True))
+
+    def test_engine_files_with_anything_else_run_everything(self):
+        for other in ['Cargo.lock', 'Cargo.toml', 'src/app.rs', '.github/workflows/ci.yml', 'README.md']:
+            self.assertFalse(SCOPE.is_engine_or_docs_only(['engine/src/lib.rs', other], False), other)
+
+    def test_lookalike_folders_are_not_the_engine(self):
+        for path in ['engines/x.rs', 'src/engine/x.rs', 'src/engine.rs', 'engine', 'engine\\x.rs']:
+            self.assertFalse(SCOPE.is_engine_or_docs_only([path], False), path)
+
+    def test_the_browser_uses_the_engine_only_through_a_path_dependency(self):
+        self.assertTrue(SCOPE.browser_uses_engine(BROWSER_WITH_ENGINE('')))
+        self.assertTrue(SCOPE.browser_uses_engine("x = { version = '0.1', path = './engine/' }"))
+        self.assertFalse(SCOPE.browser_uses_engine(BROWSER_ONLY('')))
+        self.assertFalse(SCOPE.browser_uses_engine('[workspace]\nmembers = ["engine"]\n'))
+        self.assertFalse(SCOPE.browser_uses_engine((REPO / 'Cargo.toml').read_text(encoding='utf-8')))
+
+    def test_an_unreadable_manifest_runs_everything(self):
+        def broken(head):
+            raise subprocess.CalledProcessError(128, 'git')
+        engine = lambda base, head: ['engine/src/lib.rs']
+        self.assertTrue(SCOPE.full_run_needed('pull_request', A, B, engine, broken))
+        self.assertFalse(SCOPE.full_run_needed('pull_request', A, B, engine, BROWSER_ONLY))
+        self.assertTrue(SCOPE.full_run_needed('pull_request', A, B, engine, BROWSER_WITH_ENGINE))
+
+
+class AuditTests(unittest.TestCase):
+    def test_dependency_and_audit_files_need_the_audit(self):
+        for path in ['Cargo.lock', 'Cargo.toml', 'engine/Cargo.toml', 'engine/fuzz/Cargo.lock',
+                     '.cargo/audit.toml', '.cargo/config.toml', 'rust-toolchain.toml',
+                     '.github/workflows/security.yml', '.github/scripts/ci_scope.py']:
+            self.assertTrue(SCOPE.touches_dependencies(['CI.md', path]), path)
+
+    def test_code_and_documentation_alone_skip_the_audit(self):
+        self.assertFalse(SCOPE.touches_dependencies(['src/app.rs', 'engine/src/lib.rs', 'GLOSSARY.md',
+                                                     '.github/workflows/ci.yml', 'notCargo.toml.md']))
+
+    def test_empty_or_malformed_change_sets_need_the_audit(self):
+        self.assertTrue(SCOPE.touches_dependencies([]))
+        self.assertTrue(SCOPE.touches_dependencies(['']))
+        self.assertTrue(SCOPE.touches_dependencies(['x\\Cargo.lock']))
+
+    def test_only_pull_requests_can_skip_the_audit(self):
+        code = lambda base, head: ['src/app.rs']
+        self.assertFalse(SCOPE.audit_needed('pull_request', A, B, code))
+        for event in ['push', 'schedule', 'workflow_dispatch', '']:
+            self.assertTrue(SCOPE.audit_needed(event, A, B, code), event)
+
+    def test_doubt_audits(self):
+        code = lambda base, head: ['src/app.rs']
+        for base in ['', '0' * 40, 'abc']:
+            self.assertTrue(SCOPE.audit_needed('pull_request', base, B, code), base)
+        def broken(base, head):
+            raise subprocess.CalledProcessError(128, 'git')
+        self.assertTrue(SCOPE.audit_needed('pull_request', A, B, broken))
+
+
 class DecisionTests(unittest.TestCase):
     def test_only_pull_requests_and_pushes_are_diffed(self):
         docs = lambda base, head: ['CI.md']
-        self.assertFalse(SCOPE.full_run_needed('pull_request', A, B, docs))
-        self.assertFalse(SCOPE.full_run_needed('push', A, B, docs))
+        self.assertFalse(SCOPE.full_run_needed('pull_request', A, B, docs, BROWSER_ONLY))
+        self.assertFalse(SCOPE.full_run_needed('push', A, B, docs, BROWSER_ONLY))
         for event in ['workflow_dispatch', 'schedule', 'merge_group', '']:
-            self.assertTrue(SCOPE.full_run_needed(event, A, B, docs), event)
+            self.assertTrue(SCOPE.full_run_needed(event, A, B, docs, BROWSER_ONLY), event)
 
     def test_unusable_commits_run_everything(self):
         docs = lambda base, head: ['CI.md']
         for base in ['', '0' * 40, 'abc', 'g' * 40, A + 'a']:
-            self.assertTrue(SCOPE.full_run_needed('push', base, B, docs), base)
-            self.assertTrue(SCOPE.full_run_needed('push', A, base, docs), base)
+            self.assertTrue(SCOPE.full_run_needed('push', base, B, docs, BROWSER_ONLY), base)
+            self.assertTrue(SCOPE.full_run_needed('push', A, base, docs, BROWSER_ONLY), base)
 
     def test_a_failed_diff_runs_everything(self):
         def broken(base, head):
             raise subprocess.CalledProcessError(128, 'git')
-        self.assertTrue(SCOPE.full_run_needed('pull_request', A, B, broken))
+        self.assertTrue(SCOPE.full_run_needed('pull_request', A, B, broken, BROWSER_ONLY))
 
     def test_verdict_requires_every_needed_job(self):
         self.assertTrue(SCOPE.verdict('success', 'true', 'success', 'success'))
@@ -119,6 +189,7 @@ class GitDiffTests(unittest.TestCase):
         self.git('config', 'user.name', 'ci')
         self.write('src/x.rs', 'fn main() {}\n')
         self.write('CI.md', 'notes\n')
+        self.write('Cargo.toml', '[package]\nname = "x"\n')
         self.base = self.commit('base')
 
     def git(self, *args):
@@ -135,10 +206,32 @@ class GitDiffTests(unittest.TestCase):
         self.git('commit', '-q', '-m', message)
         return self.git('rev-parse', 'HEAD')
 
+    def run_git(self, args, **kw):
+        return subprocess.run(['git', '-C', str(self.root), *args[1:]], **kw)
+
     def decide(self, head):
-        run = lambda args, **kw: subprocess.run(['git', '-C', str(self.root), *args[1:]], **kw)
         return SCOPE.full_run_needed('pull_request', self.base, head,
-                                     lambda b, h: SCOPE.changed_paths(b, h, run))
+                                     lambda b, h: SCOPE.changed_paths(b, h, self.run_git),
+                                     lambda h: SCOPE.manifest_at(h, self.run_git))
+
+    def audit(self, head):
+        return SCOPE.audit_needed('pull_request', self.base, head,
+                                  lambda b, h: SCOPE.changed_paths(b, h, self.run_git))
+
+    def test_engine_commits_skip_until_the_browser_depends_on_the_engine(self):
+        self.write('engine/src/lib.rs', 'pub fn draw() {}\n')
+        self.assertFalse(self.decide(self.commit('engine')))
+        self.write('Cargo.toml', '[package]\nname = "x"\n[dependencies]\nown-engine = { path = "engine" }\n')
+        self.commit('browser uses the engine')
+        self.base = self.git('rev-parse', 'HEAD')
+        self.write('engine/src/lib.rs', 'pub fn draw() { }\n')
+        self.assertTrue(self.decide(self.commit('engine again')))
+
+    def test_audit_runs_only_for_dependency_changes(self):
+        self.write('src/x.rs', 'fn main() { }\n')
+        self.assertFalse(self.audit(self.commit('code')))
+        self.write('Cargo.lock', '# lock\n')
+        self.assertTrue(self.audit(self.commit('lock')))
 
     def test_docs_commit_is_skipped_and_code_commit_is_not(self):
         self.write('CI.md', 'more notes\n')

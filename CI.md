@@ -33,18 +33,17 @@ depend on the network, run Setup dozens of times or take about an hour.
 
 | Workflow | Triggers | Jobs |
 | --- | --- | --- |
-| `CI` (`ci.yml`) | pull requests, pushes to `main`, manual dispatch | **Change scope** (Linux; decides whether the Windows jobs run); **Windows quality and build** (fmt, strict Clippy, all regular tests, launcher/sampler/Python fixture tests, every native WebView2 suite, three daily-driver runs, debug build); parallel **Windows release build and package** (release, portable/installer/profile/metadata checks, review artifacts); **Linux quality and tests** (strict Clippy, all regular tests, debug and release builds, the `.deb` built with cargo-deb 3.8.0, installed in a clean `ubuntu:24.04` container and checked by `packaging/linux/check-installed.sh`, kept as the `rust-browser-linux-deb` artifact); **Arch package** (in an updated `archlinux:base-devel` container: `packaging/linux/arch/PKGBUILD` built from the commit under test by `build-from-checkout.sh`, its tests run by `makepkg`, installed and checked, kept as `rust-browser-arch-package`); **CI result** requires the scope job, and the Windows, Linux and Arch jobs unless the change is documentation only |
-| `Dependency security` (`security.yml`) | pull requests, pushes to `main`, weekly schedule, manual dispatch | `cargo audit --deny warnings` with pinned cargo-audit 0.22.2 |
+| `CI` (`ci.yml`) | pull requests, pushes to `main`, manual dispatch | **Change scope** (Linux; decides whether the platform jobs run: they are skipped for unpackaged Markdown, and for files in the own engine's `engine/` folder until the browser's `Cargo.toml` names that folder as a path dependency); **Windows quality and build** (fmt, strict Clippy, all regular tests, launcher/sampler/Python fixture tests, every native WebView2 suite, three daily-driver runs, debug build); parallel **Windows release build and package** (release, portable/installer/profile/metadata checks, review artifacts); **Linux quality and tests** (strict Clippy, all regular tests, debug and release builds, the `.deb` built with cargo-deb 3.8.0, installed in a clean `ubuntu:24.04` container and checked by `packaging/linux/check-installed.sh`, kept as the `rust-browser-linux-deb` artifact); **Arch package** (in an updated `archlinux:base-devel` container: `packaging/linux/arch/PKGBUILD` built from the commit under test by `build-from-checkout.sh`, its tests run by `makepkg`, installed and checked, kept as `rust-browser-arch-package`); **CI result** requires the scope job, and the Windows, Linux and Arch jobs unless the change is documentation only or engine only |
+| `Dependency security` (`security.yml`) | pull requests, pushes to `main`, daily schedule, manual dispatch | **audit**: `cargo audit --deny warnings` with pinned cargo-audit 0.22.2. A pull request that changes no `Cargo.toml`, `Cargo.lock`, `.cargo/` file, `rust-toolchain.toml`, this workflow or `ci_scope.py` passes without auditing (`ci_scope.py deps`), so a new advisory against `main` does not block unrelated pull requests; every other run audits, and the release workflow audits again before a release |
 | `Windows release` (`release.yml`) | version tags, manual dispatch | Clean/uncached application build, all script/native/audit gates, validated ZIP/setup/metadata. Only pinned audit tool cached. Existing-tag/manual publication approval and permissions unchanged. |
 
 Feature-branch pushes no longer start a second full CI run next to the pull-request
 run. Open a draft pull request to get CI for a branch. Superseded pull-request runs
 are cancelled. Runs for `main` pushes, manual dispatches and the scheduled audit use
 per-commit concurrency groups, because GitHub drops an already pending run when a
-newer run queues in the same group. Each `main` commit therefore gets its own run. No branch protection
-or required-check configuration exists (the private repository plan does not offer
-it), so no required check names changed. `CI result` provides one stable name if
-protection is enabled later.
+newer run queues in the same group. Each `main` commit therefore gets its own run. A
+repository ruleset on `main` requires the `CI result` and `audit` checks. Jobs and steps
+skipped by `ci_scope.py` still report, so a skipped job satisfies them.
 
 ## Caching
 
@@ -187,8 +186,8 @@ Observations:
   excludes the workspace's own package version from its lockfile hash, so version
   bumps do not invalidate it. That run took 197 s wall time and 280 s runner time;
   dependency security took 24 s.
-- The weekly scheduled audit may find its cache evicted (seven days without use)
-  and rebuild cargo-audit. That is slower but still correct.
+- The daily scheduled audit keeps the cargo-audit cache in use; if it is evicted
+  anyway, the job rebuilds cargo-audit. That is slower but still correct.
 
 ## v0.14 measurements (2026-11-09/10, GitHub-hosted runners)
 

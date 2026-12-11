@@ -1,17 +1,22 @@
-"""Decide whether a CI run needs the platform jobs, and judge the aggregate result.
+"""Decide whether a CI run needs the platform jobs or the dependency audit, and judge
+the aggregate result.
 
-The Windows jobs are skipped only when every file the change touches is Markdown
-documentation that no build, test or package reads. Anything else, and any doubt
-(an unknown event, a missing or all-zero base commit, an empty or failed diff), runs
-everything.
+The browser's platform jobs are skipped only when every file the change touches is
+Markdown documentation that no build, test or package reads, or lies in the own
+engine's package while the browser does not use that package yet. The dependency
+audit is skipped only for a pull request that changes nothing Cargo resolves or
+audits. Anything else, and any doubt (an unknown event, a missing or all-zero base
+commit, an empty or failed diff, an unreadable manifest), runs everything.
 
     ci_scope.py scope    # reads EVENT, BASE, HEAD; writes full=true|false to GITHUB_OUTPUT
+    ci_scope.py deps     # reads EVENT, BASE, HEAD; writes deps=true|false to GITHUB_OUTPUT
     ci_scope.py result SCOPE_RESULT FULL WINDOWS_RESULT RELEASE_RESULT [LINUX_RESULT [ARCH_RESULT]]
 
 Standard library only. Unit tests: validation/test_ci_scope.py.
 """
 
 import os
+import re
 import subprocess
 import sys
 
@@ -25,6 +30,16 @@ _PACKAGED_LOWER = frozenset(name.lower() for name in PACKAGED_DOCS)
 # Events whose change set is a pull request or a push to main. Anything else, such
 # as workflow_dispatch, always runs everything.
 DIFFED_EVENTS = frozenset({"pull_request", "push"})
+# The own engine's package. Until the browser depends on it, a change inside it
+# cannot break the browser, so it does not need the browser's platform jobs; its
+# own jobs decide for it. Once the browser's manifest names this folder as a path
+# dependency, engine changes run everything again.
+ENGINE_DIR = "engine/"
+_ENGINE_PATH_DEPENDENCY = re.compile(r"""path\s*=\s*["'](?:\./)?engine/?["']""")
+# Files that change which crates Cargo resolves or how they are audited.
+DEPENDENCY_FILES = frozenset({"Cargo.toml", "Cargo.lock"})
+DEPENDENCY_PREFIXES = (".cargo/", "rust-toolchain")
+AUDIT_SETUP = frozenset({".github/workflows/security.yml", ".github/scripts/ci_scope.py"})
 
 
 def is_docs_only(paths):
@@ -38,6 +53,37 @@ def is_docs_only(paths):
         if path.lower() in _PACKAGED_LOWER:
             return False
     return True
+
+
+def browser_uses_engine(manifest):
+    """True when the browser's Cargo.toml names the engine folder as a path dependency."""
+    return bool(_ENGINE_PATH_DEPENDENCY.search(manifest))
+
+
+def is_engine_or_docs_only(paths, engine_in_browser):
+    """True for a non-empty change of unpackaged Markdown and engine files only, while
+    the browser does not use the engine."""
+    if not paths or engine_in_browser:
+        return is_docs_only(paths)
+    rest = [p for p in paths if not (p.startswith(ENGINE_DIR) and "\\" not in p)]
+    if len(rest) == len(paths):
+        return is_docs_only(paths)
+    # Engine files alone, or engine files plus documentation.
+    return not rest or is_docs_only(rest)
+
+
+def touches_dependencies(paths):
+    """True when a change could alter the resolved crates or the audit itself."""
+    if not paths:
+        return True
+    for path in paths:
+        if not path or "\\" in path:
+            return True
+        if path.rsplit("/", 1)[-1] in DEPENDENCY_FILES:
+            return True
+        if path.startswith(DEPENDENCY_PREFIXES) or path in AUDIT_SETUP:
+            return True
+    return False
 
 
 def _usable_commit(sha):
@@ -60,12 +106,29 @@ def changed_paths(base, head, run=subprocess.run):
     return [p for p in result.stdout.decode("utf-8").split("\0") if p]
 
 
-def full_run_needed(event, base, head, diff=changed_paths):
+def manifest_at(head, run=subprocess.run):
+    """The browser's Cargo.toml as of `head`."""
+    result = run(["git", "show", f"{head}:Cargo.toml"], capture_output=True, check=True)
+    return result.stdout.decode("utf-8")
+
+
+def full_run_needed(event, base, head, diff=changed_paths, manifest=manifest_at):
     if event not in DIFFED_EVENTS or not (_usable_commit(base) and _usable_commit(head)):
         return True
     try:
-        return not is_docs_only(diff(base, head))
+        return not is_engine_or_docs_only(diff(base, head), browser_uses_engine(manifest(head)))
     except Exception:  # noqa: BLE001 - any failure to classify runs everything
+        return True
+
+
+def audit_needed(event, base, head, diff=changed_paths):
+    """Pull requests that change no dependency skip the audit; every other run audits,
+    because new advisories appear without any change here."""
+    if event != "pull_request" or not (_usable_commit(base) and _usable_commit(head)):
+        return True
+    try:
+        return touches_dependencies(diff(base, head))
+    except Exception:  # noqa: BLE001 - any failure to classify audits
         return True
 
 
@@ -82,16 +145,18 @@ def verdict(scope_result, full, windows_result, release_result, *other_results):
 
 
 def main(argv):
-    if len(argv) == 2 and argv[1] == "scope":
+    decisions = {"scope": ("full", full_run_needed), "deps": ("deps", audit_needed)}
+    if len(argv) == 2 and argv[1] in decisions:
+        name, decide = decisions[argv[1]]
         try:
-            full = full_run_needed(
+            needed = decide(
                 os.environ.get("EVENT", ""),
                 os.environ.get("BASE", ""),
                 os.environ.get("HEAD", ""),
             )
         except Exception:  # noqa: BLE001
-            full = True
-        line = f"full={'true' if full else 'false'}"
+            needed = True
+        line = f"{name}={'true' if needed else 'false'}"
         print(line)
         output = os.environ.get("GITHUB_OUTPUT")
         if output:
