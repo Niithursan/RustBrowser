@@ -31,6 +31,16 @@ pub struct HostIntegration {
     pub input: InputRouting,
 }
 
+/// Where a page is shown inside its window, in logical pixels from the window's
+/// top-left corner. Engines treat a zero or negative size as one pixel.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PageArea {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+}
+
 /// A remote location is validated separately from the explicit internal blank page.
 /// No constructor accepts file/data/script URLs or the trusted new-tab UI identity.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -109,6 +119,9 @@ pub enum PageEvent {
 /// Views remain on their owning UI thread. Drop releases a view before its context
 /// and parent surface. Explicit input/presentation drivers are a separate concern:
 /// a native child must not receive synthetic duplicates of its native input.
+///
+/// Only what every engine a tab can hold shares belongs here; a feature one engine
+/// lacks is reached through that engine's own type instead.
 pub trait ContentEngine {
     fn integration(&self) -> HostIntegration;
     fn load(&self, target: &LoadTarget) -> EngineResult<()>;
@@ -116,4 +129,6 @@ pub trait ContentEngine {
     fn history(&self) -> (bool, bool);
     fn set_visible(&self, visible: bool) -> EngineResult<()>;
     fn focus(&self) -> EngineResult<()>;
+    /// Moves and sizes the page within its window.
+    fn set_area(&self, area: PageArea) -> EngineResult<()>;
 }

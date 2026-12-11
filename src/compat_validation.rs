@@ -162,13 +162,14 @@ impl Probe {
             .ok_or("No tab")?
             .content
             .engine
+            .web()
             .view
             .evaluate_script_with_callback(script, move |value| *slot.lock().unwrap() = Some(value))
             .map_err(|_| "Script failed".into())
     }
     fn gesture(&self, script: &str) -> Result<(), String> {
         let s = self.app.session.as_ref().ok_or("No session")?;
-        let view = &s.tabs.active().ok_or("No tab")?.content.engine.view;
+        let view = &s.tabs.active().ok_or("No tab")?.content.engine.web().view;
         // SAFETY: test-only CDP user gesture; the production browser exposes no CDP/IPC to websites.
         unsafe {
             view.webview().CallDevToolsProtocolMethod(&HSTRING::from("Runtime.evaluate"),&HSTRING::from(serde_json::json!({"expression":script,"userGesture":true,"awaitPromise":true}).to_string()),&CallDevToolsProtocolMethodCompletedHandler::create(Box::new(|result,_|result))).map_err(|_|"Synthetic user gesture failed".into())
@@ -185,6 +186,7 @@ impl Probe {
             .ok_or("No tab")?
             .content
             .engine
+            .web()
             .view;
         // SAFETY: controlled test renderer only; this method is never compiled into shipping code.
         unsafe {
@@ -220,6 +222,7 @@ impl Probe {
                 .unwrap()
                 .content
                 .engine
+                .web()
                 .view
                 .url()
                 .ok()
@@ -296,6 +299,7 @@ impl Probe {
                 .unwrap()
                 .content
                 .engine
+                .web()
                 .activity
                 .protected
                 .get() =>
@@ -325,12 +329,15 @@ impl Probe {
                 .unwrap()
                 .content
                 .engine
+                .web()
                 .activity
                 .protected
                 .get() =>
             {
-                if !native_background::playing_audio(&s.tabs.active().unwrap().content.engine.view)
-                    .map_err(|_| "Audio query")?
+                if !native_background::playing_audio(
+                    &s.tabs.active().unwrap().content.engine.web().view,
+                )
+                .map_err(|_| "Audio query")?
                     && self.step.elapsed() < Duration::from_secs(5)
                 {
                     return Ok(());
@@ -386,8 +393,8 @@ impl Probe {
                     s.tabs.items.iter().any(|t| {
                         t.id == id
                             && !t.content.state.loading
-                            && t.content.engine.activity.observable.get()
-                            && !t.content.engine.activity.protected.get()
+                            && t.content.engine.web().activity.observable.get()
+                            && !t.content.engine.web().activity.protected.get()
                     })
                 }) =>
             {

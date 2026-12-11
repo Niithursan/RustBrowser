@@ -23,7 +23,13 @@ impl Probe {
         let view = if toolbar {
             &s.toolbar
         } else {
-            &s.tabs.active().ok_or("No active tab")?.content.engine.view
+            &s.tabs
+                .active()
+                .ok_or("No active tab")?
+                .content
+                .engine
+                .web()
+                .view
         };
         let result = self.result.clone();
         view.evaluate_script_with_callback(script, move |value| {
@@ -75,6 +81,7 @@ impl Probe {
                     t.content.state.loading
                         || t.content
                             .engine
+                            .web()
                             .view
                             .url()
                             .ok()
@@ -92,6 +99,7 @@ impl Probe {
                     .ok_or("No tab")?
                     .content
                     .engine
+                    .web()
                     .view
                     .webview()
                     .as_raw() as usize;
@@ -149,7 +157,13 @@ impl Probe {
                         .map_err(|_| "Could not select pending tab")?;
                     s.suspension_result(bg, ticket, true);
                     if native_background::suspended(
-                        &s.tabs.active().ok_or("No active tab")?.content.engine.view,
+                        &s.tabs
+                            .active()
+                            .ok_or("No active tab")?
+                            .content
+                            .engine
+                            .web()
+                            .view,
                     )
                     .map_err(|_| "Could not query suspension")?
                     {
@@ -172,7 +186,7 @@ impl Probe {
                     let phase = tab.content.lifecycle.phase;
                     let generation = tab.content.lifecycle.generation;
                     let native_suspended =
-                        native_background::suspended(&tab.content.engine.view)
+                        native_background::suspended(&tab.content.engine.web().view)
                             .map_err(|_| "Could not query native suspension state")?;
                     if !native_suspended {
                         return Err(format!(
@@ -183,7 +197,13 @@ impl Probe {
                     s.next_background = Instant::now();
                     s.background_tick();
                     if native_background::suspended(
-                        &s.tabs.get_mut(bg).ok_or("No tab")?.content.engine.view,
+                        &s.tabs
+                            .get_mut(bg)
+                            .ok_or("No tab")?
+                            .content
+                            .engine
+                            .web()
+                            .view,
                     )
                     .map_err(|_| "Pause recovery query")?
                     {
@@ -192,8 +212,8 @@ impl Probe {
                     s.command(Command::SelectTab(bg))
                         .map_err(|_| "Resume failed")?;
                     let tab = s.tabs.active().ok_or("No tab")?;
-                    if tab.content.engine.view.webview().as_raw() as usize != self.core
-                        || native_background::suspended(&tab.content.engine.view)
+                    if tab.content.engine.web().view.webview().as_raw() as usize != self.core
+                        || native_background::suspended(&tab.content.engine.web().view)
                             .map_err(|_| "No native state")?
                     {
                         return Err("Resume replaced the view or left it suspended".into());
@@ -210,7 +230,7 @@ impl Probe {
                     s.command(Command::NewTab)
                         .map_err(|_| "Could not open local new tab")?;
                     map_fixture(
-                        &s.tabs.active().ok_or("No tab")?.content.engine.view,
+                        &s.tabs.active().ok_or("No tab")?.content.engine.web().view,
                         &self.root,
                     )
                     .map_err(|_| "Could not map fixture")?;
@@ -282,7 +302,7 @@ impl Probe {
             5 => {
                 if s.tabs.active().is_some_and(|t| {
                     !t.content.state.loading
-                        && t.content.engine.view.url().ok().as_deref() == Some(FIXTURE_URL)
+                        && t.content.engine.web().view.url().ok().as_deref() == Some(FIXTURE_URL)
                 }) {
                     if s.effective_panel().is_some() {
                         return Err("Local page covered the remote navigation".into());
@@ -303,7 +323,7 @@ impl Probe {
             7 => {
                 if s.tabs.active().is_some_and(|t| {
                     !t.content.state.loading
-                        && t.content.engine.view.url().ok().as_deref() == Some("about:blank")
+                        && t.content.engine.web().view.url().ok().as_deref() == Some("about:blank")
                 }) {
                     // Regression: the view still reported the site it was leaving
                     // when the blank load started, and the tab took that address,
@@ -319,7 +339,7 @@ impl Probe {
             }
             8 if s.tabs.active().is_some_and(|t| {
                 !t.content.state.loading
-                    && t.content.engine.view.url().ok().as_deref() == Some(FIXTURE_URL)
+                    && t.content.engine.web().view.url().ok().as_deref() == Some(FIXTURE_URL)
             }) =>
             {
                 if s.effective_panel().is_some() {
@@ -343,7 +363,7 @@ impl Probe {
             }
             11 if s.tabs.active().is_some_and(|t| {
                 !t.content.state.loading
-                    && t.content.engine.view.url().ok().as_deref() == Some("about:blank")
+                    && t.content.engine.web().view.url().ok().as_deref() == Some("about:blank")
             }) =>
             {
                 let engine: &dyn ContentEngine =
@@ -355,7 +375,7 @@ impl Probe {
             }
             12 if s.tabs.active().is_some_and(|t| {
                 !t.content.state.loading
-                    && t.content.engine.view.url().ok().as_deref() == Some(FIXTURE_URL)
+                    && t.content.engine.web().view.url().ok().as_deref() == Some(FIXTURE_URL)
             }) =>
             {
                 let engine: &dyn ContentEngine =
@@ -407,7 +427,7 @@ impl ApplicationHandler<Event> for Probe {
         ) {
             Ok(session) => {
                 for tab in &session.tabs.items {
-                    if map_fixture(&tab.content.engine.view, &self.root).is_err() {
+                    if map_fixture(&tab.content.engine.web().view, &self.root).is_err() {
                         self.failure = Some("Could not map test content".into());
                         event_loop.exit();
                         return;

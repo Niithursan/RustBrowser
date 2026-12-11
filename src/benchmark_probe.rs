@@ -133,7 +133,13 @@ impl Probe {
             s.open_tab("about:blank".into())
                 .map_err(|_| "Could not create churn tab")?;
             map_fixture(
-                &s.tabs.active().ok_or("No churn view")?.content.engine.view,
+                &s.tabs
+                    .active()
+                    .ok_or("No churn view")?
+                    .content
+                    .engine
+                    .web()
+                    .view,
                 &self.profile,
             )
             .map_err(|_| "Could not map churn fixture")?;
@@ -191,6 +197,7 @@ impl Probe {
                         .ok_or("No active tab")?
                         .content
                         .engine
+                        .web()
                         .view
                         .evaluate_script_with_callback("document.readyState", move |_| {
                             if let Ok(mut slot) = callback.lock() {
@@ -232,7 +239,7 @@ impl ApplicationHandler<Event> for Probe {
                 None,
             )?;
             for tab in &session.tabs.items {
-                map_fixture(&tab.content.engine.view, &self.profile)?;
+                map_fixture(&tab.content.engine.web().view, &self.profile)?;
             }
             Ok(session)
         })();

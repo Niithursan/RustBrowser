@@ -61,6 +61,8 @@ mod native_window;
 mod picker;
 #[cfg(all(windows, test))]
 mod servo_validation;
+#[cfg(windows)]
+mod tab_engine;
 #[cfg(any(windows, target_os = "linux"))]
 mod ui;
 
