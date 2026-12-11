@@ -138,7 +138,7 @@ pub fn layout(document: &Document, styles: &Styles, fonts: &Fonts, width: f32) -
                 }
                 space_pending = text.ends_with(char::is_whitespace);
             }
-            (NodeData::Element { .. }, false) => {
+            (NodeData::Element(_), false) => {
                 walk.push((id, true));
                 let children: Vec<_> = document.nodes.children(id).collect();
                 walk.extend(children.into_iter().rev().map(|c| (c, false)));
@@ -171,7 +171,7 @@ pub fn layout(document: &Document, styles: &Styles, fonts: &Fonts, width: f32) -
                     words: Vec::new(),
                 });
             }
-            (NodeData::Element { .. }, true) => {
+            (NodeData::Element(_), true) => {
                 if style.display != Display::Block || frames.len() < 2 {
                     continue;
                 }
@@ -188,7 +188,7 @@ pub fn layout(document: &Document, styles: &Styles, fonts: &Fonts, width: f32) -
                     parent.margin = style.margin_bottom;
                 }
             }
-            (NodeData::Document, _) => {}
+            _ => {}
         }
     }
     if let Some(mut root) = frames.pop() {

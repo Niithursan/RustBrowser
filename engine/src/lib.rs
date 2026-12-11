@@ -54,6 +54,20 @@ pub enum Input {
 pub enum Event {
     /// The page's title, from its `<title>`.
     Title(String),
+    /// Something the person should be told about the page.
+    Notice(Notice),
+}
+
+/// A problem with a page, shown in the notice bar.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Notice {
+    /// The page has more nodes than the engine keeps; it stopped loading and
+    /// shows what came before.
+    TooLarge,
+    /// A number inside the page's own structure was out of date; the page is
+    /// stopped and draws nothing more.
+    BrokenStructure,
 }
 
 /// What is at a point of the page.
@@ -117,6 +131,8 @@ pub struct Page {
     drawing: Option<display::DrawingList>,
     scroll_y: f32,
     events: VecDeque<Event>,
+    /// Stopped for a broken structure: nothing more is drawn.
+    stopped: bool,
 }
 
 impl Page {
@@ -124,12 +140,22 @@ impl Page {
     /// `fonts` are the shipped fonts.
     pub fn load(bytes: &[u8], base: &str, fonts: Fonts) -> Page {
         let _ = base;
-        let document = html::read(bytes);
-        let styles = style::compute(&document);
+        Page::from_parsed(html::read(bytes), fonts)
+    }
+
+    fn from_parsed(parsed: html::Parsed, fonts: Fonts) -> Page {
+        let document = parsed.document;
         let mut events = VecDeque::new();
-        if let Some(title) = title(&document) {
+        if parsed.too_large {
+            events.push_back(Event::Notice(Notice::TooLarge));
+        }
+        let stopped = document.nodes.verify().is_err();
+        if stopped {
+            events.push_back(Event::Notice(Notice::BrokenStructure));
+        } else if let Some(title) = title(&document) {
             events.push_back(Event::Title(title));
         }
+        let styles = style::compute(&document);
         Page {
             document,
             styles,
@@ -138,6 +164,7 @@ impl Page {
             drawing: None,
             scroll_y: 0.0,
             events,
+            stopped,
         }
     }
 
@@ -169,6 +196,9 @@ impl Page {
     /// Draws the page area into `picture`, which must have the viewport's size.
     /// Without a viewport, or with a picture of another size, nothing is drawn.
     pub fn draw(&mut self, picture: &mut Picture) -> Option<Drawn> {
+        if self.stopped {
+            return None;
+        }
         let viewport = self.viewport?;
         if (picture.width, picture.height) != (viewport.width, viewport.height) {
             return None;
@@ -279,5 +309,46 @@ mod tests {
         assert!(picture.pixels().iter().all(|&b| b == 255));
         assert!(page.input(Input::Wheel { x: 0.0, y: 10.0 }).is_empty());
         assert_eq!(page.lookup(1.0, 1.0), None);
+    }
+
+    fn viewport() -> Viewport {
+        Viewport {
+            width: 8,
+            height: 8,
+            scale: 1.0,
+        }
+    }
+
+    #[test]
+    fn a_page_past_the_node_limit_says_so_and_still_draws() {
+        let page = "<title>Big</title>".to_owned() + &"<p>x".repeat(1_000_001);
+        let mut page = Page::load(page.as_bytes(), "", Fonts::default());
+        assert_eq!(page.next_event(), Some(Event::Notice(Notice::TooLarge)));
+        assert_eq!(page.next_event(), Some(Event::Title("Big".into())));
+        assert!(page.set_viewport(viewport()));
+        let mut picture = Picture::new(8, 8).unwrap();
+        assert!(page.draw(&mut picture).is_some());
+    }
+
+    #[test]
+    fn a_stale_number_inside_the_structure_stops_the_page() {
+        let mut parsed = html::read(b"<title>T</title><p>one</p><p>two</p>");
+        let text = parsed
+            .document
+            .in_order()
+            .into_iter()
+            .find(|&(id, _)| parsed.document.text(id) == Some("two"))
+            .map(|(id, _)| id)
+            .unwrap();
+        parsed.document.nodes.retire(text);
+        let mut page = Page::from_parsed(parsed, Fonts::default());
+        assert_eq!(
+            page.next_event(),
+            Some(Event::Notice(Notice::BrokenStructure))
+        );
+        assert_eq!(page.next_event(), None);
+        assert!(page.set_viewport(viewport()));
+        let mut picture = Picture::new(8, 8).unwrap();
+        assert_eq!(page.draw(&mut picture), None);
     }
 }
