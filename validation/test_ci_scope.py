@@ -92,6 +92,39 @@ class EngineTests(unittest.TestCase):
         self.assertTrue(SCOPE.full_run_needed('pull_request', A, B, engine, BROWSER_WITH_ENGINE))
 
 
+class EngineJobTests(unittest.TestCase):
+    def test_engine_and_build_files_run_the_engine_jobs(self):
+        for path in ['engine/src/lib.rs', 'engine/tests/pictures/first@1x.png', 'engine/Cargo.toml',
+                     'Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml',
+                     '.github/workflows/ci.yml', '.github/scripts/ci_scope.py']:
+            self.assertTrue(SCOPE.touches_engine(['CI.md', path]), path)
+
+    def test_browser_files_and_documentation_skip_the_engine_jobs(self):
+        self.assertFalse(SCOPE.touches_engine(['src/app.rs', 'README.md', 'GLOSSARY.md',
+                                               '.github/workflows/security.yml', 'src/engine.rs']))
+
+    def test_doubt_runs_the_engine_jobs(self):
+        browser = lambda base, head: ['src/app.rs']
+        self.assertFalse(SCOPE.engine_run_needed('pull_request', A, B, browser))
+        for event in ['workflow_dispatch', 'schedule', '']:
+            self.assertTrue(SCOPE.engine_run_needed(event, A, B, browser), event)
+        self.assertTrue(SCOPE.engine_run_needed('push', '0' * 40, B, browser))
+        self.assertTrue(SCOPE.touches_engine([]))
+        def broken(base, head):
+            raise subprocess.CalledProcessError(128, 'git')
+        self.assertTrue(SCOPE.engine_run_needed('pull_request', A, B, broken))
+
+    def test_engine_verdict_requires_the_jobs_only_when_needed(self):
+        self.assertTrue(SCOPE.engine_verdict('true', 'success', 'success'))
+        self.assertTrue(SCOPE.engine_verdict('false', 'skipped', 'skipped'))
+        for case in [('true', 'success', 'failure'), ('true', 'skipped', 'skipped'),
+                     ('true', 'cancelled', 'success'), ('false', 'success', 'skipped'),
+                     ('', 'skipped', 'skipped'), ('yes', 'success', 'success')]:
+            self.assertFalse(SCOPE.engine_verdict(*case), case)
+        self.assertEqual(SCOPE.main(['ci_scope.py', 'engine-result', 'true', 'success', 'success']), 0)
+        self.assertEqual(SCOPE.main(['ci_scope.py', 'engine-result', 'true', 'success', 'failure']), 1)
+
+
 class AuditTests(unittest.TestCase):
     def test_dependency_and_audit_files_need_the_audit(self):
         for path in ['Cargo.lock', 'Cargo.toml', 'engine/Cargo.toml', 'engine/fuzz/Cargo.lock',

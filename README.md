@@ -1096,6 +1096,27 @@ runs `cargo audit --deny warnings` on main, daily, and on pull requests that cha
 dependencies. Caching and
 measured timings: [CI.md](https://github.com/Niithursan/RustBrowser/blob/main/CI.md). Dependabot proposes Cargo and Actions updates.
 
+### The own engine (in development)
+
+`engine/` holds the own engine, a web engine written from scratch in Rust (see
+`docs/adr/0003-build-our-own-web-engine.md`). It is a separate package that the
+browser does not use yet, so nothing in the browser changes because of it. So far
+it reads a small part of HTML, lays out blocks and lines of text and draws them on
+the CPU with the shipped Liberation fonts (SIL Open Font License, `engine/fonts/`).
+Its own checks, which CI runs on Windows and Linux when `engine/` changes:
+
+```powershell
+cargo fmt -p own-engine -- --check
+cargo clippy -p own-engine --locked --all-targets -- -D warnings
+cargo test -p own-engine --locked
+```
+
+The picture tests compare exact pixels with the stored pictures in
+`engine/tests/pictures/`. After an intended change, rewrite them with
+`UPDATE_PICTURES=1 cargo test -p own-engine --test pictures` and list the changed
+pictures in the pull request; a mismatch leaves the expected, actual and
+difference pictures in `target/picture-failures/`.
+
 Development uses feature branches and pull requests into `main`, with Conventional
 Commits. See [CONTRIBUTING.md](https://github.com/Niithursan/RustBrowser/blob/main/CONTRIBUTING.md) for the workflow and release steps.
 Toolchain version is recorded in `rust-toolchain.toml`; commit `Cargo.lock` updates.

@@ -1,0 +1,17 @@
+[package]
+name = "own-engine"
+version = "0.1.0"
+edition = "2024"
+description = "The own engine: a web engine written from scratch, without the browser around it"
+license = "MIT"
+publish = false
+
+[dependencies]
+skrifa = "0.50"
+
+[dev-dependencies]
+png = "0.18"
+sha2 = "0.10"
+
+[lints.rust]
+unsafe_code = "forbid"
