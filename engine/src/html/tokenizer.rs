@@ -83,6 +83,9 @@ macro_rules! errors {
     };
 }
 
+// `invalid-character-in-processing-instruction-target` and
+// `reserved-processing-instruction-target` are the engine's own names: the
+// html5lib tests give no code for these cases.
 errors! {
     AbruptClosingOfEmptyComment => "abrupt-closing-of-empty-comment",
     AbruptDoctypePublicIdentifier => "abrupt-doctype-public-identifier",
@@ -104,7 +107,9 @@ errors! {
     EofInTag => "eof-in-tag",
     IncorrectlyClosedComment => "incorrectly-closed-comment",
     IncorrectlyOpenedComment => "incorrectly-opened-comment",
+    InvalidCharacterInProcessingInstructionTarget => "invalid-character-in-processing-instruction-target",
     InvalidFirstCharacterOfProcessingInstructionTarget => "invalid-first-character-of-processing-instruction-target",
+    ReservedProcessingInstructionTarget => "reserved-processing-instruction-target",
     InvalidCharacterSequenceAfterDoctypeName => "invalid-character-sequence-after-doctype-name",
     InvalidFirstCharacterOfTagName => "invalid-first-character-of-tag-name",
     MissingAttributeValue => "missing-attribute-value",
@@ -1313,7 +1318,7 @@ impl<'a> Tokenizer<'a> {
                 }
             },
             State::ProcessingInstructionTargetStart => match c {
-                Some(c) if c.is_ascii_alphabetic() => {
+                Some(c) if c.is_ascii_alphabetic() || c == '_' => {
                     self.instruction_target.clear();
                     self.instruction_data.clear();
                     self.reconsume_in(State::ProcessingInstructionTarget);
@@ -1332,17 +1337,28 @@ impl<'a> Tokenizer<'a> {
             State::ProcessingInstructionTarget => match c {
                 Some('\t' | '\n' | '\x0C' | ' ') => {
                     self.instruction_target_end = self.current_at;
-                    self.state = State::BeforeProcessingInstructionData;
+                    if !self.reserved_target() {
+                        self.state = State::BeforeProcessingInstructionData;
+                    }
                 }
                 Some('>') => {
-                    self.state = State::Data;
-                    self.emit_instruction();
+                    if !self.reserved_target() {
+                        self.state = State::Data;
+                        self.emit_instruction();
+                    }
                 }
-                Some('\0') => {
-                    self.error(ErrorKind::UnexpectedNullCharacter);
-                    self.instruction_target.push('\u{FFFD}');
+                Some('?') => {
+                    if !self.reserved_target() {
+                        self.reconsume_in(State::ProcessingInstructionData);
+                    }
                 }
-                Some(c) => self.instruction_target.push(c),
+                Some(c) if c.is_ascii_alphanumeric() || c == '-' || c == '_' => {
+                    self.instruction_target.push(c);
+                }
+                Some(_) => {
+                    self.error(ErrorKind::InvalidCharacterInProcessingInstructionTarget);
+                    self.instruction_as_comment();
+                }
                 None => {
                     self.instruction_target_end = self.current_at;
                     self.eof_in_instruction();
@@ -1471,6 +1487,30 @@ impl<'a> Tokenizer<'a> {
             self.comment.clear();
             self.state = State::BogusComment;
         }
+    }
+
+    /// A target starting with `xml`, in any case, is reserved: the instruction
+    /// is read as a bogus comment instead, from the current character on.
+    fn reserved_target(&mut self) -> bool {
+        let reserved = self
+            .instruction_target
+            .get(..3)
+            .is_some_and(|start| start.eq_ignore_ascii_case("xml"));
+        if reserved {
+            self.error(ErrorKind::ReservedProcessingInstructionTarget);
+            self.instruction_as_comment();
+        }
+        reserved
+    }
+
+    /// Turns the instruction read so far into a bogus comment, which reads the
+    /// current character again.
+    fn instruction_as_comment(&mut self) {
+        self.comment.clear();
+        self.comment.push('?');
+        let target = std::mem::take(&mut self.instruction_target);
+        self.comment.push_str(&target);
+        self.reconsume_in(State::BogusComment);
     }
 
     fn emit_instruction(&mut self) {
