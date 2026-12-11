@@ -96,7 +96,7 @@ impl Probe {
         let view = if toolbar {
             &s.toolbar
         } else {
-            &s.tabs.active().ok_or("No tab")?.content.engine.view
+            &s.tabs.active().ok_or("No tab")?.content.engine.web().view
         };
         let result = self.result.clone();
         let active = self.eval_ticket.clone();
@@ -132,7 +132,7 @@ impl Probe {
                 .map(|t| {
                     (
                         t.url.clone(),
-                        t.content.engine.view.url().ok(),
+                        t.content.engine.web().view.url().ok(),
                         t.content.state.loading,
                         t.content.state.message.clone(),
                     )
@@ -168,6 +168,7 @@ impl Probe {
                 unsafe {
                     let content = page
                         .engine
+                        .web()
                         .view
                         .webview()
                         .Settings()
@@ -230,7 +231,9 @@ impl Probe {
                 self.eval(true,"document.getElementById('more').click();document.getElementById('zoom-in').click();true")?;
                 self.phase = 3;
             }
-            3 if (page.engine.zoom_factor().map_err(|e| e.to_string())? - 1.1).abs() < 0.001 => {
+            3 if (page.engine.web().zoom_factor().map_err(|e| e.to_string())? - 1.1).abs()
+                < 0.001 =>
+            {
                 // API zoom need not raise ZoomFactorChanged. The command's normal
                 // render still must show the actual controller value.
                 self.eval(true,"!document.getElementById('zoom-row').hidden && document.getElementById('zoom-level').textContent.includes('110%')")?;
@@ -247,6 +250,7 @@ impl Probe {
                     .unwrap()
                     .content
                     .engine
+                    .web()
                     .zoom_factor()
                     .map_err(|e| e.to_string())?
                     - 1.0)
@@ -262,20 +266,21 @@ impl Probe {
             5 if !page.state.loading
                 && s.tabs.active().is_some_and(|t| t.url.ends_with("?second")) =>
             {
-                if (page.engine.zoom_factor().map_err(|e| e.to_string())? - 1.0).abs() > 0.001 {
+                if (page.engine.web().zoom_factor().map_err(|e| e.to_string())? - 1.0).abs() > 0.001
+                {
                     return Err("Same-origin tab inherited zoom".into());
                 }
                 // Until the page's render host is shown, try again on the next poll;
                 // the step limit reports a host that never appears.
-                if ctrl_wheel(&page.engine.view)? {
+                if ctrl_wheel(&page.engine.web().view)? {
                     self.phase = 40;
                 }
             }
             40 if self.zoom_event
-                && page.engine.zoom_factor().map_err(|e| e.to_string())? > 1.0 =>
+                && page.engine.web().zoom_factor().map_err(|e| e.to_string())? > 1.0 =>
             {
-                let percent =
-                    (page.engine.zoom_factor().map_err(|e| e.to_string())? * 100.0).round() as u32;
+                let percent = (page.engine.web().zoom_factor().map_err(|e| e.to_string())? * 100.0)
+                    .round() as u32;
                 self.eval(true,&format!("!document.getElementById('zoom-row').hidden && document.getElementById('zoom-level').textContent.includes('{percent}%')"))?;
                 self.phase = 41;
             }
@@ -284,7 +289,11 @@ impl Probe {
                     return Err("Native wheel event did not refresh zoom badge".into());
                 }
                 // Programmatic zoom is synchronous and does not emit this event.
-                page.engine.view.zoom(1.37).map_err(|e| e.to_string())?;
+                page.engine
+                    .web()
+                    .view
+                    .zoom(1.37)
+                    .map_err(|e| e.to_string())?;
                 s.render();
                 self.phase = 6;
             }
@@ -300,11 +309,15 @@ impl Probe {
                 self.eval(true, "document.getElementById('zoom-level').click();true")?;
                 self.phase = 8;
             }
-            8 if (page.engine.zoom_factor().map_err(|e| e.to_string())? - 1.0).abs() < 0.001 => {
+            8 if (page.engine.web().zoom_factor().map_err(|e| e.to_string())? - 1.0).abs()
+                < 0.001 =>
+            {
                 self.eval(true, "document.getElementById('zoom-out').click();true")?;
                 self.phase = 9;
             }
-            9 if (page.engine.zoom_factor().map_err(|e| e.to_string())? - 0.9).abs() < 0.001 => {
+            9 if (page.engine.web().zoom_factor().map_err(|e| e.to_string())? - 0.9).abs()
+                < 0.001 =>
+            {
                 s.command(Command::SelectTab(self.first.ok_or("First tab lost")?))
                     .map_err(|e| e.to_string())?;
                 if (s
@@ -313,6 +326,7 @@ impl Probe {
                     .unwrap()
                     .content
                     .engine
+                    .web()
                     .zoom_factor()
                     .map_err(|e| e.to_string())?
                     - 1.1)
@@ -338,6 +352,7 @@ impl Probe {
                 // Exercise a real query through the same content adapter and require
                 // its actual native result. Empty UI is validated separately by GUI.
                 page.engine
+                    .web()
                     .find_in_page("needle", s.proxy.clone(), s.tabs.active().unwrap().id)
                     .map_err(|e| e.to_string())?;
                 self.phase = 11;
@@ -354,6 +369,7 @@ impl Probe {
                 let mut matches = 0;
                 unsafe {
                     page.engine
+                        .web()
                         .view
                         .webview()
                         .cast::<ICoreWebView2_28>()
@@ -397,6 +413,7 @@ impl Probe {
                 unsafe {
                     let mut parent = windows::Win32::Foundation::HWND::default();
                     page.engine
+                        .web()
                         .view
                         .controller()
                         .ParentWindow(&mut parent)
@@ -445,7 +462,8 @@ impl Probe {
                         }
                     }
                 }
-                if (page.engine.zoom_factor().map_err(|e| e.to_string())? - 1.0).abs() > 0.001 {
+                if (page.engine.web().zoom_factor().map_err(|e| e.to_string())? - 1.0).abs() > 0.001
+                {
                     return Err("New content controller remembered another tab's zoom".into());
                 }
                 s.command(Command::CloseActive).map_err(|e| e.to_string())?;

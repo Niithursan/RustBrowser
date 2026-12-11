@@ -3,7 +3,7 @@ use crate::app::{Event, PageEvent};
 use rust_browser::{
     engine_api::{
         ContentEngine, EngineResult, HostIntegration, InputRouting, LoadTarget, NavigationCommand,
-        Presentation,
+        PageArea, Presentation,
     },
     navigation,
     tabs::TabId,
@@ -743,6 +743,13 @@ impl ContentEngine for Engine {
     }
     fn focus(&self) -> EngineResult<()> {
         self.view.focus()?;
+        Ok(())
+    }
+    fn set_area(&self, area: PageArea) -> EngineResult<()> {
+        self.view.set_bounds(wry::Rect {
+            position: wry::dpi::LogicalPosition::new(area.x, area.y).into(),
+            size: wry::dpi::LogicalSize::new(area.width.max(1.0), area.height.max(1.0)).into(),
+        })?;
         Ok(())
     }
     fn history(&self) -> (bool, bool) {

@@ -53,7 +53,7 @@ fn urls(window: &WindowState) -> Vec<String> {
 }
 
 fn view(page: &Page) -> usize {
-    page.engine.view.webview().as_raw() as usize
+    page.engine.web().view.webview().as_raw() as usize
 }
 
 /// End this fixture's own content browser process.
@@ -70,6 +70,7 @@ fn terminate_engine(session: &Session) -> Result<(), String> {
         let mut process = 0;
         tab.content
             .engine
+            .web()
             .view
             .webview()
             .BrowserProcessId(&mut process)
@@ -889,7 +890,7 @@ fn form_settings(s: &Session) -> Result<(Vec<Forms>, Vec<Forms>), String> {
     let mut toolbars = Vec::new();
     for window in &s.windows {
         for tab in &window.tabs.items {
-            pages.push(read(&tab.content.engine.view)?);
+            pages.push(read(&tab.content.engine.web().view)?);
         }
         toolbars.push(read(&window.toolbar)?);
     }
@@ -1250,7 +1251,7 @@ fn toolbar_cleanup_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), Stri
         if !s.settings.save_passwords {
             return Err("The cleanup changed the website password switch".into());
         }
-        let page = native_security::forms(&s.tabs.items[0].content.engine.view)
+        let page = native_security::forms(&s.tabs.items[0].content.engine.web().view)
             .map_err(|e| e.to_string())?;
         if !page.passwords {
             return Err("A website view lost password saving".into());
@@ -1317,6 +1318,7 @@ fn read_markers(p: &mut Probe) -> Result<(), String> {
     s.tabs.items[0]
         .content
         .engine
+        .web()
         .view
         .evaluate_script_with_callback(
             "JSON.stringify([document.documentElement.dataset.rbMarkerA||'',document.documentElement.dataset.rbMarkerB||''])",
@@ -1539,7 +1541,7 @@ fn extension_restart_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), St
                 let s = p.app.session.as_mut().ok_or("No session")?;
                 s.extension_probe = None;
                 native_extensions::installed(
-                    &s.tabs.items[0].content.engine.view,
+                    &s.tabs.items[0].content.engine.web().view,
                     s.proxy.clone(),
                 )?;
                 p.next();
@@ -1653,7 +1655,15 @@ fn private_extension_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), St
                     ));
                 }
                 // The shield never counts in a private window.
-                if s.counts_blocked() || s.tabs.items[0].content.engine.blocked.count().is_some() {
+                if s.counts_blocked()
+                    || s.tabs.items[0]
+                        .content
+                        .engine
+                        .web()
+                        .blocked
+                        .count()
+                        .is_some()
+                {
                     return Err("A private window counts blocked requests".into());
                 }
                 p.next();
@@ -1708,6 +1718,7 @@ fn ad_blocked(p: &mut Probe, el: &ActiveEventLoop, step: u32) -> Result<bool, St
         s.tabs.items[0]
             .content
             .engine
+            .web()
             .view
             .evaluate_script_with_callback("document.documentElement.dataset.ad||''", answer)
             .map_err(|_| "Page script failed".to_string())?;
@@ -1773,7 +1784,15 @@ fn built_in_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
         // from other cancelled requests.
         10 => {
             let s = p.app.session.as_mut().ok_or("No session")?;
-            if s.counts_blocked() || s.tabs.items[0].content.engine.blocked.count().is_some() {
+            if s.counts_blocked()
+                || s.tabs.items[0]
+                    .content
+                    .engine
+                    .web()
+                    .blocked
+                    .count()
+                    .is_some()
+            {
                 return Err("The shield counts for the built-in uBlock Origin alone".into());
             }
             p.command(el, 0, Command::SetBuiltInBlocker(false))?;
@@ -2397,6 +2416,7 @@ fn suggest_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
             s.tabs.items[0]
                 .content
                 .engine
+                .web()
                 .view
                 .focus()
                 .map_err(|e| e.to_string())?;
@@ -2690,6 +2710,7 @@ fn eval_page(p: &mut Probe, script: &str) -> Result<(), String> {
         .ok_or("No active tab")?
         .content
         .engine
+        .web()
         .view
         .evaluate_script_with_callback(script, answer)
         .map_err(|_| "Page script failed".to_string())
@@ -2909,7 +2930,7 @@ fn sidebar_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
                         "The toolbar does not fill the window: {bounds:?} in {size:?}"
                     ));
                 }
-                if !view_visible(&s.tabs.items[0].content.engine.view) {
+                if !view_visible(&s.tabs.items[0].content.engine.web().view) {
                     return Err("The live page was hidden under the dropdown".into());
                 }
                 check_live_under_dropdown(s)?;
@@ -2950,6 +2971,7 @@ fn sidebar_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
                 s.tabs.items[0]
                     .content
                     .engine
+                    .web()
                     .view
                     .focus()
                     .map_err(|e| e.to_string())?;
@@ -2958,7 +2980,7 @@ fn sidebar_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
         }
         4 => {
             let s = p.app.session.as_mut().ok_or("No session")?;
-            if !s.windows[0].menu_open && view_visible(&s.tabs.items[0].content.engine.view) {
+            if !s.windows[0].menu_open && view_visible(&s.tabs.items[0].content.engine.web().view) {
                 let mut bounds = windows::Win32::Foundation::RECT::default();
                 // SAFETY: a read-only query on this fixture's own controller.
                 unsafe { s.windows[0].toolbar.controller().Bounds(&mut bounds) }
@@ -3266,7 +3288,7 @@ fn shown_views_in(
     let w = &s.windows[index];
     let mut views: Vec<(&'static str, &wry::WebView)> = vec![("toolbar", &w.toolbar)];
     if let Some(tab) = w.tabs.active() {
-        views.push(("page", &tab.content.engine.view));
+        views.push(("page", &tab.content.engine.web().view));
     }
     if let Some(side) = &w.tabs_view {
         views.push(("tabs", &side.view));
@@ -3343,7 +3365,7 @@ fn toolbar_clip(s: &Session, index: usize) -> Option<windows::Win32::Foundation:
 fn check_live_under_dropdown(s: &Session) -> Result<(), String> {
     use windows::Win32::Graphics::Gdi::{CreateRectRgn, DeleteObject, GetWindowRgn, PtInRegion};
     let w = &s.windows[0];
-    if !w.menu_open || !view_visible(&w.tabs.items[0].content.engine.view) {
+    if !w.menu_open || !view_visible(&w.tabs.items[0].content.engine.web().view) {
         return Err("The live page was hidden under the dropdown".into());
     }
     let mut host = windows::Win32::Foundation::HWND::default();
@@ -3581,7 +3603,14 @@ fn shield_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
             }
             // Before any extension: nothing is counted and the panel says so.
             let s = p.app.session.as_mut().ok_or("No session")?;
-            if s.tabs.items[0].content.engine.blocked.count().is_some() {
+            if s.tabs.items[0]
+                .content
+                .engine
+                .web()
+                .blocked
+                .count()
+                .is_some()
+            {
                 return Err("Pages count before an extension is added".into());
             }
             p.app
@@ -3618,7 +3647,7 @@ fn shield_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
                 .is_some_and(|s| s.windows.iter().all(loaded)) =>
         {
             let s = p.app.session.as_mut().ok_or("No session")?;
-            let count = s.tabs.items[0].content.engine.blocked.count();
+            let count = s.tabs.items[0].content.engine.web().blocked.count();
             if count == Some(2) {
                 // The tab existed before the extension was added; it counts anyway.
                 p.log.push("shield: 2 of 2 blocked requests counted".into());
@@ -3631,7 +3660,8 @@ fn shield_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
         3 if p.at.elapsed() > Duration::from_millis(800) => {
             let s = p.app.session.as_mut().ok_or("No session")?;
             check_no_overlap(s, "shield dropdown open")?;
-            if !s.windows[0].menu_open || !view_visible(&s.tabs.items[0].content.engine.view) {
+            if !s.windows[0].menu_open || !view_visible(&s.tabs.items[0].content.engine.web().view)
+            {
                 return Err("The shield dropdown should show over the live page".into());
             }
             eval_toolbar(p, SHIELD_REPORT)?;
@@ -3666,7 +3696,7 @@ fn shield_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
         }
         5 if p.at.elapsed() > Duration::from_millis(600) => {
             let s = p.app.session.as_mut().ok_or("No session")?;
-            if s.windows[0].menu_open || !view_visible(&s.tabs.items[0].content.engine.view) {
+            if s.windows[0].menu_open || !view_visible(&s.tabs.items[0].content.engine.web().view) {
                 return Err("Closing the dropdown should show the live page again".into());
             }
             check_no_overlap(s, "shield dropdown closed")?;
@@ -3692,7 +3722,7 @@ fn shield_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
                 .is_some_and(|s| s.windows.iter().all(loaded)) =>
         {
             let s = p.app.session.as_mut().ok_or("No session")?;
-            let count = s.tabs.items[0].content.engine.blocked.count();
+            let count = s.tabs.items[0].content.engine.web().blocked.count();
             if count != Some(0) {
                 return Err(format!(
                     "The count should start again on a new page: {count:?}"
@@ -3737,7 +3767,7 @@ fn shield_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
                 .is_some_and(|s| s.windows.iter().all(loaded)) =>
         {
             let s = p.app.session.as_mut().ok_or("No session")?;
-            let count = s.tabs.items[0].content.engine.blocked.count();
+            let count = s.tabs.items[0].content.engine.web().blocked.count();
             if count != Some(0) {
                 return Err(format!("A turned-off extension blocked {count:?}"));
             }
@@ -3767,7 +3797,7 @@ fn shield_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
         }
         20 if p.at.elapsed() > Duration::from_millis(500) => {
             let s = p.app.session.as_mut().ok_or("No session")?;
-            let engine = &s.tabs.items[0].content.engine;
+            let engine = &s.tabs.items[0].content.engine.web();
             if engine.blocked.listening()
                 || engine.blocked.count().is_some()
                 || s.settings.count_blocked
@@ -3788,7 +3818,7 @@ fn shield_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
                 .is_some_and(|s| s.windows.iter().all(loaded)) =>
         {
             let s = p.app.session.as_mut().ok_or("No session")?;
-            if s.tabs.items[0].content.engine.blocked.listening() {
+            if s.tabs.items[0].content.engine.web().blocked.listening() {
                 return Err("A page listened with counting off".into());
             }
             eval_toolbar(p, SHIELD_REPORT)?;
@@ -3811,7 +3841,7 @@ fn shield_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
         }
         23 if p.at.elapsed() > Duration::from_millis(800) => {
             let s = p.app.session.as_mut().ok_or("No session")?;
-            let engine = &s.tabs.items[0].content.engine;
+            let engine = &s.tabs.items[0].content.engine.web();
             if !engine.blocked.listening() || engine.blocked.count().is_none() {
                 return Err("Counting on again should listen again".into());
             }
@@ -3831,8 +3861,8 @@ fn shield_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
         12 => {
             let s = p.app.session.as_mut().ok_or("No session")?;
             if s.settings.extensions.is_empty() {
-                let count = s.tabs.items[0].content.engine.blocked.count();
-                if count.is_some() || s.tabs.items[0].content.engine.blocked.listening() {
+                let count = s.tabs.items[0].content.engine.web().blocked.count();
+                if count.is_some() || s.tabs.items[0].content.engine.web().blocked.listening() {
                     return Err(format!(
                         "Counting went on after the last extension: {count:?}"
                     ));
@@ -3959,7 +3989,9 @@ fn extension_popup_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), Stri
         3 => {
             let s = p.app.session.as_mut().ok_or("No session")?;
             if popup_shown(s)? {
-                if s.windows[0].menu_open || !view_visible(&s.tabs.items[0].content.engine.view) {
+                if s.windows[0].menu_open
+                    || !view_visible(&s.tabs.items[0].content.engine.web().view)
+                {
                     return Err("The popup should open over the live page, with no dropdown".into());
                 }
                 eval_extension_popup(p, "document.getElementById('tab').textContent")?;
@@ -4018,6 +4050,7 @@ fn extension_popup_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), Stri
                 s.tabs.items[0]
                     .content
                     .engine
+                    .web()
                     .view
                     .focus()
                     .map_err(|e| e.to_string())?;
@@ -4139,7 +4172,7 @@ fn shield_cost_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> 
         }
         1 if p.at.elapsed() > Duration::from_secs(1) => {
             let s = p.app.session.as_mut().ok_or("No session")?;
-            let engine = &s.tabs.items[1].content.engine;
+            let engine = &s.tabs.items[1].content.engine.web();
             native_shield::watch(
                 &engine.view,
                 engine.blocked.clone(),
@@ -4887,6 +4920,7 @@ fn shield_frame_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String>
             s.tabs.items[0]
                 .content
                 .engine
+                .web()
                 .view
                 .evaluate_script_with_callback(
                     "document.documentElement.dataset.frame||'none'",
@@ -4898,7 +4932,7 @@ fn shield_frame_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String>
         3 => {
             if let Some(v) = p.result.lock().unwrap().clone() {
                 let s = p.app.session.as_mut().ok_or("No session")?;
-                let count = s.tabs.items[0].content.engine.blocked.count();
+                let count = s.tabs.items[0].content.engine.web().blocked.count();
                 // The frame loaded and its script was stopped, yet nothing is counted.
                 if v != r#""stopped:localhost""# || count != Some(0) {
                     return Err(format!(
@@ -5070,7 +5104,7 @@ fn side_restriction_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), Str
         }
         2 if p.at.elapsed() > Duration::from_secs(1) => {
             let s = p.app.session.as_mut().ok_or("No session")?;
-            let page = &s.windows[0].tabs.items[0].content.engine.view;
+            let page = &s.windows[0].tabs.items[0].content.engine.web().view;
             let toolbar = &s.windows[0].toolbar;
             for role in ["tabs", "library"] {
                 let view = side(s, role)?;
@@ -5321,7 +5355,10 @@ fn window_shot_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> 
         let w = &s.windows[0];
         match part {
             "toolbar" => Some(w.toolbar.webview()),
-            "page" => w.tabs.active().map(|t| t.content.engine.view.webview()),
+            "page" => w
+                .tabs
+                .active()
+                .map(|t| t.content.engine.web().view.webview()),
             "tabs" => w.tabs_view.as_ref().map(|v| v.view.webview()),
             _ => w.library_view.as_ref().map(|v| v.view.webview()),
         }
@@ -5653,6 +5690,7 @@ fn back_to_new_tab_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), Stri
                 // Engine-initiated, like the mouse's back button: no toolbar command.
                 tab.content
                     .engine
+                    .web()
                     .view
                     .evaluate_script("history.back()")
                     .map_err(|_| "Back script failed".to_string())?;
@@ -5672,7 +5710,7 @@ fn back_to_new_tab_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), Stri
                 if s.effective_panel() != Some(Panel::NewTab) {
                     return Err("The new-tab page is not shown".into());
                 }
-                if view_visible(&tab.content.engine.view) {
+                if view_visible(&tab.content.engine.web().view) {
                     return Err("The blank page stayed visible over the new-tab page".into());
                 }
                 if tab.title != "New tab" || !tab.content.state.forward {
@@ -5687,7 +5725,7 @@ fn back_to_new_tab_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), Stri
                 return Err(format!(
                     "Back did not return to the new-tab page: {} ({:?})",
                     tab.url,
-                    tab.content.engine.view.url()
+                    tab.content.engine.web().view.url()
                 ));
             }
         }
@@ -5695,7 +5733,7 @@ fn back_to_new_tab_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), Stri
             let s = p.s()?;
             let tab = &s.tabs.items[0];
             if tab.url.ends_with("?back-home") && !tab.content.state.loading {
-                if s.effective_panel().is_some() || !view_visible(&tab.content.engine.view) {
+                if s.effective_panel().is_some() || !view_visible(&tab.content.engine.web().view) {
                     return Err("Forward did not show the page again".into());
                 }
                 p.log.push(
@@ -6445,7 +6483,7 @@ fn bar_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
             let s = p.s()?;
             if s.tabs.items[0].url.ends_with("?deep")
                 && !s.windows[0].menu_open
-                && view_visible(&s.tabs.items[0].content.engine.view)
+                && view_visible(&s.tabs.items[0].content.engine.web().view)
             {
                 p.command(el, 0, Command::SetBookmarksBar(false))?;
                 p.next();
@@ -6641,7 +6679,7 @@ fn star_site_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
             let s = p.s()?;
             if !s.windows[0].menu_open
                 && s.effective_panel().is_none()
-                && view_visible(&s.tabs.items[0].content.engine.view)
+                && view_visible(&s.tabs.items[0].content.engine.web().view)
             {
                 p.log
                     .push("dropdowns: star (save, rename, remove) and site information".into());

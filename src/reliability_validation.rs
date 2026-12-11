@@ -45,7 +45,7 @@ fn view_identity(session: &Session) -> Vec<usize> {
         .tabs
         .items
         .iter()
-        .map(|tab| tab.content.engine.view.webview().as_raw() as usize)
+        .map(|tab| tab.content.engine.web().view.webview().as_raw() as usize)
         .collect()
 }
 
@@ -61,6 +61,7 @@ fn terminate_engine(session: &Session) -> Result<(), String> {
         let mut process = 0;
         tab.content
             .engine
+            .web()
             .view
             .webview()
             .BrowserProcessId(&mut process)
@@ -83,7 +84,14 @@ impl Probe {
         let view = if toolbar {
             &session.toolbar
         } else {
-            &session.tabs.active().ok_or("No tab")?.content.engine.view
+            &session
+                .tabs
+                .active()
+                .ok_or("No tab")?
+                .content
+                .engine
+                .web()
+                .view
         };
         view.evaluate_script_with_callback(script, move |value| {
             if let Ok(mut slot) = result.lock() {
@@ -246,6 +254,7 @@ impl Probe {
                     .ok_or("No tab for blocked link")?
                     .content
                     .engine
+                    .web()
                     .view
                     .evaluate_script("location.href='mailto:someone@example.test'")
                     .map_err(|_| "Blocked-link script failed")?;

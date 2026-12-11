@@ -59,7 +59,14 @@ impl Probe {
         let view = if toolbar {
             &session.toolbar
         } else {
-            &session.tabs.active().ok_or("No tab")?.content.engine.view
+            &session
+                .tabs
+                .active()
+                .ok_or("No tab")?
+                .content
+                .engine
+                .web()
+                .view
         };
         let result = self.result.clone();
         view.evaluate_script_with_callback(script, move |value| {
@@ -131,6 +138,7 @@ impl Probe {
                     .ok_or("No engine")?
                     .content
                     .engine
+                    .web()
                     .view
                     .webview()
                     .as_raw() as usize;
@@ -218,6 +226,7 @@ impl Probe {
                     .ok_or("No first tab")?
                     .content
                     .engine
+                    .web()
                     .view
                     .webview()
                     .as_raw() as usize

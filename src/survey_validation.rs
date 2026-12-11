@@ -199,6 +199,7 @@ impl Probe {
                 let slot = self.result.clone();
                 tab.content
                     .engine
+                    .web()
                     .view
                     .evaluate_script_with_callback(PAGE_PROBE, move |value| {
                         if let Ok(mut slot) = slot.lock() {
