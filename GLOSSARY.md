@@ -36,6 +36,10 @@ _Avoid_: Main engine, Edge, the engine (alone)
 The separate, locked-down program in which the own engine runs. Each one serves a single site in a single tab.
 _Avoid_: Renderer, content process, worker, sandbox (for the program)
 
+**Stopped page**:
+What the browser itself shows in an own-engine tab whose page process ended or could not start, with one sentence saying why. Nothing on it comes from the page.
+_Avoid_: Crash page, error page, sad tab
+
 **Test page**:
 A page this project writes and ships with the browser for the own engine to open before it opens real sites. Tests written by others, such as web-platform-tests, are public tests, not test pages.
 _Avoid_: Demo page, sample page, fixture
