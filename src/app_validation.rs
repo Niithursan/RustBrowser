@@ -31,7 +31,7 @@ impl Probe {
             0 => {
                 let fixture_loaded = session.tabs.active().is_some_and(|tab| {
                     !tab.content.state.failed
-                        && tab.content.engine.view.url().ok().as_deref() == Some(FIXTURE_URL)
+                        && tab.content.engine.web().view.url().ok().as_deref() == Some(FIXTURE_URL)
                 });
                 if !fixture_loaded {
                     return Ok(());
@@ -119,7 +119,7 @@ impl Probe {
                         || session
                             .tabs
                             .active()
-                            .and_then(|t| t.content.engine.view.url().ok())
+                            .and_then(|t| t.content.engine.web().view.url().ok())
                             .as_deref()
                             != Some("about:blank")
                     {
@@ -174,7 +174,7 @@ impl ApplicationHandler<Event> for Probe {
         ) {
             Ok(session) => {
                 if let Some(tab) = session.tabs.active()
-                    && let Err(error) = map_fixture(&tab.content.engine.view, &self.profile)
+                    && let Err(error) = map_fixture(&tab.content.engine.web().view, &self.profile)
                 {
                     self.error = Some(format!("Could not map application fixture: {error}"));
                     event_loop.exit();

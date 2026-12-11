@@ -3,13 +3,14 @@ use crate::{
     library_worker::{self, Worker},
     native_background, native_downloads, native_extension_popup, native_extensions, native_popup,
     native_security, native_shield, native_window,
+    tab_engine::TabEngine,
     ui::{self, Command, Panel, State, TabState, ToolbarState},
 };
 use base64::Engine as _;
 use rust_browser::{
     background::{Lifecycle, Phase, Protection},
     diagnostics::{self, Code as DiagnosticCode},
-    engine_api::{ContentEngine, LoadTarget, NavigationCommand},
+    engine_api::{ContentEngine, LoadTarget, NavigationCommand, PageArea},
     layout::{
         FULLSCREEN_NOTICE, Full, LIBRARY_MAX, LIBRARY_MIN, LIBRARY_WIDTH, Layout, fullscreen_host,
         fullscreen_notice_area, layout,
@@ -136,6 +137,30 @@ fn adopted_address(view_url: Option<&str>, leaving_for_home: &mut bool) -> Optio
         return None;
     }
     (url.len() <= 8192 && navigation::address(url).as_deref() == Ok(url)).then(|| url.to_owned())
+}
+
+/// Said when a feature only the system engine has is asked for without a tab
+/// drawn by it.
+const NO_SYSTEM_TAB: &str = "This needs a tab showing a website.";
+
+/// The address the page's engine reports for it.
+fn page_url(engine: &TabEngine) -> Option<String> {
+    engine.system().and_then(|engine| engine.view.url().ok())
+}
+
+/// What WebView2 reports about the page (fullscreen, media, capture); other
+/// engines report none of it.
+fn page_activity(engine: &TabEngine) -> Option<&crate::native_activity::Activity> {
+    engine.system().map(|engine| engine.activity.as_ref())
+}
+
+/// Wake a sleeping page. Only the system engine sleeps, so a page drawn by
+/// another engine is already awake.
+fn resume_page(engine: &TabEngine) -> windows::core::Result<()> {
+    match engine.system() {
+        Some(engine) => native_background::resume(&engine.view),
+        None => Ok(()),
+    }
 }
 
 fn content_target(url: &str) -> Result<LoadTarget, rust_browser::engine_api::InvalidLocation> {
@@ -479,7 +504,7 @@ fn http_status_message(code: u16) -> String {
 }
 
 struct Page {
-    engine: Engine,
+    engine: TabEngine,
     state: State,
     lifecycle: Lifecycle,
     opener: Option<TabId>,
@@ -833,6 +858,14 @@ impl Session {
     /// on every request. The built-in uBlock Origin does not count: WebView2
     /// reports the requests it stops (Manifest V2 `webRequest`) as ordinary
     /// cancelled loads, which pages also cause, so they cannot be told apart.
+    /// The selected tab's system engine, which also stands for the profile in
+    /// WebView2 calls about extensions and stored data.
+    fn active_system(&self) -> Option<&Engine> {
+        self.tabs
+            .active()
+            .and_then(|tab| tab.content.engine.system())
+    }
+
     fn counts_blocked(&self) -> bool {
         !self.private
             && self.settings.extensions.iter().any(|e| !e.built_in)
@@ -842,8 +875,9 @@ impl Session {
     /// Stop counting in every open page and remove the listener.
     fn stop_counting_everywhere(&self) {
         for tab in self.windows.iter().flat_map(|w| &w.tabs.items) {
-            let engine = &tab.content.engine;
-            let _ = native_shield::stop(&engine.view, &engine.blocked);
+            if let Some(engine) = tab.content.engine.system() {
+                let _ = native_shield::stop(&engine.view, &engine.blocked);
+            }
         }
     }
 
@@ -854,7 +888,9 @@ impl Session {
         }
         for window in &self.windows {
             for tab in &window.tabs.items {
-                let engine = &tab.content.engine;
+                let Some(engine) = tab.content.engine.system() else {
+                    continue;
+                };
                 let _ = native_shield::watch(
                     &engine.view,
                     engine.blocked.clone(),
@@ -901,9 +937,8 @@ impl Session {
             .iter()
             .map(|e| e.id.clone())
             .collect();
-        if let Some(tab) = self.tabs.active()
-            && let Err(message) =
-                native_extensions::list(&tab.content.engine.view, ids, self.proxy.clone())
+        if let Some(engine) = self.active_system()
+            && let Err(message) = native_extensions::list(&engine.view, ids, self.proxy.clone())
         {
             self.notice = message;
         }
@@ -913,14 +948,13 @@ impl Session {
     /// (its profile starts empty each time). Folders that no longer hold a
     /// valid extension are skipped.
     fn add_private_extensions(&mut self) {
-        let Some(tab) = self.tabs.active() else {
+        let Some(engine) = self.active_system() else {
             return;
         };
         for saved in &self.settings.extensions {
             let folder = std::path::Path::new(&saved.folder);
             if native_extensions::check_folder(folder).is_ok() {
-                let _ =
-                    native_extensions::add(&tab.content.engine.view, folder, self.proxy.clone());
+                let _ = native_extensions::add(&engine.view, folder, self.proxy.clone());
             }
         }
     }
@@ -995,10 +1029,10 @@ impl Session {
         if !missing {
             return;
         }
-        let Some(tab) = self.tabs.active() else {
+        let Some(engine) = self.active_system() else {
             return;
         };
-        match native_extensions::add(&tab.content.engine.view, &folder, self.proxy.clone()) {
+        match native_extensions::add(&engine.view, &folder, self.proxy.clone()) {
             Ok(()) => self.built_in_adding = true,
             Err(message) => self.built_in_error = Some(message),
         }
@@ -1115,8 +1149,8 @@ impl Session {
         match self.built_in_saved().map(|e| e.id.clone()) {
             // Removing it turns the switch off (see `extension_reply`).
             Some(id) => {
-                let tab = self.tabs.active().ok_or("No tab is open.")?;
-                native_extensions::remove(&tab.content.engine.view, id, self.proxy.clone())?;
+                let engine = self.active_system().ok_or(NO_SYSTEM_TAB)?;
+                native_extensions::remove(&engine.view, id, self.proxy.clone())?;
             }
             None => {
                 self.settings.built_in_blocker = false;
@@ -1167,12 +1201,9 @@ impl Session {
                 match native_extensions::check_folder(&folder) {
                     Ok(version) => {
                         self.pending_extension = Some((folder.clone(), version.0, version.1));
-                        if let Some(tab) = self.tabs.active()
-                            && let Err(message) = native_extensions::add(
-                                &tab.content.engine.view,
-                                &folder,
-                                self.proxy.clone(),
-                            )
+                        if let Some(engine) = self.active_system()
+                            && let Err(message) =
+                                native_extensions::add(&engine.view, &folder, self.proxy.clone())
                         {
                             self.notice = message;
                         }
@@ -1317,8 +1348,13 @@ impl Session {
         let forms = self.forms();
         let mut failed = false;
         for window in &self.windows {
-            for tab in &window.tabs.items {
-                failed |= native_security::apply_forms(&tab.content.engine.view, forms).is_err();
+            for engine in window
+                .tabs
+                .items
+                .iter()
+                .filter_map(|t| t.content.engine.system())
+            {
+                failed |= native_security::apply_forms(&engine.view, forms).is_err();
             }
         }
         if failed {
@@ -2133,9 +2169,9 @@ impl Session {
     /// Reset WebView2's legacy remembered permission states before any website
     /// loads. All new decisions are scoped in our library with SavesInProfile=false.
     fn reset_engine_permissions(&self) -> Result<(), Box<dyn std::error::Error>> {
-        if let Some(tab) = self.tabs.active() {
+        if let Some(engine) = self.active_system() {
             native_security::clear(
-                &tab.content.engine.view,
+                &engine.view,
                 &ClearRequest {
                     permissions: true,
                     confirmed: true,
@@ -2188,7 +2224,7 @@ impl Session {
             ..State::default()
         };
         Ok(Page {
-            engine,
+            engine: TabEngine::System(engine),
             state,
             lifecycle: Lifecycle::default(),
             opener: None,
@@ -2258,17 +2294,20 @@ impl Session {
         let Some(tab) = self.windows[self.current].tabs.active() else {
             return;
         };
+        let Some(engine) = tab.content.engine.system() else {
+            return;
+        };
         let tab_id = tab.id;
         let proxy = self.proxy.clone();
         // Two tabs can show the same address; the document's time origin tells
         // them apart. Without an answer the popup still opens.
-        let asked = tab.content.engine.view.evaluate_script_with_callback(
-            "performance.timeOrigin",
-            move |value| {
-                let origin = value.trim().parse::<f64>().ok();
-                let _ = proxy.send_event(Event::ExtensionPopupTarget(ticket, origin));
-            },
-        );
+        let asked =
+            engine
+                .view
+                .evaluate_script_with_callback("performance.timeOrigin", move |value| {
+                    let origin = value.trim().parse::<f64>().ok();
+                    let _ = proxy.send_event(Event::ExtensionPopupTarget(ticket, origin));
+                });
         if asked.is_err() {
             let _ = self
                 .proxy
@@ -2304,7 +2343,7 @@ impl Session {
             .items
             .iter()
             .find(|t| t.id == popup.tab)
-            .and_then(|t| t.content.engine.view.url().ok());
+            .and_then(|t| page_url(&t.content.engine));
         let Some(page) = page else {
             self.close_extension_popup(false);
             self.render();
@@ -2387,7 +2426,11 @@ impl Session {
                 let window = &mut self.windows[self.current];
                 let scale = window.window.scale_factor();
                 let room = window.window.inner_size().to_logical::<f64>(scale);
-                let page = window.tabs.active().map(|tab| &tab.content.engine.view);
+                let page = window
+                    .tabs
+                    .active()
+                    .and_then(|tab| tab.content.engine.system())
+                    .map(|engine| &engine.view);
                 let Some(popup) = &mut window.extension_popup else {
                     return;
                 };
@@ -2442,7 +2485,7 @@ impl Session {
                 .retired_popups
                 .push((Instant::now() + RETIRE_DELAY, view));
             if refocus && let Some(tab) = window.tabs.active() {
-                let _ = tab.content.engine.view.focus();
+                let _ = tab.content.engine.focus();
             }
         }
         Some(popup.extension)
@@ -2688,7 +2731,7 @@ impl Session {
                             .is_ok();
                     failed |= !loaded;
                     tab.content = Page {
-                        engine,
+                        engine: TabEngine::System(engine),
                         state: State {
                             url: tab.url.clone(),
                             loading: loaded,
@@ -2734,8 +2777,10 @@ impl Session {
         }
         let mut page = self.prepare_related(&request.url, Some(request.environment.clone()))?;
         page.opener = Some(request.source);
-        request.attach(&page.engine.view)?;
-        crate::native_activity::watch_resources(&page.engine.view, page.engine.activity.clone())?;
+        // A popup is always built by the system engine (`prepare_related`).
+        let engine = page.engine.system().ok_or(NO_SYSTEM_TAB)?;
+        request.attach(&engine.view)?;
+        crate::native_activity::watch_resources(&engine.view, engine.activity.clone())?;
         self.tabs.push(request.url.clone(), page)?;
         self.panel = None;
         self.activate()?;
@@ -2778,7 +2823,7 @@ impl Session {
         )
     }
 
-    fn resize(&self) -> wry::Result<()> {
+    fn resize(&self) -> Result<(), Box<dyn std::error::Error>> {
         let at = |(x, y, w, h): (f64, f64, f64, f64)| Rect {
             position: LogicalPosition::new(x, y).into(),
             size: LogicalSize::new(w.max(1.0), h.max(1.0)).into(),
@@ -2801,9 +2846,14 @@ impl Session {
         self.toolbar.set_visible(chrome_shown || notice.is_some())?;
         self.clip_toolbar(&plan);
         if let Some(tab) = self.tabs.active()
-            && let Some(page) = plan.page
+            && let Some((x, y, width, height)) = plan.page
         {
-            tab.content.engine.view.set_bounds(at(page))?;
+            tab.content.engine.set_area(PageArea {
+                x,
+                y,
+                width,
+                height,
+            })?;
         }
         let window = &self.windows[self.current];
         for (side, place) in [
@@ -2916,8 +2966,8 @@ impl Session {
             })
         });
         let mut siblings: Vec<&WebView> = Vec::new();
-        if let Some(tab) = window.tabs.active() {
-            siblings.push(&tab.content.engine.view);
+        if let Some(engine) = window.tabs.active().and_then(|t| t.content.engine.system()) {
+            siblings.push(&engine.view);
         }
         siblings.extend(window.library_view.iter().map(|side| &side.view));
         if engine::clip_view(
@@ -2959,7 +3009,7 @@ impl Session {
         let fullscreen = self
             .tabs
             .active()
-            .filter(|t| t.content.engine.activity.fullscreen.get())
+            .filter(|t| page_activity(&t.content.engine).is_some_and(|a| a.fullscreen.get()))
             .map(|t| t.id);
         if fullscreen != self.fullscreen {
             self.fullscreen = fullscreen;
@@ -2991,11 +3041,11 @@ impl Session {
             .filter(|&id| incoming.is_some() && Some(id) != incoming)
             .and_then(|id| window.tabs.items.iter().position(|t| t.id == id));
         if let (Some(old), Some(new)) = (handover, incoming.map(|_| active))
-            && engine::place_behind(
-                &window.tabs.items[new].content.engine.view,
-                &window.tabs.items[old].content.engine.view,
+            && let (Some(incoming), Some(outgoing)) = (
+                window.tabs.items[new].content.engine.system(),
+                window.tabs.items[old].content.engine.system(),
             )
-            .is_ok()
+            && engine::place_behind(&incoming.view, &outgoing.view).is_ok()
         {
             window.outgoing = Some((Instant::now() + HANDOVER, window.tabs.items[old].id));
         }
@@ -3009,7 +3059,7 @@ impl Session {
                     Phase::Sleeping | Phase::Pending | Phase::ResumeFailed
                 )
             {
-                let result = native_background::resume(&tab.content.engine.view);
+                let result = resume_page(&tab.content.engine);
                 tab.content.lifecycle.resumed(result.is_ok());
                 if result.is_err() {
                     window.notice="This tab could not resume. Use Wake tab to retry; the page was kept intact.".into();
@@ -3145,7 +3195,7 @@ impl Session {
         let Some(active) = self.tabs.active() else {
             return;
         };
-        let source = active.content.engine.view.url().unwrap_or_default();
+        let source = page_url(&active.content.engine).unwrap_or_default();
         let indicator_url = if active.url == navigation::HOME && source == "about:blank" {
             navigation::HOME
         } else {
@@ -3167,8 +3217,8 @@ impl Session {
             zoom_percent: active
                 .content
                 .engine
-                .zoom_factor()
-                .ok()
+                .system()
+                .and_then(|engine| engine.zoom_factor().ok())
                 .map(|zoom| (zoom * 100.0).round() as u32),
             page_tools: self.effective_panel().is_none() && navigation::allowed(&source),
             settings: &self.settings,
@@ -3219,7 +3269,11 @@ impl Session {
             // WebView2 offers to save and fill passwords itself.
             passwords: None,
             blocked: if self.counts_blocked() {
-                active.content.engine.blocked.count()
+                active
+                    .content
+                    .engine
+                    .system()
+                    .and_then(|engine| engine.blocked.count())
             } else {
                 None
             },
@@ -3250,7 +3304,9 @@ impl Session {
                 })
                 .collect(),
         };
-        active.content.engine.blocked.rendered();
+        if let Some(engine) = active.content.engine.system() {
+            engine.blocked.rendered();
+        }
         match serde_json::to_string(&state) {
             Ok(json) => {
                 let changed = *self.last_render.borrow() != json;
@@ -3332,7 +3388,10 @@ impl Session {
                 "Controlled tab-close activation failed: {error}; active lifecycle/native suspension: {:?}",
                 self.tabs.active().map(|tab| (
                     tab.content.lifecycle.phase,
-                    native_background::suspended(&tab.content.engine.view)
+                    tab.content
+                        .engine
+                        .system()
+                        .map(|engine| native_background::suspended(&engine.view))
                 ))
             );
         }
@@ -3367,17 +3426,19 @@ impl Session {
                     return Err("Find, zoom and print apply to the visible website page. Return to the page first (F7).".into());
                 }
                 let tab = self.tabs.active().ok_or("No website tab is selected.")?;
-                if !navigation::allowed(&tab.content.engine.view.url().unwrap_or_default()) {
+                let engine = tab.content.engine.system();
+                let url = page_url(&tab.content.engine).unwrap_or_default();
+                let Some(engine) = engine.filter(|_| navigation::allowed(&url)) else {
                     return Err("Find, zoom and print require a website page.".into());
-                }
+                };
                 match command {
-                    Command::FindInPage => tab.content.engine.find_in_page("", self.proxy.clone(), tab.id)
+                    Command::FindInPage => engine.find_in_page("", self.proxy.clone(), tab.id)
                         .map_err(|_| "Find in page could not open. Update WebView2 Runtime and try again.")?,
-                    Command::PrintPage => tab.content.engine.print_preview()
+                    Command::PrintPage => engine.print_preview()
                         .map_err(|_| "Print preview could not open. Update WebView2 Runtime and try again.")?,
-                    Command::ZoomIn => tab.content.engine.zoom_step(true)?,
-                    Command::ZoomOut => tab.content.engine.zoom_step(false)?,
-                    Command::ResetZoom => tab.content.engine.view.zoom(1.0)?,
+                    Command::ZoomIn => engine.zoom_step(true)?,
+                    Command::ZoomOut => engine.zoom_step(false)?,
+                    Command::ResetZoom => engine.view.zoom(1.0)?,
                     _ => unreachable!(),
                 }
             }
@@ -3538,7 +3599,7 @@ impl Session {
             }
             Command::WakeTab => {
                 if let Some(tab) = self.tabs.active_mut() {
-                    let result = native_background::resume(&tab.content.engine.view);
+                    let result = resume_page(&tab.content.engine);
                     tab.content.lifecycle.resumed(result.is_ok());
                     result?;
                 }
@@ -3552,7 +3613,7 @@ impl Session {
                             tab.content.lifecycle.phase,
                             Phase::Sleeping | Phase::Pending
                         ) {
-                            let result = native_background::resume(&tab.content.engine.view);
+                            let result = resume_page(&tab.content.engine);
                             tab.content.lifecycle.resumed(result.is_ok());
                             if result.is_err() {
                                 window.notice="A sleeping tab could not resume. Select it and use Wake tab to retry.".into();
@@ -3851,13 +3912,8 @@ impl Session {
                 {
                     return Err("That extension is not one you added.".into());
                 }
-                let tab = self.tabs.active().ok_or("No tab is open.")?;
-                native_extensions::set_enabled(
-                    &tab.content.engine.view,
-                    id,
-                    enabled,
-                    self.proxy.clone(),
-                )?;
+                let engine = self.active_system().ok_or(NO_SYSTEM_TAB)?;
+                native_extensions::set_enabled(&engine.view, id, enabled, self.proxy.clone())?;
             }
             Command::RemoveExtension(id) => {
                 if self.private
@@ -3866,8 +3922,8 @@ impl Session {
                 {
                     return Err("That extension is not one you added.".into());
                 }
-                let tab = self.tabs.active().ok_or("No tab is open.")?;
-                native_extensions::remove(&tab.content.engine.view, id, self.proxy.clone())?;
+                let engine = self.active_system().ok_or(NO_SYSTEM_TAB)?;
+                native_extensions::remove(&engine.view, id, self.proxy.clone())?;
             }
             Command::ImportBookmarks => {
                 if self.private {
@@ -3946,7 +4002,7 @@ impl Session {
                     let current = self
                         .tabs
                         .active()
-                        .and_then(|tab| tab.content.engine.view.url().ok())
+                        .and_then(|tab| page_url(&tab.content.engine))
                         .and_then(|url| security::origin(&url));
                     if current.as_deref() != Some(prompt.origin.as_str()) {
                         self.permissions.borrow_mut().resolve(id, Decision::Deny)?;
@@ -4180,7 +4236,7 @@ impl Session {
                 self.panel = None;
                 self.permissions.borrow_mut().cancel_all();
                 if let Some(tab) = self.tabs.active_mut() {
-                    let result = native_background::resume(&tab.content.engine.view);
+                    let result = resume_page(&tab.content.engine);
                     tab.content.lifecycle.resumed(result.is_ok());
                     result?;
                     tab.url = navigation::HOME.into();
@@ -4360,7 +4416,7 @@ impl Session {
                 tab.content.state.message = format!("Error: {error}");
             }
         }
-        let view_url = tab.content.engine.view.url().ok();
+        let view_url = page_url(&tab.content.engine);
         if let Some(url) = adopted_address(view_url.as_deref(), &mut tab.content.leaving_for_home) {
             tab.url = url.clone();
             tab.content.state.url = url;
@@ -4369,7 +4425,7 @@ impl Session {
         if completed
             && returned_to_new_tab(
                 &tab.url,
-                tab.content.engine.view.url().ok().as_deref(),
+                page_url(&tab.content.engine).as_deref(),
                 tab.content.state.forward,
             )
         {
@@ -4510,10 +4566,9 @@ impl Session {
             permissions: self.permissions.borrow().prompt().is_some(),
             capture: self.permissions.borrow().protected(id)
                 || tab.is_some_and(|t| {
-                    t.content.engine.activity.protected.get()
-                        || !t.content.engine.activity.observable.get()
-                        || t.content.engine.activity.fullscreen.get()
-                        || t.content.opener.is_some()
+                    page_activity(&t.content.engine).is_some_and(|a| {
+                        a.protected.get() || !a.observable.get() || a.fullscreen.get()
+                    }) || t.content.opener.is_some()
                 })
                 || self.tabs.items.iter().any(|t| t.content.opener == Some(id)),
             audio,
@@ -4536,7 +4591,7 @@ impl Session {
                         tab.content.lifecycle.phase,
                         Phase::Sleeping | Phase::Pending | Phase::ResumeFailed
                     ) {
-                        let success = native_background::resume(&tab.content.engine.view).is_ok();
+                        let success = resume_page(&tab.content.engine).is_ok();
                         tab.content.lifecycle.resumed(success);
                         if !success {
                             window.notice="A tab did not resume after an event-loop pause. Select it and use Wake tab; the page was preserved.".into();
@@ -4570,13 +4625,17 @@ impl Session {
             let Some(tab) = self.tabs.items.iter().find(|tab| tab.id == id) else {
                 continue;
             };
+            // Only the system engine sleeps; a page drawn by another engine stays awake.
+            let Some(engine) = tab.content.engine.system() else {
+                continue;
+            };
             let protection = self.suspension_protection(id, false);
             if protection.protected() || !self.settings.automatic_suspension {
                 if matches!(
                     tab.content.lifecycle.phase,
                     Phase::Sleeping | Phase::Pending
                 ) {
-                    let success = native_background::resume(&tab.content.engine.view).is_ok();
+                    let success = native_background::resume(&engine.view).is_ok();
                     if let Some(tab) = self.tabs.get_mut(id) {
                         tab.content.lifecycle.resumed(success);
                         tab.content.lifecycle.defer(now);
@@ -4586,7 +4645,7 @@ impl Session {
                 continue;
             }
             if tab.content.lifecycle.pending_expired(now) {
-                let resumed = native_background::resume(&tab.content.engine.view).is_ok();
+                let resumed = native_background::resume(&engine.view).is_ok();
                 if let Some(tab) = self.tabs.get_mut(id) {
                     if resumed {
                         tab.content.lifecycle.unsupported();
@@ -4601,7 +4660,7 @@ impl Session {
             if tab.content.lifecycle.phase != Phase::Awake {
                 continue;
             }
-            let audio = match native_background::playing_audio(&tab.content.engine.view) {
+            let audio = match native_background::playing_audio(&engine.view) {
                 Ok(value) => value,
                 Err(_) => {
                     if let Some(tab) = self.tabs.get_mut(id) {
@@ -4629,13 +4688,10 @@ impl Session {
                 if handing_over {
                     let _ = tab.content.engine.set_visible(false);
                 }
-                if native_background::suspend(
-                    &tab.content.engine.view,
-                    self.proxy.clone(),
-                    id,
-                    ticket,
-                )
-                .is_err()
+                let Some(engine) = tab.content.engine.system() else {
+                    continue;
+                };
+                if native_background::suspend(&engine.view, self.proxy.clone(), id, ticket).is_err()
                 {
                     tab.content.lifecycle.unsupported();
                 }
@@ -4653,7 +4709,7 @@ impl Session {
                 || tab.content.lifecycle.phase != Phase::Pending
             {
                 if success {
-                    let resumed = native_background::resume(&tab.content.engine.view).is_ok();
+                    let resumed = resume_page(&tab.content.engine).is_ok();
                     tab.content.lifecycle.resumed(resumed);
                     tab.content.lifecycle.defer(self.started.elapsed());
                 }
@@ -4769,14 +4825,15 @@ impl Session {
         let Some(tab) = self.windows[self.current].tabs.active() else {
             return;
         };
-        if tab.content.state.loading
-            || tab.content.engine.view.url().ok().as_deref() != Some("about:blank")
-        {
+        let Some(engine) = tab.content.engine.system() else {
+            return;
+        };
+        if tab.content.state.loading || engine.view.url().ok().as_deref() != Some("about:blank") {
             return;
         }
         clear.started_native = true;
         if native_security::clear(
-            &tab.content.engine.view,
+            &engine.view,
             &clear.request,
             false,
             clear.ticket,

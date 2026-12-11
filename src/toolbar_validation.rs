@@ -174,7 +174,7 @@ impl Probe {
                     .tabs
                     .items
                     .iter()
-                    .map(|t| identity(&t.content.engine.view))
+                    .map(|t| identity(&t.content.engine.web().view))
                     .collect();
                 self.toolbar = identity(&s.toolbar);
                 s.toolbar_failed(
@@ -207,6 +207,7 @@ impl Probe {
                         .ok_or("No content")?
                         .content
                         .engine
+                        .web()
                         .view
                         .webview()
                         .Settings()
@@ -237,7 +238,7 @@ impl Probe {
                 }
                 let toolbar = browser_process(&s.toolbar)?;
                 let content =
-                    browser_process(&s.tabs.active().ok_or("No tab")?.content.engine.view)?;
+                    browser_process(&s.tabs.active().ok_or("No tab")?.content.engine.web().view)?;
                 if toolbar == content {
                     return Err("Toolbar and content share a browser process".into());
                 }
@@ -335,7 +336,7 @@ impl Probe {
                     .tabs
                     .items
                     .iter()
-                    .map(|t| identity(&t.content.engine.view))
+                    .map(|t| identity(&t.content.engine.web().view))
                     .collect();
                 if tabs != self.tabs || views != self.content_views {
                     return Err("Toolbar recovery replaced or lost content tabs".into());
