@@ -1,0 +1,115 @@
+mode: AppContainer
+inside the page process: user32 error 1114, gdi32 error 8, file open to all packages error 0, private file error 5, Segoe UI font file error 0
+page process's own memory: 0.6 MiB before its font library, 20.7 MiB with it
+start to first picture in the window: 57.6 ms the first time
+  10 more times: median 46.3, worst 57.5 ms
+the screen shows exactly the page's picture, 900x700 pixels: true
+
+1200x820, 1 shared buffer(s)
+    input reaches page       median   0.013   p95   0.015   worst   0.018 ms
+    draw                     median   0.834   p95   1.090   worst   1.349 ms
+    frame reaches browser    median   0.013   p95   0.015   worst   0.021 ms
+    copy                     median   0.139   p95   0.143   worst   0.182 ms
+    paint                    median   0.356   p95   0.785   worst   1.575 ms
+    wheel to window, total   median   1.413   p95   1.860   worst   2.863 ms
+    scrolling by itself: 912 frames/s copied, 912 painted, 0 mixed pictures
+    memory MiB: shared 3.8; browser own 11.8 (before any page 1.9), working set 26.8 (before 13.6); page own 20.8, working set 29.3
+
+1200x820, 2 shared buffer(s)
+    input reaches page       median   0.013   p95   0.016   worst   0.049 ms
+    draw                     median   0.855   p95   1.126   worst   1.494 ms
+    frame reaches browser    median   0.013   p95   0.016   worst   0.155 ms
+    copy                     median   0.140   p95   0.161   worst   0.338 ms
+    paint                    median   0.368   p95   0.884   worst   1.681 ms
+    wheel to window, total   median   1.451   p95   1.963   worst   2.985 ms
+    scrolling by itself: 1059 frames/s copied, 965 painted, 0 mixed pictures
+    memory MiB: shared 7.5; browser own 12.2 (before any page 1.9), working set 30.6 (before 13.6); page own 20.6, working set 33.0
+
+1920x940, 1 shared buffer(s)
+    input reaches page       median   0.013   p95   0.017   worst   0.064 ms
+    draw                     median   1.581   p95   2.066   worst   2.277 ms
+    frame reaches browser    median   0.015   p95   0.019   worst   0.062 ms
+    copy                     median   0.265   p95   0.311   worst   0.415 ms
+    paint                    median   0.572   p95   1.174   worst   2.580 ms
+    wheel to window, total   median   2.523   p95   3.236   worst   4.495 ms
+    scrolling by itself: 527 frames/s copied, 527 painted, 0 mixed pictures
+    memory MiB: shared 6.9; browser own 15.4 (before any page 1.9), working set 33.1 (before 13.6); page own 21.0, working set 32.6
+
+1920x940, 2 shared buffer(s)
+    input reaches page       median   0.013   p95   0.017   worst   0.056 ms
+    draw                     median   1.525   p95   1.977   worst   2.468 ms
+    frame reaches browser    median   0.014   p95   0.017   worst   0.024 ms
+    copy                     median   0.262   p95   0.301   worst   0.703 ms
+    paint                    median   0.565   p95   1.170   worst   1.738 ms
+    wheel to window, total   median   2.468   p95   3.258   worst   3.833 ms
+    scrolling by itself: 541 frames/s copied, 538 painted, 0 mixed pictures
+    memory MiB: shared 13.8; browser own 15.4 (before any page 1.9), working set 40.0 (before 13.6); page own 20.8, working set 39.4
+
+3840x2160, 1 shared buffer(s)
+    input reaches page       median   0.014   p95   0.017   worst   0.219 ms
+    draw                     median   8.300   p95   9.157   worst  10.383 ms
+    frame reaches browser    median   0.018   p95   0.021   worst   0.027 ms
+    copy                     median   1.474   p95   1.698   worst   1.913 ms
+    paint                    median   0.949   p95   1.273   worst   1.690 ms
+    wheel to window, total   median  10.840   p95  11.749   worst  13.247 ms
+    scrolling by itself: 98 frames/s copied, 98 painted, 0 mixed pictures
+    memory MiB: shared 31.6; browser own 40.2 (before any page 1.9), working set 82.7 (before 13.6); page own 21.1, working set 57.5
+
+3840x2160, 2 shared buffer(s)
+    input reaches page       median   0.016   p95   0.018   worst   0.023 ms
+    draw                     median   8.021   p95   9.195   worst  11.080 ms
+    frame reaches browser    median   0.019   p95   0.022   worst   0.025 ms
+    copy                     median   1.436   p95   1.629   worst   2.374 ms
+    paint                    median   0.953   p95   1.107   worst   1.662 ms
+    wheel to window, total   median  10.486   p95  11.798   worst  13.590 ms
+    scrolling by itself: 94 frames/s copied, 93 painted, 0 mixed pictures
+    memory MiB: shared 63.3; browser own 40.3 (before any page 1.9), working set 114.3 (before 13.6); page own 21.3, working set 89.3
+
+1200x820 for comparison
+  the same drawing in an ordinary process: median 0.707 ms
+  BitBlt of the whole picture off screen: median 0.071 ms
+1920x940 for comparison
+  the same drawing in an ordinary process: median 1.330 ms
+  BitBlt of the whole picture off screen: median 0.181 ms
+3840x2160 for comparison
+  the same drawing in an ordinary process: median 7.230 ms
+  BitBlt of the whole picture off screen: median 2.073 ms
+
+tearing, 5 s of scrolling each
+  control: page standing still: 0 pictures painted, 1369 looks at the screen, 1 different frames seen, 0 looks mixed
+  as fast as possible: 5386 pictures painted, 1135 looks at the screen, 1133 different frames seen, 19 looks mixed
+  paced by the display: 780 pictures painted, 1375 looks at the screen, 691 different frames seen, 0 looks mixed
+  paced, looking right after a screen update: 792 pictures painted, 694 looks at the screen, 655 different frames seen, 0 looks mixed
+
+resize
+  window thread at rest: longest wait 0.4 ms
+  one resize until the new size is painted: median 7.1, worst 8.3 ms; window thread longest wait 1.3 ms
+  200 quick resizes in 389 ms: last size painted 3.2 ms later, 200 sizes sent to the page, shared memory peak 21.1 MiB, 1.7 MiB after, window thread longest wait 2.2 ms, Running
+  near 4K:
+  one resize until the new size is painted: median 38.6, worst 42.1 ms; window thread longest wait 3.0 ms
+
+faults at 1200x820 (hang limit 5 s)
+  hang while drawing                         noticed  6089.9 ms, process gone +2.4 ms, picture kept: true, window longest wait 0.7 ms, new page 43 ms, Hung
+  crash while drawing                        noticed     3.9 ms, process gone +0.0 ms, picture kept: true, window longest wait 0.3 ms, new page 45 ms, Crashed(3221225477)
+  crash after sending a frame                noticed     3.7 ms, process gone +0.0 ms, picture kept: true, window longest wait 0.4 ms, new page 43 ms, Crashed(3221225477)
+  bad data: wrong magic number               noticed     1.0 ms, process gone +2.3 ms, picture kept: true, window longest wait 0.5 ms, new page 42 ms, Rejected("not our message format")
+  bad data: wrong version                    noticed     1.0 ms, process gone +2.5 ms, picture kept: true, window longest wait 0.3 ms, new page 44 ms, Rejected("not our message format")
+  bad data: wrong process number             noticed     1.0 ms, process gone +2.5 ms, picture kept: true, window longest wait 0.5 ms, new page 41 ms, Rejected("wrong process number")
+  bad data: skipped message number           noticed     1.2 ms, process gone +2.6 ms, picture kept: true, window longest wait 0.6 ms, new page 47 ms, Rejected("wrong message number")
+  bad data: unknown message kind             noticed     1.1 ms, process gone +2.5 ms, picture kept: true, window longest wait 0.3 ms, new page 46 ms, Rejected("unknown message kind")
+  bad data: buffer number 2                  noticed     1.3 ms, process gone +2.6 ms, picture kept: true, window longest wait 0.7 ms, new page 42 ms, Rejected("no such buffer")
+  bad data: same buffer sent twice           noticed     1.4 ms, process gone +2.5 ms, picture kept: true, window longest wait 0.3 ms, new page 45 ms, Rejected("wrong message number")
+  bad data: a size never issued              noticed     1.1 ms, process gone +2.4 ms, picture kept: true, window longest wait 0.6 ms, new page 44 ms, Rejected("a size that was never issued")
+  bad data: an input that was never sent     noticed     1.0 ms, process gone +3.1 ms, picture kept: true, window longest wait 0.3 ms, new page 45 ms, Rejected("an input that was never sent")
+  bad data: a reply nobody asked for         noticed     1.1 ms, process gone +2.7 ms, picture kept: true, window longest wait 0.3 ms, new page 45 ms, Rejected("reply to a question never asked")
+  bad data: random bytes                     noticed     1.0 ms, process gone +2.3 ms, picture kept: true, window longest wait 0.3 ms, new page 45 ms, Rejected("not our message format")
+  bad data: half a message, then exit        noticed     1.5 ms, process gone +2.1 ms, picture kept: true, window longest wait 0.8 ms, new page 44 ms, Rejected("message cut off after 31 bytes")
+  keeps writing after handing over: 3298 frames, 993 mixed pictures, browser strip untouched: true, window longest wait 2.3 ms, Running
+
+memory a hostile page process can take (it stops at 1024 MiB), limit 256 MiB
+  Process(268435456), ordinary memory: Some(224) MiB, Running
+  Process(268435456), its own shared memory: Some(1024) MiB, Running
+  Job(268435456), ordinary memory: Some(224) MiB, Running
+  Job(268435456), its own shared memory: Some(1024) MiB, Running
+
+done
