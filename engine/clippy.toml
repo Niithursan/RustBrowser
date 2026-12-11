@@ -1,0 +1,11 @@
+# Page data must stay shareable between threads (styles and layout may later use
+# several cores), so single-thread-only types are refused in the engine.
+disallowed-types = [
+    { path = "std::rc::Rc", reason = "page data must be shareable between threads" },
+    { path = "std::rc::Weak", reason = "page data must be shareable between threads" },
+    { path = "std::cell::Cell", reason = "page data must be shareable between threads" },
+    { path = "std::cell::RefCell", reason = "page data must be shareable between threads" },
+]
+disallowed-macros = [
+    { path = "std::thread_local", reason = "nothing in the engine may depend on the thread it runs on" },
+]

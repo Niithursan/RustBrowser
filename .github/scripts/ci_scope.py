@@ -8,9 +8,15 @@ audit is skipped only for a pull request that changes nothing Cargo resolves or
 audits. Anything else, and any doubt (an unknown event, a missing or all-zero base
 commit, an empty or failed diff, an unreadable manifest), runs everything.
 
-    ci_scope.py scope    # reads EVENT, BASE, HEAD; writes full=true|false to GITHUB_OUTPUT
+    ci_scope.py scope    # reads EVENT, BASE, HEAD; writes full= and engine=true|false to GITHUB_OUTPUT
     ci_scope.py deps     # reads EVENT, BASE, HEAD; writes deps=true|false to GITHUB_OUTPUT
     ci_scope.py result SCOPE_RESULT FULL WINDOWS_RESULT RELEASE_RESULT [LINUX_RESULT [ARCH_RESULT]]
+    ci_scope.py engine-result ENGINE ENGINE_LINUX_RESULT ENGINE_WINDOWS_RESULT
+
+The engine jobs run when a change touches the own engine's package or anything
+that builds it (the workspace manifest and lock file, the toolchain, Cargo
+configuration, this script or the CI workflow), and on every run that is not
+diffed.
 
 Standard library only. Unit tests: validation/test_ci_scope.py.
 """
@@ -39,6 +45,10 @@ _ENGINE_PATH_DEPENDENCY = re.compile(r"""path\s*=\s*["'](?:\./)?engine/?["']""")
 # Files that change which crates Cargo resolves or how they are audited.
 DEPENDENCY_FILES = frozenset({"Cargo.toml", "Cargo.lock"})
 DEPENDENCY_PREFIXES = (".cargo/", "rust-toolchain")
+ENGINE_SETUP = frozenset(
+    {"Cargo.toml", "Cargo.lock", "rust-toolchain.toml", ".github/workflows/ci.yml",
+     ".github/scripts/ci_scope.py"}
+)
 AUDIT_SETUP = frozenset({".github/workflows/security.yml", ".github/scripts/ci_scope.py"})
 
 
@@ -121,6 +131,36 @@ def full_run_needed(event, base, head, diff=changed_paths, manifest=manifest_at)
         return True
 
 
+def touches_engine(paths):
+    """True when a change could alter what the engine jobs build or test."""
+    if not paths:
+        return True
+    for path in paths:
+        if not path or "\\" in path:
+            return True
+        if path.startswith((ENGINE_DIR, ".cargo/")) or path in ENGINE_SETUP:
+            return True
+    return False
+
+
+def engine_run_needed(event, base, head, diff=changed_paths):
+    if event not in DIFFED_EVENTS or not (_usable_commit(base) and _usable_commit(head)):
+        return True
+    try:
+        return touches_engine(diff(base, head))
+    except Exception:  # noqa: BLE001 - any failure to classify runs the engine jobs
+        return True
+
+
+def engine_verdict(needed, linux_result, windows_result):
+    """Success only if the engine jobs ran and passed when needed, and were skipped
+    otherwise."""
+    if needed not in ("true", "false"):
+        return False
+    expected = "success" if needed == "true" else "skipped"
+    return linux_result == expected and windows_result == expected
+
+
 def audit_needed(event, base, head, diff=changed_paths):
     """Pull requests that change no dependency skip the audit; every other run audits,
     because new advisories appear without any change here."""
@@ -145,24 +185,33 @@ def verdict(scope_result, full, windows_result, release_result, *other_results):
 
 
 def main(argv):
-    decisions = {"scope": ("full", full_run_needed), "deps": ("deps", audit_needed)}
+    decisions = {
+        "scope": (("full", full_run_needed), ("engine", engine_run_needed)),
+        "deps": (("deps", audit_needed),),
+    }
     if len(argv) == 2 and argv[1] in decisions:
-        name, decide = decisions[argv[1]]
-        try:
-            needed = decide(
-                os.environ.get("EVENT", ""),
-                os.environ.get("BASE", ""),
-                os.environ.get("HEAD", ""),
-            )
-        except Exception:  # noqa: BLE001
-            needed = True
-        line = f"{name}={'true' if needed else 'false'}"
-        print(line)
+        lines = []
+        for name, decide in decisions[argv[1]]:
+            try:
+                needed = decide(
+                    os.environ.get("EVENT", ""),
+                    os.environ.get("BASE", ""),
+                    os.environ.get("HEAD", ""),
+                )
+            except Exception:  # noqa: BLE001
+                needed = True
+            lines.append(f"{name}={'true' if needed else 'false'}")
+        print("\n".join(lines))
         output = os.environ.get("GITHUB_OUTPUT")
         if output:
             with open(output, "a", encoding="utf-8") as handle:
-                handle.write(line + "\n")
+                handle.write("".join(line + "\n" for line in lines))
         return 0
+    if len(argv) == 5 and argv[1] == "engine-result":
+        ok = engine_verdict(*argv[2:])
+        print(f"engine={argv[2]} linux={argv[3]} windows={argv[4]}: "
+              f"{'success' if ok else 'failure'}")
+        return 0 if ok else 1
     if len(argv) in (6, 7, 8) and argv[1] == "result":
         ok = verdict(*argv[2:])
         names = ("linux", "arch")

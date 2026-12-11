@@ -26,6 +26,7 @@ jobs:
     timeout-minutes: 5
     outputs:
       full: ${{ steps.scope.outputs.full }}
+      engine: ${{ steps.scope.outputs.engine }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -332,9 +333,57 @@ jobs:
   # Single stable check name for branch protection if it is enabled later. It
   # succeeds only if the scope check passed and every job it required passed; a
   # documentation-only change reports success with both Windows jobs skipped.
+  # The own engine's package (engine/), on its own: it needs no WebKitGTK or
+  # WebView2. Its picture tests compare exact pixels, the same on both systems.
+  engine-linux:
+    name: Engine (Linux)
+    needs: scope
+    if: needs.scope.outputs.engine == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Rust tools
+        run: rustup toolchain install 1.99.1 --profile minimal --component rustfmt --component clippy
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: cargo fmt -p own-engine -- --check
+      - run: cargo clippy -p own-engine --locked --all-targets -- -D warnings
+      - run: cargo test -p own-engine --locked
+      - if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: engine-picture-failures-linux
+          path: target/picture-failures/
+          if-no-files-found: ignore
+
+  engine-windows:
+    name: Engine (Windows)
+    needs: scope
+    if: needs.scope.outputs.engine == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Rust tools
+        run: rustup toolchain install 1.99.1 --profile minimal --component rustfmt --component clippy
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: cargo fmt -p own-engine -- --check
+      - run: cargo clippy -p own-engine --locked --all-targets -- -D warnings
+      - run: cargo test -p own-engine --locked
+      - if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: engine-picture-failures-windows
+          path: target/picture-failures/
+          if-no-files-found: ignore
+
   result:
     name: CI result
-    needs: [scope, windows, release, linux, arch]
+    needs: [scope, windows, release, linux, arch, engine-linux, engine-windows]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -351,3 +400,9 @@ jobs:
           LINUX: ${{ needs.linux.result }}
           ARCH: ${{ needs.arch.result }}
         run: python3 .github/scripts/ci_scope.py result "$SCOPE" "$FULL" "$WINDOWS" "$RELEASE" "$LINUX" "$ARCH"
+      - name: Require the engine jobs when the engine changed
+        env:
+          ENGINE: ${{ needs.scope.outputs.engine }}
+          ENGINE_LINUX: ${{ needs.engine-linux.result }}
+          ENGINE_WINDOWS: ${{ needs.engine-windows.result }}
+        run: python3 .github/scripts/ci_scope.py engine-result "$ENGINE" "$ENGINE_LINUX" "$ENGINE_WINDOWS"
