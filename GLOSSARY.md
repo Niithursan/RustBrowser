@@ -1,6 +1,6 @@
 # Rust Browser
 
-A desktop web browser. This glossary names the parts of the browser's own interface (the chrome) and how people choose its look.
+A desktop web browser. This glossary names the parts of the browser's own interface (the chrome), how people choose its look, and what it keeps for them.
 
 ## Appearance
 
@@ -15,3 +15,9 @@ _Avoid_: OLED, AMOLED, Midnight, true black
 **Signal**:
 The one colour a theme reserves for what needs attention: focus, the selected tab, a bookmarked star.
 _Avoid_: Accent, highlight, brand colour
+
+## Passwords
+
+**Login**:
+A site, a username and a password the browser keeps for a profile and fills in when asked. The interface calls the list of them "Passwords"; each row is one login.
+_Avoid_: Credential, account, saved password (for the whole row)
