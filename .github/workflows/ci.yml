@@ -17,8 +17,9 @@ concurrency:
 env:
   CARGO_TERM_COLOR: never
 jobs:
-  # Cheap Linux check that decides whether the Windows jobs are needed. Only a
-  # change made entirely of unpackaged Markdown skips them; see .github/scripts/ci_scope.py.
+  # Cheap Linux check that decides whether the platform jobs are needed. Only a
+  # change made entirely of unpackaged Markdown, or of the own engine's package
+  # while the browser does not use it, skips them; see .github/scripts/ci_scope.py.
   scope:
     name: Change scope
     runs-on: ubuntu-latest

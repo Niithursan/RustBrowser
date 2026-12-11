@@ -1092,7 +1092,8 @@ See [VALIDATION.md](VALIDATION.md) for checks actually performed and known gaps.
 GitHub Actions runs formatting, Clippy with warnings treated as errors, all regular
 and native WebView2 tests, and a parallel optimized Windows build on pull requests and
 `main` (open a draft pull request to get CI for a feature branch). Dependency security
-runs `cargo audit --deny warnings` on main, pull requests and weekly. Caching and
+runs `cargo audit --deny warnings` on main, daily, and on pull requests that change
+dependencies. Caching and
 measured timings: [CI.md](https://github.com/Niithursan/RustBrowser/blob/main/CI.md). Dependabot proposes Cargo and Actions updates.
 
 Development uses feature branches and pull requests into `main`, with Conventional

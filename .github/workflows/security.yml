@@ -3,8 +3,10 @@ on:
   push:
     branches: [main]
   pull_request:
+  # Daily: new advisories appear without any change here, and pull requests that
+  # change no dependency skip the audit (see .github/scripts/ci_scope.py deps).
   schedule:
-    - cron: '31 12 * * 1'
+    - cron: '31 12 * * *'
   workflow_dispatch:
 permissions:
   contents: read
@@ -23,20 +25,33 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: rustup toolchain install 1.99.1 --profile minimal
+          fetch-depth: 0 # the merge base of the whole pull request
+      # `audit` is a required check, so the job always runs and passes without
+      # auditing when a pull request changes nothing Cargo resolves or audits.
+      - id: deps
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: python3 .github/scripts/ci_scope.py deps
+      - if: steps.deps.outputs.deps == 'true'
+        run: rustup toolchain install 1.99.1 --profile minimal
       # Cache only the cargo-audit binary built from crates.io source on this
       # runner; the advisory database is always fetched fresh by `cargo audit`.
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - if: steps.deps.outputs.deps == 'true'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         id: audit-tool
         with:
           path: ~/.cargo/bin/cargo-audit
           key: cargo-audit-${{ env.CARGO_AUDIT_VERSION }}-${{ runner.os }}-${{ runner.arch }}-rust-1.99.1
-      - if: steps.audit-tool.outputs.cache-hit != 'true'
+      - if: steps.deps.outputs.deps == 'true' && steps.audit-tool.outputs.cache-hit != 'true'
         run: cargo install cargo-audit --locked --version "$CARGO_AUDIT_VERSION"
       - name: Verify cargo-audit version
+        if: steps.deps.outputs.deps == 'true'
         run: |
           # Prints e.g. "cargo-audit-audit 0.22.2" when run as a cargo subcommand.
           actual="$(cargo audit --version)"
           echo "$actual"
           test "${actual##* }" = "$CARGO_AUDIT_VERSION"
-      - run: cargo audit --deny warnings
+      - if: steps.deps.outputs.deps == 'true'
+        run: cargo audit --deny warnings
