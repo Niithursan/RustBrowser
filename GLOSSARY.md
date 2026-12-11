@@ -36,6 +36,10 @@ _Avoid_: Main engine, Edge, the engine (alone)
 The separate, locked-down program in which the own engine runs. Each one serves a single site in a single tab.
 _Avoid_: Renderer, content process, worker, sandbox (for the program)
 
+**Test page**:
+A page this project writes and ships with the browser for the own engine to open before it opens real sites. Tests written by others, such as web-platform-tests, are public tests, not test pages.
+_Avoid_: Demo page, sample page, fixture
+
 **On par**:
 The state in which the own engine may become the default, with the system engine still available for sites people choose. The sites on the owner's list work, speed and memory match the system engine on them, it runs in a sandbox, the browser's own features work with it, and the owner approves after a trial.
 _Avoid_: Parity, finished, compatible
