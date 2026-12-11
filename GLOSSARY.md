@@ -33,5 +33,5 @@ The web engine the browser gets from outside this project to show websites: WebV
 _Avoid_: Main engine, Edge, the engine (alone)
 
 **On par**:
-The state in which the own engine may replace the system engine: the sites on the owner's list work for daily use, it is at least as fast and uses no more memory on them, it runs in a sandbox, the browser's own features work with it, and the owner approves.
+The state in which the own engine may become the default, with the system engine still available for sites people choose. The sites on the owner's list work, speed and memory match the system engine on them, it runs in a sandbox, the browser's own features work with it, and the owner approves after a trial.
 _Avoid_: Parity, finished, compatible
