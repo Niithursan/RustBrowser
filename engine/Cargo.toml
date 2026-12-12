@@ -11,7 +11,7 @@ skrifa = "0.50"
 
 [dev-dependencies]
 png = "0.18"
-sha2 = "0.10"
+sha2 = "0.11"
 
 [lints.rust]
 unsafe_code = "forbid"
