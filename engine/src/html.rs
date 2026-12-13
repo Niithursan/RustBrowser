@@ -252,6 +252,31 @@ mod tests {
     }
 
     #[test]
+    fn a_large_select_with_selectedcontent_reads_in_linear_time() {
+        // Closing each option once searched its whole select, which made
+        // this page take minutes; now each option costs the same.
+        let page = "<select><button><selectedcontent></selectedcontent></button>".to_owned()
+            + &"<option>x".repeat(20_000)
+            + "<option selected>chosen</select>";
+        let started = std::time::Instant::now();
+        let parsed = read(page.as_bytes());
+        assert!(started.elapsed() < std::time::Duration::from_secs(5));
+        let document = &parsed.document;
+        let content = document
+            .in_order()
+            .into_iter()
+            .find(|&(id, _)| document.element_name(id) == Some("selectedcontent"))
+            .map(|(id, _)| id)
+            .unwrap();
+        let copied: Vec<_> = document
+            .nodes
+            .children(content)
+            .filter_map(|id| document.text(id))
+            .collect();
+        assert_eq!(copied, ["chosen"]);
+    }
+
+    #[test]
     fn broken_input_never_panics() {
         for page in [
             "<",
