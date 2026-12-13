@@ -473,9 +473,8 @@ impl TreeBuilder {
         if name == "selectedcontent" {
             self.has_selected_content = true;
             state.content.get_or_insert(id);
-        } else if selected {
-            state.selected = Some(id);
-        } else if state.selected.is_none() && !disabled {
+        } else if selected || (state.selected.is_none() && !disabled) {
+            // A later `selected` option wins; otherwise the first enabled one.
             state.selected = Some(id);
         }
     }
