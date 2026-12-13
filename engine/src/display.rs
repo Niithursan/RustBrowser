@@ -348,6 +348,11 @@ fn borders(steps: &mut Vec<Step>, outer: Edges, border: &[Border; 4], scale: f32
                 fill(steps, band(side, gap_in, inner, ends), color);
             }
             BorderStyle::Double => fill(steps, band(side, outer, inner, ends), color),
+            // Too thin to split in halves: one line in the plain colour, as
+            // Chromium draws it.
+            BorderStyle::Groove | BorderStyle::Ridge if width < 2.0 => {
+                fill(steps, band(side, outer, inner, ends), color);
+            }
             BorderStyle::Groove | BorderStyle::Ridge => {
                 // The outer half sunk and the inner raised, or the other way
                 // round.
@@ -625,6 +630,28 @@ mod tests {
             panic!("{first:?}")
         };
         assert!(points.iter().any(|&(x, _)| x == 10.0));
+    }
+
+    #[test]
+    fn a_groove_too_thin_to_split_is_drawn_in_its_own_colour() {
+        let colors = |width: f32| {
+            let mut steps = Vec::new();
+            let groove = Border {
+                width,
+                style: BorderStyle::Groove,
+                color: RED,
+            };
+            borders(&mut steps, outer(), &[groove; 4], 1.0);
+            steps
+                .iter()
+                .filter_map(|s| match s {
+                    Step::Rect { color, .. } | Step::Polygon { color, .. } => Some(*color),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        assert!(colors(1.0).iter().all(|&c| c == RED));
+        assert!(colors(2.0).iter().any(|&c| c != RED));
     }
 
     #[test]
