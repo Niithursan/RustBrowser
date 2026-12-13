@@ -8,9 +8,10 @@
 //! element, and the selected option's contents are copied into a
 //! `<selectedcontent>`).
 //!
-//! Limits: elements nest at most [`MAX_DEPTH`] levels (deeper elements are
-//! kept, but nested no deeper), and at [`MAX_NODES`] nodes reading stops and
-//! the page keeps what it has.
+//! Limits: elements nest at most [`MAX_DEPTH`] levels below the document
+//! (deeper elements are kept, but follow the deepest instead of going inside
+//! it, and text is at most one level further), and at [`MAX_NODES`] nodes
+//! reading stops and the page keeps what it has.
 
 use crate::dom::{
     Attribute, AttributeNamespace, Document, Element, Namespace, NodeData, NodeId, NodeTable,
@@ -225,6 +226,7 @@ impl TreeBuilder {
         }
         // Whatever is still open is closed, as when parsing stops.
         while self.pop().is_some() {}
+        self.keep_within_depth();
         Parsed {
             document: Document {
                 nodes: self.nodes,
@@ -472,7 +474,7 @@ impl TreeBuilder {
     }
 
     /// Creates an element for the tag, inserts it and puts it on the stack of
-    /// open elements, unless the stack is at the depth limit.
+    /// open elements.
     fn insert_html_element(&mut self, tag: &Tag) -> Option<NodeId> {
         let id = self.element_from_tag(tag, Namespace::Html)?;
         let place = self.insertion_place(None);
@@ -498,9 +500,85 @@ impl TreeBuilder {
         Some(id)
     }
 
+    /// Every element opened goes on the stack, past the depth limit too, so
+    /// that the insertion mode always matches it. [`Self::trim_to_depth`]
+    /// keeps the stack short and [`Self::keep_within_depth`] the tree.
     fn push(&mut self, id: NodeId) {
-        if self.open.len() < self.limits.depth {
-            self.open.push(id);
+        self.open.push(id);
+    }
+
+    /// Before a start tag, closes the elements opened past the depth limit,
+    /// as their end tags would, and chooses the insertion mode again from what
+    /// stays open. The stack then holds at most the limit plus what one token
+    /// opens, which bounds the work of every scope check. Not while raw text
+    /// or table text is being read: those modes are not chosen from the stack.
+    fn trim_to_depth(&mut self) {
+        if self.open.len() <= self.limits.depth
+            || matches!(self.mode, Mode::Text | Mode::InTableText)
+        {
+            return;
+        }
+        while self.open.len() > self.limits.depth {
+            let Some(id) = self.pop() else {
+                break;
+            };
+            if self.is_html(id, "template") {
+                self.template_modes.pop();
+            }
+            if self.is_html_in(
+                id,
+                &[
+                    "applet", "caption", "marquee", "object", "td", "template", "th",
+                ],
+            ) {
+                self.clear_formatting_to_marker();
+            }
+        }
+        self.reset_insertion_mode();
+    }
+
+    /// Once the page is read, no element may be more than [`Limits::depth`]
+    /// levels below the document. The stack alone cannot promise that: an
+    /// element removed from the middle of it (`</form>`) or moved by the
+    /// adoption agency leaves its contents deeper than their place on the
+    /// stack. So an element at the limit keeps the text and comments before
+    /// its first element child, and that child and everything after it move
+    /// out to follow it, in order; each node moves at most once.
+    fn keep_within_depth(&mut self) {
+        let depth = self.limits.depth;
+        let mut pending = vec![(self.root, 0)];
+        while let Some((id, level)) = pending.pop() {
+            if level >= depth {
+                if self.element(id).is_none() {
+                    continue;
+                }
+                let Some(node) = self.nodes.get(id) else {
+                    continue;
+                };
+                let (Some(parent), after) = (node.parent, node.next_sibling) else {
+                    continue;
+                };
+                let first = self
+                    .nodes
+                    .children(id)
+                    .find(|&child| self.element(child).is_some());
+                let moved: Vec<NodeId> = match first {
+                    Some(first) => self
+                        .nodes
+                        .children(id)
+                        .skip_while(|&child| child != first)
+                        .collect(),
+                    None => Vec::new(),
+                };
+                for &child in &moved {
+                    self.nodes.detach(child);
+                    self.nodes.insert(parent, child, after);
+                }
+                pending.extend(moved.into_iter().rev().map(|child| (child, level)));
+                continue;
+            }
+            let children: Vec<NodeId> = self.nodes.children(id).collect();
+            pending.extend(children.into_iter().rev().map(|child| (child, level + 1)));
         }
     }
 
@@ -580,8 +658,7 @@ impl TreeBuilder {
     }
 
     /// Pops up to and including the last open HTML element named one of
-    /// `names`. Past the depth limit an element may never have been pushed;
-    /// then nothing is popped.
+    /// `names`; if none is open, nothing is popped.
     fn pop_until_html(&mut self, names: &[&str]) {
         if !self.open.iter().any(|&id| self.is_html_in(id, names)) {
             return;
@@ -999,6 +1076,7 @@ impl TreeBuilder {
             }
             Token::StartTag(tag) => {
                 self.ignore_line_feed = false;
+                self.trim_to_depth();
                 self.dispatch(Tok::Start(tag));
             }
             Token::EndTag(tag) => {

@@ -16,14 +16,19 @@ pub use tree_builder::Parsed;
 /// Reads a page from its bytes, which are taken as UTF-8 (anything that is
 /// not becomes U+FFFD).
 pub fn read(bytes: &[u8]) -> Parsed {
-    let text = tokenizer::preprocess(&String::from_utf8_lossy(bytes));
-    tree_builder::parse(&text)
+    tree_builder::parse(&decode(bytes))
 }
 
 #[cfg(test)]
 pub(crate) fn read_with(bytes: &[u8], limits: tree_builder::Limits) -> Parsed {
-    let text = tokenizer::preprocess(&String::from_utf8_lossy(bytes));
-    tree_builder::parse_with(&text, limits)
+    tree_builder::parse_with(&decode(bytes), limits)
+}
+
+/// The standard's UTF-8 decode: a leading byte order mark is dropped, invalid
+/// bytes become U+FFFD, and line ends become LF.
+fn decode(bytes: &[u8]) -> String {
+    let bytes = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes);
+    tokenizer::preprocess(&String::from_utf8_lossy(bytes))
 }
 
 #[cfg(test)]
@@ -117,42 +122,95 @@ mod tests {
         assert_eq!(texts, ["if (a < b) x();", "p{}", "Unseen"]);
     }
 
+    /// The deepest element and the deepest node of any kind, in levels below
+    /// the document.
+    fn depths(document: &Document) -> (usize, usize) {
+        document
+            .in_order()
+            .into_iter()
+            .fold((0, 0), |(element, any), (id, depth)| {
+                let element = match document.element(id) {
+                    Some(_) => element.max(depth),
+                    None => element,
+                };
+                (element, any.max(depth))
+            })
+    }
+
+    fn texts(document: &Document) -> Vec<&str> {
+        document
+            .in_order()
+            .into_iter()
+            .filter_map(|(id, _)| document.text(id))
+            .collect()
+    }
+
+    #[test]
+    fn a_byte_order_mark_is_dropped() {
+        let parsed = read(b"\xEF\xBB\xBF<!DOCTYPE html><p>x");
+        assert_eq!(quirks(&parsed.document), Some(QuirksMode::NoQuirks));
+        assert_eq!(texts(&parsed.document), ["x"]);
+        // Only the first one: a second is text.
+        let parsed = read(b"\xEF\xBB\xBF\xEF\xBB\xBFx");
+        assert_eq!(texts(&parsed.document), ["\u{FEFF}x"]);
+    }
+
     #[test]
     fn nesting_stops_at_the_limit_but_keeps_content() {
         let page = "<div>".repeat(tree_builder::MAX_DEPTH + 100) + "deep</div>after";
         let document = read(page.as_bytes()).document;
-        let deepest = document.in_order().into_iter().map(|(_, d)| d).max();
-        // The document is level 0, `html` level 1; the stack holds 512
-        // elements, and anything opened past them is their child.
-        assert_eq!(deepest, Some(tree_builder::MAX_DEPTH + 1));
-        let texts: Vec<_> = document
-            .in_order()
-            .into_iter()
-            .filter_map(|(id, _)| document.text(id))
-            .collect();
-        assert_eq!(texts, ["deep", "after"]);
+        // The document is level 0 and `html` level 1: elements reach 512
+        // levels, and their text one more.
+        assert_eq!(
+            depths(&document),
+            (tree_builder::MAX_DEPTH, tree_builder::MAX_DEPTH + 1)
+        );
+        assert_eq!(texts(&document), ["deep", "after"]);
         assert_eq!(document.nodes.verify(), Ok(()));
     }
 
     #[test]
-    fn deep_formatting_and_tables_past_the_limit_stay_bounded() {
+    fn deep_formatting_tables_and_templates_stop_at_the_limit() {
         for unit in [
             "<b>",
             "<table><tr><td>",
             "<a>x",
             "<svg><g>",
+            "<math><mi>",
             "<p><b><i>",
             "<select><option>",
+            "<template>",
+            "<table><caption>",
+            "<ul><li>",
+            "<b id=1><i id=2>x",
         ] {
             let page = unit.repeat(3_000) + "end";
             let parsed = read(page.as_bytes());
-            let depth = parsed.document.in_order().into_iter().map(|(_, d)| d).max();
-            assert!(
-                depth <= Some(tree_builder::MAX_DEPTH + 2),
-                "{unit}: {depth:?}"
-            );
+            let (element, any) = depths(&parsed.document);
+            assert!(element <= tree_builder::MAX_DEPTH, "{unit}: {element}");
+            assert!(any <= tree_builder::MAX_DEPTH + 1, "{unit}: {any}");
             assert_eq!(parsed.document.nodes.verify(), Ok(()), "{unit}");
         }
+    }
+
+    #[test]
+    fn elements_past_the_limit_keep_the_insertion_mode_in_step() {
+        let deep = "<div>".repeat(tree_builder::MAX_DEPTH);
+        // A table past the limit is closed before its rows: they are read as
+        // in a body (ignored), and its text stays in the page.
+        let page = format!("{deep}<table><tr><td>cell</td></tr></table>after");
+        let parsed = read(page.as_bytes());
+        assert_eq!(texts(&parsed.document), ["cellafter"]);
+        // A script past the limit still reads its contents as raw text.
+        let page = format!("{deep}<script>if (a<b) x();</script>after");
+        let parsed = read(page.as_bytes());
+        assert_eq!(texts(&parsed.document), ["if (a<b) x();", "after"]);
+        // A template past the limit leaves no template mode behind.
+        let page = format!("{deep}<template><tr></template><table><tr><td>in</td></tr></table>");
+        let parsed = read(page.as_bytes());
+        assert_eq!(parsed.document.nodes.verify(), Ok(()));
+        assert!(texts(&parsed.document).contains(&"in"));
+        assert!(depths(&parsed.document).0 <= tree_builder::MAX_DEPTH);
     }
 
     #[test]
@@ -173,8 +231,8 @@ mod tests {
 
     #[test]
     fn a_generated_page_of_two_million_nodes_stops_loading() {
-        // 700,000 paragraphs make 1.4 million nodes plus their text: over the
-        // limit.
+        // A million paragraphs, each with its text, make two million nodes
+        // and one more: over the limit.
         let page = "<p>x".repeat(1_000_001);
         let parsed = read(page.as_bytes());
         assert!(parsed.too_large);

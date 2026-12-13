@@ -204,6 +204,32 @@ fn wpt_tree_construction_tests_pass() {
     );
 }
 
+/// Every tree test read with a small depth limit, so that tables, templates,
+/// foreign content, formatting and broken markup all meet it: the tree stays
+/// sound, no element goes deeper than the limit and no text more than one\n/// level further.
+#[test]
+fn every_tree_test_stays_within_a_small_depth_limit() {
+    let cases = cases();
+    for depth in 3..=8 {
+        let limits = super::Limits {
+            depth,
+            nodes: super::MAX_NODES,
+        };
+        for case in &cases {
+            let parsed = super::super::read_with(case.data.as_bytes(), limits);
+            let document = &parsed.document;
+            assert_eq!(document.nodes.verify(), Ok(()), "{depth}: {}", case.data);
+            for (id, level) in document.in_order() {
+                let limit = match document.element(id) {
+                    Some(_) => depth,
+                    None => depth + 1,
+                };
+                assert!(level <= limit, "{depth}: level {level}: {}", case.data);
+            }
+        }
+    }
+}
+
 #[test]
 fn every_prefix_of_every_tree_test_builds_a_sound_tree() {
     for case in cases() {
