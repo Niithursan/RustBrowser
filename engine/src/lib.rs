@@ -2,10 +2,12 @@
 //! CPU. It knows nothing about the browser, its windows, processes or WebView2,
 //! opens no files, and is called from one thread at a time.
 //!
-//! This is milestone 1's first slice: a small subset of HTML, every element's
-//! default style, block layout with lines of text, and letters filled by our own
-//! code. Calls that have nothing to do yet return nothing.
+//! So far: HTML read into a node tree by the standard's rules, a CSS reader
+//! (not yet used for styles), every element's default style, block layout
+//! with lines of text, and letters filled by our own code. Calls that have
+//! nothing to do yet return nothing.
 
+mod css;
 mod display;
 mod dom;
 mod font;
