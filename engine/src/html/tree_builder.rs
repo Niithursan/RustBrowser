@@ -18,6 +18,8 @@ use crate::dom::{
     QuirksMode,
 };
 
+use std::collections::HashMap;
+
 use super::tokenizer::{Doctype, Start, Tag, Token, Tokenizer};
 
 pub const MAX_DEPTH: usize = 512;
@@ -182,7 +184,19 @@ struct TreeBuilder {
     table_text: String,
     table_text_has_other: bool,
     has_selected_content: bool,
+    /// Each `<select>`'s selected option and `<selectedcontent>`, kept up to
+    /// date as options are made, so closing an option never searches its
+    /// select.
+    selects: HashMap<NodeId, SelectState>,
     tokenizer_state: Option<Start>,
+}
+
+#[derive(Debug, Default)]
+struct SelectState {
+    /// The first `<selectedcontent>` made inside the select.
+    content: Option<NodeId>,
+    /// The last option with `selected`, or else the first not disabled.
+    selected: Option<NodeId>,
 }
 
 impl TreeBuilder {
@@ -210,6 +224,7 @@ impl TreeBuilder {
             table_text: String::new(),
             table_text_has_other: false,
             has_selected_content: false,
+            selects: HashMap::new(),
             tokenizer_state: None,
         }
     }
@@ -408,15 +423,56 @@ impl TreeBuilder {
         } else {
             None
         };
-        if namespace == Namespace::Html && name == "selectedcontent" {
-            self.has_selected_content = true;
-        }
-        self.add_node(NodeData::Element(Element {
+        let id = self.add_node(NodeData::Element(Element {
             name: name.to_owned(),
             namespace,
             attributes,
             template_contents,
-        }))
+        }))?;
+        if namespace == Namespace::Html {
+            self.note_select_parts(id, name);
+        }
+        Some(id)
+    }
+
+    /// Keeps [`SelectState`] up to date for a new `select`, `option` or
+    /// `selectedcontent`, which belong to the innermost open select.
+    fn note_select_parts(&mut self, id: NodeId, name: &str) {
+        if name == "select" {
+            self.selects.insert(id, SelectState::default());
+            return;
+        }
+        if name != "option" && name != "selectedcontent" {
+            return;
+        }
+        let Some(select) = self
+            .open
+            .iter()
+            .rev()
+            .copied()
+            .find(|&open| self.is_html(open, "select"))
+        else {
+            return;
+        };
+        let (selected, disabled) = self
+            .element(id)
+            .map(|e| {
+                (
+                    e.attribute("selected").is_some(),
+                    e.attribute("disabled").is_some(),
+                )
+            })
+            .unwrap_or_default();
+        let Some(state) = self.selects.get_mut(&select) else {
+            return;
+        };
+        if name == "selectedcontent" {
+            self.has_selected_content = true;
+            state.content.get_or_insert(id);
+        } else if selected || (state.selected.is_none() && !disabled) {
+            // A later `selected` option wins; otherwise the first enabled one.
+            state.selected = Some(id);
+        }
     }
 
     /// The standard's "appropriate place for inserting a node": a parent, and
@@ -999,44 +1055,13 @@ impl TreeBuilder {
             }
             select = self.nodes.get(id).and_then(|n| n.parent);
         }
-        let Some(select) = select else {
+        let Some(state) = select.and_then(|select| self.selects.get(&select)) else {
             return;
         };
-        let mut options = Vec::new();
-        let mut selected_content = None;
-        let mut walk: Vec<NodeId> = self.nodes.children(select).collect();
-        walk.reverse();
-        while let Some(id) = walk.pop() {
-            if self.is_html(id, "select") {
-                continue;
-            }
-            if self.is_html(id, "option") {
-                options.push(id);
-            } else if selected_content.is_none() && self.is_html(id, "selectedcontent") {
-                selected_content = Some(id);
-            }
-            let children: Vec<_> = self.nodes.children(id).collect();
-            walk.extend(children.into_iter().rev());
-        }
-        let Some(target) = selected_content else {
+        let Some(target) = state.content else {
             return;
         };
-        let has_selected = |id: &NodeId| {
-            self.element(*id)
-                .is_some_and(|e| e.attribute("selected").is_some())
-        };
-        let selected = options
-            .iter()
-            .rev()
-            .find(|id| has_selected(id))
-            .or_else(|| {
-                options.iter().find(|id| {
-                    self.element(**id)
-                        .is_some_and(|e| e.attribute("disabled").is_none())
-                })
-            })
-            .copied();
-        if selected != Some(option) {
+        if state.selected != Some(option) {
             return;
         }
         let old: Vec<_> = self.nodes.children(target).collect();

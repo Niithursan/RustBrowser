@@ -222,6 +222,9 @@ fn every_prefix_of_every_test_input_tokenizes() {
     ];
     for entry in std::fs::read_dir(folder).expect("the html5lib tokenizer tests") {
         let path = entry.expect("a readable entry").path();
+        if path.extension().is_none_or(|e| e != "test") {
+            continue;
+        }
         let text = std::fs::read_to_string(&path).expect("a readable test file");
         let file: Value = serde_json::from_str(&text).expect("a test file is JSON");
         let tests = file
