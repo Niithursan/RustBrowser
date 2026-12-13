@@ -5,9 +5,6 @@
 //! stops and the page keeps what it has.
 
 mod entities;
-// Parse errors with their positions, and the starting states pages never
-// need, are checked by the html5lib tests; pages do not report errors.
-#[cfg_attr(not(test), allow(dead_code))]
 pub mod tokenizer;
 pub mod tree_builder;
 
@@ -240,7 +237,7 @@ mod tests {
     }
 
     #[test]
-    fn removed_nodes_keep_their_number() {
+    fn moved_nodes_keep_their_number() {
         // The adoption agency moves nodes; a moved node is never freed.
         let parsed = read(b"<a><p>one</a>two");
         let document = &parsed.document;
@@ -248,6 +245,38 @@ mod tests {
         for id in ids {
             assert!(document.nodes.get(id).is_some());
         }
+        assert_eq!(document.nodes.verify(), Ok(()));
+    }
+
+    #[test]
+    fn a_node_removed_from_the_tree_keeps_its_number() {
+        // A frameset after the body has started removes the body from the
+        // tree; it stays in the table, found by its number, until the page
+        // is dropped.
+        let parsed = read(b"<p class=kept><frameset>");
+        let document = &parsed.document;
+        let in_tree: Vec<NodeId> = document.in_order().into_iter().map(|(id, _)| id).collect();
+        let removed: Vec<NodeId> = document
+            .nodes
+            .ids()
+            .filter(|id| !in_tree.contains(id))
+            .collect();
+        let body = removed
+            .iter()
+            .copied()
+            .find(|&id| document.element(id).is_some_and(|e| e.name == "body"));
+        let Some(body) = body else {
+            panic!("the body was not removed: {:?}", names(document));
+        };
+        let node = document.nodes.get(body);
+        assert!(node.is_some_and(|n| n.parent.is_none()));
+        // Its contents stay with it.
+        let kept = document
+            .nodes
+            .children(body)
+            .find_map(|id| document.element(id))
+            .map(|e| (e.name.as_str(), e.attributes.len()));
+        assert_eq!(kept, Some(("p", 1)));
         assert_eq!(document.nodes.verify(), Ok(()));
     }
 
