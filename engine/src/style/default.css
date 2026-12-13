@@ -1,0 +1,148 @@
+/* The browser's default styles: the HTML standard's rendering section
+   (https://html.spec.whatwg.org/multipage/rendering.html), for the
+   properties the engine supports so far. Rules for properties that come
+   later (padding, borders, font weight and style, white space, tables and
+   list markers) are added with them. `display: list-item` reads as `block`
+   until lists come. */
+
+/* Hidden elements */
+area, base, basefont, datalist, head, link, meta, noembed,
+noframes, param, rp, script, style, template, title {
+  display: none;
+}
+[hidden]:not([hidden=until-found i]):not(embed) {
+  display: none;
+}
+input[type=hidden i] {
+  display: none !important;
+}
+
+/* The page */
+html, body {
+  display: block;
+}
+body {
+  margin: 8px;
+}
+
+/* Flow content */
+address, blockquote, center, dialog, div, figure, figcaption, footer, form,
+header, hr, legend, listing, main, p, plaintext, pre, search, xmp {
+  display: block;
+}
+blockquote, figure, listing, p, plaintext, pre, xmp {
+  margin-top: 1em;
+  margin-bottom: 1em;
+}
+blockquote, figure {
+  margin-left: 40px;
+  margin-right: 40px;
+}
+listing, plaintext, pre, xmp {
+  font-family: monospace;
+}
+hr {
+  margin: 0.5em auto;
+}
+fieldset {
+  display: block;
+  margin-left: 2px;
+  margin-right: 2px;
+}
+details, summary {
+  display: block;
+}
+
+/* Phrasing content */
+code, kbd, samp, tt {
+  font-family: monospace;
+}
+big {
+  font-size: larger;
+}
+small, sub, sup {
+  font-size: smaller;
+}
+:link {
+  color: #0000EE;
+}
+
+/* Sections and headings */
+article, aside, h1, h2, h3, h4, h5, h6, hgroup, nav, section {
+  display: block;
+}
+h1 {
+  margin-top: 0.67em;
+  margin-bottom: 0.67em;
+  font-size: 2em;
+}
+h2 {
+  margin-top: 0.83em;
+  margin-bottom: 0.83em;
+  font-size: 1.5em;
+}
+h3 {
+  margin-top: 1em;
+  margin-bottom: 1em;
+  font-size: 1.17em;
+}
+h4 {
+  margin-top: 1.33em;
+  margin-bottom: 1.33em;
+  font-size: 1em;
+}
+h5 {
+  margin-top: 1.67em;
+  margin-bottom: 1.67em;
+  font-size: 0.83em;
+}
+h6 {
+  margin-top: 2.33em;
+  margin-bottom: 2.33em;
+  font-size: 0.67em;
+}
+
+/* Lists */
+dir, dd, dl, dt, li, menu, ol, ul {
+  display: block;
+}
+dir, dl, menu, ol, ul {
+  margin-top: 1em;
+  margin-bottom: 1em;
+}
+dir dir,
+dir dl,
+dir menu,
+dir ol,
+dir ul,
+dl dir,
+dl dl,
+dl menu,
+dl ol,
+dl ul,
+menu dir,
+menu dl,
+menu menu,
+menu ol,
+menu ul,
+ol dir,
+ol dl,
+ol menu,
+ol ol,
+ol ul,
+ul dir,
+ul dl,
+ul menu,
+ul ol,
+ul ul {
+  margin-top: 0;
+  margin-bottom: 0;
+}
+dd {
+  margin-left: 40px;
+}
+
+/* Replaced and embedded content that is not drawn yet */
+audio:not([controls]) {
+  display: none;
+}

@@ -9,10 +9,6 @@ use skrifa::{
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Family {
     Serif,
-    #[expect(
-        dead_code,
-        reason = "no default style uses sans-serif; style sheets will"
-    )]
     Sans,
     Mono,
 }
@@ -67,4 +63,30 @@ pub fn advance(face: &FontRef<'_>, glyph: GlyphId, size: f32) -> f32 {
     face.glyph_metrics(Size::new(size), LocationRef::default())
         .advance_width(glyph)
         .unwrap_or(0.0)
+}
+
+/// The x-height of `family` at `size` CSS pixels, or half the size when the
+/// font does not say (as the CSS standard allows).
+pub fn x_height(fonts: &Fonts, family: Family, size: f32) -> f32 {
+    fonts
+        .face(family)
+        .and_then(|face| {
+            face.metrics(Size::new(size), LocationRef::default())
+                .x_height
+        })
+        .filter(|h| h.is_finite() && *h > 0.0)
+        .unwrap_or(size / 2.0)
+}
+
+/// The width of `0` in `family` at `size` CSS pixels, for `ch`, or half the
+/// size without the font.
+pub fn zero_width(fonts: &Fonts, family: Family, size: f32) -> f32 {
+    fonts
+        .face(family)
+        .and_then(|face| {
+            let zero = face.charmap().map('0')?;
+            Some(advance(&face, zero, size))
+        })
+        .filter(|w| w.is_finite() && *w > 0.0)
+        .unwrap_or(size / 2.0)
 }

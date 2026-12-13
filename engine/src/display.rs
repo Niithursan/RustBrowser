@@ -1,6 +1,7 @@
 //! The drawing list: simple steps in page positions, in screen pixels, that the
 //! rasteriser turns into pixels. The scroll position is kept apart from it.
 
+use crate::css::selector::PseudoElement;
 use crate::dom::NodeId;
 use crate::font::Family;
 use crate::layout::LayoutTree;
@@ -16,10 +17,12 @@ pub enum Step {
     /// `baseline`.
     #[expect(
         dead_code,
-        reason = "node and range are room for the lookup and selection; the tracer does not read them"
+        reason = "node, pseudo and range are room for the lookup and selection; the tracer does not read them"
     )]
     Glyphs {
         node: NodeId,
+        /// Set for text a pseudo-element generates; `range` is then in it.
+        pseudo: Option<PseudoElement>,
         /// The bytes of the node's text these letters show.
         range: Range<usize>,
         family: Family,
@@ -51,6 +54,7 @@ pub fn build(tree: &LayoutTree, scale: f32) -> DrawingList {
             for piece in &line.pieces {
                 steps.push(Step::Glyphs {
                     node: piece.node,
+                    pseudo: piece.pseudo,
                     range: piece.range.clone(),
                     family: piece.family,
                     size: piece.size * scale,

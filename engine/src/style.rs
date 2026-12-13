@@ -1,67 +1,160 @@
-//! Computed styles. For the tracer every element gets the HTML standard's default
-//! for its name; style sheets come later.
+//! Computed styles: the cascade of the browser's default style sheet, the
+//! page's style sheets and `style` attributes, with inheritance.
 //!
 //! Styles live in their own table, written only here: equal styles are stored
-//! once, and each node points at one by number.
+//! once, and each node points at one by number. Matching reads only the
+//! structure, the style sheets and the parent's computed style, in document
+//! order.
 
-use crate::dom::{Document, Namespace, NodeData, NodeId};
-use crate::font::Family;
+mod matching;
+pub mod sheets;
+pub mod values;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Display {
-    Block,
-    Inline,
-    None,
+pub use values::{Color, Display};
+
+use crate::css::color as css_color;
+use crate::css::selector::PseudoElement;
+use crate::dom::{Document, Namespace, NodeData, NodeId, QuirksMode};
+use crate::font::{self, Family, Fonts};
+use matching::{Context, Positions};
+use sheets::{Block, RuleSet};
+use std::collections::{BTreeSet, HashMap};
+use std::hash::{Hash, Hasher};
+use std::sync::OnceLock;
+use values::{Content, Declared, FontSize, Length, LengthOrAuto, Property};
+
+/// A margin as computed: percentages wait for layout to know the width.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Margin {
+    Px(f32),
+    Percent(f32),
+    Auto,
 }
 
-/// An sRGB colour with alpha, 0 to 255 each.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct Color {
-    pub r: u8,
-    pub g: u8,
-    pub b: u8,
-    pub a: u8,
-}
+impl Margin {
+    /// The margin in CSS pixels for a containing block `width` wide. `auto`
+    /// is 0 until boxes have widths of their own.
+    pub fn resolve(self, width: f32) -> f32 {
+        match self {
+            Margin::Px(px) => px,
+            Margin::Percent(p) => width * p / 100.0,
+            Margin::Auto => 0.0,
+        }
+    }
 
-impl Color {
-    pub const BLACK: Color = Color {
-        r: 0,
-        g: 0,
-        b: 0,
-        a: 255,
-    };
-    pub const WHITE: Color = Color {
-        r: 255,
-        g: 255,
-        b: 255,
-        a: 255,
-    };
+    fn bits(self) -> (u8, u32) {
+        match self {
+            Margin::Px(px) => (0, px.to_bits()),
+            Margin::Percent(p) => (1, p.to_bits()),
+            Margin::Auto => (2, 0),
+        }
+    }
 }
 
 /// Lengths are in CSS pixels.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 pub struct ComputedStyle {
     pub display: Display,
     pub family: Family,
+    /// The family came from the generic `monospace` alone, whose `medium` is
+    /// 13px in browsers.
+    pub monospace_only: bool,
     pub font_size: f32,
+    /// While the size comes from a keyword such as `medium` (or from `em` of
+    /// one), the keyword's factor: the size then follows the family's
+    /// `medium`, as in browsers.
+    pub keyword_size: Option<f32>,
     pub color: Color,
-    pub margin_top: f32,
-    pub margin_bottom: f32,
-    pub margin_left: f32,
-    pub margin_right: f32,
+    pub margin_top: Margin,
+    pub margin_right: Margin,
+    pub margin_bottom: Margin,
+    pub margin_left: Margin,
+    pub content: Content,
 }
 
+impl PartialEq for ComputedStyle {
+    fn eq(&self, other: &Self) -> bool {
+        self.key() == other.key() && self.content == other.content
+    }
+}
+
+impl Eq for ComputedStyle {}
+
+impl Hash for ComputedStyle {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.key().hash(state);
+        self.content.hash(state);
+    }
+}
+
+type Key = (
+    Display,
+    Family,
+    bool,
+    u32,
+    Option<u32>,
+    Color,
+    [(u8, u32); 4],
+);
+
 impl ComputedStyle {
-    const INITIAL: ComputedStyle = ComputedStyle {
-        display: Display::Inline,
-        family: Family::Serif,
-        font_size: 16.0,
-        color: Color::BLACK,
-        margin_top: 0.0,
-        margin_bottom: 0.0,
-        margin_left: 0.0,
-        margin_right: 0.0,
-    };
+    pub const INITIAL_FONT_SIZE: f32 = 16.0;
+
+    fn initial() -> ComputedStyle {
+        ComputedStyle {
+            display: Display::Inline,
+            family: Family::Serif,
+            monospace_only: false,
+            font_size: Self::INITIAL_FONT_SIZE,
+            keyword_size: Some(1.0),
+            color: Color::BLACK,
+            margin_top: Margin::Px(0.0),
+            margin_right: Margin::Px(0.0),
+            margin_bottom: Margin::Px(0.0),
+            margin_left: Margin::Px(0.0),
+            content: Content::Normal,
+        }
+    }
+
+    /// Everything but `content`, with lengths by their bits: computed values
+    /// are never NaN.
+    fn key(&self) -> Key {
+        (
+            self.display,
+            self.family,
+            self.monospace_only,
+            self.font_size.to_bits(),
+            self.keyword_size.map(f32::to_bits),
+            self.color,
+            [
+                self.margin_top.bits(),
+                self.margin_right.bits(),
+                self.margin_bottom.bits(),
+                self.margin_left.bits(),
+            ],
+        )
+    }
+
+    /// A text node's style: what it inherits from `parent`, the rest initial.
+    fn inherited_from(parent: &ComputedStyle) -> ComputedStyle {
+        ComputedStyle {
+            family: parent.family,
+            monospace_only: parent.monospace_only,
+            font_size: parent.font_size,
+            keyword_size: parent.keyword_size,
+            color: parent.color,
+            ..ComputedStyle::initial()
+        }
+    }
+
+    /// The text `::before` or `::after` generates, if any.
+    pub fn generated_text(&self) -> Option<&str> {
+        match (&self.content, self.display) {
+            (_, Display::None) => None,
+            (Content::Text(text), _) => Some(text),
+            _ => None,
+        }
+    }
 }
 
 /// Index into [`Styles::shared`].
@@ -71,13 +164,22 @@ pub struct StyleId(u32);
 #[derive(Debug, Default)]
 pub struct Styles {
     shared: Vec<ComputedStyle>,
+    interned: HashMap<ComputedStyle, StyleId>,
     /// By node slot; `None` for a node without a style (the document, a stale slot).
     by_node: Vec<Option<StyleId>>,
+    /// The `::before` and `::after` of elements that generate them.
+    pseudo: HashMap<(NodeId, PseudoElement), StyleId>,
 }
 
 impl Styles {
     pub fn of(&self, node: NodeId) -> Option<&ComputedStyle> {
         let id = (*self.by_node.get(node.index())?)?;
+        self.shared.get(id.0 as usize)
+    }
+
+    /// The style of an element's `::before` or `::after`, if it generates one.
+    pub fn of_pseudo(&self, node: NodeId, pseudo: PseudoElement) -> Option<&ComputedStyle> {
+        let id = self.pseudo.get(&(node, pseudo))?;
         self.shared.get(id.0 as usize)
     }
 
@@ -87,46 +189,135 @@ impl Styles {
     }
 
     fn intern(&mut self, style: ComputedStyle) -> Option<StyleId> {
-        if let Some(at) = self.shared.iter().position(|s| *s == style) {
-            return Some(StyleId(at as u32));
+        if let Some(&id) = self.interned.get(&style) {
+            return Some(id);
         }
         let id = StyleId(u32::try_from(self.shared.len()).ok()?);
-        self.shared.push(style);
+        self.shared.push(style.clone());
+        self.interned.insert(style, id);
         Some(id)
     }
 }
 
+/// What a page had that the engine ignored, for developers: each kind once,
+/// sorted, at most [`Ignored::LIMIT`] of them.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Ignored {
+    kinds: BTreeSet<String>,
+    more: bool,
+}
+
+impl Ignored {
+    pub const LIMIT: usize = 200;
+
+    pub fn note(&mut self, kind: String) {
+        if self.kinds.len() < Self::LIMIT {
+            self.kinds.insert(kind);
+        } else if !self.kinds.contains(&kind) {
+            self.more = true;
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.kinds.is_empty() && !self.more
+    }
+
+    /// The kinds, with a last line when some were left off.
+    pub fn list(&self) -> Vec<String> {
+        let mut list: Vec<String> = self.kinds.iter().cloned().collect();
+        if self.more {
+            list.push("(more not listed)".to_owned());
+        }
+        list
+    }
+}
+
+/// The browser's default rules, read once.
+fn default_rules() -> &'static RuleSet {
+    static RULES: OnceLock<RuleSet> = OnceLock::new();
+    RULES.get_or_init(sheets::default_rules)
+}
+
+/// The cascade's origins and importance, lowest first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Tier {
+    DefaultNormal,
+    PageNormal,
+    PageImportant,
+    DefaultImportant,
+}
+
+/// The `style` attribute wins over every selector.
+const STYLE_ATTRIBUTE: u32 = u32::MAX;
+
 /// Computes every node's style from its parent's, in document order.
-pub fn compute(document: &Document) -> Styles {
+pub fn compute(
+    document: &Document,
+    page_rules: &RuleSet,
+    fonts: &Fonts,
+    ignored: &mut Ignored,
+) -> Styles {
     let mut styles = Styles {
-        shared: Vec::new(),
         by_node: vec![None; document.nodes.len()],
+        ..Styles::default()
     };
-    for (id, _) in document.in_order() {
+    let positions = Positions::build(document);
+    let quirks = matches!(
+        document.nodes.get(document.root).map(|n| &n.data),
+        Some(NodeData::Document {
+            quirks: QuirksMode::Quirks
+        })
+    );
+    let context = Context {
+        document,
+        positions: &positions,
+        quirks,
+    };
+    let initial = ComputedStyle::initial();
+    let mut root_font_size = ComputedStyle::INITIAL_FONT_SIZE;
+    let mut ancestors = Ancestors::default();
+    for (id, depth) in document.in_order() {
+        ancestors.leave_to(depth);
         let Some(node) = document.nodes.get(id) else {
             continue;
         };
         let parent = node
             .parent
-            .and_then(|p| styles.of(p).copied())
-            .unwrap_or(ComputedStyle::INITIAL);
+            .and_then(|p| styles.of(p))
+            .unwrap_or(&initial)
+            .clone();
         let style = match &node.data {
             NodeData::Element(element) if element.namespace == Namespace::Html => {
-                element_default(&element.name, parent)
+                let parent_is_document = node
+                    .parent
+                    .and_then(|p| document.nodes.get(p))
+                    .is_some_and(|p| matches!(p.data, NodeData::Document { .. }));
+                let cascade = Cascade::new(&context, &ancestors, page_rules, id, ignored);
+                let rem = if parent_is_document {
+                    ComputedStyle::INITIAL_FONT_SIZE
+                } else {
+                    root_font_size
+                };
+                let style = cascade.computed(None, &parent, rem, fonts);
+                if parent_is_document {
+                    root_font_size = style.font_size;
+                }
+                for pseudo in [PseudoElement::Before, PseudoElement::After] {
+                    let generated = cascade.computed(Some(pseudo), &style, rem, fonts);
+                    if generated.generated_text().is_some()
+                        && let Some(at) = styles.intern(generated)
+                    {
+                        styles.pseudo.insert((id, pseudo), at);
+                    }
+                }
+                style
             }
             // SVG and MathML are read but not drawn yet.
             NodeData::Element(_) => ComputedStyle {
                 display: Display::None,
-                ..parent
+                ..ComputedStyle::inherited_from(&parent)
             },
-            NodeData::Text(_) => ComputedStyle {
-                display: Display::Inline,
-                margin_top: 0.0,
-                margin_bottom: 0.0,
-                margin_left: 0.0,
-                margin_right: 0.0,
-                ..parent
-            },
+            NodeData::Text(_) => ComputedStyle::inherited_from(&parent),
             // Not drawn, so without a style.
             NodeData::Document { .. }
             | NodeData::Doctype { .. }
@@ -135,69 +326,314 @@ pub fn compute(document: &Document) -> Styles {
             | NodeData::DocumentFragment => continue,
         };
         styles.by_node[id.index()] = styles.intern(style);
+        if let Some(element) = document.element(id) {
+            ancestors.enter(depth, element);
+        }
     }
     styles
 }
 
-/// The HTML standard's rendering defaults for the tracer's elements.
-fn element_default(name: &str, parent: ComputedStyle) -> ComputedStyle {
-    let inherited = ComputedStyle {
-        display: Display::Inline,
-        margin_top: 0.0,
-        margin_bottom: 0.0,
-        margin_left: 0.0,
-        margin_right: 0.0,
-        ..parent
-    };
-    let block = |size: f32, margin_em: f32| {
-        let font_size = parent.font_size * size;
-        ComputedStyle {
-            display: Display::Block,
-            font_size,
-            margin_top: font_size * margin_em,
-            margin_bottom: font_size * margin_em,
-            ..inherited
-        }
-    };
-    match name {
-        "head" | "title" | "style" | "script" | "meta" | "link" | "base" | "template" => {
-            ComputedStyle {
-                display: Display::None,
-                ..inherited
+/// The IDs, classes and types of the elements around the one being styled,
+/// counted, so that rules needing an ancestor that is not there are skipped.
+#[derive(Default)]
+struct Ancestors {
+    counts: HashMap<u64, u32>,
+    /// (depth, the element's hints)
+    open: Vec<(usize, Vec<u64>)>,
+}
+
+impl Ancestors {
+    /// Forgets the elements that are not ancestors of a node at `depth`.
+    fn leave_to(&mut self, depth: usize) {
+        while self.open.last().is_some_and(|(at, _)| *at >= depth) {
+            let Some((_, hints)) = self.open.pop() else {
+                break;
+            };
+            for hint in hints {
+                if let Some(count) = self.counts.get_mut(&hint) {
+                    *count -= 1;
+                    if *count == 0 {
+                        self.counts.remove(&hint);
+                    }
+                }
             }
         }
-        "html" | "div" | "main" | "article" | "section" | "header" | "footer" | "nav"
-        | "address" | "blockquote" | "ul" | "ol" | "li" => ComputedStyle {
-            display: Display::Block,
-            ..inherited
-        },
-        "body" => ComputedStyle {
-            display: Display::Block,
-            margin_top: 8.0,
-            margin_bottom: 8.0,
-            margin_left: 8.0,
-            margin_right: 8.0,
-            ..inherited
-        },
-        "p" => block(1.0, 1.0),
-        "h1" => block(2.0, 0.67),
-        "h2" => block(1.5, 0.83),
-        "h3" => block(1.17, 1.0),
-        "h4" => block(1.0, 1.33),
-        "h5" => block(0.83, 1.67),
-        "h6" => block(0.67, 2.33),
-        "code" | "pre" | "kbd" | "samp" | "tt" => ComputedStyle {
-            family: Family::Mono,
-            font_size: parent.font_size * 13.0 / 16.0,
-            display: if name == "pre" {
-                Display::Block
-            } else {
-                Display::Inline
-            },
-            ..inherited
-        },
-        _ => inherited,
     }
+
+    fn enter(&mut self, depth: usize, element: &crate::dom::Element) {
+        let mut hints = vec![sheets::hint(sheets::HINT_TYPE, &element.name)];
+        if let Some(id) = element.attribute("id") {
+            hints.push(sheets::hint(sheets::HINT_ID, id));
+        }
+        if let Some(classes) = element.attribute("class") {
+            hints.extend(
+                classes
+                    .split(['\t', '\n', '\x0C', '\r', ' '])
+                    .filter(|c| !c.is_empty())
+                    .map(|c| sheets::hint(sheets::HINT_CLASS, c)),
+            );
+        }
+        hints.sort_unstable();
+        hints.dedup();
+        for &hint in &hints {
+            *self.counts.entry(hint).or_default() += 1;
+        }
+        self.open.push((depth, hints));
+    }
+
+    fn may_have(&self, hints: &[u64]) -> bool {
+        hints.iter().all(|hint| self.counts.contains_key(hint))
+    }
+}
+
+/// The declarations that apply to one element, from lowest priority to
+/// highest.
+struct Cascade<'a> {
+    found: Vec<Found<'a>>,
+    /// The `style` attribute's declarations, read.
+    attribute: Block,
+}
+
+/// Declarations of one matching rule, with what orders them.
+struct Found<'a> {
+    tier: Tier,
+    specificity: u32,
+    order: u32,
+    pseudo: Option<PseudoElement>,
+    declarations: &'a [(Property, Declared)],
+}
+
+impl<'a> Cascade<'a> {
+    fn new(
+        context: &Context,
+        ancestors: &Ancestors,
+        page_rules: &'a RuleSet,
+        id: NodeId,
+        ignored: &mut Ignored,
+    ) -> Cascade<'a> {
+        let mut found = Vec::new();
+        for (rules, normal, important) in [
+            (default_rules(), Tier::DefaultNormal, Tier::DefaultImportant),
+            (page_rules, Tier::PageNormal, Tier::PageImportant),
+        ] {
+            for index in rules.candidates(context.document, id) {
+                let Some(rule) = rules.rules.get(index as usize) else {
+                    continue;
+                };
+                if !ancestors.may_have(&rule.ancestor_hints) || !context.matches(&rule.selector, id)
+                {
+                    continue;
+                }
+                let Some(block) = rules.blocks.get(rule.block as usize) else {
+                    continue;
+                };
+                let pseudo = rule.selector.pseudo_element;
+                for (tier, declarations) in [(normal, &block.normal), (important, &block.important)]
+                {
+                    found.push(Found {
+                        tier,
+                        specificity: rule.selector.specificity,
+                        order: rule.order,
+                        pseudo,
+                        declarations,
+                    });
+                }
+            }
+        }
+        found.sort_by_key(|f| (f.tier, f.specificity, f.order));
+        let attribute = context
+            .document
+            .element(id)
+            .and_then(|e| e.attribute("style"))
+            .map(|text| sheets::read_style_attribute(text, ignored))
+            .unwrap_or_default();
+        Cascade { found, attribute }
+    }
+
+    /// The winning declaration of each property for `pseudo` (or the element
+    /// itself): every declaration in order of priority, the last one kept.
+    fn winners(&self, pseudo: Option<PseudoElement>) -> [Option<&Declared>; Property::COUNT] {
+        let mut winners = [None; Property::COUNT];
+        let attribute: &[(Tier, &[(Property, Declared)])] = if pseudo.is_none() {
+            &[
+                (Tier::PageNormal, self.attribute.normal.as_slice()),
+                (Tier::PageImportant, self.attribute.important.as_slice()),
+            ]
+        } else {
+            &[]
+        };
+        let rules = self
+            .found
+            .iter()
+            .filter(|found| found.pseudo == pseudo)
+            .map(|found| ((found.tier, found.specificity), found.declarations));
+        // The attribute comes after every rule of its tier.
+        let mut attribute = attribute
+            .iter()
+            .map(|&(tier, declarations)| ((tier, STYLE_ATTRIBUTE), declarations))
+            .peekable();
+        fn apply<'d>(
+            winners: &mut [Option<&'d Declared>; Property::COUNT],
+            declarations: &'d [(Property, Declared)],
+        ) {
+            for (property, value) in declarations {
+                winners[property.index()] = Some(value);
+            }
+        }
+        for (at, declarations) in rules {
+            while let Some(&(attribute_at, list)) = attribute.peek() {
+                if attribute_at > at {
+                    break;
+                }
+                apply(&mut winners, list);
+                attribute.next();
+            }
+            apply(&mut winners, declarations);
+        }
+        for (_, list) in attribute {
+            apply(&mut winners, list);
+        }
+        winners
+    }
+
+    fn computed(
+        &self,
+        pseudo: Option<PseudoElement>,
+        parent: &ComputedStyle,
+        rem: f32,
+        fonts: &Fonts,
+    ) -> ComputedStyle {
+        compute_style(&self.winners(pseudo), parent, rem, fonts)
+    }
+}
+
+/// What a declaration means for one property: its own value, or the parent's
+/// or the initial one.
+enum Source<'a> {
+    Own(&'a Declared),
+    Parent,
+    Initial,
+}
+
+fn source(property: Property, declared: Option<&Declared>) -> Source<'_> {
+    match declared {
+        Some(Declared::Inherit) => Source::Parent,
+        Some(Declared::Initial) => Source::Initial,
+        Some(Declared::Unset) | None if property.inherited() => Source::Parent,
+        Some(Declared::Unset) | None => Source::Initial,
+        Some(own) => Source::Own(own),
+    }
+}
+
+/// The largest font size kept; larger ones are cut to it.
+const MAX_FONT_SIZE: f32 = 100_000.0;
+
+fn compute_style(
+    winners: &[Option<&Declared>; Property::COUNT],
+    parent: &ComputedStyle,
+    rem: f32,
+    fonts: &Fonts,
+) -> ComputedStyle {
+    let initial = ComputedStyle::initial();
+    let get = |property: Property| source(property, winners[property.index()]);
+    let mut style = initial.clone();
+
+    (style.family, style.monospace_only) = match get(Property::FontFamily) {
+        Source::Own(Declared::FontFamily(f)) => (f.family, f.monospace_only),
+        Source::Parent => (parent.family, parent.monospace_only),
+        _ => (initial.family, initial.monospace_only),
+    };
+    let medium = if style.monospace_only { 13.0 } else { 16.0 };
+    // Relative font sizes take the parent's font.
+    let parent_font = |length: Length| {
+        resolve(
+            length,
+            parent.font_size,
+            rem,
+            parent,
+            fonts,
+            parent.font_size,
+        )
+    };
+    (style.font_size, style.keyword_size) = match get(Property::FontSize) {
+        Source::Own(Declared::FontSize(FontSize::Keyword(k))) => (k * medium, Some(*k)),
+        Source::Own(Declared::FontSize(FontSize::Relative(m))) => match parent.keyword_size {
+            Some(k) => (k * m * medium, Some(k * m)),
+            None => (parent.font_size * m, None),
+        },
+        Source::Own(Declared::FontSize(FontSize::Length(length))) => (parent_font(*length), None),
+        Source::Initial => (medium, Some(1.0)),
+        _ => match parent.keyword_size {
+            Some(k) => (k * medium, Some(k)),
+            None => (parent.font_size, None),
+        },
+    };
+    style.font_size = style.font_size.clamp(0.0, MAX_FONT_SIZE);
+
+    style.color = match get(Property::Color) {
+        Source::Own(Declared::Color(css_color::Color::Rgba { r, g, b, alpha })) => Color {
+            r: *r,
+            g: *g,
+            b: *b,
+            a: (alpha.clamp(0.0, 1.0) * 255.0).round() as u8,
+        },
+        // `currentcolor` in `color` is the parent's colour.
+        Source::Own(_) | Source::Parent => parent.color,
+        Source::Initial => initial.color,
+    };
+    style.display = match get(Property::Display) {
+        Source::Own(Declared::Display(display)) => *display,
+        Source::Parent => parent.display,
+        _ => initial.display,
+    };
+    let own_font = style.clone();
+    let margin = |property: Property, parent_margin: Margin| match get(property) {
+        Source::Own(Declared::Margin(LengthOrAuto::Auto)) => Margin::Auto,
+        Source::Own(Declared::Margin(LengthOrAuto::Length(Length::Percent(p)))) => {
+            Margin::Percent(*p)
+        }
+        Source::Own(Declared::Margin(LengthOrAuto::Length(length))) => Margin::Px(resolve(
+            *length,
+            own_font.font_size,
+            rem,
+            &own_font,
+            fonts,
+            0.0,
+        )),
+        Source::Parent => parent_margin,
+        _ => Margin::Px(0.0),
+    };
+    style.margin_top = margin(Property::MarginTop, parent.margin_top);
+    style.margin_right = margin(Property::MarginRight, parent.margin_right);
+    style.margin_bottom = margin(Property::MarginBottom, parent.margin_bottom);
+    style.margin_left = margin(Property::MarginLeft, parent.margin_left);
+    style.content = match get(Property::Content) {
+        Source::Own(Declared::Content(content)) => content.clone(),
+        Source::Parent => parent.content.clone(),
+        _ => Content::Normal,
+    };
+    style
+}
+
+/// A length in CSS pixels. `em` is `em_size`, `ex` and `ch` come from the
+/// font of `font_of`, and a percentage is of `percent_of`.
+fn resolve(
+    length: Length,
+    em_size: f32,
+    rem: f32,
+    font_of: &ComputedStyle,
+    fonts: &Fonts,
+    percent_of: f32,
+) -> f32 {
+    let value = match length {
+        Length::Px(px) => px,
+        Length::Em(n) => n * em_size,
+        Length::Rem(n) => n * rem,
+        Length::Ex(n) => n * font::x_height(fonts, font_of.family, font_of.font_size),
+        Length::Ch(n) => n * font::zero_width(fonts, font_of.family, font_of.font_size),
+        Length::Percent(p) => percent_of * p / 100.0,
+    };
+    if value.is_finite() { value } else { 0.0 }
 }
 
 #[cfg(test)]
@@ -205,31 +641,200 @@ mod tests {
     use super::*;
     use crate::html;
 
-    #[test]
-    fn headings_scale_from_their_parent_and_equal_styles_are_shared() {
-        let document = html::read(b"<body><h1>A</h1><p>B</p><p>C</p></body>").document;
-        let styles = compute(&document);
-        let found: Vec<_> = document
+    fn styled(page: &str) -> (Document, Styles, Ignored) {
+        let document = html::read(page.as_bytes()).document;
+        let mut ignored = Ignored::default();
+        let rules = sheets::page_rules(&document, "rust-browser:test/t", &[], &mut ignored);
+        let styles = compute(&document, &rules, &Fonts::default(), &mut ignored);
+        (document, styles, ignored)
+    }
+
+    fn style_of<'s>(document: &Document, styles: &'s Styles, id_attr: &str) -> &'s ComputedStyle {
+        let (id, _) = document
             .in_order()
             .into_iter()
-            .filter_map(|(id, _)| Some((document.element_name(id)?.to_owned(), *styles.of(id)?)))
-            .collect();
-        let h1 = found.iter().find(|(n, _)| n == "h1").unwrap().1;
+            .find(|&(id, _)| document.element(id).and_then(|e| e.attribute("id")) == Some(id_attr))
+            .unwrap();
+        styles.of(id).unwrap()
+    }
+
+    const GREEN: Color = Color {
+        r: 0,
+        g: 128,
+        b: 0,
+        a: 255,
+    };
+
+    #[test]
+    fn headings_scale_from_their_parent_and_equal_styles_are_shared() {
+        let (document, styles, _) = styled("<body><h1 id=h>A</h1><p>B</p><p>C</p></body>");
+        let h1 = style_of(&document, &styles, "h");
         assert_eq!(h1.font_size, 32.0);
         assert_eq!(h1.display, Display::Block);
-        // html, the hidden head, body, h1, p and the texts (two kinds) need
-        // few distinct styles.
+        assert_eq!(h1.margin_top, Margin::Px(32.0 * 0.67));
+        // html, head, body, h1, p and the texts (two kinds) need few
+        // distinct styles.
         assert!(styles.distinct() <= 7, "{}", styles.distinct());
     }
 
     #[test]
     fn hidden_elements_do_not_display() {
-        let document = html::read(b"<head><title>T</title></head>").document;
-        let styles = compute(&document);
-        for (id, _) in document.in_order() {
-            if document.element_name(id) == Some("title") {
-                assert_eq!(styles.of(id).unwrap().display, Display::None);
+        let (document, styles, _) = styled("<head><title id=t>T</title></head><p hidden id=p>");
+        assert_eq!(style_of(&document, &styles, "t").display, Display::None);
+        assert_eq!(style_of(&document, &styles, "p").display, Display::None);
+    }
+
+    #[test]
+    fn the_cascade_orders_origin_importance_specificity_and_place() {
+        let page = "<style>\
+            p { color: red } .b.c { color: green } .b { color: red }\
+            #d { color: green !important } #d { color: red }\
+            p#e { color: green } p { color: red }\
+            #g { display: inline } p.f { color: red }\
+            </style>\
+            <p id=a class='b c'>a</p><p id=d style='color: red'>d</p>\
+            <p id=e>e</p><p id=f class=f style='color: green'>f</p>\
+            <p id=g>g</p>";
+        let (document, styles, ignored) = styled(page);
+        assert!(ignored.is_empty(), "{:?}", ignored.list());
+        assert_eq!(style_of(&document, &styles, "a").color, GREEN);
+        assert_eq!(style_of(&document, &styles, "d").color, GREEN);
+        assert_eq!(style_of(&document, &styles, "e").color, GREEN);
+        assert_eq!(style_of(&document, &styles, "f").color, GREEN);
+        // The page's normal declarations beat the browser's.
+        assert_eq!(style_of(&document, &styles, "g").display, Display::Inline);
+    }
+
+    #[test]
+    fn the_browsers_important_declarations_beat_the_page() {
+        let (document, styles, _) =
+            styled("<style>input { display: inline !important }</style><input id=i type=HIDDEN>");
+        assert_eq!(style_of(&document, &styles, "i").display, Display::None);
+    }
+
+    #[test]
+    fn important_in_the_style_attribute_beats_important_rules() {
+        let page = "<style>#a { color: red !important }</style>\
+                    <p id=a style='color: green !important'>";
+        let (document, styles, _) = styled(page);
+        assert_eq!(style_of(&document, &styles, "a").color, GREEN);
+    }
+
+    #[test]
+    fn inherit_initial_and_unset_follow_the_standard() {
+        let page = "<style>div { color: green; margin-left: 5px; font-size: 20px }\
+                    #i { color: red; color: inherit; margin-left: inherit }\
+                    #n { color: initial; font-size: initial }\
+                    #u { color: red; color: unset; margin-left: 3px; margin-left: unset }</style>\
+                    <div><p id=i></p><p id=n></p><p id=u></p></div>";
+        let (document, styles, _) = styled(page);
+        let i = style_of(&document, &styles, "i");
+        assert_eq!((i.color, i.margin_left), (GREEN, Margin::Px(5.0)));
+        let n = style_of(&document, &styles, "n");
+        assert_eq!((n.color, n.font_size), (Color::BLACK, 16.0));
+        let u = style_of(&document, &styles, "u");
+        assert_eq!((u.color, u.margin_left), (GREEN, Margin::Px(0.0)));
+    }
+
+    #[test]
+    fn lengths_compute_from_their_font_sizes() {
+        let page = "<!DOCTYPE html><html style='font-size: 10px'><body>\
+                    <div style='font-size: 2em'><p id=p style='font-size: 150%; margin-left: 2em; \
+                    margin-right: 2rem; margin-top: 10%; margin-bottom: auto'>";
+        let (document, styles, _) = styled(page);
+        let p = style_of(&document, &styles, "p");
+        assert_eq!(p.font_size, 30.0);
+        assert_eq!(p.margin_left, Margin::Px(60.0));
+        assert_eq!(p.margin_right, Margin::Px(20.0));
+        assert_eq!(p.margin_top, Margin::Percent(10.0));
+        assert_eq!(p.margin_bottom, Margin::Auto);
+        assert_eq!(p.margin_top.resolve(200.0), 20.0);
+    }
+
+    #[test]
+    fn monospace_alone_uses_the_smaller_medium() {
+        let page = "<p id=p><code id=c>x</code><tt style='font-family: monospace, monospace' id=m>\
+                    </tt><code id=s style='font-size: 20px'></code><code id=e style='font-size: 2em'>\
+                    </code></p>";
+        let (document, styles, _) = styled(page);
+        assert_eq!(style_of(&document, &styles, "c").font_size, 13.0);
+        assert_eq!(style_of(&document, &styles, "c").family, Family::Mono);
+        assert_eq!(style_of(&document, &styles, "m").font_size, 16.0);
+        assert_eq!(style_of(&document, &styles, "s").font_size, 20.0);
+        assert_eq!(style_of(&document, &styles, "e").font_size, 26.0);
+        assert_eq!(style_of(&document, &styles, "p").font_size, 16.0);
+    }
+
+    #[test]
+    fn before_and_after_get_their_own_styles_when_they_generate_text() {
+        let page = "<style>p::before { content: 'B'; color: green } p:after { content: none }\
+                    #x::after { content: 'A' }</style>\
+                    <p id=x style='color: blue'>t</p>";
+        let (document, styles, _) = styled(page);
+        let (id, _) = document
+            .in_order()
+            .into_iter()
+            .find(|&(id, _)| document.element_name(id) == Some("p"))
+            .unwrap();
+        let before = styles.of_pseudo(id, PseudoElement::Before).unwrap();
+        assert_eq!(before.color, GREEN);
+        assert_eq!(before.generated_text(), Some("B"));
+        let after = styles.of_pseudo(id, PseudoElement::After).unwrap();
+        assert_eq!(after.generated_text(), Some("A"));
+        // It inherits from its element.
+        assert_eq!(
+            after.color,
+            Color {
+                r: 0,
+                g: 0,
+                b: 255,
+                a: 255
             }
+        );
+        let (_, styles, _) = styled("<style>p::before { content: 'B'; display: none }</style><p>t");
+        assert!(styles.pseudo.is_empty());
+    }
+
+    #[test]
+    fn links_get_the_link_colour() {
+        let (document, styles, _) = styled("<a id=a href=x>x</a><a id=b>y</a>");
+        assert_eq!(
+            style_of(&document, &styles, "a").color,
+            Color {
+                r: 0,
+                g: 0,
+                b: 0xEE,
+                a: 255
+            }
+        );
+        assert_eq!(style_of(&document, &styles, "b").color, Color::BLACK);
+    }
+
+    #[test]
+    fn colours_with_transparency_compute_to_bytes() {
+        let (document, styles, _) = styled("<p id=p style='color: rgba(0, 128, 0, 0.5)'>");
+        assert_eq!(style_of(&document, &styles, "p").color.a, 128);
+    }
+
+    #[test]
+    fn many_elements_and_rules_style_in_reasonable_time() {
+        let mut page = String::from("<!DOCTYPE html><style>");
+        for n in 0..500 {
+            page.push_str(&format!(
+                ".c{n} p:nth-child(2n+1) {{ color: red }} #i{n} {{ color: green }}\n"
+            ));
         }
+        page.push_str("</style>");
+        for n in 0..10_000 {
+            page.push_str(&format!(
+                "<div class=c{}><p id=i{}>x</p></div>",
+                n % 500,
+                n % 700
+            ));
+        }
+        let start = std::time::Instant::now();
+        let (_, styles, _) = styled(&page);
+        assert!(styles.distinct() < 10);
+        assert!(start.elapsed().as_secs() < 5, "{:?}", start.elapsed());
     }
 }
