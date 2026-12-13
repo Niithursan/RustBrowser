@@ -1,8 +1,9 @@
 /* The browser's default styles: the HTML standard's rendering section
    (https://html.spec.whatwg.org/multipage/rendering.html), for the
    properties the engine supports so far. Rules for properties that come
-   later (padding, borders, font weight and style, white space, tables and
-   list markers) are added with them. `display: list-item` reads as `block`
+   later (font weight and style, white space, tables and list markers) are
+   added with them, and so are the fieldset's border and padding, which
+   need its legend drawn into the border. `display: list-item` reads as `block`
    until lists come. */
 
 /* Hidden elements */
@@ -42,6 +43,9 @@ listing, plaintext, pre, xmp {
   font-family: monospace;
 }
 hr {
+  color: gray;
+  border-style: inset;
+  border-width: 1px;
   margin: 0.5em auto;
 }
 fieldset {
@@ -137,6 +141,9 @@ ul ol,
 ul ul {
   margin-top: 0;
   margin-bottom: 0;
+}
+dir, menu, ol, ul {
+  padding-left: 40px;
 }
 dd {
   margin-left: 40px;

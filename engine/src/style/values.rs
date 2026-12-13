@@ -4,9 +4,12 @@
 //! A property or value the engine does not support is treated as if the page
 //! never wrote it, as the CSS standard does with invalid ones; the reader says
 //! which, for the page's list of what it ignored. Properties arrive here only
-//! when layout and drawing honour them: `display` (`block`, `inline`, `none`),
-//! `color`, `font-family`, `font-size`, the margins and, for `::before` and
-//! `::after`, `content` made of strings.
+//! when layout and drawing honour them: `display` (`block`, `flow-root`,
+//! `inline`, `none`), `color`, `font-family`, `font-size`, the box model
+//! (`width`, `height` and their minimums and maximums, margins, padding,
+//! borders, `box-sizing`), `background-color` (and `background` when it is
+//! only a colour) and, for `::before` and `::after`, `content` made of
+//! strings.
 
 use crate::css::color;
 use crate::css::parser::{Declaration, Value, siblings, to_text};
@@ -17,8 +20,37 @@ use std::sync::Arc;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Display {
     Block,
+    /// A block that starts its own block formatting context.
+    FlowRoot,
     Inline,
     None,
+}
+
+impl Display {
+    /// Laid out as a block box.
+    pub fn is_block(self) -> bool {
+        matches!(self, Display::Block | Display::FlowRoot)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum BorderStyle {
+    None,
+    Hidden,
+    Dotted,
+    Dashed,
+    Solid,
+    Double,
+    Groove,
+    Ridge,
+    Inset,
+    Outset,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum BoxSizing {
+    ContentBox,
+    BorderBox,
 }
 
 /// An sRGB colour with alpha, 0 to 255 each.
@@ -37,11 +69,18 @@ impl Color {
         b: 0,
         a: 255,
     };
+    #[cfg_attr(not(test), expect(dead_code, reason = "used by tests"))]
     pub const WHITE: Color = Color {
         r: 255,
         g: 255,
         b: 255,
         a: 255,
+    };
+    pub const TRANSPARENT: Color = Color {
+        r: 0,
+        g: 0,
+        b: 0,
+        a: 0,
     };
 }
 
@@ -56,10 +95,65 @@ pub enum Property {
     MarginBottom,
     MarginLeft,
     Content,
+    Width,
+    Height,
+    MinWidth,
+    MaxWidth,
+    MinHeight,
+    MaxHeight,
+    PaddingTop,
+    PaddingRight,
+    PaddingBottom,
+    PaddingLeft,
+    BorderTopWidth,
+    BorderRightWidth,
+    BorderBottomWidth,
+    BorderLeftWidth,
+    BorderTopStyle,
+    BorderRightStyle,
+    BorderBottomStyle,
+    BorderLeftStyle,
+    BorderTopColor,
+    BorderRightColor,
+    BorderBottomColor,
+    BorderLeftColor,
+    BoxSizing,
+    BackgroundColor,
 }
 
+pub const MARGINS: [Property; 4] = [
+    Property::MarginTop,
+    Property::MarginRight,
+    Property::MarginBottom,
+    Property::MarginLeft,
+];
+pub const PADDINGS: [Property; 4] = [
+    Property::PaddingTop,
+    Property::PaddingRight,
+    Property::PaddingBottom,
+    Property::PaddingLeft,
+];
+pub const BORDER_WIDTHS: [Property; 4] = [
+    Property::BorderTopWidth,
+    Property::BorderRightWidth,
+    Property::BorderBottomWidth,
+    Property::BorderLeftWidth,
+];
+pub const BORDER_STYLES: [Property; 4] = [
+    Property::BorderTopStyle,
+    Property::BorderRightStyle,
+    Property::BorderBottomStyle,
+    Property::BorderLeftStyle,
+];
+pub const BORDER_COLORS: [Property; 4] = [
+    Property::BorderTopColor,
+    Property::BorderRightColor,
+    Property::BorderBottomColor,
+    Property::BorderLeftColor,
+];
+
 impl Property {
-    pub const COUNT: usize = 9;
+    pub const COUNT: usize = 33;
 
     pub fn index(self) -> usize {
         self as usize
@@ -89,6 +183,18 @@ pub enum LengthOrAuto {
     Length(Length),
     Auto,
 }
+
+/// `width`, `height` and their minimums and maximums as written.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum SizeValue {
+    Auto,
+    /// `none`, for the maximums.
+    None,
+    Length(Length),
+}
+
+/// `medium`, the initial border width.
+pub const MEDIUM_BORDER: f32 = 3.0;
 
 /// `font-size` as written.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -128,6 +234,11 @@ pub enum Declared {
     FontSize(FontSize),
     Margin(LengthOrAuto),
     Content(Content),
+    Size(SizeValue),
+    /// A padding or a border width.
+    Length(Length),
+    BorderStyle(BorderStyle),
+    BoxSizing(BoxSizing),
 }
 
 /// Why a declaration was dropped, for the developer list.
@@ -165,8 +276,33 @@ pub fn read(declaration: &Declaration) -> Result<Vec<(Property, Declared)>, Drop
         "margin-bottom" => Property::MarginBottom,
         "margin-left" => Property::MarginLeft,
         "content" => Property::Content,
-        "margin" => {
-            return margin_shorthand(&values).ok_or_else(dropped);
+        "width" => Property::Width,
+        "height" => Property::Height,
+        "min-width" => Property::MinWidth,
+        "max-width" => Property::MaxWidth,
+        "min-height" => Property::MinHeight,
+        "max-height" => Property::MaxHeight,
+        "padding-top" => Property::PaddingTop,
+        "padding-right" => Property::PaddingRight,
+        "padding-bottom" => Property::PaddingBottom,
+        "padding-left" => Property::PaddingLeft,
+        "border-top-width" => Property::BorderTopWidth,
+        "border-right-width" => Property::BorderRightWidth,
+        "border-bottom-width" => Property::BorderBottomWidth,
+        "border-left-width" => Property::BorderLeftWidth,
+        "border-top-style" => Property::BorderTopStyle,
+        "border-right-style" => Property::BorderRightStyle,
+        "border-bottom-style" => Property::BorderBottomStyle,
+        "border-left-style" => Property::BorderLeftStyle,
+        "border-top-color" => Property::BorderTopColor,
+        "border-right-color" => Property::BorderRightColor,
+        "border-bottom-color" => Property::BorderBottomColor,
+        "border-left-color" => Property::BorderLeftColor,
+        "box-sizing" => Property::BoxSizing,
+        "background-color" => Property::BackgroundColor,
+        "margin" | "padding" | "border-width" | "border-style" | "border-color" | "border"
+        | "border-top" | "border-right" | "border-bottom" | "border-left" | "background" => {
+            return shorthand(&name, &declaration.value).ok_or_else(dropped);
         }
         _ if name.starts_with("--") => {
             return Err(Dropped::Property("custom properties".to_owned()));
@@ -189,8 +325,268 @@ pub fn read(declaration: &Declaration) -> Result<Vec<(Property, Declared)>, Drop
             _ => None,
         },
         Property::Content => content(&values),
+        Property::Width | Property::Height | Property::MinWidth | Property::MinHeight => {
+            single(&values).and_then(|v| size(v, "auto"))
+        }
+        Property::MaxWidth | Property::MaxHeight => single(&values).and_then(|v| size(v, "none")),
+        Property::PaddingTop
+        | Property::PaddingRight
+        | Property::PaddingBottom
+        | Property::PaddingLeft => items(&declaration.value)
+            .first()
+            .filter(|_| values.len() == 1)
+            .and_then(|v| padding(v)),
+        Property::BorderTopWidth
+        | Property::BorderRightWidth
+        | Property::BorderBottomWidth
+        | Property::BorderLeftWidth => items(&declaration.value)
+            .first()
+            .filter(|_| values.len() == 1)
+            .and_then(|v| border_width(v)),
+        Property::BorderTopStyle
+        | Property::BorderRightStyle
+        | Property::BorderBottomStyle
+        | Property::BorderLeftStyle => items(&declaration.value)
+            .first()
+            .filter(|_| values.len() == 1)
+            .and_then(|v| border_style(v)),
+        Property::BorderTopColor
+        | Property::BorderRightColor
+        | Property::BorderBottomColor
+        | Property::BorderLeftColor
+        | Property::BackgroundColor => color::parse(&declaration.value).map(Declared::Color),
+        Property::BoxSizing => {
+            single(&values).and_then(|v| match ident(v)?.to_ascii_lowercase().as_str() {
+                "content-box" => Some(Declared::BoxSizing(BoxSizing::ContentBox)),
+                "border-box" => Some(Declared::BoxSizing(BoxSizing::BorderBox)),
+                _ => None,
+            })
+        }
     };
     value.map(|v| vec![(property, v)]).ok_or_else(dropped)
+}
+
+fn single<'v>(values: &[(&'v Value, &[Value])]) -> Option<&'v Value> {
+    match values {
+        [(only, _)] => Some(only),
+        _ => None,
+    }
+}
+
+/// Each value at the list's own level, with its contents, whitespace left
+/// out: what one colour or length is read from.
+fn items(values: &[Value]) -> Vec<&[Value]> {
+    let mut out = Vec::new();
+    let mut at = 0;
+    while let Some(value) = values.get(at) {
+        let end = (at + value.span()).min(values.len());
+        if !value.is_whitespace() {
+            out.push(&values[at..end]);
+        }
+        at = end;
+    }
+    out
+}
+
+fn non_negative(length: Length) -> Option<Length> {
+    let n = match length {
+        Length::Px(n)
+        | Length::Em(n)
+        | Length::Rem(n)
+        | Length::Ex(n)
+        | Length::Ch(n)
+        | Length::Percent(n) => n,
+    };
+    (n >= 0.0).then_some(length)
+}
+
+/// `width`, `height` and their limits: a length or percentage that is not
+/// negative, or the keyword that means "no size given".
+fn size(value: &Value, keyword: &str) -> Option<Declared> {
+    if ident(value).is_some_and(|word| word.eq_ignore_ascii_case(keyword)) {
+        return Some(Declared::Size(if keyword == "none" {
+            SizeValue::None
+        } else {
+            SizeValue::Auto
+        }));
+    }
+    Some(Declared::Size(SizeValue::Length(non_negative(length(
+        value,
+    )?)?)))
+}
+
+fn padding(item: &[Value]) -> Option<Declared> {
+    Some(Declared::Length(non_negative(length(item.first()?)?)?))
+}
+
+fn border_width(item: &[Value]) -> Option<Declared> {
+    let value = item.first()?;
+    if let Some(word) = ident(value) {
+        let px = match word.to_ascii_lowercase().as_str() {
+            "thin" => 1.0,
+            "medium" => MEDIUM_BORDER,
+            "thick" => 5.0,
+            _ => return None,
+        };
+        return Some(Declared::Length(Length::Px(px)));
+    }
+    match non_negative(length(value)?)? {
+        Length::Percent(_) => None,
+        other => Some(Declared::Length(other)),
+    }
+}
+
+fn border_style(item: &[Value]) -> Option<Declared> {
+    Some(Declared::BorderStyle(
+        match ident(item.first()?)?.to_ascii_lowercase().as_str() {
+            "none" => BorderStyle::None,
+            "hidden" => BorderStyle::Hidden,
+            "dotted" => BorderStyle::Dotted,
+            "dashed" => BorderStyle::Dashed,
+            "solid" => BorderStyle::Solid,
+            "double" => BorderStyle::Double,
+            "groove" => BorderStyle::Groove,
+            "ridge" => BorderStyle::Ridge,
+            "inset" => BorderStyle::Inset,
+            "outset" => BorderStyle::Outset,
+            _ => return None,
+        },
+    ))
+}
+
+fn border_color(item: &[Value]) -> Option<Declared> {
+    color::parse(item).map(Declared::Color)
+}
+
+fn margin_value(item: &[Value]) -> Option<Declared> {
+    length_or_auto(item.first()?).map(Declared::Margin)
+}
+
+/// One to four values for the top, right, bottom and left sides.
+fn four_sides(
+    values: &[Value],
+    read: fn(&[Value]) -> Option<Declared>,
+    sides: [Property; 4],
+) -> Option<Vec<(Property, Declared)>> {
+    let read: Vec<Declared> = items(values).into_iter().map(read).collect::<Option<_>>()?;
+    let [top, right, bottom, left] = match read.as_slice() {
+        [all] => [all, all, all, all],
+        [vertical, horizontal] => [vertical, horizontal, vertical, horizontal],
+        [top, horizontal, bottom] => [top, horizontal, bottom, horizontal],
+        [top, right, bottom, left] => [top, right, bottom, left],
+        _ => return None,
+    };
+    Some(
+        sides
+            .into_iter()
+            .zip([top, right, bottom, left])
+            .map(|(p, v)| (p, v.clone()))
+            .collect(),
+    )
+}
+
+/// `border` and its sides: a width, a style and a colour in any order, each
+/// at most once; the ones left out take their initial values.
+fn border_side(values: &[Value]) -> Option<[Declared; 3]> {
+    let (mut width, mut style, mut colour) = (None, None, None);
+    let found = items(values);
+    if found.is_empty() {
+        return None;
+    }
+    for item in found {
+        if width.is_none()
+            && let Some(read) = border_width(item)
+        {
+            width = Some(read);
+        } else if style.is_none()
+            && let Some(read) = border_style(item)
+        {
+            style = Some(read);
+        } else if colour.is_none()
+            && let Some(read) = border_color(item)
+        {
+            colour = Some(read);
+        } else {
+            return None;
+        }
+    }
+    Some([
+        width.unwrap_or(Declared::Length(Length::Px(MEDIUM_BORDER))),
+        style.unwrap_or(Declared::BorderStyle(BorderStyle::None)),
+        colour.unwrap_or(Declared::Color(color::Color::CurrentColor)),
+    ])
+}
+
+/// The longhands a shorthand sets, a keyword for all of them included.
+fn shorthand(name: &str, values: &[Value]) -> Option<Vec<(Property, Declared)>> {
+    let sides = |side: usize| {
+        [
+            BORDER_WIDTHS[side],
+            BORDER_STYLES[side],
+            BORDER_COLORS[side],
+        ]
+    };
+    let longhands: Vec<Property> = match name {
+        "margin" => MARGINS.to_vec(),
+        "padding" => PADDINGS.to_vec(),
+        "border-width" => BORDER_WIDTHS.to_vec(),
+        "border-style" => BORDER_STYLES.to_vec(),
+        "border-color" => BORDER_COLORS.to_vec(),
+        "border-top" => sides(0).to_vec(),
+        "border-right" => sides(1).to_vec(),
+        "border-bottom" => sides(2).to_vec(),
+        "border-left" => sides(3).to_vec(),
+        "border" => (0..4).flat_map(sides).collect(),
+        "background" => vec![Property::BackgroundColor],
+        _ => return None,
+    };
+    let whole: Vec<(&Value, &[Value])> = siblings(values)
+        .filter(|(v, _)| !v.is_whitespace())
+        .collect();
+    if let Some(keyword) = global_keyword(&whole) {
+        return Some(
+            longhands
+                .into_iter()
+                .map(|p| (p, keyword.clone()))
+                .collect(),
+        );
+    }
+    match name {
+        "margin" => four_sides(values, margin_value, MARGINS),
+        "padding" => four_sides(values, padding, PADDINGS),
+        "border-width" => four_sides(values, border_width, BORDER_WIDTHS),
+        "border-style" => four_sides(values, border_style, BORDER_STYLES),
+        "border-color" => four_sides(values, border_color, BORDER_COLORS),
+        "background" => {
+            // Only a colour, or nothing but `none` (no picture): pictures
+            // come with the Pictures test page.
+            let found = items(values);
+            match found.as_slice() {
+                [only] if ident(&only[0]).is_some_and(|w| w.eq_ignore_ascii_case("none")) => {
+                    Some(vec![(
+                        Property::BackgroundColor,
+                        Declared::Color(color::Color::Rgba {
+                            r: 0,
+                            g: 0,
+                            b: 0,
+                            alpha: 0.0,
+                        }),
+                    )])
+                }
+                [only] => Some(vec![(Property::BackgroundColor, border_color(only)?)]),
+                _ => None,
+            }
+        }
+        _ => {
+            let read = border_side(values)?;
+            Some(
+                longhands
+                    .chunks(3)
+                    .flat_map(|side| side.iter().copied().zip(read.iter().cloned()))
+                    .collect(),
+            )
+        }
+    }
 }
 
 fn ident(value: &Value) -> Option<&str> {
@@ -219,6 +615,7 @@ fn display(values: &[(&Value, &[Value])]) -> Option<Declared> {
     Some(Declared::Display(
         match ident(only.0)?.to_ascii_lowercase().as_str() {
             "block" => Display::Block,
+            "flow-root" => Display::FlowRoot,
             "inline" => Display::Inline,
             "none" => Display::None,
             _ => return None,
@@ -266,36 +663,6 @@ fn length_or_auto(value: &Value) -> Option<LengthOrAuto> {
         return Some(LengthOrAuto::Auto);
     }
     length(value).map(LengthOrAuto::Length)
-}
-
-fn margin_shorthand(values: &[(&Value, &[Value])]) -> Option<Vec<(Property, Declared)>> {
-    const SIDES: [Property; 4] = [
-        Property::MarginTop,
-        Property::MarginRight,
-        Property::MarginBottom,
-        Property::MarginLeft,
-    ];
-    if let Some(keyword) = global_keyword(values) {
-        return Some(SIDES.iter().map(|&p| (p, keyword.clone())).collect());
-    }
-    let read: Vec<LengthOrAuto> = values
-        .iter()
-        .map(|v| length_or_auto(v.0))
-        .collect::<Option<_>>()?;
-    let [top, right, bottom, left] = match read.as_slice() {
-        [all] => [*all; 4],
-        [vertical, horizontal] => [*vertical, *horizontal, *vertical, *horizontal],
-        [top, horizontal, bottom] => [*top, *horizontal, *bottom, *horizontal],
-        [top, right, bottom, left] => [*top, *right, *bottom, *left],
-        _ => return None,
-    };
-    Some(
-        SIDES
-            .into_iter()
-            .zip([top, right, bottom, left])
-            .map(|(p, v)| (p, Declared::Margin(v)))
-            .collect(),
-    )
 }
 
 fn font_size(values: &[(&Value, &[Value])]) -> Option<Declared> {
@@ -508,6 +875,78 @@ mod tests {
         assert_eq!(parse("margin: initial").unwrap().len(), 4);
         assert!(parse("margin: 1px 2px 3px 4px 5px").is_err());
         assert!(parse("margin: 1px inherit").is_err());
+    }
+
+    #[test]
+    fn border_shorthands_set_width_style_and_colour_of_each_side() {
+        let read = parse("border: solid 2px red").unwrap();
+        assert_eq!(read.len(), 12);
+        assert!(read.contains(&(
+            Property::BorderLeftStyle,
+            Declared::BorderStyle(BorderStyle::Solid)
+        )));
+        assert!(read.contains(&(Property::BorderTopWidth, Declared::Length(Length::Px(2.0)))));
+        // Left out: medium, none and currentcolor.
+        let read = parse("border-top: dashed").unwrap();
+        assert_eq!(
+            read,
+            [
+                (
+                    Property::BorderTopWidth,
+                    Declared::Length(Length::Px(MEDIUM_BORDER))
+                ),
+                (
+                    Property::BorderTopStyle,
+                    Declared::BorderStyle(BorderStyle::Dashed)
+                ),
+                (
+                    Property::BorderTopColor,
+                    Declared::Color(color::Color::CurrentColor)
+                ),
+            ]
+        );
+        assert_eq!(
+            parse("border-width: thin thick").unwrap()[1],
+            (
+                Property::BorderRightWidth,
+                Declared::Length(Length::Px(5.0))
+            )
+        );
+        assert!(parse("border: solid solid").is_err());
+        assert!(parse("border: 10%").is_err());
+        assert!(parse("border-top-width: -1px").is_err());
+        assert!(parse("border-style: wavy").is_err());
+    }
+
+    #[test]
+    fn sizes_padding_and_backgrounds_are_read() {
+        assert_eq!(one("width: auto"), Declared::Size(SizeValue::Auto));
+        assert_eq!(one("max-width: none"), Declared::Size(SizeValue::None));
+        assert_eq!(
+            one("min-height: 50%"),
+            Declared::Size(SizeValue::Length(Length::Percent(50.0)))
+        );
+        assert!(parse("width: none").is_err());
+        assert!(parse("max-width: auto").is_err());
+        assert!(parse("height: -3px").is_err());
+        assert_eq!(parse("padding: 1px 2%").unwrap().len(), 4);
+        assert!(parse("padding: auto").is_err());
+        assert!(parse("padding-left: -1px").is_err());
+        assert_eq!(
+            one("box-sizing: Border-Box"),
+            Declared::BoxSizing(BoxSizing::BorderBox)
+        );
+        assert_eq!(
+            one("display: flow-root"),
+            Declared::Display(Display::FlowRoot)
+        );
+        assert!(matches!(one("background: #fff"), Declared::Color(_)));
+        assert!(matches!(
+            one("background: none"),
+            Declared::Color(color::Color::Rgba { alpha: 0.0, .. })
+        ));
+        assert!(parse("background: url(x.png)").is_err());
+        assert!(parse("background: red blue").is_err());
     }
 
     #[test]

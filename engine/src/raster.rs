@@ -32,6 +32,22 @@ pub fn draw(list: &DrawingList, fonts: &Fonts, scroll_y: f32, picture: &mut Pict
         }
         match step {
             Step::Canvas(color) => picture.fill(*color),
+            Step::Rect {
+                x,
+                y,
+                width,
+                height,
+                color,
+            } => {
+                let top = y - scroll_y.round();
+                picture.fill_rect(*x, top, *x + width, top + height, *color);
+            }
+            Step::Polygon { points, color } => {
+                let scroll = scroll_y.round();
+                if let Some((mask, left, top)) = polygon_mask(points, scroll, picture) {
+                    picture.blend(&mask, left, top, *color);
+                }
+            }
             Step::Glyphs {
                 family,
                 size,
@@ -65,6 +81,47 @@ pub fn draw(list: &DrawingList, fonts: &Fonts, scroll_y: f32, picture: &mut Pict
         }
     }
     Drawn::Complete
+}
+
+/// The coverage of a polygon given in page pixels, for the part of it the
+/// picture shows, and where that part's top-left pixel goes.
+fn polygon_mask(points: &[(f32, f32)], scroll: f32, picture: &Picture) -> Option<(Mask, i64, i64)> {
+    let first = points.first()?;
+    let (mut min_x, mut min_y, mut max_x, mut max_y) = (first.0, first.1, first.0, first.1);
+    for &(x, y) in points {
+        if !x.is_finite() || !y.is_finite() {
+            return None;
+        }
+        min_x = min_x.min(x);
+        max_x = max_x.max(x);
+        min_y = min_y.min(y - scroll);
+        max_y = max_y.max(y - scroll);
+    }
+    // Only the part inside the picture is filled.
+    let left = min_x.floor().max(0.0);
+    let top = min_y.floor().max(0.0);
+    let right = max_x.ceil().min(picture.width as f32);
+    let bottom = max_y.ceil().min(picture.height as f32);
+    if right <= left || bottom <= top {
+        return None;
+    }
+    let (width, height) = ((right - left) as usize, (bottom - top) as usize);
+    let mut buffer = Accumulator::new(width, height);
+    for (i, &a) in points.iter().enumerate() {
+        let b = points[(i + 1) % points.len()];
+        buffer.edge(
+            (a.0 - left, a.1 - scroll - top),
+            (b.0 - left, b.1 - scroll - top),
+        );
+    }
+    let mask = Mask {
+        left: 0,
+        top: 0,
+        width,
+        height,
+        coverage: buffer.coverage(),
+    };
+    Some((mask, left as i64, top as i64))
 }
 
 /// A letter's coverage, 0 to 255 per pixel, and where its top-left pixel sits
@@ -303,6 +360,34 @@ impl Picture {
         }
     }
 
+    /// Fills the pixels from `left` to `right` and `top` to `bottom`, whole
+    /// pixel positions, blending when the colour is not opaque.
+    fn fill_rect(&mut self, left: f32, top: f32, right: f32, bottom: f32, color: Color) {
+        let clamp = |v: f32, most: u32| v.round().clamp(0.0, most as f32) as usize;
+        let (left, right) = (clamp(left, self.width), clamp(right, self.width));
+        let (top, bottom) = (clamp(top, self.height), clamp(bottom, self.height));
+        if left >= right || top >= bottom || color.a == 0 {
+            return;
+        }
+        let alpha = u32::from(color.a);
+        let width = self.width as usize;
+        for row in top..bottom {
+            let Some(pixels) = self
+                .pixels
+                .get_mut((row * width + left) * 4..(row * width + right) * 4)
+            else {
+                continue;
+            };
+            for pixel in pixels.as_chunks_mut::<4>().0 {
+                for (channel, source) in pixel.iter_mut().zip([color.r, color.g, color.b]) {
+                    *channel =
+                        ((u32::from(source) * alpha + u32::from(*channel) * (255 - alpha) + 127)
+                            / 255) as u8;
+                }
+            }
+        }
+    }
+
     /// Blends `color` through `mask`, whose origin is at (`x`, `baseline`).
     fn blend(&mut self, mask: &Mask, x: i64, baseline: i64, color: Color) {
         let (width, height) = (i64::from(self.width), i64::from(self.height));
@@ -386,6 +471,37 @@ mod tests {
         let mask = pen.into_mask().unwrap();
         assert_eq!(mask.coverage.len(), mask.width * mask.height);
         assert!(mask.coverage.contains(&255));
+    }
+
+    #[test]
+    fn rectangles_fill_whole_pixels_and_blend_translucent_colours() {
+        let mut picture = Picture::new(4, 4).unwrap();
+        let half_red = Color {
+            r: 255,
+            g: 0,
+            b: 0,
+            a: 128,
+        };
+        picture.fill_rect(1.0, 1.0, 3.0, 2.0, half_red);
+        picture.fill_rect(-5.0, 3.0, 99.0, 99.0, Color::BLACK);
+        let pixel = |x: usize, y: usize| &picture.pixels()[(y * 4 + x) * 4..(y * 4 + x) * 4 + 4];
+        assert_eq!(pixel(0, 1), [255, 255, 255, 255]);
+        assert_eq!(pixel(1, 1), [255, 127, 127, 255]);
+        assert_eq!(pixel(3, 1), [255, 255, 255, 255]);
+        assert_eq!(pixel(0, 3), [0, 0, 0, 255]);
+    }
+
+    #[test]
+    fn polygons_are_cut_to_the_picture_and_smoothed_on_their_slopes() {
+        let picture = Picture::new(10, 10).unwrap();
+        // A triangle half outside, scrolled up by 5 pixels.
+        let points = [(-5.0, 5.0), (5.0, 5.0), (5.0, 15.0)];
+        let (mask, left, top) = polygon_mask(&points, 5.0, &picture).unwrap();
+        assert_eq!((left, top, mask.width, mask.height), (0, 0, 5, 10));
+        assert_eq!(mask.coverage[0], 255);
+        assert_eq!(mask.coverage[9 * 5], 0);
+        assert_eq!(mask.coverage[9 * 5 + 4], 128);
+        assert!(polygon_mask(&[(20.0, 0.0), (30.0, 0.0), (30.0, 5.0)], 0.0, &picture).is_none());
     }
 
     #[test]

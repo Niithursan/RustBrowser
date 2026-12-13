@@ -21,34 +21,61 @@ use sheets::{Block, RuleSet};
 use std::collections::{BTreeSet, HashMap};
 use std::hash::{Hash, Hasher};
 use std::sync::OnceLock;
-use values::{Content, Declared, FontSize, Length, LengthOrAuto, Property};
+pub use values::{BorderStyle, BoxSizing};
+use values::{Content, Declared, FontSize, Length, LengthOrAuto, Property, SizeValue};
 
-/// A margin as computed: percentages wait for layout to know the width.
+/// The sides of a box, in the order CSS lists them.
+pub const TOP: usize = 0;
+pub const RIGHT: usize = 1;
+pub const BOTTOM: usize = 2;
+pub const LEFT: usize = 3;
+
+/// A size as computed: percentages wait for layout to know what they are of.
+/// For margins, `width` and `height`, `Auto` is `auto`; for the minimums it
+/// is `auto` (0 for block boxes), and for the maximums `none`.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Margin {
+pub enum Size {
     Px(f32),
     Percent(f32),
     Auto,
 }
 
-impl Margin {
-    /// The margin in CSS pixels for a containing block `width` wide. `auto`
-    /// is 0 until boxes have widths of their own.
-    pub fn resolve(self, width: f32) -> f32 {
+impl Size {
+    /// The size in CSS pixels, a percentage being of `of`. `auto` is 0.
+    pub fn resolve(self, of: f32) -> f32 {
         match self {
-            Margin::Px(px) => px,
-            Margin::Percent(p) => width * p / 100.0,
-            Margin::Auto => 0.0,
+            Size::Px(px) => px,
+            Size::Percent(p) => of * p / 100.0,
+            Size::Auto => 0.0,
         }
     }
 
-    fn bits(self) -> (u8, u32) {
+    /// The size in CSS pixels if it is definite: `auto` is not, and neither is
+    /// a percentage of something that is not.
+    pub fn definite(self, of: Option<f32>) -> Option<f32> {
         match self {
-            Margin::Px(px) => (0, px.to_bits()),
-            Margin::Percent(p) => (1, p.to_bits()),
-            Margin::Auto => (2, 0),
+            Size::Px(px) => Some(px),
+            Size::Percent(p) => of.map(|of| of * p / 100.0),
+            Size::Auto => None,
         }
     }
+
+    fn bits(self) -> [u32; 2] {
+        match self {
+            Size::Px(px) => [0, bits(px)],
+            Size::Percent(p) => [1, bits(p)],
+            Size::Auto => [2, 0],
+        }
+    }
+}
+
+/// One side's border as computed: the width is 0 when the style draws none,
+/// and the colour is absolute.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Border {
+    pub width: f32,
+    pub style: BorderStyle,
+    pub color: Color,
 }
 
 /// Lengths are in CSS pixels.
@@ -65,10 +92,19 @@ pub struct ComputedStyle {
     /// `medium`, as in browsers.
     pub keyword_size: Option<f32>,
     pub color: Color,
-    pub margin_top: Margin,
-    pub margin_right: Margin,
-    pub margin_bottom: Margin,
-    pub margin_left: Margin,
+    /// By side: [`TOP`], [`RIGHT`], [`BOTTOM`], [`LEFT`].
+    pub margin: [Size; 4],
+    /// By side; never `Auto`.
+    pub padding: [Size; 4],
+    pub border: [Border; 4],
+    pub width: Size,
+    pub height: Size,
+    pub min_width: Size,
+    pub min_height: Size,
+    pub max_width: Size,
+    pub max_height: Size,
+    pub box_sizing: BoxSizing,
+    pub background: Color,
     pub content: Content,
 }
 
@@ -87,20 +123,27 @@ impl Hash for ComputedStyle {
     }
 }
 
-type Key = (
-    Display,
-    Family,
-    bool,
-    u32,
-    Option<u32>,
-    Color,
-    [(u8, u32); 4],
-);
+/// How many numbers [`ComputedStyle::key`] gives.
+const KEY_LENGTH: usize = 50;
+
+/// A length's bits, with a negative zero made positive.
+fn bits(value: f32) -> u32 {
+    (value + 0.0).to_bits()
+}
+
+fn packed(color: Color) -> u32 {
+    u32::from_be_bytes([color.r, color.g, color.b, color.a])
+}
 
 impl ComputedStyle {
     pub const INITIAL_FONT_SIZE: f32 = 16.0;
 
     fn initial() -> ComputedStyle {
+        let border = Border {
+            width: 0.0,
+            style: BorderStyle::None,
+            color: Color::BLACK,
+        };
         ComputedStyle {
             display: Display::Inline,
             family: Family::Serif,
@@ -108,31 +151,59 @@ impl ComputedStyle {
             font_size: Self::INITIAL_FONT_SIZE,
             keyword_size: Some(1.0),
             color: Color::BLACK,
-            margin_top: Margin::Px(0.0),
-            margin_right: Margin::Px(0.0),
-            margin_bottom: Margin::Px(0.0),
-            margin_left: Margin::Px(0.0),
+            margin: [Size::Px(0.0); 4],
+            padding: [Size::Px(0.0); 4],
+            border: [border; 4],
+            width: Size::Auto,
+            height: Size::Auto,
+            min_width: Size::Auto,
+            min_height: Size::Auto,
+            max_width: Size::Auto,
+            max_height: Size::Auto,
+            box_sizing: BoxSizing::ContentBox,
+            background: Color::TRANSPARENT,
             content: Content::Normal,
         }
     }
 
     /// Everything but `content`, with lengths by their bits: computed values
-    /// are never NaN.
-    fn key(&self) -> Key {
-        (
-            self.display,
-            self.family,
-            self.monospace_only,
-            self.font_size.to_bits(),
-            self.keyword_size.map(f32::to_bits),
-            self.color,
-            [
-                self.margin_top.bits(),
-                self.margin_right.bits(),
-                self.margin_bottom.bits(),
-                self.margin_left.bits(),
-            ],
-        )
+    /// are never NaN, and a negative zero is made positive before it is kept.
+    fn key(&self) -> [u32; KEY_LENGTH] {
+        let mut key = [0u32; KEY_LENGTH];
+        let mut at = 0;
+        let mut put = |value: u32| {
+            if let Some(slot) = key.get_mut(at) {
+                *slot = value;
+            }
+            at += 1;
+        };
+        put(self.display as u32);
+        put(self.family as u32);
+        put(u32::from(self.monospace_only));
+        put(bits(self.font_size));
+        put(u32::from(self.keyword_size.is_some()));
+        put(self.keyword_size.map_or(0, bits));
+        put(packed(self.color));
+        for size in self.margin.iter().chain(&self.padding).chain(&[
+            self.width,
+            self.height,
+            self.min_width,
+            self.min_height,
+            self.max_width,
+            self.max_height,
+        ]) {
+            let [kind, value] = size.bits();
+            put(kind);
+            put(value);
+        }
+        for border in &self.border {
+            put(bits(border.width));
+            put(border.style as u32);
+            put(packed(border.color));
+        }
+        put(self.box_sizing as u32);
+        put(packed(self.background));
+        key
     }
 
     /// A text node's style: what it inherits from `parent`, the rest initial.
@@ -566,13 +637,8 @@ fn compute_style(
     style.font_size = style.font_size.clamp(0.0, MAX_FONT_SIZE);
 
     style.color = match get(Property::Color) {
-        Source::Own(Declared::Color(css_color::Color::Rgba { r, g, b, alpha })) => Color {
-            r: *r,
-            g: *g,
-            b: *b,
-            a: (alpha.clamp(0.0, 1.0) * 255.0).round() as u8,
-        },
         // `currentcolor` in `color` is the parent's colour.
+        Source::Own(Declared::Color(c)) => absolute(c, parent.color),
         Source::Own(_) | Source::Parent => parent.color,
         Source::Initial => initial.color,
     };
@@ -582,32 +648,94 @@ fn compute_style(
         _ => initial.display,
     };
     let own_font = style.clone();
-    let margin = |property: Property, parent_margin: Margin| match get(property) {
-        Source::Own(Declared::Margin(LengthOrAuto::Auto)) => Margin::Auto,
-        Source::Own(Declared::Margin(LengthOrAuto::Length(Length::Percent(p)))) => {
-            Margin::Percent(*p)
-        }
-        Source::Own(Declared::Margin(LengthOrAuto::Length(length))) => Margin::Px(resolve(
-            *length,
+    // Lengths in the element's own font; percentages are kept for layout.
+    let length = |length: Length| match length {
+        Length::Percent(p) => Size::Percent(p),
+        length => Size::Px(resolve(
+            length,
             own_font.font_size,
             rem,
             &own_font,
             fonts,
             0.0,
         )),
-        Source::Parent => parent_margin,
-        _ => Margin::Px(0.0),
     };
-    style.margin_top = margin(Property::MarginTop, parent.margin_top);
-    style.margin_right = margin(Property::MarginRight, parent.margin_right);
-    style.margin_bottom = margin(Property::MarginBottom, parent.margin_bottom);
-    style.margin_left = margin(Property::MarginLeft, parent.margin_left);
+    for side in [TOP, RIGHT, BOTTOM, LEFT] {
+        style.margin[side] = match get(values::MARGINS[side]) {
+            Source::Own(Declared::Margin(LengthOrAuto::Auto)) => Size::Auto,
+            Source::Own(Declared::Margin(LengthOrAuto::Length(l))) => length(*l),
+            Source::Parent => parent.margin[side],
+            _ => initial.margin[side],
+        };
+        style.padding[side] = match get(values::PADDINGS[side]) {
+            Source::Own(Declared::Length(l)) => length(*l),
+            Source::Parent => parent.padding[side],
+            _ => initial.padding[side],
+        };
+        let border_style = match get(values::BORDER_STYLES[side]) {
+            Source::Own(Declared::BorderStyle(s)) => *s,
+            Source::Parent => parent.border[side].style,
+            _ => BorderStyle::None,
+        };
+        let width = match get(values::BORDER_WIDTHS[side]) {
+            Source::Own(Declared::Length(l)) => length(*l).resolve(0.0).max(0.0),
+            Source::Parent => parent.border[side].width,
+            _ => values::MEDIUM_BORDER,
+        };
+        let color = match get(values::BORDER_COLORS[side]) {
+            Source::Own(Declared::Color(c)) => absolute(c, style.color),
+            Source::Parent => parent.border[side].color,
+            _ => style.color,
+        };
+        style.border[side] = Border {
+            width: match border_style {
+                BorderStyle::None | BorderStyle::Hidden => 0.0,
+                _ => width,
+            },
+            style: border_style,
+            color,
+        };
+    }
+    let size = |property: Property, parent_size: Size| match get(property) {
+        Source::Own(Declared::Size(SizeValue::Length(l))) => length(*l),
+        Source::Parent => parent_size,
+        _ => Size::Auto,
+    };
+    style.width = size(Property::Width, parent.width);
+    style.height = size(Property::Height, parent.height);
+    style.min_width = size(Property::MinWidth, parent.min_width);
+    style.min_height = size(Property::MinHeight, parent.min_height);
+    style.max_width = size(Property::MaxWidth, parent.max_width);
+    style.max_height = size(Property::MaxHeight, parent.max_height);
+    style.box_sizing = match get(Property::BoxSizing) {
+        Source::Own(Declared::BoxSizing(sizing)) => *sizing,
+        Source::Parent => parent.box_sizing,
+        _ => BoxSizing::ContentBox,
+    };
+    style.background = match get(Property::BackgroundColor) {
+        Source::Own(Declared::Color(c)) => absolute(c, style.color),
+        Source::Parent => parent.background,
+        _ => Color::TRANSPARENT,
+    };
     style.content = match get(Property::Content) {
         Source::Own(Declared::Content(content)) => content.clone(),
         Source::Parent => parent.content.clone(),
         _ => Content::Normal,
     };
     style
+}
+
+/// A colour as computed: `currentcolor` is `current`.
+fn absolute(color: &css_color::Color, current: Color) -> Color {
+    match color {
+        css_color::Color::CurrentColor => current,
+        css_color::Color::Rgba { r, g, b, alpha } => Color {
+            r: *r,
+            g: *g,
+            b: *b,
+            a: (alpha.clamp(0.0, 1.0) * 255.0).round() as u8,
+        },
+    }
 }
 
 /// A length in CSS pixels. `em` is `em_size`, `ex` and `ch` come from the
@@ -666,10 +794,67 @@ mod tests {
         let h1 = style_of(&document, &styles, "h");
         assert_eq!(h1.font_size, 32.0);
         assert_eq!(h1.display, Display::Block);
-        assert_eq!(h1.margin_top, Margin::Px(32.0 * 0.67));
+        assert_eq!(h1.margin[TOP], Size::Px(32.0 * 0.67));
         // html, head, body, h1, p and the texts (two kinds) need few
         // distinct styles.
         assert!(styles.distinct() <= 7, "{}", styles.distinct());
+    }
+
+    #[test]
+    fn borders_compute_their_widths_and_colours() {
+        let (document, styles, _) = styled(
+            "<div id=a style='color: green; border: 2px solid'></div>\
+             <div id=b style='border-width: 4px'></div>\
+             <div id=c style='border: thin dotted red; border-left-style: hidden'></div>\
+             <div id=d style='font-size: 10px; border: 0.5em solid; border-top-width: inherit'></div>",
+        );
+        let a = style_of(&document, &styles, "a");
+        assert_eq!(a.border[LEFT].width, 2.0);
+        assert_eq!(a.border[LEFT].color, GREEN);
+        // No style: no width.
+        assert_eq!(style_of(&document, &styles, "b").border[TOP].width, 0.0);
+        let c = style_of(&document, &styles, "c");
+        assert_eq!(c.border[TOP].width, 1.0);
+        assert_eq!(c.border[TOP].style, BorderStyle::Dotted);
+        assert_eq!(c.border[LEFT].width, 0.0);
+        let d = style_of(&document, &styles, "d");
+        assert_eq!(d.border[RIGHT].width, 5.0);
+        // The body's border, which has none.
+        assert_eq!(d.border[TOP].width, 0.0);
+    }
+
+    #[test]
+    fn sizes_and_padding_keep_percentages_for_layout() {
+        let (document, styles, _) = styled(
+            "<div id=a style='font-size: 10px; width: 3em; height: 25%; max-width: none; \
+             min-height: 2rem; padding: 1em 10%; box-sizing: border-box; background: blue'></div>",
+        );
+        let a = style_of(&document, &styles, "a");
+        assert_eq!(a.width, Size::Px(30.0));
+        assert_eq!(a.height, Size::Percent(25.0));
+        assert_eq!(a.max_width, Size::Auto);
+        assert_eq!(a.min_height, Size::Px(32.0));
+        assert_eq!(
+            a.padding,
+            [
+                Size::Px(10.0),
+                Size::Percent(10.0),
+                Size::Px(10.0),
+                Size::Percent(10.0)
+            ]
+        );
+        assert_eq!(a.box_sizing, BoxSizing::BorderBox);
+        assert_eq!(a.background.b, 255);
+        assert_eq!(a.height.definite(None), None);
+        assert_eq!(a.height.definite(Some(200.0)), Some(50.0));
+    }
+
+    #[test]
+    fn a_negative_zero_is_the_same_style() {
+        let (_, styles, _) =
+            styled("<p style='margin-left: -0px'>a</p><p style='margin-left: 0px'>b</p>");
+        let (_, plain, _) = styled("<p>a</p><p>b</p>");
+        assert_eq!(styles.distinct(), plain.distinct());
     }
 
     #[test]
@@ -724,11 +909,11 @@ mod tests {
                     <div><p id=i></p><p id=n></p><p id=u></p></div>";
         let (document, styles, _) = styled(page);
         let i = style_of(&document, &styles, "i");
-        assert_eq!((i.color, i.margin_left), (GREEN, Margin::Px(5.0)));
+        assert_eq!((i.color, i.margin[LEFT]), (GREEN, Size::Px(5.0)));
         let n = style_of(&document, &styles, "n");
         assert_eq!((n.color, n.font_size), (Color::BLACK, 16.0));
         let u = style_of(&document, &styles, "u");
-        assert_eq!((u.color, u.margin_left), (GREEN, Margin::Px(0.0)));
+        assert_eq!((u.color, u.margin[LEFT]), (GREEN, Size::Px(0.0)));
     }
 
     #[test]
@@ -739,11 +924,11 @@ mod tests {
         let (document, styles, _) = styled(page);
         let p = style_of(&document, &styles, "p");
         assert_eq!(p.font_size, 30.0);
-        assert_eq!(p.margin_left, Margin::Px(60.0));
-        assert_eq!(p.margin_right, Margin::Px(20.0));
-        assert_eq!(p.margin_top, Margin::Percent(10.0));
-        assert_eq!(p.margin_bottom, Margin::Auto);
-        assert_eq!(p.margin_top.resolve(200.0), 20.0);
+        assert_eq!(p.margin[LEFT], Size::Px(60.0));
+        assert_eq!(p.margin[RIGHT], Size::Px(20.0));
+        assert_eq!(p.margin[TOP], Size::Percent(10.0));
+        assert_eq!(p.margin[BOTTOM], Size::Auto);
+        assert_eq!(p.margin[TOP].resolve(200.0), 20.0);
     }
 
     #[test]

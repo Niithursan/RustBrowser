@@ -98,8 +98,14 @@ fn read_png(path: &Path) -> Option<(u32, u32, Vec<u8>)> {
 
 /// Checks a test page against its stored picture, or rewrites the picture.
 fn check(page_name: &str, scale: u32) {
+    check_sized(page_name, scale, HEIGHT);
+}
+
+/// The same for a picture `height` CSS pixels tall, for a page longer than
+/// one screen.
+fn check_sized(page_name: &str, scale: u32, height: u32) {
     let name = format!("{page_name}@{scale}x");
-    let picture = draw(page_name, scale);
+    let picture = draw_sized(page_name, scale, height);
     let (width, height) = (picture.width(), picture.height());
     let stored = engine_dir()
         .join("tests/pictures")
@@ -179,6 +185,19 @@ fn rules_page_at_scale_1() {
 #[test]
 fn rules_page_at_scale_2() {
     check("rules", 2);
+}
+
+/// The Boxes page is longer than a screen: its pictures show all of it.
+const BOXES_HEIGHT: u32 = 2200;
+
+#[test]
+fn boxes_page_at_scale_1() {
+    check_sized("boxes", 1, BOXES_HEIGHT);
+}
+
+#[test]
+fn boxes_page_at_scale_2() {
+    check_sized("boxes", 2, BOXES_HEIGHT);
 }
 
 /// Pixels that are clearly red or clearly green, in the whole Rules page.
