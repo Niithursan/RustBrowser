@@ -187,13 +187,9 @@ struct TreeBuilder {
 
 impl TreeBuilder {
     fn new(limits: Limits) -> Self {
-        let mut nodes = NodeTable::default();
-        // A table with nothing in it always has room for its first node.
-        let root = nodes
-            .add(NodeData::Document {
-                quirks: QuirksMode::NoQuirks,
-            })
-            .unwrap_or_else(|| unreachable!());
+        let (nodes, root) = NodeTable::with_root(NodeData::Document {
+            quirks: QuirksMode::NoQuirks,
+        });
         Self {
             nodes,
             root,
@@ -430,18 +426,21 @@ impl TreeBuilder {
         let (parent, before) = if self.foster_parenting
             && self.is_html_in(target, &["table", "tbody", "tfoot", "thead", "tr"])
         {
-            let last_template = self
-                .open
-                .iter()
-                .rposition(|&id| self.is_html(id, "template"));
-            let last_table = self.open.iter().rposition(|&id| self.is_html(id, "table"));
-            match (last_template, last_table) {
-                (Some(template), table) if table.is_none_or(|t| template > t) => {
-                    (self.open[template], None)
+            let last = |name: &str| {
+                self.open
+                    .iter()
+                    .enumerate()
+                    .rfind(|&(_, &id)| self.is_html(id, name))
+                    .map(|(at, &id)| (at, id))
+            };
+            match (last("template"), last("table")) {
+                (Some((template_at, template)), table)
+                    if table.is_none_or(|(table_at, _)| template_at > table_at) =>
+                {
+                    (template, None)
                 }
                 (_, None) => (self.open.first().copied().unwrap_or(self.root), None),
-                (_, Some(table)) => {
-                    let table_id = self.open[table];
+                (_, Some((table, table_id))) => {
                     match self.nodes.get(table_id).and_then(|n| n.parent) {
                         Some(parent) => (parent, Some(table_id)),
                         None => (
@@ -808,27 +807,29 @@ impl TreeBuilder {
             Formatting::Element(..) => {}
         }
         // Rewind to the first entry after a marker or an element still open.
-        let mut at = self.formatting.len() - 1;
-        while at > 0 {
-            match &self.formatting[at - 1] {
-                Formatting::Marker => break,
-                Formatting::Element(id, _) if self.in_stack(*id) => break,
-                Formatting::Element(..) => at -= 1,
-            }
-        }
-        for index in at..self.formatting.len() {
-            let Formatting::Element(_, tag) = &self.formatting[index] else {
+        let from = self
+            .formatting
+            .iter()
+            .rposition(|entry| match entry {
+                Formatting::Marker => true,
+                Formatting::Element(id, _) => self.in_stack(*id),
+            })
+            .map_or(0, |at| at + 1);
+        for index in from..self.formatting.len() {
+            // The element and its list entry each keep the attributes.
+            let Some(Formatting::Element(_, tag)) = self.formatting.get(index) else {
                 continue;
             };
-            let tag = tag.clone();
-            let Some(id) = self.create_element(&tag.name, Namespace::Html, tag.attributes.clone())
-            else {
+            let (tag_name, attributes) = (tag.name.clone(), tag.attributes.clone());
+            let Some(id) = self.create_element(&tag_name, Namespace::Html, attributes) else {
                 return;
             };
             let place = self.insertion_place(None);
             self.insert_at(place, id);
             self.push(id);
-            self.formatting[index] = Formatting::Element(id, tag);
+            if let Some(Formatting::Element(entry, _)) = self.formatting.get_mut(index) {
+                *entry = id;
+            }
         }
     }
 
@@ -872,8 +873,7 @@ impl TreeBuilder {
             let Some(format_at) = self.formatting_after_marker(name) else {
                 return false;
             };
-            let Formatting::Element(format_id, format_tag) = self.formatting[format_at].clone()
-            else {
+            let Some(&Formatting::Element(format_id, _)) = self.formatting.get(format_at) else {
                 return false;
             };
             let Some(stack_at) = self.open.iter().position(|&id| id == format_id) else {
@@ -883,16 +883,24 @@ impl TreeBuilder {
             if !self.node_in_scope(format_id) {
                 return true;
             }
-            let furthest = (stack_at + 1..self.open.len()).find(|&i| self.is_special(self.open[i]));
-            let Some(furthest_at) = furthest else {
+            let furthest = self
+                .open
+                .iter()
+                .enumerate()
+                .skip(stack_at + 1)
+                .find(|&(_, &id)| self.is_special(id))
+                .map(|(at, &id)| (at, id));
+            let Some((furthest_at, furthest_id)) = furthest else {
                 while self.open.len() > stack_at {
                     self.pop();
                 }
                 self.formatting.remove(format_at);
                 return true;
             };
-            let furthest_id = self.open[furthest_at];
-            let Some(common) = stack_at.checked_sub(1).map(|i| self.open[i]) else {
+            let Some(common) = stack_at
+                .checked_sub(1)
+                .and_then(|at| self.open.get(at).copied())
+            else {
                 return true;
             };
             let mut bookmark = format_at;
@@ -901,8 +909,10 @@ impl TreeBuilder {
             let mut inner = 0;
             loop {
                 inner += 1;
+                let Some(&node) = node_at.checked_sub(1).and_then(|at| self.open.get(at)) else {
+                    break;
+                };
                 node_at -= 1;
-                let node = self.open[node_at];
                 if node == format_id {
                     break;
                 }
@@ -920,16 +930,20 @@ impl TreeBuilder {
                     self.open.remove(node_at);
                     continue;
                 };
-                let Formatting::Element(_, tag) = self.formatting[list_at].clone() else {
+                // The element and its list entry each keep the attributes.
+                let Some(Formatting::Element(_, tag)) = self.formatting.get(list_at) else {
                     continue;
                 };
-                let Some(new) =
-                    self.create_element(&tag.name, Namespace::Html, tag.attributes.clone())
-                else {
+                let (tag_name, attributes) = (tag.name.clone(), tag.attributes.clone());
+                let Some(new) = self.create_element(&tag_name, Namespace::Html, attributes) else {
                     return true;
                 };
-                self.formatting[list_at] = Formatting::Element(new, tag);
-                self.open[node_at] = new;
+                if let Some(Formatting::Element(entry, _)) = self.formatting.get_mut(list_at) {
+                    *entry = new;
+                }
+                if let Some(slot) = self.open.get_mut(node_at) {
+                    *slot = new;
+                }
                 if last == furthest_id {
                     bookmark = list_at + 1;
                 }
@@ -940,6 +954,17 @@ impl TreeBuilder {
             self.nodes.detach(last);
             let place = self.insertion_place(Some(common));
             self.insert_at(place, last);
+            // The formatting element's entry moves to the bookmark, for the
+            // element that replaces it.
+            let Some(at) = self.formatting_position(format_id) else {
+                return true;
+            };
+            let Formatting::Element(_, format_tag) = self.formatting.remove(at) else {
+                return true;
+            };
+            if at < bookmark {
+                bookmark -= 1;
+            }
             let Some(new) = self.create_element(
                 &format_tag.name,
                 Namespace::Html,
@@ -953,12 +978,6 @@ impl TreeBuilder {
                 self.nodes.append(new, child);
             }
             self.nodes.append(furthest_id, new);
-            if let Some(at) = self.formatting_position(format_id) {
-                self.formatting.remove(at);
-                if at < bookmark {
-                    bookmark -= 1;
-                }
-            }
             let bookmark = bookmark.min(self.formatting.len());
             self.formatting
                 .insert(bookmark, Formatting::Element(new, format_tag));
@@ -969,7 +988,6 @@ impl TreeBuilder {
         }
         true
     }
-
     // `<selectedcontent>`: the selected option's contents, copied when an
     // option is closed.
 
@@ -1563,7 +1581,7 @@ impl TreeBuilder {
             }
             "a" => {
                 if let Some(at) = self.formatting_after_marker("a") {
-                    let Formatting::Element(id, _) = self.formatting[at].clone() else {
+                    let Some(&Formatting::Element(id, _)) = self.formatting.get(at) else {
                         return Done;
                     };
                     if !self.adoption_agency("a") {
@@ -1737,7 +1755,9 @@ impl TreeBuilder {
     /// The `li`, `dd` and `dt` start tags close an open item of their kind.
     fn close_list_item(&mut self, kinds: &[&str]) {
         for at in (0..self.open.len()).rev() {
-            let id = self.open[at];
+            let Some(&id) = self.open.get(at) else {
+                return;
+            };
             if self.is_html_in(id, kinds) {
                 let Some(element) = self.element(id) else {
                     return;
@@ -1872,7 +1892,9 @@ impl TreeBuilder {
 
     fn any_other_end_tag(&mut self, name: &str) {
         for at in (0..self.open.len()).rev() {
-            let id = self.open[at];
+            let Some(&id) = self.open.get(at) else {
+                return;
+            };
             if self.is_html(id, name) {
                 self.generate_implied_end_tags(Some(name));
                 self.pop_until_node(id);
@@ -2523,14 +2545,16 @@ impl TreeBuilder {
             }
             Tok::End(tag) => {
                 for at in (0..self.open.len()).rev() {
-                    let id = self.open[at];
+                    let Some(&id) = self.open.get(at) else {
+                        return Done;
+                    };
                     if at == 0 {
                         return Done;
                     }
                     let Some(element) = self.element(id) else {
                         return Done;
                     };
-                    if element.name.to_ascii_lowercase() == tag.name {
+                    if element.name.eq_ignore_ascii_case(&tag.name) {
                         while self.open.len() > at {
                             self.pop();
                         }

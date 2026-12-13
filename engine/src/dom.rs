@@ -101,6 +101,17 @@ pub enum NodeData {
     DocumentFragment,
 }
 
+/// The kinds of number a node can hold, as [`Node::links`] names them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Link {
+    Parent,
+    FirstChild,
+    LastChild,
+    PreviousSibling,
+    NextSibling,
+    TemplateContents,
+}
+
 #[derive(Debug)]
 pub struct Node {
     pub data: NodeData,
@@ -112,22 +123,35 @@ pub struct Node {
 }
 
 impl Node {
+    fn unlinked(data: NodeData) -> Self {
+        Self {
+            data,
+            parent: None,
+            first_child: None,
+            last_child: None,
+            previous_sibling: None,
+            next_sibling: None,
+        }
+    }
+
     /// Every number this node holds, in one place: its parent, children,
     /// siblings and a template's contents. Checks of the structure use this, so
     /// a new kind of link cannot be missed by them.
-    pub fn links(&self) -> [Option<NodeId>; 6] {
+    pub fn links(&self) -> impl Iterator<Item = (Link, NodeId)> {
         let contents = match &self.data {
             NodeData::Element(element) => element.template_contents,
             _ => None,
         };
         [
-            self.parent,
-            self.first_child,
-            self.last_child,
-            self.previous_sibling,
-            self.next_sibling,
-            contents,
+            (Link::Parent, self.parent),
+            (Link::FirstChild, self.first_child),
+            (Link::LastChild, self.last_child),
+            (Link::PreviousSibling, self.previous_sibling),
+            (Link::NextSibling, self.next_sibling),
+            (Link::TemplateContents, contents),
         ]
+        .into_iter()
+        .filter_map(|(link, id)| Some((link, id?)))
     }
 
     pub fn element(&self) -> Option<&Element> {
@@ -156,18 +180,26 @@ pub struct NodeTable {
 }
 
 impl NodeTable {
+    /// A table holding only `root`, the first node, which always has room.
+    pub fn with_root(root: NodeData) -> (Self, NodeId) {
+        let table = Self {
+            slots: vec![Slot {
+                generation: 0,
+                node: Some(Node::unlinked(root)),
+            }],
+        };
+        let id = NodeId {
+            index: 0,
+            generation: 0,
+        };
+        (table, id)
+    }
+
     pub fn add(&mut self, data: NodeData) -> Option<NodeId> {
         let index = u32::try_from(self.slots.len()).ok()?;
         self.slots.push(Slot {
             generation: 0,
-            node: Some(Node {
-                data,
-                parent: None,
-                first_child: None,
-                last_child: None,
-                previous_sibling: None,
-                next_sibling: None,
-            }),
+            node: Some(Node::unlinked(data)),
         });
         Some(NodeId {
             index,
@@ -292,13 +324,25 @@ impl NodeTable {
     /// Checks that every number held by every node finds a node.
     pub fn verify(&self) -> Result<(), BrokenStructure> {
         for node in self.slots.iter().filter_map(|slot| slot.node.as_ref()) {
-            for link in node.links().into_iter().flatten() {
-                if self.get(link).is_none() {
+            for (_, id) in node.links() {
+                if self.get(id).is_none() {
                     return Err(BrokenStructure);
                 }
             }
         }
         Ok(())
+    }
+
+    /// Every node the table holds, in the tree or not.
+    #[cfg(test)]
+    pub(crate) fn ids(&self) -> impl Iterator<Item = NodeId> + '_ {
+        self.slots.iter().enumerate().filter_map(|(index, slot)| {
+            slot.node.as_ref()?;
+            Some(NodeId {
+                index: u32::try_from(index).ok()?,
+                generation: slot.generation,
+            })
+        })
     }
 
     #[cfg(test)]
@@ -455,8 +499,8 @@ mod tests {
                 template_contents: Some(contents),
             }))
             .unwrap();
-        let links = table.get(template).unwrap().links();
-        assert!(links.contains(&Some(contents)));
+        let links: Vec<_> = table.get(template).unwrap().links().collect();
+        assert_eq!(links, [(Link::TemplateContents, contents)]);
         table.retire(contents);
         assert_eq!(table.verify(), Err(BrokenStructure));
     }

@@ -127,7 +127,12 @@ pub fn compute(document: &Document) -> Styles {
                 margin_right: 0.0,
                 ..parent
             },
-            _ => continue,
+            // Not drawn, so without a style.
+            NodeData::Document { .. }
+            | NodeData::Doctype { .. }
+            | NodeData::Comment(_)
+            | NodeData::ProcessingInstruction { .. }
+            | NodeData::DocumentFragment => continue,
         };
         styles.by_node[id.index()] = styles.intern(style);
     }

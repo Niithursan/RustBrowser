@@ -133,7 +133,7 @@ pub fn layout(document: &Document, styles: &Styles, fonts: &Fonts, width: f32) -
                             space_pending = true;
                             start = None;
                         }
-                        _ => {}
+                        (false, Some(_)) | (true, None) => {}
                     }
                 }
                 space_pending = text.ends_with(char::is_whitespace);
@@ -188,7 +188,15 @@ pub fn layout(document: &Document, styles: &Styles, fonts: &Fonts, width: f32) -
                     parent.margin = style.margin_bottom;
                 }
             }
-            _ => {}
+            // Nothing else is drawn; only elements and text get styles.
+            (
+                NodeData::Document { .. }
+                | NodeData::Doctype { .. }
+                | NodeData::Comment(_)
+                | NodeData::ProcessingInstruction { .. }
+                | NodeData::DocumentFragment,
+                _,
+            ) => {}
         }
     }
     if let Some(mut root) = frames.pop() {
