@@ -6,8 +6,9 @@ copied unchanged from commit `c5495c539ca8a79c3c5107f5f14010bcff9a35d5`
 `engine/src/html/html5lib_tokenizer.rs`, which checks every token and every parse
 error with its line and column.
 
-The suite holds 7,046 runs (each test once per starting state it lists). Left out,
-each with its reason:
+The suite holds 6,824 tests (the number ticket #125 gives), which make 7,050 runs:
+each test runs once per starting state it lists. The test reads the 7,046 runs
+outside `xmlViolation.test`. Left out, each with its reason:
 
 - `tokenizer/xmlViolation.test` (4 runs): it expects the changes of "coercing an
   HTML DOM into an infoset", which the engine never makes.

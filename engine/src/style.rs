@@ -389,7 +389,12 @@ pub fn compute(
                 ..ComputedStyle::inherited_from(&parent)
             },
             NodeData::Text(_) => ComputedStyle::inherited_from(&parent),
-            _ => continue,
+            // Not drawn, so without a style.
+            NodeData::Document { .. }
+            | NodeData::Doctype { .. }
+            | NodeData::Comment(_)
+            | NodeData::ProcessingInstruction { .. }
+            | NodeData::DocumentFragment => continue,
         };
         styles.by_node[id.index()] = styles.intern(style);
         if let Some(element) = document.element(id) {

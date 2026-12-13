@@ -60,11 +60,14 @@ pub enum Token {
 /// starts in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Start {
+    // Only the html5lib tests start the tokenizer in these.
+    #[cfg(test)]
     Data,
     Rcdata,
     Rawtext,
     ScriptData,
     Plaintext,
+    #[cfg(test)]
     CdataSection,
 }
 
@@ -76,6 +79,7 @@ macro_rules! errors {
 
         impl ErrorKind {
             /// The code the standard gives the error.
+            #[cfg(test)]
             pub fn code(self) -> &'static str {
                 match self { $(Self::$variant => $code,)* }
             }
@@ -141,6 +145,9 @@ errors! {
 
 /// A parse error and the byte position in the preprocessed text of the
 /// character it was found at (the text's length for the end of the file).
+/// Only the html5lib tests read them: pages do not report errors, so a page
+/// full of them costs no memory.
+#[cfg(test)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ParseError {
     pub kind: ErrorKind,
@@ -171,6 +178,7 @@ pub fn preprocess(text: &str) -> String {
 
 /// The 1-based line and column of a byte position in `text`. Columns count
 /// UTF-16 code units, as html5lib (and JavaScript) do.
+#[cfg(test)]
 pub fn line_and_column(text: &str, offset: usize) -> (usize, usize) {
     let before = text.get(..offset).unwrap_or(text);
     let line_start = before.rfind('\n').map_or(0, |at| at + 1);
@@ -314,6 +322,7 @@ pub struct Tokenizer<'a> {
 
     text: Text,
     queue: VecDeque<Token>,
+    #[cfg(test)]
     errors: Vec<ParseError>,
 }
 
@@ -345,23 +354,28 @@ impl<'a> Tokenizer<'a> {
             reference: 0,
             text: Text::new(),
             queue: VecDeque::new(),
+            #[cfg(test)]
             errors: Vec::new(),
         }
     }
 
     pub fn set_state(&mut self, start: Start) {
         self.state = match start {
+            #[cfg(test)]
             Start::Data => State::Data,
             Start::Rcdata => State::Rcdata,
             Start::Rawtext => State::Rawtext,
             Start::ScriptData => State::ScriptData,
             Start::Plaintext => State::Plaintext,
+            #[cfg(test)]
             Start::CdataSection => State::CdataSection,
         };
     }
 
     /// Sets the name of the last start tag, for the standard's "appropriate end
-    /// tag token" (used by tests and by the tree builder for fragments).
+    /// tag token" (used by the tests; fragments, which are not read, would
+    /// need it too).
+    #[cfg(test)]
     pub fn set_last_start_tag(&mut self, name: Option<&str>) {
         self.last_start_tag = name.map(str::to_owned);
     }
@@ -372,6 +386,7 @@ impl<'a> Tokenizer<'a> {
         self.cdata_allowed = allowed;
     }
 
+    #[cfg(test)]
     pub fn errors(&self) -> &[ParseError] {
         &self.errors
     }
@@ -456,11 +471,17 @@ impl<'a> Tokenizer<'a> {
     }
 
     fn error(&mut self, kind: ErrorKind) {
-        self.errors.push(ParseError {
-            kind,
-            offset: self.current_at,
-        });
+        self.record(kind, self.current_at);
     }
+
+    /// Keeps a parse error for the tests; outside them errors are dropped.
+    #[cfg(test)]
+    fn record(&mut self, kind: ErrorKind, offset: usize) {
+        self.errors.push(ParseError { kind, offset });
+    }
+
+    #[cfg(not(test))]
+    fn record(&mut self, _kind: ErrorKind, _offset: usize) {}
 
     /// An error found by looking ahead, without reading: it is at the next
     /// character to be read.
@@ -480,7 +501,7 @@ impl<'a> Tokenizer<'a> {
             self.current_at = current_at;
             self.checked_up_to = offset + c.len_utf8();
         }
-        self.errors.push(ParseError { kind, offset });
+        self.record(kind, offset);
     }
 
     // Making tokens.
@@ -549,19 +570,18 @@ impl<'a> Tokenizer<'a> {
     }
 
     fn attribute_name(&mut self) -> &mut Text {
-        if self.tag.attributes.is_empty() {
-            self.tag.attributes.push(Attribute::default());
-        }
-        let last = self.tag.attributes.len() - 1;
-        &mut self.tag.attributes[last].name
+        &mut self.last_attribute().name
     }
 
     fn attribute_value(&mut self) -> &mut Text {
-        if self.tag.attributes.is_empty() {
-            self.tag.attributes.push(Attribute::default());
-        }
-        let last = self.tag.attributes.len() - 1;
-        &mut self.tag.attributes[last].value
+        &mut self.last_attribute().value
+    }
+
+    /// The attribute being read: the tag's last, made if there is none yet.
+    /// Taken off and put back so that no index is needed.
+    fn last_attribute(&mut self) -> &mut Attribute {
+        let last = self.tag.attributes.pop().unwrap_or_default();
+        self.tag.attributes.push_mut(last)
     }
 
     /// Checks the attribute whose name just ended for a duplicate. The
@@ -1522,10 +1542,10 @@ impl<'a> Tokenizer<'a> {
     /// An unfinished processing instruction is dropped; the error is where its
     /// target ended.
     fn eof_in_instruction(&mut self) {
-        self.errors.push(ParseError {
-            kind: ErrorKind::EofInProcessingInstruction,
-            offset: self.instruction_target_end,
-        });
+        self.record(
+            ErrorKind::EofInProcessingInstruction,
+            self.instruction_target_end,
+        );
         self.emit_eof();
     }
 
