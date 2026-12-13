@@ -1,0 +1,144 @@
+<!DOCTYPE html>
+<html>
+<head>
+<title>Rules</title>
+<link rel="stylesheet" href="rules.css">
+<link rel="alternate stylesheet" href="rules-alternate.css">
+<style>
+body { color: red; font-family: Arial, sans-serif; font-size: 13px; margin: 16px 24px }
+h1, h2, .intro, .n { color: black }
+h1 { font-size: 24px; margin: 0 0 4px }
+h2 { font-size: 15px; margin: 10px 0 2px }
+.intro { margin: 0 0 6px }
+.lines p, .lines address, .lines section { margin: 0 0 2px }
+
+/* Selectors */
+address { color: green }
+.class-test { color: green }
+#id-test { color: green }
+[data-present] { color: green }
+[data-v="exact"] { color: green }
+[data-list~="two"] { color: green }
+[lang|="en"] { color: green }
+[data-v^="pre"] { color: green }
+[data-v$="ffix"] { color: green }
+[data-v*="ddl"] { color: green }
+[data-v="CaSe" i] { color: green }
+.universal > * { color: green }
+.descendant p { color: green }
+.child > p { color: green }
+.mark + p { color: green }
+.mark ~ .later { color: green }
+:root .root-test { color: green }
+.nth > :first-child { color: green }
+.nth > :nth-child(2) { color: green }
+.nth > :nth-last-child(2) { color: green }
+.nth > :last-child { color: green }
+.nth-formula > :nth-child(2n+3) { color: green }
+.types > p:first-of-type { color: green }
+.types > p:nth-of-type(2) { color: green }
+.types > section:only-of-type { color: green }
+.types > p:nth-last-of-type(2) { color: green }
+.types > p:last-of-type { color: green }
+.only > p:only-child { color: green }
+.not-test:not(.other) { color: green }
+.not-list:not(.a, #b) { color: green }
+.empty-box:empty + p { color: green }
+.link-test a:link { color: green }
+.gen-before::before { content: "33 ::before made this line"; color: green }
+.gen-after::after { content: "34 ::after made this line"; color: green }
+.gen-legacy:before { content: "35 :before (CSS 2) made this line"; color: green }
+
+/* Cascade */
+#spec-test { color: green }
+.spec-test { color: red }
+.order-test { color: red }
+.order-test { color: green }
+.important-test { color: green !important }
+#important-test { color: red }
+#attribute-test { color: red }
+.important-attribute { color: green !important }
+.inherit-box { color: green }
+.inherit-box p { color: red }
+.inherit-box p.inherit-test { color: inherit }
+.unset-box { color: green }
+.unset-box p { color: red; color: unset }
+.currentcolor-box { color: green }
+.currentcolor-box p { color: red; color: currentcolor }
+.initial-test { color: green }
+.initial-test::after { content: " (initial was not applied)"; color: red }
+.initial-test::after { content: initial }
+.drop-test { color: green }
+.drop-test, .drop-test::nonsense { color: red }
+.bad-value { color: green; color: greem }
+@media screen { .media-screen { color: green } }
+.media-print { color: green }
+@media print { .media-print { color: red } }
+@media not print { .media-not-print { color: green } }
+.style-media { color: green }
+.late-import { color: green }
+@import "rules-never.css";
+</style>
+<style media="print">
+.style-media { color: red }
+</style>
+</head>
+<body>
+<h1>Rules</h1>
+<p class="intro">Each line turns green when the engine applies its rule; red, or an empty line, is a failure.</p>
+
+<h2>Selectors</h2>
+<div class="lines">
+<address><span class="n">1</span> Type selector: address</address>
+<p class="class-test"><span class="n">2</span> Class: .class-test</p>
+<p id="id-test"><span class="n">3</span> ID: #id-test</p>
+<p data-present><span class="n">4</span> Attribute present: [data-present]</p>
+<p data-v="exact"><span class="n">5</span> Attribute equals: [data-v="exact"]</p>
+<p data-list="one two three"><span class="n">6</span> One of a list: [data-list~="two"]</p>
+<p lang="en-CA"><span class="n">7</span> Language prefix: [lang|="en"]</p>
+<p data-v="prefixed"><span class="n">8</span> Starts with: [data-v^="pre"]</p>
+<p data-v="a suffix"><span class="n">9</span> Ends with: [data-v$="ffix"]</p>
+<p data-v="the middle one"><span class="n">10</span> Contains: [data-v*="ddl"]</p>
+<p data-v="case"><span class="n">11</span> Any case: [data-v="CaSe" i]</p>
+<div class="universal"><p><span class="n">12</span> Universal: .universal &gt; *</p></div>
+<div class="descendant"><div><p><span class="n">13</span> Descendant: .descendant p</p></div></div>
+<div class="child"><p><span class="n">14</span> Child: .child &gt; p</p></div>
+<div><span class="mark"></span><p><span class="n">15</span> Next sibling: .mark + p</p><p class="later"><span class="n">16</span> Later sibling: .mark ~ .later</p></div>
+<p class="root-test"><span class="n">17</span> Root: :root .root-test</p>
+<div class="nth"><p><span class="n">18</span> :first-child</p><p><span class="n">19</span> :nth-child(2)</p><p><span class="n">20</span> :nth-last-child(2)</p><p><span class="n">21</span> :last-child</p></div>
+<div class="nth-formula"><span></span><span></span><p><span class="n">22</span> :nth-child(2n+3)</p></div>
+<div class="types"><p><span class="n">23</span> :first-of-type</p><section><span class="n">24</span> :only-of-type</section><p><span class="n">25</span> :nth-of-type(2)</p><p><span class="n">26</span> :nth-last-of-type(2)</p><p><span class="n">27</span> :last-of-type</p></div>
+<div class="only"><p><span class="n">28</span> :only-child</p></div>
+<p class="not-test"><span class="n">29</span> Negation: :not(.other)</p>
+<p class="not-list" id="c"><span class="n">30</span> Negation of a list: :not(.a, #b)</p>
+<div class="empty-box"><!-- only a comment --></div><p><span class="n">31</span> Empty: .empty-box:empty + p</p>
+<p class="link-test"><span class="n">32</span> <a href="start">Link: a:link</a></p>
+<p class="gen-before"></p>
+<p class="gen-after"></p>
+<p class="gen-legacy"></p>
+</div>
+
+<h2>Cascade</h2>
+<div class="lines">
+<p id="spec-test" class="spec-test"><span class="n">36</span> An ID beats a later class</p>
+<p class="order-test"><span class="n">37</span> The later of two equal rules wins</p>
+<p id="important-test" class="important-test"><span class="n">38</span> !important beats an ID</p>
+<p id="attribute-test" style="color: green"><span class="n">39</span> A style attribute beats an ID</p>
+<p class="important-attribute" style="color: red"><span class="n">40</span> !important beats a style attribute</p>
+<div class="inherit-box"><p class="inherit-test"><span class="n">41</span> inherit takes the parent's colour</p></div>
+<div class="unset-box"><p><span class="n">42</span> unset inherits an inherited property</p></div>
+<div class="currentcolor-box"><p><span class="n">43</span> currentcolor in color is the parent's colour</p></div>
+<p class="initial-test"><span class="n">44</span> initial removes generated text</p>
+<p class="drop-test"><span class="n">45</span> A rule with an invalid selector is dropped</p>
+<p class="bad-value"><span class="n">46</span> An invalid value is ignored</p>
+<p class="media-screen"><span class="n">47</span> @media screen applies</p>
+<p class="media-print"><span class="n">48</span> @media print does not</p>
+<p class="media-not-print"><span class="n">49</span> @media not print applies</p>
+<p class="style-media"><span class="n">50</span> &lt;style media="print"&gt; does not apply</p>
+<p class="linked"><span class="n">51</span> A linked style sheet applies</p>
+<p class="imported"><span class="n">52</span> An imported style sheet applies</p>
+<p class="late-import"><span class="n">53</span> @import after other rules is ignored</p>
+<p class="alternate"><span class="n">54</span> An alternate style sheet is not used</p>
+</div>
+</body>
+</html>

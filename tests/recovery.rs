@@ -6,9 +6,22 @@ use rust_browser::{
 use std::{
     fs,
     path::PathBuf,
-    sync::atomic::{AtomicU64, Ordering},
+    sync::{
+        Mutex, MutexGuard,
+        atomic::{AtomicU64, Ordering},
+    },
 };
 static NEXT: AtomicU64 = AtomicU64::new(0);
+/// A child process starting on another test thread briefly holds a copy of
+/// every open file, so a lease dropped meanwhile stays locked until the child
+/// runs its program. Tests that drop leases and then check them, and the
+/// test that starts a child, take turns.
+static SPAWN: Mutex<()> = Mutex::new(());
+fn no_spawning() -> MutexGuard<'static, ()> {
+    SPAWN
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
 struct Profile(PathBuf);
 impl Profile {
     fn new() -> Self {
@@ -106,6 +119,7 @@ fn invalid_temp_is_preserved_instead_of_silently_discarded() {
 }
 #[test]
 fn download_recovery_keeps_live_transfers_payloads_unrecognized_and_corrupt_markers() {
+    let _turn = no_spawning();
     let root = Profile::new();
     let live = Staged::create(&root.0, "live.txt").unwrap();
     assert_eq!(
@@ -143,6 +157,7 @@ fn download_recovery_keeps_live_transfers_payloads_unrecognized_and_corrupt_mark
 }
 #[test]
 fn only_empty_unlocked_recognized_staging_is_cleaned() {
+    let _turn = no_spawning();
     let root = Profile::new();
     let empty = root.0.join(".rust-browser-download-12-34-56");
     fs::create_dir(&empty).unwrap();
@@ -192,6 +207,7 @@ fn crash_child_fixture() {
 fn process_termination_releases_locks_restores_committed_session_and_rolls_back_sqlite() {
     let root = Profile::new();
     fs::write(root.0.join("fixture.marker"), b"isolated test only").unwrap();
+    let turn = no_spawning();
     let mut child = std::process::Command::new(std::env::current_exe().unwrap())
         .args(["crash_child_fixture", "--exact", "--test-threads=1"])
         .env("RUST_BROWSER_CRASH_TEST_ROOT", &root.0)
@@ -199,6 +215,9 @@ fn process_termination_releases_locks_restores_committed_session_and_rolls_back_
         .stderr(std::process::Stdio::null())
         .spawn()
         .unwrap();
+    // `spawn` returns once the child runs the test program, which closed
+    // every inherited file.
+    drop(turn);
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
     while !root.0.join("child.ready").exists() && std::time::Instant::now() < deadline {
         if let Some(status) = child.try_wait().unwrap() {

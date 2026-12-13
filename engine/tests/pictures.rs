@@ -6,7 +6,7 @@
 //! and list the changed pictures in the pull request: the owner's review approves
 //! them.
 
-use own_engine::{Drawn, Fonts, Page, Picture, Viewport};
+use own_engine::{Drawn, Fonts, Page, Picture, Resources, StyleSheetFile, Viewport};
 use std::path::{Path, PathBuf};
 
 const WIDTH: u32 = 1200;
@@ -25,17 +25,47 @@ fn fonts() -> Fonts {
     }
 }
 
-fn draw(page_name: &str, scale: u32) -> Picture {
+/// Every style sheet beside the test pages, by the address a test page uses.
+fn style_sheets() -> Vec<StyleSheetFile> {
+    let mut sheets: Vec<StyleSheetFile> = std::fs::read_dir(engine_dir().join("tests/pages"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.extension().is_some_and(|e| e == "css"))
+        .map(|path| StyleSheetFile {
+            address: format!(
+                "rust-browser:test/{}",
+                path.file_name().unwrap().to_str().unwrap()
+            ),
+            bytes: std::fs::read(&path).unwrap(),
+        })
+        .collect();
+    sheets.sort_by(|a, b| a.address.cmp(&b.address));
+    sheets
+}
+
+fn load(page_name: &str) -> Page {
     let bytes = std::fs::read(
         engine_dir()
             .join("tests/pages")
             .join(format!("{page_name}.html")),
     )
     .unwrap();
-    let mut page = Page::load(&bytes, &format!("rust-browser:test/{page_name}"), fonts());
+    let resources = Resources {
+        fonts: fonts(),
+        style_sheets: style_sheets(),
+    };
+    Page::load(&bytes, &format!("rust-browser:test/{page_name}"), resources)
+}
+
+fn draw(page_name: &str, scale: u32) -> Picture {
+    draw_sized(page_name, scale, HEIGHT)
+}
+
+fn draw_sized(page_name: &str, scale: u32, height: u32) -> Picture {
+    let mut page = load(page_name);
     let viewport = Viewport {
         width: WIDTH * scale,
-        height: HEIGHT * scale,
+        height: height * scale,
         scale: scale as f32,
     };
     assert!(page.set_viewport(viewport));
@@ -139,6 +169,49 @@ fn first_page_at_scale_1() {
 #[test]
 fn first_page_at_scale_2() {
     check("first", 2);
+}
+
+#[test]
+fn rules_page_at_scale_1() {
+    check("rules", 1);
+}
+
+#[test]
+fn rules_page_at_scale_2() {
+    check("rules", 2);
+}
+
+/// Pixels that are clearly red or clearly green, in the whole Rules page.
+fn red_and_green(picture: &Picture) -> (usize, usize) {
+    let pixels = picture.pixels().chunks(4);
+    let red = pixels
+        .clone()
+        .filter(|p| p[0] > 128 && p[1] < 100 && p[2] < 100)
+        .count();
+    let green = pixels
+        .filter(|p| p[1] > 60 && p[0] < 60 && p[2] < 60)
+        .count();
+    (red, green)
+}
+
+#[test]
+fn every_rule_on_the_rules_page_is_green() {
+    // Tall enough for the whole page.
+    let (red, green) = red_and_green(&draw_sized("rules", 1, 1400));
+    assert_eq!(red, 0, "red pixels on the Rules page");
+    assert!(green > 8_000, "only {green} green pixels");
+}
+
+#[test]
+fn the_rules_page_lists_what_it_ignored() {
+    assert_eq!(
+        load("rules").ignored(),
+        [
+            "@import after other rules",
+            "selector ::nonsense",
+            "value color: greem"
+        ]
+    );
 }
 
 #[test]

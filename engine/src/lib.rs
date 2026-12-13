@@ -2,10 +2,13 @@
 //! CPU. It knows nothing about the browser, its windows, processes or WebView2,
 //! opens no files, and is called from one thread at a time.
 //!
-//! This is milestone 1's first slice: a small subset of HTML, every element's
-//! default style, block layout with lines of text, and letters filled by our own
-//! code. Calls that have nothing to do yet return nothing.
+//! So far: HTML read into a node tree by the standard's rules, CSS read into
+//! style rules, computed styles from the cascade (the browser's defaults, the
+//! page's style sheets and `style` attributes), block layout with lines of
+//! text, and letters filled by our own code. Calls that have nothing to do
+//! yet return nothing.
 
+mod css;
 mod display;
 mod dom;
 mod font;
@@ -16,6 +19,7 @@ mod style;
 
 pub use dom::NodeId;
 pub use font::Fonts;
+pub use style::sheets::StyleSheetFile;
 
 use std::collections::VecDeque;
 
@@ -54,6 +58,20 @@ pub enum Input {
 pub enum Event {
     /// The page's title, from its `<title>`.
     Title(String),
+    /// Something the person should be told about the page.
+    Notice(Notice),
+}
+
+/// A problem with a page, shown in the notice bar.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Notice {
+    /// The page has more nodes than the engine keeps; it stopped loading and
+    /// shows what came before.
+    TooLarge,
+    /// A number inside the page's own structure was out of date; the page is
+    /// stopped and draws nothing more.
+    BrokenStructure,
 }
 
 /// What is at a point of the page.
@@ -106,6 +124,15 @@ impl Picture {
     }
 }
 
+/// What the browser hands a page besides its bytes. The engine opens no files
+/// and fetches nothing.
+#[derive(Clone, Debug, Default)]
+pub struct Resources {
+    pub fonts: Fonts,
+    /// The style sheets the page links to or imports, by their addresses.
+    pub style_sheets: Vec<StyleSheetFile>,
+}
+
 /// One page: its structure, styles and layout, kept apart.
 #[derive(Debug)]
 pub struct Page {
@@ -117,27 +144,45 @@ pub struct Page {
     drawing: Option<display::DrawingList>,
     scroll_y: f32,
     events: VecDeque<Event>,
+    /// Stopped for a broken structure: nothing more is drawn.
+    stopped: bool,
+    ignored: style::Ignored,
 }
 
 impl Page {
-    /// Reads a page from its bytes. `base` is the page's address, for links;
-    /// `fonts` are the shipped fonts.
-    pub fn load(bytes: &[u8], base: &str, fonts: Fonts) -> Page {
-        let _ = base;
-        let document = html::read(bytes);
-        let styles = style::compute(&document);
+    /// Reads a page from its bytes. `base` is the page's address, for links
+    /// and style sheets.
+    pub fn load(bytes: &[u8], base: &str, resources: Resources) -> Page {
+        Page::from_parsed(html::read(bytes), base, resources)
+    }
+
+    fn from_parsed(parsed: html::Parsed, base: &str, resources: Resources) -> Page {
+        let document = parsed.document;
         let mut events = VecDeque::new();
-        if let Some(title) = title(&document) {
+        if parsed.too_large {
+            events.push_back(Event::Notice(Notice::TooLarge));
+        }
+        let stopped = document.nodes.verify().is_err();
+        if stopped {
+            events.push_back(Event::Notice(Notice::BrokenStructure));
+        } else if let Some(title) = title(&document) {
             events.push_back(Event::Title(title));
         }
+        let mut ignored = style::Ignored::default();
+        let page_rules =
+            style::sheets::page_rules(&document, base, &resources.style_sheets, &mut ignored);
+        let fonts = resources.fonts;
+        let styles = style::compute(&document, &page_rules, &fonts, &mut ignored);
         Page {
             document,
             styles,
             fonts,
+            ignored,
             viewport: None,
             drawing: None,
             scroll_y: 0.0,
             events,
+            stopped,
         }
     }
 
@@ -169,6 +214,9 @@ impl Page {
     /// Draws the page area into `picture`, which must have the viewport's size.
     /// Without a viewport, or with a picture of another size, nothing is drawn.
     pub fn draw(&mut self, picture: &mut Picture) -> Option<Drawn> {
+        if self.stopped {
+            return None;
+        }
         let viewport = self.viewport?;
         if (picture.width, picture.height) != (viewport.width, viewport.height) {
             return None;
@@ -179,6 +227,12 @@ impl Page {
             display::build(&tree, viewport.scale)
         });
         Some(raster::draw(drawing, &self.fonts, self.scroll_y, picture))
+    }
+
+    /// What the page had that the engine ignored, for developers: unsupported
+    /// properties, values, selectors and rules, each kind once.
+    pub fn ignored(&self) -> Vec<String> {
+        self.ignored.list()
     }
 
     /// The next thing the page has to report, oldest first.
@@ -222,7 +276,7 @@ mod tests {
         let mut page = Page::load(
             b"<title> A\n  page </title><p>x</p>",
             "rust-browser:test/x",
-            Fonts::default(),
+            Resources::default(),
         );
         assert_eq!(page.next_event(), Some(Event::Title("A page".into())));
         assert_eq!(page.next_event(), None);
@@ -230,7 +284,7 @@ mod tests {
 
     #[test]
     fn unusable_viewports_and_pictures_are_refused() {
-        let mut page = Page::load(b"<p>x</p>", "", Fonts::default());
+        let mut page = Page::load(b"<p>x</p>", "", Resources::default());
         let mut picture = Picture::new(10, 10).unwrap();
         assert_eq!(page.draw(&mut picture), None);
         for viewport in [
@@ -268,7 +322,7 @@ mod tests {
 
     #[test]
     fn missing_fonts_draw_only_the_canvas() {
-        let mut page = Page::load(b"<p>text</p>", "", Fonts::default());
+        let mut page = Page::load(b"<p>text</p>", "", Resources::default());
         assert!(page.set_viewport(Viewport {
             width: 8,
             height: 8,
@@ -279,5 +333,46 @@ mod tests {
         assert!(picture.pixels().iter().all(|&b| b == 255));
         assert!(page.input(Input::Wheel { x: 0.0, y: 10.0 }).is_empty());
         assert_eq!(page.lookup(1.0, 1.0), None);
+    }
+
+    fn viewport() -> Viewport {
+        Viewport {
+            width: 8,
+            height: 8,
+            scale: 1.0,
+        }
+    }
+
+    #[test]
+    fn a_page_past_the_node_limit_says_so_and_still_draws() {
+        let page = "<title>Big</title>".to_owned() + &"<p>x".repeat(1_000_001);
+        let mut page = Page::load(page.as_bytes(), "", Resources::default());
+        assert_eq!(page.next_event(), Some(Event::Notice(Notice::TooLarge)));
+        assert_eq!(page.next_event(), Some(Event::Title("Big".into())));
+        assert!(page.set_viewport(viewport()));
+        let mut picture = Picture::new(8, 8).unwrap();
+        assert!(page.draw(&mut picture).is_some());
+    }
+
+    #[test]
+    fn a_stale_number_inside_the_structure_stops_the_page() {
+        let mut parsed = html::read(b"<title>T</title><p>one</p><p>two</p>");
+        let text = parsed
+            .document
+            .in_order()
+            .into_iter()
+            .find(|&(id, _)| parsed.document.text(id) == Some("two"))
+            .map(|(id, _)| id)
+            .unwrap();
+        parsed.document.nodes.retire(text);
+        let mut page = Page::from_parsed(parsed, "", Resources::default());
+        assert_eq!(
+            page.next_event(),
+            Some(Event::Notice(Notice::BrokenStructure))
+        );
+        assert_eq!(page.next_event(), None);
+        assert!(page.set_viewport(viewport()));
+        let mut picture = Picture::new(8, 8).unwrap();
+        assert_eq!(page.draw(&mut picture), None);
     }
 }

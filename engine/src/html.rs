@@ -1,219 +1,40 @@
-//! The first page's HTML reader: tags, attributes, text, comments and the five
-//! common character references. It is the tracer's stand-in; the standard
-//! tokenizer and tree builder replace it.
+//! Reading HTML: the standard's tokenizer and tree builder.
 //!
-//! Elements nest at most [`MAX_DEPTH`] levels; deeper content is kept, but nested
-//! no deeper.
+//! Elements nest at most [`tree_builder::MAX_DEPTH`] levels; deeper content is
+//! kept, but nested no deeper. At [`tree_builder::MAX_NODES`] nodes reading
+//! stops and the page keeps what it has.
 
-use crate::dom::{Document, NodeData, NodeId, NodeTable};
+mod entities;
+// Parse errors with their positions, and the starting states pages never
+// need, are checked by the html5lib tests; pages do not report errors.
+#[cfg_attr(not(test), allow(dead_code))]
+pub mod tokenizer;
+pub mod tree_builder;
 
-pub const MAX_DEPTH: usize = 512;
+pub use tree_builder::Parsed;
 
-/// Elements that never have contents.
-const VOID: &[&str] = &[
-    "area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track",
-    "wbr",
-];
-
-/// Elements whose contents are text up to their own end tag.
-const RAW_TEXT: &[&str] = &["script", "style", "title", "textarea"];
-
-pub fn read(bytes: &[u8]) -> Document {
-    let text = String::from_utf8_lossy(bytes);
-    let mut nodes = NodeTable::default();
-    // A table with nothing in it always has room for its first node.
-    let root = nodes
-        .add(NodeData::Document)
-        .unwrap_or_else(|| unreachable!());
-    let mut builder = Builder {
-        document: Document { nodes, root },
-        open: vec![(root, String::new())],
-    };
-    let mut rest: &str = &text;
-    while !rest.is_empty() {
-        if let Some(after) = rest.strip_prefix("<!--") {
-            rest = after.find("-->").map_or("", |end| &after[end + 3..]);
-        } else if rest.starts_with("<!") || rest.starts_with("<?") {
-            rest = rest.find('>').map_or("", |end| &rest[end + 1..]);
-        } else if let Some(after) = rest.strip_prefix("</") {
-            let end = after.find('>').unwrap_or(after.len());
-            builder.close(&after[..end].trim().to_ascii_lowercase());
-            rest = after.get(end + 1..).unwrap_or("");
-        } else if rest.starts_with('<') && rest[1..].starts_with(|c: char| c.is_ascii_alphabetic())
-        {
-            let end = rest.find('>').unwrap_or(rest.len());
-            let (name, attributes) = tag(&rest[1..end]);
-            rest = rest.get(end + 1..).unwrap_or("");
-            if RAW_TEXT.contains(&name.as_str()) {
-                let close = format!("</{name}");
-                let stop = find_ascii_case_insensitive(rest, &close).unwrap_or(rest.len());
-                let element = builder.open(name.clone(), attributes);
-                if let Some(element) = element {
-                    builder.text_in(element, &decode(&rest[..stop]));
-                }
-                builder.close(&name);
-                rest = &rest[stop..];
-                rest = rest.find('>').map_or("", |end| &rest[end + 1..]);
-            } else if VOID.contains(&name.as_str()) {
-                builder.void(name, attributes);
-            } else {
-                builder.open(name, attributes);
-            }
-        } else {
-            // Text runs to the next `<` after its first character, which may be
-            // a `<` that starts no tag.
-            let end = rest
-                .char_indices()
-                .skip(1)
-                .find(|&(_, c)| c == '<')
-                .map_or(rest.len(), |(i, _)| i);
-            builder.text(&decode(&rest[..end]));
-            rest = &rest[end..];
-        }
-    }
-    builder.document
+/// Reads a page from its bytes, which are taken as UTF-8 (anything that is
+/// not becomes U+FFFD).
+pub fn read(bytes: &[u8]) -> Parsed {
+    tree_builder::parse(&decode(bytes))
 }
 
-struct Builder {
-    document: Document,
-    /// The open elements, outermost first, with their names.
-    open: Vec<(NodeId, String)>,
+#[cfg(test)]
+pub(crate) fn read_with(bytes: &[u8], limits: tree_builder::Limits) -> Parsed {
+    tree_builder::parse_with(&decode(bytes), limits)
 }
 
-impl Builder {
-    fn parent(&self) -> NodeId {
-        self.open.last().map_or(self.document.root, |(id, _)| *id)
-    }
-
-    fn element(&mut self, name: String, attributes: Vec<(String, String)>) -> Option<NodeId> {
-        let id = self
-            .document
-            .nodes
-            .add(NodeData::Element { name, attributes })?;
-        let parent = self.parent();
-        self.document.nodes.append(parent, id);
-        Some(id)
-    }
-
-    fn open(&mut self, name: String, attributes: Vec<(String, String)>) -> Option<NodeId> {
-        let id = self.element(name.clone(), attributes)?;
-        // The document node counts as one level.
-        if self.open.len() <= MAX_DEPTH {
-            self.open.push((id, name));
-        }
-        Some(id)
-    }
-
-    fn void(&mut self, name: String, attributes: Vec<(String, String)>) {
-        self.element(name, attributes);
-    }
-
-    fn close(&mut self, name: &str) {
-        if let Some(at) = self.open.iter().rposition(|(_, open)| open == name)
-            && at > 0
-        {
-            self.open.truncate(at);
-        }
-    }
-
-    fn text(&mut self, text: &str) {
-        let parent = self.parent();
-        self.text_in(parent, text);
-    }
-
-    fn text_in(&mut self, parent: NodeId, text: &str) {
-        if text.is_empty() {
-            return;
-        }
-        if let Some(id) = self.document.nodes.add(NodeData::Text(text.to_owned())) {
-            self.document.nodes.append(parent, id);
-        }
-    }
-}
-
-/// The name and attributes inside `<...>`, without the angle brackets.
-fn tag(inside: &str) -> (String, Vec<(String, String)>) {
-    let inside = inside.trim_end_matches('/');
-    let name_end = inside
-        .find(|c: char| c.is_ascii_whitespace() || c == '/')
-        .unwrap_or(inside.len());
-    let name = inside[..name_end].to_ascii_lowercase();
-    let mut attributes = Vec::new();
-    let mut rest =
-        inside[name_end..].trim_start_matches(|c: char| c.is_ascii_whitespace() || c == '/');
-    while !rest.is_empty() {
-        let key_end = rest
-            .find(|c: char| c.is_ascii_whitespace() || c == '=' || c == '/')
-            .unwrap_or(rest.len());
-        let key = rest[..key_end].to_ascii_lowercase();
-        rest = rest[key_end..].trim_start();
-        let mut value = String::new();
-        if let Some(after) = rest.strip_prefix('=') {
-            let after = after.trim_start();
-            let (raw, remaining) = match after.chars().next() {
-                Some(quote @ ('"' | '\'')) => {
-                    let body = &after[1..];
-                    let end = body.find(quote).unwrap_or(body.len());
-                    (&body[..end], body.get(end + 1..).unwrap_or(""))
-                }
-                _ => {
-                    let end = after
-                        .find(|c: char| c.is_ascii_whitespace())
-                        .unwrap_or(after.len());
-                    (&after[..end], &after[end..])
-                }
-            };
-            value = decode(raw);
-            rest = remaining;
-        }
-        if !key.is_empty() && !attributes.iter().any(|(k, _): &(String, String)| *k == key) {
-            attributes.push((key, value));
-        }
-        rest = rest.trim_start_matches(|c: char| c.is_ascii_whitespace() || c == '/');
-    }
-    (name, attributes)
-}
-
-fn find_ascii_case_insensitive(haystack: &str, needle: &str) -> Option<usize> {
-    haystack
-        .as_bytes()
-        .windows(needle.len())
-        .position(|w| w.eq_ignore_ascii_case(needle.as_bytes()))
-}
-
-/// Replaces the common character references; anything else stays as written.
-fn decode(text: &str) -> String {
-    const NAMED: &[(&str, char)] = &[
-        ("&amp;", '&'),
-        ("&lt;", '<'),
-        ("&gt;", '>'),
-        ("&quot;", '"'),
-        ("&#39;", '\''),
-        ("&nbsp;", '\u{a0}'),
-    ];
-    let mut out = String::with_capacity(text.len());
-    let mut rest = text;
-    while let Some(at) = rest.find('&') {
-        out.push_str(&rest[..at]);
-        rest = &rest[at..];
-        match NAMED.iter().find(|(name, _)| rest.starts_with(name)) {
-            Some((name, value)) => {
-                out.push(*value);
-                rest = &rest[name.len()..];
-            }
-            None => {
-                out.push('&');
-                rest = &rest[1..];
-            }
-        }
-    }
-    out.push_str(rest);
-    out
+/// The standard's UTF-8 decode: a leading byte order mark is dropped, invalid
+/// bytes become U+FFFD, and line ends become LF.
+fn decode(bytes: &[u8]) -> String {
+    let bytes = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes);
+    tokenizer::preprocess(&String::from_utf8_lossy(bytes))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::dom::{Document, NodeData, NodeId, QuirksMode};
 
     fn names(document: &Document) -> Vec<String> {
         document
@@ -221,20 +42,29 @@ mod tests {
             .into_iter()
             .filter_map(|(id, depth)| {
                 let label = match &document.nodes.get(id)?.data {
-                    NodeData::Element { name, .. } => name.clone(),
+                    NodeData::Element(element) => element.name.clone(),
                     NodeData::Text(text) => format!("{text:?}"),
-                    NodeData::Document => return None,
+                    NodeData::Comment(text) => format!("<!--{text}-->"),
+                    _ => return None,
                 };
                 Some(format!("{}{label}", " ".repeat(depth - 1)))
             })
             .collect()
     }
 
+    fn quirks(document: &Document) -> Option<QuirksMode> {
+        match document.nodes.get(document.root)?.data {
+            NodeData::Document { quirks } => Some(quirks),
+            _ => None,
+        }
+    }
+
     #[test]
     fn reads_nested_elements_text_and_references() {
-        let document = read(b"<!DOCTYPE html><html><head><title>A &amp; B</title></head><body><h1 class=x>Hi</h1><p>One<br>two &lt;3</p><!-- gone --></body></html>");
+        let parsed = read(b"<!DOCTYPE html><html><head><title>A &amp; B</title></head><body><h1 class=x>Hi</h1><p>One<br>two &lt;3 &hearts;</p><!-- kept --></body></html>");
+        assert!(!parsed.too_large);
         assert_eq!(
-            names(&document),
+            names(&parsed.document),
             [
                 "html",
                 " head",
@@ -246,37 +76,204 @@ mod tests {
                 "  p",
                 "   \"One\"",
                 "   br",
-                "   \"two <3\"",
+                "   \"two <3 \u{2665}\"",
+                "  <!-- kept -->",
             ]
         );
+        assert_eq!(quirks(&parsed.document), Some(QuirksMode::NoQuirks));
     }
 
     #[test]
-    fn attributes_are_read_once_and_lowercased() {
-        let (name, attributes) = tag("A HREF='x.html' id=y href=z disabled");
-        assert_eq!(name, "a");
-        assert_eq!(
-            attributes,
-            [
-                ("href".into(), "x.html".into()),
-                ("id".into(), "y".into()),
-                ("disabled".into(), String::new())
-            ]
+    fn a_page_without_a_doctype_is_recognised_as_quirks() {
+        let parsed = read(b"<p>Old page");
+        assert_eq!(quirks(&parsed.document), Some(QuirksMode::Quirks));
+    }
+
+    #[test]
+    fn every_attribute_and_all_text_are_kept() {
+        let parsed = read(
+            b"<img alt='A cat' role=img aria-label=cat data-x=1><script>if (a < b) x();</script><style>p{}</style><div hidden>Unseen</div>",
         );
+        let document = &parsed.document;
+        let img = document
+            .in_order()
+            .into_iter()
+            .find_map(|(id, _)| document.element(id).filter(|e| e.name == "img"))
+            .map(|e| {
+                e.attributes
+                    .iter()
+                    .map(|a| (a.name.as_str(), a.value.as_str()))
+                    .collect::<Vec<_>>()
+            });
+        assert_eq!(
+            img,
+            Some(vec![
+                ("alt", "A cat"),
+                ("role", "img"),
+                ("aria-label", "cat"),
+                ("data-x", "1")
+            ])
+        );
+        let texts: Vec<_> = document
+            .in_order()
+            .into_iter()
+            .filter_map(|(id, _)| document.text(id))
+            .collect();
+        assert_eq!(texts, ["if (a < b) x();", "p{}", "Unseen"]);
+    }
+
+    /// The deepest element and the deepest node of any kind, in levels below
+    /// the document.
+    fn depths(document: &Document) -> (usize, usize) {
+        document
+            .in_order()
+            .into_iter()
+            .fold((0, 0), |(element, any), (id, depth)| {
+                let element = match document.element(id) {
+                    Some(_) => element.max(depth),
+                    None => element,
+                };
+                (element, any.max(depth))
+            })
+    }
+
+    fn texts(document: &Document) -> Vec<&str> {
+        document
+            .in_order()
+            .into_iter()
+            .filter_map(|(id, _)| document.text(id))
+            .collect()
+    }
+
+    #[test]
+    fn a_byte_order_mark_is_dropped() {
+        let parsed = read(b"\xEF\xBB\xBF<!DOCTYPE html><p>x");
+        assert_eq!(quirks(&parsed.document), Some(QuirksMode::NoQuirks));
+        assert_eq!(texts(&parsed.document), ["x"]);
+        // Only the first one: a second is text.
+        let parsed = read(b"\xEF\xBB\xBF\xEF\xBB\xBFx");
+        assert_eq!(texts(&parsed.document), ["\u{FEFF}x"]);
     }
 
     #[test]
     fn nesting_stops_at_the_limit_but_keeps_content() {
-        let page = "<div>".repeat(MAX_DEPTH + 100) + "deep";
-        let document = read(page.as_bytes());
-        let deepest = document.in_order().into_iter().map(|(_, d)| d).max();
-        assert_eq!(deepest, Some(MAX_DEPTH + 1));
-        assert!(
-            document
-                .in_order()
-                .iter()
-                .any(|(id, _)| document.text(*id) == Some("deep"))
+        let page = "<div>".repeat(tree_builder::MAX_DEPTH + 100) + "deep</div>after";
+        let document = read(page.as_bytes()).document;
+        // The document is level 0 and `html` level 1: elements reach 512
+        // levels, and their text one more.
+        assert_eq!(
+            depths(&document),
+            (tree_builder::MAX_DEPTH, tree_builder::MAX_DEPTH + 1)
         );
+        assert_eq!(texts(&document), ["deep", "after"]);
+        assert_eq!(document.nodes.verify(), Ok(()));
+    }
+
+    #[test]
+    fn deep_formatting_tables_and_templates_stop_at_the_limit() {
+        for unit in [
+            "<b>",
+            "<table><tr><td>",
+            "<a>x",
+            "<svg><g>",
+            "<math><mi>",
+            "<p><b><i>",
+            "<select><option>",
+            "<template>",
+            "<table><caption>",
+            "<ul><li>",
+            "<b id=1><i id=2>x",
+        ] {
+            let page = unit.repeat(3_000) + "end";
+            let parsed = read(page.as_bytes());
+            let (element, any) = depths(&parsed.document);
+            assert!(element <= tree_builder::MAX_DEPTH, "{unit}: {element}");
+            assert!(any <= tree_builder::MAX_DEPTH + 1, "{unit}: {any}");
+            assert_eq!(parsed.document.nodes.verify(), Ok(()), "{unit}");
+        }
+    }
+
+    #[test]
+    fn elements_past_the_limit_keep_the_insertion_mode_in_step() {
+        let deep = "<div>".repeat(tree_builder::MAX_DEPTH);
+        // A table past the limit is closed before its rows: they are read as
+        // in a body (ignored), and its text stays in the page.
+        let page = format!("{deep}<table><tr><td>cell</td></tr></table>after");
+        let parsed = read(page.as_bytes());
+        assert_eq!(texts(&parsed.document), ["cellafter"]);
+        // A script past the limit still reads its contents as raw text.
+        let page = format!("{deep}<script>if (a<b) x();</script>after");
+        let parsed = read(page.as_bytes());
+        assert_eq!(texts(&parsed.document), ["if (a<b) x();", "after"]);
+        // A template past the limit leaves no template mode behind.
+        let page = format!("{deep}<template><tr></template><table><tr><td>in</td></tr></table>");
+        let parsed = read(page.as_bytes());
+        assert_eq!(parsed.document.nodes.verify(), Ok(()));
+        assert!(texts(&parsed.document).contains(&"in"));
+        assert!(depths(&parsed.document).0 <= tree_builder::MAX_DEPTH);
+    }
+
+    #[test]
+    fn reading_stops_at_the_node_limit_and_keeps_what_it_has() {
+        let page = "<p>x".repeat(200);
+        let limits = tree_builder::Limits {
+            depth: tree_builder::MAX_DEPTH,
+            nodes: 100,
+        };
+        let parsed = read_with(page.as_bytes(), limits);
+        assert!(parsed.too_large);
+        assert!(parsed.document.nodes.len() <= 100);
+        assert!(parsed.document.nodes.len() > 90);
+        assert_eq!(parsed.document.nodes.verify(), Ok(()));
+        let whole = read(page.as_bytes());
+        assert!(!whole.too_large);
+    }
+
+    #[test]
+    fn a_generated_page_of_two_million_nodes_stops_loading() {
+        // A million paragraphs, each with its text, make two million nodes
+        // and one more: over the limit.
+        let page = "<p>x".repeat(1_000_001);
+        let parsed = read(page.as_bytes());
+        assert!(parsed.too_large);
+        assert_eq!(parsed.document.nodes.len(), tree_builder::MAX_NODES);
+    }
+
+    #[test]
+    fn removed_nodes_keep_their_number() {
+        // The adoption agency moves nodes; a moved node is never freed.
+        let parsed = read(b"<a><p>one</a>two");
+        let document = &parsed.document;
+        let ids: Vec<NodeId> = document.in_order().into_iter().map(|(id, _)| id).collect();
+        for id in ids {
+            assert!(document.nodes.get(id).is_some());
+        }
+        assert_eq!(document.nodes.verify(), Ok(()));
+    }
+
+    #[test]
+    fn a_large_select_with_selectedcontent_reads_in_linear_time() {
+        // Closing each option once searched its whole select, which made
+        // this page take minutes; now each option costs the same.
+        let page = "<select><button><selectedcontent></selectedcontent></button>".to_owned()
+            + &"<option>x".repeat(20_000)
+            + "<option selected>chosen</select>";
+        let started = std::time::Instant::now();
+        let parsed = read(page.as_bytes());
+        assert!(started.elapsed() < std::time::Duration::from_secs(5));
+        let document = &parsed.document;
+        let content = document
+            .in_order()
+            .into_iter()
+            .find(|&(id, _)| document.element_name(id) == Some("selectedcontent"))
+            .map(|(id, _)| id)
+            .unwrap();
+        let copied: Vec<_> = document
+            .nodes
+            .children(content)
+            .filter_map(|id| document.text(id))
+            .collect();
+        assert_eq!(copied, ["chosen"]);
     }
 
     #[test]
@@ -292,8 +289,14 @@ mod tests {
             "</p></p>",
             "<!x",
             "\u{fffd}<\u{e9}>",
+            "<table><td><svg><desc><table><td>",
+            "<template><tr><template><td></template>",
+            "<frameset><frameset></frameset>x</frameset>",
+            "<math><annotation-xml encoding=text/html><div>",
+            "<select><option><select><button><selectedcontent></button><option>x",
         ] {
-            read(page.as_bytes());
+            let parsed = read(page.as_bytes());
+            assert_eq!(parsed.document.nodes.verify(), Ok(()), "{page}");
         }
         read(&[0xff, 0xfe, b'<', 0x80]);
     }
