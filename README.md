@@ -1108,8 +1108,18 @@ passes the html5lib tokenizer tests (`engine/tests/html5lib/`), and the tree bui
 (`engine/src/html/tree_builder.rs`) passes the tree construction tests from
 web-platform-tests (`engine/tests/wpt-tree/`). The CSS reader (`engine/src/css/`)
 passes the CSS syntax and supported colour cases of css-parsing-tests
-(`engine/tests/css-parsing/`) but does not style pages yet. Each README lists the
-exceptions.
+(`engine/tests/css-parsing/`). Each README lists the exceptions. Pages are styled
+by the cascade: the browser's default style sheet (`engine/src/style/default.css`,
+from the HTML standard's rendering section), the page's `<style>` and
+`<link rel=stylesheet>` sheets with `@import` and `@media` for `screen`, `print`
+and `all`, and `style` attributes, with `!important`, `inherit`, `initial` and
+`unset`. Selectors: type, class, ID, attribute, the four combinators, `:root`,
+`:empty`, `:link`, `:not()`, the `:first-child` and `:nth-child()` family,
+`::before` and `::after`. Properties so far: `display` (`block`, `inline`, `none`),
+`color`, `font-family`, `font-size`, the margins and `content` strings; anything
+else is ignored as if never written and named in the page's list of what it
+ignored (`Page::ignored`). The Rules test page (`engine/tests/pages/rules.html`)
+shows each selector and cascade rule as a green line.
 Tables, SVG, MathML and templates are read but not drawn yet. Elements nest at most
 512 levels, and a page stops loading at 2 million nodes.
 Its own checks, which CI runs on Windows and Linux when `engine/` changes:

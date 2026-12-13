@@ -145,6 +145,10 @@ pub struct Declaration {
 
 /// Why "parse a rule", "a declaration" or "a component value" read nothing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "only the CSS parsing tests use it")
+)]
 pub enum Failure {
     Empty,
     Invalid,
@@ -181,6 +185,10 @@ impl<'v> Cursor<'v> {
         }
     }
 
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "only the CSS parsing tests use it")
+    )]
     fn at_end(&self) -> bool {
         self.at >= self.values.len()
     }
@@ -255,17 +263,110 @@ fn rules(values: &[Value], top_level: bool) -> Vec<Item> {
     out
 }
 
+/// "Consume a list of rules" from values already read, such as the block of
+/// an `@media` rule.
+pub fn rules_in(values: &[Value]) -> Vec<Item> {
+    rules(values, false)
+}
+
+/// Values written back as text, shortened to about `limit` characters, for
+/// telling a developer what a page wrote. Not the standard's serialization.
+pub fn to_text(values: &[Value], limit: usize) -> String {
+    let mut out = String::new();
+    // Closing brackets still owed: (where they are due, the bracket).
+    let mut closers: Vec<(usize, char)> = Vec::new();
+    let mut at = 0;
+    while at < values.len() && out.len() < limit {
+        while let Some(&(due, close)) = closers.last() {
+            if due > at {
+                break;
+            }
+            out.push(close);
+            closers.pop();
+        }
+        match &values[at] {
+            Value::Token(token) => out.push_str(&token_text(token)),
+            Value::Block { kind, len } => {
+                let (open, close) = match kind {
+                    BlockKind::Curly => ('{', '}'),
+                    BlockKind::Square => ('[', ']'),
+                    BlockKind::Paren => ('(', ')'),
+                };
+                out.push(open);
+                closers.push((at + 1 + len, close));
+            }
+            Value::Function { name, len } => {
+                out.push_str(name);
+                out.push('(');
+                closers.push((at + 1 + len, ')'));
+            }
+        }
+        at += 1;
+    }
+    if at < values.len() {
+        out.push_str("...");
+    } else {
+        while let Some((_, close)) = closers.pop() {
+            out.push(close);
+        }
+    }
+    out.trim().to_owned()
+}
+
+fn token_text(token: &Token) -> String {
+    match token {
+        Token::Ident(name) => name.clone(),
+        Token::Function(name) => format!("{name}("),
+        Token::AtKeyword(name) => format!("@{name}"),
+        Token::Hash { value, .. } => format!("#{value}"),
+        Token::String { value, .. } => format!("{value:?}"),
+        Token::Url { value, .. } => format!("url({value})"),
+        Token::BadString | Token::BadUrl => "?".to_owned(),
+        Token::Delim(c) => c.to_string(),
+        Token::Number(n) => n.written.clone(),
+        Token::Percentage(n) => format!("{}%", n.written),
+        Token::Dimension { number, unit } => format!("{}{unit}", number.written),
+        Token::UnicodeRange { start, end } => format!("U+{start:X}-{end:X}"),
+        Token::IncludeMatch => "~=".to_owned(),
+        Token::DashMatch => "|=".to_owned(),
+        Token::PrefixMatch => "^=".to_owned(),
+        Token::SuffixMatch => "$=".to_owned(),
+        Token::SubstringMatch => "*=".to_owned(),
+        Token::Column => "||".to_owned(),
+        Token::Whitespace => " ".to_owned(),
+        Token::Cdo => "<!--".to_owned(),
+        Token::Cdc => "-->".to_owned(),
+        Token::Colon => ":".to_owned(),
+        Token::Semicolon => ";".to_owned(),
+        Token::Comma => ",".to_owned(),
+        Token::OpenSquare => "[".to_owned(),
+        Token::CloseSquare => "]".to_owned(),
+        Token::OpenParen => "(".to_owned(),
+        Token::CloseParen => ")".to_owned(),
+        Token::OpenCurly => "{".to_owned(),
+        Token::CloseCurly => "}".to_owned(),
+    }
+}
+
 /// "Parse a stylesheet".
 pub fn stylesheet(text: &str) -> Vec<Item> {
     rules(&component_values(text), true)
 }
 
 /// "Parse a list of rules".
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "only the CSS parsing tests use it")
+)]
 pub fn rule_list(text: &str) -> Vec<Item> {
     rules(&component_values(text), false)
 }
 
 /// "Parse a rule".
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "only the CSS parsing tests use it")
+)]
 pub fn one_rule(text: &str) -> Result<Item, Failure> {
     let values = component_values(text);
     let mut cursor = Cursor::new(&values);
@@ -464,6 +565,10 @@ fn nested_qualified_rule(cursor: &mut Cursor) -> Item {
 }
 
 /// "Parse a declaration".
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "only the CSS parsing tests use it")
+)]
 pub fn one_declaration(text: &str) -> Result<Declaration, Failure> {
     let values = component_values(text);
     let mut cursor = Cursor::new(&values);
@@ -478,6 +583,10 @@ pub fn one_declaration(text: &str) -> Result<Declaration, Failure> {
 }
 
 /// "Parse a component value": exactly one, with whitespace around.
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "only the CSS parsing tests use it")
+)]
 pub fn one_component_value(text: &str) -> Result<Vec<Value>, Failure> {
     let values = component_values(text);
     let mut cursor = Cursor::new(&values);

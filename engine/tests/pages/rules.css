@@ -1,0 +1,4 @@
+@import "rules-imported.css" screen;
+@import url("rules-print.css") print;
+.linked { color: green }
+.alternate { color: green }

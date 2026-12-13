@@ -1,11 +1,11 @@
-//! Reading CSS: the CSS Syntax standard's tokenizer and parser, and the
-//! colour values the engine supports. Selectors, the cascade and computed
-//! styles (#128) are its first users; until then only the tests call it.
-
-#![cfg_attr(not(test), allow(dead_code))]
+//! Reading CSS: the CSS Syntax standard's tokenizer and parser, selectors,
+//! and the colour values the engine supports. Parts of the standard that
+//! pages need only through other entry points (one rule, one component value)
+//! are kept for the CSS parsing tests.
 
 pub mod color;
 pub mod parser;
+pub mod selector;
 pub mod tokenizer;
 
 /// A style sheet's text from its bytes. The engine reads only UTF-8: a UTF-8

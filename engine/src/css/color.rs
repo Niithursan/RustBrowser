@@ -29,6 +29,10 @@ impl Color {
 
     /// The standard's serialization: `rgb(r, g, b)`, `rgba(r, g, b, a)` or
     /// `currentcolor`.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "only the CSS parsing tests use it")
+    )]
     pub fn serialize(self) -> String {
         match self {
             Color::CurrentColor => "currentcolor".to_owned(),
