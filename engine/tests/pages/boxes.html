@@ -1,0 +1,113 @@
+<!DOCTYPE html>
+<html>
+<head>
+<title>Boxes</title>
+<style>
+html { background: #f3f1ec }
+body { font-family: Arial, sans-serif; font-size: 13px; color: #222; margin: 16px 24px }
+h1 { font-size: 24px; margin: 0 0 4px }
+h2 { font-size: 15px; margin: 16px 0 6px }
+p { margin: 0 0 6px }
+.box { background: #d6e6f5; border: 1px solid #3a6ea5; padding: 2px 6px; margin: 0 0 6px }
+.ruler { background: #3a6ea5; height: 4px; margin: 0 0 2px }
+.tray { background: #e2ddd2; margin: 0 0 6px }
+.a, .b { background: #d6e6f5; border: 1px solid #3a6ea5; padding: 0 6px; width: 380px }
+.styles .box { border-width: 6px; border-color: #5b7fa8; width: 220px; padding: 4px 8px }
+.bar { height: 10px; background: #8a5a9e; margin: 0 0 3px }
+</style>
+</head>
+<body>
+<h1>Boxes</h1>
+<p>Each box says what it should look like. Lengths are in CSS pixels; the page is 1200 pixels wide.</p>
+
+<h2>Sizes</h2>
+<div class="box" style="width: 300px">width: 300px</div>
+<div class="box" style="width: 50%">width: 50% of the body, which is 1152px wide</div>
+<div class="box" style="height: 40px">height: 40px</div>
+<div class="box" style="width: 100px; min-width: 400px">min-width: 400px wins over width: 100px</div>
+<div class="box" style="max-width: 250px">max-width: 250px</div>
+<div class="box" style="height: 10px; min-height: 30px">min-height: 30px wins over height: 10px</div>
+<div class="box" style="height: 60px; max-height: 15px">max-height: 15px</div>
+<div class="ruler" style="width: 300px"></div>
+<div class="box" style="width: 300px; padding: 2px 20px; border-width: 5px">content-box: 300px plus padding and border</div>
+<div class="box" style="width: 300px; padding: 2px 20px; border-width: 5px; box-sizing: border-box">border-box: 300px with them</div>
+
+<h2>Margins</h2>
+<div class="box" style="width: 300px; margin: 0 auto 6px">margin: 0 auto centres a box with a width</div>
+<div class="box" style="width: 300px; margin-left: auto">margin-left: auto pushes it right</div>
+<div class="box" style="margin-left: 25%">margin-left: 25%</div>
+<div class="tray" style="padding: 4px 40px"><div class="box" style="margin: 0 0 0 -60px">margin-left: -60px reaches 20px out of its tray</div></div>
+<div class="box" style="width: 1000px; margin: 0 200px 6px 50px">1000px wide with 50px and 200px margins is too wide for 1152px: the right margin gives way</div>
+
+<h2>Margin collapsing</h2>
+<div class="tray" style="display: flow-root">
+<div class="a" style="margin: 0 0 20px">margin-bottom: 20px</div>
+<div class="b" style="margin: 30px 0 0">margin-top: 30px: the gap above is 30px</div>
+</div>
+<div class="tray" style="display: flow-root">
+<div style="background: #f7d9a8"><div class="a" style="margin: 20px 0 0">the child's 20px margin is outside its orange parent</div></div>
+</div>
+<div class="tray" style="display: flow-root">
+<div style="background: #f7d9a8; padding-top: 1px"><div class="a" style="margin: 20px 0 0">1px of padding keeps it inside</div></div>
+</div>
+<div class="tray" style="display: flow-root">
+<div style="background: #f7d9a8; display: flow-root"><div class="a" style="margin: 20px 0 0">so does display: flow-root</div></div>
+</div>
+<div class="tray" style="display: flow-root">
+<div class="a">above an empty box with 40px margins</div>
+<div style="margin: 40px 0"></div>
+<div class="b">the gap is 40px, not 80px</div>
+</div>
+<div class="tray" style="display: flow-root">
+<div class="a" style="margin: 0 0 30px">margin-bottom: 30px</div>
+<div class="b" style="margin: -10px 0 0">margin-top: -10px: the gap is 20px</div>
+</div>
+
+<h2>Borders</h2>
+<div class="styles">
+<div class="box" style="border-style: none">none</div>
+<div class="box" style="border-style: hidden">hidden</div>
+<div class="box" style="border-style: dotted">dotted</div>
+<div class="box" style="border-style: dashed">dashed</div>
+<div class="box" style="border-style: solid">solid</div>
+<div class="box" style="border-style: double">double</div>
+<div class="box" style="border-style: groove">groove</div>
+<div class="box" style="border-style: ridge">ridge</div>
+<div class="box" style="border-style: inset">inset</div>
+<div class="box" style="border-style: outset">outset</div>
+</div>
+<div class="box" style="border: thin solid #3a6ea5; width: 300px">thin</div>
+<div class="box" style="border: medium solid #3a6ea5; width: 300px">medium</div>
+<div class="box" style="border: thick solid #3a6ea5; width: 300px">thick</div>
+<div class="box" style="border: 0.5px solid #3a6ea5; width: 300px">0.5px draws one screen pixel</div>
+<div class="box" style="border: 1px dashed #3a6ea5; width: 300px">1px dashed</div>
+<div class="box" style="border: 2px dotted #3a6ea5; width: 300px">2px dotted</div>
+<div class="box" style="border-width: 10px; border-color: #c43c3c #3c9c3c #3c5cc4 #d4a52c; width: 300px">four colours meet on the diagonals</div>
+<div class="box" style="border-width: 2px 12px 6px 20px; border-color: #3a6ea5 #c43c3c; width: 300px">2px 12px 6px 20px</div>
+<div class="box" style="color: #a33a2a; border: 3px solid; width: 300px">no colour given: the text's colour</div>
+
+<h2>Padding</h2>
+<div class="box" style="padding: 10px 40px; width: 300px">padding: 10px 40px</div>
+<div class="box" style="padding: 2px 0 2px 10%">padding-left: 10% of 1152px</div>
+
+<h2>Units</h2>
+<p>Seven bars of the same length, 96px: 1in, 2.54cm, 25.4mm, 101.6Q, 72pt, 6pc and 96px.</p>
+<div class="bar" style="width: 1in"></div>
+<div class="bar" style="width: 2.54cm"></div>
+<div class="bar" style="width: 25.4mm"></div>
+<div class="bar" style="width: 101.6Q"></div>
+<div class="bar" style="width: 72pt"></div>
+<div class="bar" style="width: 6pc"></div>
+<div class="bar" style="width: 96px"></div>
+<div class="box" style="font-size: 20px; width: 10em; padding: 0">10em at 20px</div>
+<div class="box" style="font-size: 20px; width: 10rem; padding: 0">10rem: the root's 16px</div>
+<div class="box" style="width: 30ex; padding: 0">30ex: the x-height</div>
+<div class="box" style="width: 20ch; padding: 0">00000000000000000000</div>
+
+<h2>Colours</h2>
+<div class="box" style="background-color: #fff3b0; width: 300px">background-color</div>
+<div class="box" style="background: rgba(200, 40, 40, 0.3); width: 300px; height: 30px">translucent red</div>
+<div class="box" style="background: rgba(40, 40, 200, 0.3); width: 300px; height: 30px; margin: -20px 0 6px 100px">translucent blue over it</div>
+<p>The page's background is the root element's.</p>
+</body>
+</html>

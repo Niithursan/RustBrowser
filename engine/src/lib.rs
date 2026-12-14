@@ -4,8 +4,9 @@
 //!
 //! So far: HTML read into a node tree by the standard's rules, CSS read into
 //! style rules, computed styles from the cascade (the browser's defaults, the
-//! page's style sheets and `style` attributes), block layout with lines of
-//! text, and letters filled by our own code. Calls that have nothing to do
+//! page's style sheets and `style` attributes), block layout with the CSS 2
+//! box model and lines of text, backgrounds and borders, and letters filled by
+//! our own code. Calls that have nothing to do
 //! yet return nothing.
 
 mod css;
@@ -222,8 +223,12 @@ impl Page {
             return None;
         }
         let drawing = self.drawing.get_or_insert_with(|| {
-            let width = viewport.width as f32 / viewport.scale;
-            let tree = layout::layout(&self.document, &self.styles, &self.fonts, width);
+            let area = layout::Area {
+                width: viewport.width as f32 / viewport.scale,
+                height: viewport.height as f32 / viewport.scale,
+                scale: viewport.scale,
+            };
+            let tree = layout::layout(&self.document, &self.styles, &self.fonts, area);
             display::build(&tree, viewport.scale)
         });
         Some(raster::draw(drawing, &self.fonts, self.scroll_y, picture))
