@@ -6,21 +6,35 @@
 //! that calls [`PageProcess`] never waits for the page process. Received
 //! messages wait in a queue until [`PageProcess::pump`]; `wake` is called after
 //! each one so the caller knows to pump.
+//!
+//! A third thread calls `wake` once a second. Each pump then asks the page
+//! process "are you still there?" (once the last question was answered) and
+//! reads its memory. A page process that has not started, answered or sent a
+//! picture it was asked for within [`HANG`] is hung ([`Change::Hung`]) until it
+//! does, [`PageProcess::wait`] gives it another [`HANG`], or
+//! [`PageProcess::close_hung`] ends it. One over [`MEMORY_LIMIT`] is ended.
 
 use crate::{
     message::{self, Content, Notice, ReadError, Reader, Refused, Size, ToBrowser, ToPage, Writer},
     session::{Fault, Outcome, Session},
-    windows::{Child, Launcher, LockdownError, SharedMemory},
+    windows::{Child, Launcher, LockdownError, MEMORY_LIMIT, OUT_OF_MEMORY, SharedMemory},
 };
 use std::{
     fs::File,
     sync::{
         Arc,
         atomic::{AtomicU32, Ordering},
-        mpsc::{self, Receiver, Sender},
+        mpsc::{self, Receiver, RecvTimeoutError, Sender},
     },
     thread,
+    time::{Duration, Instant},
 };
+
+/// How long a page process may go without starting, answering "are you still
+/// there?" or sending a picture it was asked for before it counts as hung.
+pub const HANG: Duration = Duration::from_secs(5);
+/// How often the browser asks "are you still there?" and reads the memory.
+pub const TICK: Duration = Duration::from_secs(1);
 
 /// The largest page area side, in screen pixels.
 pub const MAX_SIDE: u32 = 16_384;
@@ -73,6 +87,11 @@ pub enum Stop {
     BadMessage(String),
     /// The engine stopped the page itself, because the page's structure broke.
     BrokenStructure,
+    /// It used more than [`MEMORY_LIMIT`], shared memory included, or could not
+    /// get the memory it asked for.
+    OverMemory,
+    /// The browser closed it after it stopped answering.
+    Hung,
     /// It ended by itself, with this exit code.
     Crashed { code: Option<u32> },
     /// The browser closed it.
@@ -95,6 +114,10 @@ pub enum Change {
     /// A page too large to read whole ([`Notice::TooLarge`]); a broken
     /// structure stops the page process instead.
     Notice(Notice),
+    /// It has not answered within [`HANG`].
+    Hung,
+    /// It answers again, or the browser chose to wait for it.
+    Responding,
     Stopped(Stop),
 }
 
@@ -127,6 +150,16 @@ pub struct PageProcess {
     picture: Option<Picture>,
     /// Not yet handed out by [`PageProcess::pump`].
     changes: Vec<Change>,
+    /// Dropped to end the thread that wakes the caller every [`TICK`].
+    clock: Option<Sender<()>>,
+    /// When the next "are you still there?" and memory reading are due.
+    next_tick: Instant,
+    /// Since when each thing the page process owes the browser is awaited:
+    /// its start, an answer, the picture for the latest size.
+    since_start: Option<Instant>,
+    since_question: Option<Instant>,
+    since_size: Option<Instant>,
+    hung: bool,
 }
 
 impl PageProcess {
@@ -148,6 +181,19 @@ impl PageProcess {
                 code: e.raw_os_error().unwrap_or(0) as u32,
             })?;
 
+        let (clock, ticks) = mpsc::channel::<()>();
+        let clock_wake = Arc::clone(&wake);
+        thread::Builder::new()
+            .name("page process clock".into())
+            .spawn(move || {
+                while let Err(RecvTimeoutError::Timeout) = ticks.recv_timeout(TICK) {
+                    clock_wake();
+                }
+            })
+            .map_err(|e| LockdownError {
+                step: "start the page process clock",
+                code: e.raw_os_error().unwrap_or(0) as u32,
+            })?;
         let (incoming_tx, incoming) = mpsc::channel();
         let reader_child = Arc::clone(&child);
         let mut from_page = started.from_page;
@@ -184,6 +230,12 @@ impl PageProcess {
             area: None,
             picture: None,
             changes: Vec::new(),
+            clock: Some(clock),
+            next_tick: Instant::now() + TICK,
+            since_start: Some(Instant::now()),
+            since_question: None,
+            since_size: None,
+            hung: false,
         })
     }
 
@@ -202,6 +254,42 @@ impl PageProcess {
     #[cfg(feature = "misbehave")]
     pub fn kill_for_tests(&self) {
         self.child.kill();
+    }
+
+    /// Stops (`true`) or restarts every thread of the page process, so it stops
+    /// answering, for tests.
+    #[cfg(feature = "misbehave")]
+    pub fn suspend_for_tests(&self, suspend: bool) -> std::io::Result<()> {
+        self.child.suspend_for_tests(suspend)
+    }
+
+    /// Whether it has not answered within [`HANG`].
+    pub fn hung(&self) -> bool {
+        self.hung
+    }
+
+    /// Gives a hung page process another [`HANG`] to answer.
+    pub fn wait(&mut self) {
+        let now = Instant::now();
+        for since in [
+            &mut self.since_start,
+            &mut self.since_question,
+            &mut self.since_size,
+        ] {
+            if since.is_some() {
+                *since = Some(now);
+            }
+        }
+        if std::mem::take(&mut self.hung) {
+            self.changes.push(Change::Responding);
+        }
+    }
+
+    /// Ends a hung page process.
+    pub fn close_hung(&mut self) {
+        if !matches!(self.status, Status::Stopped(_)) {
+            self.stop(Stop::Hung);
+        }
     }
 
     /// The latest picture for the current size, copied out of shared memory.
@@ -263,17 +351,56 @@ impl PageProcess {
                 Incoming::Refused(refused) => self.stop(Stop::BadMessage(format!("{refused:?}"))),
                 Incoming::Ended => {
                     let code = self.child.exit_code(1000);
-                    self.stop(Stop::Crashed { code })
+                    self.stop(if code == Some(OUT_OF_MEMORY) {
+                        Stop::OverMemory
+                    } else {
+                        Stop::Crashed { code }
+                    })
                 }
             }
         }
+        self.check(Instant::now());
         std::mem::take(&mut self.changes)
+    }
+
+    /// Once a [`TICK`]: reads the memory and asks "are you still there?".
+    /// Then decides whether the page process is hung.
+    fn check(&mut self, now: Instant) {
+        if matches!(self.status, Status::Stopped(_)) {
+            return;
+        }
+        if now >= self.next_tick {
+            self.next_tick = now + TICK;
+            if self.child.memory().is_some_and(|used| used > MEMORY_LIMIT) {
+                self.stop(Stop::OverMemory);
+                return;
+            }
+            if self.session.confirmed() && !self.session.waiting_for_answer() {
+                let number = self.session.next_ping();
+                self.send(&ToPage::Ping { number });
+                self.since_question = Some(now);
+            }
+        }
+        let hung = [self.since_start, self.since_question, self.since_size]
+            .into_iter()
+            .flatten()
+            .min()
+            .is_some_and(|since| now.saturating_duration_since(since) >= HANG);
+        if hung != self.hung {
+            self.hung = hung;
+            self.changes.push(if hung {
+                Change::Hung
+            } else {
+                Change::Responding
+            });
+        }
     }
 
     fn handle(&mut self, message: ToBrowser) {
         match self.session.receive(message) {
             Outcome::Confirmed => {
                 self.status = Status::Running;
+                self.since_start = None;
                 if let Some((memory, [serif, sans, mono])) = self.fonts.take() {
                     self.send(&ToPage::Fonts {
                         memory,
@@ -307,10 +434,12 @@ impl PageProcess {
                 picture.width = area.size.width;
                 picture.height = area.size.height;
                 picture.complete = complete;
+                self.since_size = None;
                 self.send(&ToPage::BufferBack { size });
                 self.changes.push(Change::Picture);
             }
             Outcome::Late => {}
+            Outcome::StillHere => self.since_question = None,
             Outcome::Title(title) => self.changes.push(Change::Title(title)),
             // The engine stopped the page: it will draw nothing more.
             Outcome::Notice(Notice::BrokenStructure) => self.stop(Stop::BrokenStructure),
@@ -334,6 +463,7 @@ impl PageProcess {
                     buffer,
                     ..area.size
                 };
+                self.since_size.get_or_insert_with(Instant::now);
                 self.send(&ToPage::Size(size));
             }
             Err(_) => self.stop(Stop::Crashed { code: None }),
@@ -351,6 +481,8 @@ impl PageProcess {
     fn stop(&mut self, stop: Stop) {
         self.child.kill();
         self.outgoing = None;
+        self.clock = None;
+        self.hung = false;
         self.area = None;
         self.status = Status::Stopped(stop.clone());
         self.changes.push(Change::Stopped(stop));

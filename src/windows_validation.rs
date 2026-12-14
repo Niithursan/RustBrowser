@@ -7561,6 +7561,152 @@ fn own_engine_stopped_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), S
     Ok(())
 }
 
+/// The selected own-engine tab while its page process does not answer: the
+/// picture dimmed and kept.
+fn hung_page_shown(s: &Session) -> bool {
+    s.tabs
+        .active()
+        .and_then(|tab| tab.content.engine.own())
+        .is_some_and(|own| {
+            own.hung()
+                && own.area().is_dimmed()
+                && own.area().shown_pixel(4, 4) == Some(START_BACKGROUND)
+        })
+}
+
+/// Seam 3 of a page that stops answering: its picture is dimmed under "This
+/// page isn't responding"; Wait takes that away for another five seconds; a
+/// page that answers again is shown as it was; Close page shows the stopped
+/// page for a hang and records its code.
+fn own_engine_hang_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
+    use crate::own_tab::Cause;
+    use rust_browser::diagnostics::Code;
+    const PANEL: &str = "JSON.stringify([!document.getElementById('hang-panel').hidden,document.activeElement&&document.activeElement.id])";
+    let own = |s: &Session| {
+        s.tabs
+            .active()
+            .and_then(|tab| tab.content.engine.own())
+            .ok_or_else(|| "No own-engine tab".to_string())
+            .map(|own| (own.hung(), own.area().is_dimmed()))
+    };
+    match p.phase {
+        0 => {
+            p.command(el, 0, Command::SetOwnEngine(true))?;
+            p.command(el, 0, Command::OpenTestPages)?;
+            p.next();
+        }
+        1 => {
+            let s = p.s()?;
+            if let Some(tab) = start_page_shown(s) {
+                tab.content
+                    .engine
+                    .own()
+                    .ok_or("No own engine")?
+                    .suspend_for_tests(true);
+                p.next();
+            }
+        }
+        2 => {
+            if hung_page_shown(p.s()?) {
+                let waited = p.at.elapsed();
+                if waited < Duration::from_secs(4) {
+                    return Err(format!("Hung after only {waited:?}"));
+                }
+                ask_toolbar(p, PANEL)?;
+                p.next();
+            }
+        }
+        3 => match toolbar_answer(p) {
+            Some(answer) if answer == "[true,\"hang-wait\"]" => {
+                ask_toolbar(p, "document.getElementById('hang-wait').click()")?;
+                p.marks = vec![0];
+                p.next();
+            }
+            Some(answer) => return Err(format!("No hang prompt with Wait focused: {answer}")),
+            None => {}
+        },
+        // Wait: no longer hung or dimmed and the prompt closed; then, still not
+        // answering, hung again five seconds after Wait.
+        4 => {
+            let (hung, dimmed) = own(p.s()?)?;
+            if p.marks[0] == 0 && !hung && !dimmed {
+                ask_toolbar(p, PANEL)?;
+                p.marks[0] = 1;
+            } else if p.marks[0] == 1 {
+                match toolbar_answer(p) {
+                    Some(answer) if answer.starts_with("[false,") => p.marks[0] = 2,
+                    Some(answer) => return Err(format!("The prompt stayed after Wait: {answer}")),
+                    None => {}
+                }
+            } else if p.marks[0] == 2 && hung_page_shown(p.s()?) {
+                let waited = p.at.elapsed();
+                if waited < Duration::from_millis(4500) {
+                    return Err(format!("Hung again only {waited:?} after Wait"));
+                }
+                let s = p.s()?;
+                s.tabs
+                    .active()
+                    .and_then(|t| t.content.engine.own())
+                    .ok_or("No own engine")?
+                    .suspend_for_tests(false);
+                p.next();
+            }
+        }
+        // Answering again: shown as it was, with no prompt.
+        5 => {
+            let (hung, dimmed) = own(p.s()?)?;
+            if !hung && !dimmed {
+                let s = p.s()?;
+                s.tabs
+                    .active()
+                    .and_then(|t| t.content.engine.own())
+                    .ok_or("No own engine")?
+                    .suspend_for_tests(true);
+                p.next();
+            }
+        }
+        6 => {
+            if hung_page_shown(p.s()?) {
+                ask_toolbar(p, "document.getElementById('hang-close').click()")?;
+                p.next();
+            }
+        }
+        7 => {
+            let s = p.s()?;
+            if stopped_page_shown(s, Cause::Hung).is_some() && recorded(s, Code::PageProcessHung) {
+                p.log
+                    .push("own engine: hang prompt, Wait, answering again, Close page".into());
+                p.done = true;
+                el.exit();
+            }
+        }
+        _ => {}
+    }
+    if p.phase > 0 && p.at.elapsed() > Duration::from_secs(20) {
+        let s = p.s()?;
+        let state = s
+            .tabs
+            .active()
+            .and_then(|t| t.content.engine.own())
+            .map(|own| (own.hung(), own.area().is_dimmed(), own.stopped()));
+        return Err(format!(
+            "Phase {} did not finish: {state:?}, {:?}",
+            p.phase, p.marks
+        ));
+    }
+    Ok(())
+}
+
+/// Seam 3 of a page that stops answering. Needs the page program built
+/// (`cargo build -p rust-browser-page`); CI machines run it with
+/// `PAGE_LOCKDOWN=appcontainer`. Takes about 20 seconds.
+#[test]
+#[ignore = "Requires Windows/WebView2 and the page program"]
+fn native_own_engine_hang_prompt_wait_and_close() {
+    let (root, _) = run("own-engine-hang", own_engine_hang_steps, |_, _| {});
+    let _ = std::fs::remove_dir_all(root);
+}
+
 /// Seam 3 of the stopped page. Needs the page program built
 /// (`cargo build -p rust-browser-page`); CI machines run it with
 /// `PAGE_LOCKDOWN=appcontainer`.

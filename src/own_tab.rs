@@ -6,8 +6,10 @@
 //! in `page_bridge::host`; this is the tab's side of [`ContentEngine`].
 //!
 //! When the page process crashes, sends something no correct page process
-//! could send, cannot be locked down, or its engine stops the page, the tab
-//! shows the browser's own stopped page for that [`Cause`]. Only Reload starts
+//! could send, cannot be locked down, uses more than 1 GiB, or its engine stops
+//! the page, the tab shows the browser's own stopped page for that [`Cause`].
+//! While it does not answer, its last picture is dimmed and the browser asks
+//! whether to wait for it or close it ([`OwnTab::hung`]). Only Reload starts
 //! the page again, always in a fresh page process under the full lockdown:
 //! nothing restarts by itself and nothing falls back to the system engine.
 use crate::page_area::PageAreaWindow;
@@ -53,6 +55,10 @@ pub enum Cause {
     BrokenStructure,
     /// The lockdown could not be set up or confirmed.
     Lockdown,
+    /// It used more than 1 GiB, shared memory included.
+    OverMemory,
+    /// It stopped answering and was closed.
+    Hung,
 }
 
 impl Cause {
@@ -63,6 +69,8 @@ impl Cause {
             Stop::BadMessage(_) => Some(Cause::BadMessage),
             Stop::BrokenStructure => Some(Cause::BrokenStructure),
             Stop::Lockdown(_) => Some(Cause::Lockdown),
+            Stop::OverMemory => Some(Cause::OverMemory),
+            Stop::Hung => Some(Cause::Hung),
             Stop::Closed => None,
         }
     }
@@ -81,6 +89,10 @@ impl Cause {
             Cause::Lockdown => {
                 "Its page process could not be locked down, so the page was not opened."
             }
+            Cause::OverMemory => {
+                "Its page process used more than 1 GiB of memory, so it was ended."
+            }
+            Cause::Hung => "It stopped responding and was closed.",
         }
     }
 }
@@ -171,12 +183,17 @@ impl OwnTab {
             changes.extend(process.pump());
         }
         for change in &changes {
-            if let Change::Stopped(stop) = change
-                && let Some(cause) = Cause::of(stop)
-            {
-                self.stopped.set(Some(cause));
-                self.area
-                    .show_stopped(STOPPED_HEADING, cause.sentence(), STOPPED_HINT);
+            match change {
+                Change::Stopped(stop) => {
+                    if let Some(cause) = Cause::of(stop) {
+                        self.stopped.set(Some(cause));
+                        self.area
+                            .show_stopped(STOPPED_HEADING, cause.sentence(), STOPPED_HINT);
+                    }
+                }
+                Change::Hung => self.area.set_dimmed(true),
+                Change::Responding => self.area.set_dimmed(false),
+                _ => {}
             }
         }
         if self.stopped.get().is_none()
@@ -191,6 +208,39 @@ impl OwnTab {
     /// Why the tab shows the stopped page, if it does.
     pub fn stopped(&self) -> Option<Cause> {
         self.stopped.get()
+    }
+
+    /// Whether its page process has not answered for five seconds.
+    pub fn hung(&self) -> bool {
+        self.process
+            .borrow()
+            .as_ref()
+            .is_some_and(PageProcess::hung)
+    }
+
+    /// Gives a page process that is not answering another five seconds; the
+    /// next [`OwnTab::pump`] takes the dimming away.
+    pub fn wait(&self) {
+        if let Some(process) = self.process.borrow_mut().as_mut() {
+            process.wait();
+        }
+    }
+
+    /// Ends a page process that is not answering; the next [`OwnTab::pump`]
+    /// shows the stopped page.
+    pub fn close_hung(&self) {
+        if let Some(process) = self.process.borrow_mut().as_mut() {
+            process.close_hung();
+        }
+    }
+
+    /// Stops (`true`) or restarts every thread of the page process, so it
+    /// stops answering, for tests.
+    #[cfg(test)]
+    pub fn suspend_for_tests(&self, suspend: bool) {
+        if let Some(process) = self.process.borrow().as_ref() {
+            process.suspend_for_tests(suspend).unwrap();
+        }
     }
 
     #[cfg(test)]

@@ -8,7 +8,7 @@
 
 use own_engine::{Fonts, Page, Picture, Resources, StyleSheetFile, Viewport};
 use page_bridge::{
-    host::{Change, PageProcess, SharedFonts, Status, Stop},
+    host::{Change, HANG, PageProcess, SharedFonts, Status, Stop},
     message::{Content, StyleSheet},
     windows::{Launcher, Lockdown},
 };
@@ -349,4 +349,85 @@ fn every_page_process_gets_a_new_number() {
     let first = PageProcess::start(&launcher, &fonts, signal.wake()).unwrap();
     let second = PageProcess::start(&launcher, &fonts, signal.wake()).unwrap();
     assert_ne!(first.number(), second.number());
+}
+
+/// Starts a page process misbehaving as `how` and waits for its first picture.
+fn first_picture_then(how: Misbehaviour) -> (PageProcess, Arc<Signal>) {
+    let mut launcher = launcher();
+    launcher.misbehave(how.name());
+    let fonts = shared_fonts();
+    let signal = Arc::new(Signal::default());
+    let mut process = PageProcess::start(&launcher, &fonts, signal.wake()).unwrap();
+    process.load(content("start"));
+    process.resize(320, 200, 1.0).unwrap();
+    signal.until(&mut process, |p, _| picture_of(p, (320, 200)));
+    // The launcher's folder may go once the page process has started.
+    std::mem::forget(launcher);
+    (process, signal)
+}
+
+#[test]
+fn a_page_process_that_answers_is_never_hung() {
+    let launcher = launcher();
+    let fonts = shared_fonts();
+    let signal = Arc::new(Signal::default());
+    let mut process = PageProcess::start(&launcher, &fonts, signal.wake()).unwrap();
+    process.load(content("start"));
+    process.resize(200, 100, 1.0).unwrap();
+    let started = Instant::now();
+    let changes = signal.until(&mut process, |_, _| {
+        started.elapsed() > HANG + Duration::from_secs(2)
+    });
+    assert!(!changes.contains(&Change::Hung), "{changes:?}");
+    assert!(!process.hung());
+    assert_eq!(process.status(), &Status::Running);
+}
+
+#[test]
+fn a_page_process_that_stops_answering_is_hung_until_closed() {
+    let (mut process, signal) = first_picture_then(Misbehaviour::Hang);
+    let since = Instant::now();
+    signal.until(&mut process, |p, _| p.hung());
+    let waited = since.elapsed();
+    assert!(
+        waited >= HANG - Duration::from_millis(1100) && waited < HANG + Duration::from_secs(5),
+        "hung after {waited:?}"
+    );
+    // The last picture is kept.
+    assert!(picture_of(&process, (320, 200)));
+
+    // Wait gives it another five seconds, then it is hung again.
+    process.wait();
+    assert!(!process.hung());
+    assert_eq!(process.pump(), [Change::Responding]);
+    let since = Instant::now();
+    signal.until(&mut process, |p, _| p.hung());
+    assert!(since.elapsed() >= HANG - Duration::from_millis(100));
+
+    process.close_hung();
+    assert_eq!(process.status(), &Status::Stopped(Stop::Hung));
+    assert!(process.has_ended(WAIT), "the hung page process still runs");
+}
+
+#[test]
+fn a_page_process_over_its_own_memory_limit_is_stopped_as_over_memory() {
+    let (mut process, signal) = first_picture_then(Misbehaviour::GrowMemory);
+    signal.until(&mut process, |p, _| {
+        matches!(p.status(), Status::Stopped(_))
+    });
+    assert_eq!(stop_of(&process), Stop::OverMemory);
+    assert!(process.has_ended(WAIT));
+}
+
+#[test]
+fn a_page_process_past_the_limit_with_shared_memory_is_ended() {
+    let (mut process, signal) = first_picture_then(Misbehaviour::GrowSharedMemory);
+    let since = Instant::now();
+    signal.until(&mut process, |p, _| {
+        matches!(p.status(), Status::Stopped(_))
+    });
+    assert_eq!(stop_of(&process), Stop::OverMemory);
+    // Read once a second, so ended well before it would count as hung.
+    assert!(since.elapsed() < HANG, "ended after {:?}", since.elapsed());
+    assert!(process.has_ended(WAIT));
 }

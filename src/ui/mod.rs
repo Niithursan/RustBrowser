@@ -88,6 +88,12 @@ pub enum Command {
     SetOwnEngine(bool),
     /// Menu > "Own engine test pages": the Start test page in a new tab.
     OpenTestPages,
+    /// "This page isn't responding" > Wait, or closing that prompt: give the
+    /// selected own-engine tab's page process another five seconds.
+    WaitForPage,
+    /// "This page isn't responding" > Close page: end the selected own-engine
+    /// tab's hung page process.
+    ClosePage,
     /// Linux: block requests on the selected tab's site (true), or pause it.
     SetSiteBlocking(bool),
     /// Linux: answer the offer to save a submitted login.
@@ -435,6 +441,9 @@ pub struct ToolbarState<'a> {
     pub own_engine_available: bool,
     /// The selected tab is an own-engine tab: its address field is read-only.
     pub own_page: bool,
+    /// The selected own-engine tab's page process is not answering: the
+    /// toolbar asks whether to wait or close the page.
+    pub own_page_hung: bool,
 }
 
 /// One shortcut map for WebView2 controllers and the parent window's focus fallback.
@@ -946,6 +955,14 @@ mod tests {
             parse(r#"{"action":"open_test_pages"}"#),
             Command::OpenTestPages
         ));
+        assert!(matches!(
+            parse(r#"{"action":"wait_for_page"}"#),
+            Command::WaitForPage
+        ));
+        assert!(matches!(
+            parse(r#"{"action":"close_page"}"#),
+            Command::ClosePage
+        ));
         // A tab menu message without its tab is refused rather than guessed.
         assert!(serde_json::from_str::<Command>(r#"{"action":"close_other_tabs"}"#).is_err());
         // The toolbar sends exactly these names.
@@ -960,6 +977,8 @@ mod tests {
             "open_saved_private",
             "set_own_engine",
             "open_test_pages",
+            "wait_for_page",
+            "close_page",
         ] {
             assert!(
                 HTML.contains(&format!("'{name}'")),

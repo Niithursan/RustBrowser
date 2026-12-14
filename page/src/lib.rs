@@ -38,6 +38,10 @@ pub enum Exit {
     /// Asked to crash (test builds only); the program then aborts.
     #[cfg(feature = "misbehave")]
     Crash,
+    /// Asked to stop answering, to use too much of its own memory or of shared
+    /// memory, after its first picture (test builds only); the program does so.
+    #[cfg(feature = "misbehave")]
+    Then(Misbehaviour),
 }
 
 impl Exit {
@@ -47,7 +51,7 @@ impl Exit {
             Exit::BadMessage(_) => 3,
             Exit::Broken => 4,
             #[cfg(feature = "misbehave")]
-            Exit::Crash => 5,
+            Exit::Crash | Exit::Then(_) => 5,
         }
     }
 }
@@ -68,16 +72,27 @@ pub enum Misbehaviour {
     OutOfOrder,
     /// Reports that the engine stopped the page because its structure broke.
     BrokenStructure,
+    /// Sends its first picture, then stops answering.
+    Hang,
+    /// Sends its first picture, then takes more memory of its own than its
+    /// job allows.
+    GrowMemory,
+    /// Sends its first picture, then makes shared memory of its own past the
+    /// limit, which its job does not count.
+    GrowSharedMemory,
 }
 
 #[cfg(feature = "misbehave")]
 impl Misbehaviour {
-    pub const ALL: [Misbehaviour; 5] = [
+    pub const ALL: [Misbehaviour; 8] = [
         Misbehaviour::Crash,
         Misbehaviour::BadMessage,
         Misbehaviour::PictureNotFit,
         Misbehaviour::OutOfOrder,
         Misbehaviour::BrokenStructure,
+        Misbehaviour::Hang,
+        Misbehaviour::GrowMemory,
+        Misbehaviour::GrowSharedMemory,
     ];
 
     /// Its name on the page program's command line.
@@ -88,6 +103,9 @@ impl Misbehaviour {
             Misbehaviour::PictureNotFit => "picture-not-fit",
             Misbehaviour::OutOfOrder => "out-of-order",
             Misbehaviour::BrokenStructure => "broken-structure",
+            Misbehaviour::Hang => "hang",
+            Misbehaviour::GrowMemory => "grow-memory",
+            Misbehaviour::GrowSharedMemory => "grow-shared-memory",
         }
     }
 
@@ -269,6 +287,11 @@ impl<W: Write, M: Memory> Loop<'_, W, M> {
                     area.lent = false;
                 }
             }
+            ToPage::Ping { number } => {
+                if !self.send(&ToBrowser::StillHere { number }) {
+                    return Err(Exit::Broken);
+                }
+            }
             ToPage::Close => return Ok(false),
         }
         Ok(true)
@@ -323,6 +346,11 @@ impl<W: Write, M: Memory> Loop<'_, W, M> {
             Misbehaviour::BrokenStructure => self
                 .writer
                 .to_browser(&ToBrowser::Notice(Notice::BrokenStructure)),
+            Misbehaviour::Hang | Misbehaviour::GrowMemory | Misbehaviour::GrowSharedMemory => {
+                let bytes = self.writer.to_browser(&picture);
+                message::send(self.output, &bytes).map_err(|_| Exit::Broken)?;
+                return Err(Exit::Then(how));
+            }
         };
         message::send(self.output, &bytes).map_err(|_| Exit::Broken)
     }
@@ -561,6 +589,24 @@ mod tests {
     }
 
     #[test]
+    fn every_question_is_answered_with_its_number() {
+        let mut memory = memory_with(&[]);
+        let (exit, sent) = run(
+            &mut memory,
+            &[ToPage::Ping { number: 1 }, ToPage::Ping { number: 2 }],
+        );
+        assert_eq!(exit, Exit::Closed);
+        assert_eq!(
+            sent,
+            [
+                ToBrowser::Started { refused: 5 },
+                ToBrowser::StillHere { number: 1 },
+                ToBrowser::StillHere { number: 2 },
+            ]
+        );
+    }
+
+    #[test]
     fn close_ends_the_loop_at_once() {
         let mut memory = memory_with(&[]);
         let (exit, sent) = run(&mut memory, &[ToPage::Close, fonts_message()]);
@@ -638,8 +684,24 @@ mod tests {
                     );
                     assert_eq!(refused, None);
                 }
+                // The page program does these itself once the loop hands them back.
+                Misbehaviour::Hang | Misbehaviour::GrowMemory | Misbehaviour::GrowSharedMemory => {
+                    assert_eq!(exit, Exit::Then(how));
+                    assert_eq!(
+                        sent,
+                        [
+                            started(),
+                            title(),
+                            ToBrowser::Picture {
+                                size: 1,
+                                complete: true
+                            }
+                        ]
+                    );
+                    assert_eq!(refused, None);
+                }
             }
         }
-        assert_eq!(Misbehaviour::from_name("hang"), None);
+        assert_eq!(Misbehaviour::from_name("sleep"), None);
     }
 }

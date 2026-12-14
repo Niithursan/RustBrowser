@@ -36,6 +36,8 @@ pub enum Outcome {
     Late,
     Title(String),
     Notice(Notice),
+    /// The answer to the latest "are you still there?".
+    StillHere,
     /// End the page process.
     Stop(Fault),
 }
@@ -52,6 +54,10 @@ pub struct Session {
     phase: Phase,
     /// The number of the latest size sent, 0 before the first.
     size: u32,
+    /// The number of the latest "are you still there?" sent, 0 before the first.
+    ping: u32,
+    /// Whether that one was answered.
+    answered: bool,
 }
 
 impl Default for Session {
@@ -65,6 +71,8 @@ impl Session {
         Session {
             phase: Phase::Starting,
             size: 0,
+            ping: 0,
+            answered: true,
         }
     }
 
@@ -72,6 +80,19 @@ impl Session {
     pub fn next_size(&mut self) -> u32 {
         self.size += 1;
         self.size
+    }
+
+    /// Numbers a new "are you still there?". The browser asks again only once
+    /// the last one was answered, so at most one is ever unanswered.
+    pub fn next_ping(&mut self) -> u32 {
+        self.ping += 1;
+        self.answered = false;
+        self.ping
+    }
+
+    /// Whether the latest "are you still there?" is still unanswered.
+    pub fn waiting_for_answer(&self) -> bool {
+        !self.answered
     }
 
     /// The number of the latest size, if one was set.
@@ -121,6 +142,14 @@ impl Session {
             }
             (Phase::Running, ToBrowser::Title(title)) => Outcome::Title(title),
             (Phase::Running, ToBrowser::Notice(notice)) => Outcome::Notice(notice),
+            (Phase::Running, ToBrowser::StillHere { number }) => {
+                if number == self.ping && !self.answered {
+                    self.answered = true;
+                    Outcome::StillHere
+                } else {
+                    Outcome::Stop(Fault::BadMessage("an answer to a question never asked"))
+                }
+            }
         }
     }
 }
@@ -234,5 +263,42 @@ mod tests {
             session.receive(ToBrowser::Notice(Notice::BrokenStructure)),
             Outcome::Notice(Notice::BrokenStructure)
         );
+    }
+
+    #[test]
+    fn only_the_latest_question_may_be_answered_and_only_once() {
+        let mut session = running();
+        assert!(matches!(
+            session.receive(ToBrowser::StillHere { number: 1 }),
+            Outcome::Stop(Fault::BadMessage(_))
+        ));
+
+        let mut session = running();
+        assert!(!session.waiting_for_answer());
+        let first = session.next_ping();
+        assert!(session.waiting_for_answer());
+        assert_eq!(
+            session.receive(ToBrowser::StillHere { number: first }),
+            Outcome::StillHere
+        );
+        assert!(!session.waiting_for_answer());
+        assert!(matches!(
+            session.receive(ToBrowser::StillHere { number: first }),
+            Outcome::Stop(Fault::BadMessage(_))
+        ));
+
+        let mut session = running();
+        let first = session.next_ping();
+        let second = session.next_ping();
+        assert!(matches!(
+            session.receive(ToBrowser::StillHere { number: first }),
+            Outcome::Stop(Fault::BadMessage(_))
+        ));
+        let mut session = running();
+        session.next_ping();
+        assert!(matches!(
+            session.receive(ToBrowser::StillHere { number: second + 1 }),
+            Outcome::Stop(Fault::BadMessage(_))
+        ));
     }
 }

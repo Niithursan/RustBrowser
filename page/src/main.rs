@@ -4,6 +4,12 @@
 //! with Win32k system calls disabled.
 #![windows_subsystem = "windows"]
 
+/// A page process that cannot get memory ends at once with its own exit code,
+/// so the browser shows "over 1 GiB" rather than "crashed".
+#[cfg(windows)]
+#[global_allocator]
+static ALLOCATOR: page_bridge::windows::PageAllocator = page_bridge::windows::PageAllocator;
+
 fn main() {
     std::process::exit(run());
 }
@@ -61,9 +67,7 @@ fn run() -> i32 {
             &mut Shared,
             how,
         );
-        if exit == page_program::Exit::Crash {
-            std::process::abort();
-        }
+        misbehave_after(&exit);
         return exit.code();
     }
     serve(
@@ -74,6 +78,34 @@ fn run() -> i32 {
         &mut Shared,
     )
     .code()
+}
+
+/// Does what the loop handed back to the misbehaving mode. Test builds only.
+#[cfg(all(windows, feature = "misbehave"))]
+fn misbehave_after(exit: &page_program::Exit) {
+    use page_program::{Exit, Misbehaviour};
+    let rest = || loop {
+        std::thread::sleep(std::time::Duration::from_secs(3600));
+    };
+    match exit {
+        Exit::Crash => std::process::abort(),
+        Exit::Then(Misbehaviour::Hang) => rest(),
+        Exit::Then(Misbehaviour::GrowMemory) => {
+            // Each piece is filled in, so it is really used; the job refuses
+            // one past the limit and the allocator ends the process.
+            let mut kept: Vec<Vec<u8>> = Vec::new();
+            loop {
+                kept.push(std::hint::black_box(vec![1; 64 << 20]));
+            }
+        }
+        Exit::Then(Misbehaviour::GrowSharedMemory) => {
+            page_bridge::windows::grow_shared_memory(
+                page_bridge::windows::MEMORY_LIMIT as usize + (256 << 20),
+            );
+            rest()
+        }
+        _ => {}
+    }
 }
 
 #[cfg(not(windows))]

@@ -2285,7 +2285,12 @@ impl Session {
         };
         let mut notice = None;
         let mut causes = Vec::new();
-        for change in own.pump() {
+        let changes = own.pump();
+        // The page process's clock wakes this once a second with nothing new.
+        if changes.is_empty() {
+            return;
+        }
+        for change in changes {
             match change {
                 Change::Picture if own.stopped().is_none() => {
                     tab.content.state.loading = false;
@@ -2305,6 +2310,8 @@ impl Session {
                         "This test page is too large for the own engine; it shows what it read.",
                     )
                 }
+                // The page area dims itself; the toolbar asks whether to wait.
+                Change::Hung | Change::Responding => {}
                 Change::Stopped(stop) => {
                     let Some(cause) = Cause::of(&stop) else {
                         continue;
@@ -2325,6 +2332,8 @@ impl Session {
                 Cause::BadMessage => DiagnosticCode::PageProcessBadMessage,
                 Cause::BrokenStructure => DiagnosticCode::PageStructureBroken,
                 Cause::Lockdown => DiagnosticCode::PageLockdownFailed,
+                Cause::OverMemory => DiagnosticCode::PageProcessOverMemory,
+                Cause::Hung => DiagnosticCode::PageProcessHung,
             });
         }
         // The title is saved with the session.
@@ -3419,6 +3428,11 @@ impl Session {
                 && self.profiles.profiles.len() < rust_browser::profiles::MAX_PROFILES,
             own_engine_available: test_pages::AVAILABLE,
             own_page: active.content.engine.own().is_some(),
+            own_page_hung: active
+                .content
+                .engine
+                .own()
+                .is_some_and(crate::own_tab::OwnTab::hung),
             menu_open: self.windows[self.current].menu_open,
             library_panel: self.windows[self.current].library_panel,
             vertical_tabs: layout.tabs.is_some(),
@@ -4396,6 +4410,25 @@ impl Session {
                 self.panel = None;
                 self.open_test_page(test_pages::START)?;
                 self.activate()?;
+            }
+            // The prompt answers for the selected tab, which it was shown for.
+            Command::WaitForPage => {
+                if let Some(own) = self.tabs.active().and_then(|t| t.content.engine.own()) {
+                    own.wait();
+                }
+            }
+            Command::ClosePage => {
+                let Some(tab) = self.tabs.active() else {
+                    return Ok(());
+                };
+                let id = tab.id;
+                if let Some(own) = tab.content.engine.own()
+                    && own.hung()
+                {
+                    own.close_hung();
+                    // Shows the stopped page and records its code now.
+                    self.own_page(id);
+                }
             }
             // A tab keeps its engine: an address typed in an own-engine tab
             // opens in a new tab of the system engine.

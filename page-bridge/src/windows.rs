@@ -53,15 +53,16 @@ use windows_sys::Win32::{
         Com::CoTaskMemFree,
         JobObjects::{
             CreateJobObjectW, JOB_OBJECT_LIMIT_ACTIVE_PROCESS,
-            JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
-            JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
-            SetInformationJobObject, TerminateJobObject,
+            JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION, JOB_OBJECT_LIMIT_JOB_MEMORY,
+            JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+            JobObjectExtendedLimitInformation, SetInformationJobObject, TerminateJobObject,
         },
         Memory::{
             CreateFileMappingW, FILE_MAP_READ, FILE_MAP_WRITE, MEMORY_MAPPED_VIEW_ADDRESS,
             MapViewOfFile, PAGE_READWRITE, SEC_COMMIT, UnmapViewOfFile,
         },
         Pipes::CreatePipe,
+        ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS_EX2},
         SystemServices::SECURITY_MANDATORY_LOW_RID,
         Threading::{
             CREATE_NO_WINDOW, CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, CreateProcessAsUserW,
@@ -71,7 +72,7 @@ use windows_sys::Win32::{
             PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY, PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES,
             PROCESS_INFORMATION, PROCESS_MITIGATION_POLICY, ProcessChildProcessPolicy,
             ProcessSystemCallDisablePolicy, ResumeThread, STARTF_USESTDHANDLES, STARTUPINFOEXW,
-            UpdateProcThreadAttribute, WaitForSingleObject,
+            TerminateProcess, UpdateProcThreadAttribute, WaitForSingleObject,
         },
     },
 };
@@ -91,6 +92,14 @@ const WIN32K_DISABLED: u64 = 1 << 28;
 const CONTAINER: &str = "RustBrowser.PageProcess";
 /// The "all application packages" group, which LPAC leaves out.
 const ALL_APPLICATION_PACKAGES: &str = "S-1-15-2-1";
+/// The most memory a page process may use: its own memory (stopped by its job)
+/// and, read by the browser once a second, its own plus the shared memory it
+/// has mapped.
+pub const MEMORY_LIMIT: u64 = 1 << 30;
+/// The exit code of a page process that could not get memory, because its job
+/// refused it more. Only the page process says so; it picks no more than which
+/// sentence its stopped page shows.
+pub const OUT_OF_MEMORY: u32 = 0x5242_4D45;
 /// The page program's file name, beside the browser.
 pub const PAGE_PROGRAM: &str = "rust-browser-page.exe";
 
@@ -660,8 +669,12 @@ impl Job {
         let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { zeroed() };
         limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
             | JOB_OBJECT_LIMIT_ACTIVE_PROCESS
-            | JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION;
+            | JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION
+            | JOB_OBJECT_LIMIT_JOB_MEMORY;
         limits.BasicLimitInformation.ActiveProcessLimit = 1;
+        // The job counts only the page process's own memory; shared memory is
+        // read by the browser (`Child::memory`).
+        limits.JobMemoryLimit = MEMORY_LIMIT as usize;
         // SAFETY: the job is open and `limits` is the structure the class names.
         let ok = unsafe {
             SetInformationJobObject(
@@ -859,6 +872,73 @@ impl Child {
         }
     }
 
+    /// The memory the page process uses: its own, plus the shared memory it
+    /// has mapped (the browser's pictures and fonts, and any it made itself).
+    pub fn memory(&self) -> Option<u64> {
+        let mut counters = PROCESS_MEMORY_COUNTERS_EX2 {
+            cb: size_of::<PROCESS_MEMORY_COUNTERS_EX2>() as u32,
+            ..Default::default()
+        };
+        // SAFETY: the process handle is open; `counters` is the larger structure
+        // its `cb` names, which the function accepts in place of the base one.
+        let ok = unsafe {
+            K32GetProcessMemoryInfo(
+                self.process.as_raw_handle(),
+                (&raw mut counters).cast(),
+                counters.cb,
+            )
+        } != 0;
+        ok.then(|| (counters.PrivateUsage as u64).saturating_add(counters.SharedCommitUsage))
+    }
+
+    /// Suspends (`true`) or resumes every thread of the page process, so a
+    /// test can make it stop answering without a misbehaving page program.
+    #[cfg(feature = "misbehave")]
+    pub fn suspend_for_tests(&self, suspend: bool) -> std::io::Result<()> {
+        use windows_sys::Win32::System::{
+            Diagnostics::ToolHelp::{
+                CreateToolhelp32Snapshot, TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First,
+                Thread32Next,
+            },
+            Threading::{GetProcessId, OpenThread, SuspendThread, THREAD_SUSPEND_RESUME},
+        };
+        // SAFETY: the process handle is open for as long as `self`.
+        let id = unsafe { GetProcessId(self.process.as_raw_handle()) };
+        // SAFETY: a snapshot of every thread, owned below.
+        let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0) };
+        if snapshot == INVALID_HANDLE_VALUE {
+            return Err(std::io::Error::last_os_error());
+        }
+        // SAFETY: just made, owned from here on.
+        let snapshot = unsafe { OwnedHandle::from_raw_handle(snapshot) };
+        let mut entry = THREADENTRY32 {
+            dwSize: size_of::<THREADENTRY32>() as u32,
+            ..Default::default()
+        };
+        // SAFETY: the snapshot is open and `entry` has its size set.
+        let mut more = unsafe { Thread32First(snapshot.as_raw_handle(), &mut entry) } != 0;
+        while more {
+            if entry.th32OwnerProcessID == id {
+                // SAFETY: opens one of the page process's threads; the handle
+                // is closed by `OwnedHandle` after it is suspended or resumed.
+                unsafe {
+                    let thread = OpenThread(THREAD_SUSPEND_RESUME, 0, entry.th32ThreadID);
+                    if !thread.is_null() {
+                        let thread = OwnedHandle::from_raw_handle(thread);
+                        if suspend {
+                            SuspendThread(thread.as_raw_handle());
+                        } else {
+                            ResumeThread(thread.as_raw_handle());
+                        }
+                    }
+                }
+            }
+            // SAFETY: as for `Thread32First`.
+            more = unsafe { Thread32Next(snapshot.as_raw_handle(), &mut entry) } != 0;
+        }
+        Ok(())
+    }
+
     /// Gives the page process its own handle to `memory`, which it may write
     /// only if `writable`. Returns the handle's number in the page process.
     pub fn give(&self, memory: &SharedMemory, writable: bool) -> std::io::Result<u64> {
@@ -986,6 +1066,75 @@ impl Drop for SharedMemory {
             })
         };
     }
+}
+
+/// The page program's allocator: the system's, except that a page process
+/// that cannot get memory ends at once with [`OUT_OF_MEMORY`], so the browser
+/// can tell running out of memory from a crash. Its job refuses it memory past
+/// [`MEMORY_LIMIT`].
+pub struct PageAllocator;
+
+fn out_of_memory() -> ! {
+    // SAFETY: ends this process; nothing is allocated on the way.
+    unsafe { TerminateProcess(GetCurrentProcess(), OUT_OF_MEMORY) };
+    std::process::abort()
+}
+
+// SAFETY: every call is passed unchanged to the system allocator, which keeps
+// `GlobalAlloc`'s rules; a null result never returns.
+unsafe impl std::alloc::GlobalAlloc for PageAllocator {
+    unsafe fn alloc(&self, layout: std::alloc::Layout) -> *mut u8 {
+        // SAFETY: the caller keeps `alloc`'s rules, as `System` needs.
+        let block = unsafe { std::alloc::System.alloc(layout) };
+        if block.is_null() {
+            out_of_memory();
+        }
+        block
+    }
+
+    unsafe fn alloc_zeroed(&self, layout: std::alloc::Layout) -> *mut u8 {
+        // SAFETY: as for `alloc`.
+        let block = unsafe { std::alloc::System.alloc_zeroed(layout) };
+        if block.is_null() {
+            out_of_memory();
+        }
+        block
+    }
+
+    unsafe fn realloc(&self, block: *mut u8, layout: std::alloc::Layout, size: usize) -> *mut u8 {
+        // SAFETY: `block` came from this allocator, which is `System`'s.
+        let moved = unsafe { std::alloc::System.realloc(block, layout, size) };
+        if moved.is_null() {
+            out_of_memory();
+        }
+        moved
+    }
+
+    unsafe fn dealloc(&self, block: *mut u8, layout: std::alloc::Layout) {
+        // SAFETY: `block` came from this allocator, which is `System`'s.
+        unsafe { std::alloc::System.dealloc(block, layout) }
+    }
+}
+
+/// Makes and maps `bytes` of shared memory of the page process's own, filled
+/// in, and never releases it: the misbehaving mode's way past the memory
+/// limit that the job does not count. Test builds only.
+#[cfg(feature = "misbehave")]
+pub fn grow_shared_memory(bytes: usize) -> bool {
+    const PIECE: usize = 64 << 20;
+    let mut made = 0;
+    while made < bytes {
+        let Ok(mut memory) = SharedMemory::new(PIECE) else {
+            return false;
+        };
+        for at in (0..PIECE).step_by(4096) {
+            memory.write(at, &[1]);
+        }
+        // Kept mapped until the process ends.
+        std::mem::forget(memory);
+        made += PIECE;
+    }
+    true
 }
 
 /// How a test launcher's command line asks the page program to misbehave.

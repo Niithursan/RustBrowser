@@ -43,23 +43,27 @@ pub enum Kind {
     Size = 3,
     BufferBack = 4,
     Close = 5,
+    Ping = 6,
     Started = 101,
     Picture = 102,
     Title = 103,
     Notice = 104,
+    StillHere = 105,
 }
 
 impl Kind {
-    const ALL: [Kind; 9] = [
+    const ALL: [Kind; 11] = [
         Kind::Fonts,
         Kind::Content,
         Kind::Size,
         Kind::BufferBack,
         Kind::Close,
+        Kind::Ping,
         Kind::Started,
         Kind::Picture,
         Kind::Title,
         Kind::Notice,
+        Kind::StillHere,
     ];
 
     fn from_number(number: u16) -> Option<Kind> {
@@ -78,10 +82,12 @@ impl Kind {
             Kind::Size => 24,
             Kind::BufferBack => 4,
             Kind::Close => 0,
+            Kind::Ping => 4,
             Kind::Started => 4,
             Kind::Picture => 5,
             Kind::Title => 4 + MAX_TITLE,
             Kind::Notice => 1,
+            Kind::StillHere => 4,
         }
     }
 }
@@ -167,6 +173,11 @@ pub enum ToPage {
     BufferBack {
         size: u32,
     },
+    /// "Are you still there?": answered with [`ToBrowser::StillHere`] and the
+    /// same number.
+    Ping {
+        number: u32,
+    },
     Close,
 }
 
@@ -192,6 +203,10 @@ pub enum ToBrowser {
     },
     Title(String),
     Notice(Notice),
+    /// The answer to [`ToPage::Ping`] with this number.
+    StillHere {
+        number: u32,
+    },
 }
 
 /// Writes messages from one side, numbering them.
@@ -244,6 +259,10 @@ impl Writer {
                 out.extend(size.to_le_bytes());
                 Kind::BufferBack
             }
+            ToPage::Ping { number } => {
+                out.extend(number.to_le_bytes());
+                Kind::Ping
+            }
             ToPage::Close => Kind::Close,
         };
         self.frame(kind, out)
@@ -274,6 +293,10 @@ impl Writer {
             ToBrowser::Notice(notice) => {
                 out.push(*notice as u8);
                 Kind::Notice
+            }
+            ToBrowser::StillHere { number } => {
+                out.extend(number.to_le_bytes());
+                Kind::StillHere
             }
         };
         self.frame(kind, out)
@@ -497,6 +520,9 @@ fn read_to_page(kind: Kind, contents: &[u8]) -> Result<ToPage, Refused> {
         Kind::BufferBack => ToPage::BufferBack {
             size: fields.word()?,
         },
+        Kind::Ping => ToPage::Ping {
+            number: fields.word()?,
+        },
         Kind::Close => ToPage::Close,
         _ => return Err(Refused::WrongDirection),
     };
@@ -524,6 +550,9 @@ fn read_to_browser(kind: Kind, contents: &[u8]) -> Result<ToBrowser, Refused> {
             2 => Notice::BrokenStructure,
             _ => return Err(Refused::BadValue),
         }),
+        Kind::StillHere => ToBrowser::StillHere {
+            number: fields.word()?,
+        },
         _ => return Err(Refused::WrongDirection),
     };
     fields.end()?;
@@ -562,6 +591,7 @@ mod tests {
                 buffer: 0x404,
             }),
             ToPage::BufferBack { size: 7 },
+            ToPage::Ping { number: 12 },
             ToPage::Close,
         ]
     }
@@ -580,6 +610,7 @@ mod tests {
             ToBrowser::Title("Début ünïcode".into()),
             ToBrowser::Notice(Notice::TooLarge),
             ToBrowser::Notice(Notice::BrokenStructure),
+            ToBrowser::StillHere { number: 12 },
         ]
     }
 
