@@ -38,6 +38,14 @@ pub enum Code {
     CommandFailed,
     ToolbarFailed,
     Cleared,
+    /// An own-engine page process ended by itself.
+    PageProcessCrashed,
+    /// An own-engine page process sent something no correct one sends.
+    PageProcessBadMessage,
+    /// The own engine stopped a page because its structure broke.
+    PageStructureBroken,
+    /// An own-engine page process could not be locked down.
+    PageLockdownFailed,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]

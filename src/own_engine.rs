@@ -5,14 +5,14 @@
 //! the browser so they cannot be changed beside it. The page program
 //! (`rust-browser-page.exe`) ships beside the browser; the launcher copies it
 //! into a folder only the page processes' AppContainer may run it from.
-use crate::own_tab::OwnTab;
+use crate::own_tab::{OwnTab, Starter};
 use page_bridge::{
     host::SharedFonts,
     message::{Content, StyleSheet},
     windows::{Launcher, Lockdown, PAGE_PROGRAM},
 };
 use rust_browser::test_pages;
-use std::{path::PathBuf, sync::Arc};
+use std::{path::PathBuf, rc::Rc, sync::Arc};
 
 /// A test page's file, by its name in `test_pages::NAMES`.
 fn page_html(name: &str) -> Option<&'static [u8]> {
@@ -101,8 +101,7 @@ fn lockdown() -> Lockdown {
 
 /// Started the first time an own-engine tab opens, and kept for the browser's run.
 pub struct OwnEngine {
-    launcher: Launcher,
-    fonts: SharedFonts,
+    starter: Rc<Starter>,
 }
 
 impl OwnEngine {
@@ -110,7 +109,16 @@ impl OwnEngine {
         let launcher = Launcher::new(lockdown(), &page_program()?).map_err(|e| e.to_string())?;
         let fonts = SharedFonts::new(SERIF, SANS, MONO)
             .map_err(|e| format!("The own engine's fonts could not be shared ({e})."))?;
-        Ok(OwnEngine { launcher, fonts })
+        Ok(OwnEngine {
+            starter: Rc::new(Starter { launcher, fonts }),
+        })
+    }
+
+    /// The staged copy of the page program, which a native test removes so
+    /// that no page process can start.
+    #[cfg(test)]
+    pub fn staged_program(&self) -> PathBuf {
+        self.starter.launcher.staged_program()
     }
 
     /// Opens test page `name` in a new page process, drawn into a page area in
@@ -130,7 +138,7 @@ impl OwnEngine {
             }
             _ => return Err("The browser window has no Windows handle.".into()),
         };
-        OwnTab::start(&self.launcher, &self.fonts, content, Some(parent), wake)
+        OwnTab::start(Rc::clone(&self.starter), content, Some(parent), wake)
     }
 }
 

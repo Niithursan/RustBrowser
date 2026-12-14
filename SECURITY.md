@@ -40,6 +40,21 @@ makes the saved session invalid, and with the switch off they are dropped at sta
   copy, so the page process cannot change pixels while they are shown. A page
   process that keeps writing after handing a picture over can only spoil its own
   picture.
+- **Stopped page.** A page process that ends by itself, sends a message that
+  fails a check, cannot be locked down, or whose engine stopped the page (broken
+  structure; the browser then ends the process) leaves the tab on a stopped page
+  the browser draws itself in the page area: its own heading, one sentence for the
+  cause and a hint, in the theme's colours. Nothing on it comes from the page or
+  the page process (not even the reason a message was refused), and only a code
+  goes to the local diagnostics record. Reload starts a new page process under the
+  full lockdown, with its own process number; nothing restarts by itself and
+  nothing falls back to the system engine or a weaker lockdown.
+- **Misbehaving mode (tests only).** The page program can crash, send text that is
+  not UTF-8, a picture for a size never set or a message out of order, or report a
+  broken structure, so tests can check each case. It is behind the `misbehave`
+  feature of `rust-browser-page` and `page-bridge`, which only dev-dependencies
+  turn on; the release workflow builds the page program without it, and a page
+  program built without it refuses the extra command-line argument and ends.
 - **Page area.** The browser shows its copy of each picture in a child window of
   its own (`src/page_area.rs`), placed and stacked like a website's view. The page
   process never receives that window or any other handle; a click there only gives
@@ -50,8 +65,8 @@ makes the saved session invalid, and with the switch off they are dropped at sta
   (Clippy's `undocumented_unsafe_blocks` is an error in `page-bridge`).
 - **Known limits.** Every page process shares the one AppContainer, so in principle
   a compromised one could reach another; all test pages count as one site, and
-  this must change before real sites open. Memory and hang limits, and the stopped
-  page, come with the next tickets (#120, #121). The staged copy of a browser that
+  this must change before real sites open. Memory and hang limits come with #121
+  and later tickets. The staged copy of a browser that
   crashed stays in the temporary folder.
 
 ## Extension popups and fullscreen (after v0.21.0)

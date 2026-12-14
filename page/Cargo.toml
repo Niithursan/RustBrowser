@@ -18,6 +18,15 @@ path = "src/main.rs"
 own-engine = { path = "../engine" }
 page-bridge = { path = "../page-bridge" }
 
+[features]
+# The misbehaving mode, for tests only: crash, bad messages, pictures that do
+# not fit, messages out of order and a broken structure. Never enabled by a
+# product build; the dev-dependency below enables it for this package's tests.
+misbehave = ["page-bridge/misbehave"]
+
+[dev-dependencies]
+rust-browser-page = { path = ".", features = ["misbehave"] }
+
 # Every `unsafe` the page program needs is in page-bridge's Windows module.
 [lints.rust]
 unsafe_code = "forbid"

@@ -4,9 +4,15 @@
 //!
 //! Starting the process, checking what it sends and copying its pictures are
 //! in `page_bridge::host`; this is the tab's side of [`ContentEngine`].
+//!
+//! When the page process crashes, sends something no correct page process
+//! could send, cannot be locked down, or its engine stops the page, the tab
+//! shows the browser's own stopped page for that [`Cause`]. Only Reload starts
+//! the page again, always in a fresh page process under the full lockdown:
+//! nothing restarts by itself and nothing falls back to the system engine.
 use crate::page_area::PageAreaWindow;
 use page_bridge::{
-    host::{Change, PageProcess, SharedFonts},
+    host::{Change, PageProcess, SharedFonts, Stop},
     message::Content,
     windows::Launcher,
 };
@@ -16,6 +22,7 @@ use rust_browser::engine_api::{
 };
 use std::{
     cell::{Cell, RefCell},
+    rc::Rc,
     sync::Arc,
 };
 use windows::Win32::Foundation::HWND;
@@ -23,11 +30,72 @@ use windows::Win32::Foundation::HWND;
 /// What an own-engine tab says when asked to open anything but a test page.
 pub const ONLY_TEST_PAGES: &str = "The own engine opens only test pages for now";
 
+/// The stopped page's heading and its hint, the same for every cause.
+const STOPPED_HEADING: &str = "This test page stopped";
+const STOPPED_HINT: &str = "Reload starts it again in a new page process.";
+
 #[cfg(test)]
 use page_bridge::host::{Picture, Status};
 
+/// What starts page processes; every own-engine tab keeps it, so Reload can
+/// start a fresh one.
+pub struct Starter {
+    pub launcher: Launcher,
+    pub fonts: SharedFonts,
+}
+
+/// Why an own-engine tab shows the stopped page.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Cause {
+    Crashed,
+    BadMessage,
+    /// The engine stopped the page itself.
+    BrokenStructure,
+    /// The lockdown could not be set up or confirmed.
+    Lockdown,
+}
+
+impl Cause {
+    /// The cause of a stop; `None` for a page process the browser closed.
+    pub fn of(stop: &Stop) -> Option<Cause> {
+        match stop {
+            Stop::Crashed { .. } => Some(Cause::Crashed),
+            Stop::BadMessage(_) => Some(Cause::BadMessage),
+            Stop::BrokenStructure => Some(Cause::BrokenStructure),
+            Stop::Lockdown(_) => Some(Cause::Lockdown),
+            Stop::Closed => None,
+        }
+    }
+
+    /// The one sentence the stopped page gives for this cause. It is the
+    /// browser's own text: nothing on the stopped page comes from the page.
+    pub fn sentence(self) -> &'static str {
+        match self {
+            Cause::Crashed => "Its page process ended unexpectedly.",
+            Cause::BadMessage => {
+                "Its page process sent something a correct page process never sends, so it was ended."
+            }
+            Cause::BrokenStructure => {
+                "The own engine stopped it because the page's structure broke."
+            }
+            Cause::Lockdown => {
+                "Its page process could not be locked down, so the page was not opened."
+            }
+        }
+    }
+}
+
 pub struct OwnTab {
-    process: RefCell<PageProcess>,
+    starter: Rc<Starter>,
+    content: Content,
+    wake: Arc<dyn Fn() + Send + Sync>,
+    /// `None` when no page process could be started.
+    process: RefCell<Option<PageProcess>>,
+    /// Why the stopped page is shown, if it is.
+    stopped: Cell<Option<Cause>>,
+    /// Changes not from a page process (a start that failed), handed out by
+    /// the next [`OwnTab::pump`].
+    pending: RefCell<Vec<Change>>,
     area: PageAreaWindow,
     /// Screen pixels per logical pixel: the window's display scale.
     scale: Cell<f64>,
@@ -39,47 +107,119 @@ impl OwnTab {
     /// Starts a page process for `content`, shown in a new page area in
     /// `parent` (hidden until shown). `wake` is called from another thread
     /// whenever the page process sent something; then call [`OwnTab::pump`].
+    /// A page process that cannot be locked down still gives a tab, showing
+    /// the stopped page; only a page area that cannot be made fails.
     pub fn start(
-        launcher: &Launcher,
-        fonts: &SharedFonts,
+        starter: Rc<Starter>,
         content: Content,
         parent: Option<HWND>,
         wake: Arc<dyn Fn() + Send + Sync>,
     ) -> Result<OwnTab, String> {
         let area = PageAreaWindow::new(parent)
             .map_err(|e| format!("The page area could not be made ({e})."))?;
-        let mut process = PageProcess::start(launcher, fonts, wake).map_err(|e| e.to_string())?;
-        process.load(content);
-        Ok(OwnTab {
-            process: RefCell::new(process),
+        let tab = OwnTab {
+            starter,
+            content,
+            wake,
+            process: RefCell::new(None),
+            stopped: Cell::new(None),
+            pending: RefCell::new(Vec::new()),
             area,
             scale: Cell::new(1.0),
             sent: Cell::new(None),
-        })
+        };
+        tab.start_process();
+        Ok(tab)
     }
 
-    /// Handles what the page process sent since the last call; a new picture
-    /// is painted into the page area.
+    /// Ends the page process, if one runs, and starts a fresh one under the
+    /// full lockdown, sent the page and the last size.
+    fn start_process(&self) {
+        if let Some(mut old) = self.process.borrow_mut().take() {
+            old.close();
+        }
+        self.stopped.set(None);
+        self.area.clear();
+        match PageProcess::start(
+            &self.starter.launcher,
+            &self.starter.fonts,
+            Arc::clone(&self.wake),
+        ) {
+            Ok(mut process) => {
+                process.load(self.content.clone());
+                if let Some((width, height, scale)) = self.sent.get()
+                    && process.resize(width, height, scale as f32).is_err()
+                {
+                    self.sent.set(None);
+                }
+                *self.process.borrow_mut() = Some(process);
+            }
+            Err(error) => {
+                self.pending
+                    .borrow_mut()
+                    .push(Change::Stopped(Stop::Lockdown(error.to_string())));
+                (self.wake)();
+            }
+        }
+    }
+
+    /// Handles what the page process sent since the last call: a new picture
+    /// is painted into the page area, and a stop shows the stopped page.
     pub fn pump(&self) -> Vec<Change> {
-        let changes = self.process.borrow_mut().pump();
-        if changes.contains(&Change::Picture)
-            && let Some(picture) = self.process.borrow().picture()
+        let mut changes = std::mem::take(&mut *self.pending.borrow_mut());
+        if let Some(process) = self.process.borrow_mut().as_mut() {
+            changes.extend(process.pump());
+        }
+        for change in &changes {
+            if let Change::Stopped(stop) = change
+                && let Some(cause) = Cause::of(stop)
+            {
+                self.stopped.set(Some(cause));
+                self.area
+                    .show_stopped(STOPPED_HEADING, cause.sentence(), STOPPED_HINT);
+            }
+        }
+        if self.stopped.get().is_none()
+            && changes.contains(&Change::Picture)
+            && let Some(picture) = self.process.borrow().as_ref().and_then(|p| p.picture())
         {
             self.area.show(picture);
         }
         changes
     }
 
+    /// Why the tab shows the stopped page, if it does.
+    pub fn stopped(&self) -> Option<Cause> {
+        self.stopped.get()
+    }
+
     #[cfg(test)]
-    pub fn status(&self) -> Status {
-        self.process.borrow().status().clone()
+    pub fn status(&self) -> Option<Status> {
+        self.process
+            .borrow()
+            .as_ref()
+            .map(|process| process.status().clone())
+    }
+
+    /// The number of the page process running the page, for tests.
+    #[cfg(test)]
+    pub fn process_number(&self) -> Option<u32> {
+        self.process.borrow().as_ref().map(PageProcess::number)
+    }
+
+    /// Ends the page process as a crash would, for tests.
+    #[cfg(test)]
+    pub fn crash_for_tests(&self) {
+        if let Some(process) = self.process.borrow().as_ref() {
+            process.kill_for_tests();
+        }
     }
 
     /// Calls `paint` with the browser's own copy of the latest picture: the only
     /// pixels an own-engine tab ever shows.
     #[cfg(test)]
     pub fn with_picture<R>(&self, paint: impl FnOnce(Option<&Picture>) -> R) -> R {
-        paint(self.process.borrow().picture())
+        paint(self.process.borrow().as_ref().and_then(|p| p.picture()))
     }
 
     #[cfg(test)]
@@ -91,6 +231,7 @@ impl OwnTab {
     pub fn set_scale(&self, scale: f64) {
         if scale.is_finite() && scale > 0.0 {
             self.scale.set(scale);
+            self.area.set_scale(scale);
         }
     }
 
@@ -101,7 +242,9 @@ impl OwnTab {
 
 impl Drop for OwnTab {
     fn drop(&mut self) {
-        self.process.get_mut().close();
+        if let Some(process) = self.process.get_mut() {
+            process.close();
+        }
     }
 }
 
@@ -119,11 +262,17 @@ impl ContentEngine for OwnTab {
         Err(ONLY_TEST_PAGES.into())
     }
 
+    /// Reload always starts a fresh page process, whether or not the page
+    /// stopped.
     fn navigate(&self, command: NavigationCommand) -> EngineResult<()> {
         match command {
             // A test page arrives whole with its content; there is no load to stop.
             NavigationCommand::Stop => Ok(()),
-            NavigationCommand::Back | NavigationCommand::Forward | NavigationCommand::Reload => {
+            NavigationCommand::Reload => {
+                self.start_process();
+                Ok(())
+            }
+            NavigationCommand::Back | NavigationCommand::Forward => {
                 Err("Own-engine tabs have no history yet".into())
             }
         }
@@ -154,9 +303,9 @@ impl ContentEngine for OwnTab {
         self.area
             .place(pixels(area.x), pixels(area.y), width as i32, height as i32)?;
         if self.sent.get() != Some((width, height, scale)) {
-            self.process
-                .borrow_mut()
-                .resize(width, height, scale as f32)?;
+            if let Some(process) = self.process.borrow_mut().as_mut() {
+                process.resize(width, height, scale as f32)?;
+            }
             self.sent.set(Some((width, height, scale)));
         }
         Ok(())
@@ -213,6 +362,7 @@ mod tests {
             &engine_file("fonts/LiberationMono-Regular.ttf"),
         )
         .unwrap();
+        let starter = Rc::new(Starter { launcher, fonts });
         let content = crate::own_engine::content("rules").unwrap();
         let signal = Arc::new((Mutex::new(false), Condvar::new()));
         let wake = {
@@ -222,7 +372,7 @@ mod tests {
                 signal.1.notify_all();
             })
         };
-        let tab = OwnTab::start(&launcher, &fonts, content, None, wake).unwrap();
+        let tab = OwnTab::start(starter, content, None, wake).unwrap();
         tab.set_scale(1.5);
 
         let integration = tab.integration();
@@ -263,7 +413,7 @@ mod tests {
         tab.set_area(area(400.0, 300.0)).unwrap();
         wait_for((600, 450));
 
-        assert_eq!(tab.status(), Status::Running);
+        assert_eq!(tab.status(), Some(Status::Running));
         assert!(title.is_some_and(|t| !t.is_empty()));
         // A new tab's page area stays hidden until the browser shows it.
         assert!(!tab.visible());

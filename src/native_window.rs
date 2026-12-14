@@ -25,6 +25,12 @@ fn surface(theme: Theme) -> [u8; 3] {
     }
 }
 
+/// The theme's surface and text colours, which the browser draws its own
+/// pages in (an own-engine tab's stopped page).
+pub fn page_colours(theme: Theme) -> ([u8; 3], [u8; 3]) {
+    (surface(theme), colors(theme).1)
+}
+
 /// Paint the window's own client area in the theme's surface colour.
 ///
 /// The browser window shows through wherever no view covers it, which happens for

@@ -12,6 +12,7 @@ use page_bridge::{
     message::{Content, StyleSheet},
     windows::{Launcher, Lockdown},
 };
+use page_program::Misbehaviour;
 use std::{
     path::{Path, PathBuf},
     sync::{Arc, Condvar, Mutex},
@@ -254,4 +255,98 @@ fn closing_ends_the_page_process() {
     assert_eq!(process.pump(), [Change::Stopped(Stop::Closed)]);
     // Nothing more is handled once closed.
     assert!(process.pump().is_empty());
+}
+
+/// Starts a page process that misbehaves as `how` in place of sending its
+/// first picture, and waits for the browser's side to stop it.
+fn stopped_by(how: Misbehaviour) -> (PageProcess, Vec<Change>) {
+    let mut launcher = launcher();
+    launcher.misbehave(how.name());
+    let fonts = shared_fonts();
+    let signal = Arc::new(Signal::default());
+    let mut process = PageProcess::start(&launcher, &fonts, signal.wake()).unwrap();
+    process.load(content("start"));
+    process.resize(320, 200, 1.0).unwrap();
+    let changes = signal.until(&mut process, |p, _| {
+        matches!(p.status(), Status::Stopped(_))
+    });
+    assert!(
+        process.has_ended(WAIT),
+        "{how:?}: the page process still runs"
+    );
+    assert!(process.picture().is_none(), "{how:?}: a picture was kept");
+    assert!(!changes.contains(&Change::Picture), "{how:?}: {changes:?}");
+    // A stopped page process is never heard from again.
+    assert!(process.pump().is_empty());
+    (process, changes)
+}
+
+fn stop_of(process: &PageProcess) -> Stop {
+    match process.status() {
+        Status::Stopped(stop) => stop.clone(),
+        other => panic!("not stopped: {other:?}"),
+    }
+}
+
+#[test]
+fn a_crash_stops_the_page_as_crashed() {
+    let (process, _) = stopped_by(Misbehaviour::Crash);
+    assert!(
+        matches!(stop_of(&process), Stop::Crashed { code: Some(code) } if code != 0),
+        "{:?}",
+        process.status()
+    );
+}
+
+#[test]
+fn text_that_is_not_utf8_stops_the_page_as_a_bad_message() {
+    let (process, _) = stopped_by(Misbehaviour::BadMessage);
+    assert_eq!(stop_of(&process), Stop::BadMessage("BadText".into()));
+}
+
+#[test]
+fn a_picture_that_does_not_fit_the_size_set_stops_the_page_as_a_bad_message() {
+    let (process, _) = stopped_by(Misbehaviour::PictureNotFit);
+    assert_eq!(
+        stop_of(&process),
+        Stop::BadMessage("a picture for a size never set".into())
+    );
+}
+
+#[test]
+fn a_message_out_of_order_stops_the_page_as_a_bad_message() {
+    let (process, _) = stopped_by(Misbehaviour::OutOfOrder);
+    assert_eq!(stop_of(&process), Stop::BadMessage("OutOfOrder".into()));
+}
+
+#[test]
+fn a_broken_structure_stops_the_page_process() {
+    let (process, changes) = stopped_by(Misbehaviour::BrokenStructure);
+    assert_eq!(stop_of(&process), Stop::BrokenStructure);
+    assert!(
+        !changes.iter().any(|c| matches!(c, Change::Notice(_))),
+        "{changes:?}"
+    );
+}
+
+#[test]
+fn a_page_program_that_cannot_start_is_a_lockdown_that_could_not_be_set_up() {
+    let launcher = launcher();
+    std::fs::remove_file(launcher.staged_program()).unwrap();
+    let fonts = shared_fonts();
+    let signal = Arc::new(Signal::default());
+    let error = PageProcess::start(&launcher, &fonts, signal.wake())
+        .err()
+        .expect("a page process started without its program");
+    assert_eq!(error.step, "start the page process");
+}
+
+#[test]
+fn every_page_process_gets_a_new_number() {
+    let launcher = launcher();
+    let fonts = shared_fonts();
+    let signal = Arc::new(Signal::default());
+    let first = PageProcess::start(&launcher, &fonts, signal.wake()).unwrap();
+    let second = PageProcess::start(&launcher, &fonts, signal.wake()).unwrap();
+    assert_ne!(first.number(), second.number());
 }

@@ -71,6 +71,8 @@ pub enum Stop {
     Lockdown(String),
     /// It sent something no correct page process could send.
     BadMessage(String),
+    /// The engine stopped the page itself, because the page's structure broke.
+    BrokenStructure,
     /// It ended by itself, with this exit code.
     Crashed { code: Option<u32> },
     /// The browser closed it.
@@ -90,6 +92,8 @@ pub enum Status {
 pub enum Change {
     Picture,
     Title(String),
+    /// A page too large to read whole ([`Notice::TooLarge`]); a broken
+    /// structure stops the page process instead.
     Notice(Notice),
     Stopped(Stop),
 }
@@ -108,6 +112,7 @@ struct Area {
 }
 
 pub struct PageProcess {
+    number: u32,
     child: Arc<Child>,
     writer: Writer,
     outgoing: Option<Sender<Vec<u8>>>,
@@ -166,6 +171,7 @@ impl PageProcess {
             })?;
 
         Ok(PageProcess {
+            number,
             child,
             writer: Writer::new(number),
             outgoing: Some(outgoing),
@@ -183,6 +189,19 @@ impl PageProcess {
 
     pub fn status(&self) -> &Status {
         &self.status
+    }
+
+    /// The number the browser gave this page process; each one started gets a
+    /// new one.
+    pub fn number(&self) -> u32 {
+        self.number
+    }
+
+    /// Ends the page process as a crash would, for tests: the browser finds
+    /// out only from its pipe closing.
+    #[cfg(feature = "misbehave")]
+    pub fn kill_for_tests(&self) {
+        self.child.kill();
     }
 
     /// The latest picture for the current size, copied out of shared memory.
@@ -293,6 +312,8 @@ impl PageProcess {
             }
             Outcome::Late => {}
             Outcome::Title(title) => self.changes.push(Change::Title(title)),
+            // The engine stopped the page: it will draw nothing more.
+            Outcome::Notice(Notice::BrokenStructure) => self.stop(Stop::BrokenStructure),
             Outcome::Notice(notice) => self.changes.push(Change::Notice(notice)),
             Outcome::Stop(Fault::LockdownNotConfirmed { error }) => self.stop(
                 Stop::Lockdown(format!(

@@ -77,3 +77,8 @@ page-bridge = { path = "page-bridge" }
 # Checking the bundled uBlock Origin ZIP against its pinned SHA-256; already in
 # the lockfile through wry.
 sha2 = "0.10"
+
+# Native tests end a page process as a crash would, and start one from a page
+# program that was removed. Test builds only.
+[target.'cfg(windows)'.dev-dependencies]
+page-bridge = { path = "page-bridge", features = ["misbehave"] }

@@ -293,6 +293,23 @@ impl Writer {
     }
 }
 
+/// Messages no correct page process sends, for the page program's misbehaving
+/// mode. Only test builds have it.
+#[cfg(feature = "misbehave")]
+impl Writer {
+    /// A title whose text is not UTF-8.
+    pub fn title_not_utf8(&mut self) -> Vec<u8> {
+        let mut out = Vec::new();
+        put_bytes(&mut out, &[b'T', 0xFF, 0xFE]);
+        self.frame(Kind::Title, out)
+    }
+
+    /// Skips a message number, so the next message arrives out of order.
+    pub fn skip(&mut self) {
+        self.next = self.next.wrapping_add(1);
+    }
+}
+
 /// Reads and checks the messages from the other side, in order.
 #[derive(Debug)]
 pub struct Reader {
