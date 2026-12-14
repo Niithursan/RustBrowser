@@ -35,6 +35,9 @@ pub enum Exit {
     BadMessage(&'static str),
     /// A pipe failed.
     Broken,
+    /// Asked to crash (test builds only); the program then aborts.
+    #[cfg(feature = "misbehave")]
+    Crash,
 }
 
 impl Exit {
@@ -43,7 +46,53 @@ impl Exit {
             Exit::Closed => 0,
             Exit::BadMessage(_) => 3,
             Exit::Broken => 4,
+            #[cfg(feature = "misbehave")]
+            Exit::Crash => 5,
         }
+    }
+}
+
+/// The misbehaving mode, in test builds only. Each is something no correct
+/// page process does, done in place of sending its first picture, so tests can
+/// see the browser stop the page for the right cause.
+#[cfg(feature = "misbehave")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Misbehaviour {
+    /// Ends at once, as a crash would.
+    Crash,
+    /// Sends a title whose text is not UTF-8.
+    BadMessage,
+    /// Sends a picture for a size the browser never set.
+    PictureNotFit,
+    /// Skips a message number, so its picture arrives out of order.
+    OutOfOrder,
+    /// Reports that the engine stopped the page because its structure broke.
+    BrokenStructure,
+}
+
+#[cfg(feature = "misbehave")]
+impl Misbehaviour {
+    pub const ALL: [Misbehaviour; 5] = [
+        Misbehaviour::Crash,
+        Misbehaviour::BadMessage,
+        Misbehaviour::PictureNotFit,
+        Misbehaviour::OutOfOrder,
+        Misbehaviour::BrokenStructure,
+    ];
+
+    /// Its name on the page program's command line.
+    pub fn name(self) -> &'static str {
+        match self {
+            Misbehaviour::Crash => "crash",
+            Misbehaviour::BadMessage => "bad-message",
+            Misbehaviour::PictureNotFit => "picture-not-fit",
+            Misbehaviour::OutOfOrder => "out-of-order",
+            Misbehaviour::BrokenStructure => "broken-structure",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<Misbehaviour> {
+        Misbehaviour::ALL.into_iter().find(|how| how.name() == name)
     }
 }
 
@@ -64,6 +113,9 @@ struct Loop<'a, W: Write, M: Memory> {
     area: Option<Area<M::Picture>>,
     /// The page has changed since its last picture.
     dirty: bool,
+    /// How to misbehave instead of sending the first picture (test builds).
+    #[cfg(feature = "misbehave")]
+    misbehave: Option<Misbehaviour>,
 }
 
 /// Runs the page process until the browser closes it. `refused` is the error
@@ -75,6 +127,34 @@ pub fn serve<M: Memory>(
     output: &mut impl Write,
     memory: &mut M,
 ) -> Exit {
+    #[cfg(feature = "misbehave")]
+    return run(process, refused, input, output, memory, None);
+    #[cfg(not(feature = "misbehave"))]
+    run(process, refused, input, output, memory)
+}
+
+/// Runs the page process as [`serve`] does, but misbehaving as `how` once its
+/// first picture is drawn.
+#[cfg(feature = "misbehave")]
+pub fn serve_misbehaving<M: Memory>(
+    process: u32,
+    refused: u32,
+    input: &mut impl Read,
+    output: &mut impl Write,
+    memory: &mut M,
+    how: Misbehaviour,
+) -> Exit {
+    run(process, refused, input, output, memory, Some(how))
+}
+
+fn run<M: Memory>(
+    process: u32,
+    refused: u32,
+    input: &mut impl Read,
+    output: &mut impl Write,
+    memory: &mut M,
+    #[cfg(feature = "misbehave")] misbehave: Option<Misbehaviour>,
+) -> Exit {
     let mut state = Loop {
         output,
         writer: Writer::new(process),
@@ -83,6 +163,8 @@ pub fn serve<M: Memory>(
         page: None,
         area: None,
         dirty: false,
+        #[cfg(feature = "misbehave")]
+        misbehave,
     };
     if !state.send(&ToBrowser::Started { refused }) {
         return Exit::Broken;
@@ -90,8 +172,8 @@ pub fn serve<M: Memory>(
     let mut reader = Reader::new(process);
     loop {
         if state.can_draw() {
-            if !state.draw() {
-                return Exit::Broken;
+            if let Err(exit) = state.draw() {
+                return exit;
             }
             continue;
         }
@@ -193,14 +275,14 @@ impl<W: Write, M: Memory> Loop<'_, W, M> {
     }
 
     /// Draws a picture into the shared memory and lends it to the browser.
-    fn draw(&mut self) -> bool {
+    fn draw(&mut self) -> Result<(), Exit> {
         self.dirty = false;
         let (Some(page), Some(area)) = (&mut self.page, &mut self.area) else {
-            return true;
+            return Ok(());
         };
         // A stopped page draws nothing; its notice was sent.
         let Some(drawn) = page.draw(&mut area.picture) else {
-            return true;
+            return Ok(());
         };
         area.memory.write(area.picture.pixels());
         area.lent = true;
@@ -208,7 +290,41 @@ impl<W: Write, M: Memory> Loop<'_, W, M> {
             size: area.size.number,
             complete: drawn == own_engine::Drawn::Complete,
         };
-        self.send(&picture)
+        #[cfg(feature = "misbehave")]
+        if let Some(how) = self.misbehave.take() {
+            return self.misbehave(how, picture);
+        }
+        if self.send(&picture) {
+            Ok(())
+        } else {
+            Err(Exit::Broken)
+        }
+    }
+
+    /// Does `how` in place of sending `picture`.
+    #[cfg(feature = "misbehave")]
+    fn misbehave(&mut self, how: Misbehaviour, picture: ToBrowser) -> Result<(), Exit> {
+        let bytes = match how {
+            Misbehaviour::Crash => return Err(Exit::Crash),
+            Misbehaviour::BadMessage => self.writer.title_not_utf8(),
+            Misbehaviour::PictureNotFit => {
+                let ToBrowser::Picture { size, complete } = picture else {
+                    return Ok(());
+                };
+                self.writer.to_browser(&ToBrowser::Picture {
+                    size: size.wrapping_add(1),
+                    complete,
+                })
+            }
+            Misbehaviour::OutOfOrder => {
+                self.writer.skip();
+                self.writer.to_browser(&picture)
+            }
+            Misbehaviour::BrokenStructure => self
+                .writer
+                .to_browser(&ToBrowser::Notice(Notice::BrokenStructure)),
+        };
+        message::send(self.output, &bytes).map_err(|_| Exit::Broken)
     }
 
     /// Sends what the engine reported, as messages.
@@ -324,21 +440,36 @@ mod tests {
 
     /// Runs the loop over `messages` and returns why it ended and what it sent.
     fn run(memory: &mut TestMemory, messages: &[ToPage]) -> (Exit, Vec<ToBrowser>) {
+        let (exit, sent, refused) = run_as(memory, messages, None);
+        assert_eq!(refused, None);
+        (exit, sent)
+    }
+
+    /// Runs the loop, misbehaving as `how` if given, and returns why it ended,
+    /// what it sent and why the browser's reader refused a message, if it did.
+    fn run_as(
+        memory: &mut TestMemory,
+        messages: &[ToPage],
+        how: Option<Misbehaviour>,
+    ) -> (Exit, Vec<ToBrowser>, Option<page_bridge::message::Refused>) {
         let mut writer = Writer::new(4);
         let input: Vec<u8> = messages.iter().flat_map(|m| writer.to_page(m)).collect();
         let mut output = Vec::new();
-        let exit = serve(4, 5, &mut input.as_slice(), &mut output, memory);
+        let exit = match how {
+            Some(how) => serve_misbehaving(4, 5, &mut input.as_slice(), &mut output, memory, how),
+            None => serve(4, 5, &mut input.as_slice(), &mut output, memory),
+        };
         let mut reader = Reader::new(4);
         let mut sent = Vec::new();
         let mut rest = output.as_slice();
         loop {
             match reader.from_page(&mut rest) {
                 Ok(message) => sent.push(message),
-                Err(ReadError::Closed) => break,
+                Err(ReadError::Closed) => return (exit, sent, None),
+                Err(ReadError::Refused(refused)) => return (exit, sent, Some(refused)),
                 Err(error) => panic!("{error:?}"),
             }
         }
-        (exit, sent)
     }
 
     fn memory_with(buffers: &[(u64, usize)]) -> TestMemory {
@@ -452,5 +583,63 @@ mod tests {
             let mut memory = memory_with(&[(7, 400)]);
             assert_eq!(run(&mut memory, messages).0, Exit::BadMessage(why));
         }
+    }
+
+    #[test]
+    fn each_misbehaviour_replaces_the_first_picture_with_what_no_correct_page_process_sends() {
+        use page_bridge::message::Refused;
+        let messages = [
+            fonts_message(),
+            size(1, 40, 30, 7),
+            ToPage::Content(content()),
+        ];
+        let started = || ToBrowser::Started { refused: 5 };
+        let title = || ToBrowser::Title("Test page".into());
+        for how in Misbehaviour::ALL {
+            assert_eq!(Misbehaviour::from_name(how.name()), Some(how));
+            let mut memory = memory_with(&[(7, 40 * 30 * 4)]);
+            let (exit, sent, refused) = run_as(&mut memory, &messages, Some(how));
+            match how {
+                Misbehaviour::Crash => {
+                    assert_eq!(exit, Exit::Crash);
+                    assert_eq!(sent, [started(), title()]);
+                    assert_eq!(refused, None);
+                }
+                Misbehaviour::BadMessage => {
+                    assert_eq!(sent, [started(), title()]);
+                    assert_eq!(refused, Some(Refused::BadText));
+                }
+                Misbehaviour::PictureNotFit => {
+                    assert_eq!(
+                        sent,
+                        [
+                            started(),
+                            title(),
+                            ToBrowser::Picture {
+                                size: 2,
+                                complete: true
+                            }
+                        ]
+                    );
+                    assert_eq!(refused, None);
+                }
+                Misbehaviour::OutOfOrder => {
+                    assert_eq!(sent, [started(), title()]);
+                    assert_eq!(refused, Some(Refused::OutOfOrder));
+                }
+                Misbehaviour::BrokenStructure => {
+                    assert_eq!(
+                        sent,
+                        [
+                            started(),
+                            title(),
+                            ToBrowser::Notice(Notice::BrokenStructure)
+                        ]
+                    );
+                    assert_eq!(refused, None);
+                }
+            }
+        }
+        assert_eq!(Misbehaviour::from_name("hang"), None);
     }
 }

@@ -23,6 +23,12 @@ windows-sys = { version = "0.61", features = [
     "Win32_System_Threading",
 ] }
 
+[features]
+# Test builds only: lets a launcher ask the page program to misbehave, writes
+# messages no correct page process sends and lets a test end a page process.
+# Enabled through dev-dependencies, never by a product build.
+misbehave = []
+
 # The Windows module is the only place for `unsafe` (it allows it for itself),
 # and every block there has to say why it is sound.
 [lints.rust]

@@ -7438,6 +7438,139 @@ fn native_own_engine_test_pages_open_restore_and_drop() {
     let _ = std::fs::remove_dir_all(root);
 }
 
+/// Whether the local diagnostics record holds `code`.
+fn recorded(s: &Session, code: rust_browser::diagnostics::Code) -> bool {
+    s.diagnostics
+        .snapshot()
+        .entries
+        .iter()
+        .any(|entry| entry.code == code)
+}
+
+/// The selected own-engine tab showing the stopped page for `cause`, with the
+/// cause's sentence on the page and in the tab's state.
+fn stopped_page_shown(
+    s: &Session,
+    cause: crate::own_tab::Cause,
+) -> Option<&rust_browser::tabs::Tab<Page>> {
+    let tab = s.tabs.active()?;
+    let own = tab.content.engine.own()?;
+    (own.stopped() == Some(cause)
+        && own.area().is_visible()
+        && own.area().shown_stopped().as_deref() == Some(cause.sentence())
+        && own.area().shown_pixel(4, 4).is_none()
+        && tab.content.state.failed
+        && !tab.content.state.loading
+        && tab.content.state.message == cause.sentence())
+    .then_some(tab)
+}
+
+/// Seam 3: a page process that crashes leaves the stopped page and its code
+/// in the diagnostics record; Reload brings the page back in a new page
+/// process. Then a page process that cannot be started (its program moved away)
+/// shows the stopped page for a lockdown that could not be set up.
+fn own_engine_stopped_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
+    use crate::own_tab::Cause;
+    use rust_browser::diagnostics::Code;
+    match p.phase {
+        0 => {
+            p.command(el, 0, Command::SetOwnEngine(true))?;
+            p.command(el, 0, Command::OpenTestPages)?;
+            p.next();
+        }
+        1 => {
+            let s = p.s()?;
+            if let Some(tab) = start_page_shown(s) {
+                let own = tab.content.engine.own().ok_or("No own engine")?;
+                let number = own.process_number().ok_or("No page process")?;
+                own.crash_for_tests();
+                p.marks = vec![number as usize];
+                p.next();
+            }
+        }
+        2 => {
+            let s = p.s()?;
+            if stopped_page_shown(s, Cause::Crashed).is_some()
+                && recorded(s, Code::PageProcessCrashed)
+            {
+                p.command(el, 0, Command::Reload)?;
+                p.next();
+            }
+        }
+        3 => {
+            let crashed = p.marks[0] as u32;
+            let s = p.s()?;
+            if let Some(tab) = start_page_shown(s) {
+                let own = tab.content.engine.own().ok_or("No own engine")?;
+                if own.stopped().is_some() || tab.content.state.failed {
+                    return Err("The page came back still marked stopped".into());
+                }
+                if own.process_number() == Some(crashed) {
+                    return Err("Reload kept the crashed page process".into());
+                }
+                let program = s
+                    .own_engine
+                    .as_ref()
+                    .ok_or("No own engine started")?
+                    .staged_program();
+                // The page process just started runs it, so it cannot be
+                // deleted; moved aside, the next start finds no program.
+                std::fs::rename(&program, program.with_extension("moved"))
+                    .map_err(|e| format!("Could not move the page program: {e}"))?;
+                p.command(el, 0, Command::Reload)?;
+                p.next();
+            }
+        }
+        4 => {
+            let s = p.s()?;
+            if let Some(tab) = stopped_page_shown(s, Cause::Lockdown)
+                && recorded(s, Code::PageLockdownFailed)
+            {
+                if tab
+                    .content
+                    .engine
+                    .own()
+                    .and_then(|own| own.process_number())
+                    .is_some()
+                {
+                    return Err("A page process runs without its lockdown".into());
+                }
+                if tab.content.engine.system().is_some() {
+                    return Err("The tab fell back to the system engine".into());
+                }
+                p.log
+                    .push("own engine: crash, stopped page, Reload, lockdown not set up".into());
+                p.done = true;
+                el.exit();
+            }
+        }
+        _ => {}
+    }
+    if p.phase > 0 && p.at.elapsed() > Duration::from_secs(30) {
+        let s = p.s()?;
+        let state = s.tabs.active().map(|t| {
+            (
+                t.url.clone(),
+                t.content.state.loading,
+                t.content.state.message.clone(),
+                t.content.engine.own().map(|own| own.stopped()),
+            )
+        });
+        return Err(format!("Phase {} did not finish: {state:?}", p.phase));
+    }
+    Ok(())
+}
+
+/// Seam 3 of the stopped page. Needs the page program built
+/// (`cargo build -p rust-browser-page`); CI machines run it with
+/// `PAGE_LOCKDOWN=appcontainer`.
+#[test]
+#[ignore = "Requires Windows/WebView2 and the page program"]
+fn native_own_engine_stopped_page_and_reload() {
+    let (root, _) = run("own-engine-stopped", own_engine_stopped_steps, |_, _| {});
+    let _ = std::fs::remove_dir_all(root);
+}
+
 /// The restarts of the test above; run only by it.
 #[test]
 #[ignore = "Started by native_own_engine_test_pages_open_restore_and_drop"]

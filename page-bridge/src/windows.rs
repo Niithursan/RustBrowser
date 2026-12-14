@@ -180,6 +180,9 @@ pub struct Launcher {
     stage: PathBuf,
     /// The file the page process must not be able to open.
     sentinel: PathBuf,
+    /// How the page program is asked to misbehave, for tests.
+    #[cfg(feature = "misbehave")]
+    misbehaviour: Option<&'static str>,
 }
 
 impl Launcher {
@@ -192,6 +195,8 @@ impl Launcher {
             container,
             sentinel: stage.join("sentinel"),
             stage,
+            #[cfg(feature = "misbehave")]
+            misbehaviour: None,
         };
         let copy = launcher.program();
         fs::copy(program, &copy).map_err(|e| io_error("copy the page program", e))?;
@@ -229,6 +234,21 @@ impl Launcher {
 
     fn program(&self) -> PathBuf {
         self.stage.join(PAGE_PROGRAM)
+    }
+
+    /// The copy of the page program page processes run. Only for tests that
+    /// remove it, so that a page process cannot be started.
+    #[cfg(feature = "misbehave")]
+    pub fn staged_program(&self) -> PathBuf {
+        self.program()
+    }
+
+    /// Asks every page process started from now on to misbehave as `how`
+    /// (see the page program's `Misbehaviour`). A page program built without
+    /// its misbehaving mode refuses the command line and ends.
+    #[cfg(feature = "misbehave")]
+    pub fn misbehave(&mut self, how: &'static str) {
+        self.misbehaviour = Some(how);
     }
 
     /// Starts a page process numbered `process`. It runs only once every
@@ -301,6 +321,11 @@ impl Launcher {
             page_write.as_raw_handle() as usize,
             self.sentinel.display(),
         ));
+        #[cfg(feature = "misbehave")]
+        if let Some(how) = self.misbehaviour {
+            command.pop();
+            command.extend(wide(&format!(" {MISBEHAVE}{how}")));
+        }
         // Windows finds the container's profile through LOCALAPPDATA.
         let mut environment = String::new();
         for name in ["LOCALAPPDATA", "SystemRoot"] {
@@ -963,6 +988,10 @@ impl Drop for SharedMemory {
     }
 }
 
+/// How a test launcher's command line asks the page program to misbehave.
+#[cfg(feature = "misbehave")]
+pub const MISBEHAVE: &str = "--misbehave=";
+
 /// The page program's side: what the browser put on its command line.
 pub struct PageEnds {
     pub from_browser: fs::File,
@@ -970,12 +999,22 @@ pub struct PageEnds {
     pub process: u32,
     /// The file it must not be able to open.
     pub sentinel: PathBuf,
+    /// How a test asked it to misbehave.
+    #[cfg(feature = "misbehave")]
+    pub misbehaviour: Option<String>,
 }
 
 impl PageEnds {
     /// Reads the command line the browser's [`Launcher`] wrote. `None` for any
     /// other: the page program is not meant to be started by hand.
     pub fn from_args(args: &[String]) -> Option<PageEnds> {
+        #[cfg(feature = "misbehave")]
+        let (args, misbehaviour) = match args {
+            [rest @ .., last] if last.starts_with(MISBEHAVE) => {
+                (rest, Some(last[MISBEHAVE.len()..].to_owned()))
+            }
+            _ => (args, None),
+        };
         let [_, read, write, process, sentinel] = args else {
             return None;
         };
@@ -995,6 +1034,8 @@ impl PageEnds {
             to_browser,
             process,
             sentinel: PathBuf::from(sentinel),
+            #[cfg(feature = "misbehave")]
+            misbehaviour,
         })
     }
 }

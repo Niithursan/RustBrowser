@@ -252,7 +252,9 @@ jobs:
         run: |
           cargo build --locked -p rust-browser-page
           cargo test --locked --bin rust-browser native_own_tab -- --ignored --test-threads=1
-          cargo test --locked --bin rust-browser native_own_engine -- --ignored --test-threads=1
+          # One browser fixture per test process: an event loop starts once.
+          cargo test --locked --bin rust-browser native_own_engine_test_pages_open_restore_and_drop -- --ignored --test-threads=1
+          cargo test --locked --bin rust-browser native_own_engine_stopped_page_and_reload -- --ignored --test-threads=1
         env:
           PAGE_LOCKDOWN: appcontainer
       - name: Native single-instance hand-off between two browser processes

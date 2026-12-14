@@ -48,6 +48,24 @@ fn run() -> i32 {
         Ok(_) => 0,
         Err(error) => error.raw_os_error().map_or(u32::MAX, |code| code as u32),
     };
+    #[cfg(feature = "misbehave")]
+    if let Some(name) = ends.misbehaviour.take() {
+        let Some(how) = page_program::Misbehaviour::from_name(&name) else {
+            return 2;
+        };
+        let exit = page_program::serve_misbehaving(
+            ends.process,
+            refused,
+            &mut ends.from_browser,
+            &mut ends.to_browser,
+            &mut Shared,
+            how,
+        );
+        if exit == page_program::Exit::Crash {
+            std::process::abort();
+        }
+        return exit.code();
+    }
     serve(
         ends.process,
         refused,

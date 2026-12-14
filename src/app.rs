@@ -2250,6 +2250,8 @@ impl Session {
         let window = &self.windows[self.current].window;
         let tab = own_engine.open(name, window, wake)?;
         tab.set_scale(window.scale_factor());
+        let (surface, text) = native_window::page_colours(self.settings.theme);
+        tab.area().set_colours(surface, text);
         let url = test_pages::address(name);
         let page = Page {
             engine: TabEngine::Own(tab),
@@ -2268,12 +2270,11 @@ impl Session {
     }
 
     /// An own-engine tab's page process sent something: show its picture,
-    /// title, notices or why it stopped.
+    /// title, notices or why it stopped. A stop writes only its code to the
+    /// diagnostics record.
     fn own_page(&mut self, id: TabId) {
-        use page_bridge::{
-            host::{Change, Stop},
-            message::Notice,
-        };
+        use crate::own_tab::Cause;
+        use page_bridge::host::Change;
         let current = self.current;
         let window = &mut self.windows[current];
         let Some(tab) = window.tabs.get_mut(id) else {
@@ -2283,12 +2284,15 @@ impl Session {
             return;
         };
         let mut notice = None;
+        let mut causes = Vec::new();
         for change in own.pump() {
             match change {
-                Change::Picture => {
+                Change::Picture if own.stopped().is_none() => {
                     tab.content.state.loading = false;
+                    tab.content.state.failed = false;
                     tab.content.state.message.clear();
                 }
+                Change::Picture => {}
                 Change::Title(title) => {
                     tab.title = title
                         .chars()
@@ -2296,36 +2300,32 @@ impl Session {
                         .take(120)
                         .collect();
                 }
-                Change::Notice(Notice::TooLarge) => {
+                Change::Notice(_) => {
                     notice = Some(
                         "This test page is too large for the own engine; it shows what it read.",
                     )
                 }
-                Change::Notice(Notice::BrokenStructure) => {
-                    notice = Some("This test page was stopped: its structure broke.")
-                }
                 Change::Stopped(stop) => {
-                    let text = match stop {
-                        Stop::Lockdown(_) => {
-                            "This test page could not open: its page process could not be locked down."
-                        }
-                        Stop::BadMessage(_) => {
-                            "This test page was stopped: its page process sent something it must not."
-                        }
-                        Stop::Crashed { .. } => {
-                            "This test page was stopped: its page process ended unexpectedly."
-                        }
-                        Stop::Closed => continue,
+                    let Some(cause) = Cause::of(&stop) else {
+                        continue;
                     };
                     tab.content.state.loading = false;
                     tab.content.state.failed = true;
-                    tab.content.state.message = text.into();
-                    notice = Some(text);
+                    tab.content.state.message = cause.sentence().into();
+                    causes.push(cause);
                 }
             }
         }
         if let Some(text) = notice {
             window.notice = text.into();
+        }
+        for cause in causes {
+            self.diagnostics.record(match cause {
+                Cause::Crashed => DiagnosticCode::PageProcessCrashed,
+                Cause::BadMessage => DiagnosticCode::PageProcessBadMessage,
+                Cause::BrokenStructure => DiagnosticCode::PageStructureBroken,
+                Cause::Lockdown => DiagnosticCode::PageLockdownFailed,
+            });
         }
         // The title is saved with the session.
         self.persist();
@@ -3355,6 +3355,12 @@ impl Session {
         for window in &self.windows {
             if window.native_theme.replace(Some(theme)) != Some(theme) {
                 native_window::apply_theme(&window.window, theme);
+                let (surface, text) = native_window::page_colours(theme);
+                for tab in &window.tabs.items {
+                    if let Some(own) = tab.content.engine.own() {
+                        own.area().set_colours(surface, text);
+                    }
+                }
             }
         }
         let Some(active) = self.tabs.active() else {
@@ -4518,6 +4524,13 @@ impl Session {
                     };
                     tab.content.engine.navigate(action)?;
                     tab.content.leaving_for_home = false;
+                    // A fresh page process starts: it is loading until its
+                    // first picture, or stopped again.
+                    if matches!(other, Command::Reload) && tab.content.engine.own().is_some() {
+                        tab.content.state.loading = true;
+                        tab.content.state.failed = false;
+                        tab.content.state.message = "Loading…".into();
+                    }
                     if matches!(other, Command::Stop) {
                         tab.content.state.loading = false;
                         tab.content.state.message = "Stopped.".into();
