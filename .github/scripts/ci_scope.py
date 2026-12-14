@@ -13,8 +13,9 @@ commit, an empty or failed diff, an unreadable manifest), runs everything.
     ci_scope.py result SCOPE_RESULT FULL WINDOWS_RESULT RELEASE_RESULT [LINUX_RESULT [ARCH_RESULT]]
     ci_scope.py engine-result ENGINE ENGINE_LINUX_RESULT ENGINE_WINDOWS_RESULT
 
-The engine jobs run when a change touches the own engine's package or anything
-that builds it (the workspace manifest and lock file, the toolchain, Cargo
+The engine jobs run when a change touches the own engine's package, the page
+program (page/), the package it shares with the browser (page-bridge/) or anything
+that builds them (the workspace manifest and lock file, the toolchain, Cargo
 configuration, this script or the CI workflow), and on every run that is not
 diffed.
 
@@ -41,6 +42,9 @@ DIFFED_EVENTS = frozenset({"pull_request", "push"})
 # own jobs decide for it. Once the browser's manifest names this folder as a path
 # dependency, engine changes run everything again.
 ENGINE_DIR = "engine/"
+# What the engine jobs build besides the engine. The browser depends on
+# page-bridge/, so changes to either also run the browser's platform jobs.
+ENGINE_JOB_DIRS = (ENGINE_DIR, "page/", "page-bridge/")
 _ENGINE_PATH_DEPENDENCY = re.compile(r"""path\s*=\s*["'](?:\./)?engine/?["']""")
 # Files that change which crates Cargo resolves or how they are audited.
 DEPENDENCY_FILES = frozenset({"Cargo.toml", "Cargo.lock"})
@@ -138,7 +142,7 @@ def touches_engine(paths):
     for path in paths:
         if not path or "\\" in path:
             return True
-        if path.startswith((ENGINE_DIR, ".cargo/")) or path in ENGINE_SETUP:
+        if path.startswith((*ENGINE_JOB_DIRS, ".cargo/")) or path in ENGINE_SETUP:
             return True
     return False
 

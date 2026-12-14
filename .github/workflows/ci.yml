@@ -248,6 +248,12 @@ jobs:
         run: cargo test --locked --bin rust-browser native_private_windows_follow_vertical_tabs_read_only -- --ignored --test-threads=1
       - name: Native profiles switch, add, edit and delete
         run: cargo test --locked --bin rust-browser native_profiles_switch_add_edit_and_delete -- --ignored --test-threads=1
+      - name: Native own-engine tab from a locked-down page process
+        run: |
+          cargo build --locked -p rust-browser-page
+          cargo test --locked --bin rust-browser native_own_tab -- --ignored --test-threads=1
+        env:
+          PAGE_LOCKDOWN: appcontainer
       - name: Native single-instance hand-off between two browser processes
         run: cargo test --locked --test single_instance -- --ignored --test-threads=1
       - name: Controlled composition, scaling and frame comparison fixture
@@ -333,8 +339,10 @@ jobs:
   # Single stable check name for branch protection if it is enabled later. It
   # succeeds only if the scope check passed and every job it required passed; a
   # documentation-only change reports success with both Windows jobs skipped.
-  # The own engine's package (engine/), on its own: it needs no WebKitGTK or
-  # WebView2. Its picture tests compare exact pixels, the same on both systems.
+  # The own engine's package (engine/), the page program (page/) and what it
+  # shares with the browser (page-bridge/), on their own: they need no WebKitGTK
+  # or WebView2. The engine's picture tests compare exact pixels, the same on
+  # both systems; on Windows the page program also runs locked down.
   engine-linux:
     name: Engine (Linux)
     needs: scope
@@ -348,9 +356,9 @@ jobs:
       - name: Install Rust tools
         run: rustup toolchain install 1.99.1 --profile minimal --component rustfmt --component clippy
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - run: cargo fmt -p own-engine -- --check
-      - run: cargo clippy -p own-engine --locked --all-targets -- -D warnings
-      - run: cargo test -p own-engine --locked
+      - run: cargo fmt -p own-engine -p page-bridge -p rust-browser-page -- --check
+      - run: cargo clippy -p own-engine -p page-bridge -p rust-browser-page --locked --all-targets -- -D warnings
+      - run: cargo test -p own-engine -p page-bridge -p rust-browser-page --locked
       - if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -371,9 +379,13 @@ jobs:
       - name: Install Rust tools
         run: rustup toolchain install 1.99.1 --profile minimal --component rustfmt --component clippy
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - run: cargo fmt -p own-engine -- --check
-      - run: cargo clippy -p own-engine --locked --all-targets -- -D warnings
-      - run: cargo test -p own-engine --locked
+      - run: cargo fmt -p own-engine -p page-bridge -p rust-browser-page -- --check
+      - run: cargo clippy -p own-engine -p page-bridge -p rust-browser-page --locked --all-targets -- -D warnings
+      # Page processes start under a standard AppContainer here; LPAC is checked
+      # on a real machine before each release (owner checklist).
+      - run: cargo test -p own-engine -p page-bridge -p rust-browser-page --locked
+        env:
+          PAGE_LOCKDOWN: appcontainer
       - if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

@@ -72,6 +72,12 @@ class EngineTests(unittest.TestCase):
         for other in ['Cargo.lock', 'Cargo.toml', 'src/app.rs', '.github/workflows/ci.yml', 'README.md']:
             self.assertFalse(SCOPE.is_engine_or_docs_only(['engine/src/lib.rs', other], False), other)
 
+    def test_the_page_program_and_page_bridge_run_everything(self):
+        # The browser builds page-bridge and runs the page program in its tests.
+        for path in ['page/src/main.rs', 'page-bridge/src/host.rs']:
+            self.assertFalse(SCOPE.is_engine_or_docs_only([path], False), path)
+            self.assertFalse(SCOPE.is_engine_or_docs_only(['engine/src/lib.rs', path], False), path)
+
     def test_lookalike_folders_are_not_the_engine(self):
         for path in ['engines/x.rs', 'src/engine/x.rs', 'src/engine.rs', 'engine', 'engine\\x.rs']:
             self.assertFalse(SCOPE.is_engine_or_docs_only([path], False), path)
@@ -95,7 +101,8 @@ class EngineTests(unittest.TestCase):
 class EngineJobTests(unittest.TestCase):
     def test_engine_and_build_files_run_the_engine_jobs(self):
         for path in ['engine/src/lib.rs', 'engine/tests/pictures/first@1x.png', 'engine/Cargo.toml',
-                     'Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml',
+                     'page/src/lib.rs', 'page/tests/page_process.rs', 'page-bridge/src/windows.rs',
+                     'page-bridge/Cargo.toml', 'Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml',
                      '.github/workflows/ci.yml', '.github/scripts/ci_scope.py']:
             self.assertTrue(SCOPE.touches_engine(['CI.md', path]), path)
 

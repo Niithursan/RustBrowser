@@ -1,0 +1,1120 @@
+//! Windows: starting a page process under the lockdown, shared memory and the
+//! pipes between the two sides.
+//!
+//! This is the only module of the browser and the page program with `unsafe`.
+//! Every block calls Windows functions with values this module made itself or
+//! checked, and says why that is sound.
+//!
+//! The lockdown follows `experiments/servo/isolation/` and the prototype on the
+//! branch `prototype/cpu-page-locked-process`: an AppContainer without
+//! capabilities and, for LPAC, without the "all application packages" group;
+//! low integrity, a filtered token without administrator rights or
+//! privileges, Win32k system calls disabled, no child processes, and a job
+//! that ends the page process with its last handle. All of that is read back
+//! from the suspended process before it runs; whether it holds is then
+//! confirmed by its effect (see [`crate::session::ACCESS_DENIED`]).
+#![allow(unsafe_code)]
+
+use std::{
+    ffi::c_void,
+    fmt, fs,
+    mem::{size_of, zeroed},
+    os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
+    path::{Path, PathBuf},
+    ptr,
+    sync::atomic::{AtomicU32, Ordering},
+};
+use windows_sys::Win32::{
+    Foundation::{
+        CloseHandle, DuplicateHandle, ERROR_SUCCESS, GetLastError, HANDLE, HANDLE_FLAG_INHERIT,
+        INVALID_HANDLE_VALUE, LocalFree, SetHandleInformation, WAIT_OBJECT_0,
+    },
+    Security::{
+        Authorization::{
+            ConvertSidToStringSidW, ConvertStringSidToSidW, EXPLICIT_ACCESS_W, GRANT_ACCESS,
+            GetNamedSecurityInfoW, NO_MULTIPLE_TRUSTEE, SE_FILE_OBJECT, SetEntriesInAclW,
+            SetNamedSecurityInfoW, TRUSTEE_IS_SID, TRUSTEE_IS_WELL_KNOWN_GROUP, TRUSTEE_W,
+        },
+        CreateRestrictedToken, CreateWellKnownSid, DACL_SECURITY_INFORMATION,
+        DISABLE_MAX_PRIVILEGE, EqualSid, FreeSid, GetSidSubAuthority, GetSidSubAuthorityCount,
+        GetTokenInformation,
+        Isolation::{
+            CreateAppContainerProfile, DeriveAppContainerSidFromAppContainerName,
+            GetAppContainerFolderPath,
+        },
+        LUA_TOKEN, NO_INHERITANCE, PSID, SECURITY_ATTRIBUTES, SECURITY_CAPABILITIES,
+        SID_AND_ATTRIBUTES, TOKEN_ACCESS_MASK, TOKEN_APPCONTAINER_INFORMATION,
+        TOKEN_ASSIGN_PRIMARY, TOKEN_DUPLICATE, TOKEN_GROUPS, TOKEN_INFORMATION_CLASS,
+        TOKEN_MANDATORY_LABEL, TOKEN_QUERY, TokenAppContainerSid, TokenCapabilities,
+        TokenElevation, TokenIntegrityLevel, TokenIsAppContainer, WinBuiltinAdministratorsSid,
+    },
+    Storage::FileSystem::{FILE_GENERIC_EXECUTE, FILE_GENERIC_READ},
+    System::{
+        Com::CoTaskMemFree,
+        JobObjects::{
+            CreateJobObjectW, JOB_OBJECT_LIMIT_ACTIVE_PROCESS,
+            JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+            JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
+            SetInformationJobObject, TerminateJobObject,
+        },
+        Memory::{
+            CreateFileMappingW, FILE_MAP_READ, FILE_MAP_WRITE, MEMORY_MAPPED_VIEW_ADDRESS,
+            MapViewOfFile, PAGE_READWRITE, SEC_COMMIT, UnmapViewOfFile,
+        },
+        Pipes::CreatePipe,
+        SystemServices::SECURITY_MANDATORY_LOW_RID,
+        Threading::{
+            CREATE_NO_WINDOW, CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, CreateProcessAsUserW,
+            DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT, GetCurrentProcess,
+            GetExitCodeProcess, GetProcessMitigationPolicy, InitializeProcThreadAttributeList,
+            OpenProcessToken, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROC_THREAD_ATTRIBUTE_JOB_LIST,
+            PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY, PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES,
+            PROCESS_INFORMATION, PROCESS_MITIGATION_POLICY, ProcessChildProcessPolicy,
+            ProcessSystemCallDisablePolicy, ResumeThread, STARTF_USESTDHANDLES, STARTUPINFOEXW,
+            UpdateProcThreadAttribute, WaitForSingleObject,
+        },
+    },
+};
+
+/// `PROC_THREAD_ATTRIBUTE_ALL_APPLICATION_PACKAGES_POLICY`, not in windows-sys.
+const ALL_APPLICATION_PACKAGES_POLICY: u32 = 0x2000F;
+/// `PROC_THREAD_ATTRIBUTE_CHILD_PROCESS_POLICY`, not in windows-sys.
+const CHILD_PROCESS_POLICY: u32 = 0x2000E;
+/// `PROCESS_CREATION_ALL_APPLICATION_PACKAGES_OPT_OUT`: LPAC.
+const LEAVE_OUT_ALL_APPLICATION_PACKAGES: u32 = 1;
+/// `PROCESS_CREATION_CHILD_PROCESS_RESTRICTED`.
+const NO_CHILD_PROCESSES: u32 = 1;
+/// `PROCESS_CREATION_MITIGATION_POLICY_WIN32K_SYSTEM_CALL_DISABLE_ALWAYS_ON`.
+const WIN32K_DISABLED: u64 = 1 << 28;
+/// The AppContainer every page process runs in. Its profile is made once and
+/// kept, like any app's.
+const CONTAINER: &str = "RustBrowser.PageProcess";
+/// The "all application packages" group, which LPAC leaves out.
+const ALL_APPLICATION_PACKAGES: &str = "S-1-15-2-1";
+/// The page program's file name, beside the browser.
+pub const PAGE_PROGRAM: &str = "rust-browser-page.exe";
+
+/// How tightly a page process is locked down.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Lockdown {
+    /// A less privileged AppContainer, which also leaves out the "all
+    /// application packages" group. Always used by the browser.
+    Lpac,
+    /// A standard AppContainer: the same, but files open to all application
+    /// packages can be read. For CI machines only, where LPAC is not checked.
+    AppContainer,
+}
+
+/// A step of the lockdown that could not be set up or confirmed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LockdownError {
+    pub step: &'static str,
+    /// The Windows error, or 0 for a check that failed.
+    pub code: u32,
+}
+
+impl fmt::Display for LockdownError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "The page process could not be locked down ({}",
+            self.step
+        )?;
+        if self.code != 0 {
+            write!(f, ", Windows error {}", self.code)?;
+        }
+        f.write_str(")")
+    }
+}
+
+impl std::error::Error for LockdownError {}
+
+fn failed(step: &'static str) -> LockdownError {
+    // SAFETY: reads the calling thread's last error; no arguments.
+    let code = unsafe { GetLastError() };
+    LockdownError { step, code }
+}
+
+fn check(ok: bool, step: &'static str) -> Result<(), LockdownError> {
+    if ok { Ok(()) } else { Err(failed(step)) }
+}
+
+fn refuse(step: &'static str) -> LockdownError {
+    LockdownError { step, code: 0 }
+}
+
+fn wide(text: &str) -> Vec<u16> {
+    text.encode_utf16().chain([0]).collect()
+}
+
+fn wide_path(path: &Path) -> Vec<u16> {
+    use std::os::windows::ffi::OsStrExt;
+    path.as_os_str().encode_wide().chain([0]).collect()
+}
+
+/// A SID Windows allocated, freed with the function that matches how it was made.
+struct Sid {
+    sid: PSID,
+    local: bool,
+}
+
+impl Drop for Sid {
+    fn drop(&mut self) {
+        // SAFETY: `sid` came from the function named by `local` and is freed once.
+        unsafe {
+            if self.local {
+                LocalFree(self.sid);
+            } else {
+                FreeSid(self.sid);
+            }
+        }
+    }
+}
+
+/// Owns the page program's AppContainer and a folder with a copy of the page
+/// program that only it may run, and starts page processes. The browser keeps
+/// one for its whole run.
+pub struct Launcher {
+    lockdown: Lockdown,
+    container: Sid,
+    stage: PathBuf,
+    /// The file the page process must not be able to open.
+    sentinel: PathBuf,
+}
+
+impl Launcher {
+    /// Prepares to start page processes from the page program at `program`.
+    pub fn new(lockdown: Lockdown, program: &Path) -> Result<Launcher, LockdownError> {
+        let container = container_sid()?;
+        let stage = new_stage()?;
+        let launcher = Launcher {
+            lockdown,
+            container,
+            sentinel: stage.join("sentinel"),
+            stage,
+        };
+        let copy = launcher.program();
+        fs::copy(program, &copy).map_err(|e| io_error("copy the page program", e))?;
+        fs::write(
+            &launcher.sentinel,
+            b"The page process must not open this file.",
+        )
+        .map_err(|e| io_error("write the file the page process must not open", e))?;
+        // Only the container may run the copy, and see what is in its folder.
+        grant(&launcher.stage, launcher.container.sid)?;
+        grant(&copy, launcher.container.sid)?;
+        if lockdown == Lockdown::Lpac {
+            // A standard AppContainer could read this file, so only LPAC refuses it.
+            let mut sid = ptr::null_mut();
+            let text = wide(ALL_APPLICATION_PACKAGES);
+            // SAFETY: `text` is a NUL-terminated SID string; Windows writes a new
+            // SID to `sid`, which `Sid` frees with LocalFree.
+            let ok = unsafe { ConvertStringSidToSidW(text.as_ptr(), &mut sid) } != 0;
+            check(ok, "the all application packages group")?;
+            let any_package = Sid { sid, local: true };
+            grant(&launcher.sentinel, any_package.sid)?;
+        }
+        Ok(launcher)
+    }
+
+    pub fn lockdown(&self) -> Lockdown {
+        self.lockdown
+    }
+
+    /// The file every page process must be refused. Only for tests that open
+    /// a hole in the lockdown on purpose, to see it caught.
+    pub fn sentinel(&self) -> &Path {
+        &self.sentinel
+    }
+
+    fn program(&self) -> PathBuf {
+        self.stage.join(PAGE_PROGRAM)
+    }
+
+    /// Starts a page process numbered `process`. It runs only once every
+    /// restriction has been read back from it.
+    pub fn start(&self, process: u32) -> Result<Started, LockdownError> {
+        let job = Job::new()?;
+        let (page_read, to_page) = pipe()?;
+        let (from_page, page_write) = pipe()?;
+        // Only the page's own ends are inherited, and only by the handle list.
+        for end in [&to_page, &from_page] {
+            // SAFETY: `end` is an open pipe handle this function owns.
+            let ok =
+                unsafe { SetHandleInformation(end.as_raw_handle(), HANDLE_FLAG_INHERIT, 0) } != 0;
+            check(ok, "keep the browser's pipe ends")?;
+        }
+        let token = filtered_token()?;
+
+        let capabilities = SECURITY_CAPABILITIES {
+            AppContainerSid: self.container.sid,
+            Capabilities: ptr::null_mut(),
+            CapabilityCount: 0,
+            Reserved: 0,
+        };
+        let lpac = LEAVE_OUT_ALL_APPLICATION_PACKAGES;
+        let no_children = NO_CHILD_PROCESSES;
+        let no_win32k = WIN32K_DISABLED;
+        let job_handle = job.0.as_raw_handle();
+        let inherited = [page_read.as_raw_handle(), page_write.as_raw_handle()];
+        let mut attributes: Vec<(u32, *const c_void, usize)> = vec![
+            (
+                PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES,
+                (&raw const capabilities).cast(),
+                size_of::<SECURITY_CAPABILITIES>(),
+            ),
+            (
+                CHILD_PROCESS_POLICY,
+                (&raw const no_children).cast(),
+                size_of::<u32>(),
+            ),
+            (
+                PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY,
+                (&raw const no_win32k).cast(),
+                size_of::<u64>(),
+            ),
+            (
+                PROC_THREAD_ATTRIBUTE_JOB_LIST,
+                (&raw const job_handle).cast(),
+                size_of::<HANDLE>(),
+            ),
+            (
+                PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
+                inherited.as_ptr().cast(),
+                size_of_val(&inherited),
+            ),
+        ];
+        if self.lockdown == Lockdown::Lpac {
+            attributes.push((
+                ALL_APPLICATION_PACKAGES_POLICY,
+                (&raw const lpac).cast(),
+                size_of::<u32>(),
+            ));
+        }
+        let mut list = AttributeList::new(&attributes)?;
+
+        let program = self.program();
+        let mut command = wide(&format!(
+            "\"{}\" {} {} {process} \"{}\"",
+            program.display(),
+            page_read.as_raw_handle() as usize,
+            page_write.as_raw_handle() as usize,
+            self.sentinel.display(),
+        ));
+        // Windows finds the container's profile through LOCALAPPDATA.
+        let mut environment = String::new();
+        for name in ["LOCALAPPDATA", "SystemRoot"] {
+            let value = std::env::var(name).map_err(|_| refuse("the environment"))?;
+            environment += &format!("{name}={value}\0");
+        }
+        let environment = wide(&environment);
+
+        // SAFETY: STARTUPINFOEXW is plain data; zero is its empty value.
+        let mut startup: STARTUPINFOEXW = unsafe { zeroed() };
+        startup.StartupInfo.cb = size_of::<STARTUPINFOEXW>() as u32;
+        // No standard handles: they stay null.
+        startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+        startup.lpAttributeList = list.pointer();
+        // SAFETY: plain data, filled by CreateProcessAsUserW.
+        let mut info: PROCESS_INFORMATION = unsafe { zeroed() };
+        let program_name = wide_path(&program);
+        let folder = wide_path(&self.stage);
+        // SAFETY: every pointer is to a live, NUL-terminated or correctly sized
+        // value above (the attribute list's values outlive the call); the
+        // command line is writable as the function requires.
+        let made = unsafe {
+            CreateProcessAsUserW(
+                token.as_raw_handle(),
+                program_name.as_ptr(),
+                command.as_mut_ptr(),
+                ptr::null(),
+                ptr::null(),
+                1,
+                EXTENDED_STARTUPINFO_PRESENT
+                    | CREATE_SUSPENDED
+                    | CREATE_NO_WINDOW
+                    | CREATE_UNICODE_ENVIRONMENT,
+                environment.as_ptr().cast(),
+                folder.as_ptr(),
+                &startup.StartupInfo,
+                &mut info,
+            )
+        };
+        check(made != 0, "start the page process")?;
+        // SAFETY: both handles were just returned open by CreateProcessAsUserW
+        // and are owned from here on.
+        let (process_handle, thread) = unsafe {
+            (
+                OwnedHandle::from_raw_handle(info.hProcess),
+                OwnedHandle::from_raw_handle(info.hThread),
+            )
+        };
+        drop(list);
+        let child = Child {
+            process: process_handle,
+            job,
+        };
+        // Until it is resumed it has run nothing; a failure here ends it.
+        if let Err(error) = verify(&child.process, self.container.sid) {
+            child.kill();
+            return Err(error);
+        }
+        // SAFETY: `thread` is the suspended main thread, owned above.
+        if unsafe { ResumeThread(thread.as_raw_handle()) } == u32::MAX {
+            child.kill();
+            return Err(failed("resume the page process"));
+        }
+        Ok(Started {
+            child,
+            to_page: fs::File::from(to_page),
+            from_page: fs::File::from(from_page),
+        })
+    }
+}
+
+impl Drop for Launcher {
+    fn drop(&mut self) {
+        // The copy cannot be removed while a page process still runs it.
+        for _ in 0..40 {
+            if fs::remove_dir_all(&self.stage).is_ok() || !self.stage.exists() {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+    }
+}
+
+fn io_error(step: &'static str, error: std::io::Error) -> LockdownError {
+    LockdownError {
+        step,
+        code: error.raw_os_error().unwrap_or(0) as u32,
+    }
+}
+
+/// The container's SID, making its profile the first time.
+///
+/// `CreateAppContainerProfile` is called only when the profile is missing:
+/// measured on 2026-12-13, calls on an existing profile at the same time as
+/// others made page processes of that container fail to start with Windows
+/// error 2. Within one browser the check and the making take turns.
+fn container_sid() -> Result<Sid, LockdownError> {
+    static MAKING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _turn = MAKING
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let name = wide(CONTAINER);
+    let mut sid = ptr::null_mut();
+    // SAFETY: `name` is NUL-terminated; the SID written is freed by `Sid`. The
+    // SID follows from the name alone, whether or not the profile exists.
+    let result = unsafe { DeriveAppContainerSidFromAppContainerName(name.as_ptr(), &mut sid) };
+    if result != 0 || sid.is_null() {
+        return Err(LockdownError {
+            step: "the page process's AppContainer",
+            code: result as u32,
+        });
+    }
+    let sid = Sid { sid, local: false };
+    if profile_exists(&sid) {
+        return Ok(sid);
+    }
+    let display = wide("Rust Browser page process");
+    let mut made = ptr::null_mut();
+    // SAFETY: all strings are NUL-terminated; no capabilities are passed. The
+    // SID written, if any, is freed at once: `sid` already holds the same one.
+    let result = unsafe {
+        CreateAppContainerProfile(
+            name.as_ptr(),
+            display.as_ptr(),
+            display.as_ptr(),
+            ptr::null(),
+            0,
+            &mut made,
+        )
+    };
+    if !made.is_null() {
+        drop(Sid {
+            sid: made,
+            local: false,
+        });
+    }
+    // Another browser may have made it meanwhile.
+    if result != 0 && !profile_exists(&sid) {
+        return Err(LockdownError {
+            step: "make the page process's AppContainer",
+            code: result as u32,
+        });
+    }
+    Ok(sid)
+}
+
+/// True if the container's profile, and so its folder, exists.
+fn profile_exists(sid: &Sid) -> bool {
+    let mut text = ptr::null_mut();
+    // SAFETY: `sid` is a valid SID; Windows writes a string freed below.
+    if unsafe { ConvertSidToStringSidW(sid.sid, &mut text) } == 0 {
+        return false;
+    }
+    let mut path = ptr::null_mut();
+    // SAFETY: `text` is the NUL-terminated SID string just made; Windows writes
+    // a path freed below. Both are freed once.
+    unsafe {
+        let found = GetAppContainerFolderPath(text, &mut path) == 0;
+        if !path.is_null() {
+            CoTaskMemFree(path.cast());
+        }
+        LocalFree(text.cast());
+        found
+    }
+}
+
+/// A new folder of this browser's own for the page program's copy.
+fn new_stage() -> Result<PathBuf, LockdownError> {
+    static NEXT: AtomicU32 = AtomicU32::new(0);
+    let stage = std::env::temp_dir().join(format!(
+        "rust-browser-page-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    fs::create_dir(&stage).map_err(|e| io_error("make the page program's folder", e))?;
+    Ok(stage)
+}
+
+/// Lets `sid` read and run `path`, which this browser made. Not inherited.
+fn grant(path: &Path, sid: PSID) -> Result<(), LockdownError> {
+    let name = wide_path(path);
+    let mut old = ptr::null_mut();
+    let mut descriptor = ptr::null_mut();
+    // SAFETY: `name` is a NUL-terminated path; Windows writes a descriptor that
+    // is freed below and an access list pointing into it.
+    let read = unsafe {
+        GetNamedSecurityInfoW(
+            name.as_ptr(),
+            SE_FILE_OBJECT,
+            DACL_SECURITY_INFORMATION,
+            ptr::null_mut(),
+            ptr::null_mut(),
+            &mut old,
+            ptr::null_mut(),
+            &mut descriptor,
+        )
+    };
+    if read != ERROR_SUCCESS {
+        return Err(LockdownError {
+            step: "read a file's access list",
+            code: read,
+        });
+    }
+    let access = EXPLICIT_ACCESS_W {
+        grfAccessPermissions: FILE_GENERIC_READ | FILE_GENERIC_EXECUTE,
+        grfAccessMode: GRANT_ACCESS,
+        grfInheritance: NO_INHERITANCE,
+        Trustee: TRUSTEE_W {
+            pMultipleTrustee: ptr::null_mut(),
+            MultipleTrusteeOperation: NO_MULTIPLE_TRUSTEE,
+            TrusteeForm: TRUSTEE_IS_SID,
+            TrusteeType: TRUSTEE_IS_WELL_KNOWN_GROUP,
+            ptstrName: sid.cast(),
+        },
+    };
+    let mut new = ptr::null_mut();
+    // SAFETY: one entry naming a live SID, merged into the list read above;
+    // Windows allocates `new`, freed below.
+    let merged = unsafe { SetEntriesInAclW(1, &access, old, &mut new) };
+    let result = if merged != ERROR_SUCCESS {
+        Err(LockdownError {
+            step: "grant the page process a file",
+            code: merged,
+        })
+    } else {
+        // SAFETY: `name` is NUL-terminated and `new` is the access list just made.
+        let written = unsafe {
+            SetNamedSecurityInfoW(
+                name.as_ptr(),
+                SE_FILE_OBJECT,
+                DACL_SECURITY_INFORMATION,
+                ptr::null_mut(),
+                ptr::null_mut(),
+                new,
+                ptr::null(),
+            )
+        };
+        if written == ERROR_SUCCESS {
+            Ok(())
+        } else {
+            Err(LockdownError {
+                step: "write a file's access list",
+                code: written,
+            })
+        }
+    };
+    // SAFETY: both were allocated by Windows above (or are null) and are freed once.
+    unsafe {
+        LocalFree(new.cast());
+        LocalFree(descriptor);
+    }
+    result
+}
+
+/// An anonymous pipe: the end to read and the end to write.
+fn pipe() -> Result<(OwnedHandle, OwnedHandle), LockdownError> {
+    let inherit = SECURITY_ATTRIBUTES {
+        nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
+        lpSecurityDescriptor: ptr::null_mut(),
+        bInheritHandle: 1,
+    };
+    let (mut read, mut write) = (ptr::null_mut(), ptr::null_mut());
+    // SAFETY: Windows writes two new handles, owned from here on.
+    let ok = unsafe { CreatePipe(&mut read, &mut write, &inherit, 1 << 16) } != 0;
+    check(ok, "make a pipe")?;
+    // SAFETY: both handles were just made and are not owned elsewhere.
+    Ok(unsafe {
+        (
+            OwnedHandle::from_raw_handle(read),
+            OwnedHandle::from_raw_handle(write),
+        )
+    })
+}
+
+/// The browser's token without administrator rights or privileges.
+fn filtered_token() -> Result<OwnedHandle, LockdownError> {
+    let mut own = ptr::null_mut();
+    let access: TOKEN_ACCESS_MASK = TOKEN_QUERY | TOKEN_DUPLICATE | TOKEN_ASSIGN_PRIMARY;
+    // SAFETY: the current process's pseudo-handle; Windows writes a new handle.
+    let ok = unsafe { OpenProcessToken(GetCurrentProcess(), access, &mut own) } != 0;
+    check(ok, "the browser's token")?;
+    // SAFETY: just opened, owned from here on.
+    let own = unsafe { OwnedHandle::from_raw_handle(own) };
+    // A SID has at most 68 bytes.
+    let mut administrators = [0u32; 17];
+    let mut length = size_of_val(&administrators) as u32;
+    // SAFETY: the buffer holds `length` bytes, aligned for a SID.
+    let ok = unsafe {
+        CreateWellKnownSid(
+            WinBuiltinAdministratorsSid,
+            ptr::null_mut(),
+            administrators.as_mut_ptr().cast(),
+            &mut length,
+        )
+    } != 0;
+    check(ok, "the administrators group")?;
+    let deny = SID_AND_ATTRIBUTES {
+        Sid: administrators.as_mut_ptr().cast(),
+        Attributes: 0,
+    };
+    let mut filtered = ptr::null_mut();
+    // SAFETY: `own` is an open token; one deny-only SID that lives through the call.
+    let ok = unsafe {
+        CreateRestrictedToken(
+            own.as_raw_handle(),
+            DISABLE_MAX_PRIVILEGE | LUA_TOKEN,
+            1,
+            &deny,
+            0,
+            ptr::null(),
+            0,
+            ptr::null(),
+            &mut filtered,
+        )
+    } != 0;
+    check(ok, "the filtered token")?;
+    // SAFETY: just made, owned from here on.
+    Ok(unsafe { OwnedHandle::from_raw_handle(filtered) })
+}
+
+/// A job that holds one page process and ends it with its last handle.
+struct Job(OwnedHandle);
+
+impl Job {
+    fn new() -> Result<Job, LockdownError> {
+        // SAFETY: an unnamed job with default security.
+        let job = unsafe { CreateJobObjectW(ptr::null(), ptr::null()) };
+        check(!job.is_null(), "make the page process's job")?;
+        // SAFETY: just made, owned from here on.
+        let job = Job(unsafe { OwnedHandle::from_raw_handle(job) });
+        // SAFETY: plain data; zero means no limit.
+        let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { zeroed() };
+        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+            | JOB_OBJECT_LIMIT_ACTIVE_PROCESS
+            | JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION;
+        limits.BasicLimitInformation.ActiveProcessLimit = 1;
+        // SAFETY: the job is open and `limits` is the structure the class names.
+        let ok = unsafe {
+            SetInformationJobObject(
+                job.0.as_raw_handle(),
+                JobObjectExtendedLimitInformation,
+                (&raw const limits).cast(),
+                size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+            )
+        } != 0;
+        check(ok, "limit the page process's job")?;
+        Ok(job)
+    }
+}
+
+/// A process-and-thread attribute list, holding pointers to values that must
+/// outlive it.
+struct AttributeList {
+    storage: Vec<usize>,
+}
+
+impl AttributeList {
+    fn new(attributes: &[(u32, *const c_void, usize)]) -> Result<AttributeList, LockdownError> {
+        let count = attributes.len() as u32;
+        let mut size = 0;
+        // SAFETY: asks only for the size; fails by design with a null list.
+        unsafe { InitializeProcThreadAttributeList(ptr::null_mut(), count, 0, &mut size) };
+        let mut list = AttributeList {
+            storage: vec![0; size.div_ceil(size_of::<usize>())],
+        };
+        // SAFETY: `storage` holds at least `size` bytes, aligned for pointers.
+        let ok =
+            unsafe { InitializeProcThreadAttributeList(list.pointer(), count, 0, &mut size) } != 0;
+        check(ok, "the process attributes")?;
+        for &(key, value, length) in attributes {
+            // SAFETY: the list was initialised for `count` entries; `value`
+            // points to `length` bytes the caller keeps alive past process creation.
+            let ok = unsafe {
+                UpdateProcThreadAttribute(
+                    list.pointer(),
+                    0,
+                    key as usize,
+                    value,
+                    length,
+                    ptr::null_mut(),
+                    ptr::null(),
+                )
+            } != 0;
+            check(ok, "a process attribute")?;
+        }
+        Ok(list)
+    }
+
+    fn pointer(&mut self) -> *mut c_void {
+        self.storage.as_mut_ptr().cast()
+    }
+}
+
+impl Drop for AttributeList {
+    fn drop(&mut self) {
+        // SAFETY: initialised in `new` (a failed initialisation leaves it empty,
+        // which deleting ignores) and deleted once.
+        unsafe { DeleteProcThreadAttributeList(self.pointer()) };
+    }
+}
+
+/// Reads one piece of information from a token into a buffer of its size.
+fn token_value(
+    token: &OwnedHandle,
+    class: TOKEN_INFORMATION_CLASS,
+) -> Result<Vec<u64>, LockdownError> {
+    let mut length = 0;
+    // SAFETY: asks only for the length.
+    unsafe {
+        GetTokenInformation(
+            token.as_raw_handle(),
+            class,
+            ptr::null_mut(),
+            0,
+            &mut length,
+        )
+    };
+    let mut value = vec![0u64; (length as usize).div_ceil(8).max(1)];
+    // SAFETY: the buffer holds `length` bytes, aligned for the structures read.
+    let ok = unsafe {
+        GetTokenInformation(
+            token.as_raw_handle(),
+            class,
+            value.as_mut_ptr().cast(),
+            length,
+            &mut length,
+        )
+    } != 0;
+    check(ok, "read the page process's token")?;
+    Ok(value)
+}
+
+/// Reads every restriction back from the suspended page process.
+fn verify(process: &OwnedHandle, container: PSID) -> Result<(), LockdownError> {
+    let mut token = ptr::null_mut();
+    // SAFETY: `process` is open; Windows writes a new handle.
+    let ok = unsafe { OpenProcessToken(process.as_raw_handle(), TOKEN_QUERY, &mut token) } != 0;
+    check(ok, "open the page process's token")?;
+    // SAFETY: just opened, owned from here on.
+    let token = unsafe { OwnedHandle::from_raw_handle(token) };
+
+    if token_value(&token, TokenIsAppContainer)?[0] as u32 != 1 {
+        return Err(refuse("not in an AppContainer"));
+    }
+    let package = token_value(&token, TokenAppContainerSid)?;
+    // SAFETY: the buffer holds a TOKEN_APPCONTAINER_INFORMATION whose SID points
+    // into the same buffer, which lives through the comparison.
+    let same = unsafe {
+        let package =
+            (*package.as_ptr().cast::<TOKEN_APPCONTAINER_INFORMATION>()).TokenAppContainer;
+        EqualSid(package, container) != 0
+    };
+    if !same {
+        return Err(refuse("in another AppContainer"));
+    }
+    let capabilities = token_value(&token, TokenCapabilities)?;
+    // SAFETY: the buffer holds a TOKEN_GROUPS.
+    if unsafe { (*capabilities.as_ptr().cast::<TOKEN_GROUPS>()).GroupCount } != 0 {
+        return Err(refuse("has capabilities"));
+    }
+    if token_value(&token, TokenElevation)?[0] as u32 != 0 {
+        return Err(refuse("elevated"));
+    }
+    let label = token_value(&token, TokenIntegrityLevel)?;
+    // SAFETY: the buffer holds a TOKEN_MANDATORY_LABEL whose SID points into it;
+    // a label SID has at least one sub-authority, and the last is read.
+    let level = unsafe {
+        let sid = (*label.as_ptr().cast::<TOKEN_MANDATORY_LABEL>()).Label.Sid;
+        let count = *GetSidSubAuthorityCount(sid);
+        if count == 0 {
+            return Err(refuse("integrity level"));
+        }
+        *GetSidSubAuthority(sid, u32::from(count) - 1)
+    };
+    if level > SECURITY_MANDATORY_LOW_RID as u32 {
+        return Err(refuse("integrity above low"));
+    }
+    for (policy, step) in [
+        (ProcessSystemCallDisablePolicy, "Win32k not disabled"),
+        (ProcessChildProcessPolicy, "child processes allowed"),
+    ] {
+        if mitigation(process, policy)? & 1 != 1 {
+            return Err(refuse(step));
+        }
+    }
+    Ok(())
+}
+
+fn mitigation(
+    process: &OwnedHandle,
+    policy: PROCESS_MITIGATION_POLICY,
+) -> Result<u32, LockdownError> {
+    let mut flags = 0u32;
+    // SAFETY: both policies are one 32-bit set of flags.
+    let ok = unsafe {
+        GetProcessMitigationPolicy(process.as_raw_handle(), policy, (&raw mut flags).cast(), 4)
+    } != 0;
+    check(ok, "read the page process's policies")?;
+    Ok(flags)
+}
+
+/// A page process that was started, with the browser's ends of its pipes.
+pub struct Started {
+    pub child: Child,
+    pub to_page: fs::File,
+    pub from_page: fs::File,
+}
+
+/// A running page process. Dropping it ends the process.
+pub struct Child {
+    process: OwnedHandle,
+    job: Job,
+}
+
+impl Child {
+    /// Ends the page process now.
+    pub fn kill(&self) {
+        // SAFETY: the job is open for as long as `self`.
+        unsafe { TerminateJobObject(self.job.0.as_raw_handle(), 1) };
+    }
+
+    /// The exit code, if the page process ended within `wait_ms`.
+    pub fn exit_code(&self, wait_ms: u32) -> Option<u32> {
+        // SAFETY: the process handle is open for as long as `self`.
+        unsafe {
+            if WaitForSingleObject(self.process.as_raw_handle(), wait_ms) != WAIT_OBJECT_0 {
+                return None;
+            }
+            let mut code = 0;
+            (GetExitCodeProcess(self.process.as_raw_handle(), &mut code) != 0).then_some(code)
+        }
+    }
+
+    /// Gives the page process its own handle to `memory`, which it may write
+    /// only if `writable`. Returns the handle's number in the page process.
+    pub fn give(&self, memory: &SharedMemory, writable: bool) -> std::io::Result<u64> {
+        let access = if writable {
+            FILE_MAP_READ | FILE_MAP_WRITE
+        } else {
+            FILE_MAP_READ
+        };
+        let mut theirs = ptr::null_mut();
+        // SAFETY: both handles are open; the new one belongs to the page process
+        // and is never used here.
+        let ok = unsafe {
+            DuplicateHandle(
+                GetCurrentProcess(),
+                memory.section.as_raw_handle(),
+                self.process.as_raw_handle(),
+                &mut theirs,
+                access,
+                0,
+                0,
+            )
+        };
+        if ok == 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(theirs as usize as u64)
+    }
+}
+
+impl Drop for Child {
+    fn drop(&mut self) {
+        self.kill();
+    }
+}
+
+/// Memory the browser makes and shares with one page process. Nobody can open
+/// it by name; only a handle given to them reaches it.
+pub struct SharedMemory {
+    section: OwnedHandle,
+    view: *mut u8,
+    length: usize,
+}
+
+impl SharedMemory {
+    pub fn new(length: usize) -> std::io::Result<SharedMemory> {
+        if length == 0 {
+            return Err(std::io::ErrorKind::InvalidInput.into());
+        }
+        // SAFETY: unnamed, backed by the page file, default security, not inherited.
+        let section = unsafe {
+            CreateFileMappingW(
+                INVALID_HANDLE_VALUE,
+                ptr::null(),
+                PAGE_READWRITE | SEC_COMMIT,
+                (length as u64 >> 32) as u32,
+                length as u32,
+                ptr::null(),
+            )
+        };
+        if section.is_null() {
+            return Err(std::io::Error::last_os_error());
+        }
+        // SAFETY: just made, owned from here on.
+        let section = unsafe { OwnedHandle::from_raw_handle(section) };
+        // SAFETY: maps the whole section just made.
+        let view = unsafe {
+            MapViewOfFile(
+                section.as_raw_handle(),
+                FILE_MAP_READ | FILE_MAP_WRITE,
+                0,
+                0,
+                length,
+            )
+        };
+        if view.Value.is_null() {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(SharedMemory {
+            section,
+            view: view.Value.cast(),
+            length,
+        })
+    }
+
+    pub fn len(&self) -> usize {
+        self.length
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.length == 0
+    }
+
+    /// Writes `bytes` at `offset`. Panics past the end.
+    pub fn write(&mut self, offset: usize, bytes: &[u8]) {
+        assert!(
+            offset
+                .checked_add(bytes.len())
+                .is_some_and(|end| end <= self.length)
+        );
+        // SAFETY: the range was checked to lie inside the view, which is mapped
+        // for writing for as long as `self`, and does not overlap `bytes`.
+        unsafe { ptr::copy_nonoverlapping(bytes.as_ptr(), self.view.add(offset), bytes.len()) };
+    }
+
+    /// Copies the memory into `out`, which must have its length. The page
+    /// process may change it meanwhile: the copy then holds a mix of bytes, which
+    /// only affects that page's own picture. No reference to the shared bytes
+    /// is ever made, only this copy.
+    pub fn copy_to(&self, out: &mut [u8]) {
+        assert_eq!(out.len(), self.length);
+        // SAFETY: the view is mapped for `length` bytes for as long as `self`;
+        // bytes have no invalid values, so whatever the page process wrote is a
+        // valid `u8`.
+        unsafe { ptr::copy_nonoverlapping(self.view, out.as_mut_ptr(), self.length) };
+    }
+}
+
+impl Drop for SharedMemory {
+    fn drop(&mut self) {
+        // SAFETY: the view was mapped in `new` and is unmapped once; the section
+        // handle closes after it.
+        unsafe {
+            UnmapViewOfFile(MEMORY_MAPPED_VIEW_ADDRESS {
+                Value: self.view.cast(),
+            })
+        };
+    }
+}
+
+/// The page program's side: what the browser put on its command line.
+pub struct PageEnds {
+    pub from_browser: fs::File,
+    pub to_browser: fs::File,
+    pub process: u32,
+    /// The file it must not be able to open.
+    pub sentinel: PathBuf,
+}
+
+impl PageEnds {
+    /// Reads the command line the browser's [`Launcher`] wrote. `None` for any
+    /// other: the page program is not meant to be started by hand.
+    pub fn from_args(args: &[String]) -> Option<PageEnds> {
+        let [_, read, write, process, sentinel] = args else {
+            return None;
+        };
+        let handle = |text: &str| text.parse::<usize>().ok().filter(|&n| n != 0);
+        let (read, write) = (handle(read)?, handle(write)?);
+        let process = process.parse().ok()?;
+        // SAFETY: the launcher put exactly these two inherited pipe handles on
+        // the command line, and nothing else in this process owns them.
+        let (from_browser, to_browser) = unsafe {
+            (
+                fs::File::from_raw_handle(read as HANDLE),
+                fs::File::from_raw_handle(write as HANDLE),
+            )
+        };
+        Some(PageEnds {
+            from_browser,
+            to_browser,
+            process,
+            sentinel: PathBuf::from(sentinel),
+        })
+    }
+}
+
+/// Memory the browser gave the page process, mapped there.
+pub struct GivenMemory {
+    handle: HANDLE,
+    view: *mut u8,
+    length: usize,
+    writable: bool,
+}
+
+impl GivenMemory {
+    /// Maps `length` bytes of the memory behind `handle`, a number the browser
+    /// sent. `None` if Windows refuses: the handle is not one, or is smaller.
+    pub fn map(handle: u64, length: usize, writable: bool) -> Option<GivenMemory> {
+        if length == 0 {
+            return None;
+        }
+        let handle = handle as usize as HANDLE;
+        let access = if writable {
+            FILE_MAP_READ | FILE_MAP_WRITE
+        } else {
+            FILE_MAP_READ
+        };
+        // SAFETY: Windows checks the handle and the length; a wrong one fails
+        // and maps nothing.
+        let view = unsafe { MapViewOfFile(handle, access, 0, 0, length) };
+        if view.Value.is_null() {
+            return None;
+        }
+        Some(GivenMemory {
+            handle,
+            view: view.Value.cast(),
+            length,
+            writable,
+        })
+    }
+
+    /// Writes `bytes` at the start. Panics if the memory is read-only or shorter.
+    pub fn write(&mut self, bytes: &[u8]) {
+        assert!(self.writable && bytes.len() <= self.length);
+        // SAFETY: the view is mapped for writing and holds at least `bytes.len()`
+        // bytes for as long as `self`.
+        unsafe { ptr::copy_nonoverlapping(bytes.as_ptr(), self.view, bytes.len()) };
+    }
+
+    /// A copy of `length` bytes from `offset`, or `None` past the end.
+    pub fn read(&self, offset: usize, length: usize) -> Option<Vec<u8>> {
+        let end = offset.checked_add(length)?;
+        if end > self.length {
+            return None;
+        }
+        let mut out = vec![0; length];
+        // SAFETY: the range lies inside the view, mapped for as long as `self`;
+        // any byte value is a valid `u8`.
+        unsafe { ptr::copy_nonoverlapping(self.view.add(offset), out.as_mut_ptr(), length) };
+        Some(out)
+    }
+}
+
+impl Drop for GivenMemory {
+    fn drop(&mut self) {
+        // SAFETY: the view was mapped in `map` from this handle, which the
+        // browser gave this process; both are released once.
+        unsafe {
+            UnmapViewOfFile(MEMORY_MAPPED_VIEW_ADDRESS {
+                Value: self.view.cast(),
+            });
+            CloseHandle(self.handle);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shared_memory_reads_back_what_was_written() {
+        let mut memory = SharedMemory::new(16).unwrap();
+        memory.write(4, b"page");
+        let mut out = vec![1; 16];
+        memory.copy_to(&mut out);
+        assert_eq!(&out[4..8], b"page");
+        assert_eq!(&out[..4], &[0; 4]);
+        assert!(SharedMemory::new(0).is_err());
+    }
+
+    #[test]
+    fn the_page_program_refuses_any_other_command_line() {
+        for args in [
+            vec![],
+            vec!["page".to_owned()],
+            vec!["page", "x", "8", "1", "s"]
+                .into_iter()
+                .map(String::from)
+                .collect(),
+            vec!["page", "0", "8", "1", "s"]
+                .into_iter()
+                .map(String::from)
+                .collect(),
+            vec!["page", "4", "8", "one", "s"]
+                .into_iter()
+                .map(String::from)
+                .collect(),
+        ] {
+            assert!(PageEnds::from_args(&args).is_none(), "{args:?}");
+        }
+    }
+
+    #[test]
+    fn a_lockdown_error_names_its_step() {
+        let error = LockdownError {
+            step: "start the page process",
+            code: 5,
+        };
+        assert_eq!(
+            error.to_string(),
+            "The page process could not be locked down (start the page process, Windows error 5)"
+        );
+    }
+}

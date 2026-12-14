@@ -57,6 +57,8 @@ mod native_shield;
 mod native_validation;
 #[cfg(windows)]
 mod native_window;
+#[cfg(windows)]
+mod own_tab;
 #[cfg(any(windows, target_os = "linux"))]
 mod picker;
 #[cfg(all(windows, test))]

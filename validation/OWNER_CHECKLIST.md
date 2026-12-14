@@ -594,6 +594,16 @@ button; the link opens in the browser; removing it leaves no launcher behind.
 opens from its launcher and shows pages; removing it leaves no launcher behind. Mark
 it not tested if no Arch machine is available.
 
+## 48. The own engine's page process under LPAC (3 minutes, from a source checkout)
+
+CI starts page processes under a standard AppContainer only. On a real Windows
+machine, in a checkout of the release's commit, run
+`cargo test -p rust-browser-page --test page_process` (without `PAGE_LOCKDOWN`).
+
+**Pass:** all four tests pass: the page process starts as LPAC, its picture of the
+test page matches the engine's own, a picture for an old size is ignored, and a file
+opened to every app container is caught as a lockdown failure.
+
 ## Reporting
 
 Report every item as pass, fail or not tested, with the exact version/commit
