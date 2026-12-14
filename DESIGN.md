@@ -470,6 +470,9 @@ The browser's own modal `<dialog>` for anything destructive, never the system co
 ### Notices & Inline Validation
 The line under the toolbar, the Settings status, and inline form validation lines (`.form-status`). Information (a completed action, progress) is set in the text colour with an info icon; a problem in the error colour with a warning icon, so the kind never depends on colour. Inline form validation keeps user input intact and marks the offending field with `aria-invalid="true"`. Anything not marked as information is a problem. 12px on an 18px line, up to two lines with the full text in the tooltip, and a drawn 28px dismiss button.
 
+### Own-engine stopped page
+Drawn by the browser itself (GDI, not a web view) in the page area of an own-engine tab whose page stopped (development builds, Windows). The whole area takes the theme's `--surface` colour; one left-aligned column 48px from the left edge, at most 560px wide, starting a fifth of the way down: "This test page stopped" in 22px Segoe UI semibold in the text colour, the cause sentence in 15px regular 12px below it, and "Reload starts it again in a new page process." in 13px regular 8px below that, in the text colour moved 35% towards the surface. No button: Reload in the toolbar is the action. Nothing on it comes from the page.
+
 ### Windows high contrast
 Under `forced-colors`, every colour yields to system colours: icons stroke in ButtonText, focus becomes a 3px Highlight outline, and the active tab gains a Highlight outline and an underlined title so selection never depends on colour.
 
