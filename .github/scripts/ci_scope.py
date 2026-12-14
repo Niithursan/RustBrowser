@@ -42,6 +42,10 @@ DIFFED_EVENTS = frozenset({"pull_request", "push"})
 # own jobs decide for it. Once the browser's manifest names this folder as a path
 # dependency, engine changes run everything again.
 ENGINE_DIR = "engine/"
+# Engine files the browser itself builds in or packages: the own engine's test
+# pages and fonts (src/own_engine.rs, packaging/windows/package.ps1). A change to
+# them always runs the browser's platform jobs.
+ENGINE_FILES_IN_BROWSER = ("engine/pages/", "engine/fonts/")
 # What the engine jobs build besides the engine. The browser depends on
 # page-bridge/, so changes to either also run the browser's platform jobs.
 ENGINE_JOB_DIRS = (ENGINE_DIR, "page/", "page-bridge/")
@@ -79,7 +83,15 @@ def is_engine_or_docs_only(paths, engine_in_browser):
     the browser does not use the engine."""
     if not paths or engine_in_browser:
         return is_docs_only(paths)
-    rest = [p for p in paths if not (p.startswith(ENGINE_DIR) and "\\" not in p)]
+    rest = [
+        p
+        for p in paths
+        if not (
+            p.startswith(ENGINE_DIR)
+            and not p.startswith(ENGINE_FILES_IN_BROWSER)
+            and "\\" not in p
+        )
+    ]
     if len(rest) == len(paths):
         return is_docs_only(paths)
     # Engine files alone, or engine files plus documentation.

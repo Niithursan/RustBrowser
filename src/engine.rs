@@ -360,6 +360,37 @@ pub fn place_behind(view: &WebView, above: &WebView) -> windows::core::Result<()
     }
 }
 
+/// The host window of `view`'s controller: the child of the browser window the
+/// page is shown in.
+pub fn host_window(view: &WebView) -> windows::core::Result<windows::Win32::Foundation::HWND> {
+    let mut hwnd = windows::Win32::Foundation::HWND::default();
+    // SAFETY: reads the host window of a live controller on its UI thread.
+    unsafe { view.controller().ParentWindow(&mut hwnd)? };
+    Ok(hwnd)
+}
+
+/// Stack the child window `window` directly below its sibling `above`.
+pub fn place_window_behind(
+    window: windows::Win32::Foundation::HWND,
+    above: windows::Win32::Foundation::HWND,
+) -> windows::core::Result<()> {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetWindowPos,
+    };
+    // SAFETY: restacks one of this process's own child windows on its UI thread.
+    unsafe {
+        SetWindowPos(
+            window,
+            Some(above),
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+        )
+    }
+}
+
 /// A data URL for PNG `bytes`, or `None` when they are empty, too large or not PNG.
 pub fn favicon_url(bytes: &[u8]) -> Option<String> {
     use base64::Engine as _;

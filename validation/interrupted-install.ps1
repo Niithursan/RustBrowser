@@ -41,7 +41,7 @@ $version = ([Diagnostics.FileVersionInfo]::GetVersionInfo((Resolve-Path -Literal
 $baselineVersion = ([Diagnostics.FileVersionInfo]::GetVersionInfo((Resolve-Path -LiteralPath $BaselineExecutable).Path)).ProductVersion
 New-Item -ItemType Directory -Path $base -Force | Out-Null
 $package = & (Join-Path $repo 'packaging/windows/build-installer.ps1') -Executable $Executable -OutputRoot $base -Version $version -SourceCommit $SourceCommit -Compiler $Compiler
-$baseline = & (Join-Path $repo 'packaging/windows/package.ps1') -Executable $BaselineExecutable -OutputRoot $base -Version $baselineVersion -SourceCommit $SourceCommit
+$baseline = & (Join-Path $repo 'packaging/windows/package.ps1') -Executable $BaselineExecutable -OutputRoot $base -Version $baselineVersion -SourceCommit $SourceCommit -PredatesOwnEngine
 $run = Join-Path $base ('interrupted-' + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $run | Out-Null
 Set-Content -LiteralPath (Join-Path $run '.rust-browser-install-validation') -Value 'Owned disposable installer validation'

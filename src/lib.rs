@@ -21,4 +21,5 @@ pub mod settings;
 pub mod storage;
 pub mod suggestions;
 pub mod tabs;
+pub mod test_pages;
 pub mod wallpaper;

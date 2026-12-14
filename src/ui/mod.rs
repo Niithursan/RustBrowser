@@ -83,6 +83,11 @@ pub enum Command {
     SetBuiltInBlocker(bool),
     /// Linux: download hBlock's list again now.
     UpdateBuiltInBlocker,
+    /// Settings > System: turn "Own engine (experimental)" on or off (Windows,
+    /// builds other than public releases).
+    SetOwnEngine(bool),
+    /// Menu > "Own engine test pages": the Start test page in a new tab.
+    OpenTestPages,
     /// Linux: block requests on the selected tab's site (true), or pause it.
     SetSiteBlocking(bool),
     /// Linux: answer the offer to save a submitted login.
@@ -425,6 +430,11 @@ pub struct ToolbarState<'a> {
     pub profile_colors: &'static [&'static str],
     /// Whether another profile can be added.
     pub can_add_profile: bool,
+    /// Whether this build offers the own engine (Windows, never a public
+    /// release): Settings > System shows its switch.
+    pub own_engine_available: bool,
+    /// The selected tab is an own-engine tab: its address field is read-only.
+    pub own_page: bool,
 }
 
 /// One shortcut map for WebView2 controllers and the parent window's focus fallback.
@@ -928,6 +938,14 @@ mod tests {
             parse(r#"{"action":"open_saved_private","value":"https://a.example/"}"#),
             Command::OpenSavedPrivate(url) if url == "https://a.example/"
         ));
+        assert!(matches!(
+            parse(r#"{"action":"set_own_engine","value":true}"#),
+            Command::SetOwnEngine(true)
+        ));
+        assert!(matches!(
+            parse(r#"{"action":"open_test_pages"}"#),
+            Command::OpenTestPages
+        ));
         // A tab menu message without its tab is refused rather than guessed.
         assert!(serde_json::from_str::<Command>(r#"{"action":"close_other_tabs"}"#).is_err());
         // The toolbar sends exactly these names.
@@ -940,6 +958,8 @@ mod tests {
             "open_saved_tabs",
             "open_saved_window",
             "open_saved_private",
+            "set_own_engine",
+            "open_test_pages",
         ] {
             assert!(
                 HTML.contains(&format!("'{name}'")),

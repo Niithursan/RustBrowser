@@ -1,11 +1,17 @@
 # Security
 
-## Own engine page process (in progress, Windows, not reachable yet)
+## Own engine page process (in progress, Windows, development builds only)
 
-The own engine (`engine/`) will draw pages only inside a page process: the page
-program `rust-browser-page.exe` (`page/`), one per tab. Nothing in the browser
-opens one yet; the Menu item that does comes with "Own engine test pages", behind
-an experimental switch absent from public releases.
+The own engine (`engine/`) draws pages only inside a page process: the page
+program `rust-browser-page.exe` (`page/`), one per tab. The only way to open one is
+Menu > Own engine test pages, shown once Settings > System > Own engine
+(experimental) is on. That switch is off by default, never offered in private
+windows, and compiled out of public releases (`RUST_BROWSER_PUBLIC_RELEASE=1` in
+the release workflow; `src/test_pages.rs`). An own-engine tab opens only the test
+pages built into the browser (`engine/pages/`, addresses `rust-browser:test/<name>`):
+its address field is read-only, and an address sent to it anyway opens in a new
+tab with the system engine. Saved own-engine tabs must name a shipped page; anything else
+makes the saved session invalid, and with the switch off they are dropped at start.
 
 - **Lockdown.** `page-bridge/src/windows.rs` starts it in the AppContainer
   `RustBrowser.PageProcess` with no capabilities and, in the browser, as LPAC
@@ -34,10 +40,14 @@ an experimental switch absent from public releases.
   copy, so the page process cannot change pixels while they are shown. A page
   process that keeps writing after handing a picture over can only spoil its own
   picture.
-- **`unsafe`.** The engine forbids it, the page program forbids it, and the
-  browser's own-engine tab has none: all of it is in `page-bridge/src/windows.rs`,
-  each block with the reason it is sound (Clippy's `undocumented_unsafe_blocks`
-  is an error there).
+- **Page area.** The browser shows its copy of each picture in a child window of
+  its own (`src/page_area.rs`), placed and stacked like a website's view. The page
+  process never receives that window or any other handle; a click there only gives
+  the keyboard back to the browser window.
+- **`unsafe`.** The engine forbids it and the page program forbids it. It is in
+  `page-bridge/src/windows.rs` and in the page area window (`src/page_area.rs`:
+  registering, placing and painting it), each block with the reason it is sound
+  (Clippy's `undocumented_unsafe_blocks` is an error in `page-bridge`).
 - **Known limits.** Every page process shares the one AppContainer, so in principle
   a compromised one could reach another; all test pages count as one site, and
   this must change before real sites open. Memory and hang limits, and the stopped

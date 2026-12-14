@@ -3,7 +3,8 @@ use crate::{
     library_worker::{self, Worker},
     native_background, native_downloads, native_extension_popup, native_extensions, native_popup,
     native_security, native_shield, native_window,
-    tab_engine::TabEngine,
+    own_engine::OwnEngine,
+    tab_engine::{self, TabEngine},
     ui::{self, Command, Panel, State, TabState, ToolbarState},
 };
 use base64::Engine as _;
@@ -22,6 +23,7 @@ use rust_browser::{
     settings::{Settings, Theme},
     storage::{self, Snapshot, Store},
     tabs::{ClosedTabs, MAX_TABS, TabId, Tabs},
+    test_pages,
 };
 use std::{
     cell::{Cell, RefCell},
@@ -110,6 +112,8 @@ pub enum Event {
     WallpaperLoaded(WindowId, Option<String>),
     DownloadFinished(u64, Result<PathBuf, String>),
     DownloadRecovery(String),
+    /// An own-engine tab's page process sent something.
+    OwnPage(TabId),
 }
 
 /// Whether a tab showing `tab_url` has gone back to the hidden blank document a
@@ -634,6 +638,8 @@ struct Session {
     popups: native_popup::Shared,
     /// The content browser process ended; views are rebuilt on the next idle turn.
     engine_lost: bool,
+    /// What own-engine tabs share, made when the first one opens.
+    own_engine: Option<OwnEngine>,
     engine_restarts: Vec<Instant>,
     /// Receives links from later launches (normal windows only).
     handoff: Option<crate::native_handoff::Server>,
@@ -858,12 +864,19 @@ impl Session {
     /// on every request. The built-in uBlock Origin does not count: WebView2
     /// reports the requests it stops (Manifest V2 `webRequest`) as ordinary
     /// cancelled loads, which pages also cause, so they cannot be told apart.
-    /// The selected tab's system engine, which also stands for the profile in
-    /// WebView2 calls about extensions and stored data.
+    /// The selected tab's system engine, or else any tab's: it also stands for
+    /// the profile in WebView2 calls about extensions and stored data, which an
+    /// own-engine tab cannot make.
     fn active_system(&self) -> Option<&Engine> {
         self.tabs
             .active()
             .and_then(|tab| tab.content.engine.system())
+            .or_else(|| {
+                self.windows
+                    .iter()
+                    .flat_map(|window| &window.tabs.items)
+                    .find_map(|tab| tab.content.engine.system())
+            })
     }
 
     fn counts_blocked(&self) -> bool {
@@ -1599,6 +1612,7 @@ impl Session {
             | Event::EngineProcess(tab, _)
             | Event::ZoomChanged(tab)
             | Event::FindResult(tab, _)
+            | Event::OwnPage(tab)
             | Event::Blocked(tab)
             | Event::DownloadRequested(_, tab)
             | Event::SuspensionResult { id: tab, .. } => {
@@ -1979,6 +1993,11 @@ impl Session {
             };
             (Some(store), snapshot, recovered)
         };
+        // Own-engine tabs come back only while the switch is on; otherwise they
+        // are left out of this start (and so of the next save).
+        let mut snapshot = snapshot;
+        snapshot
+            .restore_test_pages(test_pages::AVAILABLE && snapshot.settings.own_engine && !private);
         let diagnostic_proxy = proxy.clone();
         let diagnostics =
             diagnostics::Recorder::start((!private).then_some(profile.as_path()), move |report| {
@@ -2090,6 +2109,7 @@ impl Session {
             permissions: Rc::new(RefCell::new(native_security::Permissions::default())),
             popups: Rc::new(RefCell::new(native_popup::Manager::default())),
             engine_lost: false,
+            own_engine: None,
             engine_restarts: Vec::new(),
             handoff: None,
             unrecorded_failures: Vec::new(),
@@ -2134,6 +2154,16 @@ impl Session {
                     tab.title = title.clone();
                 }
             }
+        }
+        // WebView2 is prepared through a website view: a session restored with
+        // only own-engine tabs gets a new-tab page as well.
+        if session
+            .tabs
+            .items
+            .iter()
+            .all(|tab| tab.content.engine.system().is_none())
+        {
+            session.open_tab(navigation::HOME.into())?;
         }
         if let Some(tab) = session.tabs.items.get(snapshot.active) {
             let id = tab.id;
@@ -2185,7 +2215,128 @@ impl Session {
         Ok(())
     }
 
+    /// Whether this window offers own-engine tabs: a build with the own engine,
+    /// its switch on, and a normal window.
+    fn own_engine_on(&self) -> bool {
+        test_pages::AVAILABLE && self.settings.own_engine && !self.private
+    }
+
+    /// Open test page `name` in a new own-engine tab of the window being handled.
+    fn open_test_page(&mut self, name: &str) -> Result<(), Box<dyn std::error::Error>> {
+        if !self.own_engine_on() {
+            return Err(if self.private {
+                "Own engine test pages open only in normal windows."
+            } else {
+                "Turn on Own engine (experimental) in Settings > System first."
+            }
+            .into());
+        }
+        if self.tabs.items.len() >= MAX_TABS {
+            return Err("The 64-tab limit has been reached.".into());
+        }
+        if self.own_engine.is_none() {
+            self.own_engine = Some(OwnEngine::new()?);
+        }
+        let Some(own_engine) = &self.own_engine else {
+            return Err("The own engine could not start.".into());
+        };
+        let id = self.tabs.next_id();
+        let proxy = std::sync::Mutex::new(self.proxy.clone());
+        let wake: std::sync::Arc<dyn Fn() + Send + Sync> = std::sync::Arc::new(move || {
+            if let Ok(proxy) = proxy.lock() {
+                let _ = proxy.send_event(Event::OwnPage(id));
+            }
+        });
+        let window = &self.windows[self.current].window;
+        let tab = own_engine.open(name, window, wake)?;
+        tab.set_scale(window.scale_factor());
+        let url = test_pages::address(name);
+        let page = Page {
+            engine: TabEngine::Own(tab),
+            state: State {
+                url: url.clone(),
+                loading: true,
+                message: "Loading…".into(),
+                ..State::default()
+            },
+            lifecycle: Lifecycle::default(),
+            opener: None,
+            leaving_for_home: false,
+        };
+        self.tabs.push(url, page)?;
+        Ok(())
+    }
+
+    /// An own-engine tab's page process sent something: show its picture,
+    /// title, notices or why it stopped.
+    fn own_page(&mut self, id: TabId) {
+        use page_bridge::{
+            host::{Change, Stop},
+            message::Notice,
+        };
+        let current = self.current;
+        let window = &mut self.windows[current];
+        let Some(tab) = window.tabs.get_mut(id) else {
+            return;
+        };
+        let Some(own) = tab.content.engine.own() else {
+            return;
+        };
+        let mut notice = None;
+        for change in own.pump() {
+            match change {
+                Change::Picture => {
+                    tab.content.state.loading = false;
+                    tab.content.state.message.clear();
+                }
+                Change::Title(title) => {
+                    tab.title = title
+                        .chars()
+                        .filter(|c| !c.is_control())
+                        .take(120)
+                        .collect();
+                }
+                Change::Notice(Notice::TooLarge) => {
+                    notice = Some(
+                        "This test page is too large for the own engine; it shows what it read.",
+                    )
+                }
+                Change::Notice(Notice::BrokenStructure) => {
+                    notice = Some("This test page was stopped: its structure broke.")
+                }
+                Change::Stopped(stop) => {
+                    let text = match stop {
+                        Stop::Lockdown(_) => {
+                            "This test page could not open: its page process could not be locked down."
+                        }
+                        Stop::BadMessage(_) => {
+                            "This test page was stopped: its page process sent something it must not."
+                        }
+                        Stop::Crashed { .. } => {
+                            "This test page was stopped: its page process ended unexpectedly."
+                        }
+                        Stop::Closed => continue,
+                    };
+                    tab.content.state.loading = false;
+                    tab.content.state.failed = true;
+                    tab.content.state.message = text.into();
+                    notice = Some(text);
+                }
+            }
+        }
+        if let Some(text) = notice {
+            window.notice = text.into();
+        }
+        // The title is saved with the session.
+        self.persist();
+        self.render();
+    }
+
     fn open_tab(&mut self, url: String) -> Result<(), Box<dyn std::error::Error>> {
+        // A test page opens only in the own engine, never in the system engine.
+        if let Some(name) = test_pages::name(&url) {
+            return self.open_test_page(name);
+        }
         let url = if url == "about:blank" || url == navigation::HOME {
             url
         } else {
@@ -2719,6 +2870,10 @@ impl Session {
         set_window_fullscreen(&self.window, false);
         let mut failed = false;
         for index in 0..self.tabs.items.len() {
+            // Own-engine tabs have their own page processes, which go on.
+            if self.tabs.items[index].content.engine.own().is_some() {
+                continue;
+            }
             let id = self.tabs.items[index].id;
             match self.build_engine(id, None) {
                 Ok(engine) => {
@@ -2848,6 +3003,9 @@ impl Session {
         if let Some(tab) = self.tabs.active()
             && let Some((x, y, width, height)) = plan.page
         {
+            if let Some(own) = tab.content.engine.own() {
+                own.set_scale(self.window.scale_factor());
+            }
             tab.content.engine.set_area(PageArea {
                 x,
                 y,
@@ -3041,11 +3199,11 @@ impl Session {
             .filter(|&id| incoming.is_some() && Some(id) != incoming)
             .and_then(|id| window.tabs.items.iter().position(|t| t.id == id));
         if let (Some(old), Some(new)) = (handover, incoming.map(|_| active))
-            && let (Some(incoming), Some(outgoing)) = (
-                window.tabs.items[new].content.engine.system(),
-                window.tabs.items[old].content.engine.system(),
+            && tab_engine::place_behind(
+                &window.tabs.items[new].content.engine,
+                &window.tabs.items[old].content.engine,
             )
-            && engine::place_behind(&incoming.view, &outgoing.view).is_ok()
+            .is_ok()
         {
             window.outgoing = Some((Instant::now() + HANDOVER, window.tabs.items[old].id));
         }
@@ -3101,7 +3259,10 @@ impl Session {
                 .items
                 .iter()
                 .map(|tab| {
-                    if tab.url == navigation::HOME || navigation::address(&tab.url).is_ok() {
+                    if tab.url == navigation::HOME
+                        || navigation::address(&tab.url).is_ok()
+                        || test_pages::name(&tab.url).is_some()
+                    {
                         tab.url.clone()
                     } else {
                         navigation::HOME.into()
@@ -3122,6 +3283,7 @@ impl Session {
                 })
                 .collect(),
             keep_awake: tabs.items.iter().map(|tab| tab.keep_awake).collect(),
+            test_pages: Vec::new(),
         }
     }
 
@@ -3159,7 +3321,10 @@ impl Session {
                 .take(storage::MAX_WINDOWS - 1)
                 .map(|index| Self::window_snapshot(&self.windows[*index]))
                 .collect(),
+            test_pages: Vec::new(),
         };
+        // Own-engine tabs are written so that earlier versions open new-tab pages.
+        snapshot.store_test_pages();
         // Least recently focused windows are left out first; say once which.
         let dropped = storage::trim_to_fit(&mut snapshot);
         let kept = snapshot.other_windows.len();
@@ -3246,6 +3411,8 @@ impl Session {
             profile_colors: &rust_browser::profiles::COLORS,
             can_add_profile: !self.private
                 && self.profiles.profiles.len() < rust_browser::profiles::MAX_PROFILES,
+            own_engine_available: test_pages::AVAILABLE,
+            own_page: active.content.engine.own().is_some(),
             menu_open: self.windows[self.current].menu_open,
             library_panel: self.windows[self.current].library_panel,
             vertical_tabs: layout.tabs.is_some(),
@@ -4207,6 +4374,51 @@ impl Session {
             }
             Command::SetSearchEngine(engine) => {
                 self.settings.search_engine = engine;
+            }
+            Command::SetOwnEngine(on) => {
+                if !test_pages::AVAILABLE {
+                    return Err("This build has no own engine.".into());
+                }
+                if self.private {
+                    return Err("Change this setting in a normal window.".into());
+                }
+                // Own-engine tabs already open stay until they are closed; the
+                // next start leaves them out while the switch is off.
+                self.settings.own_engine = on;
+            }
+            Command::OpenTestPages => {
+                self.panel = None;
+                self.open_test_page(test_pages::START)?;
+                self.activate()?;
+            }
+            // A tab keeps its engine: an address typed in an own-engine tab
+            // opens in a new tab of the system engine.
+            Command::Navigate(input)
+                if self
+                    .tabs
+                    .active()
+                    .is_some_and(|tab| tab.content.engine.own().is_some()) =>
+            {
+                if self
+                    .tabs
+                    .active()
+                    .is_some_and(|tab| tab.url == input.trim())
+                {
+                    return Ok(());
+                }
+                let url = navigation::resolve(&input, self.settings.search_engine)?;
+                self.notice.clear();
+                self.panel = None;
+                self.open_tab(url)?;
+                self.activate()?;
+            }
+            Command::Home
+                if self
+                    .tabs
+                    .active()
+                    .is_some_and(|tab| tab.content.engine.own().is_some()) =>
+            {
+                return self.command(Command::NewTab);
             }
             Command::Navigate(input) => {
                 let panel_open = self.effective_panel().is_some();
@@ -5402,7 +5614,7 @@ impl ApplicationHandler<Event> for App {
             Event::PermissionPrompt=>{session.filter=Filter::default();session.panel=None;let _=session.activate();}
             Event::EngineCleared{startup,success,ticket}=>{
                 if startup {
-                    if success {session.diagnostics.record(DiagnosticCode::Started);session.permissions.borrow_mut().enabled=true;session.ready=true;for window in &mut session.windows {for tab in &window.tabs.items {if content_target(&tab.url).map_err(Box::<dyn std::error::Error>::from).and_then(|target|tab.content.engine.load(&target)).is_err(){window.notice="A restored tab could not load.".into();}}}}
+                    if success {session.diagnostics.record(DiagnosticCode::Started);session.permissions.borrow_mut().enabled=true;session.ready=true;for window in &mut session.windows {for tab in window.tabs.items.iter().filter(|t|t.content.engine.system().is_some()) {if content_target(&tab.url).map_err(Box::<dyn std::error::Error>::from).and_then(|target|tab.content.engine.load(&target)).is_err(){window.notice="A restored tab could not load.".into();}}}}
                     else {session.diagnostics.record(DiagnosticCode::EngineClearFailed);session.notice="Security initialization failed. Websites remain unloaded; update WebView2 and restart.".into();}
                 } else if let Some(clear)=&mut session.clearing && clear.ticket==ticket {
                     clear.engine_done=true;clear.failed |= !success;
@@ -5534,6 +5746,7 @@ impl ApplicationHandler<Event> for App {
                 }
             }
             Event::Page(id, event) => session.page_event(id, event),
+            Event::OwnPage(id) => session.own_page(id),
             // The page was pressed while a dropdown was open over it: close it, as
             // a press anywhere else in the toolbar would.
             Event::PageFocused(id) => {

@@ -53,9 +53,9 @@ fn shared_fonts() -> SharedFonts {
     SharedFonts::new(&fonts.serif, &fonts.sans, &fonts.mono).unwrap()
 }
 
-/// A test page of the engine's own tests, with every style sheet beside it.
+/// A test page that ships with the browser, with every style sheet beside it.
 fn content(name: &str) -> Content {
-    let pages = engine_dir().join("tests/pages");
+    let pages = engine_dir().join("pages");
     let mut style_sheets: Vec<StyleSheet> = std::fs::read_dir(&pages)
         .unwrap()
         .map(|entry| entry.unwrap().path())
@@ -220,7 +220,7 @@ fn a_hole_in_the_lockdown_is_caught_and_nothing_is_sent() {
     let fonts = shared_fonts();
     let signal = Arc::new(Signal::default());
     let mut process = PageProcess::start(&launcher, &fonts, signal.wake()).unwrap();
-    process.load(content("first"));
+    process.load(content("start"));
     process.resize(100, 100, 1.0).unwrap();
     let changes = signal.until(&mut process, |p, _| {
         matches!(p.status(), Status::Stopped(_))
@@ -245,7 +245,7 @@ fn closing_ends_the_page_process() {
     let fonts = shared_fonts();
     let signal = Arc::new(Signal::default());
     let mut process = PageProcess::start(&launcher, &fonts, signal.wake()).unwrap();
-    process.load(content("first"));
+    process.load(content("start"));
     process.resize(200, 100, 1.0).unwrap();
     signal.until(&mut process, |p, _| picture_of(p, (200, 100)));
     process.close();

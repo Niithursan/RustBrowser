@@ -1,4 +1,4 @@
-# Windows package engineering
+﻿# Windows package engineering
 
 | Technology | Assessment |
 | --- | --- |
@@ -19,7 +19,7 @@ Primary references: [Inno downloads/publisher](https://jrsoftware.org/isdl.php),
 
 `install-inno.ps1` verifies pinned official installer/compiler hashes and valid
 Pyrsys signatures. `build-installer.ps1` stages through the existing portable
-producer, compiles an exact eight-file payload, and emits two artifacts, their
+producer, compiles an exact ten-file payload, and emits two artifacts, their
 SHA-256 sidecars and unsigned release metadata. No profile enters the package.
 The source-owned six-frame globe icon has a stdlib maintenance generator/tests.
 

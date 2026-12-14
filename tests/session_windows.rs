@@ -41,6 +41,7 @@ fn window(urls: &[&str], active: usize) -> WindowSnapshot {
         pinned: vec![false; urls.len()],
         titles: vec!["Page".into(); urls.len()],
         keep_awake: vec![false; urls.len()],
+        test_pages: Vec::new(),
     }
 }
 
@@ -218,6 +219,7 @@ fn a_file_written_by_0_18_restores_the_focused_window_in_0_17() {
         titles: old.titles,
         keep_awake: old.keep_awake,
         other_windows: Vec::new(),
+        test_pages: Vec::new(),
     };
     assert!(as_017.validate().is_ok());
     assert_eq!(as_017.tabs, written.tabs);
@@ -272,4 +274,111 @@ fn a_session_that_fits_is_left_unchanged() {
     let before = snapshot.clone();
     assert_eq!(storage::trim_to_fit(&mut snapshot), 0);
     assert_eq!(snapshot, before);
+}
+
+/// Two windows with own-engine tabs, as the browser holds them before saving.
+fn with_test_pages() -> Snapshot {
+    Snapshot {
+        tabs: vec![
+            "https://a.example/".into(),
+            "rust-browser:test/start".into(),
+            "rust-browser:test/rules".into(),
+            "https://b.example/".into(),
+        ],
+        active: 1,
+        pinned: vec![true, true, false, false],
+        titles: vec!["A".into(), "Start".into(), "Rules".into(), "B".into()],
+        keep_awake: vec![false, false, true, false],
+        other_windows: vec![window(&["rust-browser:test/boxes"], 0)],
+        ..Snapshot::default()
+    }
+}
+
+#[test]
+fn own_engine_tabs_are_saved_as_new_tab_pages_that_0_23_restores() {
+    let profile = Profile::new();
+    let path = profile.0.join("session.json");
+    let mut saved = with_test_pages();
+    saved.store_test_pages();
+    assert_eq!(
+        saved.tabs,
+        [
+            "https://a.example/",
+            navigation::HOME,
+            navigation::HOME,
+            "https://b.example/"
+        ]
+    );
+    assert_eq!(
+        saved.test_pages,
+        [None, Some("start".into()), Some("rules".into()), None]
+    );
+    assert_eq!(saved.other_windows[0].tabs, [navigation::HOME]);
+    storage::save(&path, &saved).unwrap();
+    // 0.23 has no `test_pages`: it ignores the field and restores new-tab pages.
+    let mut as_023: Snapshot = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    as_023.test_pages.clear();
+    as_023.other_windows[0].test_pages.clear();
+    as_023.validate().unwrap();
+    assert_eq!(as_023.tabs, saved.tabs);
+    // A window without own-engine tabs writes no new field.
+    let mut plain = three_windows();
+    plain.store_test_pages();
+    assert!(
+        !serde_json::to_string(&plain)
+            .unwrap()
+            .contains("test_pages")
+    );
+}
+
+#[test]
+fn own_engine_tabs_come_back_while_the_switch_is_on() {
+    let profile = Profile::new();
+    let path = profile.0.join("session.json");
+    let mut saved = with_test_pages();
+    saved.store_test_pages();
+    storage::save(&path, &saved).unwrap();
+    let mut loaded = storage::load(&path).unwrap();
+    loaded.restore_test_pages(true);
+    assert_eq!(loaded, with_test_pages());
+}
+
+#[test]
+fn own_engine_tabs_are_dropped_while_the_switch_is_off() {
+    let mut loaded = with_test_pages();
+    loaded.store_test_pages();
+    loaded.restore_test_pages(false);
+    assert_eq!(loaded.tabs, ["https://a.example/", "https://b.example/"]);
+    assert_eq!(loaded.pinned, [true, false]);
+    assert_eq!(loaded.titles, ["A", "B"]);
+    assert_eq!(loaded.keep_awake, [false, false]);
+    // The selected Start page was dropped: the next kept tab is selected.
+    assert_eq!(loaded.active, 1);
+    assert!(loaded.test_pages.is_empty());
+    // A window of only own-engine tabs keeps a new-tab page.
+    assert_eq!(loaded.other_windows[0].tabs, [navigation::HOME]);
+    assert_eq!(loaded.other_windows[0].active, 0);
+    loaded.validate().unwrap();
+}
+
+#[test]
+fn saved_test_pages_must_name_a_shipped_page_over_a_new_tab_page() {
+    let mut saved = with_test_pages();
+    saved.store_test_pages();
+    saved.validate().unwrap();
+    for (index, page) in [
+        (1, Some("first".to_string())),
+        (1, Some("../start".to_string())),
+        (0, Some("start".to_string())),
+    ] {
+        let mut changed = saved.clone();
+        changed.test_pages[index] = page;
+        assert!(changed.validate().is_err(), "{:?}", changed.test_pages);
+    }
+    let mut short = saved.clone();
+    short.test_pages.pop();
+    assert!(short.validate().is_err());
+    // An address of a test page never stands in `tabs` itself.
+    let unsaved = with_test_pages();
+    assert!(unsaved.validate().is_err());
 }

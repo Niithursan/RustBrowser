@@ -1,0 +1,181 @@
+//! What own-engine tabs share in one browser process: the test pages and fonts
+//! that ship inside the browser, and the launcher that starts page processes.
+//!
+//! The test pages are `engine/pages/` and the fonts `engine/fonts/`, built into
+//! the browser so they cannot be changed beside it. The page program
+//! (`rust-browser-page.exe`) ships beside the browser; the launcher copies it
+//! into a folder only the page processes' AppContainer may run it from.
+use crate::own_tab::OwnTab;
+use page_bridge::{
+    host::SharedFonts,
+    message::{Content, StyleSheet},
+    windows::{Launcher, Lockdown, PAGE_PROGRAM},
+};
+use rust_browser::test_pages;
+use std::{path::PathBuf, sync::Arc};
+
+/// A test page's file, by its name in `test_pages::NAMES`.
+fn page_html(name: &str) -> Option<&'static [u8]> {
+    Some(match name {
+        "start" => include_bytes!("../engine/pages/start.html"),
+        "boxes" => include_bytes!("../engine/pages/boxes.html"),
+        "rules" => include_bytes!("../engine/pages/rules.html"),
+        _ => return None,
+    })
+}
+
+/// Every style sheet beside the test pages, by file name. Each page gets them
+/// all; it uses the ones it links to.
+const STYLE_SHEETS: [(&str, &[u8]); 5] = [
+    (
+        "rules-alternate.css",
+        include_bytes!("../engine/pages/rules-alternate.css"),
+    ),
+    (
+        "rules-imported.css",
+        include_bytes!("../engine/pages/rules-imported.css"),
+    ),
+    (
+        "rules-never.css",
+        include_bytes!("../engine/pages/rules-never.css"),
+    ),
+    (
+        "rules-print.css",
+        include_bytes!("../engine/pages/rules-print.css"),
+    ),
+    ("rules.css", include_bytes!("../engine/pages/rules.css")),
+];
+
+const SERIF: &[u8] = include_bytes!("../engine/fonts/LiberationSerif-Regular.ttf");
+const SANS: &[u8] = include_bytes!("../engine/fonts/LiberationSans-Regular.ttf");
+const MONO: &[u8] = include_bytes!("../engine/fonts/LiberationMono-Regular.ttf");
+
+/// The test page `name` as the page process receives it.
+pub fn content(name: &str) -> Option<Content> {
+    let html = page_html(test_pages::name(&test_pages::address(name))?)?;
+    Some(Content {
+        address: test_pages::address(name),
+        html: html.to_vec(),
+        style_sheets: STYLE_SHEETS
+            .iter()
+            .map(|(file, bytes)| StyleSheet {
+                address: test_pages::address(file),
+                bytes: bytes.to_vec(),
+            })
+            .collect(),
+    })
+}
+
+/// The page program beside the browser. A test binary sits one folder below
+/// it (`target/debug/deps`), so tests also look one folder up.
+fn page_program() -> Result<PathBuf, String> {
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let folder = exe.parent().ok_or("The browser's folder is unknown.")?;
+    let beside = folder.join(PAGE_PROGRAM);
+    #[cfg(test)]
+    if !beside.exists()
+        && let Some(above) = folder.parent().map(|f| f.join(PAGE_PROGRAM))
+        && above.exists()
+    {
+        return Ok(above);
+    }
+    if beside.exists() {
+        Ok(beside)
+    } else {
+        Err(format!(
+            "The own engine's page program ({PAGE_PROGRAM}) is missing beside Rust Browser."
+        ))
+    }
+}
+
+/// How tightly page processes are locked down: always LPAC in the browser.
+/// Native tests on CI machines, where LPAC is not checked, ask for a standard
+/// AppContainer with `PAGE_LOCKDOWN=appcontainer`; nothing else can.
+fn lockdown() -> Lockdown {
+    #[cfg(test)]
+    if std::env::var("PAGE_LOCKDOWN").as_deref() == Ok("appcontainer") {
+        return Lockdown::AppContainer;
+    }
+    Lockdown::Lpac
+}
+
+/// Started the first time an own-engine tab opens, and kept for the browser's run.
+pub struct OwnEngine {
+    launcher: Launcher,
+    fonts: SharedFonts,
+}
+
+impl OwnEngine {
+    pub fn new() -> Result<OwnEngine, String> {
+        let launcher = Launcher::new(lockdown(), &page_program()?).map_err(|e| e.to_string())?;
+        let fonts = SharedFonts::new(SERIF, SANS, MONO)
+            .map_err(|e| format!("The own engine's fonts could not be shared ({e})."))?;
+        Ok(OwnEngine { launcher, fonts })
+    }
+
+    /// Opens test page `name` in a new page process, drawn into a page area in
+    /// `parent`. `wake` is called from another thread whenever the page process
+    /// sent something.
+    pub fn open(
+        &self,
+        name: &str,
+        parent: &winit::window::Window,
+        wake: Arc<dyn Fn() + Send + Sync>,
+    ) -> Result<OwnTab, String> {
+        use wry::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        let content = content(name).ok_or("There is no such test page.")?;
+        let parent = match parent.window_handle().map(|handle| handle.as_raw()) {
+            Ok(RawWindowHandle::Win32(handle)) => {
+                windows::Win32::Foundation::HWND(handle.hwnd.get() as *mut _)
+            }
+            _ => return Err("The browser window has no Windows handle.".into()),
+        };
+        OwnTab::start(&self.launcher, &self.fonts, content, Some(parent), wake)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_test_page_ships_with_its_style_sheets() {
+        for name in test_pages::NAMES {
+            let page = content(name).unwrap();
+            assert_eq!(page.address, test_pages::address(name));
+            assert!(page.html.starts_with(b"<!DOCTYPE html>"), "{name}");
+            assert_eq!(page.style_sheets.len(), STYLE_SHEETS.len());
+        }
+        assert!(content("first").is_none());
+        assert!(content("../start").is_none());
+        // Every file beside the pages is built in.
+        let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("engine/pages");
+        let mut files: Vec<String> = std::fs::read_dir(folder)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        files.sort();
+        let mut built_in: Vec<String> = test_pages::NAMES
+            .iter()
+            .map(|name| format!("{name}.html"))
+            .chain(STYLE_SHEETS.iter().map(|(file, _)| (*file).to_owned()))
+            .collect();
+        built_in.sort();
+        assert_eq!(files, built_in);
+    }
+
+    #[test]
+    fn the_built_in_fonts_are_the_engine_s() {
+        let read = |name: &str| {
+            std::fs::read(
+                std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("engine/fonts")
+                    .join(name),
+            )
+            .unwrap()
+        };
+        assert_eq!(SERIF, read("LiberationSerif-Regular.ttf"));
+        assert_eq!(SANS, read("LiberationSans-Regular.ttf"));
+        assert_eq!(MONO, read("LiberationMono-Regular.ttf"));
+    }
+}
