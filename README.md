@@ -1138,12 +1138,17 @@ address sent to it anyway opens in a new tab with the system engine), and Home o
 a new tab. A tab keeps its engine for its whole life. Own-engine tabs are saved with the
 session and come back while the switch is on; turned off, they are left out at the
 next start (a version without own-engine tabs opens a new-tab page in their place).
+When its page process does not answer for 5 seconds (it is asked once a second), the
+picture is dimmed and the toolbar asks "This page isn't responding" with **Wait**
+(another 5 seconds) and **Close page**. A page process using more than 1 GiB of memory,
+shared memory included, is ended.
 When its page process crashes, sends something a correct page process never sends,
-cannot be locked down, or the engine stops the page because its structure broke, the
+cannot be locked down, uses more than 1 GiB, is closed after it stopped responding, or
+the engine stops the page because its structure broke, the
 tab shows a stopped page drawn by the browser (in the theme's colours, nothing from the
 page) with one sentence for the cause, and writes only a code to the local diagnostics
 record (`page_process_crashed`, `page_process_bad_message`, `page_structure_broken`,
-`page_lockdown_failed`). Reload, and only Reload, starts the page again in a new,
+`page_lockdown_failed`, `page_process_over_memory`, `page_process_hung`). Reload, and only Reload, starts the page again in a new,
 fully locked-down page process; nothing restarts by itself or falls back to the system
 engine. Links on the test pages do not work yet. The page program and the Liberation fonts'
 licence (`LICENSE-LIBERATION-FONTS.txt`) ship in the ZIP and Setup; public releases
