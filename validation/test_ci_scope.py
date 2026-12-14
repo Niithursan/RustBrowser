@@ -41,7 +41,7 @@ class DocsOnlyTests(unittest.TestCase):
 
     def test_packaged_list_matches_the_package_and_installer(self):
         package = (REPO / 'packaging' / 'windows' / 'package.ps1').read_text(encoding='utf-8')
-        sources = re.search(r"\$sources=@\(\$exe\)\+@\(([^)]*)\)", package)
+        sources = re.search(r"\$sources=\$programs\+@\(([^)]*)\)", package)
         self.assertIsNotNone(sources)
         listed = set(re.findall(r"'([^']+)'", sources.group(1)))
         self.assertEqual({n for n in listed if n.lower().endswith('.md')}, set(SCOPE.PACKAGED_DOCS))
@@ -75,6 +75,12 @@ class EngineTests(unittest.TestCase):
     def test_the_page_program_and_page_bridge_run_everything(self):
         # The browser builds page-bridge and runs the page program in its tests.
         for path in ['page/src/main.rs', 'page-bridge/src/host.rs']:
+            self.assertFalse(SCOPE.is_engine_or_docs_only([path], False), path)
+            self.assertFalse(SCOPE.is_engine_or_docs_only(['engine/src/lib.rs', path], False), path)
+
+    def test_the_test_pages_and_fonts_the_browser_builds_in_run_everything(self):
+        for path in ['engine/pages/start.html', 'engine/pages/rules.css', 'engine/fonts/LICENSE',
+                     'engine/fonts/LiberationSans-Regular.ttf']:
             self.assertFalse(SCOPE.is_engine_or_docs_only([path], False), path)
             self.assertFalse(SCOPE.is_engine_or_docs_only(['engine/src/lib.rs', path], False), path)
 

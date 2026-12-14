@@ -10,7 +10,7 @@ if((Get-Content -LiteralPath $one.checksum -Raw).Trim() -cne ($one.sha256+'  '+(
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 $zip=[IO.Compression.ZipFile]::OpenRead($one.archive)
 try{
-    $expected=@('rust-browser.exe','README.md','LICENSE','CHANGELOG.md','SECURITY.md','VALIDATION.md','INSTALL_WINDOWS.md','package.json') | Sort-Object
+    $expected=@('rust-browser.exe','rust-browser-page.exe','LICENSE-LIBERATION-FONTS.txt','README.md','LICENSE','CHANGELOG.md','SECURITY.md','VALIDATION.md','INSTALL_WINDOWS.md','package.json') | Sort-Object
     $actual=@($zip.Entries.FullName | Sort-Object)
     if(($actual -join '|') -cne ($expected -join '|')){throw 'Package contains missing, duplicate or unexpected entries.'}
     foreach($entry in $zip.Entries){
@@ -18,7 +18,7 @@ try{
     }
     $reader=[IO.StreamReader]::new($zip.GetEntry('package.json').Open())
     try{$manifest=$reader.ReadToEnd() | ConvertFrom-Json}finally{$reader.Dispose()}
-    if($manifest.schema -ne 1 -or $manifest.version -cne $version -or $manifest.architecture -cne 'x64' -or $manifest.source_commit -cne $SourceCommit.ToLowerInvariant() -or @($manifest.files).Count -ne 7){throw 'Package manifest metadata is incorrect.'}
+    if($manifest.schema -ne 1 -or $manifest.version -cne $version -or $manifest.architecture -cne 'x64' -or $manifest.source_commit -cne $SourceCommit.ToLowerInvariant() -or @($manifest.files).Count -ne 9){throw 'Package manifest metadata is incorrect.'}
     if($manifest.runtime -notlike '*WebView2*Visual C++ v14*neither bundled*'){throw 'Package must disclose both external runtime prerequisites.'}
     # Packaged documentation is read offline: a relative link must name a packaged file.
     foreach($entry in ($zip.Entries | Where-Object {$_.FullName -like '*.md'})){

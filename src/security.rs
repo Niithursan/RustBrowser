@@ -54,6 +54,14 @@ pub fn indicator(value: &str, loading: bool, failed: bool) -> Indicator {
             message: "Local browser page. No website connection.".into(),
         };
     }
+    if crate::test_pages::name(value).is_some() {
+        return Indicator {
+            origin: "Test page".into(),
+            scheme: "local".into(),
+            message: "Own engine test page that ships with Rust Browser. No website connection."
+                .into(),
+        };
+    }
     let Some(origin) = origin(value) else {
         return Indicator {
             origin: "No website origin".into(),

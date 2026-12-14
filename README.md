@@ -1100,7 +1100,7 @@ measured timings: [CI.md](https://github.com/Niithursan/RustBrowser/blob/main/CI
 
 `engine/` holds the own engine, a web engine written from scratch in Rust (see
 `docs/adr/0003-build-our-own-web-engine.md`). It is a separate package that the
-browser does not use yet, so nothing in the browser changes because of it. So far
+browser uses only for its own test pages (below). So far
 it reads HTML into a node tree by the standard's rules, lays out blocks and lines of
 text and draws them on the CPU with the shipped Liberation fonts (SIL Open Font
 License, `engine/fonts/`). The HTML tokenizer (`engine/src/html/tokenizer.rs`)
@@ -1122,12 +1122,32 @@ and `all`, and `style` attributes, with `!important`, `inherit`, `initial` and
 as if never written and named in the page's list of what it ignored
 (`Page::ignored`). Lengths take `px`, `em`, `rem`, `%`, `ex`, `ch` and the print
 units. Block boxes follow the CSS 2 box model, vertical margins collapse where
-CSS 2 says they do, and border widths snap to whole screen pixels. The Rules test
-page (`engine/tests/pages/rules.html`) shows each selector and cascade rule as a
-green line, and the Boxes test page (`engine/tests/pages/boxes.html`) shows sizes,
-margins, margin collapsing, borders, padding, units and colours.
+CSS 2 says they do, and border widths snap to whole screen pixels. The test pages that ship
+with the browser are in `engine/pages/`: Start (`start.html`) lists the others, Rules
+(`rules.html`) shows each selector and cascade rule as a green line, and Boxes
+(`boxes.html`) shows sizes, margins, margin collapsing, borders, padding, units and
+colours.
 Tables, SVG, MathML and templates are read but not drawn yet. Elements nest at most
 512 levels, and a page stops loading at 2 million nodes.
+Own engine test pages (Windows, development builds only): Settings > System >
+**Own engine (experimental)**, off by default, adds **Own engine test pages** to the
+Menu's New group in normal windows. It opens a tab in which the own engine draws the
+Start test page in a locked-down page process (`rust-browser-page.exe`, beside
+`rust-browser.exe`). Its address, `rust-browser:test/start`, cannot be edited (an
+address sent to it anyway opens in a new tab with the system engine), and Home opens
+a new tab. A tab keeps its engine for its whole life. Own-engine tabs are saved with the
+session and come back while the switch is on; turned off, they are left out at the
+next start (a version without own-engine tabs opens a new-tab page in their place).
+Links on the test pages do not work yet. The page program and the Liberation fonts'
+licence (`LICENSE-LIBERATION-FONTS.txt`) ship in the ZIP and Setup; public releases
+are built with `RUST_BROWSER_PUBLIC_RELEASE=1`, which removes the switch. From
+source, build the page program next to the browser first:
+
+```powershell
+cargo build -p rust-browser-page
+cargo run
+```
+
 Its own checks, which CI runs on Windows and Linux when `engine/` changes:
 
 ```powershell

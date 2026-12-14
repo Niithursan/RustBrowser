@@ -58,7 +58,11 @@ mod native_validation;
 #[cfg(windows)]
 mod native_window;
 #[cfg(windows)]
+mod own_engine;
+#[cfg(windows)]
 mod own_tab;
+#[cfg(windows)]
+mod page_area;
 #[cfg(any(windows, target_os = "linux"))]
 mod picker;
 #[cfg(all(windows, test))]

@@ -76,6 +76,8 @@ Name: desktopicon; Description: "Create a desktop shortcut"; Flags: unchecked
 
 [Files]
 Source: "{#PayloadRoot}\rust-browser.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#PayloadRoot}\rust-browser-page.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#PayloadRoot}\LICENSE-LIBERATION-FONTS.txt"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#PayloadRoot}\README.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#PayloadRoot}\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#PayloadRoot}\CHANGELOG.md"; DestDir: "{app}"; Flags: ignoreversion

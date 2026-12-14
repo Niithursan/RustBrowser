@@ -248,10 +248,11 @@ jobs:
         run: cargo test --locked --bin rust-browser native_private_windows_follow_vertical_tabs_read_only -- --ignored --test-threads=1
       - name: Native profiles switch, add, edit and delete
         run: cargo test --locked --bin rust-browser native_profiles_switch_add_edit_and_delete -- --ignored --test-threads=1
-      - name: Native own-engine tab from a locked-down page process
+      - name: Native own-engine tabs and test pages from a locked-down page process
         run: |
           cargo build --locked -p rust-browser-page
           cargo test --locked --bin rust-browser native_own_tab -- --ignored --test-threads=1
+          cargo test --locked --bin rust-browser native_own_engine -- --ignored --test-threads=1
         env:
           PAGE_LOCKDOWN: appcontainer
       - name: Native single-instance hand-off between two browser processes
@@ -288,6 +289,8 @@ jobs:
           # in this cache. Start a separate production namespace after moving them.
           shared-key: v013-production-only
       - run: cargo build --locked --release
+      # Packaged beside the browser; own-engine tabs start it.
+      - run: cargo build --locked --release -p rust-browser-page
       - name: Portable package metadata, integrity and output safety
         shell: powershell
         run: |

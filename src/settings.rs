@@ -70,6 +70,12 @@ pub struct Settings {
     /// profiles get it; removing or turning it off sets this to false, so it is
     /// not added again.
     pub built_in_blocker: bool,
+    /// Settings > System > "Own engine (experimental)" (v0.24): the Menu offers
+    /// "Own engine test pages", and own-engine tabs are restored. Off when
+    /// missing, and never in effect in a build without the own engine
+    /// (`test_pages::AVAILABLE`). Written only when on.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub own_engine: bool,
 }
 
 /// Most sites the shield can be paused on.
@@ -202,6 +208,7 @@ impl Default for Settings {
             shield_paused_sites: Vec::new(),
             password_never_sites: Vec::new(),
             built_in_blocker: true,
+            own_engine: false,
         }
     }
 }
@@ -343,5 +350,20 @@ mod tests {
         .unwrap();
         assert!(!saved.built_in);
         assert!(!serde_json::to_string(&saved).unwrap().contains("built_in"));
+    }
+
+    #[test]
+    fn the_own_engine_switch_is_off_unless_turned_on() {
+        assert!(!Settings::default().own_engine);
+        let old: Settings = serde_json::from_str(r#"{"history_enabled":false}"#).unwrap();
+        assert!(!old.own_engine);
+        assert!(!serde_json::to_string(&old).unwrap().contains("own_engine"));
+        let on: Settings = serde_json::from_str(r#"{"own_engine":true}"#).unwrap();
+        assert!(on.own_engine);
+        assert!(
+            serde_json::to_string(&on)
+                .unwrap()
+                .contains(r#""own_engine":true"#)
+        );
     }
 }

@@ -53,9 +53,9 @@ fn shared_fonts() -> SharedFonts {
     SharedFonts::new(&fonts.serif, &fonts.sans, &fonts.mono).unwrap()
 }
 
-/// A test page of the engine's own tests, with every style sheet beside it.
+/// A test page that ships with the browser, with every style sheet beside it.
 fn content(name: &str) -> Content {
-    let pages = engine_dir().join("tests/pages");
+    let pages = engine_dir().join("pages");
     let mut style_sheets: Vec<StyleSheet> = std::fs::read_dir(&pages)
         .unwrap()
         .map(|entry| entry.unwrap().path())

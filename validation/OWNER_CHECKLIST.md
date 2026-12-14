@@ -604,6 +604,24 @@ machine, in a checkout of the release's commit, run
 test page matches the engine's own, a picture for an old size is ignored, and a file
 opened to every app container is caught as a lockdown failure.
 
+## 49. Own engine test pages (3 minutes, owner build only)
+
+Public releases leave this out; use the owner build or a source build with
+`cargo build -p rust-browser-page` first.
+
+1. Settings > System: turn on **Own engine (experimental)**. Open Menu > **Own
+   engine test pages**.
+2. Compare the tab with Edge showing `engine/pages/start.html`: a warm off-white
+   page with a heading and two cards (headings are not bold yet). Resize the
+   window and switch to another tab and back.
+3. Click the address: it shows `rust-browser:test/start` and typing changes nothing.
+4. Exit and start the browser: the test page tab returns. Turn the switch off,
+   exit and start again: the tab is gone and the other tabs are kept.
+
+**Pass:** the page appears within a second, follows the window size without
+flicker, the address stays read-only, and the tab returns and leaves as described.
+The menu item and switch are absent from private windows.
+
 ## Reporting
 
 Report every item as pass, fail or not tested, with the exact version/commit

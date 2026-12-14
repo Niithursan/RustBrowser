@@ -1,22 +1,14 @@
 //! A tab drawn by the own engine: its page runs in a locked-down page process,
-//! which sends pictures the browser copies and paints itself.
+//! which sends pictures the browser copies and paints itself into the tab's
+//! page area window.
 //!
 //! Starting the process, checking what it sends and copying its pictures are
-//! in `page_bridge::host`; this is the tab's side of [`ContentEngine`]. The
-//! page area window it paints into, and the Menu item that opens one, come
-//! with "Own engine test pages" (#119), so nothing but its test opens one yet.
-#![cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "own-engine tabs open from the Menu once #119 adds it"
-    )
-)]
-
+//! in `page_bridge::host`; this is the tab's side of [`ContentEngine`].
+use crate::page_area::PageAreaWindow;
 use page_bridge::{
-    host::{Change, PageProcess, Picture, SharedFonts, Status},
+    host::{Change, PageProcess, SharedFonts},
     message::Content,
-    windows::{Launcher, LockdownError},
+    windows::Launcher,
 };
 use rust_browser::engine_api::{
     ContentEngine, EngineResult, HostIntegration, InputRouting, LoadTarget, NavigationCommand,
@@ -26,53 +18,84 @@ use std::{
     cell::{Cell, RefCell},
     sync::Arc,
 };
+use windows::Win32::Foundation::HWND;
 
 /// What an own-engine tab says when asked to open anything but a test page.
 pub const ONLY_TEST_PAGES: &str = "The own engine opens only test pages for now";
 
+#[cfg(test)]
+use page_bridge::host::{Picture, Status};
+
 pub struct OwnTab {
     process: RefCell<PageProcess>,
+    area: PageAreaWindow,
     /// Screen pixels per logical pixel: the window's display scale.
     scale: Cell<f64>,
-    visible: Cell<bool>,
+    /// The page size (screen pixels) and scale last sent to the page process.
+    sent: Cell<Option<(u32, u32, f64)>>,
 }
 
 impl OwnTab {
-    /// Starts a page process for `content`. `wake` is called from another
-    /// thread whenever the page process sent something; then call [`OwnTab::pump`].
+    /// Starts a page process for `content`, shown in a new page area in
+    /// `parent` (hidden until shown). `wake` is called from another thread
+    /// whenever the page process sent something; then call [`OwnTab::pump`].
     pub fn start(
         launcher: &Launcher,
         fonts: &SharedFonts,
         content: Content,
-        scale: f64,
+        parent: Option<HWND>,
         wake: Arc<dyn Fn() + Send + Sync>,
-    ) -> Result<OwnTab, LockdownError> {
-        let mut process = PageProcess::start(launcher, fonts, wake)?;
+    ) -> Result<OwnTab, String> {
+        let area = PageAreaWindow::new(parent)
+            .map_err(|e| format!("The page area could not be made ({e})."))?;
+        let mut process = PageProcess::start(launcher, fonts, wake).map_err(|e| e.to_string())?;
         process.load(content);
         Ok(OwnTab {
             process: RefCell::new(process),
-            scale: Cell::new(scale),
-            visible: Cell::new(true),
+            area,
+            scale: Cell::new(1.0),
+            sent: Cell::new(None),
         })
     }
 
-    /// Handles what the page process sent since the last call.
+    /// Handles what the page process sent since the last call; a new picture
+    /// is painted into the page area.
     pub fn pump(&self) -> Vec<Change> {
-        self.process.borrow_mut().pump()
+        let changes = self.process.borrow_mut().pump();
+        if changes.contains(&Change::Picture)
+            && let Some(picture) = self.process.borrow().picture()
+        {
+            self.area.show(picture);
+        }
+        changes
     }
 
+    #[cfg(test)]
     pub fn status(&self) -> Status {
         self.process.borrow().status().clone()
     }
 
     /// Calls `paint` with the browser's own copy of the latest picture: the only
     /// pixels an own-engine tab ever shows.
+    #[cfg(test)]
     pub fn with_picture<R>(&self, paint: impl FnOnce(Option<&Picture>) -> R) -> R {
         paint(self.process.borrow().picture())
     }
 
+    #[cfg(test)]
     pub fn visible(&self) -> bool {
-        self.visible.get()
+        self.area.is_visible()
+    }
+
+    /// The window's display scale, used for the next `set_area`.
+    pub fn set_scale(&self, scale: f64) {
+        if scale.is_finite() && scale > 0.0 {
+            self.scale.set(scale);
+        }
+    }
+
+    pub fn area(&self) -> &PageAreaWindow {
+        &self.area
     }
 }
 
@@ -111,31 +134,38 @@ impl ContentEngine for OwnTab {
     }
 
     fn set_visible(&self, visible: bool) -> EngineResult<()> {
-        self.visible.set(visible);
+        self.area.set_visible(visible);
         Ok(())
     }
 
-    /// The browser keeps the keyboard and forwards input; there is nothing to focus.
+    /// The browser keeps the keyboard and will forward input to the page.
     fn focus(&self) -> EngineResult<()> {
+        self.area.focus()?;
         Ok(())
     }
 
-    /// Sends the page process the area's size in screen pixels; it draws a new
-    /// picture for it.
+    /// Places the page area and, when its size or scale changed, sends the page
+    /// process the size in screen pixels; it draws a new picture for it.
     fn set_area(&self, area: PageArea) -> EngineResult<()> {
         let scale = self.scale.get();
+        let pixels = |logical: f64| (logical * scale).round() as i32;
         let side = |logical: f64| (logical.max(1.0) * scale).round().max(1.0) as u32;
-        self.process
-            .borrow_mut()
-            .resize(side(area.width), side(area.height), scale as f32)?;
+        let (width, height) = (side(area.width), side(area.height));
+        self.area
+            .place(pixels(area.x), pixels(area.y), width as i32, height as i32)?;
+        if self.sent.get() != Some((width, height, scale)) {
+            self.process
+                .borrow_mut()
+                .resize(width, height, scale as f32)?;
+            self.sent.set(Some((width, height, scale)));
+        }
         Ok(())
     }
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use page_bridge::{message::StyleSheet, windows::Lockdown};
+    use page_bridge::windows::Lockdown;
     use std::{
         path::{Path, PathBuf},
         sync::{Condvar, Mutex},
@@ -165,9 +195,10 @@ mod tests {
         .unwrap()
     }
 
-    /// Opens an own-engine tab on the engine's "rules" test page and resizes it
-    /// through `ContentEngine`, under the lockdown the browser uses (a standard
-    /// AppContainer with `PAGE_LOCKDOWN=appcontainer`, as on CI machines).
+    /// Opens an own-engine tab on the "rules" test page as it ships with the
+    /// browser and resizes it through `ContentEngine`, under the lockdown the
+    /// browser uses (a standard AppContainer with `PAGE_LOCKDOWN=appcontainer`,
+    /// as on CI machines). Its page area has no parent window here.
     #[test]
     #[ignore = "native: needs the page program built; run with --ignored"]
     fn native_own_tab_shows_a_test_page_from_a_locked_down_page_process() {
@@ -182,23 +213,7 @@ mod tests {
             &engine_file("fonts/LiberationMono-Regular.ttf"),
         )
         .unwrap();
-        let content = Content {
-            address: "rust-browser:test/rules".into(),
-            html: engine_file("tests/pages/rules.html"),
-            style_sheets: [
-                "rules.css",
-                "rules-alternate.css",
-                "rules-imported.css",
-                "rules-never.css",
-                "rules-print.css",
-            ]
-            .into_iter()
-            .map(|name| StyleSheet {
-                address: format!("rust-browser:test/{name}"),
-                bytes: engine_file(&format!("tests/pages/{name}")),
-            })
-            .collect(),
-        };
+        let content = crate::own_engine::content("rules").unwrap();
         let signal = Arc::new((Mutex::new(false), Condvar::new()));
         let wake = {
             let signal = Arc::clone(&signal);
@@ -207,7 +222,8 @@ mod tests {
                 signal.1.notify_all();
             })
         };
-        let tab = OwnTab::start(&launcher, &fonts, content, 1.5, wake).unwrap();
+        let tab = OwnTab::start(&launcher, &fonts, content, None, wake).unwrap();
+        tab.set_scale(1.5);
 
         let integration = tab.integration();
         assert_eq!(integration.presentation, Presentation::HostPresented);
@@ -249,6 +265,9 @@ mod tests {
 
         assert_eq!(tab.status(), Status::Running);
         assert!(title.is_some_and(|t| !t.is_empty()));
+        // A new tab's page area stays hidden until the browser shows it.
+        assert!(!tab.visible());
+        tab.set_visible(true).unwrap();
         assert!(tab.visible());
         tab.set_visible(false).unwrap();
         assert!(!tab.visible());
@@ -259,6 +278,18 @@ mod tests {
                 picture.pixels.chunks(4).any(|p| p != [255; 4]),
                 "blank picture"
             );
+            // The page area shows the same picture.
+            let rgb = |x: u32, y: u32| {
+                let at = ((y * picture.width + x) * 4) as usize;
+                [
+                    picture.pixels[at],
+                    picture.pixels[at + 1],
+                    picture.pixels[at + 2],
+                ]
+            };
+            for (x, y) in [(0, 0), (300, 200), (599, 449)] {
+                assert_eq!(tab.area().shown_pixel(x, y), Some(rgb(x, y)));
+            }
         });
     }
 }

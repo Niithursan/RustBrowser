@@ -1,6 +1,6 @@
 //! A bounded, coalescing background writer. Session files contain browsing URLs:
 //! keep them inside the user's profile, never log their contents or commit them.
-use crate::{navigation, settings::Settings, tabs::MAX_TABS};
+use crate::{navigation, settings::Settings, tabs::MAX_TABS, test_pages};
 use serde::{Deserialize, Serialize};
 use std::{
     fs::{self, File, OpenOptions},
@@ -31,6 +31,77 @@ pub struct WindowSnapshot {
     pub titles: Vec<String>,
     #[serde(default)]
     pub keep_awake: Vec<bool>,
+    /// Own-engine tabs, by position: the test page's name, or `None` for a tab
+    /// of the system engine (v0.24). An own-engine tab's entry in `tabs` is the
+    /// new-tab page, which earlier versions, ignoring this field, restore instead.
+    /// Empty when the window has none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub test_pages: Vec<Option<String>>,
+}
+
+impl WindowSnapshot {
+    /// Before saving: moves own-engine tabs' test page addresses out of `tabs`
+    /// into `test_pages`, leaving the new-tab page in their place.
+    pub fn store_test_pages(&mut self) {
+        let pages: Vec<Option<String>> = self
+            .tabs
+            .iter()
+            .map(|url| test_pages::name(url).map(str::to_owned))
+            .collect();
+        if pages.iter().all(Option::is_none) {
+            self.test_pages.clear();
+            return;
+        }
+        for (url, page) in self.tabs.iter_mut().zip(&pages) {
+            if page.is_some() {
+                *url = navigation::HOME.into();
+            }
+        }
+        self.test_pages = pages;
+    }
+
+    /// After loading: with `keep`, own-engine tabs get their test page address
+    /// back in `tabs`; without, they are left out with their pin, title and
+    /// keep-awake state, and a window left with no tab gets the new-tab page.
+    pub fn restore_test_pages(&mut self, keep: bool) {
+        let pages = std::mem::take(&mut self.test_pages);
+        if pages.is_empty() {
+            return;
+        }
+        if keep {
+            for (url, page) in self.tabs.iter_mut().zip(pages) {
+                if let Some(name) = page {
+                    *url = test_pages::address(&name);
+                }
+            }
+            return;
+        }
+        let kept: Vec<bool> = (0..self.tabs.len())
+            .map(|index| pages.get(index).is_none_or(Option::is_none))
+            .collect();
+        let count = kept.iter().filter(|k| **k).count();
+        if count == 0 {
+            *self = WindowSnapshot {
+                tabs: vec![navigation::HOME.into()],
+                ..WindowSnapshot::default()
+            };
+            return;
+        }
+        // The selected tab stays selected; if it was left out, the next kept tab
+        // (or the last) is.
+        let before = kept.iter().take(self.active).filter(|k| **k).count();
+        self.active = before.min(count - 1);
+        fn keep_only<T>(items: &mut Vec<T>, kept: &[bool]) {
+            if items.len() == kept.len() {
+                let mut flags = kept.iter();
+                items.retain(|_| flags.next().copied().unwrap_or(true));
+            }
+        }
+        keep_only(&mut self.tabs, &kept);
+        keep_only(&mut self.pinned, &kept);
+        keep_only(&mut self.titles, &kept);
+        keep_only(&mut self.keep_awake, &kept);
+    }
 }
 
 /// The tab rules every saved window must meet.
@@ -40,6 +111,7 @@ fn valid_window(
     pinned: &[bool],
     titles: &[String],
     keep_awake: &[bool],
+    pages: &[Option<String>],
 ) -> bool {
     !(tabs.is_empty()
         || tabs.len() > MAX_TABS
@@ -48,6 +120,14 @@ fn valid_window(
             url != navigation::HOME
                 && (url.len() > 8192 || navigation::address(url).as_deref() != Ok(url.as_str()))
         })
+        || (!pages.is_empty()
+            && (pages.len() != tabs.len()
+                || pages.iter().zip(tabs).any(|(page, url)| {
+                    page.as_deref().is_some_and(|name| {
+                        url != navigation::HOME
+                            || test_pages::name(&test_pages::address(name)) != Some(name)
+                    })
+                })))
         || (!pinned.is_empty()
             && (pinned.len() != tabs.len() || pinned.windows(2).any(|pair| !pair[0] && pair[1])))
         || (!keep_awake.is_empty() && keep_awake.len() != tabs.len())
@@ -76,6 +156,9 @@ pub struct Snapshot {
     /// single-window file is unchanged; versions before 0.18 ignore it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub other_windows: Vec<WindowSnapshot>,
+    /// The main window's own-engine tabs (see `WindowSnapshot::test_pages`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub test_pages: Vec<Option<String>>,
 }
 
 impl Default for Snapshot {
@@ -89,11 +172,41 @@ impl Default for Snapshot {
             titles: Vec::new(),
             keep_awake: Vec::new(),
             other_windows: Vec::new(),
+            test_pages: Vec::new(),
         }
     }
 }
 
 impl Snapshot {
+    /// Before saving: see [`WindowSnapshot::store_test_pages`], for every window.
+    pub fn store_test_pages(&mut self) {
+        self.each_window(WindowSnapshot::store_test_pages);
+    }
+
+    /// After loading: see [`WindowSnapshot::restore_test_pages`], for every window.
+    pub fn restore_test_pages(&mut self, keep: bool) {
+        self.each_window(|window| window.restore_test_pages(keep));
+    }
+
+    fn each_window(&mut self, change: impl Fn(&mut WindowSnapshot)) {
+        let mut main = WindowSnapshot {
+            tabs: std::mem::take(&mut self.tabs),
+            active: self.active,
+            pinned: std::mem::take(&mut self.pinned),
+            titles: std::mem::take(&mut self.titles),
+            keep_awake: std::mem::take(&mut self.keep_awake),
+            test_pages: std::mem::take(&mut self.test_pages),
+        };
+        change(&mut main);
+        self.tabs = main.tabs;
+        self.active = main.active;
+        self.pinned = main.pinned;
+        self.titles = main.titles;
+        self.keep_awake = main.keep_awake;
+        self.test_pages = main.test_pages;
+        self.other_windows.iter_mut().for_each(change);
+    }
+
     pub fn validate(&self) -> io::Result<()> {
         if self.version != 1
             || !valid_window(
@@ -102,12 +215,19 @@ impl Snapshot {
                 &self.pinned,
                 &self.titles,
                 &self.keep_awake,
+                &self.test_pages,
             )
             || self.other_windows.len() >= MAX_WINDOWS
-            || self
-                .other_windows
-                .iter()
-                .any(|w| !valid_window(&w.tabs, w.active, &w.pinned, &w.titles, &w.keep_awake))
+            || self.other_windows.iter().any(|w| {
+                !valid_window(
+                    &w.tabs,
+                    w.active,
+                    &w.pinned,
+                    &w.titles,
+                    &w.keep_awake,
+                    &w.test_pages,
+                )
+            })
             || self.settings.validate().is_err()
         {
             return Err(io::Error::new(

@@ -25,9 +25,19 @@ fn fonts() -> Fonts {
     }
 }
 
-/// Every style sheet beside the test pages, by the address a test page uses.
+/// Where a page is: the test pages that ship with the browser are in `pages`;
+/// the tracer's first page, which does not ship, stays with the tests.
+fn page_dir(page_name: &str) -> PathBuf {
+    if page_name == "first" {
+        engine_dir().join("tests/pages")
+    } else {
+        engine_dir().join("pages")
+    }
+}
+
+/// Every style sheet beside the shipped test pages, by the address a test page uses.
 fn style_sheets() -> Vec<StyleSheetFile> {
-    let mut sheets: Vec<StyleSheetFile> = std::fs::read_dir(engine_dir().join("tests/pages"))
+    let mut sheets: Vec<StyleSheetFile> = std::fs::read_dir(engine_dir().join("pages"))
         .unwrap()
         .map(|entry| entry.unwrap().path())
         .filter(|path| path.extension().is_some_and(|e| e == "css"))
@@ -44,12 +54,7 @@ fn style_sheets() -> Vec<StyleSheetFile> {
 }
 
 fn load(page_name: &str) -> Page {
-    let bytes = std::fs::read(
-        engine_dir()
-            .join("tests/pages")
-            .join(format!("{page_name}.html")),
-    )
-    .unwrap();
+    let bytes = std::fs::read(page_dir(page_name).join(format!("{page_name}.html"))).unwrap();
     let resources = Resources {
         fonts: fonts(),
         style_sheets: style_sheets(),
@@ -175,6 +180,16 @@ fn first_page_at_scale_1() {
 #[test]
 fn first_page_at_scale_2() {
     check("first", 2);
+}
+
+#[test]
+fn start_page_at_scale_1() {
+    check("start", 1);
+}
+
+#[test]
+fn start_page_at_scale_2() {
+    check("start", 2);
 }
 
 #[test]

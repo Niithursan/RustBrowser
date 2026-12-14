@@ -7136,3 +7136,315 @@ fn native_tab_switch_and_new_tab_show_no_flicker() {
     let (root, _) = run("flicker", flicker_steps, |_, _| {});
     let _ = std::fs::remove_dir_all(root);
 }
+
+/// Ask window 0's toolbar for `script`'s value; the answer arrives in `p.result`.
+fn ask_toolbar(p: &mut Probe, script: &str) -> Result<(), String> {
+    let s = p.app.session.as_mut().ok_or("No session")?;
+    let answer = answer_slot(&p.result, &p.asked);
+    s.windows[0]
+        .toolbar
+        .evaluate_script_with_callback(script, answer)
+        .map_err(|_| "Toolbar script failed".to_string())
+}
+
+/// The toolbar's answer as the text its script returned, once it arrived.
+fn toolbar_answer(p: &Probe) -> Option<String> {
+    let raw = p.result.lock().unwrap().clone()?;
+    serde_json::from_str::<String>(&raw).ok()
+}
+
+/// The Start test page's background (`html { background: #f3f1ec }`).
+const START_BACKGROUND: [u8; 3] = [0xF3, 0xF1, 0xEC];
+
+/// The selected tab when it is an own-engine tab whose page area shows the
+/// Start page's picture.
+fn start_page_shown(s: &Session) -> Option<&rust_browser::tabs::Tab<Page>> {
+    let tab = s.tabs.active()?;
+    let own = tab.content.engine.own()?;
+    (!tab.content.state.loading
+        && own.area().is_visible()
+        && own.area().shown_pixel(4, 4) == Some(START_BACKGROUND))
+    .then_some(tab)
+}
+
+/// Seam 3, first start: the switch and the Menu item, an own-engine tab on the
+/// Start test page with its picture in the page area and a read-only address,
+/// an address typed there opening in a new system-engine tab, and the tab-switch
+/// handover back to the own-engine tab.
+fn own_engine_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
+    let url = p.url.clone();
+    let start = test_pages::address(test_pages::START);
+    match p.phase {
+        0 => {
+            if p.s()?.settings.own_engine {
+                return Err("A new profile has the own engine on".into());
+            }
+            p.command(el, 0, Command::OpenTestPages)?;
+            let s = p.s()?;
+            if s.tabs
+                .items
+                .iter()
+                .any(|t| t.content.engine.own().is_some())
+                || !s.notice.contains("Settings > System")
+            {
+                return Err(format!(
+                    "Test pages opened with the switch off: {}",
+                    s.notice
+                ));
+            }
+            p.command(el, 0, Command::SetOwnEngine(true))?;
+            ask_toolbar(
+                p,
+                "JSON.stringify([!document.getElementById('own-engine-setting').hidden,document.getElementById('own-engine').checked,!document.getElementById('own-engine-pages').hidden])",
+            )?;
+            p.next();
+        }
+        1 => match toolbar_answer(p) {
+            Some(answer) if answer == "[true,true,true]" => {
+                // As a press on the Menu item does: the toolbar sends the command.
+                ask_toolbar(p, "document.getElementById('own-engine-pages').click()")?;
+                p.next();
+            }
+            Some(answer) => return Err(format!("Switch or Menu item not shown: {answer}")),
+            None if p.at.elapsed() > Duration::from_secs(10) => {
+                return Err("The toolbar never answered".into());
+            }
+            None => {}
+        },
+        2 => {
+            let s = p.s()?;
+            let shown = start_page_shown(s).map(|tab| {
+                (
+                    tab.id,
+                    tab.url.clone(),
+                    tab.content.state.url.clone(),
+                    tab.title.clone(),
+                )
+            });
+            if let Some((id, address, shown_address, title)) = shown {
+                if address != start || shown_address != start {
+                    return Err(format!("Own-engine tab at {address}"));
+                }
+                if title != "Own engine test pages" {
+                    return Err(format!("Own-engine tab titled {title:?}"));
+                }
+                p.marks = vec![id as usize];
+                ask_toolbar(
+                    p,
+                    "JSON.stringify([document.getElementById('address').value,document.getElementById('address').readOnly])",
+                )?;
+                p.next();
+            } else if p.at.elapsed() > Duration::from_secs(30) {
+                let s = p.s()?;
+                let state = s.tabs.active().map(|t| {
+                    (
+                        t.url.clone(),
+                        t.content.state.loading,
+                        t.content.state.message.clone(),
+                    )
+                });
+                return Err(format!(
+                    "No Start page picture in the page area: {state:?}, {}",
+                    s.notice
+                ));
+            }
+        }
+        3 => match toolbar_answer(p) {
+            Some(answer) if answer == format!("[\"{start}\",true]") => {
+                p.command(el, 0, Command::Navigate(format!("{url}?typed")))?;
+                let mark = p.marks[0];
+                let s = p.s()?;
+                let own = s.tabs.items.iter().find(|t| t.id as usize == mark);
+                if !own.is_some_and(|t| t.content.engine.own().is_some() && t.url == start) {
+                    return Err("The own-engine tab did not keep its engine and page".into());
+                }
+                let typed = s.tabs.active().ok_or("No selected tab")?;
+                if typed.content.engine.system().is_none()
+                    || typed.url != format!("{url}?typed")
+                    || s.tabs.items.len() != 3
+                {
+                    return Err(format!(
+                        "A typed address did not open in a new system-engine tab: {}",
+                        typed.url
+                    ));
+                }
+                p.next();
+            }
+            Some(answer) => return Err(format!("Address field: {answer}")),
+            None if p.at.elapsed() > Duration::from_secs(10) => {
+                return Err("The toolbar never answered".into());
+            }
+            None => {}
+        },
+        4 if p
+            .app
+            .session
+            .as_ref()
+            .is_some_and(|s| loaded(&s.windows[0])) =>
+        {
+            // Back to the own-engine tab: the website stays above it for the
+            // handover, then is hidden.
+            let id = p.marks[0] as TabId;
+            p.command(el, 0, Command::SelectTab(id))?;
+            let s = p.s()?;
+            if s.windows[0].outgoing.is_none() {
+                return Err("No handover from the website to the own-engine tab".into());
+            }
+            p.next();
+        }
+        5 if p
+            .app
+            .session
+            .as_ref()
+            .is_some_and(|s| s.windows[0].outgoing.is_none()) =>
+        {
+            let s = p.s()?;
+            if start_page_shown(s).is_none() {
+                return Err("The own-engine tab is not shown after the handover".into());
+            }
+            p.log
+                .push("own engine: switch, Menu item, Start page, address and handover".into());
+            p.done = true;
+            el.exit();
+        }
+        4 | 5 if p.at.elapsed() > Duration::from_secs(30) => {
+            return Err(format!("Phase {} did not finish", p.phase));
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+/// Seam 3, after a restart: with the switch on (`kept`) the own-engine tab is
+/// restored on its page and the switch is then turned off; with it off
+/// (`dropped`) the tab is left out and the Menu item is hidden.
+fn own_engine_restart_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
+    let kept = std::env::var("RUST_BROWSER_OWN_ENGINE_STAGE").as_deref() == Ok("kept");
+    match (p.phase, kept) {
+        (0, true) => {
+            let s = p.s()?;
+            let own = s
+                .tabs
+                .items
+                .iter()
+                .filter(|t| t.content.engine.own().is_some())
+                .count();
+            if own != 1 || s.tabs.items.len() != 3 {
+                return Err(format!(
+                    "Restored {} tabs, {own} of the own engine",
+                    s.tabs.items.len()
+                ));
+            }
+            let id = s
+                .tabs
+                .items
+                .iter()
+                .find(|t| t.content.engine.own().is_some())
+                .map(|t| t.id)
+                .ok_or("No own-engine tab")?;
+            p.command(el, 0, Command::SelectTab(id))?;
+            p.next();
+        }
+        (1, true) => {
+            if start_page_shown(p.s()?).is_some() {
+                p.command(el, 0, Command::SetOwnEngine(false))?;
+                // It stays open until the next start.
+                if p.s()?
+                    .tabs
+                    .items
+                    .iter()
+                    .all(|t| t.content.engine.own().is_none())
+                {
+                    return Err("Turning the switch off closed the tab".into());
+                }
+                p.log.push("own engine: restored with the switch on".into());
+                p.done = true;
+                el.exit();
+            } else if p.at.elapsed() > Duration::from_secs(30) {
+                return Err("The restored own-engine tab never showed its page".into());
+            }
+        }
+        (0, false) => {
+            let s = p.s()?;
+            if s.tabs.items.len() != 2
+                || s.tabs
+                    .items
+                    .iter()
+                    .any(|t| t.content.engine.own().is_some() || test_pages::name(&t.url).is_some())
+            {
+                return Err("The own-engine tab was not dropped with the switch off".into());
+            }
+            ask_toolbar(
+                p,
+                "JSON.stringify([document.getElementById('own-engine').checked,document.getElementById('own-engine-pages').hidden])",
+            )?;
+            p.next();
+        }
+        (1, false) => match toolbar_answer(p) {
+            Some(answer) if answer == "[false,true]" => {
+                p.log.push("own engine: dropped with the switch off".into());
+                p.done = true;
+                el.exit();
+            }
+            Some(answer) => return Err(format!("Switch or Menu item: {answer}")),
+            None if p.at.elapsed() > Duration::from_secs(10) => {
+                return Err("The toolbar never answered".into());
+            }
+            None => {}
+        },
+        _ => {}
+    }
+    Ok(())
+}
+
+/// Restart the browser on `root` in a new test process (an event loop runs once
+/// per process), as `own_engine_restart_child` at `stage`.
+fn restart_own_engine(root: &Path, stage: &str) {
+    let status = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "app::windows_validation::own_engine_restart_child",
+            "--ignored",
+            "--test-threads=1",
+            "--nocapture",
+        ])
+        .env("RUST_BROWSER_OWN_ENGINE_ROOT", root)
+        .env("RUST_BROWSER_OWN_ENGINE_STAGE", stage)
+        .status()
+        .unwrap();
+    assert!(status.success(), "the restart ({stage}) failed");
+}
+
+/// Seam 3 of the own engine. Needs the page program built
+/// (`cargo build -p rust-browser-page`); CI machines run it with
+/// `PAGE_LOCKDOWN=appcontainer`.
+#[test]
+#[ignore = "Requires Windows/WebView2 and the page program; starts two more test processes"]
+fn native_own_engine_test_pages_open_restore_and_drop() {
+    let (root, _) = run("own-engine", own_engine_steps, |_, _| {});
+    let start = Some(test_pages::START.to_string());
+    let saved = storage::load(&root.join("session.json")).unwrap();
+    assert!(saved.settings.own_engine);
+    assert_eq!(saved.test_pages, [None, start.clone(), None]);
+    assert_eq!(saved.tabs[1], navigation::HOME);
+    restart_own_engine(&root, "kept");
+    let saved = storage::load(&root.join("session.json")).unwrap();
+    assert!(!saved.settings.own_engine);
+    assert_eq!(saved.test_pages, [None, start, None]);
+    restart_own_engine(&root, "dropped");
+    let saved = storage::load(&root.join("session.json")).unwrap();
+    assert!(saved.test_pages.is_empty());
+    assert_eq!(saved.tabs.len(), 2);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+/// The restarts of the test above; run only by it.
+#[test]
+#[ignore = "Started by native_own_engine_test_pages_open_restore_and_drop"]
+fn own_engine_restart_child() {
+    let root = PathBuf::from(
+        std::env::var_os("RUST_BROWSER_OWN_ENGINE_ROOT")
+            .expect("run by native_own_engine_test_pages_open_restore_and_drop"),
+    );
+    run_in(root, own_engine_restart_steps);
+}

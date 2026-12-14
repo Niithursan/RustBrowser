@@ -912,6 +912,7 @@ fn window_snapshot(tabs: &Tabs<Page>) -> WindowSnapshot {
             })
             .collect(),
         keep_awake: tabs.items.iter().map(|tab| tab.keep_awake).collect(),
+        test_pages: Vec::new(),
     }
 }
 
@@ -1017,9 +1018,12 @@ impl Browser {
             }
             Some(lock) => {
                 let errors = proxy.clone();
-                let (store, snapshot, _) = Store::open_locked(profile, lock, move || {
+                let (store, mut snapshot, _) = Store::open_locked(profile, lock, move || {
                     let _ = errors.send_event(Event::StorageError);
                 })?;
+                // Own-engine tabs exist only on Windows: a Linux start leaves out
+                // any a profile holds.
+                snapshot.restore_test_pages(false);
                 (Some(store), snapshot)
             }
         };
@@ -1113,6 +1117,7 @@ impl Browser {
             pinned: snapshot.pinned.clone(),
             titles: snapshot.titles.clone(),
             keep_awake: snapshot.keep_awake.clone(),
+            test_pages: Vec::new(),
         });
         // The other saved windows open first, behind; the main one, last focused,
         // opens last so it is in front and gets the keyboard.
@@ -2967,6 +2972,7 @@ impl Browser {
                 .take(MAX_WINDOWS - 1)
                 .map(|index| window_snapshot(&self.windows[*index].tabs))
                 .collect(),
+            test_pages: Vec::new(),
         };
         // Least recently focused windows are left out first; say once which.
         let dropped = storage::trim_to_fit(&mut snapshot);
@@ -3113,6 +3119,8 @@ impl Browser {
             profiles: self.profile_rows(),
             profile_colors: &profiles::COLORS,
             can_add_profile: !self.private && self.profiles.profiles.len() < profiles::MAX_PROFILES,
+            own_engine_available: false,
+            own_page: false,
         };
         if let Ok(json) = serde_json::to_string(&state) {
             let sides = [&self.tabs_view, &self.library_view]
@@ -3398,6 +3406,12 @@ impl Browser {
             Command::FillLogin(username) => return self.fill_login(username),
             Command::FillContact => return self.fill_contact(),
             Command::SetBuiltInBlocker(on) => return self.set_built_in_blocker(on),
+            // Own-engine tabs exist only on Windows; the toolbar offers neither.
+            // Turning it off is already the case; nothing else exists on Linux.
+            Command::SetOwnEngine(false) => {}
+            Command::SetOwnEngine(true) | Command::OpenTestPages => {
+                return Err("The own engine is available only on Windows for now.".into());
+            }
             Command::UpdateBuiltInBlocker => {
                 if self.private {
                     return Err("Update the ad blocker's list in a normal window.".into());

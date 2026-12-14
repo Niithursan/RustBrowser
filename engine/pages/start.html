@@ -1,0 +1,36 @@
+<!DOCTYPE html>
+<html>
+<head>
+<title>Own engine test pages</title>
+<style>
+html { background: #f3f1ec }
+body { font-family: Arial, sans-serif; font-size: 15px; color: #222; margin: 32px 48px; max-width: 760px }
+h1 { font-size: 28px; margin: 0 0 8px }
+p { margin: 0 0 12px }
+.note { color: #555; font-size: 13px }
+.page { background: #fff; border: 1px solid #c9c2b4; border-left: 6px solid #3a6ea5; padding: 12px 16px; margin: 0 0 12px }
+.page a { font-size: 18px; color: #1f4f82 }
+.page p { margin: 4px 0 0 }
+</style>
+</head>
+<body>
+<h1>Own engine test pages</h1>
+<p>These pages ship with Rust Browser and are drawn by its own engine, a web
+engine written from scratch in Rust, in a locked-down page process. Nothing
+else opens in this tab.</p>
+<p class="note">Compare each page with the same file in Edge: the stored pictures
+the engine must match were approved that way.</p>
+
+<div class="page">
+<a href="rust-browser:test/boxes">Boxes</a>
+<p>Sizes, margins that collapse, padding, borders of every style and
+background colours: the CSS box model.</p>
+</div>
+
+<div class="page">
+<a href="rust-browser:test/rules">Rules</a>
+<p>Every line is green when a selector or cascade rule works and red when it
+does not.</p>
+</div>
+</body>
+</html>
