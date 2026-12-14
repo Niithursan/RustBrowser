@@ -10,9 +10,9 @@ repository = "https://github.com/Niithursan/RustBrowser"
 # The Linux .deb, built with cargo-deb (`cargo deb`; CI pins its version). The
 # Arch package is packaging/linux/arch/PKGBUILD; both install the same files.
 # The own engine is its own package in engine/, sharing this lock file. The
-# browser does not depend on it yet.
+# browser does not depend on it, or on the page program (page/) that runs it.
 [workspace]
-members = ["engine"]
+members = ["engine", "page", "page-bridge"]
 
 [package.metadata.deb]
 maintainer = "Rust Browser developers"

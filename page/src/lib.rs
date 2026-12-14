@@ -1,0 +1,456 @@
+//! The page program's loop: it receives messages from the browser, calls the
+//! own engine and sends back pictures and the engine's events. It is the only
+//! translator between the engine's events and messages; the engine never
+//! builds a message.
+//!
+//! The loop knows nothing about Windows: the memory the browser shares comes
+//! through [`Memory`], so the loop is tested on every system.
+
+use own_engine::{
+    Event, Fonts, Notice as EngineNotice, Page, Picture, Resources, StyleSheetFile, Viewport,
+};
+use page_bridge::message::{self, Notice, ReadError, Reader, Size, ToBrowser, ToPage, Writer};
+use std::io::{Read, Write};
+
+/// The memory the browser gives the page process, by the handle numbers it sends.
+pub trait Memory {
+    type Picture: PictureMemory;
+    /// Maps the picture memory of a new size, `length` bytes, for writing.
+    fn picture(&mut self, handle: u64, length: usize) -> Option<Self::Picture>;
+    /// Reads the three fonts, one after the other, from read-only memory.
+    fn fonts(&mut self, handle: u64, lengths: [u32; 3]) -> Option<Fonts>;
+}
+
+/// Picture memory the page process may write while it holds it.
+pub trait PictureMemory {
+    fn write(&mut self, bytes: &[u8]);
+}
+
+/// Why the loop ended.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Exit {
+    /// The browser asked it to close, or closed its end between messages.
+    Closed,
+    /// The browser sent something this page program cannot act on.
+    BadMessage(&'static str),
+    /// A pipe failed.
+    Broken,
+}
+
+impl Exit {
+    pub fn code(&self) -> i32 {
+        match self {
+            Exit::Closed => 0,
+            Exit::BadMessage(_) => 3,
+            Exit::Broken => 4,
+        }
+    }
+}
+
+struct Area<P> {
+    size: Size,
+    memory: P,
+    picture: Picture,
+    /// True while the browser has not copied the last picture.
+    lent: bool,
+}
+
+struct Loop<'a, W: Write, M: Memory> {
+    output: &'a mut W,
+    writer: Writer,
+    memory: &'a mut M,
+    fonts: Option<Fonts>,
+    page: Option<Page>,
+    area: Option<Area<M::Picture>>,
+    /// The page has changed since its last picture.
+    dirty: bool,
+}
+
+/// Runs the page process until the browser closes it. `refused` is the error
+/// opening the file it must not open, which the browser checks first.
+pub fn serve<M: Memory>(
+    process: u32,
+    refused: u32,
+    input: &mut impl Read,
+    output: &mut impl Write,
+    memory: &mut M,
+) -> Exit {
+    let mut state = Loop {
+        output,
+        writer: Writer::new(process),
+        memory,
+        fonts: None,
+        page: None,
+        area: None,
+        dirty: false,
+    };
+    if !state.send(&ToBrowser::Started { refused }) {
+        return Exit::Broken;
+    }
+    let mut reader = Reader::new(process);
+    loop {
+        if state.can_draw() {
+            if !state.draw() {
+                return Exit::Broken;
+            }
+            continue;
+        }
+        let message = match reader.from_browser(input) {
+            Ok(message) => message,
+            Err(ReadError::Closed) => return Exit::Closed,
+            Err(ReadError::Io(_)) => return Exit::Broken,
+            Err(ReadError::Refused(_)) => return Exit::BadMessage("a message not in the format"),
+        };
+        match state.handle(message) {
+            Ok(true) => {}
+            Ok(false) => return Exit::Closed,
+            Err(exit) => return exit,
+        }
+    }
+}
+
+impl<W: Write, M: Memory> Loop<'_, W, M> {
+    fn send(&mut self, message: &ToBrowser) -> bool {
+        let bytes = self.writer.to_browser(message);
+        message::send(self.output, &bytes).is_ok()
+    }
+
+    fn can_draw(&self) -> bool {
+        self.dirty && self.page.is_some() && self.area.as_ref().is_some_and(|a| !a.lent)
+    }
+
+    /// Handles one message; `Ok(false)` to close.
+    fn handle(&mut self, message: ToPage) -> Result<bool, Exit> {
+        match message {
+            ToPage::Fonts {
+                memory,
+                serif,
+                sans,
+                mono,
+            } => {
+                if self.fonts.is_some() {
+                    return Err(Exit::BadMessage("fonts twice"));
+                }
+                let fonts = self
+                    .memory
+                    .fonts(memory, [serif, sans, mono])
+                    .ok_or(Exit::BadMessage("fonts that cannot be read"))?;
+                self.fonts = Some(fonts);
+            }
+            ToPage::Content(content) => {
+                let fonts = self
+                    .fonts
+                    .clone()
+                    .ok_or(Exit::BadMessage("content before fonts"))?;
+                let resources = Resources {
+                    fonts,
+                    style_sheets: content
+                        .style_sheets
+                        .into_iter()
+                        .map(|sheet| StyleSheetFile {
+                            address: sheet.address,
+                            bytes: sheet.bytes,
+                        })
+                        .collect(),
+                };
+                let mut page = Page::load(&content.html, &content.address, resources);
+                if let Some(area) = &self.area {
+                    set_viewport(&mut page, area.size)?;
+                }
+                self.page = Some(page);
+                self.dirty = true;
+                self.report_events()?;
+            }
+            ToPage::Size(size) => {
+                // The old memory is released before the new one is mapped.
+                self.area = None;
+                let length = (size.width as usize) * (size.height as usize) * 4;
+                let picture = Picture::new(size.width, size.height)
+                    .ok_or(Exit::BadMessage("a size the engine does not draw"))?;
+                if let Some(page) = &mut self.page {
+                    set_viewport(page, size)?;
+                }
+                let memory = self
+                    .memory
+                    .picture(size.buffer, length)
+                    .ok_or(Exit::BadMessage("picture memory that cannot be mapped"))?;
+                self.area = Some(Area {
+                    size,
+                    memory,
+                    picture,
+                    lent: false,
+                });
+                self.dirty = true;
+            }
+            ToPage::BufferBack { size } => {
+                if let Some(area) = self.area.as_mut().filter(|a| a.size.number == size) {
+                    area.lent = false;
+                }
+            }
+            ToPage::Close => return Ok(false),
+        }
+        Ok(true)
+    }
+
+    /// Draws a picture into the shared memory and lends it to the browser.
+    fn draw(&mut self) -> bool {
+        self.dirty = false;
+        let (Some(page), Some(area)) = (&mut self.page, &mut self.area) else {
+            return true;
+        };
+        // A stopped page draws nothing; its notice was sent.
+        let Some(drawn) = page.draw(&mut area.picture) else {
+            return true;
+        };
+        area.memory.write(area.picture.pixels());
+        area.lent = true;
+        let picture = ToBrowser::Picture {
+            size: area.size.number,
+            complete: drawn == own_engine::Drawn::Complete,
+        };
+        self.send(&picture)
+    }
+
+    /// Sends what the engine reported, as messages.
+    fn report_events(&mut self) -> Result<(), Exit> {
+        while let Some(event) = self.page.as_mut().and_then(Page::next_event) {
+            let message = match event {
+                Event::Title(title) => ToBrowser::Title(title),
+                Event::Notice(EngineNotice::TooLarge) => ToBrowser::Notice(Notice::TooLarge),
+                Event::Notice(EngineNotice::BrokenStructure) => {
+                    ToBrowser::Notice(Notice::BrokenStructure)
+                }
+                // Events added to the engine later have no message yet.
+                _ => continue,
+            };
+            if !self.send(&message) {
+                return Err(Exit::Broken);
+            }
+        }
+        Ok(())
+    }
+}
+
+fn set_viewport(page: &mut Page, size: Size) -> Result<(), Exit> {
+    let viewport = Viewport {
+        width: size.width,
+        height: size.height,
+        scale: size.scale,
+    };
+    if page.set_viewport(viewport) {
+        Ok(())
+    } else {
+        Err(Exit::BadMessage("a size the engine does not draw"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use page_bridge::message::{Content, StyleSheet};
+    use std::{
+        collections::HashMap,
+        sync::{Arc, Mutex},
+    };
+
+    /// Memory handed out by number, shared with the test.
+    #[derive(Default)]
+    struct TestMemory {
+        pictures: HashMap<u64, Arc<Mutex<Vec<u8>>>>,
+        fonts: Option<Fonts>,
+    }
+
+    struct TestPicture(Arc<Mutex<Vec<u8>>>);
+
+    impl PictureMemory for TestPicture {
+        fn write(&mut self, bytes: &[u8]) {
+            self.0.lock().unwrap().copy_from_slice(bytes);
+        }
+    }
+
+    impl Memory for TestMemory {
+        type Picture = TestPicture;
+        fn picture(&mut self, handle: u64, length: usize) -> Option<TestPicture> {
+            let memory = self.pictures.get(&handle)?;
+            (memory.lock().unwrap().len() == length).then(|| TestPicture(Arc::clone(memory)))
+        }
+        fn fonts(&mut self, handle: u64, _: [u32; 3]) -> Option<Fonts> {
+            (handle == 1).then(|| self.fonts.clone()).flatten()
+        }
+    }
+
+    fn fonts() -> Fonts {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../engine/fonts");
+        let read = |name: &str| std::fs::read(dir.join(name)).unwrap();
+        Fonts {
+            serif: read("LiberationSerif-Regular.ttf"),
+            sans: read("LiberationSans-Regular.ttf"),
+            mono: read("LiberationMono-Regular.ttf"),
+        }
+    }
+
+    const PAGE: &[u8] =
+        b"<title>Test page</title><style>p { color: green }</style><p>Hello from the page process";
+
+    fn content() -> Content {
+        Content {
+            address: "rust-browser:test/start".into(),
+            html: PAGE.to_vec(),
+            style_sheets: vec![StyleSheet {
+                address: "rust-browser:test/unused.css".into(),
+                bytes: b"p { color: red }".to_vec(),
+            }],
+        }
+    }
+
+    fn size(number: u32, width: u32, height: u32, buffer: u64) -> ToPage {
+        ToPage::Size(Size {
+            number,
+            width,
+            height,
+            scale: 1.0,
+            buffer,
+        })
+    }
+
+    fn fonts_message() -> ToPage {
+        ToPage::Fonts {
+            memory: 1,
+            serif: 0,
+            sans: 0,
+            mono: 0,
+        }
+    }
+
+    /// Runs the loop over `messages` and returns why it ended and what it sent.
+    fn run(memory: &mut TestMemory, messages: &[ToPage]) -> (Exit, Vec<ToBrowser>) {
+        let mut writer = Writer::new(4);
+        let input: Vec<u8> = messages.iter().flat_map(|m| writer.to_page(m)).collect();
+        let mut output = Vec::new();
+        let exit = serve(4, 5, &mut input.as_slice(), &mut output, memory);
+        let mut reader = Reader::new(4);
+        let mut sent = Vec::new();
+        let mut rest = output.as_slice();
+        loop {
+            match reader.from_page(&mut rest) {
+                Ok(message) => sent.push(message),
+                Err(ReadError::Closed) => break,
+                Err(error) => panic!("{error:?}"),
+            }
+        }
+        (exit, sent)
+    }
+
+    fn memory_with(buffers: &[(u64, usize)]) -> TestMemory {
+        TestMemory {
+            pictures: buffers
+                .iter()
+                .map(|&(handle, length)| (handle, Arc::new(Mutex::new(vec![0; length]))))
+                .collect(),
+            fonts: Some(fonts()),
+        }
+    }
+
+    fn engine_picture(width: u32, height: u32) -> Vec<u8> {
+        let resources = Resources {
+            fonts: fonts(),
+            style_sheets: vec![],
+        };
+        let mut page = Page::load(PAGE, "rust-browser:test/start", resources);
+        assert!(page.set_viewport(Viewport {
+            width,
+            height,
+            scale: 1.0
+        }));
+        let mut picture = Picture::new(width, height).unwrap();
+        page.draw(&mut picture).unwrap();
+        picture.pixels().to_vec()
+    }
+
+    #[test]
+    fn the_page_is_drawn_into_the_browsers_memory_exactly_as_the_engine_draws_it() {
+        let mut memory = memory_with(&[(7, 300 * 120 * 4)]);
+        let (exit, sent) = run(
+            &mut memory,
+            &[
+                fonts_message(),
+                size(1, 300, 120, 7),
+                ToPage::Content(content()),
+            ],
+        );
+        assert_eq!(exit, Exit::Closed);
+        assert_eq!(
+            sent,
+            [
+                ToBrowser::Started { refused: 5 },
+                ToBrowser::Title("Test page".into()),
+                ToBrowser::Picture {
+                    size: 1,
+                    complete: true
+                },
+            ]
+        );
+        let drawn = memory.pictures[&7].lock().unwrap().clone();
+        assert_eq!(drawn, engine_picture(300, 120));
+        assert!(drawn.iter().any(|&b| b != 255), "the picture is blank");
+    }
+
+    #[test]
+    fn each_new_size_gets_one_picture_drawn_for_it() {
+        let mut memory = memory_with(&[(7, 40 * 30 * 4), (8, 50 * 30 * 4)]);
+        let (_, sent) = run(
+            &mut memory,
+            &[
+                fonts_message(),
+                ToPage::Content(content()),
+                size(1, 40, 30, 7),
+                size(2, 50, 30, 8),
+                ToPage::BufferBack { size: 1 },
+                ToPage::BufferBack { size: 2 },
+            ],
+        );
+        let pictures: Vec<_> = sent
+            .iter()
+            .filter(|m| matches!(m, ToBrowser::Picture { .. }))
+            .collect();
+        assert_eq!(
+            pictures,
+            [
+                &ToBrowser::Picture {
+                    size: 1,
+                    complete: true
+                },
+                &ToBrowser::Picture {
+                    size: 2,
+                    complete: true
+                },
+            ]
+        );
+        assert_eq!(*memory.pictures[&8].lock().unwrap(), engine_picture(50, 30));
+    }
+
+    #[test]
+    fn close_ends_the_loop_at_once() {
+        let mut memory = memory_with(&[]);
+        let (exit, sent) = run(&mut memory, &[ToPage::Close, fonts_message()]);
+        assert_eq!(exit, Exit::Closed);
+        assert_eq!(sent, [ToBrowser::Started { refused: 5 }]);
+    }
+
+    #[test]
+    fn messages_it_cannot_act_on_end_it() {
+        let cases: [(&[ToPage], &str); 4] = [
+            (&[ToPage::Content(content())], "content before fonts"),
+            (&[fonts_message(), fonts_message()], "fonts twice"),
+            (
+                &[size(1, 10, 10, 99)],
+                "picture memory that cannot be mapped",
+            ),
+            (&[size(1, 0, 10, 7)], "a size the engine does not draw"),
+        ];
+        for (messages, why) in cases {
+            let mut memory = memory_with(&[(7, 400)]);
+            assert_eq!(run(&mut memory, messages).0, Exit::BadMessage(why));
+        }
+    }
+}

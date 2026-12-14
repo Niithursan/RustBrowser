@@ -1,0 +1,396 @@
+//! The browser's side of one page process: starts it, sends it the page, the
+//! fonts and the size, checks everything it sends back and keeps its own copy
+//! of each picture.
+//!
+//! The pipes are read and written on two threads of their own, so the thread
+//! that calls [`PageProcess`] never waits for the page process. Received
+//! messages wait in a queue until [`PageProcess::pump`]; `wake` is called after
+//! each one so the caller knows to pump.
+
+use crate::{
+    message::{self, Content, Notice, ReadError, Reader, Refused, Size, ToBrowser, ToPage, Writer},
+    session::{Fault, Outcome, Session},
+    windows::{Child, Launcher, LockdownError, SharedMemory},
+};
+use std::{
+    fs::File,
+    sync::{
+        Arc,
+        atomic::{AtomicU32, Ordering},
+        mpsc::{self, Receiver, Sender},
+    },
+    thread,
+};
+
+/// The largest page area side, in screen pixels.
+pub const MAX_SIDE: u32 = 16_384;
+/// The most memory one picture may take.
+pub const MAX_PICTURE_BYTES: usize = 256 << 20;
+
+/// The three fonts, in memory each page process can read but not change.
+pub struct SharedFonts {
+    memory: SharedMemory,
+    lengths: [u32; 3],
+}
+
+impl SharedFonts {
+    pub fn new(serif: &[u8], sans: &[u8], mono: &[u8]) -> std::io::Result<SharedFonts> {
+        let total = serif.len() + sans.len() + mono.len();
+        let mut memory = SharedMemory::new(total.max(1))?;
+        let mut offset = 0;
+        for font in [serif, sans, mono] {
+            memory.write(offset, font);
+            offset += font.len();
+        }
+        let length =
+            |font: &[u8]| u32::try_from(font.len()).map_err(|_| std::io::ErrorKind::InvalidInput);
+        Ok(SharedFonts {
+            memory,
+            lengths: [length(serif)?, length(sans)?, length(mono)?],
+        })
+    }
+}
+
+/// The browser's own copy of a picture the page process drew.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Picture {
+    /// The number of the size it was drawn for.
+    pub size: u32,
+    pub width: u32,
+    pub height: u32,
+    /// RGBA, four bytes a pixel, row by row from the top-left corner.
+    pub pixels: Vec<u8>,
+    /// False if the page needed more than the drawing limit.
+    pub complete: bool,
+}
+
+/// Why a page process is no longer running.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Stop {
+    /// The lockdown could not be set up, or its effect not confirmed.
+    Lockdown(String),
+    /// It sent something no correct page process could send.
+    BadMessage(String),
+    /// It ended by itself, with this exit code.
+    Crashed { code: Option<u32> },
+    /// The browser closed it.
+    Closed,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Status {
+    /// Started; its lockdown is not yet confirmed and it has been sent nothing.
+    Starting,
+    Running,
+    Stopped(Stop),
+}
+
+/// What changed in one [`PageProcess::pump`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Change {
+    Picture,
+    Title(String),
+    Notice(Notice),
+    Stopped(Stop),
+}
+
+enum Incoming {
+    Message(ToBrowser),
+    Refused(Refused),
+    /// The pipe closed, or broke in the middle of a message.
+    Ended,
+}
+
+/// The memory of the current size.
+struct Area {
+    size: Size,
+    memory: SharedMemory,
+}
+
+pub struct PageProcess {
+    child: Arc<Child>,
+    writer: Writer,
+    outgoing: Option<Sender<Vec<u8>>>,
+    incoming: Receiver<Incoming>,
+    session: Session,
+    status: Status,
+    fonts: Option<(u64, [u32; 3])>,
+    /// Waiting for the lockdown to be confirmed.
+    pending_content: Option<Content>,
+    pending_area: bool,
+    area: Option<Area>,
+    picture: Option<Picture>,
+    /// Not yet handed out by [`PageProcess::pump`].
+    changes: Vec<Change>,
+}
+
+impl PageProcess {
+    /// Starts a page process. Nothing is sent to it until it has confirmed its
+    /// lockdown; `wake` is called from another thread whenever it sent something.
+    pub fn start(
+        launcher: &Launcher,
+        fonts: &SharedFonts,
+        wake: Arc<dyn Fn() + Send + Sync>,
+    ) -> Result<PageProcess, LockdownError> {
+        static NEXT: AtomicU32 = AtomicU32::new(1);
+        let number = NEXT.fetch_add(1, Ordering::Relaxed);
+        let started = launcher.start(number)?;
+        let child = Arc::new(started.child);
+        let font_handle = child
+            .give(&fonts.memory, false)
+            .map_err(|e| LockdownError {
+                step: "give the page process its fonts",
+                code: e.raw_os_error().unwrap_or(0) as u32,
+            })?;
+
+        let (incoming_tx, incoming) = mpsc::channel();
+        let reader_child = Arc::clone(&child);
+        let mut from_page = started.from_page;
+        thread::Builder::new()
+            .name("page process reader".into())
+            .spawn(move || {
+                read_messages(number, &mut from_page, &reader_child, &incoming_tx, &*wake)
+            })
+            .map_err(|e| LockdownError {
+                step: "start reading from the page process",
+                code: e.raw_os_error().unwrap_or(0) as u32,
+            })?;
+        let (outgoing, outgoing_rx) = mpsc::channel::<Vec<u8>>();
+        let to_page = started.to_page;
+        thread::Builder::new()
+            .name("page process writer".into())
+            .spawn(move || write_messages(to_page, &outgoing_rx))
+            .map_err(|e| LockdownError {
+                step: "start writing to the page process",
+                code: e.raw_os_error().unwrap_or(0) as u32,
+            })?;
+
+        Ok(PageProcess {
+            child,
+            writer: Writer::new(number),
+            outgoing: Some(outgoing),
+            incoming,
+            session: Session::new(),
+            status: Status::Starting,
+            fonts: Some((font_handle, fonts.lengths)),
+            pending_content: None,
+            pending_area: false,
+            area: None,
+            picture: None,
+            changes: Vec::new(),
+        })
+    }
+
+    pub fn status(&self) -> &Status {
+        &self.status
+    }
+
+    /// The latest picture for the current size, copied out of shared memory.
+    pub fn picture(&self) -> Option<&Picture> {
+        self.picture.as_ref()
+    }
+
+    /// Shows `content`, now or once the lockdown is confirmed.
+    pub fn load(&mut self, content: Content) {
+        if self.session.confirmed() {
+            self.send(&ToPage::Content(content));
+        } else {
+            self.pending_content = Some(content);
+        }
+    }
+
+    /// Sets the page area's size in screen pixels and its scale. The page
+    /// process draws a new picture for it; pictures for earlier sizes are ignored.
+    pub fn resize(&mut self, width: u32, height: u32, scale: f32) -> std::io::Result<()> {
+        let bytes = (width as usize)
+            .checked_mul(height as usize)
+            .and_then(|n| n.checked_mul(4))
+            .filter(|&n| n <= MAX_PICTURE_BYTES);
+        let usable = (1..=MAX_SIDE).contains(&width)
+            && (1..=MAX_SIDE).contains(&height)
+            && scale.is_finite()
+            && scale > 0.0;
+        let Some(bytes) = bytes.filter(|_| usable) else {
+            return Err(std::io::ErrorKind::InvalidInput.into());
+        };
+        if matches!(self.status, Status::Stopped(_)) {
+            return Ok(());
+        }
+        let memory = SharedMemory::new(bytes)?;
+        let size = Size {
+            number: self.session.next_size(),
+            width,
+            height,
+            scale,
+            buffer: 0,
+        };
+        self.area = Some(Area { size, memory });
+        if self.session.confirmed() {
+            self.send_area();
+        } else {
+            self.pending_area = true;
+        }
+        Ok(())
+    }
+
+    /// Handles everything the page process sent since the last call.
+    pub fn pump(&mut self) -> Vec<Change> {
+        while !matches!(self.status, Status::Stopped(_)) {
+            let Ok(incoming) = self.incoming.try_recv() else {
+                break;
+            };
+            match incoming {
+                Incoming::Message(message) => self.handle(message),
+                Incoming::Refused(refused) => self.stop(Stop::BadMessage(format!("{refused:?}"))),
+                Incoming::Ended => {
+                    let code = self.child.exit_code(1000);
+                    self.stop(Stop::Crashed { code })
+                }
+            }
+        }
+        std::mem::take(&mut self.changes)
+    }
+
+    fn handle(&mut self, message: ToBrowser) {
+        match self.session.receive(message) {
+            Outcome::Confirmed => {
+                self.status = Status::Running;
+                if let Some((memory, [serif, sans, mono])) = self.fonts.take() {
+                    self.send(&ToPage::Fonts {
+                        memory,
+                        serif,
+                        sans,
+                        mono,
+                    });
+                }
+                if std::mem::take(&mut self.pending_area) {
+                    self.send_area();
+                }
+                if let Some(content) = self.pending_content.take() {
+                    self.send(&ToPage::Content(content));
+                }
+            }
+            Outcome::Copy { size, complete } => {
+                // The session only lets through the latest size, which `area` holds.
+                let Some(area) = self.area.as_ref().filter(|a| a.size.number == size) else {
+                    return;
+                };
+                let picture = self.picture.get_or_insert_with(|| Picture {
+                    size: 0,
+                    width: 0,
+                    height: 0,
+                    pixels: Vec::new(),
+                    complete: true,
+                });
+                picture.pixels.resize(area.memory.len(), 0);
+                area.memory.copy_to(&mut picture.pixels);
+                picture.size = size;
+                picture.width = area.size.width;
+                picture.height = area.size.height;
+                picture.complete = complete;
+                self.send(&ToPage::BufferBack { size });
+                self.changes.push(Change::Picture);
+            }
+            Outcome::Late => {}
+            Outcome::Title(title) => self.changes.push(Change::Title(title)),
+            Outcome::Notice(notice) => self.changes.push(Change::Notice(notice)),
+            Outcome::Stop(Fault::LockdownNotConfirmed { error }) => self.stop(
+                Stop::Lockdown(format!(
+                    "the page process was not refused the file it must not open (Windows error {error})"
+                )),
+            ),
+            Outcome::Stop(Fault::BadMessage(what)) => {
+                self.stop(Stop::BadMessage(what.to_owned()))
+            }
+        }
+    }
+
+    fn send_area(&mut self) {
+        let Some(area) = &self.area else { return };
+        match self.child.give(&area.memory, true) {
+            Ok(buffer) => {
+                let size = Size {
+                    buffer,
+                    ..area.size
+                };
+                self.send(&ToPage::Size(size));
+            }
+            Err(_) => self.stop(Stop::Crashed { code: None }),
+        }
+    }
+
+    fn send(&mut self, message: &ToPage) {
+        let bytes = self.writer.to_page(message);
+        if let Some(outgoing) = &self.outgoing {
+            // A closed writer means the page process is gone; reading notices.
+            let _ = outgoing.send(bytes);
+        }
+    }
+
+    fn stop(&mut self, stop: Stop) {
+        self.child.kill();
+        self.outgoing = None;
+        self.area = None;
+        self.status = Status::Stopped(stop.clone());
+        self.changes.push(Change::Stopped(stop));
+    }
+
+    /// True once the page process has ended, waiting at most `wait`.
+    pub fn has_ended(&self, wait: std::time::Duration) -> bool {
+        let wait = u32::try_from(wait.as_millis()).unwrap_or(u32::MAX);
+        self.child.exit_code(wait).is_some()
+    }
+
+    /// Asks the page process to end, then ends it.
+    pub fn close(&mut self) {
+        if !matches!(self.status, Status::Stopped(_)) {
+            self.send(&ToPage::Close);
+            self.outgoing = None;
+            self.stop(Stop::Closed);
+        }
+    }
+}
+
+impl Drop for PageProcess {
+    fn drop(&mut self) {
+        // The reader thread holds the process too; ending it ends that thread.
+        self.child.kill();
+    }
+}
+
+fn read_messages(
+    number: u32,
+    from_page: &mut File,
+    child: &Child,
+    queue: &Sender<Incoming>,
+    wake: &(dyn Fn() + Send + Sync),
+) {
+    let mut reader = Reader::new(number);
+    loop {
+        let incoming = match reader.from_page(from_page) {
+            Ok(message) => Incoming::Message(message),
+            Err(ReadError::Refused(refused)) => {
+                // Ended at once, before the browser even looks at it.
+                child.kill();
+                Incoming::Refused(refused)
+            }
+            Err(ReadError::Closed | ReadError::Io(_)) => Incoming::Ended,
+        };
+        let last = !matches!(incoming, Incoming::Message(_));
+        if queue.send(incoming).is_err() {
+            return;
+        }
+        wake();
+        if last {
+            return;
+        }
+    }
+}
+
+fn write_messages(mut to_page: File, queue: &Receiver<Vec<u8>>) {
+    while let Ok(bytes) = queue.recv() {
+        if message::send(&mut to_page, &bytes).is_err() {
+            return;
+        }
+    }
+}

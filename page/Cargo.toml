@@ -1,0 +1,23 @@
+[package]
+name = "rust-browser-page"
+version = "0.1.0"
+edition = "2024"
+description = "The page program: runs the own engine in a locked-down page process and is the only translator between its events and messages"
+license = "MIT"
+publish = false
+
+[lib]
+name = "page_program"
+path = "src/lib.rs"
+
+[[bin]]
+name = "rust-browser-page"
+path = "src/main.rs"
+
+[dependencies]
+own-engine = { path = "../engine" }
+page-bridge = { path = "../page-bridge" }
+
+# Every `unsafe` the page program needs is in page-bridge's Windows module.
+[lints.rust]
+unsafe_code = "forbid"
