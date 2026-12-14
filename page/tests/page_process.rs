@@ -220,7 +220,7 @@ fn a_hole_in_the_lockdown_is_caught_and_nothing_is_sent() {
     let fonts = shared_fonts();
     let signal = Arc::new(Signal::default());
     let mut process = PageProcess::start(&launcher, &fonts, signal.wake()).unwrap();
-    process.load(content("first"));
+    process.load(content("start"));
     process.resize(100, 100, 1.0).unwrap();
     let changes = signal.until(&mut process, |p, _| {
         matches!(p.status(), Status::Stopped(_))
@@ -245,7 +245,7 @@ fn closing_ends_the_page_process() {
     let fonts = shared_fonts();
     let signal = Arc::new(Signal::default());
     let mut process = PageProcess::start(&launcher, &fonts, signal.wake()).unwrap();
-    process.load(content("first"));
+    process.load(content("start"));
     process.resize(200, 100, 1.0).unwrap();
     signal.until(&mut process, |p, _| picture_of(p, (200, 100)));
     process.close();
