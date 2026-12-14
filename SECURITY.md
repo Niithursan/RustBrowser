@@ -1,5 +1,49 @@
 # Security
 
+## Own engine page process (in progress, Windows, not reachable yet)
+
+The own engine (`engine/`) will draw pages only inside a page process: the page
+program `rust-browser-page.exe` (`page/`), one per tab. Nothing in the browser
+opens one yet; the Menu item that does comes with "Own engine test pages", behind
+an experimental switch absent from public releases.
+
+- **Lockdown.** `page-bridge/src/windows.rs` starts it in the AppContainer
+  `RustBrowser.PageProcess` with no capabilities and, in the browser, as LPAC
+  (without the "all application packages" group); low integrity; a filtered token
+  without administrator rights or privileges; Win32k system calls disabled; no
+  child processes; a job that ends it with the browser's last handle; no standard
+  handles; an environment of only `LOCALAPPDATA` and `SystemRoot`. Every one of
+  these is read back from the suspended process before it runs. It then opens a
+  file only LPAC refuses (one a standard AppContainer could read), and the browser
+  sends it nothing unless that open failed with "access denied". Any step that
+  fails means the page does not open; there is no weaker fallback and no setting.
+  CI machines check a standard AppContainer; LPAC is owner checklist item 48.
+- **Nothing from disk or the network.** The page program runs from a copy in a
+  folder of the browser's own in the temporary folder, readable only by that
+  container. It receives the page and its style sheets in messages and the fonts
+  as memory it can read but not change.
+- **Messages.** Our own format (`page-bridge/src/message.rs`): a fixed list of
+  kinds, each with a direction and a largest length checked before anything is
+  read, a process number, numbered in order, UTF-8 text checked. Nothing the page
+  process sends carries a handle, a file name or a memory size: pictures go into
+  memory the browser made, at the size it chose. A message that fails any check,
+  or that no correct page process could send at that point
+  (`page-bridge/src/session.rs`), ends the process at once.
+- **Pictures.** Each size has a number; a picture for an earlier size is ignored.
+  The browser copies each picture out of the shared memory and paints only its
+  copy, so the page process cannot change pixels while they are shown. A page
+  process that keeps writing after handing a picture over can only spoil its own
+  picture.
+- **`unsafe`.** The engine forbids it, the page program forbids it, and the
+  browser's own-engine tab has none: all of it is in `page-bridge/src/windows.rs`,
+  each block with the reason it is sound (Clippy's `undocumented_unsafe_blocks`
+  is an error there).
+- **Known limits.** Every page process shares the one AppContainer, so in principle
+  a compromised one could reach another; all test pages count as one site, and
+  this must change before real sites open. Memory and hang limits, and the stopped
+  page, come with the next tickets (#120, #121). The staged copy of a browser that
+  crashed stays in the temporary folder.
+
 ## Extension popups and fullscreen (after v0.21.0)
 
 - **Extension popups.** Clicking the shield opens the extension's own toolbar page
