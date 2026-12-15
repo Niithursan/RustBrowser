@@ -6,8 +6,7 @@
 //! style rules, computed styles from the cascade (the browser's defaults, the
 //! page's style sheets and `style` attributes), block layout with the CSS 2
 //! box model and lines of text, backgrounds and borders, and letters filled by
-//! our own code. Calls that have nothing to do
-//! yet return nothing.
+//! our own code, scrolling, and links found by looking up what is at a point.
 
 mod css;
 mod display;
@@ -15,6 +14,7 @@ mod dom;
 mod font;
 mod html;
 mod layout;
+mod lookup;
 mod raster;
 mod style;
 
@@ -57,6 +57,11 @@ pub enum Input {
     Text(String),
     /// The pointer moved to this point of the page area. Nothing follows it yet.
     PointerMoved { x: f32, y: f32 },
+    /// The pointer's main button went down at this point of the page area.
+    PointerPressed { x: f32, y: f32 },
+    /// It came up again, anywhere: on the link it went down on, that link is
+    /// followed.
+    PointerReleased { x: f32, y: f32 },
     /// The page area gained or lost the keyboard. Nothing shows it yet.
     Focus(bool),
 }
@@ -104,6 +109,9 @@ pub enum Event {
     Title(String),
     /// The page is now scrolled `y` CSS pixels down.
     Scrolled { y: f32 },
+    /// A link was clicked. This is only a request: whoever shows the page
+    /// decides whether to open the address.
+    LinkFollowed(String),
     /// Something the person should be told about the page.
     Notice(Notice),
 }
@@ -124,7 +132,8 @@ pub enum Notice {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Hit {
     pub node: NodeId,
-    /// A byte position in the node's text, for text.
+    /// For text, the position between two of its characters nearest to the
+    /// point, as a byte position in the node's text.
     pub offset: Option<usize>,
 }
 
@@ -182,6 +191,7 @@ pub struct Resources {
 /// A page laid out for one viewport.
 #[derive(Debug)]
 struct Drawing {
+    tree: layout::LayoutTree,
     list: display::DrawingList,
     /// The furthest the page scrolls, in CSS pixels.
     furthest: f32,
@@ -191,6 +201,8 @@ struct Drawing {
 #[derive(Debug)]
 pub struct Page {
     document: dom::Document,
+    /// The page's address, which links are resolved against.
+    base: String,
     styles: style::Styles,
     fonts: Fonts,
     viewport: Option<Viewport>,
@@ -198,6 +210,8 @@ pub struct Page {
     drawing: Option<Drawing>,
     /// In CSS pixels, kept apart from the drawing list, which has page positions.
     scroll_y: f32,
+    /// The link the pointer's button went down on.
+    pressed: Option<NodeId>,
     /// The canvas colour of the last layout, opaque.
     background: [u8; 3],
     events: VecDeque<Event>,
@@ -232,12 +246,14 @@ impl Page {
         let styles = style::compute(&document, &page_rules, &fonts, &mut ignored);
         Page {
             document,
+            base: base.to_owned(),
             styles,
             fonts,
             ignored,
             viewport: None,
             drawing: None,
             scroll_y: 0.0,
+            pressed: None,
             background: [255; 3],
             events,
             stopped,
@@ -256,6 +272,15 @@ impl Page {
             self.drawing = None;
         }
         true
+    }
+
+    /// Opens a page part way down, as it was left: `y` CSS pixels, or as far as
+    /// it reaches, which [`Event::Scrolled`] then reports. Call it before the
+    /// page is first drawn.
+    pub fn start_at(&mut self, y: f32) {
+        if y.is_finite() {
+            self.scroll_y = y.max(0.0);
+        }
     }
 
     /// Handles input and returns what it caused: after [`Event::Scrolled`] the
@@ -287,6 +312,19 @@ impl Page {
                     (Key::End, false, _, false) => f32::INFINITY,
                     _ => return Vec::new(),
                 }
+            }
+            Input::PointerPressed { x, y } => {
+                self.pressed = self.link_at(x, y).map(|(link, _)| link);
+                return Vec::new();
+            }
+            Input::PointerReleased { x, y } => {
+                let pressed = self.pressed.take();
+                return match self.link_at(x, y) {
+                    Some((link, address)) if pressed == Some(link) => {
+                        vec![Event::LinkFollowed(address)]
+                    }
+                    _ => Vec::new(),
+                };
             }
             Input::Text(_) | Input::PointerMoved { .. } | Input::Focus(_) => return Vec::new(),
         };
@@ -327,6 +365,7 @@ impl Page {
         self.drawing = Some(Drawing {
             list,
             furthest: (tree.height - area.height).max(0.0),
+            tree,
         });
         // A page that got shorter may no longer reach the scroll position.
         if self.scroll_to(self.scroll_y) {
@@ -340,10 +379,36 @@ impl Page {
         self.background
     }
 
-    /// What is at a point of the page area. Nothing yet.
-    pub fn lookup(&self, x: f32, y: f32) -> Option<Hit> {
-        let _ = (x, y);
-        None
+    /// What is at a point of the page area, in CSS pixels from its top-left
+    /// corner: the topmost text or else the topmost element, which is the root
+    /// element where there is nothing else. `None` outside the page area.
+    pub fn lookup(&mut self, x: f32, y: f32) -> Option<Hit> {
+        if self.stopped {
+            return None;
+        }
+        let viewport = self.viewport?;
+        let inside = |at: f32, side: u32| (0.0..side as f32 / viewport.scale).contains(&at);
+        if !inside(x, viewport.width) || !inside(y, viewport.height) {
+            return None;
+        }
+        self.lay_out();
+        let tree = &self.drawing.as_ref()?.tree;
+        // Where the picture shows the page, which is on a whole screen pixel.
+        let y = y + self.scroll_pixels(viewport) / viewport.scale;
+        lookup::at(tree, &self.document, &self.styles, &self.fonts, x, y)
+    }
+
+    /// The link at a point of the page area and the address it leads to.
+    fn link_at(&mut self, x: f32, y: f32) -> Option<(NodeId, String)> {
+        let hit = self.lookup(x, y)?;
+        let (link, address) = lookup::link(&self.document, hit.node)?;
+        Some((link, style::sheets::resolve(&self.base, address)))
+    }
+
+    /// The scroll position in whole screen pixels, so that boxes and letters
+    /// move together.
+    fn scroll_pixels(&self, viewport: Viewport) -> f32 {
+        (self.scroll_y * viewport.scale).round()
     }
 
     /// Draws the page area into `picture`, which must have the viewport's size.
@@ -358,8 +423,7 @@ impl Page {
         }
         self.lay_out();
         let drawing = self.drawing.as_ref()?;
-        // Whole screen pixels, so that boxes and letters move together.
-        let scroll = (self.scroll_y * viewport.scale).round();
+        let scroll = self.scroll_pixels(viewport);
         Some(raster::draw(&drawing.list, &self.fonts, scroll, picture))
     }
 
@@ -465,7 +529,6 @@ mod tests {
         let mut picture = Picture::new(8, 8).unwrap();
         assert_eq!(page.draw(&mut picture), Some(Drawn::Complete));
         assert!(picture.pixels().iter().all(|&b| b == 255));
-        assert_eq!(page.lookup(1.0, 1.0), None);
     }
 
     fn viewport() -> Viewport {

@@ -25,15 +25,14 @@ use std::ops::Range;
 /// Lengths are in CSS pixels.
 #[derive(Debug)]
 pub struct BlockBox {
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "room for the lookup; nothing reads it yet")
-    )]
     pub node: NodeId,
     /// Set for a box an element's `::before` or `::after` makes.
     #[cfg_attr(
         not(test),
-        expect(dead_code, reason = "room for the lookup; nothing reads it yet")
+        expect(
+            dead_code,
+            reason = "room for selection and screen readers; nothing reads it yet"
+        )
     )]
     pub pseudo: Option<PseudoElement>,
     /// The border box, relative to the parent's border box.
@@ -72,10 +71,12 @@ pub struct TextPiece {
     pub range: Range<usize>,
     /// Relative to the line's left edge.
     pub x: f32,
+    pub width: f32,
     pub family: Family,
     pub size: f32,
     pub color: Color,
-    /// Each glyph and its position from the piece's left edge.
+    /// Each glyph and its position from the piece's left edge: one for each
+    /// character of the range, and one for each run of white space in it.
     pub glyphs: Vec<(GlyphId, f32)>,
 }
 
@@ -173,7 +174,7 @@ enum Walk {
 }
 
 /// The text a word shows and its style.
-fn word_text<'d>(
+pub fn word_text<'d>(
     document: &'d Document,
     styles: &'d Styles,
     node: NodeId,
@@ -189,7 +190,7 @@ fn word_text<'d>(
 }
 
 /// The root element and the `<body>` that is its child, if any.
-fn root_and_body(document: &Document) -> (Option<NodeId>, Option<NodeId>) {
+pub fn root_and_body(document: &Document) -> (Option<NodeId>, Option<NodeId>) {
     let root = document
         .nodes
         .children(document.root)
@@ -744,20 +745,20 @@ fn flush_lines(
                     && piece.size == size =>
             {
                 let offset = x - piece.x;
-                if gap > 0.0 {
-                    let space_at = offset - gap;
-                    piece.glyphs.push((font::glyph(&face, ' '), space_at));
-                }
+                // Words of one node always have white space between them.
+                piece.glyphs.push((font::glyph(&face, ' '), offset - gap));
                 piece
                     .glyphs
                     .extend(glyphs.into_iter().map(|(g, at)| (g, at + offset)));
                 piece.range.end = word.range.end;
+                piece.width = offset + advance;
             }
             _ => current.pieces.push(TextPiece {
                 node: word.node,
                 pseudo: word.pseudo,
                 range: word.range.clone(),
                 x,
+                width: advance,
                 family: style.family,
                 size,
                 color: style.color,
