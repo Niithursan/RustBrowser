@@ -71,11 +71,20 @@ makes the saved session invalid, and with the switch off they are dropped at sta
   program built without it refuses the extra command-line argument and ends.
 - **Page area.** The browser shows its copy of each picture in a child window of
   its own (`src/page_area.rs`), placed and stacked like a website's view. The page
-  process never receives that window or any other handle; a click there only gives
-  the keyboard back to the browser window.
+  process never receives that window or any other handle.
+- **Input.** The page area has the keyboard while its tab is in use. Each key is
+  offered to the browser's shortcuts first; those never reach the page. The page
+  process gets only what is done in its own page area: keys, typed text (at most
+  4,096 bytes of UTF-8), pointer positions, wheel turns and whether the area has the
+  keyboard, each in a checked message. Nothing is sent before its lockdown is
+  confirmed. Pointer moves and wheel turns are merged until the last ones were
+  answered, and once the page counts as hung only a change of focus is still sent,
+  so little waits for a page that does not answer. What comes back is the
+  scroll position (a finite number, not negative) and the background colour sent with
+  each picture; an answer to input that was never sent ends the process.
 - **`unsafe`.** The engine forbids it and the page program forbids it. It is in
   `page-bridge/src/windows.rs` and in the page area window (`src/page_area.rs`:
-  registering, placing and painting it), each block with the reason it is sound
+  registering, placing and painting it, and reading its input), each block with the reason it is sound
   (Clippy's `undocumented_unsafe_blocks` is an error in `page-bridge`).
 - **Known limits.** Every page process shares the one AppContainer, so in principle
   a compromised one could reach another; all test pages count as one site, and

@@ -6,10 +6,10 @@
 //! before each release.
 #![cfg(windows)]
 
-use own_engine::{Fonts, Page, Picture, Resources, StyleSheetFile, Viewport};
+use own_engine::{Fonts, Input, Page, Picture, Resources, StyleSheetFile, Viewport};
 use page_bridge::{
     host::{Change, HANG, PageProcess, SharedFonts, Status, Stop},
-    message::{Content, StyleSheet},
+    message::{Content, Key, Modifiers, StyleSheet},
     windows::{Launcher, Lockdown},
 };
 use page_program::Misbehaviour;
@@ -79,6 +79,16 @@ fn content(name: &str) -> Content {
 
 /// The same page drawn by the engine library in this process.
 fn engine_picture(content: &Content, width: u32, height: u32, scale: f32) -> Vec<u8> {
+    engine_picture_at(content, (width, height), scale, 0.0)
+}
+
+/// The same, scrolled `y` CSS pixels down.
+fn engine_picture_at(
+    content: &Content,
+    (width, height): (u32, u32),
+    scale: f32,
+    y: f32,
+) -> Vec<u8> {
     let resources = Resources {
         fonts: fonts(),
         style_sheets: content
@@ -96,6 +106,7 @@ fn engine_picture(content: &Content, width: u32, height: u32, scale: f32) -> Vec
         height,
         scale
     }));
+    page.input(Input::Wheel { y });
     let mut picture = Picture::new(width, height).unwrap();
     page.draw(&mut picture).unwrap();
     picture.pixels().to_vec()
@@ -202,6 +213,42 @@ fn a_picture_for_an_old_size_is_ignored() {
     process.resize(300, 200, 1.0).unwrap();
     signal.until(&mut process, |p, _| picture_of(p, (300, 200)));
     assert_eq!(process.picture().unwrap().size, 3);
+    assert_eq!(process.status(), &Status::Running);
+}
+
+#[test]
+fn wheel_and_keys_scroll_the_page_and_a_new_size_keeps_the_position() {
+    let launcher = launcher();
+    let fonts = shared_fonts();
+    let signal = Arc::new(Signal::default());
+    let mut process = PageProcess::start(&launcher, &fonts, signal.wake()).unwrap();
+    let page = content("boxes");
+    process.load(page.clone());
+    process.set_focused(true);
+    process.resize(600, 450, 1.5).unwrap();
+    signal.until(&mut process, |p, _| picture_of(p, (600, 450)));
+    assert_eq!(process.picture().unwrap().background, [0xF3, 0xF1, 0xEC]);
+
+    // However the ten turns are merged, they add up.
+    for _ in 0..10 {
+        process.wheel(30.0);
+        process.pointer_moved(10.0, 20.0);
+    }
+    process.key(Key::Down, Modifiers::default());
+    process.text("typed".into());
+    let wanted = engine_picture_at(&page, (600, 450), 1.5, 340.0);
+    let shown = |p: &PageProcess| p.picture().is_some_and(|p| p.pixels == wanted);
+    let changes = signal.until(&mut process, |p, _| shown(p));
+    let last = changes.iter().rev().find_map(|change| match change {
+        Change::Scrolled(y) => Some(*y),
+        _ => None,
+    });
+    assert_eq!(last, Some(340.0));
+
+    process.resize(700, 300, 1.0).unwrap();
+    signal.until(&mut process, |p, _| picture_of(p, (700, 300)));
+    let wanted = engine_picture_at(&page, (700, 300), 1.0, 340.0);
+    assert!(process.picture().unwrap().pixels == wanted);
     assert_eq!(process.status(), &Status::Running);
 }
 

@@ -15,7 +15,10 @@
 //! [`PageProcess::close_hung`] ends it. One over [`MEMORY_LIMIT`] is ended.
 
 use crate::{
-    message::{self, Content, Notice, ReadError, Reader, Refused, Size, ToBrowser, ToPage, Writer},
+    message::{
+        self, Content, Key, Modifiers, Notice, ReadError, Reader, Refused, Size, ToBrowser, ToPage,
+        Writer,
+    },
     session::{Fault, Outcome, Session},
     windows::{Child, Launcher, LockdownError, MEMORY_LIMIT, OUT_OF_MEMORY, SharedMemory},
 };
@@ -76,6 +79,9 @@ pub struct Picture {
     pub pixels: Vec<u8>,
     /// False if the page needed more than the drawing limit.
     pub complete: bool,
+    /// The page's background (red, green, blue), for what the picture does
+    /// not cover.
+    pub background: [u8; 3],
 }
 
 /// Why a page process is no longer running.
@@ -107,9 +113,11 @@ pub enum Status {
 }
 
 /// What changed in one [`PageProcess::pump`].
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Change {
     Picture,
+    /// The page is scrolled this many CSS pixels down.
+    Scrolled(f32),
     Title(String),
     /// A page too large to read whole ([`Notice::TooLarge`]); a broken
     /// structure stops the page process instead.
@@ -148,6 +156,10 @@ pub struct PageProcess {
     pending_area: bool,
     area: Option<Area>,
     picture: Option<Picture>,
+    /// Whether the page area has the keyboard.
+    focused: bool,
+    /// How far down the page is scrolled, in CSS pixels, as last reported.
+    scroll: f32,
     /// Not yet handed out by [`PageProcess::pump`].
     changes: Vec<Change>,
     /// Dropped to end the thread that wakes the caller every [`TICK`].
@@ -229,6 +241,8 @@ impl PageProcess {
             pending_area: false,
             area: None,
             picture: None,
+            focused: false,
+            scroll: 0.0,
             changes: Vec::new(),
             clock: Some(clock),
             next_tick: Instant::now() + TICK,
@@ -297,6 +311,11 @@ impl PageProcess {
         self.picture.as_ref()
     }
 
+    /// How far down the page is scrolled, in CSS pixels.
+    pub fn scroll(&self) -> f32 {
+        self.scroll
+    }
+
     /// Shows `content`, now or once the lockdown is confirmed.
     pub fn load(&mut self, content: Content) {
         if self.session.confirmed() {
@@ -338,6 +357,62 @@ impl PageProcess {
             self.pending_area = true;
         }
         Ok(())
+    }
+
+    /// Whether input can go to the page: not before it was sent its content,
+    /// and not while it does not answer, so none piles up.
+    fn takes_input(&self) -> bool {
+        self.session.confirmed() && !self.hung && !matches!(self.status, Status::Stopped(_))
+    }
+
+    /// The pointer moved to this point of the page area, in CSS pixels.
+    pub fn pointer_moved(&mut self, x: f32, y: f32) {
+        if self.takes_input() {
+            self.session.pointer_moved(x, y);
+            self.send_motion();
+        }
+    }
+
+    /// The wheel turned, asking to go `y` CSS pixels down the page.
+    pub fn wheel(&mut self, y: f32) {
+        if self.takes_input() {
+            self.session.wheel(y);
+            self.send_motion();
+        }
+    }
+
+    fn send_motion(&mut self) {
+        for message in self.session.motion_due() {
+            self.send(&message);
+        }
+    }
+
+    /// A key went down that is not one of the browser's shortcuts.
+    pub fn key(&mut self, key: Key, modifiers: Modifiers) {
+        self.send_in_order(&ToPage::Key { key, modifiers });
+    }
+
+    /// Text was typed.
+    pub fn text(&mut self, text: String) {
+        self.send_in_order(&ToPage::Text(text));
+    }
+
+    /// Sends input after the moves and turns that came before it.
+    fn send_in_order(&mut self, input: &ToPage) {
+        if self.takes_input() {
+            for message in self.session.motion_now() {
+                self.send(&message);
+            }
+            self.send(input);
+        }
+    }
+
+    /// The page area gained or lost the keyboard. Told to the page process
+    /// now, or once it has its content.
+    pub fn set_focused(&mut self, focused: bool) {
+        if std::mem::replace(&mut self.focused, focused) != focused && self.session.confirmed() {
+            self.send(&ToPage::Focus { gained: focused });
+        }
     }
 
     /// Handles everything the page process sent since the last call.
@@ -415,8 +490,15 @@ impl PageProcess {
                 if let Some(content) = self.pending_content.take() {
                     self.send(&ToPage::Content(content));
                 }
+                if self.focused {
+                    self.send(&ToPage::Focus { gained: true });
+                }
             }
-            Outcome::Copy { size, complete } => {
+            Outcome::Copy {
+                size,
+                complete,
+                background,
+            } => {
                 // The session only lets through the latest size, which `area` holds.
                 let Some(area) = self.area.as_ref().filter(|a| a.size.number == size) else {
                     return;
@@ -427,6 +509,7 @@ impl PageProcess {
                     height: 0,
                     pixels: Vec::new(),
                     complete: true,
+                    background,
                 });
                 picture.pixels.resize(area.memory.len(), 0);
                 area.memory.copy_to(&mut picture.pixels);
@@ -434,12 +517,18 @@ impl PageProcess {
                 picture.width = area.size.width;
                 picture.height = area.size.height;
                 picture.complete = complete;
+                picture.background = background;
                 self.since_size = None;
                 self.send(&ToPage::BufferBack { size });
                 self.changes.push(Change::Picture);
             }
             Outcome::Late => {}
             Outcome::StillHere => self.since_question = None,
+            Outcome::Scrolled(y) => {
+                self.scroll = y;
+                self.changes.push(Change::Scrolled(y));
+            }
+            Outcome::MotionHandled => self.send_motion(),
             Outcome::Title(title) => self.changes.push(Change::Title(title)),
             // The engine stopped the page: it will draw nothing more.
             Outcome::Notice(Notice::BrokenStructure) => self.stop(Stop::BrokenStructure),

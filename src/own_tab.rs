@@ -12,7 +12,7 @@
 //! whether to wait for it or close it ([`OwnTab::hung`]). Only Reload starts
 //! the page again, always in a fresh page process under the full lockdown:
 //! nothing restarts by itself and nothing falls back to the system engine.
-use crate::page_area::PageAreaWindow;
+use crate::page_area::{Input, Listener, PageAreaWindow};
 use page_bridge::{
     host::{Change, PageProcess, SharedFonts, Stop},
     message::Content,
@@ -117,17 +117,19 @@ pub struct OwnTab {
 
 impl OwnTab {
     /// Starts a page process for `content`, shown in a new page area in
-    /// `parent` (hidden until shown). `wake` is called from another thread
-    /// whenever the page process sent something; then call [`OwnTab::pump`].
+    /// `parent` (hidden until shown). `listener.wake` is called, also from
+    /// another thread, whenever the page process sent something or input is
+    /// waiting; then call [`OwnTab::pump`].
     /// A page process that cannot be locked down still gives a tab, showing
     /// the stopped page; only a page area that cannot be made fails.
     pub fn start(
         starter: Rc<Starter>,
         content: Content,
         parent: Option<HWND>,
-        wake: Arc<dyn Fn() + Send + Sync>,
+        listener: Listener,
     ) -> Result<OwnTab, String> {
-        let area = PageAreaWindow::new(parent)
+        let wake = Arc::clone(&listener.wake);
+        let area = PageAreaWindow::new(parent, listener)
             .map_err(|e| format!("The page area could not be made ({e})."))?;
         let tab = OwnTab {
             starter,
@@ -159,6 +161,7 @@ impl OwnTab {
         ) {
             Ok(mut process) => {
                 process.load(self.content.clone());
+                process.set_focused(self.area.is_focused());
                 if let Some((width, height, scale)) = self.sent.get()
                     && process.resize(width, height, scale as f32).is_err()
                 {
@@ -175,11 +178,22 @@ impl OwnTab {
         }
     }
 
-    /// Handles what the page process sent since the last call: a new picture
-    /// is painted into the page area, and a stop shows the stopped page.
+    /// Sends the page the input waiting in the page area and handles what the
+    /// page process sent since the last call: a new picture is painted into the
+    /// page area, and a stop shows the stopped page.
     pub fn pump(&self) -> Vec<Change> {
         let mut changes = std::mem::take(&mut *self.pending.borrow_mut());
+        let input = self.area.take_input();
         if let Some(process) = self.process.borrow_mut().as_mut() {
+            for input in input {
+                match input {
+                    Input::Key { key, modifiers } => process.key(key, modifiers),
+                    Input::Text(text) => process.text(text),
+                    Input::PointerMoved { x, y } => process.pointer_moved(x, y),
+                    Input::Wheel { y } => process.wheel(y),
+                    Input::Focus(gained) => process.set_focused(gained),
+                }
+            }
             changes.extend(process.pump());
         }
         for change in &changes {
@@ -249,6 +263,15 @@ impl OwnTab {
             .borrow()
             .as_ref()
             .map(|process| process.status().clone())
+    }
+
+    /// How far down the page is scrolled, in CSS pixels, for tests.
+    #[cfg(test)]
+    pub fn scroll(&self) -> f32 {
+        self.process
+            .borrow()
+            .as_ref()
+            .map_or(0.0, PageProcess::scroll)
     }
 
     /// The number of the page process running the page, for tests.
@@ -337,7 +360,8 @@ impl ContentEngine for OwnTab {
         Ok(())
     }
 
-    /// The browser keeps the keyboard and will forward input to the page.
+    /// The page area takes the keyboard; what is not a browser shortcut is
+    /// forwarded to the page.
     fn focus(&self) -> EngineResult<()> {
         self.area.focus()?;
         Ok(())
@@ -369,6 +393,10 @@ mod tests {
         path::{Path, PathBuf},
         sync::{Condvar, Mutex},
         time::{Duration, Instant},
+    };
+    use windows::Win32::{
+        Foundation::{LPARAM, WPARAM},
+        UI::WindowsAndMessaging::{SendMessageW, WM_CHAR, WM_KEYDOWN},
     };
 
     /// The page program `cargo build -p rust-browser-page` put beside this
@@ -422,7 +450,23 @@ mod tests {
                 signal.1.notify_all();
             })
         };
-        let tab = OwnTab::start(starter, content, None, wake).unwrap();
+        let shortcuts = Rc::new(RefCell::new(Vec::new()));
+        let listener = Listener {
+            // F5 is the browser's here.
+            shortcut: {
+                let shortcuts = Rc::clone(&shortcuts);
+                Box::new(move |key, _, repeats| {
+                    let taken = key == 0x74;
+                    if taken {
+                        shortcuts.borrow_mut().push((key, repeats));
+                    }
+                    taken
+                })
+            },
+            focused: Box::new(|| {}),
+            wake,
+        };
+        let tab = OwnTab::start(starter, content, None, listener).unwrap();
         tab.set_scale(1.5);
 
         let integration = tab.integration();
@@ -432,22 +476,21 @@ mod tests {
         assert_eq!(refused.unwrap_err().to_string(), ONLY_TEST_PAGES);
         assert!(tab.load(&LoadTarget::Blank).is_err());
 
-        let mut title = None;
-        let mut wait_for = |size: (u32, u32)| {
+        let title = RefCell::new(None);
+        let wait_until = |what: &str, done: &dyn Fn() -> bool| {
             let deadline = Instant::now() + Duration::from_secs(20);
             loop {
                 for change in tab.pump() {
                     if let Change::Title(text) = change {
-                        title = Some(text);
+                        *title.borrow_mut() = Some(text);
                     }
                 }
-                let shown = tab.with_picture(|p| p.map(|p| (p.width, p.height)));
-                if shown == Some(size) {
+                if done() {
                     return;
                 }
                 let left = deadline
                     .checked_duration_since(Instant::now())
-                    .unwrap_or_else(|| panic!("no {size:?} picture: {:?}", tab.status()));
+                    .unwrap_or_else(|| panic!("no {what}: {:?}", tab.status()));
                 let sent = signal.0.lock().unwrap();
                 *signal.1.wait_timeout_while(sent, left, |s| !*s).unwrap().0 = false;
             }
@@ -459,18 +502,62 @@ mod tests {
             height,
         };
         tab.set_area(area(800.0, 600.0)).unwrap();
-        wait_for((1200, 900));
+        let size = || tab.with_picture(|p| p.map(|p| (p.width, p.height)));
+        wait_until("first picture", &|| size() == Some((1200, 900)));
         tab.set_area(area(400.0, 300.0)).unwrap();
-        wait_for((600, 450));
+        wait_until("smaller picture", &|| size() == Some((600, 450)));
+
+        // A shortcut stays with the browser; another key scrolls the page.
+        let send = |message: u32, wparam: usize| {
+            // SAFETY: sends a message to this thread's own window.
+            unsafe {
+                SendMessageW(
+                    tab.area().hwnd(),
+                    message,
+                    Some(WPARAM(wparam)),
+                    Some(LPARAM(0)),
+                );
+            }
+        };
+        tab.area().take_input();
+        send(WM_KEYDOWN, 0x74);
+        assert_eq!(*shortcuts.borrow(), [(0x74, false)]);
+        assert_eq!(tab.area().take_input(), []);
+        // Text arrives in UTF-16 halves; control characters are not text.
+        for unit in "é🦀\r".encode_utf16() {
+            send(WM_CHAR, unit.into());
+        }
+        assert_eq!(
+            tab.area().take_input(),
+            [Input::Text("é".into()), Input::Text("🦀".into())]
+        );
+        send(WM_KEYDOWN, 0x28);
+        wait_until("scrolled page", &|| tab.scroll() == 40.0);
+        send(WM_KEYDOWN, 0x24);
+        wait_until("page back at its top", &|| tab.scroll() == 0.0);
 
         assert_eq!(tab.status(), Some(Status::Running));
-        assert!(title.is_some_and(|t| !t.is_empty()));
+        assert!(title.take().is_some_and(|t: String| !t.is_empty()));
         // A new tab's page area stays hidden until the browser shows it.
         assert!(!tab.visible());
         tab.set_visible(true).unwrap();
         assert!(tab.visible());
         tab.set_visible(false).unwrap();
         assert!(!tab.visible());
+        // Until a picture for a new size arrives, the old one stays as it is in
+        // the top-left corner, with the page's background around it.
+        tab.set_visible(true).unwrap();
+        let background = tab.with_picture(|p| p.unwrap().background);
+        let corner = tab.area().shown_pixel(599, 449);
+        tab.set_area(area(500.0, 400.0)).unwrap();
+        assert_eq!(tab.area().shown_size(), (600, 450));
+        assert_eq!(tab.area().painted_pixel(599, 449), corner);
+        assert_eq!(tab.area().painted_pixel(700, 100), Some(background));
+        assert_eq!(tab.area().painted_pixel(100, 550), Some(background));
+        wait_until("larger picture", &|| size() == Some((750, 600)));
+        tab.set_area(area(400.0, 300.0)).unwrap();
+        wait_until("smaller picture again", &|| size() == Some((600, 450)));
+        tab.set_visible(false).unwrap();
         tab.with_picture(|picture| {
             let picture = picture.unwrap();
             assert!(picture.complete);

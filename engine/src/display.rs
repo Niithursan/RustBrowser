@@ -111,7 +111,7 @@ pub fn build(tree: &LayoutTree, scale: f32) -> DrawingList {
 }
 
 /// `color` drawn over white, as the canvas sits on a white page.
-fn over_white(color: Color) -> Color {
+pub fn over_white(color: Color) -> Color {
     let alpha = u32::from(color.a);
     let mix = |channel: u8| ((u32::from(channel) * alpha + 255 * (255 - alpha) + 127) / 255) as u8;
     Color {

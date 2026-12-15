@@ -5,14 +5,17 @@
 //! the browser so they cannot be changed beside it. The page program
 //! (`rust-browser-page.exe`) ships beside the browser; the launcher copies it
 //! into a folder only the page processes' AppContainer may run it from.
-use crate::own_tab::{OwnTab, Starter};
+use crate::{
+    own_tab::{OwnTab, Starter},
+    page_area::Listener,
+};
 use page_bridge::{
     host::SharedFonts,
     message::{Content, StyleSheet},
     windows::{Launcher, Lockdown, PAGE_PROGRAM},
 };
 use rust_browser::test_pages;
-use std::{path::PathBuf, rc::Rc, sync::Arc};
+use std::{path::PathBuf, rc::Rc};
 
 /// A test page's file, by its name in `test_pages::NAMES`.
 fn page_html(name: &str) -> Option<&'static [u8]> {
@@ -122,13 +125,12 @@ impl OwnEngine {
     }
 
     /// Opens test page `name` in a new page process, drawn into a page area in
-    /// `parent`. `wake` is called from another thread whenever the page process
-    /// sent something.
+    /// `parent`. `listener` hears of shortcuts, focus and when to pump the tab.
     pub fn open(
         &self,
         name: &str,
         parent: &winit::window::Window,
-        wake: Arc<dyn Fn() + Send + Sync>,
+        listener: Listener,
     ) -> Result<OwnTab, String> {
         use wry::raw_window_handle::{HasWindowHandle, RawWindowHandle};
         let content = content(name).ok_or("There is no such test page.")?;
@@ -138,7 +140,7 @@ impl OwnEngine {
             }
             _ => return Err("The browser window has no Windows handle.".into()),
         };
-        OwnTab::start(Rc::clone(&self.starter), content, Some(parent), wake)
+        OwnTab::start(Rc::clone(&self.starter), content, Some(parent), listener)
     }
 }
 

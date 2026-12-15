@@ -45,20 +45,65 @@ impl Viewport {
     }
 }
 
-/// What a person did in the page area.
+/// What a person did in the page area. Lengths and positions are in CSS pixels.
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub enum Input {
-    /// A wheel turn, in screen pixels.
-    Wheel { x: f32, y: f32 },
+    /// A wheel turn: how far down the page it asks to go.
+    Wheel { y: f32 },
+    /// A key went down. What it types, if anything, comes as [`Input::Text`].
+    Key { key: Key, modifiers: Modifiers },
+    /// Text typed on the keyboard. Nothing on a page takes text yet.
+    Text(String),
+    /// The pointer moved to this point of the page area. Nothing follows it yet.
+    PointerMoved { x: f32, y: f32 },
+    /// The page area gained or lost the keyboard. Nothing shows it yet.
+    Focus(bool),
 }
 
+/// A key, by what it does rather than where it is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Key {
+    /// The character the key gives without modifiers, in lower case.
+    Character(char),
+    Up,
+    Down,
+    Left,
+    Right,
+    PageUp,
+    PageDown,
+    Home,
+    End,
+    Enter,
+    Tab,
+    Escape,
+    Backspace,
+    Insert,
+    Delete,
+}
+
+/// The modifier keys held down with a key.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Modifiers {
+    pub shift: bool,
+    pub control: bool,
+    pub alt: bool,
+}
+
+/// How far an arrow key scrolls, in CSS pixels.
+const LINE: f32 = 40.0;
+/// The share of the page area Page Down scrolls, so some lines stay in sight.
+const SCREEN: f32 = 0.875;
+
 /// Something the page reports to whoever shows it.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub enum Event {
     /// The page's title, from its `<title>`.
     Title(String),
+    /// The page is now scrolled `y` CSS pixels down.
+    Scrolled { y: f32 },
     /// Something the person should be told about the page.
     Notice(Notice),
 }
@@ -134,6 +179,14 @@ pub struct Resources {
     pub style_sheets: Vec<StyleSheetFile>,
 }
 
+/// A page laid out for one viewport.
+#[derive(Debug)]
+struct Drawing {
+    list: display::DrawingList,
+    /// The furthest the page scrolls, in CSS pixels.
+    furthest: f32,
+}
+
 /// One page: its structure, styles and layout, kept apart.
 #[derive(Debug)]
 pub struct Page {
@@ -142,8 +195,11 @@ pub struct Page {
     fonts: Fonts,
     viewport: Option<Viewport>,
     /// Laid out for the current viewport; `None` until needed again.
-    drawing: Option<display::DrawingList>,
+    drawing: Option<Drawing>,
+    /// In CSS pixels, kept apart from the drawing list, which has page positions.
     scroll_y: f32,
+    /// The canvas colour of the last layout, opaque.
+    background: [u8; 3],
     events: VecDeque<Event>,
     /// Stopped for a broken structure: nothing more is drawn.
     stopped: bool,
@@ -182,13 +238,15 @@ impl Page {
             viewport: None,
             drawing: None,
             scroll_y: 0.0,
+            background: [255; 3],
             events,
             stopped,
         }
     }
 
     /// Sets the page area. Returns false, changing nothing, for a size or scale
-    /// the engine does not draw.
+    /// the engine does not draw. A new one lays the whole page out again; the
+    /// scroll position stays as far as the page still reaches.
     pub fn set_viewport(&mut self, viewport: Viewport) -> bool {
         if !viewport.usable() {
             return false;
@@ -200,10 +258,86 @@ impl Page {
         true
     }
 
-    /// Handles input and returns what it caused. Nothing yet.
+    /// Handles input and returns what it caused: after [`Event::Scrolled`] the
+    /// page has to be drawn again.
     pub fn input(&mut self, input: Input) -> Vec<Event> {
-        let _ = input;
-        Vec::new()
+        let (Some(viewport), false) = (self.viewport, self.stopped) else {
+            return Vec::new();
+        };
+        // First, as a new layout can move the scroll position.
+        self.lay_out();
+        let screen = viewport.height as f32 / viewport.scale * SCREEN;
+        let y = self.scroll_y;
+        let to = match input {
+            Input::Wheel { y: by } => y + by,
+            Input::Key { key, modifiers } => {
+                let Modifiers {
+                    shift,
+                    control,
+                    alt,
+                } = modifiers;
+                match (key, shift, control, alt) {
+                    (Key::Up, false, false, false) => y - LINE,
+                    (Key::Down, false, false, false) => y + LINE,
+                    (Key::PageUp, false, false, false) => y - screen,
+                    (Key::PageDown, false, false, false) => y + screen,
+                    (Key::Character(' '), true, false, false) => y - screen,
+                    (Key::Character(' '), false, false, false) => y + screen,
+                    (Key::Home, false, _, false) => 0.0,
+                    (Key::End, false, _, false) => f32::INFINITY,
+                    _ => return Vec::new(),
+                }
+            }
+            Input::Text(_) | Input::PointerMoved { .. } | Input::Focus(_) => return Vec::new(),
+        };
+        if self.scroll_to(to) {
+            // A position the layout reported is out of date now.
+            self.events.retain(|e| !matches!(e, Event::Scrolled { .. }));
+            vec![Event::Scrolled { y: self.scroll_y }]
+        } else {
+            Vec::new()
+        }
+    }
+
+    /// Scrolls to `y`, or as near as the page reaches; false if that is where
+    /// it already was. Needs a layout.
+    fn scroll_to(&mut self, y: f32) -> bool {
+        let furthest = self.drawing.as_ref().map_or(0.0, |d| d.furthest);
+        if y.is_nan() {
+            return false;
+        }
+        let y = y.clamp(0.0, furthest);
+        std::mem::replace(&mut self.scroll_y, y) != y
+    }
+
+    /// Lays the page out for the current viewport, unless that is done already.
+    fn lay_out(&mut self) {
+        let (Some(viewport), None) = (self.viewport, &self.drawing) else {
+            return;
+        };
+        let area = layout::Area {
+            width: viewport.width as f32 / viewport.scale,
+            height: viewport.height as f32 / viewport.scale,
+            scale: viewport.scale,
+        };
+        let tree = layout::layout(&self.document, &self.styles, &self.fonts, area);
+        let list = display::build(&tree, viewport.scale);
+        let canvas = display::over_white(tree.canvas);
+        self.background = [canvas.r, canvas.g, canvas.b];
+        self.drawing = Some(Drawing {
+            list,
+            furthest: (tree.height - area.height).max(0.0),
+        });
+        // A page that got shorter may no longer reach the scroll position.
+        if self.scroll_to(self.scroll_y) {
+            self.events.push_back(Event::Scrolled { y: self.scroll_y });
+        }
+    }
+
+    /// The colour behind the page, for what a picture does not cover: white
+    /// until the page is first laid out.
+    pub fn background(&self) -> [u8; 3] {
+        self.background
     }
 
     /// What is at a point of the page area. Nothing yet.
@@ -222,16 +356,11 @@ impl Page {
         if (picture.width, picture.height) != (viewport.width, viewport.height) {
             return None;
         }
-        let drawing = self.drawing.get_or_insert_with(|| {
-            let area = layout::Area {
-                width: viewport.width as f32 / viewport.scale,
-                height: viewport.height as f32 / viewport.scale,
-                scale: viewport.scale,
-            };
-            let tree = layout::layout(&self.document, &self.styles, &self.fonts, area);
-            display::build(&tree, viewport.scale)
-        });
-        Some(raster::draw(drawing, &self.fonts, self.scroll_y, picture))
+        self.lay_out();
+        let drawing = self.drawing.as_ref()?;
+        // Whole screen pixels, so that boxes and letters move together.
+        let scroll = (self.scroll_y * viewport.scale).round();
+        Some(raster::draw(&drawing.list, &self.fonts, scroll, picture))
     }
 
     /// What the page had that the engine ignored, for developers: unsupported
@@ -336,7 +465,6 @@ mod tests {
         let mut picture = Picture::new(8, 8).unwrap();
         assert_eq!(page.draw(&mut picture), Some(Drawn::Complete));
         assert!(picture.pixels().iter().all(|&b| b == 255));
-        assert!(page.input(Input::Wheel { x: 0.0, y: 10.0 }).is_empty());
         assert_eq!(page.lookup(1.0, 1.0), None);
     }
 
