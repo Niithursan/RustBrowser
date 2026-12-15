@@ -34,6 +34,9 @@ pub const MAX_ADDRESS: usize = 8192;
 pub const MAX_STYLE_SHEETS: usize = 256;
 /// The longest title a page process sends, in bytes. It shortens longer ones.
 pub const MAX_TITLE: usize = 2048;
+/// The longest text one "text typed" message carries, in bytes. The browser
+/// shortens longer text.
+pub const MAX_TEXT: usize = 4096;
 
 /// What kind a message is. The number is what is sent.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -44,26 +47,40 @@ pub enum Kind {
     BufferBack = 4,
     Close = 5,
     Ping = 6,
+    Key = 7,
+    Text = 8,
+    PointerMoved = 9,
+    Wheel = 10,
+    Focus = 11,
     Started = 101,
     Picture = 102,
     Title = 103,
     Notice = 104,
     StillHere = 105,
+    Scrolled = 106,
+    MotionHandled = 107,
 }
 
 impl Kind {
-    const ALL: [Kind; 11] = [
+    const ALL: [Kind; 18] = [
         Kind::Fonts,
         Kind::Content,
         Kind::Size,
         Kind::BufferBack,
         Kind::Close,
         Kind::Ping,
+        Kind::Key,
+        Kind::Text,
+        Kind::PointerMoved,
+        Kind::Wheel,
+        Kind::Focus,
         Kind::Started,
         Kind::Picture,
         Kind::Title,
         Kind::Notice,
         Kind::StillHere,
+        Kind::Scrolled,
+        Kind::MotionHandled,
     ];
 
     fn from_number(number: u16) -> Option<Kind> {
@@ -83,11 +100,18 @@ impl Kind {
             Kind::BufferBack => 4,
             Kind::Close => 0,
             Kind::Ping => 4,
+            Kind::Key => 6,
+            Kind::Text => 4 + MAX_TEXT,
+            Kind::PointerMoved => 8,
+            Kind::Wheel => 4,
+            Kind::Focus => 1,
             Kind::Started => 4,
-            Kind::Picture => 5,
+            Kind::Picture => 8,
             Kind::Title => 4 + MAX_TITLE,
             Kind::Notice => 1,
             Kind::StillHere => 4,
+            Kind::Scrolled => 4,
+            Kind::MotionHandled => 0,
         }
     }
 }
@@ -155,7 +179,76 @@ pub struct Size {
     pub buffer: u64,
 }
 
-/// From the browser to a page process.
+/// A key, by what it does rather than where it is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Key {
+    /// The character the key gives without modifiers, in lower case.
+    Character(char),
+    Up,
+    Down,
+    Left,
+    Right,
+    PageUp,
+    PageDown,
+    Home,
+    End,
+    Enter,
+    Tab,
+    Escape,
+    Backspace,
+    Insert,
+    Delete,
+}
+
+impl Key {
+    /// The named keys; each is sent as its place here, counted from 1. 0 is a
+    /// character, which follows it.
+    const NAMED: [Key; 14] = [
+        Key::Up,
+        Key::Down,
+        Key::Left,
+        Key::Right,
+        Key::PageUp,
+        Key::PageDown,
+        Key::Home,
+        Key::End,
+        Key::Enter,
+        Key::Tab,
+        Key::Escape,
+        Key::Backspace,
+        Key::Insert,
+        Key::Delete,
+    ];
+
+    fn numbers(self) -> (u8, u32) {
+        match self {
+            Key::Character(character) => (0, character.into()),
+            named => {
+                let place = Key::NAMED.iter().position(|&key| key == named);
+                (place.map_or(0, |at| at as u8 + 1), 0)
+            }
+        }
+    }
+
+    fn from_numbers(name: u8, character: u32) -> Option<Key> {
+        match (name, character) {
+            (0, character) => char::from_u32(character).map(Key::Character),
+            (name, 0) => Key::NAMED.get(usize::from(name) - 1).copied(),
+            _ => None,
+        }
+    }
+}
+
+/// The modifier keys held down with a key.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Modifiers {
+    pub shift: bool,
+    pub control: bool,
+    pub alt: bool,
+}
+
+/// From the browser to a page process. Positions and distances in the page
+/// area are in CSS pixels.
 #[derive(Clone, Debug, PartialEq)]
 pub enum ToPage {
     /// The page process's handle to read-only memory holding the three fonts,
@@ -178,6 +271,28 @@ pub enum ToPage {
     Ping {
         number: u32,
     },
+    /// A key went down that is not one of the browser's shortcuts.
+    Key {
+        key: Key,
+        modifiers: Modifiers,
+    },
+    /// Text typed; a separate message, as one key may type nothing or several
+    /// characters and an input method types without keys.
+    Text(String),
+    /// The pointer moved in the page area. The browser merges moves and wheel
+    /// turns until the last ones were answered with [`ToBrowser::MotionHandled`].
+    PointerMoved {
+        x: f32,
+        y: f32,
+    },
+    /// Wheel turns, as how far down the page they ask to go.
+    Wheel {
+        y: f32,
+    },
+    /// The page area gained or lost the keyboard.
+    Focus {
+        gained: bool,
+    },
     Close,
 }
 
@@ -189,7 +304,7 @@ pub enum Notice {
 }
 
 /// From a page process to the browser.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum ToBrowser {
     /// The first message. `refused` is the Windows error the page process got
     /// opening the file it must not open, or 0 if it opened it.
@@ -200,6 +315,9 @@ pub enum ToBrowser {
     Picture {
         size: u32,
         complete: bool,
+        /// The page's background (red, green, blue), shown around the picture
+        /// while the page area is larger than it.
+        background: [u8; 3],
     },
     Title(String),
     Notice(Notice),
@@ -207,6 +325,12 @@ pub enum ToBrowser {
     StillHere {
         number: u32,
     },
+    /// The page is now scrolled this many CSS pixels down.
+    Scrolled {
+        y: f32,
+    },
+    /// The answer to one [`ToPage::PointerMoved`] or [`ToPage::Wheel`].
+    MotionHandled,
 }
 
 /// Writes messages from one side, numbering them.
@@ -221,7 +345,8 @@ impl Writer {
         Writer { process, next: 1 }
     }
 
-    /// The bytes of the next message to the page process.
+    /// The bytes of the next message to the page process. Text past
+    /// [`MAX_TEXT`] is shortened at a character boundary.
     pub fn to_page(&mut self, message: &ToPage) -> Vec<u8> {
         let mut out = Vec::new();
         let kind = match message {
@@ -263,6 +388,34 @@ impl Writer {
                 out.extend(number.to_le_bytes());
                 Kind::Ping
             }
+            ToPage::Key { key, modifiers } => {
+                let (name, character) = key.numbers();
+                out.push(name);
+                out.extend(character.to_le_bytes());
+                out.push(
+                    u8::from(modifiers.shift)
+                        | u8::from(modifiers.control) << 1
+                        | u8::from(modifiers.alt) << 2,
+                );
+                Kind::Key
+            }
+            ToPage::Text(text) => {
+                put_text(&mut out, shortened(text, MAX_TEXT));
+                Kind::Text
+            }
+            ToPage::PointerMoved { x, y } => {
+                out.extend(x.to_le_bytes());
+                out.extend(y.to_le_bytes());
+                Kind::PointerMoved
+            }
+            ToPage::Wheel { y } => {
+                out.extend(y.to_le_bytes());
+                Kind::Wheel
+            }
+            ToPage::Focus { gained } => {
+                out.push(u8::from(*gained));
+                Kind::Focus
+            }
             ToPage::Close => Kind::Close,
         };
         self.frame(kind, out)
@@ -277,17 +430,18 @@ impl Writer {
                 out.extend(refused.to_le_bytes());
                 Kind::Started
             }
-            ToBrowser::Picture { size, complete } => {
+            ToBrowser::Picture {
+                size,
+                complete,
+                background,
+            } => {
                 out.extend(size.to_le_bytes());
                 out.push(u8::from(*complete));
+                out.extend(background);
                 Kind::Picture
             }
             ToBrowser::Title(title) => {
-                let mut end = title.len().min(MAX_TITLE);
-                while !title.is_char_boundary(end) {
-                    end -= 1;
-                }
-                put_text(&mut out, &title[..end]);
+                put_text(&mut out, shortened(title, MAX_TITLE));
                 Kind::Title
             }
             ToBrowser::Notice(notice) => {
@@ -298,6 +452,11 @@ impl Writer {
                 out.extend(number.to_le_bytes());
                 Kind::StillHere
             }
+            ToBrowser::Scrolled { y } => {
+                out.extend(y.to_le_bytes());
+                Kind::Scrolled
+            }
+            ToBrowser::MotionHandled => Kind::MotionHandled,
         };
         self.frame(kind, out)
     }
@@ -425,6 +584,15 @@ fn put_bytes(out: &mut Vec<u8>, bytes: &[u8]) {
     out.extend(bytes);
 }
 
+/// The start of `text` that fits in `limit` bytes, whole characters only.
+fn shortened(text: &str, limit: usize) -> &str {
+    let mut end = text.len().min(limit);
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    &text[..end]
+}
+
 fn put_text(out: &mut Vec<u8>, text: &str) {
     put_bytes(out, text.as_bytes());
 }
@@ -451,6 +619,20 @@ impl<'a> Fields<'a> {
     fn word(&mut self) -> Result<u32, Refused> {
         let b = self.take(4)?;
         Ok(u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+    }
+
+    fn flag(&mut self) -> Result<bool, Refused> {
+        match self.byte()? {
+            0 => Ok(false),
+            1 => Ok(true),
+            _ => Err(Refused::BadValue),
+        }
+    }
+
+    /// A position or distance: never infinite or not a number.
+    fn length(&mut self) -> Result<f32, Refused> {
+        let value = f32::from_bits(self.word()?);
+        value.is_finite().then_some(value).ok_or(Refused::BadValue)
     }
 
     fn long(&mut self) -> Result<u64, Refused> {
@@ -523,6 +705,32 @@ fn read_to_page(kind: Kind, contents: &[u8]) -> Result<ToPage, Refused> {
         Kind::Ping => ToPage::Ping {
             number: fields.word()?,
         },
+        Kind::Key => {
+            let key = Key::from_numbers(fields.byte()?, fields.word()?).ok_or(Refused::BadValue)?;
+            let held = fields.byte()?;
+            if held > 0b111 {
+                return Err(Refused::BadValue);
+            }
+            ToPage::Key {
+                key,
+                modifiers: Modifiers {
+                    shift: held & 1 != 0,
+                    control: held & 2 != 0,
+                    alt: held & 4 != 0,
+                },
+            }
+        }
+        Kind::Text => ToPage::Text(fields.text(MAX_TEXT)?),
+        Kind::PointerMoved => ToPage::PointerMoved {
+            x: fields.length()?,
+            y: fields.length()?,
+        },
+        Kind::Wheel => ToPage::Wheel {
+            y: fields.length()?,
+        },
+        Kind::Focus => ToPage::Focus {
+            gained: fields.flag()?,
+        },
         Kind::Close => ToPage::Close,
         _ => return Err(Refused::WrongDirection),
     };
@@ -538,11 +746,8 @@ fn read_to_browser(kind: Kind, contents: &[u8]) -> Result<ToBrowser, Refused> {
         },
         Kind::Picture => ToBrowser::Picture {
             size: fields.word()?,
-            complete: match fields.byte()? {
-                0 => false,
-                1 => true,
-                _ => return Err(Refused::BadValue),
-            },
+            complete: fields.flag()?,
+            background: [fields.byte()?, fields.byte()?, fields.byte()?],
         },
         Kind::Title => ToBrowser::Title(fields.text(MAX_TITLE)?),
         Kind::Notice => ToBrowser::Notice(match fields.byte()? {
@@ -553,6 +758,14 @@ fn read_to_browser(kind: Kind, contents: &[u8]) -> Result<ToBrowser, Refused> {
         Kind::StillHere => ToBrowser::StillHere {
             number: fields.word()?,
         },
+        Kind::Scrolled => {
+            let y = fields.length()?;
+            if y < 0.0 {
+                return Err(Refused::BadValue);
+            }
+            ToBrowser::Scrolled { y }
+        }
+        Kind::MotionHandled => ToBrowser::MotionHandled,
         _ => return Err(Refused::WrongDirection),
     };
     fields.end()?;
@@ -574,6 +787,17 @@ mod tests {
         }
     }
 
+    fn key(key: Key, control: bool) -> ToPage {
+        ToPage::Key {
+            key,
+            modifiers: Modifiers {
+                shift: true,
+                control,
+                alt: false,
+            },
+        }
+    }
+
     fn every_message_to_the_page() -> Vec<ToPage> {
         vec![
             ToPage::Fonts {
@@ -592,6 +816,13 @@ mod tests {
             }),
             ToPage::BufferBack { size: 7 },
             ToPage::Ping { number: 12 },
+            key(Key::Character('é'), false),
+            key(Key::PageDown, true),
+            ToPage::Text("ñ 漢字 🦀".into()),
+            ToPage::PointerMoved { x: 12.5, y: 0.0 },
+            ToPage::Wheel { y: -100.0 },
+            ToPage::Focus { gained: true },
+            ToPage::Focus { gained: false },
             ToPage::Close,
         ]
     }
@@ -602,15 +833,19 @@ mod tests {
             ToBrowser::Picture {
                 size: 3,
                 complete: true,
+                background: [1, 2, 3],
             },
             ToBrowser::Picture {
                 size: 4,
                 complete: false,
+                background: [255; 3],
             },
             ToBrowser::Title("Début ünïcode".into()),
             ToBrowser::Notice(Notice::TooLarge),
             ToBrowser::Notice(Notice::BrokenStructure),
             ToBrowser::StillHere { number: 12 },
+            ToBrowser::Scrolled { y: 1234.5 },
+            ToBrowser::MotionHandled,
         ]
     }
 
@@ -713,10 +948,11 @@ mod tests {
         let picture = ToBrowser::Picture {
             size: 1,
             complete: true,
+            background: [0; 3],
         };
         assert_eq!(
             refused(read_changed(&picture, |b| {
-                set_word(b, 16, 4);
+                set_word(b, 16, 7);
                 b.pop();
             })),
             Refused::Malformed
@@ -728,9 +964,10 @@ mod tests {
         let picture = ToBrowser::Picture {
             size: 1,
             complete: true,
+            background: [0; 3],
         };
         assert_eq!(
-            refused(read_changed(&picture, |b| *b.last_mut().unwrap() = 2)),
+            refused(read_changed(&picture, |b| b[HEADER + 4] = 2)),
             Refused::BadValue
         );
         let notice = ToBrowser::Notice(Notice::TooLarge);
@@ -754,6 +991,81 @@ mod tests {
         assert_eq!(
             refused(read_changed(&title, |b| *b.last_mut().unwrap() = 0xFF)),
             Refused::BadText
+        );
+    }
+
+    /// One message to the page process, changed by `change`, read by a fresh reader.
+    fn read_input(message: &ToPage, change: impl FnOnce(&mut Vec<u8>)) -> Result<ToPage, Refused> {
+        let mut bytes = Writer::new(9).to_page(message);
+        change(&mut bytes);
+        match Reader::new(9).from_browser(&mut bytes.as_slice()) {
+            Ok(message) => Ok(message),
+            Err(ReadError::Refused(refused)) => Err(refused),
+            Err(error) => panic!("{error:?}"),
+        }
+    }
+
+    #[test]
+    fn a_key_must_be_one_that_exists_with_modifiers_that_exist() {
+        for named in Key::NAMED {
+            assert_eq!(read_input(&key(named, true), |_| {}), Ok(key(named, true)));
+        }
+        let down = key(Key::Down, false);
+        let letter = key(Key::Character('a'), false);
+        for (message, at, value) in [
+            // A name past the last, and a named key that also has a character.
+            (&down, HEADER, 15),
+            (&down, HEADER + 1, b'a'),
+            // Not a character: past the last one.
+            (&letter, HEADER + 4, 1),
+            // A fourth modifier.
+            (&letter, HEADER + 5, 8),
+        ] {
+            assert_eq!(
+                read_input(message, |b| b[at] = value),
+                Err(Refused::BadValue),
+                "{message:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn typed_text_is_utf8_and_length_limited() {
+        let text = ToPage::Text("tea".into());
+        assert_eq!(
+            read_input(&text, |b| *b.last_mut().unwrap() = 0xFF),
+            Err(Refused::BadText)
+        );
+        assert_eq!(
+            read_input(&text, |b| set_word(b, 16, 5 + MAX_TEXT as u32)),
+            Err(Refused::TooLong)
+        );
+        let Ok(ToPage::Text(read)) = read_input(&ToPage::Text("é".repeat(MAX_TEXT)), |_| {})
+        else {
+            panic!("long text was refused")
+        };
+        assert_eq!(read, "é".repeat(MAX_TEXT / 2));
+    }
+
+    #[test]
+    fn positions_are_numbers_and_flags_are_flags() {
+        for value in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            for message in [
+                ToPage::Wheel { y: value },
+                ToPage::PointerMoved { x: value, y: 0.0 },
+                ToPage::PointerMoved { x: 0.0, y: value },
+            ] {
+                assert_eq!(read_input(&message, |_| {}), Err(Refused::BadValue));
+            }
+            let scrolled = ToBrowser::Scrolled { y: value };
+            assert_eq!(refused(read_changed(&scrolled, |_| {})), Refused::BadValue);
+        }
+        let above = ToBrowser::Scrolled { y: -1.0 };
+        assert_eq!(refused(read_changed(&above, |_| {})), Refused::BadValue);
+        let focus = ToPage::Focus { gained: true };
+        assert_eq!(
+            read_input(&focus, |b| b[HEADER] = 2),
+            Err(Refused::BadValue)
         );
     }
 

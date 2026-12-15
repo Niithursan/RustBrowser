@@ -7,9 +7,11 @@
 //! through [`Memory`], so the loop is tested on every system.
 
 use own_engine::{
-    Event, Fonts, Notice as EngineNotice, Page, Picture, Resources, StyleSheetFile, Viewport,
+    Event, Fonts, Input, Notice as EngineNotice, Page, Picture, Resources, StyleSheetFile, Viewport,
 };
-use page_bridge::message::{self, Notice, ReadError, Reader, Size, ToBrowser, ToPage, Writer};
+use page_bridge::message::{
+    self, Key, Modifiers, Notice, ReadError, Reader, Size, ToBrowser, ToPage, Writer,
+};
 use std::io::{Read, Write};
 
 /// The memory the browser gives the page process, by the handle numbers it sends.
@@ -292,9 +294,41 @@ impl<W: Write, M: Memory> Loop<'_, W, M> {
                     return Err(Exit::Broken);
                 }
             }
+            ToPage::Key { key, modifiers } => self.input(Input::Key {
+                key: engine_key(key),
+                modifiers: engine_modifiers(modifiers),
+            })?,
+            ToPage::Text(text) => self.input(Input::Text(text))?,
+            ToPage::Focus { gained } => self.input(Input::Focus(gained))?,
+            ToPage::PointerMoved { x, y } => {
+                self.input(Input::PointerMoved { x, y })?;
+                self.motion_handled()?;
+            }
+            ToPage::Wheel { y } => {
+                self.input(Input::Wheel { y })?;
+                self.motion_handled()?;
+            }
             ToPage::Close => return Ok(false),
         }
         Ok(true)
+    }
+
+    /// Gives input to the page, if there is one, and reports what it caused.
+    fn input(&mut self, input: Input) -> Result<(), Exit> {
+        let events = self.page.as_mut().map(|page| page.input(input));
+        for event in events.unwrap_or_default() {
+            self.report(event)?;
+        }
+        Ok(())
+    }
+
+    /// Lets the browser send the moves and wheel turns it merged meanwhile.
+    fn motion_handled(&mut self) -> Result<(), Exit> {
+        if self.send(&ToBrowser::MotionHandled) {
+            Ok(())
+        } else {
+            Err(Exit::Broken)
+        }
     }
 
     /// Draws a picture into the shared memory and lends it to the browser.
@@ -312,7 +346,12 @@ impl<W: Write, M: Memory> Loop<'_, W, M> {
         let picture = ToBrowser::Picture {
             size: area.size.number,
             complete: drawn == own_engine::Drawn::Complete,
+            background: page.background(),
         };
+        // Laying the page out again can move the scroll position; this picture
+        // already shows it there.
+        self.report_events()?;
+        self.dirty = false;
         #[cfg(feature = "misbehave")]
         if let Some(how) = self.misbehave.take() {
             return self.misbehave(how, picture);
@@ -331,12 +370,18 @@ impl<W: Write, M: Memory> Loop<'_, W, M> {
             Misbehaviour::Crash => return Err(Exit::Crash),
             Misbehaviour::BadMessage => self.writer.title_not_utf8(),
             Misbehaviour::PictureNotFit => {
-                let ToBrowser::Picture { size, complete } = picture else {
+                let ToBrowser::Picture {
+                    size,
+                    complete,
+                    background,
+                } = picture
+                else {
                     return Ok(());
                 };
                 self.writer.to_browser(&ToBrowser::Picture {
                     size: size.wrapping_add(1),
                     complete,
+                    background,
                 })
             }
             Misbehaviour::OutOfOrder => {
@@ -358,20 +403,59 @@ impl<W: Write, M: Memory> Loop<'_, W, M> {
     /// Sends what the engine reported, as messages.
     fn report_events(&mut self) -> Result<(), Exit> {
         while let Some(event) = self.page.as_mut().and_then(Page::next_event) {
-            let message = match event {
-                Event::Title(title) => ToBrowser::Title(title),
-                Event::Notice(EngineNotice::TooLarge) => ToBrowser::Notice(Notice::TooLarge),
-                Event::Notice(EngineNotice::BrokenStructure) => {
-                    ToBrowser::Notice(Notice::BrokenStructure)
-                }
-                // Events added to the engine later have no message yet.
-                _ => continue,
-            };
-            if !self.send(&message) {
-                return Err(Exit::Broken);
-            }
+            self.report(event)?;
         }
         Ok(())
+    }
+
+    fn report(&mut self, event: Event) -> Result<(), Exit> {
+        let message = match event {
+            Event::Title(title) => ToBrowser::Title(title),
+            Event::Scrolled { y } => {
+                self.dirty = true;
+                ToBrowser::Scrolled { y }
+            }
+            Event::Notice(EngineNotice::TooLarge) => ToBrowser::Notice(Notice::TooLarge),
+            Event::Notice(EngineNotice::BrokenStructure) => {
+                ToBrowser::Notice(Notice::BrokenStructure)
+            }
+            // Events added to the engine later have no message yet.
+            _ => return Ok(()),
+        };
+        if self.send(&message) {
+            Ok(())
+        } else {
+            Err(Exit::Broken)
+        }
+    }
+}
+
+fn engine_key(key: Key) -> own_engine::Key {
+    use own_engine::Key as Engine;
+    match key {
+        Key::Character(character) => Engine::Character(character),
+        Key::Up => Engine::Up,
+        Key::Down => Engine::Down,
+        Key::Left => Engine::Left,
+        Key::Right => Engine::Right,
+        Key::PageUp => Engine::PageUp,
+        Key::PageDown => Engine::PageDown,
+        Key::Home => Engine::Home,
+        Key::End => Engine::End,
+        Key::Enter => Engine::Enter,
+        Key::Tab => Engine::Tab,
+        Key::Escape => Engine::Escape,
+        Key::Backspace => Engine::Backspace,
+        Key::Insert => Engine::Insert,
+        Key::Delete => Engine::Delete,
+    }
+}
+
+fn engine_modifiers(held: Modifiers) -> own_engine::Modifiers {
+    own_engine::Modifiers {
+        shift: held.shift,
+        control: held.control,
+        alt: held.alt,
     }
 }
 
@@ -545,7 +629,8 @@ mod tests {
                 ToBrowser::Title("Test page".into()),
                 ToBrowser::Picture {
                     size: 1,
-                    complete: true
+                    complete: true,
+                    background: [255; 3],
                 },
             ]
         );
@@ -577,15 +662,120 @@ mod tests {
             [
                 &ToBrowser::Picture {
                     size: 1,
-                    complete: true
+                    complete: true,
+                    background: [255; 3],
                 },
                 &ToBrowser::Picture {
                     size: 2,
-                    complete: true
+                    complete: true,
+                    background: [255; 3],
                 },
             ]
         );
         assert_eq!(*memory.pictures[&8].lock().unwrap(), engine_picture(50, 30));
+    }
+
+    const TALL: &[u8] =
+        b"<!DOCTYPE html><style>html { background: #102030 } body { margin: 0 } div { height: 1000px }</style><div></div>";
+
+    fn tall() -> ToPage {
+        ToPage::Content(Content {
+            html: TALL.to_vec(),
+            ..content()
+        })
+    }
+
+    fn key(key: Key) -> ToPage {
+        ToPage::Key {
+            key,
+            modifiers: Modifiers::default(),
+        }
+    }
+
+    #[test]
+    fn scrolling_reports_the_position_and_draws_once_for_everything_handled_meanwhile() {
+        let picture = || ToBrowser::Picture {
+            size: 1,
+            complete: true,
+            background: [0x10, 0x20, 0x30],
+        };
+        let mut memory = memory_with(&[(7, 40 * 100 * 4)]);
+        let (exit, sent) = run(
+            &mut memory,
+            &[
+                fonts_message(),
+                size(1, 40, 100, 7),
+                tall(),
+                // The browser still has the first picture.
+                ToPage::Wheel { y: 120.0 },
+                key(Key::Down),
+                ToPage::BufferBack { size: 1 },
+                key(Key::End),
+                ToPage::BufferBack { size: 1 },
+                // Nothing further down, so nothing to draw.
+                key(Key::End),
+                ToPage::Wheel { y: 120.0 },
+            ],
+        );
+        assert_eq!(exit, Exit::Closed);
+        assert_eq!(
+            sent[1..],
+            [
+                picture(),
+                ToBrowser::Scrolled { y: 120.0 },
+                ToBrowser::MotionHandled,
+                ToBrowser::Scrolled { y: 160.0 },
+                picture(),
+                ToBrowser::Scrolled { y: 900.0 },
+                picture(),
+                ToBrowser::MotionHandled,
+            ]
+        );
+    }
+
+    #[test]
+    fn a_larger_area_that_moves_the_scroll_position_reports_it() {
+        let mut memory = memory_with(&[(7, 40 * 100 * 4), (8, 40 * 400 * 4)]);
+        let (_, sent) = run(
+            &mut memory,
+            &[
+                fonts_message(),
+                size(1, 40, 100, 7),
+                tall(),
+                key(Key::End),
+                size(2, 40, 400, 8),
+                ToPage::BufferBack { size: 2 },
+            ],
+        );
+        assert!(sent.contains(&ToBrowser::Scrolled { y: 900.0 }));
+        assert!(sent.contains(&ToBrowser::Scrolled { y: 600.0 }));
+        // One picture already shows it.
+        let drawn = |m: &&ToBrowser| matches!(m, ToBrowser::Picture { size: 2, .. });
+        assert_eq!(sent.iter().filter(drawn).count(), 1);
+    }
+
+    #[test]
+    fn input_a_page_does_nothing_with_is_taken_quietly() {
+        let mut memory = memory_with(&[(7, 40 * 100 * 4)]);
+        let (exit, sent) = run(
+            &mut memory,
+            &[
+                // Before there is a page, too.
+                ToPage::PointerMoved { x: 1.0, y: 1.0 },
+                fonts_message(),
+                tall(),
+                ToPage::Focus { gained: true },
+                key(Key::Character('a')),
+                ToPage::Text("a".into()),
+                ToPage::PointerMoved { x: 1.0, y: 1.0 },
+                ToPage::Focus { gained: false },
+            ],
+        );
+        assert_eq!(exit, Exit::Closed);
+        assert_eq!(
+            sent[1..],
+            [ToBrowser::MotionHandled, ToBrowser::MotionHandled]
+        );
     }
 
     #[test]
@@ -663,7 +853,8 @@ mod tests {
                             title(),
                             ToBrowser::Picture {
                                 size: 2,
-                                complete: true
+                                complete: true,
+                                background: [255; 3],
                             }
                         ]
                     );
@@ -694,7 +885,8 @@ mod tests {
                             title(),
                             ToBrowser::Picture {
                                 size: 1,
-                                complete: true
+                                complete: true,
+                                background: [255; 3],
                             }
                         ]
                     );

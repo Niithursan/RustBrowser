@@ -86,6 +86,9 @@ pub struct LayoutTree {
     /// The canvas behind everything: the root element's background, or the
     /// body's when the root has none. Transparent when neither has one.
     pub canvas: Color,
+    /// How far down the page its contents reach, the margins at its end and
+    /// anything sticking out of its box included.
+    pub height: f32,
 }
 
 /// The size of the area the page is laid out in, and how many screen pixels
@@ -242,6 +245,7 @@ pub fn layout(document: &Document, styles: &Styles, fonts: &Fonts, area: Area) -
             lines: Vec::new(),
         }],
         canvas,
+        height: 0.0,
     };
     let mut frames = vec![Frame {
         box_index: 0,
@@ -340,8 +344,21 @@ pub fn layout(document: &Document, styles: &Styles, fonts: &Fonts, area: Area) -
     while !layout.frames.is_empty() {
         layout.close_block();
     }
+    tree.height = reach(&tree);
     relative(&mut tree);
     tree
+}
+
+/// The lowest edge of any box or line, while positions are still on the page.
+fn reach(tree: &LayoutTree) -> f32 {
+    tree.boxes
+        .iter()
+        .flat_map(|block| {
+            let lines = block.lines.iter().map(|line| line.y + line.height);
+            lines.chain([block.y + block.height])
+        })
+        .filter(|bottom| bottom.is_finite())
+        .fold(0.0, f32::max)
 }
 
 /// Makes every position relative to the parent box. A child always comes

@@ -7707,6 +7707,238 @@ fn native_own_engine_hang_prompt_wait_and_close() {
     let _ = std::fs::remove_dir_all(root);
 }
 
+use windows::Win32::{
+    Foundation::{LPARAM, RECT, WPARAM},
+    UI::{
+        Input::KeyboardAndMouse::SetFocus,
+        WindowsAndMessaging::{
+            CreateWindowExW, DestroyWindow, GetClientRect, GetParent, SendMessageW,
+            WINDOW_EX_STYLE, WM_KEYDOWN, WM_LBUTTONDOWN, WM_MOUSEWHEEL, WS_POPUP, WS_VISIBLE,
+        },
+    },
+};
+
+/// The selected own-engine tab, once its picture fills the page area: the
+/// tab, how far the page is scrolled and a number for each row of the picture.
+fn own_page_rows(s: &Session) -> Option<(&crate::own_tab::OwnTab, f32, Vec<usize>)> {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let tab = s.tabs.active()?;
+    let own = tab.content.engine.own()?;
+    let area = own.area();
+    let mut client = RECT::default();
+    // SAFETY: reads the size of this thread's own window.
+    unsafe { GetClientRect(area.hwnd(), &mut client) }.ok()?;
+    if tab.content.state.loading || area.shown_size() != (client.right as u32, client.bottom as u32)
+    {
+        return None;
+    }
+    let rows = own.with_picture(|picture| {
+        let picture = picture?;
+        let rows = picture.pixels.chunks(picture.width as usize * 4);
+        Some(
+            rows.map(|row| {
+                let mut hasher = DefaultHasher::new();
+                row.hash(&mut hasher);
+                hasher.finish() as usize
+            })
+            .collect(),
+        )
+    })?;
+    Some((own, own.scroll(), rows))
+}
+
+/// Whether `lower` shows the same page as `upper`, scrolled `by` CSS pixels
+/// further down.
+fn rows_moved(upper: &[usize], lower: &[usize], by: f32, scale: f64) -> bool {
+    let shift = (f64::from(by) * scale).round() as usize;
+    shift > 0 && shift < upper.len() && upper[shift..] == lower[..lower.len() - shift]
+}
+
+/// Seam 3 of scrolling and resizing: the selected tab's page area has the
+/// keyboard; a wheel turn and a key sent to it scroll the page; a shortcut goes
+/// to the browser instead; a press on the page, and coming back from another
+/// window, give it the keyboard again; a new window size gets a new picture at
+/// the same scroll position.
+fn own_engine_scroll_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
+    let send = |own: &crate::own_tab::OwnTab, message: u32, wparam: usize| {
+        // SAFETY: sends a message to this thread's own window.
+        unsafe {
+            SendMessageW(
+                own.area().hwnd(),
+                message,
+                Some(WPARAM(wparam)),
+                Some(LPARAM(0)),
+            );
+        }
+    };
+    match p.phase {
+        0 => {
+            p.command(el, 0, Command::SetOwnEngine(true))?;
+            let s = p.s()?;
+            s.open_test_page("boxes").map_err(|e| e.to_string())?;
+            s.activate().map_err(|e| e.to_string())?;
+            p.next();
+        }
+        1 => {
+            let s = p.s()?;
+            if let Some((own, scroll, rows)) = own_page_rows(s) {
+                if scroll != 0.0 || !own.area().is_focused() {
+                    return Err(format!(
+                        "Opened at {scroll}, focused: {}",
+                        own.area().is_focused()
+                    ));
+                }
+                // One notch towards the person.
+                send(own, WM_MOUSEWHEEL, (-120i16 as u16 as usize) << 16);
+                p.marks = rows;
+                p.next();
+            }
+        }
+        2 => {
+            let top = p.marks.clone();
+            let s = p.s()?;
+            let scale = s.window.scale_factor();
+            if let Some((own, scroll, rows)) = own_page_rows(s)
+                && rows_moved(&top, &rows, scroll, scale)
+            {
+                send(own, WM_KEYDOWN, 0x28);
+                p.marks = rows;
+                p.next();
+            }
+        }
+        3 => {
+            let before = p.marks.clone();
+            let s = p.s()?;
+            let scale = s.window.scale_factor();
+            if let Some((own, scroll, rows)) = own_page_rows(s)
+                && rows_moved(&before, &rows, 40.0, scale)
+            {
+                // F6 is the browser's: the address field takes the keyboard.
+                send(own, WM_KEYDOWN, 0x75);
+                p.marks = vec![scroll as usize];
+                p.next();
+            }
+        }
+        4 => {
+            let at = p.marks[0];
+            let s = p.s()?;
+            if let Some((own, scroll, _)) = own_page_rows(s)
+                && !own.area().is_focused()
+            {
+                if scroll as usize != at {
+                    return Err("A browser shortcut moved the page".into());
+                }
+                send(own, WM_LBUTTONDOWN, 1);
+                if !own.area().is_focused() {
+                    return Err("A press on the page did not give it the keyboard".into());
+                }
+                // Away to another window and back to the browser window.
+                // SAFETY: makes, focuses and destroys a plain window of this
+                // thread, then gives the keyboard to the browser's own window.
+                unsafe {
+                    let other = CreateWindowExW(
+                        WINDOW_EX_STYLE(0),
+                        windows::core::w!("STATIC"),
+                        windows::core::w!(""),
+                        WS_POPUP | WS_VISIBLE,
+                        0,
+                        0,
+                        10,
+                        10,
+                        None,
+                        None,
+                        None,
+                        None,
+                    )
+                    .map_err(|e| e.to_string())?;
+                    let _ = SetFocus(Some(other));
+                    let left = !own.area().is_focused();
+                    let parent = GetParent(own.area().hwnd()).map_err(|e| e.to_string())?;
+                    let _ = SetFocus(Some(parent));
+                    let _ = DestroyWindow(other);
+                    if !left {
+                        return Err("The page area kept the keyboard".into());
+                    }
+                }
+                p.next();
+            }
+        }
+        5 => {
+            let s = p.s()?;
+            if let Some((own, ..)) = own_page_rows(s)
+                && own.area().is_focused()
+            {
+                let size = s.window.inner_size();
+                let _ = s.window.request_inner_size(winit::dpi::PhysicalSize::new(
+                    size.width - 90,
+                    size.height - 60,
+                ));
+                p.marks.push(size.width as usize);
+                p.next();
+            }
+        }
+        6 => {
+            let (at, width) = (p.marks[0], p.marks[1]);
+            let s = p.s()?;
+            // The window's own frame decides the exact size.
+            let resized = (s.window.inner_size().width as usize) < width;
+            if let Some((own, scroll, rows)) = own_page_rows(s)
+                && resized
+            {
+                if scroll as usize != at {
+                    return Err(format!("Resizing moved the page from {at} to {scroll}"));
+                }
+                send(own, WM_KEYDOWN, 0x24);
+                p.marks = rows;
+                p.marks.push(at);
+                p.next();
+            }
+        }
+        7 => {
+            let mut before = p.marks.clone();
+            let at = before.pop().unwrap_or_default();
+            let s = p.s()?;
+            let scale = s.window.scale_factor();
+            if let Some((_, 0.0, rows)) = own_page_rows(s)
+                && rows_moved(&rows, &before, at as f32, scale)
+            {
+                p.log
+                    .push("own engine: wheel, keys, shortcut, focus and resize".into());
+                p.done = true;
+                el.exit();
+            }
+        }
+        _ => {}
+    }
+    if p.phase > 0 && p.at.elapsed() > Duration::from_secs(20) {
+        let s = p.s()?;
+        let state = s
+            .tabs
+            .active()
+            .and_then(|t| t.content.engine.own())
+            .map(|own| {
+                (
+                    own.scroll(),
+                    own.area().shown_size(),
+                    own.area().is_focused(),
+                    own.stopped(),
+                )
+            });
+        return Err(format!("Phase {} did not finish: {state:?}", p.phase));
+    }
+    Ok(())
+}
+
+/// Seam 3 of scrolling and resizing. Needs the page program built
+/// (`cargo build -p rust-browser-page`); CI machines run it with
+/// `PAGE_LOCKDOWN=appcontainer`.
+#[test]
+#[ignore = "Requires Windows/WebView2 and the page program"]
+fn native_own_engine_scrolls_and_resizes() {
+    let (root, _) = run("own-engine-scroll", own_engine_scroll_steps, |_, _| {});
+    let _ = std::fs::remove_dir_all(root);
+}
+
 /// Seam 3 of the stopped page. Needs the page program built
 /// (`cargo build -p rust-browser-page`); CI machines run it with
 /// `PAGE_LOCKDOWN=appcontainer`.

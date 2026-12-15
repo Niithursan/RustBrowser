@@ -1135,7 +1135,11 @@ Menu's New group in normal windows. It opens a tab in which the own engine draws
 Start test page in a locked-down page process (`rust-browser-page.exe`, beside
 `rust-browser.exe`). Its address, `rust-browser:test/start`, cannot be edited (an
 address sent to it anyway opens in a new tab with the system engine), and Home opens
-a new tab. A tab keeps its engine for its whole life. Own-engine tabs are saved with the
+a new tab. The page scrolls with the wheel, the arrow keys, Page Up, Page Down, Space,
+Shift+Space, Home and End once it has the keyboard (click it or select its tab); the
+browser's shortcuts still come first. Resizing lays the page out again and keeps its
+scroll position; pages do not scroll sideways yet, and Ctrl with the wheel does
+nothing. A tab keeps its engine for its whole life. Own-engine tabs are saved with the
 session and come back while the switch is on; turned off, they are left out at the
 next start (a version without own-engine tabs opens a new-tab page in their place).
 When its page process does not answer for 5 seconds (it is asked once a second), the

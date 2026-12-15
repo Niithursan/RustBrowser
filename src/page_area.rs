@@ -7,8 +7,21 @@
 //! its own buffer here); nothing the page process can reach is ever painted.
 //! When a page stops, it shows the browser's own stopped page instead: text
 //! the browser chose, in the theme's colours, with nothing from the page.
-use page_bridge::host::Picture;
-use std::{cell::RefCell, sync::OnceLock};
+//!
+//! It takes the keyboard when it is clicked or its tab is selected. Every key
+//! is offered to the browser's shortcuts first ([`Listener::shortcut`]); the
+//! others, typed text, the wheel and pointer moves wait here as [`Input`] until
+//! the tab takes them ([`PageAreaWindow::take_input`]). The window procedure
+//! itself never calls into the tab, as Windows also calls it in the middle of
+//! the browser's own calls.
+use page_bridge::{
+    host::Picture,
+    message::{Key, Modifiers},
+};
+use std::{
+    cell::{Cell, RefCell},
+    sync::{Arc, OnceLock},
+};
 use windows::{
     Win32::{
         Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM},
@@ -21,14 +34,19 @@ use windows::{
         },
         System::LibraryLoader::GetModuleHandleW,
         UI::{
-            Input::KeyboardAndMouse::SetFocus,
+            Input::KeyboardAndMouse::{
+                GetFocus, GetKeyState, MAPVK_VK_TO_CHAR, MapVirtualKeyW, SetFocus, VK_CONTROL,
+                VK_MENU, VK_SHIFT,
+            },
             WindowsAndMessaging::{
-                CreateWindowExW, DefWindowProcW, DestroyWindow, GWLP_USERDATA, GetClientRect,
-                GetParent, GetWindowLongPtrW, IDC_ARROW, LoadCursorW, RegisterClassExW, SW_HIDE,
-                SW_SHOWNA, SWP_NOACTIVATE, SWP_NOZORDER, SetWindowLongPtrW, SetWindowPos,
-                ShowWindow, WINDOW_EX_STYLE, WM_ERASEBKGND, WM_LBUTTONDOWN, WM_MBUTTONDOWN,
-                WM_NCDESTROY, WM_PAINT, WM_RBUTTONDOWN, WNDCLASSEXW, WS_CHILD, WS_CLIPSIBLINGS,
-                WS_POPUP,
+                CreateWindowExW, DefWindowProcW, DestroyWindow, GA_ROOT, GWLP_USERDATA,
+                GetAncestor, GetClientRect, GetParent, GetWindowLongPtrW, IDC_ARROW, LoadCursorW,
+                RegisterClassExW, SPI_GETWHEELSCROLLLINES, SW_HIDE, SW_SHOWNA, SWP_NOACTIVATE,
+                SWP_NOZORDER, SetWindowLongPtrW, SetWindowPos, ShowWindow, SystemParametersInfoW,
+                WINDOW_EX_STYLE, WM_CHAR, WM_ERASEBKGND, WM_KEYDOWN, WM_KILLFOCUS, WM_LBUTTONDOWN,
+                WM_MBUTTONDOWN, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCDESTROY, WM_PAINT,
+                WM_RBUTTONDOWN, WM_SETFOCUS, WM_SYSCHAR, WM_SYSKEYDOWN, WNDCLASSEXW, WS_CHILD,
+                WS_CLIPSIBLINGS, WS_POPUP,
             },
         },
     },
@@ -36,6 +54,130 @@ use windows::{
 };
 
 const CLASS: PCWSTR = w!("RustBrowserPageArea");
+
+/// What a person did in the page area, for the page. Positions and distances
+/// are in CSS pixels.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Input {
+    Key {
+        key: Key,
+        modifiers: Modifiers,
+    },
+    Text(String),
+    PointerMoved {
+        x: f32,
+        y: f32,
+    },
+    /// How far down the page the turn asks to go.
+    Wheel {
+        y: f32,
+    },
+    Focus(bool),
+}
+
+/// What the page area tells the browser as it happens, on the window's thread.
+pub struct Listener {
+    /// A key went down: its virtual-key code, the modifiers and whether it
+    /// repeats. True if it is one of the browser's shortcuts, which the page
+    /// then never sees.
+    pub shortcut: Box<dyn Fn(u32, Modifiers, bool) -> bool>,
+    /// The page area took the keyboard.
+    pub focused: Box<dyn Fn()>,
+    /// Input is waiting in [`PageAreaWindow::take_input`].
+    pub wake: Arc<dyn Fn() + Send + Sync>,
+}
+
+/// What the window procedure works with.
+struct Shared {
+    frame: RefCell<Frame>,
+    input: RefCell<Vec<Input>>,
+    listener: Listener,
+    focused: Cell<bool>,
+    /// The keyboard went to another window of the desktop, so it comes back
+    /// here with the browser window.
+    left_with_focus: Cell<bool>,
+    /// The first half of a character Windows sends in two.
+    half: Cell<Option<u16>>,
+}
+
+impl Shared {
+    fn push(&self, input: Input) {
+        let mut waiting = self.input.borrow_mut();
+        waiting.push(input);
+        let first = waiting.len() == 1;
+        drop(waiting);
+        if first {
+            (self.listener.wake)();
+        }
+    }
+
+    /// One UTF-16 unit of typed text. Control characters are not text: their
+    /// keys were sent.
+    fn typed(&self, unit: u16) {
+        let units = match self.half.take() {
+            Some(half) => vec![half, unit],
+            None if (0xD800..0xDC00).contains(&unit) => {
+                self.half.set(Some(unit));
+                return;
+            }
+            None => vec![unit],
+        };
+        let text: String = char::decode_utf16(units)
+            .filter_map(Result::ok)
+            .filter(|c| !c.is_control())
+            .collect();
+        if !text.is_empty() {
+            self.push(Input::Text(text));
+        }
+    }
+}
+
+/// The key a virtual-key code stands for; `None` for modifiers and for keys a
+/// page has no use for yet.
+fn key(code: u32) -> Option<Key> {
+    Some(match code {
+        0x08 => Key::Backspace,
+        0x09 => Key::Tab,
+        0x0D => Key::Enter,
+        0x1B => Key::Escape,
+        0x21 => Key::PageUp,
+        0x22 => Key::PageDown,
+        0x23 => Key::End,
+        0x24 => Key::Home,
+        0x25 => Key::Left,
+        0x26 => Key::Up,
+        0x27 => Key::Right,
+        0x28 => Key::Down,
+        0x2D => Key::Insert,
+        0x2E => Key::Delete,
+        _ => {
+            // SAFETY: looks a number up in the keyboard layout.
+            let character = unsafe { MapVirtualKeyW(code, MAPVK_VK_TO_CHAR) };
+            // The high half marks a key that only starts an accented letter.
+            let character = char::from_u32(character & 0xFFFF)?;
+            if character.is_control() {
+                return None;
+            }
+            Key::Character(character.to_lowercase().next()?)
+        }
+    })
+}
+
+/// How far one notch of the wheel asks to go, in CSS pixels, in an area `height`
+/// CSS pixels tall: Windows' setting in lines (3 unless changed, 100 pixels as
+/// in other browsers), or a screen at a time.
+fn notch(lines: u32, height: f32) -> f32 {
+    if lines == u32::MAX {
+        height * 0.875
+    } else {
+        lines.min(100) as f32 * 100.0 / 3.0
+    }
+}
+
+/// The signed halves of a message's parameter.
+fn halves(value: isize) -> (i16, i16) {
+    (value as i16, (value >> 16) as i16)
+}
 
 /// What the window shows: the latest picture in Windows' pixel order, or the
 /// stopped page.
@@ -47,6 +189,8 @@ struct Frame {
     stopped: Option<Stopped>,
     /// The picture is shown dimmed: its page is not answering.
     dimmed: bool,
+    /// The page's background, around a picture smaller than the area.
+    background: COLORREF,
     /// The theme's surface and text colours, for the stopped page.
     surface: COLORREF,
     text: COLORREF,
@@ -72,15 +216,14 @@ fn mix(a: COLORREF, b: COLORREF, share: f64) -> COLORREF {
     COLORREF(u32::from_le_bytes([channel(0), channel(1), channel(2), 0]))
 }
 
-/// The colour around a picture smaller than the area, until a page reports
-/// its own background.
+/// The colour around a picture until a page's first one brings its own.
 const BACKGROUND: COLORREF = COLORREF(0x00FF_FFFF);
 
 pub struct PageAreaWindow {
     hwnd: HWND,
-    /// Read by the window procedure while painting; it lives until after the
-    /// window is destroyed (see `Drop`).
-    frame: Box<RefCell<Frame>>,
+    /// Read by the window procedure; it lives until after the window is
+    /// destroyed (see `Drop`).
+    shared: Box<Shared>,
 }
 
 fn register() -> Result<HINSTANCE, String> {
@@ -112,24 +255,33 @@ fn register() -> Result<HINSTANCE, String> {
 impl PageAreaWindow {
     /// A hidden page area in `parent`. Without a parent (tests only) it is a
     /// hidden top-level window.
-    pub fn new(parent: Option<HWND>) -> Result<PageAreaWindow, String> {
+    pub fn new(parent: Option<HWND>, listener: Listener) -> Result<PageAreaWindow, String> {
         let instance = register()?;
-        let frame = Box::new(RefCell::new(Frame {
+        let frame = RefCell::new(Frame {
             width: 0,
             height: 0,
             pixels: Vec::new(),
             stopped: None,
             dimmed: false,
+            background: BACKGROUND,
             surface: BACKGROUND,
             text: COLORREF(0),
             scale: 1.0,
-        }));
+        });
+        let shared = Box::new(Shared {
+            frame,
+            input: RefCell::new(Vec::new()),
+            listener,
+            focused: Cell::new(false),
+            left_with_focus: Cell::new(false),
+            half: Cell::new(None),
+        });
         let style = match parent {
             Some(_) => WS_CHILD | WS_CLIPSIBLINGS,
             None => WS_POPUP,
         };
         // SAFETY: creates a window of the class registered above, owned by this
-        // thread; `frame` outlives it (see `Drop`), so the pointer stored for the
+        // thread; `shared` outlives it (see `Drop`), so the pointer stored for the
         // window procedure stays valid while the window exists.
         let hwnd = unsafe {
             let hwnd = CreateWindowExW(
@@ -147,14 +299,10 @@ impl PageAreaWindow {
                 None,
             )
             .map_err(|e| e.to_string())?;
-            SetWindowLongPtrW(
-                hwnd,
-                GWLP_USERDATA,
-                &*frame as *const RefCell<Frame> as isize,
-            );
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, &*shared as *const Shared as isize);
             hwnd
         };
-        Ok(PageAreaWindow { hwnd, frame })
+        Ok(PageAreaWindow { hwnd, shared })
     }
 
     pub fn hwnd(&self) -> HWND {
@@ -184,24 +332,39 @@ impl PageAreaWindow {
         }
     }
 
-    /// Gives the keyboard to the browser window, which keeps its shortcuts.
+    /// Takes the keyboard. Every key still goes to the browser's shortcuts first.
     pub fn focus(&self) -> windows::core::Result<()> {
-        // SAFETY: moves focus to this thread's own parent window.
-        unsafe {
-            if let Ok(parent) = GetParent(self.hwnd) {
-                SetFocus(Some(parent))?;
-            }
+        // SAFETY: moves focus to this thread's own window.
+        unsafe { SetFocus(Some(self.hwnd)) }.map(|_| ())
+    }
+
+    /// Takes the keyboard again if it had it when the person went to another
+    /// window: Windows gives it to the browser window, not to what was in use.
+    pub fn refocus(&self) {
+        // SAFETY: reads this thread's focus and this thread's own window's parent.
+        let with_browser = unsafe { GetParent(self.hwnd).is_ok_and(|parent| GetFocus() == parent) };
+        if self.shared.left_with_focus.get() && with_browser {
+            let _ = self.focus();
         }
-        Ok(())
+    }
+
+    pub fn is_focused(&self) -> bool {
+        self.shared.focused.get()
+    }
+
+    /// What was done in the area since the last call, oldest first.
+    pub fn take_input(&self) -> Vec<Input> {
+        self.shared.input.take()
     }
 
     /// Shows `picture` from its top-left corner.
     pub fn show(&self, picture: &Picture) {
         {
-            let mut frame = self.frame.borrow_mut();
+            let mut frame = self.shared.frame.borrow_mut();
             frame.stopped = None;
             frame.width = picture.width;
             frame.height = picture.height;
+            frame.background = colour(picture.background);
             frame.pixels.clear();
             frame.pixels.reserve(picture.pixels.len());
             for [red, green, blue, _] in picture.pixels.as_chunks::<4>().0 {
@@ -215,7 +378,7 @@ impl PageAreaWindow {
     /// cause and a `hint` on what to do, in place of any picture.
     pub fn show_stopped(&self, heading: &str, sentence: &str, hint: &str) {
         {
-            let mut frame = self.frame.borrow_mut();
+            let mut frame = self.shared.frame.borrow_mut();
             frame.pixels = Vec::new();
             frame.width = 0;
             frame.height = 0;
@@ -233,12 +396,13 @@ impl PageAreaWindow {
     /// Shows nothing until the next picture: a page starting again.
     pub fn clear(&self) {
         {
-            let mut frame = self.frame.borrow_mut();
+            let mut frame = self.shared.frame.borrow_mut();
             frame.pixels = Vec::new();
             frame.width = 0;
             frame.height = 0;
             frame.stopped = None;
             frame.dimmed = false;
+            frame.background = BACKGROUND;
         }
         self.repaint();
     }
@@ -246,7 +410,8 @@ impl PageAreaWindow {
     /// Dims the picture halfway towards the theme's surface while its page is
     /// not answering, or shows it as it is again.
     pub fn set_dimmed(&self, dimmed: bool) {
-        let changed = std::mem::replace(&mut self.frame.borrow_mut().dimmed, dimmed) != dimmed;
+        let changed =
+            std::mem::replace(&mut self.shared.frame.borrow_mut().dimmed, dimmed) != dimmed;
         if changed {
             self.repaint();
         }
@@ -254,22 +419,22 @@ impl PageAreaWindow {
 
     #[cfg(test)]
     pub fn is_dimmed(&self) -> bool {
-        self.frame.borrow().dimmed
+        self.shared.frame.borrow().dimmed
     }
 
     /// The theme's surface and text colours, which the stopped page is drawn in.
     pub fn set_colours(&self, surface: [u8; 3], text: [u8; 3]) {
         {
-            let mut frame = self.frame.borrow_mut();
+            let mut frame = self.shared.frame.borrow_mut();
             frame.surface = colour(surface);
             frame.text = colour(text);
         }
         self.repaint();
     }
 
-    /// Screen pixels per logical pixel, for the stopped page's text.
+    /// Screen pixels per logical pixel, for input and the stopped page's text.
     pub fn set_scale(&self, scale: f64) {
-        self.frame.borrow_mut().scale = scale;
+        self.shared.frame.borrow_mut().scale = scale;
     }
 
     fn repaint(&self) {
@@ -282,7 +447,7 @@ impl PageAreaWindow {
     /// The cause sentence of the stopped page shown, for tests.
     #[cfg(test)]
     pub fn shown_stopped(&self) -> Option<String> {
-        let frame = self.frame.borrow();
+        let frame = self.shared.frame.borrow();
         let stopped = frame.stopped.as_ref()?;
         Some(String::from_utf16_lossy(&stopped.sentence))
     }
@@ -293,10 +458,34 @@ impl PageAreaWindow {
         unsafe { windows::Win32::UI::WindowsAndMessaging::IsWindowVisible(self.hwnd).as_bool() }
     }
 
+    /// Paints the visible window now and reads the pixel Windows then holds at
+    /// (`x`, `y`) as RGB, for tests.
+    #[cfg(test)]
+    pub fn painted_pixel(&self, x: i32, y: i32) -> Option<[u8; 3]> {
+        use windows::Win32::Graphics::Gdi::{GetDC, GetPixel, ReleaseDC, UpdateWindow};
+        // SAFETY: paints and reads this thread's own window; the device context
+        // is released before returning.
+        unsafe {
+            let _ = UpdateWindow(self.hwnd);
+            let dc = GetDC(Some(self.hwnd));
+            let pixel = GetPixel(dc, x, y);
+            ReleaseDC(Some(self.hwnd), dc);
+            let [red, green, blue, unset] = pixel.0.to_le_bytes();
+            (unset == 0).then_some([red, green, blue])
+        }
+    }
+
+    /// The size of the picture shown, in screen pixels, for tests.
+    #[cfg(test)]
+    pub fn shown_size(&self) -> (u32, u32) {
+        let frame = self.shared.frame.borrow();
+        (frame.width, frame.height)
+    }
+
     /// The pixel last shown at (`x`, `y`) as RGB, for tests.
     #[cfg(test)]
     pub fn shown_pixel(&self, x: u32, y: u32) -> Option<[u8; 3]> {
-        let frame = self.frame.borrow();
+        let frame = self.shared.frame.borrow();
         if x >= frame.width || y >= frame.height {
             return None;
         }
@@ -309,18 +498,19 @@ impl PageAreaWindow {
 impl Drop for PageAreaWindow {
     fn drop(&mut self) {
         // SAFETY: destroys this thread's own window; WM_NCDESTROY clears the
-        // pointer to `frame` before `frame` itself is dropped after this.
+        // pointer to `shared` before `shared` itself is dropped after this.
         unsafe {
             let _ = DestroyWindow(self.hwnd);
         }
     }
 }
 
-/// Paints the frame, filling what it does not cover with the background.
+/// Paints the frame, filling what it does not cover with the background, and
+/// collects input.
 ///
 /// # Safety
 /// Called by Windows for windows of `CLASS` on the thread that owns them;
-/// `GWLP_USERDATA` holds a live `RefCell<Frame>` or zero.
+/// `GWLP_USERDATA` holds a live `Shared` or zero.
 unsafe extern "system" fn procedure(
     hwnd: HWND,
     message: u32,
@@ -330,6 +520,7 @@ unsafe extern "system" fn procedure(
     // SAFETY: see the function's contract; every call below acts on `hwnd`,
     // this thread's own window, or GDI objects made and freed here.
     unsafe {
+        let shared = (GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const Shared).as_ref();
         match message {
             WM_ERASEBKGND => LRESULT(1),
             WM_PAINT => {
@@ -337,8 +528,7 @@ unsafe extern "system" fn procedure(
                 let dc = BeginPaint(hwnd, &mut paint);
                 let mut client = RECT::default();
                 let _ = GetClientRect(hwnd, &mut client);
-                let frame = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const RefCell<Frame>;
-                let frame = frame.as_ref().and_then(|f| f.try_borrow().ok());
+                let frame = shared.and_then(|shared| shared.frame.try_borrow().ok());
                 if let Some(frame) = &frame
                     && let Some(stopped) = &frame.stopped
                 {
@@ -346,6 +536,13 @@ unsafe extern "system" fn procedure(
                     let _ = EndPaint(hwnd, &paint);
                     return LRESULT(0);
                 }
+                let background = frame.as_ref().map_or(BACKGROUND, |frame| {
+                    if frame.dimmed {
+                        mix(frame.background, frame.surface, 0.5)
+                    } else {
+                        frame.background
+                    }
+                });
                 let (width, height) = match frame {
                     Some(frame) if !frame.pixels.is_empty() => {
                         let dimmed;
@@ -398,7 +595,7 @@ unsafe extern "system" fn procedure(
                     }
                     _ => (0, 0),
                 };
-                let brush = CreateSolidBrush(BACKGROUND);
+                let brush = CreateSolidBrush(background);
                 for rest in [
                     RECT {
                         left: width,
@@ -421,11 +618,91 @@ unsafe extern "system" fn procedure(
                 let _ = EndPaint(hwnd, &paint);
                 LRESULT(0)
             }
-            // A press on the page gives the keyboard to the browser window, as
-            // the page area takes no keys itself yet.
             WM_LBUTTONDOWN | WM_MBUTTONDOWN | WM_RBUTTONDOWN => {
-                if let Ok(parent) = GetParent(hwnd) {
-                    let _ = SetFocus(Some(parent));
+                let _ = SetFocus(Some(hwnd));
+                LRESULT(0)
+            }
+            WM_SETFOCUS | WM_KILLFOCUS => {
+                if let Some(shared) = shared {
+                    let gained = message == WM_SETFOCUS;
+                    // The window that takes the keyboard; none in another program.
+                    let next = HWND(wparam.0 as *mut _);
+                    shared.left_with_focus.set(
+                        !gained
+                            && (next.is_invalid()
+                                || GetAncestor(next, GA_ROOT) != GetAncestor(hwnd, GA_ROOT)),
+                    );
+                    shared.focused.set(gained);
+                    shared.half.set(None);
+                    shared.push(Input::Focus(gained));
+                    if gained {
+                        (shared.listener.focused)();
+                    }
+                }
+                LRESULT(0)
+            }
+            WM_KEYDOWN | WM_SYSKEYDOWN => {
+                let held = |code: u16| GetKeyState(code.into()) < 0;
+                let modifiers = Modifiers {
+                    shift: held(VK_SHIFT.0),
+                    control: held(VK_CONTROL.0),
+                    alt: held(VK_MENU.0),
+                };
+                let code = wparam.0 as u32;
+                if let Some(shared) = shared {
+                    let repeats = lparam.0 & (1 << 30) != 0;
+                    if (shared.listener.shortcut)(code, modifiers, repeats) {
+                        return LRESULT(0);
+                    }
+                    if let Some(key) = key(code) {
+                        shared.push(Input::Key { key, modifiers });
+                    }
+                }
+                // Windows' own keys with Alt, such as Alt+F4.
+                if message == WM_SYSKEYDOWN {
+                    return DefWindowProcW(hwnd, message, wparam, lparam);
+                }
+                LRESULT(0)
+            }
+            WM_CHAR => {
+                if let Some(shared) = shared {
+                    shared.typed(wparam.0 as u16);
+                }
+                LRESULT(0)
+            }
+            // Alt+Space opens the window's menu; other letters with Alt would beep.
+            WM_SYSCHAR if wparam.0 != usize::from(b' ') => LRESULT(0),
+            WM_MOUSEMOVE => {
+                if let Some(shared) = shared {
+                    let (x, y) = halves(lparam.0);
+                    let scale = shared.frame.borrow().scale as f32;
+                    shared.push(Input::PointerMoved {
+                        x: f32::from(x) / scale,
+                        y: f32::from(y) / scale,
+                    });
+                }
+                LRESULT(0)
+            }
+            WM_MOUSEWHEEL => {
+                let (keys, turned) = halves(wparam.0 as isize);
+                // With Ctrl the wheel zooms, which own-engine tabs cannot yet.
+                const CONTROL: i16 = 0x0008;
+                if let Some(shared) = shared
+                    && keys & CONTROL == 0
+                {
+                    let mut lines = 3u32;
+                    let _ = SystemParametersInfoW(
+                        SPI_GETWHEELSCROLLLINES,
+                        0,
+                        Some((&raw mut lines).cast()),
+                        Default::default(),
+                    );
+                    let mut client = RECT::default();
+                    let _ = GetClientRect(hwnd, &mut client);
+                    let height = client.bottom as f32 / shared.frame.borrow().scale as f32;
+                    shared.push(Input::Wheel {
+                        y: f32::from(turned) / -120.0 * notch(lines, height),
+                    });
                 }
                 LRESULT(0)
             }
@@ -498,6 +775,30 @@ unsafe fn paint_stopped(dc: HDC, client: RECT, frame: &Frame, stopped: &Stopped)
             SelectObject(dc, previous);
             let _ = DeleteObject(font.into());
             top += height + pixels(gap);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_notch_follows_windows_setting() {
+        assert_eq!(notch(3, 500.0), 100.0);
+        assert_eq!(notch(0, 500.0), 0.0);
+        // "One screen at a time".
+        assert_eq!(notch(u32::MAX, 800.0), 700.0);
+    }
+
+    #[test]
+    fn keys_are_named_by_what_they_do() {
+        assert_eq!(key(0x22), Some(Key::PageDown));
+        assert_eq!(key(0x20), Some(Key::Character(' ')));
+        assert_eq!(key(u32::from(b'A')), Some(Key::Character('a')));
+        // Shift, Ctrl, Alt and F9 alone are nothing to a page.
+        for code in [0x10, 0x11, 0x12, 0x78] {
+            assert_eq!(key(code), None, "{code:#x}");
         }
     }
 }

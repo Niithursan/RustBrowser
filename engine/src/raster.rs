@@ -25,7 +25,8 @@ const MAX_GLYPH_SIDE: f32 = 2048.0;
 /// Horizontal positions are rounded to this fraction of a pixel.
 const SUBPIXEL: f32 = 4.0;
 
-pub fn draw(list: &DrawingList, fonts: &Fonts, scroll_y: f32, picture: &mut Picture) -> Drawn {
+/// Draws the part of the page that starts `scroll` whole screen pixels down.
+pub fn draw(list: &DrawingList, fonts: &Fonts, scroll: f32, picture: &mut Picture) -> Drawn {
     for (count, step) in list.steps.iter().enumerate() {
         if count >= MAX_STEPS {
             return Drawn::CutShort;
@@ -39,11 +40,10 @@ pub fn draw(list: &DrawingList, fonts: &Fonts, scroll_y: f32, picture: &mut Pict
                 height,
                 color,
             } => {
-                let top = y - scroll_y.round();
+                let top = y - scroll;
                 picture.fill_rect(*x, top, *x + width, top + height, *color);
             }
             Step::Polygon { points, color } => {
-                let scroll = scroll_y.round();
                 if let Some((mask, left, top)) = polygon_mask(points, scroll, picture) {
                     picture.blend(&mask, left, top, *color);
                 }
@@ -61,7 +61,7 @@ pub fn draw(list: &DrawingList, fonts: &Fonts, scroll_y: f32, picture: &mut Pict
                     continue;
                 };
                 let outlines = face.outline_glyphs();
-                let baseline = (baseline - scroll_y).round();
+                let baseline = baseline.round() - scroll;
                 for &(glyph, offset) in glyphs {
                     let at = ((x + offset) * SUBPIXEL).round() / SUBPIXEL;
                     let whole = at.floor();

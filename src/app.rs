@@ -4,6 +4,7 @@ use crate::{
     native_background, native_downloads, native_extension_popup, native_extensions, native_popup,
     native_security, native_shield, native_window,
     own_engine::OwnEngine,
+    page_area::Listener,
     tab_engine::{self, TabEngine},
     ui::{self, Command, Panel, State, TabState, ToolbarState},
 };
@@ -2247,8 +2248,25 @@ impl Session {
                 let _ = proxy.send_event(Event::OwnPage(id));
             }
         });
+        let (keys, focus) = (self.proxy.clone(), self.proxy.clone());
+        let listener = Listener {
+            // The same shortcuts as in a website's view.
+            shortcut: Box::new(move |key, held, repeats| {
+                let Some(command) = ui::shortcut(key, held.control, held.alt, held.shift) else {
+                    return false;
+                };
+                if !repeats || ui::repeatable(&command) {
+                    let _ = keys.send_event(Event::Command(command));
+                }
+                true
+            }),
+            focused: Box::new(move || {
+                let _ = focus.send_event(Event::PageFocused(id));
+            }),
+            wake,
+        };
         let window = &self.windows[self.current].window;
-        let tab = own_engine.open(name, window, wake)?;
+        let tab = own_engine.open(name, window, listener)?;
         tab.set_scale(window.scale_factor());
         let (surface, text) = native_window::page_colours(self.settings.theme);
         tab.area().set_colours(surface, text);
@@ -2286,8 +2304,16 @@ impl Session {
         let mut notice = None;
         let mut causes = Vec::new();
         let changes = own.pump();
-        // The page process's clock wakes this once a second with nothing new.
-        if changes.is_empty() {
+        // The page process's clock wakes this once a second with nothing new,
+        // and scrolling changes only what the page area shows.
+        let state = &tab.content.state;
+        let settled = !state.loading && !state.failed && state.message.is_empty();
+        let only_page = |change: &Change| match change {
+            Change::Picture => settled,
+            Change::Scrolled(_) => true,
+            _ => false,
+        };
+        if changes.iter().all(only_page) {
             return;
         }
         for change in changes {
@@ -2297,7 +2323,7 @@ impl Session {
                     tab.content.state.failed = false;
                     tab.content.state.message.clear();
                 }
-                Change::Picture => {}
+                Change::Picture | Change::Scrolled(_) => {}
                 Change::Title(title) => {
                     tab.title = title
                         .chars()
@@ -5451,6 +5477,11 @@ impl ApplicationHandler<Event> for App {
                 if let Some(session) = &mut self.session {
                     let id = session.window.id();
                     session.focused(id);
+                    // WebView2 takes the keyboard back by itself; a page area
+                    // has to ask for it, and only if it had it.
+                    if let Some(own) = session.tabs.active().and_then(|t| t.content.engine.own()) {
+                        own.area().refocus();
+                    }
                     // Windows and WebView2 restore keyboard focus inside the window;
                     // moving it here as well makes several windows trade focus forever.
                     session.claim_permissions();

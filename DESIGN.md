@@ -473,6 +473,9 @@ The line under the toolbar, the Settings status, and inline form validation line
 ### Own-engine hang prompt
 When an own-engine tab's page process has not answered for 5 seconds, the page area keeps its last picture, mixed halfway towards the theme's `--surface` colour, and the toolbar opens a 340px dropdown (role `alertdialog`) under the site indicator, like the permission prompt: "This page isn't responding" as its 14px heading, "Wait for it, or close the page. Reload starts it again." muted below, then Close page and Wait at the right, with Wait focused. Closing it any other way waits. It closes by itself when the page answers again.
 
+### Own-engine page area
+The page's picture is drawn at its own size from the top-left corner, never stretched. While the area is larger than the picture (a resize whose new picture has not arrived), the page's own background colour fills the rest, white before the first picture. It shows no focus ring when it takes the keyboard, as a website's view does not.
+
 ### Own-engine stopped page
 Drawn by the browser itself (GDI, not a web view) in the page area of an own-engine tab whose page stopped (development builds, Windows). The whole area takes the theme's `--surface` colour; one left-aligned column 48px from the left edge, at most 560px wide, starting a fifth of the way down: "This test page stopped" in 22px Segoe UI semibold in the text colour, the cause sentence in 15px regular 12px below it, and "Reload starts it again in a new page process." in 13px regular 8px below that, in the text colour moved 35% towards the surface. No button: Reload in the toolbar is the action. Nothing on it comes from the page.
 
