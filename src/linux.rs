@@ -3121,6 +3121,7 @@ impl Browser {
             can_add_profile: !self.private && self.profiles.profiles.len() < profiles::MAX_PROFILES,
             own_engine_available: false,
             own_page: false,
+            own_page_hung: false,
         };
         if let Ok(json) = serde_json::to_string(&state) {
             let sides = [&self.tabs_view, &self.library_view]
@@ -3406,9 +3407,10 @@ impl Browser {
             Command::FillLogin(username) => return self.fill_login(username),
             Command::FillContact => return self.fill_contact(),
             Command::SetBuiltInBlocker(on) => return self.set_built_in_blocker(on),
-            // Own-engine tabs exist only on Windows; the toolbar offers neither.
-            // Turning it off is already the case; nothing else exists on Linux.
-            Command::SetOwnEngine(false) => {}
+            // Own-engine tabs exist only on Windows; the toolbar offers none of
+            // these here. Turning it off is already the case, and there is no
+            // own-engine page to wait for or close.
+            Command::SetOwnEngine(false) | Command::WaitForPage | Command::ClosePage => {}
             Command::SetOwnEngine(true) | Command::OpenTestPages => {
                 return Err("The own engine is available only on Windows for now.".into());
             }

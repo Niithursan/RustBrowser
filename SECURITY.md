@@ -49,9 +49,23 @@ makes the saved session invalid, and with the switch off they are dropped at sta
   goes to the local diagnostics record. Reload starts a new page process under the
   full lockdown, with its own process number; nothing restarts by itself and
   nothing falls back to the system engine or a weaker lockdown.
+- **Hangs.** A page process never makes the browser wait: its pipes are read and
+  written on threads of their own. Once a second the browser asks it "are you
+  still there?" (at most one question unanswered; an answer to any other question
+  ends it as a bad message). If it has not started, answered or sent a picture it
+  was asked for within 5 seconds, its last picture is dimmed and the toolbar asks
+  "This page isn't responding" with Wait (another 5 seconds; closing the prompt
+  also waits) and Close page, which ends it and shows the stopped page for a hang.
+- **Memory.** The page process's job refuses it more than 1 GiB of its own memory;
+  its allocator then ends it with an exit code of its own, which only picks the
+  "over 1 GiB" sentence instead of "crashed". Once a second the browser also reads
+  its own memory plus the shared memory it has mapped (`SharedCommitUsage`, which
+  the job does not count) and ends a process over 1 GiB.
 - **Misbehaving mode (tests only).** The page program can crash, send text that is
-  not UTF-8, a picture for a size never set or a message out of order, or report a
-  broken structure, so tests can check each case. It is behind the `misbehave`
+  not UTF-8, a picture for a size never set or a message out of order, report a
+  broken structure, stop answering, or take more than 1 GiB of its own or of shared
+  memory, so tests can check each case. Native tests make a page process stop
+  answering by suspending its threads, also only in test builds. It is behind the `misbehave`
   feature of `rust-browser-page` and `page-bridge`, which only dev-dependencies
   turn on; the release workflow builds the page program without it, and a page
   program built without it refuses the extra command-line argument and ends.
@@ -65,8 +79,7 @@ makes the saved session invalid, and with the switch off they are dropped at sta
   (Clippy's `undocumented_unsafe_blocks` is an error in `page-bridge`).
 - **Known limits.** Every page process shares the one AppContainer, so in principle
   a compromised one could reach another; all test pages count as one site, and
-  this must change before real sites open. Memory and hang limits come with #121
-  and later tickets. The staged copy of a browser that
+  this must change before real sites open. The staged copy of a browser that
   crashed stays in the temporary folder.
 
 ## Extension popups and fullscreen (after v0.21.0)

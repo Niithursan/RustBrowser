@@ -46,6 +46,10 @@ pub enum Code {
     PageStructureBroken,
     /// An own-engine page process could not be locked down.
     PageLockdownFailed,
+    /// An own-engine page process used more than 1 GiB and was ended.
+    PageProcessOverMemory,
+    /// An own-engine page process stopped answering and was closed.
+    PageProcessHung,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]

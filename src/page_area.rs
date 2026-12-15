@@ -45,6 +45,8 @@ struct Frame {
     /// BGRX, four bytes a pixel, row by row from the top-left corner.
     pixels: Vec<u8>,
     stopped: Option<Stopped>,
+    /// The picture is shown dimmed: its page is not answering.
+    dimmed: bool,
     /// The theme's surface and text colours, for the stopped page.
     surface: COLORREF,
     text: COLORREF,
@@ -117,6 +119,7 @@ impl PageAreaWindow {
             height: 0,
             pixels: Vec::new(),
             stopped: None,
+            dimmed: false,
             surface: BACKGROUND,
             text: COLORREF(0),
             scale: 1.0,
@@ -217,6 +220,7 @@ impl PageAreaWindow {
             frame.width = 0;
             frame.height = 0;
             let wide = |text: &str| text.encode_utf16().collect();
+            frame.dimmed = false;
             frame.stopped = Some(Stopped {
                 heading: wide(heading),
                 sentence: wide(sentence),
@@ -234,8 +238,23 @@ impl PageAreaWindow {
             frame.width = 0;
             frame.height = 0;
             frame.stopped = None;
+            frame.dimmed = false;
         }
         self.repaint();
+    }
+
+    /// Dims the picture halfway towards the theme's surface while its page is
+    /// not answering, or shows it as it is again.
+    pub fn set_dimmed(&self, dimmed: bool) {
+        let changed = std::mem::replace(&mut self.frame.borrow_mut().dimmed, dimmed) != dimmed;
+        if changed {
+            self.repaint();
+        }
+    }
+
+    #[cfg(test)]
+    pub fn is_dimmed(&self) -> bool {
+        self.frame.borrow().dimmed
     }
 
     /// The theme's surface and text colours, which the stopped page is drawn in.
@@ -329,6 +348,25 @@ unsafe extern "system" fn procedure(
                 }
                 let (width, height) = match frame {
                     Some(frame) if !frame.pixels.is_empty() => {
+                        let dimmed;
+                        let pixels = if frame.dimmed {
+                            // COLORREF holds red, green, blue from its lowest byte.
+                            let [red, green, blue, _] = frame.surface.0.to_le_bytes();
+                            let [blue, green, red] = [blue, green, red].map(u16::from);
+                            dimmed = frame
+                                .pixels
+                                .as_chunks::<4>()
+                                .0
+                                .iter()
+                                .flat_map(|[b, g, r, _]| {
+                                    let half = |a: u8, b: u16| ((u16::from(a) + b) / 2) as u8;
+                                    [half(*b, blue), half(*g, green), half(*r, red), 0]
+                                })
+                                .collect::<Vec<u8>>();
+                            &dimmed
+                        } else {
+                            &frame.pixels
+                        };
                         let info = BITMAPINFO {
                             bmiHeader: BITMAPINFOHEADER {
                                 biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
@@ -352,7 +390,7 @@ unsafe extern "system" fn procedure(
                             0,
                             0,
                             frame.height,
-                            frame.pixels.as_ptr().cast(),
+                            pixels.as_ptr().cast(),
                             &info,
                             DIB_RGB_COLORS,
                         );
