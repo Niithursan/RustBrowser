@@ -77,8 +77,9 @@ makes the saved session invalid, and with the switch off they are dropped at sta
   process gets only what is done in its own page area: keys, typed text (at most
   4,096 bytes of UTF-8), pointer positions, wheel turns and whether the area has the
   keyboard, each in a checked message. Nothing is sent before its lockdown is
-  confirmed or while it does not answer, and pointer moves and wheel turns are merged
-  until the last ones were answered, so input never piles up. What comes back is the
+  confirmed. Pointer moves and wheel turns are merged until the last ones were
+  answered, and once the page counts as hung only a change of focus is still sent,
+  so little waits for a page that does not answer. What comes back is the
   scroll position (a finite number, not negative) and the background colour sent with
   each picture; an answer to input that was never sent ends the process.
 - **`unsafe`.** The engine forbids it and the page program forbids it. It is in

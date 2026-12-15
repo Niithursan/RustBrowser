@@ -2250,7 +2250,7 @@ impl Session {
         });
         let (keys, focus) = (self.proxy.clone(), self.proxy.clone());
         let listener = Listener {
-            // The same shortcuts as in a website's view.
+            // The same shortcuts as in a website's view, Escape included.
             shortcut: Box::new(move |key, held, repeats| {
                 let Some(command) = ui::shortcut(key, held.control, held.alt, held.shift) else {
                     return false;
@@ -5479,8 +5479,14 @@ impl ApplicationHandler<Event> for App {
                     session.focused(id);
                     // WebView2 takes the keyboard back by itself; a page area
                     // has to ask for it, and only if it had it.
-                    if let Some(own) = session.tabs.active().and_then(|t| t.content.engine.own()) {
-                        own.area().refocus();
+                    let wants_focus = session
+                        .tabs
+                        .active()
+                        .and_then(|tab| tab.content.engine.own())
+                        .is_some_and(|own| own.area().wants_focus_back());
+                    if wants_focus {
+                        // The toolbar instead while a dropdown is open.
+                        let _ = session.focus_active();
                     }
                     // Windows and WebView2 restore keyboard focus inside the window;
                     // moving it here as well makes several windows trade focus forever.

@@ -264,6 +264,8 @@ impl Page {
         let (Some(viewport), false) = (self.viewport, self.stopped) else {
             return Vec::new();
         };
+        // First, as a new layout can move the scroll position.
+        self.lay_out();
         let screen = viewport.height as f32 / viewport.scale * SCREEN;
         let y = self.scroll_y;
         let to = match input {
@@ -288,8 +290,9 @@ impl Page {
             }
             Input::Text(_) | Input::PointerMoved { .. } | Input::Focus(_) => return Vec::new(),
         };
-        self.lay_out();
         if self.scroll_to(to) {
+            // A position the layout reported is out of date now.
+            self.events.retain(|e| !matches!(e, Event::Scrolled { .. }));
             vec![Event::Scrolled { y: self.scroll_y }]
         } else {
             Vec::new()

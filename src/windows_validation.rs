@@ -7754,6 +7754,37 @@ fn rows_moved(upper: &[usize], lower: &[usize], by: f32, scale: f64) -> bool {
     shift > 0 && shift < upper.len() && upper[shift..] == lower[..lower.len() - shift]
 }
 
+/// Gives the keyboard to another window and then to the browser window itself,
+/// as Windows does when the person comes back to it.
+fn go_away_and_back(own: &crate::own_tab::OwnTab) -> Result<(), String> {
+    // SAFETY: makes, focuses and destroys a plain window of this thread, then
+    // gives the keyboard to the browser's own window.
+    unsafe {
+        let other = CreateWindowExW(
+            WINDOW_EX_STYLE(0),
+            windows::core::w!("STATIC"),
+            windows::core::w!(""),
+            WS_POPUP | WS_VISIBLE,
+            0,
+            0,
+            10,
+            10,
+            None,
+            None,
+            None,
+            None,
+        )
+        .map_err(|e| e.to_string())?;
+        let _ = SetFocus(Some(other));
+        let left = !own.area().is_focused();
+        let parent = GetParent(own.area().hwnd()).map_err(|e| e.to_string())?;
+        let _ = SetFocus(Some(parent));
+        let _ = DestroyWindow(other);
+        left.then_some(())
+            .ok_or_else(|| "The page area kept the keyboard".into())
+    }
+}
+
 /// Seam 3 of scrolling and resizing: the selected tab's page area has the
 /// keyboard; a wheel turn and a key sent to it scroll the page; a shortcut goes
 /// to the browser instead; a press on the page, and coming back from another
@@ -7832,34 +7863,21 @@ fn own_engine_scroll_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), St
                 if !own.area().is_focused() {
                     return Err("A press on the page did not give it the keyboard".into());
                 }
-                // Away to another window and back to the browser window.
-                // SAFETY: makes, focuses and destroys a plain window of this
-                // thread, then gives the keyboard to the browser's own window.
-                unsafe {
-                    let other = CreateWindowExW(
-                        WINDOW_EX_STYLE(0),
-                        windows::core::w!("STATIC"),
-                        windows::core::w!(""),
-                        WS_POPUP | WS_VISIBLE,
-                        0,
-                        0,
-                        10,
-                        10,
-                        None,
-                        None,
-                        None,
-                        None,
-                    )
-                    .map_err(|e| e.to_string())?;
-                    let _ = SetFocus(Some(other));
-                    let left = !own.area().is_focused();
-                    let parent = GetParent(own.area().hwnd()).map_err(|e| e.to_string())?;
-                    let _ = SetFocus(Some(parent));
-                    let _ = DestroyWindow(other);
-                    if !left {
-                        return Err("The page area kept the keyboard".into());
-                    }
+                // Back in the browser window with a dropdown open, the keyboard
+                // goes to the toolbar that shows it, such as the hang prompt.
+                go_away_and_back(own)?;
+                s.menu_open = true;
+                p.window_event(el, 0, WindowEvent::Focused(true))?;
+                let s = p.s()?;
+                s.menu_open = false;
+                let own = s.tabs.active().and_then(|t| t.content.engine.own());
+                let own = own.ok_or("No own engine")?;
+                if own.area().is_focused() {
+                    return Err("The page took the keyboard from an open dropdown".into());
                 }
+                // Without one, the page area has it again.
+                send(own, WM_LBUTTONDOWN, 1);
+                go_away_and_back(own)?;
                 p.next();
             }
         }

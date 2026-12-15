@@ -334,18 +334,23 @@ impl PageAreaWindow {
 
     /// Takes the keyboard. Every key still goes to the browser's shortcuts first.
     pub fn focus(&self) -> windows::core::Result<()> {
-        // SAFETY: moves focus to this thread's own window.
-        unsafe { SetFocus(Some(self.hwnd)) }.map(|_| ())
+        // SAFETY: moves focus to this thread's own window and reads where it is.
+        unsafe {
+            match SetFocus(Some(self.hwnd)) {
+                // `SetFocus` also returns nothing when no window had focus before.
+                Err(error) if GetFocus() != self.hwnd => Err(error),
+                _ => Ok(()),
+            }
+        }
     }
 
-    /// Takes the keyboard again if it had it when the person went to another
-    /// window: Windows gives it to the browser window, not to what was in use.
-    pub fn refocus(&self) {
+    /// Whether the area had the keyboard when the person went to another
+    /// window and the browser window now has it: Windows gives it to that
+    /// window, not to what was in use.
+    pub fn wants_focus_back(&self) -> bool {
         // SAFETY: reads this thread's focus and this thread's own window's parent.
         let with_browser = unsafe { GetParent(self.hwnd).is_ok_and(|parent| GetFocus() == parent) };
-        if self.shared.left_with_focus.get() && with_browser {
-            let _ = self.focus();
-        }
+        self.shared.left_with_focus.get() && with_browser
     }
 
     pub fn is_focused(&self) -> bool {
@@ -517,8 +522,10 @@ unsafe extern "system" fn procedure(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
-    // SAFETY: see the function's contract; every call below acts on `hwnd`,
-    // this thread's own window, or GDI objects made and freed here.
+    // SAFETY: see the function's contract for `Shared`, which outlives the
+    // window. The other calls act on `hwnd`, this thread's own window, or on GDI
+    // objects made and freed here, or only read: the keyboard's state, the root
+    // of the window that takes focus, and a setting written to a local.
     unsafe {
         let shared = (GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const Shared).as_ref();
         match message {

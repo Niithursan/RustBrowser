@@ -162,6 +162,22 @@ fn a_new_size_keeps_the_scroll_position_while_the_page_is_long_enough() {
 }
 
 #[test]
+fn scrolling_right_after_a_new_size_starts_from_where_the_page_then_is() {
+    let mut page = tall();
+    draw(&mut page, 200, 400, 1.0);
+    press(&mut page, Key::End);
+    // Not drawn yet at the new size, which reaches only to 1200.
+    assert!(page.set_viewport(Viewport {
+        width: 200,
+        height: 1800,
+        scale: 1.0
+    }));
+    assert_eq!(press(&mut page, Key::Up), scrolled(1160.0));
+    // Nothing older is reported after it.
+    assert_eq!(page.next_event(), None);
+}
+
+#[test]
 fn the_background_is_the_canvas_colour() {
     let colour = |html: &[u8]| {
         let mut page = load(html);
