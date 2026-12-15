@@ -28,7 +28,9 @@ pub const HEADER: usize = 20;
 
 /// The most content (page, style sheets and addresses together) one page can have.
 pub const MAX_CONTENT: usize = 32 << 20;
-/// The longest address of a page or a style sheet, in bytes.
+/// The longest address of a page, a style sheet or a followed link, in bytes.
+/// The page process shortens a link's longer address, which the browser then
+/// refuses as it would the whole one.
 pub const MAX_ADDRESS: usize = 8192;
 /// The most style sheets a page is given. The engine reads no more than this.
 pub const MAX_STYLE_SHEETS: usize = 256;
@@ -52,6 +54,7 @@ pub enum Kind {
     PointerMoved = 9,
     Wheel = 10,
     Focus = 11,
+    PointerButton = 12,
     Started = 101,
     Picture = 102,
     Title = 103,
@@ -59,10 +62,12 @@ pub enum Kind {
     StillHere = 105,
     Scrolled = 106,
     MotionHandled = 107,
+    PageOpened = 108,
+    LinkFollowed = 109,
 }
 
 impl Kind {
-    const ALL: [Kind; 18] = [
+    const ALL: [Kind; 21] = [
         Kind::Fonts,
         Kind::Content,
         Kind::Size,
@@ -74,6 +79,7 @@ impl Kind {
         Kind::PointerMoved,
         Kind::Wheel,
         Kind::Focus,
+        Kind::PointerButton,
         Kind::Started,
         Kind::Picture,
         Kind::Title,
@@ -81,6 +87,8 @@ impl Kind {
         Kind::StillHere,
         Kind::Scrolled,
         Kind::MotionHandled,
+        Kind::PageOpened,
+        Kind::LinkFollowed,
     ];
 
     fn from_number(number: u16) -> Option<Kind> {
@@ -105,6 +113,7 @@ impl Kind {
             Kind::PointerMoved => 8,
             Kind::Wheel => 4,
             Kind::Focus => 1,
+            Kind::PointerButton => 9,
             Kind::Started => 4,
             Kind::Picture => 8,
             Kind::Title => 4 + MAX_TITLE,
@@ -112,6 +121,8 @@ impl Kind {
             Kind::StillHere => 4,
             Kind::Scrolled => 4,
             Kind::MotionHandled => 0,
+            Kind::PageOpened => 4,
+            Kind::LinkFollowed => 4 + MAX_ADDRESS,
         }
     }
 }
@@ -259,7 +270,14 @@ pub enum ToPage {
         sans: u32,
         mono: u32,
     },
-    Content(Content),
+    /// A page to open in place of the one before.
+    Content {
+        /// One more than the page before; [`ToBrowser::PageOpened`] repeats it.
+        number: u32,
+        /// How far down the page starts, in CSS pixels.
+        scroll: f32,
+        content: Content,
+    },
     Size(Size),
     /// The browser has copied the picture for this size; the page process may
     /// draw into its memory again.
@@ -292,6 +310,12 @@ pub enum ToPage {
     /// The page area gained or lost the keyboard.
     Focus {
         gained: bool,
+    },
+    /// The pointer's main button went down, or came up, at this point.
+    PointerButton {
+        x: f32,
+        y: f32,
+        pressed: bool,
     },
     Close,
 }
@@ -331,6 +355,13 @@ pub enum ToBrowser {
     },
     /// The answer to one [`ToPage::PointerMoved`] or [`ToPage::Wheel`].
     MotionHandled,
+    /// The page with this number is open: whatever follows is about it, and
+    /// whatever came before about the page before.
+    PageOpened {
+        number: u32,
+    },
+    /// A link to this address was clicked. Only a request: the browser decides.
+    LinkFollowed(String),
 }
 
 /// Writes messages from one side, numbering them.
@@ -362,7 +393,13 @@ impl Writer {
                 }
                 Kind::Fonts
             }
-            ToPage::Content(content) => {
+            ToPage::Content {
+                number,
+                scroll,
+                content,
+            } => {
+                out.extend(number.to_le_bytes());
+                out.extend(scroll.to_le_bytes());
                 put_text(&mut out, &content.address);
                 put_bytes(&mut out, &content.html);
                 out.extend((content.style_sheets.len() as u32).to_le_bytes());
@@ -416,13 +453,20 @@ impl Writer {
                 out.push(u8::from(*gained));
                 Kind::Focus
             }
+            ToPage::PointerButton { x, y, pressed } => {
+                out.extend(x.to_le_bytes());
+                out.extend(y.to_le_bytes());
+                out.push(u8::from(*pressed));
+                Kind::PointerButton
+            }
             ToPage::Close => Kind::Close,
         };
         self.frame(kind, out)
     }
 
     /// The bytes of the next message to the browser. A title past
-    /// [`MAX_TITLE`] is shortened at a character boundary.
+    /// [`MAX_TITLE`] and an address past [`MAX_ADDRESS`] are shortened at a
+    /// character boundary.
     pub fn to_browser(&mut self, message: &ToBrowser) -> Vec<u8> {
         let mut out = Vec::new();
         let kind = match message {
@@ -457,6 +501,14 @@ impl Writer {
                 Kind::Scrolled
             }
             ToBrowser::MotionHandled => Kind::MotionHandled,
+            ToBrowser::PageOpened { number } => {
+                out.extend(number.to_le_bytes());
+                Kind::PageOpened
+            }
+            ToBrowser::LinkFollowed(address) => {
+                put_text(&mut out, shortened(address, MAX_ADDRESS));
+                Kind::LinkFollowed
+            }
         };
         self.frame(kind, out)
     }
@@ -635,6 +687,12 @@ impl<'a> Fields<'a> {
         value.is_finite().then_some(value).ok_or(Refused::BadValue)
     }
 
+    /// How far down a page is scrolled: never above its top.
+    fn scroll(&mut self) -> Result<f32, Refused> {
+        self.length()
+            .and_then(|y| (y >= 0.0).then_some(y).ok_or(Refused::BadValue))
+    }
+
     fn long(&mut self) -> Result<u64, Refused> {
         Ok(u64::from(self.word()?) | u64::from(self.word()?) << 32)
     }
@@ -673,6 +731,8 @@ fn read_to_page(kind: Kind, contents: &[u8]) -> Result<ToPage, Refused> {
             mono: fields.word()?,
         },
         Kind::Content => {
+            let number = fields.word()?;
+            let scroll = fields.scroll()?;
             let address = fields.text(MAX_ADDRESS)?;
             let html = fields.bytes()?.to_vec();
             let count = fields.word()? as usize;
@@ -686,11 +746,15 @@ fn read_to_page(kind: Kind, contents: &[u8]) -> Result<ToPage, Refused> {
                     bytes: fields.bytes()?.to_vec(),
                 });
             }
-            ToPage::Content(Content {
-                address,
-                html,
-                style_sheets,
-            })
+            ToPage::Content {
+                number,
+                scroll,
+                content: Content {
+                    address,
+                    html,
+                    style_sheets,
+                },
+            }
         }
         Kind::Size => ToPage::Size(Size {
             number: fields.word()?,
@@ -731,6 +795,11 @@ fn read_to_page(kind: Kind, contents: &[u8]) -> Result<ToPage, Refused> {
         Kind::Focus => ToPage::Focus {
             gained: fields.flag()?,
         },
+        Kind::PointerButton => ToPage::PointerButton {
+            x: fields.length()?,
+            y: fields.length()?,
+            pressed: fields.flag()?,
+        },
         Kind::Close => ToPage::Close,
         _ => return Err(Refused::WrongDirection),
     };
@@ -758,14 +827,14 @@ fn read_to_browser(kind: Kind, contents: &[u8]) -> Result<ToBrowser, Refused> {
         Kind::StillHere => ToBrowser::StillHere {
             number: fields.word()?,
         },
-        Kind::Scrolled => {
-            let y = fields.length()?;
-            if y < 0.0 {
-                return Err(Refused::BadValue);
-            }
-            ToBrowser::Scrolled { y }
-        }
+        Kind::Scrolled => ToBrowser::Scrolled {
+            y: fields.scroll()?,
+        },
         Kind::MotionHandled => ToBrowser::MotionHandled,
+        Kind::PageOpened => ToBrowser::PageOpened {
+            number: fields.word()?,
+        },
+        Kind::LinkFollowed => ToBrowser::LinkFollowed(fields.text(MAX_ADDRESS)?),
         _ => return Err(Refused::WrongDirection),
     };
     fields.end()?;
@@ -787,6 +856,14 @@ mod tests {
         }
     }
 
+    fn opening(content: Content) -> ToPage {
+        ToPage::Content {
+            number: 3,
+            scroll: 120.5,
+            content,
+        }
+    }
+
     fn key(key: Key, control: bool) -> ToPage {
         ToPage::Key {
             key,
@@ -798,6 +875,14 @@ mod tests {
         }
     }
 
+    fn button(pressed: bool) -> ToPage {
+        ToPage::PointerButton {
+            x: -2.5,
+            y: 40.0,
+            pressed,
+        }
+    }
+
     fn every_message_to_the_page() -> Vec<ToPage> {
         vec![
             ToPage::Fonts {
@@ -806,7 +891,7 @@ mod tests {
                 sans: 2,
                 mono: 3,
             },
-            ToPage::Content(content()),
+            opening(content()),
             ToPage::Size(Size {
                 number: 7,
                 width: 1200,
@@ -823,6 +908,8 @@ mod tests {
             ToPage::Wheel { y: -100.0 },
             ToPage::Focus { gained: true },
             ToPage::Focus { gained: false },
+            button(true),
+            button(false),
             ToPage::Close,
         ]
     }
@@ -846,6 +933,8 @@ mod tests {
             ToBrowser::StillHere { number: 12 },
             ToBrowser::Scrolled { y: 1234.5 },
             ToBrowser::MotionHandled,
+            ToBrowser::PageOpened { number: 3 },
+            ToBrowser::LinkFollowed("rust-browser:test/boxes".into()),
         ]
     }
 
@@ -1054,6 +1143,16 @@ mod tests {
                 ToPage::Wheel { y: value },
                 ToPage::PointerMoved { x: value, y: 0.0 },
                 ToPage::PointerMoved { x: 0.0, y: value },
+                ToPage::PointerButton {
+                    x: value,
+                    y: 0.0,
+                    pressed: true,
+                },
+                ToPage::Content {
+                    number: 1,
+                    scroll: value,
+                    content: content(),
+                },
             ] {
                 assert_eq!(read_input(&message, |_| {}), Err(Refused::BadValue));
             }
@@ -1062,6 +1161,16 @@ mod tests {
         }
         let above = ToBrowser::Scrolled { y: -1.0 };
         assert_eq!(refused(read_changed(&above, |_| {})), Refused::BadValue);
+        let above = ToPage::Content {
+            number: 1,
+            scroll: -1.0,
+            content: content(),
+        };
+        assert_eq!(read_input(&above, |_| {}), Err(Refused::BadValue));
+        assert_eq!(
+            read_input(&button(true), |b| b[HEADER + 8] = 2),
+            Err(Refused::BadValue)
+        );
         let focus = ToPage::Focus { gained: true };
         assert_eq!(
             read_input(&focus, |b| b[HEADER] = 2),
@@ -1081,6 +1190,25 @@ mod tests {
     }
 
     #[test]
+    fn a_links_address_is_utf8_and_length_limited() {
+        let link = |address: String| ToBrowser::LinkFollowed(address);
+        assert_eq!(
+            refused(read_changed(&link("a:b".into()), |b| {
+                *b.last_mut().unwrap() = 0xFF
+            })),
+            Refused::BadText
+        );
+        assert_eq!(
+            refused(read_changed(&link("a:b".into()), |b| {
+                set_word(b, 16, 5 + MAX_ADDRESS as u32)
+            })),
+            Refused::TooLong
+        );
+        let read = read_changed(&link("a".repeat(MAX_ADDRESS + 1)), |_| {}).unwrap();
+        assert_eq!(read, link("a".repeat(MAX_ADDRESS)));
+    }
+
+    #[test]
     fn a_message_cut_short_is_not_a_clean_close() {
         let bytes = Writer::new(1).to_browser(&ToBrowser::Title("Title".into()));
         for cut in 1..bytes.len() {
@@ -1093,7 +1221,7 @@ mod tests {
     fn too_many_style_sheets_are_refused() {
         let mut content = content();
         content.style_sheets = vec![content.style_sheets[0].clone(); MAX_STYLE_SHEETS + 1];
-        let bytes = Writer::new(1).to_page(&ToPage::Content(content));
+        let bytes = Writer::new(1).to_page(&opening(content));
         let result = Reader::new(1).from_browser(&mut bytes.as_slice());
         assert!(matches!(result, Err(ReadError::Refused(Refused::BadValue))));
     }

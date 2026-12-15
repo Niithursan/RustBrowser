@@ -33,8 +33,18 @@ pub enum Outcome {
         complete: bool,
         background: [u8; 3],
     },
-    /// A picture for a size that has since changed: ignored.
+    /// A picture for a size that has since changed, or word of a page the
+    /// browser has since replaced: ignored.
     Late,
+    /// A picture of the page before for the current size: not shown, but its
+    /// memory is given back for the next.
+    GiveBack {
+        size: u32,
+    },
+    /// The latest page is open; what follows is about it.
+    Opened,
+    /// A link to this address was clicked. Only a request.
+    LinkFollowed(String),
     Title(String),
     Notice(Notice),
     /// The answer to the latest "are you still there?".
@@ -64,6 +74,12 @@ pub struct Session {
     /// Whether that one was answered.
     answered: bool,
     motion: Motion,
+    /// The number of the latest page sent, 0 before the first, and of the latest
+    /// one the page process opened.
+    page: u32,
+    opened: u32,
+    /// Clicks sent to the latest page that followed no link so far.
+    clicks: u32,
 }
 
 /// Pointer moves and wheel turns, which can come far faster than a page is
@@ -90,7 +106,23 @@ impl Session {
             ping: 0,
             answered: true,
             motion: Motion::default(),
+            page: 0,
+            opened: 0,
+            clicks: 0,
         }
+    }
+
+    /// Numbers a new page to open. Until the page process opens it, what it
+    /// sends is about the page before.
+    pub fn next_page(&mut self) -> u32 {
+        self.page += 1;
+        self.clicks = 0;
+        self.page
+    }
+
+    /// The pointer's button came up over the page, which may follow one link.
+    pub fn clicked(&mut self) {
+        self.clicks = self.clicks.saturating_add(1);
     }
 
     /// The pointer moved to this point of the page area.
@@ -192,12 +224,37 @@ impl Session {
                     Outcome::Stop(Fault::BadMessage("a picture for a size never set"))
                 } else if size < self.size {
                     Outcome::Late
+                } else if self.opened != self.page {
+                    Outcome::GiveBack { size }
                 } else {
                     Outcome::Copy {
                         size,
                         complete,
                         background,
                     }
+                }
+            }
+            (Phase::Running, ToBrowser::PageOpened { number }) => {
+                if number != self.opened + 1 || number > self.page {
+                    return Outcome::Stop(Fault::BadMessage("a page never sent was opened"));
+                }
+                self.opened = number;
+                Outcome::Opened
+            }
+            (
+                Phase::Running,
+                ToBrowser::Title(_)
+                | ToBrowser::Notice(_)
+                | ToBrowser::Scrolled { .. }
+                | ToBrowser::LinkFollowed(_),
+            ) if self.opened != self.page => Outcome::Late,
+            (Phase::Running, ToBrowser::LinkFollowed(address)) => {
+                match self.clicks.checked_sub(1) {
+                    Some(left) => {
+                        self.clicks = left;
+                        Outcome::LinkFollowed(address)
+                    }
+                    None => Outcome::Stop(Fault::BadMessage("a link followed without a click")),
                 }
             }
             (Phase::Running, ToBrowser::Title(title)) => Outcome::Title(title),
@@ -426,5 +483,83 @@ mod tests {
             running().receive(ToBrowser::Scrolled { y: 40.0 }),
             Outcome::Scrolled(40.0)
         );
+    }
+
+    fn link() -> ToBrowser {
+        ToBrowser::LinkFollowed("rust-browser:test/boxes".into())
+    }
+
+    #[test]
+    fn a_link_is_followed_at_most_once_for_each_click() {
+        let mut session = running();
+        session.clicked();
+        assert_eq!(
+            session.receive(link()),
+            Outcome::LinkFollowed("rust-browser:test/boxes".into())
+        );
+        assert!(matches!(
+            session.receive(link()),
+            Outcome::Stop(Fault::BadMessage(_))
+        ));
+    }
+
+    #[test]
+    fn word_of_the_page_before_is_ignored_until_the_next_is_open() {
+        let mut session = running();
+        let size = session.next_size();
+        let picture = || ToBrowser::Picture {
+            size,
+            complete: true,
+            background: [9; 3],
+        };
+        let first = session.next_page();
+        assert_eq!(
+            session.receive(ToBrowser::PageOpened { number: first }),
+            Outcome::Opened
+        );
+        session.clicked();
+        let second = session.next_page();
+        for late in [
+            link(),
+            ToBrowser::Title("Before".into()),
+            ToBrowser::Scrolled { y: 5.0 },
+            ToBrowser::Notice(Notice::BrokenStructure),
+        ] {
+            assert_eq!(session.receive(late), Outcome::Late);
+        }
+        assert_eq!(session.receive(picture()), Outcome::GiveBack { size });
+        assert_eq!(
+            session.receive(ToBrowser::PageOpened { number: second }),
+            Outcome::Opened
+        );
+        assert!(matches!(session.receive(picture()), Outcome::Copy { .. }));
+        assert_eq!(
+            session.receive(ToBrowser::Title("Now".into())),
+            Outcome::Title("Now".into())
+        );
+        // The click was on the page before.
+        assert!(matches!(session.receive(link()), Outcome::Stop(_)));
+    }
+
+    #[test]
+    fn pages_open_once_each_in_the_order_sent() {
+        for wrong in [0, 2, 3] {
+            let mut session = running();
+            session.next_page();
+            session.next_page();
+            assert!(matches!(
+                session.receive(ToBrowser::PageOpened { number: wrong }),
+                Outcome::Stop(Fault::BadMessage(_))
+            ));
+        }
+        for wrong in [1, 2] {
+            let mut session = running();
+            let number = session.next_page();
+            session.receive(ToBrowser::PageOpened { number });
+            assert!(matches!(
+                session.receive(ToBrowser::PageOpened { number: wrong }),
+                Outcome::Stop(Fault::BadMessage(_))
+            ));
+        }
     }
 }

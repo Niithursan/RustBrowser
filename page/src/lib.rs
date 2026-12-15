@@ -239,7 +239,11 @@ impl<W: Write, M: Memory> Loop<'_, W, M> {
                     .ok_or(Exit::BadMessage("fonts that cannot be read"))?;
                 self.fonts = Some(fonts);
             }
-            ToPage::Content(content) => {
+            ToPage::Content {
+                number,
+                scroll,
+                content,
+            } => {
                 let fonts = self
                     .fonts
                     .clone()
@@ -255,7 +259,11 @@ impl<W: Write, M: Memory> Loop<'_, W, M> {
                         })
                         .collect(),
                 };
+                if !self.send(&ToBrowser::PageOpened { number }) {
+                    return Err(Exit::Broken);
+                }
                 let mut page = Page::load(&content.html, &content.address, resources);
+                page.start_at(scroll);
                 if let Some(area) = &self.area {
                     set_viewport(&mut page, area.size)?;
                 }
@@ -308,6 +316,11 @@ impl<W: Write, M: Memory> Loop<'_, W, M> {
                 self.input(Input::Wheel { y })?;
                 self.motion_handled()?;
             }
+            ToPage::PointerButton { x, y, pressed } => self.input(if pressed {
+                Input::PointerPressed { x, y }
+            } else {
+                Input::PointerReleased { x, y }
+            })?,
             ToPage::Close => return Ok(false),
         }
         Ok(true)
@@ -415,6 +428,7 @@ impl<W: Write, M: Memory> Loop<'_, W, M> {
                 self.dirty = true;
                 ToBrowser::Scrolled { y }
             }
+            Event::LinkFollowed(address) => ToBrowser::LinkFollowed(address),
             Event::Notice(EngineNotice::TooLarge) => ToBrowser::Notice(Notice::TooLarge),
             Event::Notice(EngineNotice::BrokenStructure) => {
                 ToBrowser::Notice(Notice::BrokenStructure)
@@ -531,6 +545,18 @@ mod tests {
         }
     }
 
+    fn open(number: u32, content: Content) -> ToPage {
+        ToPage::Content {
+            number,
+            scroll: 0.0,
+            content,
+        }
+    }
+
+    fn opened(number: u32) -> ToBrowser {
+        ToBrowser::PageOpened { number }
+    }
+
     fn size(number: u32, width: u32, height: u32, buffer: u64) -> ToPage {
         ToPage::Size(Size {
             number,
@@ -615,17 +641,14 @@ mod tests {
         let mut memory = memory_with(&[(7, 300 * 120 * 4)]);
         let (exit, sent) = run(
             &mut memory,
-            &[
-                fonts_message(),
-                size(1, 300, 120, 7),
-                ToPage::Content(content()),
-            ],
+            &[fonts_message(), size(1, 300, 120, 7), open(1, content())],
         );
         assert_eq!(exit, Exit::Closed);
         assert_eq!(
             sent,
             [
                 ToBrowser::Started { refused: 5 },
+                opened(1),
                 ToBrowser::Title("Test page".into()),
                 ToBrowser::Picture {
                     size: 1,
@@ -646,7 +669,7 @@ mod tests {
             &mut memory,
             &[
                 fonts_message(),
-                ToPage::Content(content()),
+                open(1, content()),
                 size(1, 40, 30, 7),
                 size(2, 50, 30, 8),
                 ToPage::BufferBack { size: 1 },
@@ -679,10 +702,13 @@ mod tests {
         b"<!DOCTYPE html><style>html { background: #102030 } body { margin: 0 } div { height: 1000px }</style><div></div>";
 
     fn tall() -> ToPage {
-        ToPage::Content(Content {
-            html: TALL.to_vec(),
-            ..content()
-        })
+        open(
+            1,
+            Content {
+                html: TALL.to_vec(),
+                ..content()
+            },
+        )
     }
 
     fn key(key: Key) -> ToPage {
@@ -721,6 +747,7 @@ mod tests {
         assert_eq!(
             sent[1..],
             [
+                opened(1),
                 picture(),
                 ToBrowser::Scrolled { y: 120.0 },
                 ToBrowser::MotionHandled,
@@ -774,7 +801,76 @@ mod tests {
         assert_eq!(exit, Exit::Closed);
         assert_eq!(
             sent[1..],
-            [ToBrowser::MotionHandled, ToBrowser::MotionHandled]
+            [
+                ToBrowser::MotionHandled,
+                opened(1),
+                ToBrowser::MotionHandled
+            ]
+        );
+    }
+
+    #[test]
+    fn a_clicked_link_is_reported_and_a_page_opens_where_it_was_left() {
+        let linked = Content {
+            html: b"<!DOCTYPE html><title>Links</title><style>body { margin: 0 } a { font-size: 50px }</style><a href=boxes>xxxx</a>".to_vec(),
+            ..content()
+        };
+        let button = |pressed| ToPage::PointerButton {
+            x: 10.0,
+            y: 30.0,
+            pressed,
+        };
+        let mut memory = memory_with(&[(7, 40 * 100 * 4)]);
+        let (exit, sent) = run(
+            &mut memory,
+            &[
+                fonts_message(),
+                size(1, 40, 100, 7),
+                open(1, linked),
+                button(true),
+                button(false),
+                ToPage::Content {
+                    number: 2,
+                    scroll: 400.0,
+                    content: Content {
+                        html: TALL.to_vec(),
+                        ..content()
+                    },
+                },
+                ToPage::BufferBack { size: 1 },
+                key(Key::Down),
+                // Further down than the page reaches.
+                ToPage::Content {
+                    number: 3,
+                    scroll: 5000.0,
+                    content: Content {
+                        html: TALL.to_vec(),
+                        ..content()
+                    },
+                },
+                ToPage::BufferBack { size: 1 },
+            ],
+        );
+        assert_eq!(exit, Exit::Closed);
+        let picture = |background| ToBrowser::Picture {
+            size: 1,
+            complete: true,
+            background,
+        };
+        assert_eq!(
+            sent[1..],
+            [
+                opened(1),
+                ToBrowser::Title("Links".into()),
+                picture([255; 3]),
+                ToBrowser::LinkFollowed("rust-browser:test/boxes".into()),
+                opened(2),
+                picture([0x10, 0x20, 0x30]),
+                ToBrowser::Scrolled { y: 440.0 },
+                opened(3),
+                ToBrowser::Scrolled { y: 900.0 },
+                picture([0x10, 0x20, 0x30]),
+            ]
         );
     }
 
@@ -807,7 +903,7 @@ mod tests {
     #[test]
     fn messages_it_cannot_act_on_end_it() {
         let cases: [(&[ToPage], &str); 4] = [
-            (&[ToPage::Content(content())], "content before fonts"),
+            (&[open(1, content())], "content before fonts"),
             (&[fonts_message(), fonts_message()], "fonts twice"),
             (
                 &[size(1, 10, 10, 99)],
@@ -824,11 +920,7 @@ mod tests {
     #[test]
     fn each_misbehaviour_replaces_the_first_picture_with_what_no_correct_page_process_sends() {
         use page_bridge::message::Refused;
-        let messages = [
-            fonts_message(),
-            size(1, 40, 30, 7),
-            ToPage::Content(content()),
-        ];
+        let messages = [fonts_message(), size(1, 40, 30, 7), open(1, content())];
         let started = || ToBrowser::Started { refused: 5 };
         let title = || ToBrowser::Title("Test page".into());
         for how in Misbehaviour::ALL {
@@ -838,11 +930,11 @@ mod tests {
             match how {
                 Misbehaviour::Crash => {
                     assert_eq!(exit, Exit::Crash);
-                    assert_eq!(sent, [started(), title()]);
+                    assert_eq!(sent, [started(), opened(1), title()]);
                     assert_eq!(refused, None);
                 }
                 Misbehaviour::BadMessage => {
-                    assert_eq!(sent, [started(), title()]);
+                    assert_eq!(sent, [started(), opened(1), title()]);
                     assert_eq!(refused, Some(Refused::BadText));
                 }
                 Misbehaviour::PictureNotFit => {
@@ -850,6 +942,7 @@ mod tests {
                         sent,
                         [
                             started(),
+                            opened(1),
                             title(),
                             ToBrowser::Picture {
                                 size: 2,
@@ -861,7 +954,7 @@ mod tests {
                     assert_eq!(refused, None);
                 }
                 Misbehaviour::OutOfOrder => {
-                    assert_eq!(sent, [started(), title()]);
+                    assert_eq!(sent, [started(), opened(1), title()]);
                     assert_eq!(refused, Some(Refused::OutOfOrder));
                 }
                 Misbehaviour::BrokenStructure => {
@@ -869,6 +962,7 @@ mod tests {
                         sent,
                         [
                             started(),
+                            opened(1),
                             title(),
                             ToBrowser::Notice(Notice::BrokenStructure)
                         ]
@@ -882,6 +976,7 @@ mod tests {
                         sent,
                         [
                             started(),
+                            opened(1),
                             title(),
                             ToBrowser::Picture {
                                 size: 1,
