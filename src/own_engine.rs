@@ -128,19 +128,18 @@ impl OwnEngine {
     /// `parent`. `listener` hears of shortcuts, focus and when to pump the tab.
     pub fn open(
         &self,
-        name: &str,
+        name: &'static str,
         parent: &winit::window::Window,
         listener: Listener,
     ) -> Result<OwnTab, String> {
         use wry::raw_window_handle::{HasWindowHandle, RawWindowHandle};
-        let content = content(name).ok_or("There is no such test page.")?;
         let parent = match parent.window_handle().map(|handle| handle.as_raw()) {
             Ok(RawWindowHandle::Win32(handle)) => {
                 windows::Win32::Foundation::HWND(handle.hwnd.get() as *mut _)
             }
             _ => return Err("The browser window has no Windows handle.".into()),
         };
-        OwnTab::start(Rc::clone(&self.starter), content, Some(parent), listener)
+        OwnTab::start(Rc::clone(&self.starter), name, Some(parent), listener)
     }
 }
 

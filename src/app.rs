@@ -159,6 +159,25 @@ fn page_activity(engine: &TabEngine) -> Option<&crate::native_activity::Activity
     engine.system().map(|engine| engine.activity.as_ref())
 }
 
+/// Brings an own-engine tab's address, back/forward state and loading state in
+/// line with its page, after a request to open a page or to stop.
+fn follow_own_page(tab: &mut rust_browser::tabs::Tab<Page>) {
+    let Some(own) = tab.content.engine.own() else {
+        return;
+    };
+    let state = &mut tab.content.state;
+    tab.url = own.address();
+    state.url.clone_from(&tab.url);
+    (state.back, state.forward) = own.history();
+    if own.loading() {
+        state.loading = true;
+        state.failed = false;
+        state.message = "Loading…".into();
+    } else if std::mem::take(&mut state.loading) {
+        state.message = "Stopped.".into();
+    }
+}
+
 /// Wake a sleeping page. Only the system engine sleeps, so a page drawn by
 /// another engine is already awake.
 fn resume_page(engine: &TabEngine) -> windows::core::Result<()> {
@@ -2223,7 +2242,7 @@ impl Session {
     }
 
     /// Open test page `name` in a new own-engine tab of the window being handled.
-    fn open_test_page(&mut self, name: &str) -> Result<(), Box<dyn std::error::Error>> {
+    fn open_test_page(&mut self, name: &'static str) -> Result<(), Box<dyn std::error::Error>> {
         if !self.own_engine_on() {
             return Err(if self.private {
                 "Own engine test pages open only in normal windows."
@@ -2302,6 +2321,7 @@ impl Session {
             return;
         };
         let mut notice = None;
+        let mut link = None;
         let mut causes = Vec::new();
         let changes = own.pump();
         // The page process's clock wakes this once a second with nothing new,
@@ -2331,6 +2351,9 @@ impl Session {
                         .take(120)
                         .collect();
                 }
+                // At most one is followed: the rest were clicks on a page
+                // that is on its way out.
+                Change::LinkFollowed(address) => link = link.or(Some(address)),
                 Change::Notice(_) => {
                     notice = Some(
                         "This test page is too large for the own engine; it shows what it read.",
@@ -2351,6 +2374,19 @@ impl Session {
         }
         if let Some(text) = notice {
             window.notice = text.into();
+        }
+        // A link is only a request: exactly the shipped test pages open, and
+        // nothing a page asks for ever goes to the system engine.
+        match link.as_deref().map(test_pages::name) {
+            Some(Some(name)) if own.stopped().is_none() => {
+                window.notice.clear();
+                if let Err(message) = own.follow(name) {
+                    window.notice = message;
+                }
+                follow_own_page(tab);
+            }
+            Some(None) => window.notice = crate::own_tab::ONLY_TEST_PAGES.into(),
+            _ => {}
         }
         for cause in causes {
             self.diagnostics.record(match cause {
@@ -4583,14 +4619,13 @@ impl Session {
                     };
                     tab.content.engine.navigate(action)?;
                     tab.content.leaving_for_home = false;
-                    // A fresh page process starts: it is loading until its
-                    // first picture, or stopped again.
-                    if matches!(other, Command::Reload) && tab.content.engine.own().is_some() {
-                        tab.content.state.loading = true;
-                        tab.content.state.failed = false;
-                        tab.content.state.message = "Loading…".into();
-                    }
-                    if matches!(other, Command::Stop) {
+                    if tab.content.engine.own().is_some() {
+                        follow_own_page(tab);
+                        // A warning about a test page lasts until the tab moves on.
+                        if !matches!(other, Command::Stop) {
+                            self.notice.clear();
+                        }
+                    } else if matches!(other, Command::Stop) {
                         tab.content.state.loading = false;
                         tab.content.state.message = "Stopped.".into();
                     }

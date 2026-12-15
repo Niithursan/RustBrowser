@@ -7713,7 +7713,8 @@ use windows::Win32::{
         Input::KeyboardAndMouse::SetFocus,
         WindowsAndMessaging::{
             CreateWindowExW, DestroyWindow, GetClientRect, GetParent, SendMessageW,
-            WINDOW_EX_STYLE, WM_KEYDOWN, WM_LBUTTONDOWN, WM_MOUSEWHEEL, WS_POPUP, WS_VISIBLE,
+            WINDOW_EX_STYLE, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEWHEEL, WS_POPUP,
+            WS_VISIBLE,
         },
     },
 };
@@ -7954,6 +7955,203 @@ fn own_engine_scroll_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), St
 #[ignore = "Requires Windows/WebView2 and the page program"]
 fn native_own_engine_scrolls_and_resizes() {
     let (root, _) = run("own-engine-scroll", own_engine_scroll_steps, |_, _| {});
+    let _ = std::fs::remove_dir_all(root);
+}
+
+/// Clicks every few pixels down the page area's column at 75 CSS pixels, which
+/// crosses the Start page's links: the first link there is followed.
+fn click_down_the_column(own: &crate::own_tab::OwnTab, scale: f64) {
+    let (_, height) = own.area().shown_size();
+    let x = (75.0 * scale) as isize;
+    for y in (0..height as isize).step_by(5) {
+        for (message, held) in [(WM_LBUTTONDOWN, 1), (WM_LBUTTONUP, 0)] {
+            // SAFETY: sends a message to this thread's own window.
+            unsafe {
+                SendMessageW(
+                    own.area().hwnd(),
+                    message,
+                    Some(WPARAM(held)),
+                    Some(LPARAM(y << 16 | x)),
+                );
+            }
+        }
+    }
+}
+
+/// Seam 3 of links and history: a clicked link opens another test page in the
+/// same tab and page process, with its address and title; back returns to where
+/// the first page was scrolled to and forward to the second; a link to anything
+/// but a shipped test page opens nothing anywhere and leaves a notice.
+fn own_engine_link_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
+    let start = test_pages::address(test_pages::START);
+    let boxes = test_pages::address("boxes");
+    /// The selected tab's address, title, and whether it can go back or forward.
+    fn place(s: &Session) -> Option<(String, String, bool, bool)> {
+        let tab = s.tabs.active()?;
+        let state = &tab.content.state;
+        (tab.url == state.url).then(|| {
+            (
+                tab.url.clone(),
+                tab.title.clone(),
+                state.back,
+                state.forward,
+            )
+        })
+    }
+    match p.phase {
+        0 => {
+            p.command(el, 0, Command::SetOwnEngine(true))?;
+            p.command(el, 0, Command::OpenTestPages)?;
+            let s = p.s()?;
+            // Low enough for the Start page to scroll.
+            let _ = s
+                .window
+                .request_inner_size(winit::dpi::LogicalSize::new(900.0, 400.0));
+            p.next();
+        }
+        1 => {
+            let s = p.s()?;
+            let scale = s.window.scale_factor();
+            let low = f64::from(s.window.inner_size().height) / scale < 450.0;
+            if let Some((own, 0.0, rows)) = own_page_rows(s)
+                && low
+            {
+                // SAFETY: sends a message to this thread's own window.
+                unsafe {
+                    SendMessageW(
+                        own.area().hwnd(),
+                        WM_MOUSEWHEEL,
+                        Some(WPARAM((-60i16 as u16 as usize) << 16)),
+                        Some(LPARAM(0)),
+                    );
+                }
+                p.marks = rows;
+                p.next();
+            }
+        }
+        2 => {
+            let top = p.marks.clone();
+            let s = p.s()?;
+            let scale = s.window.scale_factor();
+            if let Some((own, scroll, rows)) = own_page_rows(s)
+                && rows_moved(&top, &rows, scroll, scale)
+            {
+                click_down_the_column(own, scale);
+                let process = own.process_number().unwrap_or(0) as usize;
+                p.marks = vec![process, scroll as usize];
+                p.marks.extend(rows);
+                p.next();
+            }
+        }
+        3 => {
+            let process = p.marks[0];
+            let s = p.s()?;
+            let at = place(s);
+            if let Some((own, scroll, _)) = own_page_rows(s)
+                && at.as_ref().is_some_and(|(url, ..)| *url == boxes)
+            {
+                if own.process_number() != Some(process as u32) || scroll != 0.0 {
+                    return Err(format!("The link opened at {scroll} in another process"));
+                }
+                if at != Some((boxes, "Boxes".into(), true, false)) {
+                    return Err(format!("After the link: {at:?}"));
+                }
+                p.command(el, 0, Command::Back)?;
+                if !p
+                    .s()?
+                    .tabs
+                    .active()
+                    .is_some_and(|t| t.content.state.loading)
+                {
+                    return Err("Going back did not show as loading".into());
+                }
+                p.next();
+            }
+        }
+        4 => {
+            let (scrolled, before) = (p.marks[1], p.marks[2..].to_vec());
+            let s = p.s()?;
+            let at = place(s);
+            if let Some((_, scroll, rows)) = own_page_rows(s) {
+                if scroll as usize != scrolled || rows != before {
+                    return Err(format!(
+                        "Back at {scroll}, not {scrolled}, or it looks different"
+                    ));
+                }
+                if at != Some((start, "Own engine test pages".into(), false, true)) {
+                    return Err(format!("After going back: {at:?}"));
+                }
+                p.command(el, 0, Command::Forward)?;
+                p.next();
+            }
+        }
+        5 => {
+            let s = p.s()?;
+            let at = place(s);
+            if let Some((own, ..)) = own_page_rows(s) {
+                if at != Some((boxes, "Boxes".into(), true, false)) {
+                    return Err(format!("After going forward: {at:?}"));
+                }
+                own.load_for_tests(
+                    b"<!DOCTYPE html><title>Elsewhere</title><style>body { margin: 0 } a { font-size: 80px }</style><a href='https://example.com/'>elsewhere</a>",
+                );
+                p.next();
+            }
+        }
+        6 => {
+            let s = p.s()?;
+            let scale = s.window.scale_factor();
+            if !place(s).is_some_and(|(_, title, ..)| title == "Elsewhere") {
+                return Ok(());
+            }
+            if let Some((own, ..)) = own_page_rows(s)
+                && !own.loading()
+            {
+                click_down_the_column(own, scale);
+                p.marks = vec![s.tabs.items.len(), s.windows.len()];
+                p.next();
+            }
+        }
+        7 => {
+            let (tabs, windows) = (p.marks[0], p.marks[1]);
+            let s = p.s()?;
+            if s.notice == "The own engine opens only test pages for now" {
+                let at = place(s);
+                if s.tabs.items.len() != tabs || s.windows.len() != windows {
+                    return Err("A refused link opened somewhere else".into());
+                }
+                if at != Some((boxes, "Elsewhere".into(), true, false)) {
+                    return Err(format!("After a refused link: {at:?}"));
+                }
+                p.log
+                    .push("own engine: link, back, forward and a refused link".into());
+                p.done = true;
+                el.exit();
+            }
+        }
+        _ => {}
+    }
+    let phase = p.phase;
+    if phase > 0 && p.at.elapsed() > Duration::from_secs(20) {
+        let s = p.s()?;
+        let own = s.tabs.active().and_then(|t| t.content.engine.own());
+        let state = own.map(|own| (own.scroll(), own.area().shown_size(), own.stopped()));
+        return Err(format!(
+            "Phase {phase} did not finish: {:?}, {state:?}, {}",
+            place(s),
+            s.notice
+        ));
+    }
+    Ok(())
+}
+
+/// Seam 3 of links and history. Needs the page program built
+/// (`cargo build -p rust-browser-page`); CI machines run it with
+/// `PAGE_LOCKDOWN=appcontainer`.
+#[test]
+#[ignore = "Requires Windows/WebView2 and the page program"]
+fn native_own_engine_links_and_history() {
+    let (root, _) = run("own-engine-links", own_engine_link_steps, |_, _| {});
     let _ = std::fs::remove_dir_all(root);
 }
 

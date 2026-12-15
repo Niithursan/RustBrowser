@@ -1139,7 +1139,13 @@ a new tab. The page scrolls with the wheel, the arrow keys, Page Up, Page Down, 
 Shift+Space, Home and End once it has the keyboard (click it or select its tab); the
 browser's shortcuts still come first. Resizing lays the page out again and keeps its
 scroll position; pages do not scroll sideways yet, and Ctrl with the wheel does
-nothing. A tab keeps its engine for its whole life. Own-engine tabs are saved with the
+nothing. A click on a link opens that test page in the same tab, with its address and
+title, and Back and Forward return to where each page was scrolled to. A link to
+anything else opens nowhere, not in the system engine either, and the notice says "The
+own engine opens only test pages for now"; that includes a link to a part of a page
+(`#part`). Stop ends a load that has shown nothing yet. Links cannot be reached with
+the keyboard or opened in a new tab yet, and the list of pages is not saved with the
+session. A tab keeps its engine for its whole life. Own-engine tabs are saved with the
 session and come back while the switch is on; turned off, they are left out at the
 next start (a version without own-engine tabs opens a new-tab page in their place).
 When its page process does not answer for 5 seconds (it is asked once a second), the

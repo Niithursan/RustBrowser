@@ -10,7 +10,7 @@
 //!
 //! It takes the keyboard when it is clicked or its tab is selected. Every key
 //! is offered to the browser's shortcuts first ([`Listener::shortcut`]); the
-//! others, typed text, the wheel and pointer moves wait here as [`Input`] until
+//! others, typed text, the wheel, pointer moves and clicks wait here as [`Input`] until
 //! the tab takes them ([`PageAreaWindow::take_input`]). The window procedure
 //! itself never calls into the tab, as Windows also calls it in the middle of
 //! the browser's own calls.
@@ -35,8 +35,8 @@ use windows::{
         System::LibraryLoader::GetModuleHandleW,
         UI::{
             Input::KeyboardAndMouse::{
-                GetFocus, GetKeyState, MAPVK_VK_TO_CHAR, MapVirtualKeyW, SetFocus, VK_CONTROL,
-                VK_MENU, VK_SHIFT,
+                GetFocus, GetKeyState, MAPVK_VK_TO_CHAR, MapVirtualKeyW, ReleaseCapture,
+                SetCapture, SetFocus, VK_CONTROL, VK_MENU, VK_SHIFT,
             },
             WindowsAndMessaging::{
                 CreateWindowExW, DefWindowProcW, DestroyWindow, GA_ROOT, GWLP_USERDATA,
@@ -44,7 +44,7 @@ use windows::{
                 RegisterClassExW, SPI_GETWHEELSCROLLLINES, SW_HIDE, SW_SHOWNA, SWP_NOACTIVATE,
                 SWP_NOZORDER, SetWindowLongPtrW, SetWindowPos, ShowWindow, SystemParametersInfoW,
                 WINDOW_EX_STYLE, WM_CHAR, WM_ERASEBKGND, WM_KEYDOWN, WM_KILLFOCUS, WM_LBUTTONDOWN,
-                WM_MBUTTONDOWN, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCDESTROY, WM_PAINT,
+                WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCDESTROY, WM_PAINT,
                 WM_RBUTTONDOWN, WM_SETFOCUS, WM_SYSCHAR, WM_SYSKEYDOWN, WNDCLASSEXW, WS_CHILD,
                 WS_CLIPSIBLINGS, WS_POPUP,
             },
@@ -71,6 +71,12 @@ pub enum Input {
     /// How far down the page the turn asks to go.
     Wheel {
         y: f32,
+    },
+    /// The main button went down, or came up, at this point.
+    PointerButton {
+        x: f32,
+        y: f32,
+        pressed: bool,
     },
     Focus(bool),
 }
@@ -109,6 +115,13 @@ impl Shared {
         if first {
             (self.listener.wake)();
         }
+    }
+
+    /// The point a mouse message names, in CSS pixels.
+    fn point(&self, lparam: LPARAM) -> (f32, f32) {
+        let (x, y) = halves(lparam.0);
+        let scale = self.frame.borrow().scale as f32;
+        (f32::from(x) / scale, f32::from(y) / scale)
     }
 
     /// One UTF-16 unit of typed text. Control characters are not text: their
@@ -627,6 +640,30 @@ unsafe extern "system" fn procedure(
             }
             WM_LBUTTONDOWN | WM_MBUTTONDOWN | WM_RBUTTONDOWN => {
                 let _ = SetFocus(Some(hwnd));
+                if let Some(shared) = shared
+                    && message == WM_LBUTTONDOWN
+                {
+                    // Until it comes up, also outside the area.
+                    SetCapture(hwnd);
+                    let (x, y) = shared.point(lparam);
+                    shared.push(Input::PointerButton {
+                        x,
+                        y,
+                        pressed: true,
+                    });
+                }
+                LRESULT(0)
+            }
+            WM_LBUTTONUP => {
+                let _ = ReleaseCapture();
+                if let Some(shared) = shared {
+                    let (x, y) = shared.point(lparam);
+                    shared.push(Input::PointerButton {
+                        x,
+                        y,
+                        pressed: false,
+                    });
+                }
                 LRESULT(0)
             }
             WM_SETFOCUS | WM_KILLFOCUS => {
@@ -681,12 +718,8 @@ unsafe extern "system" fn procedure(
             WM_SYSCHAR if wparam.0 != usize::from(b' ') => LRESULT(0),
             WM_MOUSEMOVE => {
                 if let Some(shared) = shared {
-                    let (x, y) = halves(lparam.0);
-                    let scale = shared.frame.borrow().scale as f32;
-                    shared.push(Input::PointerMoved {
-                        x: f32::from(x) / scale,
-                        y: f32::from(y) / scale,
-                    });
+                    let (x, y) = shared.point(lparam);
+                    shared.push(Input::PointerMoved { x, y });
                 }
                 LRESULT(0)
             }

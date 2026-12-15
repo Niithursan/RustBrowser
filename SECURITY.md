@@ -46,8 +46,8 @@ makes the saved session invalid, and with the switch off they are dropped at sta
   the browser draws itself in the page area: its own heading, one sentence for the
   cause and a hint, in the theme's colours. Nothing on it comes from the page or
   the page process (not even the reason a message was refused), and only a code
-  goes to the local diagnostics record. Reload starts a new page process under the
-  full lockdown, with its own process number; nothing restarts by itself and
+  goes to the local diagnostics record. Reload, or going back or forward, starts a new
+  page process under the full lockdown, with its own process number; nothing restarts by itself and
   nothing falls back to the system engine or a weaker lockdown.
 - **Hangs.** A page process never makes the browser wait: its pipes are read and
   written on threads of their own. Once a second the browser asks it "are you
@@ -72,10 +72,17 @@ makes the saved session invalid, and with the switch off they are dropped at sta
 - **Page area.** The browser shows its copy of each picture in a child window of
   its own (`src/page_area.rs`), placed and stacked like a website's view. The page
   process never receives that window or any other handle.
+- **Links.** A followed link is only a request: the page process sends an address,
+  and the browser opens it only if it is exactly a shipped test page's. Anything
+  else is refused with a notice and never handed to the system engine. A page
+  process may send one link for each click the browser sent it; one more ends it
+  as a bad message. The browser keeps the tab's back/forward list and numbers each
+  page it sends; until the page process says that page is open, whatever it sends
+  is about the page before and is ignored.
 - **Input.** The page area has the keyboard while its tab is in use. Each key is
   offered to the browser's shortcuts first; those never reach the page. The page
   process gets only what is done in its own page area: keys, typed text (at most
-  4,096 bytes of UTF-8), pointer positions, wheel turns and whether the area has the
+  4,096 bytes of UTF-8), pointer positions, clicks, wheel turns and whether the area has the
   keyboard, each in a checked message. Nothing is sent before its lockdown is
   confirmed. Pointer moves and wheel turns are merged until the last ones were
   answered, and once the page counts as hung only a change of focus is still sent,
