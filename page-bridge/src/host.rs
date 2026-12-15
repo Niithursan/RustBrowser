@@ -119,6 +119,9 @@ pub enum Change {
     /// The page is scrolled this many CSS pixels down.
     Scrolled(f32),
     Title(String),
+    /// A link to this address was clicked. Only a request: whoever shows the
+    /// page checks the address and decides what opens.
+    LinkFollowed(String),
     /// A page too large to read whole ([`Notice::TooLarge`]); a broken
     /// structure stops the page process instead.
     Notice(Notice),
@@ -152,7 +155,7 @@ pub struct PageProcess {
     status: Status,
     fonts: Option<(u64, [u32; 3])>,
     /// Waiting for the lockdown to be confirmed.
-    pending_content: Option<Content>,
+    pending_page: Option<(Content, f32)>,
     pending_area: bool,
     area: Option<Area>,
     picture: Option<Picture>,
@@ -167,10 +170,10 @@ pub struct PageProcess {
     /// When the next "are you still there?" and memory reading are due.
     next_tick: Instant,
     /// Since when each thing the page process owes the browser is awaited:
-    /// its start, an answer, the picture for the latest size.
+    /// its start, an answer, the picture for the latest size or page.
     since_start: Option<Instant>,
     since_question: Option<Instant>,
-    since_size: Option<Instant>,
+    since_picture: Option<Instant>,
     hung: bool,
 }
 
@@ -237,7 +240,7 @@ impl PageProcess {
             session: Session::new(),
             status: Status::Starting,
             fonts: Some((font_handle, fonts.lengths)),
-            pending_content: None,
+            pending_page: None,
             pending_area: false,
             area: None,
             picture: None,
@@ -248,7 +251,7 @@ impl PageProcess {
             next_tick: Instant::now() + TICK,
             since_start: Some(Instant::now()),
             since_question: None,
-            since_size: None,
+            since_picture: None,
             hung: false,
         })
     }
@@ -288,7 +291,7 @@ impl PageProcess {
         for since in [
             &mut self.since_start,
             &mut self.since_question,
-            &mut self.since_size,
+            &mut self.since_picture,
         ] {
             if since.is_some() {
                 *since = Some(now);
@@ -316,13 +319,28 @@ impl PageProcess {
         self.scroll
     }
 
-    /// Shows `content`, now or once the lockdown is confirmed.
-    pub fn load(&mut self, content: Content) {
+    /// Opens `content` in place of the page before, `scroll` CSS pixels down,
+    /// now or once the lockdown is confirmed. The last picture stays until the
+    /// new page's first; nothing else of the page before is reported any more.
+    pub fn load(&mut self, content: Content, scroll: f32) {
         if self.session.confirmed() {
-            self.send(&ToPage::Content(content));
+            self.send_page(content, scroll);
         } else {
-            self.pending_content = Some(content);
+            self.pending_page = Some((content, scroll));
         }
+    }
+
+    fn send_page(&mut self, content: Content, scroll: f32) {
+        self.scroll = scroll;
+        if self.area.is_some() {
+            self.since_picture = Some(Instant::now());
+        }
+        let number = self.session.next_page();
+        self.send(&ToPage::Content {
+            number,
+            scroll,
+            content,
+        });
     }
 
     /// Sets the page area's size in screen pixels and its scale. The page
@@ -397,6 +415,17 @@ impl PageProcess {
         self.send_in_order(&ToPage::Text(text));
     }
 
+    /// The pointer's main button went down (`pressed`) or came up at this point
+    /// of the page area, in CSS pixels.
+    pub fn pointer_button(&mut self, x: f32, y: f32, pressed: bool) {
+        if self.takes_input() {
+            if !pressed {
+                self.session.clicked();
+            }
+            self.send_in_order(&ToPage::PointerButton { x, y, pressed });
+        }
+    }
+
     /// Sends input after the moves and turns that came before it.
     fn send_in_order(&mut self, input: &ToPage) {
         if self.takes_input() {
@@ -456,7 +485,7 @@ impl PageProcess {
                 self.since_question = Some(now);
             }
         }
-        let hung = [self.since_start, self.since_question, self.since_size]
+        let hung = [self.since_start, self.since_question, self.since_picture]
             .into_iter()
             .flatten()
             .min()
@@ -487,8 +516,8 @@ impl PageProcess {
                 if std::mem::take(&mut self.pending_area) {
                     self.send_area();
                 }
-                if let Some(content) = self.pending_content.take() {
-                    self.send(&ToPage::Content(content));
+                if let Some((content, scroll)) = self.pending_page.take() {
+                    self.send_page(content, scroll);
                 }
                 if self.focused {
                     self.send(&ToPage::Focus { gained: true });
@@ -518,11 +547,13 @@ impl PageProcess {
                 picture.height = area.size.height;
                 picture.complete = complete;
                 picture.background = background;
-                self.since_size = None;
+                self.since_picture = None;
                 self.send(&ToPage::BufferBack { size });
                 self.changes.push(Change::Picture);
             }
-            Outcome::Late => {}
+            Outcome::Late | Outcome::Opened => {}
+            Outcome::GiveBack { size } => self.send(&ToPage::BufferBack { size }),
+            Outcome::LinkFollowed(address) => self.changes.push(Change::LinkFollowed(address)),
             Outcome::StillHere => self.since_question = None,
             Outcome::Scrolled(y) => {
                 self.scroll = y;
@@ -552,7 +583,7 @@ impl PageProcess {
                     buffer,
                     ..area.size
                 };
-                self.since_size.get_or_insert_with(Instant::now);
+                self.since_picture.get_or_insert_with(Instant::now);
                 self.send(&ToPage::Size(size));
             }
             Err(_) => self.stop(Stop::Crashed { code: None }),

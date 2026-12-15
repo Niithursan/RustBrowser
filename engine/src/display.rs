@@ -35,7 +35,7 @@ pub enum Step {
     /// `baseline`.
     #[expect(
         dead_code,
-        reason = "node, pseudo and range are room for the lookup and selection; nothing reads them yet"
+        reason = "node, pseudo and range are room for selection; nothing reads them yet"
     )]
     Glyphs {
         node: NodeId,

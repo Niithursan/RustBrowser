@@ -536,10 +536,10 @@ pub fn media_list_matches(values: &[Value], ignored: &mut Ignored) -> bool {
     any
 }
 
-/// The address of `href` relative to `base`. The engine's own test pages
-/// use addresses like `rust-browser:test/rules`, so for now an address with a
+/// The address `href` leads to from `base`, for links and style sheets. The
+/// engine's own test pages use addresses like `rust-browser:test/rules`, so for now an address with a
 /// scheme is used as it is and any other replaces the last part of the base;
-/// the URL standard's full resolution comes with following links.
+/// the URL standard's full resolution comes with real sites.
 pub fn resolve(base: &str, href: &str) -> String {
     let href = href.trim_matches(|c: char| c.is_ascii_whitespace());
     let scheme_end = href.find(':');
@@ -550,7 +550,15 @@ pub fn resolve(base: &str, href: &str) -> String {
     {
         return href.to_owned();
     }
-    let base = base.split(['?', '#']).next().unwrap_or_default();
+    let whole = base.split('#').next().unwrap_or_default();
+    let base = whole.split('?').next().unwrap_or_default();
+    // Another part, or another query, of the same page.
+    if href.is_empty() || href.starts_with('#') {
+        return format!("{whole}{href}");
+    }
+    if href.starts_with('?') {
+        return format!("{base}{href}");
+    }
     let keep = base
         .rfind('/')
         .or_else(|| base.find(':'))

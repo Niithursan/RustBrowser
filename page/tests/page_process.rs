@@ -172,7 +172,7 @@ fn a_test_page_comes_back_identical_to_the_engines_own_picture() {
     let signal = Arc::new(Signal::default());
     let mut process = PageProcess::start(&launcher, &fonts, signal.wake()).unwrap();
     let page = content("rules");
-    process.load(page.clone());
+    process.load(page.clone(), 0.0);
     process.resize(1200, 820, 1.0).unwrap();
     let changes = signal.until(&mut process, |p, _| picture_of(p, (1200, 820)));
 
@@ -201,7 +201,7 @@ fn a_picture_for_an_old_size_is_ignored() {
     let signal = Arc::new(Signal::default());
     let mut process = PageProcess::start(&launcher, &fonts, signal.wake()).unwrap();
     let page = content("boxes");
-    process.load(page.clone());
+    process.load(page.clone(), 0.0);
     process.resize(400, 300, 1.0).unwrap();
     process.resize(500, 320, 2.0).unwrap();
     signal.until(&mut process, |p, _| picture_of(p, (500, 320)));
@@ -223,7 +223,7 @@ fn wheel_and_keys_scroll_the_page_and_a_new_size_keeps_the_position() {
     let signal = Arc::new(Signal::default());
     let mut process = PageProcess::start(&launcher, &fonts, signal.wake()).unwrap();
     let page = content("boxes");
-    process.load(page.clone());
+    process.load(page.clone(), 0.0);
     process.set_focused(true);
     process.resize(600, 450, 1.5).unwrap();
     signal.until(&mut process, |p, _| picture_of(p, (600, 450)));
@@ -253,6 +253,46 @@ fn wheel_and_keys_scroll_the_page_and_a_new_size_keeps_the_position() {
 }
 
 #[test]
+fn a_clicked_link_is_only_reported_and_the_browser_opens_pages_where_it_wants() {
+    let launcher = launcher();
+    let fonts = shared_fonts();
+    let signal = Arc::new(Signal::default());
+    let mut process = PageProcess::start(&launcher, &fonts, signal.wake()).unwrap();
+    process.load(content("start"), 0.0);
+    process.resize(600, 450, 1.0).unwrap();
+    signal.until(&mut process, |p, _| picture_of(p, (600, 450)));
+
+    // A click on every few pixels down the links' first letters: the first
+    // link is "Boxes".
+    for y in (0..450).step_by(6) {
+        process.pointer_button(75.0, y as f32, true);
+        process.pointer_button(75.0, y as f32, false);
+    }
+    let is_link = |change: &Change| matches!(change, Change::LinkFollowed(_));
+    let changes = signal.until(&mut process, |_, changes| changes.iter().any(is_link));
+    assert_eq!(
+        changes.into_iter().find(is_link),
+        Some(Change::LinkFollowed("rust-browser:test/boxes".into()))
+    );
+
+    // The same page process opens the next page part way down; its last
+    // picture stays until then.
+    let number = process.number();
+    let boxes = content("boxes");
+    process.load(boxes.clone(), 301.0);
+    assert!(picture_of(&process, (600, 450)));
+    assert_eq!(process.scroll(), 301.0);
+    let changes = signal.until(&mut process, |_, c| c.contains(&Change::Picture));
+    assert!(process.picture().unwrap().pixels == engine_picture_at(&boxes, (600, 450), 1.0, 301.0));
+    assert!(
+        matches!(&changes[..], [Change::Title(title), Change::Picture] if title.contains("oxes")),
+        "{changes:?}"
+    );
+    assert_eq!(process.number(), number);
+    assert_eq!(process.status(), &Status::Running);
+}
+
+#[test]
 fn a_hole_in_the_lockdown_is_caught_and_nothing_is_sent() {
     let launcher = launcher();
     // Open the file to every app container, restricted or not.
@@ -268,7 +308,7 @@ fn a_hole_in_the_lockdown_is_caught_and_nothing_is_sent() {
     let fonts = shared_fonts();
     let signal = Arc::new(Signal::default());
     let mut process = PageProcess::start(&launcher, &fonts, signal.wake()).unwrap();
-    process.load(content("start"));
+    process.load(content("start"), 0.0);
     process.resize(100, 100, 1.0).unwrap();
     let changes = signal.until(&mut process, |p, _| {
         matches!(p.status(), Status::Stopped(_))
@@ -293,7 +333,7 @@ fn closing_ends_the_page_process() {
     let fonts = shared_fonts();
     let signal = Arc::new(Signal::default());
     let mut process = PageProcess::start(&launcher, &fonts, signal.wake()).unwrap();
-    process.load(content("start"));
+    process.load(content("start"), 0.0);
     process.resize(200, 100, 1.0).unwrap();
     signal.until(&mut process, |p, _| picture_of(p, (200, 100)));
     process.close();
@@ -312,7 +352,7 @@ fn stopped_by(how: Misbehaviour) -> (PageProcess, Vec<Change>) {
     let fonts = shared_fonts();
     let signal = Arc::new(Signal::default());
     let mut process = PageProcess::start(&launcher, &fonts, signal.wake()).unwrap();
-    process.load(content("start"));
+    process.load(content("start"), 0.0);
     process.resize(320, 200, 1.0).unwrap();
     let changes = signal.until(&mut process, |p, _| {
         matches!(p.status(), Status::Stopped(_))
@@ -405,7 +445,7 @@ fn first_picture_then(how: Misbehaviour) -> (PageProcess, Arc<Signal>) {
     let fonts = shared_fonts();
     let signal = Arc::new(Signal::default());
     let mut process = PageProcess::start(&launcher, &fonts, signal.wake()).unwrap();
-    process.load(content("start"));
+    process.load(content("start"), 0.0);
     process.resize(320, 200, 1.0).unwrap();
     signal.until(&mut process, |p, _| picture_of(p, (320, 200)));
     // The launcher's folder may go once the page process has started.
@@ -419,7 +459,7 @@ fn a_page_process_that_answers_is_never_hung() {
     let fonts = shared_fonts();
     let signal = Arc::new(Signal::default());
     let mut process = PageProcess::start(&launcher, &fonts, signal.wake()).unwrap();
-    process.load(content("start"));
+    process.load(content("start"), 0.0);
     process.resize(200, 100, 1.0).unwrap();
     let started = Instant::now();
     let changes = signal.until(&mut process, |_, _| {
