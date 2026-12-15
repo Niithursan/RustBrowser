@@ -24,6 +24,7 @@ use crate::{
 };
 use page_bridge::{
     host::{Change, PageProcess, SharedFonts, Stop},
+    message::Content,
     windows::Launcher,
 };
 use rust_browser::engine_api::{
@@ -164,8 +165,7 @@ impl OwnTab {
     /// Ends the page process, if one runs, and starts a fresh one under the
     /// full lockdown, sent the page where it was scrolled to and the last size.
     fn start_process(&self) -> Result<(), String> {
-        let entry = self.history.borrow().current();
-        let content = own_engine::content(entry.name).ok_or("There is no such test page.")?;
+        let (content, scroll) = self.current_page()?;
         if let Some(mut old) = self.process.borrow_mut().take() {
             old.close();
         }
@@ -178,7 +178,7 @@ impl OwnTab {
             Arc::clone(&self.wake),
         ) {
             Ok(mut process) => {
-                process.load(content, entry.scroll);
+                process.load(content, scroll);
                 process.set_focused(self.area.is_focused());
                 if let Some((width, height, scale)) = self.sent.get()
                     && process.resize(width, height, scale as f32).is_err()
@@ -197,6 +197,13 @@ impl OwnTab {
         Ok(())
     }
 
+    /// The list's current page and how far down it was scrolled.
+    fn current_page(&self) -> Result<(Content, f32), String> {
+        let entry = self.history.borrow().current();
+        let content = own_engine::content(entry.name).ok_or("There is no such test page.")?;
+        Ok((content, entry.scroll))
+    }
+
     fn begin_loading(&self) {
         self.loading.set(true);
         self.titled.set(false);
@@ -205,14 +212,13 @@ impl OwnTab {
     /// Opens the list's current page where it was scrolled to: in the page
     /// process that runs, or in a fresh one when that stopped or does not answer.
     fn open_current(&self) -> Result<(), String> {
-        let entry = self.history.borrow().current();
         if self.stopped.get().is_none()
             && !self.hung()
             && let Some(process) = self.process.borrow_mut().as_mut()
         {
-            let content = own_engine::content(entry.name).ok_or("There is no such test page.")?;
+            let (content, scroll) = self.current_page()?;
             self.begin_loading();
-            process.load(content, entry.scroll);
+            process.load(content, scroll);
             return Ok(());
         }
         self.start_process()
@@ -222,6 +228,12 @@ impl OwnTab {
     pub fn follow(&self, name: &'static str) -> Result<(), String> {
         self.history.borrow_mut().follow(name);
         self.open_current()
+    }
+
+    /// A page whose load ended without a title goes by its address, not by the
+    /// title of the page before.
+    fn missing_title(&self) -> Option<Change> {
+        (!self.titled.replace(true)).then(|| Change::Title(self.address()))
     }
 
     /// The address of the page shown or being opened.
@@ -238,19 +250,21 @@ impl OwnTab {
     /// page process sent since the last call: a new picture is painted into the
     /// page area, and a stop shows the stopped page.
     pub fn pump(&self) -> Vec<Change> {
+        let was_loading = self.loading.get();
         let mut changes = std::mem::take(&mut *self.pending.borrow_mut());
         let input = self.area.take_input();
         if let Some(process) = self.process.borrow_mut().as_mut() {
             for input in input {
                 match input {
+                    Input::Focus(gained) => process.set_focused(gained),
+                    // Meant for the picture of the page before: it must not
+                    // move the next page from where it was left.
+                    _ if was_loading => {}
                     Input::Key { key, modifiers } => process.key(key, modifiers),
                     Input::Text(text) => process.text(text),
                     Input::PointerMoved { x, y } => process.pointer_moved(x, y),
                     Input::Wheel { y } => process.wheel(y),
-                    // A click meant for the picture of the page before.
-                    Input::PointerButton { .. } if self.loading.get() => {}
                     Input::PointerButton { x, y, pressed } => process.pointer_button(x, y, pressed),
-                    Input::Focus(gained) => process.set_focused(gained),
                 }
             }
             changes.extend(process.pump());
@@ -277,11 +291,10 @@ impl OwnTab {
             && let Some(picture) = self.process.borrow().as_ref().and_then(|p| p.picture())
         {
             self.area.show(picture);
-            // A page without a title goes by its address, not by the title of
-            // the page before.
-            if self.loading.replace(false) && !self.titled.get() {
-                changes.push(Change::Title(self.address()));
-            }
+            self.loading.set(false);
+        }
+        if was_loading && !self.loading.get() {
+            changes.extend(self.missing_title());
         }
         changes
     }
@@ -330,7 +343,7 @@ impl OwnTab {
     pub fn load_for_tests(&self, html: &[u8]) {
         self.begin_loading();
         if let Some(process) = self.process.borrow_mut().as_mut() {
-            let content = page_bridge::message::Content {
+            let content = Content {
                 address: self.address(),
                 html: html.to_vec(),
                 style_sheets: Vec::new(),
@@ -427,8 +440,9 @@ impl ContentEngine for OwnTab {
                     if let Some(mut process) = self.process.borrow_mut().take() {
                         process.close();
                     }
-                    self.pending.borrow_mut().clear();
+                    *self.pending.borrow_mut() = self.missing_title().into_iter().collect();
                     self.area.clear();
+                    (self.wake)();
                 }
             }
             NavigationCommand::Reload => self.start_process()?,
@@ -643,12 +657,17 @@ mod tests {
         assert!(!tab.loading());
         assert_eq!(tab.status(), None);
         assert_eq!(tab.area().shown_size(), (0, 0));
+        // Its title never came, and the last page's must not stay.
+        assert_eq!(tab.pump(), [Change::Title(tab.address())]);
         assert_eq!(tab.pump(), []);
         // Going back opens the page in a fresh page process.
         tab.navigate(NavigationCommand::Back).unwrap();
         assert!(tab.loading());
+        // A key pressed before its first picture does not move it.
+        send(WM_KEYDOWN, 0x28);
         wait_until("page gone back to", &|| !tab.loading());
         assert_eq!(tab.address(), "rust-browser:test/rules");
+        assert_eq!(tab.scroll(), 0.0);
         assert_eq!(tab.history(), (false, true));
         assert_eq!(size(), Some((600, 450)));
 

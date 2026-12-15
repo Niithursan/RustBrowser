@@ -2321,7 +2321,7 @@ impl Session {
             return;
         };
         let mut notice = None;
-        let mut link = None;
+        let mut links = Vec::new();
         let mut causes = Vec::new();
         let changes = own.pump();
         // The page process's clock wakes this once a second with nothing new,
@@ -2351,9 +2351,7 @@ impl Session {
                         .take(120)
                         .collect();
                 }
-                // At most one is followed: the rest were clicks on a page
-                // that is on its way out.
-                Change::LinkFollowed(address) => link = link.or(Some(address)),
+                Change::LinkFollowed(address) => links.push(test_pages::name(&address)),
                 Change::Notice(_) => {
                     notice = Some(
                         "This test page is too large for the own engine; it shows what it read.",
@@ -2376,16 +2374,19 @@ impl Session {
             window.notice = text.into();
         }
         // A link is only a request: exactly the shipped test pages open, and
-        // nothing a page asks for ever goes to the system engine.
-        match link.as_deref().map(test_pages::name) {
-            Some(Some(name)) if own.stopped().is_none() => {
+        // nothing a page asks for ever goes to the system engine. The first
+        // one allowed wins; clicks after it were on a page on its way out.
+        match links.iter().flatten().next() {
+            Some(name) if own.stopped().is_none() => {
                 window.notice.clear();
                 if let Err(message) = own.follow(name) {
                     window.notice = message;
                 }
                 follow_own_page(tab);
             }
-            Some(None) => window.notice = crate::own_tab::ONLY_TEST_PAGES.into(),
+            None if !links.is_empty() => {
+                window.notice = crate::own_tab::ONLY_TEST_PAGES.into();
+            }
             _ => {}
         }
         for cause in causes {

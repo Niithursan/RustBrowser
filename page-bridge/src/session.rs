@@ -113,10 +113,13 @@ impl Session {
     }
 
     /// Numbers a new page to open. Until the page process opens it, what it
-    /// sends is about the page before.
+    /// sends is about the page before. Moves and turns that still wait were
+    /// meant for that page too.
     pub fn next_page(&mut self) -> u32 {
         self.page += 1;
         self.clicks = 0;
+        self.motion.pointer = None;
+        self.motion.wheel = None;
         self.page
     }
 
@@ -539,6 +542,23 @@ mod tests {
         );
         // The click was on the page before.
         assert!(matches!(session.receive(link()), Outcome::Stop(_)));
+    }
+
+    #[test]
+    fn moves_and_turns_waiting_for_the_page_before_never_reach_the_next() {
+        let mut session = running();
+        session.next_page();
+        session.wheel(10.0);
+        assert_eq!(session.motion_due(), [ToPage::Wheel { y: 10.0 }]);
+        session.wheel(100.0);
+        session.pointer_moved(1.0, 2.0);
+        session.next_page();
+        // The turn sent before is still answered.
+        assert_eq!(
+            session.receive(ToBrowser::MotionHandled),
+            Outcome::MotionHandled
+        );
+        assert_eq!(session.motion_due(), []);
     }
 
     #[test]

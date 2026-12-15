@@ -46,8 +46,8 @@ makes the saved session invalid, and with the switch off they are dropped at sta
   the browser draws itself in the page area: its own heading, one sentence for the
   cause and a hint, in the theme's colours. Nothing on it comes from the page or
   the page process (not even the reason a message was refused), and only a code
-  goes to the local diagnostics record. Reload, or going back or forward, starts a new
-  page process under the full lockdown, with its own process number; nothing restarts by itself and
+  goes to the local diagnostics record. Reload, or going back or forward from
+  there, starts a new page process under the full lockdown, with its own process number; nothing restarts by itself and
   nothing falls back to the system engine or a weaker lockdown.
 - **Hangs.** A page process never makes the browser wait: its pipes are read and
   written on threads of their own. Once a second the browser asks it "are you
