@@ -11,7 +11,7 @@ use crate::{
 };
 use page_bridge::{
     host::SharedFonts,
-    message::{Content, StyleSheet},
+    message::{Content, FONT_FILES, StyleSheet},
     windows::{Launcher, Lockdown, PAGE_PROGRAM},
 };
 use rust_browser::test_pages;
@@ -21,6 +21,7 @@ use std::{path::PathBuf, rc::Rc};
 fn page_html(name: &str) -> Option<&'static [u8]> {
     Some(match name {
         "start" => include_bytes!("../engine/pages/start.html"),
+        "article" => include_bytes!("../engine/pages/article.html"),
         "boxes" => include_bytes!("../engine/pages/boxes.html"),
         "rules" => include_bytes!("../engine/pages/rules.html"),
         _ => return None,
@@ -49,9 +50,21 @@ const STYLE_SHEETS: [(&str, &[u8]); 5] = [
     ("rules.css", include_bytes!("../engine/pages/rules.css")),
 ];
 
-const SERIF: &[u8] = include_bytes!("../engine/fonts/LiberationSerif-Regular.ttf");
-const SANS: &[u8] = include_bytes!("../engine/fonts/LiberationSans-Regular.ttf");
-const MONO: &[u8] = include_bytes!("../engine/fonts/LiberationMono-Regular.ttf");
+/// The fonts of `FONT_FILES`, in its order.
+const FONTS: [&[u8]; FONT_FILES.len()] = [
+    include_bytes!("../engine/fonts/LiberationSerif-Regular.ttf"),
+    include_bytes!("../engine/fonts/LiberationSerif-Italic.ttf"),
+    include_bytes!("../engine/fonts/LiberationSerif-Bold.ttf"),
+    include_bytes!("../engine/fonts/LiberationSerif-BoldItalic.ttf"),
+    include_bytes!("../engine/fonts/LiberationSans-Regular.ttf"),
+    include_bytes!("../engine/fonts/LiberationSans-Italic.ttf"),
+    include_bytes!("../engine/fonts/LiberationSans-Bold.ttf"),
+    include_bytes!("../engine/fonts/LiberationSans-BoldItalic.ttf"),
+    include_bytes!("../engine/fonts/LiberationMono-Regular.ttf"),
+    include_bytes!("../engine/fonts/LiberationMono-Italic.ttf"),
+    include_bytes!("../engine/fonts/LiberationMono-Bold.ttf"),
+    include_bytes!("../engine/fonts/LiberationMono-BoldItalic.ttf"),
+];
 
 /// The test page `name` as the page process receives it.
 pub fn content(name: &str) -> Option<Content> {
@@ -110,7 +123,7 @@ pub struct OwnEngine {
 impl OwnEngine {
     pub fn new() -> Result<OwnEngine, String> {
         let launcher = Launcher::new(lockdown(), &page_program()?).map_err(|e| e.to_string())?;
-        let fonts = SharedFonts::new(SERIF, SANS, MONO)
+        let fonts = SharedFonts::new(FONTS)
             .map_err(|e| format!("The own engine's fonts could not be shared ({e})."))?;
         Ok(OwnEngine {
             starter: Rc::new(Starter { launcher, fonts }),
@@ -183,8 +196,8 @@ mod tests {
             )
             .unwrap()
         };
-        assert_eq!(SERIF, read("LiberationSerif-Regular.ttf"));
-        assert_eq!(SANS, read("LiberationSans-Regular.ttf"));
-        assert_eq!(MONO, read("LiberationMono-Regular.ttf"));
+        for (bytes, name) in FONTS.iter().zip(FONT_FILES) {
+            assert!(*bytes == read(name), "{name}");
+        }
     }
 }

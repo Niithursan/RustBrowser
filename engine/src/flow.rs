@@ -1,0 +1,1081 @@
+//! The flow tree: the page's boxes and text in order, before anything has a
+//! position. Nothing in it depends on the size of the page area or its scale,
+//! so a resize lays out again without reading the text again.
+//!
+//! A block container holds block boxes and paragraphs. A paragraph is the text,
+//! inline boxes and inline blocks between two block boxes, as one string with
+//! white space collapsed and case changed as the page's styles ask. Every byte of
+//! that string knows the byte of the node's text it came from. The string is
+//! split into runs, each from one node, in one font and one script; each run is
+//! shaped on its own ([`crate::text`]), so text from different nodes is never
+//! merged. Then it is cut where a line may end.
+//!
+//! The walk uses an explicit stack, never recursion, because the page decides
+//! how deep its tree is.
+
+use crate::css::selector::PseudoElement;
+use crate::dom::{Document, Namespace, NodeData, NodeId};
+use crate::font::Fonts;
+use crate::style::{ComputedStyle, Display, LEFT, RIGHT, Size, Styles, TextTransform, WhiteSpace};
+use crate::text::{self, Glyph, Hyphen, Letter, Shaper};
+use icu_segmenter::{LineSegmenter, LineSegmenterBorrowed, options::LineBreakOptions};
+use std::ops::Range;
+
+/// An element, or the text its `::before` or `::after` generates.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Source {
+    pub node: NodeId,
+    pub pseudo: Option<PseudoElement>,
+}
+
+impl Source {
+    pub fn style(self, styles: &Styles) -> Option<&ComputedStyle> {
+        match self.pseudo {
+            None => styles.of(self.node),
+            Some(pseudo) => styles.of_pseudo(self.node, pseudo),
+        }
+    }
+}
+
+#[derive(Debug, Default)]
+pub struct FlowTree {
+    /// The first box is the page's root box. A box comes after its parent.
+    pub boxes: Vec<FlowBox>,
+    /// Elements that draw lines along the text inside them.
+    pub decorations: Vec<Decoration>,
+    /// Some box sits on a line.
+    pub has_inline_blocks: bool,
+}
+
+/// A block container.
+#[derive(Debug)]
+pub struct FlowBox {
+    pub source: Source,
+    pub contents: Vec<Content>,
+}
+
+#[derive(Debug)]
+pub enum Content {
+    /// A block box, by its place in [`FlowTree::boxes`].
+    Block(usize),
+    Lines(Paragraph),
+}
+
+/// An element with `text-decoration`, and the next one around it.
+#[derive(Debug)]
+pub struct Decoration {
+    pub source: Source,
+    pub outer: Option<usize>,
+}
+
+#[derive(Debug, Default)]
+pub struct Paragraph {
+    /// What the runs show, with a line feed for each forced line break and
+    /// U+FFFC for each inline block.
+    pub text: String,
+    /// For each byte of `text`, the byte of the node's text it came from.
+    sources: Vec<u32>,
+    pub runs: Vec<Run>,
+    pub inlines: Vec<Inline>,
+    pub tokens: Vec<Token>,
+    /// The tokens between two places where a line may end.
+    pub chunks: Vec<Chunk>,
+    pub letters: Vec<Letter>,
+    pub glyphs: Vec<Glyph>,
+    /// Its first line is its block container's first, which `text-indent`
+    /// moves.
+    pub first: bool,
+}
+
+/// Text from one node in one script.
+#[derive(Debug)]
+pub struct Run {
+    pub source: Source,
+    /// In [`Paragraph::text`].
+    pub text: Range<usize>,
+    /// Where its last letter ends in the node's text.
+    source_end: usize,
+    script: Option<harfrust::Script>,
+    /// The innermost inline box it is in.
+    pub inline: Option<usize>,
+    /// The innermost element decorating it, in [`FlowTree::decorations`].
+    pub decoration: Option<usize>,
+    letters: Range<usize>,
+}
+
+/// The part of an inline element's box inside one paragraph: a block box
+/// inside the element splits it.
+#[derive(Debug)]
+pub struct Inline {
+    pub source: Source,
+    /// The inline box around it, which comes before it.
+    pub parent: Option<usize>,
+    /// Has the element's left edge.
+    pub starts: bool,
+}
+
+#[derive(Clone, Debug)]
+pub enum Token {
+    Open(usize),
+    /// The element's right edge.
+    Close(usize),
+    /// Letters of one run.
+    Text(TextToken),
+    /// A tab in text that keeps its white space, at this byte of the text.
+    Tab {
+        run: usize,
+        at: usize,
+    },
+    /// A forced line break.
+    Break,
+    InlineBlock {
+        /// In [`FlowTree::boxes`].
+        flow: usize,
+        /// The innermost inline box it is in.
+        inline: Option<usize>,
+    },
+}
+
+#[derive(Clone, Debug)]
+pub struct TextToken {
+    pub run: usize,
+    /// In [`Paragraph::letters`].
+    pub letters: Range<usize>,
+    pub width: f32,
+    /// How many spaces at its end disappear when a line ends there, and how
+    /// wide they are.
+    pub spaces: usize,
+    pub spaces_width: f32,
+    /// Drawn when a line ends here: the token ends with a soft hyphen.
+    pub hyphen: Option<Hyphen>,
+}
+
+#[derive(Clone, Debug)]
+pub struct Chunk {
+    pub tokens: Range<usize>,
+    /// Ends with a forced line break.
+    pub forced: bool,
+}
+
+impl Paragraph {
+    /// The byte in the node's text where the letter at byte `at` of the
+    /// paragraph's text starts.
+    pub fn source_of(&self, at: usize) -> usize {
+        self.sources.get(at).map_or(0, |&at| at as usize)
+    }
+
+    /// Where what `run` shows before byte `at` ends in the node's text.
+    pub fn source_end(&self, run: &Run, at: usize) -> usize {
+        if at >= run.text.end {
+            run.source_end
+        } else {
+            self.source_of(at)
+        }
+    }
+}
+
+/// What a paragraph holds, in order, before it is cut where lines may end.
+enum Item {
+    Open(usize),
+    Close(usize),
+    Run(usize),
+    Tab {
+        run: usize,
+        at: usize,
+    },
+    Break,
+    /// A zero-width space of no run, for `<wbr>`.
+    WordBreak,
+    InlineBlock {
+        flow: usize,
+        inline: Option<usize>,
+    },
+}
+
+/// A paragraph being read.
+struct Builder {
+    paragraph: Paragraph,
+    items: Vec<Item>,
+    /// The last thing was white space that collapses, or the line started.
+    after_space: bool,
+    /// Inside a word, for `text-transform: capitalize`.
+    in_word: bool,
+    /// Something in it makes a line: text, a break, an inline block, or an
+    /// inline box with an edge.
+    solid: bool,
+    /// Whether lines wrap in the block container and in each open inline box.
+    wraps: Vec<bool>,
+    /// How many inline boxes hold both what came last and what comes next.
+    common: usize,
+    /// Where one piece of content meets the next, and whether a line may end
+    /// there: the innermost element around both decides.
+    joints: Vec<(usize, bool)>,
+}
+
+/// An inline element whose end has not come yet.
+struct Open {
+    source: Source,
+    /// In the current paragraph.
+    index: usize,
+    wraps: bool,
+    /// What decorated the text before it started.
+    decoration: Option<usize>,
+}
+
+/// An open block container.
+struct Container {
+    flow: usize,
+    wraps: bool,
+    inlines: Vec<Open>,
+    paragraph: Option<Builder>,
+    decoration: Option<usize>,
+}
+
+/// One step of the walk through the tree.
+#[derive(Clone, Copy)]
+enum Walk {
+    Open(Source),
+    /// The same, once its contents are read.
+    Close(Source),
+}
+
+fn has_edge(style: &ComputedStyle, side: usize) -> bool {
+    let set = |size: Size| !matches!(size, Size::Px(0.0) | Size::Auto);
+    set(style.margin[side]) || set(style.padding[side]) || style.border[side].width > 0.0
+}
+
+/// Reads the page's boxes and text in order, and shapes the text.
+pub fn build(document: &Document, styles: &Styles, fonts: &Fonts) -> FlowTree {
+    let root = Source {
+        node: document.root,
+        pseudo: None,
+    };
+    let mut reading = Reading {
+        styles,
+        shaper: Shaper::new(fonts),
+        tree: FlowTree {
+            boxes: vec![FlowBox {
+                source: root,
+                contents: Vec::new(),
+            }],
+            decorations: Vec::new(),
+            has_inline_blocks: false,
+        },
+        containers: vec![Container {
+            flow: 0,
+            wraps: true,
+            inlines: Vec::new(),
+            paragraph: None,
+            decoration: None,
+        }],
+        breaks: LineSegmenter::new_for_non_complex_scripts(LineBreakOptions::default()),
+    };
+    let element = |node| Source { node, pseudo: None };
+    let children = |id: NodeId| -> Vec<NodeId> { document.nodes.children(id).collect() };
+    let mut walk: Vec<Walk> = children(document.root)
+        .into_iter()
+        .rev()
+        .map(|id| Walk::Open(element(id)))
+        .collect();
+    while let Some(step) = walk.pop() {
+        let (source, closing) = match step {
+            Walk::Open(source) => (source, false),
+            Walk::Close(source) => (source, true),
+        };
+        let Some(style) = source.style(styles) else {
+            continue;
+        };
+        if style.display == Display::None {
+            continue;
+        }
+        if closing {
+            match style.display {
+                Display::Inline => reading.close_inline(style),
+                _ => reading.close_box(),
+            }
+            continue;
+        }
+        if source.pseudo.is_some() {
+            let Some(text) = style.generated_text() else {
+                continue;
+            };
+            reading.open(source, style);
+            reading.text(source, text, style);
+            walk.push(Walk::Close(source));
+            continue;
+        }
+        let Some(node) = document.nodes.get(source.node) else {
+            continue;
+        };
+        match &node.data {
+            NodeData::Text(text) => reading.text(source, text, style),
+            NodeData::Element(e) if e.is(Namespace::Html, "br") => reading.line_break(),
+            NodeData::Element(e) if e.is(Namespace::Html, "wbr") => reading.word_break(),
+            NodeData::Element(_) => {
+                reading.open(source, style);
+                walk.push(Walk::Close(source));
+                let generated = |pseudo| {
+                    Walk::Open(Source {
+                        node: source.node,
+                        pseudo: Some(pseudo),
+                    })
+                };
+                walk.push(generated(PseudoElement::After));
+                walk.extend(
+                    children(source.node)
+                        .into_iter()
+                        .rev()
+                        .map(|id| Walk::Open(element(id))),
+                );
+                walk.push(generated(PseudoElement::Before));
+            }
+            NodeData::Document { .. }
+            | NodeData::Doctype { .. }
+            | NodeData::Comment(_)
+            | NodeData::ProcessingInstruction { .. }
+            | NodeData::DocumentFragment => {}
+        }
+    }
+    while !reading.containers.is_empty() {
+        reading.close_box();
+    }
+    reading.tree
+}
+
+struct Reading<'a> {
+    styles: &'a Styles,
+    shaper: Shaper<'a>,
+    tree: FlowTree,
+    containers: Vec<Container>,
+    breaks: LineSegmenterBorrowed<'static>,
+}
+
+impl Reading<'_> {
+    /// Starts an element's box, or its `::before` or `::after`'s.
+    fn open(&mut self, source: Source, style: &ComputedStyle) {
+        match style.display {
+            Display::None => {}
+            Display::Inline => self.open_inline(source, style),
+            Display::Block | Display::FlowRoot => {
+                self.end_paragraph();
+                let flow = self.add_box(source);
+                let Some(parent) = self.containers.last() else {
+                    return;
+                };
+                if let Some(holder) = self.tree.boxes.get_mut(parent.flow) {
+                    holder.contents.push(Content::Block(flow));
+                }
+                let decoration = self.decorated(source, style, parent.decoration);
+                self.enter(flow, style, decoration);
+            }
+            Display::InlineBlock => {
+                let flow = self.add_box(source);
+                self.tree.has_inline_blocks = true;
+                let Some(container) = self.containers.last_mut() else {
+                    return;
+                };
+                let (paragraph, inline) = container.paragraph();
+                paragraph.content();
+                paragraph.push('\u{FFFC}', 0);
+                paragraph.after_space = false;
+                paragraph.in_word = false;
+                paragraph.items.push(Item::InlineBlock { flow, inline });
+                // Lines along the text outside do not go through it.
+                let decoration = self.decorated(source, style, None);
+                self.enter(flow, style, decoration);
+            }
+        }
+    }
+
+    fn add_box(&mut self, source: Source) -> usize {
+        self.tree.boxes.push(FlowBox {
+            source,
+            contents: Vec::new(),
+        });
+        self.tree.boxes.len() - 1
+    }
+
+    fn enter(&mut self, flow: usize, style: &ComputedStyle, decoration: Option<usize>) {
+        self.containers.push(Container {
+            flow,
+            wraps: style.white_space.wraps(),
+            inlines: Vec::new(),
+            paragraph: None,
+            decoration,
+        });
+    }
+
+    /// What decorates the text inside `source`, where `outer` decorates what
+    /// is around it.
+    fn decorated(
+        &mut self,
+        source: Source,
+        style: &ComputedStyle,
+        outer: Option<usize>,
+    ) -> Option<usize> {
+        if !style.decoration.any() {
+            return outer;
+        }
+        self.tree.decorations.push(Decoration { source, outer });
+        Some(self.tree.decorations.len() - 1)
+    }
+
+    fn open_inline(&mut self, source: Source, style: &ComputedStyle) {
+        let Some(outer) = self.containers.last().map(|c| c.decoration) else {
+            return;
+        };
+        let decoration = self.decorated(source, style, outer);
+        let Some(container) = self.containers.last_mut() else {
+            return;
+        };
+        container.decoration = decoration;
+        let wraps = style.white_space.wraps();
+        let (paragraph, parent) = container.paragraph();
+        paragraph.solid |= has_edge(style, LEFT);
+        let index = paragraph.paragraph.inlines.len();
+        paragraph.open(source, parent, true, wraps);
+        container.inlines.push(Open {
+            source,
+            index,
+            wraps,
+            decoration: outer,
+        });
+    }
+
+    fn close_inline(&mut self, style: &ComputedStyle) {
+        let Some(container) = self.containers.last_mut() else {
+            return;
+        };
+        // After a block inside the element there is only a paragraph to end
+        // it in when something follows, or its right edge shows.
+        let edge = has_edge(style, RIGHT);
+        if edge && !container.inlines.is_empty() {
+            container.paragraph().0.solid = true;
+        }
+        let Some(open) = container.inlines.pop() else {
+            return;
+        };
+        container.decoration = open.decoration;
+        if let Some(paragraph) = &mut container.paragraph {
+            paragraph.close(open.index);
+        }
+    }
+
+    /// Ends the innermost block container.
+    fn close_box(&mut self) {
+        self.end_paragraph();
+        self.containers.pop();
+    }
+
+    fn line_break(&mut self) {
+        if let Some(container) = self.containers.last_mut() {
+            container.paragraph().0.line_break(0);
+        }
+    }
+
+    /// `<wbr>`: a line may end here, even where lines do not wrap.
+    fn word_break(&mut self) {
+        if let Some(container) = self.containers.last_mut()
+            && let Some(paragraph) = &mut container.paragraph
+        {
+            paragraph.content();
+            paragraph.push('\u{200B}', 0);
+            paragraph.items.push(Item::WordBreak);
+            paragraph
+                .joints
+                .push((paragraph.paragraph.text.len(), true));
+        }
+    }
+
+    fn text(&mut self, source: Source, text: &str, style: &ComputedStyle) {
+        let Some(container) = self.containers.last_mut() else {
+            return;
+        };
+        let space = style.white_space;
+        let shows = |c: char| {
+            !is_white_space(c) || !space.collapses() || (c == '\n' && space.keeps_line_feeds())
+        };
+        if container.paragraph.is_none() && !text.contains(shows) {
+            return;
+        }
+        let decoration = container.decoration;
+        let (paragraph, inline) = container.paragraph();
+        paragraph.text(source, text, style, inline, decoration);
+    }
+
+    /// Ends the paragraph being read, if any, and gives it to its container.
+    fn end_paragraph(&mut self) {
+        let Some(container) = self.containers.last_mut() else {
+            return;
+        };
+        let Some(builder) = container.paragraph.take().filter(|p| p.solid) else {
+            return;
+        };
+        let mut paragraph = builder.finish(self.styles, &mut self.shaper, self.breaks);
+        if let Some(holder) = self.tree.boxes.get_mut(container.flow) {
+            paragraph.first = holder.contents.is_empty();
+            holder.contents.push(Content::Lines(paragraph));
+        }
+    }
+}
+
+impl Container {
+    /// The paragraph being read. A new one starts inside the inline elements
+    /// that are open. Also the innermost of those.
+    fn paragraph(&mut self) -> (&mut Builder, Option<usize>) {
+        let inlines = &mut self.inlines;
+        let builder = self.paragraph.get_or_insert_with(|| {
+            let mut builder = Builder {
+                paragraph: Paragraph::default(),
+                items: Vec::new(),
+                after_space: true,
+                in_word: false,
+                solid: false,
+                wraps: vec![self.wraps],
+                common: 0,
+                joints: Vec::new(),
+            };
+            let mut parent = None;
+            for open in inlines.iter_mut() {
+                open.index = builder.paragraph.inlines.len();
+                builder.open(open.source, parent, false, open.wraps);
+                parent = Some(open.index);
+            }
+            builder
+        });
+        (builder, inlines.last().map(|open| open.index))
+    }
+}
+
+/// White space the CSS standard collapses: not the no-break space, nor any
+/// other wide or narrow space.
+fn is_white_space(c: char) -> bool {
+    matches!(c, ' ' | '\t' | '\n' | '\r')
+}
+
+impl Builder {
+    fn open(&mut self, source: Source, parent: Option<usize>, starts: bool, wraps: bool) {
+        self.items.push(Item::Open(self.paragraph.inlines.len()));
+        self.paragraph.inlines.push(Inline {
+            source,
+            parent,
+            starts,
+        });
+        self.wraps.push(wraps);
+    }
+
+    fn close(&mut self, index: usize) {
+        self.items.push(Item::Close(index));
+        if self.wraps.len() > 1 {
+            self.wraps.pop();
+        }
+        self.common = self.common.min(self.wraps.len() - 1);
+    }
+
+    /// Something that takes place on a line comes next.
+    fn content(&mut self) {
+        self.solid = true;
+        let wraps = self.wraps.get(self.common).copied().unwrap_or(true);
+        self.joints.push((self.paragraph.text.len(), wraps));
+        self.common = self.wraps.len() - 1;
+    }
+
+    fn push(&mut self, c: char, from: usize) {
+        self.paragraph.text.push(c);
+        let from = u32::try_from(from).unwrap_or(u32::MAX);
+        self.paragraph
+            .sources
+            .extend(std::iter::repeat_n(from, c.len_utf8()));
+    }
+
+    fn line_break(&mut self, from: usize) {
+        self.content();
+        self.push('\n', from);
+        self.items.push(Item::Break);
+        self.after_space = true;
+        self.in_word = false;
+    }
+
+    /// Adds one node's text: white space as `white-space` says, case as
+    /// `text-transform` says, and a run for each script in it.
+    fn text(
+        &mut self,
+        source: Source,
+        text: &str,
+        style: &ComputedStyle,
+        inline: Option<usize>,
+        decoration: Option<usize>,
+    ) {
+        let space = style.white_space;
+        // The run being read, if any.
+        let mut open = false;
+        let run = |start: usize, end: usize, script| Run {
+            source,
+            text: start..start,
+            source_end: end,
+            script,
+            inline,
+            decoration,
+            letters: 0..0,
+        };
+        let mut before: Option<char> = None;
+        for (at, c) in text.char_indices() {
+            let end = at + c.len_utf8();
+            let mut shown = c;
+            if is_white_space(c) {
+                if c == '\n' && space.keeps_line_feeds() {
+                    self.line_break(at);
+                    open = false;
+                    before = Some(c);
+                    continue;
+                }
+                if space.collapses() {
+                    if self.after_space {
+                        // Part of the space before it, if that is this node's.
+                        if open && let Some(run) = self.paragraph.runs.last_mut() {
+                            run.source_end = end;
+                        }
+                        continue;
+                    }
+                    shown = ' ';
+                } else if c == '\r' {
+                    continue;
+                }
+            }
+            if shown == '\t' {
+                self.content();
+                let start = self.paragraph.text.len();
+                self.push('\t', at);
+                let index = self.paragraph.runs.len();
+                let mut tab = run(start, end, None);
+                tab.text.end = start + 1;
+                self.paragraph.runs.push(tab);
+                self.items.push(Item::Tab {
+                    run: index,
+                    at: start,
+                });
+                open = false;
+                self.in_word = false;
+                before = Some(c);
+                continue;
+            }
+            self.after_space = shown == ' ' && space.collapses();
+            let script = text::script(shown);
+            let current = self.paragraph.runs.last().and_then(|run| run.script);
+            if !open || (script.is_some() && current.is_some() && script != current) {
+                self.content();
+                let start = self.paragraph.text.len();
+                self.items.push(Item::Run(self.paragraph.runs.len()));
+                self.paragraph.runs.push(run(start, end, script));
+                open = true;
+            }
+            let word = self.in_word;
+            self.in_word = text::continues_word(shown, word);
+            let next = || text.get(end..).and_then(|rest| rest.chars().next());
+            match style.text_transform {
+                TextTransform::None => self.push(shown, at),
+                TextTransform::Uppercase => shown.to_uppercase().for_each(|c| self.push(c, at)),
+                // A capital sigma at the end of a word has its own small form.
+                TextTransform::Lowercase
+                    if shown == 'Σ'
+                        && before.is_some_and(char::is_alphabetic)
+                        && !next().is_some_and(char::is_alphabetic) =>
+                {
+                    self.push('ς', at);
+                }
+                TextTransform::Lowercase => shown.to_lowercase().for_each(|c| self.push(c, at)),
+                TextTransform::Capitalize if !word && shown.is_alphabetic() => {
+                    // One letter can become two, of which the first is large.
+                    for (n, c) in shown.to_uppercase().enumerate() {
+                        if n == 0 {
+                            self.push(c, at);
+                        } else {
+                            c.to_lowercase().for_each(|c| self.push(c, at));
+                        }
+                    }
+                }
+                TextTransform::Capitalize => self.push(shown, at),
+            }
+            let written = self.paragraph.text.len();
+            if let Some(run) = self.paragraph.runs.last_mut() {
+                run.script = run.script.or(script);
+                run.text.end = written;
+                run.source_end = end;
+            }
+            before = Some(c);
+        }
+    }
+
+    /// Shapes the runs and cuts them where a line may end.
+    fn finish(
+        self,
+        styles: &Styles,
+        shaper: &mut Shaper<'_>,
+        breaks: LineSegmenterBorrowed<'static>,
+    ) -> Paragraph {
+        let mut paragraph = self.paragraph;
+        let initial = ComputedStyle::initial();
+        let style_of = |source: Source| source.style(styles).unwrap_or(&initial);
+        for run in &mut paragraph.runs {
+            let start = paragraph.letters.len();
+            let text = paragraph.text.get(run.text.clone()).unwrap_or_default();
+            if text != "\t" {
+                shaper.shape(
+                    text,
+                    run.text.start,
+                    run.script,
+                    style_of(run.source),
+                    &mut paragraph.letters,
+                    &mut paragraph.glyphs,
+                );
+            }
+            run.letters = start..paragraph.letters.len();
+        }
+
+        // Where a line may end, in order.
+        let mut joints = self.joints.iter().peekable();
+        let mut runs = paragraph.runs.iter().peekable();
+        let opportunities: Vec<usize> = breaks
+            .segment_str(&paragraph.text)
+            .filter(|&at| {
+                if at == 0 || paragraph.text.as_bytes().get(at - 1) == Some(&b'\n') {
+                    return false;
+                }
+                let mut joint = None;
+                while let Some((place, wraps)) = joints.next_if(|(place, _)| *place <= at) {
+                    joint = (*place == at).then_some(*wraps || joint == Some(true));
+                }
+                while runs.next_if(|run| run.text.end <= at).is_some() {}
+                joint.unwrap_or_else(|| {
+                    runs.peek()
+                        .is_none_or(|run| style_of(run.source).white_space.wraps())
+                })
+            })
+            .collect();
+
+        let mut cutter = Cutter {
+            opportunities: opportunities.into_iter().peekable(),
+            tokens: Vec::new(),
+            chunks: Vec::new(),
+            chunk: 0,
+            may_end: false,
+        };
+        // How far into the text the tokens reach.
+        let mut reached = 0;
+        let after = |c: char, from: usize| {
+            let rest = paragraph.text.get(from..).unwrap_or_default();
+            rest.find(c).map_or(from, |at| from + at + c.len_utf8())
+        };
+        for item in self.items {
+            match item {
+                Item::Open(inline) => cutter.add(Token::Open(inline), reached),
+                Item::Close(inline) => cutter.close(inline),
+                Item::Break => {
+                    reached = after('\n', reached);
+                    cutter.add(Token::Break, reached);
+                    cutter.end_chunk(true);
+                }
+                Item::WordBreak => {
+                    reached = after('\u{200B}', reached);
+                    cutter.reach(reached);
+                }
+                Item::Tab { run, at } => {
+                    reached = at + 1;
+                    cutter.add(Token::Tab { run, at }, reached);
+                }
+                Item::InlineBlock { flow, inline } => {
+                    reached = after('\u{FFFC}', reached);
+                    cutter.add(Token::InlineBlock { flow, inline }, reached);
+                }
+                Item::Run(index) => {
+                    let Some(run) = paragraph.runs.get(index) else {
+                        continue;
+                    };
+                    let style = style_of(run.source);
+                    cutter.run(index, run, &paragraph, style.white_space, &|| {
+                        shaper.hyphen(style)
+                    });
+                    reached = run.text.end;
+                }
+            }
+        }
+        cutter.end_chunk(false);
+        paragraph.tokens = cutter.tokens;
+        paragraph.chunks = cutter.chunks;
+        // Empty elements at the very end make no line of their own.
+        let shows = |token: &Token| match token {
+            Token::Open(at) | Token::Close(at) => paragraph.inlines.get(*at).is_none_or(|inline| {
+                let style = style_of(inline.source);
+                has_edge(style, LEFT) || has_edge(style, RIGHT)
+            }),
+            _ => true,
+        };
+        if let [.., before, last] = &mut paragraph.chunks[..]
+            && let Some(tokens) = paragraph.tokens.get(last.tokens.clone())
+            && !tokens.iter().any(shows)
+        {
+            before.tokens.end = last.tokens.end;
+            paragraph.chunks.pop();
+        }
+        paragraph
+    }
+}
+
+/// Cuts a paragraph's content into tokens and chunks at the opportunities.
+struct Cutter {
+    opportunities: std::iter::Peekable<std::vec::IntoIter<usize>>,
+    tokens: Vec<Token>,
+    chunks: Vec<Chunk>,
+    /// Where the current chunk's tokens start.
+    chunk: usize,
+    /// A line may end before what comes next, unless that is the end of an
+    /// inline element: it ends on the line its contents are on.
+    may_end: bool,
+}
+
+impl Cutter {
+    /// Adds a token whose text, if any, ends at `end`.
+    fn add(&mut self, token: Token, end: usize) {
+        if self.may_end {
+            self.end_chunk(false);
+        }
+        let opens = matches!(token, Token::Open(_));
+        self.tokens.push(token);
+        if !opens {
+            self.reach(end);
+        }
+    }
+
+    /// Notes whether a line may end at `end`, up to which the tokens reach.
+    fn reach(&mut self, end: usize) {
+        while let Some(at) = self.opportunities.next_if(|&at| at <= end) {
+            self.may_end |= at == end;
+        }
+    }
+
+    fn close(&mut self, inline: usize) {
+        self.tokens.push(Token::Close(inline));
+        // Right after a forced break it still belongs to the line before.
+        if self.chunk + 1 == self.tokens.len()
+            && let Some(last) = self.chunks.last_mut()
+            && last.forced
+        {
+            last.tokens.end += 1;
+            self.chunk += 1;
+        }
+    }
+
+    fn end_chunk(&mut self, forced: bool) {
+        self.may_end = false;
+        if self.tokens.len() > self.chunk {
+            self.chunks.push(Chunk {
+                tokens: self.chunk..self.tokens.len(),
+                forced,
+            });
+            self.chunk = self.tokens.len();
+        }
+    }
+
+    /// Adds a run's letters, cut where a line may end. Letters drawn as one
+    /// shape stay together.
+    fn run(
+        &mut self,
+        index: usize,
+        run: &Run,
+        paragraph: &Paragraph,
+        white_space: WhiteSpace,
+        hyphen: &dyn Fn() -> Option<Hyphen>,
+    ) {
+        let Some(letters) = paragraph.letters.get(run.letters.clone()) else {
+            return;
+        };
+        let mut from = 0;
+        while from < letters.len() {
+            let cut = loop {
+                match self.opportunities.peek() {
+                    Some(&at) if at < run.text.end => {
+                        self.opportunities.next();
+                        let place = letters.partition_point(|l| (l.at as usize) < at);
+                        if place > from
+                            && letters
+                                .get(place)
+                                .is_some_and(|l| l.at as usize == at && !l.joined)
+                        {
+                            break Some((place, at));
+                        }
+                    }
+                    _ => break None,
+                }
+            };
+            let (to, end) = cut.unwrap_or((letters.len(), run.text.end));
+            let taken = &letters[from..to];
+            // Spaces kept exactly as written never go away.
+            let spaces = if white_space == WhiteSpace::Pre {
+                0
+            } else {
+                taken
+                    .iter()
+                    .rev()
+                    .take_while(|l| paragraph.text.as_bytes().get(l.at as usize) == Some(&b' '))
+                    .count()
+            };
+            let width = |letters: &[Letter]| letters.iter().map(|l| l.advance).sum::<f32>();
+            let soft_hyphen = paragraph
+                .text
+                .get(..end)
+                .is_some_and(|text| text.ends_with('\u{AD}'));
+            self.add(
+                Token::Text(TextToken {
+                    run: index,
+                    letters: run.letters.start + from..run.letters.start + to,
+                    width: width(taken),
+                    spaces,
+                    spaces_width: width(&taken[taken.len() - spaces..]),
+                    hyphen: soft_hyphen.then(hyphen).flatten(),
+                }),
+                end,
+            );
+            self.may_end |= cut.is_some();
+            from = to;
+        }
+        // Without its font a run has no letters, but it still takes its place.
+        self.reach(run.text.end);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::html;
+    use crate::style::{self, Ignored, sheets};
+
+    /// The page's paragraphs in order, each as its text with `|` where a line
+    /// may end and `/` where one must.
+    fn paragraphs(page: &str) -> Vec<String> {
+        let document = html::read(page.as_bytes()).document;
+        let mut ignored = Ignored::default();
+        let rules = sheets::page_rules(&document, "rust-browser:test/t", &[], &mut ignored);
+        let fonts = crate::font::shipped();
+        let styles = style::compute(&document, &rules, &fonts, &mut ignored);
+        let tree = build(&document, &styles, &fonts);
+        let mut out = Vec::new();
+        for holder in &tree.boxes {
+            for content in &holder.contents {
+                if let Content::Lines(paragraph) = content {
+                    out.push(describe(paragraph));
+                }
+            }
+        }
+        out
+    }
+
+    fn describe(paragraph: &Paragraph) -> String {
+        let chunks: Vec<String> = paragraph
+            .chunks
+            .iter()
+            .map(|chunk| {
+                let mut out = String::new();
+                for token in &paragraph.tokens[chunk.tokens.clone()] {
+                    match token {
+                        Token::Open(_) => out.push('<'),
+                        Token::Close(_) => out.push('>'),
+                        Token::Text(t) => {
+                            let run = &paragraph.runs[t.run];
+                            let start = paragraph.letters[t.letters.start].at as usize;
+                            let end = paragraph
+                                .letters
+                                .get(t.letters.end)
+                                .map_or(run.text.end, |l| (l.at as usize).min(run.text.end));
+                            let end = if end <= start { run.text.end } else { end };
+                            out.push_str(&paragraph.text[start..end]);
+                        }
+                        Token::Tab { .. } => out.push('\t'),
+                        Token::Break => out.push('/'),
+                        Token::InlineBlock { .. } => out.push('#'),
+                    }
+                }
+                out
+            })
+            .collect();
+        chunks.join("|")
+    }
+
+    fn one(page: &str) -> String {
+        let mut found = paragraphs(page);
+        assert_eq!(found.len(), 1, "{found:?}");
+        found.remove(0)
+    }
+
+    #[test]
+    fn white_space_collapses_across_elements() {
+        assert_eq!(
+            one("<p> one \n two <b> three</b>  </p>"),
+            "one |two |<three> "
+        );
+        // Other spaces stay, and the no-break space holds its words together.
+        assert_eq!(
+            one("<p>a&nbsp; b&nbsp;c &emsp;d"),
+            "a\u{A0} |b\u{A0}c |\u{2003}|d"
+        );
+        assert!(paragraphs("<div> <p>\n</p> <b> </b> </div>").is_empty());
+    }
+
+    #[test]
+    fn white_space_values_keep_and_wrap_as_they_say() {
+        let text = " a  b\n c ";
+        let with = |value: &str| one(&format!("<p style='white-space: {value}'>{text}</p>"));
+        assert_eq!(with("normal"), "a |b |c ");
+        assert_eq!(with("nowrap"), "a b c ");
+        assert_eq!(with("pre"), " a  b/| c ");
+        assert_eq!(with("pre-wrap"), " |a  |b/| |c ");
+        assert_eq!(with("pre-line"), "a |b/|c ");
+    }
+
+    #[test]
+    fn breaks_go_where_the_innermost_shared_element_lets_them() {
+        assert_eq!(one("<p>a <nobr>b c</nobr> d"), "a |<b c> |d");
+        assert_eq!(one("<p><nobr>a <span>b</span> </nobr>c"), "<a <b> >|c");
+        assert_eq!(one("<p><nobr>ab<wbr>cd</nobr>"), "<ab|cd>");
+        assert_eq!(one("<p>well-known a/b x.y"), "well-|known |a/|b |x.y");
+    }
+
+    #[test]
+    fn ends_stay_with_what_they_end_and_starts_with_what_they_start() {
+        assert_eq!(one("<p><i>a </i><b>b</b>"), "<a >|<b>");
+        assert_eq!(one("<p><b>a<br></b>c"), "<a/>|c");
+        assert_eq!(one("<p>a<br><br>b<br>"), "a/|/|b/");
+    }
+
+    #[test]
+    fn inline_blocks_stand_on_the_line_like_letters() {
+        let page = "<p>a<span style='display: inline-block'>x y</span> b";
+        assert_eq!(paragraphs(page), ["a|# |b", "x |y"]);
+    }
+
+    #[test]
+    fn a_block_inside_an_inline_element_splits_it() {
+        let page = "<section>a<b>b<div>c</div></b>d</section>";
+        assert_eq!(paragraphs(page), ["a<b", "d", "c"]);
+        // The right edge shows after the block even without text.
+        let page = "<b style='padding: 1px'>b<div>c</div></b>";
+        assert_eq!(paragraphs(page), ["<b", "<>", "c"]);
+    }
+
+    #[test]
+    fn case_changes_and_capitals_start_words() {
+        let with = |value: &str, text: &str| {
+            one(&format!("<p style='text-transform: {value}'>{text}</p>"))
+        };
+        assert_eq!(with("uppercase", "Straße"), "STRASSE");
+        assert_eq!(with("lowercase", "ΟΔΟΣ Σ"), "οδος |σ");
+        assert_eq!(
+            with("capitalize", "it's w<b>o</b>rd ß 3d \u{2018}a-b\u{2019}"),
+            "It's |W<o>rd |Ss |3d |\u{2018}A-|B\u{2019}"
+        );
+    }
+
+    #[test]
+    fn words_are_cut_at_soft_hyphens() {
+        assert_eq!(one("<p>extra&shy;ordinary"), "extra\u{AD}|ordinary");
+    }
+}

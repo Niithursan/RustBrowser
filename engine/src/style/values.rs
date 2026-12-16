@@ -5,11 +5,14 @@
 //! never wrote it, as the CSS standard does with invalid ones; the reader says
 //! which, for the page's list of what it ignored. Properties arrive here only
 //! when layout and drawing honour them: `display` (`block`, `flow-root`,
-//! `inline`, `none`), `color`, `font-family`, `font-size`, the box model
-//! (`width`, `height` and their minimums and maximums, margins, padding,
-//! borders, `box-sizing`), `background-color` (and `background` when it is
-//! only a colour) and, for `::before` and `::after`, `content` made of
-//! strings.
+//! `inline`, `inline-block`, `none`), `color`, the font (`font-family`,
+//! `font-size`, `font-weight`, `font-style`, `line-height` and `font`), text
+//! (`text-align`, `text-indent`, `letter-spacing`, `word-spacing`,
+//! `text-transform`, solid `text-decoration` lines, `white-space`,
+//! `vertical-align`), the box model (`width`, `height` and their minimums and
+//! maximums, margins, padding, borders, `box-sizing`), `background-color` (and
+//! `background` when it is only a colour) and, for `::before` and `::after`,
+//! `content` made of strings.
 
 use crate::css::color;
 use crate::css::parser::{Declaration, Value, siblings, to_text};
@@ -23,14 +26,9 @@ pub enum Display {
     /// A block that starts its own block formatting context.
     FlowRoot,
     Inline,
+    /// A block container that sits on a line like a letter.
+    InlineBlock,
     None,
-}
-
-impl Display {
-    /// Laid out as a block box.
-    pub fn is_block(self) -> bool {
-        matches!(self, Display::Block | Display::FlowRoot)
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -45,6 +43,74 @@ pub enum BorderStyle {
     Ridge,
     Inset,
     Outset,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum TextAlign {
+    Left,
+    Right,
+    Center,
+    Justify,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum TextTransform {
+    None,
+    Capitalize,
+    Uppercase,
+    Lowercase,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum WhiteSpace {
+    Normal,
+    Pre,
+    NoWrap,
+    PreWrap,
+    PreLine,
+}
+
+impl WhiteSpace {
+    /// Runs of spaces and tabs show as one space.
+    pub fn collapses(self) -> bool {
+        !matches!(self, WhiteSpace::Pre | WhiteSpace::PreWrap)
+    }
+
+    /// A line feed in the text ends the line.
+    pub fn keeps_line_feeds(self) -> bool {
+        !matches!(self, WhiteSpace::Normal | WhiteSpace::NoWrap)
+    }
+
+    /// Lines break to fit.
+    pub fn wraps(self) -> bool {
+        !matches!(self, WhiteSpace::Pre | WhiteSpace::NoWrap)
+    }
+}
+
+/// The lines `text-decoration` draws.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct DecorationLines {
+    pub underline: bool,
+    pub overline: bool,
+    pub through: bool,
+}
+
+impl DecorationLines {
+    pub fn any(self) -> bool {
+        self.underline || self.overline || self.through
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum AlignKeyword {
+    Baseline,
+    Sub,
+    Super,
+    Top,
+    TextTop,
+    Middle,
+    Bottom,
+    TextBottom,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -119,6 +185,18 @@ pub enum Property {
     BorderLeftColor,
     BoxSizing,
     BackgroundColor,
+    FontWeight,
+    FontStyle,
+    LineHeight,
+    TextAlign,
+    TextIndent,
+    LetterSpacing,
+    WordSpacing,
+    TextTransform,
+    TextDecorationLine,
+    TextDecorationColor,
+    WhiteSpace,
+    VerticalAlign,
 }
 
 pub const MARGINS: [Property; 4] = [
@@ -153,7 +231,7 @@ pub const BORDER_COLORS: [Property; 4] = [
 ];
 
 impl Property {
-    pub const COUNT: usize = 33;
+    pub const COUNT: usize = 45;
 
     pub fn index(self) -> usize {
         self as usize
@@ -162,7 +240,18 @@ impl Property {
     pub fn inherited(self) -> bool {
         matches!(
             self,
-            Property::Color | Property::FontFamily | Property::FontSize
+            Property::Color
+                | Property::FontFamily
+                | Property::FontSize
+                | Property::FontWeight
+                | Property::FontStyle
+                | Property::LineHeight
+                | Property::TextAlign
+                | Property::TextIndent
+                | Property::LetterSpacing
+                | Property::WordSpacing
+                | Property::TextTransform
+                | Property::WhiteSpace
         )
     }
 }
@@ -206,6 +295,31 @@ pub enum FontSize {
     Length(Length),
 }
 
+/// `font-weight` as written.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FontWeight {
+    /// 1 to 1000; `normal` is 400 and `bold` 700.
+    Number(u16),
+    Bolder,
+    Lighter,
+}
+
+/// `line-height` as written.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum LineHeightValue {
+    Normal,
+    /// A factor of the font size, also of each child's.
+    Number(f32),
+    Length(Length),
+}
+
+/// `vertical-align` as written: a keyword, or how far to raise the box.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum VerticalAlignValue {
+    Keyword(AlignKeyword),
+    Length(Length),
+}
+
 /// `font-family` as read: the first family the engine has.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct FontFamily {
@@ -235,8 +349,19 @@ pub enum Declared {
     Margin(LengthOrAuto),
     Content(Content),
     Size(SizeValue),
-    /// A padding or a border width.
+    /// A padding, a border width, an indent or a spacing.
     Length(Length),
+    FontWeight(FontWeight),
+    /// `italic` or `oblique`, which the shipped fonts draw alike.
+    FontStyle {
+        italic: bool,
+    },
+    LineHeight(LineHeightValue),
+    TextAlign(TextAlign),
+    TextTransform(TextTransform),
+    DecorationLines(DecorationLines),
+    WhiteSpace(WhiteSpace),
+    VerticalAlign(VerticalAlignValue),
     BorderStyle(BorderStyle),
     BoxSizing(BoxSizing),
 }
@@ -300,8 +425,21 @@ pub fn read(declaration: &Declaration) -> Result<Vec<(Property, Declared)>, Drop
         "border-left-color" => Property::BorderLeftColor,
         "box-sizing" => Property::BoxSizing,
         "background-color" => Property::BackgroundColor,
-        "margin" | "padding" | "border-width" | "border-style" | "border-color" | "border"
-        | "border-top" | "border-right" | "border-bottom" | "border-left" | "background" => {
+        "font-weight" => Property::FontWeight,
+        "font-style" => Property::FontStyle,
+        "line-height" => Property::LineHeight,
+        "text-align" => Property::TextAlign,
+        "text-indent" => Property::TextIndent,
+        "letter-spacing" => Property::LetterSpacing,
+        "word-spacing" => Property::WordSpacing,
+        "text-transform" => Property::TextTransform,
+        "text-decoration-line" => Property::TextDecorationLine,
+        "text-decoration-color" => Property::TextDecorationColor,
+        "white-space" => Property::WhiteSpace,
+        "vertical-align" => Property::VerticalAlign,
+        "font" | "text-decoration" | "margin" | "padding" | "border-width" | "border-style"
+        | "border-color" | "border" | "border-top" | "border-right" | "border-bottom"
+        | "border-left" | "background" => {
             return shorthand(&name, &declaration.value).ok_or_else(dropped);
         }
         _ if name.starts_with("--") => {
@@ -354,6 +492,7 @@ pub fn read(declaration: &Declaration) -> Result<Vec<(Property, Declared)>, Drop
         | Property::BorderRightColor
         | Property::BorderBottomColor
         | Property::BorderLeftColor
+        | Property::TextDecorationColor
         | Property::BackgroundColor => color::parse(&declaration.value).map(Declared::Color),
         Property::BoxSizing => {
             single(&values).and_then(|v| match ident(v)?.to_ascii_lowercase().as_str() {
@@ -362,6 +501,18 @@ pub fn read(declaration: &Declaration) -> Result<Vec<(Property, Declared)>, Drop
                 _ => None,
             })
         }
+        Property::FontWeight => single(&values).and_then(font_weight),
+        Property::FontStyle => single(&values).and_then(font_style),
+        Property::LineHeight => single(&values).and_then(line_height),
+        Property::TextAlign => single(&values).and_then(text_align),
+        Property::TextIndent => single(&values).and_then(length).map(Declared::Length),
+        Property::LetterSpacing | Property::WordSpacing => single(&values).and_then(spacing),
+        Property::TextTransform => single(&values).and_then(text_transform),
+        Property::TextDecorationLine => decoration(&items(&declaration.value))
+            .filter(|read| read.only_lines)
+            .map(|read| Declared::DecorationLines(read.lines)),
+        Property::WhiteSpace => single(&values).and_then(white_space),
+        Property::VerticalAlign => single(&values).and_then(vertical_align),
     };
     value.map(|v| vec![(property, v)]).ok_or_else(dropped)
 }
@@ -413,6 +564,207 @@ fn size(value: &Value, keyword: &str) -> Option<Declared> {
     Some(Declared::Size(SizeValue::Length(non_negative(length(
         value,
     )?)?)))
+}
+
+/// The value's keyword in lower case, or nothing.
+fn keyword(value: &Value) -> String {
+    ident(value)
+        .map(str::to_ascii_lowercase)
+        .unwrap_or_default()
+}
+
+fn number(value: &Value) -> Option<f32> {
+    match value {
+        Value::Token(Token::Number(n)) => finite(n.value),
+        _ => None,
+    }
+}
+
+fn font_weight(value: &Value) -> Option<Declared> {
+    Some(Declared::FontWeight(match keyword(value).as_str() {
+        "normal" => FontWeight::Number(400),
+        "bold" => FontWeight::Number(700),
+        "bolder" => FontWeight::Bolder,
+        "lighter" => FontWeight::Lighter,
+        _ => {
+            let n = number(value).filter(|n| (1.0..=1000.0).contains(n))?;
+            FontWeight::Number(n.round() as u16)
+        }
+    }))
+}
+
+fn font_style(value: &Value) -> Option<Declared> {
+    let italic = match keyword(value).as_str() {
+        "normal" => false,
+        "italic" | "oblique" => true,
+        _ => return None,
+    };
+    Some(Declared::FontStyle { italic })
+}
+
+fn line_height(value: &Value) -> Option<Declared> {
+    Some(Declared::LineHeight(if keyword(value) == "normal" {
+        LineHeightValue::Normal
+    } else if let Some(n) = number(value) {
+        LineHeightValue::Number((n >= 0.0).then_some(n)?)
+    } else {
+        LineHeightValue::Length(non_negative(length(value)?)?)
+    }))
+}
+
+/// `start` and `end` are the sides of left-to-right text, the only direction
+/// the engine draws.
+fn text_align(value: &Value) -> Option<Declared> {
+    Some(Declared::TextAlign(match keyword(value).as_str() {
+        "left" | "start" => TextAlign::Left,
+        "right" | "end" => TextAlign::Right,
+        "center" => TextAlign::Center,
+        "justify" => TextAlign::Justify,
+        _ => return None,
+    }))
+}
+
+/// `letter-spacing` and `word-spacing`: `normal` adds nothing.
+fn spacing(value: &Value) -> Option<Declared> {
+    if keyword(value) == "normal" {
+        return Some(Declared::Length(Length::Px(0.0)));
+    }
+    match length(value)? {
+        Length::Percent(_) => None,
+        other => Some(Declared::Length(other)),
+    }
+}
+
+fn text_transform(value: &Value) -> Option<Declared> {
+    Some(Declared::TextTransform(match keyword(value).as_str() {
+        "none" => TextTransform::None,
+        "capitalize" => TextTransform::Capitalize,
+        "uppercase" => TextTransform::Uppercase,
+        "lowercase" => TextTransform::Lowercase,
+        _ => return None,
+    }))
+}
+
+fn white_space(value: &Value) -> Option<Declared> {
+    Some(Declared::WhiteSpace(match keyword(value).as_str() {
+        "normal" => WhiteSpace::Normal,
+        "pre" => WhiteSpace::Pre,
+        "nowrap" => WhiteSpace::NoWrap,
+        "pre-wrap" => WhiteSpace::PreWrap,
+        "pre-line" => WhiteSpace::PreLine,
+        _ => return None,
+    }))
+}
+
+fn vertical_align(value: &Value) -> Option<Declared> {
+    let keyword = match keyword(value).as_str() {
+        "baseline" => AlignKeyword::Baseline,
+        "sub" => AlignKeyword::Sub,
+        "super" => AlignKeyword::Super,
+        "top" => AlignKeyword::Top,
+        "text-top" => AlignKeyword::TextTop,
+        "middle" => AlignKeyword::Middle,
+        "bottom" => AlignKeyword::Bottom,
+        "text-bottom" => AlignKeyword::TextBottom,
+        _ => {
+            return Some(Declared::VerticalAlign(VerticalAlignValue::Length(length(
+                value,
+            )?)));
+        }
+    };
+    Some(Declared::VerticalAlign(VerticalAlignValue::Keyword(
+        keyword,
+    )))
+}
+
+/// `text-decoration` as read.
+struct Decoration {
+    lines: DecorationLines,
+    color: color::Color,
+    /// Nothing but lines, or `none`, was written.
+    only_lines: bool,
+}
+
+/// `none` or lines, a colour and `solid`, in any order, each at most once.
+/// Other styles are not drawn, so a value with one is dropped.
+fn decoration(items: &[&[Value]]) -> Option<Decoration> {
+    let mut read = Decoration {
+        lines: DecorationLines::default(),
+        color: color::Color::CurrentColor,
+        only_lines: true,
+    };
+    let (mut none, mut solid, mut coloured) = (false, false, false);
+    for item in items {
+        let seen = match keyword(item.first()?).as_str() {
+            "none" => &mut none,
+            "underline" => &mut read.lines.underline,
+            "overline" => &mut read.lines.overline,
+            "line-through" => &mut read.lines.through,
+            "solid" => {
+                read.only_lines = false;
+                &mut solid
+            }
+            _ => {
+                read.color = color::parse(item)?;
+                read.only_lines = false;
+                &mut coloured
+            }
+        };
+        if std::mem::replace(seen, true) {
+            return None;
+        }
+    }
+    (!items.is_empty() && !(none && read.lines.any())).then_some(read)
+}
+
+/// `font`: style and weight in any order (each may be left out or `normal`),
+/// the size, perhaps with `/` and a line height, and the families. What is
+/// left out takes its initial value. System fonts and small capitals are not
+/// supported.
+fn font(values: &[Value]) -> Option<Vec<(Property, Declared)>> {
+    let values: Vec<(&Value, &[Value])> = siblings(values)
+        .filter(|(v, _)| !v.is_whitespace())
+        .collect();
+    let (mut style, mut weight) = (None, None);
+    let mut at = 0;
+    let size = loop {
+        let this = values.get(at..at + 1)?;
+        let value = this.first()?.0;
+        at += 1;
+        if let Some(size) = font_size(this) {
+            break size;
+        }
+        // Style, weight, variant and width.
+        if at > 4 {
+            return None;
+        }
+        if keyword(value) == "normal" {
+            continue;
+        }
+        match (font_style(value), font_weight(value)) {
+            (Some(read), _) if style.is_none() => style = Some(read),
+            (_, Some(read)) if weight.is_none() => weight = Some(read),
+            _ => return None,
+        }
+    };
+    let mut line = Declared::LineHeight(LineHeightValue::Normal);
+    if matches!(values.get(at)?.0, Value::Token(Token::Delim('/'))) {
+        line = line_height(values.get(at + 1)?.0)?;
+        at += 2;
+    }
+    Some(vec![
+        (
+            Property::FontStyle,
+            style.unwrap_or(Declared::FontStyle { italic: false }),
+        ),
+        (
+            Property::FontWeight,
+            weight.unwrap_or(Declared::FontWeight(FontWeight::Number(400))),
+        ),
+        (Property::FontSize, size),
+        (Property::LineHeight, line),
+        (Property::FontFamily, font_family(values.get(at..)?)?),
+    ])
 }
 
 fn padding(item: &[Value]) -> Option<Declared> {
@@ -538,6 +890,14 @@ fn shorthand(name: &str, values: &[Value]) -> Option<Vec<(Property, Declared)>> 
         "border-left" => sides(3).to_vec(),
         "border" => (0..4).flat_map(sides).collect(),
         "background" => vec![Property::BackgroundColor],
+        "font" => vec![
+            Property::FontStyle,
+            Property::FontWeight,
+            Property::FontSize,
+            Property::LineHeight,
+            Property::FontFamily,
+        ],
+        "text-decoration" => vec![Property::TextDecorationLine, Property::TextDecorationColor],
         _ => return None,
     };
     let whole: Vec<(&Value, &[Value])> = siblings(values)
@@ -557,6 +917,17 @@ fn shorthand(name: &str, values: &[Value]) -> Option<Vec<(Property, Declared)>> 
         "border-width" => four_sides(values, border_width, BORDER_WIDTHS),
         "border-style" => four_sides(values, border_style, BORDER_STYLES),
         "border-color" => four_sides(values, border_color, BORDER_COLORS),
+        "font" => font(values),
+        "text-decoration" => {
+            let read = decoration(&items(values))?;
+            Some(vec![
+                (
+                    Property::TextDecorationLine,
+                    Declared::DecorationLines(read.lines),
+                ),
+                (Property::TextDecorationColor, Declared::Color(read.color)),
+            ])
+        }
         "background" => {
             // Only a colour, or nothing but `none` (no picture): pictures
             // come with the Pictures test page.
@@ -617,6 +988,7 @@ fn display(values: &[(&Value, &[Value])]) -> Option<Declared> {
             "block" => Display::Block,
             "flow-root" => Display::FlowRoot,
             "inline" => Display::Inline,
+            "inline-block" => Display::InlineBlock,
             "none" => Display::None,
             _ => return None,
         },
@@ -972,6 +1344,153 @@ mod tests {
         assert!(parse("font-family: a,").is_err());
         assert!(parse("font-family: 'a' b").is_err());
         assert_eq!(family("font-family: Liberation  Sans").family, Family::Sans);
+    }
+
+    #[test]
+    fn text_properties_are_read() {
+        assert_eq!(
+            one("font-weight: BOLD"),
+            Declared::FontWeight(FontWeight::Number(700))
+        );
+        assert_eq!(
+            one("font-weight: 350"),
+            Declared::FontWeight(FontWeight::Number(350))
+        );
+        assert_eq!(
+            one("font-style: oblique"),
+            Declared::FontStyle { italic: true }
+        );
+        assert_eq!(
+            one("line-height: 1.5"),
+            Declared::LineHeight(LineHeightValue::Number(1.5))
+        );
+        assert_eq!(
+            one("line-height: 120%"),
+            Declared::LineHeight(LineHeightValue::Length(Length::Percent(120.0)))
+        );
+        assert_eq!(
+            one("text-align: end"),
+            Declared::TextAlign(TextAlign::Right)
+        );
+        assert_eq!(one("text-indent: -2em"), Declared::Length(Length::Em(-2.0)));
+        assert_eq!(
+            one("letter-spacing: normal"),
+            Declared::Length(Length::Px(0.0))
+        );
+        assert_eq!(
+            one("white-space: pre-line"),
+            Declared::WhiteSpace(WhiteSpace::PreLine)
+        );
+        assert_eq!(
+            one("vertical-align: 50%"),
+            Declared::VerticalAlign(VerticalAlignValue::Length(Length::Percent(50.0)))
+        );
+        assert_eq!(
+            one("display: inline-block"),
+            Declared::Display(Display::InlineBlock)
+        );
+        for dropped in [
+            "font-weight: 0",
+            "font-weight: 1001",
+            "font-style: slanted",
+            "line-height: -1",
+            "text-align: justify-all",
+            "text-indent: 1em hanging",
+            "letter-spacing: 10%",
+            "text-transform: full-width",
+            "white-space: break-spaces",
+            "vertical-align: upper",
+        ] {
+            assert!(parse(dropped).is_err(), "{dropped}");
+        }
+    }
+
+    #[test]
+    fn decorations_are_lines_with_a_colour() {
+        let lines = |underline, overline, through| {
+            Declared::DecorationLines(DecorationLines {
+                underline,
+                overline,
+                through,
+            })
+        };
+        let read = parse("text-decoration: overline #fff underline").unwrap();
+        assert_eq!(
+            read[0],
+            (Property::TextDecorationLine, lines(true, true, false))
+        );
+        assert!(matches!(
+            read[1],
+            (
+                Property::TextDecorationColor,
+                Declared::Color(color::Color::Rgba { .. })
+            )
+        ));
+        assert_eq!(
+            parse("text-decoration: none").unwrap()[0].1,
+            lines(false, false, false)
+        );
+        assert_eq!(
+            one("text-decoration-line: line-through"),
+            lines(false, false, true)
+        );
+        for dropped in [
+            "text-decoration: underline wavy",
+            "text-decoration: underline underline",
+            "text-decoration: none underline",
+            "text-decoration-line: underline red",
+            "text-decoration:",
+        ] {
+            assert!(parse(dropped).is_err(), "{dropped}");
+        }
+    }
+
+    #[test]
+    fn the_font_shorthand_sets_five_properties() {
+        let read = parse("font: italic bold 12px/1.5 Arial, serif").unwrap();
+        assert_eq!(
+            read,
+            [
+                (Property::FontStyle, Declared::FontStyle { italic: true }),
+                (
+                    Property::FontWeight,
+                    Declared::FontWeight(FontWeight::Number(700))
+                ),
+                (
+                    Property::FontSize,
+                    Declared::FontSize(FontSize::Length(Length::Px(12.0)))
+                ),
+                (
+                    Property::LineHeight,
+                    Declared::LineHeight(LineHeightValue::Number(1.5))
+                ),
+                (
+                    Property::FontFamily,
+                    Declared::FontFamily(FontFamily {
+                        family: Family::Sans,
+                        monospace_only: false
+                    })
+                ),
+            ]
+        );
+        // What is left out goes back to its initial value.
+        let read = parse("font: 300 large Times New Roman").unwrap();
+        assert_eq!(read[0].1, Declared::FontStyle { italic: false });
+        assert_eq!(read[1].1, Declared::FontWeight(FontWeight::Number(300)));
+        assert_eq!(read[3].1, Declared::LineHeight(LineHeightValue::Normal));
+        assert_eq!(parse("font: inherit").unwrap().len(), 5);
+        assert!(parse("font: 0/0 a").is_ok());
+        for dropped in [
+            "font: 12px",
+            "font: bold Arial",
+            "font: small-caps 12px Arial",
+            "font: bold bold 12px Arial",
+            "font: 12px/ Arial",
+            "font: caption",
+            "font: 12 Arial",
+        ] {
+            assert!(parse(dropped).is_err(), "{dropped}");
+        }
     }
 
     #[test]

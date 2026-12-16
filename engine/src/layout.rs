@@ -1,8 +1,8 @@
-//! Block layout with the CSS 2 box model, and lines of text: block boxes
-//! stacked down the page with their widths, heights, margins, borders and
-//! padding, vertical margins collapsing where CSS 2 says they do, and text
-//! broken into lines at spaces. Text an element's `::before` and `::after`
-//! generate is laid out with the element's own.
+//! Block layout with the CSS 2 box model: block boxes stacked down the page
+//! with their widths, heights, margins, borders and padding, vertical margins
+//! collapsing where CSS 2 says they do, and their paragraphs broken into lines
+//! ([`crate::lines`]). Inline blocks are laid out on their own first and then
+//! put on their line.
 //!
 //! Layout is its own tree. Each box refers to the node it came from by number and
 //! never owns it; its position is relative to its parent box, and a finished
@@ -11,16 +11,17 @@
 //!
 //! While the walk runs, positions are kept on the page, because a box's top
 //! is not known until margins that may collapse through it are settled; they
-//! are made relative to the parent box once the whole page is laid out.
+//! are made relative to the parent box once the whole page is laid out. What is
+//! inside an inline block has positions from that block's own corner instead.
 
 use crate::css::selector::PseudoElement;
-use crate::dom::{Document, Namespace, NodeData, NodeId};
-use crate::font::{self, Family, Fonts};
+use crate::dom::{Document, Namespace, NodeId};
+use crate::flow::{Content, FlowTree, Paragraph, Token};
+use crate::font::Fonts;
+use crate::lines::{self, InlineBlock, InlineBox, Line, Piece, Setup, TextPiece};
 use crate::style::{
     BOTTOM, Border, BoxSizing, Color, ComputedStyle, Display, LEFT, RIGHT, Size, Styles, TOP,
 };
-use skrifa::GlyphId;
-use std::ops::Range;
 
 /// Lengths are in CSS pixels.
 #[derive(Debug)]
@@ -43,41 +44,10 @@ pub struct BlockBox {
     /// By side, with widths a whole number of screen pixels.
     pub border: [Border; 4],
     pub background: Color,
-    /// Indexes into [`LayoutTree::boxes`].
+    /// Its block boxes, as indexes into [`LayoutTree::boxes`]. Inline blocks
+    /// are on its lines.
     pub children: Vec<usize>,
     pub lines: Vec<Line>,
-}
-
-#[derive(Debug)]
-pub struct Line {
-    /// The line's left edge, relative to the box's left border edge.
-    pub x: f32,
-    /// Relative to the box's top border edge.
-    pub y: f32,
-    pub height: f32,
-    /// From the line's top.
-    pub baseline: f32,
-    pub pieces: Vec<TextPiece>,
-}
-
-/// Text from one node on one line.
-#[derive(Debug)]
-pub struct TextPiece {
-    pub node: NodeId,
-    /// Set for text an element's `::before` or `::after` generates; `range`
-    /// is then in that text.
-    pub pseudo: Option<PseudoElement>,
-    /// The bytes of the node's text this piece shows.
-    pub range: Range<usize>,
-    /// Relative to the line's left edge.
-    pub x: f32,
-    pub width: f32,
-    pub family: Family,
-    pub size: f32,
-    pub color: Color,
-    /// Each glyph and its position from the piece's left edge: one for each
-    /// character of the range, and one for each run of white space in it.
-    pub glyphs: Vec<(GlyphId, f32)>,
 }
 
 #[derive(Debug)]
@@ -90,6 +60,78 @@ pub struct LayoutTree {
     /// How far down the page its contents reach, the margins at its end and
     /// anything sticking out of its box included.
     pub height: f32,
+}
+
+/// Something to paint, and where on the page its top-left corner is.
+#[derive(Debug)]
+pub struct Painted<'a> {
+    pub part: Part<'a>,
+    pub left: f32,
+    pub top: f32,
+}
+
+#[derive(Debug)]
+pub enum Part<'a> {
+    Block(&'a BlockBox),
+    Inline(&'a InlineBox),
+    /// From the left edge of its piece and the top of its line.
+    Text(&'a TextPiece),
+}
+
+impl LayoutTree {
+    /// Everything on the page in the order CSS 2 appendix E paints it: the
+    /// backgrounds and borders of the block boxes, then what is on their lines,
+    /// where an inline block paints all of its own contents in its place.
+    pub fn painted(&self) -> Vec<Painted<'_>> {
+        enum Work<'a> {
+            /// A box and the page position its own is relative to.
+            Group(usize, f32, f32),
+            One(Painted<'a>),
+        }
+        let mut painted = Vec::new();
+        let mut work = vec![Work::Group(0, 0.0, 0.0)];
+        while let Some(next) = work.pop() {
+            let first = match next {
+                Work::One(one) => {
+                    painted.push(one);
+                    continue;
+                }
+                Work::Group(index, left, top) => (index, left, top),
+            };
+            let mut on_lines = Vec::new();
+            let mut blocks = vec![first];
+            while let Some((index, left, top)) = blocks.pop() {
+                let Some(block) = self.boxes.get(index) else {
+                    continue;
+                };
+                let (left, top) = (left + block.x, top + block.y);
+                painted.push(Painted {
+                    part: Part::Block(block),
+                    left,
+                    top,
+                });
+                for line in &block.lines {
+                    let (x, y) = (left + line.x, top + line.y);
+                    on_lines.extend(line.pieces.iter().map(|piece| match piece {
+                        Piece::Block { index, .. } => Work::Group(*index, left, top),
+                        Piece::Inline(shape) => Work::One(Painted {
+                            part: Part::Inline(shape),
+                            left: x + shape.x,
+                            top: y + shape.y,
+                        }),
+                        Piece::Text(text) => Work::One(Painted {
+                            part: Part::Text(text),
+                            left: x + text.x,
+                            top: y,
+                        }),
+                    }));
+                }
+                blocks.extend(block.children.iter().rev().map(|&child| (child, left, top)));
+            }
+            work.extend(on_lines.into_iter().rev());
+        }
+        painted
+    }
 }
 
 /// The size of the area the page is laid out in, and how many screen pixels
@@ -120,9 +162,11 @@ impl Margins {
     }
 }
 
-/// One open block box.
+/// One open block container.
 struct Frame {
     box_index: usize,
+    /// In the flow tree.
+    flow: usize,
     /// The top of the border box on the page, once known. Until then, the
     /// box's top margin is among the margins waiting to be placed.
     top: Option<f32>,
@@ -143,50 +187,32 @@ struct Frame {
     min_height: f32,
     max_height: f32,
     margin_bottom: f32,
-    words: Vec<Word>,
 }
 
-/// Where the walk is in the flow of blocks.
+/// Where the walk is in a flow of blocks: the page's, or an inline block's.
+#[derive(Default)]
 struct Flow {
-    /// The bottom of what was placed last, on the page.
+    /// The bottom of what was placed last.
     cursor: f32,
     /// Margins after it that are not placed yet.
     pending: Margins,
-    scale: f32,
+    /// Where the last line's baseline is.
+    baseline: Option<f32>,
 }
 
-#[derive(Clone)]
-struct Word {
-    node: NodeId,
-    /// Set for text an element's `::before` or `::after` generates.
-    pseudo: Option<PseudoElement>,
-    range: Range<usize>,
-    space_before: bool,
-}
-
-/// One step of the walk through the tree.
+/// One step of the walk through the flow tree.
 #[derive(Clone, Copy)]
 enum Walk {
-    /// A node, or the text an element's pseudo-element generates.
-    Open(NodeId, Option<PseudoElement>),
-    /// The same, once its contents are laid out.
-    Close(NodeId, Option<PseudoElement>),
-}
-
-/// The text a word shows and its style.
-pub fn word_text<'d>(
-    document: &'d Document,
-    styles: &'d Styles,
-    node: NodeId,
-    pseudo: Option<PseudoElement>,
-) -> Option<(&'d str, &'d ComputedStyle)> {
-    match pseudo {
-        None => Some((document.text(node)?, styles.of(node)?)),
-        Some(pseudo) => {
-            let style = styles.of_pseudo(node, pseudo)?;
-            Some((style.generated_text()?, style))
-        }
-    }
+    /// A block box, by its place in the flow tree.
+    Open(usize),
+    Close,
+    /// A paragraph, by its box and its place there: its inline blocks first.
+    Paragraph(usize, usize),
+    /// The paragraph's lines, once those are laid out.
+    Lines(usize, usize),
+    /// An inline block on its own.
+    OpenInline(usize),
+    CloseInline(usize),
 }
 
 /// The root element and the `<body>` that is its child, if any.
@@ -205,8 +231,15 @@ pub fn root_and_body(document: &Document) -> (Option<NodeId>, Option<NodeId>) {
     (root, body)
 }
 
-/// Lays the page out in `area`.
-pub fn layout(document: &Document, styles: &Styles, fonts: &Fonts, area: Area) -> LayoutTree {
+/// Lays the page out in `area`. `flow` is the page's boxes and text in order,
+/// as [`crate::flow::build`] read them.
+pub fn layout(
+    document: &Document,
+    styles: &Styles,
+    flow: &FlowTree,
+    fonts: &Fonts,
+    area: Area,
+) -> LayoutTree {
     let no_border = Border {
         width: 0.0,
         style: crate::style::BorderStyle::None,
@@ -232,7 +265,12 @@ pub fn layout(document: &Document, styles: &Styles, fonts: &Fonts, area: Area) -
     } else {
         (Color::TRANSPARENT, None)
     };
-    let mut tree = LayoutTree {
+    let inline_blocks = if flow.has_inline_blocks {
+        vec![None; flow.boxes.len()]
+    } else {
+        Vec::new()
+    };
+    let mut layout = Layout {
         boxes: vec![BlockBox {
             node: document.root,
             pseudo: None,
@@ -245,118 +283,56 @@ pub fn layout(document: &Document, styles: &Styles, fonts: &Fonts, area: Area) -
             children: Vec::new(),
             lines: Vec::new(),
         }],
+        frames: vec![Frame {
+            box_index: 0,
+            flow: 0,
+            top: Some(0.0),
+            content_left: 0.0,
+            content_width: area.width,
+            definite_height: Some(area.height),
+            contains_margins: true,
+            above: 0.0,
+            below: 0.0,
+            height: None,
+            min_height: 0.0,
+            max_height: f32::INFINITY,
+            margin_bottom: 0.0,
+        }],
+        flow: Flow::default(),
+        outer: Vec::new(),
+        inline_blocks,
+        extremes: Vec::new(),
+        tree: flow,
+        styles,
+        initial: ComputedStyle::initial(),
+        fonts,
+        scale: area.scale,
+        propagated,
+    };
+    if flow.has_inline_blocks {
+        layout.measure();
+    }
+    layout.walk();
+    let mut tree = LayoutTree {
+        boxes: layout.boxes,
         canvas,
         height: 0.0,
     };
-    let mut frames = vec![Frame {
-        box_index: 0,
-        top: Some(0.0),
-        content_left: 0.0,
-        content_width: area.width,
-        definite_height: Some(area.height),
-        contains_margins: true,
-        above: 0.0,
-        below: 0.0,
-        height: None,
-        min_height: 0.0,
-        max_height: f32::INFINITY,
-        margin_bottom: 0.0,
-        words: Vec::new(),
-    }];
-    let mut flow = Flow {
-        cursor: 0.0,
-        pending: Margins::default(),
-        scale: area.scale,
-    };
-    let mut walk: Vec<Walk> = document
-        .nodes
-        .children(document.root)
-        .collect::<Vec<_>>()
-        .into_iter()
-        .rev()
-        .map(|id| Walk::Open(id, None))
-        .collect();
-    let mut space_pending = false;
-    let mut layout = Layout {
-        tree: &mut tree,
-        frames: &mut frames,
-        flow: &mut flow,
-        document,
-        styles,
-        fonts,
-        propagated,
-    };
-    while let Some(step) = walk.pop() {
-        let (id, pseudo, closing) = match step {
-            Walk::Open(id, pseudo) => (id, pseudo, false),
-            Walk::Close(id, pseudo) => (id, pseudo, true),
-        };
-        let Some(node) = document.nodes.get(id) else {
-            continue;
-        };
-        let style = match pseudo {
-            None => styles.of(id),
-            Some(pseudo) => styles.of_pseudo(id, pseudo),
-        };
-        let Some(style) = style else {
-            continue;
-        };
-        if style.display == Display::None {
-            continue;
-        }
-        let is_text = matches!(node.data, NodeData::Text(_)) && pseudo.is_none();
-        if is_text || (pseudo.is_some() && !closing) {
-            let Some((text, _)) = word_text(document, styles, id, pseudo) else {
-                continue;
-            };
-            // Generated text that makes a block starts its own box first.
-            if !is_text && style.display.is_block() {
-                walk.push(Walk::Close(id, pseudo));
-                space_pending = false;
-                layout.open_block(id, pseudo, style);
-            }
-            if let Some(frame) = layout.frames.last_mut() {
-                add_words(frame, text, id, pseudo, &mut space_pending);
-            }
-            continue;
-        }
-        if !closing {
-            if !matches!(node.data, NodeData::Element(_)) {
-                continue;
-            }
-            walk.push(Walk::Close(id, None));
-            walk.push(Walk::Open(id, Some(PseudoElement::After)));
-            let children: Vec<_> = document.nodes.children(id).collect();
-            walk.extend(children.into_iter().rev().map(|c| Walk::Open(c, None)));
-            walk.push(Walk::Open(id, Some(PseudoElement::Before)));
-            if !style.display.is_block() {
-                continue;
-            }
-            space_pending = false;
-            layout.open_block(id, None, style);
-        } else {
-            if !style.display.is_block() || layout.frames.len() < 2 {
-                continue;
-            }
-            space_pending = false;
-            layout.close_block();
-        }
-    }
-    while !layout.frames.is_empty() {
-        layout.close_block();
-    }
-    tree.height = reach(&tree);
     relative(&mut tree);
+    tree.height = reach(&tree);
     tree
 }
 
-/// The lowest edge of any box or line, while positions are still on the page.
+/// The lowest edge of any box or line.
 fn reach(tree: &LayoutTree) -> f32 {
-    tree.boxes
+    tree.painted()
         .iter()
-        .flat_map(|block| {
-            let lines = block.lines.iter().map(|line| line.y + line.height);
-            lines.chain([block.y + block.height])
+        .filter_map(|painted| match painted.part {
+            Part::Block(block) => {
+                let lines = block.lines.last().map_or(0.0, |line| line.y + line.height);
+                Some(painted.top + block.height.max(lines))
+            }
+            Part::Inline(_) | Part::Text(_) => None,
         })
         .filter(|bottom| bottom.is_finite())
         .fold(0.0, f32::max)
@@ -364,13 +340,27 @@ fn reach(tree: &LayoutTree) -> f32 {
 
 /// Makes every position relative to the parent box. A child always comes
 /// after its parent in the list, so going backwards turns each child
-/// relative while its parent is still on the page.
+/// relative while its parent is still on the page. An inline block goes where
+/// its line has it.
 fn relative(tree: &mut LayoutTree) {
     for index in (0..tree.boxes.len()).rev() {
         let (x, y) = (tree.boxes[index].x, tree.boxes[index].y);
-        for line in &mut tree.boxes[index].lines {
+        let mut lines = std::mem::take(&mut tree.boxes[index].lines);
+        for line in &mut lines {
             line.y -= y;
+            for piece in &line.pieces {
+                if let Piece::Block {
+                    index,
+                    x: left,
+                    y: top,
+                } = piece
+                    && let Some(block) = tree.boxes.get_mut(*index)
+                {
+                    (block.x, block.y) = (line.x + left, line.y + top);
+                }
+            }
         }
+        tree.boxes[index].lines = lines;
         let children = std::mem::take(&mut tree.boxes[index].children);
         for &child in &children {
             if let Some(child) = tree.boxes.get_mut(child) {
@@ -394,41 +384,229 @@ fn snap_border(width: f32, scale: f32) -> f32 {
     }
 }
 
+/// The borders as drawn, by side.
+pub fn snapped_borders(style: &ComputedStyle, scale: f32) -> [Border; 4] {
+    style.border.map(|side| Border {
+        width: snap_border(side.width, scale),
+        ..side
+    })
+}
+
 /// A size limit in CSS pixels: `None` for `auto` or `none`.
 fn limit(size: Size, of: Option<f32>) -> Option<f32> {
     size.definite(of).filter(|v| v.is_finite())
 }
 
-/// The walk's state, borrowed.
+/// A box's edges, and the sizes asked for its content box.
+struct Sizing {
+    border: [Border; 4],
+    padding: [f32; 4],
+    /// The borders and padding on the left and right together.
+    horizontal: f32,
+    width: Option<f32>,
+    min_width: f32,
+    max_width: f32,
+    height: Option<f32>,
+    min_height: f32,
+    max_height: f32,
+}
+
+impl Sizing {
+    /// Percentages are of the containing block's width, or of its height, where
+    /// those are known. Elsewhere they count as `auto` or nothing.
+    fn of(
+        style: &ComputedStyle,
+        containing: Option<f32>,
+        containing_height: Option<f32>,
+        scale: f32,
+    ) -> Sizing {
+        let border = snapped_borders(style, scale);
+        let padding = style
+            .padding
+            .map(|p| p.resolve(containing.unwrap_or(0.0)).max(0.0));
+        let edge = |side: usize| border[side].width + padding[side];
+        let horizontal = edge(LEFT) + edge(RIGHT);
+        // `box-sizing: border-box` sizes include the border and padding.
+        let (less_width, less_height) = match style.box_sizing {
+            BoxSizing::ContentBox => (0.0, 0.0),
+            BoxSizing::BorderBox => (horizontal, edge(TOP) + edge(BOTTOM)),
+        };
+        let across = |size: Size| limit(size, containing).map(|w| (w - less_width).max(0.0));
+        let down = |size: Size| limit(size, containing_height).map(|h| (h - less_height).max(0.0));
+        Sizing {
+            border,
+            padding,
+            horizontal,
+            width: across(style.width),
+            min_width: across(style.min_width).unwrap_or(0.0),
+            max_width: across(style.max_width).unwrap_or(f32::INFINITY),
+            height: down(style.height),
+            min_height: down(style.min_height).unwrap_or(0.0),
+            max_height: down(style.max_height).unwrap_or(f32::INFINITY),
+        }
+    }
+
+    /// The border and padding on one side.
+    fn edge(&self, side: usize) -> f32 {
+        self.border[side].width + self.padding[side]
+    }
+
+    fn clamp_width(&self, width: f32) -> f32 {
+        width.min(self.max_width).max(self.min_width)
+    }
+
+    fn clamp_height(&self, height: f32) -> f32 {
+        height.min(self.max_height).max(self.min_height)
+    }
+}
+
+/// The walk's state.
 struct Layout<'a> {
-    tree: &'a mut LayoutTree,
-    frames: &'a mut Vec<Frame>,
-    flow: &'a mut Flow,
-    document: &'a Document,
+    boxes: Vec<BlockBox>,
+    frames: Vec<Frame>,
+    flow: Flow,
+    /// The flows around the inline blocks being laid out.
+    outer: Vec<Flow>,
+    /// The inline blocks laid out so far, by their place in the flow tree.
+    inline_blocks: Vec<Option<InlineBlock>>,
+    /// For each box of the flow tree, how wide its contents have to be and how
+    /// wide they are on lines that never wrap. Only worked out for a page with
+    /// inline blocks, which are as wide as their contents.
+    extremes: Vec<(f32, f32)>,
+    tree: &'a FlowTree,
     styles: &'a Styles,
+    initial: ComputedStyle,
     fonts: &'a Fonts,
+    scale: f32,
     /// The element whose background the canvas took.
     propagated: Option<NodeId>,
 }
 
 impl Layout<'_> {
-    /// Lays the innermost box's waiting words out in lines. Lines settle the
-    /// margins above them.
-    fn flush(&mut self) {
-        if self.frames.last().is_none_or(|f| f.words.is_empty()) {
-            return;
+    fn walk(&mut self) {
+        let mut walk = vec![Walk::Close];
+        push_contents(&mut walk, self.tree, 0);
+        while let Some(step) = walk.pop() {
+            match step {
+                Walk::Open(flow) => {
+                    self.open_block(flow);
+                    walk.push(Walk::Close);
+                    push_contents(&mut walk, self.tree, flow);
+                }
+                Walk::Close => self.close_block(),
+                Walk::Paragraph(flow, at) => {
+                    walk.push(Walk::Lines(flow, at));
+                    let tokens = paragraph(self.tree, flow, at).map_or(&[][..], |p| &p.tokens);
+                    walk.extend(tokens.iter().rev().filter_map(|token| match token {
+                        Token::InlineBlock { flow, .. } => Some(Walk::OpenInline(*flow)),
+                        _ => None,
+                    }));
+                }
+                Walk::Lines(flow, at) => {
+                    if let Some(paragraph) = paragraph(self.tree, flow, at) {
+                        self.add_lines(paragraph);
+                    }
+                }
+                Walk::OpenInline(flow) => {
+                    self.open_inline_block(flow);
+                    walk.push(Walk::CloseInline(flow));
+                    push_contents(&mut walk, self.tree, flow);
+                }
+                Walk::CloseInline(flow) => self.close_inline_block(flow),
+            }
         }
+    }
+
+    fn style(&self, flow: usize) -> &ComputedStyle {
+        self.tree
+            .boxes
+            .get(flow)
+            .and_then(|holder| holder.source.style(self.styles))
+            .unwrap_or(&self.initial)
+    }
+
+    /// Works out [`Layout::extremes`], inner boxes first.
+    fn measure(&mut self) {
+        self.extremes = vec![(0.0, 0.0); self.tree.boxes.len()];
+        for (flow, holder) in self.tree.boxes.iter().enumerate().rev() {
+            let (mut narrowest, mut widest) = (0.0f32, 0.0f32);
+            for content in &holder.contents {
+                let (least, most) = match content {
+                    Content::Block(block) => self.outer_extremes(*block),
+                    Content::Lines(paragraph) => {
+                        // An inline block cannot be broken, but it can be as
+                        // narrow as its own contents let it.
+                        let with = |pick: fn((f32, f32)) -> f32| {
+                            lines::extremes(&self.setup(flow, paragraph, 0.0, &|block| {
+                                Some(InlineBlock {
+                                    width: pick(self.outer_extremes(block)),
+                                    ..InlineBlock::default()
+                                })
+                            }))
+                        };
+                        (with(|e| e.0).0, with(|e| e.1).1)
+                    }
+                };
+                narrowest = narrowest.max(least);
+                widest = widest.max(most);
+            }
+            self.extremes[flow] = (narrowest, widest);
+        }
+    }
+
+    /// The same for a box's margin box, once its contents are measured.
+    fn outer_extremes(&self, flow: usize) -> (f32, f32) {
+        let style = self.style(flow);
+        let sizing = Sizing::of(style, None, None, self.scale);
+        let margin = |side: usize| style.margin[side].resolve(0.0);
+        let around = margin(LEFT) + margin(RIGHT) + sizing.horizontal;
+        let (least, most) = self.extremes.get(flow).copied().unwrap_or_default();
+        let outer = |contents: f32| sizing.clamp_width(sizing.width.unwrap_or(contents)) + around;
+        (outer(least), outer(most))
+    }
+
+    fn setup<'s>(
+        &'s self,
+        flow: usize,
+        paragraph: &'s Paragraph,
+        width: f32,
+        inline_blocks: &'s dyn Fn(usize) -> Option<InlineBlock>,
+    ) -> Setup<'s> {
+        Setup {
+            tree: self.tree,
+            paragraph,
+            styles: self.styles,
+            fonts: self.fonts,
+            style: self.style(flow),
+            width,
+            scale: self.scale,
+            inline_blocks,
+        }
+    }
+
+    /// Adds a paragraph's lines to the innermost box. Lines settle the margins
+    /// above them.
+    fn add_lines(&mut self, paragraph: &Paragraph) {
         self.settle();
-        if let Some(frame) = self.frames.last_mut() {
-            flush_lines(
-                self.tree,
-                frame,
-                self.flow,
-                self.document,
-                self.styles,
-                self.fonts,
-            );
+        let Some(frame) = self.frames.last() else {
+            return;
+        };
+        let inline_blocks = |flow: usize| self.inline_blocks.get(flow).copied().flatten();
+        let mut lines =
+            lines::lines(&self.setup(frame.flow, paragraph, frame.content_width, &inline_blocks));
+        let Some(block) = self.boxes.get_mut(frame.box_index) else {
+            return;
+        };
+        let top = self.flow.cursor;
+        for line in &mut lines {
+            line.x = frame.content_left - block.x;
+            line.y += top;
         }
+        if let Some(last) = lines.last() {
+            self.flow.cursor = last.y + last.height;
+            self.flow.baseline = Some(last.y + last.baseline);
+        }
+        block.lines.extend(lines);
     }
 
     /// Places the waiting margins: what comes next starts below them, and
@@ -442,145 +620,176 @@ impl Layout<'_> {
                 break;
             }
             frame.top = Some(y);
-            if let Some(block) = self.tree.boxes.get_mut(frame.box_index) {
+            if let Some(block) = self.boxes.get_mut(frame.box_index) {
                 block.y = y;
             }
         }
     }
 
-    /// Starts a block box for `id` (or its generated text) below what its
-    /// parent box holds so far.
-    fn open_block(&mut self, id: NodeId, pseudo: Option<PseudoElement>, style: &ComputedStyle) {
-        self.flush();
-        let Some(parent) = self.frames.last() else {
-            return;
-        };
-        let parent_index = parent.box_index;
-        let containing = parent.content_width;
-        let containing_height = parent.definite_height;
-        let contains_margins = style.display == Display::FlowRoot || self.frames.len() == 1;
-        let scale = self.flow.scale;
-        let border = style.border.map(|side| Border {
-            width: snap_border(side.width, scale),
-            ..side
-        });
-        let padding = style.padding.map(|p| p.resolve(containing).max(0.0));
-        let horizontal_edges =
-            border[LEFT].width + padding[LEFT] + border[RIGHT].width + padding[RIGHT];
-        let vertical_edges =
-            border[TOP].width + padding[TOP] + border[BOTTOM].width + padding[BOTTOM];
-        // `box-sizing: border-box` sizes include the border and padding.
-        let (less_width, less_height) = match style.box_sizing {
-            BoxSizing::ContentBox => (0.0, 0.0),
-            BoxSizing::BorderBox => (horizontal_edges, vertical_edges),
-        };
-        let content = |value: f32, less: f32| (value - less).max(0.0);
-        let min_width = content(style.min_width.resolve(containing), less_width);
-        let max_width = limit(style.max_width, Some(containing)).map(|w| content(w, less_width));
-        let clamp_width = |w: f32| w.min(max_width.unwrap_or(f32::INFINITY)).max(min_width);
-        let margin = |side: usize| style.margin[side];
-        // CSS 2 section 10.3.3, left to right.
-        let mut width = limit(style.width, Some(containing)).map(|w| content(w, less_width));
-        let mut used = None;
-        for _ in 0..3 {
-            let (w, left, right) = match width {
-                None => {
-                    let left = margin(LEFT).resolve(containing);
-                    let right = margin(RIGHT).resolve(containing);
-                    (
-                        (containing - left - right - horizontal_edges).max(0.0),
-                        left,
-                        right,
-                    )
-                }
-                Some(w) => {
-                    let rest = containing - w - horizontal_edges;
-                    let (auto_left, auto_right) =
-                        (margin(LEFT) == Size::Auto, margin(RIGHT) == Size::Auto);
-                    let left = margin(LEFT).resolve(containing);
-                    let right = margin(RIGHT).resolve(containing);
-                    let left = match (auto_left, auto_right) {
-                        _ if rest - left - right < 0.0 && (auto_left || auto_right) => {
-                            if auto_left { 0.0 } else { left }
-                        }
-                        (true, true) => rest / 2.0,
-                        (true, false) => rest - right,
-                        _ => left,
-                    };
-                    // Over-constrained: the right margin gives way.
-                    (w, left, rest - left)
-                }
-            };
-            let clamped = clamp_width(w);
-            used = Some((clamped, left, right));
-            if clamped == w {
-                break;
-            }
-            width = Some(clamped);
-        }
-        let (width, margin_left, _) = used.unwrap_or((0.0, 0.0, 0.0));
-
-        let min_height = content(
-            style.min_height.resolve(containing_height.unwrap_or(0.0)),
-            less_height,
-        );
-        let max_height = limit(style.max_height, containing_height)
-            .map_or(f32::INFINITY, |h| content(h, less_height));
-        let height = limit(style.height, containing_height).map(|h| content(h, less_height));
-        let definite_height = height.map(|h| h.min(max_height).max(min_height));
-
-        let margin_top = margin(TOP).resolve(containing);
-        let margin_bottom = margin(BOTTOM).resolve(containing);
-        self.flow.pending.add(margin_top);
-        let x = parent.content_left + margin_left;
-        let index = self.tree.boxes.len();
-        let background = if self.propagated == Some(id) && pseudo.is_none() {
+    /// Adds a box whose border box is `x` from the left and whose content box
+    /// is `width` wide, and makes it the innermost one.
+    fn open_box(&mut self, flow: usize, sizing: &Sizing, x: f32, width: f32) -> usize {
+        let index = self.boxes.len();
+        let source = self.tree.boxes[flow].source;
+        let style = self.style(flow);
+        let background = if self.propagated == Some(source.node) && source.pseudo.is_none() {
             Color::TRANSPARENT
         } else {
             style.background
         };
-        self.tree.boxes.push(BlockBox {
-            node: id,
-            pseudo,
+        let frame = Frame {
+            box_index: index,
+            flow,
+            // An inline block is in a flow of its own, which starts at 0.
+            top: (style.display == Display::InlineBlock).then_some(0.0),
+            content_left: x + sizing.edge(LEFT),
+            content_width: width,
+            definite_height: sizing.height.map(|h| sizing.clamp_height(h)),
+            contains_margins: matches!(style.display, Display::FlowRoot | Display::InlineBlock)
+                || self.frames.len() == 1,
+            above: sizing.edge(TOP),
+            below: sizing.edge(BOTTOM),
+            height: sizing.height,
+            min_height: sizing.min_height,
+            max_height: sizing.max_height,
+            margin_bottom: style.margin[BOTTOM].resolve(
+                self.frames
+                    .last()
+                    .map_or(0.0, |parent| parent.content_width),
+            ),
+        };
+        self.frames.push(frame);
+        self.boxes.push(BlockBox {
+            node: source.node,
+            pseudo: source.pseudo,
             x,
             y: 0.0,
-            width: width + horizontal_edges,
+            width: width + sizing.horizontal,
             height: 0.0,
-            border,
+            border: sizing.border,
             background,
             children: Vec::new(),
             lines: Vec::new(),
         });
-        self.tree.boxes[parent_index].children.push(index);
-        let above = border[TOP].width + padding[TOP];
-        self.frames.push(Frame {
-            box_index: index,
-            top: None,
-            content_left: x + border[LEFT].width + padding[LEFT],
-            content_width: width,
-            definite_height,
-            contains_margins,
-            above,
-            below: border[BOTTOM].width + padding[BOTTOM],
-            height,
-            min_height,
-            max_height,
-            margin_bottom,
-            words: Vec::new(),
-        });
+        index
+    }
+
+    /// Starts a block box below what its parent box holds so far.
+    fn open_block(&mut self, flow: usize) {
+        let Some(parent) = self.frames.last() else {
+            return;
+        };
+        let parent_index = parent.box_index;
+        let parent_left = parent.content_left;
+        let containing = parent.content_width;
+        let style = self.style(flow);
+        let sizing = Sizing::of(style, Some(containing), parent.definite_height, self.scale);
+        let margin = |side: usize| style.margin[side].resolve(containing);
+        let (auto_left, auto_right) = (
+            style.margin[LEFT] == Size::Auto,
+            style.margin[RIGHT] == Size::Auto,
+        );
+        // CSS 2 section 10.3.3, left to right.
+        let mut asked = sizing.width;
+        let (mut width, mut margin_left) = (0.0, 0.0);
+        for _ in 0..3 {
+            let (left, right) = (margin(LEFT), margin(RIGHT));
+            let wanted;
+            (wanted, margin_left) = match asked {
+                None => {
+                    let rest = containing - left - right - sizing.horizontal;
+                    (rest.max(0.0), left)
+                }
+                Some(width) => {
+                    let rest = containing - width - sizing.horizontal;
+                    let left = match (auto_left, auto_right) {
+                        (true, _) if rest - left - right < 0.0 => 0.0,
+                        (true, true) => rest / 2.0,
+                        (true, false) => rest - right,
+                        // Over-constrained: the right margin gives way.
+                        (false, _) => left,
+                    };
+                    (width, left)
+                }
+            };
+            width = sizing.clamp_width(wanted);
+            if width == wanted {
+                break;
+            }
+            asked = Some(width);
+        }
+        let margin_top = margin(TOP);
+        self.flow.pending.add(margin_top);
+        let index = self.open_box(flow, &sizing, parent_left + margin_left, width);
+        self.boxes[parent_index].children.push(index);
         // A border or padding above the contents, or a new formatting
         // context, keeps the first child's margin apart: the box's top is
         // settled now.
-        if above > 0.0 || contains_margins {
+        let Some(frame) = self.frames.last() else {
+            return;
+        };
+        let above = frame.above;
+        if above > 0.0 || frame.contains_margins {
             self.settle();
             self.flow.cursor += above;
+        }
+    }
+
+    /// Starts laying out an inline block on its own, its border box's corner
+    /// at 0.
+    fn open_inline_block(&mut self, flow: usize) {
+        let Some(parent) = self.frames.last() else {
+            return;
+        };
+        let containing = parent.content_width;
+        let style = self.style(flow);
+        let sizing = Sizing::of(style, Some(containing), parent.definite_height, self.scale);
+        // As wide as its contents, but no wider than the box it is in unless
+        // they cannot be broken (CSS 2 section 10.3.9).
+        let width = sizing.width.unwrap_or_else(|| {
+            let margin = |side: usize| style.margin[side].resolve(containing);
+            let available = containing - margin(LEFT) - margin(RIGHT) - sizing.horizontal;
+            let (least, most) = self.extremes.get(flow).copied().unwrap_or_default();
+            most.min(available.max(least))
+        });
+        let width = sizing.clamp_width(width);
+        self.outer.push(std::mem::take(&mut self.flow));
+        self.open_box(flow, &sizing, 0.0, width);
+        self.flow.cursor = sizing.edge(TOP);
+    }
+
+    /// Ends an inline block: it is ready to be put on its line.
+    fn close_inline_block(&mut self, flow: usize) {
+        let Some(index) = self.frames.last().map(|frame| frame.box_index) else {
+            return;
+        };
+        self.close_block();
+        let inner = std::mem::replace(&mut self.flow, self.outer.pop().unwrap_or_default());
+        let containing = self.frames.last().map_or(0.0, |f| f.content_width);
+        let margin = self.style(flow).margin.map(|m| m.resolve(containing));
+        let Some(block) = self.boxes.get(index) else {
+            return;
+        };
+        // It stands on its last line's baseline, or without lines on the
+        // bottom of its margin.
+        let bottom = block.height + margin[BOTTOM];
+        let baseline = inner.baseline.unwrap_or(bottom);
+        let made = InlineBlock {
+            index,
+            width: margin[LEFT] + block.width + margin[RIGHT],
+            above: margin[TOP] + baseline,
+            below: bottom - baseline,
+            left: margin[LEFT],
+            top: margin[TOP],
+        };
+        if let Some(slot) = self.inline_blocks.get_mut(flow) {
+            *slot = Some(made);
         }
     }
 
     /// Ends the innermost block box: its height from its contents, and the
     /// margin below it waiting for what follows.
     fn close_block(&mut self) {
-        self.flush();
         let Some(frame) = self.frames.last() else {
             return;
         };
@@ -592,7 +801,7 @@ impl Layout<'_> {
                 // margins collapse through it, and it sits where its top
                 // margin ends.
                 let y = self.flow.cursor + self.flow.pending.total();
-                if let Some(block) = self.tree.boxes.get_mut(frame.box_index) {
+                if let Some(block) = self.boxes.get_mut(frame.box_index) {
                     block.y = y;
                     block.height = 0.0;
                 }
@@ -627,7 +836,7 @@ impl Layout<'_> {
             self.flow.pending = Margins::default();
         }
         let height = frame.above + used.max(0.0) + frame.below;
-        if let Some(block) = self.tree.boxes.get_mut(frame.box_index) {
+        if let Some(block) = self.boxes.get_mut(frame.box_index) {
             block.y = top;
             block.height = height;
         }
@@ -640,141 +849,24 @@ impl Layout<'_> {
     }
 }
 
-/// Splits text into words at white space, for the frame's next lines.
-fn add_words(
-    frame: &mut Frame,
-    text: &str,
-    node: NodeId,
-    pseudo: Option<PseudoElement>,
-    space_pending: &mut bool,
-) {
-    *space_pending |= text.starts_with(char::is_whitespace);
-    let mut start = None;
-    for (at, c) in text.char_indices().chain([(text.len(), ' ')]) {
-        match (c.is_whitespace(), start) {
-            (false, None) => start = Some(at),
-            (true, Some(from)) => {
-                frame.words.push(Word {
-                    node,
-                    pseudo,
-                    range: from..at,
-                    space_before: *space_pending,
-                });
-                *space_pending = true;
-                start = None;
-            }
-            _ => {}
-        }
-    }
-    *space_pending = text.ends_with(char::is_whitespace);
+/// Adds what a box of the flow tree holds to the walk, first things on top.
+fn push_contents(walk: &mut Vec<Walk>, tree: &FlowTree, flow: usize) {
+    let Some(holder) = tree.boxes.get(flow) else {
+        return;
+    };
+    let contents = holder.contents.iter().enumerate().rev();
+    walk.extend(contents.map(|(at, content)| match content {
+        Content::Block(block) => Walk::Open(*block),
+        Content::Lines(_) => Walk::Paragraph(flow, at),
+    }));
 }
 
-/// Breaks the frame's pending words into lines at the bottom of its box.
-fn flush_lines(
-    tree: &mut LayoutTree,
-    frame: &mut Frame,
-    flow: &mut Flow,
-    document: &Document,
-    styles: &Styles,
-    fonts: &Fonts,
-) {
-    if frame.words.is_empty() {
-        return;
+/// A paragraph by its box in the flow tree and its place there.
+fn paragraph(tree: &FlowTree, flow: usize, at: usize) -> Option<&Paragraph> {
+    match tree.boxes.get(flow)?.contents.get(at)? {
+        Content::Lines(paragraph) => Some(paragraph),
+        Content::Block(_) => None,
     }
-    let words = std::mem::take(&mut frame.words);
-    let width = frame.content_width;
-    let line_x = frame.content_left - tree.boxes[frame.box_index].x;
-    let mut lines: Vec<Line> = Vec::new();
-    let mut current = Line {
-        x: line_x,
-        y: flow.cursor,
-        height: 0.0,
-        baseline: 0.0,
-        pieces: Vec::new(),
-    };
-    let mut x = 0.0;
-    let mut below: f32 = 0.0;
-    for word in words {
-        let Some((text, style)) = word_text(document, styles, word.node, word.pseudo) else {
-            continue;
-        };
-        let Some(face) = fonts.face(style.family) else {
-            continue;
-        };
-        let size = style.font_size;
-        let space = font::advance(&face, font::glyph(&face, ' '), size);
-        let mut glyphs = Vec::new();
-        let mut advance = 0.0;
-        for c in text[word.range.clone()].chars() {
-            let glyph = font::glyph(&face, c);
-            glyphs.push((glyph, advance));
-            advance += font::advance(&face, glyph, size);
-        }
-        let gap = if word.space_before && !current.pieces.is_empty() {
-            space
-        } else {
-            0.0
-        };
-        if !current.pieces.is_empty() && x + gap + advance > width {
-            current.height = current.baseline + below;
-            let next_y = current.y + current.height;
-            lines.push(std::mem::replace(
-                &mut current,
-                Line {
-                    x: line_x,
-                    y: next_y,
-                    height: 0.0,
-                    baseline: 0.0,
-                    pieces: Vec::new(),
-                },
-            ));
-            x = 0.0;
-            below = 0.0;
-        } else {
-            x += gap;
-        }
-        let metrics = font::line_metrics(&face, size);
-        current.baseline = current.baseline.max(metrics.gap / 2.0 + metrics.ascent);
-        below = below.max(metrics.descent + metrics.gap / 2.0);
-        // Words of the same node continue the same piece, spaces included.
-        match current.pieces.last_mut() {
-            Some(piece)
-                if piece.node == word.node
-                    && piece.pseudo == word.pseudo
-                    && piece.family == style.family
-                    && piece.size == size =>
-            {
-                let offset = x - piece.x;
-                // Words of one node always have white space between them.
-                piece.glyphs.push((font::glyph(&face, ' '), offset - gap));
-                piece
-                    .glyphs
-                    .extend(glyphs.into_iter().map(|(g, at)| (g, at + offset)));
-                piece.range.end = word.range.end;
-                piece.width = offset + advance;
-            }
-            _ => current.pieces.push(TextPiece {
-                node: word.node,
-                pseudo: word.pseudo,
-                range: word.range.clone(),
-                x,
-                width: advance,
-                family: style.family,
-                size,
-                color: style.color,
-                glyphs,
-            }),
-        }
-        x += advance;
-    }
-    if !current.pieces.is_empty() {
-        current.height = current.baseline + below;
-        lines.push(current);
-    }
-    if let Some(last) = lines.last() {
-        flow.cursor = last.y + last.height;
-    }
-    tree.boxes[frame.box_index].lines.extend(lines);
 }
 
 #[cfg(test)]
@@ -795,7 +887,8 @@ mod tests {
             height: 600.0,
             scale,
         };
-        let tree = layout(&document, &styles, &fonts, area);
+        let flow = crate::flow::build(&document, &styles, &fonts);
+        let tree = layout(&document, &styles, &flow, &fonts, area);
         let mut found = Vec::new();
         let mut stack = vec![(0usize, 0.0f32, 0.0f32)];
         while let Some((index, px, py)) = stack.pop() {

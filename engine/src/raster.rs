@@ -9,11 +9,12 @@
 //! same pixels on every system.
 
 use crate::display::{DrawingList, Step};
-use crate::font::Fonts;
+use crate::font::{self, Fonts};
+use crate::shapes::{Key, Shapes};
 use crate::style::Color;
 use crate::{Drawn, Picture};
 use skrifa::{
-    MetadataProvider,
+    GlyphId, MetadataProvider,
     instance::{LocationRef, Size},
     outline::{DrawSettings, OutlinePen},
 };
@@ -25,8 +26,18 @@ const MAX_GLYPH_SIDE: f32 = 2048.0;
 /// Horizontal positions are rounded to this fraction of a pixel.
 const SUBPIXEL: f32 = 4.0;
 
+/// No letter reaches further than this many times its size from its baseline.
+const REACH: f32 = 4.0;
+
 /// Draws the part of the page that starts `scroll` whole screen pixels down.
-pub fn draw(list: &DrawingList, fonts: &Fonts, scroll: f32, picture: &mut Picture) -> Drawn {
+/// `shapes` keeps the letters drawn for the next time.
+pub fn draw(
+    list: &DrawingList,
+    fonts: &Fonts,
+    shapes: &mut Shapes,
+    scroll: f32,
+    picture: &mut Picture,
+) -> Drawn {
     for (count, step) in list.steps.iter().enumerate() {
         if count >= MAX_STEPS {
             return Drawn::CutShort;
@@ -49,38 +60,71 @@ pub fn draw(list: &DrawingList, fonts: &Fonts, scroll: f32, picture: &mut Pictur
                 }
             }
             Step::Glyphs {
-                family,
+                face,
                 size,
                 color,
-                x,
                 baseline,
                 glyphs,
                 ..
             } => {
-                let Some(face) = fonts.face(*family) else {
+                // Text far above or below the picture is not worth filling.
+                let reach = REACH * size;
+                let seen = baseline - scroll;
+                if seen + reach < 0.0 || seen - reach > picture.height as f32 {
+                    continue;
+                }
+                let Some(font) = fonts.outlines(*face) else {
                     continue;
                 };
-                let outlines = face.outline_glyphs();
-                let baseline = baseline.round() - scroll;
-                for &(glyph, offset) in glyphs {
-                    let at = ((x + offset) * SUBPIXEL).round() / SUBPIXEL;
+                let outlines = font.outline_glyphs();
+                for &(glyph, x, y) in glyphs {
+                    let at = (x * SUBPIXEL).round() / SUBPIXEL;
                     let whole = at.floor();
-                    let Some(outline) = outlines.get(glyph) else {
-                        continue;
+                    let key = Key {
+                        face: *face,
+                        glyph,
+                        size: size.to_bits(),
+                        quarter: ((at - whole) * SUBPIXEL) as u8,
                     };
-                    let mut pen = Flatten::new(at - whole);
-                    let settings = DrawSettings::unhinted(Size::new(*size), LocationRef::default());
-                    if outline.draw(settings, &mut pen).is_err() {
-                        continue;
-                    }
-                    if let Some(mask) = pen.into_mask() {
-                        picture.blend(&mask, whole as i64, baseline as i64, *color);
+                    let mask = shapes.get(key, || {
+                        let mut pen = Flatten::new(at - whole);
+                        if glyph == GlyphId::NOTDEF {
+                            missing(&mut pen, font::advance(&font, glyph, *size), *size);
+                        } else {
+                            let size = Size::new(*size);
+                            let settings = DrawSettings::unhinted(size, LocationRef::default());
+                            outlines.get(glyph)?.draw(settings, &mut pen).ok()?;
+                        }
+                        pen.into_mask()
+                    });
+                    if let Some(mask) = mask {
+                        let baseline = y.round() - scroll;
+                        picture.blend(mask, whole as i64, baseline as i64, *color);
                     }
                 }
             }
         }
     }
     Drawn::Complete
+}
+
+/// Draws the empty box that stands for a character the font does not have.
+/// Most of the shipped fonts have a blank there.
+fn missing(pen: &mut Flatten, advance: f32, size: f32) {
+    let thick = (size / 16.0).max(1.0);
+    let (left, right) = (advance * 0.1, advance * 0.9);
+    let top = size * 0.66;
+    pen.move_to(left, 0.0);
+    pen.line_to(left, top);
+    pen.line_to(right, top);
+    pen.line_to(right, 0.0);
+    pen.close();
+    // The other way round, which cuts it out.
+    pen.move_to(left + thick, thick);
+    pen.line_to(right - thick, thick);
+    pen.line_to(right - thick, top - thick);
+    pen.line_to(left + thick, top - thick);
+    pen.close();
 }
 
 /// The coverage of a polygon given in page pixels, for the part of it the
@@ -126,6 +170,7 @@ fn polygon_mask(points: &[(f32, f32)], scroll: f32, picture: &Picture) -> Option
 
 /// A letter's coverage, 0 to 255 per pixel, and where its top-left pixel sits
 /// relative to the pen position on the baseline.
+#[derive(Debug)]
 pub struct Mask {
     pub left: i64,
     pub top: i64,
@@ -502,6 +547,17 @@ mod tests {
         assert_eq!(mask.coverage[9 * 5], 0);
         assert_eq!(mask.coverage[9 * 5 + 4], 128);
         assert!(polygon_mask(&[(20.0, 0.0), (30.0, 0.0), (30.0, 5.0)], 0.0, &picture).is_none());
+    }
+
+    #[test]
+    fn a_missing_character_is_an_empty_box() {
+        let mut pen = Flatten::new(0.0);
+        missing(&mut pen, 20.0, 20.0);
+        let mask = pen.into_mask().unwrap();
+        assert_eq!((mask.left, mask.width, mask.height), (2, 16, 14));
+        let at = |x: usize, y: usize| mask.coverage[y * mask.width + x];
+        assert_eq!((at(0, 7), at(15, 7), at(8, 13)), (255, 255, 255));
+        assert_eq!(at(8, 7), 0);
     }
 
     #[test]

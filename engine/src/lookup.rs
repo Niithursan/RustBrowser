@@ -2,91 +2,50 @@
 //! Links use it now; text selection, carets and screen readers can reuse it.
 
 use crate::dom::{Document, Namespace, NodeId};
-use crate::font::{self, Fonts};
-use crate::layout::{LayoutTree, TextPiece};
-use crate::style::Styles;
+use crate::layout::{LayoutTree, Painted, Part};
+use crate::lines::TextPiece;
 use crate::{Hit, layout};
 
 /// What is at (`x`, `y`) on the page, in CSS pixels from its top-left corner:
-/// the topmost text there, or else the topmost box, or else the root element.
-/// Text is painted over every box, so it wins over boxes that come after it.
-pub fn at(
-    tree: &LayoutTree,
-    document: &Document,
-    styles: &Styles,
-    fonts: &Fonts,
-    x: f32,
-    y: f32,
-) -> Option<Hit> {
-    let mut text = None;
-    let mut inside = None;
-    // In painting order, so the last one found is on top: (box, its parent's
-    // top-left corner on the page).
-    let mut stack = vec![(0usize, 0.0f32, 0.0f32)];
-    while let Some((index, parent_x, parent_y)) = stack.pop() {
-        let Some(block) = tree.boxes.get(index) else {
-            continue;
+/// the text or box painted last there, or else the root element.
+pub fn at(tree: &LayoutTree, document: &Document, x: f32, y: f32) -> Option<Hit> {
+    let mut found = None;
+    for Painted { part, left, top } in tree.painted() {
+        let within = |width: f32, height: f32| {
+            (left..left + width).contains(&x) && (top..top + height).contains(&y)
         };
-        let (left, top) = (parent_x + block.x, parent_y + block.y);
-        // The first box is the viewport, not an element's.
-        if index > 0
-            && (left..left + block.width).contains(&x)
-            && (top..top + block.height).contains(&y)
-        {
-            inside = Some(Hit {
-                node: block.node,
-                offset: None,
-            });
-        }
-        for line in &block.lines {
-            let baseline = top + line.y + line.baseline;
-            for piece in &line.pieces {
-                let from = left + line.x + piece.x;
-                if !(from..from + piece.width).contains(&x) {
-                    continue;
-                }
-                let Some(face) = fonts.face(piece.family) else {
-                    continue;
+        let hit = match part {
+            // The viewport's box is no element's.
+            Part::Block(block) => (block.node != document.root
+                && within(block.width, block.height))
+            .then_some((block.node, None)),
+            Part::Inline(shape) => within(shape.width, shape.height).then_some((shape.node, None)),
+            Part::Text(piece) => {
+                let baseline = top + piece.baseline;
+                let down = baseline - piece.ascent..baseline + piece.descent;
+                // Generated text is in no node.
+                let offset = || match piece.pseudo {
+                    None => position(piece, x - left),
+                    Some(_) => None,
                 };
-                let metrics = font::line_metrics(&face, piece.size);
-                if !(baseline - metrics.ascent..baseline + metrics.descent).contains(&y) {
-                    continue;
-                }
-                text = Some(Hit {
-                    node: piece.node,
-                    // Generated text is in no node.
-                    offset: match piece.pseudo {
-                        None => position(document, styles, piece, x - from),
-                        Some(_) => None,
-                    },
-                });
+                ((left..left + piece.width).contains(&x) && down.contains(&y))
+                    .then(|| (piece.node, offset()))
             }
-        }
-        stack.extend(block.children.iter().rev().map(|&child| (child, left, top)));
+        };
+        found = hit.or(found);
     }
-    text.or(inside).or_else(|| {
-        let node = layout::root_and_body(document).0?;
-        Some(Hit { node, offset: None })
-    })
+    let (node, offset) = found.or_else(|| Some((layout::root_and_body(document).0?, None)))?;
+    Some(Hit { node, offset })
 }
 
-/// The position between two characters of the piece's text nearest to `x`,
-/// which is from the piece's left edge, as a byte position in the node's text.
-fn position(document: &Document, styles: &Styles, piece: &TextPiece, x: f32) -> Option<usize> {
-    let (text, _) = layout::word_text(document, styles, piece.node, piece.pseudo)?;
-    let text = text.get(piece.range.clone())?;
-    // One glyph for each character, and one for each run of white space.
-    let mut in_space = false;
-    let starts = text.char_indices().filter_map(|(at, c)| {
-        let continues = std::mem::replace(&mut in_space, c.is_whitespace()) && in_space;
-        (!continues).then_some(at)
-    });
-    let edges = piece.glyphs.iter().map(|&(_, at)| at).chain([piece.width]);
-    let nearest = starts
-        .chain([text.len()])
-        .zip(edges)
-        .min_by(|(_, a), (_, b)| (a - x).abs().total_cmp(&(b - x).abs()))?;
-    Some(piece.range.start + nearest.0)
+/// The position between two letters of the piece nearest to `x`, which is from
+/// the piece's left edge, as a byte position in the node's text.
+fn position(piece: &TextPiece, x: f32) -> Option<usize> {
+    let edges = piece.letters.iter().copied();
+    edges
+        .chain([(piece.range.end, piece.width)])
+        .min_by(|(_, a), (_, b)| (a - x).abs().total_cmp(&(b - x).abs()))
+        .map(|(at, _)| at)
 }
 
 /// The link `node` is in: the nearest `<a>` with an address, `node` included.
@@ -106,7 +65,7 @@ pub fn link(document: &Document, node: NodeId) -> Option<(NodeId, &str)> {
 
 #[cfg(test)]
 mod tests {
-    use crate::{Fonts, Hit, Page, Resources, Viewport};
+    use crate::{Hit, Page, Resources, Viewport};
     use std::path::Path;
 
     fn file(path: &str) -> Vec<u8> {
@@ -115,11 +74,7 @@ mod tests {
 
     fn page(html: &[u8], scale: u32) -> Page {
         let resources = Resources {
-            fonts: Fonts {
-                serif: file("fonts/LiberationSerif-Regular.ttf"),
-                sans: file("fonts/LiberationSans-Regular.ttf"),
-                mono: file("fonts/LiberationMono-Regular.ttf"),
-            },
+            fonts: crate::font::shipped(),
             style_sheets: vec![],
         };
         let mut page = Page::load(html, "rust-browser:test/x", resources);

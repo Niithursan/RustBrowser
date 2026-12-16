@@ -1,0 +1,1425 @@
+//! Lines of text: a paragraph's chunks are put on lines as they fit, each line
+//! is aligned, and everything on it is moved up or down as `vertical-align`
+//! says (CSS 2 sections 9.4.2 and 10.8).
+//!
+//! Where CSS leaves the rounding open, this follows Chromium: a font's ascent,
+//! descent and gap are whole screen pixels, and the space a line height adds
+//! above the letters is rounded down to one.
+
+use crate::css::selector::PseudoElement;
+use crate::dom::NodeId;
+use crate::flow::{Chunk, FlowTree, Paragraph, Run, Source, TextToken, Token};
+use crate::font::{self, Face, Fonts, LineMetrics};
+use crate::style::{
+    AlignKeyword, BOTTOM, Border, Color, ComputedStyle, LEFT, LineHeight, RIGHT, Styles, TOP,
+    TextAlign, VerticalAlign,
+};
+use crate::text::Glyph;
+use std::collections::HashMap;
+use std::ops::Range;
+
+/// Lengths are in CSS pixels.
+#[derive(Debug)]
+pub struct Line {
+    /// The line's left edge, relative to the box's left border edge.
+    pub x: f32,
+    /// Relative to the box's top border edge.
+    pub y: f32,
+    pub height: f32,
+    /// The block container's own baseline, from the line's top.
+    pub baseline: f32,
+    /// In painting order.
+    pub pieces: Vec<Piece>,
+}
+
+/// Something on a line. Its position is relative to the line's top-left corner.
+#[derive(Debug)]
+pub enum Piece {
+    Inline(InlineBox),
+    Text(TextPiece),
+    /// An inline block, by its place in the layout tree, and where its border
+    /// box goes.
+    Block {
+        index: usize,
+        x: f32,
+        y: f32,
+    },
+}
+
+/// The part of an inline element's box on one line.
+#[derive(Debug)]
+pub struct InlineBox {
+    pub node: NodeId,
+    /// The border box.
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+    /// By side; none on the left or right where the box goes on on another
+    /// line.
+    pub border: [Border; 4],
+    pub background: Color,
+}
+
+/// Text from one node on one line.
+#[derive(Debug)]
+pub struct TextPiece {
+    pub node: NodeId,
+    /// Set for text an element's `::before` or `::after` generates; `range`
+    /// is then in that text.
+    pub pseudo: Option<PseudoElement>,
+    /// The bytes of the node's text this piece shows.
+    pub range: Range<usize>,
+    pub x: f32,
+    pub width: f32,
+    /// From the line's top.
+    pub baseline: f32,
+    /// How far the font reaches above and below the baseline.
+    pub ascent: f32,
+    pub descent: f32,
+    pub face: Face,
+    pub size: f32,
+    pub color: Color,
+    /// Each letter: the byte of the node's text it starts at, and its left
+    /// edge from the piece's. The last one ends at the end of `range`, at
+    /// `width`.
+    pub letters: Vec<(usize, f32)>,
+    /// Each shape, from the piece's left edge and baseline, `y` pointing up.
+    pub glyphs: Vec<Glyph>,
+    /// Lines drawn along it.
+    pub strokes: Vec<Stroke>,
+}
+
+/// A line that `text-decoration` draws along a piece of text: whole screen
+/// pixels from the baseline, pointing down, and thick.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Stroke {
+    pub y: f32,
+    pub thickness: f32,
+    pub color: Color,
+    /// Drawn over the letters instead of under them.
+    pub over: bool,
+}
+
+/// An inline block laid out on its own, to be put on a line.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct InlineBlock {
+    /// In the layout tree.
+    pub index: usize,
+    /// The margin box's width, and its reach above and below the baseline.
+    pub width: f32,
+    pub above: f32,
+    pub below: f32,
+    /// From the margin box to the border box.
+    pub left: f32,
+    pub top: f32,
+}
+
+/// What the lines of one paragraph are made from.
+pub struct Setup<'a> {
+    pub tree: &'a FlowTree,
+    pub paragraph: &'a Paragraph,
+    pub styles: &'a Styles,
+    pub fonts: &'a Fonts,
+    /// The block container's style.
+    pub style: &'a ComputedStyle,
+    /// The width of its content box.
+    pub width: f32,
+    /// Screen pixels to a CSS pixel.
+    pub scale: f32,
+    /// The paragraph's inline blocks, by their place in the flow tree.
+    pub inline_blocks: &'a dyn Fn(usize) -> Option<InlineBlock>,
+}
+
+/// Text may stick out this much before it has to go on the next line, as sums
+/// of widths are not exact.
+const SLACK: f32 = 1.0 / 64.0;
+
+/// Spaces between tab stops.
+const TAB: f32 = 8.0;
+
+/// How far a box with text reaches from its baseline, and the font's part of
+/// it.
+#[derive(Clone, Copy)]
+struct Strut {
+    above: f32,
+    below: f32,
+    metrics: LineMetrics,
+}
+
+fn strut(fonts: &Fonts, style: &ComputedStyle, scale: f32) -> Strut {
+    let metrics = font::line_metrics(fonts, style.face(), style.font_size, scale);
+    let height = line_height(style, &metrics, scale);
+    let spare = height - metrics.ascent - metrics.descent;
+    // Half goes above, in whole screen pixels rounded down.
+    let above = metrics.ascent + (spare / 2.0 * scale + 0.001).floor() / scale;
+    Strut {
+        above,
+        below: height - above,
+        metrics,
+    }
+}
+
+/// Line heights are whole 64ths of a screen pixel, rounded down, as in Chromium: the
+/// heights of many lines add up, and where a box lands on half a pixel decides
+/// which pixel it is drawn at.
+fn line_height(style: &ComputedStyle, metrics: &LineMetrics, scale: f32) -> f32 {
+    let height = match style.line_height {
+        LineHeight::Normal => metrics.ascent + metrics.descent + metrics.gap,
+        LineHeight::Number(n) => n * style.font_size,
+        LineHeight::Px(px) => px,
+    };
+    (height * scale * 64.0 + 0.01).floor() / 64.0 / scale
+}
+
+/// The left and right edges of an inline box, and its vertical ones.
+struct Edges {
+    /// Left, right.
+    margin: [f32; 2],
+    border: [Border; 4],
+    padding: [f32; 4],
+}
+
+impl Edges {
+    fn of(style: &ComputedStyle, width: f32, scale: f32) -> Edges {
+        Edges {
+            margin: [LEFT, RIGHT].map(|side| style.margin[side].resolve(width)),
+            border: crate::layout::snapped_borders(style, scale),
+            padding: style.padding.map(|p| p.resolve(width).max(0.0)),
+        }
+    }
+
+    /// The margin, border and padding on the left or right.
+    fn outer(&self, side: usize) -> f32 {
+        self.margin[usize::from(side == RIGHT)] + self.inner(side)
+    }
+
+    /// The border and padding on one side.
+    fn inner(&self, side: usize) -> f32 {
+        self.border[side].width + self.padding[side]
+    }
+}
+
+/// A paragraph's inline box with what layout needs of it.
+struct Inline<'a> {
+    style: &'a ComputedStyle,
+    strut: Strut,
+    edges: Edges,
+}
+
+/// Which part of a paragraph one line shows.
+struct Span {
+    tokens: Range<usize>,
+    /// The inline boxes that started on an earlier line, outermost first.
+    open: Vec<usize>,
+    /// Ends with a forced break, or is the last line.
+    last: bool,
+    /// The line's first letter is moved this far.
+    indent: f32,
+}
+
+/// Breaks the paragraph into lines, the first at `y` 0.
+pub fn lines(setup: &Setup<'_>) -> Vec<Line> {
+    let initial = ComputedStyle::initial();
+    let maker = Maker {
+        root: strut(setup.fonts, setup.style, setup.scale),
+        inlines: setup
+            .paragraph
+            .inlines
+            .iter()
+            .map(|inline| {
+                let style = inline.source.style(setup.styles).unwrap_or(&initial);
+                Inline {
+                    style,
+                    strut: strut(setup.fonts, style, setup.scale),
+                    edges: Edges::of(style, setup.width, setup.scale),
+                }
+            })
+            .collect(),
+        initial: &initial,
+        setup,
+    };
+    let mut lines = Vec::new();
+    let mut y = 0.0;
+    for span in maker.spans() {
+        let line = maker.line(&span, y);
+        y += line.height;
+        lines.push(line);
+    }
+    lines
+}
+
+/// The width of the paragraph's widest part that cannot be broken, and of its
+/// longest line if only forced breaks end lines.
+pub fn extremes(setup: &Setup<'_>) -> (f32, f32) {
+    let initial = ComputedStyle::initial();
+    let edges: Vec<Edges> = setup
+        .paragraph
+        .inlines
+        .iter()
+        .map(|inline| {
+            let style = inline.source.style(setup.styles).unwrap_or(&initial);
+            Edges::of(style, 0.0, setup.scale)
+        })
+        .collect();
+    let indent = setup.indent(0.0);
+    let (mut narrowest, mut widest) = (0.0f32, 0.0f32);
+    let mut x = indent;
+    let mut first = indent;
+    for chunk in &setup.paragraph.chunks {
+        let measured = setup.measure(chunk, x, &|inline| edges.get(inline));
+        narrowest = narrowest.max(std::mem::take(&mut first) + measured.trimmed());
+        widest = widest.max(x + measured.width - measured.spaces);
+        x = if chunk.forced {
+            0.0
+        } else {
+            x + measured.width
+        };
+    }
+    (narrowest, widest)
+}
+
+/// How wide a chunk is, and what of that goes away when a line ends there.
+#[derive(Clone, Copy)]
+struct Measured {
+    width: f32,
+    spaces: f32,
+    /// The hyphen drawn when a line ends there.
+    hyphen: f32,
+}
+
+impl Measured {
+    /// Its width at the end of a line.
+    fn trimmed(self) -> f32 {
+        self.width - self.spaces + self.hyphen
+    }
+}
+
+impl<'a> Setup<'a> {
+    fn indent(&self, width: f32) -> f32 {
+        if self.paragraph.first {
+            self.style.text_indent.resolve(width)
+        } else {
+            0.0
+        }
+    }
+
+    fn run(&self, index: usize) -> Option<(&'a Run, &'a ComputedStyle)> {
+        let run = self.paragraph.runs.get(index)?;
+        Some((run, run.source.style(self.styles)?))
+    }
+
+    /// From `x` to the next tab stop in the font of `run`.
+    fn tab(&self, run: usize, x: f32) -> f32 {
+        let Some((_, style)) = self.run(run) else {
+            return 0.0;
+        };
+        let space = self.fonts.outlines(style.face()).map_or(0.0, |font| {
+            let glyph = skrifa::MetadataProvider::charmap(&font).map(' ');
+            glyph.map_or(0.0, |glyph| font::advance(&font, glyph, style.font_size))
+        });
+        let stop = TAB * (space + style.letter_spacing + style.word_spacing);
+        if stop <= 0.0 {
+            return 0.0;
+        }
+        let next = ((x / stop).floor() + 1.0) * stop;
+        // A stop closer than half a digit is skipped.
+        let width = next - x;
+        if width < space / 2.0 {
+            width + stop
+        } else {
+            width
+        }
+    }
+
+    /// The width of `chunk` when it starts at `x`. `edges` gives an inline
+    /// box's edges.
+    fn measure<'e>(
+        &self,
+        chunk: &Chunk,
+        x: f32,
+        edges: &dyn Fn(usize) -> Option<&'e Edges>,
+    ) -> Measured {
+        let edge = |inline: usize, side: usize| edges(inline).map_or(0.0, |e| e.outer(side));
+        let mut width = 0.0;
+        // Spaces at the very end, with only the ends of elements after them.
+        let mut spaces = 0.0;
+        let mut hyphen = 0.0;
+        for token in self
+            .paragraph
+            .tokens
+            .get(chunk.tokens.clone())
+            .unwrap_or(&[])
+        {
+            match token {
+                Token::Open(inline) => width += edge(*inline, LEFT),
+                Token::Close(inline) => width += edge(*inline, RIGHT),
+                Token::Break => {}
+                Token::Text(text) => {
+                    width += text.width;
+                    spaces = if text.spaces == text.letters.len() {
+                        spaces + text.spaces_width
+                    } else {
+                        text.spaces_width
+                    };
+                    hyphen = text.hyphen.map_or(0.0, |h| h.advance);
+                }
+                Token::Tab { run, .. } => {
+                    width += self.tab(*run, x + width);
+                    (spaces, hyphen) = (0.0, 0.0);
+                }
+                Token::InlineBlock { flow, .. } => {
+                    width += (self.inline_blocks)(*flow).map_or(0.0, |block| block.width);
+                    (spaces, hyphen) = (0.0, 0.0);
+                }
+            }
+        }
+        Measured {
+            width,
+            spaces,
+            hyphen,
+        }
+    }
+}
+
+struct Maker<'a> {
+    setup: &'a Setup<'a>,
+    root: Strut,
+    inlines: Vec<Inline<'a>>,
+    initial: &'a ComputedStyle,
+}
+
+/// Something put on a line, before its height is known.
+struct Placed {
+    piece: Piece,
+    /// The inline box that decides its height, or the line itself.
+    owner: Option<usize>,
+    /// The run of a text.
+    run: Option<usize>,
+    /// More letters of that run may join it.
+    grows: bool,
+}
+
+/// Boxes moved up or down together: the line's own, and those of each box
+/// aligned to the line's top or bottom.
+struct Group {
+    above: f32,
+    below: f32,
+    align: AlignKeyword,
+}
+
+/// Where a box's baseline is: in which group, and how far below its baseline.
+#[derive(Clone, Copy)]
+struct Place {
+    group: usize,
+    shift: f32,
+}
+
+impl Maker<'_> {
+    /// Decides what goes on each line: as many chunks as fit.
+    fn spans(&self) -> Vec<Span> {
+        let paragraph = self.setup.paragraph;
+        let edges = |inline: usize| self.inlines.get(inline).map(|inline| &inline.edges);
+        let indent = self.setup.indent(self.setup.width);
+        let mut spans: Vec<Span> = Vec::new();
+        let mut open = Vec::new();
+        let mut tokens: Option<Range<usize>> = None;
+        let mut x = indent;
+        let mut end = |tokens: Range<usize>, last: bool| {
+            let before: Vec<usize> = open.clone();
+            for token in paragraph.tokens.get(tokens.clone()).unwrap_or(&[]) {
+                match token {
+                    Token::Open(inline) => open.push(*inline),
+                    Token::Close(_) => {
+                        open.pop();
+                    }
+                    _ => {}
+                }
+            }
+            spans.push(Span {
+                tokens,
+                open: before,
+                last,
+                indent: if spans.is_empty() { indent } else { 0.0 },
+            });
+        };
+        for chunk in &paragraph.chunks {
+            let mut measured = self.setup.measure(chunk, x, &edges);
+            if let Some(full) =
+                tokens.take_if(|_| x + measured.trimmed() > self.setup.width + SLACK)
+            {
+                end(full, false);
+                x = 0.0;
+                measured = self.setup.measure(chunk, x, &edges);
+            }
+            x += measured.width;
+            let start = tokens.as_ref().map_or(chunk.tokens.start, |t| t.start);
+            tokens = Some(start..chunk.tokens.end);
+            if chunk.forced
+                && let Some(full) = tokens.take()
+            {
+                end(full, true);
+                x = 0.0;
+            }
+        }
+        if let Some(rest) = tokens {
+            end(rest, true);
+        }
+        spans
+    }
+
+    /// Lays out one line whose top is at `y`.
+    fn line(&self, span: &Span, y: f32) -> Line {
+        let tokens = self
+            .setup
+            .paragraph
+            .tokens
+            .get(span.tokens.clone())
+            .unwrap_or(&[]);
+        let shown = trim(tokens);
+        let free = self.setup.width - self.width(tokens, &shown, span);
+        // A line too long for its box starts at the left and sticks out right.
+        let mut start = span.indent;
+        let mut widen = 0.0;
+        match self.setup.style.text_align {
+            TextAlign::Left => {}
+            TextAlign::Center => start += (free / 2.0).max(0.0),
+            TextAlign::Right => start += free.max(0.0),
+            TextAlign::Justify => {
+                let spaces = self.spaces(tokens, &shown);
+                if !span.last && free > 0.0 && spaces > 0 {
+                    widen = free / spaces as f32;
+                }
+            }
+        }
+        let placed = self.place(tokens, &shown, span, start, widen);
+        self.stack(placed, y)
+    }
+
+    /// How wide the line is from its box's left edge.
+    fn width(&self, tokens: &[Token], shown: &[usize], span: &Span) -> f32 {
+        let mut x = span.indent;
+        for (token, &shown) in tokens.iter().zip(shown) {
+            x += match token {
+                Token::Open(inline) => self.edge(*inline, LEFT),
+                Token::Close(inline) => self.edge(*inline, RIGHT),
+                Token::Break => 0.0,
+                Token::Text(text) if shown < text.letters.len() => text.width - text.spaces_width,
+                Token::Text(text) => text.width,
+                Token::Tab { run, .. } => self.setup.tab(*run, x),
+                Token::InlineBlock { flow, .. } => {
+                    (self.setup.inline_blocks)(*flow).map_or(0.0, |block| block.width)
+                }
+            };
+        }
+        x + self.hyphen(tokens, span).map_or(0.0, |h| h.advance)
+    }
+
+    /// The hyphen a line ending at a soft hyphen shows.
+    fn hyphen(&self, tokens: &[Token], span: &Span) -> Option<crate::text::Hyphen> {
+        if span.last {
+            return None;
+        }
+        tokens.iter().rev().find_map(|token| match token {
+            Token::Close(_) => None,
+            Token::Text(text) => Some(text.hyphen),
+            _ => Some(None),
+        })?
+    }
+
+    fn edge(&self, inline: usize, side: usize) -> f32 {
+        self.inlines
+            .get(inline)
+            .map_or(0.0, |inline| inline.edges.outer(side))
+    }
+
+    /// The spaces a justified line widens: none on a line with tabs, whose
+    /// text has to stay at its tab stops.
+    fn spaces(&self, tokens: &[Token], shown: &[usize]) -> usize {
+        if tokens.iter().any(|t| matches!(t, Token::Tab { .. })) {
+            return 0;
+        }
+        tokens
+            .iter()
+            .zip(shown)
+            .map(|(token, &shown)| match token {
+                Token::Text(text) => {
+                    let range = text.letters.start..text.letters.start + shown;
+                    let letters = self.setup.paragraph.letters.get(range).unwrap_or(&[]);
+                    letters.iter().filter(|l| l.space).count()
+                }
+                _ => 0,
+            })
+            .sum()
+    }
+
+    /// Puts everything on the line from left to right, starting at `x`, with
+    /// each space `widen` wider.
+    fn place(
+        &self,
+        tokens: &[Token],
+        shown: &[usize],
+        span: &Span,
+        mut x: f32,
+        widen: f32,
+    ) -> Vec<Placed> {
+        let mut placed: Vec<Placed> = Vec::new();
+        // Where each open inline box is in `placed`.
+        let mut open: Vec<usize> = Vec::new();
+        for &inline in &span.open {
+            open.push(placed.len());
+            placed.extend(self.inline_box(inline, x, false));
+        }
+        // Tab stops are counted from where the line would start without its
+        // alignment.
+        let moved = x - span.indent;
+        let mut hyphen = self.hyphen(tokens, span);
+        let last = tokens.iter().rposition(|t| !matches!(t, Token::Close(_)));
+        for (at, (token, &shown)) in tokens.iter().zip(shown).enumerate() {
+            match token {
+                Token::Open(inline) => {
+                    let starts = self.setup.paragraph.inlines.get(*inline);
+                    let margin = self.inlines.get(*inline).map_or(0.0, |i| i.edges.margin[0]);
+                    open.push(placed.len());
+                    placed.extend(self.inline_box(
+                        *inline,
+                        x + margin,
+                        starts.is_some_and(|i| i.starts),
+                    ));
+                    x += self.edge(*inline, LEFT);
+                }
+                Token::Close(inline) => {
+                    let Some(edges) = self.inlines.get(*inline).map(|i| &i.edges) else {
+                        continue;
+                    };
+                    x += edges.inner(RIGHT);
+                    if let Some(Placed {
+                        piece: Piece::Inline(shape),
+                        ..
+                    }) = open.pop().and_then(|at| placed.get_mut(at))
+                    {
+                        shape.width = x - shape.x;
+                        shape.border[RIGHT] = edges.border[RIGHT];
+                    }
+                    x += edges.margin[1];
+                }
+                Token::Break => {}
+                Token::Text(text) => {
+                    if shown == 0 {
+                        continue;
+                    }
+                    let grows = |p: &Placed| p.grows && p.run == Some(text.run);
+                    if !placed.last().is_some_and(grows) {
+                        let Some(new) = self.text_piece(text.run, x) else {
+                            continue;
+                        };
+                        placed.push(new);
+                    }
+                    if let Some(Placed {
+                        piece: Piece::Text(piece),
+                        ..
+                    }) = placed.last_mut()
+                    {
+                        self.add_letters(piece, text, shown, widen);
+                        if let Some(hyphen) = hyphen.take_if(|_| last == Some(at)) {
+                            piece.glyphs.push(Glyph {
+                                id: hyphen.glyph,
+                                x: piece.width,
+                                y: 0.0,
+                            });
+                            piece.width += hyphen.advance;
+                        }
+                        x = piece.x + piece.width;
+                    }
+                }
+                Token::Tab { run, at } => {
+                    let width = self.setup.tab(*run, x - moved);
+                    if let Some(mut tab) = self.text_piece(*run, x) {
+                        if let Piece::Text(piece) = &mut tab.piece {
+                            let from = self.setup.paragraph.source_of(*at);
+                            piece.range = from..from + 1;
+                            piece.letters.push((from, 0.0));
+                            piece.width = width;
+                        }
+                        tab.grows = false;
+                        placed.push(tab);
+                    }
+                    x += width;
+                }
+                Token::InlineBlock { flow, inline } => {
+                    if let Some(block) = (self.setup.inline_blocks)(*flow) {
+                        placed.push(Placed {
+                            piece: Piece::Block {
+                                index: *flow,
+                                x: x + block.left,
+                                y: 0.0,
+                            },
+                            owner: *inline,
+                            run: None,
+                            grows: false,
+                        });
+                        x += block.width;
+                    }
+                }
+            }
+        }
+        // Boxes that go on on the next line end with this one.
+        for at in open {
+            if let Some(Placed {
+                piece: Piece::Inline(shape),
+                ..
+            }) = placed.get_mut(at)
+            {
+                shape.width = x - shape.x;
+            }
+        }
+        placed
+    }
+
+    /// The part on this line of an inline box, whose width comes later.
+    fn inline_box(&self, index: usize, x: f32, starts: bool) -> Option<Placed> {
+        let source = self.setup.paragraph.inlines.get(index)?.source;
+        let inline = self.inlines.get(index)?;
+        let mut border = inline.edges.border;
+        border[RIGHT].width = 0.0;
+        if !starts {
+            border[LEFT].width = 0.0;
+        }
+        let metrics = inline.strut.metrics;
+        Some(Placed {
+            piece: Piece::Inline(InlineBox {
+                node: source.node,
+                x,
+                y: 0.0,
+                width: 0.0,
+                height: metrics.ascent
+                    + metrics.descent
+                    + inline.edges.inner(TOP)
+                    + inline.edges.inner(BOTTOM),
+                border,
+                background: inline.style.background,
+            }),
+            owner: Some(index),
+            run: None,
+            grows: false,
+        })
+    }
+
+    /// A piece for `run` at `x`, without letters yet.
+    fn text_piece(&self, run: usize, x: f32) -> Option<Placed> {
+        let (text, style) = self.setup.run(run)?;
+        let metrics = self.strut_of(text.inline).metrics;
+        let start = self.setup.paragraph.source_of(text.text.start);
+        Some(Placed {
+            piece: Piece::Text(TextPiece {
+                node: text.source.node,
+                pseudo: text.source.pseudo,
+                range: start..start,
+                x,
+                width: 0.0,
+                baseline: 0.0,
+                ascent: metrics.ascent,
+                descent: metrics.descent,
+                face: style.face(),
+                size: style.font_size,
+                color: style.color,
+                letters: Vec::new(),
+                glyphs: Vec::new(),
+                strokes: Vec::new(),
+            }),
+            owner: text.inline,
+            run: Some(run),
+            grows: true,
+        })
+    }
+
+    /// Adds the first `shown` letters of `text` to the piece.
+    fn add_letters(&self, piece: &mut TextPiece, text: &TextToken, shown: usize, widen: f32) {
+        let paragraph = self.setup.paragraph;
+        let range = text.letters.start..text.letters.start + shown;
+        let (Some(run), Some(letters)) = (
+            paragraph.runs.get(text.run),
+            paragraph.letters.get(range.clone()),
+        ) else {
+            return;
+        };
+        let mut glyph = range
+            .start
+            .checked_sub(1)
+            .and_then(|before| paragraph.letters.get(before))
+            .map_or(0, |letter| letter.glyphs as usize);
+        if piece.letters.is_empty()
+            && let Some(first) = letters.first()
+        {
+            piece.range.start = paragraph.source_of(first.at as usize);
+        }
+        for letter in letters {
+            piece
+                .letters
+                .push((paragraph.source_of(letter.at as usize), piece.width));
+            let end = letter.glyphs as usize;
+            for shape in paragraph.glyphs.get(glyph..end).unwrap_or(&[]) {
+                piece.glyphs.push(Glyph {
+                    x: piece.width + shape.x,
+                    ..*shape
+                });
+            }
+            glyph = end;
+            piece.width += letter.advance;
+            if letter.space {
+                piece.width += widen;
+            }
+        }
+        let next = paragraph.letters.get(range.end).map(|l| l.at as usize);
+        let end = next.map_or(run.text.end, |at| at.min(run.text.end));
+        // Letters of a later run start after this one's text.
+        piece.range.end = paragraph.source_end(run, end);
+    }
+
+    fn strut_of(&self, inline: Option<usize>) -> Strut {
+        inline
+            .and_then(|at| self.inlines.get(at))
+            .map_or(self.root, |inline| inline.strut)
+    }
+
+    fn style_of(&self, inline: Option<usize>) -> &ComputedStyle {
+        inline
+            .and_then(|at| self.inlines.get(at))
+            .map_or(self.setup.style, |inline| inline.style)
+    }
+
+    /// Gives everything on the line its height, and the line its own.
+    fn stack(&self, placed: Vec<Placed>, y: f32) -> Line {
+        let mut groups = vec![Group {
+            above: self.root.above,
+            below: self.root.below,
+            align: AlignKeyword::Baseline,
+        }];
+        // By inline box.
+        let mut places: HashMap<usize, Place> = HashMap::new();
+        let place_of = |places: &HashMap<usize, Place>, inline: Option<usize>| {
+            inline
+                .and_then(|at| places.get(&at))
+                .copied()
+                .unwrap_or(Place {
+                    group: 0,
+                    shift: 0.0,
+                })
+        };
+        // Where each piece's baseline is.
+        let mut at = Vec::with_capacity(placed.len());
+        for item in &placed {
+            let place = match &item.piece {
+                Piece::Inline(_) => {
+                    let parent = item
+                        .owner
+                        .and_then(|o| self.setup.paragraph.inlines.get(o))
+                        .and_then(|inline| inline.parent);
+                    let strut = self.strut_of(item.owner);
+                    let around = place_of(&places, parent);
+                    let place = self.align(
+                        self.style_of(item.owner).vertical_align,
+                        strut.above + strut.below,
+                        (strut.above, strut.below),
+                        parent,
+                        around,
+                        &mut groups,
+                    );
+                    places.extend(item.owner.map(|index| (index, place)));
+                    place
+                }
+                Piece::Text(_) => place_of(&places, item.owner),
+                Piece::Block { index, .. } => {
+                    let block = (self.setup.inline_blocks)(*index);
+                    let style = self
+                        .setup
+                        .tree
+                        .boxes
+                        .get(*index)
+                        .and_then(|flow| flow.source.style(self.setup.styles))
+                        .unwrap_or(self.initial);
+                    let (above, below) = block.map_or((0.0, 0.0), |b| (b.above, b.below));
+                    let metrics = font::line_metrics(
+                        self.setup.fonts,
+                        style.face(),
+                        style.font_size,
+                        self.setup.scale,
+                    );
+                    self.align(
+                        style.vertical_align,
+                        line_height(style, &metrics, self.setup.scale),
+                        (above, below),
+                        item.owner,
+                        place_of(&places, item.owner),
+                        &mut groups,
+                    )
+                }
+            };
+            at.push(place);
+        }
+        // Boxes aligned to the line's top or bottom only make it taller.
+        let (mut above, mut below) = (groups[0].above, groups[0].below);
+        for group in groups.iter().skip(1) {
+            let missing = (group.above + group.below - above - below).max(0.0);
+            if group.align == AlignKeyword::Bottom {
+                above += missing;
+            } else {
+                below += missing;
+            }
+        }
+        let height = above + below;
+        let baseline = |place: Place| {
+            let group = groups.get(place.group);
+            place.shift
+                + match group.map(|g| (g.align, g)) {
+                    Some((AlignKeyword::Top, group)) => group.above,
+                    Some((AlignKeyword::Bottom, group)) => height - group.below,
+                    _ => above,
+                }
+        };
+        let mut pieces = Vec::with_capacity(placed.len());
+        for (mut item, place) in placed.into_iter().zip(at) {
+            let baseline_here = baseline(place);
+            match &mut item.piece {
+                Piece::Inline(shape) => {
+                    if let Some(inline) = item.owner.and_then(|at| self.inlines.get(at)) {
+                        shape.y =
+                            baseline_here - inline.strut.metrics.ascent - inline.edges.inner(TOP);
+                    }
+                }
+                Piece::Text(piece) => {
+                    piece.baseline = baseline_here;
+                    if let Some(run) = item.run.and_then(|run| self.setup.paragraph.runs.get(run)) {
+                        piece.strokes = self.strokes(run, baseline_here, &|inline| {
+                            baseline(place_of(&places, inline))
+                        });
+                    }
+                }
+                Piece::Block { index, y, .. } => {
+                    if let Some(block) = (self.setup.inline_blocks)(*index) {
+                        *y = baseline_here - block.above + block.top;
+                        *index = block.index;
+                    }
+                }
+            }
+            pieces.push(item.piece);
+        }
+        Line {
+            x: 0.0,
+            y,
+            height,
+            baseline: above,
+            pieces,
+        }
+    }
+
+    /// Where a box's baseline goes, given how far it reaches above and below
+    /// it and the place of the inline box around it, and makes room for it.
+    fn align(
+        &self,
+        align: VerticalAlign,
+        line_height: f32,
+        (above, below): (f32, f32),
+        parent: Option<usize>,
+        around: Place,
+        groups: &mut Vec<Group>,
+    ) -> Place {
+        let outer = self.strut_of(parent).metrics;
+        let outer_size = self.style_of(parent).font_size;
+        let pixel = 1.0 / self.setup.scale;
+        // How far down from the baseline around it.
+        let down = match align {
+            VerticalAlign::Raised(by) => -by.resolve(line_height),
+            VerticalAlign::Keyword(keyword) => match keyword {
+                AlignKeyword::Baseline => 0.0,
+                // As Chromium and other browsers have it.
+                AlignKeyword::Sub => outer_size / 5.0 + pixel,
+                AlignKeyword::Super => -(outer_size / 3.0 + pixel),
+                AlignKeyword::Middle => (above - below) / 2.0 - outer.x_height / 2.0,
+                AlignKeyword::TextTop => above - outer.ascent,
+                AlignKeyword::TextBottom => outer.descent - below,
+                AlignKeyword::Top | AlignKeyword::Bottom => {
+                    groups.push(Group {
+                        above,
+                        below,
+                        align: keyword,
+                    });
+                    return Place {
+                        group: groups.len() - 1,
+                        shift: 0.0,
+                    };
+                }
+            },
+        };
+        let place = Place {
+            group: around.group,
+            shift: around.shift + down,
+        };
+        if let Some(group) = groups.get_mut(place.group) {
+            group.above = group.above.max(above - place.shift);
+            group.below = group.below.max(below + place.shift);
+        }
+        place
+    }
+
+    /// The lines drawn along `run`, whose baseline is at `baseline`. Each is
+    /// placed by the element that draws it, whose baseline `of` gives, so it
+    /// stays straight under raised and lowered text.
+    fn strokes(&self, run: &Run, baseline: f32, of: &dyn Fn(Option<usize>) -> f32) -> Vec<Stroke> {
+        let scale = self.setup.scale;
+        let mut strokes = Vec::new();
+        let mut next = run.decoration;
+        while let Some(decoration) = next.and_then(|at| self.setup.tree.decorations.get(at)) {
+            next = decoration.outer;
+            let Some(style) = decoration.source.style(self.setup.styles) else {
+                continue;
+            };
+            let from = of(self.inline_of(run.inline, decoration.source)) - baseline;
+            let metrics =
+                font::line_metrics(self.setup.fonts, style.face(), style.font_size, scale);
+            // A tenth of the font size thick, placed by its exact thickness
+            // and drawn in whole pixels, as Chromium does.
+            let exact = (style.font_size * scale / 10.0).max(1.0);
+            let thickness = exact.floor();
+            let mut stroke = |y: f32, over: bool| {
+                strokes.push(Stroke {
+                    y: (from * scale + y + 0.5).floor() / scale,
+                    thickness: thickness / scale,
+                    color: style.decoration_color,
+                    over,
+                });
+            };
+            if style.decoration.underline {
+                stroke((exact / 2.0).ceil(), false);
+            }
+            if style.decoration.overline {
+                stroke(-metrics.ascent * scale - thickness, false);
+            }
+            if style.decoration.through {
+                stroke(-metrics.ascent * scale / 3.0 - exact / 2.0, true);
+            }
+        }
+        // An outer element's lines go under those of the elements inside it.
+        strokes.reverse();
+        strokes
+    }
+
+    /// The inline box of `source` around `inline`, or `None` when a block is
+    /// what draws the line.
+    fn inline_of(&self, inline: Option<usize>, source: Source) -> Option<usize> {
+        let mut next = inline;
+        while let Some(at) = next {
+            let inline = self.setup.paragraph.inlines.get(at)?;
+            if inline.source == source {
+                return Some(at);
+            }
+            next = inline.parent;
+        }
+        None
+    }
+}
+
+/// How many letters of each text token the line shows: the spaces at its end
+/// disappear.
+fn trim(tokens: &[Token]) -> Vec<usize> {
+    let mut shown: Vec<usize> = tokens
+        .iter()
+        .map(|token| match token {
+            Token::Text(text) => text.letters.len(),
+            _ => 0,
+        })
+        .collect();
+    for (token, shown) in tokens.iter().zip(&mut shown).rev() {
+        match token {
+            Token::Open(_) | Token::Close(_) | Token::Break => {}
+            Token::Text(text) => {
+                *shown -= text.spaces.min(*shown);
+                if *shown > 0 {
+                    break;
+                }
+            }
+            Token::Tab { .. } | Token::InlineBlock { .. } => break,
+        }
+    }
+    shown
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::display::Step;
+    use crate::layout::{Painted, Part};
+    use crate::{Page, Resources, Viewport};
+
+    /// Liberation Mono is 0.6 of its size wide: 6 pixels a letter here. Its
+    /// lines are 8 + 3 pixels high with `line-height: normal`.
+    const PLAIN: &str = "<!DOCTYPE html><style>body { margin: 0; width: 60px; \
+        font-family: monospace; font-size: 10px } p { margin: 0 }</style>";
+
+    fn page(contents: &str) -> Page {
+        let resources = Resources {
+            fonts: crate::font::shipped(),
+            style_sheets: vec![],
+        };
+        let html = format!("{PLAIN}{contents}");
+        let mut page = Page::load(html.as_bytes(), "rust-browser:test/x", resources);
+        assert!(page.set_viewport(Viewport {
+            width: 400,
+            height: 300,
+            scale: 1.0,
+        }));
+        page.lay_out();
+        page
+    }
+
+    fn painted(page: &Page) -> Vec<Painted<'_>> {
+        page.drawing.as_ref().unwrap().tree.painted()
+    }
+
+    fn round(v: f32) -> f32 {
+        (v * 10.0).round() / 10.0
+    }
+
+    /// Each piece of text: what its node has at its range, its left edge, its
+    /// baseline on the page and its width, to a tenth of a pixel.
+    fn pieces(page: &Page) -> Vec<(&str, f32, f32, f32)> {
+        painted(page)
+            .into_iter()
+            .filter_map(|p| match p.part {
+                Part::Text(text) => {
+                    let shown = match text.pseudo {
+                        None => &page.document.text(text.node)?[text.range.clone()],
+                        Some(_) => "generated",
+                    };
+                    let baseline = round(p.top + text.baseline);
+                    Some((shown, round(p.left), baseline, round(text.width)))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn lefts(contents: &str) -> Vec<f32> {
+        pieces(&page(contents)).iter().map(|p| p.1).collect()
+    }
+
+    /// The border box of every element called `name`, on the page.
+    fn boxes(page: &Page, name: &str) -> Vec<[f32; 4]> {
+        painted(page)
+            .into_iter()
+            .filter_map(|p| {
+                let (node, width, height) = match p.part {
+                    Part::Block(b) => (b.node, b.width, b.height),
+                    Part::Inline(b) => (b.node, b.width, b.height),
+                    Part::Text(_) => return None,
+                };
+                (page.document.element_name(node) == Some(name))
+                    .then_some([p.left, p.top, width, height].map(round))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn lines_are_filled_and_aligned() {
+        let text = "aaaa bbbb cc";
+        let page = page(&format!("<p>{text}"));
+        let found = pieces(&page);
+        assert_eq!(
+            found.iter().map(|p| p.0).collect::<Vec<_>>(),
+            ["aaaa bbbb", "cc"]
+        );
+        assert_eq!(found[1].2 - found[0].2, 11.0);
+        assert_eq!(
+            lefts(&format!("<p align=x style='text-align: right'>{text}")),
+            [6.0, 48.0]
+        );
+        assert_eq!(
+            lefts(&format!("<p style='text-align: center'>{text}")),
+            [3.0, 24.0]
+        );
+        assert_eq!(
+            lefts(&format!("<p style='text-indent: 6px'>{text}")),
+            [6.0, 0.0]
+        );
+        // Too long for its box: it sticks out on the right.
+        assert_eq!(lefts("<p style='text-align: center'>aaaaaaaaaaaaaa"), [0.0]);
+    }
+
+    #[test]
+    fn justified_lines_widen_their_spaces_except_the_last() {
+        let contents = "<p style='text-align: justify'>a bb ccc dddd e<br>f g";
+        let page = page(contents);
+        let widths: Vec<_> = pieces(&page).iter().map(|p| (p.0, p.3)).collect();
+        // Ended by a forced break: not widened either.
+        assert_eq!(
+            widths,
+            [("a bb ccc", 60.0), ("dddd e", 36.0), ("f g", 18.0)]
+        );
+        let tree = painted(&page);
+        let Some(Part::Text(first)) = tree.iter().find_map(|p| match &p.part {
+            Part::Text(t) => Some(Part::Text(t)),
+            _ => None,
+        }) else {
+            panic!()
+        };
+        // Two spaces share the 12 pixels left over.
+        let at: Vec<f32> = first.letters.iter().map(|l| l.1.round()).collect();
+        assert_eq!(at, [0.0, 6.0, 18.0, 24.0, 30.0, 42.0, 48.0, 54.0]);
+    }
+
+    #[test]
+    fn pieces_and_drawing_steps_know_their_node_and_characters() {
+        let page =
+            page("<style>i::before { content: 'x' }</style><p>a\u{e9} <b>b</b>c <i>d</i>  efgh ij");
+        let found = pieces(&page);
+        let texts: Vec<_> = found.iter().map(|p| p.0).collect();
+        assert_eq!(texts, ["a\u{e9} ", "b", "c ", "generated", "d", "efgh ij"]);
+        // Every letter starts where the one before ends, in bytes and pixels.
+        let letters = painted(&page).into_iter().find_map(|p| match p.part {
+            Part::Text(t) => Some(t.letters.clone()),
+            _ => None,
+        });
+        let first = letters.unwrap();
+        assert_eq!(first.iter().map(|l| l.0).collect::<Vec<_>>(), [0, 1, 3]);
+        assert_eq!(
+            first.iter().map(|l| l.1.round()).collect::<Vec<_>>(),
+            [0.0, 6.0, 12.0]
+        );
+        // The drawing steps keep the same nodes and ranges.
+        let in_tree: Vec<_> = painted(&page)
+            .into_iter()
+            .filter_map(|p| match p.part {
+                Part::Text(t) => Some((t.node, t.pseudo, t.range.clone())),
+                _ => None,
+            })
+            .collect();
+        let steps = &page.drawing.as_ref().unwrap().list.steps;
+        let drawn: Vec<_> = steps
+            .iter()
+            .filter_map(|step| match step {
+                Step::Glyphs {
+                    node,
+                    pseudo,
+                    range,
+                    ..
+                } => Some((*node, *pseudo, range.clone())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(drawn, in_tree);
+    }
+
+    #[test]
+    fn text_of_two_nodes_is_never_one_piece_even_in_the_same_style() {
+        let page = page("<p>ab<span>cd</span>ef");
+        let found: Vec<_> = pieces(&page).iter().map(|p| (p.0, p.1)).collect();
+        assert_eq!(found, [("ab", 0.0), ("cd", 12.0), ("ef", 24.0)]);
+    }
+
+    #[test]
+    fn changed_case_keeps_the_positions_of_the_text_as_written() {
+        let page = page("<p style='text-transform: uppercase'>stra\u{df}e x");
+        let found = pieces(&page);
+        assert_eq!((found[0].0, found[0].3), ("stra\u{df}e x", 54.0));
+    }
+
+    #[test]
+    fn line_heights_put_half_the_spare_room_above() {
+        let baseline = |height: &str| {
+            let page = page(&format!("<p style='line-height: {height}'>a"));
+            (pieces(&page)[0].2, boxes(&page, "p")[0][3])
+        };
+        assert_eq!(baseline("normal"), (8.0, 11.0));
+        assert_eq!(baseline("2"), (12.0, 20.0));
+        assert_eq!(baseline("20px"), (12.0, 20.0));
+        assert_eq!(baseline("5px"), (5.0, 5.0));
+    }
+
+    #[test]
+    fn vertical_align_moves_text_and_makes_room() {
+        let with = |align: &str| {
+            let page = page(&format!(
+                "<p>a<span style='vertical-align: {align}'>b</span>"
+            ));
+            let found = pieces(&page);
+            (found[1].2 - found[0].2, boxes(&page, "p")[0][3])
+        };
+        assert_eq!(with("baseline"), (0.0, 11.0));
+        assert_eq!(with("sub"), (3.0, 14.0));
+        assert_eq!(with("5px"), (-5.0, 16.0));
+        assert_eq!(with("-100%"), (11.0, 22.0));
+        assert_eq!(with("top"), (0.0, 11.0));
+    }
+
+    #[test]
+    fn inline_blocks_are_as_wide_as_their_text_and_stand_on_its_baseline() {
+        let page = page(
+            "<p>a<span style='display: inline-block; padding: 2px; margin: 1px'>bcd<br>e</span>f",
+        );
+        assert_eq!(boxes(&page, "span"), [[7.0, 1.0, 22.0, 26.0]]);
+        let found: Vec<_> = pieces(&page).iter().map(|p| (p.0, p.1, p.2)).collect();
+        // The last line's baseline is the line's.
+        assert_eq!(
+            found,
+            [
+                ("a", 0.0, 22.0),
+                ("bcd", 9.0, 11.0),
+                ("e", 9.0, 22.0),
+                ("f", 30.0, 22.0)
+            ]
+        );
+    }
+
+    #[test]
+    fn inline_blocks_wrap_inside_when_the_box_is_too_narrow() {
+        let wide = page("<p><span style='display: inline-block'>aaaa bbbb cccc</span>");
+        assert_eq!(boxes(&wide, "span"), [[0.0, 0.0, 60.0, 22.0]]);
+        // One without text stands on the bottom of its margin.
+        let empty =
+            page("<p>a<span style='display: inline-block; width: 5px; height: 20px'></span>");
+        assert_eq!(boxes(&empty, "span"), [[6.0, 0.0, 5.0, 20.0]]);
+        assert_eq!(pieces(&empty)[0].2, 20.0);
+        // One inside another is measured first.
+        let nested = page(
+            "<p><span style='display: inline-block'>a<b style='display: inline-block; width: 30px'>b</b></span>",
+        );
+        assert_eq!(boxes(&nested, "span")[0][2], 36.0);
+    }
+
+    #[test]
+    fn inline_boxes_open_and_close_where_the_element_does() {
+        let page = page(
+            "<p>a <b style='font-weight: 400; padding: 0 6px; border: 1px solid'>bbbb cc</b>d",
+        );
+        let found = boxes(&page, "b");
+        assert_eq!(found.len(), 2);
+        // From after "a " to the end of the line, without a right edge.
+        assert_eq!((found[0][0], found[0][2]), (12.0, 31.0));
+        assert_eq!((found[1][0], found[1][2]), (0.0, 19.0));
+        assert_eq!(pieces(&page)[3].1, 19.0);
+    }
+
+    #[test]
+    fn tabs_go_to_the_next_stop_and_soft_hyphens_show_at_a_cut() {
+        let page_ = page("<p style='white-space: pre'>a\tb\t\tc");
+        let at: Vec<_> = pieces(&page_).iter().map(|p| (p.0, p.1)).collect();
+        assert_eq!(
+            at,
+            [
+                ("a", 0.0),
+                ("\t", 6.0),
+                ("b", 48.0),
+                ("\t", 54.0),
+                ("\t", 96.0),
+                ("c", 144.0)
+            ]
+        );
+        let cut = page("<p>aaaaaa&shy;bbbbbb");
+        let widths: Vec<_> = pieces(&cut).iter().map(|p| p.3).collect();
+        assert_eq!(widths, [42.0, 36.0]);
+        let whole = page("<p>aaa&shy;bbb");
+        assert_eq!(pieces(&whole)[0].3, 36.0);
+    }
+
+    #[test]
+    fn decorations_run_along_the_text_at_one_height() {
+        let page = page("<p><u>a<sup>b</sup></u><s>c</s>");
+        let tree = painted(&page);
+        let strokes: Vec<_> = tree
+            .iter()
+            .filter_map(|p| match p.part {
+                Part::Text(t) => Some((p.top + t.baseline + t.strokes[0].y, t.strokes.len())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(strokes[0].1, 1);
+        assert!((strokes[0].0 - strokes[1].0).abs() < 1.0, "{strokes:?}");
+        assert!(strokes[2].0 < strokes[0].0);
+        let over = tree.iter().filter_map(|p| match p.part {
+            Part::Text(t) => Some(t.strokes[0].over),
+            _ => None,
+        });
+        assert_eq!(over.collect::<Vec<_>>(), [false, false, true]);
+    }
+
+    #[test]
+    fn the_innermost_elements_line_is_drawn_last() {
+        let page = page("<p><u style='color: red'><u style='color: blue'>a</u></u>");
+        let tree = painted(&page);
+        let blue = tree.iter().find_map(|p| match p.part {
+            Part::Text(t) => Some(t.strokes.iter().map(|s| s.color.b).collect::<Vec<_>>()),
+            _ => None,
+        });
+        assert_eq!(blue.unwrap(), [0, 255]);
+    }
+
+    #[test]
+    fn tabs_keep_their_width_on_aligned_lines() {
+        // Six pixels, a tab to 48 and six more: 54 of 100.
+        let with = |align: &str| {
+            let page = page(&format!(
+                "<p style='white-space: pre; width: 100px; text-align: {align}'>a\tb"
+            ));
+            pieces(&page).iter().map(|p| p.1).collect::<Vec<_>>()
+        };
+        assert_eq!(with("right"), [46.0, 52.0, 94.0]);
+        assert_eq!(with("center"), [23.0, 29.0, 71.0]);
+    }
+
+    #[test]
+    fn a_hyphen_is_inside_the_element_it_ends() {
+        let page = page("<p>aaaa<b style='font-weight: 400'>aa&shy;</b>bbbbbb");
+        let text = pieces(&page)[1];
+        assert_eq!((text.1, text.3), (24.0, 18.0));
+        assert_eq!(boxes(&page, "b")[0][2], 18.0);
+    }
+
+    #[test]
+    fn empty_elements_at_the_end_make_no_line() {
+        let height = |contents: &str| boxes(&page(contents), "p")[0][3];
+        assert_eq!(height("<p>a<br><span></span>"), 11.0);
+        assert_eq!(height("<p>a<br> <span> </span> "), 11.0);
+        assert_eq!(height("<p style='white-space: pre'>a\n<i></i>"), 11.0);
+        // The line is full, and its space hangs over the end.
+        assert_eq!(height("<p>aaaaaaaaaa <span></span>"), 11.0);
+        // One with an edge does make a line.
+        let edge = "<p>a<br><span style='padding-left: 1px'></span>";
+        assert_eq!(height(edge), 22.0);
+    }
+
+    #[test]
+    fn many_elements_on_one_line_lay_out_in_reasonable_time() {
+        let start = std::time::Instant::now();
+        let page = page(&format!("<p><i>{}x</i>", "<b></b>".repeat(60_000)));
+        assert_eq!(pieces(&page).len(), 1);
+        assert!(start.elapsed().as_secs() < 10, "{:?}", start.elapsed());
+    }
+
+    #[test]
+    fn letters_come_out_the_same_from_the_store_as_fresh() {
+        let mut page = page("<p>store and store again, AVAToWa");
+        let mut draw = || {
+            let mut picture = crate::Picture::new(400, 300).unwrap();
+            page.draw(&mut picture);
+            picture
+        };
+        let fresh = draw();
+        assert_eq!(draw(), fresh);
+    }
+
+    #[test]
+    fn a_long_paragraph_lays_out_in_reasonable_time() {
+        let text = "word <b>bold</b> ".repeat(30_000);
+        let start = std::time::Instant::now();
+        let page = page(&format!("<p>{text}"));
+        assert!(pieces(&page).len() > 50_000);
+        assert!(start.elapsed().as_secs() < 20, "{:?}", start.elapsed());
+    }
+
+    #[test]
+    fn deep_and_empty_inline_content_lays_out() {
+        let deep = format!("<p>{}x", "<span style='display: inline-block'>".repeat(300));
+        assert_eq!(pieces(&page(&deep)).len(), 1);
+        assert!(pieces(&page("<p><b></b><i> </i>")).is_empty());
+        assert_eq!(boxes(&page("<p><br>"), "p")[0][3], 11.0);
+    }
+}

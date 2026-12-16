@@ -8,11 +8,7 @@ fn load(html: &[u8], base: &str) -> Page {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("fonts");
     let read = |name: &str| std::fs::read(dir.join(name)).unwrap();
     let resources = Resources {
-        fonts: Fonts {
-            serif: read("LiberationSerif-Regular.ttf"),
-            sans: read("LiberationSans-Regular.ttf"),
-            mono: read("LiberationMono-Regular.ttf"),
-        },
+        fonts: Fonts::new(Fonts::NAMES.map(read)),
         style_sheets: vec![],
     };
     let mut page = Page::load(html, base, resources);
@@ -71,6 +67,7 @@ fn the_start_pages_links_lead_to_the_other_test_pages() {
         found,
         [
             Event::LinkFollowed("rust-browser:test/boxes".into()),
+            Event::LinkFollowed("rust-browser:test/article".into()),
             Event::LinkFollowed("rust-browser:test/rules".into()),
         ]
     );

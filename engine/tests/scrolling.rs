@@ -9,11 +9,7 @@ fn load(html: &[u8]) -> Page {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("fonts");
     let read = |name: &str| std::fs::read(dir.join(name)).unwrap();
     let resources = Resources {
-        fonts: Fonts {
-            serif: read("LiberationSerif-Regular.ttf"),
-            sans: read("LiberationSans-Regular.ttf"),
-            mono: read("LiberationMono-Regular.ttf"),
-        },
+        fonts: Fonts::new(Fonts::NAMES.map(read)),
         style_sheets: vec![],
     };
     Page::load(html, "rust-browser:test/x", resources)
