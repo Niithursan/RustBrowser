@@ -12,6 +12,9 @@ pub enum Family {
     Serif,
     Sans,
     Mono,
+    /// The public layout tests' own font (see [`Fonts::with_ahem`]).
+    #[cfg(feature = "layout-tests")]
+    Ahem,
 }
 
 /// One font of a family: each comes in four.
@@ -37,10 +40,22 @@ struct File {
     shaping: harfrust::Font,
 }
 
+impl File {
+    fn read(bytes: Vec<u8>) -> Option<File> {
+        FontRef::new(&bytes).ok()?;
+        let bytes = Arc::new(bytes);
+        let shared: Arc<dyn AsRef<[u8]> + Send + Sync> = bytes.clone();
+        let shaping = harfrust::Font::new(shared, 0)?;
+        Some(File { bytes, shaping })
+    }
+}
+
 /// The shipped fonts. Cloning shares them.
 #[derive(Clone, Default)]
 pub struct Fonts {
     files: [Option<File>; Fonts::NAMES.len()],
+    #[cfg(feature = "layout-tests")]
+    ahem: Option<File>,
 }
 
 impl std::fmt::Debug for Fonts {
@@ -74,18 +89,28 @@ impl Fonts {
     /// Bytes that are not a font we can read count as missing.
     pub fn new(files: [Vec<u8>; Fonts::NAMES.len()]) -> Fonts {
         Fonts {
-            files: files.map(|bytes| {
-                FontRef::new(&bytes).ok()?;
-                let bytes = Arc::new(bytes);
-                let shared: Arc<dyn AsRef<[u8]> + Send + Sync> = bytes.clone();
-                let shaping = harfrust::Font::new(shared, 0)?;
-                Some(File { bytes, shaping })
-            }),
+            files: files.map(File::read),
+            #[cfg(feature = "layout-tests")]
+            ahem: None,
+        }
+    }
+
+    /// These fonts and Ahem, whose letters are solid squares, for pages that
+    /// name it. Only the public layout tests do.
+    #[cfg(feature = "layout-tests")]
+    pub fn with_ahem(self, bytes: Vec<u8>) -> Fonts {
+        Fonts {
+            ahem: File::read(bytes),
+            ..self
         }
     }
 
     /// The file for `face`, or the family's regular one when it is missing.
     fn file(&self, face: Face) -> Option<&File> {
+        #[cfg(feature = "layout-tests")]
+        if face.family == Family::Ahem {
+            return self.ahem.as_ref();
+        }
         let regular = Face {
             bold: false,
             italic: false,

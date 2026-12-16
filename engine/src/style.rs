@@ -1374,7 +1374,13 @@ mod tests {
         let mut ignored = Ignored::default();
         let mut images = Images::default();
         let address = "rust-browser:test/t";
-        let rules = sheets::page_rules(&document, address, &[], &mut images, &mut ignored);
+        let rules = sheets::page_rules(
+            &document,
+            address,
+            &mut sheets::Files::default(),
+            &mut images,
+            &mut ignored,
+        );
         let fonts = Fonts::default();
         let styles = compute(
             &document,

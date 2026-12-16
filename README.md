@@ -1217,9 +1217,10 @@ cargo run
 Its own checks, which CI runs on Windows and Linux when `engine/` changes:
 
 ```powershell
-cargo fmt -p own-engine -- --check
-cargo clippy -p own-engine --locked --all-targets -- -D warnings
-cargo test -p own-engine --locked
+cargo fmt -p own-engine -p own-engine-layout-tests -- --check
+cargo clippy -p own-engine -p own-engine-layout-tests --locked --all-targets -- -D warnings
+cargo test -p own-engine -p own-engine-layout-tests --locked
+cargo run --release -p own-engine-layout-tests -- --fetch
 ```
 
 The picture tests compare exact pixels with the stored pictures in
@@ -1228,6 +1229,13 @@ The picture tests compare exact pixels with the stored pictures in
 `engine/tests/ignored.txt`) and list the changed
 pictures in the pull request; a mismatch leaves the expected, actual and
 difference pictures in `target/picture-failures/`.
+
+The last command runs the layout tests: 4,526 picture tests and 654 crash tests from
+web-platform-tests, fetched into `target/wpt` at a pinned commit (about 300 MB, once).
+Tests on the must-pass list (`engine/tests/wpt-layout/must-pass.txt`) have to pass, and
+no page may crash the engine or take longer than 10 seconds. How to run one area, see
+the pictures of a failing test and add tests to the list is in
+`engine/tests/wpt-layout/README.md`.
 
 `cargo test --release -p own-engine --test measure -- --nocapture` prints how long each
 test page takes to open, draw, scroll and resize, and on Linux its peak memory, with a

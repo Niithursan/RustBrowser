@@ -148,6 +148,8 @@ pub struct Images {
     elements: HashMap<NodeId, ImageId>,
     /// The bytes that decoded pictures may still take.
     room: usize,
+    /// The addresses of pictures that would show but were not handed in.
+    missing: Vec<String>,
 }
 
 impl Default for Images {
@@ -170,6 +172,7 @@ impl Images {
             images: vec![broken],
             elements: HashMap::new(),
             room,
+            missing: Vec::new(),
         }
     }
 
@@ -196,6 +199,9 @@ impl Images {
             return;
         };
         let file = self.files.remove(address);
+        if file.is_none() {
+            self.missing.push(address.clone());
+        }
         let bitmap = file.and_then(|file| decode(&file, self.room));
         *image = match bitmap {
             Some(bitmap) => {
@@ -206,9 +212,11 @@ impl Images {
         };
     }
 
-    /// Forgets the files that nothing on the page shows.
-    pub fn finish(&mut self) {
+    /// Forgets the files that nothing on the page shows, and gives the
+    /// addresses of those that something would and that were not handed in.
+    pub fn finish(&mut self) -> Vec<String> {
         self.files = HashMap::new();
+        std::mem::take(&mut self.missing)
     }
 
     /// A picture that was loaded; `None` for a broken one.
