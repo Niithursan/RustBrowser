@@ -16,8 +16,8 @@
 
 use crate::{
     message::{
-        self, Content, Key, Modifiers, Notice, ReadError, Reader, Refused, Size, ToBrowser, ToPage,
-        Writer,
+        self, Content, FONT_FILES, Key, Modifiers, Notice, ReadError, Reader, Refused, Size,
+        ToBrowser, ToPage, Writer,
     },
     session::{Fault, Outcome, Session},
     windows::{Child, Launcher, LockdownError, MEMORY_LIMIT, OUT_OF_MEMORY, SharedMemory},
@@ -44,27 +44,24 @@ pub const MAX_SIDE: u32 = 16_384;
 /// The most memory one picture may take.
 pub const MAX_PICTURE_BYTES: usize = 256 << 20;
 
-/// The three fonts, in memory each page process can read but not change.
+/// The fonts of [`FONT_FILES`], in memory each page process can read but not change.
 pub struct SharedFonts {
     memory: SharedMemory,
-    lengths: [u32; 3],
+    lengths: [u32; FONT_FILES.len()],
 }
 
 impl SharedFonts {
-    pub fn new(serif: &[u8], sans: &[u8], mono: &[u8]) -> std::io::Result<SharedFonts> {
-        let total = serif.len() + sans.len() + mono.len();
+    pub fn new(files: [&[u8]; FONT_FILES.len()]) -> std::io::Result<SharedFonts> {
+        let total: usize = files.iter().map(|font| font.len()).sum();
         let mut memory = SharedMemory::new(total.max(1))?;
         let mut offset = 0;
-        for font in [serif, sans, mono] {
+        let mut lengths = [0; FONT_FILES.len()];
+        for (font, length) in files.into_iter().zip(&mut lengths) {
             memory.write(offset, font);
             offset += font.len();
+            *length = u32::try_from(font.len()).map_err(|_| std::io::ErrorKind::InvalidInput)?;
         }
-        let length =
-            |font: &[u8]| u32::try_from(font.len()).map_err(|_| std::io::ErrorKind::InvalidInput);
-        Ok(SharedFonts {
-            memory,
-            lengths: [length(serif)?, length(sans)?, length(mono)?],
-        })
+        Ok(SharedFonts { memory, lengths })
     }
 }
 
@@ -153,7 +150,7 @@ pub struct PageProcess {
     incoming: Receiver<Incoming>,
     session: Session,
     status: Status,
-    fonts: Option<(u64, [u32; 3])>,
+    fonts: Option<(u64, [u32; FONT_FILES.len()])>,
     /// Waiting for the lockdown to be confirmed.
     pending_page: Option<(Content, f32)>,
     pending_area: bool,
@@ -523,13 +520,8 @@ impl PageProcess {
             Outcome::Confirmed => {
                 self.status = Status::Running;
                 self.since_start = None;
-                if let Some((memory, [serif, sans, mono])) = self.fonts.take() {
-                    self.send(&ToPage::Fonts {
-                        memory,
-                        serif,
-                        sans,
-                        mono,
-                    });
+                if let Some((memory, lengths)) = self.fonts.take() {
+                    self.send(&ToPage::Fonts { memory, lengths });
                 }
                 if std::mem::take(&mut self.pending_area) {
                     self.send_area();

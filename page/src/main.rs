@@ -16,6 +16,7 @@ fn main() {
 
 #[cfg(windows)]
 fn run() -> i32 {
+    use page_bridge::message::FONT_FILES;
     use page_bridge::windows::{GivenMemory, PageEnds};
     use page_program::{Memory, PictureMemory, serve};
 
@@ -33,14 +34,21 @@ fn run() -> i32 {
         fn picture(&mut self, handle: u64, length: usize) -> Option<Writable> {
             GivenMemory::map(handle, length, true).map(Writable)
         }
-        fn fonts(&mut self, handle: u64, lengths: [u32; 3]) -> Option<own_engine::Fonts> {
-            let [serif, sans, mono] = lengths.map(|n| n as usize);
-            let memory = GivenMemory::map(handle, (serif + sans + mono).max(1), false)?;
-            Some(own_engine::Fonts {
-                serif: memory.read(0, serif)?,
-                sans: memory.read(serif, sans)?,
-                mono: memory.read(serif + sans, mono)?,
-            })
+        fn fonts(
+            &mut self,
+            handle: u64,
+            lengths: [u32; FONT_FILES.len()],
+        ) -> Option<own_engine::Fonts> {
+            let lengths = lengths.map(|n| n as usize);
+            let total = lengths.iter().sum::<usize>();
+            let memory = GivenMemory::map(handle, total.max(1), false)?;
+            let mut files = [const { Vec::new() }; FONT_FILES.len()];
+            let mut at = 0;
+            for (file, length) in files.iter_mut().zip(lengths) {
+                *file = memory.read(at, length)?;
+                at += length;
+            }
+            Some(own_engine::Fonts::new(files))
         }
     }
 

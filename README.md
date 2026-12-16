@@ -1102,8 +1102,9 @@ measured timings: [CI.md](https://github.com/Niithursan/RustBrowser/blob/main/CI
 `docs/adr/0003-build-our-own-web-engine.md`). It is a separate package that the
 browser uses only for its own test pages (below). So far
 it reads HTML into a node tree by the standard's rules, lays out blocks and lines of
-text and draws them on the CPU with the shipped Liberation fonts (SIL Open Font
-License, `engine/fonts/`). The HTML tokenizer (`engine/src/html/tokenizer.rs`)
+text and draws them on the CPU with the shipped Liberation fonts (Serif, Sans and
+Mono, each in regular, italic, bold and bold italic; SIL Open Font License,
+`engine/fonts/`). The HTML tokenizer (`engine/src/html/tokenizer.rs`)
 passes the html5lib tokenizer tests (`engine/tests/html5lib/`), and the tree builder
 (`engine/src/html/tree_builder.rs`) passes the tree construction tests from
 web-platform-tests (`engine/tests/wpt-tree/`). The CSS reader (`engine/src/css/`)
@@ -1116,17 +1117,26 @@ and `all`, and `style` attributes, with `!important`, `inherit`, `initial` and
 `unset`. Selectors: type, class, ID, attribute, the four combinators, `:root`,
 `:empty`, `:link`, `:not()`, the `:first-child` and `:nth-child()` family,
 `::before` and `::after`. Properties so far: `display` (`block`, `flow-root`,
-`inline`, `none`), `color`, `font-family`, `font-size`, the box model (`width`,
+`inline`, `inline-block`, `none`), `color`, text (`font` and its family, size, weight,
+style and line height, `text-align` with `justify`, `text-indent`, `letter-spacing`,
+`word-spacing`, `text-transform`, `text-decoration` with its line and colour,
+`white-space`, `vertical-align`), the box model (`width`,
 `height`, their minimums and maximums, margins, padding, borders in every style,
 `box-sizing`), `background-color` and `content` strings; anything else is ignored
 as if never written and named in the page's list of what it ignored
 (`Page::ignored`). Lengths take `px`, `em`, `rem`, `%`, `ex`, `ch` and the print
 units. Block boxes follow the CSS 2 box model, vertical margins collapse where
-CSS 2 says they do, and border widths snap to whole screen pixels. The test pages that ship
+CSS 2 says they do, and border widths snap to whole screen pixels. Text is split into
+runs by node, font and script, shaped by `harfrust` (kerning and ligatures included)
+and broken into lines where `icu_segmenter` allows it; there is no hyphenation except
+at soft hyphens. A character the fonts do not have shows as an empty box, and
+right-to-left text is drawn from left to right. The letter shapes a page has drawn are
+kept in at most 8 MiB. The test pages that ship
 with the browser are in `engine/pages/`: Start (`start.html`) lists the others, Rules
-(`rules.html`) shows each selector and cascade rule as a green line, and Boxes
+(`rules.html`) shows each selector and cascade rule as a green line, Boxes
 (`boxes.html`) shows sizes, margins, margin collapsing, borders, padding, units and
-colours.
+colours, and Article (`article.html`) shows text: lines, alignment, styles, spacing,
+white space and inline blocks.
 Tables, SVG, MathML and templates are read but not drawn yet. Elements nest at most
 512 levels, and a page stops loading at 2 million nodes.
 Own engine test pages (Windows, development builds only): Settings > System >
@@ -1162,7 +1172,7 @@ page) with one sentence for the cause, and writes only a code to the local diagn
 record (`page_process_crashed`, `page_process_bad_message`, `page_structure_broken`,
 `page_lockdown_failed`, `page_process_over_memory`, `page_process_hung`). Reload, and only Reload, starts the page again in a new,
 fully locked-down page process; nothing restarts by itself or falls back to the system
-engine. Links on the test pages do not work yet. The page program and the Liberation fonts'
+engine. The page program and the Liberation fonts'
 licence (`LICENSE-LIBERATION-FONTS.txt`) ship in the ZIP and Setup; public releases
 are built with `RUST_BROWSER_PUBLIC_RELEASE=1`, which removes the switch. From
 source, build the page program next to the browser first:

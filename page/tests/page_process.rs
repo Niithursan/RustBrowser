@@ -9,7 +9,7 @@
 use own_engine::{Fonts, Input, Page, Picture, Resources, StyleSheetFile, Viewport};
 use page_bridge::{
     host::{Change, HANG, PageProcess, SharedFonts, Status, Stop, TICK},
-    message::{Content, Key, Modifiers, StyleSheet},
+    message::{Content, FONT_FILES, Key, Modifiers, StyleSheet},
     windows::{Launcher, Lockdown},
 };
 use page_program::Misbehaviour;
@@ -42,16 +42,13 @@ fn engine_dir() -> PathBuf {
 
 fn fonts() -> Fonts {
     let read = |name: &str| std::fs::read(engine_dir().join("fonts").join(name)).unwrap();
-    Fonts {
-        serif: read("LiberationSerif-Regular.ttf"),
-        sans: read("LiberationSans-Regular.ttf"),
-        mono: read("LiberationMono-Regular.ttf"),
-    }
+    Fonts::new(Fonts::NAMES.map(read))
 }
 
 fn shared_fonts() -> SharedFonts {
-    let fonts = fonts();
-    SharedFonts::new(&fonts.serif, &fonts.sans, &fonts.mono).unwrap()
+    let files =
+        FONT_FILES.map(|name| std::fs::read(engine_dir().join("fonts").join(name)).unwrap());
+    SharedFonts::new(files.each_ref().map(Vec::as_slice)).unwrap()
 }
 
 /// A test page that ships with the browser, with every style sheet beside it.

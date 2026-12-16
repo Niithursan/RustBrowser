@@ -4,6 +4,7 @@ use skrifa::{
     FontRef, GlyphId, MetadataProvider,
     instance::{LocationRef, Size},
 };
+use std::sync::Arc;
 
 /// The three families milestone 1 ships, standing in for the generic families.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -13,80 +14,165 @@ pub enum Family {
     Mono,
 }
 
-/// The bytes of each shipped font file, as the browser hands them over.
-#[derive(Clone, Debug, Default)]
+/// One font of a family: each comes in four.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Face {
+    pub family: Family,
+    pub bold: bool,
+    pub italic: bool,
+}
+
+impl Face {
+    /// Its place in [`Fonts::NAMES`].
+    fn index(self) -> usize {
+        self.family as usize * 4 + usize::from(self.bold) * 2 + usize::from(self.italic)
+    }
+}
+
+/// One font file, read.
+#[derive(Clone)]
+struct File {
+    bytes: Arc<Vec<u8>>,
+    /// Keeps what shaping has to know about the font, worked out once.
+    shaping: harfrust::Font,
+}
+
+/// The shipped fonts. Cloning shares them.
+#[derive(Clone, Default)]
 pub struct Fonts {
-    pub serif: Vec<u8>,
-    pub sans: Vec<u8>,
-    pub mono: Vec<u8>,
+    files: [Option<File>; Fonts::NAMES.len()],
+}
+
+impl std::fmt::Debug for Fonts {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let read = self.files.iter().flatten().count();
+        f.debug_struct("Fonts")
+            .field("read", &read)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Fonts {
-    pub(crate) fn bytes(&self, family: Family) -> &[u8] {
-        match family {
-            Family::Serif => &self.serif,
-            Family::Sans => &self.sans,
-            Family::Mono => &self.mono,
+    /// The file names of the shipped fonts, in the order [`Fonts::new`] takes
+    /// their bytes.
+    pub const NAMES: [&'static str; 12] = [
+        "LiberationSerif-Regular.ttf",
+        "LiberationSerif-Italic.ttf",
+        "LiberationSerif-Bold.ttf",
+        "LiberationSerif-BoldItalic.ttf",
+        "LiberationSans-Regular.ttf",
+        "LiberationSans-Italic.ttf",
+        "LiberationSans-Bold.ttf",
+        "LiberationSans-BoldItalic.ttf",
+        "LiberationMono-Regular.ttf",
+        "LiberationMono-Italic.ttf",
+        "LiberationMono-Bold.ttf",
+        "LiberationMono-BoldItalic.ttf",
+    ];
+
+    /// The fonts from their files' bytes, in the order of [`Fonts::NAMES`].
+    /// Bytes that are not a font we can read count as missing.
+    pub fn new(files: [Vec<u8>; Fonts::NAMES.len()]) -> Fonts {
+        Fonts {
+            files: files.map(|bytes| {
+                FontRef::new(&bytes).ok()?;
+                let bytes = Arc::new(bytes);
+                let shared: Arc<dyn AsRef<[u8]> + Send + Sync> = bytes.clone();
+                let shaping = harfrust::Font::new(shared, 0)?;
+                Some(File { bytes, shaping })
+            }),
         }
     }
 
-    /// The font for `family`, or `None` if its bytes are not a font we can read.
-    pub(crate) fn face(&self, family: Family) -> Option<FontRef<'_>> {
-        FontRef::new(self.bytes(family)).ok()
+    /// The file for `face`, or the family's regular one when it is missing.
+    fn file(&self, face: Face) -> Option<&File> {
+        let regular = Face {
+            bold: false,
+            italic: false,
+            ..face
+        };
+        self.files[face.index()]
+            .as_ref()
+            .or(self.files[regular.index()].as_ref())
+    }
+
+    /// The font for `face`, for its outlines and measures.
+    pub(crate) fn outlines(&self, face: Face) -> Option<FontRef<'_>> {
+        FontRef::new(&self.file(face)?.bytes).ok()
+    }
+
+    /// The font for `face`, for shaping text.
+    pub(crate) fn shaping(&self, face: Face) -> Option<&harfrust::Font> {
+        Some(&self.file(face)?.shaping)
     }
 }
 
 /// Vertical measures of a font at one size, in CSS pixels.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct LineMetrics {
     pub ascent: f32,
     pub descent: f32,
     pub gap: f32,
+    pub x_height: f32,
 }
 
-pub fn line_metrics(face: &FontRef<'_>, size: f32) -> LineMetrics {
-    let metrics = face.metrics(Size::new(size), LocationRef::default());
+/// The measures of `face` at `size` CSS pixels. The ascent, descent and gap are
+/// each a whole number of screen pixels (`scale` to a CSS pixel), as browsers
+/// make them, so that lines of text are evenly spaced. All are 0 without the
+/// font.
+pub fn line_metrics(fonts: &Fonts, face: Face, size: f32, scale: f32) -> LineMetrics {
+    let Some(font) = fonts.outlines(face) else {
+        return LineMetrics::default();
+    };
+    let metrics = font.metrics(Size::new(size), LocationRef::default());
+    let whole = |value: f32| (value * scale).round() / scale;
     LineMetrics {
-        ascent: metrics.ascent,
-        descent: -metrics.descent,
-        gap: metrics.leading,
+        ascent: whole(metrics.ascent),
+        descent: whole(-metrics.descent),
+        gap: whole(metrics.leading),
+        x_height: x_height_of(&font, size),
     }
 }
 
-/// The glyph for a character, falling back to glyph 0 (the empty box).
-pub fn glyph(face: &FontRef<'_>, c: char) -> GlyphId {
-    face.charmap().map(c).unwrap_or(GlyphId::NOTDEF)
-}
-
 /// How far a glyph moves the pen at `size` CSS pixels.
-pub fn advance(face: &FontRef<'_>, glyph: GlyphId, size: f32) -> f32 {
-    face.glyph_metrics(Size::new(size), LocationRef::default())
+pub fn advance(font: &FontRef<'_>, glyph: GlyphId, size: f32) -> f32 {
+    font.glyph_metrics(Size::new(size), LocationRef::default())
         .advance_width(glyph)
         .unwrap_or(0.0)
 }
 
-/// The x-height of `family` at `size` CSS pixels, or half the size when the
-/// font does not say (as the CSS standard allows).
-pub fn x_height(fonts: &Fonts, family: Family, size: f32) -> f32 {
-    fonts
-        .face(family)
-        .and_then(|face| {
-            face.metrics(Size::new(size), LocationRef::default())
-                .x_height
-        })
+/// The x-height, or half the size when the font does not say (as the CSS
+/// standard allows).
+fn x_height_of(font: &FontRef<'_>, size: f32) -> f32 {
+    font.metrics(Size::new(size), LocationRef::default())
+        .x_height
         .filter(|h| h.is_finite() && *h > 0.0)
         .unwrap_or(size / 2.0)
 }
 
-/// The width of `0` in `family` at `size` CSS pixels, for `ch`, or half the
-/// size without the font.
-pub fn zero_width(fonts: &Fonts, family: Family, size: f32) -> f32 {
+/// The x-height of `face` at `size` CSS pixels.
+pub fn x_height(fonts: &Fonts, face: Face, size: f32) -> f32 {
     fonts
-        .face(family)
-        .and_then(|face| {
-            let zero = face.charmap().map('0')?;
-            Some(advance(&face, zero, size))
+        .outlines(face)
+        .map_or(size / 2.0, |font| x_height_of(&font, size))
+}
+
+/// The width of `0` in `face` at `size` CSS pixels, for `ch`, or half the
+/// size without the font.
+pub fn zero_width(fonts: &Fonts, face: Face, size: f32) -> f32 {
+    fonts
+        .outlines(face)
+        .and_then(|font| {
+            let zero = font.charmap().map('0')?;
+            Some(advance(&font, zero, size))
         })
         .filter(|w| w.is_finite() && *w > 0.0)
         .unwrap_or(size / 2.0)
+}
+
+/// The shipped fonts, for tests.
+#[cfg(test)]
+pub fn shipped() -> Fonts {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fonts");
+    Fonts::new(Fonts::NAMES.map(|name| std::fs::read(dir.join(name)).unwrap()))
 }

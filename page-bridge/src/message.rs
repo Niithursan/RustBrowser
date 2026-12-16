@@ -24,6 +24,21 @@ use std::io::{self, Read, Write};
 
 pub const MAGIC: u32 = u32::from_le_bytes(*b"RBpg");
 pub const VERSION: u16 = 1;
+/// The fonts a page process gets, by file name, in the order they are sent.
+pub const FONT_FILES: [&str; 12] = [
+    "LiberationSerif-Regular.ttf",
+    "LiberationSerif-Italic.ttf",
+    "LiberationSerif-Bold.ttf",
+    "LiberationSerif-BoldItalic.ttf",
+    "LiberationSans-Regular.ttf",
+    "LiberationSans-Italic.ttf",
+    "LiberationSans-Bold.ttf",
+    "LiberationSans-BoldItalic.ttf",
+    "LiberationMono-Regular.ttf",
+    "LiberationMono-Italic.ttf",
+    "LiberationMono-Bold.ttf",
+    "LiberationMono-BoldItalic.ttf",
+];
 pub const HEADER: usize = 20;
 
 /// The most content (page, style sheets and addresses together) one page can have.
@@ -104,7 +119,7 @@ impl Kind {
     /// The longest contents this kind may have.
     fn limit(self) -> usize {
         match self {
-            Kind::Fonts => 20,
+            Kind::Fonts => 8 + 4 * FONT_FILES.len(),
             Kind::Content => MAX_CONTENT,
             Kind::Size => 24,
             Kind::BufferBack => 4,
@@ -265,13 +280,11 @@ pub struct Modifiers {
 /// area are in CSS pixels.
 #[derive(Clone, Debug, PartialEq)]
 pub enum ToPage {
-    /// The page process's handle to read-only memory holding the three fonts,
-    /// one after the other, and the length of each.
+    /// The page process's handle to read-only memory holding the fonts of
+    /// [`FONT_FILES`], one after the other, and the length of each.
     Fonts {
         memory: u64,
-        serif: u32,
-        sans: u32,
-        mono: u32,
+        lengths: [u32; FONT_FILES.len()],
     },
     /// A page to open in place of the one before.
     Content {
@@ -388,14 +401,9 @@ impl Writer {
     pub fn to_page(&mut self, message: &ToPage) -> Vec<u8> {
         let mut out = Vec::new();
         let kind = match message {
-            ToPage::Fonts {
-                memory,
-                serif,
-                sans,
-                mono,
-            } => {
+            ToPage::Fonts { memory, lengths } => {
                 out.extend(memory.to_le_bytes());
-                for length in [serif, sans, mono] {
+                for length in lengths {
                     out.extend(length.to_le_bytes());
                 }
                 Kind::Fonts
@@ -734,9 +742,13 @@ fn read_to_page(kind: Kind, contents: &[u8]) -> Result<ToPage, Refused> {
     let message = match kind {
         Kind::Fonts => ToPage::Fonts {
             memory: fields.long()?,
-            serif: fields.word()?,
-            sans: fields.word()?,
-            mono: fields.word()?,
+            lengths: {
+                let mut lengths = [0; FONT_FILES.len()];
+                for length in &mut lengths {
+                    *length = fields.word()?;
+                }
+                lengths
+            },
         },
         Kind::Content => {
             let number = fields.word()?;
@@ -896,9 +908,7 @@ mod tests {
         vec![
             ToPage::Fonts {
                 memory: 0x1234_5678_9abc,
-                serif: 1,
-                sans: 2,
-                mono: 3,
+                lengths: std::array::from_fn(|at| at as u32 + 1),
             },
             opening(content()),
             ToPage::Size(Size {

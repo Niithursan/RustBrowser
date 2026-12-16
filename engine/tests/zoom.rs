@@ -30,11 +30,7 @@ fn shipped(extension: &str) -> Vec<(String, Vec<u8>)> {
 fn load(html: &[u8]) -> Page {
     let font = |name: &str| std::fs::read(engine_dir().join("fonts").join(name)).unwrap();
     let resources = Resources {
-        fonts: Fonts {
-            serif: font("LiberationSerif-Regular.ttf"),
-            sans: font("LiberationSans-Regular.ttf"),
-            mono: font("LiberationMono-Regular.ttf"),
-        },
+        fonts: Fonts::new(Fonts::NAMES.map(font)),
         style_sheets: shipped("css")
             .into_iter()
             .map(|(name, bytes)| StyleSheetFile {

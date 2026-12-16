@@ -15,14 +15,19 @@ pub use values::{Color, Display};
 use crate::css::color as css_color;
 use crate::css::selector::PseudoElement;
 use crate::dom::{Document, Namespace, NodeData, NodeId, QuirksMode};
-use crate::font::{self, Family, Fonts};
+use crate::font::{self, Face, Family, Fonts};
 use matching::{Context, Positions};
 use sheets::{Block, RuleSet};
 use std::collections::{BTreeSet, HashMap};
 use std::hash::{Hash, Hasher};
 use std::sync::OnceLock;
-pub use values::{BorderStyle, BoxSizing};
-use values::{Content, Declared, FontSize, Length, LengthOrAuto, Property, SizeValue};
+pub use values::{
+    AlignKeyword, BorderStyle, BoxSizing, DecorationLines, TextAlign, TextTransform, WhiteSpace,
+};
+use values::{
+    Content, Declared, FontSize, FontWeight, Length, LengthOrAuto, LineHeightValue, Property,
+    SizeValue, VerticalAlignValue,
+};
 
 /// The sides of a box, in the order CSS lists them.
 pub const TOP: usize = 0;
@@ -78,6 +83,24 @@ pub struct Border {
     pub color: Color,
 }
 
+/// `line-height` as computed.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum LineHeight {
+    /// What the font asks for.
+    Normal,
+    /// A factor of the font size, which children inherit as it is.
+    Number(f32),
+    Px(f32),
+}
+
+/// `vertical-align` as computed.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum VerticalAlign {
+    Keyword(AlignKeyword),
+    /// Raised by this much; a percentage is of the line height.
+    Raised(Size),
+}
+
 /// Lengths are in CSS pixels.
 #[derive(Clone, Debug)]
 pub struct ComputedStyle {
@@ -91,6 +114,22 @@ pub struct ComputedStyle {
     /// one), the keyword's factor: the size then follows the family's
     /// `medium`, as in browsers.
     pub keyword_size: Option<f32>,
+    /// 1 to 1000.
+    pub weight: u16,
+    pub italic: bool,
+    pub line_height: LineHeight,
+    pub text_align: TextAlign,
+    /// Never `Auto`.
+    pub text_indent: Size,
+    pub letter_spacing: f32,
+    pub word_spacing: f32,
+    pub text_transform: TextTransform,
+    pub white_space: WhiteSpace,
+    /// The lines this element draws along its text, and their colour. Not
+    /// inherited: layout passes them on to what is inside.
+    pub decoration: DecorationLines,
+    pub decoration_color: Color,
+    pub vertical_align: VerticalAlign,
     pub color: Color,
     /// By side: [`TOP`], [`RIGHT`], [`BOTTOM`], [`LEFT`].
     pub margin: [Size; 4],
@@ -124,7 +163,7 @@ impl Hash for ComputedStyle {
 }
 
 /// How many numbers [`ComputedStyle::key`] gives.
-const KEY_LENGTH: usize = 50;
+const KEY_LENGTH: usize = 66;
 
 /// A length's bits, with a negative zero made positive.
 fn bits(value: f32) -> u32 {
@@ -138,7 +177,7 @@ fn packed(color: Color) -> u32 {
 impl ComputedStyle {
     pub const INITIAL_FONT_SIZE: f32 = 16.0;
 
-    fn initial() -> ComputedStyle {
+    pub fn initial() -> ComputedStyle {
         let border = Border {
             width: 0.0,
             style: BorderStyle::None,
@@ -150,6 +189,18 @@ impl ComputedStyle {
             monospace_only: false,
             font_size: Self::INITIAL_FONT_SIZE,
             keyword_size: Some(1.0),
+            weight: 400,
+            italic: false,
+            line_height: LineHeight::Normal,
+            text_align: TextAlign::Left,
+            text_indent: Size::Px(0.0),
+            letter_spacing: 0.0,
+            word_spacing: 0.0,
+            text_transform: TextTransform::None,
+            white_space: WhiteSpace::Normal,
+            decoration: DecorationLines::default(),
+            decoration_color: Color::BLACK,
+            vertical_align: VerticalAlign::Keyword(AlignKeyword::Baseline),
             color: Color::BLACK,
             margin: [Size::Px(0.0); 4],
             padding: [Size::Px(0.0); 4],
@@ -172,6 +223,7 @@ impl ComputedStyle {
         let mut key = [0u32; KEY_LENGTH];
         let mut at = 0;
         let mut put = |value: u32| {
+            debug_assert!(at < KEY_LENGTH, "the key is too short");
             if let Some(slot) = key.get_mut(at) {
                 *slot = value;
             }
@@ -183,6 +235,33 @@ impl ComputedStyle {
         put(bits(self.font_size));
         put(u32::from(self.keyword_size.is_some()));
         put(self.keyword_size.map_or(0, bits));
+        put(u32::from(self.weight));
+        put(u32::from(self.italic));
+        let [kind, value] = match self.line_height {
+            LineHeight::Normal => [0, 0],
+            LineHeight::Number(n) => [1, bits(n)],
+            LineHeight::Px(px) => [2, bits(px)],
+        };
+        put(kind);
+        put(value);
+        put(self.text_align as u32);
+        let [kind, value] = self.text_indent.bits();
+        put(kind);
+        put(value);
+        put(bits(self.letter_spacing));
+        put(bits(self.word_spacing));
+        put(self.text_transform as u32);
+        put(self.white_space as u32);
+        put(u32::from(self.decoration.underline)
+            | u32::from(self.decoration.overline) << 1
+            | u32::from(self.decoration.through) << 2);
+        put(packed(self.decoration_color));
+        let [kind, value] = match self.vertical_align {
+            VerticalAlign::Keyword(keyword) => [3, keyword as u32],
+            VerticalAlign::Raised(by) => by.bits(),
+        };
+        put(kind);
+        put(value);
         put(packed(self.color));
         for size in self.margin.iter().chain(&self.padding).chain(&[
             self.width,
@@ -213,8 +292,27 @@ impl ComputedStyle {
             monospace_only: parent.monospace_only,
             font_size: parent.font_size,
             keyword_size: parent.keyword_size,
+            weight: parent.weight,
+            italic: parent.italic,
+            line_height: parent.line_height,
+            text_align: parent.text_align,
+            text_indent: parent.text_indent,
+            letter_spacing: parent.letter_spacing,
+            word_spacing: parent.word_spacing,
+            text_transform: parent.text_transform,
+            white_space: parent.white_space,
             color: parent.color,
             ..ComputedStyle::initial()
+        }
+    }
+
+    /// The font its text is drawn in. Each family comes regular and bold: CSS
+    /// picks the bold one for weights over 500.
+    pub fn face(&self) -> Face {
+        Face {
+            family: self.family,
+            bold: self.weight > 500,
+            italic: self.italic,
         }
     }
 
@@ -641,6 +739,30 @@ fn compute_style(
     };
     style.font_size = style.font_size.clamp(0.0, MAX_FONT_SIZE);
 
+    style.weight = match get(Property::FontWeight) {
+        Source::Own(Declared::FontWeight(FontWeight::Number(n))) => *n,
+        // CSS Fonts 4, section 2.2.1.
+        Source::Own(Declared::FontWeight(FontWeight::Bolder)) => match parent.weight {
+            ..350 => 400,
+            350..550 => 700,
+            550..900 => 900,
+            heavier => heavier,
+        },
+        Source::Own(Declared::FontWeight(FontWeight::Lighter)) => match parent.weight {
+            lighter @ ..100 => lighter,
+            100..550 => 100,
+            550..750 => 400,
+            750.. => 700,
+        },
+        Source::Parent => parent.weight,
+        _ => initial.weight,
+    };
+    style.italic = match get(Property::FontStyle) {
+        Source::Own(Declared::FontStyle { italic }) => *italic,
+        Source::Parent => parent.italic,
+        _ => initial.italic,
+    };
+
     style.color = match get(Property::Color) {
         // `currentcolor` in `color` is the parent's colour.
         Source::Own(Declared::Color(c)) => absolute(c, parent.color),
@@ -701,6 +823,61 @@ fn compute_style(
             color,
         };
     }
+    style.line_height = match get(Property::LineHeight) {
+        Source::Own(Declared::LineHeight(LineHeightValue::Number(n))) => LineHeight::Number(*n),
+        Source::Own(Declared::LineHeight(LineHeightValue::Length(l))) => {
+            LineHeight::Px(length(*l).resolve(style.font_size))
+        }
+        Source::Parent => parent.line_height,
+        _ => initial.line_height,
+    };
+    style.text_align = match get(Property::TextAlign) {
+        Source::Own(Declared::TextAlign(align)) => *align,
+        Source::Parent => parent.text_align,
+        _ => initial.text_align,
+    };
+    style.text_indent = match get(Property::TextIndent) {
+        Source::Own(Declared::Length(l)) => length(*l),
+        Source::Parent => parent.text_indent,
+        _ => initial.text_indent,
+    };
+    let spacing = |property: Property, parent_spacing: f32| match get(property) {
+        Source::Own(Declared::Length(l)) => length(*l).resolve(0.0),
+        Source::Parent => parent_spacing,
+        _ => 0.0,
+    };
+    style.letter_spacing = spacing(Property::LetterSpacing, parent.letter_spacing);
+    style.word_spacing = spacing(Property::WordSpacing, parent.word_spacing);
+    style.text_transform = match get(Property::TextTransform) {
+        Source::Own(Declared::TextTransform(transform)) => *transform,
+        Source::Parent => parent.text_transform,
+        _ => initial.text_transform,
+    };
+    style.white_space = match get(Property::WhiteSpace) {
+        Source::Own(Declared::WhiteSpace(white_space)) => *white_space,
+        Source::Parent => parent.white_space,
+        _ => initial.white_space,
+    };
+    style.decoration = match get(Property::TextDecorationLine) {
+        Source::Own(Declared::DecorationLines(lines)) => *lines,
+        Source::Parent => parent.decoration,
+        _ => initial.decoration,
+    };
+    style.decoration_color = match get(Property::TextDecorationColor) {
+        Source::Own(Declared::Color(c)) => absolute(c, style.color),
+        Source::Parent => parent.decoration_color,
+        _ => style.color,
+    };
+    style.vertical_align = match get(Property::VerticalAlign) {
+        Source::Own(Declared::VerticalAlign(VerticalAlignValue::Keyword(keyword))) => {
+            VerticalAlign::Keyword(*keyword)
+        }
+        Source::Own(Declared::VerticalAlign(VerticalAlignValue::Length(l))) => {
+            VerticalAlign::Raised(length(*l))
+        }
+        Source::Parent => parent.vertical_align,
+        _ => initial.vertical_align,
+    };
     let size = |property: Property, parent_size: Size| match get(property) {
         Source::Own(Declared::Size(SizeValue::Length(l))) => length(*l),
         Source::Parent => parent_size,
@@ -757,8 +934,8 @@ fn resolve(
         Length::Px(px) => px,
         Length::Em(n) => n * em_size,
         Length::Rem(n) => n * rem,
-        Length::Ex(n) => n * font::x_height(fonts, font_of.family, font_of.font_size),
-        Length::Ch(n) => n * font::zero_width(fonts, font_of.family, font_of.font_size),
+        Length::Ex(n) => n * font::x_height(fonts, font_of.face(), font_of.font_size),
+        Length::Ch(n) => n * font::zero_width(fonts, font_of.face(), font_of.font_size),
         Length::Percent(p) => percent_of * p / 100.0,
     };
     if value.is_finite() { value } else { 0.0 }
@@ -852,6 +1029,61 @@ mod tests {
         assert_eq!(a.background.b, 255);
         assert_eq!(a.height.definite(None), None);
         assert_eq!(a.height.definite(Some(200.0)), Some(50.0));
+    }
+
+    #[test]
+    fn weights_step_from_the_parents() {
+        let (document, styles, _) = styled(
+            "<b id=bold><b id=bolder><b id=heaviest></b></b>\
+             <i id=light style='font-weight: lighter'></i></b>\
+             <p style='font-weight: 900'><i id=l style='font-weight: lighter'></i></p>\
+             <h2 id=h>",
+        );
+        let weight = |id| style_of(&document, &styles, id).weight;
+        assert_eq!(
+            ["bold", "bolder", "heaviest", "light", "l", "h"].map(weight),
+            [700, 900, 900, 400, 700, 700]
+        );
+        assert!(style_of(&document, &styles, "light").italic);
+        assert!(!style_of(&document, &styles, "light").face().bold);
+    }
+
+    #[test]
+    fn line_heights_inherit_factors_but_compute_lengths() {
+        let (document, styles, _) = styled(
+            "<div style='font-size: 10px; line-height: 1.5'><p id=n style='font-size: 20px'></div>\
+             <div style='font-size: 10px; line-height: 150%'><p id=p style='font-size: 20px'></div>",
+        );
+        assert_eq!(
+            style_of(&document, &styles, "n").line_height,
+            LineHeight::Number(1.5)
+        );
+        assert_eq!(
+            style_of(&document, &styles, "p").line_height,
+            LineHeight::Px(15.0)
+        );
+    }
+
+    #[test]
+    fn text_properties_inherit_but_decorations_and_vertical_alignment_do_not() {
+        let (document, styles, _) = styled(
+            "<div style='text-align: right; text-indent: 10%; letter-spacing: 1px; \
+             word-spacing: 2px; text-transform: uppercase; white-space: pre; \
+             text-decoration: underline; vertical-align: 2px; color: green'><p id=p>",
+        );
+        let p = style_of(&document, &styles, "p");
+        assert_eq!(p.text_align, TextAlign::Right);
+        assert_eq!(p.text_indent, Size::Percent(10.0));
+        assert_eq!((p.letter_spacing, p.word_spacing), (1.0, 2.0));
+        assert_eq!(p.text_transform, TextTransform::Uppercase);
+        assert_eq!(p.white_space, WhiteSpace::Pre);
+        assert!(!p.decoration.any());
+        // `currentcolor`.
+        assert_eq!(p.decoration_color, GREEN);
+        assert_eq!(
+            p.vertical_align,
+            VerticalAlign::Keyword(AlignKeyword::Baseline)
+        );
     }
 
     #[test]

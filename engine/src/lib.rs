@@ -4,19 +4,24 @@
 //!
 //! So far: HTML read into a node tree by the standard's rules, CSS read into
 //! style rules, computed styles from the cascade (the browser's defaults, the
-//! page's style sheets and `style` attributes), block layout with the CSS 2
-//! box model and lines of text, backgrounds and borders, and letters filled by
-//! our own code, scrolling, and links found by looking up what is at a point.
+//! page's style sheets and `style` attributes), text shaped in the shipped
+//! fonts and broken into lines, block layout with the CSS 2 box model,
+//! backgrounds and borders, letters filled by our own code, scrolling, and links
+//! found by looking up what is at a point.
 
 mod css;
 mod display;
 mod dom;
+mod flow;
 mod font;
 mod html;
 mod layout;
+mod lines;
 mod lookup;
 mod raster;
+mod shapes;
 mod style;
+mod text;
 
 pub use dom::NodeId;
 pub use font::Fonts;
@@ -204,7 +209,11 @@ pub struct Page {
     /// The page's address, which links are resolved against.
     base: String,
     styles: style::Styles,
+    /// The boxes and the shaped text, which every layout reads.
+    flow: flow::FlowTree,
     fonts: Fonts,
+    /// The letters drawn so far.
+    shapes: shapes::Shapes,
     viewport: Option<Viewport>,
     /// Laid out for the current viewport; `None` until needed again.
     drawing: Option<Drawing>,
@@ -244,11 +253,18 @@ impl Page {
             style::sheets::page_rules(&document, base, &resources.style_sheets, &mut ignored);
         let fonts = resources.fonts;
         let styles = style::compute(&document, &page_rules, &fonts, &mut ignored);
+        let flow = if stopped {
+            flow::FlowTree::default()
+        } else {
+            flow::build(&document, &styles, &fonts)
+        };
         Page {
             document,
             base: base.to_owned(),
             styles,
+            flow,
             fonts,
+            shapes: shapes::Shapes::default(),
             ignored,
             viewport: None,
             drawing: None,
@@ -358,7 +374,7 @@ impl Page {
             height: viewport.height as f32 / viewport.scale,
             scale: viewport.scale,
         };
-        let tree = layout::layout(&self.document, &self.styles, &self.fonts, area);
+        let tree = layout::layout(&self.document, &self.styles, &self.flow, &self.fonts, area);
         let list = display::build(&tree, viewport.scale);
         let canvas = display::over_white(tree.canvas);
         self.background = [canvas.r, canvas.g, canvas.b];
@@ -395,7 +411,7 @@ impl Page {
         let tree = &self.drawing.as_ref()?.tree;
         // Where the picture shows the page, which is on a whole screen pixel.
         let y = y + self.scroll_pixels(viewport) / viewport.scale;
-        lookup::at(tree, &self.document, &self.styles, &self.fonts, x, y)
+        lookup::at(tree, &self.document, x, y)
     }
 
     /// The link at a point of the page area and the address it leads to.
@@ -422,9 +438,10 @@ impl Page {
             return None;
         }
         self.lay_out();
-        let drawing = self.drawing.as_ref()?;
         let scroll = self.scroll_pixels(viewport);
-        Some(raster::draw(&drawing.list, &self.fonts, scroll, picture))
+        let list = &self.drawing.as_ref()?.list;
+        let shapes = &mut self.shapes;
+        Some(raster::draw(list, &self.fonts, shapes, scroll, picture))
     }
 
     /// What the page had that the engine ignored, for developers: unsupported

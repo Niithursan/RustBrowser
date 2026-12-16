@@ -10,7 +10,7 @@ use own_engine::{
     Event, Fonts, Input, Notice as EngineNotice, Page, Picture, Resources, StyleSheetFile, Viewport,
 };
 use page_bridge::message::{
-    self, Key, Modifiers, Notice, ReadError, Reader, Size, ToBrowser, ToPage, Writer,
+    self, FONT_FILES, Key, Modifiers, Notice, ReadError, Reader, Size, ToBrowser, ToPage, Writer,
 };
 use std::io::{Read, Write};
 
@@ -20,7 +20,7 @@ pub trait Memory {
     /// Maps the picture memory of a new size, `length` bytes, for writing.
     fn picture(&mut self, handle: u64, length: usize) -> Option<Self::Picture>;
     /// Reads the three fonts, one after the other, from read-only memory.
-    fn fonts(&mut self, handle: u64, lengths: [u32; 3]) -> Option<Fonts>;
+    fn fonts(&mut self, handle: u64, lengths: [u32; FONT_FILES.len()]) -> Option<Fonts>;
 }
 
 /// Picture memory the page process may write while it holds it.
@@ -224,18 +224,13 @@ impl<W: Write, M: Memory> Loop<'_, W, M> {
     /// Handles one message; `Ok(false)` to close.
     fn handle(&mut self, message: ToPage) -> Result<bool, Exit> {
         match message {
-            ToPage::Fonts {
-                memory,
-                serif,
-                sans,
-                mono,
-            } => {
+            ToPage::Fonts { memory, lengths } => {
                 if self.fonts.is_some() {
                     return Err(Exit::BadMessage("fonts twice"));
                 }
                 let fonts = self
                     .memory
-                    .fonts(memory, [serif, sans, mono])
+                    .fonts(memory, lengths)
                     .ok_or(Exit::BadMessage("fonts that cannot be read"))?;
                 self.fonts = Some(fonts);
             }
@@ -518,7 +513,7 @@ mod tests {
             let memory = self.pictures.get(&handle)?;
             (memory.lock().unwrap().len() == length).then(|| TestPicture(Arc::clone(memory)))
         }
-        fn fonts(&mut self, handle: u64, _: [u32; 3]) -> Option<Fonts> {
+        fn fonts(&mut self, handle: u64, _: [u32; FONT_FILES.len()]) -> Option<Fonts> {
             (handle == 1).then(|| self.fonts.clone()).flatten()
         }
     }
@@ -526,11 +521,12 @@ mod tests {
     fn fonts() -> Fonts {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../engine/fonts");
         let read = |name: &str| std::fs::read(dir.join(name)).unwrap();
-        Fonts {
-            serif: read("LiberationSerif-Regular.ttf"),
-            sans: read("LiberationSans-Regular.ttf"),
-            mono: read("LiberationMono-Regular.ttf"),
-        }
+        Fonts::new(Fonts::NAMES.map(read))
+    }
+
+    #[test]
+    fn the_browser_sends_the_fonts_in_the_engines_order() {
+        assert_eq!(FONT_FILES, Fonts::NAMES);
     }
 
     const PAGE: &[u8] =
@@ -572,9 +568,7 @@ mod tests {
     fn fonts_message() -> ToPage {
         ToPage::Fonts {
             memory: 1,
-            serif: 0,
-            sans: 0,
-            mono: 0,
+            lengths: [0; FONT_FILES.len()],
         }
     }
 

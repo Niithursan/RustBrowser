@@ -558,7 +558,7 @@ impl ContentEngine for OwnTab {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use page_bridge::windows::Lockdown;
+    use page_bridge::{message::FONT_FILES, windows::Lockdown};
     use std::{
         path::{Path, PathBuf},
         sync::{Condvar, Mutex},
@@ -605,9 +605,10 @@ mod tests {
         };
         let launcher = Launcher::new(lockdown, &page_program()).unwrap();
         let fonts = SharedFonts::new(
-            &engine_file("fonts/LiberationSerif-Regular.ttf"),
-            &engine_file("fonts/LiberationSans-Regular.ttf"),
-            &engine_file("fonts/LiberationMono-Regular.ttf"),
+            FONT_FILES
+                .map(|name| engine_file(&format!("fonts/{name}")))
+                .each_ref()
+                .map(Vec::as_slice),
         )
         .unwrap();
         let starter = Rc::new(Starter { launcher, fonts });

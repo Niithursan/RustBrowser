@@ -18,11 +18,7 @@ fn engine_dir() -> PathBuf {
 
 fn fonts() -> Fonts {
     let read = |name: &str| std::fs::read(engine_dir().join("fonts").join(name)).unwrap();
-    Fonts {
-        serif: read("LiberationSerif-Regular.ttf"),
-        sans: read("LiberationSans-Regular.ttf"),
-        mono: read("LiberationMono-Regular.ttf"),
-    }
+    Fonts::new(Fonts::NAMES.map(read))
 }
 
 /// Where a page is: the test pages that ship with the browser are in `pages`;
@@ -215,6 +211,24 @@ fn boxes_page_at_scale_2() {
     check_sized("boxes", 2, BOXES_HEIGHT);
 }
 
+/// So is the Article page.
+const ARTICLE_HEIGHT: u32 = 1280;
+
+#[test]
+fn article_page_at_scale_1() {
+    check_sized("article", 1, ARTICLE_HEIGHT);
+}
+
+#[test]
+fn article_page_at_scale_2() {
+    check_sized("article", 2, ARTICLE_HEIGHT);
+}
+
+#[test]
+fn the_article_page_uses_only_what_the_engine_supports() {
+    assert_eq!(load("article").ignored(), [""; 0]);
+}
+
 /// Pixels that are clearly red or clearly green, in the whole Rules page.
 fn red_and_green(picture: &Picture) -> (usize, usize) {
     let pixels = picture.pixels().chunks(4);
@@ -259,20 +273,21 @@ fn the_first_page_is_not_blank() {
 fn shipped_fonts_are_the_pinned_release() {
     use sha2::{Digest, Sha256};
     // Liberation 2.1.5 (SIL Open Font License 1.1, see fonts/LICENSE).
-    for (name, sha256) in [
-        (
-            "LiberationSerif-Regular.ttf",
-            "058ea80864aef09a23f45cbec2bb5400bc3dfbdea01c3f10538a21fcb497fb74",
-        ),
-        (
-            "LiberationSans-Regular.ttf",
-            "76d04c18ea243f426b7de1f3ad208e927008f961dc5945e5aad352d0dfde8ee8",
-        ),
-        (
-            "LiberationMono-Regular.ttf",
-            "f2b83c763e8afd21709333370bed4774337fae82267937e2b5aea7e2fbd922c1",
-        ),
-    ] {
+    let pinned = [
+        "058ea80864aef09a23f45cbec2bb5400bc3dfbdea01c3f10538a21fcb497fb74", // Serif-Regular
+        "0e3dea9f8d613e006ccfa62201f33e265d19167bd0907725c3e145368b04fc2e", // Serif-Italic
+        "d754ba427cfe0bca54ae052384baa8f842da5bd6550ad4da024ac441e7a7d5ce", // Serif-Bold
+        "f17db8af71e24d2066b587546021d4f0b296be389512b658dec3c09affeb11a7", // Serif-BoldItalic
+        "76d04c18ea243f426b7de1f3ad208e927008f961dc5945e5aad352d0dfde8ee8", // Sans-Regular
+        "e5bae5c4cde31f22142753855f4f8fb86da6ff39955ed3c0a11248b0d16948b0", // Sans-Italic
+        "788abee4c806d660e8aee46689dd8540cd4bb98da03dcc9d171ce3efd99a9173", // Sans-Bold
+        "698da70fc191cc5f33ad4d6d3fe830fe4624b898ea2e3169955928b7c491f1ee", // Sans-BoldItalic
+        "f2b83c763e8afd21709333370bed4774337fae82267937e2b5aea7e2fbd922c1", // Mono-Regular
+        "605c01c711b44480a7508d349dfbf3264e81fa43d69e61cfa7d10b86e764c4d1", // Mono-Italic
+        "bd62a0672d0b9b6710b01df434c80ad54fa5f0835207eb7b17b7a761463067bb", // Mono-Bold
+        "79451f3c09fe25116098853b7a2ca6e2436220ccc11af022979adbcf195be130", // Mono-BoldItalic
+    ];
+    for (name, sha256) in Fonts::NAMES.into_iter().zip(pinned) {
         let bytes = std::fs::read(engine_dir().join("fonts").join(name)).unwrap();
         let digest: String = Sha256::digest(&bytes)
             .iter()

@@ -1,15 +1,16 @@
 //! The drawing list: simple steps in page positions, in screen pixels, that the
 //! rasteriser turns into pixels. The scroll position is kept apart from it.
 //!
-//! Steps follow the painting order of CSS 2 appendix E for blocks: the
-//! backgrounds and borders of every block box in tree order, then the text.
+//! Steps follow the painting order of CSS 2 appendix E, which
+//! [`LayoutTree::painted`] gives.
 //! Box edges are snapped to whole screen pixels here, so that backgrounds
 //! and borders are sharp; border widths already are whole screen pixels.
 
 use crate::css::selector::PseudoElement;
 use crate::dom::NodeId;
-use crate::font::Family;
-use crate::layout::LayoutTree;
+use crate::font::Face;
+use crate::layout::{LayoutTree, Painted, Part};
+use crate::lines::TextPiece;
 use crate::style::{BOTTOM, Border, BorderStyle, Color, LEFT, RIGHT, TOP};
 use skrifa::GlyphId;
 use std::ops::Range;
@@ -31,11 +32,13 @@ pub enum Step {
         points: Vec<(f32, f32)>,
         color: Color,
     },
-    /// Draw letters with their left edges at `x + offset` and their baseline at
-    /// `baseline`.
-    #[expect(
-        dead_code,
-        reason = "node, pseudo and range are room for selection; nothing reads them yet"
+    /// Draw letters from one node.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "node, pseudo and range are room for selection; nothing reads them yet"
+        )
     )]
     Glyphs {
         node: NodeId,
@@ -43,13 +46,13 @@ pub enum Step {
         pseudo: Option<PseudoElement>,
         /// The bytes of the node's text these letters show.
         range: Range<usize>,
-        family: Family,
+        face: Face,
         /// Font size in screen pixels.
         size: f32,
         color: Color,
-        x: f32,
         baseline: f32,
-        glyphs: Vec<(GlyphId, f32)>,
+        /// Each shape and where its left edge and baseline go.
+        glyphs: Vec<(GlyphId, f32, f32)>,
     },
 }
 
@@ -61,53 +64,86 @@ pub struct DrawingList {
 /// Turns a layout into drawing steps at `scale` screen pixels per CSS pixel.
 pub fn build(tree: &LayoutTree, scale: f32) -> DrawingList {
     let mut steps = vec![Step::Canvas(over_white(tree.canvas))];
-    let mut text = Vec::new();
-    // (box, its parent's top-left corner on the page, in CSS pixels)
-    let mut stack = vec![(0usize, 0.0f32, 0.0f32)];
-    while let Some((index, parent_x, parent_y)) = stack.pop() {
-        let Some(block) = tree.boxes.get(index) else {
-            continue;
-        };
-        let (left, top) = (parent_x + block.x, parent_y + block.y);
-        let outer = Edges {
+    for Painted { part, left, top } in tree.painted() {
+        let outer = |width: f32, height: f32| Edges {
             left: (left * scale).round(),
             top: (top * scale).round(),
-            right: ((left + block.width) * scale).round(),
-            bottom: ((top + block.height) * scale).round(),
+            right: ((left + width) * scale).round(),
+            bottom: ((top + height) * scale).round(),
         };
-        if block.background.a != 0 && outer.right > outer.left && outer.bottom > outer.top {
-            steps.push(Step::Rect {
-                x: outer.left,
-                y: outer.top,
-                width: outer.right - outer.left,
-                height: outer.bottom - outer.top,
-                color: block.background,
-            });
-        }
-        borders(&mut steps, outer, &block.border, scale);
-        for line in &block.lines {
-            for piece in &line.pieces {
-                text.push(Step::Glyphs {
-                    node: piece.node,
-                    pseudo: piece.pseudo,
-                    range: piece.range.clone(),
-                    family: piece.family,
-                    size: piece.size * scale,
-                    color: piece.color,
-                    x: (left + line.x + piece.x) * scale,
-                    baseline: (top + line.y + line.baseline) * scale,
-                    glyphs: piece
-                        .glyphs
-                        .iter()
-                        .map(|&(glyph, at)| (glyph, at * scale))
-                        .collect(),
-                });
+        match part {
+            Part::Block(block) => {
+                let outer = outer(block.width, block.height);
+                box_shape(&mut steps, outer, block.background, &block.border, scale);
             }
+            Part::Inline(shape) => {
+                let outer = outer(shape.width, shape.height);
+                box_shape(&mut steps, outer, shape.background, &shape.border, scale);
+            }
+            Part::Text(piece) => text(&mut steps, piece, left, top, scale),
         }
-        stack.extend(block.children.iter().rev().map(|&child| (child, left, top)));
     }
-    steps.append(&mut text);
     DrawingList { steps }
+}
+
+/// Draws a box's background and borders.
+fn box_shape(
+    steps: &mut Vec<Step>,
+    outer: Edges,
+    background: Color,
+    border: &[Border; 4],
+    scale: f32,
+) {
+    if background.a != 0 && outer.right > outer.left && outer.bottom > outer.top {
+        steps.push(Step::Rect {
+            x: outer.left,
+            y: outer.top,
+            width: outer.right - outer.left,
+            height: outer.bottom - outer.top,
+            color: background,
+        });
+    }
+    borders(steps, outer, border, scale);
+}
+
+/// Draws a piece of text and the lines along it.
+fn text(steps: &mut Vec<Step>, piece: &TextPiece, left: f32, top: f32, scale: f32) {
+    let baseline = ((top + piece.baseline) * scale).round();
+    let (from, to) = (
+        (left * scale).round(),
+        ((left + piece.width) * scale).round(),
+    );
+    let strokes = |steps: &mut Vec<Step>, over: bool| {
+        let shown = piece.strokes.iter().filter(|stroke| {
+            stroke.over == over && stroke.color.a != 0 && stroke.thickness > 0.0 && to > from
+        });
+        steps.extend(shown.map(|stroke| Step::Rect {
+            x: from,
+            y: baseline + (stroke.y * scale).round(),
+            width: to - from,
+            height: (stroke.thickness * scale).round(),
+            color: stroke.color,
+        }));
+    };
+    strokes(steps, false);
+    steps.push(Step::Glyphs {
+        node: piece.node,
+        pseudo: piece.pseudo,
+        range: piece.range.clone(),
+        face: piece.face,
+        size: piece.size * scale,
+        color: piece.color,
+        baseline,
+        glyphs: piece
+            .glyphs
+            .iter()
+            .map(|glyph| {
+                let x = (left + glyph.x) * scale;
+                (glyph.id, x, baseline - glyph.y * scale)
+            })
+            .collect(),
+    });
+    strokes(steps, true);
 }
 
 /// `color` drawn over white, as the canvas sits on a white page.
