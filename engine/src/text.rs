@@ -141,27 +141,31 @@ impl<'a> Shaper<'a> {
         let mut groups = shaped
             .chunk_by(|a, b| a.0.cluster == b.0.cluster)
             .peekable();
+        // How wide the shapes of the last letter are so far.
+        let mut drawn = 0.0;
         while let Some(group) = groups.next() {
             let end = groups
                 .peek()
                 .and_then(|next| next.first())
                 .map_or(text.len(), |(info, _)| info.cluster as usize);
+            let mut members = Vec::new();
+            while let Some(at) = graphemes.next_if(|&at| at < end) {
+                members.push(at);
+            }
+            // Shapes for the rest of the letter before go on after it.
+            let from = if members.is_empty() { drawn } else { 0.0 };
             let mut pen = 0.0;
             for (info, position) in group {
                 glyphs.push(Glyph {
                     id: GlyphId::new(info.glyph_id),
-                    x: pen + position.x_offset as f32 * scale,
+                    x: from + pen + position.x_offset as f32 * scale,
                     y: position.y_offset as f32 * scale,
                 });
                 pen += position.x_advance as f32 * scale;
             }
             let glyph_end = u32::try_from(glyphs.len()).unwrap_or(u32::MAX);
-            let mut members = Vec::new();
-            while let Some(at) = graphemes.next_if(|&at| at < end) {
-                members.push(at);
-            }
             if members.is_empty() {
-                // Shapes for the rest of the letter before.
+                drawn += pen;
                 if let Some(letter) = letters.last_mut() {
                     letter.advance += pen;
                     letter.glyphs = glyph_end;
@@ -170,6 +174,7 @@ impl<'a> Shaper<'a> {
             }
             // Letters drawn as one shape share its width evenly.
             let share = pen / members.len() as f32;
+            drawn = share;
             for (n, &at) in members.iter().enumerate() {
                 let c = text.get(at..).and_then(|rest| rest.chars().next());
                 let space = matches!(c, Some(' ' | '\u{A0}'));
@@ -221,6 +226,23 @@ mod tests {
 
     fn width(letters: &[Letter]) -> f32 {
         letters.iter().map(|l| l.advance).sum()
+    }
+
+    /// The fonts have no Hindi letters: each character has an empty box, whether
+    /// it starts a letter or goes on with one.
+    #[test]
+    fn missing_characters_of_one_letter_stand_beside_each_other() {
+        for spacing in [0.0, 3.0] {
+            let (letters, glyphs) = shaped("\u{938}\u{94D}\u{924}\u{947}", |style| {
+                style.letter_spacing = spacing;
+            });
+            let wide = letters[0].advance - spacing;
+            let box_wide = wide / 4.0;
+            assert_eq!((letters.len(), glyphs.len()), (1, 4));
+            for (n, glyph) in glyphs.iter().enumerate() {
+                assert!((glyph.x - box_wide * n as f32).abs() < 0.01, "{glyphs:?}");
+            }
+        }
     }
 
     /// Edge gives the same text in Times New Roman, whose widths and kerning
