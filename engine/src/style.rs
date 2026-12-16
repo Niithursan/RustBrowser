@@ -638,6 +638,14 @@ impl Ignored {
     }
 }
 
+/// HTML elements that need more than the styles the engine has: they show what
+/// is inside them, or nothing. Anything inside a table goes with it.
+const NOT_DRAWN: [&str; 19] = [
+    "audio", "button", "canvas", "details", "dialog", "embed", "fieldset", "frameset", "iframe",
+    "input", "marquee", "meter", "object", "progress", "ruby", "select", "table", "textarea",
+    "video",
+];
+
 /// The browser's default rules, read once.
 fn default_rules() -> &'static RuleSet {
     static RULES: OnceLock<RuleSet> = OnceLock::new();
@@ -724,6 +732,9 @@ pub fn compute(
                 }
                 hidden[id.index()] |= style.display == Display::None;
                 let shown = !hidden[id.index()];
+                if shown && NOT_DRAWN.contains(&element.name.as_str()) {
+                    ignored.note(format!("element {}", element.name));
+                }
                 if let Some(image) = style.background_image.image.filter(|_| shown) {
                     images.load(image);
                 }
@@ -756,10 +767,16 @@ pub fn compute(
                 style
             }
             // SVG and MathML are read but not drawn yet.
-            NodeData::Element(_) => ComputedStyle {
-                display: Display::None,
-                ..ComputedStyle::inherited_from(&parent)
-            },
+            NodeData::Element(element) => {
+                if !hidden[id.index()] {
+                    ignored.note(format!("element {}", element.name));
+                }
+                hidden[id.index()] = true;
+                ComputedStyle {
+                    display: Display::None,
+                    ..ComputedStyle::inherited_from(&parent)
+                }
+            }
             NodeData::Text(_) => ComputedStyle::inherited_from(&parent),
             // Not drawn, so without a style.
             NodeData::Document { .. }
@@ -1385,6 +1402,24 @@ mod tests {
         b: 0,
         a: 255,
     };
+
+    #[test]
+    fn elements_that_are_not_drawn_as_they_should_be_are_listed_once() {
+        let (_, _, ignored) = styled(
+            "<table><tr><td>a<td>b</table><table></table><video>none</video><p>text</p>
+             <svg><rect/><g><rect/></g></svg><math></math><x-new>new</x-new>
+             <div hidden><iframe></iframe><svg></svg></div><audio></audio><input type=hidden>",
+        );
+        assert_eq!(
+            ignored.list(),
+            [
+                "element math",
+                "element svg",
+                "element table",
+                "element video"
+            ]
+        );
+    }
 
     #[test]
     fn headings_scale_from_their_parent_and_equal_styles_are_shared() {
