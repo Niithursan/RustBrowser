@@ -5,11 +5,12 @@
 //! So far: HTML read into a node tree by the standard's rules, CSS read into
 //! style rules, computed styles from the cascade (the browser's defaults, the
 //! page's style sheets and `style` attributes), text shaped in the shipped
-//! fonts and broken into lines, block layout with the CSS 2 box model, floats
-//! and positioned boxes, painting in CSS 2's order with clipping and opacity,
-//! backgrounds and borders, letters filled by our own code, scrolling, and links
-//! found by looking up what is at a point.
+//! fonts and broken into lines, lists and the text style sheets generate, block
+//! layout with the CSS 2 box model, floats and positioned boxes, painting in CSS
+//! 2's order with clipping and opacity, backgrounds and borders, letters filled by
+//! our own code, scrolling, and links found by looking up what is at a point.
 
+mod counters;
 mod css;
 mod display;
 mod dom;

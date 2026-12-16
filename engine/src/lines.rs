@@ -14,8 +14,8 @@ use crate::floats::Row;
 use crate::flow::{Chunk, FlowTree, Paragraph, Run, Source, TextToken, Token};
 use crate::font::{self, Face, Fonts, LineMetrics};
 use crate::style::{
-    AlignKeyword, BOTTOM, Border, Color, ComputedStyle, LEFT, LineHeight, RIGHT, Styles, TOP,
-    TextAlign, VerticalAlign,
+    AlignKeyword, BOTTOM, Border, BulletShape, Color, ComputedStyle, LEFT, LineHeight, RIGHT,
+    Styles, TOP, TextAlign, VerticalAlign,
 };
 use crate::text::Glyph;
 use std::collections::HashMap;
@@ -77,8 +77,8 @@ pub struct TextPiece {
     pub visible: bool,
     /// The innermost layer it is in, inside its block container.
     pub layer: Option<usize>,
-    /// Set for text an element's `::before` or `::after` generates; `range`
-    /// is then in that text.
+    /// Set for text an element's `::before`, `::after` or marker generates;
+    /// `range` is then in that text.
     pub pseudo: Option<PseudoElement>,
     /// The bytes of the node's text this piece shows.
     pub range: Range<usize>,
@@ -100,6 +100,41 @@ pub struct TextPiece {
     pub glyphs: Vec<Glyph>,
     /// Lines drawn along it.
     pub strokes: Vec<Stroke>,
+    /// Drawn instead of letters: a list item's bullet.
+    pub bullet: Option<Bullet>,
+}
+
+/// A list item's bullet: a shape in a square at the left edge of its piece.
+/// Chromium takes its measures from the font's ascent, in whole screen pixels.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Bullet {
+    pub shape: BulletShape,
+    /// The square's side.
+    pub size: f32,
+    /// How far its top is above the baseline.
+    pub above: f32,
+    /// How far beside its list item the square's left edge is.
+    pub beside: f32,
+    /// How far what follows it in the same line is from its left edge.
+    advance: f32,
+}
+
+impl Bullet {
+    /// None if the list item's marker is a number.
+    fn of(fonts: &Fonts, style: &ComputedStyle, scale: f32) -> Option<Bullet> {
+        let shape = style.list_style.bullet()?;
+        let metrics = font::line_metrics(fonts, style.face(), style.font_size, scale);
+        let ascent = (metrics.ascent * scale).round();
+        let two_thirds = (ascent * 2.0 / 3.0).floor();
+        let size = ((two_thirds + 1.0) / 2.0).floor();
+        Some(Bullet {
+            shape,
+            size: size / scale,
+            above: (ascent - (3.0 * (ascent - two_thirds) / 2.0).floor()) / scale,
+            beside: (two_thirds + 7.0) / scale,
+            advance: (size + 1.0) / scale + style.font_size,
+        })
+    }
 }
 
 /// A line that `text-decoration` draws along a piece of text: whole screen
@@ -153,6 +188,9 @@ pub trait Room {
     /// The edges that everything between `y` and `y + height` has to stay
     /// within.
     fn between(&self, y: f32, height: f32) -> (f32, f32);
+    /// Whether not even a line without a width has a place between `y` and
+    /// `y + height`.
+    fn closed(&self, y: f32, height: f32) -> bool;
     /// Where the first float below `y` ends.
     fn next(&self, y: f32) -> Option<f32>;
     /// Whether a float may start as high as `y`, for the floats before it.
@@ -368,6 +406,12 @@ impl<'a> Setup<'a> {
         self.tree.boxes.get(flow)?.source.style(self.styles)
     }
 
+    /// The bullet of `run`, whose style is a marker's.
+    fn bullet(&self, run: usize) -> Option<Bullet> {
+        let (_, style) = self.run(run)?;
+        Bullet::of(self.fonts, style, self.scale)
+    }
+
     /// From `x` to the next tab stop in the font of `run`.
     fn tab(&self, run: usize, x: f32) -> f32 {
         let Some((_, style)) = self.run(run) else {
@@ -430,6 +474,10 @@ impl<'a> Setup<'a> {
             }
             Token::Tab { run, .. } => {
                 measured.width += self.tab(*run, x + measured.width);
+                (measured.spaces, measured.hyphen) = (0.0, 0.0);
+            }
+            Token::Bullet(run) => {
+                measured.width += self.bullet(*run).map_or(0.0, |bullet| bullet.advance);
                 (measured.spaces, measured.hyphen) = (0.0, 0.0);
             }
             Token::InlineBlock { flow, .. } => {
@@ -612,7 +660,9 @@ impl Maker<'_> {
                     floats.next = at + 1;
                 }
                 let measured = self.setup.measure(&chunk.tokens, x, &edges);
-                if x + measured.trimmed() > (sides.1 - sides.0 - taken).max(0.0) + SLACK {
+                let free = (sides.1 - sides.0 - taken).max(0.0);
+                let closed = used.is_none() && room.closed(*y, height);
+                if closed || x + measured.trimmed() > free + SLACK {
                     if used.is_some() {
                         if let Some(&(at, _)) = beside.first() {
                             floats.next = at;
@@ -743,6 +793,7 @@ impl Maker<'_> {
                 Token::Text(text) if shown < text.letters.len() => text.width - text.spaces_width,
                 Token::Text(text) => text.width,
                 Token::Tab { run, .. } => self.setup.tab(*run, x),
+                Token::Bullet(run) => self.setup.bullet(*run).map_or(0.0, |b| b.advance),
                 Token::InlineBlock { flow, .. } => {
                     (self.setup.inline_blocks)(*flow).map_or(0.0, |block| block.width)
                 }
@@ -890,6 +941,21 @@ impl Maker<'_> {
                     }
                     x += width;
                 }
+                Token::Bullet(run) => {
+                    let Some(bullet) = self.setup.bullet(*run) else {
+                        continue;
+                    };
+                    if let Some(mut placed_bullet) = self.text_piece(*run, x) {
+                        if let Piece::Text(piece) = &mut placed_bullet.piece {
+                            piece.letters.push((0, 0.0));
+                            piece.width = bullet.advance;
+                            piece.bullet = Some(bullet);
+                        }
+                        placed_bullet.grows = false;
+                        placed.push(placed_bullet);
+                    }
+                    x += bullet.advance;
+                }
                 Token::InlineBlock { flow, inline } => {
                     if let Some(block) = (self.setup.inline_blocks)(*flow) {
                         placed.push(Placed {
@@ -976,6 +1042,7 @@ impl Maker<'_> {
                 letters: Vec::new(),
                 glyphs: Vec::new(),
                 strokes: Vec::new(),
+                bullet: None,
             }),
             owner: text.inline,
             run: Some(run),
@@ -1294,7 +1361,7 @@ fn trim(tokens: &[Token]) -> Vec<usize> {
                     break;
                 }
             }
-            Token::Tab { .. } | Token::InlineBlock { .. } => break,
+            Token::Tab { .. } | Token::Bullet(_) | Token::InlineBlock { .. } => break,
         }
     }
     shown

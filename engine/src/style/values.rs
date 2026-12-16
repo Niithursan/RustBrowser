@@ -5,7 +5,7 @@
 //! never wrote it, as the CSS standard does with invalid ones; the reader says
 //! which, for the page's list of what it ignored. Properties arrive here only
 //! when layout and drawing honour them: `display` (`block`, `flow-root`,
-//! `inline`, `inline-block`, `none`), `color`, the font (`font-family`,
+//! `list-item`, `inline`, `inline-block`, `none`), `color`, the font (`font-family`,
 //! `font-size`, `font-weight`, `font-style`, `line-height` and `font`), text
 //! (`text-align`, `text-indent`, `letter-spacing`, `word-spacing`,
 //! `text-transform`, solid `text-decoration` lines, `white-space`,
@@ -13,8 +13,10 @@
 //! maximums, margins, padding, borders, `box-sizing`), positioning (`position`
 //! except `sticky`, `top`, `right`, `bottom`, `left`, `z-index`, `float`,
 //! `clear`), `opacity`, `visibility`, `overflow` (`visible` and `hidden`),
-//! `background-color` (and `background` when it is only a colour) and, for
-//! `::before` and `::after`, `content` made of strings.
+//! `background-color` (and `background` when it is only a colour), lists
+//! (`list-style` with CSS 2's types, but no picture), `counter-reset`,
+//! `counter-increment`, `quotes` and, for `::before` and `::after`, `content`
+//! made of strings, counters, quotes and attributes.
 
 use crate::css::color;
 use crate::css::parser::{Declaration, Value, siblings, to_text};
@@ -27,6 +29,8 @@ pub enum Display {
     Block,
     /// A block that starts its own block formatting context.
     FlowRoot,
+    /// A block with a marker.
+    ListItem,
     Inline,
     /// A block container that sits on a line like a letter.
     InlineBlock,
@@ -144,6 +148,75 @@ pub enum Float {
     Right,
 }
 
+/// How a list item's marker or a counter shows its number: CSS 2's list of
+/// `list-style-type`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ListStyle {
+    None,
+    Disc,
+    Circle,
+    Square,
+    Decimal,
+    DecimalLeadingZero,
+    LowerRoman,
+    UpperRoman,
+    LowerGreek,
+    LowerLatin,
+    UpperLatin,
+    Armenian,
+    Georgian,
+}
+
+impl ListStyle {
+    /// The shape its marker is, if that is not a number.
+    pub fn bullet(self) -> Option<BulletShape> {
+        match self {
+            ListStyle::Disc => Some(BulletShape::Disc),
+            ListStyle::Circle => Some(BulletShape::Circle),
+            ListStyle::Square => Some(BulletShape::Square),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BulletShape {
+    Disc,
+    Circle,
+    Square,
+}
+
+/// What `content` is made of, in order.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum ContentPart {
+    Text(Arc<str>),
+    /// An attribute's value, by its name.
+    Attribute(Arc<str>),
+    /// The innermost counter of this name.
+    Counter(Arc<str>, ListStyle),
+    /// All counters of this name, outermost first, with a text between them.
+    Counters(Arc<str>, Arc<str>, ListStyle),
+    OpenQuote,
+    CloseQuote,
+    /// These only change how deep the quotes are nested.
+    NoOpenQuote,
+    NoCloseQuote,
+}
+
+/// `quotes`: the marks around a quote and around the ones nested in it.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum Quotes {
+    /// English marks, whatever the page's language.
+    Auto,
+    /// An opening and a closing mark for each level; the last pair is for all
+    /// deeper ones. `none` is an empty list.
+    Pairs(Arc<[(Arc<str>, Arc<str>)]>),
+}
+
+/// The counters `counter-reset` or `counter-increment` names, each with its
+/// number. `None` is `none`.
+pub type CounterList = Option<Arc<[(Arc<str>, i32)]>>;
+
 /// Which floats a box goes below.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Clear {
@@ -246,6 +319,11 @@ pub enum Property {
     Opacity,
     Visibility,
     Overflow,
+    ListStyleType,
+    ListStylePosition,
+    Quotes,
+    CounterReset,
+    CounterIncrement,
 }
 
 /// `top`, `right`, `bottom` and `left`, by side.
@@ -287,7 +365,7 @@ pub const BORDER_COLORS: [Property; 4] = [
 ];
 
 impl Property {
-    pub const COUNT: usize = 56;
+    pub const COUNT: usize = 61;
 
     pub fn index(self) -> usize {
         self as usize
@@ -309,6 +387,9 @@ impl Property {
                 | Property::TextTransform
                 | Property::WhiteSpace
                 | Property::Visibility
+                | Property::ListStyleType
+                | Property::ListStylePosition
+                | Property::Quotes
         )
     }
 }
@@ -390,7 +471,7 @@ pub struct FontFamily {
 pub enum Content {
     Normal,
     None,
-    Text(Arc<str>),
+    Parts(Arc<[ContentPart]>),
 }
 
 /// A declared value, keywords that apply to every property included.
@@ -435,6 +516,11 @@ pub enum Declared {
     Overflow {
         hidden: bool,
     },
+    ListStyle(ListStyle),
+    /// `list-style-position`.
+    MarkerInside(bool),
+    Quotes(Quotes),
+    Counters(CounterList),
 }
 
 /// Why a declaration was dropped, for the developer list.
@@ -519,9 +605,22 @@ pub fn read(declaration: &Declaration) -> Result<Vec<(Property, Declared)>, Drop
         "opacity" => Property::Opacity,
         "visibility" => Property::Visibility,
         "overflow" => Property::Overflow,
-        "font" | "text-decoration" | "margin" | "padding" | "border-width" | "border-style"
-        | "border-color" | "border" | "border-top" | "border-right" | "border-bottom"
-        | "border-left" | "background" => {
+        "list-style-type" => Property::ListStyleType,
+        "list-style-position" => Property::ListStylePosition,
+        "quotes" => Property::Quotes,
+        "counter-reset" => Property::CounterReset,
+        "counter-increment" => Property::CounterIncrement,
+        // No list item has a picture for its marker, so there is nothing to set.
+        "list-style-image"
+            if global_keyword(&values).is_some()
+                || single(&values).is_some_and(|v| keyword(v) == "none") =>
+        {
+            return Ok(Vec::new());
+        }
+        "list-style-image" => return Err(dropped()),
+        "list-style" | "font" | "text-decoration" | "margin" | "padding" | "border-width"
+        | "border-style" | "border-color" | "border" | "border-top" | "border-right"
+        | "border-bottom" | "border-left" | "background" => {
             return shorthand(&name, &declaration.value).ok_or_else(dropped);
         }
         _ if name.starts_with("--") => {
@@ -605,6 +704,13 @@ pub fn read(declaration: &Declaration) -> Result<Vec<(Property, Declared)>, Drop
         Property::Opacity => single(&values).and_then(opacity),
         Property::Visibility => single(&values).and_then(visibility),
         Property::Overflow => single(&values).and_then(overflow),
+        Property::ListStyleType => single(&values)
+            .and_then(list_style)
+            .map(Declared::ListStyle),
+        Property::ListStylePosition => single(&values).and_then(marker_inside),
+        Property::Quotes => quotes(&values),
+        Property::CounterReset => counter_list(&values, 0),
+        Property::CounterIncrement => counter_list(&values, 1),
     };
     value.map(|v| vec![(property, v)]).ok_or_else(dropped)
 }
@@ -839,6 +945,133 @@ fn overflow(value: &Value) -> Option<Declared> {
     Some(Declared::Overflow { hidden })
 }
 
+fn list_style(value: &Value) -> Option<ListStyle> {
+    Some(match keyword(value).as_str() {
+        "none" => ListStyle::None,
+        "disc" => ListStyle::Disc,
+        "circle" => ListStyle::Circle,
+        "square" => ListStyle::Square,
+        "decimal" => ListStyle::Decimal,
+        "decimal-leading-zero" => ListStyle::DecimalLeadingZero,
+        "lower-roman" => ListStyle::LowerRoman,
+        "upper-roman" => ListStyle::UpperRoman,
+        "lower-greek" => ListStyle::LowerGreek,
+        "lower-latin" | "lower-alpha" => ListStyle::LowerLatin,
+        "upper-latin" | "upper-alpha" => ListStyle::UpperLatin,
+        "armenian" => ListStyle::Armenian,
+        "georgian" => ListStyle::Georgian,
+        _ => return None,
+    })
+}
+
+fn marker_inside(value: &Value) -> Option<Declared> {
+    Some(Declared::MarkerInside(match keyword(value).as_str() {
+        "inside" => true,
+        "outside" => false,
+        _ => return None,
+    }))
+}
+
+/// `list-style`: a type, a position and `none` for the picture, in any order.
+/// A `none` is the picture's when the type is given, and otherwise both.
+fn list_style_shorthand(values: &[Value]) -> Option<Vec<(Property, Declared)>> {
+    let (mut kind, mut inside, mut nones) = (None, None, 0);
+    let found = items(values);
+    for item in &found {
+        let value = item.first()?;
+        match (list_style(value), marker_inside(value)) {
+            (Some(ListStyle::None), _) => nones += 1,
+            (Some(read), _) if kind.is_none() => kind = Some(read),
+            (_, Some(read)) if inside.is_none() => inside = Some(read),
+            _ => return None,
+        }
+    }
+    if found.is_empty() || nones + usize::from(kind.is_some()) > 2 {
+        return None;
+    }
+    let left_out = if nones > 0 {
+        ListStyle::None
+    } else {
+        ListStyle::Disc
+    };
+    Some(vec![
+        (
+            Property::ListStyleType,
+            Declared::ListStyle(kind.unwrap_or(left_out)),
+        ),
+        (
+            Property::ListStylePosition,
+            inside.unwrap_or(Declared::MarkerInside(false)),
+        ),
+    ])
+}
+
+fn string(value: &Value) -> Option<Arc<str>> {
+    match value {
+        Value::Token(Token::String { value, .. }) => Some(value.as_str().into()),
+        _ => None,
+    }
+}
+
+/// `auto`, `none`, or pairs of strings.
+fn quotes(values: &[(&Value, &[Value])]) -> Option<Declared> {
+    let pairs = match single(values).map(keyword).as_deref() {
+        Some("auto") => return Some(Declared::Quotes(Quotes::Auto)),
+        Some("none") => Vec::new(),
+        _ => {
+            let read = |pair: &[(&Value, &[Value])]| match pair {
+                [(open, _), (close, _)] => Some((string(open)?, string(close)?)),
+                _ => None,
+            };
+            let pairs: Vec<_> = values.chunks(2).map(read).collect::<Option<_>>()?;
+            if pairs.is_empty() {
+                return None;
+            }
+            pairs
+        }
+    };
+    Some(Declared::Quotes(Quotes::Pairs(pairs.into())))
+}
+
+/// The most counters one `counter-reset` or `counter-increment` may name, and
+/// the longest name in bytes: every element the rule matches goes through them.
+const MOST_COUNTERS: usize = 100;
+const LONGEST_COUNTER_NAME: usize = 256;
+
+/// A counter's name: any identifier that is not a keyword for a whole value.
+fn counter_name(value: &Value) -> Option<Arc<str>> {
+    let reserved = ["none", "inherit", "initial", "unset", "default"];
+    let name = ident(value)?;
+    let reserved = reserved.iter().any(|word| name.eq_ignore_ascii_case(word));
+    (!reserved && name.len() <= LONGEST_COUNTER_NAME).then(|| name.into())
+}
+
+/// `none`, or names, each perhaps with a whole number; without one it is
+/// `number`.
+fn counter_list(values: &[(&Value, &[Value])], number: i32) -> Option<Declared> {
+    if single(values).is_some_and(|v| keyword(v) == "none") {
+        return Some(Declared::Counters(None));
+    }
+    let mut list: Vec<(Arc<str>, i32)> = Vec::new();
+    let mut named = false;
+    for (value, _) in values {
+        match value {
+            Value::Token(Token::Number(n)) if n.integer && named => {
+                // One too large to keep is cut to the largest.
+                list.last_mut()?.1 = n.value as i32;
+                named = false;
+            }
+            value => {
+                list.push((counter_name(value)?, number));
+                named = true;
+            }
+        }
+    }
+    (1..=MOST_COUNTERS)
+        .contains(&list.len())
+        .then(|| Declared::Counters(Some(list.into())))
+}
+
 /// `text-decoration` as read.
 struct Decoration {
     lines: DecorationLines,
@@ -1060,6 +1293,7 @@ fn shorthand(name: &str, values: &[Value]) -> Option<Vec<(Property, Declared)>> 
             Property::FontFamily,
         ],
         "text-decoration" => vec![Property::TextDecorationLine, Property::TextDecorationColor],
+        "list-style" => vec![Property::ListStyleType, Property::ListStylePosition],
         _ => return None,
     };
     let whole: Vec<(&Value, &[Value])> = siblings(values)
@@ -1080,6 +1314,7 @@ fn shorthand(name: &str, values: &[Value]) -> Option<Vec<(Property, Declared)>> 
         "border-style" => four_sides(values, border_style, BORDER_STYLES),
         "border-color" => four_sides(values, border_color, BORDER_COLORS),
         "font" => font(values),
+        "list-style" => list_style_shorthand(values),
         "text-decoration" => {
             let read = decoration(&items(values))?;
             Some(vec![
@@ -1149,6 +1384,7 @@ fn display(values: &[(&Value, &[Value])]) -> Option<Declared> {
         match ident(only.0)?.to_ascii_lowercase().as_str() {
             "block" => Display::Block,
             "flow-root" => Display::FlowRoot,
+            "list-item" => Display::ListItem,
             "inline" => Display::Inline,
             "inline-block" => Display::InlineBlock,
             "none" => Display::None,
@@ -1315,25 +1551,57 @@ fn is_generic(name: &str) -> bool {
     )
 }
 
-/// `content`: `normal`, `none`, or strings. Counters, quotes, `attr()` and
-/// pictures come with the Lists test page.
+/// `content`: `normal`, `none`, or strings, counters, quotes and attributes.
+/// Pictures come with the Pictures test page.
 fn content(values: &[(&Value, &[Value])]) -> Option<Declared> {
-    if let [only] = values {
-        match ident(only.0).map(str::to_ascii_lowercase).as_deref() {
-            Some("normal") => return Some(Declared::Content(Content::Normal)),
-            Some("none") => return Some(Declared::Content(Content::None)),
-            Some(_) => return None,
-            None => {}
-        }
+    match single(values).map(keyword).as_deref() {
+        Some("normal") => return Some(Declared::Content(Content::Normal)),
+        Some("none") => return Some(Declared::Content(Content::None)),
+        _ => {}
     }
-    let mut text = String::new();
-    for (value, _) in values {
-        match value {
-            Value::Token(Token::String { value, .. }) => text.push_str(value),
+    let parts = values
+        .iter()
+        .map(|&(value, inner)| content_part(value, inner));
+    let parts: Vec<ContentPart> = parts.collect::<Option<_>>()?;
+    (!parts.is_empty()).then(|| Declared::Content(Content::Parts(parts.into())))
+}
+
+fn content_part(value: &Value, inner: &[Value]) -> Option<ContentPart> {
+    if let Some(text) = string(value) {
+        return Some(ContentPart::Text(text));
+    }
+    let Value::Function { name, .. } = value else {
+        return Some(match keyword(value).as_str() {
+            "open-quote" => ContentPart::OpenQuote,
+            "close-quote" => ContentPart::CloseQuote,
+            "no-open-quote" => ContentPart::NoOpenQuote,
+            "no-close-quote" => ContentPart::NoCloseQuote,
             _ => return None,
+        });
+    };
+    let arguments: Vec<&Value> = siblings(inner)
+        .map(|(argument, _)| argument)
+        .filter(|argument| !argument.is_whitespace())
+        .collect();
+    let comma = |value: &Value| matches!(value, Value::Token(Token::Comma));
+    let name = name.to_ascii_lowercase();
+    Some(match (name.as_str(), arguments.as_slice()) {
+        // Attributes of HTML elements have names in lower case.
+        ("attr", [only]) => ContentPart::Attribute(ident(only)?.to_ascii_lowercase().into()),
+        ("counter", [counter]) => ContentPart::Counter(counter_name(counter)?, ListStyle::Decimal),
+        ("counter", [counter, bar, style]) if comma(bar) => {
+            ContentPart::Counter(counter_name(counter)?, list_style(style)?)
         }
-    }
-    (!values.is_empty()).then(|| Declared::Content(Content::Text(text.into())))
+        ("counters", [counter, bar, between]) if comma(bar) => {
+            let (counter, between) = (counter_name(counter)?, string(between)?);
+            ContentPart::Counters(counter, between, ListStyle::Decimal)
+        }
+        ("counters", [counter, bar, between, second, style]) if comma(bar) && comma(second) => {
+            let (counter, between) = (counter_name(counter)?, string(between)?);
+            ContentPart::Counters(counter, between, list_style(style)?)
+        }
+        _ => return None,
+    })
 }
 
 #[cfg(test)]
@@ -1389,7 +1657,9 @@ mod tests {
         );
         assert_eq!(
             one("content: 'a' \"b\""),
-            Declared::Content(Content::Text("ab".into()))
+            Declared::Content(Content::Parts(
+                [ContentPart::Text("a".into()), ContentPart::Text("b".into())].into()
+            ))
         );
     }
 
@@ -1700,6 +1970,152 @@ mod tests {
     }
 
     #[test]
+    fn list_styles_are_a_type_and_a_position() {
+        let both = |kind, inside| {
+            [
+                (Property::ListStyleType, Declared::ListStyle(kind)),
+                (Property::ListStylePosition, Declared::MarkerInside(inside)),
+            ]
+        };
+        for (text, kind, inside) in [
+            ("inside Square", ListStyle::Square, true),
+            ("lower-alpha", ListStyle::LowerLatin, false),
+            ("inside", ListStyle::Disc, true),
+            ("none", ListStyle::None, false),
+            ("none none", ListStyle::None, false),
+            ("none inside", ListStyle::None, true),
+            ("none upper-roman outside", ListStyle::UpperRoman, false),
+        ] {
+            let read = parse(&format!("list-style: {text}")).unwrap();
+            assert_eq!(read, both(kind, inside), "{text}");
+        }
+        assert_eq!(parse("list-style: inherit").unwrap().len(), 2);
+        assert_eq!(
+            one("display: list-item"),
+            Declared::Display(Display::ListItem)
+        );
+        // No picture is what every list item has.
+        assert_eq!(parse("list-style-image: none"), Ok(vec![]));
+        for dropped in [
+            "list-style: disc disc",
+            "list-style: none none disc",
+            "list-style: inside outside",
+            "list-style: url(x.png) square",
+            "list-style:",
+            "list-style-image: url(x.png)",
+            "list-style-type: hebrew",
+            "list-style-type: disc circle",
+            "list-style-position: middle",
+        ] {
+            assert!(parse(dropped).is_err(), "{dropped}");
+        }
+    }
+
+    #[test]
+    fn counters_have_names_and_numbers() {
+        let list = |pairs: &[(&str, i32)]| {
+            let pairs: Vec<(Arc<str>, i32)> =
+                pairs.iter().map(|&(name, n)| (name.into(), n)).collect();
+            Declared::Counters(Some(pairs.into()))
+        };
+        assert_eq!(
+            one("counter-reset: a b -3 A"),
+            list(&[("a", 0), ("b", -3), ("A", 0)])
+        );
+        assert_eq!(one("counter-increment: a b 2"), list(&[("a", 1), ("b", 2)]));
+        assert_eq!(
+            one("counter-reset: a 99999999999"),
+            list(&[("a", i32::MAX)])
+        );
+        assert_eq!(one("counter-increment: None"), Declared::Counters(None));
+        assert_eq!(one("counter-increment: inherit"), Declared::Inherit);
+        for dropped in [
+            "counter-reset: 3",
+            "counter-reset: a 1 2",
+            "counter-reset: a 1.5",
+            "counter-reset: a none",
+            "counter-reset: a inherit",
+            "counter-reset: 'a'",
+            "counter-reset: a, b",
+            "counter-reset:",
+        ] {
+            assert!(parse(dropped).is_err(), "{dropped}");
+        }
+        let longest = "a".repeat(LONGEST_COUNTER_NAME);
+        assert!(parse(&format!("counter-reset: {longest}")).is_ok());
+        assert!(parse(&format!("counter-reset: {longest}a")).is_err());
+        assert!(parse(&format!("content: counter({longest}a)")).is_err());
+        let most = "a ".repeat(MOST_COUNTERS);
+        assert!(parse(&format!("counter-increment: {most}")).is_ok());
+        assert!(parse(&format!("counter-increment: {most} a")).is_err());
+    }
+
+    #[test]
+    fn quotes_come_in_pairs() {
+        let pairs = |pairs: &[(&str, &str)]| {
+            let pairs: Vec<(Arc<str>, Arc<str>)> =
+                pairs.iter().map(|&(a, b)| (a.into(), b.into())).collect();
+            Declared::Quotes(Quotes::Pairs(pairs.into()))
+        };
+        assert_eq!(
+            one("quotes: '<' '>' '[' ']'"),
+            pairs(&[("<", ">"), ("[", "]")])
+        );
+        assert_eq!(one("quotes: none"), pairs(&[]));
+        assert_eq!(one("quotes: auto"), Declared::Quotes(Quotes::Auto));
+        for dropped in [
+            "quotes: '<'",
+            "quotes: '<' '>' '['",
+            "quotes: a b",
+            "quotes:",
+        ] {
+            assert!(parse(dropped).is_err(), "{dropped}");
+        }
+    }
+
+    #[test]
+    fn content_is_made_of_parts() {
+        let Declared::Content(Content::Parts(parts)) = one(
+            "content: 'a' attr(Data-X) counter(c) COUNTER( c , lower-roman ) counters(c, '.') \
+             counters(c, '-', none) open-quote close-quote no-open-quote no-close-quote",
+        ) else {
+            panic!();
+        };
+        assert_eq!(
+            parts[..],
+            [
+                ContentPart::Text("a".into()),
+                ContentPart::Attribute("data-x".into()),
+                ContentPart::Counter("c".into(), ListStyle::Decimal),
+                ContentPart::Counter("c".into(), ListStyle::LowerRoman),
+                ContentPart::Counters("c".into(), ".".into(), ListStyle::Decimal),
+                ContentPart::Counters("c".into(), "-".into(), ListStyle::None),
+                ContentPart::OpenQuote,
+                ContentPart::CloseQuote,
+                ContentPart::NoOpenQuote,
+                ContentPart::NoCloseQuote,
+            ]
+        );
+        for dropped in [
+            "content: 'a' none",
+            "content: 'a' normal",
+            "content: counter()",
+            "content: counter('c')",
+            "content: counter(none)",
+            "content: counter(c, wavy)",
+            "content: counter(c,)",
+            "content: counters(c)",
+            "content: counters(c, d)",
+            "content: attr('x')",
+            "content: attr(x, y)",
+            "content: open-quotes",
+            "content:",
+        ] {
+            assert!(parse(dropped).is_err(), "{dropped}");
+        }
+    }
+
+    #[test]
     fn unsupported_properties_and_values_say_what_they_were() {
         assert_eq!(
             parse("columns: 2"),
@@ -1718,8 +2134,8 @@ mod tests {
             Err(Dropped::Value("margin-top: 10".into()))
         );
         assert_eq!(
-            parse("content: counter(x)"),
-            Err(Dropped::Value("content: counter(x)".into()))
+            parse("content: url(x.png)"),
+            Err(Dropped::Value("content: url(x.png)".into()))
         );
         assert!(parse("font-size: -1px").is_err());
         assert!(parse("margin-top: 1e30px").is_err());

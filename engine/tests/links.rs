@@ -69,6 +69,7 @@ fn the_start_pages_links_lead_to_the_other_test_pages() {
             Event::LinkFollowed("rust-browser:test/boxes".into()),
             Event::LinkFollowed("rust-browser:test/article".into()),
             Event::LinkFollowed("rust-browser:test/magazine".into()),
+            Event::LinkFollowed("rust-browser:test/lists".into()),
             Event::LinkFollowed("rust-browser:test/rules".into()),
         ]
     );

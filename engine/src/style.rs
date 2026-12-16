@@ -20,10 +20,10 @@ use matching::{Context, Positions};
 use sheets::{Block, RuleSet};
 use std::collections::{BTreeSet, HashMap};
 use std::hash::{Hash, Hasher};
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 pub use values::{
-    AlignKeyword, BorderStyle, BoxSizing, Clear, DecorationLines, Float, Position, TextAlign,
-    TextTransform, WhiteSpace,
+    AlignKeyword, BorderStyle, BoxSizing, BulletShape, Clear, ContentPart, CounterList,
+    DecorationLines, Float, ListStyle, Position, Quotes, TextAlign, TextTransform, WhiteSpace,
 };
 use values::{
     Content, Declared, FontSize, FontWeight, Length, LengthOrAuto, LineHeightValue, Property,
@@ -169,12 +169,19 @@ pub struct ComputedStyle {
     /// The box would stand on a line if `position` or `float` had not made it
     /// a block.
     pub from_line: bool,
+    /// What marks a list item, and whether that is in its first line instead
+    /// of beside it.
+    pub list_style: ListStyle,
+    pub marker_inside: bool,
     pub content: Content,
+    pub quotes: Quotes,
+    pub counter_reset: CounterList,
+    pub counter_increment: CounterList,
 }
 
 impl PartialEq for ComputedStyle {
     fn eq(&self, other: &Self) -> bool {
-        self.key() == other.key() && self.content == other.content
+        self.generated() == other.generated() && self.key() == other.key()
     }
 }
 
@@ -183,12 +190,12 @@ impl Eq for ComputedStyle {}
 impl Hash for ComputedStyle {
     fn hash<H: Hasher>(&self, state: &mut H) {
         self.key().hash(state);
-        self.content.hash(state);
+        self.generated().hash(state);
     }
 }
 
 /// How many numbers [`ComputedStyle::key`] gives.
-const KEY_LENGTH: usize = 83;
+const KEY_LENGTH: usize = 85;
 
 /// A length's bits, with a negative zero made positive.
 fn bits(value: f32) -> u32 {
@@ -247,12 +254,40 @@ impl ComputedStyle {
             visible: true,
             clips: false,
             from_line: false,
+            list_style: ListStyle::Disc,
+            marker_inside: false,
             content: Content::Normal,
+            quotes: Quotes::Auto,
+            counter_reset: None,
+            counter_increment: None,
         }
     }
 
-    /// Everything but `content`, with lengths by their bits: computed values
-    /// are never NaN, and a negative zero is made positive before it is kept.
+    /// What decides the text an element generates, told apart by the
+    /// declaration it came from and not by what that says: a page can make
+    /// these values long and give them to every element.
+    fn generated(&self) -> [usize; 4] {
+        fn place<T>(list: &Arc<[T]>) -> usize {
+            Arc::as_ptr(list).cast::<()>().addr()
+        }
+        [
+            match &self.content {
+                Content::Normal => 0,
+                Content::None => 1,
+                Content::Parts(parts) => place(parts),
+            },
+            match &self.quotes {
+                Quotes::Auto => 0,
+                Quotes::Pairs(pairs) => place(pairs),
+            },
+            self.counter_reset.as_ref().map_or(0, place),
+            self.counter_increment.as_ref().map_or(0, place),
+        ]
+    }
+
+    /// Everything but [`ComputedStyle::generated`], with lengths by their
+    /// bits: computed values are never NaN, and a negative zero is made
+    /// positive before it is kept.
     fn key(&self) -> [u32; KEY_LENGTH] {
         let mut key = [0u32; KEY_LENGTH];
         let mut at = 0;
@@ -326,6 +361,8 @@ impl ComputedStyle {
         put(u32::from(self.visible));
         put(u32::from(self.clips));
         put(u32::from(self.from_line));
+        put(self.list_style as u32);
+        put(u32::from(self.marker_inside));
         key
     }
 
@@ -347,8 +384,28 @@ impl ComputedStyle {
             white_space: parent.white_space,
             color: parent.color,
             visible: parent.visible,
+            list_style: parent.list_style,
+            marker_inside: parent.marker_inside,
+            quotes: parent.quotes.clone(),
             ..ComputedStyle::initial()
         }
+    }
+
+    /// The style of a list item's marker: what it inherits, but for what the
+    /// CSS standard sets for every marker.
+    fn marker(item: &ComputedStyle) -> ComputedStyle {
+        ComputedStyle {
+            white_space: WhiteSpace::Pre,
+            text_transform: TextTransform::None,
+            text_indent: Size::Px(0.0),
+            text_align: TextAlign::Left,
+            ..ComputedStyle::inherited_from(item)
+        }
+    }
+
+    /// Is a list item with a marker.
+    pub fn has_marker(&self) -> bool {
+        self.display == Display::ListItem && self.list_style != ListStyle::None
     }
 
     /// Has a position other than `static`.
@@ -366,11 +423,11 @@ impl ComputedStyle {
         }
     }
 
-    /// The text `::before` or `::after` generates, if any.
-    pub fn generated_text(&self) -> Option<&str> {
+    /// What the text of a `::before` or `::after` is made of, if it has a box.
+    pub fn generates(&self) -> Option<&[ContentPart]> {
         match (&self.content, self.display) {
             (_, Display::None) => None,
-            (Content::Text(text), _) => Some(text),
+            (Content::Parts(parts), _) => Some(parts),
             _ => None,
         }
     }
@@ -386,7 +443,7 @@ pub struct Styles {
     interned: HashMap<ComputedStyle, StyleId>,
     /// By node slot; `None` for a node without a style (the document, a stale slot).
     by_node: Vec<Option<StyleId>>,
-    /// The `::before` and `::after` of elements that generate them.
+    /// The `::before`, `::after` and markers of elements that have them.
     pseudo: HashMap<(NodeId, PseudoElement), StyleId>,
 }
 
@@ -396,7 +453,7 @@ impl Styles {
         self.shared.get(id.0 as usize)
     }
 
-    /// The style of an element's `::before` or `::after`, if it generates one.
+    /// The style of an element's `::before`, `::after` or marker, if it has one.
     pub fn of_pseudo(&self, node: NodeId, pseudo: PseudoElement) -> Option<&ComputedStyle> {
         let id = self.pseudo.get(&(node, pseudo))?;
         self.shared.get(id.0 as usize)
@@ -405,6 +462,17 @@ impl Styles {
     #[cfg(test)]
     pub fn distinct(&self) -> usize {
         self.shared.len()
+    }
+
+    /// Keeps the style of the marker of `item`, an element or its `::before` or
+    /// `::after`, if that has one.
+    fn add_marker(&mut self, node: NodeId, item: Option<PseudoElement>, style: &ComputedStyle) {
+        if style.has_marker()
+            && let Some(at) = self.intern(ComputedStyle::marker(style))
+        {
+            let marker = PseudoElement::marker_of(item);
+            self.pseudo.insert((node, marker), at);
+        }
     }
 
     fn intern(&mut self, style: ComputedStyle) -> Option<StyleId> {
@@ -523,12 +591,15 @@ pub fn compute(
                 }
                 for pseudo in [PseudoElement::Before, PseudoElement::After] {
                     let generated = cascade.computed(Some(pseudo), &style, rem, fonts);
-                    if generated.generated_text().is_some()
-                        && let Some(at) = styles.intern(generated)
-                    {
+                    if generated.generates().is_none() {
+                        continue;
+                    }
+                    styles.add_marker(id, Some(pseudo), &generated);
+                    if let Some(at) = styles.intern(generated) {
                         styles.pseudo.insert((id, pseudo), at);
                     }
                 }
+                styles.add_marker(id, None, &style);
                 style
             }
             // SVG and MathML are read but not drawn yet.
@@ -1001,11 +1072,34 @@ fn compute_style(
         style.display = Display::Block;
         style.from_line = true;
     }
+    // An element's own `content` is always `normal` (CSS 2 section 12.2), so
+    // `inherit` finds nothing else.
     style.content = match get(Property::Content) {
         Source::Own(Declared::Content(content)) => content.clone(),
-        Source::Parent => parent.content.clone(),
         _ => Content::Normal,
     };
+    style.list_style = match get(Property::ListStyleType) {
+        Source::Own(Declared::ListStyle(list_style)) => *list_style,
+        Source::Parent => parent.list_style,
+        _ => initial.list_style,
+    };
+    style.marker_inside = match get(Property::ListStylePosition) {
+        Source::Own(Declared::MarkerInside(inside)) => *inside,
+        Source::Parent => parent.marker_inside,
+        _ => initial.marker_inside,
+    };
+    style.quotes = match get(Property::Quotes) {
+        Source::Own(Declared::Quotes(quotes)) => quotes.clone(),
+        Source::Parent => parent.quotes.clone(),
+        _ => initial.quotes,
+    };
+    let counters = |property: Property, parent: &CounterList| match get(property) {
+        Source::Own(Declared::Counters(list)) => list.clone(),
+        Source::Parent => parent.clone(),
+        _ => None,
+    };
+    style.counter_reset = counters(Property::CounterReset, &parent.counter_reset);
+    style.counter_increment = counters(Property::CounterIncrement, &parent.counter_increment);
     style
 }
 
@@ -1324,9 +1418,10 @@ mod tests {
             .unwrap();
         let before = styles.of_pseudo(id, PseudoElement::Before).unwrap();
         assert_eq!(before.color, GREEN);
-        assert_eq!(before.generated_text(), Some("B"));
+        let text = |text: &str| [ContentPart::Text(text.into())];
+        assert_eq!(before.generates(), Some(&text("B")[..]));
         let after = styles.of_pseudo(id, PseudoElement::After).unwrap();
-        assert_eq!(after.generated_text(), Some("A"));
+        assert_eq!(after.generates(), Some(&text("A")[..]));
         // It inherits from its element.
         assert_eq!(
             after.color,
@@ -1339,6 +1434,57 @@ mod tests {
         );
         let (_, styles, _) = styled("<style>p::before { content: 'B'; display: none }</style><p>t");
         assert!(styles.pseudo.is_empty());
+        // `content` on an element is always `normal`, so there is nothing to take.
+        let (_, styles, _) =
+            styled("<style>p { content: 'B' } p::before { content: inherit }</style><p>t");
+        assert!(styles.pseudo.is_empty());
+    }
+
+    #[test]
+    fn lists_get_their_default_markers() {
+        let (document, styles, _) = styled(
+            "<ul><li id=a><ul><li id=b><menu><li id=c><ol><li id=d></ol></menu></ul></ul>\
+             <ol type=A><li id=e><li id=f type=i><li id=g type=I></ol><ul type=SQUARE><li id=h></ul>\
+             <ol style='list-style: inside georgian'><li id=i></ol><ol><li id=j><ul><li id=k></ol>",
+        );
+        for (id, list_style) in [
+            ("a", ListStyle::Disc),
+            ("b", ListStyle::Circle),
+            ("c", ListStyle::Square),
+            ("d", ListStyle::Decimal),
+            ("e", ListStyle::UpperLatin),
+            ("f", ListStyle::LowerRoman),
+            ("g", ListStyle::UpperRoman),
+            ("h", ListStyle::Square),
+            ("i", ListStyle::Georgian),
+            ("j", ListStyle::Decimal),
+            ("k", ListStyle::Circle),
+        ] {
+            let style = style_of(&document, &styles, id);
+            assert_eq!(style.list_style, list_style, "{id}");
+            assert_eq!((style.has_marker(), style.marker_inside), (true, id == "i"));
+        }
+    }
+
+    #[test]
+    fn a_marker_inherits_from_its_list_item() {
+        let (document, styles, _) = styled(
+            "<style>p::before { display: list-item; content: 'x'; font-size: 20px }</style>\
+             <ul><li style='color: green; white-space: normal; text-transform: uppercase; \
+             margin-left: 5px'></ul><ul style='list-style: none'><li></ul><p>",
+        );
+        let of = |name: &str, nth: usize, pseudo| {
+            let found = document.in_order().into_iter().map(|(id, _)| id);
+            let mut named = found.filter(|&id| document.element_name(id) == Some(name));
+            styles.of_pseudo(named.nth(nth).unwrap(), pseudo)
+        };
+        let marker = of("li", 0, PseudoElement::Marker).unwrap();
+        assert_eq!((marker.color, marker.margin[LEFT]), (GREEN, Size::Px(0.0)));
+        assert_eq!(marker.white_space, WhiteSpace::Pre);
+        assert_eq!(marker.text_transform, TextTransform::None);
+        assert!(of("li", 1, PseudoElement::Marker).is_none());
+        let before = of("p", 0, PseudoElement::MarkerOfBefore).unwrap();
+        assert_eq!(before.font_size, 20.0);
     }
 
     #[test]

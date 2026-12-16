@@ -10,9 +10,9 @@ use crate::css::selector::PseudoElement;
 use crate::dom::NodeId;
 use crate::font::Face;
 use crate::layout::LayoutTree;
-use crate::lines::TextPiece;
+use crate::lines::{Bullet, TextPiece};
 use crate::paint::{Clip, Paint, Painted, Part};
-use crate::style::{BOTTOM, Border, BorderStyle, Color, LEFT, RIGHT, TOP};
+use crate::style::{BOTTOM, Border, BorderStyle, BulletShape, Color, LEFT, RIGHT, TOP};
 use skrifa::GlyphId;
 use std::ops::Range;
 
@@ -204,6 +204,11 @@ fn box_shape(
 /// Draws a piece of text and the lines along it.
 fn text(steps: &mut Vec<Step>, piece: &TextPiece, left: f32, top: f32, scale: f32) {
     let baseline = ((top + piece.baseline) * scale).round();
+    if let Some(bullet) = &piece.bullet {
+        let corner = ((left * scale).round(), baseline - bullet.above * scale);
+        draw_bullet(steps, bullet, corner, piece.color, scale);
+        return;
+    }
     let (from, to) = (
         (left * scale).round(),
         ((left + piece.width) * scale).round(),
@@ -239,6 +244,51 @@ fn text(steps: &mut Vec<Step>, piece: &TextPiece, left: f32, top: f32, scale: f3
             .collect(),
     });
     strokes(steps, true);
+}
+
+/// Draws a list item's bullet in the square whose top-left corner is `corner`.
+fn draw_bullet(
+    steps: &mut Vec<Step>,
+    bullet: &Bullet,
+    corner: (f32, f32),
+    color: Color,
+    scale: f32,
+) {
+    let size = (bullet.size * scale).round();
+    if size <= 0.0 || color.a == 0 {
+        return;
+    }
+    let (x, y) = (corner.0.round(), corner.1.round());
+    let radius = size / 2.0;
+    let ring = |radius: f32| {
+        let around = |(a, b): (f32, f32)| (x + size / 2.0 + a, y + size / 2.0 + b);
+        fine_circle(radius).into_iter().map(around)
+    };
+    match bullet.shape {
+        BulletShape::Square => steps.push(Step::Rect {
+            x,
+            y,
+            width: size,
+            height: size,
+            color,
+        }),
+        BulletShape::Circle => {
+            // One screen pixel thick along the edge of the disc. The outside
+            // goes round one way and the inside the other, joined by a line that
+            // is gone over twice.
+            let outside: Vec<(f32, f32)> = ring(radius + 0.5).collect();
+            let inside: Vec<(f32, f32)> = ring(radius - 0.5).collect();
+            let mut points = outside.clone();
+            points.extend(outside.first());
+            points.extend(inside.first());
+            points.extend(inside.iter().rev());
+            steps.push(Step::Polygon { points, color });
+        }
+        BulletShape::Disc => steps.push(Step::Polygon {
+            points: ring(radius).collect(),
+            color,
+        }),
+    }
 }
 
 /// `color` drawn over white, as the canvas sits on a white page.
@@ -689,6 +739,24 @@ fn circle(radius: f32) -> Vec<(f32, f32)> {
     }
     let bottom: Vec<(f32, f32)> = top[1..count].iter().rev().map(|&(x, y)| (x, -y)).collect();
     top.into_iter().chain(bottom).collect()
+}
+
+/// 64 points evenly around a circle of `radius` centred on the origin, from
+/// `sqrt` alone like [`circle`], whose few points would show in a bullet.
+fn fine_circle(radius: f32) -> Vec<(f32, f32)> {
+    let mut points = vec![(1.0f32, 0.0f32), (0.0, 1.0), (-1.0, 0.0), (0.0, -1.0)];
+    for _ in 0..4 {
+        let next = points.iter().cycle().skip(1);
+        // Between two points, the one on the circle halfway.
+        let halved = points.iter().zip(next).flat_map(|(&a, b)| {
+            let (x, y) = (a.0 + b.0, a.1 + b.1);
+            let length = (x * x + y * y).sqrt();
+            [a, (x / length, y / length)]
+        });
+        points = halved.collect();
+    }
+    let sized = |(x, y): (f32, f32)| (x * radius, y * radius);
+    points.into_iter().map(sized).collect()
 }
 
 /// The part of the polygon `subject` inside the convex polygon `shape`

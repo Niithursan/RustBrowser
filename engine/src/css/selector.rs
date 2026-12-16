@@ -23,6 +23,22 @@ pub const MAX_COMPOUNDS: usize = 64;
 pub enum PseudoElement {
     Before,
     After,
+    /// A list item's marker. No selector names it yet, so it only takes after
+    /// its list item, which can be an element or its `::before` or `::after`.
+    Marker,
+    MarkerOfBefore,
+    MarkerOfAfter,
+}
+
+impl PseudoElement {
+    /// The marker of an element, or of its `::before` or `::after`.
+    pub fn marker_of(item: Option<PseudoElement>) -> PseudoElement {
+        match item {
+            Some(PseudoElement::Before) => PseudoElement::MarkerOfBefore,
+            Some(PseudoElement::After) => PseudoElement::MarkerOfAfter,
+            _ => PseudoElement::Marker,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

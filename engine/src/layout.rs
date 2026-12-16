@@ -8,6 +8,12 @@
 //! flow) is laid out on its own first and then put in its place. Boxes out of
 //! the flow come last, once the box that contains them is finished.
 //!
+//! The marker beside a list item is a line of that item's box. It waits for the
+//! first line inside the item, whichever box that is in, and stands on the same
+//! baseline. If only boxes without lines are in the item, it stands at the item's
+//! top, and the item is at least as tall. CSS 2 leaves all this open; it is what
+//! Chromium does.
+//!
 //! Layout is its own tree. Each box refers to the node it came from by number and
 //! never owns it; its position is relative to its parent box, and a finished
 //! layout is never edited. The walk uses an explicit stack, never recursion,
@@ -125,6 +131,14 @@ impl Margins {
     }
 }
 
+/// A box that was laid out on its own.
+struct Alone {
+    index: usize,
+    /// Where the baselines of its first and its last line are.
+    first_baseline: Option<f32>,
+    baseline: Option<f32>,
+}
+
 /// One open block container.
 struct Frame {
     box_index: usize,
@@ -148,6 +162,8 @@ struct Frame {
     min_height: f32,
     max_height: f32,
     margin_bottom: f32,
+    /// How far the marker of the list item it is in moves it down.
+    pushed: f32,
 }
 
 impl Frame {
@@ -209,6 +225,18 @@ enum Waiting {
     Out(Out, Option<LineStart>),
     /// A box with nothing in it that is there too.
     Empty(usize),
+    /// The marker of the list item that is this box.
+    Marker(usize),
+}
+
+/// The marker of a list item that has no line yet.
+struct Marker {
+    /// The list item's box, here and in the flow tree.
+    index: usize,
+    flow: usize,
+    /// How many floats on the left came before the list item. Those move it when
+    /// it is beside them; the ones in the item do not.
+    floats: usize,
 }
 
 #[derive(Clone, Copy)]
@@ -226,8 +254,11 @@ struct Flow {
     cursor: f32,
     /// Margins after it that are not placed yet.
     pending: Margins,
-    /// Where the last line's baseline is.
+    /// Where the baselines of the first and the last line are.
+    first_baseline: Option<f32>,
     baseline: Option<f32>,
+    /// Of the open list items, outermost first.
+    markers: Vec<Marker>,
     floats: Floats,
     waiting: Vec<Waiting>,
     /// The sides of the floats among those.
@@ -363,6 +394,7 @@ pub fn layout(
             min_height: 0.0,
             max_height: f32::INFINITY,
             margin_bottom: 0.0,
+            pushed: 0.0,
         }],
         flow: Flow::default(),
         outer: Vec::new(),
@@ -617,6 +649,11 @@ impl Room for Beside<'_> {
         (from - self.left, to - self.left)
     }
 
+    fn closed(&self, y: f32, height: f32) -> bool {
+        let y = self.top + y;
+        self.floats.closed(self.left, self.right, y, height)
+    }
+
     fn next(&self, y: f32) -> Option<f32> {
         // Rounding may not get any further down.
         let next = self.floats.next(self.top + y)? - self.top;
@@ -814,6 +851,10 @@ impl Layout<'_> {
         let (mut lines, anchors) = lines::lines(&setup, &mut room);
         let Beside { floats, placed, .. } = room;
         self.flow.floats = floats;
+        if let Some(line) = lines.first() {
+            let y = top + line.y;
+            self.first_line(y, y + line.baseline);
+        }
         for (index, corner) in placed {
             if let Some(float) = self.boxes.get_mut(index) {
                 (float.x, float.y) = corner;
@@ -841,6 +882,92 @@ impl Layout<'_> {
             self.flow.baseline = Some(last.y + last.baseline);
         }
         block.lines.extend(lines);
+    }
+
+    /// Notes the marker of a list item whose box was opened last.
+    fn open_marker(&mut self, flow: usize, index: usize) {
+        let holder = self.tree.boxes.get(flow);
+        if holder.is_some_and(|holder| holder.marker.is_some()) {
+            self.flow.markers.push(Marker {
+                index,
+                flow,
+                floats: 0,
+            });
+            self.wait(Waiting::Marker(index));
+        }
+    }
+
+    /// The line a list item's marker is on. It ends at the item's left edge.
+    fn marker_line(&self, marker: &Marker) -> Option<Line> {
+        let holder = self.tree.boxes.get(marker.flow)?;
+        let paragraph = holder.marker.as_ref()?;
+        let setup = Setup {
+            style: paragraph.runs.first()?.source.style(self.styles)?,
+            ..self.setup(marker.flow, paragraph, (0.0, None), &|_| None)
+        };
+        let mut room = Beside {
+            floats: Floats::default(),
+            float_box: &|_| None,
+            left: 0.0,
+            right: 0.0,
+            top: 0.0,
+            placed: Vec::new(),
+        };
+        let (lines, _) = lines::lines(&setup, &mut room);
+        let mut line = lines.into_iter().next()?;
+        let width = |piece: &Piece| match piece {
+            // A bullet keeps a distance of its own.
+            Piece::Text(text) => text
+                .bullet
+                .map_or(text.x + text.width, |bullet| bullet.beside),
+            Piece::Inline(_) | Piece::Block { .. } => 0.0,
+        };
+        line.x = -line.pieces.iter().map(width).fold(0.0, f32::max);
+        Some(line)
+    }
+
+    /// Notes the baseline of a first line and puts the markers that wait for one
+    /// on it. `top` is the top of that line, or of the box laid out on its own
+    /// that the line is in. A marker that reaches higher than what the line is in
+    /// moves that down, with all it holds: this returns how far, if that is the
+    /// box laid out on its own.
+    fn first_line(&mut self, top: f32, mut baseline: f32) -> f32 {
+        let mut moved = 0.0;
+        for marker in std::mem::take(&mut self.flow.markers).iter().rev() {
+            let item = |frame: &Frame| frame.box_index == marker.index;
+            let (Some(at), Some(mut line)) =
+                (self.frames.iter().rposition(item), self.marker_line(marker))
+            else {
+                continue;
+            };
+            // The box in the list item that the line is in, if it is in one.
+            let child = self.frames.get_mut(at + 1);
+            let held = child.as_ref().and_then(|child| child.top).unwrap_or(top);
+            let missing = held + line.baseline - baseline;
+            if missing > 0.0 {
+                baseline += missing;
+                match child {
+                    Some(child) => {
+                        child.pushed = missing;
+                        self.shifts[child.box_index].1 += missing;
+                    }
+                    None => moved = missing,
+                }
+            }
+            line.y = baseline - line.baseline;
+            let left = self.frames[at].content_left;
+            line.x += self.flow.floats.start(marker.floats, left, line.y) - left;
+            self.boxes[marker.index].lines.push(line);
+        }
+        self.flow.first_baseline.get_or_insert(baseline);
+        moved
+    }
+
+    /// The marker of the innermost box, if it still waits for a line.
+    fn waiting_marker(&mut self) -> Option<Line> {
+        let index = self.frames.last()?.box_index;
+        let marker = self.flow.markers.pop_if(|marker| marker.index == index)?;
+        self.marker_line(&marker)
     }
 
     /// Places the waiting margins: what comes next starts below them, and
@@ -906,6 +1033,13 @@ impl Layout<'_> {
                 Waiting::Empty(index) => {
                     if let Some(block) = self.boxes.get_mut(index) {
                         block.y = y;
+                    }
+                }
+                Waiting::Marker(index) => {
+                    let floats = self.flow.floats.on_left();
+                    let mut markers = self.flow.markers.iter_mut().rev();
+                    if let Some(marker) = markers.find(|marker| marker.index == index) {
+                        marker.floats = floats;
                     }
                 }
             }
@@ -1003,6 +1137,7 @@ impl Layout<'_> {
             min_height: sizing.min_height,
             max_height: sizing.max_height,
             margin_bottom: style.margin[BOTTOM].resolve(containing.0),
+            pushed: 0.0,
         };
         let made = BlockBox {
             node: source.node,
@@ -1043,12 +1178,15 @@ impl Layout<'_> {
     ) -> usize {
         self.outer.push(std::mem::take(&mut self.flow));
         self.flow.cursor = sizing.edge(TOP);
-        self.open_box(flow, sizing, (0.0, Some(0.0)), width, containing)
+        let index = self.open_box(flow, sizing, (0.0, Some(0.0)), width, containing);
+        self.open_marker(flow, index);
+        index
     }
 
     /// Ends the innermost box, which was laid out on its own: it is as tall as
-    /// its contents and its floats. Returns it and where its last baseline is.
-    fn close_alone(&mut self) -> Option<(usize, Option<f32>)> {
+    /// its contents and its floats.
+    fn close_alone(&mut self) -> Option<Alone> {
+        let marker = self.waiting_marker();
         let frame = self.frames.pop()?;
         let floats = self.flow.floats.bottom(Clear {
             left: true,
@@ -1058,9 +1196,17 @@ impl Layout<'_> {
         let used = frame.clamp(frame.height.unwrap_or(bottom - frame.above));
         if let Some(block) = self.boxes.get_mut(frame.box_index) {
             block.height = frame.above + used.max(0.0) + frame.below;
+            if let Some(marker) = marker {
+                block.height = block.height.max(marker.height);
+                block.lines.push(marker);
+            }
         }
         let inner = std::mem::replace(&mut self.flow, self.outer.pop().unwrap_or_default());
-        Some((frame.box_index, inner.baseline))
+        Some(Alone {
+            index: frame.box_index,
+            first_baseline: inner.first_baseline,
+            baseline: inner.baseline,
+        })
     }
 
     /// Starts a block box below what its parent box holds so far.
@@ -1105,6 +1251,7 @@ impl Layout<'_> {
                 self.flow.cursor += above;
             }
         }
+        self.open_marker(flow, index);
         walk.push(Walk::Close);
         push_contents(walk, self.tree, flow);
     }
@@ -1181,8 +1328,13 @@ impl Layout<'_> {
 
     /// Ends such a block. One that turned out to reach down to floats it does
     /// not fit beside is laid out again, now that more of its height is known.
-    fn close_beside(&mut self, spot: Spot, walk: &mut Vec<Walk>) {
-        let Some((index, baseline)) = self.close_alone() else {
+    fn close_beside(&mut self, mut spot: Spot, walk: &mut Vec<Walk>) {
+        let Some(Alone {
+            index,
+            first_baseline,
+            baseline,
+        }) = self.close_alone()
+        else {
             return;
         };
         let (Some(block), Some(parent)) = (self.boxes.get_mut(index), self.frames.last()) else {
@@ -1205,10 +1357,17 @@ impl Layout<'_> {
             }));
             return;
         }
-        (block.x, block.y) = (spot.x, spot.y);
+        let (clips, containing) = (block.clips, parent.content_width);
+        if let Some(first) = first_baseline {
+            // One that cuts its lines has no baseline below its bottom.
+            let first = if clips { first.min(height) } else { first };
+            spot.y += self.first_line(spot.y, spot.y + first);
+        }
+        if let Some(block) = self.boxes.get_mut(index) {
+            (block.x, block.y) = (spot.x, spot.y);
+        }
         self.flow.cursor = spot.y + height;
-        let clips = block.clips;
-        let margin_bottom = self.style(spot.flow).margin[BOTTOM].resolve(parent.content_width);
+        let margin_bottom = self.style(spot.flow).margin[BOTTOM].resolve(containing);
         // One that cuts its lines has its bottom for a baseline.
         let baseline = baseline.filter(|_| !clips);
         if let Some(baseline) = baseline.or_else(|| clips.then_some(height + margin_bottom)) {
@@ -1236,7 +1395,10 @@ impl Layout<'_> {
 
     /// Ends one: it is ready to be put on its line, or beside it.
     fn close_shrunk(&mut self, flow: usize) {
-        let Some((index, baseline)) = self.close_alone() else {
+        let Some(Alone {
+            index, baseline, ..
+        }) = self.close_alone()
+        else {
             return;
         };
         let (Some(parent), Some(block)) = (self.frames.last(), self.boxes.get(index)) else {
@@ -1268,16 +1430,25 @@ impl Layout<'_> {
     /// Ends the innermost block box: its height from its contents, and the
     /// margin below it waiting for what follows.
     fn close_block(&mut self) {
+        let marker = self.waiting_marker();
         let Some(frame) = self.frames.last() else {
             return;
         };
+        let mut empty = false;
         if frame.top.is_none() {
             let inner = frame.clamp(frame.height.unwrap_or(0.0));
-            if inner <= 0.0 && frame.below <= 0.0 {
+            empty = inner <= 0.0 && frame.below <= 0.0;
+            if empty && marker.is_none() {
                 self.close_empty();
                 return;
             }
+            let margins = self.flow.pending;
             self.settle();
+            // Nothing but the marker stands between the margins above it and
+            // below it, which are the same ones.
+            if empty {
+                self.flow.pending = margins;
+            }
         }
         let Some(frame) = self.frames.pop() else {
             return;
@@ -1287,7 +1458,7 @@ impl Layout<'_> {
         // The last child's bottom margin collapses with this box's own unless
         // something holds them apart.
         let mut collapses =
-            frame.below <= 0.0 && frame.height.is_none() && !self.flow.after_clearance;
+            empty || (frame.below <= 0.0 && frame.height.is_none() && !self.flow.after_clearance);
         let held = self.flow.cursor + self.flow.pending.total() - content_top;
         let inner = if collapses {
             (self.flow.cursor - content_top).max(0.0)
@@ -1302,12 +1473,20 @@ impl Layout<'_> {
             self.flow.pending = Margins::default();
             self.flow.after_clearance = false;
         }
-        let height = frame.above + used.max(0.0) + frame.below;
+        let mut height = frame.above + used.max(0.0) + frame.below;
         if let Some(block) = self.boxes.get_mut(frame.box_index) {
+            if let Some(mut marker) = marker {
+                height = height.max(marker.height);
+                marker.y = top;
+                block.lines.push(marker);
+            }
             block.y = top;
             block.height = height;
         }
-        self.flow.cursor = top + height;
+        self.flow.cursor = top + height + frame.pushed;
+        if let Some(baseline) = &mut self.flow.baseline {
+            *baseline += frame.pushed;
+        }
         self.flow.pending.add(frame.margin_bottom);
     }
 
@@ -1891,6 +2070,33 @@ mod tests {
                 ("i5", [60.0, 30.0, 100.0, 10.0]),
             ],
         );
+    }
+
+    #[test]
+    fn an_empty_line_needs_no_room_but_goes_below_floats_that_reach_past_each_other() {
+        let page = |floats: &str| {
+            format!(
+                "<div style='width: 150px; line-height: 12px; font-size: 1px'>{floats}\
+                 <div id=b style='margin-left: 50px'><br></div></div>"
+            )
+        };
+        let left = |width: u32| {
+            format!(
+                "<div class=r style='width: 60px; height: 4px'></div>\
+                 <div class=l style='clear: right; width: {width}px; height: 14px'></div>"
+            )
+        };
+        let wide = "<div class=l style='width: 160px; height: 14px'></div>";
+        assert_rects(&page(wide), &[("b", [50.0, 0.0, 100.0, 12.0])]);
+        // They only touch.
+        assert_rects(&page(&left(90)), &[("b", [50.0, 0.0, 100.0, 12.0])]);
+        assert_rects(&page(&left(91)), &[("b", [50.0, 0.0, 100.0, 16.0])]);
+        // Beside one that covers everything, those further down count too.
+        let below = format!(
+            "{wide}<div class=l style='clear: left; width: 10px; height: 40px'></div>\
+             <div class=r style='clear: left; width: 60px; height: 4px'></div>"
+        );
+        assert_rects(&page(&below), &[("b", [50.0, 0.0, 100.0, 26.0])]);
     }
 
     #[test]
