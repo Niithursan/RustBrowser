@@ -19,7 +19,7 @@ pub trait Memory {
     type Picture: PictureMemory;
     /// Maps the picture memory of a new size, `length` bytes, for writing.
     fn picture(&mut self, handle: u64, length: usize) -> Option<Self::Picture>;
-    /// Reads the three fonts, one after the other, from read-only memory.
+    /// Reads the twelve fonts, one after the other, from read-only memory.
     fn fonts(&mut self, handle: u64, lengths: [u32; FONT_FILES.len()]) -> Option<Fonts>;
 }
 

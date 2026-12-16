@@ -3,7 +3,9 @@
    properties the engine supports so far. Rules for properties that come
    later (tables and list markers) are added with them, and so are the
    fieldset's border and padding, which need its legend drawn into the border.
-   `display: list-item` reads as `block` until lists come. */
+   `display: list-item` reads as `block` until lists come. `abbr` has no dotted
+   underline while only solid ones are drawn, and `sub` and `sup` keep the line
+   height around them, as in Chromium, where the standard sets `normal`. */
 
 /* Hidden elements */
 area, base, basefont, datalist, head, link, meta, noembed,

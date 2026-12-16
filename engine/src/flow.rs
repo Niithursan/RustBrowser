@@ -802,6 +802,21 @@ impl Builder {
         cutter.end_chunk(false);
         paragraph.tokens = cutter.tokens;
         paragraph.chunks = cutter.chunks;
+        // Empty elements at the very end make no line of their own.
+        let shows = |token: &Token| match token {
+            Token::Open(at) | Token::Close(at) => paragraph.inlines.get(*at).is_none_or(|inline| {
+                let style = style_of(inline.source);
+                has_edge(style, LEFT) || has_edge(style, RIGHT)
+            }),
+            _ => true,
+        };
+        if let [.., before, last] = &mut paragraph.chunks[..]
+            && let Some(tokens) = paragraph.tokens.get(last.tokens.clone())
+            && !tokens.iter().any(shows)
+        {
+            before.tokens.end = last.tokens.end;
+            paragraph.chunks.pop();
+        }
         paragraph
     }
 }

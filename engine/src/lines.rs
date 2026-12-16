@@ -15,6 +15,7 @@ use crate::style::{
     TextAlign, VerticalAlign,
 };
 use crate::text::Glyph;
+use std::collections::HashMap;
 use std::ops::Range;
 
 /// Lengths are in CSS pixels.
@@ -569,9 +570,12 @@ impl Maker<'_> {
             open.push(placed.len());
             placed.extend(self.inline_box(inline, x, false));
         }
-        let hyphen = self.hyphen(tokens, span);
-        let mut hyphenated = None;
-        for (token, &shown) in tokens.iter().zip(shown) {
+        // Tab stops are counted from where the line would start without its
+        // alignment.
+        let moved = x - span.indent;
+        let mut hyphen = self.hyphen(tokens, span);
+        let last = tokens.iter().rposition(|t| !matches!(t, Token::Close(_)));
+        for (at, (token, &shown)) in tokens.iter().zip(shown).enumerate() {
             match token {
                 Token::Open(inline) => {
                     let starts = self.setup.paragraph.inlines.get(*inline);
@@ -617,12 +621,19 @@ impl Maker<'_> {
                     }) = placed.last_mut()
                     {
                         self.add_letters(piece, text, shown, widen);
+                        if let Some(hyphen) = hyphen.take_if(|_| last == Some(at)) {
+                            piece.glyphs.push(Glyph {
+                                id: hyphen.glyph,
+                                x: piece.width,
+                                y: 0.0,
+                            });
+                            piece.width += hyphen.advance;
+                        }
                         x = piece.x + piece.width;
-                        hyphenated = Some(placed.len() - 1);
                     }
                 }
                 Token::Tab { run, at } => {
-                    let width = self.setup.tab(*run, x);
+                    let width = self.setup.tab(*run, x - moved);
                     if let Some(mut tab) = self.text_piece(*run, x) {
                         if let Piece::Text(piece) = &mut tab.piece {
                             let from = self.setup.paragraph.source_of(*at);
@@ -651,20 +662,6 @@ impl Maker<'_> {
                     }
                 }
             }
-        }
-        if let Some(hyphen) = hyphen
-            && let Some(Placed {
-                piece: Piece::Text(piece),
-                ..
-            }) = hyphenated.and_then(|at| placed.get_mut(at))
-        {
-            piece.glyphs.push(Glyph {
-                id: hyphen.glyph,
-                x: piece.width,
-                y: 0.0,
-            });
-            piece.width += hyphen.advance;
-            x += hyphen.advance;
         }
         // Boxes that go on on the next line end with this one.
         for at in open {
@@ -798,18 +795,16 @@ impl Maker<'_> {
             below: self.root.below,
             align: AlignKeyword::Baseline,
         }];
-        // By inline box; those around come first.
-        let mut places: Vec<(usize, Place)> = Vec::new();
-        let place_of = |places: &[(usize, Place)], inline: Option<usize>| {
+        // By inline box.
+        let mut places: HashMap<usize, Place> = HashMap::new();
+        let place_of = |places: &HashMap<usize, Place>, inline: Option<usize>| {
             inline
-                .and_then(|at| places.iter().rev().find(|(index, _)| *index == at))
-                .map_or(
-                    Place {
-                        group: 0,
-                        shift: 0.0,
-                    },
-                    |(_, place)| *place,
-                )
+                .and_then(|at| places.get(&at))
+                .copied()
+                .unwrap_or(Place {
+                    group: 0,
+                    shift: 0.0,
+                })
         };
         // Where each piece's baseline is.
         let mut at = Vec::with_capacity(placed.len());
@@ -1004,6 +999,8 @@ impl Maker<'_> {
                 stroke(-metrics.ascent * scale / 3.0 - exact / 2.0, true);
             }
         }
+        // An outer element's lines go under those of the elements inside it.
+        strokes.reverse();
         strokes
     }
 
@@ -1342,6 +1339,59 @@ mod tests {
             _ => None,
         });
         assert_eq!(over.collect::<Vec<_>>(), [false, false, true]);
+    }
+
+    #[test]
+    fn the_innermost_elements_line_is_drawn_last() {
+        let page = page("<p><u style='color: red'><u style='color: blue'>a</u></u>");
+        let tree = painted(&page);
+        let blue = tree.iter().find_map(|p| match p.part {
+            Part::Text(t) => Some(t.strokes.iter().map(|s| s.color.b).collect::<Vec<_>>()),
+            _ => None,
+        });
+        assert_eq!(blue.unwrap(), [0, 255]);
+    }
+
+    #[test]
+    fn tabs_keep_their_width_on_aligned_lines() {
+        // Six pixels, a tab to 48 and six more: 54 of 100.
+        let with = |align: &str| {
+            let page = page(&format!(
+                "<p style='white-space: pre; width: 100px; text-align: {align}'>a\tb"
+            ));
+            pieces(&page).iter().map(|p| p.1).collect::<Vec<_>>()
+        };
+        assert_eq!(with("right"), [46.0, 52.0, 94.0]);
+        assert_eq!(with("center"), [23.0, 29.0, 71.0]);
+    }
+
+    #[test]
+    fn a_hyphen_is_inside_the_element_it_ends() {
+        let page = page("<p>aaaa<b style='font-weight: 400'>aa&shy;</b>bbbbbb");
+        let text = pieces(&page)[1];
+        assert_eq!((text.1, text.3), (24.0, 18.0));
+        assert_eq!(boxes(&page, "b")[0][2], 18.0);
+    }
+
+    #[test]
+    fn empty_elements_at_the_end_make_no_line() {
+        let height = |contents: &str| boxes(&page(contents), "p")[0][3];
+        assert_eq!(height("<p>a<br><span></span>"), 11.0);
+        assert_eq!(height("<p>a<br> <span> </span> "), 11.0);
+        assert_eq!(height("<p style='white-space: pre'>a\n<i></i>"), 11.0);
+        // The line is full, and its space hangs over the end.
+        assert_eq!(height("<p>aaaaaaaaaa <span></span>"), 11.0);
+        // One with an edge does make a line.
+        let edge = "<p>a<br><span style='padding-left: 1px'></span>";
+        assert_eq!(height(edge), 22.0);
+    }
+
+    #[test]
+    fn many_elements_on_one_line_lay_out_in_reasonable_time() {
+        let start = std::time::Instant::now();
+        let page = page(&format!("<p><i>{}x</i>", "<b></b>".repeat(60_000)));
+        assert_eq!(pieces(&page).len(), 1);
+        assert!(start.elapsed().as_secs() < 10, "{:?}", start.elapsed());
     }
 
     #[test]
