@@ -425,6 +425,19 @@ impl PageAreaWindow {
         self.repaint();
     }
 
+    /// Frees the picture while the area is hidden. The page's background stays,
+    /// to show until the next picture.
+    pub fn give_up_picture(&self) {
+        let mut frame = self.shared.frame.borrow_mut();
+        frame.pixels = Vec::new();
+        frame.width = 0;
+        frame.height = 0;
+    }
+
+    pub fn has_picture(&self) -> bool {
+        !self.shared.frame.borrow().pixels.is_empty()
+    }
+
     /// Dims the picture halfway towards the theme's surface while its page is
     /// not answering, or shows it as it is again.
     pub fn set_dimmed(&self, dimmed: bool) {
@@ -725,11 +738,20 @@ unsafe extern "system" fn procedure(
             }
             WM_MOUSEWHEEL => {
                 let (keys, turned) = halves(wparam.0 as isize);
-                // With Ctrl the wheel zooms, which own-engine tabs cannot yet.
+                // With Ctrl the wheel zooms: the browser's Ctrl and plus or minus.
                 const CONTROL: i16 = 0x0008;
+                const PLUS: u32 = 0xBB;
+                const MINUS: u32 = 0xBD;
                 if let Some(shared) = shared
-                    && keys & CONTROL == 0
+                    && keys & CONTROL != 0
                 {
+                    let control = Modifiers {
+                        control: true,
+                        ..Modifiers::default()
+                    };
+                    let key = if turned > 0 { PLUS } else { MINUS };
+                    (shared.listener.shortcut)(key, control, false);
+                } else if let Some(shared) = shared {
                     let mut lines = 3u32;
                     let _ = SystemParametersInfoW(
                         SPI_GETWHEELSCROLLLINES,

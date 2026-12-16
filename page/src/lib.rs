@@ -321,6 +321,8 @@ impl<W: Write, M: Memory> Loop<'_, W, M> {
             } else {
                 Input::PointerReleased { x, y }
             })?,
+            // Nothing is drawn without an area; the next size brings one.
+            ToPage::Hidden => self.area = None,
             ToPage::Close => return Ok(false),
         }
         Ok(true)
@@ -756,6 +758,42 @@ mod tests {
                 ToBrowser::Scrolled { y: 900.0 },
                 picture(),
                 ToBrowser::MotionHandled,
+            ]
+        );
+    }
+
+    #[test]
+    fn a_hidden_page_draws_nothing_until_it_gets_memory_again() {
+        let picture = |size| ToBrowser::Picture {
+            size,
+            complete: true,
+            background: [0x10, 0x20, 0x30],
+        };
+        let mut memory = memory_with(&[(7, 40 * 100 * 4), (8, 40 * 100 * 4)]);
+        let (exit, sent) = run(
+            &mut memory,
+            &[
+                fonts_message(),
+                size(1, 40, 100, 7),
+                tall(),
+                ToPage::Hidden,
+                // Sent before it was hidden; there is no memory to draw into.
+                ToPage::BufferBack { size: 1 },
+                ToPage::Wheel { y: 120.0 },
+                ToPage::Ping { number: 1 },
+                size(2, 40, 100, 8),
+            ],
+        );
+        assert_eq!(exit, Exit::Closed);
+        assert_eq!(
+            sent[1..],
+            [
+                opened(1),
+                picture(1),
+                ToBrowser::Scrolled { y: 120.0 },
+                ToBrowser::MotionHandled,
+                ToBrowser::StillHere { number: 1 },
+                picture(2),
             ]
         );
     }

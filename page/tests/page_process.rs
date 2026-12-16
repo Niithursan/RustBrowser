@@ -8,7 +8,7 @@
 
 use own_engine::{Fonts, Input, Page, Picture, Resources, StyleSheetFile, Viewport};
 use page_bridge::{
-    host::{Change, HANG, PageProcess, SharedFonts, Status, Stop},
+    host::{Change, HANG, PageProcess, SharedFonts, Status, Stop, TICK},
     message::{Content, Key, Modifiers, StyleSheet},
     windows::{Launcher, Lockdown},
 };
@@ -248,6 +248,43 @@ fn wheel_and_keys_scroll_the_page_and_a_new_size_keeps_the_position() {
     process.resize(700, 300, 1.0).unwrap();
     signal.until(&mut process, |p, _| picture_of(p, (700, 300)));
     let wanted = engine_picture_at(&page, (700, 300), 1.0, 340.0);
+    assert!(process.picture().unwrap().pixels == wanted);
+    assert_eq!(process.status(), &Status::Running);
+}
+
+#[test]
+fn a_hidden_page_gives_up_its_picture_memory_and_comes_back_as_it_was() {
+    /// One picture of the area, in bytes.
+    const PICTURE: u64 = 2000 * 1500 * 4;
+    let launcher = launcher();
+    let fonts = shared_fonts();
+    let signal = Arc::new(Signal::default());
+    let mut process = PageProcess::start(&launcher, &fonts, signal.wake()).unwrap();
+    let page = content("boxes");
+    process.load(page.clone(), 100.0);
+    process.resize(2000, 1500, 2.0).unwrap();
+    signal.until(&mut process, |p, _| picture_of(p, (2000, 1500)));
+    let wanted = engine_picture_at(&page, (2000, 1500), 2.0, 100.0);
+    assert!(process.picture().unwrap().pixels == wanted);
+    let shown = process.memory_for_tests().unwrap();
+
+    process.hide();
+    assert!(process.picture().is_none());
+    // Both the shared memory and the page process's own picture go.
+    signal.until(&mut process, |p, _| {
+        p.memory_for_tests().unwrap() + 2 * PICTURE <= shown
+    });
+    // It still runs and answers.
+    let until = Instant::now() + 3 * TICK;
+    signal.until(&mut process, |_, _| Instant::now() >= until);
+    assert_eq!(process.status(), &Status::Running);
+    assert!(process.picture().is_none());
+
+    // Hidden again before its picture came, then shown.
+    process.resize(2000, 1500, 2.0).unwrap();
+    process.hide();
+    process.resize(2000, 1500, 2.0).unwrap();
+    signal.until(&mut process, |p, _| picture_of(p, (2000, 1500)));
     assert!(process.picture().unwrap().pixels == wanted);
     assert_eq!(process.status(), &Status::Running);
 }

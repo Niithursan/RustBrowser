@@ -8155,6 +8155,360 @@ fn native_own_engine_links_and_history() {
     let _ = std::fs::remove_dir_all(root);
 }
 
+/// The child window of the browser window that has the point (`x`, `y`) of the
+/// page area on screen, the toolbar's clip included: what a click there reaches.
+fn window_at(own: &crate::own_tab::OwnTab, x: i32, y: i32) -> windows::Win32::Foundation::HWND {
+    use windows::Win32::{
+        Foundation::POINT,
+        Graphics::Gdi::{ClientToScreen, CreateRectRgn, DeleteObject, GetWindowRgn, PtInRegion},
+        UI::WindowsAndMessaging::{
+            GW_CHILD, GW_HWNDNEXT, GetWindow, GetWindowRect, IsWindowVisible,
+        },
+    };
+    let area = own.area().hwnd();
+    // SAFETY: reads this fixture's own windows, topmost first; the copied
+    // region is made and deleted here.
+    unsafe {
+        let mut at = POINT { x, y };
+        let _ = ClientToScreen(area, &mut at);
+        let parent = GetParent(area).unwrap_or_default();
+        let mut next = GetWindow(parent, GW_CHILD);
+        while let Ok(child) = next {
+            let mut r = RECT::default();
+            let _ = GetWindowRect(child, &mut r);
+            if IsWindowVisible(child).as_bool()
+                && (r.left..r.right).contains(&at.x)
+                && (r.top..r.bottom).contains(&at.y)
+            {
+                let region = CreateRectRgn(0, 0, 0, 0);
+                let clipped = GetWindowRgn(child, region).0 != 0;
+                let inside = PtInRegion(region, at.x - r.left, at.y - r.top).as_bool();
+                let _ = DeleteObject(region.into());
+                if !clipped || inside {
+                    return child;
+                }
+            }
+            next = GetWindow(child, GW_HWNDNEXT);
+        }
+    }
+    Default::default()
+}
+
+/// Seam 3 of an own-engine tab's life among other tabs: zoom commands are
+/// refused with a notice; a hidden tab keeps its page process, awake, but no
+/// picture, and comes back as it was without ever showing an empty page in
+/// place of the website before it; a dropdown opens over its live page; it
+/// fills the window while that is full screen, and a fullscreen website gives
+/// way to it.
+fn own_engine_life_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
+    const NO_ZOOM: &str = "Zoom is not available for own engine test pages yet";
+    const AREA: (f64, f64, f64, f64) = (300.0, 90.0, 200.0, 300.0);
+    let url = p.url.clone();
+    let (phase, at) = (p.phase, p.at);
+    // The page's rows once scrolled, then its page process's number after them.
+    let marks = p.marks.clone();
+    let rows_before = &marks[..marks.len().saturating_sub(1)];
+    /// The own-engine tab and its engine, selected or not.
+    fn the_own_tab(s: &Session) -> Result<(TabId, &crate::own_tab::OwnTab), String> {
+        s.tabs
+            .items
+            .iter()
+            .find_map(|t| t.content.engine.own().map(|own| (t.id, own)))
+            .ok_or_else(|| "No own-engine tab".to_string())
+    }
+    fn gave_up(own: &crate::own_tab::OwnTab) -> bool {
+        own.with_picture(|picture| picture.is_none()) && own.area().shown_size() == (0, 0)
+    }
+    match p.phase {
+        0 => {
+            p.command(el, 0, Command::SetOwnEngine(true))?;
+            let s = p.s()?;
+            s.open_test_page("boxes").map_err(|e| e.to_string())?;
+            s.activate().map_err(|e| e.to_string())?;
+            p.next();
+        }
+        1 => {
+            let s = p.s()?;
+            if let Some((own, scroll, rows)) = own_page_rows(s) {
+                if scroll == 0.0 {
+                    let down = (-120i16 as u16 as usize) << 16;
+                    if marks.is_empty() {
+                        // SAFETY: sends a message to this thread's own window.
+                        unsafe {
+                            SendMessageW(
+                                own.area().hwnd(),
+                                WM_MOUSEWHEEL,
+                                Some(WPARAM(down)),
+                                Some(LPARAM(0)),
+                            );
+                        }
+                        p.marks = rows;
+                    }
+                } else if rows != marks {
+                    p.marks = rows;
+                    p.next();
+                }
+            }
+        }
+        2 => {
+            for command in [Command::ZoomIn, Command::ZoomOut, Command::ResetZoom] {
+                let name = format!("{command:?}");
+                p.s()?.notice.clear();
+                p.command(el, 0, command)?;
+                let notice = &p.s()?.notice;
+                if notice != NO_ZOOM {
+                    return Err(format!("{name} in an own-engine tab said {notice:?}"));
+                }
+            }
+            let s = p.s()?;
+            s.notice.clear();
+            let (_, own) = the_own_tab(s)?;
+            // Ctrl with the wheel zooms in other tabs.
+            // SAFETY: sends a message to this thread's own window.
+            unsafe {
+                SendMessageW(
+                    own.area().hwnd(),
+                    WM_MOUSEWHEEL,
+                    Some(WPARAM((120 << 16) | 0x0008)),
+                    Some(LPARAM(0)),
+                );
+            }
+            p.next();
+        }
+        3 => {
+            let s = p.s()?;
+            if s.notice == NO_ZOOM {
+                if own_page_rows(s).is_none_or(|(.., rows)| rows != marks) {
+                    return Err("A refused zoom changed the page".into());
+                }
+                let (_, own) = the_own_tab(p.s()?)?;
+                let number = own.process_number().ok_or("No page process")?;
+                p.marks.push(number as usize);
+                p.command(el, 0, Command::SetSuspendDelay(60))?;
+                p.command(el, 0, Command::NewTab)?;
+                p.command(el, 0, Command::Navigate(url))?;
+                p.next();
+            }
+        }
+        4 => {
+            let number = marks.last().copied();
+            let s = p.s()?;
+            let (id, own) = the_own_tab(s)?;
+            if loaded(&s.windows[0]) && gave_up(own) {
+                // Two minutes later, past the time a hidden website sleeps after.
+                if let Some(earlier) = s.started.checked_sub(Duration::from_secs(120)) {
+                    s.started = earlier;
+                }
+                s.background_window();
+                let (_, own) = the_own_tab(s)?;
+                let awake = s.tabs.items.iter().find(|t| t.id == id);
+                let awake = awake.map(|t| t.content.lifecycle.phase);
+                if own.area().is_visible()
+                    || own.process_number().map(|n| n as usize) != number
+                    || own.status() != Some(page_bridge::host::Status::Running)
+                    || awake != Some(Phase::Awake)
+                {
+                    return Err(format!(
+                        "A hidden own-engine tab: {:?}, {awake:?}",
+                        own.status()
+                    ));
+                }
+                p.command(el, 0, Command::SelectTab(id))?;
+                p.next();
+            }
+        }
+        // The website stays in front until there is a picture to show.
+        5 => {
+            let number = marks.last().copied().ok_or("No page process")?;
+            let s = p.s()?;
+            let (_, own) = the_own_tab(s)?;
+            let covered = s.windows[0].outgoing.is_some();
+            // A page that takes longer than the handover lasts may come late.
+            let early = at.elapsed() < Duration::from_millis(400);
+            if gave_up(own) && !covered && early {
+                return Err("The tab was shown without its picture".into());
+            }
+            if let Some((own, _, rows)) = own_page_rows(s)
+                && !covered
+            {
+                if rows != rows_before {
+                    return Err("The page did not come back as it was".into());
+                }
+                if own.process_number().map(|n| n as usize) != Some(number) {
+                    return Err("Another page process shows the page".into());
+                }
+                let (x, y, width, height) = AREA;
+                p.command(el, 0, Command::SetMenuOpen(true))?;
+                p.command(
+                    el,
+                    0,
+                    Command::SetMenuArea {
+                        x,
+                        y,
+                        width,
+                        height,
+                        radius: 8.0,
+                    },
+                )?;
+                p.next();
+            }
+        }
+        // The dropdown is in front of the page, which stays live around it.
+        6 => {
+            let s = p.s()?;
+            let chrome = s.chrome_height;
+            let scale = s.window.scale_factor();
+            let rows = own_page_rows(s).map(|(.., rows)| rows);
+            let (_, own) = the_own_tab(s)?;
+            let area = own.area().hwnd();
+            let menu = (
+                ((AREA.0 + AREA.2 / 2.0) * scale) as i32,
+                ((AREA.1 + AREA.3 - 20.0 - chrome) * scale) as i32,
+            );
+            let (over, beside) = (window_at(own, menu.0, menu.1), window_at(own, 8, 300));
+            if over == area || over.is_invalid() || beside != area {
+                return Err(format!(
+                    "Dropdown over the page: {over:?} at the menu, {beside:?} beside it, page {area:?}"
+                ));
+            }
+            if rows.as_deref() != Some(rows_before) {
+                return Err("The page changed under the dropdown".into());
+            }
+            p.command(el, 0, Command::SetMenuOpen(false))?;
+            let s = p.s()?;
+            let (id, own) = the_own_tab(s)?;
+            if window_at(own, menu.0, menu.1) != own.area().hwnd() {
+                return Err("The closed dropdown still covers the page".into());
+            }
+            p.app
+                .proxy
+                .send_event(Event::Fullscreen(id, true))
+                .map_err(|_| "proxy")?;
+            p.next();
+        }
+        7 | 10 => {
+            // Full screen: first the own-engine tab, then the website.
+            let s = p.s()?;
+            let size = s.window.inner_size();
+            let filled = |size: winit::dpi::PhysicalSize<u32>, own: &crate::own_tab::OwnTab| {
+                own.area().shown_size() == (size.width, size.height)
+            };
+            if phase == 7 {
+                let (id, own) = the_own_tab(s)?;
+                if s.window.fullscreen().is_some()
+                    && own_page_rows(s).is_some()
+                    && filled(size, own)
+                {
+                    p.app
+                        .proxy
+                        .send_event(Event::Fullscreen(id, false))
+                        .map_err(|_| "proxy")?;
+                    p.next();
+                }
+            } else if s.window.fullscreen().is_some() {
+                let (id, _) = the_own_tab(s)?;
+                p.command(el, 0, Command::SelectTab(id))?;
+                p.next();
+            }
+        }
+        8 | 11 => {
+            let first = phase == 8;
+            let s = p.s()?;
+            let chrome = (s.chrome_height * s.window.scale_factor()).round();
+            let height = f64::from(s.window.inner_size().height) - chrome;
+            if let Some((own, ..)) = own_page_rows(s)
+                && s.window.fullscreen().is_none()
+                && s.windows[0].fullscreen.is_none()
+                && (f64::from(own.area().shown_size().1) - height).abs() <= 2.0
+            {
+                if first {
+                    let web = s.tabs.items.iter().find(|t| t.url.starts_with("http"));
+                    let web = web.ok_or("No website tab")?.id;
+                    p.marks = vec![web as usize];
+                    p.command(el, 0, Command::SelectTab(web))?;
+                    p.next();
+                } else {
+                    // Another own-engine tab, then the website again.
+                    s.open_test_page("start").map_err(|e| e.to_string())?;
+                    s.activate().map_err(|e| e.to_string())?;
+                    p.next();
+                }
+            }
+        }
+        12 => {
+            let web = marks[0] as TabId;
+            let s = p.s()?;
+            if start_page_shown(s).is_some() {
+                p.command(el, 0, Command::SelectTab(web))?;
+                p.next();
+            }
+        }
+        // Switched on before its picture came, a tab leaves the website in front
+        // of the next one too.
+        13 => {
+            let web = marks[0] as TabId;
+            let s = p.s()?;
+            let owns = s.tabs.items.iter();
+            let owns: Vec<(TabId, bool)> = owns
+                .filter_map(|t| Some((t.id, gave_up(t.content.engine.own()?))))
+                .collect();
+            if s.windows[0].outgoing.is_none() && owns.iter().all(|(_, gave_up)| *gave_up) {
+                for (id, _) in owns {
+                    p.command(el, 0, Command::SelectTab(id))?;
+                    let kept = p.s()?.windows[0].outgoing.map(|(_, id)| id);
+                    if kept != Some(web) {
+                        return Err(format!("Tab {id} is covered by {kept:?}, not {web}"));
+                    }
+                }
+                p.next();
+            }
+        }
+        14 => {
+            let s = p.s()?;
+            if start_page_shown(s).is_some() && s.windows[0].outgoing.is_none() {
+                p.log
+                    .push("own engine: zoom, hiding, dropdown and full screen".into());
+                p.done = true;
+                el.exit();
+            }
+        }
+        9 => {
+            let web = marks[0] as TabId;
+            let s = p.s()?;
+            if s.windows[0].outgoing.is_none() {
+                p.app
+                    .proxy
+                    .send_event(Event::Fullscreen(web, true))
+                    .map_err(|_| "proxy")?;
+                p.next();
+            }
+        }
+        _ => {}
+    }
+    if p.phase > 0 && p.at.elapsed() > Duration::from_secs(20) {
+        let s = p.s()?;
+        let (_, own) = the_own_tab(s)?;
+        return Err(format!(
+            "Phase {phase} did not finish: {:?}, {:?}, {:?}, {}",
+            own.area().shown_size(),
+            own.scroll(),
+            own.status(),
+            s.notice
+        ));
+    }
+    Ok(())
+}
+
+/// Seam 3 of an own-engine tab's life among other tabs. Needs the page program
+/// built (`cargo build -p rust-browser-page`); CI machines run it with
+/// `PAGE_LOCKDOWN=appcontainer`.
+#[test]
+#[ignore = "Requires Windows/WebView2 and the page program"]
+fn native_own_engine_zoom_hiding_dropdown_and_fullscreen() {
+    let (root, _) = run("own-engine-life", own_engine_life_steps, |_, _| {});
+    let _ = std::fs::remove_dir_all(root);
+}
+
 /// Seam 3 of the stopped page. Needs the page program built
 /// (`cargo build -p rust-browser-page`); CI machines run it with
 /// `PAGE_LOCKDOWN=appcontainer`.

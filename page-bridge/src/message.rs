@@ -55,6 +55,7 @@ pub enum Kind {
     Wheel = 10,
     Focus = 11,
     PointerButton = 12,
+    Hidden = 13,
     Started = 101,
     Picture = 102,
     Title = 103,
@@ -67,7 +68,7 @@ pub enum Kind {
 }
 
 impl Kind {
-    const ALL: [Kind; 21] = [
+    const ALL: [Kind; 22] = [
         Kind::Fonts,
         Kind::Content,
         Kind::Size,
@@ -80,6 +81,7 @@ impl Kind {
         Kind::Wheel,
         Kind::Focus,
         Kind::PointerButton,
+        Kind::Hidden,
         Kind::Started,
         Kind::Picture,
         Kind::Title,
@@ -114,6 +116,7 @@ impl Kind {
             Kind::Wheel => 4,
             Kind::Focus => 1,
             Kind::PointerButton => 9,
+            Kind::Hidden => 0,
             Kind::Started => 4,
             Kind::Picture => 8,
             Kind::Title => 4 + MAX_TITLE,
@@ -317,6 +320,10 @@ pub enum ToPage {
         y: f32,
         pressed: bool,
     },
+    /// The page area is hidden: the page process gives up the latest size's
+    /// memory and its own picture, and draws nothing until the next
+    /// [`ToPage::Size`], which is sent when the page is shown again.
+    Hidden,
     Close,
 }
 
@@ -459,6 +466,7 @@ impl Writer {
                 out.push(u8::from(*pressed));
                 Kind::PointerButton
             }
+            ToPage::Hidden => Kind::Hidden,
             ToPage::Close => Kind::Close,
         };
         self.frame(kind, out)
@@ -800,6 +808,7 @@ fn read_to_page(kind: Kind, contents: &[u8]) -> Result<ToPage, Refused> {
             y: fields.length()?,
             pressed: fields.flag()?,
         },
+        Kind::Hidden => ToPage::Hidden,
         Kind::Close => ToPage::Close,
         _ => return Err(Refused::WrongDirection),
     };
@@ -910,6 +919,7 @@ mod tests {
             ToPage::Focus { gained: false },
             button(true),
             button(false),
+            ToPage::Hidden,
             ToPage::Close,
         ]
     }

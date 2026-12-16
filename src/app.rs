@@ -204,6 +204,8 @@ const RETIRE_DELAY: Duration = Duration::from_secs(1);
 /// a hidden view disappears at once: hiding the old page straight away left the
 /// window showing between the two for a frame (a flicker on every switch).
 const HANDOVER: Duration = Duration::from_millis(50);
+/// The longest it stays when the new page is an own-engine tab with no picture yet.
+const HANDOVER_LONGEST: Duration = Duration::from_millis(500);
 /// Hidden views kept for their delay. Closing every possible tab within the delay
 /// (holding Ctrl+W, for example) fits; only opening and closing more than this many
 /// tabs within one delay destroys the oldest hidden view early. A cap of 16 did that
@@ -567,7 +569,7 @@ struct WindowState {
     /// The tab whose page view is shown (`None` while a panel covers the page).
     shown_page: Option<TabId>,
     /// The page shown before the last tab switch, kept visible above the new one
-    /// until this time (see `HANDOVER`).
+    /// at least until this time (see `HANDOVER` and `HANDOVER_LONGEST`).
     outgoing: Option<(Instant, TabId)>,
     toolbar_restarts: Vec<Instant>,
     /// Recent rebuilds of the tab column and of the library column, bounded like
@@ -1668,6 +1670,16 @@ impl Session {
 }
 
 impl WindowState {
+    /// Whether the page shown is an own-engine tab's that has no picture yet.
+    fn awaits_picture(&self) -> bool {
+        self.tabs
+            .items
+            .iter()
+            .find(|tab| self.shown_page == Some(tab.id))
+            .and_then(|tab| tab.content.engine.own())
+            .is_some_and(crate::own_tab::OwnTab::awaits_picture)
+    }
+
     /// Show `text` as information (a completed action, progress), not as a problem.
     fn inform(&mut self, text: String) {
         self.info_notice.clone_from(&text);
@@ -3139,6 +3151,13 @@ impl Session {
                 next = Some(next.map_or(until, |n| n.min(until)));
                 continue;
             }
+            // An own-engine tab gave its picture up while it was hidden: the old
+            // page covers it until the new one is there.
+            let longest = until + (HANDOVER_LONGEST - HANDOVER);
+            if longest > now && window.awaits_picture() {
+                next = Some(next.map_or(longest, |n| n.min(longest)));
+                continue;
+            }
             window.outgoing = None;
             if window.shown_page != Some(id)
                 && let Some(tab) = window.tabs.items.iter().find(|t| t.id == id)
@@ -3257,8 +3276,14 @@ impl Session {
             .get(active)
             .filter(|_| panel.is_none())
             .map(|tab| tab.id);
-        // An earlier handover ends now; the page it kept may be the one coming back.
-        if let Some((_, id)) = window.outgoing.take()
+        // An earlier handover ends now, unless the page shown since has no
+        // picture yet: then the page kept in front of it stays in front. The page
+        // it kept may also be the one coming back.
+        let earlier = window.outgoing.take();
+        let cover = earlier
+            .filter(|&(_, id)| incoming.is_some_and(|new| new != id) && window.awaits_picture());
+        if let Some((_, id)) = earlier
+            && cover.is_none()
             && Some(id) != incoming
             && let Some(tab) = window.tabs.items.iter().find(|t| t.id == id)
         {
@@ -3266,8 +3291,9 @@ impl Session {
         }
         // From one shown page to another, the old one stays on top while the new
         // one draws behind it.
-        let handover = window
-            .shown_page
+        let handover = cover
+            .map(|(_, id)| id)
+            .or(window.shown_page)
             .filter(|&id| incoming.is_some() && Some(id) != incoming)
             .and_then(|id| window.tabs.items.iter().position(|t| t.id == id));
         if let (Some(old), Some(new)) = (handover, incoming.map(|_| active))
@@ -3277,7 +3303,11 @@ impl Session {
             )
             .is_ok()
         {
-            window.outgoing = Some((Instant::now() + HANDOVER, window.tabs.items[old].id));
+            // The same page shown again, as when a menu opens, gets no more time.
+            let until = cover
+                .filter(|_| window.shown_page == incoming)
+                .map_or_else(|| Instant::now() + HANDOVER, |(until, _)| until);
+            window.outgoing = Some((until, window.tabs.items[old].id));
         }
         let keep = window.outgoing.map(|(_, id)| id);
         window.shown_page = incoming;
@@ -3676,6 +3706,15 @@ impl Session {
                     return Err("Find, zoom and print apply to the visible website page. Return to the page first (F7).".into());
                 }
                 let tab = self.tabs.active().ok_or("No website tab is selected.")?;
+                let zoom = matches!(
+                    command,
+                    Command::ZoomIn | Command::ZoomOut | Command::ResetZoom
+                );
+                if zoom && tab.content.engine.own().is_some() {
+                    self.notice = crate::own_tab::NO_ZOOM.into();
+                    self.render();
+                    return Ok(());
+                }
                 let engine = tab.content.engine.system();
                 let url = page_url(&tab.content.engine).unwrap_or_default();
                 let Some(engine) = engine.filter(|_| navigation::allowed(&url)) else {
