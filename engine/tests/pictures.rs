@@ -6,7 +6,7 @@
 //! and list the changed pictures in the pull request: the owner's review approves
 //! them.
 
-use own_engine::{Drawn, Fonts, Page, Picture, Resources, StyleSheetFile, Viewport};
+use own_engine::{Drawn, Fonts, Input, Page, Picture, Resources, StyleSheetFile, Viewport};
 use std::path::{Path, PathBuf};
 
 const WIDTH: u32 = 1200;
@@ -224,9 +224,49 @@ fn article_page_at_scale_2() {
     check_sized("article", 2, ARTICLE_HEIGHT);
 }
 
+/// And the Magazine page, whose header is at the top of the page area.
+const MAGAZINE_HEIGHT: u32 = 1180;
+
 #[test]
-fn the_article_page_uses_only_what_the_engine_supports() {
-    assert_eq!(load("article").ignored(), [""; 0]);
+fn magazine_page_at_scale_1() {
+    check_sized("magazine", 1, MAGAZINE_HEIGHT);
+}
+
+#[test]
+fn magazine_page_at_scale_2() {
+    check_sized("magazine", 2, MAGAZINE_HEIGHT);
+}
+
+#[test]
+fn the_magazine_pages_header_stays_in_place_when_it_scrolls() {
+    let mut page = load("magazine");
+    let viewport = Viewport {
+        width: WIDTH,
+        height: HEIGHT,
+        scale: 1.0,
+    };
+    assert!(page.set_viewport(viewport));
+    let draw = |page: &mut Page| {
+        let mut picture = Picture::new(WIDTH, HEIGHT).unwrap();
+        assert_eq!(page.draw(&mut picture), Some(Drawn::Complete));
+        picture
+    };
+    let top = draw(&mut page);
+    page.input(Input::Wheel { y: 300.0 });
+    let scrolled = draw(&mut page);
+    // The header is 48 pixels tall; what is below it is 300 further down.
+    let row = (WIDTH * 4) as usize;
+    let rows =
+        |picture: &Picture, from: usize, to: usize| picture.pixels()[from * row..to * row].to_vec();
+    assert!(rows(&scrolled, 0, 48) == rows(&top, 0, 48));
+    assert!(rows(&scrolled, 48, 520) == rows(&top, 348, 820));
+}
+
+#[test]
+fn the_article_and_magazine_pages_use_only_what_the_engine_supports() {
+    for name in ["article", "magazine"] {
+        assert_eq!(load(name).ignored(), [""; 0], "{name}");
+    }
 }
 
 /// Pixels that are clearly red or clearly green, in the whole Rules page.

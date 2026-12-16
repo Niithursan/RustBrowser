@@ -10,9 +10,11 @@
 //! (`text-align`, `text-indent`, `letter-spacing`, `word-spacing`,
 //! `text-transform`, solid `text-decoration` lines, `white-space`,
 //! `vertical-align`), the box model (`width`, `height` and their minimums and
-//! maximums, margins, padding, borders, `box-sizing`), `background-color` (and
-//! `background` when it is only a colour) and, for `::before` and `::after`,
-//! `content` made of strings.
+//! maximums, margins, padding, borders, `box-sizing`), positioning (`position`
+//! except `sticky`, `top`, `right`, `bottom`, `left`, `z-index`, `float`,
+//! `clear`), `opacity`, `visibility`, `overflow` (`visible` and `hidden`),
+//! `background-color` (and `background` when it is only a colour) and, for
+//! `::before` and `::after`, `content` made of strings.
 
 use crate::css::color;
 use crate::css::parser::{Declaration, Value, siblings, to_text};
@@ -119,6 +121,42 @@ pub enum BoxSizing {
     BorderBox,
 }
 
+/// `sticky` is not supported.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Position {
+    Static,
+    Relative,
+    Absolute,
+    Fixed,
+}
+
+impl Position {
+    /// Takes no room where it stands in the page.
+    pub fn out_of_flow(self) -> bool {
+        matches!(self, Position::Absolute | Position::Fixed)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Float {
+    None,
+    Left,
+    Right,
+}
+
+/// Which floats a box goes below.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct Clear {
+    pub left: bool,
+    pub right: bool,
+}
+
+impl Clear {
+    pub fn any(self) -> bool {
+        self.left || self.right
+    }
+}
+
 /// An sRGB colour with alpha, 0 to 255 each.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Color {
@@ -197,8 +235,26 @@ pub enum Property {
     TextDecorationColor,
     WhiteSpace,
     VerticalAlign,
+    Position,
+    Top,
+    Right,
+    Bottom,
+    Left,
+    ZIndex,
+    Float,
+    Clear,
+    Opacity,
+    Visibility,
+    Overflow,
 }
 
+/// `top`, `right`, `bottom` and `left`, by side.
+pub const OFFSETS: [Property; 4] = [
+    Property::Top,
+    Property::Right,
+    Property::Bottom,
+    Property::Left,
+];
 pub const MARGINS: [Property; 4] = [
     Property::MarginTop,
     Property::MarginRight,
@@ -231,7 +287,7 @@ pub const BORDER_COLORS: [Property; 4] = [
 ];
 
 impl Property {
-    pub const COUNT: usize = 45;
+    pub const COUNT: usize = 56;
 
     pub fn index(self) -> usize {
         self as usize
@@ -252,6 +308,7 @@ impl Property {
                 | Property::WordSpacing
                 | Property::TextTransform
                 | Property::WhiteSpace
+                | Property::Visibility
         )
     }
 }
@@ -346,6 +403,7 @@ pub enum Declared {
     Color(color::Color),
     FontFamily(FontFamily),
     FontSize(FontSize),
+    /// A margin, or how far a positioned box is from an edge.
     Margin(LengthOrAuto),
     Content(Content),
     Size(SizeValue),
@@ -364,6 +422,19 @@ pub enum Declared {
     VerticalAlign(VerticalAlignValue),
     BorderStyle(BorderStyle),
     BoxSizing(BoxSizing),
+    Position(Position),
+    /// `None` is `auto`.
+    ZIndex(Option<i32>),
+    Float(Float),
+    Clear(Clear),
+    /// 0 to 1.
+    Opacity(f32),
+    Visibility {
+        visible: bool,
+    },
+    Overflow {
+        hidden: bool,
+    },
 }
 
 /// Why a declaration was dropped, for the developer list.
@@ -437,6 +508,17 @@ pub fn read(declaration: &Declaration) -> Result<Vec<(Property, Declared)>, Drop
         "text-decoration-color" => Property::TextDecorationColor,
         "white-space" => Property::WhiteSpace,
         "vertical-align" => Property::VerticalAlign,
+        "position" => Property::Position,
+        "top" => Property::Top,
+        "right" => Property::Right,
+        "bottom" => Property::Bottom,
+        "left" => Property::Left,
+        "z-index" => Property::ZIndex,
+        "float" => Property::Float,
+        "clear" => Property::Clear,
+        "opacity" => Property::Opacity,
+        "visibility" => Property::Visibility,
+        "overflow" => Property::Overflow,
         "font" | "text-decoration" | "margin" | "padding" | "border-width" | "border-style"
         | "border-color" | "border" | "border-top" | "border-right" | "border-bottom"
         | "border-left" | "background" => {
@@ -458,10 +540,13 @@ pub fn read(declaration: &Declaration) -> Result<Vec<(Property, Declared)>, Drop
         Property::MarginTop
         | Property::MarginRight
         | Property::MarginBottom
-        | Property::MarginLeft => match values.as_slice() {
-            [one] => length_or_auto(one.0).map(Declared::Margin),
-            _ => None,
-        },
+        | Property::MarginLeft
+        | Property::Top
+        | Property::Right
+        | Property::Bottom
+        | Property::Left => single(&values)
+            .and_then(length_or_auto)
+            .map(Declared::Margin),
         Property::Content => content(&values),
         Property::Width | Property::Height | Property::MinWidth | Property::MinHeight => {
             single(&values).and_then(|v| size(v, "auto"))
@@ -513,6 +598,13 @@ pub fn read(declaration: &Declaration) -> Result<Vec<(Property, Declared)>, Drop
             .map(|read| Declared::DecorationLines(read.lines)),
         Property::WhiteSpace => single(&values).and_then(white_space),
         Property::VerticalAlign => single(&values).and_then(vertical_align),
+        Property::Position => single(&values).and_then(position),
+        Property::ZIndex => single(&values).and_then(z_index),
+        Property::Float => single(&values).and_then(float),
+        Property::Clear => single(&values).and_then(clear),
+        Property::Opacity => single(&values).and_then(opacity),
+        Property::Visibility => single(&values).and_then(visibility),
+        Property::Overflow => single(&values).and_then(overflow),
     };
     value.map(|v| vec![(property, v)]).ok_or_else(dropped)
 }
@@ -675,6 +767,76 @@ fn vertical_align(value: &Value) -> Option<Declared> {
     Some(Declared::VerticalAlign(VerticalAlignValue::Keyword(
         keyword,
     )))
+}
+
+fn position(value: &Value) -> Option<Declared> {
+    Some(Declared::Position(match keyword(value).as_str() {
+        "static" => Position::Static,
+        "relative" => Position::Relative,
+        "absolute" => Position::Absolute,
+        "fixed" => Position::Fixed,
+        _ => return None,
+    }))
+}
+
+/// `auto` or a whole number; one too large to keep is cut to the largest.
+fn z_index(value: &Value) -> Option<Declared> {
+    if keyword(value) == "auto" {
+        return Some(Declared::ZIndex(None));
+    }
+    match value {
+        Value::Token(Token::Number(n)) if n.integer => Some(Declared::ZIndex(Some(n.value as i32))),
+        _ => None,
+    }
+}
+
+fn float(value: &Value) -> Option<Declared> {
+    Some(Declared::Float(match keyword(value).as_str() {
+        "none" => Float::None,
+        "left" => Float::Left,
+        "right" => Float::Right,
+        _ => return None,
+    }))
+}
+
+fn clear(value: &Value) -> Option<Declared> {
+    let (left, right) = match keyword(value).as_str() {
+        "none" => (false, false),
+        "left" => (true, false),
+        "right" => (false, true),
+        "both" => (true, true),
+        _ => return None,
+    };
+    Some(Declared::Clear(Clear { left, right }))
+}
+
+/// A number or a percentage; one outside 0 to 1 is cut to it.
+fn opacity(value: &Value) -> Option<Declared> {
+    let n = match value {
+        Value::Token(Token::Percentage(n)) => finite(n.value)? / 100.0,
+        _ => number(value)?,
+    };
+    Some(Declared::Opacity(n.clamp(0.0, 1.0)))
+}
+
+/// `collapse` is `hidden` for everything but tables.
+fn visibility(value: &Value) -> Option<Declared> {
+    let visible = match keyword(value).as_str() {
+        "visible" => true,
+        "hidden" | "collapse" => false,
+        _ => return None,
+    };
+    Some(Declared::Visibility { visible })
+}
+
+/// Boxes that scroll inside the page are not supported.
+fn overflow(value: &Value) -> Option<Declared> {
+    let hidden = match keyword(value).as_str() {
+        "visible" => false,
+        "hidden" => true,
+        _ => return None,
+    };
+    Some(Declared::Overflow { hidden })
 }
 
 /// `text-decoration` as read.
@@ -1494,8 +1656,55 @@ mod tests {
     }
 
     #[test]
+    fn positioning_properties_are_read() {
+        assert_eq!(one("position: Fixed"), Declared::Position(Position::Fixed));
+        assert_eq!(
+            one("left: -10%"),
+            Declared::Margin(LengthOrAuto::Length(Length::Percent(-10.0)))
+        );
+        assert_eq!(one("z-index: auto"), Declared::ZIndex(None));
+        assert_eq!(one("z-index: -3"), Declared::ZIndex(Some(-3)));
+        assert_eq!(
+            one("z-index: 99999999999"),
+            Declared::ZIndex(Some(i32::MAX))
+        );
+        assert_eq!(one("float: right"), Declared::Float(Float::Right));
+        assert_eq!(
+            one("clear: left"),
+            Declared::Clear(Clear {
+                left: true,
+                right: false
+            })
+        );
+        assert_eq!(one("opacity: 40%"), Declared::Opacity(0.4));
+        assert_eq!(one("opacity: 7"), Declared::Opacity(1.0));
+        assert_eq!(
+            one("visibility: collapse"),
+            Declared::Visibility { visible: false }
+        );
+        assert_eq!(one("overflow: hidden"), Declared::Overflow { hidden: true });
+        for dropped in [
+            "position: sticky",
+            "top: 3",
+            "z-index: 1.5",
+            "z-index: 1px",
+            "float: center",
+            "clear: all",
+            "opacity: half",
+            "overflow: scroll",
+            "overflow: auto",
+            "overflow: hidden visible",
+        ] {
+            assert!(parse(dropped).is_err(), "{dropped}");
+        }
+    }
+
+    #[test]
     fn unsupported_properties_and_values_say_what_they_were() {
-        assert_eq!(parse("float: left"), Err(Dropped::Property("float".into())));
+        assert_eq!(
+            parse("columns: 2"),
+            Err(Dropped::Property("columns".into()))
+        );
         assert_eq!(
             parse("--x: 1"),
             Err(Dropped::Property("custom properties".into()))

@@ -2,15 +2,16 @@
 //! rasteriser turns into pixels. The scroll position is kept apart from it.
 //!
 //! Steps follow the painting order of CSS 2 appendix E, which
-//! [`LayoutTree::painted`] gives.
+//! [`LayoutTree::painting`] gives.
 //! Box edges are snapped to whole screen pixels here, so that backgrounds
 //! and borders are sharp; border widths already are whole screen pixels.
 
 use crate::css::selector::PseudoElement;
 use crate::dom::NodeId;
 use crate::font::Face;
-use crate::layout::{LayoutTree, Painted, Part};
+use crate::layout::LayoutTree;
 use crate::lines::TextPiece;
+use crate::paint::{Clip, Paint, Painted, Part};
 use crate::style::{BOTTOM, Border, BorderStyle, Color, LEFT, RIGHT, TOP};
 use skrifa::GlyphId;
 use std::ops::Range;
@@ -54,6 +55,25 @@ pub enum Step {
         /// Each shape and where its left edge and baseline go.
         glyphs: Vec<(GlyphId, f32, f32)>,
     },
+    /// What holds for the steps after it, until the next one.
+    Window(Window),
+    /// Draw the steps until the matching [`Step::FadeEnd`] as one picture, and
+    /// that only this opaque. `bounds` is around all they draw: what scrolls
+    /// with the page, and what does not.
+    Fade {
+        opacity: f32,
+        bounds: [Option<Edges>; 2],
+    },
+    FadeEnd,
+}
+
+/// Where steps may draw, and whether they scroll.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Window {
+    /// On whole pixels. Nothing outside it is drawn.
+    pub clip: Option<Edges>,
+    /// Positions are in the page area, not on the page.
+    pub fixed: bool,
 }
 
 #[derive(Debug, Default)]
@@ -64,7 +84,32 @@ pub struct DrawingList {
 /// Turns a layout into drawing steps at `scale` screen pixels per CSS pixel.
 pub fn build(tree: &LayoutTree, scale: f32) -> DrawingList {
     let mut steps = vec![Step::Canvas(over_white(tree.canvas))];
-    for Painted { part, left, top } in tree.painted() {
+    let mut window = Window::default();
+    for paint in tree.painting() {
+        let Painted {
+            part,
+            left,
+            top,
+            clip,
+            fixed,
+        } = match paint {
+            Paint::Item(item) => item,
+            Paint::Fade(opacity) => {
+                steps.push(Step::Fade {
+                    opacity,
+                    bounds: [None; 2],
+                });
+                continue;
+            }
+            Paint::FadeEnd => {
+                steps.push(Step::FadeEnd);
+                continue;
+            }
+        };
+        if !left.is_finite() || !top.is_finite() {
+            continue;
+        }
+        let before = steps.len();
         let outer = |width: f32, height: f32| Edges {
             left: (left * scale).round(),
             top: (top * scale).round(),
@@ -82,8 +127,58 @@ pub fn build(tree: &LayoutTree, scale: f32) -> DrawingList {
             }
             Part::Text(piece) => text(&mut steps, piece, left, top, scale),
         }
+        let needed = Window {
+            clip: clip.map(|clip| Edges::of(clip, scale)),
+            fixed,
+        };
+        // Only when it draws something, and something else held before.
+        if steps.len() > before && needed != window {
+            steps.insert(before, Step::Window(needed));
+            window = needed;
+        }
     }
+    measure_fades(&mut steps);
     DrawingList { steps }
+}
+
+/// Works out how far what each [`Step::Fade`] holds reaches.
+fn measure_fades(steps: &mut [Step]) {
+    // The fades that are open, with what they hold so far.
+    let mut open: Vec<(usize, [Option<Edges>; 2])> = Vec::new();
+    let mut window = Window::default();
+    for at in 0..steps.len() {
+        let reach = match &steps[at] {
+            Step::Window(next) => {
+                window = *next;
+                None
+            }
+            Step::Fade { .. } => {
+                open.push((at, [None; 2]));
+                None
+            }
+            Step::FadeEnd => {
+                let Some((fade, held)) = open.pop() else {
+                    continue;
+                };
+                if let Step::Fade { bounds, .. } = &mut steps[fade] {
+                    *bounds = held;
+                }
+                if let Some((_, around)) = open.last_mut() {
+                    for (around, held) in around.iter_mut().zip(held) {
+                        *around = Edges::around(*around, held);
+                    }
+                }
+                None
+            }
+            step if !open.is_empty() => step.reach(),
+            _ => None,
+        };
+        if let (Some(reach), Some((_, held))) = (reach, open.last_mut()) {
+            let cut = window.clip.map_or(reach, |clip| reach.cut(clip));
+            let held = &mut held[usize::from(window.fixed)];
+            *held = Edges::around(*held, Some(cut));
+        }
+    }
 }
 
 /// Draws a box's background and borders.
@@ -158,16 +253,88 @@ pub fn over_white(color: Color) -> Color {
     }
 }
 
+impl Step {
+    /// A rectangle around what it draws.
+    fn reach(&self) -> Option<Edges> {
+        let around = |points: &mut dyn Iterator<Item = (f32, f32)>, by: f32| {
+            let points = points.map(|(x, y)| Edges {
+                left: x - by,
+                top: y - by,
+                right: x + by,
+                bottom: y + by,
+            });
+            points.map(Some).reduce(Edges::around).flatten()
+        };
+        match self {
+            Step::Rect {
+                x,
+                y,
+                width,
+                height,
+                ..
+            } => Some(Edges {
+                left: *x,
+                top: *y,
+                right: x + width,
+                bottom: y + height,
+            }),
+            Step::Polygon { points, .. } => around(&mut points.iter().copied(), 0.0),
+            Step::Glyphs { size, glyphs, .. } => {
+                let mut corners = glyphs.iter().map(|&(_, x, y)| (x, y));
+                around(&mut corners, GLYPH_REACH * size)
+            }
+            Step::Canvas(_) | Step::Window(_) | Step::Fade { .. } | Step::FadeEnd => None,
+        }
+    }
+}
+
+/// No letter reaches further than this many times its size from where it is
+/// put.
+pub const GLYPH_REACH: f32 = 4.0;
+
 /// A rectangle by its edges, in screen pixels.
 #[derive(Clone, Copy, Debug, PartialEq)]
-struct Edges {
-    left: f32,
-    top: f32,
-    right: f32,
-    bottom: f32,
+pub struct Edges {
+    pub left: f32,
+    pub top: f32,
+    pub right: f32,
+    pub bottom: f32,
 }
 
 impl Edges {
+    /// The whole screen pixels of a rectangle on the page.
+    fn of(clip: Clip, scale: f32) -> Edges {
+        Edges {
+            left: (clip.left * scale).round(),
+            top: (clip.top * scale).round(),
+            right: (clip.right * scale).round(),
+            bottom: (clip.bottom * scale).round(),
+        }
+    }
+
+    /// The smallest rectangle around both.
+    fn around(a: Option<Edges>, b: Option<Edges>) -> Option<Edges> {
+        match (a, b) {
+            (Some(a), Some(b)) => Some(Edges {
+                left: a.left.min(b.left),
+                top: a.top.min(b.top),
+                right: a.right.max(b.right),
+                bottom: a.bottom.max(b.bottom),
+            }),
+            (one, other) => one.or(other),
+        }
+    }
+
+    /// What is in both.
+    fn cut(self, by: Edges) -> Edges {
+        Edges {
+            left: self.left.max(by.left),
+            top: self.top.max(by.top),
+            right: self.right.min(by.right),
+            bottom: self.bottom.min(by.bottom),
+        }
+    }
+
     /// Moved in by `by` on each side, never past the opposite edge.
     fn inset(self, by: [f32; 4]) -> Edges {
         let left = (self.left + by[LEFT]).min(self.right);
@@ -501,7 +668,12 @@ fn pattern(
         if cut.len() >= 3 {
             steps.push(Step::Polygon { points: cut, color });
         }
-        at += dash + gap;
+        // So far out that the next one is in the same place.
+        let next = at + (dash + gap);
+        if next <= at {
+            break;
+        }
+        at = next;
     }
 }
 

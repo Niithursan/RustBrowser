@@ -5,19 +5,22 @@
 //! So far: HTML read into a node tree by the standard's rules, CSS read into
 //! style rules, computed styles from the cascade (the browser's defaults, the
 //! page's style sheets and `style` attributes), text shaped in the shipped
-//! fonts and broken into lines, block layout with the CSS 2 box model,
+//! fonts and broken into lines, block layout with the CSS 2 box model, floats
+//! and positioned boxes, painting in CSS 2's order with clipping and opacity,
 //! backgrounds and borders, letters filled by our own code, scrolling, and links
 //! found by looking up what is at a point.
 
 mod css;
 mod display;
 mod dom;
+mod floats;
 mod flow;
 mod font;
 mod html;
 mod layout;
 mod lines;
 mod lookup;
+mod paint;
 mod raster;
 mod shapes;
 mod style;
@@ -410,8 +413,8 @@ impl Page {
         self.lay_out();
         let tree = &self.drawing.as_ref()?.tree;
         // Where the picture shows the page, which is on a whole screen pixel.
-        let y = y + self.scroll_pixels(viewport) / viewport.scale;
-        lookup::at(tree, &self.document, x, y)
+        let scroll = self.scroll_pixels(viewport) / viewport.scale;
+        lookup::at(tree, &self.document, (x, y), scroll)
     }
 
     /// The link at a point of the page area and the address it leads to.

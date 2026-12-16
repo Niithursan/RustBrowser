@@ -1,6 +1,8 @@
 //! Lines of text: a paragraph's chunks are put on lines as they fit, each line
 //! is aligned, and everything on it is moved up or down as `vertical-align`
-//! says (CSS 2 sections 9.4.2 and 10.8).
+//! says (CSS 2 sections 9.4.2 and 10.8). Lines are only as wide as the floats
+//! beside them let them be, and a float between two words goes beside the line
+//! they are on, or below it.
 //!
 //! Where CSS leaves the rounding open, this follows Chromium: a font's ascent,
 //! descent and gap are whole screen pixels, and the space a line height adds
@@ -8,6 +10,7 @@
 
 use crate::css::selector::PseudoElement;
 use crate::dom::NodeId;
+use crate::floats::Row;
 use crate::flow::{Chunk, FlowTree, Paragraph, Run, Source, TextToken, Token};
 use crate::font::{self, Face, Fonts, LineMetrics};
 use crate::style::{
@@ -28,6 +31,8 @@ pub struct Line {
     pub height: f32,
     /// The block container's own baseline, from the line's top.
     pub baseline: f32,
+    /// How many of its block container's children come before it.
+    pub after: usize,
     /// In painting order.
     pub pieces: Vec<Piece>,
 }
@@ -49,7 +54,7 @@ pub enum Piece {
 /// The part of an inline element's box on one line.
 #[derive(Debug)]
 pub struct InlineBox {
-    pub node: NodeId,
+    pub source: Source,
     /// The border box.
     pub x: f32,
     pub y: f32,
@@ -59,12 +64,19 @@ pub struct InlineBox {
     /// line.
     pub border: [Border; 4],
     pub background: Color,
+    pub visible: bool,
+    /// The innermost layer it is in or is itself, in [`FlowTree::layers`],
+    /// inside its block container.
+    pub layer: Option<usize>,
 }
 
 /// Text from one node on one line.
 #[derive(Debug)]
 pub struct TextPiece {
     pub node: NodeId,
+    pub visible: bool,
+    /// The innermost layer it is in, inside its block container.
+    pub layer: Option<usize>,
     /// Set for text an element's `::before` or `::after` generates; `range`
     /// is then in that text.
     pub pseudo: Option<PseudoElement>,
@@ -101,7 +113,8 @@ pub struct Stroke {
     pub over: bool,
 }
 
-/// An inline block laid out on its own, to be put on a line.
+/// An inline block laid out on its own, to be put on a line, or a float, to be
+/// put beside it.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct InlineBlock {
     /// In the layout tree.
@@ -125,15 +138,40 @@ pub struct Setup<'a> {
     pub style: &'a ComputedStyle,
     /// The width of its content box.
     pub width: f32,
+    /// The height of its content box, if it is known before its contents.
+    pub height: Option<f32>,
     /// Screen pixels to a CSS pixel.
     pub scale: f32,
-    /// The paragraph's inline blocks, by their place in the flow tree.
+    /// The paragraph's inline blocks and floats, by their place in the flow
+    /// tree.
     pub inline_blocks: &'a dyn Fn(usize) -> Option<InlineBlock>,
+}
+
+/// What floats leave of a block container. Positions are from the left edge of
+/// its content box and the top of the paragraph.
+pub trait Room {
+    /// The edges that everything between `y` and `y + height` has to stay
+    /// within.
+    fn between(&self, y: f32, height: f32) -> (f32, f32);
+    /// Where the first float below `y` ends.
+    fn next(&self, y: f32) -> Option<f32>;
+    /// Whether a float may start as high as `y`, for the floats before it.
+    fn starts(&self, flow: usize, y: f32) -> bool;
+    /// Puts a float, by its place in the flow tree, at `y` or below.
+    fn float(&mut self, flow: usize, y: f32);
+}
+
+/// Where a box taken out of the flow would stand, in the same positions.
+#[derive(Clone, Copy, Debug)]
+pub struct Anchor {
+    pub flow: usize,
+    pub x: f32,
+    pub y: f32,
 }
 
 /// Text may stick out this much before it has to go on the next line, as sums
 /// of widths are not exact.
-const SLACK: f32 = 1.0 / 64.0;
+pub const SLACK: f32 = 1.0 / 64.0;
 
 /// Spaces between tab stops.
 const TAB: f32 = 8.0;
@@ -205,6 +243,8 @@ struct Inline<'a> {
     style: &'a ComputedStyle,
     strut: Strut,
     edges: Edges,
+    /// How far `position: relative` moves it, with the boxes around it.
+    offset: (f32, f32),
 }
 
 /// Which part of a paragraph one line shows.
@@ -216,42 +256,45 @@ struct Span {
     last: bool,
     /// The line's first letter is moved this far.
     indent: f32,
+    /// Where the floats beside it let it start, and how wide they let it be.
+    left: f32,
+    width: f32,
 }
 
-/// Breaks the paragraph into lines, the first at `y` 0.
-pub fn lines(setup: &Setup<'_>) -> Vec<Line> {
+/// How often a line that turns out taller than the room looked for is made
+/// again in the room there is.
+const MAX_TRIES: usize = 4;
+
+/// Breaks the paragraph into lines, the first at `y` 0, and places the floats
+/// in it.
+pub fn lines(setup: &Setup<'_>, room: &mut dyn Room) -> (Vec<Line>, Vec<Anchor>) {
     let initial = ComputedStyle::initial();
+    let mut inlines: Vec<Inline<'_>> = Vec::with_capacity(setup.paragraph.inlines.len());
+    for inline in &setup.paragraph.inlines {
+        let style = inline.source.style(setup.styles).unwrap_or(&initial);
+        let around = inline.parent.and_then(|parent| inlines.get(parent));
+        let (x, y) = around.map_or((0.0, 0.0), |parent| parent.offset);
+        let own = crate::layout::relative_offset(style, setup.width, setup.height);
+        inlines.push(Inline {
+            style,
+            strut: strut(setup.fonts, style, setup.scale),
+            edges: Edges::of(style, setup.width, setup.scale),
+            offset: (x + own.0, y + own.1),
+        });
+    }
     let maker = Maker {
         root: strut(setup.fonts, setup.style, setup.scale),
-        inlines: setup
-            .paragraph
-            .inlines
-            .iter()
-            .map(|inline| {
-                let style = inline.source.style(setup.styles).unwrap_or(&initial);
-                Inline {
-                    style,
-                    strut: strut(setup.fonts, style, setup.scale),
-                    edges: Edges::of(style, setup.width, setup.scale),
-                }
-            })
-            .collect(),
+        inlines,
         initial: &initial,
         setup,
     };
-    let mut lines = Vec::new();
-    let mut y = 0.0;
-    for span in maker.spans() {
-        let line = maker.line(&span, y);
-        y += line.height;
-        lines.push(line);
-    }
-    lines
+    maker.lines(room)
 }
 
 /// The width of the paragraph's widest part that cannot be broken, and of its
 /// longest line if only forced breaks end lines.
-pub fn extremes(setup: &Setup<'_>) -> (f32, f32) {
+/// `beside` are the floats before it.
+pub fn extremes(setup: &Setup<'_>, mut beside: Row) -> (f32, f32) {
     let initial = ComputedStyle::initial();
     let edges: Vec<Edges> = setup
         .paragraph
@@ -267,13 +310,20 @@ pub fn extremes(setup: &Setup<'_>) -> (f32, f32) {
     let mut x = indent;
     let mut first = indent;
     for chunk in &setup.paragraph.chunks {
-        let measured = setup.measure(chunk, x, &|inline| edges.get(inline));
+        for token in setup.tokens(&chunk.tokens) {
+            if let Token::Float(flow) = token {
+                let width = (setup.inline_blocks)(*flow).map_or(0.0, |float| float.width);
+                narrowest = narrowest.max(width);
+                beside.add(setup.style_of(*flow).unwrap_or(&initial), width);
+            }
+        }
+        let measured = setup.measure(&chunk.tokens, x, &|inline| edges.get(inline));
         narrowest = narrowest.max(std::mem::take(&mut first) + measured.trimmed());
-        widest = widest.max(x + measured.width - measured.spaces);
-        x = if chunk.forced {
-            0.0
+        widest = widest.max(beside.width() + x + measured.width - measured.spaces);
+        (x, beside) = if chunk.forced {
+            (0.0, Row::default())
         } else {
-            x + measured.width
+            (x + measured.width, beside)
         };
     }
     (narrowest, widest)
@@ -304,9 +354,18 @@ impl<'a> Setup<'a> {
         }
     }
 
+    fn tokens(&self, range: &Range<usize>) -> &'a [Token] {
+        self.paragraph.tokens.get(range.clone()).unwrap_or(&[])
+    }
+
     fn run(&self, index: usize) -> Option<(&'a Run, &'a ComputedStyle)> {
         let run = self.paragraph.runs.get(index)?;
         Some((run, run.source.style(self.styles)?))
+    }
+
+    /// The style of a box of the flow tree.
+    fn style_of(&self, flow: usize) -> Option<&'a ComputedStyle> {
+        self.tree.boxes.get(flow)?.source.style(self.styles)
     }
 
     /// From `x` to the next tab stop in the font of `run`.
@@ -332,11 +391,11 @@ impl<'a> Setup<'a> {
         }
     }
 
-    /// The width of `chunk` when it starts at `x`. `edges` gives an inline
+    /// The width of `tokens` when they start at `x`. `edges` gives an inline
     /// box's edges.
     fn measure<'e>(
         &self,
-        chunk: &Chunk,
+        tokens: &Range<usize>,
         x: f32,
         edges: &dyn Fn(usize) -> Option<&'e Edges>,
     ) -> Measured {
@@ -345,16 +404,11 @@ impl<'a> Setup<'a> {
         // Spaces at the very end, with only the ends of elements after them.
         let mut spaces = 0.0;
         let mut hyphen = 0.0;
-        for token in self
-            .paragraph
-            .tokens
-            .get(chunk.tokens.clone())
-            .unwrap_or(&[])
-        {
+        for token in self.tokens(tokens) {
             match token {
                 Token::Open(inline) => width += edge(*inline, LEFT),
                 Token::Close(inline) => width += edge(*inline, RIGHT),
-                Token::Break => {}
+                Token::Break | Token::Float(_) | Token::Out(_) => {}
                 Token::Text(text) => {
                     width += text.width;
                     spaces = if text.spaces == text.letters.len() {
@@ -382,11 +436,28 @@ impl<'a> Setup<'a> {
     }
 }
 
+/// The paragraph's floats while its lines are made.
+#[derive(Default)]
+struct Floats {
+    /// The first token not looked at yet.
+    next: usize,
+    /// Those that did not fit beside the line: they go below it.
+    below: Vec<usize>,
+}
+
 struct Maker<'a> {
     setup: &'a Setup<'a>,
     root: Strut,
     inlines: Vec<Inline<'a>>,
     initial: &'a ComputedStyle,
+}
+
+/// Where a box out of the flow would stand on a line whose height is not known
+/// yet: at its top, or `below` it.
+struct Stood {
+    flow: usize,
+    x: f32,
+    below: bool,
 }
 
 /// Something put on a line, before its height is known.
@@ -416,18 +487,39 @@ struct Place {
 }
 
 impl Maker<'_> {
-    /// Decides what goes on each line: as many chunks as fit.
-    fn spans(&self) -> Vec<Span> {
-        let paragraph = self.setup.paragraph;
-        let edges = |inline: usize| self.inlines.get(inline).map(|inline| &inline.edges);
-        let indent = self.setup.indent(self.setup.width);
-        let mut spans: Vec<Span> = Vec::new();
-        let mut open = Vec::new();
-        let mut tokens: Option<Range<usize>> = None;
-        let mut x = indent;
-        let mut end = |tokens: Range<usize>, last: bool| {
-            let before: Vec<usize> = open.clone();
-            for token in paragraph.tokens.get(tokens.clone()).unwrap_or(&[]) {
+    /// Puts as many chunks on each line as fit beside the floats.
+    fn lines(&self, room: &mut dyn Room) -> (Vec<Line>, Vec<Anchor>) {
+        let chunks = &self.setup.paragraph.chunks;
+        let (mut lines, mut anchors) = (Vec::new(), Vec::new());
+        // The inline boxes open where the line starts.
+        let mut open: Vec<usize> = Vec::new();
+        let mut y = 0.0;
+        let mut at = 0;
+        let mut floats = Floats::default();
+        while at < chunks.len() {
+            let mut height = self.root.above + self.root.below;
+            let mut tries = 0;
+            let (line, end, mut outs) = loop {
+                let (mut span, end) = self.fill(at, &mut y, height, &mut floats, room);
+                span.open.clone_from(&open);
+                let mut outs = Vec::new();
+                let line = self.line(&span, y, &mut outs);
+                if line.height > height && tries < MAX_TRIES {
+                    let (left, right) = room.between(y, line.height);
+                    if left > span.left || right < span.left + span.width {
+                        height = line.height;
+                        tries += 1;
+                        continue;
+                    }
+                }
+                break (line, end, outs);
+            };
+            for token in chunks
+                .get(at..end)
+                .unwrap_or(&[])
+                .iter()
+                .flat_map(|chunk| self.setup.tokens(&chunk.tokens))
+            {
                 match token {
                     Token::Open(inline) => open.push(*inline),
                     Token::Close(_) => {
@@ -436,48 +528,156 @@ impl Maker<'_> {
                     _ => {}
                 }
             }
-            spans.push(Span {
-                tokens,
-                open: before,
-                last,
-                indent: if spans.is_empty() { indent } else { 0.0 },
-            });
-        };
-        for chunk in &paragraph.chunks {
-            let mut measured = self.setup.measure(chunk, x, &edges);
-            if let Some(full) =
-                tokens.take_if(|_| x + measured.trimmed() > self.setup.width + SLACK)
-            {
-                end(full, false);
-                x = 0.0;
-                measured = self.setup.measure(chunk, x, &edges);
+            at = end;
+            y += line.height;
+            for flow in floats.below.drain(..) {
+                room.float(flow, y);
             }
-            x += measured.width;
-            let start = tokens.as_ref().map_or(chunk.tokens.start, |t| t.start);
-            tokens = Some(start..chunk.tokens.end);
-            if chunk.forced
-                && let Some(full) = tokens.take()
-            {
-                end(full, true);
-                x = 0.0;
-            }
+            lines.push(line);
+            anchors.append(&mut outs);
         }
-        if let Some(rest) = tokens {
-            end(rest, true);
-        }
-        spans
+        (lines, anchors)
     }
 
-    /// Lays out one line whose top is at `y`.
-    fn line(&self, span: &Span, y: f32) -> Line {
-        let tokens = self
-            .setup
-            .paragraph
-            .tokens
-            .get(span.tokens.clone())
-            .unwrap_or(&[]);
+    /// Decides what goes on the line that starts with the chunk `first` and
+    /// ends before the one returned, which is at least one more. `y` goes down
+    /// until something fits beside the floats in `height`.
+    fn fill(
+        &self,
+        first: usize,
+        y: &mut f32,
+        height: f32,
+        floats: &mut Floats,
+        room: &mut dyn Room,
+    ) -> (Span, usize) {
+        let chunks = &self.setup.paragraph.chunks;
+        let edges = |inline: usize| self.inlines.get(inline).map(|inline| &inline.edges);
+        let indent = if first == 0 {
+            self.setup.indent(self.setup.width)
+        } else {
+            0.0
+        };
+        'down: loop {
+            let mut sides = room.between(*y, height);
+            let mut x = indent;
+            // Without the spaces at the end, or `None` while the line is empty.
+            let mut used: Option<f32> = None;
+            let mut end = first;
+            let mut forced = false;
+            while let Some(chunk) = chunks.get(end).filter(|_| !forced) {
+                let tokens = self.setup.tokens(&chunk.tokens);
+                let content = tokens.iter().any(Token::is_content);
+                // Floats that go beside the line if the chunk stays on it, and
+                // else on to the next line with it: those in one of its words or
+                // elements. One that comes before them stays on this line.
+                let mut beside: Vec<(usize, usize)> = Vec::new();
+                let mut taken = 0.0;
+                for (at, flow) in self.floats_from(floats.next, chunk) {
+                    // What is on the line before it.
+                    let before = chunk.tokens.start..at;
+                    let tokens = self.setup.tokens(&before);
+                    let inside = tokens.iter().any(Token::is_content);
+                    let on = if inside {
+                        let before = self.setup.measure(&before, x, &edges);
+                        Some(x + before.width - before.spaces)
+                    } else {
+                        used
+                    };
+                    let free = on.map(|on| sides.1 - sides.0 - taken - on);
+                    let broken = tokens.iter().any(|token| matches!(token, Token::Break));
+                    if !broken && floats.below.is_empty() && self.fits(flow, *y, free, room) {
+                        let held = inside || tokens.iter().any(|t| matches!(t, Token::Open(_)));
+                        if held && used.is_some() {
+                            beside.push((at, flow));
+                            taken += self.float_width(flow).max(0.0);
+                            floats.next = at + 1;
+                            continue;
+                        }
+                        room.float(flow, *y);
+                        sides = room.between(*y, height);
+                    } else if inside {
+                        // It goes below the line this chunk is on.
+                        break;
+                    } else {
+                        floats.below.push(flow);
+                    }
+                    floats.next = at + 1;
+                }
+                let measured = self.setup.measure(&chunk.tokens, x, &edges);
+                if x + measured.trimmed() > (sides.1 - sides.0 - taken).max(0.0) + SLACK {
+                    if used.is_some() {
+                        if let Some(&(at, _)) = beside.first() {
+                            floats.next = at;
+                        }
+                        break;
+                    }
+                    // Even the first word does not fit: look further down.
+                    if (sides.0 > 0.0 || sides.1 < self.setup.width)
+                        && let Some(next) = room.next(*y)
+                    {
+                        *y = next;
+                        continue 'down;
+                    }
+                }
+                for &(_, flow) in &beside {
+                    room.float(flow, *y);
+                    sides = room.between(*y, height);
+                }
+                x += measured.width;
+                if content || measured.width > 0.0 {
+                    used = Some(x - measured.spaces);
+                }
+                end += 1;
+                forced = chunk.forced;
+                for (at, flow) in self.floats_from(floats.next, chunk) {
+                    floats.below.push(flow);
+                    floats.next = at + 1;
+                }
+            }
+            let tokens = |at: usize| chunks.get(at).map(|chunk| chunk.tokens.clone());
+            let start = tokens(first).map_or(0, |t| t.start);
+            let stop = end.checked_sub(1).and_then(tokens).map_or(start, |t| t.end);
+            let span = Span {
+                tokens: start..stop,
+                open: Vec::new(),
+                last: forced || end >= chunks.len(),
+                indent,
+                left: sides.0,
+                width: sides.1 - sides.0,
+            };
+            return (span, end);
+        }
+    }
+
+    /// The floats in `chunk` from the token `next` on, each with its place among
+    /// the tokens.
+    fn floats_from(&self, next: usize, chunk: &Chunk) -> impl Iterator<Item = (usize, usize)> {
+        let tokens = next.max(chunk.tokens.start)..chunk.tokens.end;
+        let floats = tokens.clone().zip(self.setup.tokens(&tokens));
+        floats.filter_map(|(at, token)| match token {
+            Token::Float(flow) => Some((at, *flow)),
+            _ => None,
+        })
+    }
+
+    /// The width of a float's margin box.
+    fn float_width(&self, flow: usize) -> f32 {
+        (self.setup.inline_blocks)(flow).map_or(0.0, |float| float.width)
+    }
+
+    /// Whether a float goes beside the line at `y`: it may start there, and there
+    /// is enough room `free`. `None` is for an empty line, where it goes anyway.
+    fn fits(&self, flow: usize, y: f32, free: Option<f32>, room: &dyn Room) -> bool {
+        let width = self.float_width(flow);
+        free.is_none_or(|free| width <= free + SLACK) && room.starts(flow, y)
+    }
+
+    /// Lays out one line whose top is at `y`. `outs` takes where the boxes out
+    /// of the flow would stand.
+    fn line(&self, span: &Span, y: f32, outs: &mut Vec<Anchor>) -> Line {
+        let tokens = self.setup.tokens(&span.tokens);
         let shown = trim(tokens);
-        let free = self.setup.width - self.width(tokens, &shown, span);
+        let free = span.width - self.width(tokens, &shown, span);
         // A line too long for its box starts at the left and sticks out right.
         let mut start = span.indent;
         let mut widen = 0.0;
@@ -492,8 +692,36 @@ impl Maker<'_> {
                 }
             }
         }
-        let placed = self.place(tokens, &shown, span, start, widen);
-        self.stack(placed, y)
+        let mut stood = Vec::new();
+        let placed = self.place(tokens, &shown, span, start, widen, &mut stood);
+        let line = self.stack(placed, span.left, y);
+        outs.extend(stood.into_iter().map(|out| Anchor {
+            flow: out.flow,
+            x: out.x,
+            y: if out.below { y + line.height } else { y },
+        }));
+        line
+    }
+
+    /// Where a box out of the flow would stand when `x` is where the line has
+    /// come to. Nothing is on the line yet if it is `empty`, and a forced break
+    /// has ended it if it is `broken`.
+    fn stood(&self, flow: usize, span: &Span, x: f32, empty: bool, broken: bool) -> Stood {
+        let style = self.setup.style_of(flow);
+        if !broken && style.is_some_and(|s| s.from_line) {
+            Stood {
+                flow,
+                x: span.left + x,
+                below: false,
+            }
+        } else {
+            // A block would start below what is on the line.
+            Stood {
+                flow,
+                x: 0.0,
+                below: broken || !empty,
+            }
+        }
     }
 
     /// How wide the line is from its box's left edge.
@@ -503,7 +731,7 @@ impl Maker<'_> {
             x += match token {
                 Token::Open(inline) => self.edge(*inline, LEFT),
                 Token::Close(inline) => self.edge(*inline, RIGHT),
-                Token::Break => 0.0,
+                Token::Break | Token::Float(_) | Token::Out(_) => 0.0,
                 Token::Text(text) if shown < text.letters.len() => text.width - text.spaces_width,
                 Token::Text(text) => text.width,
                 Token::Tab { run, .. } => self.setup.tab(*run, x),
@@ -521,7 +749,7 @@ impl Maker<'_> {
             return None;
         }
         tokens.iter().rev().find_map(|token| match token {
-            Token::Close(_) => None,
+            Token::Close(_) | Token::Float(_) | Token::Out(_) => None,
             Token::Text(text) => Some(text.hyphen),
             _ => Some(None),
         })?
@@ -562,6 +790,7 @@ impl Maker<'_> {
         span: &Span,
         mut x: f32,
         widen: f32,
+        outs: &mut Vec<Stood>,
     ) -> Vec<Placed> {
         let mut placed: Vec<Placed> = Vec::new();
         // Where each open inline box is in `placed`.
@@ -574,7 +803,9 @@ impl Maker<'_> {
         // alignment.
         let moved = x - span.indent;
         let mut hyphen = self.hyphen(tokens, span);
-        let last = tokens.iter().rposition(|t| !matches!(t, Token::Close(_)));
+        let last = tokens.iter().rposition(Token::is_content);
+        let first = tokens.iter().position(Token::is_content);
+        let mut broken = false;
         for (at, (token, &shown)) in tokens.iter().zip(shown).enumerate() {
             match token {
                 Token::Open(inline) => {
@@ -603,7 +834,12 @@ impl Maker<'_> {
                     }
                     x += edges.margin[1];
                 }
-                Token::Break => {}
+                Token::Break => broken = true,
+                Token::Float(_) => {}
+                Token::Out(flow) => {
+                    let empty = first.is_none_or(|first| at < first);
+                    outs.push(self.stood(*flow, span, x, empty, broken));
+                }
                 Token::Text(text) => {
                     if shown == 0 {
                         continue;
@@ -678,7 +914,7 @@ impl Maker<'_> {
 
     /// The part on this line of an inline box, whose width comes later.
     fn inline_box(&self, index: usize, x: f32, starts: bool) -> Option<Placed> {
-        let source = self.setup.paragraph.inlines.get(index)?.source;
+        let read = self.setup.paragraph.inlines.get(index)?;
         let inline = self.inlines.get(index)?;
         let mut border = inline.edges.border;
         border[RIGHT].width = 0.0;
@@ -688,7 +924,9 @@ impl Maker<'_> {
         let metrics = inline.strut.metrics;
         Some(Placed {
             piece: Piece::Inline(InlineBox {
-                node: source.node,
+                source: read.source,
+                visible: inline.style.visible,
+                layer: read.layer,
                 x,
                 y: 0.0,
                 width: 0.0,
@@ -713,6 +951,10 @@ impl Maker<'_> {
         Some(Placed {
             piece: Piece::Text(TextPiece {
                 node: text.source.node,
+                visible: style.visible,
+                layer: text
+                    .inline
+                    .and_then(|at| self.setup.paragraph.inlines.get(at)?.layer),
                 pseudo: text.source.pseudo,
                 range: start..start,
                 x,
@@ -789,7 +1031,7 @@ impl Maker<'_> {
     }
 
     /// Gives everything on the line its height, and the line its own.
-    fn stack(&self, placed: Vec<Placed>, y: f32) -> Line {
+    fn stack(&self, placed: Vec<Placed>, x: f32, y: f32) -> Line {
         let mut groups = vec![Group {
             above: self.root.above,
             below: self.root.below,
@@ -880,21 +1122,26 @@ impl Maker<'_> {
         let mut pieces = Vec::with_capacity(placed.len());
         for (mut item, place) in placed.into_iter().zip(at) {
             let baseline_here = baseline(place);
+            let owner = item.owner.and_then(|at| self.inlines.get(at));
+            let moved = owner.map_or((0.0, 0.0), |inline| inline.offset);
             match &mut item.piece {
                 Piece::Inline(shape) => {
-                    if let Some(inline) = item.owner.and_then(|at| self.inlines.get(at)) {
-                        shape.y =
-                            baseline_here - inline.strut.metrics.ascent - inline.edges.inner(TOP);
+                    if let Some(inline) = owner {
+                        let above = inline.strut.metrics.ascent + inline.edges.inner(TOP);
+                        shape.x += moved.0;
+                        shape.y = baseline_here - above + moved.1;
                     }
                 }
                 Piece::Text(piece) => {
-                    piece.baseline = baseline_here;
+                    piece.x += moved.0;
+                    piece.baseline = baseline_here + moved.1;
                     if let Some(run) = item.run.and_then(|run| self.setup.paragraph.runs.get(run)) {
                         piece.strokes = self.strokes(run, baseline_here, &|inline| {
                             baseline(place_of(&places, inline))
                         });
                     }
                 }
+                // It moves with the elements around it once it has its place.
                 Piece::Block { index, y, .. } => {
                     if let Some(block) = (self.setup.inline_blocks)(*index) {
                         *y = baseline_here - block.above + block.top;
@@ -905,7 +1152,8 @@ impl Maker<'_> {
             pieces.push(item.piece);
         }
         Line {
-            x: 0.0,
+            after: 0,
+            x,
             y,
             height,
             baseline: above,
@@ -1031,7 +1279,7 @@ fn trim(tokens: &[Token]) -> Vec<usize> {
         .collect();
     for (token, shown) in tokens.iter().zip(&mut shown).rev() {
         match token {
-            Token::Open(_) | Token::Close(_) | Token::Break => {}
+            Token::Open(_) | Token::Close(_) | Token::Break | Token::Float(_) | Token::Out(_) => {}
             Token::Text(text) => {
                 *shown -= text.spaces.min(*shown);
                 if *shown > 0 {
@@ -1047,7 +1295,7 @@ fn trim(tokens: &[Token]) -> Vec<usize> {
 #[cfg(test)]
 mod tests {
     use crate::display::Step;
-    use crate::layout::{Painted, Part};
+    use crate::paint::{Painted, Part};
     use crate::{Page, Resources, Viewport};
 
     /// Liberation Mono is 0.6 of its size wide: 6 pixels a letter here. Its
@@ -1109,7 +1357,7 @@ mod tests {
             .filter_map(|p| {
                 let (node, width, height) = match p.part {
                     Part::Block(b) => (b.node, b.width, b.height),
-                    Part::Inline(b) => (b.node, b.width, b.height),
+                    Part::Inline(b) => (b.source.node, b.width, b.height),
                     Part::Text(_) => return None,
                 };
                 (page.document.element_name(node) == Some(name))

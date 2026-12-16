@@ -2,15 +2,28 @@
 //! Links use it now; text selection, carets and screen readers can reuse it.
 
 use crate::dom::{Document, Namespace, NodeId};
-use crate::layout::{LayoutTree, Painted, Part};
+use crate::layout::LayoutTree;
 use crate::lines::TextPiece;
+use crate::paint::{Painted, Part};
 use crate::{Hit, layout};
 
-/// What is at (`x`, `y`) on the page, in CSS pixels from its top-left corner:
-/// the text or box painted last there, or else the root element.
-pub fn at(tree: &LayoutTree, document: &Document, x: f32, y: f32) -> Option<Hit> {
+/// What is at (`x`, `y`) in the page area, in CSS pixels from its top-left
+/// corner, when the page is scrolled `scroll` down: the text or box painted last
+/// there, or else the root element.
+pub fn at(tree: &LayoutTree, document: &Document, (x, y): (f32, f32), scroll: f32) -> Option<Hit> {
     let mut found = None;
-    for Painted { part, left, top } in tree.painted() {
+    for item in tree.painted() {
+        let Painted {
+            part,
+            left,
+            top,
+            clip,
+            fixed,
+        } = item;
+        let y = if fixed { y } else { y + scroll };
+        if clip.is_some_and(|clip| !clip.contains(x, y)) {
+            continue;
+        }
         let within = |width: f32, height: f32| {
             (left..left + width).contains(&x) && (top..top + height).contains(&y)
         };
@@ -19,7 +32,9 @@ pub fn at(tree: &LayoutTree, document: &Document, x: f32, y: f32) -> Option<Hit>
             Part::Block(block) => (block.node != document.root
                 && within(block.width, block.height))
             .then_some((block.node, None)),
-            Part::Inline(shape) => within(shape.width, shape.height).then_some((shape.node, None)),
+            Part::Inline(shape) => {
+                within(shape.width, shape.height).then_some((shape.source.node, None))
+            }
             Part::Text(piece) => {
                 let baseline = top + piece.baseline;
                 let down = baseline - piece.ascent..baseline + piece.descent;
