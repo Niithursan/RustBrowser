@@ -1,0 +1,114 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Magazine</title>
+<style>
+html { background: #f3f1ec }
+body { font: 16px/1.5 "Times New Roman", serif; color: #222; margin: 0; padding-top: 48px }
+.masthead { position: fixed; top: 0; left: 0; right: 0; height: 47px; z-index: 10; background: #fff; border-bottom: 1px solid #c9c2b4; font: 13px/47px Arial, sans-serif }
+.masthead b { position: absolute; left: 60px; font: bold 24px/47px "Times New Roman", serif; color: #8a3b2e }
+.masthead span { float: right; margin-right: 60px; color: #555 }
+.masthead a { float: right; margin-right: 24px; color: #1f4f82 }
+.page { width: 1080px; margin: 0 auto }
+h1 { font-size: 52px; line-height: 1.05; margin: 0 }
+h2 { font: bold 20px/1.3 Arial, sans-serif; margin: 0 0 8px }
+p { margin: 0 0 10px }
+
+.cover { position: relative; height: 340px; margin: 24px 0 28px; background: #1f3a57; color: #fff; overflow: hidden }
+.sun { position: absolute; right: 120px; top: 50px; width: 180px; height: 180px; background: #e0a03c }
+.haze { position: absolute; right: 60px; top: 110px; width: 340px; height: 70px; background: #fff; opacity: 0.35 }
+.hill { position: absolute; left: -10%; right: -10%; bottom: -60px; height: 150px; border-top: 8px solid #7fa36b; background: #4d7a4a }
+.near { left: 45%; bottom: -20px; height: 90px; border-top-color: #a8bf83; background: #6d9457 }
+.title { position: absolute; left: 40px; top: 44px; width: 520px }
+.title p { font: 13px Arial, sans-serif; text-transform: uppercase; letter-spacing: 3px; color: #e0a03c }
+.issue { position: absolute; right: 0; bottom: 0; z-index: 1; background: #8a3b2e; padding: 6px 16px; font: bold 13px Arial, sans-serif }
+
+.story { float: left; width: 700px }
+.drop { float: left; font: 76px/58px "Times New Roman", serif; color: #8a3b2e; padding: 5px 8px 0 0 }
+.story p { text-align: justify }
+.figure { float: right; position: relative; width: 250px; height: 190px; margin: 4px 0 12px 24px; background: #e2ddd2 }
+.figure div { position: absolute; width: 110px; height: 90px }
+.figure p { position: absolute; left: 0; right: 0; bottom: 0; margin: 0; padding: 4px 10px; background: #222; color: #fff; opacity: 0.8; text-align: left; font: 12px/1.4 Arial, sans-serif }
+.quote { float: left; width: 210px; margin: 6px 24px 10px -30px; padding: 10px 0 10px 16px; border-left: 4px solid #8a3b2e; font-size: 22px; line-height: 1.3; font-style: italic }
+.notes { clear: both; border-top: 1px solid #c9c2b4; padding-top: 6px; font: 12px/1.5 Arial, sans-serif; color: #555 }
+
+.aside { margin-left: 740px; font: 14px/1.5 Arial, sans-serif }
+.card { position: relative; background: #fff; border: 1px solid #c9c2b4; padding: 14px 16px; margin: 0 0 22px }
+.flag { position: absolute; top: -10px; right: 12px; background: #3a6ea5; color: #fff; font: bold 11px/20px Arial, sans-serif; padding: 0 8px }
+.list { overflow: hidden }
+.number { float: left; clear: left; width: 24px; height: 24px; margin: 0 10px 8px 0; background: #e2ddd2; font: bold 13px/24px Arial, sans-serif; text-align: center }
+.deck { position: relative; height: 170px }
+.deck div { position: absolute; width: 170px; height: 24px; padding: 66px 8px 6px; border: 1px solid #fff; color: #fff; font: 12px/1.3 Arial, sans-serif }
+.lift { position: relative; top: -5px; color: #8a3b2e }
+
+.strip { clear: both; overflow: hidden; border-top: 4px solid #222; padding: 14px 0 30px; font: 13px/1.5 Arial, sans-serif }
+.column { float: left; width: 252px; margin-right: 24px }
+.last { float: right; margin-right: 0 }
+.swatch { height: 60px; margin-bottom: 8px }
+.crop { position: relative; overflow: hidden; background: #e2ddd2 }
+.crop div { position: absolute; top: 14px; left: 150px; width: 140px; height: 140px; border: 12px solid #3a6ea5 }
+.gone { visibility: hidden }
+</style>
+</head>
+<body>
+<div class="masthead"><b>The Long Page</b><span>This bar stays in place</span><a href="rust-browser:test/start">All test pages</a></div>
+
+<div class="page">
+<div class="cover">
+<div class="issue">Over everything: z-index 1</div>
+<div class="sun"></div>
+<div class="haze"></div>
+<div class="hill"></div>
+<div class="hill near"></div>
+<div class="title"><p>Floats and layers</p><h1>Things That Will Not Stay in Line</h1></div>
+</div>
+
+<div class="story">
+<div class="figure">
+<div style="left: 24px; top: 18px; background: #8a3b2e"></div>
+<div style="left: 70px; top: 44px; background: #e0a03c; z-index: 2"></div>
+<div style="left: 116px; top: 28px; background: #3a6ea5; opacity: 0.7; z-index: 3"></div>
+<p style="z-index: 4">Red, then yellow, then a blue that lets both through.</p>
+</div>
+<p><span class="drop">M</span>ost of a page is a stack. One block follows another, each as tall as what it holds, and nothing
+is ever in the way of anything else. A float breaks the peace: it leaves the stack, goes to one side as far up as it
+can, and the lines that come after it make room. This paragraph makes room twice, for the large letter it
+starts with and for the picture on its right.</p>
+<p>When the lines have passed the picture they take the full width again, without anyone telling them to. The boxes of
+the paragraphs never moved. Only their lines did, which is why a background would go on behind the picture.</p>
+<div class="quote">A float leaves the stack, and the lines make room.</div>
+<p>A float may also hang out of its column. The quotation beside these words has a negative margin on its left, so its
+rule stands in the margin of the page while its text still pushes the lines aside. Two floats on one side line up
+next to each other if there is room, and the second goes below the first if there is none.</p>
+<p>A positioned box goes further. It leaves the stack and asks no one to make room, so it can lie on top of its
+neighbours or <span class="lift">raise a few words</span> a little without moving the rest of the line. What is on top is
+decided by the order of the page, unless a box says otherwise with <i>z-index</i>.</p>
+<p>All of it is settled before a single pixel is drawn: first where the boxes are, then the order they are painted in,
+and last what is cut away because a box hides what sticks out of it.</p>
+<p class="notes">This note clears the floats above it, so it starts below the quotation and the picture, however short the story is.</p>
+</div>
+
+<div class="aside">
+<div class="card"><div class="flag">OUTSIDE</div><h2>A corner flag</h2>The blue flag is placed from the corner of this card and sticks out
+above it.</div>
+<div class="card list"><h2>Cleared, one by one</h2>
+<div class="number">1</div><p>Each number is a float.</p>
+<div class="number">2</div><p>Each clears the one before it.</p>
+<div class="number">3</div><p>The card holds them all, because it hides what sticks out.</p></div>
+<div class="deck">
+<div style="left: 0; top: 0; background: #8a3b2e; z-index: 3">First, and on top: z-index 3</div>
+<div style="left: 70px; top: 34px; background: #3a6ea5; z-index: 2">Second: z-index 2</div>
+<div style="left: 140px; top: 68px; background: #4d7a4a; z-index: 1">Last, at the bottom: z-index 1</div>
+</div>
+</div>
+
+<div class="strip">
+<div class="column"><div class="swatch crop"><div></div></div>A frame larger than its box, cut off at the edges.</div>
+<div class="column"><div class="swatch" style="background: #8a5a9e; opacity: 0.5">&nbsp;</div>Purple at half strength over the page.</div>
+<div class="column"><div class="swatch gone" style="background: #c03030">Never seen</div>Hidden: the gap above keeps its room.</div>
+<div class="column last"><div class="swatch" style="background: #e0a03c"></div>A float on the right, at the end of the row.</div>
+</div>
+</div>
+</body>
+</html>

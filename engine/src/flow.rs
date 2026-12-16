@@ -2,7 +2,8 @@
 //! position. Nothing in it depends on the size of the page area or its scale,
 //! so a resize lays out again without reading the text again.
 //!
-//! A block container holds block boxes and paragraphs. A paragraph is the text,
+//! A block container holds block boxes, paragraphs, floats and the places where
+//! boxes taken out of the flow would stand. A paragraph is the text,
 //! inline boxes and inline blocks between two block boxes, as one string with
 //! white space collapsed and case changed as the page's styles ask. Every byte of
 //! that string knows the byte of the node's text it came from. The string is
@@ -10,13 +11,19 @@
 //! shaped on its own ([`crate::text`]), so text from different nodes is never
 //! merged. Then it is cut where a line may end.
 //!
+//! What paints on its own (positioned and translucent elements) is a layer. Which
+//! stacking context orders a layer depends on the page alone, so it is found
+//! here.
+//!
 //! The walk uses an explicit stack, never recursion, because the page decides
 //! how deep its tree is.
 
 use crate::css::selector::PseudoElement;
 use crate::dom::{Document, Namespace, NodeData, NodeId};
 use crate::font::Fonts;
-use crate::style::{ComputedStyle, Display, LEFT, RIGHT, Size, Styles, TextTransform, WhiteSpace};
+use crate::style::{
+    ComputedStyle, Display, Float, LEFT, Position, RIGHT, Size, Styles, TextTransform, WhiteSpace,
+};
 use crate::text::{self, Glyph, Hyphen, Letter, Shaper};
 use icu_segmenter::{LineSegmenter, LineSegmenterBorrowed, options::LineBreakOptions};
 use std::ops::Range;
@@ -43,8 +50,11 @@ pub struct FlowTree {
     pub boxes: Vec<FlowBox>,
     /// Elements that draw lines along the text inside them.
     pub decorations: Vec<Decoration>,
-    /// Some box sits on a line.
-    pub has_inline_blocks: bool,
+    /// In the order of the page. The first is the page's own.
+    pub layers: Vec<Layer>,
+    /// Some box is as wide as its contents: an inline block, a float or a
+    /// box taken out of the flow.
+    pub has_shrunk_boxes: bool,
 }
 
 /// A block container.
@@ -52,6 +62,44 @@ pub struct FlowTree {
 pub struct FlowBox {
     pub source: Source,
     pub contents: Vec<Content>,
+    /// In [`FlowTree::layers`], if it paints on its own.
+    pub layer: Option<usize>,
+    /// The innermost layer among the inline elements it is in, inside its own
+    /// block container: it paints and moves with that one.
+    pub inside: Option<usize>,
+    /// What `top`, `left` and percentages are measured from when it is out of
+    /// the flow.
+    pub containing: Containing,
+}
+
+/// The box that contains one taken out of the flow.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Containing {
+    /// The page area.
+    Page,
+    /// The padding box of a positioned box, by its place in
+    /// [`FlowTree::boxes`].
+    Box(usize),
+    /// A positioned inline element, by its place in [`FlowTree::layers`].
+    Inline(usize),
+}
+
+/// An element that paints on its own, over what is around it in the page: a
+/// positioned or translucent one.
+#[derive(Clone, Debug)]
+pub struct Layer {
+    pub source: Source,
+    /// Its box in [`FlowTree::boxes`]; `None` for an inline element.
+    pub flow: Option<usize>,
+    /// Starts a stacking context: the layers inside it are ordered in it.
+    pub stacks: bool,
+    /// The stacking context that orders this one.
+    pub context: usize,
+    pub z: i32,
+    pub opacity: f32,
+    /// The next layer among the inline elements around this one, inside the
+    /// same block container.
+    pub outer: Option<usize>,
 }
 
 #[derive(Debug)]
@@ -59,6 +107,9 @@ pub enum Content {
     /// A block box, by its place in [`FlowTree::boxes`].
     Block(usize),
     Lines(Paragraph),
+    Float(usize),
+    /// Where a box taken out of the flow would stand.
+    Out(usize),
 }
 
 /// An element with `text-decoration`, and the next one around it.
@@ -112,6 +163,8 @@ pub struct Inline {
     pub parent: Option<usize>,
     /// Has the element's left edge.
     pub starts: bool,
+    /// The innermost layer it is in or is itself, inside its block container.
+    pub layer: Option<usize>,
 }
 
 #[derive(Clone, Debug)]
@@ -134,6 +187,20 @@ pub enum Token {
         /// The innermost inline box it is in.
         inline: Option<usize>,
     },
+    /// A float, by its place in [`FlowTree::boxes`].
+    Float(usize),
+    /// Where a box taken out of the flow would stand.
+    Out(usize),
+}
+
+impl Token {
+    /// Takes room on a line, or ends one.
+    pub fn is_content(&self) -> bool {
+        match self {
+            Token::Text(_) | Token::Tab { .. } | Token::Break | Token::InlineBlock { .. } => true,
+            Token::Open(_) | Token::Close(_) | Token::Float(_) | Token::Out(_) => false,
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -190,6 +257,8 @@ enum Item {
         flow: usize,
         inline: Option<usize>,
     },
+    Float(usize),
+    Out(usize),
 }
 
 /// A paragraph being read.
@@ -220,6 +289,19 @@ struct Open {
     wraps: bool,
     /// What decorated the text before it started.
     decoration: Option<usize>,
+    around: Around,
+}
+
+/// What a box finds around it.
+#[derive(Clone, Copy)]
+struct Around {
+    /// The innermost stacking context.
+    context: usize,
+    /// What contains the boxes `position: absolute` takes out of the flow.
+    containing: Containing,
+    /// The innermost layer among the inline elements, inside the block
+    /// container.
+    layer: Option<usize>,
 }
 
 /// An open block container.
@@ -229,6 +311,7 @@ struct Container {
     inlines: Vec<Open>,
     paragraph: Option<Builder>,
     decoration: Option<usize>,
+    around: Around,
 }
 
 /// One step of the walk through the tree.
@@ -257,9 +340,21 @@ pub fn build(document: &Document, styles: &Styles, fonts: &Fonts) -> FlowTree {
             boxes: vec![FlowBox {
                 source: root,
                 contents: Vec::new(),
+                layer: Some(0),
+                inside: None,
+                containing: Containing::Page,
             }],
             decorations: Vec::new(),
-            has_inline_blocks: false,
+            layers: vec![Layer {
+                source: root,
+                flow: Some(0),
+                stacks: true,
+                context: 0,
+                z: 0,
+                opacity: 1.0,
+                outer: None,
+            }],
+            has_shrunk_boxes: false,
         },
         containers: vec![Container {
             flow: 0,
@@ -267,6 +362,11 @@ pub fn build(document: &Document, styles: &Styles, fonts: &Fonts) -> FlowTree {
             inlines: Vec::new(),
             paragraph: None,
             decoration: None,
+            around: Around {
+                context: 0,
+                containing: Containing::Page,
+                layer: None,
+            },
         }],
         breaks: LineSegmenter::new_for_non_complex_scripts(LineBreakOptions::default()),
     };
@@ -357,8 +457,13 @@ impl Reading<'_> {
             Display::None => {}
             Display::Inline => self.open_inline(source, style),
             Display::Block | Display::FlowRoot => {
+                let out = style.position.out_of_flow();
+                if out || style.float != Float::None {
+                    self.open_aside(source, style, out);
+                    return;
+                }
                 self.end_paragraph();
-                let flow = self.add_box(source);
+                let flow = self.add_box(source, style);
                 let Some(parent) = self.containers.last() else {
                     return;
                 };
@@ -369,8 +474,8 @@ impl Reading<'_> {
                 self.enter(flow, style, decoration);
             }
             Display::InlineBlock => {
-                let flow = self.add_box(source);
-                self.tree.has_inline_blocks = true;
+                let flow = self.add_box(source, style);
+                self.tree.has_shrunk_boxes = true;
                 let Some(container) = self.containers.last_mut() else {
                     return;
                 };
@@ -387,21 +492,119 @@ impl Reading<'_> {
         }
     }
 
-    fn add_box(&mut self, source: Source) -> usize {
+    /// Starts a float, or a box taken out of the flow: the text goes on as if
+    /// it were not there.
+    fn open_aside(&mut self, source: Source, style: &ComputedStyle, out: bool) {
+        let flow = self.add_box(source, style);
+        self.tree.has_shrunk_boxes = true;
+        let Some(container) = self.containers.last_mut() else {
+            return;
+        };
+        // Before anything that makes a line, it stands before the paragraph,
+        // unless its place is on a line.
+        if out && style.from_line {
+            container.paragraph().0.items.push(Item::Out(flow));
+        } else if let Some(paragraph) = container.paragraph.as_mut().filter(|p| p.solid) {
+            let item = if out { Item::Out } else { Item::Float };
+            paragraph.items.push(item(flow));
+        } else if let Some(holder) = self.tree.boxes.get_mut(container.flow) {
+            let content = if out { Content::Out } else { Content::Float };
+            holder.contents.push(content(flow));
+        }
+        let decoration = self.decorated(source, style, None);
+        self.enter(flow, style, decoration);
+    }
+
+    /// What the next box finds around it.
+    fn around(&self) -> Around {
+        self.containers.last().map_or(
+            Around {
+                context: 0,
+                containing: Containing::Page,
+                layer: None,
+            },
+            |container| {
+                let inline = container.inlines.last();
+                inline.map_or(container.around, |open| open.around)
+            },
+        )
+    }
+
+    fn add_box(&mut self, source: Source, style: &ComputedStyle) -> usize {
+        let around = self.around();
+        let flow = self.tree.boxes.len();
+        let layer = self.add_layer(source, style, Some(flow), around);
         self.tree.boxes.push(FlowBox {
             source,
             contents: Vec::new(),
+            layer,
+            inside: around.layer,
+            containing: match style.position {
+                Position::Fixed => Containing::Page,
+                _ => around.containing,
+            },
         });
-        self.tree.boxes.len() - 1
+        flow
+    }
+
+    /// Adds the element's layer, if it paints on its own.
+    fn add_layer(
+        &mut self,
+        source: Source,
+        style: &ComputedStyle,
+        flow: Option<usize>,
+        around: Around,
+    ) -> Option<usize> {
+        let positioned = style.positioned();
+        if !positioned && style.opacity >= 1.0 {
+            return None;
+        }
+        self.tree.layers.push(Layer {
+            source,
+            flow,
+            stacks: style.opacity < 1.0
+                || style.position == Position::Fixed
+                || (positioned && style.z_index.is_some()),
+            context: around.context,
+            z: style.z_index.filter(|_| positioned).unwrap_or(0),
+            opacity: style.opacity,
+            outer: around.layer,
+        });
+        Some(self.tree.layers.len() - 1)
+    }
+
+    /// What is around the contents of an element whose layer is `layer`, where
+    /// `own` is what it contains boxes in when it is positioned.
+    fn inside(
+        &self,
+        around: Around,
+        layer: Option<usize>,
+        style: &ComputedStyle,
+        own: Option<Containing>,
+    ) -> Around {
+        let stacks = |at: &usize| self.tree.layers.get(*at).is_some_and(|l| l.stacks);
+        Around {
+            context: layer.filter(stacks).unwrap_or(around.context),
+            containing: own
+                .filter(|_| style.positioned())
+                .unwrap_or(around.containing),
+            layer: layer.or(around.layer),
+        }
     }
 
     fn enter(&mut self, flow: usize, style: &ComputedStyle, decoration: Option<usize>) {
+        let layer = self.tree.boxes.get(flow).and_then(|b| b.layer);
+        let inside = self.inside(self.around(), layer, style, Some(Containing::Box(flow)));
         self.containers.push(Container {
             flow,
             wraps: style.white_space.wraps(),
             inlines: Vec::new(),
             paragraph: None,
             decoration,
+            around: Around {
+                layer: None,
+                ..inside
+            },
         });
     }
 
@@ -425,6 +628,9 @@ impl Reading<'_> {
             return;
         };
         let decoration = self.decorated(source, style, outer);
+        let outside = self.around();
+        let layer = self.add_layer(source, style, None, outside);
+        let around = self.inside(outside, layer, style, layer.map(Containing::Inline));
         let Some(container) = self.containers.last_mut() else {
             return;
         };
@@ -433,12 +639,21 @@ impl Reading<'_> {
         let (paragraph, parent) = container.paragraph();
         paragraph.solid |= has_edge(style, LEFT);
         let index = paragraph.paragraph.inlines.len();
-        paragraph.open(source, parent, true, wraps);
+        paragraph.open(
+            Inline {
+                source,
+                parent,
+                starts: true,
+                layer: around.layer,
+            },
+            wraps,
+        );
         container.inlines.push(Open {
             source,
             index,
             wraps,
             decoration: outer,
+            around,
         });
     }
 
@@ -508,12 +723,24 @@ impl Reading<'_> {
         let Some(container) = self.containers.last_mut() else {
             return;
         };
-        let Some(builder) = container.paragraph.take().filter(|p| p.solid) else {
+        let Some(builder) = container.paragraph.take() else {
             return;
         };
+        if !builder.solid {
+            // There is no line for the boxes whose place is on one.
+            if let Some(holder) = self.tree.boxes.get_mut(container.flow) {
+                let outs = builder.items.iter().filter_map(|item| match item {
+                    Item::Out(flow) => Some(Content::Out(*flow)),
+                    _ => None,
+                });
+                holder.contents.extend(outs);
+            }
+            return;
+        }
         let mut paragraph = builder.finish(self.styles, &mut self.shaper, self.breaks);
         if let Some(holder) = self.tree.boxes.get_mut(container.flow) {
-            paragraph.first = holder.contents.is_empty();
+            let before = |c: &Content| matches!(c, Content::Block(_) | Content::Lines(_));
+            paragraph.first = !holder.contents.iter().any(before);
             holder.contents.push(Content::Lines(paragraph));
         }
     }
@@ -538,7 +765,15 @@ impl Container {
             let mut parent = None;
             for open in inlines.iter_mut() {
                 open.index = builder.paragraph.inlines.len();
-                builder.open(open.source, parent, false, open.wraps);
+                builder.open(
+                    Inline {
+                        source: open.source,
+                        parent,
+                        starts: false,
+                        layer: open.around.layer,
+                    },
+                    open.wraps,
+                );
                 parent = Some(open.index);
             }
             builder
@@ -554,13 +789,9 @@ fn is_white_space(c: char) -> bool {
 }
 
 impl Builder {
-    fn open(&mut self, source: Source, parent: Option<usize>, starts: bool, wraps: bool) {
+    fn open(&mut self, inline: Inline, wraps: bool) {
         self.items.push(Item::Open(self.paragraph.inlines.len()));
-        self.paragraph.inlines.push(Inline {
-            source,
-            parent,
-            starts,
-        });
+        self.paragraph.inlines.push(inline);
         self.wraps.push(wraps);
     }
 
@@ -787,6 +1018,9 @@ impl Builder {
                     reached = after('\u{FFFC}', reached);
                     cutter.add(Token::InlineBlock { flow, inline }, reached);
                 }
+                Item::Float(flow) => cutter.add(Token::Float(flow), reached),
+                // Where a line may end, it stands at that line's end.
+                Item::Out(flow) => cutter.tokens.push(Token::Out(flow)),
                 Item::Run(index) => {
                     let Some(run) = paragraph.runs.get(index) else {
                         continue;
@@ -802,13 +1036,13 @@ impl Builder {
         cutter.end_chunk(false);
         paragraph.tokens = cutter.tokens;
         paragraph.chunks = cutter.chunks;
-        // Empty elements at the very end make no line of their own.
+        // Empty elements and floats at the very end make no line of their own.
         let shows = |token: &Token| match token {
             Token::Open(at) | Token::Close(at) => paragraph.inlines.get(*at).is_none_or(|inline| {
                 let style = style_of(inline.source);
                 has_edge(style, LEFT) || has_edge(style, RIGHT)
             }),
-            _ => true,
+            token => token.is_content(),
         };
         if let [.., before, last] = &mut paragraph.chunks[..]
             && let Some(tokens) = paragraph.tokens.get(last.tokens.clone())
@@ -839,9 +1073,9 @@ impl Cutter {
         if self.may_end {
             self.end_chunk(false);
         }
-        let opens = matches!(token, Token::Open(_));
+        let text = token.is_content();
         self.tokens.push(token);
-        if !opens {
+        if text {
             self.reach(end);
         }
     }
@@ -952,14 +1186,8 @@ mod tests {
     /// The page's paragraphs in order, each as its text with `|` where a line
     /// may end and `/` where one must.
     fn paragraphs(page: &str) -> Vec<String> {
-        let document = html::read(page.as_bytes()).document;
-        let mut ignored = Ignored::default();
-        let rules = sheets::page_rules(&document, "rust-browser:test/t", &[], &mut ignored);
-        let fonts = crate::font::shipped();
-        let styles = style::compute(&document, &rules, &fonts, &mut ignored);
-        let tree = build(&document, &styles, &fonts);
         let mut out = Vec::new();
-        for holder in &tree.boxes {
+        for holder in &tree(page).boxes {
             for content in &holder.contents {
                 if let Content::Lines(paragraph) = content {
                     out.push(describe(paragraph));
@@ -967,6 +1195,15 @@ mod tests {
             }
         }
         out
+    }
+
+    fn tree(page: &str) -> FlowTree {
+        let document = html::read(page.as_bytes()).document;
+        let mut ignored = Ignored::default();
+        let rules = sheets::page_rules(&document, "rust-browser:test/t", &[], &mut ignored);
+        let fonts = crate::font::shipped();
+        let styles = style::compute(&document, &rules, &fonts, &mut ignored);
+        build(&document, &styles, &fonts)
     }
 
     fn describe(paragraph: &Paragraph) -> String {
@@ -992,6 +1229,8 @@ mod tests {
                         Token::Tab { .. } => out.push('\t'),
                         Token::Break => out.push('/'),
                         Token::InlineBlock { .. } => out.push('#'),
+                        Token::Float(_) => out.push('~'),
+                        Token::Out(_) => out.push('^'),
                     }
                 }
                 out
@@ -1050,6 +1289,72 @@ mod tests {
     fn inline_blocks_stand_on_the_line_like_letters() {
         let page = "<p>a<span style='display: inline-block'>x y</span> b";
         assert_eq!(paragraphs(page), ["a|# |b", "x |y"]);
+    }
+
+    #[test]
+    fn text_goes_on_around_floats_and_boxes_out_of_the_flow() {
+        let float = "<b style='float: left'>F</b>";
+        let out = "<b style='position: absolute'>O</b>";
+        // A space on each side is still one space.
+        assert_eq!(
+            paragraphs(&format!("<p>a {float} b{out}c d")),
+            ["a |~b^c |d", "F", "O"]
+        );
+        // Before the first text a float stands before the paragraph. So does a
+        // box out of the flow, unless it would be on a line.
+        assert_eq!(
+            paragraphs(&format!("<p> {float} <i>{out}a</i>")),
+            ["<^a>", "F", "O"]
+        );
+        // At the end they make no line of their own.
+        assert_eq!(
+            paragraphs(&format!("<p>a <i>b</i> {float}")),
+            ["a |<b> ~", "F"]
+        );
+    }
+
+    #[test]
+    fn layers_know_their_stacking_context_and_what_contains_them() {
+        let page = "<div style='opacity: 0.5'>\
+            <p style='position: relative'><i style='position: relative; z-index: 3'>a\
+            <b style='position: absolute'>b</b></i><b style='position: fixed'>c</b>\
+            <b style='position: absolute'>d</b></p></div>\
+            <b style='position: absolute'>e</b>";
+        let tree = tree(page);
+        let layers: Vec<_> = tree
+            .layers
+            .iter()
+            .map(|l| (l.flow.is_some(), l.stacks, l.context, l.z))
+            .collect();
+        assert_eq!(
+            layers,
+            [
+                (true, true, 0, 0),
+                (true, true, 0, 0),
+                (true, false, 1, 0),
+                (false, true, 1, 3),
+                (true, false, 3, 0),
+                (true, true, 1, 0),
+                (true, false, 1, 0),
+                (true, false, 0, 0),
+            ]
+        );
+        let containing: Vec<_> = tree
+            .layers
+            .iter()
+            .filter_map(|l| tree.boxes.get(l.flow?))
+            .map(|b| b.containing)
+            .collect();
+        let p = tree.layers[2].flow.unwrap();
+        assert_eq!(
+            containing[3..],
+            [
+                Containing::Inline(3),
+                Containing::Page,
+                Containing::Box(p),
+                Containing::Page
+            ]
+        );
     }
 
     #[test]

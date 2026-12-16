@@ -8,7 +8,7 @@
 //! `sqrt` are used, which IEEE 754 defines exactly, so the same input gives the
 //! same pixels on every system.
 
-use crate::display::{DrawingList, Step};
+use crate::display::{DrawingList, Edges, GLYPH_REACH, Step, Window};
 use crate::font::{self, Fonts};
 use crate::shapes::{Key, Shapes};
 use crate::style::Color;
@@ -21,13 +21,14 @@ use skrifa::{
 
 /// At most this many steps are drawn into one picture; the rest is cut off.
 pub const MAX_STEPS: usize = 1_000_000;
-/// A letter larger than this many pixels on a side is not drawn.
+/// A letter larger than this many pixels on a side is nonsense for its size.
 const MAX_GLYPH_SIDE: f32 = 2048.0;
+/// Letters of a larger size are filled only where they show, and not kept.
+const LARGEST_KEPT: f32 = 512.0;
+/// What copies of the picture behind things drawn as one may take, in bytes.
+const MAX_SAVED: usize = 256 * 1024 * 1024;
 /// Horizontal positions are rounded to this fraction of a pixel.
 const SUBPIXEL: f32 = 4.0;
-
-/// No letter reaches further than this many times its size from its baseline.
-const REACH: f32 = 4.0;
 
 /// Draws the part of the page that starts `scroll` whole screen pixels down.
 /// `shapes` keeps the letters drawn for the next time.
@@ -38,56 +39,224 @@ pub fn draw(
     scroll: f32,
     picture: &mut Picture,
 ) -> Drawn {
+    let mut canvas = Canvas {
+        limits: picture.area(),
+        cut: picture.area(),
+        picture,
+        page_scroll: scroll,
+        scroll,
+        window: Window::default(),
+        groups: Vec::new(),
+        saved: 0,
+        fade: 1.0,
+    };
+    let mut drawn = Drawn::Complete;
     for (count, step) in list.steps.iter().enumerate() {
         if count >= MAX_STEPS {
-            return Drawn::CutShort;
+            drawn = Drawn::CutShort;
+            break;
         }
+        canvas.step(step, fonts, shapes);
+    }
+    while !canvas.groups.is_empty() {
+        canvas.end_fade();
+    }
+    drawn
+}
+
+/// Whole pixels of the picture, from the first edges up to the last.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Area {
+    left: i64,
+    top: i64,
+    right: i64,
+    bottom: i64,
+}
+
+impl Area {
+    fn is_empty(self) -> bool {
+        self.left >= self.right || self.top >= self.bottom
+    }
+
+    /// The part of it inside `edges`, which are `scroll` pixels further down.
+    fn cut(self, edges: Edges, scroll: f32) -> Area {
+        // Nonsense becomes 0, and what is too far out the furthest there is.
+        Area {
+            left: self.left.max(edges.left.floor() as i64),
+            top: self.top.max((edges.top - scroll).floor() as i64),
+            right: self.right.min(edges.right.ceil() as i64),
+            bottom: self.bottom.min((edges.bottom - scroll).ceil() as i64),
+        }
+    }
+
+    fn bytes(self) -> usize {
+        if self.is_empty() {
+            return 0;
+        }
+        ((self.right - self.left) * (self.bottom - self.top) * 4) as usize
+    }
+}
+
+/// Things being drawn as one, to fade once they are all there.
+enum Group {
+    /// They are drawn over the picture, which is then mixed with how it was.
+    Saved {
+        behind: Vec<u8>,
+        area: Area,
+        alpha: u8,
+        /// [`Canvas::limits`] around it.
+        limits: Area,
+    },
+    /// There was no room to keep the picture: each step fades on its own.
+    Each {
+        /// [`Canvas::fade`] around it.
+        fade: f32,
+    },
+}
+
+/// A picture being drawn, and what holds for the next step.
+struct Canvas<'a> {
+    picture: &'a mut Picture,
+    page_scroll: f32,
+    /// The same, or 0 while what is drawn does not scroll.
+    scroll: f32,
+    window: Window,
+    /// What the group being drawn may draw on.
+    limits: Area,
+    /// What the next step may draw on: `limits` and `window` together.
+    cut: Area,
+    groups: Vec<Group>,
+    /// The bytes the groups keep.
+    saved: usize,
+    /// Every colour is this opaque, besides its own transparency.
+    fade: f32,
+}
+
+impl Canvas<'_> {
+    fn update(&mut self) {
+        self.scroll = if self.window.fixed {
+            0.0
+        } else {
+            self.page_scroll
+        };
+        let clip = self.window.clip;
+        self.cut = clip.map_or(self.limits, |clip| self.limits.cut(clip, self.scroll));
+    }
+
+    fn start_fade(&mut self, opacity: f32, [scrolled, fixed]: [Option<Edges>; 2]) {
+        // What is too faint to see is not drawn at all.
+        let alpha = (opacity.clamp(0.0, 1.0) * 255.0).round() as u8;
+        let within = |edges: Option<Edges>, scroll: f32| {
+            let area = edges.map(|edges| self.limits.cut(edges, scroll));
+            area.filter(|area| alpha != 0 && !area.is_empty())
+        };
+        let area = match (within(scrolled, self.page_scroll), within(fixed, 0.0)) {
+            (Some(a), Some(b)) => Area {
+                left: a.left.min(b.left),
+                top: a.top.min(b.top),
+                right: a.right.max(b.right),
+                bottom: a.bottom.max(b.bottom),
+            },
+            (one, other) => one.or(other).unwrap_or(Area {
+                left: 0,
+                top: 0,
+                right: 0,
+                bottom: 0,
+            }),
+        };
+        if self.saved + area.bytes() > MAX_SAVED {
+            self.groups.push(Group::Each { fade: self.fade });
+            self.fade *= opacity;
+            return;
+        }
+        self.saved += area.bytes();
+        self.groups.push(Group::Saved {
+            behind: self.picture.copy(area),
+            area,
+            alpha,
+            limits: self.limits,
+        });
+        self.limits = area;
+        self.update();
+    }
+
+    fn end_fade(&mut self) {
+        match self.groups.pop() {
+            Some(Group::Saved {
+                behind,
+                area,
+                alpha,
+                limits,
+            }) => {
+                self.saved -= area.bytes();
+                self.picture.mix(&behind, area, alpha);
+                self.limits = limits;
+                self.update();
+            }
+            Some(Group::Each { fade }) => self.fade = fade,
+            None => {}
+        }
+    }
+
+    fn step(&mut self, step: &Step, fonts: &Fonts, shapes: &mut Shapes) {
+        let color = |color: &Color| Color {
+            a: (f32::from(color.a) * self.fade).round() as u8,
+            ..*color
+        };
         match step {
-            Step::Canvas(color) => picture.fill(*color),
+            Step::Window(window) => {
+                self.window = *window;
+                self.update();
+            }
+            Step::Fade { opacity, bounds } => self.start_fade(*opacity, *bounds),
+            Step::FadeEnd => self.end_fade(),
+            Step::Canvas(color) => self.picture.fill(*color),
+            _ if self.cut.is_empty() => {}
             Step::Rect {
                 x,
                 y,
                 width,
                 height,
-                color,
+                color: own,
             } => {
-                let top = y - scroll;
-                picture.fill_rect(*x, top, *x + width, top + height, *color);
+                let top = y - self.scroll;
+                let rect = [*x, top, *x + width, top + height];
+                self.picture.fill_rect(rect, color(own), self.cut);
             }
-            Step::Polygon { points, color } => {
-                if let Some((mask, left, top)) = polygon_mask(points, scroll, picture) {
-                    picture.blend(&mask, left, top, *color);
+            Step::Polygon { points, color: own } => {
+                let (scroll, own) = (self.scroll, color(own));
+                let edges = points.iter().enumerate().map(|(i, &a)| {
+                    let b = points[(i + 1) % points.len()];
+                    [(a.0, a.1 - scroll), (b.0, b.1 - scroll)]
+                });
+                if let Some(mask) = cut_mask(edges, self.cut) {
+                    self.picture.blend(&mask, 0, 0, own, self.cut);
                 }
             }
             Step::Glyphs {
                 face,
                 size,
-                color,
+                color: own,
                 baseline,
                 glyphs,
                 ..
             } => {
-                // Text far above or below the picture is not worth filling.
-                let reach = REACH * size;
-                let seen = baseline - scroll;
-                if seen + reach < 0.0 || seen - reach > picture.height as f32 {
-                    continue;
+                // Text far above or below what shows is not worth filling.
+                let reach = GLYPH_REACH * size;
+                let seen = baseline - self.scroll;
+                let (top, bottom) = (self.cut.top as f32, self.cut.bottom as f32);
+                if !seen.is_finite() || seen + reach < top || seen - reach > bottom {
+                    return;
                 }
-                let Some(font) = fonts.outlines(*face) else {
-                    continue;
+                let (Some(font), own) = (fonts.outlines(*face), color(own)) else {
+                    return;
                 };
                 let outlines = font.outline_glyphs();
                 for &(glyph, x, y) in glyphs {
                     let at = (x * SUBPIXEL).round() / SUBPIXEL;
                     let whole = at.floor();
-                    let key = Key {
-                        face: *face,
-                        glyph,
-                        size: size.to_bits(),
-                        quarter: ((at - whole) * SUBPIXEL) as u8,
-                    };
-                    let mask = shapes.get(key, || {
-                        let mut pen = Flatten::new(at - whole);
+                    let outline = |shift: f32| {
+                        let mut pen = Flatten::new(shift);
                         if glyph == GlyphId::NOTDEF {
                             missing(&mut pen, font::advance(&font, glyph, *size), *size);
                         } else {
@@ -95,17 +264,33 @@ pub fn draw(
                             let settings = DrawSettings::unhinted(size, LocationRef::default());
                             outlines.get(glyph)?.draw(settings, &mut pen).ok()?;
                         }
-                        pen.into_mask()
-                    });
+                        Some(pen)
+                    };
+                    let baseline = y.round() - self.scroll;
+                    if *size > LARGEST_KEPT {
+                        let edges = outline(at).map(|pen| pen.edges).unwrap_or_default();
+                        let edges = edges.iter();
+                        let moved = edges.map(|edge| edge.map(|(x, down)| (x, down + baseline)));
+                        if let Some(mask) = cut_mask(moved, self.cut) {
+                            self.picture.blend(&mask, 0, 0, own, self.cut);
+                        }
+                        continue;
+                    }
+                    let key = Key {
+                        face: *face,
+                        glyph,
+                        size: size.to_bits(),
+                        quarter: ((at - whole) * SUBPIXEL) as u8,
+                    };
+                    let mask = shapes.get(key, || outline(at - whole)?.into_mask());
                     if let Some(mask) = mask {
-                        let baseline = y.round() - scroll;
-                        picture.blend(mask, whole as i64, baseline as i64, *color);
+                        let (x, y) = (whole as i64, baseline as i64);
+                        self.picture.blend(mask, x, y, own, self.cut);
                     }
                 }
             }
         }
     }
-    Drawn::Complete
 }
 
 /// Draws the empty box that stands for a character the font does not have.
@@ -127,49 +312,54 @@ fn missing(pen: &mut Flatten, advance: f32, size: f32) {
     pen.close();
 }
 
-/// The coverage of a polygon given in page pixels, for the part of it the
-/// picture shows, and where that part's top-left pixel goes.
-fn polygon_mask(points: &[(f32, f32)], scroll: f32, picture: &Picture) -> Option<(Mask, i64, i64)> {
-    let first = points.first()?;
-    let (mut min_x, mut min_y, mut max_x, mut max_y) = (first.0, first.1, first.0, first.1);
-    for &(x, y) in points {
+/// A rectangle around edges: left, top, right and bottom. `None` when there are
+/// none, or one is nowhere.
+fn bounds(edges: impl Iterator<Item = [(f32, f32); 2]>) -> Option<[f32; 4]> {
+    let mut bounds: Option<[f32; 4]> = None;
+    for (x, y) in edges.flatten() {
         if !x.is_finite() || !y.is_finite() {
             return None;
         }
-        min_x = min_x.min(x);
-        max_x = max_x.max(x);
-        min_y = min_y.min(y - scroll);
-        max_y = max_y.max(y - scroll);
+        let [left, top, right, bottom] = bounds.unwrap_or([x, y, x, y]);
+        bounds = Some([left.min(x), top.min(y), right.max(x), bottom.max(y)]);
     }
-    // Only the part inside the picture is filled.
-    let left = min_x.floor().max(0.0);
-    let top = min_y.floor().max(0.0);
-    let right = max_x.ceil().min(picture.width as f32);
-    let bottom = max_y.ceil().min(picture.height as f32);
-    if right <= left || bottom <= top {
+    bounds
+}
+
+/// The coverage of the outline `edges` make in the picture, for the part of it
+/// inside `area` alone: however large a shape is, it costs no more than that.
+fn cut_mask(edges: impl Iterator<Item = [(f32, f32); 2]> + Clone, area: Area) -> Option<Mask> {
+    let [left, top, right, bottom] = bounds(edges.clone())?;
+    let shape = Edges {
+        left,
+        top,
+        right,
+        bottom,
+    };
+    let area = area.cut(shape, 0.0);
+    if area.is_empty() {
         return None;
     }
-    let (width, height) = ((right - left) as usize, (bottom - top) as usize);
+    let (width, height) = (
+        (area.right - area.left) as usize,
+        (area.bottom - area.top) as usize,
+    );
+    let (left, top) = (area.left as f32, area.top as f32);
     let mut buffer = Accumulator::new(width, height);
-    for (i, &a) in points.iter().enumerate() {
-        let b = points[(i + 1) % points.len()];
-        buffer.edge(
-            (a.0 - left, a.1 - scroll - top),
-            (b.0 - left, b.1 - scroll - top),
-        );
+    for [a, b] in edges {
+        buffer.cut_edge((a.0 - left, a.1 - top), (b.0 - left, b.1 - top));
     }
-    let mask = Mask {
-        left: 0,
-        top: 0,
+    Some(Mask {
+        left: area.left,
+        top: area.top,
         width,
         height,
         coverage: buffer.coverage(),
-    };
-    Some((mask, left as i64, top as i64))
+    })
 }
 
-/// A letter's coverage, 0 to 255 per pixel, and where its top-left pixel sits
-/// relative to the pen position on the baseline.
+/// A shape's coverage, 0 to 255 per pixel, and where its top-left pixel is: for
+/// a letter from the pen position on the baseline.
 #[derive(Debug)]
 pub struct Mask {
     pub left: i64,
@@ -207,18 +397,7 @@ impl Flatten {
     }
 
     fn into_mask(self) -> Option<Mask> {
-        let first = self.edges.first()?;
-        let (mut min_x, mut min_y, mut max_x, mut max_y) =
-            (first[0].0, first[0].1, first[0].0, first[0].1);
-        for &(x, y) in self.edges.iter().flatten() {
-            if !x.is_finite() || !y.is_finite() {
-                return None;
-            }
-            min_x = min_x.min(x);
-            min_y = min_y.min(y);
-            max_x = max_x.max(x);
-            max_y = max_y.max(y);
-        }
+        let [min_x, min_y, max_x, max_y] = bounds(self.edges.iter().copied())?;
         let (left, top) = (min_x.floor(), min_y.floor());
         let (width, height) = (max_x.ceil() - left, max_y.ceil() - top);
         if width <= 0.0 || height <= 0.0 || width > MAX_GLYPH_SIDE || height > MAX_GLYPH_SIDE {
@@ -332,6 +511,36 @@ impl Accumulator {
         }
     }
 
+    /// The same as [`Accumulator::edge`] for one that may reach far out on either
+    /// side, which would take a step for every pixel on its way.
+    fn cut_edge(&mut self, a: (f32, f32), b: (f32, f32)) {
+        let width = self.width as f32;
+        let inside = |p: (f32, f32)| (0.0..=width).contains(&p.0);
+        if inside(a) && inside(b) {
+            self.edge(a, b);
+            return;
+        }
+        // Cut where it crosses the two sides. What is past one is moved onto it,
+        // where it covers the same pixels.
+        let crossing = |side: f32| {
+            let (from, to) = (f64::from(a.0), f64::from(b.0));
+            let along = (f64::from(side) - from) / (to - from);
+            let y = f64::from(a.1) + (f64::from(b.1) - f64::from(a.1)) * along;
+            (along > 0.0 && along < 1.0).then_some((side, y as f32))
+        };
+        let mut crossings = [crossing(0.0), crossing(width)];
+        if a.0 > b.0 {
+            crossings.reverse();
+        }
+        let held = |p: (f32, f32)| (p.0.clamp(0.0, width), p.1);
+        let mut from = a;
+        for to in crossings.into_iter().flatten() {
+            self.edge(held(from), to);
+            from = to;
+        }
+        self.edge(held(from), held(b));
+    }
+
     /// Adds the area to the left of the edge from `a` to `b`, in buffer pixels.
     fn edge(&mut self, a: (f32, f32), b: (f32, f32)) {
         if a.1 == b.1 {
@@ -405,24 +614,68 @@ impl Picture {
         }
     }
 
-    /// Fills the pixels from `left` to `right` and `top` to `bottom`, whole
-    /// pixel positions, blending when the colour is not opaque.
-    fn fill_rect(&mut self, left: f32, top: f32, right: f32, bottom: f32, color: Color) {
-        let clamp = |v: f32, most: u32| v.round().clamp(0.0, most as f32) as usize;
-        let (left, right) = (clamp(left, self.width), clamp(right, self.width));
-        let (top, bottom) = (clamp(top, self.height), clamp(bottom, self.height));
-        if left >= right || top >= bottom || color.a == 0 {
+    fn area(&self) -> Area {
+        Area {
+            left: 0,
+            top: 0,
+            right: i64::from(self.width),
+            bottom: i64::from(self.height),
+        }
+    }
+
+    /// The bytes of one row between two pixels, both inside the picture.
+    fn row(&mut self, y: i64, left: i64, right: i64) -> &mut [u8] {
+        let start = y * i64::from(self.width);
+        let bytes = ((start + left) * 4) as usize..((start + right) * 4) as usize;
+        self.pixels.get_mut(bytes).unwrap_or_default()
+    }
+
+    /// Copies the pixels of `area`.
+    fn copy(&mut self, area: Area) -> Vec<u8> {
+        let mut copy = Vec::with_capacity(area.bytes());
+        if !area.is_empty() {
+            for y in area.top..area.bottom {
+                copy.extend_from_slice(self.row(y, area.left, area.right));
+            }
+        }
+        copy
+    }
+
+    /// Mixes `area` with how it was before: `alpha` of 255 parts are what it is
+    /// now.
+    fn mix(&mut self, before: &[u8], area: Area, alpha: u8) {
+        if area.is_empty() {
+            return;
+        }
+        let alpha = u32::from(alpha);
+        let rows = before.chunks_exact((area.right - area.left) as usize * 4);
+        for (y, before) in (area.top..area.bottom).zip(rows) {
+            let row = self.row(y, area.left, area.right);
+            for (now, before) in row.iter_mut().zip(before) {
+                let mixed = u32::from(*now) * alpha + u32::from(*before) * (255 - alpha);
+                *now = ((mixed + 127) / 255) as u8;
+            }
+        }
+    }
+
+    /// Fills the pixels between the left, top, right and bottom edges of `rect`,
+    /// whole pixel positions, as far as they are in `area`, blending when the
+    /// colour is not opaque.
+    fn fill_rect(&mut self, rect: [f32; 4], color: Color, area: Area) {
+        let [left, top, right, bottom] = rect.map(f32::round);
+        let edges = Edges {
+            left,
+            top,
+            right,
+            bottom,
+        };
+        let area = area.cut(edges, 0.0);
+        if area.is_empty() || color.a == 0 {
             return;
         }
         let alpha = u32::from(color.a);
-        let width = self.width as usize;
-        for row in top..bottom {
-            let Some(pixels) = self
-                .pixels
-                .get_mut((row * width + left) * 4..(row * width + right) * 4)
-            else {
-                continue;
-            };
+        for y in area.top..area.bottom {
+            let pixels = self.row(y, area.left, area.right);
             for pixel in pixels.as_chunks_mut::<4>().0 {
                 for (channel, source) in pixel.iter_mut().zip([color.r, color.g, color.b]) {
                     *channel =
@@ -433,28 +686,32 @@ impl Picture {
         }
     }
 
-    /// Blends `color` through `mask`, whose origin is at (`x`, `baseline`).
-    fn blend(&mut self, mask: &Mask, x: i64, baseline: i64, color: Color) {
-        let (width, height) = (i64::from(self.width), i64::from(self.height));
-        for row in 0..mask.height {
-            let y = baseline + mask.top + row as i64;
-            if !(0..height).contains(&y) {
-                continue;
-            }
-            for column in 0..mask.width {
-                let px = x + mask.left + column as i64;
-                if !(0..width).contains(&px) {
-                    continue;
-                }
-                let coverage = u32::from(mask.coverage[row * mask.width + column]);
-                let alpha = (coverage * u32::from(color.a) + 127) / 255;
+    /// Blends `color` through `mask`, whose origin is at (`x`, `y`), as far as
+    /// that is in `area`.
+    fn blend(&mut self, mask: &Mask, x: i64, y: i64, color: Color, area: Area) {
+        // Far enough out that nothing shows, and that nothing overflows.
+        const FAR: i64 = 1 << 40;
+        let (x, y) = (x.clamp(-FAR, FAR), y.clamp(-FAR, FAR));
+        let (from_x, from_y) = (x + mask.left, y + mask.top);
+        let left = area.left.max(from_x);
+        let right = area.right.min(from_x + mask.width as i64);
+        let top = area.top.max(from_y);
+        let bottom = area.bottom.min(from_y + mask.height as i64);
+        if left >= right {
+            return;
+        }
+        for y in top..bottom {
+            let start = (y - from_y) as usize * mask.width;
+            let columns = (left - from_x) as usize..(right - from_x) as usize;
+            let covered = mask
+                .coverage
+                .get(start + columns.start..start + columns.end);
+            let pixels = self.row(y, left, right).as_chunks_mut::<4>().0;
+            for (pixel, &coverage) in pixels.iter_mut().zip(covered.unwrap_or_default()) {
+                let alpha = (u32::from(coverage) * u32::from(color.a) + 127) / 255;
                 if alpha == 0 {
                     continue;
                 }
-                let at = ((y * width + px) * 4) as usize;
-                let Some(pixel) = self.pixels.get_mut(at..at + 3) else {
-                    continue;
-                };
                 for (channel, source) in pixel.iter_mut().zip([color.r, color.g, color.b]) {
                     let blended =
                         (u32::from(source) * alpha + u32::from(*channel) * (255 - alpha) + 127)
@@ -527,8 +784,14 @@ mod tests {
             b: 0,
             a: 128,
         };
-        picture.fill_rect(1.0, 1.0, 3.0, 2.0, half_red);
-        picture.fill_rect(-5.0, 3.0, 99.0, 99.0, Color::BLACK);
+        let all = picture.area();
+        picture.fill_rect([1.0, 1.0, 3.0, 2.0], half_red, all);
+        picture.fill_rect([-5.0, 3.0, 99.0, 99.0], Color::BLACK, all);
+        picture.fill_rect(
+            [f32::NAN, 0.0, 99.0, 99.0],
+            Color::BLACK,
+            Area { right: 0, ..all },
+        );
         let pixel = |x: usize, y: usize| &picture.pixels()[(y * 4 + x) * 4..(y * 4 + x) * 4 + 4];
         assert_eq!(pixel(0, 1), [255, 255, 255, 255]);
         assert_eq!(pixel(1, 1), [255, 127, 127, 255]);
@@ -538,15 +801,40 @@ mod tests {
 
     #[test]
     fn polygons_are_cut_to_the_picture_and_smoothed_on_their_slopes() {
-        let picture = Picture::new(10, 10).unwrap();
-        // A triangle half outside, scrolled up by 5 pixels.
-        let points = [(-5.0, 5.0), (5.0, 5.0), (5.0, 15.0)];
-        let (mask, left, top) = polygon_mask(&points, 5.0, &picture).unwrap();
-        assert_eq!((left, top, mask.width, mask.height), (0, 0, 5, 10));
+        let area = Picture::new(10, 10).unwrap().area();
+        let outline = |points: [(f32, f32); 3]| {
+            let [a, b, c] = points;
+            [[a, b], [b, c], [c, a]].into_iter()
+        };
+        // A triangle half outside.
+        let mask = cut_mask(outline([(-5.0, 0.0), (5.0, 0.0), (5.0, 10.0)]), area).unwrap();
+        assert_eq!(
+            (mask.left, mask.top, mask.width, mask.height),
+            (0, 0, 5, 10)
+        );
         assert_eq!(mask.coverage[0], 255);
         assert_eq!(mask.coverage[9 * 5], 0);
         assert_eq!(mask.coverage[9 * 5 + 4], 128);
-        assert!(polygon_mask(&[(20.0, 0.0), (30.0, 0.0), (30.0, 5.0)], 0.0, &picture).is_none());
+        assert!(cut_mask(outline([(20.0, 0.0), (30.0, 0.0), (30.0, 5.0)]), area).is_none());
+    }
+
+    #[test]
+    fn a_shape_far_larger_than_the_picture_costs_no_more_than_the_picture() {
+        let area = Picture::new(10, 10).unwrap().area();
+        // Slopes that cross a billion pixels sideways within one row.
+        let far = 1e9;
+        let [a, b, c, d] = [(-far, 4.0), (far, 5.0), (far, 1e9), (-far, 1e9)];
+        let edges = [[a, b], [b, c], [c, d], [d, a]];
+        let start = std::time::Instant::now();
+        for _ in 0..1000 {
+            let mask = cut_mask(edges.into_iter(), area).unwrap();
+            assert_eq!((mask.top, mask.width, mask.height), (4, 10, 6));
+            assert!(mask.coverage[..10].iter().all(|&c| c.abs_diff(128) <= 1));
+            assert!(mask.coverage[10..].iter().all(|&c| c == 255));
+        }
+        assert!(start.elapsed().as_secs() < 5);
+        let nowhere = [[(0.0, 0.0), (f32::INFINITY, 5.0)], [(0.0, 5.0), (0.0, 0.0)]];
+        assert!(cut_mask(nowhere.into_iter(), area).is_none());
     }
 
     #[test]

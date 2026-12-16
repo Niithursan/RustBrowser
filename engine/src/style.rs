@@ -22,7 +22,8 @@ use std::collections::{BTreeSet, HashMap};
 use std::hash::{Hash, Hasher};
 use std::sync::OnceLock;
 pub use values::{
-    AlignKeyword, BorderStyle, BoxSizing, DecorationLines, TextAlign, TextTransform, WhiteSpace,
+    AlignKeyword, BorderStyle, BoxSizing, Clear, DecorationLines, Float, Position, TextAlign,
+    TextTransform, WhiteSpace,
 };
 use values::{
     Content, Declared, FontSize, FontWeight, Length, LengthOrAuto, LineHeightValue, Property,
@@ -45,12 +46,20 @@ pub enum Size {
     Auto,
 }
 
+/// No size is larger than this many CSS pixels, about what other browsers
+/// keep: percentages of percentages grow without end otherwise.
+const LARGEST_SIZE: f32 = 33_554_432.0;
+
+fn percentage(p: f32, of: f32) -> f32 {
+    (of * p / 100.0).clamp(-LARGEST_SIZE, LARGEST_SIZE)
+}
+
 impl Size {
     /// The size in CSS pixels, a percentage being of `of`. `auto` is 0.
     pub fn resolve(self, of: f32) -> f32 {
         match self {
             Size::Px(px) => px,
-            Size::Percent(p) => of * p / 100.0,
+            Size::Percent(p) => percentage(p, of),
             Size::Auto => 0.0,
         }
     }
@@ -60,7 +69,7 @@ impl Size {
     pub fn definite(self, of: Option<f32>) -> Option<f32> {
         match self {
             Size::Px(px) => Some(px),
-            Size::Percent(p) => of.map(|of| of * p / 100.0),
+            Size::Percent(p) => of.map(|of| percentage(p, of)),
             Size::Auto => None,
         }
     }
@@ -144,6 +153,22 @@ pub struct ComputedStyle {
     pub max_height: Size,
     pub box_sizing: BoxSizing,
     pub background: Color,
+    pub position: Position,
+    /// How far a positioned box is from each side of its containing block.
+    pub offset: [Size; 4],
+    /// `None` is `auto`.
+    pub z_index: Option<i32>,
+    /// Never set together with a position that takes the box out of the flow.
+    pub float: Float,
+    pub clear: Clear,
+    /// 0 to 1.
+    pub opacity: f32,
+    pub visible: bool,
+    /// `overflow: hidden`.
+    pub clips: bool,
+    /// The box would stand on a line if `position` or `float` had not made it
+    /// a block.
+    pub from_line: bool,
     pub content: Content,
 }
 
@@ -163,7 +188,7 @@ impl Hash for ComputedStyle {
 }
 
 /// How many numbers [`ComputedStyle::key`] gives.
-const KEY_LENGTH: usize = 66;
+const KEY_LENGTH: usize = 83;
 
 /// A length's bits, with a negative zero made positive.
 fn bits(value: f32) -> u32 {
@@ -213,6 +238,15 @@ impl ComputedStyle {
             max_height: Size::Auto,
             box_sizing: BoxSizing::ContentBox,
             background: Color::TRANSPARENT,
+            position: Position::Static,
+            offset: [Size::Auto; 4],
+            z_index: None,
+            float: Float::None,
+            clear: Clear::default(),
+            opacity: 1.0,
+            visible: true,
+            clips: false,
+            from_line: false,
             content: Content::Normal,
         }
     }
@@ -263,7 +297,8 @@ impl ComputedStyle {
         put(kind);
         put(value);
         put(packed(self.color));
-        for size in self.margin.iter().chain(&self.padding).chain(&[
+        let boxes = self.margin.iter().chain(&self.padding).chain(&self.offset);
+        for size in boxes.chain(&[
             self.width,
             self.height,
             self.min_width,
@@ -282,6 +317,15 @@ impl ComputedStyle {
         }
         put(self.box_sizing as u32);
         put(packed(self.background));
+        put(self.position as u32);
+        put(u32::from(self.z_index.is_some()));
+        put(self.z_index.unwrap_or(0).cast_unsigned());
+        put(self.float as u32);
+        put(u32::from(self.clear.left) | u32::from(self.clear.right) << 1);
+        put(bits(self.opacity));
+        put(u32::from(self.visible));
+        put(u32::from(self.clips));
+        put(u32::from(self.from_line));
         key
     }
 
@@ -302,8 +346,14 @@ impl ComputedStyle {
             text_transform: parent.text_transform,
             white_space: parent.white_space,
             color: parent.color,
+            visible: parent.visible,
             ..ComputedStyle::initial()
         }
+    }
+
+    /// Has a position other than `static`.
+    pub fn positioned(&self) -> bool {
+        self.position != Position::Static
     }
 
     /// The font its text is drawn in. Each family comes regular and bold: CSS
@@ -899,6 +949,58 @@ fn compute_style(
         Source::Parent => parent.background,
         _ => Color::TRANSPARENT,
     };
+    style.position = match get(Property::Position) {
+        Source::Own(Declared::Position(position)) => *position,
+        Source::Parent => parent.position,
+        _ => initial.position,
+    };
+    for side in [TOP, RIGHT, BOTTOM, LEFT] {
+        style.offset[side] = match get(values::OFFSETS[side]) {
+            Source::Own(Declared::Margin(LengthOrAuto::Length(l))) => length(*l),
+            Source::Parent => parent.offset[side],
+            _ => Size::Auto,
+        };
+    }
+    style.z_index = match get(Property::ZIndex) {
+        Source::Own(Declared::ZIndex(index)) => *index,
+        Source::Parent => parent.z_index,
+        _ => initial.z_index,
+    };
+    style.float = match get(Property::Float) {
+        Source::Own(Declared::Float(float)) => *float,
+        Source::Parent => parent.float,
+        _ => initial.float,
+    };
+    style.clear = match get(Property::Clear) {
+        Source::Own(Declared::Clear(clear)) => *clear,
+        Source::Parent => parent.clear,
+        _ => initial.clear,
+    };
+    style.opacity = match get(Property::Opacity) {
+        Source::Own(Declared::Opacity(opacity)) => *opacity,
+        Source::Parent => parent.opacity,
+        _ => initial.opacity,
+    };
+    style.visible = match get(Property::Visibility) {
+        Source::Own(Declared::Visibility { visible }) => *visible,
+        Source::Parent => parent.visible,
+        _ => initial.visible,
+    };
+    style.clips = match get(Property::Overflow) {
+        Source::Own(Declared::Overflow { hidden }) => *hidden,
+        Source::Parent => parent.clips,
+        _ => initial.clips,
+    };
+    // CSS 2 section 9.7.
+    if style.position.out_of_flow() {
+        style.float = Float::None;
+    }
+    if (style.position.out_of_flow() || style.float != Float::None)
+        && matches!(style.display, Display::Inline | Display::InlineBlock)
+    {
+        style.display = Display::Block;
+        style.from_line = true;
+    }
     style.content = match get(Property::Content) {
         Source::Own(Declared::Content(content)) => content.clone(),
         Source::Parent => parent.content.clone(),
@@ -938,7 +1040,11 @@ fn resolve(
         Length::Ch(n) => n * font::zero_width(fonts, font_of.face(), font_of.font_size),
         Length::Percent(p) => percent_of * p / 100.0,
     };
-    if value.is_finite() { value } else { 0.0 }
+    if value.is_finite() {
+        value.clamp(-LARGEST_SIZE, LARGEST_SIZE)
+    } else {
+        0.0
+    }
 }
 
 #[cfg(test)]
@@ -1084,6 +1190,29 @@ mod tests {
             p.vertical_align,
             VerticalAlign::Keyword(AlignKeyword::Baseline)
         );
+    }
+
+    #[test]
+    fn floats_and_positioned_boxes_become_blocks() {
+        let (document, styles, _) = styled(
+            "<b id=f style='float: left; visibility: hidden'><i id=i>x</i></b>\
+             <b id=a style='position: absolute; float: left; display: inline-block; top: 1em'>x</b>\
+             <b id=r style='position: relative; z-index: 2'>x</b>\
+             <div id=d style='position: fixed'></div>",
+        );
+        let f = style_of(&document, &styles, "f");
+        assert_eq!((f.display, f.float), (Display::Block, Float::Left));
+        assert!(f.from_line && !f.visible);
+        // Visibility is inherited; a float is not.
+        let i = style_of(&document, &styles, "i");
+        assert_eq!((i.visible, i.float), (false, Float::None));
+        let a = style_of(&document, &styles, "a");
+        assert_eq!((a.display, a.float), (Display::Block, Float::None));
+        assert_eq!(a.offset[TOP], Size::Px(16.0));
+        assert_eq!(a.offset[LEFT], Size::Auto);
+        let r = style_of(&document, &styles, "r");
+        assert_eq!((r.display, r.z_index), (Display::Inline, Some(2)));
+        assert!(!style_of(&document, &styles, "d").from_line);
     }
 
     #[test]

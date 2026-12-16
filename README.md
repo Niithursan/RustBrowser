@@ -1122,11 +1122,15 @@ style and line height, `text-align` with `justify`, `text-indent`, `letter-spaci
 `word-spacing`, `text-transform`, `text-decoration` with its line and colour,
 `white-space`, `vertical-align`), the box model (`width`,
 `height`, their minimums and maximums, margins, padding, borders in every style,
-`box-sizing`), `background-color` and `content` strings; anything else is ignored
+`box-sizing`), `position` (all but `sticky`) with its offsets and `z-index`, `float`,
+`clear`, `overflow` (`visible` and `hidden`), `opacity`, `visibility`,
+`background-color` and `content` strings; anything else is ignored
 as if never written and named in the page's list of what it ignored
 (`Page::ignored`). Lengths take `px`, `em`, `rem`, `%`, `ex`, `ch` and the print
 units. Block boxes follow the CSS 2 box model, vertical margins collapse where
-CSS 2 says they do, and border widths snap to whole screen pixels. Text is split into
+CSS 2 says they do, and border widths snap to whole screen pixels. Lines go around
+floats, and everything is painted in the order of CSS 2 appendix E. Shapes are cut to
+what shows before they are filled. Text is split into
 runs by node, font and script, shaped by `harfrust` (kerning and ligatures included)
 and broken into lines where `icu_segmenter` allows it; there is no hyphenation except
 at soft hyphens. A character the fonts do not have shows as an empty box, and
@@ -1135,10 +1139,12 @@ kept in at most 8 MiB. The test pages that ship
 with the browser are in `engine/pages/`: Start (`start.html`) lists the others, Rules
 (`rules.html`) shows each selector and cascade rule as a green line, Boxes
 (`boxes.html`) shows sizes, margins, margin collapsing, borders, padding, units and
-colours, and Article (`article.html`) shows text: lines, alignment, styles, spacing,
-white space and inline blocks.
+colours, Article (`article.html`) shows text: lines, alignment, styles, spacing,
+white space and inline blocks, and Magazine (`magazine.html`) shows floats, positioned
+and overlapping boxes, opacity and a header that stays in place.
 Tables, SVG, MathML and templates are read but not drawn yet. Elements nest at most
-512 levels, and a page stops loading at 2 million nodes.
+512 levels, and a page stops loading at 2 million nodes. Past 256 MiB of copies for
+nested `opacity`, each thing fades on its own instead of as a group.
 Own engine test pages (Windows, development builds only): Settings > System >
 **Own engine (experimental)**, off by default, adds **Own engine test pages** to the
 Menu's New group in normal windows. It opens a tab in which the own engine draws the

@@ -1,27 +1,35 @@
 //! Block layout with the CSS 2 box model: block boxes stacked down the page
 //! with their widths, heights, margins, borders and padding, vertical margins
 //! collapsing where CSS 2 says they do, and their paragraphs broken into lines
-//! ([`crate::lines`]). Inline blocks are laid out on their own first and then
-//! put on their line.
+//! ([`crate::lines`]) beside the floats ([`crate::floats`]).
+//!
+//! A box that holds its own floats and margins (a block formatting context: a
+//! float, an inline block, `flow-root`, `overflow: hidden`, a box out of the
+//! flow) is laid out on its own first and then put in its place. Boxes out of
+//! the flow come last, once the box that contains them is finished.
 //!
 //! Layout is its own tree. Each box refers to the node it came from by number and
 //! never owns it; its position is relative to its parent box, and a finished
 //! layout is never edited. The walk uses an explicit stack, never recursion,
 //! because the page decides how deep its tree is.
 //!
-//! While the walk runs, positions are kept on the page, because a box's top
-//! is not known until margins that may collapse through it are settled; they
-//! are made relative to the parent box once the whole page is laid out. What is
-//! inside an inline block has positions from that block's own corner instead.
+//! While the walk runs, positions are from the corner of the box that is being
+//! laid out on its own, because a box's top is not known until margins that may
+//! collapse through it are settled; they are made relative to the parent box
+//! at the end.
 
 use crate::css::selector::PseudoElement;
 use crate::dom::{Document, Namespace, NodeId};
-use crate::flow::{Content, FlowTree, Paragraph, Token};
+use crate::floats::{FloatBox, Floats, Row};
+use crate::flow::{Containing, Content, FlowTree, Paragraph, Token};
 use crate::font::Fonts;
-use crate::lines::{self, InlineBlock, InlineBox, Line, Piece, Setup, TextPiece};
+use crate::lines::{self, InlineBlock, Line, Piece, Room, SLACK, Setup};
+use crate::paint::Clip;
 use crate::style::{
-    BOTTOM, Border, BoxSizing, Color, ComputedStyle, Display, LEFT, RIGHT, Size, Styles, TOP,
+    BOTTOM, Border, BoxSizing, Clear, Color, ComputedStyle, Display, Float, LEFT, Position, RIGHT,
+    Size, Styles, TOP, TextAlign,
 };
+use std::collections::HashMap;
 
 /// Lengths are in CSS pixels.
 #[derive(Debug)]
@@ -36,6 +44,10 @@ pub struct BlockBox {
         )
     )]
     pub pseudo: Option<PseudoElement>,
+    /// The box it is placed in, which comes before it in
+    /// [`LayoutTree::boxes`]: the one around it, or the one that contains it
+    /// when it is out of the flow.
+    pub parent: usize,
     /// The border box, relative to the parent's border box.
     pub x: f32,
     pub y: f32,
@@ -44,94 +56,45 @@ pub struct BlockBox {
     /// By side, with widths a whole number of screen pixels.
     pub border: [Border; 4],
     pub background: Color,
-    /// Its block boxes, as indexes into [`LayoutTree::boxes`]. Inline blocks
-    /// are on its lines.
+    pub visible: bool,
+    /// Cuts its contents to its padding box.
+    pub clips: bool,
+    /// Stays where it is when the page scrolls.
+    pub fixed: bool,
+    pub floats: bool,
+    /// In [`LayoutTree::layers`], if it paints on its own.
+    pub layer: Option<usize>,
+    /// The layer of the inline element it is in, if that paints on its own.
+    pub inside: Option<usize>,
+    /// Its block boxes and floats, as indexes into [`LayoutTree::boxes`].
+    /// Inline blocks are on its lines.
     pub children: Vec<usize>,
     pub lines: Vec<Line>,
+}
+
+/// An element that paints on its own. See [`crate::flow::Layer`].
+#[derive(Debug)]
+pub struct PaintLayer {
+    /// Its box; `None` for an inline element, which is on lines.
+    pub root: Option<usize>,
+    pub context: usize,
+    pub z: i32,
+    pub opacity: f32,
 }
 
 #[derive(Debug)]
 pub struct LayoutTree {
     /// The first box is the page's root box: the viewport.
     pub boxes: Vec<BlockBox>,
+    /// In the order of the page. The first is the page's own.
+    pub layers: Vec<PaintLayer>,
     /// The canvas behind everything: the root element's background, or the
     /// body's when the root has none. Transparent when neither has one.
     pub canvas: Color,
     /// How far down the page its contents reach, the margins at its end and
-    /// anything sticking out of its box included.
+    /// anything sticking out of its box included; 0 when the page does not
+    /// scroll (`overflow: hidden` on the root element).
     pub height: f32,
-}
-
-/// Something to paint, and where on the page its top-left corner is.
-#[derive(Debug)]
-pub struct Painted<'a> {
-    pub part: Part<'a>,
-    pub left: f32,
-    pub top: f32,
-}
-
-#[derive(Debug)]
-pub enum Part<'a> {
-    Block(&'a BlockBox),
-    Inline(&'a InlineBox),
-    /// From the left edge of its piece and the top of its line.
-    Text(&'a TextPiece),
-}
-
-impl LayoutTree {
-    /// Everything on the page in the order CSS 2 appendix E paints it: the
-    /// backgrounds and borders of the block boxes, then what is on their lines,
-    /// where an inline block paints all of its own contents in its place.
-    pub fn painted(&self) -> Vec<Painted<'_>> {
-        enum Work<'a> {
-            /// A box and the page position its own is relative to.
-            Group(usize, f32, f32),
-            One(Painted<'a>),
-        }
-        let mut painted = Vec::new();
-        let mut work = vec![Work::Group(0, 0.0, 0.0)];
-        while let Some(next) = work.pop() {
-            let first = match next {
-                Work::One(one) => {
-                    painted.push(one);
-                    continue;
-                }
-                Work::Group(index, left, top) => (index, left, top),
-            };
-            let mut on_lines = Vec::new();
-            let mut blocks = vec![first];
-            while let Some((index, left, top)) = blocks.pop() {
-                let Some(block) = self.boxes.get(index) else {
-                    continue;
-                };
-                let (left, top) = (left + block.x, top + block.y);
-                painted.push(Painted {
-                    part: Part::Block(block),
-                    left,
-                    top,
-                });
-                for line in &block.lines {
-                    let (x, y) = (left + line.x, top + line.y);
-                    on_lines.extend(line.pieces.iter().map(|piece| match piece {
-                        Piece::Block { index, .. } => Work::Group(*index, left, top),
-                        Piece::Inline(shape) => Work::One(Painted {
-                            part: Part::Inline(shape),
-                            left: x + shape.x,
-                            top: y + shape.y,
-                        }),
-                        Piece::Text(text) => Work::One(Painted {
-                            part: Part::Text(text),
-                            left: x + text.x,
-                            top: y,
-                        }),
-                    }));
-                }
-                blocks.extend(block.children.iter().rev().map(|&child| (child, left, top)));
-            }
-            work.extend(on_lines.into_iter().rev());
-        }
-        painted
-    }
 }
 
 /// The size of the area the page is laid out in, and how many screen pixels
@@ -167,18 +130,16 @@ struct Frame {
     box_index: usize,
     /// In the flow tree.
     flow: usize,
-    /// The top of the border box on the page, once known. Until then, the
-    /// box's top margin is among the margins waiting to be placed.
+    /// The top of the border box, once known. Until then, the box's top margin
+    /// is among the margins waiting to be placed.
     top: Option<f32>,
-    /// The content box's left edge on the page, and its width.
+    cleared: Option<Cleared>,
+    /// The content box's left edge and width.
     content_left: f32,
     content_width: f32,
     /// The content box's height when it is known before the contents, for
     /// percentages.
     definite_height: Option<f32>,
-    /// Starts a block formatting context: no margin collapses through its
-    /// edges.
-    contains_margins: bool,
     /// The border and padding above and below the content.
     above: f32,
     below: f32,
@@ -189,7 +150,76 @@ struct Frame {
     margin_bottom: f32,
 }
 
-/// Where the walk is in a flow of blocks: the page's, or an inline block's.
+impl Frame {
+    fn clamp(&self, height: f32) -> f32 {
+        height.min(self.max_height).max(self.min_height)
+    }
+
+    /// What percentages in it are of.
+    fn containing(&self) -> ContainingSize {
+        (self.content_width, self.definite_height)
+    }
+}
+
+/// Where a box has to start to be below the floats it clears.
+#[derive(Clone, Copy)]
+enum Cleared {
+    /// At least this far down, or lower where its margins take it.
+    Below(f32),
+    /// Right here, whatever its margins. The floats were still waiting for the
+    /// same margins, and no browser then counts those again.
+    At(f32),
+}
+
+impl Cleared {
+    /// Where the box starts that its margins take to `y`.
+    fn start(self, y: f32) -> f32 {
+        match self {
+            Cleared::Below(bottom) => y.max(bottom),
+            Cleared::At(bottom) => bottom,
+        }
+    }
+}
+
+/// Blocks beside floats may lay out this many times the page again. Past that
+/// they stay where they are, even if they grew to lie under a float.
+const AGAIN: usize = 16;
+
+/// The width of a containing block, and its height if that is known.
+type ContainingSize = (f32, Option<f32>);
+
+/// Where a box out of the flow would stand: from the corner of the box being
+/// laid out on its own, and from its parent box once that is finished.
+#[derive(Clone, Copy, Debug)]
+struct Out {
+    flow: usize,
+    /// The box around it in the page.
+    parent: usize,
+    x: f32,
+    y: f32,
+}
+
+/// What waits for the top of the box it is in.
+#[derive(Clone, Copy)]
+enum Waiting {
+    /// A float and the edges it goes between.
+    Float { flow: usize, left: f32, right: f32 },
+    /// Its `y` is from that top. One that would be on a line is at the start of
+    /// an empty one, which goes between these edges.
+    Out(Out, Option<LineStart>),
+    /// A box with nothing in it that is there too.
+    Empty(usize),
+}
+
+#[derive(Clone, Copy)]
+struct LineStart {
+    left: f32,
+    right: f32,
+    /// How much of the room `text-align` leaves before it.
+    share: f32,
+}
+
+/// Where the walk is in one block formatting context.
 #[derive(Default)]
 struct Flow {
     /// The bottom of what was placed last.
@@ -198,6 +228,27 @@ struct Flow {
     pending: Margins,
     /// Where the last line's baseline is.
     baseline: Option<f32>,
+    floats: Floats,
+    waiting: Vec<Waiting>,
+    /// The sides of the floats among those.
+    waiting_floats: Clear,
+    /// The last box was empty and moved below floats: its margins do not
+    /// collapse with the bottom margin of the box around it.
+    after_clearance: bool,
+}
+
+/// Where a block that holds its own floats goes.
+#[derive(Clone, Copy)]
+struct Spot {
+    flow: usize,
+    x: f32,
+    y: f32,
+    /// How many boxes out of the flow came before it.
+    outs: usize,
+    /// Its height as far as that is known. There is room for that much.
+    height: f32,
+    /// [`Layout::work`] before it.
+    work: usize,
 }
 
 /// One step of the walk through the flow tree.
@@ -206,13 +257,20 @@ enum Walk {
     /// A block box, by its place in the flow tree.
     Open(usize),
     Close,
-    /// A paragraph, by its box and its place there: its inline blocks first.
+    /// The same for one that holds its own floats.
+    OpenAlone(Spot),
+    CloseAlone(Spot),
+    /// A paragraph, by its box and its place there: its inline blocks and floats
+    /// first.
     Paragraph(usize, usize),
     /// The paragraph's lines, once those are laid out.
     Lines(usize, usize),
-    /// An inline block on its own.
-    OpenInline(usize),
-    CloseInline(usize),
+    /// An inline block or a float on its own.
+    OpenShrunk(usize),
+    CloseShrunk(usize),
+    /// A float between blocks, once it is laid out.
+    Float(usize),
+    Out(usize),
 }
 
 /// The root element and the `<body>` that is its child, if any.
@@ -246,51 +304,59 @@ pub fn layout(
         color: Color::BLACK,
     };
     // The canvas takes the root's background, or the body's: the element it
-    // came from then paints none of its own.
+    // came from then paints none of its own. The page area takes `overflow` the
+    // same way.
     let (root, body) = root_and_body(document);
-    let background = |id: Option<NodeId>| {
-        id.and_then(|id| styles.of(id))
-            .filter(|s| s.display != Display::None)
-            .map_or(Color::TRANSPARENT, |s| s.background)
-    };
-    let (canvas, propagated) = if background(root).a != 0 {
-        (background(root), root)
-    } else if root.is_some_and(|r| {
+    let html = root.is_some_and(|r| {
         document
             .element(r)
             .is_some_and(|e| e.is(Namespace::Html, "html"))
-    }) && background(body).a != 0
-    {
-        (background(body), body)
-    } else {
-        (Color::TRANSPARENT, None)
+    });
+    let first_with = |has: &dyn Fn(&ComputedStyle) -> bool| {
+        [root, body.filter(|_| html)]
+            .into_iter()
+            .flatten()
+            .filter_map(|id| Some((id, styles.of(id)?)))
+            .find(|(_, style)| style.display != Display::None && has(style))
     };
-    let inline_blocks = if flow.has_inline_blocks {
-        vec![None; flow.boxes.len()]
-    } else {
-        Vec::new()
-    };
+    let background = first_with(&|style| style.background.a != 0);
+    let unscrolled = first_with(&|style| style.clips).map(|(id, _)| id);
+    let contents = flow.boxes.iter().flat_map(|holder| &holder.contents);
+    let chunks = contents.map(|content| match content {
+        Content::Lines(paragraph) => paragraph.chunks.len(),
+        Content::Block(_) | Content::Float(_) | Content::Out(_) => 0,
+    });
+    let chunks: usize = chunks.sum();
     let mut layout = Layout {
         boxes: vec![BlockBox {
             node: document.root,
             pseudo: None,
+            parent: 0,
             x: 0.0,
             y: 0.0,
             width: area.width,
             height: 0.0,
             border: [no_border; 4],
             background: Color::TRANSPARENT,
+            visible: true,
+            clips: false,
+            fixed: false,
+            floats: false,
+            layer: Some(0),
+            inside: None,
             children: Vec::new(),
             lines: Vec::new(),
         }],
+        alone: vec![true],
+        shifts: vec![(0.0, 0.0)],
         frames: vec![Frame {
             box_index: 0,
             flow: 0,
             top: Some(0.0),
+            cleared: None,
             content_left: 0.0,
             content_width: area.width,
             definite_height: Some(area.height),
-            contains_margins: true,
             above: 0.0,
             below: 0.0,
             height: None,
@@ -300,76 +366,105 @@ pub fn layout(
         }],
         flow: Flow::default(),
         outer: Vec::new(),
-        inline_blocks,
+        box_of: vec![None; flow.boxes.len()],
+        shrunk: if flow.has_shrunk_boxes {
+            vec![None; flow.boxes.len()]
+        } else {
+            Vec::new()
+        },
         extremes: Vec::new(),
+        outs: Vec::new(),
+        inline_areas: HashMap::new(),
+        work: 0,
+        spare: AGAIN * (flow.boxes.len() + chunks),
         tree: flow,
         styles,
         initial: ComputedStyle::initial(),
         fonts,
-        scale: area.scale,
-        propagated,
+        area,
+        propagated: background.map(|(id, _)| id),
+        unscrolled,
     };
-    if flow.has_inline_blocks {
+    if flow.has_shrunk_boxes {
         layout.measure();
     }
-    layout.walk();
+    layout.walk(0);
+    layout.close_alone();
+    layout.finish(0, 0);
+    layout.boxes_out_of_the_flow();
+    let box_of = |flow: usize| layout.box_of.get(flow).copied().flatten();
+    let layers = flow.layers.iter().enumerate().map(|(index, layer)| {
+        PaintLayer {
+            // The page's own layer is the page's root box.
+            root: if index == 0 {
+                Some(0)
+            } else {
+                layer.flow.and_then(box_of)
+            },
+            context: layer.context,
+            z: layer.z,
+            opacity: layer.opacity,
+        }
+    });
     let mut tree = LayoutTree {
+        layers: layers.collect(),
         boxes: layout.boxes,
-        canvas,
+        canvas: background.map_or(Color::TRANSPARENT, |(_, style)| style.background),
         height: 0.0,
     };
-    relative(&mut tree);
-    tree.height = reach(&tree);
+    if unscrolled.is_none() {
+        tree.height = reach(&tree);
+    }
     tree
 }
 
-/// The lowest edge of any box or line.
+/// The lowest edge of any box or line that scrolls with the page, as far as
+/// nothing cuts it.
 fn reach(tree: &LayoutTree) -> f32 {
-    tree.painted()
-        .iter()
-        .filter_map(|painted| match painted.part {
-            Part::Block(block) => {
-                let lines = block.lines.last().map_or(0.0, |line| line.y + line.height);
-                Some(painted.top + block.height.max(lines))
-            }
-            Part::Inline(_) | Part::Text(_) => None,
+    let cut = |bottom: f32, clip: Option<Clip>| match clip {
+        // Nothing in it shows.
+        Some(clip) if clip.bottom <= clip.top || clip.right <= clip.left => None,
+        Some(clip) => Some(bottom.min(clip.bottom)),
+        None => Some(bottom),
+    };
+    let boxes = tree.boxes.iter().zip(tree.places());
+    boxes
+        .filter(|(_, place)| !place.fixed)
+        .filter_map(|(block, place)| {
+            // Elements on a line can reach further down than it does.
+            let on_line = |line: &Line| {
+                let shapes = line.pieces.iter().filter_map(|piece| match piece {
+                    Piece::Inline(shape) if shape.width > 0.0 => Some(shape.y + shape.height),
+                    Piece::Inline(_) | Piece::Text(_) | Piece::Block { .. } => None,
+                });
+                line.y + shapes.fold(line.height, f32::max)
+            };
+            let lines = block.lines.iter().map(on_line).fold(0.0, f32::max);
+            let lines = cut(place.top + lines, place.inner_clip);
+            // One that takes no room is no reason to scroll.
+            let shows = block.width > 0.0 && block.height > 0.0;
+            let own = cut(place.top + block.height, place.clip).filter(|_| shows);
+            let on_lines = lines.filter(|_| !block.lines.is_empty());
+            [own, on_lines].into_iter().flatten().reduce(f32::max)
         })
         .filter(|bottom| bottom.is_finite())
         .fold(0.0, f32::max)
 }
 
-/// Makes every position relative to the parent box. A child always comes
-/// after its parent in the list, so going backwards turns each child
-/// relative while its parent is still on the page. An inline block goes where
-/// its line has it.
-fn relative(tree: &mut LayoutTree) {
-    for index in (0..tree.boxes.len()).rev() {
-        let (x, y) = (tree.boxes[index].x, tree.boxes[index].y);
-        let mut lines = std::mem::take(&mut tree.boxes[index].lines);
-        for line in &mut lines {
-            line.y -= y;
-            for piece in &line.pieces {
-                if let Piece::Block {
-                    index,
-                    x: left,
-                    y: top,
-                } = piece
-                    && let Some(block) = tree.boxes.get_mut(*index)
-                {
-                    (block.x, block.y) = (line.x + left, line.y + top);
-                }
-            }
-        }
-        tree.boxes[index].lines = lines;
-        let children = std::mem::take(&mut tree.boxes[index].children);
-        for &child in &children {
-            if let Some(child) = tree.boxes.get_mut(child) {
-                child.x -= x;
-                child.y -= y;
-            }
-        }
-        tree.boxes[index].children = children;
+/// How far `position: relative` moves a box from its place in the flow, in a
+/// containing block `width` wide and, if that is known, `height` tall.
+pub fn relative_offset(style: &ComputedStyle, width: f32, height: Option<f32>) -> (f32, f32) {
+    if style.position != Position::Relative {
+        return (0.0, 0.0);
     }
+    let along = |before: usize, after: usize, of: Option<f32>| {
+        let back = || style.offset[after].definite(of).map(|by| -by);
+        style.offset[before].definite(of).or_else(back)
+    };
+    (
+        along(LEFT, RIGHT, Some(width)).unwrap_or(0.0),
+        along(TOP, BOTTOM, height).unwrap_or(0.0),
+    )
 }
 
 /// A border width as drawn: a whole number of screen pixels, and at least
@@ -463,42 +558,103 @@ impl Sizing {
 /// The walk's state.
 struct Layout<'a> {
     boxes: Vec<BlockBox>,
+    /// For each box, whether it is laid out on its own: positions in it are from
+    /// its corner.
+    alone: Vec<bool>,
+    /// How far `position: relative` moves each box, with the inline elements
+    /// around it.
+    shifts: Vec<(f32, f32)>,
     frames: Vec<Frame>,
     flow: Flow,
-    /// The flows around the inline blocks being laid out.
+    /// The flows around the boxes being laid out on their own.
     outer: Vec<Flow>,
-    /// The inline blocks laid out so far, by their place in the flow tree.
-    inline_blocks: Vec<Option<InlineBlock>>,
+    /// Each box of the flow tree in `boxes`.
+    box_of: Vec<Option<usize>>,
+    /// The inline blocks and floats laid out so far, by their place in the flow
+    /// tree.
+    shrunk: Vec<Option<InlineBlock>>,
     /// For each box of the flow tree, how wide its contents have to be and how
     /// wide they are on lines that never wrap. Only worked out for a page with
-    /// inline blocks, which are as wide as their contents.
+    /// boxes that are as wide as their contents.
     extremes: Vec<(f32, f32)>,
+    /// Boxes out of the flow found so far.
+    outs: Vec<Out>,
+    /// The padding box of each positioned inline element, by its layer: the
+    /// box it is in, and its left, top, right and bottom edges there.
+    inline_areas: HashMap<usize, (usize, [f32; 4])>,
+    /// How many boxes and pieces of text were laid out so far.
+    work: usize,
+    /// How many more of them may be laid out again. Nested blocks beside floats
+    /// could otherwise take twice as long at every level.
+    spare: usize,
     tree: &'a FlowTree,
     styles: &'a Styles,
     initial: ComputedStyle,
     fonts: &'a Fonts,
-    scale: f32,
+    area: Area,
     /// The element whose background the canvas took.
     propagated: Option<NodeId>,
+    /// The element whose `overflow: hidden` the page area took.
+    unscrolled: Option<NodeId>,
+}
+
+/// What floats leave of a paragraph's block container.
+struct Beside<'a> {
+    floats: Floats,
+    float_box: &'a dyn Fn(usize) -> Option<FloatBox>,
+    /// The content box's edges, and the paragraph's top.
+    left: f32,
+    right: f32,
+    top: f32,
+    /// The floats placed, by their boxes.
+    placed: Vec<(usize, (f32, f32))>,
+}
+
+impl Room for Beside<'_> {
+    fn between(&self, y: f32, height: f32) -> (f32, f32) {
+        let y = self.top + y;
+        let (from, to) = self.floats.between(self.left, self.right, y, height);
+        (from - self.left, to - self.left)
+    }
+
+    fn next(&self, y: f32) -> Option<f32> {
+        // Rounding may not get any further down.
+        let next = self.floats.next(self.top + y)? - self.top;
+        (next > y).then_some(next)
+    }
+
+    fn starts(&self, flow: usize, y: f32) -> bool {
+        let float = (self.float_box)(flow);
+        float.is_none_or(|float| self.floats.highest(float.clear) <= self.top + y)
+    }
+
+    fn float(&mut self, flow: usize, y: f32) {
+        if let Some(float) = (self.float_box)(flow) {
+            let y = self.top + y;
+            let corner = self.floats.add(&float, self.left, self.right, y);
+            self.placed.push((float.index, corner));
+        }
+    }
 }
 
 impl Layout<'_> {
-    fn walk(&mut self) {
-        let mut walk = vec![Walk::Close];
-        push_contents(&mut walk, self.tree, 0);
+    /// Lays out what is in a box of the flow tree that is open.
+    fn walk(&mut self, flow: usize) {
+        let mut walk = Vec::new();
+        push_contents(&mut walk, self.tree, flow);
         while let Some(step) = walk.pop() {
             match step {
-                Walk::Open(flow) => {
-                    self.open_block(flow);
-                    walk.push(Walk::Close);
-                    push_contents(&mut walk, self.tree, flow);
-                }
+                Walk::Open(flow) => self.open_block(flow, &mut walk),
                 Walk::Close => self.close_block(),
+                Walk::OpenAlone(spot) => self.open_beside(spot, &mut walk),
+                Walk::CloseAlone(spot) => self.close_beside(spot, &mut walk),
                 Walk::Paragraph(flow, at) => {
                     walk.push(Walk::Lines(flow, at));
                     let tokens = paragraph(self.tree, flow, at).map_or(&[][..], |p| &p.tokens);
                     walk.extend(tokens.iter().rev().filter_map(|token| match token {
-                        Token::InlineBlock { flow, .. } => Some(Walk::OpenInline(*flow)),
+                        Token::InlineBlock { flow, .. } | Token::Float(flow) => {
+                            Some(Walk::OpenShrunk(*flow))
+                        }
                         _ => None,
                     }));
                 }
@@ -507,12 +663,22 @@ impl Layout<'_> {
                         self.add_lines(paragraph);
                     }
                 }
-                Walk::OpenInline(flow) => {
-                    self.open_inline_block(flow);
-                    walk.push(Walk::CloseInline(flow));
+                Walk::OpenShrunk(flow) => {
+                    self.open_shrunk(flow);
+                    walk.push(Walk::CloseShrunk(flow));
                     push_contents(&mut walk, self.tree, flow);
                 }
-                Walk::CloseInline(flow) => self.close_inline_block(flow),
+                Walk::CloseShrunk(flow) => self.close_shrunk(flow),
+                Walk::Float(flow) => {
+                    if let Some(frame) = self.frames.last() {
+                        self.wait(Waiting::Float {
+                            flow,
+                            left: frame.content_left,
+                            right: frame.content_left + frame.content_width,
+                        });
+                    }
+                }
+                Walk::Out(flow) => self.add_out(flow),
             }
         }
     }
@@ -525,39 +691,72 @@ impl Layout<'_> {
             .unwrap_or(&self.initial)
     }
 
+    /// Whether a box of the flow tree cuts its contents: the page area does it
+    /// for the element it took `overflow` from.
+    fn clips(&self, flow: usize) -> bool {
+        let source = self.tree.boxes.get(flow).map(|holder| holder.source);
+        let taken = |s: crate::flow::Source| s.pseudo.is_none() && self.unscrolled == Some(s.node);
+        self.style(flow).clips && !source.is_some_and(taken)
+    }
+
+    /// Whether a block box in the flow holds its own floats and margins.
+    fn stands_alone(&self, flow: usize) -> bool {
+        self.style(flow).display == Display::FlowRoot || self.clips(flow)
+    }
+
     /// Works out [`Layout::extremes`], inner boxes first.
     fn measure(&mut self) {
         self.extremes = vec![(0.0, 0.0); self.tree.boxes.len()];
         for (flow, holder) in self.tree.boxes.iter().enumerate().rev() {
             let (mut narrowest, mut widest) = (0.0f32, 0.0f32);
+            // The floats beside what comes next.
+            let mut beside = Row::default();
             for content in &holder.contents {
                 let (least, most) = match content {
-                    Content::Block(block) => self.outer_extremes(*block),
+                    Content::Out(_) => continue,
+                    Content::Float(float) => {
+                        let (least, most) = self.outer_extremes(*float);
+                        beside.add(self.style(*float), most);
+                        (least, beside.width())
+                    }
+                    Content::Block(block) => {
+                        let (least, most) = self.outer_extremes(*block);
+                        beside.clear(self.style(*block).clear);
+                        let beside = std::mem::take(&mut beside).width();
+                        if self.stands_alone(*block) {
+                            (least, beside + most)
+                        } else {
+                            (least, most)
+                        }
+                    }
                     Content::Lines(paragraph) => {
                         // An inline block cannot be broken, but it can be as
                         // narrow as its own contents let it.
-                        let with = |pick: fn((f32, f32)) -> f32| {
-                            lines::extremes(&self.setup(flow, paragraph, 0.0, &|block| {
+                        let with = |pick: fn((f32, f32)) -> f32, beside: Row| {
+                            let blocks = |block: usize| {
                                 Some(InlineBlock {
                                     width: pick(self.outer_extremes(block)),
                                     ..InlineBlock::default()
                                 })
-                            }))
+                            };
+                            let setup = self.setup(flow, paragraph, (0.0, None), &blocks);
+                            lines::extremes(&setup, beside)
                         };
-                        (with(|e| e.0).0, with(|e| e.1).1)
+                        let beside = std::mem::take(&mut beside);
+                        (with(|e| e.0, beside).0, with(|e| e.1, beside).1)
                     }
                 };
                 narrowest = narrowest.max(least);
                 widest = widest.max(most);
             }
-            self.extremes[flow] = (narrowest, widest);
+            self.extremes[flow] = (narrowest, widest.max(narrowest));
         }
     }
 
     /// The same for a box's margin box, once its contents are measured.
     fn outer_extremes(&self, flow: usize) -> (f32, f32) {
         let style = self.style(flow);
-        let sizing = Sizing::of(style, None, None, self.scale);
+        let sizing = Sizing::of(style, None, None, self.area.scale);
         let margin = |side: usize| style.margin[side].resolve(0.0);
         let around = margin(LEFT) + margin(RIGHT) + sizing.horizontal;
         let (least, most) = self.extremes.get(flow).copied().unwrap_or_default();
@@ -565,11 +764,19 @@ impl Layout<'_> {
         (outer(least), outer(most))
     }
 
+    /// How wide the contents of a box that is as wide as its contents are when
+    /// there is room for `available`: no wider than that unless they cannot be
+    /// broken.
+    fn shrink(&self, flow: usize, available: f32) -> f32 {
+        let (least, most) = self.extremes.get(flow).copied().unwrap_or_default();
+        most.min(available.max(least))
+    }
+
     fn setup<'s>(
         &'s self,
         flow: usize,
         paragraph: &'s Paragraph,
-        width: f32,
+        (width, height): ContainingSize,
         inline_blocks: &'s dyn Fn(usize) -> Option<InlineBlock>,
     ) -> Setup<'s> {
         Setup {
@@ -579,7 +786,8 @@ impl Layout<'_> {
             fonts: self.fonts,
             style: self.style(flow),
             width,
-            scale: self.scale,
+            height,
+            scale: self.area.scale,
             inline_blocks,
         }
     }
@@ -587,19 +795,45 @@ impl Layout<'_> {
     /// Adds a paragraph's lines to the innermost box. Lines settle the margins
     /// above them.
     fn add_lines(&mut self, paragraph: &Paragraph) {
-        self.settle();
+        self.work += paragraph.chunks.len();
+        let top = self.settle();
         let Some(frame) = self.frames.last() else {
             return;
         };
-        let inline_blocks = |flow: usize| self.inline_blocks.get(flow).copied().flatten();
-        let mut lines =
-            lines::lines(&self.setup(frame.flow, paragraph, frame.content_width, &inline_blocks));
-        let Some(block) = self.boxes.get_mut(frame.box_index) else {
+        let (parent, left, containing) = (frame.box_index, frame.content_left, frame.containing());
+        let mut room = Beside {
+            floats: std::mem::take(&mut self.flow.floats),
+            float_box: &|flow| self.float_box(flow),
+            left,
+            right: left + containing.0,
+            top,
+            placed: Vec::new(),
+        };
+        let inline_blocks = |flow: usize| self.shrunk.get(flow).copied().flatten();
+        let setup = self.setup(frame.flow, paragraph, containing, &inline_blocks);
+        let (mut lines, anchors) = lines::lines(&setup, &mut room);
+        let Beside { floats, placed, .. } = room;
+        self.flow.floats = floats;
+        for (index, corner) in placed {
+            if let Some(float) = self.boxes.get_mut(index) {
+                (float.x, float.y) = corner;
+            }
+        }
+        for anchor in anchors {
+            let shift = self.inline_shift(anchor.flow, containing);
+            self.outs.push(Out {
+                flow: anchor.flow,
+                parent,
+                x: left + anchor.x + shift.0,
+                y: top + anchor.y + shift.1,
+            });
+        }
+        let Some(block) = self.boxes.get_mut(parent) else {
             return;
         };
-        let top = self.flow.cursor;
         for line in &mut lines {
-            line.x = frame.content_left - block.x;
+            line.after = block.children.len();
+            line.x += left - block.x;
             line.y += top;
         }
         if let Some(last) = lines.last() {
@@ -610,170 +844,411 @@ impl Layout<'_> {
     }
 
     /// Places the waiting margins: what comes next starts below them, and
-    /// every box whose top waited for them starts there too.
-    fn settle(&mut self) {
-        let y = self.flow.cursor + self.flow.pending.total();
-        self.flow.pending = Margins::default();
-        self.flow.cursor = y;
-        for frame in self.frames.iter_mut().rev() {
-            if frame.top.is_some() {
-                break;
-            }
+    /// every box whose top waited for them starts there too. Returns that place.
+    fn settle(&mut self) -> f32 {
+        let mut y = self.flow.cursor + self.flow.pending.total();
+        let waits = |frame: &&mut Frame| frame.top.is_none();
+        for frame in self.frames.iter_mut().rev().take_while(waits) {
+            y = frame.cleared.map_or(y, |cleared| cleared.start(y));
+        }
+        for frame in self.frames.iter_mut().rev().take_while(waits) {
             frame.top = Some(y);
             if let Some(block) = self.boxes.get_mut(frame.box_index) {
                 block.y = y;
             }
         }
+        self.flow.pending = Margins::default();
+        self.flow.cursor = y;
+        self.flow.after_clearance = false;
+        self.place_waiting(y);
+        y
+    }
+
+    /// Places a float, or notes where a box out of the flow would stand: below
+    /// what came before it, or with the box it is in once that has its place.
+    fn wait(&mut self, waiting: Waiting) {
+        if let Waiting::Float { flow, .. } = waiting {
+            let side = self.style(flow).float;
+            self.flow.waiting_floats.left |= side == Float::Left;
+            self.flow.waiting_floats.right |= side == Float::Right;
+        }
+        self.flow.waiting.push(waiting);
+        if self.frames.last().is_none_or(|frame| frame.top.is_some()) {
+            self.place_waiting(self.flow.cursor + self.flow.pending.total());
+        }
+    }
+
+    fn place_waiting(&mut self, y: f32) {
+        self.flow.waiting_floats = Clear::default();
+        for waiting in std::mem::take(&mut self.flow.waiting) {
+            match waiting {
+                Waiting::Float { flow, left, right } => {
+                    let Some(float) = self.float_box(flow) else {
+                        continue;
+                    };
+                    let corner = self.flow.floats.add(&float, left, right, y);
+                    if let Some(block) = self.boxes.get_mut(float.index) {
+                        (block.x, block.y) = corner;
+                    }
+                }
+                Waiting::Out(out, line) => {
+                    let x = line.map_or(0.0, |line| {
+                        let floats = &self.flow.floats;
+                        let (from, to) = floats.between(line.left, line.right, y, 0.0);
+                        from + (to - from) * line.share
+                    });
+                    self.outs.push(Out {
+                        x: out.x + x,
+                        y: out.y + y,
+                        ..out
+                    });
+                }
+                Waiting::Empty(index) => {
+                    if let Some(block) = self.boxes.get_mut(index) {
+                        block.y = y;
+                    }
+                }
+            }
+        }
+    }
+
+    /// A float that is laid out.
+    fn float_box(&self, flow: usize) -> Option<FloatBox> {
+        let made = self.shrunk.get(flow).copied().flatten()?;
+        let style = self.style(flow);
+        Some(FloatBox {
+            index: made.index,
+            side: style.float,
+            clear: style.clear,
+            width: made.width,
+            height: made.above + made.below,
+            left: made.left,
+            top: made.top,
+        })
+    }
+
+    /// Notes a box out of the flow that stands between blocks.
+    fn add_out(&mut self, flow: usize) {
+        let Some(frame) = self.frames.last() else {
+            return;
+        };
+        let left = frame.content_left;
+        let line = self.style(flow).from_line.then_some(LineStart {
+            left,
+            right: left + frame.content_width,
+            share: match self.style(frame.flow).text_align {
+                TextAlign::Left | TextAlign::Justify => 0.0,
+                TextAlign::Center => 0.5,
+                TextAlign::Right => 1.0,
+            },
+        });
+        let shift = self.inline_shift(flow, frame.containing());
+        let out = Out {
+            flow,
+            parent: frame.box_index,
+            x: shift.0 + if line.is_some() { 0.0 } else { left },
+            y: shift.1,
+        };
+        self.wait(Waiting::Out(out, line));
+    }
+
+    /// How far the positioned inline elements around a box of the flow tree
+    /// move it.
+    fn inline_shift(&self, flow: usize, (width, height): ContainingSize) -> (f32, f32) {
+        let mut shift = (0.0, 0.0);
+        let mut next = self.tree.boxes.get(flow).and_then(|holder| holder.inside);
+        while let Some(layer) = next.and_then(|at| self.tree.layers.get(at)) {
+            let style = layer.source.style(self.styles).unwrap_or(&self.initial);
+            let by = relative_offset(style, width, height);
+            shift = (shift.0 + by.0, shift.1 + by.1);
+            next = layer.outer;
+        }
+        shift
     }
 
     /// Adds a box whose border box is `x` from the left and whose content box
-    /// is `width` wide, and makes it the innermost one.
-    fn open_box(&mut self, flow: usize, sizing: &Sizing, x: f32, width: f32) -> usize {
+    /// is `width` wide, and makes it the innermost one. `top` is given for one
+    /// that is laid out on its own.
+    fn open_box(
+        &mut self,
+        flow: usize,
+        sizing: &Sizing,
+        (x, top): (f32, Option<f32>),
+        width: f32,
+        containing: ContainingSize,
+    ) -> usize {
+        self.work += 1;
         let index = self.boxes.len();
-        let source = self.tree.boxes[flow].source;
+        let holder = &self.tree.boxes[flow];
+        let source = holder.source;
         let style = self.style(flow);
         let background = if self.propagated == Some(source.node) && source.pseudo.is_none() {
             Color::TRANSPARENT
         } else {
             style.background
         };
+        let own = relative_offset(style, containing.0, containing.1);
+        let around = self.inline_shift(flow, containing);
         let frame = Frame {
             box_index: index,
             flow,
-            // An inline block is in a flow of its own, which starts at 0.
-            top: (style.display == Display::InlineBlock).then_some(0.0),
+            top,
+            cleared: None,
             content_left: x + sizing.edge(LEFT),
             content_width: width,
             definite_height: sizing.height.map(|h| sizing.clamp_height(h)),
-            contains_margins: matches!(style.display, Display::FlowRoot | Display::InlineBlock)
-                || self.frames.len() == 1,
             above: sizing.edge(TOP),
             below: sizing.edge(BOTTOM),
             height: sizing.height,
             min_height: sizing.min_height,
             max_height: sizing.max_height,
-            margin_bottom: style.margin[BOTTOM].resolve(
-                self.frames
-                    .last()
-                    .map_or(0.0, |parent| parent.content_width),
-            ),
+            margin_bottom: style.margin[BOTTOM].resolve(containing.0),
         };
-        self.frames.push(frame);
-        self.boxes.push(BlockBox {
+        let made = BlockBox {
             node: source.node,
             pseudo: source.pseudo,
+            parent: self.frames.last().map_or(0, |parent| parent.box_index),
             x,
             y: 0.0,
             width: width + sizing.horizontal,
             height: 0.0,
             border: sizing.border,
             background,
+            visible: style.visible,
+            clips: self.clips(flow),
+            fixed: style.position == Position::Fixed,
+            floats: style.float != Float::None,
+            layer: holder.layer,
+            inside: holder.inside,
             children: Vec::new(),
             lines: Vec::new(),
-        });
+        };
+        self.frames.push(frame);
+        self.boxes.push(made);
+        self.alone.push(top.is_some());
+        self.shifts.push((own.0 + around.0, own.1 + around.1));
+        if let Some(slot) = self.box_of.get_mut(flow) {
+            *slot = Some(index);
+        }
         index
     }
 
-    /// Starts a block box below what its parent box holds so far.
-    fn open_block(&mut self, flow: usize) {
-        let Some(parent) = self.frames.last() else {
-            return;
-        };
-        let parent_index = parent.box_index;
-        let parent_left = parent.content_left;
-        let containing = parent.content_width;
-        let style = self.style(flow);
-        let sizing = Sizing::of(style, Some(containing), parent.definite_height, self.scale);
-        let margin = |side: usize| style.margin[side].resolve(containing);
-        let (auto_left, auto_right) = (
-            style.margin[LEFT] == Size::Auto,
-            style.margin[RIGHT] == Size::Auto,
-        );
-        // CSS 2 section 10.3.3, left to right.
-        let mut asked = sizing.width;
-        let (mut width, mut margin_left) = (0.0, 0.0);
-        for _ in 0..3 {
-            let (left, right) = (margin(LEFT), margin(RIGHT));
-            let wanted;
-            (wanted, margin_left) = match asked {
-                None => {
-                    let rest = containing - left - right - sizing.horizontal;
-                    (rest.max(0.0), left)
-                }
-                Some(width) => {
-                    let rest = containing - width - sizing.horizontal;
-                    let left = match (auto_left, auto_right) {
-                        (true, _) if rest - left - right < 0.0 => 0.0,
-                        (true, true) => rest / 2.0,
-                        (true, false) => rest - right,
-                        // Over-constrained: the right margin gives way.
-                        (false, _) => left,
-                    };
-                    (width, left)
-                }
-            };
-            width = sizing.clamp_width(wanted);
-            if width == wanted {
-                break;
-            }
-            asked = Some(width);
-        }
-        let margin_top = margin(TOP);
-        self.flow.pending.add(margin_top);
-        let index = self.open_box(flow, &sizing, parent_left + margin_left, width);
-        self.boxes[parent_index].children.push(index);
-        // A border or padding above the contents, or a new formatting
-        // context, keeps the first child's margin apart: the box's top is
-        // settled now.
-        let Some(frame) = self.frames.last() else {
-            return;
-        };
-        let above = frame.above;
-        if above > 0.0 || frame.contains_margins {
-            self.settle();
-            self.flow.cursor += above;
-        }
-    }
-
-    /// Starts laying out an inline block on its own, its border box's corner
-    /// at 0.
-    fn open_inline_block(&mut self, flow: usize) {
-        let Some(parent) = self.frames.last() else {
-            return;
-        };
-        let containing = parent.content_width;
-        let style = self.style(flow);
-        let sizing = Sizing::of(style, Some(containing), parent.definite_height, self.scale);
-        // As wide as its contents, but no wider than the box it is in unless
-        // they cannot be broken (CSS 2 section 10.3.9).
-        let width = sizing.width.unwrap_or_else(|| {
-            let margin = |side: usize| style.margin[side].resolve(containing);
-            let available = containing - margin(LEFT) - margin(RIGHT) - sizing.horizontal;
-            let (least, most) = self.extremes.get(flow).copied().unwrap_or_default();
-            most.min(available.max(least))
-        });
-        let width = sizing.clamp_width(width);
+    /// Starts laying a box out on its own, its border box's corner at 0.
+    fn open_alone(
+        &mut self,
+        flow: usize,
+        sizing: &Sizing,
+        width: f32,
+        containing: ContainingSize,
+    ) -> usize {
         self.outer.push(std::mem::take(&mut self.flow));
-        self.open_box(flow, &sizing, 0.0, width);
         self.flow.cursor = sizing.edge(TOP);
+        self.open_box(flow, sizing, (0.0, Some(0.0)), width, containing)
     }
 
-    /// Ends an inline block: it is ready to be put on its line.
-    fn close_inline_block(&mut self, flow: usize) {
-        let Some(index) = self.frames.last().map(|frame| frame.box_index) else {
-            return;
-        };
-        self.close_block();
+    /// Ends the innermost box, which was laid out on its own: it is as tall as
+    /// its contents and its floats. Returns it and where its last baseline is.
+    fn close_alone(&mut self) -> Option<(usize, Option<f32>)> {
+        let frame = self.frames.pop()?;
+        let floats = self.flow.floats.bottom(Clear {
+            left: true,
+            right: true,
+        });
+        let bottom = (self.flow.cursor + self.flow.pending.total()).max(floats);
+        let used = frame.clamp(frame.height.unwrap_or(bottom - frame.above));
+        if let Some(block) = self.boxes.get_mut(frame.box_index) {
+            block.height = frame.above + used.max(0.0) + frame.below;
+        }
         let inner = std::mem::replace(&mut self.flow, self.outer.pop().unwrap_or_default());
-        let containing = self.frames.last().map_or(0.0, |f| f.content_width);
-        let margin = self.style(flow).margin.map(|m| m.resolve(containing));
-        let Some(block) = self.boxes.get(index) else {
+        Some((frame.box_index, inner.baseline))
+    }
+
+    /// Starts a block box below what its parent box holds so far.
+    fn open_block(&mut self, flow: usize, walk: &mut Vec<Walk>) {
+        let Some(parent) = self.frames.last() else {
             return;
         };
-        // It stands on its last line's baseline, or without lines on the
-        // bottom of its margin.
+        let (parent_index, parent_left) = (parent.box_index, parent.content_left);
+        let containing = parent.containing();
+        let style = self.style(flow);
+        let (clear, margin_top) = (style.clear, style.margin[TOP].resolve(containing.0));
+        let cleared = self.clearance(clear, margin_top);
+        self.flow.pending.add(margin_top);
+        // The root element holds its own floats and margins too.
+        if parent_index == 0 || self.stands_alone(flow) {
+            let y = self.settle();
+            self.flow.cursor = cleared.map_or(y, |cleared| cleared.start(y));
+            let spot = Spot {
+                flow,
+                x: 0.0,
+                y: self.flow.cursor,
+                outs: self.outs.len(),
+                height: 0.0,
+                work: self.work,
+            };
+            walk.push(Walk::OpenAlone(spot));
+            return;
+        }
+        let style = self.style(flow);
+        let sizing = Sizing::of(style, Some(containing.0), containing.1, self.area.scale);
+        let (width, margin_left) = block_width(style, &sizing, containing.0);
+        let x = parent_left + margin_left;
+        let index = self.open_box(flow, &sizing, (x, None), width, containing);
+        self.boxes[parent_index].children.push(index);
+        if let Some(frame) = self.frames.last_mut() {
+            frame.cleared = cleared;
+            // A border or padding above the contents keeps the first child's
+            // margin apart: the box's top is settled now.
+            let above = frame.above;
+            if above > 0.0 {
+                self.settle();
+                self.flow.cursor += above;
+            }
+        }
+        walk.push(Walk::Close);
+        push_contents(walk, self.tree, flow);
+    }
+
+    /// How far down a box has to start to be below the floats it clears, if its
+    /// margins do not take it there (CSS 2 section 9.5.2).
+    fn clearance(&mut self, clear: Clear, margin_top: f32) -> Option<Cleared> {
+        if !clear.any() {
+            return None;
+        }
+        let waiting = self.flow.waiting_floats;
+        let waits = (clear.left && waiting.left) || (clear.right && waiting.right);
+        if waits {
+            let y = self.settle();
+            let bottom = self.flow.floats.bottom(clear);
+            return (bottom > y).then_some(Cleared::At(bottom));
+        }
+        let bottom = self.flow.floats.bottom(clear);
+        let mut margins = self.flow.pending;
+        margins.add(margin_top);
+        if bottom <= self.flow.cursor + margins.total() {
+            return None;
+        }
+        // Its margin does not collapse with those above it.
+        self.settle();
+        Some(Cleared::Below(bottom))
+    }
+
+    /// Starts a block that holds its own floats and so goes beside those around
+    /// it, as high as it fits (CSS 2 section 9.5).
+    fn open_beside(&mut self, mut spot: Spot, walk: &mut Vec<Walk>) {
+        let Some(parent) = self.frames.last() else {
+            return;
+        };
+        let (parent_index, left) = (parent.box_index, parent.content_left);
+        let containing = parent.containing();
+        let right = left + containing.0;
+        let style = self.style(spot.flow);
+        let sizing = Sizing::of(style, Some(containing.0), containing.1, self.area.scale);
+        let margin = |side: usize| style.margin[side].resolve(containing.0);
+        let floats = &self.flow.floats;
+        let width = loop {
+            let (from, to) = floats.between(left, right, spot.y, spot.height);
+            if from <= left && to >= right {
+                let (width, margin_left) = block_width(style, &sizing, containing.0);
+                spot.x = left + margin_left;
+                break width;
+            }
+            // Its margins may lie under the floats.
+            let start = from.max(left + margin(LEFT));
+            let free = to.min(right - margin(RIGHT)) - start - sizing.horizontal;
+            let width = sizing.clamp_width(sizing.width.unwrap_or(free.max(0.0)));
+            // With a set width its right margin gives way.
+            let room = to - start - sizing.horizontal;
+            match floats.next(spot.y) {
+                Some(next) if width > room + SLACK => spot.y = next,
+                _ => {
+                    let spare = (free - width).max(0.0);
+                    let auto = |side: usize| style.margin[side] == Size::Auto;
+                    spot.x = match (auto(LEFT), auto(RIGHT)) {
+                        (true, true) => start + spare / 2.0,
+                        (true, false) => start + spare,
+                        (false, _) => start,
+                    };
+                    break width;
+                }
+            }
+        };
+        let index = self.open_alone(spot.flow, &sizing, width, containing);
+        self.boxes[parent_index].children.push(index);
+        walk.push(Walk::CloseAlone(spot));
+        push_contents(walk, self.tree, spot.flow);
+    }
+
+    /// Ends such a block. One that turned out to reach down to floats it does
+    /// not fit beside is laid out again, now that more of its height is known.
+    fn close_beside(&mut self, spot: Spot, walk: &mut Vec<Walk>) {
+        let Some((index, baseline)) = self.close_alone() else {
+            return;
+        };
+        let (Some(block), Some(parent)) = (self.boxes.get_mut(index), self.frames.last()) else {
+            return;
+        };
+        let (right, height) = (spot.x + block.width, block.height);
+        let room = self.flow.floats.between(spot.x, right, spot.y, height);
+        let again = self.work - spot.work;
+        if room != (spot.x, right) && height > spot.height && again <= self.spare {
+            self.spare -= again;
+            self.boxes.truncate(index);
+            self.alone.truncate(index);
+            self.shifts.truncate(index);
+            self.outs.truncate(spot.outs);
+            self.boxes[parent.box_index].children.pop();
+            walk.push(Walk::OpenAlone(Spot {
+                height,
+                work: self.work,
+                ..spot
+            }));
+            return;
+        }
+        (block.x, block.y) = (spot.x, spot.y);
+        self.flow.cursor = spot.y + height;
+        let clips = block.clips;
+        let margin_bottom = self.style(spot.flow).margin[BOTTOM].resolve(parent.content_width);
+        // One that cuts its lines has its bottom for a baseline.
+        let baseline = baseline.filter(|_| !clips);
+        if let Some(baseline) = baseline.or_else(|| clips.then_some(height + margin_bottom)) {
+            self.flow.baseline = Some(spot.y + baseline);
+        }
+        self.flow.pending.add(margin_bottom);
+    }
+
+    /// Starts laying out an inline block or a float, as wide as its contents
+    /// unless its width is set (CSS 2 sections 10.3.5 and 10.3.9).
+    fn open_shrunk(&mut self, flow: usize) {
+        let Some(parent) = self.frames.last() else {
+            return;
+        };
+        let containing = parent.containing();
+        let style = self.style(flow);
+        let sizing = Sizing::of(style, Some(containing.0), containing.1, self.area.scale);
+        let width = sizing.width.unwrap_or_else(|| {
+            let margin = |side: usize| style.margin[side].resolve(containing.0);
+            let around = margin(LEFT) + margin(RIGHT) + sizing.horizontal;
+            self.shrink(flow, containing.0 - around)
+        });
+        self.open_alone(flow, &sizing, sizing.clamp_width(width), containing);
+    }
+
+    /// Ends one: it is ready to be put on its line, or beside it.
+    fn close_shrunk(&mut self, flow: usize) {
+        let Some((index, baseline)) = self.close_alone() else {
+            return;
+        };
+        let (Some(parent), Some(block)) = (self.frames.last(), self.boxes.get(index)) else {
+            return;
+        };
+        let margin = self.style(flow).margin;
+        let margin = margin.map(|m| m.resolve(parent.content_width));
+        // An inline block stands on its last line's baseline, or without lines,
+        // or when it cuts them, on the bottom of its margin.
         let bottom = block.height + margin[BOTTOM];
-        let baseline = inner.baseline.unwrap_or(bottom);
+        let on_line = !block.clips && !block.floats;
+        let baseline = baseline.filter(|_| on_line).unwrap_or(bottom);
         let made = InlineBlock {
             index,
             width: margin[LEFT] + block.width + margin[RIGHT],
@@ -782,8 +1257,11 @@ impl Layout<'_> {
             left: margin[LEFT],
             top: margin[TOP],
         };
-        if let Some(slot) = self.inline_blocks.get_mut(flow) {
+        if let Some(slot) = self.shrunk.get_mut(flow) {
             *slot = Some(made);
+        }
+        if block.floats {
+            self.boxes[parent.box_index].children.push(index);
         }
     }
 
@@ -793,21 +1271,10 @@ impl Layout<'_> {
         let Some(frame) = self.frames.last() else {
             return;
         };
-        let clamp = |h: f32| h.min(frame.max_height).max(frame.min_height);
         if frame.top.is_none() {
-            let inner = clamp(frame.height.unwrap_or(0.0));
+            let inner = frame.clamp(frame.height.unwrap_or(0.0));
             if inner <= 0.0 && frame.below <= 0.0 {
-                // Nothing in it and nothing to hold margins apart: its
-                // margins collapse through it, and it sits where its top
-                // margin ends.
-                let y = self.flow.cursor + self.flow.pending.total();
-                if let Some(block) = self.boxes.get_mut(frame.box_index) {
-                    block.y = y;
-                    block.height = 0.0;
-                }
-                let margin_bottom = frame.margin_bottom;
-                self.flow.pending.add(margin_bottom);
-                self.frames.pop();
+                self.close_empty();
                 return;
             }
             self.settle();
@@ -817,23 +1284,23 @@ impl Layout<'_> {
         };
         let top = frame.top.unwrap_or(self.flow.cursor);
         let content_top = top + frame.above;
-        let clamp = |h: f32| h.min(frame.max_height).max(frame.min_height);
         // The last child's bottom margin collapses with this box's own unless
         // something holds them apart.
-        let mut collapses = !frame.contains_margins && frame.below <= 0.0 && frame.height.is_none();
-        let mut inner = if collapses {
-            self.flow.cursor - content_top
+        let mut collapses =
+            frame.below <= 0.0 && frame.height.is_none() && !self.flow.after_clearance;
+        let held = self.flow.cursor + self.flow.pending.total() - content_top;
+        let inner = if collapses {
+            (self.flow.cursor - content_top).max(0.0)
         } else {
-            self.flow.cursor + self.flow.pending.total() - content_top
+            held
         };
-        let mut used = clamp(frame.height.unwrap_or(inner));
-        if collapses && used != inner {
-            collapses = false;
-            inner = self.flow.cursor + self.flow.pending.total() - content_top;
-            used = clamp(inner);
-        }
+        let used = frame.clamp(frame.height.unwrap_or(inner));
+        // Past a minimum or maximum height the margin is lost, as browsers have
+        // it.
+        collapses &= used == inner;
         if !collapses {
             self.flow.pending = Margins::default();
+            self.flow.after_clearance = false;
         }
         let height = frame.above + used.max(0.0) + frame.below;
         if let Some(block) = self.boxes.get_mut(frame.box_index) {
@@ -842,9 +1309,282 @@ impl Layout<'_> {
         }
         self.flow.cursor = top + height;
         self.flow.pending.add(frame.margin_bottom);
-        if frame.contains_margins && self.frames.is_empty() {
-            // The root box holds everything.
-            self.flow.pending = Margins::default();
+    }
+
+    /// Ends a block box with nothing in it and nothing to hold margins apart:
+    /// its margins collapse through it, and it sits where its top margin ends, or
+    /// at the top of the box around it if that waits for the same margins.
+    fn close_empty(&mut self) {
+        let Some(frame) = self.frames.pop() else {
+            return;
+        };
+        let margins = self.flow.pending.total();
+        let mut y = self.flow.cursor + margins;
+        let start = frame.cleared.map_or(y, |cleared| cleared.start(y));
+        if start != y {
+            y = start;
+            self.flow.cursor = y - margins;
+            self.flow.after_clearance = true;
+        }
+        self.flow.waiting.push(Waiting::Empty(frame.box_index));
+        if self.frames.last().is_none_or(|around| around.top.is_some()) {
+            self.place_waiting(y);
+        }
+        self.flow.pending.add(frame.margin_bottom);
+    }
+
+    /// Lays out the boxes out of the flow, those in them included.
+    fn boxes_out_of_the_flow(&mut self) {
+        let mut next = 0;
+        while let Some(&out) = self.outs.get(next) {
+            next += 1;
+            let (first, outs) = (self.boxes.len(), self.outs.len());
+            let Some((parent, corner)) = self.box_out_of_the_flow(out) else {
+                continue;
+            };
+            self.finish(first, outs);
+            if let Some(block) = self.boxes.get_mut(first) {
+                block.parent = parent;
+                (block.x, block.y) = corner;
+            }
+        }
+    }
+
+    /// The box that a box out of the flow is placed in, and the left, top, right
+    /// and bottom edges there of the area it is sized by.
+    fn area_of(&self, out: Out) -> Option<(usize, [f32; 4])> {
+        let area = match self.tree.boxes.get(out.flow)?.containing {
+            Containing::Page => Some((0, [0.0, 0.0, self.area.width, self.area.height])),
+            Containing::Box(flow) => {
+                let index = self.box_of.get(flow).copied().flatten()?;
+                let block = self.boxes.get(index)?;
+                let edge = |side: usize| block.border[side].width;
+                let right = block.width - edge(RIGHT);
+                let bottom = block.height - edge(BOTTOM);
+                Some((index, [edge(LEFT), edge(TOP), right, bottom]))
+            }
+            Containing::Inline(layer) => self.inline_areas.get(&layer).copied(),
+        };
+        // An inline element that is on no line has only a place.
+        Some(area.unwrap_or((out.parent, [out.x, out.y, out.x, out.y])))
+    }
+
+    /// Lays out a box out of the flow. Returns the box it is placed in and where
+    /// its corner goes there.
+    fn box_out_of_the_flow(&mut self, out: Out) -> Option<(usize, (f32, f32))> {
+        let (parent, [left, top, right, bottom]) = self.area_of(out)?;
+        let (width, height) = ((right - left).max(0.0), (bottom - top).max(0.0));
+        // Where it would stand, from that area.
+        let (mut x, mut y) = (out.x - left, out.y - top);
+        let mut at = out.parent;
+        while at != parent && at != 0 {
+            let block = self.boxes.get(at)?;
+            (x, y) = (x + block.x, y + block.y);
+            at = block.parent;
+        }
+
+        let style = self.style(out.flow);
+        let mut sizing = Sizing::of(style, Some(width), Some(height), self.area.scale);
+        let margin = |side: usize| style.margin[side].definite(Some(width));
+        let across = Along {
+            before: style.offset[LEFT].definite(Some(width)),
+            after: style.offset[RIGHT].definite(Some(width)),
+            margins: [margin(LEFT), margin(RIGHT)],
+            stands: x,
+            whole: width,
+            edges: sizing.horizontal,
+            // One that is too wide sticks out on the right.
+            lowest: 0.0,
+        };
+        let down = Along {
+            before: style.offset[TOP].definite(Some(height)),
+            after: style.offset[BOTTOM].definite(Some(height)),
+            margins: [margin(TOP), margin(BOTTOM)],
+            stands: y,
+            whole: height,
+            edges: sizing.edge(TOP) + sizing.edge(BOTTOM),
+            lowest: f32::NEG_INFINITY,
+        };
+        let wanted = sizing.width.unwrap_or_else(|| {
+            if across.stretches() {
+                across.free().max(0.0)
+            } else {
+                self.shrink(out.flow, across.free())
+            }
+        });
+        // Set to fill its area, its height is known before its contents.
+        if sizing.height.is_none() && down.stretches() {
+            sizing.height = Some(down.free().max(0.0));
+        }
+        let used = sizing.clamp_width(wanted);
+        let index = self.open_alone(out.flow, &sizing, used, (width, Some(height)));
+        self.walk(out.flow);
+        self.close_alone();
+        let block = self.boxes.get(index)?;
+        let corner = (
+            left + across.start(block.width),
+            top + down.start(block.height),
+        );
+        Some((parent, corner))
+    }
+
+    /// Finishes the boxes from `first` on, which were laid out together: every
+    /// position becomes relative to the parent box, and `position: relative`
+    /// moves what it moves. A child always comes after its parent in the list, so
+    /// going backwards turns each child relative while its parent still has its
+    /// own place. An inline block goes where its line has it. `outs` is the first
+    /// box out of the flow found in them.
+    fn finish(&mut self, first: usize, outs: usize) {
+        let origin = |boxes: &[BlockBox], alone: &[bool], index: usize| {
+            let own = boxes
+                .get(index)
+                .filter(|_| alone.get(index) == Some(&false));
+            own.map_or((0.0, 0.0), |block| (block.x, block.y))
+        };
+        for out in self.outs.iter_mut().skip(outs) {
+            let (x, y) = origin(&self.boxes, &self.alone, out.parent);
+            (out.x, out.y) = (out.x - x, out.y - y);
+        }
+        for index in (first..self.boxes.len()).rev() {
+            let (x, y) = origin(&self.boxes, &self.alone, index);
+            let mut lines = std::mem::take(&mut self.boxes[index].lines);
+            for line in &mut lines {
+                line.y -= y;
+                for piece in &line.pieces {
+                    if let Piece::Block {
+                        index,
+                        x: left,
+                        y: top,
+                    } = piece
+                        && let Some(block) = self.boxes.get_mut(*index)
+                    {
+                        (block.x, block.y) = (line.x + left, line.y + top);
+                    }
+                }
+            }
+            self.boxes[index].lines = lines;
+            let children = std::mem::take(&mut self.boxes[index].children);
+            for &child in &children {
+                if let Some(child) = self.boxes.get_mut(child) {
+                    (child.x, child.y) = (child.x - x, child.y - y);
+                }
+            }
+            self.boxes[index].children = children;
+        }
+        for (block, shift) in self.boxes.iter_mut().zip(&self.shifts).skip(first) {
+            (block.x, block.y) = (block.x + shift.0, block.y + shift.1);
+        }
+        if self.tree.layers.len() > 1 {
+            self.note_inline_areas(first);
+        }
+    }
+
+    /// Notes where the positioned inline elements on the lines of the boxes from
+    /// `first` on are: from the start of the first part to the end of the last.
+    fn note_inline_areas(&mut self, first: usize) {
+        for (index, block) in self.boxes.iter().enumerate().skip(first) {
+            for line in &block.lines {
+                for piece in &line.pieces {
+                    let Piece::Inline(shape) = piece else {
+                        continue;
+                    };
+                    let own = shape.layer.filter(|&at| {
+                        let layer = self.tree.layers.get(at);
+                        layer.is_some_and(|layer| layer.source == shape.source)
+                    });
+                    let Some(at) = own else {
+                        continue;
+                    };
+                    let (x, y) = (line.x + shape.x, line.y + shape.y);
+                    let edge = |side: usize| shape.border[side].width;
+                    let start = [x + edge(LEFT), y + edge(TOP), 0.0, 0.0];
+                    let (_, area) = self.inline_areas.entry(at).or_insert((index, start));
+                    area[2] = x + shape.width - edge(RIGHT);
+                    area[3] = y + shape.height - edge(BOTTOM);
+                }
+            }
+        }
+    }
+}
+
+/// How wide a block's content box is and how far its border box is from the
+/// left, in a content box `containing` wide (CSS 2 section 10.3.3, left to
+/// right).
+fn block_width(style: &ComputedStyle, sizing: &Sizing, containing: f32) -> (f32, f32) {
+    let margin = |side: usize| style.margin[side].resolve(containing);
+    let (left, right) = (margin(LEFT), margin(RIGHT));
+    let auto = |side: usize| style.margin[side] == Size::Auto;
+    let filling = (containing - left - right - sizing.horizontal).max(0.0);
+    let wanted = sizing.width.unwrap_or(filling);
+    let width = sizing.clamp_width(wanted);
+    if sizing.width.is_none() && width == wanted {
+        return (width, left);
+    }
+    let rest = containing - width - sizing.horizontal;
+    let left = match (auto(LEFT), auto(RIGHT)) {
+        (true, _) if rest - left - right < 0.0 => 0.0,
+        (true, true) => rest / 2.0,
+        (true, false) => rest - right,
+        // Over-constrained: the right margin gives way.
+        (false, _) => left,
+    };
+    (width, left)
+}
+
+/// What decides where a box out of the flow goes along one direction (CSS 2
+/// sections 10.3.7 and 10.6.4). Places are from the start of its area.
+struct Along {
+    /// `left` and `right`, or `top` and `bottom`.
+    before: Option<f32>,
+    after: Option<f32>,
+    /// `None` for `auto`.
+    margins: [Option<f32>; 2],
+    /// Where it would stand in the flow.
+    stands: f32,
+    /// How long its area is.
+    whole: f32,
+    /// Its borders and padding.
+    edges: f32,
+    /// Two `auto` margins are never smaller than this.
+    lowest: f32,
+}
+
+impl Along {
+    fn margin(&self, side: usize) -> f32 {
+        self.margins[side].unwrap_or(0.0)
+    }
+
+    /// Both ends are set: without a size it reaches from one to the other.
+    fn stretches(&self) -> bool {
+        self.before.is_some() && self.after.is_some()
+    }
+
+    /// The room there is for its contents.
+    fn free(&self) -> f32 {
+        let before = match (self.before, self.after) {
+            (None, None) => self.stands,
+            (before, _) => before.unwrap_or(0.0),
+        };
+        let after = self.after.unwrap_or(0.0);
+        let between = (self.whole - before - after).max(0.0);
+        between - self.margin(0) - self.margin(1) - self.edges
+    }
+
+    /// Where its border box starts when that is `length` long.
+    fn start(&self, length: f32) -> f32 {
+        match (self.before, self.after) {
+            (None, None) => self.stands + self.margin(0),
+            (None, Some(after)) => self.whole - after - self.margin(1) - length,
+            (Some(before), None) => before + self.margin(0),
+            (Some(before), Some(after)) => {
+                let rest = self.whole - before - after - length;
+                before
+                    + match self.margins {
+                        [None, None] => (rest / 2.0).max(self.lowest),
+                        [None, Some(after)] => rest - after,
+                        [Some(margin), _] => margin,
+                    }
+            }
         }
     }
 }
@@ -854,18 +1594,23 @@ fn push_contents(walk: &mut Vec<Walk>, tree: &FlowTree, flow: usize) {
     let Some(holder) = tree.boxes.get(flow) else {
         return;
     };
-    let contents = holder.contents.iter().enumerate().rev();
-    walk.extend(contents.map(|(at, content)| match content {
-        Content::Block(block) => Walk::Open(*block),
-        Content::Lines(_) => Walk::Paragraph(flow, at),
-    }));
+    for (at, content) in holder.contents.iter().enumerate().rev() {
+        match content {
+            Content::Block(block) => walk.push(Walk::Open(*block)),
+            Content::Lines(_) => walk.push(Walk::Paragraph(flow, at)),
+            Content::Float(float) => {
+                walk.extend([Walk::Float(*float), Walk::OpenShrunk(*float)]);
+            }
+            Content::Out(out) => walk.push(Walk::Out(*out)),
+        }
+    }
 }
 
 /// A paragraph by its box in the flow tree and its place there.
 fn paragraph(tree: &FlowTree, flow: usize, at: usize) -> Option<&Paragraph> {
     match tree.boxes.get(flow)?.contents.get(at)? {
         Content::Lines(paragraph) => Some(paragraph),
-        Content::Block(_) => None,
+        Content::Block(_) | Content::Float(_) | Content::Out(_) => None,
     }
 }
 
@@ -890,19 +1635,34 @@ mod tests {
         let flow = crate::flow::build(&document, &styles, &fonts);
         let tree = layout(&document, &styles, &flow, &fonts, area);
         let mut found = Vec::new();
-        let mut stack = vec![(0usize, 0.0f32, 0.0f32)];
-        while let Some((index, px, py)) = stack.pop() {
-            let block = &tree.boxes[index];
-            let (x, y) = (px + block.x, py + block.y);
+        for (block, place) in tree.boxes.iter().zip(tree.places()) {
             if block.pseudo.is_none()
                 && let Some(id) = document.element(block.node).and_then(|e| e.attribute("id"))
             {
-                found.push((id.to_owned(), [x, y, block.width, block.height]));
+                let rect = [place.left, place.top, block.width, block.height];
+                found.push((id.to_owned(), rect));
             }
-            stack.extend(block.children.iter().map(|&c| (c, x, y)));
         }
         (tree, found)
     }
+
+    /// Checks where boxes are, all from one layout. The numbers are Edge's.
+    fn assert_rects(page: &str, expected: &[(&str, [f32; 4])]) {
+        let (_, found) = laid_out(&format!("{BARE}{page}"), 1.0);
+        for (id, rect) in expected {
+            let got = found.iter().find(|(name, _)| name == id);
+            assert_eq!(got.map(|(_, rect)| rect), Some(rect), "#{id} in {page}");
+        }
+    }
+
+    fn page_height(page: &str) -> f32 {
+        laid_out(&format!("{BARE}{page}"), 1.0).0.height
+    }
+
+    const BARE: &str = "<!DOCTYPE html><style>body { margin: 0 }\
+        .l { float: left } .r { float: right } .a { position: absolute }\
+        .s { width: 60px; height: 20px } .t { width: 10px; height: 10px }\
+        i { display: inline-block; width: 100px; height: 10px; vertical-align: top }</style>";
 
     fn rect(page: &str, id: &str) -> [f32; 4] {
         rect_at(page, id, 1.0)
@@ -1094,6 +1854,282 @@ mod tests {
         // The body that gave the canvas its colour paints none of its own.
         let (tree, _) = laid_out("<style>body { background: red }</style><body>", 1.0);
         assert!(tree.boxes.iter().all(|b| b.background.a == 0));
+    }
+
+    #[test]
+    fn floats_go_up_and_to_their_side_as_far_as_they_fit() {
+        assert_rects(
+            "<div id=w style='width: 100px'><div id=a class='l s'></div>\
+             <div id=b class=l style='width: 50px; height: 10px'></div>\
+             <div id=c class=l style='width: 30px; height: 10px'></div>\
+             <div id=d class=r style='width: 20px; height: 10px'></div></div>",
+            &[
+                // Floats do not make the box around them taller.
+                ("w", [0.0, 0.0, 100.0, 0.0]),
+                ("a", [0.0, 0.0, 60.0, 20.0]),
+                ("b", [0.0, 20.0, 50.0, 10.0]),
+                ("c", [50.0, 20.0, 30.0, 10.0]),
+                // There is room higher up, but `b` comes before it.
+                ("d", [80.0, 20.0, 20.0, 10.0]),
+            ],
+        );
+    }
+
+    #[test]
+    fn lines_go_between_floats_and_down_where_there_is_no_room() {
+        assert_rects(
+            "<div id=w style='width: 300px; line-height: 10px; font-size: 1px'>\
+             <div class=l style='width: 50px; height: 30px; margin: 5px'></div>\
+             <div class=r style='width: 60px; height: 15px'></div>\
+             <i id=i1></i><i id=i2></i><i id=i3></i><i id=i4></i><i id=i5></i></div>",
+            &[
+                ("w", [0.0, 0.0, 300.0, 40.0]),
+                ("i1", [60.0, 0.0, 100.0, 10.0]),
+                ("i2", [60.0, 10.0, 100.0, 10.0]),
+                ("i3", [60.0, 20.0, 100.0, 10.0]),
+                ("i4", [160.0, 20.0, 100.0, 10.0]),
+                ("i5", [60.0, 30.0, 100.0, 10.0]),
+            ],
+        );
+    }
+
+    #[test]
+    fn clear_goes_below_the_floats_it_names_unless_its_margin_goes_further() {
+        assert_rects(
+            "<div class='l s'></div>\
+             <div id=b style='clear: left; height: 10px; margin-top: 5px'></div>\
+             <div class=r style='width: 60px; height: 40px'></div>\
+             <div id=d style='clear: left; height: 10px; margin-top: 5px'></div>\
+             <div id=e style='clear: both; height: 10px; margin-top: 100px'></div>",
+            &[
+                ("b", [0.0, 20.0, 800.0, 10.0]),
+                ("d", [0.0, 35.0, 800.0, 10.0]),
+                ("e", [0.0, 145.0, 800.0, 10.0]),
+            ],
+        );
+    }
+
+    #[test]
+    fn a_box_holds_its_floats_with_a_clearing_after_or_its_own_context() {
+        assert_rects(
+            "<style>.c::after { content: ''; display: block; clear: both }</style>\
+             <div id=p class=c><div class='l s'></div></div>\
+             <div id=q style='overflow: hidden'><div class='l s'></div></div>\
+             <div id=r style='display: flow-root'><div class='l s'></div></div>",
+            &[
+                ("p", [0.0, 0.0, 800.0, 20.0]),
+                ("q", [0.0, 20.0, 800.0, 20.0]),
+                ("r", [0.0, 40.0, 800.0, 20.0]),
+            ],
+        );
+    }
+
+    #[test]
+    fn a_block_with_its_own_context_goes_beside_floats_or_below_them() {
+        assert_rects(
+            "<div class='l s' style='margin-right: 10px'></div>\
+             <div id=b style='display: flow-root; height: 5px'></div>\
+             <div id=c style='overflow: hidden; width: 750px; height: 5px'></div>\
+             <div id=d style='height: 5px'></div>",
+            &[
+                ("b", [70.0, 0.0, 730.0, 5.0]),
+                ("c", [0.0, 20.0, 750.0, 5.0]),
+                ("d", [0.0, 25.0, 800.0, 5.0]),
+            ],
+        );
+        // It reaches down to a wider float only once its height is known.
+        assert_rects(
+            "<div class='l s'></div><div class=l style='clear: left; width: 200px; height: 50px'></div>\
+             <div id=b style='overflow: hidden'><div style='height: 30px'></div></div>",
+            &[("b", [200.0, 0.0, 600.0, 30.0])],
+        );
+    }
+
+    #[test]
+    fn a_block_beside_floats_never_lies_under_one_however_often_it_grows() {
+        // Each time it is narrower it is taller, and reaches the next float.
+        let floats = "<div class=l style='width: 50px; height: 20px; clear: left'></div>\
+            <div class=l style='width: 200px; height: 40px; clear: left'></div>\
+            <div class=l style='width: 300px; height: 100px; clear: left'></div>";
+        let block = format!(
+            "<div id=b style='display: flow-root; line-height: 20px; font-size: 1px'>{}</div>",
+            "<i style='width: 90px; height: 20px'></i>".repeat(7)
+        );
+        let page = format!("<div style='width: 400px'>{floats}{block}</div>");
+        assert_rects(&page, &[("b", [300.0, 0.0, 100.0, 140.0])]);
+        // Nor when the block around it had to be laid out again too.
+        let page = format!(
+            "<div class=l style='width: 50px; height: 20px'></div>\
+             <div class=l style='width: 100px; height: 400px; clear: left'></div>\
+             <div style='display: flow-root; width: 400px'>{floats}{block}</div>"
+        );
+        assert_rects(&page, &[("b", [400.0, 0.0, 100.0, 140.0])]);
+    }
+
+    #[test]
+    fn a_float_waits_for_the_margins_that_place_the_box_it_is_in() {
+        assert_rects(
+            "<div id=a style='margin-top: 30px'><div id=f class='l t'></div>\
+             <div id=b style='margin-top: 50px; height: 5px'></div></div>",
+            &[
+                ("a", [0.0, 50.0, 800.0, 5.0]),
+                ("f", [0.0, 50.0, 10.0, 10.0]),
+                ("b", [0.0, 50.0, 800.0, 5.0]),
+            ],
+        );
+    }
+
+    #[test]
+    fn floats_and_absolute_boxes_are_as_wide_as_their_contents() {
+        for class in ["l", "a"] {
+            assert_rects(
+                &format!(
+                    "<div id=a class={class}><div id=b style='width: 40px; height: 5px'></div>\
+                     <div id=c style='height: 5px'></div></div>"
+                ),
+                &[("a", [0.0, 0.0, 40.0, 10.0]), ("c", [0.0, 5.0, 40.0, 5.0])],
+            );
+        }
+    }
+
+    #[test]
+    fn relative_boxes_move_with_their_contents_and_leave_their_place() {
+        assert_rects(
+            "<div style='height: 60px'>\
+             <div id=a style='position: relative; top: 10px; left: 20px; height: 10px'>\
+             <div id=b style='height: 5px'></div></div>\
+             <div id=c style='height: 10px; position: relative; bottom: 3px; right: 4px'></div>\
+             <div id=d style='height: 10px; position: relative; top: 10%; left: 10%'></div></div>",
+            &[
+                ("a", [20.0, 10.0, 800.0, 10.0]),
+                ("b", [20.0, 10.0, 800.0, 5.0]),
+                ("c", [-4.0, 7.0, 800.0, 10.0]),
+                ("d", [80.0, 26.0, 800.0, 10.0]),
+            ],
+        );
+    }
+
+    #[test]
+    fn absolute_boxes_are_placed_in_the_padding_box_that_contains_them() {
+        assert_rects(
+            "<div id=p style='height: 50px; margin: 20px; position: relative; border: 5px solid; padding: 10px'>\
+             <div><div id=a class='a t' style='top: 1px; left: 2px'></div></div>\
+             <div id=b class='a t' style='bottom: 1px; right: 2px'></div>\
+             <div id=c class=a style='top: 0; bottom: 0; left: 0; right: 0'></div>\
+             <div id=d class=a style='width: 50%; height: 50%; margin: auto; top: 0; right: 0; bottom: 0; left: 0'></div>\
+             <div id=e class='a t'></div></div>",
+            &[
+                ("p", [20.0, 20.0, 760.0, 80.0]),
+                ("a", [27.0, 26.0, 10.0, 10.0]),
+                ("b", [763.0, 84.0, 10.0, 10.0]),
+                ("c", [25.0, 25.0, 750.0, 70.0]),
+                ("d", [212.5, 42.5, 375.0, 35.0]),
+                // Without offsets it is where it would stand in the flow.
+                ("e", [35.0, 35.0, 10.0, 10.0]),
+            ],
+        );
+    }
+
+    #[test]
+    fn a_positioned_inline_element_contains_absolute_boxes() {
+        assert_rects(
+            "<div style='line-height: 10px; font-size: 1px'><i></i>\
+             <span style='position: relative'><i></i><i></i>\
+             <b id=a class='a t' style='right: 0'></b>\
+             <b id=b class='a t' style='left: 0'></b></span></div>",
+            &[
+                ("a", [290.0, 0.0, 10.0, 10.0]),
+                ("b", [100.0, 0.0, 10.0, 10.0]),
+            ],
+        );
+    }
+
+    #[test]
+    fn fixed_boxes_are_placed_in_the_page_area_and_do_not_make_the_page_longer() {
+        let page = "<div style='height: 1000px; position: relative; top: 3px'>\
+            <div id=f class=t style='position: fixed; right: 5px; bottom: 5px'>\
+            <div id=in class='a t' style='top: 900px'></div></div></div>";
+        assert_rects(
+            page,
+            &[
+                ("f", [785.0, 585.0, 10.0, 10.0]),
+                ("in", [785.0, 1485.0, 10.0, 10.0]),
+            ],
+        );
+        assert_eq!(page_height(page), 1003.0);
+    }
+
+    #[test]
+    fn the_page_is_as_long_as_what_shows() {
+        let inner = "<div style='height: 1000px'></div>";
+        assert_eq!(page_height(&format!("<div class=l>{inner}</div>")), 1000.0);
+        let below = "<div class='a t' style='top: 700px'></div>";
+        assert_eq!(page_height(below), 710.0);
+        let cut = format!("<div style='height: 30px; overflow: hidden'>{inner}</div>");
+        assert_eq!(page_height(&cut), 30.0);
+        // On the root element it keeps the page from scrolling.
+        let root = format!("<style>html {{ overflow: hidden }}</style>{inner}");
+        assert_eq!(page_height(&root), 0.0);
+    }
+
+    #[test]
+    fn many_floats_and_positioned_boxes_lay_out_in_reasonable_time() {
+        let many = |one: &str, count: usize| one.repeat(count);
+        let tall = "<div class=l style='width: 5px; height: 9999999px'></div>";
+        let pages = [
+            many("<div class='l t'></div>", 20_000),
+            // All beside a float that reaches past them.
+            format!("{tall}{}", many("<div class='l t'></div>", 20_000)),
+            format!(
+                "{tall}{}",
+                many("<div class='r t' style='clear: both'></div>", 20_000)
+            ),
+            format!(
+                "{tall}{}",
+                many(
+                    "<div class='l t'></div><div style='overflow: hidden; height: 9px'></div>",
+                    10_000
+                )
+            ),
+            // All side by side, each ending above the one before it.
+            (0..20_000)
+                .map(|i| {
+                    format!(
+                        "<p class=l style='margin: 0; width: 0.01px; height: {}px'></p>",
+                        30_000 - i
+                    )
+                })
+                .collect(),
+            // In one word.
+            format!("a{}b", many("<b class='l t'></b>", 20_000)),
+            // Waiting for the top of the box they are in.
+            format!(
+                "<div><p class=r></p>{}",
+                many("<div style='clear: left'></div>", 20_000)
+            ),
+            many("<div class='a t' style='top: 1px'></div>", 20_000),
+            // Each in the one before.
+            many(
+                "<div style='position: relative; top: 1px; overflow: hidden'>",
+                2_000,
+            ),
+            many("<div class=l>", 2_000),
+            many(
+                "<div style='overflow: hidden'><div class='l t'></div>",
+                1_000,
+            ),
+        ];
+        for page in pages {
+            let start = std::time::Instant::now();
+            let (tree, _) = laid_out(&format!("{BARE}{page}"), 1.0);
+            let painted = tree.painted().len();
+            let took = start.elapsed();
+            assert!(
+                took.as_secs() < 5,
+                "{took:?}, {painted} painted: {}",
+                &page[..90]
+            );
+        }
     }
 
     #[test]
