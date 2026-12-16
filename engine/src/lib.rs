@@ -28,10 +28,14 @@ mod raster;
 mod shapes;
 mod style;
 mod text;
+#[cfg(feature = "layout-tests")]
+mod tree;
 
 pub use dom::NodeId;
 pub use font::Fonts;
 pub use style::sheets::PageFile;
+#[cfg(feature = "layout-tests")]
+pub use tree::{ElementKind, Tree};
 
 use std::collections::VecDeque;
 
@@ -237,6 +241,8 @@ pub struct Page {
     /// Stopped for a broken structure: nothing more is drawn.
     stopped: bool,
     ignored: style::Ignored,
+    /// The addresses of files it needs but was not handed.
+    missing: Vec<String>,
 }
 
 impl Page {
@@ -244,6 +250,13 @@ impl Page {
     /// and style sheets.
     pub fn load(bytes: &[u8], base: &str, resources: Resources) -> Page {
         Page::from_parsed(html::read(bytes), base, resources)
+    }
+
+    /// A page whose tree another reader built, such as the layout test
+    /// runner's XML reader.
+    #[cfg(feature = "layout-tests")]
+    pub fn from_tree(tree: Tree, base: &str, resources: Resources) -> Page {
+        Page::from_parsed(tree.finish(), base, resources)
     }
 
     fn from_parsed(parsed: html::Parsed, base: &str, resources: Resources) -> Page {
@@ -260,10 +273,11 @@ impl Page {
         }
         let mut ignored = style::Ignored::default();
         let mut images = image::Images::new(resources.images);
+        let mut style_sheets = style::sheets::Files::new(&resources.style_sheets);
         let page_rules = style::sheets::page_rules(
             &document,
             base,
-            &resources.style_sheets,
+            &mut style_sheets,
             &mut images,
             &mut ignored,
         );
@@ -276,7 +290,8 @@ impl Page {
             &mut images,
             &mut ignored,
         );
-        images.finish();
+        let mut missing = style_sheets.missing;
+        missing.extend(images.finish());
         let flow = if stopped {
             flow::FlowTree::default()
         } else {
@@ -292,6 +307,7 @@ impl Page {
             shapes: shapes::Shapes::default(),
             scaled: image::Scaled::default(),
             ignored,
+            missing,
             viewport: None,
             drawing: None,
             scroll_y: 0.0,
@@ -479,6 +495,13 @@ impl Page {
     /// properties, values, selectors and rules, each kind once.
     pub fn ignored(&self) -> Vec<String> {
         self.ignored.list()
+    }
+
+    /// The addresses of the style sheets and pictures the page would use but
+    /// was not handed, each once: those that loading the page again can add to
+    /// its [`Resources`]. A style sheet that is added can name more.
+    pub fn missing_files(&self) -> &[String] {
+        &self.missing
     }
 
     /// The next thing the page has to report, oldest first.

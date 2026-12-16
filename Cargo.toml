@@ -13,7 +13,7 @@ repository = "https://github.com/Niithursan/RustBrowser"
 # browser does not link it: on Windows it starts the page program (page/),
 # which does, through page-bridge/, the one package both share.
 [workspace]
-members = ["engine", "page", "page-bridge"]
+members = ["engine", "engine/layout-tests", "page", "page-bridge"]
 
 [package.metadata.deb]
 maintainer = "Rust Browser developers"

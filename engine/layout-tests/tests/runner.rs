@@ -1,0 +1,197 @@
+//! Runs the program itself on a small made-up checkout.
+
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+const SQUARE: &str = "width: 50px; height: 50px; background: green";
+
+struct Checkout(PathBuf);
+
+impl Checkout {
+    /// A checkout with a test for each way one can end.
+    fn new(name: &str) -> Checkout {
+        let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+        let _ = std::fs::remove_dir_all(&root);
+        let checkout = Checkout(root);
+        let html = |link: &str, body: &str| format!("<!DOCTYPE html>{link}{body}");
+        let square = html("", &format!("<div style='{SQUARE}'></div>"));
+        let same = "<link rel=match href=square-ref.html>";
+        let pages = [
+            ("css/a/square-ref.html", square.clone()),
+            ("css/a/empty-ref.html", html("", "")),
+            ("css/a/right.html", html(same, &square)),
+            (
+                "css/a/wrong.html",
+                html(
+                    same,
+                    "<div style='width: 50px; height: 49px; background: green'>",
+                ),
+            ),
+            (
+                "css/a/nearly.html",
+                html(
+                    &format!("{same}<meta name=fuzzy content='0-255;0-50'>"),
+                    "<div style='width: 50px; height: 49px; background: green'>",
+                ),
+            ),
+            (
+                "css/a/blank.html",
+                html("<link rel=match href=empty-ref.html>", ""),
+            ),
+            (
+                "css/a/same.html",
+                html("<link rel=mismatch href=square-ref.html>", &square),
+            ),
+            (
+                "css/a/flex.html",
+                html(same, &format!("<div style='display: flex'>{square}")),
+            ),
+            (
+                "css/a/script.html",
+                html(same, &format!("<script>x</script>{square}")),
+            ),
+            ("css/a/one-crash.html", html("", "<p>x")),
+            (
+                // Its sheet is inside CDATA and imports another from the root,
+                // and `&nbsp;` is known from the doctype.
+                "css/b/page.xht",
+                "<!DOCTYPE html PUBLIC '-//W3C//DTD XHTML 1.0 Strict//EN' 'x'>\n\
+                 <html xmlns='http://www.w3.org/1999/xhtml'><head>\
+                 <link rel='match' href='../a/square-ref.html'/>\
+                 <style><![CDATA[ @import '/css/b/support/square.css'; p > b { color: red } ]]>\
+                 </style></head><body><div><p/>&nbsp;</div></body></html>"
+                    .to_owned(),
+            ),
+            (
+                "css/b/support/square.css",
+                format!("div {{ {SQUARE} }} p {{ margin: 0 }}"),
+            ),
+        ];
+        for (path, text) in pages {
+            checkout.write(path, &text);
+        }
+        checkout.write("must-pass.txt", "css/a/right.html\ncss/b/page.xht\n");
+        checkout
+    }
+
+    fn write(&self, path: &str, text: &str) {
+        let path = self.0.join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+
+    fn read(&self, path: &str) -> String {
+        std::fs::read_to_string(self.0.join(path)).unwrap()
+    }
+
+    fn run(&self, arguments: &[&str]) -> Output {
+        Command::new(env!("CARGO_BIN_EXE_layout-tests"))
+            .arg("--checkout")
+            .arg(&self.0)
+            .arg("--list")
+            .arg(self.0.join("must-pass.txt"))
+            .arg("--out")
+            .arg(self.0.join("out"))
+            .args(arguments)
+            .env("GITHUB_STEP_SUMMARY", self.0.join("summary.md"))
+            .output()
+            .unwrap()
+    }
+
+    /// How a test ended in the last run.
+    fn result(&self, test: &str) -> Option<String> {
+        let results = self.read("out/results.tsv");
+        let line = results.lines().find_map(|line| line.strip_prefix(test))?;
+        line.split('\t').nth(1).map(str::to_owned)
+    }
+}
+
+fn printed(output: &Output) -> String {
+    String::from_utf8_lossy(&output.stdout).into_owned()
+}
+
+#[test]
+fn each_test_is_judged_by_its_references() {
+    let checkout = Checkout::new("judged");
+    let output = checkout.run(&[]);
+    assert!(output.status.success(), "{output:?}");
+    for (test, result) in [
+        ("css/a/right.html", Some("passed")),
+        ("css/a/nearly.html", Some("passed")),
+        ("css/b/page.xht", Some("passed")),
+        ("css/a/wrong.html", Some("50 pixels differ, by 255")),
+        ("css/a/blank.html", Some("blank")),
+        (
+            "css/a/same.html",
+            Some("looks like a page it must differ from"),
+        ),
+        ("css/a/one-crash.html", Some("drawn")),
+        // These do not count: one needs more than milestone 1, one a script.
+        ("css/a/flex.html", None),
+        ("css/a/script.html", None),
+    ] {
+        assert_eq!(checkout.result(test).as_deref(), result, "{test}");
+    }
+    // The newly passing test is named, and is no failure.
+    for text in [&printed(&output), &checkout.read("summary.md")] {
+        assert!(text.contains("3 of 6 picture tests pass (50.0%)"), "{text}");
+        assert!(text.contains("\ncss/a/nearly.html\n"), "{text}");
+        assert!(text.contains("| css/a | 3 | 5 | 2 | 1 | 0 |"), "{text}");
+    }
+}
+
+#[test]
+fn a_listed_test_that_fails_fails_the_run_and_leaves_its_pictures() {
+    let checkout = Checkout::new("lost");
+    for (listed, why) in [
+        ("css/a/wrong.html", "50 pixels differ, by 255"),
+        ("css/a/gone.html", "it is not among the tests that count"),
+    ] {
+        checkout.write("must-pass.txt", &format!("{listed}\n"));
+        let output = checkout.run(&[]);
+        assert_eq!(output.status.code(), Some(1));
+        let text = printed(&output);
+        assert!(text.contains(&format!("\n{listed}: {why}")), "{text}");
+    }
+    checkout.write("must-pass.txt", "css/a/wrong.html\n");
+    checkout.run(&[]);
+    for picture in ["test", "reference", "difference"] {
+        let path = format!("out/pictures/css_a_wrong.html-{picture}.png");
+        assert!(checkout.0.join(&path).exists(), "{path}");
+    }
+}
+
+#[test]
+fn update_list_adds_what_newly_passes_and_removes_nothing() {
+    let checkout = Checkout::new("updated");
+    checkout.write("must-pass.txt", "css/a/wrong.html\n");
+    let output = checkout.run(&["--update-list"]);
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(
+        checkout.read("must-pass.txt"),
+        "css/a/nearly.html\ncss/a/right.html\ncss/a/wrong.html\ncss/b/page.xht\n"
+    );
+}
+
+#[test]
+fn a_path_keeps_the_tests_and_the_list_to_itself() {
+    let checkout = Checkout::new("filtered");
+    checkout.write("must-pass.txt", "css/a/gone.html\ncss/b/page.xht\n");
+    let output = checkout.run(&["css/b"]);
+    assert!(output.status.success(), "{output:?}");
+    assert!(printed(&output).contains("1 of 1 picture tests pass"));
+    // Asking for a test that does not count says why.
+    let output = checkout.run(&["flex"]);
+    assert!(printed(&output).contains("css/a/flex.html needs display:flex"));
+    assert!(!output.status.success());
+}
+
+#[test]
+fn a_full_run_also_draws_pages_that_do_not_count() {
+    let checkout = Checkout::new("full");
+    let output = checkout.run(&["--full"]);
+    assert!(output.status.success(), "{output:?}");
+    assert!(printed(&output).contains("3 of 6 picture tests pass"));
+    assert!(printed(&output).contains("1 crash tests and 1 other pages drawn"));
+    assert_eq!(checkout.result("css/a/flex.html").as_deref(), Some("drawn"));
+}

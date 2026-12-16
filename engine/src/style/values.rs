@@ -1668,6 +1668,8 @@ fn family_named(name: &str) -> Option<Family> {
         "liberation serif" | "times new roman" | "times" => Some(Family::Serif),
         "liberation sans" | "arial" | "helvetica" | "helvetica neue" => Some(Family::Sans),
         "liberation mono" | "courier new" | "courier" => Some(Family::Mono),
+        #[cfg(feature = "layout-tests")]
+        "ahem" => Some(Family::Ahem),
         _ => None,
     }
 }

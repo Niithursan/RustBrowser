@@ -6,6 +6,11 @@ description = "The own engine: a web engine written from scratch, without the br
 license = "MIT"
 publish = false
 
+[features]
+# What the layout test runner (layout-tests/) needs and the browser does not:
+# pages whose tree another reader built, and the Ahem test font.
+layout-tests = []
+
 [dependencies]
 harfrust = "0.16"
 # Line breaks and graphemes from tables alone: no dictionaries or models for

@@ -366,14 +366,25 @@ jobs:
       - name: Install Rust tools
         run: rustup toolchain install 1.99.1 --profile minimal --component rustfmt --component clippy
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - run: cargo fmt -p own-engine -p page-bridge -p rust-browser-page -- --check
-      - run: cargo clippy -p own-engine -p page-bridge -p rust-browser-page --locked --all-targets -- -D warnings
-      - run: cargo test -p own-engine -p page-bridge -p rust-browser-page --locked
+      - run: cargo fmt -p own-engine -p own-engine-layout-tests -p page-bridge -p rust-browser-page -- --check
+      - run: cargo clippy -p own-engine -p own-engine-layout-tests -p page-bridge -p rust-browser-page --locked --all-targets -- -D warnings
+      - run: cargo test -p own-engine -p own-engine-layout-tests -p page-bridge -p rust-browser-page --locked
+      # The public picture and crash tests (engine/tests/wpt-layout/README.md), with
+      # the release build their time limit is meant for. This cache comes after the
+      # one above, so that it is saved before that one empties unknown folders.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: target/wpt
+          key: wpt-linux-${{ hashFiles('engine/tests/wpt-layout/commit.txt', 'engine/layout-tests/src/checkout.rs') }}
+      - name: Layout tests and the must-pass list
+        run: cargo run --release --locked -p own-engine-layout-tests -- --fetch
       - if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: engine-picture-failures-linux
-          path: target/picture-failures/
+          path: |
+            target/picture-failures/
+            target/layout-tests/
           if-no-files-found: ignore
 
   engine-windows:
@@ -389,18 +400,29 @@ jobs:
       - name: Install Rust tools
         run: rustup toolchain install 1.99.1 --profile minimal --component rustfmt --component clippy
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - run: cargo fmt -p own-engine -p page-bridge -p rust-browser-page -- --check
-      - run: cargo clippy -p own-engine -p page-bridge -p rust-browser-page --locked --all-targets -- -D warnings
+      - run: cargo fmt -p own-engine -p own-engine-layout-tests -p page-bridge -p rust-browser-page -- --check
+      - run: cargo clippy -p own-engine -p own-engine-layout-tests -p page-bridge -p rust-browser-page --locked --all-targets -- -D warnings
       # Page processes start under a standard AppContainer here; LPAC is checked
       # on a real machine before each release (owner checklist).
-      - run: cargo test -p own-engine -p page-bridge -p rust-browser-page --locked
+      - run: cargo test -p own-engine -p own-engine-layout-tests -p page-bridge -p rust-browser-page --locked
         env:
           PAGE_LOCKDOWN: appcontainer
+      # The public picture and crash tests (engine/tests/wpt-layout/README.md), with
+      # the release build their time limit is meant for. This cache comes after the
+      # one above, so that it is saved before that one empties unknown folders.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: target/wpt
+          key: wpt-windows-${{ hashFiles('engine/tests/wpt-layout/commit.txt', 'engine/layout-tests/src/checkout.rs') }}
+      - name: Layout tests and the must-pass list
+        run: cargo run --release --locked -p own-engine-layout-tests -- --fetch
       - if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: engine-picture-failures-windows
-          path: target/picture-failures/
+          path: |
+            target/picture-failures/
+            target/layout-tests/
           if-no-files-found: ignore
 
   result:

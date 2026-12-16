@@ -1923,6 +1923,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "own-engine-layout-tests"
+version = "0.1.0"
+dependencies = [
+ "own-engine",
+ "png",
+ "quick-xml",
+ "serde",
+ "serde_json",
+ "url",
+]
+
+[[package]]
 name = "owned_ttf_parser"
 version = "0.25.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"

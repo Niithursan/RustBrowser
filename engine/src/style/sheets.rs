@@ -24,6 +24,30 @@ pub struct PageFile {
     pub bytes: Vec<u8>,
 }
 
+/// The style sheets handed to a page, and those it named that were not.
+#[derive(Debug, Default)]
+pub struct Files<'a> {
+    handed: &'a [PageFile],
+    pub missing: Vec<String>,
+}
+
+impl<'a> Files<'a> {
+    pub fn new(handed: &'a [PageFile]) -> Files<'a> {
+        Files {
+            handed,
+            missing: Vec::new(),
+        }
+    }
+
+    fn get(&mut self, address: &str) -> Option<&'a PageFile> {
+        let file = self.handed.iter().find(|f| f.address == address);
+        if file.is_none() && !self.missing.iter().any(|m| m == address) {
+            self.missing.push(address.to_owned());
+        }
+        file
+    }
+}
+
 /// Imports nest at most this deep; deeper ones are ignored.
 const MAX_IMPORT_DEPTH: usize = 16;
 /// A page reads at most this many style sheets, imports included.
@@ -267,7 +291,7 @@ pub fn default_rules() -> RuleSet {
         &mut rules,
         include_str!("default.css"),
         "",
-        &[],
+        &mut Files::default(),
         &mut Images::default(),
         &mut ignored,
     );
@@ -280,7 +304,7 @@ pub fn default_rules() -> RuleSet {
 pub fn page_rules(
     document: &Document,
     base: &str,
-    files: &[PageFile],
+    files: &mut Files<'_>,
     images: &mut Images,
     ignored: &mut Ignored,
 ) -> RuleSet {
@@ -327,7 +351,7 @@ pub fn page_rules(
                     continue;
                 };
                 let address = resolve(base, href);
-                if let Some(file) = files.iter().find(|f| f.address == address) {
+                if let Some(file) = files.get(&address) {
                     add_sheet(
                         &mut rules,
                         &crate::css::decode(&file.bytes),
@@ -366,7 +390,7 @@ fn add_sheet(
     rules: &mut RuleSet,
     text: &str,
     address: &str,
-    files: &[PageFile],
+    files: &mut Files<'_>,
     images: &mut Images,
     ignored: &mut Ignored,
 ) {
@@ -415,7 +439,7 @@ fn add_sheet(
                     if stack.iter().any(|r| r.sheet && r.address == target) {
                         continue;
                     }
-                    let Some(file) = files.iter().find(|f| f.address == target) else {
+                    let Some(file) = files.get(&target) else {
                         continue;
                     };
                     sheets_read += 1;
@@ -643,7 +667,7 @@ mod tests {
         let rules = page_rules(
             &document,
             "rust-browser:test/p",
-            files,
+            &mut Files::new(files),
             &mut Images::default(),
             &mut ignored,
         );
