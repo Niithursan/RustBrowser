@@ -20,10 +20,10 @@ use matching::{Context, Positions};
 use sheets::{Block, RuleSet};
 use std::collections::{BTreeSet, HashMap};
 use std::hash::{Hash, Hasher};
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 pub use values::{
-    AlignKeyword, BorderStyle, BoxSizing, Clear, ContentPart, CounterList, DecorationLines, Float,
-    ListStyle, Position, Quotes, TextAlign, TextTransform, WhiteSpace,
+    AlignKeyword, BorderStyle, BoxSizing, BulletShape, Clear, ContentPart, CounterList,
+    DecorationLines, Float, ListStyle, Position, Quotes, TextAlign, TextTransform, WhiteSpace,
 };
 use values::{
     Content, Declared, FontSize, FontWeight, Length, LengthOrAuto, LineHeightValue, Property,
@@ -181,7 +181,7 @@ pub struct ComputedStyle {
 
 impl PartialEq for ComputedStyle {
     fn eq(&self, other: &Self) -> bool {
-        self.key() == other.key() && self.generated() == other.generated()
+        self.generated() == other.generated() && self.key() == other.key()
     }
 }
 
@@ -263,14 +263,26 @@ impl ComputedStyle {
         }
     }
 
-    /// What decides the text an element generates.
-    fn generated(&self) -> (&Content, &Quotes, &CounterList, &CounterList) {
-        (
-            &self.content,
-            &self.quotes,
-            &self.counter_reset,
-            &self.counter_increment,
-        )
+    /// What decides the text an element generates, told apart by the
+    /// declaration it came from and not by what that says: a page can make
+    /// these values long and give them to every element.
+    fn generated(&self) -> [usize; 4] {
+        fn place<T>(list: &Arc<[T]>) -> usize {
+            Arc::as_ptr(list).cast::<()>().addr()
+        }
+        [
+            match &self.content {
+                Content::Normal => 0,
+                Content::None => 1,
+                Content::Parts(parts) => place(parts),
+            },
+            match &self.quotes {
+                Quotes::Auto => 0,
+                Quotes::Pairs(pairs) => place(pairs),
+            },
+            self.counter_reset.as_ref().map_or(0, place),
+            self.counter_increment.as_ref().map_or(0, place),
+        ]
     }
 
     /// Everything but [`ComputedStyle::generated`], with lengths by their
@@ -1060,9 +1072,10 @@ fn compute_style(
         style.display = Display::Block;
         style.from_line = true;
     }
+    // An element's own `content` is always `normal` (CSS 2 section 12.2), so
+    // `inherit` finds nothing else.
     style.content = match get(Property::Content) {
         Source::Own(Declared::Content(content)) => content.clone(),
-        Source::Parent => parent.content.clone(),
         _ => Content::Normal,
     };
     style.list_style = match get(Property::ListStyleType) {
@@ -1420,6 +1433,10 @@ mod tests {
             }
         );
         let (_, styles, _) = styled("<style>p::before { content: 'B'; display: none }</style><p>t");
+        assert!(styles.pseudo.is_empty());
+        // `content` on an element is always `normal`, so there is nothing to take.
+        let (_, styles, _) =
+            styled("<style>p { content: 'B' } p::before { content: inherit }</style><p>t");
         assert!(styles.pseudo.is_empty());
     }
 

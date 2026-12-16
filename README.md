@@ -1150,7 +1150,9 @@ and overlapping boxes, opacity and a header that stays in place, and Lists
 only the style sheet adds.
 Tables, SVG, MathML and templates are read but not drawn yet. Elements nest at most
 512 levels, and a page stops loading at 2 million nodes. Past 256 MiB of copies for
-nested `opacity`, each thing fades on its own instead of as a group.
+nested `opacity`, each thing fades on its own instead of as a group. Style sheets add
+at most 1 MiB of text to a page with `content`, and a `counter-reset` or
+`counter-increment` with more than 100 counters is ignored.
 Own engine test pages (Windows, development builds only): Settings > System >
 **Own engine (experimental)**, off by default, adds **Own engine test pages** to the
 Menu's New group in normal windows. It opens a tab in which the own engine draws the

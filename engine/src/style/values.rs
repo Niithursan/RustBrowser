@@ -168,13 +168,22 @@ pub enum ListStyle {
 }
 
 impl ListStyle {
-    /// Its marker is a shape and not a number.
-    pub fn is_symbol(self) -> bool {
-        matches!(
-            self,
-            ListStyle::Disc | ListStyle::Circle | ListStyle::Square
-        )
+    /// The shape its marker is, if that is not a number.
+    pub fn bullet(self) -> Option<BulletShape> {
+        match self {
+            ListStyle::Disc => Some(BulletShape::Disc),
+            ListStyle::Circle => Some(BulletShape::Circle),
+            ListStyle::Square => Some(BulletShape::Square),
+            _ => None,
+        }
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BulletShape {
+    Disc,
+    Circle,
+    Square,
 }
 
 /// What `content` is made of, in order.
@@ -1024,11 +1033,17 @@ fn quotes(values: &[(&Value, &[Value])]) -> Option<Declared> {
     Some(Declared::Quotes(Quotes::Pairs(pairs.into())))
 }
 
+/// The most counters one `counter-reset` or `counter-increment` may name, and
+/// the longest name in bytes: every element the rule matches goes through them.
+const MOST_COUNTERS: usize = 100;
+const LONGEST_COUNTER_NAME: usize = 256;
+
 /// A counter's name: any identifier that is not a keyword for a whole value.
 fn counter_name(value: &Value) -> Option<Arc<str>> {
     let reserved = ["none", "inherit", "initial", "unset", "default"];
     let name = ident(value)?;
-    (!reserved.iter().any(|word| name.eq_ignore_ascii_case(word))).then(|| name.into())
+    let reserved = reserved.iter().any(|word| name.eq_ignore_ascii_case(word));
+    (!reserved && name.len() <= LONGEST_COUNTER_NAME).then(|| name.into())
 }
 
 /// `none`, or names, each perhaps with a whole number; without one it is
@@ -1052,7 +1067,9 @@ fn counter_list(values: &[(&Value, &[Value])], number: i32) -> Option<Declared> 
             }
         }
     }
-    (!list.is_empty()).then(|| Declared::Counters(Some(list.into())))
+    (1..=MOST_COUNTERS)
+        .contains(&list.len())
+        .then(|| Declared::Counters(Some(list.into())))
 }
 
 /// `text-decoration` as read.
@@ -2024,6 +2041,13 @@ mod tests {
         ] {
             assert!(parse(dropped).is_err(), "{dropped}");
         }
+        let longest = "a".repeat(LONGEST_COUNTER_NAME);
+        assert!(parse(&format!("counter-reset: {longest}")).is_ok());
+        assert!(parse(&format!("counter-reset: {longest}a")).is_err());
+        assert!(parse(&format!("content: counter({longest}a)")).is_err());
+        let most = "a ".repeat(MOST_COUNTERS);
+        assert!(parse(&format!("counter-increment: {most}")).is_ok());
+        assert!(parse(&format!("counter-increment: {most} a")).is_err());
     }
 
     #[test]

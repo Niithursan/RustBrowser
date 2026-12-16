@@ -14,8 +14,8 @@ use crate::floats::Row;
 use crate::flow::{Chunk, FlowTree, Paragraph, Run, Source, TextToken, Token};
 use crate::font::{self, Face, Fonts, LineMetrics};
 use crate::style::{
-    AlignKeyword, BOTTOM, Border, Color, ComputedStyle, LEFT, LineHeight, ListStyle, RIGHT, Styles,
-    TOP, TextAlign, VerticalAlign,
+    AlignKeyword, BOTTOM, Border, BulletShape, Color, ComputedStyle, LEFT, LineHeight, RIGHT,
+    Styles, TOP, TextAlign, VerticalAlign,
 };
 use crate::text::Glyph;
 use std::collections::HashMap;
@@ -108,7 +108,7 @@ pub struct TextPiece {
 /// Chromium takes its measures from the font's ascent, in whole screen pixels.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Bullet {
-    pub shape: ListStyle,
+    pub shape: BulletShape,
     /// The square's side.
     pub size: f32,
     /// How far its top is above the baseline.
@@ -120,18 +120,20 @@ pub struct Bullet {
 }
 
 impl Bullet {
-    fn of(fonts: &Fonts, style: &ComputedStyle, scale: f32) -> Bullet {
+    /// None if the list item's marker is a number.
+    fn of(fonts: &Fonts, style: &ComputedStyle, scale: f32) -> Option<Bullet> {
+        let shape = style.list_style.bullet()?;
         let metrics = font::line_metrics(fonts, style.face(), style.font_size, scale);
         let ascent = (metrics.ascent * scale).round();
         let two_thirds = (ascent * 2.0 / 3.0).floor();
         let size = ((two_thirds + 1.0) / 2.0).floor();
-        Bullet {
-            shape: style.list_style,
+        Some(Bullet {
+            shape,
             size: size / scale,
             above: (ascent - (3.0 * (ascent - two_thirds) / 2.0).floor()) / scale,
             beside: (two_thirds + 7.0) / scale,
             advance: (size + 1.0) / scale + style.font_size,
-        }
+        })
     }
 }
 
@@ -407,7 +409,7 @@ impl<'a> Setup<'a> {
     /// The bullet of `run`, whose style is a marker's.
     fn bullet(&self, run: usize) -> Option<Bullet> {
         let (_, style) = self.run(run)?;
-        Some(Bullet::of(self.fonts, style, self.scale))
+        Bullet::of(self.fonts, style, self.scale)
     }
 
     /// From `x` to the next tab stop in the font of `run`.

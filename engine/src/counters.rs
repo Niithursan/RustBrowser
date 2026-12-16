@@ -18,6 +18,10 @@ use std::sync::Arc;
 /// The counter that numbers list items.
 const LIST_ITEM: &str = "list-item";
 
+/// How many bytes of text `content` may make on one page. A short style sheet
+/// could otherwise make any amount of it.
+const MOST_TEXT: usize = 1024 * 1024;
+
 /// One counter of some name.
 struct Counter {
     value: i32,
@@ -40,8 +44,10 @@ pub struct Counters {
     open: Vec<Scope>,
     /// How many quotes are open.
     quotes: usize,
+    /// How much of [`MOST_TEXT`] is left.
+    room: usize,
     list_item: Arc<str>,
-    /// How many list items each reversed list has.
+    /// What [`owned_items`] counted.
     owned: HashMap<NodeId, i32>,
 }
 
@@ -65,12 +71,12 @@ fn integer(text: &str) -> Option<i32> {
         .unwrap_or(digits.len());
     let size = digits.get(..end).filter(|digits| !digits.is_empty())?;
     // One too large to keep is no number.
-    let size: i32 = size.parse().ok()?;
-    Some(if text.starts_with('-') { -size } else { size })
+    let size: i64 = size.parse().ok()?;
+    i32::try_from(if text.starts_with('-') { -size } else { size }).ok()
 }
 
-/// How many list items each reversed list has that does not say where it
-/// starts.
+/// How many list items each list has, if the page has a reversed list that
+/// does not say where it starts. Only such a list needs its number.
 fn owned_items(document: &Document, styles: &Styles) -> HashMap<NodeId, i32> {
     let mut owned = HashMap::new();
     let nodes = document.in_order();
@@ -117,6 +123,7 @@ impl Counters {
             counters: HashMap::new(),
             open: Vec::new(),
             quotes: 0,
+            room: MOST_TEXT,
             list_item: LIST_ITEM.into(),
             owned: owned_items(document, styles),
         }
@@ -129,11 +136,8 @@ impl Counters {
             self.make(name, 0);
         }
         let of_name = self.counters.entry(name.clone()).or_default();
-        if of_name.is_empty() {
-            of_name.push(Counter { value: 0, depth: 0 });
-        }
-        let last = of_name.len() - 1;
-        &mut of_name[last].value
+        let innermost = of_name.len().saturating_sub(1);
+        &mut of_name[innermost].value
     }
 
     /// Makes a counter, which takes the place of one an earlier sibling made.
@@ -224,45 +228,51 @@ impl Counters {
     pub fn marker(&mut self, style: ListStyle) -> String {
         let list_item = self.list_item.clone();
         let number = written(*self.counter(&list_item), style);
-        number + if style.is_symbol() { " " } else { ". " }
+        number + if style.bullet().is_some() { " " } else { ". " }
     }
 
     /// The text of `content` on the `::before` or `::after` of `element` that
-    /// was counted last.
+    /// was counted last. It ends early once the page has [`MOST_TEXT`].
     pub fn text(
         &mut self,
         parts: &[ContentPart],
         quotes: &Quotes,
         element: Option<&Element>,
     ) -> String {
-        let mut text = String::new();
+        let mut text = Generated {
+            text: String::new(),
+            room: self.room,
+        };
         for part in parts {
+            if text.room == 0 {
+                break;
+            }
             match part {
-                ContentPart::Text(part) => text.push_str(part),
+                ContentPart::Text(part) => text.add(part),
                 ContentPart::Attribute(name) => {
-                    text.push_str(element.and_then(|e| e.attribute(name)).unwrap_or_default());
+                    text.add(element.and_then(|e| e.attribute(name)).unwrap_or_default());
                 }
                 ContentPart::Counter(name, style) => {
-                    text.push_str(&written(*self.counter(name), *style));
+                    text.add(&written(*self.counter(name), *style));
                 }
                 ContentPart::Counters(name, between, style) => {
                     self.counter(name);
                     let of_name = self.counters.get(name).map_or(&[][..], Vec::as_slice);
                     for (at, counter) in of_name.iter().enumerate() {
                         if at > 0 {
-                            text.push_str(between);
+                            text.add(between);
                         }
-                        text.push_str(&written(counter.value, *style));
+                        text.add(&written(counter.value, *style));
                     }
                 }
                 ContentPart::OpenQuote => {
-                    text.push_str(quote(quotes, self.quotes).0);
+                    text.add(quote(quotes, self.quotes).0);
                     self.quotes += 1;
                 }
                 // One that closes nothing shows nothing.
                 ContentPart::CloseQuote => {
                     if let Some(around) = self.quotes.checked_sub(1) {
-                        text.push_str(quote(quotes, around).1);
+                        text.add(quote(quotes, around).1);
                         self.quotes = around;
                     }
                 }
@@ -270,7 +280,25 @@ impl Counters {
                 ContentPart::NoCloseQuote => self.quotes = self.quotes.saturating_sub(1),
             }
         }
-        text
+        self.room = text.room;
+        text.text
+    }
+}
+
+/// Text being made, and how much the page may still make.
+struct Generated {
+    text: String,
+    room: usize,
+}
+
+impl Generated {
+    /// Adds a part, or ends the text before it if there is no room for it. An
+    /// empty one takes room too, as it takes time.
+    fn add(&mut self, part: &str) {
+        self.room = self.room.saturating_sub(part.len().max(1));
+        if self.room > 0 {
+            self.text.push_str(part);
+        }
     }
 }
 
@@ -415,6 +443,18 @@ mod tests {
     }
 
     #[test]
+    fn a_page_makes_only_so_much_text() {
+        let document = crate::html::read(b"").document;
+        let mut counters = Counters::new(&document, &Styles::default());
+        let long = ContentPart::Text("x".repeat(MOST_TEXT / 2).into());
+        let mut made = |parts: &[ContentPart]| counters.text(parts, &Quotes::Auto, None).len();
+        // The second one has no room, so nothing after it is made either.
+        let parts = [long.clone(), long, ContentPart::OpenQuote];
+        assert_eq!(made(&parts), MOST_TEXT / 2);
+        assert_eq!(made(&[ContentPart::Text("x".into())]), 0);
+    }
+
+    #[test]
     fn attributes_give_whole_numbers() {
         for (text, number) in [
             ("5", Some(5)),
@@ -424,6 +464,8 @@ mod tests {
             ("x", None),
             ("- 3", None),
             ("99999999999", None),
+            ("-2147483648", Some(i32::MIN)),
+            ("2147483648", None),
         ] {
             assert_eq!(integer(text), number, "{text:?}");
         }

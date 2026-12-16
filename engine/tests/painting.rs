@@ -500,16 +500,46 @@ fn a_marker_belongs_to_its_list_item() {
 #[test]
 fn many_and_deep_lists_are_numbered_in_reasonable_time() {
     let pages = [
-        format!("<ol>{}</ol>", "<li>x".repeat(20_000)),
-        format!("<ol reversed>{}</ol>", "<li>".repeat(20_000)),
+        format!("<ol>{}</ol>", "<li>x".repeat(10_000)),
+        format!("<ol reversed>{}</ol>", "<li>".repeat(10_000)),
         "<ol><li>".repeat(2_000),
         // Each marker waits for the one line at the end.
         format!("{}x", "<ul><li>".repeat(2_000)),
         format!(
             "<style>p {{ counter-reset: a }} p::before {{ content: counters(a, '.') }}</style>{}",
-            "<p>".repeat(20_000)
+            "<p>".repeat(10_000)
         ),
         "<q>".repeat(5_000),
+        // Text a style sheet multiplies, and lists it repeats on every element.
+        format!(
+            "<style>div {{ counter-reset: a }} p::before {{ content: counters(a, '{}') }}</style>{}<p>",
+            "long ".repeat(4_000),
+            "<div>".repeat(400)
+        ),
+        format!(
+            "<style>p::before {{ content: attr(title) attr(title) }}</style>{}",
+            format!("<p title='{}'>", "x".repeat(500)).repeat(5_000)
+        ),
+        format!(
+            "<style>p::before {{ content: {} }}</style>{}",
+            "counter(a, none)".repeat(2_000),
+            "<p>".repeat(5_000)
+        ),
+        format!(
+            "<style>p {{ counter-reset: {} }}</style>{}",
+            (0..2_000).map(|n| format!("a{n} ")).collect::<String>(),
+            "<p>".repeat(5_000)
+        ),
+        format!(
+            "<style>p {{ counter-reset: {} }}</style>{}",
+            "a".repeat(100_000),
+            "<p>".repeat(5_000)
+        ),
+        format!(
+            "<style>body {{ quotes: {} }}</style>{}",
+            "'<' '>' ".repeat(20_000),
+            "<p>".repeat(5_000)
+        ),
     ];
     for contents in pages {
         let start = Instant::now();

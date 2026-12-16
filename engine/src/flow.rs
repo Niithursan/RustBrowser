@@ -880,7 +880,7 @@ impl Builder {
         style: &ComputedStyle,
         decoration: Option<usize>,
     ) {
-        if style.list_style.is_symbol() {
+        if style.list_style.bullet().is_some() {
             self.content();
             let start = self.paragraph.text.len();
             for (at, c) in text.char_indices() {

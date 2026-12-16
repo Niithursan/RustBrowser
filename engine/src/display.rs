@@ -12,7 +12,7 @@ use crate::font::Face;
 use crate::layout::LayoutTree;
 use crate::lines::{Bullet, TextPiece};
 use crate::paint::{Clip, Paint, Painted, Part};
-use crate::style::{BOTTOM, Border, BorderStyle, Color, LEFT, ListStyle, RIGHT, TOP};
+use crate::style::{BOTTOM, Border, BorderStyle, BulletShape, Color, LEFT, RIGHT, TOP};
 use skrifa::GlyphId;
 use std::ops::Range;
 
@@ -262,17 +262,17 @@ fn draw_bullet(
     let radius = size / 2.0;
     let ring = |radius: f32| {
         let around = |(a, b): (f32, f32)| (x + size / 2.0 + a, y + size / 2.0 + b);
-        round(radius).into_iter().map(around)
+        fine_circle(radius).into_iter().map(around)
     };
     match bullet.shape {
-        ListStyle::Square => steps.push(Step::Rect {
+        BulletShape::Square => steps.push(Step::Rect {
             x,
             y,
             width: size,
             height: size,
             color,
         }),
-        ListStyle::Circle => {
+        BulletShape::Circle => {
             // One screen pixel thick along the edge of the disc. The outside
             // goes round one way and the inside the other, joined by a line that
             // is gone over twice.
@@ -284,7 +284,7 @@ fn draw_bullet(
             points.extend(inside.iter().rev());
             steps.push(Step::Polygon { points, color });
         }
-        _ => steps.push(Step::Polygon {
+        BulletShape::Disc => steps.push(Step::Polygon {
             points: ring(radius).collect(),
             color,
         }),
@@ -741,9 +741,9 @@ fn circle(radius: f32) -> Vec<(f32, f32)> {
     top.into_iter().chain(bottom).collect()
 }
 
-/// Points evenly around a circle of `radius` centred on the origin, enough for a
-/// bullet of any size, from `sqrt` alone like [`circle`].
-fn round(radius: f32) -> Vec<(f32, f32)> {
+/// 64 points evenly around a circle of `radius` centred on the origin, from
+/// `sqrt` alone like [`circle`], whose few points would show in a bullet.
+fn fine_circle(radius: f32) -> Vec<(f32, f32)> {
     let mut points = vec![(1.0f32, 0.0f32), (0.0, 1.0), (-1.0, 0.0), (0.0, -1.0)];
     for _ in 0..4 {
         let next = points.iter().cycle().skip(1);
