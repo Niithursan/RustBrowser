@@ -10,8 +10,9 @@
 
 use crate::display::{DrawingList, Edges, GLYPH_REACH, Step, Window};
 use crate::font::{self, Fonts};
+use crate::image::{ImageId, Images, Scaled, Side};
 use crate::shapes::{Key, Shapes};
-use crate::style::Color;
+use crate::style::{Color, Repeat};
 use crate::{Drawn, Picture};
 use skrifa::{
     GlyphId, MetadataProvider,
@@ -30,12 +31,19 @@ const MAX_SAVED: usize = 256 * 1024 * 1024;
 /// Horizontal positions are rounded to this fraction of a pixel.
 const SUBPIXEL: f32 = 4.0;
 
+/// What a page draws with.
+pub struct Supplies<'a> {
+    pub fonts: &'a Fonts,
+    pub images: &'a Images,
+    /// The letters and the scaled pictures drawn, kept for the next time.
+    pub shapes: &'a mut Shapes,
+    pub scaled: &'a mut Scaled,
+}
+
 /// Draws the part of the page that starts `scroll` whole screen pixels down.
-/// `shapes` keeps the letters drawn for the next time.
 pub fn draw(
     list: &DrawingList,
-    fonts: &Fonts,
-    shapes: &mut Shapes,
+    mut supplies: Supplies<'_>,
     scroll: f32,
     picture: &mut Picture,
 ) -> Drawn {
@@ -56,7 +64,7 @@ pub fn draw(
             drawn = Drawn::CutShort;
             break;
         }
-        canvas.step(step, fonts, shapes);
+        canvas.step(step, &mut supplies);
     }
     while !canvas.groups.is_empty() {
         canvas.end_fade();
@@ -198,7 +206,71 @@ impl Canvas<'_> {
         }
     }
 
-    fn step(&mut self, step: &Step, fonts: &Fonts, shapes: &mut Shapes) {
+    /// Draws the part of a picture that shows.
+    fn draw_image(
+        &mut self,
+        image: ImageId,
+        (area, tile): (Edges, Edges),
+        repeat: Repeat,
+        pinned: bool,
+        supplies: &mut Supplies<'_>,
+    ) {
+        let Some(bitmap) = supplies.images.get(image) else {
+            return;
+        };
+        let mut shown = self.cut.cut(area, self.scroll);
+        // Far enough out that nothing shows, and that nothing overflows.
+        const FAR: f32 = (1u64 << 40) as f32;
+        let scroll = if pinned { 0.0 } else { self.scroll };
+        let [left, top] = [tile.left, tile.top - scroll].map(|at| at.clamp(-FAR, FAR) as i64);
+        let side = |length: f32, repeats: bool| Side {
+            length: length as u32,
+            repeats,
+        };
+        let across = side(tile.right - tile.left, repeat.across);
+        let down = side(tile.bottom - tile.top, repeat.down);
+        if !repeat.across {
+            shown.left = shown.left.max(left);
+            shown.right = shown.right.min(left + i64::from(across.length));
+        }
+        if !repeat.down {
+            shown.top = shown.top.max(top);
+            shown.bottom = shown.bottom.min(top + i64::from(down.length));
+        }
+        if shown.is_empty() || across.length == 0 || down.length == 0 {
+            return;
+        }
+        let places = |from: i64, to: i64, start: i64, side: Side| -> Vec<u32> {
+            let length = i64::from(side.length);
+            let place = |at: i64| (at - start).rem_euclid(length) as u32;
+            (from..to).map(place).collect()
+        };
+        let columns = places(shown.left, shown.right, left, across);
+        let rows = places(shown.top, shown.bottom, top, down);
+        let tile = supplies
+            .scaled
+            .tile(image, bitmap, [across, down], columns, rows);
+        // In 255ths, as each pixel's own opacity.
+        let fade = (self.fade * 255.0).round() as u32;
+        for (row, y) in (shown.top..shown.bottom).enumerate() {
+            let pixels = self.picture.row(y, shown.left, shown.right);
+            let pixels = pixels.as_chunks_mut::<4>().0.iter_mut();
+            for (pixel, [r, g, b, a]) in pixels.zip(tile.row(row)) {
+                let alpha = (u32::from(a) * fade + 127) / 255;
+                // Most pixels of most pictures: there is nothing to mix.
+                if alpha == 255 {
+                    pixel[..3].copy_from_slice(&[r, g, b]);
+                    continue;
+                }
+                for (under, over) in pixel.iter_mut().zip([r, g, b]) {
+                    let mixed = u32::from(over) * alpha + u32::from(*under) * (255 - alpha);
+                    *under = ((mixed + 127) / 255) as u8;
+                }
+            }
+        }
+    }
+
+    fn step(&mut self, step: &Step, supplies: &mut Supplies<'_>) {
         let color = |color: &Color| Color {
             a: (f32::from(color.a) * self.fade).round() as u8,
             ..*color
@@ -223,6 +295,13 @@ impl Canvas<'_> {
                 let rect = [*x, top, *x + width, top + height];
                 self.picture.fill_rect(rect, color(own), self.cut);
             }
+            Step::Picture {
+                image,
+                area,
+                tile,
+                repeat,
+                pinned,
+            } => self.draw_image(*image, (*area, *tile), *repeat, *pinned, supplies),
             Step::Polygon { points, color: own } => {
                 let (scroll, own) = (self.scroll, color(own));
                 let edges = points.iter().enumerate().map(|(i, &a)| {
@@ -248,7 +327,7 @@ impl Canvas<'_> {
                 if !seen.is_finite() || seen + reach < top || seen - reach > bottom {
                     return;
                 }
-                let (Some(font), own) = (fonts.outlines(*face), color(own)) else {
+                let (Some(font), own) = (supplies.fonts.outlines(*face), color(own)) else {
                     return;
                 };
                 let outlines = font.outline_glyphs();
@@ -282,7 +361,9 @@ impl Canvas<'_> {
                         size: size.to_bits(),
                         quarter: ((at - whole) * SUBPIXEL) as u8,
                     };
-                    let mask = shapes.get(key, || outline(at - whole)?.into_mask());
+                    let mask = supplies
+                        .shapes
+                        .get(key, || outline(at - whole)?.into_mask());
                     if let Some(mask) = mask {
                         let (x, y) = (whole as i64, baseline as i64);
                         self.picture.blend(mask, x, y, own, self.cut);

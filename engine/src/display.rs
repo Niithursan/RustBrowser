@@ -3,16 +3,20 @@
 //!
 //! Steps follow the painting order of CSS 2 appendix E, which
 //! [`LayoutTree::painting`] gives.
-//! Box edges are snapped to whole screen pixels here, so that backgrounds
-//! and borders are sharp; border widths already are whole screen pixels.
+//! Box edges are snapped to whole screen pixels here, so that backgrounds,
+//! borders and pictures are sharp; border widths already are whole screen pixels.
 
 use crate::css::selector::PseudoElement;
 use crate::dom::NodeId;
 use crate::font::Face;
-use crate::layout::LayoutTree;
+use crate::image::{ImageId, Images};
+use crate::layout::{Canvas, LayoutTree};
 use crate::lines::{Bullet, TextPiece};
 use crate::paint::{Clip, Paint, Painted, Part};
-use crate::style::{BOTTOM, Border, BorderStyle, BulletShape, Color, LEFT, RIGHT, TOP};
+use crate::style::{
+    BOTTOM, BackgroundImage, Border, BorderStyle, BulletShape, Color, LEFT, RIGHT, Repeat, Size,
+    TOP,
+};
 use skrifa::GlyphId;
 use std::ops::Range;
 
@@ -55,6 +59,18 @@ pub enum Step {
         /// Each shape and where its left edge and baseline go.
         glyphs: Vec<(GlyphId, f32, f32)>,
     },
+    /// Draw a picture.
+    Picture {
+        image: ImageId,
+        /// Where it may show, on whole pixels.
+        area: Edges,
+        /// The whole pixels that one tile of it covers.
+        tile: Edges,
+        /// The ways it goes on past that tile.
+        repeat: Repeat,
+        /// The tile's place is in the page area, whatever scrolls.
+        pinned: bool,
+    },
     /// What holds for the steps after it, until the next one.
     Window(Window),
     /// Draw the steps until the matching [`Step::FadeEnd`] as one picture, and
@@ -81,9 +97,114 @@ pub struct DrawingList {
     pub steps: Vec<Step>,
 }
 
+/// What backgrounds are drawn with.
+struct Backgrounds<'a> {
+    images: &'a Images,
+    /// The page area, in CSS pixels, which `background-attachment: fixed` is
+    /// placed in.
+    page: (f32, f32),
+    scale: f32,
+}
+
+impl Backgrounds<'_> {
+    /// Draws a background picture over `area`, placed in the box with this corner
+    /// and size in CSS pixels (CSS 2 section 14.2.1).
+    fn draw(
+        &self,
+        steps: &mut Vec<Step>,
+        background: &BackgroundImage,
+        area: Edges,
+        (mut corner, mut size): ((f32, f32), (f32, f32)),
+    ) {
+        let image = background.image;
+        let Some((image, bitmap)) = image.and_then(|id| Some((id, self.images.get(id)?))) else {
+            return;
+        };
+        if area.right <= area.left || area.bottom <= area.top {
+            return;
+        }
+        if background.fixed {
+            (corner, size) = ((0.0, 0.0), self.page);
+        }
+        // At least a pixel, or it would never cover anything.
+        let side = |own: u32| (own as f32 * self.scale).round().max(1.0);
+        let (width, height) = (side(bitmap.width()), side(bitmap.height()));
+        let place = |start: f32, length: f32, tile: f32, by: Size| {
+            let free = length * self.scale - tile;
+            let by = match by {
+                Size::Px(px) => px * self.scale,
+                part => part.resolve(free),
+            };
+            (start * self.scale + by + 0.5).floor()
+        };
+        let [across, down] = background.position;
+        let left = place(corner.0, size.0, width, across);
+        let top = place(corner.1, size.1, height, down);
+        steps.push(Step::Picture {
+            image,
+            area,
+            tile: Edges {
+                left,
+                top,
+                right: left + width,
+                bottom: top + height,
+            },
+            repeat: background.repeat,
+            pinned: background.fixed,
+        });
+    }
+
+    /// Draws what is behind the whole page.
+    fn canvas(&self, steps: &mut Vec<Step>, tree: &LayoutTree) {
+        let Canvas { color, image, root } = &tree.canvas;
+        steps.push(Step::Canvas(over_white(*color)));
+        if image.image.is_none() {
+            return;
+        }
+        let (Some(root), Some(place)) = (tree.boxes.get(*root), tree.places().get(*root).copied())
+        else {
+            return;
+        };
+        let everywhere = Edges {
+            left: f32::NEG_INFINITY,
+            top: f32::NEG_INFINITY,
+            right: f32::INFINITY,
+            bottom: f32::INFINITY,
+        };
+        let within = padding_box(
+            (place.left, place.top),
+            (root.width, root.height),
+            &root.border,
+        );
+        self.draw(steps, image, everywhere, within);
+    }
+}
+
+/// The corner and size of a box's padding box, from those of its border box.
+fn padding_box(
+    (left, top): (f32, f32),
+    (width, height): (f32, f32),
+    border: &[Border; 4],
+) -> ((f32, f32), (f32, f32)) {
+    let edge = |side: usize| border[side].width;
+    (
+        (left + edge(LEFT), top + edge(TOP)),
+        (
+            width - edge(LEFT) - edge(RIGHT),
+            height - edge(TOP) - edge(BOTTOM),
+        ),
+    )
+}
+
 /// Turns a layout into drawing steps at `scale` screen pixels per CSS pixel.
-pub fn build(tree: &LayoutTree, scale: f32) -> DrawingList {
-    let mut steps = vec![Step::Canvas(over_white(tree.canvas))];
+pub fn build(tree: &LayoutTree, images: &Images, scale: f32) -> DrawingList {
+    let backgrounds = Backgrounds {
+        images,
+        page: tree.area,
+        scale,
+    };
+    let mut steps = Vec::new();
+    backgrounds.canvas(&mut steps, tree);
     let mut window = Window::default();
     for paint in tree.painting() {
         let Painted {
@@ -119,11 +240,44 @@ pub fn build(tree: &LayoutTree, scale: f32) -> DrawingList {
         match part {
             Part::Block(block) => {
                 let outer = outer(block.width, block.height);
-                box_shape(&mut steps, outer, block.background, &block.border, scale);
+                fill_box(&mut steps, outer, block.background);
+                let size = (block.width, block.height);
+                let within = padding_box((left, top), size, &block.border);
+                backgrounds.draw(&mut steps, &block.background_image, outer, within);
+                borders(&mut steps, outer, &block.border, scale);
             }
             Part::Inline(shape) => {
                 let outer = outer(shape.width, shape.height);
-                box_shape(&mut steps, outer, shape.background, &shape.border, scale);
+                fill_box(&mut steps, outer, shape.background);
+                let ((_, y), (_, height)) =
+                    padding_box((left, top), (shape.width, shape.height), &shape.border);
+                let (x, width) = shape.background_area;
+                let within = ((left + x, y), (width, height));
+                backgrounds.draw(&mut steps, &shape.background_image, outer, within);
+                borders(&mut steps, outer, &shape.border, scale);
+            }
+            Part::Picture(picture) => {
+                let tile = Edges::of(
+                    Clip {
+                        left: left + picture.left,
+                        top: top + picture.top,
+                        right: left + picture.right,
+                        bottom: top + picture.bottom,
+                    },
+                    scale,
+                );
+                if tile.right > tile.left && tile.bottom > tile.top {
+                    steps.push(Step::Picture {
+                        image: picture.image,
+                        area: tile,
+                        tile,
+                        repeat: Repeat {
+                            across: false,
+                            down: false,
+                        },
+                        pinned: false,
+                    });
+                }
             }
             Part::Text(piece) => text(&mut steps, piece, left, top, scale),
         }
@@ -181,14 +335,8 @@ fn measure_fades(steps: &mut [Step]) {
     }
 }
 
-/// Draws a box's background and borders.
-fn box_shape(
-    steps: &mut Vec<Step>,
-    outer: Edges,
-    background: Color,
-    border: &[Border; 4],
-    scale: f32,
-) {
+/// Draws a box's background colour.
+fn fill_box(steps: &mut Vec<Step>, outer: Edges, background: Color) {
     if background.a != 0 && outer.right > outer.left && outer.bottom > outer.top {
         steps.push(Step::Rect {
             x: outer.left,
@@ -198,7 +346,6 @@ fn box_shape(
             color: background,
         });
     }
-    borders(steps, outer, border, scale);
 }
 
 /// Draws a piece of text and the lines along it.
@@ -328,6 +475,7 @@ impl Step {
                 right: x + width,
                 bottom: y + height,
             }),
+            Step::Picture { area, .. } => Some(*area),
             Step::Polygon { points, .. } => around(&mut points.iter().copied(), 0.0),
             Step::Glyphs { size, glyphs, .. } => {
                 let mut corners = glyphs.iter().map(|&(_, x, y)| (x, y));

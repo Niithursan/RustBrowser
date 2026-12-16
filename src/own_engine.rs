@@ -11,7 +11,7 @@ use crate::{
 };
 use page_bridge::{
     host::SharedFonts,
-    message::{Content, FONT_FILES, StyleSheet},
+    message::{Content, FONT_FILES, PageFile},
     windows::{Launcher, Lockdown, PAGE_PROGRAM},
 };
 use rust_browser::test_pages;
@@ -25,6 +25,7 @@ fn page_html(name: &str) -> Option<&'static [u8]> {
         "boxes" => include_bytes!("../engine/pages/boxes.html"),
         "lists" => include_bytes!("../engine/pages/lists.html"),
         "magazine" => include_bytes!("../engine/pages/magazine.html"),
+        "pictures" => include_bytes!("../engine/pages/pictures.html"),
         "rules" => include_bytes!("../engine/pages/rules.html"),
         _ => return None,
     })
@@ -52,6 +53,47 @@ const STYLE_SHEETS: [(&str, &[u8]); 5] = [
     ("rules.css", include_bytes!("../engine/pages/rules.css")),
 ];
 
+/// Every picture beside the test pages, by file name. Each page gets them all,
+/// as the files they are: only its page process decodes the ones it shows.
+const IMAGES: [(&str, &[u8]); 9] = [
+    (
+        "pictures-balloon.png",
+        include_bytes!("../engine/pages/pictures-balloon.png"),
+    ),
+    (
+        "pictures-damaged.png",
+        include_bytes!("../engine/pages/pictures-damaged.png"),
+    ),
+    (
+        "pictures-deep.png",
+        include_bytes!("../engine/pages/pictures-deep.png"),
+    ),
+    (
+        "pictures-grey.png",
+        include_bytes!("../engine/pages/pictures-grey.png"),
+    ),
+    (
+        "pictures-house.png",
+        include_bytes!("../engine/pages/pictures-house.png"),
+    ),
+    (
+        "pictures-leaves.png",
+        include_bytes!("../engine/pages/pictures-leaves.png"),
+    ),
+    (
+        "pictures-ring.png",
+        include_bytes!("../engine/pages/pictures-ring.png"),
+    ),
+    (
+        "pictures-scene.png",
+        include_bytes!("../engine/pages/pictures-scene.png"),
+    ),
+    (
+        "pictures-strip.png",
+        include_bytes!("../engine/pages/pictures-strip.png"),
+    ),
+];
+
 /// The fonts of `FONT_FILES`, in its order.
 const FONTS: [&[u8]; FONT_FILES.len()] = [
     include_bytes!("../engine/fonts/LiberationSerif-Regular.ttf"),
@@ -68,19 +110,23 @@ const FONTS: [&[u8]; FONT_FILES.len()] = [
     include_bytes!("../engine/fonts/LiberationMono-BoldItalic.ttf"),
 ];
 
+/// Files beside the test pages with the addresses the pages use.
+fn page_files(files: &[(&str, &[u8])]) -> Vec<PageFile> {
+    let file = |(name, bytes): &(&str, &[u8])| PageFile {
+        address: test_pages::address(name),
+        bytes: bytes.to_vec(),
+    };
+    files.iter().map(file).collect()
+}
+
 /// The test page `name` as the page process receives it.
 pub fn content(name: &str) -> Option<Content> {
     let html = page_html(test_pages::name(&test_pages::address(name))?)?;
     Some(Content {
         address: test_pages::address(name),
         html: html.to_vec(),
-        style_sheets: STYLE_SHEETS
-            .iter()
-            .map(|(file, bytes)| StyleSheet {
-                address: test_pages::address(file),
-                bytes: bytes.to_vec(),
-            })
-            .collect(),
+        style_sheets: page_files(&STYLE_SHEETS),
+        images: page_files(&IMAGES),
     })
 }
 
@@ -163,12 +209,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn every_test_page_ships_with_its_style_sheets() {
+    fn every_test_page_ships_with_its_style_sheets_and_pictures() {
         for name in test_pages::NAMES {
             let page = content(name).unwrap();
             assert_eq!(page.address, test_pages::address(name));
             assert!(page.html.starts_with(b"<!DOCTYPE html>"), "{name}");
             assert_eq!(page.style_sheets.len(), STYLE_SHEETS.len());
+            assert_eq!(page.images.len(), IMAGES.len());
         }
         assert!(content("first").is_none());
         assert!(content("../start").is_none());
@@ -182,7 +229,12 @@ mod tests {
         let mut built_in: Vec<String> = test_pages::NAMES
             .iter()
             .map(|name| format!("{name}.html"))
-            .chain(STYLE_SHEETS.iter().map(|(file, _)| (*file).to_owned()))
+            .chain(
+                STYLE_SHEETS
+                    .iter()
+                    .chain(&IMAGES)
+                    .map(|(file, _)| (*file).to_owned()),
+            )
             .collect();
         built_in.sort();
         assert_eq!(files, built_in);

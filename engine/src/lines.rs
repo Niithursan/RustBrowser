@@ -14,8 +14,8 @@ use crate::floats::Row;
 use crate::flow::{Chunk, FlowTree, Paragraph, Run, Source, TextToken, Token};
 use crate::font::{self, Face, Fonts, LineMetrics};
 use crate::style::{
-    AlignKeyword, BOTTOM, Border, BulletShape, Color, ComputedStyle, LEFT, LineHeight, RIGHT,
-    Styles, TOP, TextAlign, VerticalAlign,
+    AlignKeyword, BOTTOM, BackgroundImage, Border, BulletShape, Color, ComputedStyle, LEFT,
+    LineHeight, RIGHT, Styles, TOP, TextAlign, VerticalAlign,
 };
 use crate::text::Glyph;
 use std::collections::HashMap;
@@ -64,6 +64,11 @@ pub struct InlineBox {
     /// line.
     pub border: [Border; 4],
     pub background: Color,
+    pub background_image: BackgroundImage,
+    /// What the background picture is placed in: its left edge from that of this
+    /// part, and its width. It is the padding box the element would have with all
+    /// its parts in this paragraph beside each other.
+    pub background_area: (f32, f32),
     pub visible: bool,
     /// The innermost layer it is in or is itself, in [`FlowTree::layers`],
     /// inside its block container.
@@ -257,12 +262,19 @@ struct Edges {
 }
 
 impl Edges {
-    fn of(style: &ComputedStyle, width: f32, scale: f32) -> Edges {
-        Edges {
+    /// One that goes on after a block inside it has its left edge before that.
+    fn of(inline: &crate::flow::Inline, style: &ComputedStyle, width: f32, scale: f32) -> Edges {
+        let mut edges = Edges {
             margin: [LEFT, RIGHT].map(|side| style.margin[side].resolve(width)),
             border: crate::layout::snapped_borders(style, scale),
             padding: style.padding.map(|p| p.resolve(width).max(0.0)),
+        };
+        if !inline.starts {
+            edges.margin[0] = 0.0;
+            edges.border[LEFT].width = 0.0;
+            edges.padding[LEFT] = 0.0;
         }
+        edges
     }
 
     /// The margin, border and padding on the left or right.
@@ -316,7 +328,7 @@ pub fn lines(setup: &Setup<'_>, room: &mut dyn Room) -> (Vec<Line>, Vec<Anchor>)
         inlines.push(Inline {
             style,
             strut: strut(setup.fonts, style, setup.scale),
-            edges: Edges::of(style, setup.width, setup.scale),
+            edges: Edges::of(inline, style, setup.width, setup.scale),
             offset: (x + own.0, y + own.1),
         });
     }
@@ -340,7 +352,7 @@ pub fn extremes(setup: &Setup<'_>, mut beside: Row) -> (f32, f32) {
         .iter()
         .map(|inline| {
             let style = inline.source.style(setup.styles).unwrap_or(&initial);
-            Edges::of(style, 0.0, setup.scale)
+            Edges::of(inline, style, 0.0, setup.scale)
         })
         .collect();
     let indent = setup.indent(0.0);
@@ -588,7 +600,48 @@ impl Maker<'_> {
             lines.push(line);
             anchors.append(&mut outs);
         }
+        self.join_backgrounds(&mut lines);
         (lines, anchors)
+    }
+
+    /// Works out [`InlineBox::background_area`] for the elements with a
+    /// background picture, once all their parts are on lines.
+    fn join_backgrounds(&self, lines: &mut [Line]) {
+        let pictured = |inline: &Inline<'_>| inline.style.background_image.image.is_some();
+        if !self.inlines.iter().any(pictured) {
+            return;
+        }
+        fn shapes(lines: &mut [Line]) -> impl Iterator<Item = &mut InlineBox> {
+            let pieces = lines.iter_mut().flat_map(|line| &mut line.pieces);
+            pieces.filter_map(|piece| match piece {
+                Piece::Inline(shape) if shape.background_image.image.is_some() => Some(shape),
+                _ => None,
+            })
+        }
+        /// An element's parts so far.
+        #[derive(Default)]
+        struct Parts {
+            width: f32,
+            /// The borders at the left of the first and the right of the last.
+            left: f32,
+            right: f32,
+        }
+        let key = |shape: &InlineBox| (shape.source.node, shape.source.pseudo);
+        let mut joined: HashMap<_, Parts> = HashMap::new();
+        for shape in shapes(lines) {
+            let parts = joined.entry(key(shape)).or_insert(Parts {
+                left: shape.border[LEFT].width,
+                ..Parts::default()
+            });
+            shape.background_area.0 = parts.left - parts.width;
+            parts.width += shape.width;
+            parts.right = shape.border[RIGHT].width;
+        }
+        for shape in shapes(lines) {
+            if let Some(parts) = joined.get(&key(shape)) {
+                shape.background_area.1 = parts.width - parts.left - parts.right;
+            }
+        }
     }
 
     /// Decides what goes on the line that starts with the chunk `first` and
@@ -868,14 +921,9 @@ impl Maker<'_> {
         for (at, (token, &shown)) in tokens.iter().zip(shown).enumerate() {
             match token {
                 Token::Open(inline) => {
-                    let starts = self.setup.paragraph.inlines.get(*inline);
                     let margin = self.inlines.get(*inline).map_or(0.0, |i| i.edges.margin[0]);
                     open.push(placed.len());
-                    placed.extend(self.inline_box(
-                        *inline,
-                        x + margin,
-                        starts.is_some_and(|i| i.starts),
-                    ));
+                    placed.extend(self.inline_box(*inline, x + margin, true));
                     x += self.edge(*inline, LEFT);
                 }
                 Token::Close(inline) => {
@@ -1010,6 +1058,8 @@ impl Maker<'_> {
                     + inline.edges.inner(BOTTOM),
                 border,
                 background: inline.style.background,
+                background_image: inline.style.background_image,
+                background_area: (0.0, 0.0),
             }),
             owner: Some(index),
             run: None,
@@ -1382,6 +1432,7 @@ mod tests {
         let resources = Resources {
             fonts: crate::font::shipped(),
             style_sheets: vec![],
+            images: vec![],
         };
         let html = format!("{PLAIN}{contents}");
         let mut page = Page::load(html.as_bytes(), "rust-browser:test/x", resources);
@@ -1433,7 +1484,7 @@ mod tests {
                 let (node, width, height) = match p.part {
                     Part::Block(b) => (b.node, b.width, b.height),
                     Part::Inline(b) => (b.source.node, b.width, b.height),
-                    Part::Text(_) => return None,
+                    Part::Text(_) | Part::Picture(_) => return None,
                 };
                 (page.document.element_name(node) == Some(name))
                     .then_some([p.left, p.top, width, height].map(round))

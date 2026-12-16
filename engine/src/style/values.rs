@@ -13,7 +13,8 @@
 //! maximums, margins, padding, borders, `box-sizing`), positioning (`position`
 //! except `sticky`, `top`, `right`, `bottom`, `left`, `z-index`, `float`,
 //! `clear`), `opacity`, `visibility`, `overflow` (`visible` and `hidden`),
-//! `background-color` (and `background` when it is only a colour), lists
+//! backgrounds with CSS 2's values (a colour and one picture, its repeat,
+//! position and attachment), lists
 //! (`list-style` with CSS 2's types, but no picture), `counter-reset`,
 //! `counter-increment`, `quotes` and, for `::before` and `::after`, `content`
 //! made of strings, counters, quotes and attributes.
@@ -22,6 +23,7 @@ use crate::css::color;
 use crate::css::parser::{Declaration, Value, siblings, to_text};
 use crate::css::tokenizer::Token;
 use crate::font::Family;
+use crate::image::ImageId;
 use std::sync::Arc;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -217,6 +219,20 @@ pub enum Quotes {
 /// number. `None` is `none`.
 pub type CounterList = Option<Arc<[(Arc<str>, i32)]>>;
 
+/// Which ways a background picture goes on past its first tile.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Repeat {
+    pub across: bool,
+    pub down: bool,
+}
+
+impl Repeat {
+    pub const BOTH: Repeat = Repeat {
+        across: true,
+        down: true,
+    };
+}
+
 /// Which floats a box goes below.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Clear {
@@ -296,6 +312,10 @@ pub enum Property {
     BorderLeftColor,
     BoxSizing,
     BackgroundColor,
+    BackgroundImage,
+    BackgroundRepeat,
+    BackgroundPosition,
+    BackgroundAttachment,
     FontWeight,
     FontStyle,
     LineHeight,
@@ -357,6 +377,13 @@ pub const BORDER_STYLES: [Property; 4] = [
     Property::BorderBottomStyle,
     Property::BorderLeftStyle,
 ];
+const BACKGROUNDS: [Property; 5] = [
+    Property::BackgroundColor,
+    Property::BackgroundImage,
+    Property::BackgroundRepeat,
+    Property::BackgroundPosition,
+    Property::BackgroundAttachment,
+];
 pub const BORDER_COLORS: [Property; 4] = [
     Property::BorderTopColor,
     Property::BorderRightColor,
@@ -365,7 +392,7 @@ pub const BORDER_COLORS: [Property; 4] = [
 ];
 
 impl Property {
-    pub const COUNT: usize = 61;
+    pub const COUNT: usize = 65;
 
     pub fn index(self) -> usize {
         self as usize
@@ -503,6 +530,13 @@ pub enum Declared {
     VerticalAlign(VerticalAlignValue),
     BorderStyle(BorderStyle),
     BoxSizing(BoxSizing),
+    /// `None` is `none`.
+    BackgroundImage(Option<ImageId>),
+    Repeat(Repeat),
+    /// How far from the left and from the top.
+    BackgroundPosition([Length; 2]),
+    /// `background-attachment`.
+    BackgroundFixed(bool),
     Position(Position),
     /// `None` is `auto`.
     ZIndex(Option<i32>),
@@ -535,9 +569,15 @@ pub enum Dropped {
 /// The longest text of a dropped value kept for the developer list.
 const DROPPED_TEXT: usize = 80;
 
+/// Gives the picture at an address in a declaration its number.
+pub type ImageAt<'a> = &'a mut dyn FnMut(&str) -> ImageId;
+
 /// Reads one declaration into the properties it sets: a shorthand sets
 /// several.
-pub fn read(declaration: &Declaration) -> Result<Vec<(Property, Declared)>, Dropped> {
+pub fn read(
+    declaration: &Declaration,
+    image: ImageAt<'_>,
+) -> Result<Vec<(Property, Declared)>, Dropped> {
     let name = declaration.name.to_ascii_lowercase();
     let values: Vec<(&Value, &[Value])> = siblings(&declaration.value)
         .filter(|(v, _)| !v.is_whitespace())
@@ -582,6 +622,10 @@ pub fn read(declaration: &Declaration) -> Result<Vec<(Property, Declared)>, Drop
         "border-left-color" => Property::BorderLeftColor,
         "box-sizing" => Property::BoxSizing,
         "background-color" => Property::BackgroundColor,
+        "background-image" => Property::BackgroundImage,
+        "background-repeat" => Property::BackgroundRepeat,
+        "background-position" => Property::BackgroundPosition,
+        "background-attachment" => Property::BackgroundAttachment,
         "font-weight" => Property::FontWeight,
         "font-style" => Property::FontStyle,
         "line-height" => Property::LineHeight,
@@ -610,7 +654,7 @@ pub fn read(declaration: &Declaration) -> Result<Vec<(Property, Declared)>, Drop
         "quotes" => Property::Quotes,
         "counter-reset" => Property::CounterReset,
         "counter-increment" => Property::CounterIncrement,
-        // No list item has a picture for its marker, so there is nothing to set.
+        // Pictures for markers are not supported, so there is nothing to set.
         "list-style-image"
             if global_keyword(&values).is_some()
                 || single(&values).is_some_and(|v| keyword(v) == "none") =>
@@ -621,7 +665,7 @@ pub fn read(declaration: &Declaration) -> Result<Vec<(Property, Declared)>, Drop
         "list-style" | "font" | "text-decoration" | "margin" | "padding" | "border-width"
         | "border-style" | "border-color" | "border" | "border-top" | "border-right"
         | "border-bottom" | "border-left" | "background" => {
-            return shorthand(&name, &declaration.value).ok_or_else(dropped);
+            return shorthand(&name, &declaration.value, image).ok_or_else(dropped);
         }
         _ if name.starts_with("--") => {
             return Err(Dropped::Property("custom properties".to_owned()));
@@ -678,6 +722,13 @@ pub fn read(declaration: &Declaration) -> Result<Vec<(Property, Declared)>, Drop
         | Property::BorderLeftColor
         | Property::TextDecorationColor
         | Property::BackgroundColor => color::parse(&declaration.value).map(Declared::Color),
+        Property::BackgroundImage => items(&declaration.value)
+            .first()
+            .filter(|_| values.len() == 1)
+            .and_then(|v| background_image(v, image)),
+        Property::BackgroundRepeat => single(&values).and_then(background_repeat),
+        Property::BackgroundPosition => background_position(&items(&declaration.value)),
+        Property::BackgroundAttachment => single(&values).and_then(background_fixed),
         Property::BoxSizing => {
             single(&values).and_then(|v| match ident(v)?.to_ascii_lowercase().as_str() {
                 "content-box" => Some(Declared::BoxSizing(BoxSizing::ContentBox)),
@@ -1264,8 +1315,163 @@ fn border_side(values: &[Value]) -> Option<[Declared; 3]> {
     ])
 }
 
+/// The address in a `url()`, with or without quotes. `inner` is what is in it
+/// when it is a function.
+pub fn url<'v>(value: &'v Value, inner: &'v [Value]) -> Option<&'v str> {
+    match value {
+        Value::Token(Token::Url { value, .. }) => Some(value),
+        Value::Function { name, .. } if name.eq_ignore_ascii_case("url") => {
+            let mut inner = inner.iter().filter(|v| !v.is_whitespace());
+            match (inner.next(), inner.next()) {
+                (Some(Value::Token(Token::String { value, .. })), None) => Some(value),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+/// `none` or one picture from a file.
+fn background_image(item: &[Value], image: ImageAt<'_>) -> Option<Declared> {
+    let (value, inner) = item.split_first()?;
+    if keyword(value) == "none" {
+        return Some(Declared::BackgroundImage(None));
+    }
+    Some(Declared::BackgroundImage(Some(image(url(value, inner)?))))
+}
+
+fn background_repeat(value: &Value) -> Option<Declared> {
+    let (across, down) = match keyword(value).as_str() {
+        "repeat" => (true, true),
+        "repeat-x" => (true, false),
+        "repeat-y" => (false, true),
+        "no-repeat" => (false, false),
+        _ => return None,
+    };
+    Some(Declared::Repeat(Repeat { across, down }))
+}
+
+fn background_fixed(value: &Value) -> Option<Declared> {
+    Some(Declared::BackgroundFixed(match keyword(value).as_str() {
+        "scroll" => false,
+        "fixed" => true,
+        _ => return None,
+    }))
+}
+
+/// One or two values: how far from the left and then from the top, where two
+/// keywords can come in either order. Without a second one that is the middle.
+fn background_position(items: &[&[Value]]) -> Option<Declared> {
+    /// One value, and whether it can be from the left or from the top.
+    struct Place {
+        at: Length,
+        left: bool,
+        top: bool,
+        keyword: bool,
+    }
+    let read = |item: &&[Value]| {
+        let value = item.first()?;
+        let place = |percent: f32, left: bool, top: bool| Place {
+            at: Length::Percent(percent),
+            left,
+            top,
+            keyword: true,
+        };
+        Some(match keyword(value).as_str() {
+            "left" => place(0.0, true, false),
+            "right" => place(100.0, true, false),
+            "top" => place(0.0, false, true),
+            "bottom" => place(100.0, false, true),
+            "center" => place(50.0, true, true),
+            _ => Place {
+                at: length(value)?,
+                left: true,
+                top: true,
+                keyword: false,
+            },
+        })
+    };
+    let middle = Length::Percent(50.0);
+    let position = match items {
+        [only] => match read(only)? {
+            only if only.left => [only.at, middle],
+            only => [middle, only.at],
+        },
+        [first, second] => {
+            let (first, second) = (read(first)?, read(second)?);
+            let keywords = first.keyword && second.keyword;
+            if first.left && second.top {
+                [first.at, second.at]
+            } else if keywords && first.top && second.left {
+                [second.at, first.at]
+            } else {
+                return None;
+            }
+        }
+        _ => return None,
+    };
+    Some(Declared::BackgroundPosition(position))
+}
+
+/// `background`: a colour, a picture, its repeat, attachment and position in
+/// any order, each at most once; the ones left out take their initial values.
+fn background(values: &[Value], image: ImageAt<'_>) -> Option<Vec<(Property, Declared)>> {
+    let found = items(values);
+    let mut read: Vec<(Property, Declared)> = Vec::new();
+    let mut at = 0;
+    while let Some(&item) = found.get(at) {
+        let pair = found.get(at..at + 2).and_then(background_position);
+        let two = pair.is_some();
+        let (property, value) = if let Some(value) = background_image(item, image) {
+            (Property::BackgroundImage, value)
+        } else if let Some(value) = background_repeat(&item[0]) {
+            (Property::BackgroundRepeat, value)
+        } else if let Some(value) = pair.or_else(|| background_position(&[item])) {
+            (Property::BackgroundPosition, value)
+        } else if let Some(value) = background_fixed(&item[0]) {
+            (Property::BackgroundAttachment, value)
+        } else {
+            (Property::BackgroundColor, border_color(item)?)
+        };
+        if read.iter().any(|(other, _)| *other == property) {
+            return None;
+        }
+        at += if two && property == Property::BackgroundPosition {
+            2
+        } else {
+            1
+        };
+        read.push((property, value));
+    }
+    if found.is_empty() {
+        return None;
+    }
+    let initial = |property: Property| match property {
+        Property::BackgroundImage => Declared::BackgroundImage(None),
+        Property::BackgroundRepeat => Declared::Repeat(Repeat::BOTH),
+        Property::BackgroundPosition => Declared::BackgroundPosition([Length::Percent(0.0); 2]),
+        Property::BackgroundAttachment => Declared::BackgroundFixed(false),
+        _ => Declared::Color(color::Color::Rgba {
+            r: 0,
+            g: 0,
+            b: 0,
+            alpha: 0.0,
+        }),
+    };
+    let value = |property: Property| {
+        let at = read.iter().position(|(other, _)| *other == property);
+        let value = at.map(|at| read.swap_remove(at).1);
+        (property, value.unwrap_or_else(|| initial(property)))
+    };
+    Some(BACKGROUNDS.into_iter().map(value).collect())
+}
+
 /// The longhands a shorthand sets, a keyword for all of them included.
-fn shorthand(name: &str, values: &[Value]) -> Option<Vec<(Property, Declared)>> {
+fn shorthand(
+    name: &str,
+    values: &[Value],
+    image: ImageAt<'_>,
+) -> Option<Vec<(Property, Declared)>> {
     let sides = |side: usize| {
         [
             BORDER_WIDTHS[side],
@@ -1284,7 +1490,7 @@ fn shorthand(name: &str, values: &[Value]) -> Option<Vec<(Property, Declared)>> 
         "border-bottom" => sides(2).to_vec(),
         "border-left" => sides(3).to_vec(),
         "border" => (0..4).flat_map(sides).collect(),
-        "background" => vec![Property::BackgroundColor],
+        "background" => BACKGROUNDS.to_vec(),
         "font" => vec![
             Property::FontStyle,
             Property::FontWeight,
@@ -1325,26 +1531,7 @@ fn shorthand(name: &str, values: &[Value]) -> Option<Vec<(Property, Declared)>> 
                 (Property::TextDecorationColor, Declared::Color(read.color)),
             ])
         }
-        "background" => {
-            // Only a colour, or nothing but `none` (no picture): pictures
-            // come with the Pictures test page.
-            let found = items(values);
-            match found.as_slice() {
-                [only] if ident(&only[0]).is_some_and(|w| w.eq_ignore_ascii_case("none")) => {
-                    Some(vec![(
-                        Property::BackgroundColor,
-                        Declared::Color(color::Color::Rgba {
-                            r: 0,
-                            g: 0,
-                            b: 0,
-                            alpha: 0.0,
-                        }),
-                    )])
-                }
-                [only] => Some(vec![(Property::BackgroundColor, border_color(only)?)]),
-                _ => None,
-            }
-        }
+        "background" => background(values, image),
         _ => {
             let read = border_side(values)?;
             Some(
@@ -1423,7 +1610,7 @@ pub fn length(value: &Value) -> Option<Length> {
 /// finite and exact enough.
 const LARGEST: f64 = 1.0e7;
 
-fn finite(value: impl Into<f64>) -> Option<f32> {
+pub fn finite(value: impl Into<f64>) -> Option<f32> {
     let value = value.into();
     (value.is_finite() && value.abs() <= LARGEST).then_some(value as f32)
 }
@@ -1552,7 +1739,7 @@ fn is_generic(name: &str) -> bool {
 }
 
 /// `content`: `normal`, `none`, or strings, counters, quotes and attributes.
-/// Pictures come with the Pictures test page.
+/// Pictures are not supported.
 fn content(values: &[(&Value, &[Value])]) -> Option<Declared> {
     match single(values).map(keyword).as_deref() {
         Some("normal") => return Some(Declared::Content(Content::Normal)),
@@ -1610,7 +1797,10 @@ mod tests {
     use crate::css::parser::one_declaration;
 
     fn parse(text: &str) -> Result<Vec<(Property, Declared)>, Dropped> {
-        read(&one_declaration(text).unwrap())
+        // Every address is as long as its picture's number.
+        read(&one_declaration(text).unwrap(), &mut |address| {
+            ImageId::numbered(address.len() as u32)
+        })
     }
 
     fn one(text: &str) -> Declared {
@@ -1744,13 +1934,120 @@ mod tests {
             one("display: flow-root"),
             Declared::Display(Display::FlowRoot)
         );
-        assert!(matches!(one("background: #fff"), Declared::Color(_)));
         assert!(matches!(
-            one("background: none"),
-            Declared::Color(color::Color::Rgba { alpha: 0.0, .. })
+            parse("background: #fff").unwrap()[0].1,
+            Declared::Color(_)
         ));
-        assert!(parse("background: url(x.png)").is_err());
-        assert!(parse("background: red blue").is_err());
+    }
+
+    #[test]
+    fn background_pictures_are_placed_by_lengths_percentages_and_keywords() {
+        let picture = |address: &str| {
+            let number = ImageId::numbered(address.len() as u32);
+            Declared::BackgroundImage(Some(number))
+        };
+        for text in ["url(a.png)", "url( \"a.png\" )", "URL('a.png')"] {
+            assert_eq!(one(&format!("background-image: {text}")), picture("a.png"));
+        }
+        assert_eq!(
+            one("background-image: none"),
+            Declared::BackgroundImage(None)
+        );
+        assert_eq!(
+            one("background-repeat: repeat-y"),
+            Declared::Repeat(Repeat {
+                across: false,
+                down: true
+            })
+        );
+        assert_eq!(
+            one("background-attachment: fixed"),
+            Declared::BackgroundFixed(true)
+        );
+        let (zero, half, whole) = (0.0, 50.0, 100.0);
+        for (text, across, down) in [
+            ("left", zero, half),
+            ("bottom", half, whole),
+            ("center", half, half),
+            ("top right", whole, zero),
+            ("right top", whole, zero),
+            ("center left", zero, half),
+            ("center bottom", half, whole),
+            ("100%", whole, half),
+            ("0% bottom", zero, whole),
+        ] {
+            assert_eq!(
+                one(&format!("background-position: {text}")),
+                Declared::BackgroundPosition([across, down].map(Length::Percent)),
+                "{text}"
+            );
+        }
+        assert_eq!(
+            one("background-position: 3px -1em"),
+            Declared::BackgroundPosition([Length::Px(3.0), Length::Em(-1.0)])
+        );
+        for text in [
+            "background-position: left right",
+            "background-position: top bottom",
+            "background-position: top 3px",
+            "background-position: 3px left",
+            "background-position: right 3px top 4px",
+            "background-image: linear-gradient(red, blue)",
+            "background-image: url(a.png), url(b.png)",
+            "background-image: url(a.png) none",
+            "background-repeat: space",
+            "background-attachment: local",
+        ] {
+            assert!(parse(text).is_err(), "{text}");
+        }
+    }
+
+    #[test]
+    fn the_background_shorthand_sets_five_properties() {
+        let read = |text: &str| -> Vec<Declared> {
+            let read = parse(text).unwrap();
+            let properties: Vec<Property> = read.iter().map(|(property, _)| *property).collect();
+            assert_eq!(properties, BACKGROUNDS);
+            read.into_iter().map(|(_, value)| value).collect()
+        };
+        let clear = color::Color::Rgba {
+            r: 0,
+            g: 0,
+            b: 0,
+            alpha: 0.0,
+        };
+        let initial = [
+            Declared::Color(clear),
+            Declared::BackgroundImage(None),
+            Declared::Repeat(Repeat::BOTH),
+            Declared::BackgroundPosition([Length::Percent(0.0); 2]),
+            Declared::BackgroundFixed(false),
+        ];
+        assert_eq!(read("background: none"), initial);
+        let all = read("background: fixed url(a.png) right 3px no-repeat #000");
+        assert_eq!(
+            all[1..],
+            [
+                Declared::BackgroundImage(Some(ImageId::numbered(5))),
+                Declared::Repeat(Repeat {
+                    across: false,
+                    down: false
+                }),
+                Declared::BackgroundPosition([Length::Percent(100.0), Length::Px(3.0)]),
+                Declared::BackgroundFixed(true),
+            ]
+        );
+        assert_ne!(all[0], initial[0]);
+        assert_eq!(read("background: inherit"), vec![Declared::Inherit; 5]);
+        for text in [
+            "red blue",
+            "url(a.png) none",
+            "left red top",
+            "url(a.png) 0 0 / cover",
+            "",
+        ] {
+            assert!(parse(&format!("background: {text}")).is_err(), "{text}");
+        }
     }
 
     #[test]

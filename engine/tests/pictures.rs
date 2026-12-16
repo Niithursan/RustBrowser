@@ -6,7 +6,7 @@
 //! and list the changed pictures in the pull request: the owner's review approves
 //! them.
 
-use own_engine::{Drawn, Fonts, Input, Page, Picture, Resources, StyleSheetFile, Viewport};
+use own_engine::{Drawn, Fonts, Input, Page, PageFile, Picture, Resources, Viewport};
 use std::path::{Path, PathBuf};
 
 const WIDTH: u32 = 1200;
@@ -31,13 +31,14 @@ fn page_dir(page_name: &str) -> PathBuf {
     }
 }
 
-/// Every style sheet beside the shipped test pages, by the address a test page uses.
-fn style_sheets() -> Vec<StyleSheetFile> {
-    let mut sheets: Vec<StyleSheetFile> = std::fs::read_dir(engine_dir().join("pages"))
+/// The files with this extension beside the shipped test pages, by the addresses
+/// the pages use.
+fn files(extension: &str) -> Vec<PageFile> {
+    let mut files: Vec<PageFile> = std::fs::read_dir(engine_dir().join("pages"))
         .unwrap()
         .map(|entry| entry.unwrap().path())
-        .filter(|path| path.extension().is_some_and(|e| e == "css"))
-        .map(|path| StyleSheetFile {
+        .filter(|path| path.extension().is_some_and(|e| e == extension))
+        .map(|path| PageFile {
             address: format!(
                 "rust-browser:test/{}",
                 path.file_name().unwrap().to_str().unwrap()
@@ -45,15 +46,16 @@ fn style_sheets() -> Vec<StyleSheetFile> {
             bytes: std::fs::read(&path).unwrap(),
         })
         .collect();
-    sheets.sort_by(|a, b| a.address.cmp(&b.address));
-    sheets
+    files.sort_by(|a, b| a.address.cmp(&b.address));
+    files
 }
 
 fn load(page_name: &str) -> Page {
     let bytes = std::fs::read(page_dir(page_name).join(format!("{page_name}.html"))).unwrap();
     let resources = Resources {
         fonts: fonts(),
-        style_sheets: style_sheets(),
+        style_sheets: files("css"),
+        images: files("png"),
     };
     Page::load(&bytes, &format!("rust-browser:test/{page_name}"), resources)
 }
@@ -250,6 +252,19 @@ fn lists_page_at_scale_2() {
     check_sized("lists", 2, LISTS_HEIGHT);
 }
 
+/// And the Pictures page, whose fixed backgrounds go by the page area.
+const PICTURES_HEIGHT: u32 = 1020;
+
+#[test]
+fn pictures_page_at_scale_1() {
+    check_sized("pictures", 1, PICTURES_HEIGHT);
+}
+
+#[test]
+fn pictures_page_at_scale_2() {
+    check_sized("pictures", 2, PICTURES_HEIGHT);
+}
+
 #[test]
 fn the_magazine_pages_header_stays_in_place_when_it_scrolls() {
     let mut page = load("magazine");
@@ -276,8 +291,8 @@ fn the_magazine_pages_header_stays_in_place_when_it_scrolls() {
 }
 
 #[test]
-fn the_article_magazine_and_lists_pages_use_only_what_the_engine_supports() {
-    for name in ["article", "magazine", "lists"] {
+fn the_pages_about_layout_and_text_use_only_what_the_engine_supports() {
+    for name in ["article", "magazine", "lists", "pictures"] {
         assert_eq!(load(name).ignored(), [""; 0], "{name}");
     }
 }

@@ -1,0 +1,703 @@
+//! PNG pictures and background pictures through the engine's public calls:
+//! where they are drawn, and what a page gets that brings broken or huge ones.
+
+use own_engine::{Drawn, Event, Fonts, Input, Page, PageFile, Picture, Resources, Viewport};
+use std::path::Path;
+use std::time::Instant;
+
+const WHITE: [u8; 3] = [255; 3];
+const RED: [u8; 3] = [255, 0, 0];
+const GREEN: [u8; 3] = [0, 128, 0];
+const BLUE: [u8; 3] = [0, 0, 255];
+/// The frame around a picture that is not there.
+const FRAME: [u8; 3] = [0xC0; 3];
+
+/// The text in `<b>` takes room and shows nothing; each letter is 6 wide.
+const STYLE: &str = "<!DOCTYPE html><style>body { margin: 0; font: 10px/10px 'Liberation Mono' }\
+    b { color: transparent; font-weight: normal }</style>";
+
+/// A PNG file of this size with the colour `pixel` gives each place.
+fn png(width: u32, height: u32, pixel: impl Fn(u32, u32) -> [u8; 4]) -> Vec<u8> {
+    let places = (0..height).flat_map(|y| (0..width).map(move |x| (x, y)));
+    let pixels: Vec<u8> = places.flat_map(|(x, y)| pixel(x, y)).collect();
+    let mut file = Vec::new();
+    let mut encoder = png::Encoder::new(&mut file, width, height);
+    encoder.set_color(png::ColorType::Rgba);
+    let mut writer = encoder.write_header().unwrap();
+    writer.write_image_data(&pixels).unwrap();
+    writer.finish().unwrap();
+    file
+}
+
+fn opaque([red, green, blue]: [u8; 3]) -> [u8; 4] {
+    [red, green, blue, 255]
+}
+
+/// `solid.png`, 20 by 12 and green; `tile.png`, 10 by 6 and red with a blue
+/// corner of 2 by 2 at the top left; `clear.png`, 20 by 12, its left half
+/// without any colour and its right half blue at half strength.
+fn images() -> Vec<PageFile> {
+    let corner = |x, y| opaque(if x < 2 && y < 2 { BLUE } else { RED });
+    let clear = |x, _| [0, 0, 255, if x < 10 { 0 } else { 128 }];
+    [
+        ("solid", png(20, 12, |_, _| opaque(GREEN))),
+        ("tile", png(10, 6, corner)),
+        ("clear", png(20, 12, clear)),
+    ]
+    .map(|(name, bytes)| PageFile {
+        address: format!("rust-browser:test/{name}.png"),
+        bytes,
+    })
+    .into()
+}
+
+fn load_with(contents: &str, images: Vec<PageFile>) -> Page {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("fonts");
+    let resources = Resources {
+        fonts: Fonts::new(Fonts::NAMES.map(|name| std::fs::read(dir.join(name)).unwrap())),
+        style_sheets: vec![],
+        images,
+    };
+    let html = format!("{STYLE}{contents}");
+    let mut page = Page::load(html.as_bytes(), "rust-browser:test/x", resources);
+    assert!(page.set_viewport(Viewport {
+        width: 200,
+        height: 100,
+        scale: 1.0
+    }));
+    page
+}
+
+fn load(contents: &str) -> Page {
+    let page = load_with(contents, images());
+    assert_eq!(page.ignored(), [""; 0], "{contents}");
+    page
+}
+
+fn draw(page: &mut Page) -> Picture {
+    let mut picture = Picture::new(200, 100).unwrap();
+    assert_eq!(page.draw(&mut picture), Some(Drawn::Complete));
+    picture
+}
+
+fn pixel(picture: &Picture, x: usize, y: usize) -> [u8; 3] {
+    let at = (y * 200 + x) * 4;
+    picture.pixels()[at..at + 3].try_into().unwrap()
+}
+
+/// The left, top, right and bottom edges of what has this colour, and how many
+/// pixels do.
+fn found(picture: &Picture, colour: [u8; 3]) -> Option<([usize; 4], usize)> {
+    let points = (0..200).flat_map(|x| (0..100).map(move |y| (x, y)));
+    points
+        .filter(|&(x, y)| pixel(picture, x, y) == colour)
+        .fold(None, |found, (x, y)| {
+            let ([left, top, right, bottom], count) = found.unwrap_or(([x, y, x, y], 0));
+            let edges = [left.min(x), top.min(y), right.max(x + 1), bottom.max(y + 1)];
+            Some((edges, count + 1))
+        })
+}
+
+type Case<'a> = (&'a str, [u8; 3], [usize; 4], usize);
+
+fn check(cases: &[Case<'_>]) {
+    for &(contents, colour, edges, count) in cases {
+        let picture = draw(&mut load(contents));
+        assert_eq!(found(&picture, colour), Some((edges, count)), "{contents}");
+    }
+}
+
+// The edges and counts in the next tests are Edge's.
+
+#[test]
+fn a_picture_has_the_size_it_is_given_and_keeps_its_shape() {
+    check(&[
+        ("<img src=solid.png>", GREEN, [0, 0, 20, 12], 240),
+        ("<img src=solid.png width=40>", GREEN, [0, 0, 40, 24], 960),
+        (
+            "<img src=solid.png width=x height='24'>",
+            GREEN,
+            [0, 0, 40, 24],
+            960,
+        ),
+        (
+            "<img src=solid.png width=40 height=10 style='height: 6px'>",
+            GREEN,
+            [0, 1, 40, 7],
+            240,
+        ),
+        (
+            "<div style='width: 100px'><img src=solid.png width=50%></div>",
+            GREEN,
+            [0, 0, 50, 30],
+            1500,
+        ),
+        (
+            "<img src=solid.png style='max-width: 10px'>",
+            GREEN,
+            [0, 1, 10, 7],
+            60,
+        ),
+        (
+            "<img src=solid.png style='max-width: 10px; min-height: 10px'>",
+            GREEN,
+            [0, 0, 10, 10],
+            100,
+        ),
+        (
+            "<img src=solid.png style='width: 40px; max-height: 12px'>",
+            GREEN,
+            [0, 0, 40, 12],
+            480,
+        ),
+        (
+            "<img src=solid.png style='min-width: 60px; max-height: 24px'>",
+            GREEN,
+            [0, 0, 60, 24],
+            1440,
+        ),
+        (
+            "<img src=solid.png style='padding: 2px 5px; border: 1px solid white'>",
+            GREEN,
+            [6, 3, 26, 15],
+            240,
+        ),
+        (
+            "<img src=solid.png style='box-sizing: border-box; width: 20px; padding: 0 5px'>",
+            GREEN,
+            [5, 1, 15, 7],
+            60,
+        ),
+        (
+            "<img src=solid.png style='display: block; margin: 5px auto'>",
+            GREEN,
+            [90, 5, 110, 17],
+            240,
+        ),
+        (
+            "<img src=solid.png style='float: right'>",
+            GREEN,
+            [180, 0, 200, 12],
+            240,
+        ),
+        (
+            "<img src=solid.png style='position: absolute; left: 10px; right: 10px; bottom: 5px'>",
+            GREEN,
+            [10, 83, 30, 95],
+            240,
+        ),
+        (
+            "<img src=solid.png style='position: absolute; left: 0; right: 0; margin: auto'>",
+            GREEN,
+            [90, 0, 110, 12],
+            240,
+        ),
+        ("<b>x</b><img src=solid.png>", GREEN, [6, 0, 26, 12], 240),
+        (
+            "<b>x</b><img src=solid.png style='vertical-align: middle'>",
+            GREEN,
+            [6, 0, 26, 12],
+            240,
+        ),
+        (
+            "<b>x</b><img src=solid.png style='vertical-align: top; margin-top: 3px'>",
+            GREEN,
+            [6, 3, 26, 15],
+            240,
+        ),
+        (
+            "<div style='display: inline-block; border-left: 4px solid white'><img src=solid.png style='width: 50%'></div>",
+            GREEN,
+            [4, 1, 14, 7],
+            60,
+        ),
+    ]);
+}
+
+#[test]
+fn a_missing_picture_shows_an_icon_its_words_or_a_frame() {
+    check(&[
+        (
+            "<img src=none.png width=40 height=30>",
+            FRAME,
+            [0, 0, 40, 30],
+            136,
+        ),
+        (
+            "<img src=none.png alt='' width=40 height=30 style='border: 2px solid white; padding: 3px'>",
+            FRAME,
+            [5, 5, 45, 35],
+            136,
+        ),
+        ("<img width=40 height=30>", FRAME, [0, 0, 40, 30], 136),
+        (
+            "<img src=none.png width=40 height=30><img src=solid.png>",
+            GREEN,
+            [40, 18, 60, 30],
+            240,
+        ),
+        (
+            "<img src=none.png><img src=solid.png>",
+            GREEN,
+            [16, 4, 36, 16],
+            240,
+        ),
+        (
+            "<img src=none.png alt=''><img src=solid.png>",
+            GREEN,
+            [0, 0, 20, 12],
+            240,
+        ),
+        (
+            "<img src=none.png alt='' width=30><img src=solid.png>",
+            GREEN,
+            [0, 0, 20, 12],
+            240,
+        ),
+        (
+            "<img src=none.png alt=xx><img src=solid.png>",
+            GREEN,
+            [28, 0, 48, 12],
+            240,
+        ),
+        (
+            "<img src=none.png title=xx><img src=solid.png>",
+            GREEN,
+            [28, 0, 48, 12],
+            240,
+        ),
+        (
+            "<img src=none.png alt=xx width=90 height=40><img src=solid.png>",
+            GREEN,
+            [28, 0, 48, 12],
+            240,
+        ),
+        (
+            "<img src=none.png alt=' ' width=90 height=40><img src=solid.png>",
+            GREEN,
+            [16, 4, 36, 16],
+            240,
+        ),
+        (
+            "<img src=none.png alt=xx style='display: inline-block; width: 90px; height: 40px'><img src=solid.png>",
+            GREEN,
+            [90, 0, 110, 12],
+            240,
+        ),
+        (
+            "<img src=none.png alt=xx style='float: left; width: 90px; height: 40px'><img src=solid.png>",
+            GREEN,
+            [90, 0, 110, 12],
+            240,
+        ),
+        (
+            "<img src=none.png alt=xx style='display: block'><img src=solid.png>",
+            GREEN,
+            [0, 16, 20, 28],
+            240,
+        ),
+        (
+            "<img alt=xx><img src=solid.png>",
+            GREEN,
+            [28, 0, 48, 12],
+            240,
+        ),
+        ("<img><img src=solid.png>", GREEN, [0, 0, 20, 12], 240),
+    ]);
+    for contents in [
+        // Too small for the icon, so nothing is drawn.
+        "<img src=none.png width=16 height=30>",
+        // It has words, so its size in the text is theirs.
+        "<img src=none.png alt=x width=40 height=30>",
+    ] {
+        assert_eq!(found(&draw(&mut load(contents)), FRAME), None, "{contents}");
+    }
+}
+
+#[test]
+fn background_pictures_are_placed_repeated_and_cut() {
+    check(&[
+        (
+            "<div style='width: 35px; height: 20px; background: url(tile.png)'></div>",
+            BLUE,
+            [0, 0, 32, 20],
+            64,
+        ),
+        (
+            "<div style='width: 35px; height: 20px; background: url(tile.png)'></div>",
+            RED,
+            [0, 0, 35, 20],
+            636,
+        ),
+        (
+            "<div style='width: 35px; height: 20px; background: url(tile.png) no-repeat'></div>",
+            BLUE,
+            [0, 0, 2, 2],
+            4,
+        ),
+        (
+            "<div style='width: 35px; height: 20px; background: url(tile.png) repeat-x'></div>",
+            BLUE,
+            [0, 0, 32, 2],
+            16,
+        ),
+        (
+            "<div style='width: 35px; height: 20px; background: url(tile.png) repeat-y'></div>",
+            BLUE,
+            [0, 0, 2, 20],
+            16,
+        ),
+        (
+            "<div style='width: 35px; height: 20px; background: url(tile.png) 3px 4px'></div>",
+            BLUE,
+            [3, 4, 35, 18],
+            48,
+        ),
+        (
+            "<div style='width: 35px; height: 20px; background: url(tile.png) -13px -7px'></div>",
+            BLUE,
+            [7, 0, 29, 19],
+            42,
+        ),
+        (
+            "<div style='width: 35px; height: 20px; background: url(tile.png) no-repeat 3px 4px'></div>",
+            BLUE,
+            [3, 4, 5, 6],
+            4,
+        ),
+        (
+            "<div style='width: 35px; height: 20px; background: url(tile.png) no-repeat center'></div>",
+            BLUE,
+            [13, 7, 15, 9],
+            4,
+        ),
+        (
+            "<div style='width: 35px; height: 20px; background: url(tile.png) no-repeat right bottom'></div>",
+            BLUE,
+            [25, 14, 27, 16],
+            4,
+        ),
+        (
+            "<div style='width: 35px; height: 20px; background: url(tile.png) no-repeat 20% 75%'></div>",
+            BLUE,
+            [5, 11, 7, 13],
+            4,
+        ),
+        (
+            "<div style='width: 35px; height: 20px; background: url(tile.png) repeat-x 100% 100%'></div>",
+            BLUE,
+            [5, 14, 27, 16],
+            12,
+        ),
+        (
+            "<div style='width: 5px; height: 4px; background: url(tile.png) center'></div>",
+            RED,
+            [0, 0, 5, 4],
+            20,
+        ),
+        (
+            "<div style='width: 20px; height: 12px; padding: 3px; border: 4px solid transparent; background: url(tile.png) no-repeat'></div>",
+            BLUE,
+            [4, 4, 6, 6],
+            4,
+        ),
+        (
+            "<div style='width: 20px; height: 12px; padding: 3px; border: 4px solid transparent; background: url(tile.png)'></div>",
+            BLUE,
+            [4, 4, 26, 24],
+            48,
+        ),
+        (
+            "<div style='width: 30px; height: 20px; background: green url(tile.png) no-repeat 5px 5px'></div>",
+            GREEN,
+            [0, 0, 30, 20],
+            540,
+        ),
+        (
+            "<div style='width: 30px; height: 20px; background: green url(none.png)'></div>",
+            GREEN,
+            [0, 0, 30, 20],
+            600,
+        ),
+        (
+            "<div style='width: 30px; height: 20px; overflow: hidden'><div style='width: 99px; height: 99px; background: url(tile.png)'></div></div>",
+            BLUE,
+            [0, 0, 22, 20],
+            48,
+        ),
+        (
+            "<div style='margin: 7px; width: 30px; height: 20px; background: url(tile.png) fixed'></div>",
+            BLUE,
+            [10, 7, 32, 26],
+            42,
+        ),
+        (
+            "<div style='margin: 7px; width: 99px; height: 60px; background: url(tile.png) no-repeat fixed 50% 50%'></div>",
+            BLUE,
+            [95, 47, 97, 49],
+            4,
+        ),
+        (
+            "<img src=solid.png style='background: url(tile.png); padding: 4px'>",
+            RED,
+            [0, 0, 28, 20],
+            288,
+        ),
+        (
+            "<img src=solid.png style='background: red; padding: 4px'>",
+            RED,
+            [0, 0, 28, 20],
+            320,
+        ),
+    ]);
+}
+
+#[test]
+fn the_background_of_the_page_covers_the_page_area() {
+    check(&[
+        (
+            "<style>html { margin: 5px; background: url(tile.png) no-repeat }</style>",
+            BLUE,
+            [5, 5, 7, 7],
+            4,
+        ),
+        (
+            "<style>body { margin: 5px; background: url(tile.png) no-repeat }</style>",
+            BLUE,
+            [0, 0, 2, 2],
+            4,
+        ),
+        (
+            "<style>body { margin: 5px; background: url(tile.png) }</style>",
+            BLUE,
+            [0, 0, 192, 98],
+            1360,
+        ),
+        (
+            "<style>body { margin: 5px; background: url(tile.png) no-repeat right bottom }</style><div style='height: 40px'></div>",
+            BLUE,
+            [190, 44, 192, 46],
+            4,
+        ),
+        (
+            "<style>html { margin: 5px; border: 3px solid white; background: url(tile.png) repeat-y right }</style>",
+            BLUE,
+            [182, 0, 184, 97],
+            62,
+        ),
+    ]);
+}
+
+#[test]
+fn a_background_picture_in_text_goes_on_from_line_to_line() {
+    check(&[
+        (
+            "<b style='background: url(tile.png) no-repeat'>xxxx</b>",
+            BLUE,
+            [0, 0, 2, 1],
+            2,
+        ),
+        (
+            "<b style='padding: 3px; background: url(tile.png) no-repeat right bottom'>xxxx</b>",
+            BLUE,
+            [20, 7, 22, 9],
+            4,
+        ),
+        (
+            "<div style='width: 24px'><b style='background: url(tile.png) no-repeat right'>xxxx xxxx</b></div>",
+            BLUE,
+            [14, 12, 16, 14],
+            4,
+        ),
+        (
+            "<div style='width: 24px'><b style='background: url(tile.png) repeat-x'>xxxx xxxx</b></div>",
+            BLUE,
+            [0, 0, 22, 11],
+            14,
+        ),
+    ]);
+}
+
+#[test]
+fn a_fixed_background_stays_in_place_when_the_page_scrolls() {
+    let tall = "<div style='height: 900px'></div>";
+    for (style, before, after) in [
+        (
+            "height: 300px; background: url(tile.png) no-repeat 5px 50px",
+            [5, 50, 7, 52],
+            [5, 10, 7, 12],
+        ),
+        (
+            "height: 300px; background: url(tile.png) no-repeat fixed 5px 50px",
+            [5, 50, 7, 52],
+            [5, 50, 7, 52],
+        ),
+    ] {
+        for place in [
+            format!("<div style='{style}'></div>{tall}"),
+            format!("<style>body {{ {style} }}</style>{tall}"),
+        ] {
+            let mut page = load(&place);
+            assert_eq!(found(&draw(&mut page), BLUE), Some((before, 4)), "{place}");
+            page.input(Input::Wheel { y: 40.0 });
+            assert_eq!(found(&draw(&mut page), BLUE), Some((after, 4)), "{place}");
+        }
+    }
+}
+
+#[test]
+fn see_through_pictures_mix_with_what_is_behind_them() {
+    let picture = draw(&mut load(
+        "<body style='background: white'><img src=clear.png style='display: block'>\
+         <img src=clear.png style='display: block; background: red'>\
+         <img src=solid.png style='display: block; opacity: 0.5'>",
+    ));
+    let colours = [(5, 5), (15, 5), (5, 17), (15, 17), (5, 30)];
+    assert_eq!(
+        colours.map(|(x, y)| pixel(&picture, x, y)),
+        [WHITE, [127, 127, 255], RED, [127, 0, 128], [127, 191, 127]]
+    );
+}
+
+#[test]
+fn pictures_are_painted_where_text_is_and_cut_like_it() {
+    // Over the background of a block that comes after it.
+    check(&[
+        (
+            "<img src=solid.png style='display: block'><div style='margin-top: -8px; height: 20px; background: red'></div>",
+            GREEN,
+            [0, 0, 20, 12],
+            240,
+        ),
+        (
+            "<div style='height: 12px'><img src=solid.png></div><div style='margin-top: -8px; height: 20px; background: red'></div>",
+            GREEN,
+            [0, 0, 20, 12],
+            240,
+        ),
+        (
+            "<div style='overflow: hidden; width: 15px; height: 5px'><img src=solid.png></div>",
+            GREEN,
+            [0, 0, 15, 5],
+            75,
+        ),
+    ]);
+    let hidden = "<img src=solid.png style='visibility: hidden'>";
+    assert_eq!(found(&draw(&mut load(hidden)), GREEN), None);
+}
+
+#[test]
+fn a_picture_in_a_link_is_part_of_the_link() {
+    for image in ["<img src=solid.png>", "<img src=none.png alt=words>"] {
+        let mut page = load(&format!("<a href=next>{image}</a>"));
+        let (x, y) = (18.0, 6.0);
+        page.input(Input::PointerPressed { x, y });
+        let events = page.input(Input::PointerReleased { x, y });
+        let followed = Event::LinkFollowed("rust-browser:test/next".into());
+        assert_eq!(events, [followed], "{image}");
+    }
+}
+
+/// A PNG file of this size without any colour, small however large that is.
+fn empty(width: u32, height: u32) -> Vec<u8> {
+    let mut file = Vec::new();
+    let mut encoder = png::Encoder::new(&mut file, width, height);
+    encoder.set_color(png::ColorType::Indexed);
+    encoder.set_depth(png::BitDepth::One);
+    encoder.set_palette(vec![0; 3]);
+    let mut writer = encoder.write_header().unwrap();
+    let pixels = vec![0; (width.div_ceil(8) * height) as usize];
+    writer.write_image_data(&pixels).unwrap();
+    writer.finish().unwrap();
+    file
+}
+
+/// `file` with the size in its header set to `width` by `height`.
+fn claiming(mut file: Vec<u8>, width: u32, height: u32) -> Vec<u8> {
+    file[16..20].copy_from_slice(&width.to_be_bytes());
+    file[20..24].copy_from_slice(&height.to_be_bytes());
+    let mut sum = !0u32;
+    for byte in &file[12..29] {
+        sum ^= u32::from(*byte);
+        for _ in 0..8 {
+            sum = (sum >> 1) ^ (0xEDB8_8320 & (!(sum & 1)).wrapping_add(1));
+        }
+    }
+    file[29..33].copy_from_slice(&(!sum).to_be_bytes());
+    file
+}
+
+#[test]
+fn a_bad_picture_is_missing_and_the_page_goes_on() {
+    let solid = png(20, 12, |_, _| opaque(GREEN));
+    for bad in [
+        vec![],
+        b"GIF89a".to_vec(),
+        solid[..solid.len() / 2].to_vec(),
+        claiming(solid.clone(), 0, 12),
+        claiming(solid.clone(), u32::MAX, u32::MAX),
+        claiming(solid.clone(), 16_384, 16_384),
+    ] {
+        let mut files = images();
+        files.push(PageFile {
+            address: "rust-browser:test/bad.png".into(),
+            bytes: bad,
+        });
+        let contents = "<img src=bad.png width=40 height=30><img src=solid.png>";
+        let picture = draw(&mut load_with(contents, files));
+        assert_eq!(found(&picture, FRAME), Some(([0, 0, 40, 30], 136)));
+        assert_eq!(found(&picture, GREEN), Some(([40, 18, 60, 30], 240)));
+    }
+}
+
+#[test]
+fn pictures_in_hidden_elements_leave_the_room_to_the_others() {
+    // Each takes all the room there is for a page's decoded pictures.
+    let huge = |name: &str| PageFile {
+        address: format!("rust-browser:test/{name}.png"),
+        bytes: empty(8192, 8192),
+    };
+    let files = || [images(), vec![huge("one"), huge("two")]].concat();
+    let found = |contents: &str| found(&draw(&mut load_with(contents, files())), GREEN);
+    let solid = Some(([0, 0, 20, 12], 240));
+    let hidden = "<div style='display: none'><p><img src=one.png></p>\
+        <p style='background: url(two.png)'></p></div><img src=solid.png>";
+    assert_eq!(found(hidden), solid);
+    let unused = "<style>.none, .none::before { content: ''; background: url(one.png) }</style>\
+        <img src=solid.png>";
+    assert_eq!(found(unused), solid);
+    // One that shows does take it.
+    let shown = "<img src=one.png style='position: absolute; top: 500px'><img src=solid.png>";
+    assert_eq!(found(shown), None);
+}
+
+#[test]
+fn many_and_huge_pictures_draw_what_shows_in_reasonable_time() {
+    let start = Instant::now();
+    for contents in [
+        "<img src=tile.png>".repeat(20_000),
+        "<img src=none.png alt=x>".repeat(20_000),
+        "<img src=tile.png width=900000 height=900000>".repeat(50),
+        // Each in its own size, so none can be used again.
+        (1..500)
+            .map(|side| format!("<img src=solid.png width={side} height=1000 style='position: absolute; left: 0; top: 0'>"))
+            .collect(),
+        "<div style='width: 900000px; height: 900000px; background: url(dot.png)'>".into(),
+        "<div style='height: 5px; background: url(dot.png) fixed 33.3% 12.7%'></div>".repeat(5_000),
+        "<div style='margin-left: -900000px; width: 1800000px; height: 90px; background: url(tile.png) -700000.3px 1e6px'>".into(),
+        format!("<b style='background: url(tile.png)'>{}</b>", "x ".repeat(20_000)),
+    ] {
+        let mut files = images();
+        files.push(PageFile {
+            address: "rust-browser:test/dot.png".into(),
+            bytes: png(1, 1, |_, _| opaque(RED)),
+        });
+        let mut page = load_with(&contents, files);
+        for _ in 0..3 {
+            draw(&mut page);
+            page.input(Input::Wheel { y: 30.0 });
+        }
+    }
+    let took = start.elapsed();
+    assert!(took.as_secs() < 30, "{took:?}");
+}

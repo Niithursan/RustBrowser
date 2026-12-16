@@ -4,7 +4,7 @@
 //! could match it.
 //!
 //! Style sheets are handed in by whoever loads the page; the engine fetches
-//! nothing. `@import` is followed without recursion and `@media` is read for
+//! nothing. Pictures they name are only numbered here ([`Images::at`]). `@import` is followed without recursion and `@media` is read for
 //! the media types `screen` (the engine's), `print` and `all`: a media query
 //! with features never matches, and goes on the page's ignored list.
 
@@ -14,11 +14,12 @@ use crate::css::parser::{self, BlockKind, Item, Value, siblings, to_text};
 use crate::css::selector::{self, Combinator, Selector, Simple, Unsupported};
 use crate::css::tokenizer::Token;
 use crate::dom::{Document, Namespace, NodeData, NodeId};
+use crate::image::Images;
 use std::collections::HashMap;
 
-/// A style sheet handed to the page, by the address a page would use for it.
+/// A file handed to the page, by the address a page would use for it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct StyleSheetFile {
+pub struct PageFile {
     pub address: String,
     pub bytes: Vec<u8>,
 }
@@ -32,11 +33,14 @@ const MAX_MEDIA_DEPTH: usize = 32;
 /// The longest prelude text kept for the ignored list.
 const PRELUDE_TEXT: usize = 60;
 
-/// One rule's declarations, read.
+/// Declarations, read, in the order they were written.
+pub type Declarations = Vec<(Property, Declared)>;
+
+/// One rule's declarations.
 #[derive(Debug, Default)]
 pub struct Block {
-    pub normal: Vec<(Property, Declared)>,
-    pub important: Vec<(Property, Declared)>,
+    pub normal: Declarations,
+    pub important: Declarations,
 }
 
 /// One selector of a style rule.
@@ -134,7 +138,15 @@ impl RuleSet {
         found
     }
 
-    fn add_style_rule(&mut self, prelude: &[Value], contents: &[Value], ignored: &mut Ignored) {
+    /// `address` is the sheet's, for the addresses in the rule.
+    fn add_style_rule(
+        &mut self,
+        prelude: &[Value],
+        contents: &[Value],
+        address: &str,
+        images: &mut Images,
+        ignored: &mut Ignored,
+    ) {
         let selectors = match selector::parse_list(prelude) {
             Ok(list) => list,
             Err(Unsupported::Feature(feature)) => {
@@ -143,7 +155,7 @@ impl RuleSet {
             }
             Err(Unsupported::Invalid) => return,
         };
-        let block = read_block(contents, ignored);
+        let block = read_items(parser::block_contents(contents), address, images, ignored);
         if block.normal.is_empty() && block.important.is_empty() {
             return;
         }
@@ -201,21 +213,29 @@ fn bucket(selector: &Selector) -> Option<Bucket> {
     id.or_else(class).or_else(kind)
 }
 
-/// Reads a style rule's block: its declarations, each property read.
-pub fn read_block(contents: &[Value], ignored: &mut Ignored) -> Block {
-    read_items(parser::block_contents(contents), ignored)
+/// Reads a `style` attribute of the page at `address`.
+pub fn read_style_attribute(
+    text: &str,
+    address: &str,
+    images: &mut Images,
+    ignored: &mut Ignored,
+) -> Block {
+    read_items(parser::declaration_list(text), address, images, ignored)
 }
 
-/// Reads a `style` attribute.
-pub fn read_style_attribute(text: &str, ignored: &mut Ignored) -> Block {
-    read_items(parser::declaration_list(text), ignored)
-}
-
-fn read_items(items: Vec<Item>, ignored: &mut Ignored) -> Block {
+/// Reads declarations, each property read. `address` is that of the sheet or
+/// page they are in.
+fn read_items(
+    items: Vec<Item>,
+    address: &str,
+    images: &mut Images,
+    ignored: &mut Ignored,
+) -> Block {
+    let mut image = |href: &str| images.at(resolve(address, href));
     let mut block = Block::default();
     for item in items {
         match item {
-            Item::Declaration(declaration) => match values::read(&declaration) {
+            Item::Declaration(declaration) => match values::read(&declaration, &mut image) {
                 Ok(read) => {
                     let into = if declaration.important {
                         &mut block.important
@@ -248,6 +268,7 @@ pub fn default_rules() -> RuleSet {
         include_str!("default.css"),
         "",
         &[],
+        &mut Images::default(),
         &mut ignored,
     );
     debug_assert!(ignored.is_empty(), "{:?}", ignored.list());
@@ -259,7 +280,8 @@ pub fn default_rules() -> RuleSet {
 pub fn page_rules(
     document: &Document,
     base: &str,
-    files: &[StyleSheetFile],
+    files: &[PageFile],
+    images: &mut Images,
     ignored: &mut Ignored,
 ) -> RuleSet {
     let mut rules = RuleSet::default();
@@ -289,7 +311,7 @@ pub fn page_rules(
                         _ => None,
                     })
                     .collect();
-                add_sheet(&mut rules, &text, base, files, ignored);
+                add_sheet(&mut rules, &text, base, files, images, ignored);
             }
             "link" => {
                 let rel = element
@@ -311,6 +333,7 @@ pub fn page_rules(
                         &crate::css::decode(&file.bytes),
                         &address,
                         files,
+                        images,
                         ignored,
                     );
                 }
@@ -325,7 +348,7 @@ pub fn page_rules(
 struct Reading {
     items: Vec<Item>,
     at: usize,
-    /// The address imports in it are resolved against.
+    /// The address that those in it are resolved against.
     address: String,
     /// Imports between this sheet and the page.
     depth: usize,
@@ -343,7 +366,8 @@ fn add_sheet(
     rules: &mut RuleSet,
     text: &str,
     address: &str,
-    files: &[StyleSheetFile],
+    files: &[PageFile],
+    images: &mut Images,
     ignored: &mut Ignored,
 ) {
     let mut sheets_read = 1;
@@ -366,7 +390,7 @@ fn add_sheet(
         match item {
             Item::QualifiedRule { prelude, block } => {
                 reading.imports_allowed = false;
-                rules.add_style_rule(&prelude, &block, ignored);
+                rules.add_style_rule(&prelude, &block, &reading.address, images, ignored);
             }
             Item::AtRule {
                 name,
@@ -444,20 +468,8 @@ fn import_prelude(prelude: &[Value]) -> Option<(String, &[Value])> {
     }
     let first = prelude.get(at)?;
     let href = match first {
-        Value::Token(Token::String { value, .. } | Token::Url { value, .. }) => value.clone(),
-        Value::Function { name, len } if name.eq_ignore_ascii_case("url") => {
-            let contents = prelude.get(at + 1..at + 1 + len)?;
-            let mut strings = siblings(contents).filter(|(v, _)| !v.is_whitespace());
-            let href = match strings.next() {
-                Some((Value::Token(Token::String { value, .. }), _)) => value.clone(),
-                _ => return None,
-            };
-            if strings.next().is_some() {
-                return None;
-            }
-            href
-        }
-        _ => return None,
+        Value::Token(Token::String { value, .. }) => value.clone(),
+        _ => values::url(first, prelude.get(at + 1..at + first.span())?)?.to_owned(),
     };
     let rest = &prelude[at + first.span()..];
     // `layer`, `supports()` and the like are not supported.
@@ -536,7 +548,7 @@ pub fn media_list_matches(values: &[Value], ignored: &mut Ignored) -> bool {
     any
 }
 
-/// The address `href` leads to from `base`, for links and style sheets. The
+/// The address `href` leads to from `base`, for links, style sheets and pictures. The
 /// engine's own test pages use addresses like `rust-browser:test/rules`, so for now an address with a
 /// scheme is used as it is and any other replaces the last part of the base;
 /// the URL standard's full resolution comes with real sites.
@@ -618,17 +630,23 @@ mod tests {
         );
     }
 
-    fn file(address: &str, text: &str) -> StyleSheetFile {
-        StyleSheetFile {
+    fn file(address: &str, text: &str) -> PageFile {
+        PageFile {
             address: address.into(),
             bytes: text.as_bytes().to_vec(),
         }
     }
 
-    fn rules(page: &str, files: &[StyleSheetFile]) -> (RuleSet, Ignored) {
+    fn rules(page: &str, files: &[PageFile]) -> (RuleSet, Ignored) {
         let document = crate::html::read(page.as_bytes()).document;
         let mut ignored = Ignored::default();
-        let rules = page_rules(&document, "rust-browser:test/p", files, &mut ignored);
+        let rules = page_rules(
+            &document,
+            "rust-browser:test/p",
+            files,
+            &mut Images::default(),
+            &mut ignored,
+        );
         (rules, ignored)
     }
 
@@ -685,7 +703,7 @@ mod tests {
 
     #[test]
     fn deep_imports_and_media_stop_at_their_limits() {
-        let files: Vec<StyleSheetFile> = (0..40)
+        let files: Vec<PageFile> = (0..40)
             .map(|n| {
                 file(
                     &format!("rust-browser:test/{n}.css"),

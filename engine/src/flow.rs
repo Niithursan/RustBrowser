@@ -15,6 +15,9 @@
 //! on the way ([`crate::counters`]). A marker inside its list item starts the
 //! item's first paragraph; one beside it is a paragraph of its own.
 //!
+//! An `<img>` is a box without contents, whose picture says how large it is
+//! unless the page does. One whose picture is not there holds what stands for it.
+//!
 //! What paints on its own (positioned and translucent elements) is a layer. Which
 //! stacking context orders a layer depends on the page alone, so it is found
 //! here.
@@ -26,14 +29,16 @@ use crate::counters::Counters;
 use crate::css::selector::PseudoElement;
 use crate::dom::{Document, Namespace, NodeData, NodeId};
 use crate::font::Fonts;
+use crate::image::{Bitmap, ImageId, Images};
 use crate::style::{
-    ComputedStyle, Display, Float, LEFT, Position, RIGHT, Size, Styles, TextTransform, WhiteSpace,
+    self, ComputedStyle, Display, Float, LEFT, Position, RIGHT, Size, Styles, TextTransform,
+    WhiteSpace,
 };
 use crate::text::{self, Glyph, Hyphen, Letter, Shaper};
 use icu_segmenter::{LineSegmenter, LineSegmenterBorrowed, options::LineBreakOptions};
 use std::ops::Range;
 
-/// An element, or the text its `::before`, `::after` or marker generates.
+/// An element, or what its `::before`, `::after` or marker generates.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Source {
     pub node: NodeId,
@@ -77,6 +82,28 @@ pub struct FlowBox {
     pub containing: Containing,
     /// What stands beside it when it is a list item: one line of text.
     pub marker: Option<Paragraph>,
+    /// It shows this picture, and has no contents.
+    pub picture: Option<Picture>,
+    /// It holds what stands for a picture that is not there.
+    pub broken: bool,
+}
+
+/// A picture in the page, and its own size in CSS pixels.
+#[derive(Clone, Copy, Debug)]
+pub struct Picture {
+    pub image: ImageId,
+    pub width: f32,
+    pub height: f32,
+}
+
+impl Picture {
+    fn new(image: ImageId, bitmap: &Bitmap) -> Picture {
+        Picture {
+            image,
+            width: bitmap.width() as f32,
+            height: bitmap.height() as f32,
+        }
+    }
 }
 
 /// The box that contains one taken out of the flow.
@@ -344,7 +371,7 @@ fn has_edge(style: &ComputedStyle, side: usize) -> bool {
 }
 
 /// Reads the page's boxes and text in order, and shapes the text.
-pub fn build(document: &Document, styles: &Styles, fonts: &Fonts) -> FlowTree {
+pub fn build(document: &Document, styles: &Styles, fonts: &Fonts, images: &Images) -> FlowTree {
     let root = Source {
         node: document.root,
         pseudo: None,
@@ -360,6 +387,8 @@ pub fn build(document: &Document, styles: &Styles, fonts: &Fonts) -> FlowTree {
                 inside: None,
                 containing: Containing::Page,
                 marker: None,
+                picture: None,
+                broken: false,
             }],
             decorations: Vec::new(),
             layers: vec![Layer {
@@ -440,6 +469,15 @@ pub fn build(document: &Document, styles: &Styles, fonts: &Fonts) -> FlowTree {
                 }
                 if e.is(Namespace::Html, "wbr") {
                     reading.word_break();
+                    continue;
+                }
+                if e.is(Namespace::Html, "img") {
+                    match images.of_element(source.node) {
+                        Some((image, bitmap)) => {
+                            reading.picture(source, style, Picture::new(image, bitmap));
+                        }
+                        None => reading.broken_picture(source, style, style::picture_text(e)),
+                    }
                     continue;
                 }
                 reading.open(source, style);
@@ -524,6 +562,52 @@ impl Reading<'_> {
         }
     }
 
+    /// Adds a box that shows a picture.
+    fn picture(&mut self, source: Source, style: &ComputedStyle, picture: Picture) {
+        self.open(source, style);
+        if let Some(made) = self.tree.boxes.last_mut() {
+            made.picture = Some(picture);
+        }
+        self.close_box();
+    }
+
+    /// Adds the box of an `<img>` whose picture is not there, with what stands
+    /// for that: those parts of it that have a style.
+    fn broken_picture(&mut self, source: Source, style: &ComputedStyle, text: Option<&str>) {
+        let part = |pseudo| {
+            let part = Source {
+                node: source.node,
+                pseudo: Some(pseudo),
+            };
+            Some((part, part.style(self.styles)?))
+        };
+        let frame = part(PseudoElement::PictureFrame);
+        let icon = part(PseudoElement::PictureIcon);
+        let words = part(PseudoElement::PictureText);
+        self.open(source, style);
+        if let Some(made) = self.tree.boxes.last_mut() {
+            made.broken = true;
+        }
+        if let Some((part, style)) = frame {
+            self.open(part, style);
+        }
+        if let Some((part, style)) = icon {
+            let broken = Picture {
+                image: ImageId::BROKEN,
+                width: 0.0,
+                height: 0.0,
+            };
+            self.picture(part, style, broken);
+        }
+        if let (Some((part, style)), Some(text)) = (words, text) {
+            self.text(part, text, style);
+        }
+        if frame.is_some() {
+            self.close_box();
+        }
+        self.close_box();
+    }
+
     /// Starts a float, or a box taken out of the flow: the text goes on as if
     /// it were not there.
     fn open_aside(&mut self, source: Source, style: &ComputedStyle, out: bool) {
@@ -576,6 +660,8 @@ impl Reading<'_> {
                 _ => around.containing,
             },
             marker: None,
+            picture: None,
+            broken: false,
         });
         flow
     }
@@ -1321,10 +1407,19 @@ mod tests {
     fn tree(page: &str) -> FlowTree {
         let document = html::read(page.as_bytes()).document;
         let mut ignored = Ignored::default();
-        let rules = sheets::page_rules(&document, "rust-browser:test/t", &[], &mut ignored);
+        let mut images = Images::default();
+        let address = "rust-browser:test/t";
+        let rules = sheets::page_rules(&document, address, &[], &mut images, &mut ignored);
         let fonts = crate::font::shipped();
-        let styles = style::compute(&document, &rules, &fonts, &mut ignored);
-        build(&document, &styles, &fonts)
+        let styles = style::compute(
+            &document,
+            &rules,
+            address,
+            &fonts,
+            &mut images,
+            &mut ignored,
+        );
+        build(&document, &styles, &fonts, &images)
     }
 
     fn describe(paragraph: &Paragraph) -> String {

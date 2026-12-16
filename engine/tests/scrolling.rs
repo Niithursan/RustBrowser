@@ -11,6 +11,7 @@ fn load(html: &[u8]) -> Page {
     let resources = Resources {
         fonts: Fonts::new(Fonts::NAMES.map(read)),
         style_sheets: vec![],
+        images: vec![],
     };
     Page::load(html, "rust-browser:test/x", resources)
 }

@@ -28,6 +28,11 @@ pub enum PseudoElement {
     Marker,
     MarkerOfBefore,
     MarkerOfAfter,
+    /// What stands for an `<img>` whose picture is not there: an icon, the words
+    /// the element has for it, and a frame. No selector names these.
+    PictureIcon,
+    PictureText,
+    PictureFrame,
 }
 
 impl PseudoElement {

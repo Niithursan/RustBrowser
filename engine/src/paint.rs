@@ -4,7 +4,7 @@
 //! The walk uses a list of work, never recursion, because the page decides how
 //! deep its tree is.
 
-use crate::layout::{BlockBox, LayoutTree};
+use crate::layout::{BlockBox, LayoutTree, PlacedPicture};
 use crate::lines::{InlineBox, Piece, TextPiece};
 use crate::style::{BOTTOM, LEFT, RIGHT, TOP};
 
@@ -62,6 +62,8 @@ pub enum Part<'a> {
     Inline(&'a InlineBox),
     /// From the left edge of its piece and the top of its line.
     Text(&'a TextPiece),
+    /// What a box shows. The corner is the box's.
+    Picture(&'a PlacedPicture),
 }
 
 #[derive(Debug)]
@@ -81,6 +83,8 @@ type PieceAt = (usize, usize, usize);
 enum Found {
     Box(usize),
     Piece(PieceAt),
+    /// The picture that this box shows.
+    Picture(usize),
 }
 
 enum Work {
@@ -92,6 +96,7 @@ enum Work {
     /// What is in an inline layer.
     Held(usize),
     Piece(PieceAt),
+    Picture(usize),
     FadeEnd,
 }
 
@@ -152,6 +157,9 @@ impl LayoutTree {
             return Vec::new();
         };
         let mut contents = Vec::new();
+        if block.picture.is_some() {
+            contents.push((Found::Picture(index), None));
+        }
         let mut lines = block.lines.iter().enumerate().peekable();
         for at in 0..=block.children.len() {
             while let Some((line, on)) = lines.next_if(|(_, line)| line.after <= at) {
@@ -260,6 +268,11 @@ impl LayoutTree {
                     self.paint_inside(inside, &places, &mut painting, &mut work);
                 }
                 Work::Piece(at) => self.paint_piece(at, &places, &mut painting, &mut work),
+                Work::Picture(index) => {
+                    let picture = self.boxes.get(index).and_then(|b| b.picture.as_ref());
+                    let part = picture.map(Part::Picture);
+                    painting.extend(part.and_then(|part| self.of_box(index, part, &places)));
+                }
             }
         }
         painting
@@ -274,7 +287,7 @@ impl LayoutTree {
     }
 
     /// Paints the backgrounds and borders of the blocks, and leaves the floats
-    /// and then what is on the lines to be painted over them.
+    /// and then the pictures and what is on the lines to be painted over them.
     fn paint_inside<'a>(
         &'a self,
         mut inside: Vec<Found>,
@@ -282,12 +295,13 @@ impl LayoutTree {
         painting: &mut Vec<Paint<'a>>,
         work: &mut Vec<Work>,
     ) {
-        let (mut floats, mut pieces) = (Vec::new(), Vec::new());
+        let (mut floats, mut over) = (Vec::new(), Vec::new());
         // To look at next, the last one first.
         inside.reverse();
         while let Some(found) = inside.pop() {
             match found {
-                Found::Piece(at) => pieces.push(at),
+                Found::Piece(at) => over.push(Work::Piece(at)),
+                Found::Picture(index) => over.push(Work::Picture(index)),
                 Found::Box(index) if self.boxes.get(index).is_some_and(|b| b.floats) => {
                     floats.push(index);
                 }
@@ -297,22 +311,28 @@ impl LayoutTree {
                 }
             }
         }
-        work.extend(pieces.into_iter().rev().map(Work::Piece));
+        work.extend(over.into_iter().rev());
         work.extend(floats.into_iter().rev().map(Work::Box));
     }
 
     fn paint_box<'a>(&'a self, index: usize, places: &[Place], painting: &mut Vec<Paint<'a>>) {
-        if let (Some(block), Some(place)) = (self.boxes.get(index), places.get(index))
-            && block.visible
-        {
-            painting.push(Paint::Item(Painted {
-                part: Part::Block(block),
+        let part = self.boxes.get(index).map(Part::Block);
+        painting.extend(part.and_then(|part| self.of_box(index, part, places)));
+    }
+
+    /// Something of a box that is painted at its corner, if the box shows.
+    fn of_box<'a>(&self, index: usize, part: Part<'a>, places: &[Place]) -> Option<Paint<'a>> {
+        let place = places.get(index)?;
+        self.boxes
+            .get(index)?
+            .visible
+            .then_some(Paint::Item(Painted {
+                part,
                 left: place.left,
                 top: place.top,
                 clip: place.clip,
                 fixed: place.fixed,
-            }));
-        }
+            }))
     }
 
     fn paint_piece<'a>(
