@@ -39,7 +39,8 @@ makes the saved session invalid, and with the switch off they are dropped at sta
   The browser copies each picture out of the shared memory and paints only its
   copy, so the page process cannot change pixels while they are shown. A page
   process that keeps writing after handing a picture over can only spoil its own
-  picture.
+  picture. When its tab is hidden, the browser frees its copy and the shared memory
+  and tells the page process to do the same; a picture that still arrives is ignored.
 - **Stopped page.** A page process that ends by itself, sends a message that
   fails a check, cannot be locked down, or whose engine stopped the page (broken
   structure; the browser then ends the process) leaves the tab on a stopped page

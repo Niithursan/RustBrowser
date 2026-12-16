@@ -18,6 +18,9 @@
 //! only a request the browser checks before it calls [`OwnTab::follow`], and
 //! going back or forward sends the page process that page and where it was
 //! scrolled to. All test pages are one site, so they share the page process.
+//!
+//! A hidden tab never sleeps: it keeps its page process and gives up only the
+//! memory of its picture, there and here. Shown again, it asks for a new one.
 use crate::{
     own_engine,
     page_area::{Input, Listener, PageAreaWindow},
@@ -41,6 +44,8 @@ use windows::Win32::Foundation::HWND;
 
 /// What an own-engine tab says when asked to open anything but a test page.
 pub const ONLY_TEST_PAGES: &str = "The own engine opens only test pages for now";
+/// What zoom commands say in an own-engine tab.
+pub const NO_ZOOM: &str = "Zoom is not available for own engine test pages yet";
 
 /// The stopped page's heading and its hint, the same for every cause.
 const STOPPED_HEADING: &str = "This test page stopped";
@@ -127,6 +132,11 @@ pub struct OwnTab {
     scale: Cell<f64>,
     /// The page size (screen pixels) and scale last sent to the page process.
     sent: Cell<Option<(u32, u32, f64)>>,
+    /// The browser hid the page area. A new one is not shown yet either, but
+    /// its page may already draw.
+    hidden: Cell<bool>,
+    /// The picture was given up while hidden, so showing asks for a new one.
+    gave_up: Cell<bool>,
 }
 
 impl OwnTab {
@@ -157,6 +167,8 @@ impl OwnTab {
             area,
             scale: Cell::new(1.0),
             sent: Cell::new(None),
+            hidden: Cell::new(false),
+            gave_up: Cell::new(false),
         };
         tab.start_process()?;
         Ok(tab)
@@ -170,6 +182,7 @@ impl OwnTab {
             old.close();
         }
         self.stopped.set(None);
+        self.gave_up.set(false);
         self.begin_loading();
         self.area.clear();
         match PageProcess::start(
@@ -296,7 +309,30 @@ impl OwnTab {
         if was_loading && !self.loading.get() {
             changes.extend(self.missing_title());
         }
+        self.give_up_picture();
         changes
+    }
+
+    /// Gives up the picture of a hidden tab. A page still loading first opens,
+    /// and one that does not answer keeps its last picture to show dimmed.
+    fn give_up_picture(&self) {
+        if !self.hidden.get() || self.gave_up.get() || self.loading.get() || self.hung() {
+            return;
+        }
+        if let Some(process) = self.process.borrow_mut().as_mut() {
+            process.hide();
+            self.area.give_up_picture();
+            self.gave_up.set(true);
+        }
+    }
+
+    /// Whether the tab is shown but its page has yet to draw what to show.
+    pub fn awaits_picture(&self) -> bool {
+        !self.hidden.get()
+            && self.process.borrow().is_some()
+            && self.stopped.get().is_none()
+            && !self.hung()
+            && !self.area.has_picture()
     }
 
     /// Why the tab shows the stopped page, if it does.
@@ -466,6 +502,18 @@ impl ContentEngine for OwnTab {
 
     fn set_visible(&self, visible: bool) -> EngineResult<()> {
         self.area.set_visible(visible);
+        self.hidden.set(!visible);
+        if !visible {
+            self.give_up_picture();
+        } else if self.gave_up.replace(false)
+            && let Some((width, height, scale)) = self.sent.get()
+            && let Some(process) = self.process.borrow_mut().as_mut()
+            && let Err(error) = process.resize(width, height, scale as f32)
+        {
+            // The next `set_area` asks again.
+            self.sent.set(None);
+            return Err(error.into());
+        }
         Ok(())
     }
 
@@ -677,11 +725,29 @@ mod tests {
         assert!(!tab.visible());
         tab.set_visible(true).unwrap();
         assert!(tab.visible());
+        // Hidden, it keeps its page process but no picture anywhere; shown, the
+        // same page process draws it again.
+        let number = tab.process_number();
         tab.set_visible(false).unwrap();
         assert!(!tab.visible());
+        assert_eq!(size(), None);
+        assert_eq!(tab.area().shown_size(), (0, 0));
+        assert_eq!(tab.status(), Some(Status::Running));
+        tab.set_visible(true).unwrap();
+        assert!(tab.awaits_picture());
+        wait_until("picture after hiding", &|| size() == Some((600, 450)));
+        assert!(!tab.awaits_picture());
+        assert_eq!(tab.process_number(), number);
+        // A page hidden while it loads still opens, then gives its picture up.
+        tab.navigate(NavigationCommand::Reload).unwrap();
+        tab.set_visible(false).unwrap();
+        wait_until("page opened while hidden", &|| !tab.loading());
+        assert_eq!(size(), None);
+        assert_eq!(tab.area().shown_size(), (0, 0));
+        tab.set_visible(true).unwrap();
+        wait_until("its picture", &|| size() == Some((600, 450)));
         // Until a picture for a new size arrives, the old one stays as it is in
         // the top-left corner, with the page's background around it.
-        tab.set_visible(true).unwrap();
         let background = tab.with_picture(|p| p.unwrap().background);
         let corner = tab.area().shown_pixel(599, 449);
         tab.set_area(area(500.0, 400.0)).unwrap();
@@ -692,7 +758,6 @@ mod tests {
         wait_until("larger picture", &|| size() == Some((750, 600)));
         tab.set_area(area(400.0, 300.0)).unwrap();
         wait_until("smaller picture again", &|| size() == Some((600, 450)));
-        tab.set_visible(false).unwrap();
         tab.with_picture(|picture| {
             let picture = picture.unwrap();
             assert!(picture.complete);

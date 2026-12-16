@@ -204,6 +204,8 @@ const RETIRE_DELAY: Duration = Duration::from_secs(1);
 /// a hidden view disappears at once: hiding the old page straight away left the
 /// window showing between the two for a frame (a flicker on every switch).
 const HANDOVER: Duration = Duration::from_millis(50);
+/// The longest it stays when the new page is an own-engine tab with no picture yet.
+const HANDOVER_LONGEST: Duration = Duration::from_millis(500);
 /// Hidden views kept for their delay. Closing every possible tab within the delay
 /// (holding Ctrl+W, for example) fits; only opening and closing more than this many
 /// tabs within one delay destroys the oldest hidden view early. A cap of 16 did that
@@ -3139,6 +3141,21 @@ impl Session {
                 next = Some(next.map_or(until, |n| n.min(until)));
                 continue;
             }
+            // An own-engine tab gave its picture up while it was hidden: the old
+            // page covers it until the new one is there.
+            let longest = until + (HANDOVER_LONGEST - HANDOVER);
+            if longest > now
+                && window
+                    .tabs
+                    .items
+                    .iter()
+                    .filter(|t| window.shown_page == Some(t.id))
+                    .filter_map(|t| t.content.engine.own())
+                    .any(crate::own_tab::OwnTab::awaits_picture)
+            {
+                next = Some(next.map_or(longest, |n| n.min(longest)));
+                continue;
+            }
             window.outgoing = None;
             if window.shown_page != Some(id)
                 && let Some(tab) = window.tabs.items.iter().find(|t| t.id == id)
@@ -3676,6 +3693,15 @@ impl Session {
                     return Err("Find, zoom and print apply to the visible website page. Return to the page first (F7).".into());
                 }
                 let tab = self.tabs.active().ok_or("No website tab is selected.")?;
+                let zoom = matches!(
+                    command,
+                    Command::ZoomIn | Command::ZoomOut | Command::ResetZoom
+                );
+                if zoom && tab.content.engine.own().is_some() {
+                    self.notice = crate::own_tab::NO_ZOOM.into();
+                    self.render();
+                    return Ok(());
+                }
                 let engine = tab.content.engine.system();
                 let url = page_url(&tab.content.engine).unwrap_or_default();
                 let Some(engine) = engine.filter(|_| navigation::allowed(&url)) else {

@@ -280,6 +280,12 @@ impl PageProcess {
         self.child.suspend_for_tests(suspend)
     }
 
+    /// The memory the page process uses, shared memory included, for tests.
+    #[cfg(feature = "misbehave")]
+    pub fn memory_for_tests(&self) -> Option<u64> {
+        self.child.memory()
+    }
+
     /// Whether it has not answered within [`HANG`].
     pub fn hung(&self) -> bool {
         self.hung
@@ -375,6 +381,18 @@ impl PageProcess {
             self.pending_area = true;
         }
         Ok(())
+    }
+
+    /// The page area is hidden: gives up its picture memory, here and in the
+    /// page process, which goes on running. [`PageProcess::resize`] brings a
+    /// picture again.
+    pub fn hide(&mut self) {
+        self.picture = None;
+        self.pending_area = false;
+        self.since_picture = None;
+        if self.area.take().is_some() && self.session.confirmed() {
+            self.send(&ToPage::Hidden);
+        }
     }
 
     /// Whether input can go to the page: not before it was sent its content,
@@ -528,7 +546,8 @@ impl PageProcess {
                 complete,
                 background,
             } => {
-                // The session only lets through the latest size, which `area` holds.
+                // The session only lets through the latest size, which `area`
+                // holds unless the page was hidden since.
                 let Some(area) = self.area.as_ref().filter(|a| a.size.number == size) else {
                     return;
                 };
