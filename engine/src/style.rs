@@ -1732,23 +1732,43 @@ mod tests {
 
     #[test]
     fn many_elements_and_rules_style_in_reasonable_time() {
-        let mut page = String::from("<!DOCTYPE html><style>");
-        for n in 0..500 {
-            page.push_str(&format!(
-                ".c{n} p:nth-child(2n+1) {{ color: red }} #i{n} {{ color: green }}\n"
-            ));
+        // How the time grows, not how long it takes, so that a slow or busy
+        // machine passes. Eight times the elements take about eight times as
+        // long; comparing each with all the others would take 64 times.
+        fn check(few: usize, page: impl Fn(usize) -> String) {
+            let time = |elements: usize| {
+                let page = page(elements);
+                let start = std::time::Instant::now();
+                let (_, styles, _) = styled(&page);
+                assert!(styles.distinct() < 10);
+                start.elapsed()
+            };
+            let least = (0..3).map(|_| time(few)).min().unwrap_or_default();
+            let many = time(few * 8);
+            assert!(many < least * 24, "{least:?} became {many:?}");
         }
-        page.push_str("</style>");
-        for n in 0..10_000 {
-            page.push_str(&format!(
-                "<div class=c{}><p id=i{}>x</p></div>",
-                n % 500,
-                n % 700
-            ));
-        }
-        let start = std::time::Instant::now();
-        let (_, styles, _) = styled(&page);
-        assert!(styles.distinct() < 10);
-        assert!(start.elapsed().as_secs() < 5, "{:?}", start.elapsed());
+        // Many rules to try for each element.
+        check(1_250, |elements| {
+            let mut page = String::from("<!DOCTYPE html><style>");
+            for n in 0..500 {
+                page.push_str(&format!(
+                    ".c{n} p:nth-child(2n+1) {{ color: red }} #i{n} {{ color: green }}\n"
+                ));
+            }
+            page.push_str("</style>");
+            for n in 0..elements {
+                page.push_str(&format!(
+                    "<div class=c{}><p id=i{}>x</p></div>",
+                    n % 500,
+                    n % 700
+                ));
+            }
+            page
+        });
+        // Many siblings to count for each element.
+        check(5_000, |elements| {
+            let rule = "<!DOCTYPE html><style>p:nth-child(2n+1) { color: red }</style>";
+            format!("{rule}{}", "<p>x</p>".repeat(elements))
+        });
     }
 }
