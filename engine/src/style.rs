@@ -685,6 +685,8 @@ pub fn compute(
     let initial = ComputedStyle::initial();
     let mut root_font_size = ComputedStyle::INITIAL_FONT_SIZE;
     let mut ancestors = Ancestors::default();
+    // What `display: none` hides, with everything inside it.
+    let mut hidden = vec![false; document.nodes.len()];
     for (id, depth) in document.in_order() {
         ancestors.leave_to(depth);
         let Some(node) = document.nodes.get(id) else {
@@ -695,6 +697,7 @@ pub fn compute(
             .and_then(|p| styles.of(p))
             .unwrap_or(&initial)
             .clone();
+        hidden[id.index()] = node.parent.is_some_and(|parent| hidden[parent.index()]);
         let style = match &node.data {
             NodeData::Element(element) if element.namespace == Namespace::Html => {
                 let parent_is_document = node
@@ -719,10 +722,18 @@ pub fn compute(
                 if parent_is_document {
                     root_font_size = style.font_size;
                 }
+                hidden[id.index()] |= style.display == Display::None;
+                let shown = !hidden[id.index()];
+                if let Some(image) = style.background_image.image.filter(|_| shown) {
+                    images.load(image);
+                }
                 for pseudo in [PseudoElement::Before, PseudoElement::After] {
                     let generated = cascade.computed(Some(pseudo), &style, rem, fonts);
                     if generated.generates().is_none() {
                         continue;
+                    }
+                    if let Some(image) = generated.background_image.image.filter(|_| shown) {
+                        images.load(image);
                     }
                     styles.add_marker(id, Some(pseudo), &generated);
                     if let Some(at) = styles.intern(generated) {
@@ -730,7 +741,7 @@ pub fn compute(
                     }
                 }
                 styles.add_marker(id, None, &style);
-                if picture && style.display != Display::None {
+                if picture && shown {
                     let source = element
                         .attribute("src")
                         .filter(|src| !src.trim().is_empty());
@@ -760,11 +771,6 @@ pub fn compute(
         styles.by_node[id.index()] = styles.intern(style);
         if let Some(element) = document.element(id) {
             ancestors.enter(depth, element);
-        }
-    }
-    for style in &styles.shared {
-        if let Some(image) = style.background_image.image {
-            images.load(image);
         }
     }
     styles

@@ -1522,13 +1522,9 @@ impl Layout<'_> {
         // An inline block stands on its last line's baseline, or without lines,
         // or when it cuts them, on the bottom of its margin.
         let bottom = block.height + margin[BOTTOM];
-        // What stands for a missing picture does so even when it is cut.
-        let words = Source {
-            node: block.node,
-            pseudo: Some(PseudoElement::PictureText),
-        };
-        let missing = block.pseudo.is_none() && words.style(self.styles).is_some();
-        let on_line = (!block.clips || missing) && !block.floats;
+        // The words for a missing picture are on the line even when they are cut.
+        let broken = self.tree.boxes.get(flow).is_some_and(|b| b.broken);
+        let on_line = (!block.clips || broken) && !block.floats;
         let baseline = baseline.filter(|_| on_line).unwrap_or(bottom);
         let made = InlineBlock {
             index,

@@ -26,8 +26,8 @@ makes the saved session invalid, and with the switch off they are dropped at sta
   CI machines check a standard AppContainer; LPAC is owner checklist item 48.
 - **Nothing from disk or the network.** The page program runs from a copy in a
   folder of the browser's own in the temporary folder, readable only by that
-  container. It receives the page and its style sheets in messages and the fonts
-  as memory it can read but not change.
+  container. It receives the page, its style sheets and its picture files in
+  messages and the fonts as memory it can read but not change.
 - **Messages.** Our own format (`page-bridge/src/message.rs`): a fixed list of
   kinds, each with a direction and a largest length checked before anything is
   read, a process number, numbered in order, UTF-8 text checked. Nothing the page
@@ -41,6 +41,12 @@ makes the saved session invalid, and with the switch off they are dropped at sta
   process that keeps writing after handing a picture over can only spoil its own
   picture. When its tab is hidden, the browser frees its copy and the shared memory
   and tells the page process to do the same; a picture that still arrives is ignored.
+- **Picture files.** The browser hands over the bytes of at most 256 PNG files a
+  page and never reads them itself: only the page process decodes them, behind its
+  lockdown. It checks the size a file claims before it makes room for the pixels
+  (16,384 a side, 256 MiB for all of a page's pictures) and skips compressed text
+  and colour profiles. A file the `png` crate refuses, or panics on, shows as
+  missing; the panic is caught there and the page goes on.
 - **Stopped page.** A page process that ends by itself, sends a message that
   fails a check, cannot be locked down, or whose engine stopped the page (broken
   structure; the browser then ends the process) leaves the tab on a stopped page

@@ -373,7 +373,7 @@ fn scale(bitmap: &Bitmap, [across, down]: [Side; 2], columns: &[u32], rows: &[u3
 }
 
 /// What one page's scaled pictures may take, in bytes, and how many there are at
-/// most. One that takes more than a quarter of that, or of which little shows,
+/// most. One that takes more than half of that, which a 4K screen does not, or of which little shows,
 /// is made again for each drawing, only as far as it shows.
 const MAX_SCALED: usize = 64 * 1024 * 1024;
 const MOST_SCALED: usize = 256;
@@ -440,7 +440,7 @@ impl Scaled {
         let cost = width.saturating_mul(height).saturating_mul(4);
         // The whole is worth making when most of it is drawn anyway.
         let shown = columns.len().saturating_mul(rows.len()).saturating_mul(4);
-        if cost > MAX_SCALED / 4 || cost / 4 > shown {
+        if cost > MAX_SCALED / 2 || cost / 4 > shown {
             let (wide, columns) = distinct(columns);
             let (high, rows) = distinct(rows);
             return Tile {

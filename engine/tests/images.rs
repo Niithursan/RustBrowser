@@ -598,6 +598,20 @@ fn a_picture_in_a_link_is_part_of_the_link() {
     }
 }
 
+/// A PNG file of this size without any colour, small however large that is.
+fn empty(width: u32, height: u32) -> Vec<u8> {
+    let mut file = Vec::new();
+    let mut encoder = png::Encoder::new(&mut file, width, height);
+    encoder.set_color(png::ColorType::Indexed);
+    encoder.set_depth(png::BitDepth::One);
+    encoder.set_palette(vec![0; 3]);
+    let mut writer = encoder.write_header().unwrap();
+    let pixels = vec![0; (width.div_ceil(8) * height) as usize];
+    writer.write_image_data(&pixels).unwrap();
+    writer.finish().unwrap();
+    file
+}
+
 /// `file` with the size in its header set to `width` by `height`.
 fn claiming(mut file: Vec<u8>, width: u32, height: u32) -> Vec<u8> {
     file[16..20].copy_from_slice(&width.to_be_bytes());
@@ -634,6 +648,27 @@ fn a_bad_picture_is_missing_and_the_page_goes_on() {
         assert_eq!(found(&picture, FRAME), Some(([0, 0, 40, 30], 136)));
         assert_eq!(found(&picture, GREEN), Some(([40, 18, 60, 30], 240)));
     }
+}
+
+#[test]
+fn pictures_in_hidden_elements_leave_the_room_to_the_others() {
+    // Each takes all the room there is for a page's decoded pictures.
+    let huge = |name: &str| PageFile {
+        address: format!("rust-browser:test/{name}.png"),
+        bytes: empty(8192, 8192),
+    };
+    let files = || [images(), vec![huge("one"), huge("two")]].concat();
+    let found = |contents: &str| found(&draw(&mut load_with(contents, files())), GREEN);
+    let solid = Some(([0, 0, 20, 12], 240));
+    let hidden = "<div style='display: none'><p><img src=one.png></p>\
+        <p style='background: url(two.png)'></p></div><img src=solid.png>";
+    assert_eq!(found(hidden), solid);
+    let unused = "<style>.none, .none::before { content: ''; background: url(one.png) }</style>\
+        <img src=solid.png>";
+    assert_eq!(found(unused), solid);
+    // One that shows does take it.
+    let shown = "<img src=one.png style='position: absolute; top: 500px'><img src=solid.png>";
+    assert_eq!(found(shown), None);
 }
 
 #[test]

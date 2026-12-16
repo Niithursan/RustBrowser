@@ -207,7 +207,7 @@ impl Canvas<'_> {
     }
 
     /// Draws the part of a picture that shows.
-    fn picture(
+    fn draw_image(
         &mut self,
         image: ImageId,
         (area, tile): (Edges, Edges),
@@ -257,6 +257,11 @@ impl Canvas<'_> {
             let pixels = pixels.as_chunks_mut::<4>().0.iter_mut();
             for (pixel, [r, g, b, a]) in pixels.zip(tile.row(row)) {
                 let alpha = (u32::from(a) * fade + 127) / 255;
+                // Most pixels of most pictures: there is nothing to mix.
+                if alpha == 255 {
+                    pixel[..3].copy_from_slice(&[r, g, b]);
+                    continue;
+                }
                 for (under, over) in pixel.iter_mut().zip([r, g, b]) {
                     let mixed = u32::from(over) * alpha + u32::from(*under) * (255 - alpha);
                     *under = ((mixed + 127) / 255) as u8;
@@ -296,7 +301,7 @@ impl Canvas<'_> {
                 tile,
                 repeat,
                 pinned,
-            } => self.picture(*image, (*area, *tile), *repeat, *pinned, supplies),
+            } => self.draw_image(*image, (*area, *tile), *repeat, *pinned, supplies),
             Step::Polygon { points, color: own } => {
                 let (scroll, own) = (self.scroll, color(own));
                 let edges = points.iter().enumerate().map(|(i, &a)| {

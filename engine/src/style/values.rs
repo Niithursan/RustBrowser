@@ -1417,46 +1417,53 @@ fn background_position(items: &[&[Value]]) -> Option<Declared> {
 /// any order, each at most once; the ones left out take their initial values.
 fn background(values: &[Value], image: ImageAt<'_>) -> Option<Vec<(Property, Declared)>> {
     let found = items(values);
-    let mut read: [Option<Declared>; BACKGROUNDS.len()] = Default::default();
+    let mut read: Vec<(Property, Declared)> = Vec::new();
     let mut at = 0;
     while let Some(&item) = found.get(at) {
         let pair = found.get(at..at + 2).and_then(background_position);
         let two = pair.is_some();
-        // In the order of [`BACKGROUNDS`].
-        let (slot, value) = if let Some(value) = background_image(item, image) {
-            (1, value)
+        let (property, value) = if let Some(value) = background_image(item, image) {
+            (Property::BackgroundImage, value)
         } else if let Some(value) = background_repeat(&item[0]) {
-            (2, value)
+            (Property::BackgroundRepeat, value)
         } else if let Some(value) = pair.or_else(|| background_position(&[item])) {
-            (3, value)
+            (Property::BackgroundPosition, value)
         } else if let Some(value) = background_fixed(&item[0]) {
-            (4, value)
+            (Property::BackgroundAttachment, value)
         } else {
-            (0, border_color(item)?)
+            (Property::BackgroundColor, border_color(item)?)
         };
-        at += if slot == 3 && two { 2 } else { 1 };
-        if read[slot].replace(value).is_some() {
+        if read.iter().any(|(other, _)| *other == property) {
             return None;
         }
+        at += if two && property == Property::BackgroundPosition {
+            2
+        } else {
+            1
+        };
+        read.push((property, value));
     }
     if found.is_empty() {
         return None;
     }
-    let left_out = [
-        Declared::Color(color::Color::Rgba {
+    let initial = |property: Property| match property {
+        Property::BackgroundImage => Declared::BackgroundImage(None),
+        Property::BackgroundRepeat => Declared::Repeat(Repeat::BOTH),
+        Property::BackgroundPosition => Declared::BackgroundPosition([Length::Percent(0.0); 2]),
+        Property::BackgroundAttachment => Declared::BackgroundFixed(false),
+        _ => Declared::Color(color::Color::Rgba {
             r: 0,
             g: 0,
             b: 0,
             alpha: 0.0,
         }),
-        Declared::BackgroundImage(None),
-        Declared::Repeat(Repeat::BOTH),
-        Declared::BackgroundPosition([Length::Percent(0.0); 2]),
-        Declared::BackgroundFixed(false),
-    ];
-    let values = read.into_iter().zip(left_out);
-    let values = values.map(|(read, left_out)| read.unwrap_or(left_out));
-    Some(BACKGROUNDS.into_iter().zip(values).collect())
+    };
+    let value = |property: Property| {
+        let at = read.iter().position(|(other, _)| *other == property);
+        let value = at.map(|at| read.swap_remove(at).1);
+        (property, value.unwrap_or_else(|| initial(property)))
+    };
+    Some(BACKGROUNDS.into_iter().map(value).collect())
 }
 
 /// The longhands a shorthand sets, a keyword for all of them included.

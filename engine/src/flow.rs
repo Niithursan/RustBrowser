@@ -84,6 +84,8 @@ pub struct FlowBox {
     pub marker: Option<Paragraph>,
     /// It shows this picture, and has no contents.
     pub picture: Option<Picture>,
+    /// It holds what stands for a picture that is not there.
+    pub broken: bool,
 }
 
 /// A picture in the page, and its own size in CSS pixels.
@@ -386,6 +388,7 @@ pub fn build(document: &Document, styles: &Styles, fonts: &Fonts, images: &Image
                 containing: Containing::Page,
                 marker: None,
                 picture: None,
+                broken: false,
             }],
             decorations: Vec::new(),
             layers: vec![Layer {
@@ -582,6 +585,9 @@ impl Reading<'_> {
         let icon = part(PseudoElement::PictureIcon);
         let words = part(PseudoElement::PictureText);
         self.open(source, style);
+        if let Some(made) = self.tree.boxes.last_mut() {
+            made.broken = true;
+        }
         if let Some((part, style)) = frame {
             self.open(part, style);
         }
@@ -655,6 +661,7 @@ impl Reading<'_> {
             },
             marker: None,
             picture: None,
+            broken: false,
         });
         flow
     }
