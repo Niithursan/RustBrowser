@@ -1152,10 +1152,19 @@ colours, Article (`article.html`) shows text: lines, alignment, styles, spacing,
 white space and inline blocks, Magazine (`magazine.html`) shows floats, positioned
 and overlapping boxes, opacity and a header that stays in place, Lists
 (`lists.html`) shows nested lists, numbers and bullets, counters, quotes and text that
-only the style sheet adds, and Pictures (`pictures.html`) shows PNG pictures and
-backgrounds with their sizes, transparency, repeating and positions, and missing ones.
-Tables, SVG, MathML and templates are read but not drawn yet. Elements nest at most
-512 levels, and a page stops loading at 2 million nodes. Past 256 MiB of copies for
+only the style sheet adds, Pictures (`pictures.html`) shows PNG pictures and
+backgrounds with their sizes, transparency, repeating and positions, and missing ones,
+Broken (`broken.html`) has damaged HTML and style sheets, features the engine does not
+have, characters its fonts do not have and right-to-left text, and Long (`long.html`)
+has about 10,000 elements, 15,000 words and 50 pictures, with one screen full of small
+text. `engine/tests/ignored.txt` names what each of them had ignored.
+Tables, forms and other elements with a drawing of their own show only what is in them,
+SVG, MathML and templates are read but not drawn yet, and each such element on a page is
+named in the same list. Elements nest at most
+512 levels. A page stops loading at 2 million nodes, or earlier when its boxes and text
+would take more than about 850 MiB, and a picture stops at 1 million drawing steps: in
+both cases the page shows what it has, and the browser's notice bar says so until the tab
+moves to another page. Past 256 MiB of copies for
 nested `opacity`, each thing fades on its own instead of as a group. Style sheets add
 at most 1 MiB of text to a page with `content`, and a `counter-reset` or
 `counter-increment` with more than 100 counters is ignored. A picture has at most 16,384
@@ -1182,7 +1191,8 @@ the keyboard or opened in a new tab yet, and the list of pages is not saved with
 session. A tab keeps its engine for its whole life. Own-engine tabs are saved with the
 session and come back while the switch is on; turned off, they are left out at the
 next start (a version without own-engine tabs opens a new-tab page in their place).
-When its page process does not answer for 5 seconds (it is asked once a second), the
+When its page process does not answer for 5 seconds (it is asked once a second), or takes
+longer than that for a picture, the
 picture is dimmed and the toolbar asks "This page isn't responding" with **Wait**
 (another 5 seconds) and **Close page**. A page process using more than 1 GiB of memory,
 shared memory included, is ended.
@@ -1215,7 +1225,8 @@ cargo run --release -p own-engine-layout-tests -- --fetch
 
 The picture tests compare exact pixels with the stored pictures in
 `engine/tests/pictures/`. After an intended change, rewrite them with
-`UPDATE_PICTURES=1 cargo test -p own-engine --test pictures` and list the changed
+`UPDATE_PICTURES=1 cargo test -p own-engine --test pictures` (which also rewrites
+`engine/tests/ignored.txt`) and list the changed
 pictures in the pull request; a mismatch leaves the expected, actual and
 difference pictures in `target/picture-failures/`.
 
@@ -1225,6 +1236,12 @@ Tests on the must-pass list (`engine/tests/wpt-layout/must-pass.txt`) have to pa
 no page may crash the engine or take longer than 10 seconds. How to run one area, see
 the pictures of a failing test and add tests to the list is in
 `engine/tests/wpt-layout/README.md`.
+
+`cargo test --release -p own-engine --test measure -- --nocapture` prints how long each
+test page takes to open, draw, scroll and resize, and on Linux its peak memory, with a
+process for each page. CI adds that table to the job summary. A page over its memory limit
+(48 MiB, Long 96 MiB; on Windows 96 MiB for a real page process) fails the test; times
+never do.
 
 Development uses feature branches and pull requests into `main`, with Conventional
 Commits. See [CONTRIBUTING.md](https://github.com/Niithursan/RustBrowser/blob/main/CONTRIBUTING.md) for the workflow and release steps.

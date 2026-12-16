@@ -77,7 +77,7 @@ jobs:
           cargo build --locked -p rust-browser-page
           if ($LASTEXITCODE -ne 0) { throw 'Page program build failed' }
           $env:PAGE_LOCKDOWN = 'appcontainer'
-          foreach ($test in @('native_own_tab','native_own_engine_test_pages_open_restore_and_drop','native_own_engine_stopped_page_and_reload','native_own_engine_hang_prompt_wait_and_close','native_own_engine_scrolls_and_resizes','native_own_engine_links_and_history','native_own_engine_shows_the_pictures_page','native_own_engine_zoom_hiding_dropdown_and_fullscreen')) {
+          foreach ($test in @('native_own_tab','native_own_engine_test_pages_open_restore_and_drop','native_own_engine_stopped_page_and_reload','native_own_engine_hang_prompt_wait_and_close','native_own_engine_scrolls_and_resizes','native_own_engine_links_and_history','native_own_engine_shows_the_pictures_page','native_own_engine_warns_of_partial_results','native_own_engine_zoom_hiding_dropdown_and_fullscreen')) {
             cargo test --locked --bin rust-browser $test -- --ignored --test-threads=1
             if ($LASTEXITCODE -ne 0) { throw "Native regression failed: $test" }
           }

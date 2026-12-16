@@ -92,9 +92,15 @@ pub struct Window {
     pub fixed: bool,
 }
 
+/// At most this many steps are drawn into one picture; the rest is cut off.
+pub const MAX_STEPS: usize = 1_000_000;
+
 #[derive(Debug, Default)]
 pub struct DrawingList {
+    /// At most [`MAX_STEPS`].
     pub steps: Vec<Step>,
+    /// The page needed more.
+    pub cut_short: bool,
 }
 
 /// What backgrounds are drawn with.
@@ -197,6 +203,8 @@ fn padding_box(
 }
 
 /// Turns a layout into drawing steps at `scale` screen pixels per CSS pixel.
+/// It stops once there are more than may be drawn, so a page with countless
+/// steps takes no more memory than one at the limit.
 pub fn build(tree: &LayoutTree, images: &Images, scale: f32) -> DrawingList {
     let backgrounds = Backgrounds {
         images,
@@ -207,6 +215,9 @@ pub fn build(tree: &LayoutTree, images: &Images, scale: f32) -> DrawingList {
     backgrounds.canvas(&mut steps, tree);
     let mut window = Window::default();
     for paint in tree.painting() {
+        if steps.len() > MAX_STEPS {
+            break;
+        }
         let Painted {
             part,
             left,
@@ -291,11 +302,14 @@ pub fn build(tree: &LayoutTree, images: &Images, scale: f32) -> DrawingList {
             window = needed;
         }
     }
+    let cut_short = steps.len() > MAX_STEPS;
+    steps.truncate(MAX_STEPS);
     measure_fades(&mut steps);
-    DrawingList { steps }
+    DrawingList { steps, cut_short }
 }
 
-/// Works out how far what each [`Step::Fade`] holds reaches.
+/// Works out how far what each [`Step::Fade`] holds reaches. One that is cut
+/// short has no end; it holds what is there.
 fn measure_fades(steps: &mut [Step]) {
     // The fades that are open, with what they hold so far.
     let mut open: Vec<(usize, [Option<Edges>; 2])> = Vec::new();
@@ -311,17 +325,7 @@ fn measure_fades(steps: &mut [Step]) {
                 None
             }
             Step::FadeEnd => {
-                let Some((fade, held)) = open.pop() else {
-                    continue;
-                };
-                if let Step::Fade { bounds, .. } = &mut steps[fade] {
-                    *bounds = held;
-                }
-                if let Some((_, around)) = open.last_mut() {
-                    for (around, held) in around.iter_mut().zip(held) {
-                        *around = Edges::around(*around, held);
-                    }
-                }
+                end_fade(steps, &mut open);
                 None
             }
             step if !open.is_empty() => step.reach(),
@@ -331,6 +335,25 @@ fn measure_fades(steps: &mut [Step]) {
             let cut = window.clip.map_or(reach, |clip| reach.cut(clip));
             let held = &mut held[usize::from(window.fixed)];
             *held = Edges::around(*held, Some(cut));
+        }
+    }
+    while !open.is_empty() {
+        end_fade(steps, &mut open);
+    }
+}
+
+/// Gives the innermost open fade the reach of what it holds, which the one
+/// around it then holds too.
+fn end_fade(steps: &mut [Step], open: &mut Vec<(usize, [Option<Edges>; 2])>) {
+    let Some((fade, held)) = open.pop() else {
+        return;
+    };
+    if let Step::Fade { bounds, .. } = &mut steps[fade] {
+        *bounds = held;
+    }
+    if let Some((_, around)) = open.last_mut() {
+        for (around, held) in around.iter_mut().zip(held) {
+            *around = Edges::around(*around, held);
         }
     }
 }

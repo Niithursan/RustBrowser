@@ -249,6 +249,8 @@ jobs:
       - name: Native profiles switch, add, edit and delete
         run: cargo test --locked --bin rust-browser native_profiles_switch_add_edit_and_delete -- --ignored --test-threads=1
       - name: Native own-engine tabs and test pages from a locked-down page process
+        # Bash stops at the first failure; PowerShell may report only the last one.
+        shell: bash
         run: |
           cargo build --locked -p rust-browser-page
           cargo test --locked --bin rust-browser native_own_tab -- --ignored --test-threads=1
@@ -259,6 +261,7 @@ jobs:
           cargo test --locked --bin rust-browser native_own_engine_scrolls_and_resizes -- --ignored --test-threads=1
           cargo test --locked --bin rust-browser native_own_engine_links_and_history -- --ignored --test-threads=1
           cargo test --locked --bin rust-browser native_own_engine_shows_the_pictures_page -- --ignored --test-threads=1
+          cargo test --locked --bin rust-browser native_own_engine_warns_of_partial_results -- --ignored --test-threads=1
           cargo test --locked --bin rust-browser native_own_engine_zoom_hiding_dropdown_and_fullscreen -- --ignored --test-threads=1
         env:
           PAGE_LOCKDOWN: appcontainer
@@ -378,6 +381,10 @@ jobs:
           key: wpt-linux-${{ hashFiles('engine/tests/wpt-layout/commit.txt', 'engine/layout-tests/src/checkout.rs') }}
       - name: Layout tests and the must-pass list
         run: cargo run --release --locked -p own-engine-layout-tests -- --fetch
+      # Adds each test page's drawing times and peak memory to the job summary.
+      # Only the memory limits can fail it.
+      - name: Measure the test pages
+        run: cargo test --release -p own-engine --test measure --locked
       - if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

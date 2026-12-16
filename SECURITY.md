@@ -68,6 +68,10 @@ makes the saved session invalid, and with the switch off they are dropped at sta
   "over 1 GiB" sentence instead of "crashed". Once a second the browser also reads
   its own memory plus the shared memory it has mapped (`SharedCommitUsage`, which
   the job does not count) and ends a process over 1 GiB.
+- **Pages that are too large.** The engine stops reading at 2 million nodes, stops making
+  boxes and text at about 850 MiB of estimated memory, and stops a picture at 1 million
+  drawing steps. The page then shows what it has and the browser's own notice bar says
+  which limit it was, in the browser's words; the page process sends only a code.
 - **Misbehaving mode (tests only).** The page program can crash, send text that is
   not UTF-8, a picture for a size never set or a message out of order, report a
   broken structure, stop answering, or take more than 1 GiB of its own or of shared

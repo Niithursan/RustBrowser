@@ -135,8 +135,8 @@ pub enum Event {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Notice {
-    /// The page has more nodes than the engine keeps; it stopped loading and
-    /// shows what came before.
+    /// The page has more nodes than the engine keeps, or more boxes and text
+    /// than fit in memory; it stopped loading and shows what came before.
     TooLarge,
     /// A number inside the page's own structure was out of date; the page is
     /// stopped and draws nothing more.
@@ -262,9 +262,6 @@ impl Page {
     fn from_parsed(parsed: html::Parsed, base: &str, resources: Resources) -> Page {
         let document = parsed.document;
         let mut events = VecDeque::new();
-        if parsed.too_large {
-            events.push_back(Event::Notice(Notice::TooLarge));
-        }
         let stopped = document.nodes.verify().is_err();
         if stopped {
             events.push_back(Event::Notice(Notice::BrokenStructure));
@@ -297,6 +294,9 @@ impl Page {
         } else {
             flow::build(&document, &styles, &fonts, &images)
         };
+        if parsed.too_large || flow.too_large {
+            events.push_front(Event::Notice(Notice::TooLarge));
+        }
         Page {
             document,
             base: base.to_owned(),

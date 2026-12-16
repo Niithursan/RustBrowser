@@ -1,0 +1,145 @@
+<!DOCTYPE html>
+<html lang=en>
+<meta charset=utf-8>
+<title>Broken</title>
+<style>
+html { background: #f3f1ec }
+body { font: 15px/1.5 Arial, sans-serif; color: #222; margin: 32px auto 40px; width: 1080px }
+h1 { font-size: 28px; line-height: 1.2; margin: 0 0 8px }
+h2 { font-size: 18px; line-height: 1.3; margin: 0 0 10px; color: #1f4f82 }
+p { margin: 0 0 10px }
+a { color: #1f4f82 }
+ul { margin: 0 0 10px }
+.card { float: left; box-sizing: border-box; width: 348px; height: 372px; margin: 0 18px 18px 0; padding: 14px 18px; border: 1px solid #c9c2b4; background: #fff }
+.third { margin-right: 0 }
+.row { clear: left }
+.tall { height: 410px }
+.low { height: 244px }
+.name { font-size: 12px; line-height: 16px; color: #555 }
+.box { margin: 0 0 8px; padding: 4px 8px; border: 1px solid #3a6ea5; background: #e4edf5 }
+.box div { border: 1px solid #8a3b2e; padding: 0 4px }
+
+/* Mistakes a style sheet can hold. Each is skipped up to where the standard says,
+   and what follows it counts again. */
+.m1 { color: #b00020 color: #b00020; background: #dcefd9 }
+.m2 { background: #dcefd9; colour: #b00020; color: }
+.m3 { background: #dcefd9; border-color: "unclosed
+}
+.m4 ! { background: #b00020 }
+.m4 { background: #dcefd9 }
+@nonsense { .m5 { background: #b00020 } }
+.m5 { background: #dcefd9; *color: #b00020 }
+.m6 { background: #dcefd9 } }
+.m6 { background: #b00020 }
+.m7 { background: #dcefd9 }
+
+/* Good CSS that the own engine does not have yet. */
+.flex { display: flex; gap: 12px; justify-content: space-between }
+.grid { display: grid; grid-template-columns: 1fr 1fr }
+.round { border-radius: 12px; box-shadow: 0 4px 8px rgba(0, 0, 0, 0.5) }
+.gradient { background: #e4edf5; background: linear-gradient(90deg, #b00020, #1f4f82) }
+.turned { transform: rotate(-3deg) }
+.sum { width: calc(50% - 20px) }
+:root { --accent: #b00020 }
+.variable { color: #1f4f82; color: var(--accent) }
+.link:hover { background: #b00020 }
+@media (min-width: 1px) { .query { background: #b00020 } }
+@supports (display: block) { .query { background: #b00020 } }
+</style>
+<h1>Broken</h1>
+<p>Bad HTML, bad CSS, features the own engine does not have yet, and characters its fonts do not have.
+<a href="rust-browser:test/start">All test pages</a></p>
+
+<div class=card>
+<h2>Tags that do not match</h2>
+<p>Plain, <b>bold, <i>bold and italic,</b> only italic,</i> plain.
+<p>A paragraph that the next one ends.
+<p>Two ends without a start:</b></span> nothing happens.
+<div class=box>An end of a paragraph that never started</p>makes an empty one.</div>
+<ul>
+<li>An item without an end
+<li>and the next one, <em>with emphasis
+</ul>
+<p>that goes on after the list</em> until here.
+<h3 style="margin: 0; font-size: 15px">A heading closed as another</h5>
+<p style="margin: 0">An unknown <blink-twice>element shows</blink-twice> what is in it.
+</div>
+
+<div class="card">
+<h2>Attributes and characters</h2>
+<p class=box class="nothing" title=it's data-x="1"data-y='2'>The first of two classes counts.</p>
+<p align = center STYLE = "Text-Align: Right">In capitals, with spaces around the equals sign.</p>
+<p style="color: #2e6b34" style="color: #b00020">Two styles: this is green.</p>
+<p>Without a semicolon: &copy 2026, &lt;b&gt, caf&eacute, &AMPand. Unknown: &nonsense; &notit; &amp;amp; and &.</p>
+<p>By number: &#65;&#x42;&#67 &#128; &#8364; &#150; &#x1F;. Not a character: &#0; &#xD800; &#x110000;</p>
+<p>3 < 4, 5 > 2, a<5 and <> stay text.</p>
+</div>
+
+<div class="card third">
+<h2>Things in the wrong place</h2>
+<!-- a comment -- with dashes -- ends only -> here --> <! a wrong one> <?php echo "nothing" ?> <![CDATA[not shown]]>
+<table class=box><tr>Text inside a table, but outside its cells, stands before it. <td>In a cell,</td><td> and in the next.</td></tr></table>
+<p>A paragraph ends <div class=box>where a block starts, so this is not inside it.</div> and this is not in one.</p>
+<li>An item without a list.</li>
+<p><a href="rust-browser:test/boxes">One link <a href="rust-browser:test/lists">inside another</a> ends the first.</p>
+<image src="pictures-house.png" alt="a house"> is a picture by an old name.</br>An end of a line break breaks the line.
+<title>A second title does not show</title>
+<style>.card h2 { color: #1f4f82 }</style>
+</body>
+<p style="margin: 0">This comes after the end of the body.</p>
+</div>
+
+<div class="card row tall">
+<h2>Mistakes in style sheets</h2>
+<p>Each line has a mistake before it or in it. All are on green, and none is red.</p>
+<p class="box m1">A semicolon is missing.</p>
+<p class="box m2">A property that does not exist.</p>
+<p class="box m3">A string that does not end.</p>
+<p class="box m4">A selector that is none.</p>
+<p class="box m5">A rule nobody knows.</p>
+<p class="box m6 m7">One bracket too many.</p>
+</div>
+
+<div class="card tall">
+<h2>CSS not supported yet</h2>
+<p class=name>As if it had not been written: no part of it is half done.</p>
+<div class="box flex"><div>flex: one</div><div>two</div></div>
+<div class="box grid"><div>grid: one</div><div>two</div></div>
+<div class="box round">Round corners and a shadow</div>
+<div class="box gradient">A gradient over a plain colour</div>
+<div class="box turned">Turned a little</div>
+<div class="box sum">A width from a sum</div>
+<div class="box"><span class=variable>A variable</span>, <span class=query>questions</span> and <a class=link href="rust-browser:test/rules">hover</a></div>
+</div>
+
+<div class="card third tall">
+<h2>HTML not supported yet</h2>
+<p class=name>Nothing shows, or what stands in for it.</p>
+<table class=box><caption>A table</caption><tr><th>Day</th><th>Rain</th></tr><tr><td>Monday</td><td>4 mm</td></tr></table>
+<p>Video: <video controls width=40 height=20><source src="none.mp4">words in its place</video>,
+canvas: <canvas width=40 height=20>a drawing</canvas>, frame: <iframe width=40 height=20 src="rust-browser:test/start"></iframe>none,
+drawing: <svg width=20 height=20><circle cx=10 cy=10 r=8 /><text>not shown</text></svg>none,
+formula: <math><mi>x</mi><mo>=</mo><mn>2</mn></math>none.</p>
+<form class=box>Name <input value="not shown"> <button>Send</button> <select><option>One<option>Two</select>
+<textarea>Some text</textarea> <progress value=0.5>half</progress></form>
+<details><summary>Details</summary>are always open.</details>
+</div>
+
+<div class="card row low">
+<h2>Missing characters</h2>
+<p>Each shows as an empty box, as wide as the font says:</p>
+<p>Chinese 你好世界, Japanese こんにちは, Korean 안녕, Arabic مرحبا, Thai สวัสดี, Hindi नमस्ते, emoji 🎈🏠.</p>
+<p>These are there: Ελληνικά, Кириллица, Łódź, ﬁ, €, →, ½.</p>
+</div>
+
+<div class="card low">
+<h2>From right to left</h2>
+<p>Hebrew is drawn from left to right, which is wrong until a later milestone:</p>
+<p class=box>שלום עולם, 123 אחת שתיים</p>
+<p class=box dir=rtl>The same with its direction set: שלום</p>
+</div>
+
+<div class="card third low">
+<h2>No end</h2>
+<p>The file stops in the middle of a tag. The part before it <b>shows, <i>also without any ends
+<span class="never finished
