@@ -181,6 +181,10 @@ impl Cleared {
     }
 }
 
+/// Blocks beside floats may lay out this many times the page again. Past that
+/// they stay where they are, even if they grew to lie under a float.
+const AGAIN: usize = 16;
+
 /// The width of a containing block, and its height if that is known.
 type ContainingSize = (f32, Option<f32>);
 
@@ -226,6 +230,8 @@ struct Flow {
     baseline: Option<f32>,
     floats: Floats,
     waiting: Vec<Waiting>,
+    /// The sides of the floats among those.
+    waiting_floats: Clear,
     /// The last box was empty and moved below floats: its margins do not
     /// collapse with the bottom margin of the box around it.
     after_clearance: bool,
@@ -239,8 +245,10 @@ struct Spot {
     y: f32,
     /// How many boxes out of the flow came before it.
     outs: usize,
-    /// Its height was known when its place was looked for.
-    again: bool,
+    /// Its height as far as that is known. There is room for that much.
+    height: f32,
+    /// [`Layout::work`] before it.
+    work: usize,
 }
 
 /// One step of the walk through the flow tree.
@@ -249,9 +257,8 @@ enum Walk {
     /// A block box, by its place in the flow tree.
     Open(usize),
     Close,
-    /// The same for one that holds its own floats, with its height as far as
-    /// that is known.
-    OpenAlone(Spot, f32),
+    /// The same for one that holds its own floats.
+    OpenAlone(Spot),
     CloseAlone(Spot),
     /// A paragraph, by its box and its place there: its inline blocks and floats
     /// first.
@@ -314,6 +321,12 @@ pub fn layout(
     };
     let background = first_with(&|style| style.background.a != 0);
     let unscrolled = first_with(&|style| style.clips).map(|(id, _)| id);
+    let contents = flow.boxes.iter().flat_map(|holder| &holder.contents);
+    let chunks = contents.map(|content| match content {
+        Content::Lines(paragraph) => paragraph.chunks.len(),
+        Content::Block(_) | Content::Float(_) | Content::Out(_) => 0,
+    });
+    let chunks: usize = chunks.sum();
     let mut layout = Layout {
         boxes: vec![BlockBox {
             node: document.root,
@@ -362,7 +375,8 @@ pub fn layout(
         extremes: Vec::new(),
         outs: Vec::new(),
         inline_areas: HashMap::new(),
-        again: false,
+        work: 0,
+        spare: AGAIN * (flow.boxes.len() + chunks),
         tree: flow,
         styles,
         initial: ComputedStyle::initial(),
@@ -568,9 +582,11 @@ struct Layout<'a> {
     /// The padding box of each positioned inline element, by its layer: the
     /// box it is in, and its left, top, right and bottom edges there.
     inline_areas: HashMap<usize, (usize, [f32; 4])>,
-    /// A block beside floats is being laid out for the second time. Those in it
-    /// are not, or nested ones would take twice as long at every level.
-    again: bool,
+    /// How many boxes and pieces of text were laid out so far.
+    work: usize,
+    /// How many more of them may be laid out again. Nested blocks beside floats
+    /// could otherwise take twice as long at every level.
+    spare: usize,
     tree: &'a FlowTree,
     styles: &'a Styles,
     initial: ComputedStyle,
@@ -630,7 +646,7 @@ impl Layout<'_> {
             match step {
                 Walk::Open(flow) => self.open_block(flow, &mut walk),
                 Walk::Close => self.close_block(),
-                Walk::OpenAlone(spot, height) => self.open_beside(spot, height, &mut walk),
+                Walk::OpenAlone(spot) => self.open_beside(spot, &mut walk),
                 Walk::CloseAlone(spot) => self.close_beside(spot, &mut walk),
                 Walk::Paragraph(flow, at) => {
                     walk.push(Walk::Lines(flow, at));
@@ -779,6 +795,7 @@ impl Layout<'_> {
     /// Adds a paragraph's lines to the innermost box. Lines settle the margins
     /// above them.
     fn add_lines(&mut self, paragraph: &Paragraph) {
+        self.work += paragraph.chunks.len();
         let top = self.settle();
         let Some(frame) = self.frames.last() else {
             return;
@@ -850,6 +867,11 @@ impl Layout<'_> {
     /// Places a float, or notes where a box out of the flow would stand: below
     /// what came before it, or with the box it is in once that has its place.
     fn wait(&mut self, waiting: Waiting) {
+        if let Waiting::Float { flow, .. } = waiting {
+            let side = self.style(flow).float;
+            self.flow.waiting_floats.left |= side == Float::Left;
+            self.flow.waiting_floats.right |= side == Float::Right;
+        }
         self.flow.waiting.push(waiting);
         if self.frames.last().is_none_or(|frame| frame.top.is_some()) {
             self.place_waiting(self.flow.cursor + self.flow.pending.total());
@@ -857,6 +879,7 @@ impl Layout<'_> {
     }
 
     fn place_waiting(&mut self, y: f32) {
+        self.flow.waiting_floats = Clear::default();
         for waiting in std::mem::take(&mut self.flow.waiting) {
             match waiting {
                 Waiting::Float { flow, left, right } => {
@@ -954,6 +977,7 @@ impl Layout<'_> {
         width: f32,
         containing: ContainingSize,
     ) -> usize {
+        self.work += 1;
         let index = self.boxes.len();
         let holder = &self.tree.boxes[flow];
         let source = holder.source;
@@ -1059,9 +1083,10 @@ impl Layout<'_> {
                 x: 0.0,
                 y: self.flow.cursor,
                 outs: self.outs.len(),
-                again: false,
+                height: 0.0,
+                work: self.work,
             };
-            walk.push(Walk::OpenAlone(spot, 0.0));
+            walk.push(Walk::OpenAlone(spot));
             return;
         }
         let style = self.style(flow);
@@ -1090,14 +1115,8 @@ impl Layout<'_> {
         if !clear.any() {
             return None;
         }
-        let waits = self.flow.waiting.iter().any(|waiting| match waiting {
-            Waiting::Float { flow, .. } => match self.style(*flow).float {
-                Float::Left => clear.left,
-                Float::Right => clear.right,
-                Float::None => false,
-            },
-            Waiting::Out(..) | Waiting::Empty(_) => false,
-        });
+        let waiting = self.flow.waiting_floats;
+        let waits = (clear.left && waiting.left) || (clear.right && waiting.right);
         if waits {
             let y = self.settle();
             let bottom = self.flow.floats.bottom(clear);
@@ -1116,7 +1135,7 @@ impl Layout<'_> {
 
     /// Starts a block that holds its own floats and so goes beside those around
     /// it, as high as it fits (CSS 2 section 9.5).
-    fn open_beside(&mut self, mut spot: Spot, height: f32, walk: &mut Vec<Walk>) {
+    fn open_beside(&mut self, mut spot: Spot, walk: &mut Vec<Walk>) {
         let Some(parent) = self.frames.last() else {
             return;
         };
@@ -1128,7 +1147,7 @@ impl Layout<'_> {
         let margin = |side: usize| style.margin[side].resolve(containing.0);
         let floats = &self.flow.floats;
         let width = loop {
-            let (from, to) = floats.between(left, right, spot.y, height);
+            let (from, to) = floats.between(left, right, spot.y, spot.height);
             if from <= left && to >= right {
                 let (width, margin_left) = block_width(style, &sizing, containing.0);
                 spot.x = left + margin_left;
@@ -1161,7 +1180,7 @@ impl Layout<'_> {
     }
 
     /// Ends such a block. One that turned out to reach down to floats it does
-    /// not fit beside is laid out once more, now that its height is known.
+    /// not fit beside is laid out again, now that more of its height is known.
     fn close_beside(&mut self, spot: Spot, walk: &mut Vec<Walk>) {
         let Some((index, baseline)) = self.close_alone() else {
             return;
@@ -1171,24 +1190,20 @@ impl Layout<'_> {
         };
         let (right, height) = (spot.x + block.width, block.height);
         let room = self.flow.floats.between(spot.x, right, spot.y, height);
-        if room != (spot.x, right) && !spot.again && !self.again {
-            self.again = true;
+        let again = self.work - spot.work;
+        if room != (spot.x, right) && height > spot.height && again <= self.spare {
+            self.spare -= again;
             self.boxes.truncate(index);
             self.alone.truncate(index);
             self.shifts.truncate(index);
             self.outs.truncate(spot.outs);
             self.boxes[parent.box_index].children.pop();
-            walk.push(Walk::OpenAlone(
-                Spot {
-                    again: true,
-                    ..spot
-                },
+            walk.push(Walk::OpenAlone(Spot {
                 height,
-            ));
+                work: self.work,
+                ..spot
+            }));
             return;
-        }
-        if spot.again {
-            self.again = false;
         }
         (block.x, block.y) = (spot.x, spot.y);
         self.flow.cursor = spot.y + height;
@@ -1931,6 +1946,27 @@ mod tests {
     }
 
     #[test]
+    fn a_block_beside_floats_never_lies_under_one_however_often_it_grows() {
+        // Each time it is narrower it is taller, and reaches the next float.
+        let floats = "<div class=l style='width: 50px; height: 20px; clear: left'></div>\
+            <div class=l style='width: 200px; height: 40px; clear: left'></div>\
+            <div class=l style='width: 300px; height: 100px; clear: left'></div>";
+        let block = format!(
+            "<div id=b style='display: flow-root; line-height: 20px; font-size: 1px'>{}</div>",
+            "<i style='width: 90px; height: 20px'></i>".repeat(7)
+        );
+        let page = format!("<div style='width: 400px'>{floats}{block}</div>");
+        assert_rects(&page, &[("b", [300.0, 0.0, 100.0, 140.0])]);
+        // Nor when the block around it had to be laid out again too.
+        let page = format!(
+            "<div class=l style='width: 50px; height: 20px'></div>\
+             <div class=l style='width: 100px; height: 400px; clear: left'></div>\
+             <div style='display: flow-root; width: 400px'>{floats}{block}</div>"
+        );
+        assert_rects(&page, &[("b", [400.0, 0.0, 100.0, 140.0])]);
+    }
+
+    #[test]
     fn a_float_waits_for_the_margins_that_place_the_box_it_is_in() {
         assert_rects(
             "<div id=a style='margin-top: 30px'><div id=f class='l t'></div>\
@@ -2054,6 +2090,22 @@ mod tests {
                     "<div class='l t'></div><div style='overflow: hidden; height: 9px'></div>",
                     10_000
                 )
+            ),
+            // All side by side, each ending above the one before it.
+            (0..20_000)
+                .map(|i| {
+                    format!(
+                        "<p class=l style='margin: 0; width: 0.01px; height: {}px'></p>",
+                        30_000 - i
+                    )
+                })
+                .collect(),
+            // In one word.
+            format!("a{}b", many("<b class='l t'></b>", 20_000)),
+            // Waiting for the top of the box they are in.
+            format!(
+                "<div><p class=r></p>{}",
+                many("<div style='clear: left'></div>", 20_000)
             ),
             many("<div class='a t' style='top: 1px'></div>", 20_000),
             // Each in the one before.

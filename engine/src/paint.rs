@@ -225,7 +225,17 @@ impl LayoutTree {
                     let inside = match layer.root {
                         Some(root) => {
                             self.paint_box(root, &places, &mut painting);
-                            Work::Inside(root)
+                            let mut inside = root;
+                            // The page's own box is the viewport: the root
+                            // element's is behind all that is in it too.
+                            if index == 0
+                                && let [Found::Box(element)] = self.painted_with(root)[..]
+                                && !self.boxes[element].floats
+                            {
+                                self.paint_box(element, &places, &mut painting);
+                                inside = element;
+                            }
+                            Work::Inside(inside)
                         }
                         None => Work::Held(index),
                     };

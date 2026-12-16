@@ -38,93 +38,85 @@ impl Row {
     }
 }
 
-/// One float's margin box.
+/// One float's margin box, or several as one.
 #[derive(Clone, Copy, Debug)]
 struct Placed {
-    /// The edge that faces the text: the right one of a float on the left.
-    edge: f32,
-    top: f32,
-    bottom: f32,
+    /// The edge that faces the text, further in being larger: the right one of a
+    /// float on the left, and minus the left one of a float on the right.
+    inward: f32,
+    /// Where the first of them ends, and the last.
+    first_end: f32,
+    last_end: f32,
+}
+
+impl Placed {
+    fn with(self, other: Placed) -> Placed {
+        Placed {
+            inward: self.inward.max(other.inward),
+            first_end: self.first_end.min(other.first_end),
+            last_end: self.last_end.max(other.last_end),
+        }
+    }
 }
 
 /// How many floats, or groups of them, make a group.
 const GROUP: usize = 16;
 
 /// One side's floats in the order of the page, which is also that of their tops.
-/// The lowest bottom in each group is kept, in each group of groups and so on,
-/// so that those that end higher up are skipped together.
+/// They are kept in groups too, in groups of groups and so on, so that a search
+/// looks at many of them at once.
 #[derive(Debug, Default)]
 struct Side {
-    floats: Vec<Placed>,
-    groups: Vec<Vec<f32>>,
+    tops: Vec<f32>,
+    /// The floats themselves, then the groups of them, the largest last.
+    levels: Vec<Vec<Placed>>,
 }
 
 impl Side {
-    /// `edge` is compared as it faces the text: further in is larger.
-    fn push(&mut self, float: Placed, further_in: impl Fn(f32, f32) -> bool) {
-        // One behind this one from its top to its bottom makes no difference.
-        let hidden = |last: &Placed| {
-            last.top == float.top
-                && last.bottom <= float.bottom
-                && !further_in(last.edge, float.edge)
-        };
-        while self.floats.last().is_some_and(hidden) {
-            self.floats.pop();
-        }
-        self.floats.push(float);
-        let mut count = self.floats.len();
+    fn push(&mut self, top: f32, float: Placed) {
+        self.tops.push(top);
+        let mut whole = float;
         for level in 0.. {
-            let start = (count - 1) / GROUP * GROUP;
-            let lowest = if level == 0 {
-                let group = self.floats[start..].iter();
-                group.map(|f| f.bottom).fold(f32::NEG_INFINITY, f32::max)
-            } else {
-                let group = self.groups[level - 1][start..].iter();
-                group.copied().fold(f32::NEG_INFINITY, f32::max)
-            };
-            if self.groups.len() == level {
-                self.groups.push(Vec::new());
+            if self.levels.len() == level {
+                self.levels.push(Vec::new());
             }
-            let groups = &mut self.groups[level];
-            groups.truncate(start / GROUP);
-            groups.push(lowest);
-            count = groups.len();
-            if count == 1 {
-                self.groups.truncate(level + 1);
+            let at = (self.tops.len() - 1) / GROUP.pow(level as u32);
+            let groups = &mut self.levels[level];
+            if let Some(group) = groups.get_mut(at) {
+                *group = group.with(float);
+            } else {
+                // A new largest group takes in all that came before.
+                groups.push(if at == 0 { whole } else { float });
+            }
+            if groups.len() == 1 {
                 break;
             }
+            if at < GROUP {
+                whole = groups.iter().copied().fold(float, Placed::with);
+            }
         }
     }
 
-    /// The first float from place `at` on that ends below `y`.
-    fn find(&self, mut at: usize, y: f32) -> Option<(usize, Placed)> {
-        while at < self.floats.len() {
-            // Past the largest group that starts here and ends above `y`.
+    /// Shows `look` the first `count` floats, last first, in groups as large as
+    /// it settles with one look. It returns whether it did; for one float alone
+    /// it always does.
+    fn search(&self, count: usize, mut look: impl FnMut(Placed) -> bool) {
+        let mut end = count.min(self.tops.len());
+        while end > 0 {
             let mut size = 1;
-            for groups in &self.groups {
-                let larger = size * GROUP;
-                if !at.is_multiple_of(larger) || groups[at / larger] > y {
+            while end.is_multiple_of(size * GROUP) && size * GROUP <= end {
+                size *= GROUP;
+            }
+            loop {
+                let level = size.ilog(GROUP) as usize;
+                let group = self.levels.get(level).and_then(|l| l.get(end / size - 1));
+                if group.is_some_and(|&group| look(group)) || size == 1 {
+                    end -= size;
                     break;
                 }
-                size = larger;
+                size /= GROUP;
             }
-            let float = self.floats[at];
-            if size == 1 && float.bottom > y {
-                return Some((at, float));
-            }
-            at += size;
         }
-        None
-    }
-
-    /// The floats that end below `y`, in order.
-    fn below(&self, y: f32) -> impl Iterator<Item = Placed> {
-        let mut from = 0;
-        std::iter::from_fn(move || {
-            let (at, float) = self.find(from, y)?;
-            from = at + 1;
-            Some(float)
-        })
     }
 }
 
@@ -168,30 +160,37 @@ impl Floats {
     /// `y` and is `height` tall.
     pub fn between(&self, left: f32, right: f32, y: f32, height: f32) -> (f32, f32) {
         let end = y + height;
-        let edges = |side: usize| {
-            let beside = move |float: &Placed| float.top <= y || float.top < end;
-            let floats = self.sides[side].below(y);
-            floats.take_while(beside).map(|float| float.edge)
+        let furthest = |side: &Side, from: f32| {
+            let beside = |top: &f32| *top <= y || *top < end;
+            let mut furthest = from;
+            side.search(side.tops.partition_point(beside), |floats| {
+                let counts = floats.last_end > y && floats.inward > furthest;
+                if counts && floats.first_end > y {
+                    furthest = floats.inward;
+                }
+                !counts || floats.first_end > y
+            });
+            furthest
         };
         (
-            edges(0).fold(left, f32::max),
-            edges(1).fold(right, f32::min),
+            furthest(&self.sides[0], left),
+            -furthest(&self.sides[1], -right),
         )
     }
 
     /// Where the first float to end below `y` ends.
     pub fn next(&self, y: f32) -> Option<f32> {
-        let mut next: Option<f32> = None;
+        let mut next = f32::INFINITY;
         for side in &self.sides {
-            for float in side.below(y) {
-                // Nor does any after it end sooner.
-                if next.is_some_and(|next| float.top >= next) {
-                    break;
+            side.search(side.tops.len(), |floats| {
+                let counts = floats.last_end > y && floats.first_end < next;
+                if counts && floats.first_end > y {
+                    next = floats.first_end;
                 }
-                next = Some(next.map_or(float.bottom, |next| next.min(float.bottom)));
-            }
+                !counts || floats.first_end > y
+            });
         }
-        next
+        next.is_finite().then_some(next)
     }
 
     /// The lowest edge of the floats `clear` names; minus infinity for none.
@@ -224,8 +223,8 @@ impl Floats {
             }
         };
         self.last_top = y;
-        let (side, x, edge) = match float.side {
-            Float::Right => (1, to - float.width, to - float.width),
+        let (side, x, inward) = match float.side {
+            Float::Right => (1, to - float.width, float.width - to),
             Float::Left | Float::None => (0, from, from + float.width),
         };
         let bottom = y + float.height;
@@ -235,11 +234,11 @@ impl Floats {
             return (x + float.left, y + float.top);
         }
         let placed = Placed {
-            edge,
-            top: y,
-            bottom,
+            inward,
+            first_end: bottom,
+            last_end: bottom,
         };
-        self.sides[side].push(placed, |a, b| if side == 0 { a > b } else { a < b });
+        self.sides[side].push(y, placed);
         (x + float.left, y + float.top)
     }
 }
@@ -298,6 +297,8 @@ mod tests {
                 beside(1).fold(300.0, f32::min),
             );
             assert_eq!(floats.between(0.0, 300.0, y, tall), expected, "{count}");
+            let ends = all.iter().map(|f| f.3).filter(|&end| end > y);
+            assert_eq!(floats.next(y), ends.reduce(f32::min), "{count}");
         }
     }
 

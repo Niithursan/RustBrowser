@@ -330,7 +330,7 @@ pub fn extremes(setup: &Setup<'_>, mut beside: Row) -> (f32, f32) {
 }
 
 /// How wide a chunk is, and what of that goes away when a line ends there.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default)]
 struct Measured {
     width: f32,
     spaces: f32,
@@ -399,39 +399,43 @@ impl<'a> Setup<'a> {
         x: f32,
         edges: &dyn Fn(usize) -> Option<&'e Edges>,
     ) -> Measured {
-        let edge = |inline: usize, side: usize| edges(inline).map_or(0.0, |e| e.outer(side));
-        let mut width = 0.0;
-        // Spaces at the very end, with only the ends of elements after them.
-        let mut spaces = 0.0;
-        let mut hyphen = 0.0;
+        let mut measured = Measured::default();
         for token in self.tokens(tokens) {
-            match token {
-                Token::Open(inline) => width += edge(*inline, LEFT),
-                Token::Close(inline) => width += edge(*inline, RIGHT),
-                Token::Break | Token::Float(_) | Token::Out(_) => {}
-                Token::Text(text) => {
-                    width += text.width;
-                    spaces = if text.spaces == text.letters.len() {
-                        spaces + text.spaces_width
-                    } else {
-                        text.spaces_width
-                    };
-                    hyphen = text.hyphen.map_or(0.0, |h| h.advance);
-                }
-                Token::Tab { run, .. } => {
-                    width += self.tab(*run, x + width);
-                    (spaces, hyphen) = (0.0, 0.0);
-                }
-                Token::InlineBlock { flow, .. } => {
-                    width += (self.inline_blocks)(*flow).map_or(0.0, |block| block.width);
-                    (spaces, hyphen) = (0.0, 0.0);
-                }
-            }
+            self.measure_one(&mut measured, token, x, edges);
         }
-        Measured {
-            width,
-            spaces,
-            hyphen,
+        measured
+    }
+
+    /// Adds the next token to what is `measured` so far.
+    fn measure_one<'e>(
+        &self,
+        measured: &mut Measured,
+        token: &Token,
+        x: f32,
+        edges: &dyn Fn(usize) -> Option<&'e Edges>,
+    ) {
+        let edge = |inline: usize, side: usize| edges(inline).map_or(0.0, |e| e.outer(side));
+        match token {
+            Token::Open(inline) => measured.width += edge(*inline, LEFT),
+            Token::Close(inline) => measured.width += edge(*inline, RIGHT),
+            Token::Break | Token::Float(_) | Token::Out(_) => {}
+            Token::Text(text) => {
+                measured.width += text.width;
+                measured.spaces = if text.spaces == text.letters.len() {
+                    measured.spaces + text.spaces_width
+                } else {
+                    text.spaces_width
+                };
+                measured.hyphen = text.hyphen.map_or(0.0, |h| h.advance);
+            }
+            Token::Tab { run, .. } => {
+                measured.width += self.tab(*run, x + measured.width);
+                (measured.spaces, measured.hyphen) = (0.0, 0.0);
+            }
+            Token::InlineBlock { flow, .. } => {
+                measured.width += (self.inline_blocks)(*flow).map_or(0.0, |block| block.width);
+                (measured.spaces, measured.hyphen) = (0.0, 0.0);
+            }
         }
     }
 }
@@ -572,22 +576,26 @@ impl Maker<'_> {
                 // elements. One that comes before them stays on this line.
                 let mut beside: Vec<(usize, usize)> = Vec::new();
                 let mut taken = 0.0;
+                // What is on the line before each of them.
+                let mut before = Measured::default();
+                let mut looked = chunk.tokens.start;
+                let (mut inside, mut opened, mut broken) = (false, false, false);
                 for (at, flow) in self.floats_from(floats.next, chunk) {
-                    // What is on the line before it.
-                    let before = chunk.tokens.start..at;
-                    let tokens = self.setup.tokens(&before);
-                    let inside = tokens.iter().any(Token::is_content);
+                    for token in self.setup.tokens(&(looked..at)) {
+                        self.setup.measure_one(&mut before, token, x, &edges);
+                        inside |= token.is_content();
+                        opened |= matches!(token, Token::Open(_));
+                        broken |= matches!(token, Token::Break);
+                    }
+                    looked = at;
                     let on = if inside {
-                        let before = self.setup.measure(&before, x, &edges);
                         Some(x + before.width - before.spaces)
                     } else {
                         used
                     };
                     let free = on.map(|on| sides.1 - sides.0 - taken - on);
-                    let broken = tokens.iter().any(|token| matches!(token, Token::Break));
                     if !broken && floats.below.is_empty() && self.fits(flow, *y, free, room) {
-                        let held = inside || tokens.iter().any(|t| matches!(t, Token::Open(_)));
-                        if held && used.is_some() {
+                        if (inside || opened) && used.is_some() {
                             beside.push((at, flow));
                             taken += self.float_width(flow).max(0.0);
                             floats.next = at + 1;

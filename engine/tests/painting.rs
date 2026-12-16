@@ -109,6 +109,10 @@ fn nothing_leaves_the_stacking_context_it_is_in() {
     };
     assert_eq!(overlap(&behind("")), BLUE);
     assert_eq!(overlap(&behind("position: relative; z-index: 0")), RED);
+    // The root element's border is behind everything.
+    let root = "<style>html { border: 20px solid blue }</style>\
+        <div class='r a' style='z-index: -1'></div>";
+    assert_eq!(colours(root, [(5, 5), (50, 5)]), [RED, BLUE]);
 }
 
 #[test]
