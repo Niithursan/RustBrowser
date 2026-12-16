@@ -193,11 +193,7 @@ impl OwnTab {
             Ok(mut process) => {
                 process.load(content, scroll);
                 process.set_focused(self.area.is_focused());
-                if let Some((width, height, scale)) = self.sent.get()
-                    && process.resize(width, height, scale as f32).is_err()
-                {
-                    self.sent.set(None);
-                }
+                let _ = self.send_size(&mut process);
                 *self.process.borrow_mut() = Some(process);
             }
             Err(error) => {
@@ -232,9 +228,27 @@ impl OwnTab {
             let (content, scroll) = self.current_page()?;
             self.begin_loading();
             process.load(content, scroll);
+            // Opened while hidden, it draws once, which ends its load.
+            if self.gave_up.replace(false) {
+                self.send_size(process)?;
+            }
             return Ok(());
         }
         self.start_process()
+    }
+
+    /// Sends the last size, if there was one, for a new picture. If that fails,
+    /// the next `set_area` asks again.
+    fn send_size(&self, process: &mut PageProcess) -> Result<(), String> {
+        let Some((width, height, scale)) = self.sent.get() else {
+            return Ok(());
+        };
+        process
+            .resize(width, height, scale as f32)
+            .map_err(|error| {
+                self.sent.set(None);
+                format!("The page could not be drawn ({error}).")
+            })
     }
 
     /// Opens the test page `name`, which a link led to and the browser allowed.
@@ -506,13 +520,9 @@ impl ContentEngine for OwnTab {
         if !visible {
             self.give_up_picture();
         } else if self.gave_up.replace(false)
-            && let Some((width, height, scale)) = self.sent.get()
             && let Some(process) = self.process.borrow_mut().as_mut()
-            && let Err(error) = process.resize(width, height, scale as f32)
         {
-            // The next `set_area` asks again.
-            self.sent.set(None);
-            return Err(error.into());
+            self.send_size(process)?;
         }
         Ok(())
     }
@@ -534,10 +544,13 @@ impl ContentEngine for OwnTab {
         self.area
             .place(pixels(area.x), pixels(area.y), width as i32, height as i32)?;
         if self.sent.get() != Some((width, height, scale)) {
-            if let Some(process) = self.process.borrow_mut().as_mut() {
-                process.resize(width, height, scale as f32)?;
-            }
             self.sent.set(Some((width, height, scale)));
+            // With its picture given up, it gets the size when it is shown.
+            if !self.gave_up.get()
+                && let Some(process) = self.process.borrow_mut().as_mut()
+            {
+                self.send_size(process)?;
+            }
         }
         Ok(())
     }
@@ -744,8 +757,23 @@ mod tests {
         wait_until("page opened while hidden", &|| !tab.loading());
         assert_eq!(size(), None);
         assert_eq!(tab.area().shown_size(), (0, 0));
+        // So does one gone to after its picture was given up.
+        tab.navigate(NavigationCommand::Forward).unwrap();
+        wait_until("next page opened while hidden", &|| !tab.loading());
+        tab.navigate(NavigationCommand::Back).unwrap();
+        wait_until("page gone back to while hidden", &|| !tab.loading());
+        assert_eq!(size(), None);
+        // A new size waits until the tab is shown.
+        tab.set_area(area(500.0, 400.0)).unwrap();
+        let soon = Instant::now() + Duration::from_millis(500);
+        wait_until("half a second", &|| {
+            assert_eq!(size(), None);
+            Instant::now() >= soon
+        });
         tab.set_visible(true).unwrap();
-        wait_until("its picture", &|| size() == Some((600, 450)));
+        wait_until("its picture", &|| size() == Some((750, 600)));
+        tab.set_area(area(400.0, 300.0)).unwrap();
+        wait_until("its smaller picture", &|| size() == Some((600, 450)));
         // Until a picture for a new size arrives, the old one stays as it is in
         // the top-left corner, with the page's background around it.
         let background = tab.with_picture(|p| p.unwrap().background);

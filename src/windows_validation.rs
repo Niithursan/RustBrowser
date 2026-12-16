@@ -8295,6 +8295,12 @@ fn own_engine_life_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), Stri
             let s = p.s()?;
             let (id, own) = the_own_tab(s)?;
             if loaded(&s.windows[0]) && gave_up(own) {
+                // Two minutes later, past the time a hidden website sleeps after.
+                if let Some(earlier) = s.started.checked_sub(Duration::from_secs(120)) {
+                    s.started = earlier;
+                }
+                s.background_window();
+                let (_, own) = the_own_tab(s)?;
                 let awake = s.tabs.items.iter().find(|t| t.id == id);
                 let awake = awake.map(|t| t.content.lifecycle.phase);
                 if own.area().is_visible()
@@ -8422,11 +8428,48 @@ fn own_engine_life_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), Stri
                     p.command(el, 0, Command::SelectTab(web))?;
                     p.next();
                 } else {
-                    p.log
-                        .push("own engine: zoom, hiding, dropdown and full screen".into());
-                    p.done = true;
-                    el.exit();
+                    // Another own-engine tab, then the website again.
+                    s.open_test_page("start").map_err(|e| e.to_string())?;
+                    s.activate().map_err(|e| e.to_string())?;
+                    p.next();
                 }
+            }
+        }
+        12 => {
+            let web = marks[0] as TabId;
+            let s = p.s()?;
+            if start_page_shown(s).is_some() {
+                p.command(el, 0, Command::SelectTab(web))?;
+                p.next();
+            }
+        }
+        // Switched on before its picture came, a tab leaves the website in front
+        // of the next one too.
+        13 => {
+            let web = marks[0] as TabId;
+            let s = p.s()?;
+            let owns = s.tabs.items.iter();
+            let owns: Vec<(TabId, bool)> = owns
+                .filter_map(|t| Some((t.id, gave_up(t.content.engine.own()?))))
+                .collect();
+            if s.windows[0].outgoing.is_none() && owns.iter().all(|(_, gave_up)| *gave_up) {
+                for (id, _) in owns {
+                    p.command(el, 0, Command::SelectTab(id))?;
+                    let kept = p.s()?.windows[0].outgoing.map(|(_, id)| id);
+                    if kept != Some(web) {
+                        return Err(format!("Tab {id} is covered by {kept:?}, not {web}"));
+                    }
+                }
+                p.next();
+            }
+        }
+        14 => {
+            let s = p.s()?;
+            if start_page_shown(s).is_some() && s.windows[0].outgoing.is_none() {
+                p.log
+                    .push("own engine: zoom, hiding, dropdown and full screen".into());
+                p.done = true;
+                el.exit();
             }
         }
         9 => {
