@@ -8221,6 +8221,152 @@ fn native_own_engine_shows_the_pictures_page() {
     let _ = std::fs::remove_dir_all(root);
 }
 
+/// Whether the notice bar shows exactly `text`; asks the toolbar again until it
+/// does. `p.marks` starts empty for each text.
+fn notice_bar_shows(p: &mut Probe, text: &str) -> Result<bool, String> {
+    let answer = toolbar_answer(p);
+    if !p.marks.is_empty() && answer.as_deref() == Some(text) {
+        p.marks.clear();
+        return Ok(true);
+    }
+    if p.marks.is_empty() || answer.is_some() {
+        ask_toolbar(p, "document.getElementById('notice').textContent")?;
+        p.marks = vec![1];
+    }
+    Ok(false)
+}
+
+/// Seam 3 of partial results: a picture cut short at the drawing limit and a page
+/// past the node limit show what they have with a warning, which stays with its
+/// tab until it moves to another page.
+fn own_engine_limits_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
+    const CUT_SHORT: &str =
+        "This test page takes more than 1 million drawing steps; the rest is not drawn.";
+    const TOO_LARGE: &str =
+        "This test page is too large for the own engine; it shows what it read.";
+    const BLUE: [u8; 3] = [0, 0, 255];
+    /// Opens `html` in the selected own-engine tab, with a blue background.
+    fn open(s: &Session, rest: &str) -> Result<(), String> {
+        let tab = s.tabs.active().ok_or("No tab")?;
+        let own = tab.content.engine.own().ok_or("No own engine")?;
+        let page = "<!DOCTYPE html><title>Limits</title><body style='background: blue'>";
+        own.load_for_tests((page.to_owned() + rest).as_bytes());
+        Ok(())
+    }
+    fn shown(s: &Session) -> Option<[u8; 3]> {
+        let own = s.tabs.active()?.content.engine.own()?;
+        (!own.loading()).then(|| own.area().shown_pixel(4, 4))?
+    }
+    match p.phase {
+        0 => {
+            p.command(el, 0, Command::SetOwnEngine(true))?;
+            p.command(el, 0, Command::OpenTestPages)?;
+            p.next();
+        }
+        1 => {
+            if start_page_shown(p.s()?).is_some() {
+                let dashed = "<div style='position: absolute; top: 2000px; width: 9998px; \
+                              height: 9998px; border: 1px dashed'></div>";
+                open(p.s()?, &dashed.repeat(130))?;
+                p.marks.clear();
+                p.next();
+            }
+        }
+        2 => {
+            if shown(p.s()?) == Some(BLUE) && notice_bar_shows(p, CUT_SHORT)? {
+                // What the browser says itself goes first.
+                p.command(el, 0, Command::ZoomIn)?;
+                p.next();
+            }
+        }
+        3 => {
+            if notice_bar_shows(p, crate::own_tab::NO_ZOOM)? {
+                p.command(el, 0, Command::DismissNotice)?;
+                p.next();
+            }
+        }
+        4 => {
+            if notice_bar_shows(p, CUT_SHORT)? {
+                p.command(el, 0, Command::NewTab)?;
+                p.next();
+            }
+        }
+        // Another tab has nothing to warn of.
+        5 => {
+            if notice_bar_shows(p, "")? {
+                p.command(el, 0, Command::CycleTab(true))?;
+                p.next();
+            }
+        }
+        6 => {
+            if notice_bar_shows(p, CUT_SHORT)? {
+                // Each is an empty comment.
+                open(p.s()?, &"<!>".repeat(2_000_001))?;
+                p.next();
+            }
+        }
+        7 => {
+            if shown(p.s()?) == Some(BLUE) && notice_bar_shows(p, TOO_LARGE)? {
+                // Put away by hand, it does not come back for this page.
+                p.command(el, 0, Command::DismissNotice)?;
+                p.next();
+            }
+        }
+        8 => {
+            if notice_bar_shows(p, "")? {
+                let s = p.s()?;
+                let tab = s.tabs.active().ok_or("No tab")?;
+                let own = tab.content.engine.own().ok_or("No own engine")?;
+                if own.stopped().is_some() || own.hung() {
+                    return Err(format!("Stopped or hung: {:?}", own.status()));
+                }
+                let dashed = "<div style='position: absolute; top: 2000px; width: 9998px; \
+                              height: 9998px; border: 1px dashed'></div>";
+                open(s, &dashed.repeat(130))?;
+                p.next();
+            }
+        }
+        9 => {
+            if notice_bar_shows(p, CUT_SHORT)? {
+                p.command(el, 0, Command::Reload)?;
+                p.next();
+            }
+        }
+        // The Start page again, all of it.
+        10 => {
+            let whole = start_page_shown(p.s()?).is_some() && notice_bar_shows(p, "")?;
+            if whole {
+                p.log
+                    .push("own engine: partial results and their warnings".into());
+                p.done = true;
+                el.exit();
+            }
+        }
+        _ => {}
+    }
+    let phase = p.phase;
+    if phase > 0 && p.at.elapsed() > Duration::from_secs(60) {
+        let answer = toolbar_answer(p);
+        let s = p.s()?;
+        let own = s.tabs.active().and_then(|t| t.content.engine.own());
+        let state = own.map(|own| (own.loading(), own.hung(), own.stopped()));
+        return Err(format!(
+            "Phase {phase} did not finish: {state:?}, the notice bar shows {answer:?}"
+        ));
+    }
+    Ok(())
+}
+
+/// Seam 3 of partial results. Needs the page program built
+/// (`cargo build -p rust-browser-page`); CI machines run it with
+/// `PAGE_LOCKDOWN=appcontainer`.
+#[test]
+#[ignore = "Requires Windows/WebView2 and the page program"]
+fn native_own_engine_warns_of_partial_results() {
+    let (root, _) = run("own-engine-limits", own_engine_limits_steps, |_, _| {});
+    let _ = std::fs::remove_dir_all(root);
+}
+
 /// The child window of the browser window that has the point (`x`, `y`) of the
 /// page area on screen, the toolbar's clip included: what a click there reaches.
 fn window_at(own: &crate::own_tab::OwnTab, x: i32, y: i32) -> windows::Win32::Foundation::HWND {

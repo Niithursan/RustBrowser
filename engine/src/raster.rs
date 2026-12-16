@@ -20,8 +20,6 @@ use skrifa::{
     outline::{DrawSettings, OutlinePen},
 };
 
-/// At most this many steps are drawn into one picture; the rest is cut off.
-pub const MAX_STEPS: usize = 1_000_000;
 /// A letter larger than this many pixels on a side is nonsense for its size.
 const MAX_GLYPH_SIDE: f32 = 2048.0;
 /// Letters of a larger size are filled only where they show, and not kept.
@@ -58,18 +56,17 @@ pub fn draw(
         saved: 0,
         fade: 1.0,
     };
-    let mut drawn = Drawn::Complete;
-    for (count, step) in list.steps.iter().enumerate() {
-        if count >= MAX_STEPS {
-            drawn = Drawn::CutShort;
-            break;
-        }
+    for step in &list.steps {
         canvas.step(step, &mut supplies);
     }
     while !canvas.groups.is_empty() {
         canvas.end_fade();
     }
-    drawn
+    if list.cut_short {
+        Drawn::CutShort
+    } else {
+        Drawn::Complete
+    }
 }
 
 /// Whole pixels of the picture, from the first edges up to the last.

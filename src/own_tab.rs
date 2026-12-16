@@ -47,6 +47,12 @@ pub const ONLY_TEST_PAGES: &str = "The own engine opens only test pages for now"
 /// What zoom commands say in an own-engine tab.
 pub const NO_ZOOM: &str = "Zoom is not available for own engine test pages yet";
 
+/// The warning of a page past the engine's limits, which shows what it read.
+const TOO_LARGE: &str = "This test page is too large for the own engine; it shows what it read.";
+/// The warning of a picture cut short at the drawing limit.
+const CUT_SHORT: &str =
+    "This test page takes more than 1 million drawing steps; the rest is not drawn.";
+
 /// The stopped page's heading and its hint, the same for every cause.
 const STOPPED_HEADING: &str = "This test page stopped";
 const STOPPED_HINT: &str = "Reload starts it again in a new page process.";
@@ -124,6 +130,12 @@ pub struct OwnTab {
     titled: Cell<bool>,
     /// Why the stopped page is shown, if it is.
     stopped: Cell<Option<Cause>>,
+    /// The page was too large to read whole.
+    too_large: Cell<bool>,
+    /// Its latest picture was cut short.
+    cut_short: Cell<bool>,
+    /// The page's warning was put away by hand.
+    dismissed: Cell<bool>,
     /// Changes not from a page process (a start that failed), handed out by
     /// the next [`OwnTab::pump`].
     pending: RefCell<Vec<Change>>,
@@ -163,6 +175,9 @@ impl OwnTab {
             loading: Cell::new(false),
             titled: Cell::new(false),
             stopped: Cell::new(None),
+            too_large: Cell::new(false),
+            cut_short: Cell::new(false),
+            dismissed: Cell::new(false),
             pending: RefCell::new(Vec::new()),
             area,
             scale: Cell::new(1.0),
@@ -216,6 +231,26 @@ impl OwnTab {
     fn begin_loading(&self) {
         self.loading.set(true);
         self.titled.set(false);
+        self.too_large.set(false);
+        self.cut_short.set(false);
+        self.dismissed.set(false);
+    }
+
+    /// What to warn of as long as the tab shows this page: that some of it is
+    /// missing.
+    pub fn warning(&self) -> Option<&'static str> {
+        if self.dismissed.get() || self.stopped.get().is_some() {
+            None
+        } else if self.too_large.get() {
+            Some(TOO_LARGE)
+        } else {
+            self.cut_short.get().then_some(CUT_SHORT)
+        }
+    }
+
+    /// The person put the warning away; it stays away until the next page.
+    pub fn dismiss_warning(&self) {
+        self.dismissed.set(true);
     }
 
     /// Opens the list's current page where it was scrolled to: in the page
@@ -300,6 +335,7 @@ impl OwnTab {
             match change {
                 Change::Scrolled(y) => self.history.borrow_mut().scrolled(*y),
                 Change::Title(_) => self.titled.set(true),
+                Change::Notice(_) => self.too_large.set(true),
                 Change::Stopped(stop) => {
                     self.loading.set(false);
                     if let Some(cause) = Cause::of(stop) {
@@ -318,6 +354,7 @@ impl OwnTab {
             && let Some(picture) = self.process.borrow().as_ref().and_then(|p| p.picture())
         {
             self.area.show(picture);
+            self.cut_short.set(!picture.complete);
             self.loading.set(false);
         }
         if was_loading && !self.loading.get() {
