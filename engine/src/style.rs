@@ -14,16 +14,18 @@ pub use values::{Color, Display};
 
 use crate::css::color as css_color;
 use crate::css::selector::PseudoElement;
-use crate::dom::{Document, Namespace, NodeData, NodeId, QuirksMode};
+use crate::dom::{Document, Element, Namespace, NodeData, NodeId, QuirksMode};
 use crate::font::{self, Face, Family, Fonts};
+use crate::image::{ImageId, Images};
 use matching::{Context, Positions};
-use sheets::{Block, RuleSet};
+use sheets::{Block, Declarations, RuleSet};
 use std::collections::{BTreeSet, HashMap};
 use std::hash::{Hash, Hasher};
 use std::sync::{Arc, OnceLock};
 pub use values::{
     AlignKeyword, BorderStyle, BoxSizing, BulletShape, Clear, ContentPart, CounterList,
-    DecorationLines, Float, ListStyle, Position, Quotes, TextAlign, TextTransform, WhiteSpace,
+    DecorationLines, Float, ListStyle, Position, Quotes, Repeat, TextAlign, TextTransform,
+    WhiteSpace,
 };
 use values::{
     Content, Declared, FontSize, FontWeight, Length, LengthOrAuto, LineHeightValue, Property,
@@ -92,6 +94,27 @@ pub struct Border {
     pub color: Color,
 }
 
+/// A box's background picture as computed.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BackgroundImage {
+    pub image: Option<ImageId>,
+    pub repeat: Repeat,
+    /// How far from the left and from the top; a percentage is of the room that
+    /// the picture leaves. Never `Auto`.
+    pub position: [Size; 2],
+    /// It stays where it is in the page area when the page scrolls.
+    pub fixed: bool,
+}
+
+impl BackgroundImage {
+    pub const NONE: BackgroundImage = BackgroundImage {
+        image: None,
+        repeat: Repeat::BOTH,
+        position: [Size::Percent(0.0); 2],
+        fixed: false,
+    };
+}
+
 /// `line-height` as computed.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum LineHeight {
@@ -153,6 +176,7 @@ pub struct ComputedStyle {
     pub max_height: Size,
     pub box_sizing: BoxSizing,
     pub background: Color,
+    pub background_image: BackgroundImage,
     pub position: Position,
     /// How far a positioned box is from each side of its containing block.
     pub offset: [Size; 4],
@@ -195,7 +219,7 @@ impl Hash for ComputedStyle {
 }
 
 /// How many numbers [`ComputedStyle::key`] gives.
-const KEY_LENGTH: usize = 85;
+const KEY_LENGTH: usize = 91;
 
 /// A length's bits, with a negative zero made positive.
 fn bits(value: f32) -> u32 {
@@ -245,6 +269,7 @@ impl ComputedStyle {
             max_height: Size::Auto,
             box_sizing: BoxSizing::ContentBox,
             background: Color::TRANSPARENT,
+            background_image: BackgroundImage::NONE,
             position: Position::Static,
             offset: [Size::Auto; 4],
             z_index: None,
@@ -352,6 +377,16 @@ impl ComputedStyle {
         }
         put(self.box_sizing as u32);
         put(packed(self.background));
+        let picture = &self.background_image;
+        put(u32::from(picture.image.is_some())
+            | u32::from(picture.repeat.across) << 1
+            | u32::from(picture.repeat.down) << 2
+            | u32::from(picture.fixed) << 3);
+        put(picture.image.map_or(0, ImageId::number));
+        for [kind, value] in picture.position.map(Size::bits) {
+            put(kind);
+            put(value);
+        }
         put(self.position as u32);
         put(u32::from(self.z_index.is_some()));
         put(self.z_index.unwrap_or(0).cast_unsigned());
@@ -433,6 +468,16 @@ impl ComputedStyle {
     }
 }
 
+/// The side of the icon for a picture that is not there, and the colour of the
+/// frame around it.
+const ICON: f32 = 16.0;
+const FRAME: Color = Color {
+    r: 192,
+    g: 192,
+    b: 192,
+    a: 255,
+};
+
 /// Index into [`Styles::shared`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct StyleId(u32);
@@ -443,7 +488,8 @@ pub struct Styles {
     interned: HashMap<ComputedStyle, StyleId>,
     /// By node slot; `None` for a node without a style (the document, a stale slot).
     by_node: Vec<Option<StyleId>>,
-    /// The `::before`, `::after` and markers of elements that have them.
+    /// The `::before`, `::after` and markers of elements that have them, and what
+    /// stands for pictures that are not there.
     pseudo: HashMap<(NodeId, PseudoElement), StyleId>,
 }
 
@@ -472,6 +518,79 @@ impl Styles {
         {
             let marker = PseudoElement::marker_of(item);
             self.pseudo.insert((node, marker), at);
+        }
+    }
+
+    /// Keeps the styles of what stands for the picture of the `<img>` at `node`,
+    /// whose own is `style`: an icon and the words it has. Without an `alt`, one
+    /// with both its sizes set is a frame of that size around them. Any other is
+    /// as large as they need when it stands in text, whatever it asks for, and
+    /// else cuts them to its size. The standard leaves most of this open; it is
+    /// what Chromium does. `named` is whether it has an address.
+    fn break_picture(
+        &mut self,
+        node: NodeId,
+        style: &mut ComputedStyle,
+        element: &Element,
+        named: bool,
+    ) {
+        let text = picture_text(element);
+        let has_words = text.is_some_and(|text| !text.is_empty());
+        let described = element.attribute("alt").is_some_and(|alt| !alt.is_empty());
+        let (width, height) = (style.width != Size::Auto, style.height != Size::Auto);
+        let framed = width && height && !described;
+        let inner = ComputedStyle {
+            display: Display::Block,
+            ..ComputedStyle::inherited_from(style)
+        };
+        let in_text = style.display == Display::Inline;
+        style.display = match style.display {
+            Display::Inline => Display::InlineBlock,
+            // It holds the floating icon.
+            Display::Block | Display::ListItem => Display::FlowRoot,
+            display => display,
+        };
+        let mut add = |pseudo: PseudoElement, style: ComputedStyle| {
+            if let Some(at) = self.intern(style) {
+                self.pseudo.insert((node, pseudo), at);
+            }
+        };
+        if framed {
+            let small = |size: Size| matches!(size, Size::Px(px) if px <= ICON);
+            if small(style.width) || small(style.height) {
+                return;
+            }
+            let line = Border {
+                width: 1.0,
+                style: BorderStyle::Solid,
+                color: FRAME,
+            };
+            let frame = ComputedStyle {
+                width: Size::Percent(100.0),
+                height: Size::Percent(100.0),
+                box_sizing: BoxSizing::BorderBox,
+                border: [line; 4],
+                padding: [Size::Px(1.0); 4],
+                clips: true,
+                ..inner.clone()
+            };
+            add(PseudoElement::PictureFrame, frame);
+        } else if in_text {
+            (style.width, style.height) = (Size::Auto, Size::Auto);
+        } else {
+            style.clips |= width || height;
+        }
+        if has_words || (named && (framed || text != Some(""))) {
+            let icon = ComputedStyle {
+                float: Float::Left,
+                width: Size::Px(ICON),
+                height: Size::Px(ICON),
+                ..inner.clone()
+            };
+            add(PseudoElement::PictureIcon, icon);
+        }
+        if has_words {
+            add(PseudoElement::PictureText, inner);
         }
     }
 
@@ -537,11 +656,14 @@ enum Tier {
 /// The `style` attribute wins over every selector.
 const STYLE_ATTRIBUTE: u32 = u32::MAX;
 
-/// Computes every node's style from its parent's, in document order.
+/// Computes every node's style from its parent's, in document order, and loads
+/// the pictures that show. `address` is the page's.
 pub fn compute(
     document: &Document,
     page_rules: &RuleSet,
+    address: &str,
     fonts: &Fonts,
+    images: &mut Images,
     ignored: &mut Ignored,
 ) -> Styles {
     let mut styles = Styles {
@@ -579,13 +701,21 @@ pub fn compute(
                     .parent
                     .and_then(|p| document.nodes.get(p))
                     .is_some_and(|p| matches!(p.data, NodeData::Document { .. }));
-                let cascade = Cascade::new(&context, &ancestors, page_rules, id, ignored);
+                let picture = element.is(Namespace::Html, "img");
+                let mut cascade = Cascade::new(&context, &ancestors, page_rules, id);
+                if picture {
+                    cascade.hints = size_hints(element);
+                }
+                if let Some(text) = element.attribute("style") {
+                    cascade.attribute =
+                        sheets::read_style_attribute(text, address, images, ignored);
+                }
                 let rem = if parent_is_document {
                     ComputedStyle::INITIAL_FONT_SIZE
                 } else {
                     root_font_size
                 };
-                let style = cascade.computed(None, &parent, rem, fonts);
+                let mut style = cascade.computed(None, &parent, rem, fonts);
                 if parent_is_document {
                     root_font_size = style.font_size;
                 }
@@ -600,6 +730,18 @@ pub fn compute(
                     }
                 }
                 styles.add_marker(id, None, &style);
+                if picture && style.display != Display::None {
+                    let source = element
+                        .attribute("src")
+                        .filter(|src| !src.trim().is_empty());
+                    let shows = source
+                        .is_some_and(|src| images.load_element(id, sheets::resolve(address, src)));
+                    if !shows {
+                        styles.break_picture(id, &mut style, element, source.is_some());
+                    } else if style.display == Display::Inline {
+                        style.display = Display::InlineBlock;
+                    }
+                }
                 style
             }
             // SVG and MathML are read but not drawn yet.
@@ -620,7 +762,49 @@ pub fn compute(
             ancestors.enter(depth, element);
         }
     }
+    for style in &styles.shared {
+        if let Some(image) = style.background_image.image {
+            images.load(image);
+        }
+    }
     styles
+}
+
+/// What an `<img>` says in words: its `alt`, or else its `title`.
+pub fn picture_text(element: &Element) -> Option<&str> {
+    let text = element.attribute("alt");
+    text.or_else(|| element.attribute("title"))
+}
+
+/// The sizes the `width` and `height` attributes of an `<img>` ask for.
+fn size_hints(element: &Element) -> Declarations {
+    let sides = [("width", Property::Width), ("height", Property::Height)];
+    let read = |(name, property): (&str, Property)| {
+        let length = dimension(element.attribute(name)?)?;
+        Some((property, Declared::Size(SizeValue::Length(length))))
+    };
+    sides.into_iter().filter_map(read).collect()
+}
+
+/// A number of pixels, or a percentage, by the HTML standard's rules for such
+/// attributes: whatever comes after it does not count.
+fn dimension(text: &str) -> Option<Length> {
+    let text = text.trim_start_matches(|c: char| c.is_ascii_whitespace());
+    let digits = |text: &str| text.bytes().take_while(u8::is_ascii_digit).count();
+    let whole = digits(text);
+    if whole == 0 {
+        return None;
+    }
+    let fraction = text[whole..]
+        .strip_prefix('.')
+        .map_or(0, |rest| 1 + digits(rest));
+    let (number, rest) = text.split_at(whole + fraction);
+    let number = values::finite(number.parse::<f64>().ok()?)?;
+    Some(if rest.starts_with('%') {
+        Length::Percent(number)
+    } else {
+        Length::Px(number)
+    })
 }
 
 /// The IDs, classes and types of the elements around the one being styled,
@@ -650,7 +834,7 @@ impl Ancestors {
         }
     }
 
-    fn enter(&mut self, depth: usize, element: &crate::dom::Element) {
+    fn enter(&mut self, depth: usize, element: &Element) {
         let mut hints = vec![sheets::hint(sheets::HINT_TYPE, &element.name)];
         if let Some(id) = element.attribute("id") {
             hints.push(sheets::hint(sheets::HINT_ID, id));
@@ -680,6 +864,8 @@ impl Ancestors {
 /// highest.
 struct Cascade<'a> {
     found: Vec<Found<'a>>,
+    /// What other attributes ask for, which every rule of the page wins over.
+    hints: Declarations,
     /// The `style` attribute's declarations, read.
     attribute: Block,
 }
@@ -699,7 +885,6 @@ impl<'a> Cascade<'a> {
         ancestors: &Ancestors,
         page_rules: &'a RuleSet,
         id: NodeId,
-        ignored: &mut Ignored,
     ) -> Cascade<'a> {
         let mut found = Vec::new();
         for (rules, normal, important) in [
@@ -731,37 +916,33 @@ impl<'a> Cascade<'a> {
             }
         }
         found.sort_by_key(|f| (f.tier, f.specificity, f.order));
-        let attribute = context
-            .document
-            .element(id)
-            .and_then(|e| e.attribute("style"))
-            .map(|text| sheets::read_style_attribute(text, ignored))
-            .unwrap_or_default();
-        Cascade { found, attribute }
+        Cascade {
+            found,
+            hints: Vec::new(),
+            attribute: Block::default(),
+        }
     }
 
     /// The winning declaration of each property for `pseudo` (or the element
     /// itself): every declaration in order of priority, the last one kept.
     fn winners(&self, pseudo: Option<PseudoElement>) -> [Option<&Declared>; Property::COUNT] {
         let mut winners = [None; Property::COUNT];
-        let attribute: &[(Tier, &[(Property, Declared)])] = if pseudo.is_none() {
-            &[
-                (Tier::PageNormal, self.attribute.normal.as_slice()),
-                (Tier::PageImportant, self.attribute.important.as_slice()),
-            ]
-        } else {
-            &[]
-        };
+        let own = [
+            // Before every rule of its tier, and the attribute after them.
+            ((Tier::PageNormal, 0), &self.hints),
+            ((Tier::PageNormal, STYLE_ATTRIBUTE), &self.attribute.normal),
+            (
+                (Tier::PageImportant, STYLE_ATTRIBUTE),
+                &self.attribute.important,
+            ),
+        ];
         let rules = self
             .found
             .iter()
             .filter(|found| found.pseudo == pseudo)
             .map(|found| ((found.tier, found.specificity), found.declarations));
-        // The attribute comes after every rule of its tier.
-        let mut attribute = attribute
-            .iter()
-            .map(|&(tier, declarations)| ((tier, STYLE_ATTRIBUTE), declarations))
-            .peekable();
+        let own = own.into_iter().filter(|_| pseudo.is_none());
+        let mut own = own.peekable();
         fn apply<'d>(
             winners: &mut [Option<&'d Declared>; Property::COUNT],
             declarations: &'d [(Property, Declared)],
@@ -771,16 +952,12 @@ impl<'a> Cascade<'a> {
             }
         }
         for (at, declarations) in rules {
-            while let Some(&(attribute_at, list)) = attribute.peek() {
-                if attribute_at > at {
-                    break;
-                }
+            while let Some((_, list)) = own.next_if(|(own, _)| *own <= at) {
                 apply(&mut winners, list);
-                attribute.next();
             }
             apply(&mut winners, declarations);
         }
-        for (_, list) in attribute {
+        for (_, list) in own {
             apply(&mut winners, list);
         }
         winners
@@ -1020,6 +1197,29 @@ fn compute_style(
         Source::Parent => parent.background,
         _ => Color::TRANSPARENT,
     };
+    let around = &parent.background_image;
+    style.background_image = BackgroundImage {
+        image: match get(Property::BackgroundImage) {
+            Source::Own(Declared::BackgroundImage(image)) => *image,
+            Source::Parent => around.image,
+            _ => BackgroundImage::NONE.image,
+        },
+        repeat: match get(Property::BackgroundRepeat) {
+            Source::Own(Declared::Repeat(repeat)) => *repeat,
+            Source::Parent => around.repeat,
+            _ => BackgroundImage::NONE.repeat,
+        },
+        position: match get(Property::BackgroundPosition) {
+            Source::Own(Declared::BackgroundPosition(position)) => position.map(length),
+            Source::Parent => around.position,
+            _ => BackgroundImage::NONE.position,
+        },
+        fixed: match get(Property::BackgroundAttachment) {
+            Source::Own(Declared::BackgroundFixed(fixed)) => *fixed,
+            Source::Parent => around.fixed,
+            _ => BackgroundImage::NONE.fixed,
+        },
+    };
     style.position = match get(Property::Position) {
         Source::Own(Declared::Position(position)) => *position,
         Source::Parent => parent.position,
@@ -1149,8 +1349,18 @@ mod tests {
     fn styled(page: &str) -> (Document, Styles, Ignored) {
         let document = html::read(page.as_bytes()).document;
         let mut ignored = Ignored::default();
-        let rules = sheets::page_rules(&document, "rust-browser:test/t", &[], &mut ignored);
-        let styles = compute(&document, &rules, &Fonts::default(), &mut ignored);
+        let mut images = Images::default();
+        let address = "rust-browser:test/t";
+        let rules = sheets::page_rules(&document, address, &[], &mut images, &mut ignored);
+        let fonts = Fonts::default();
+        let styles = compute(
+            &document,
+            &rules,
+            address,
+            &fonts,
+            &mut images,
+            &mut ignored,
+        );
         (document, styles, ignored)
     }
 

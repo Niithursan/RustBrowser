@@ -41,14 +41,18 @@ pub const FONT_FILES: [&str; 12] = [
 ];
 pub const HEADER: usize = 20;
 
-/// The most content (page, style sheets and addresses together) one page can have.
+/// The most content (page, style sheets, pictures and addresses together) one
+/// page can have.
 pub const MAX_CONTENT: usize = 32 << 20;
-/// The longest address of a page, a style sheet or a followed link, in bytes.
+/// The longest address of a page, a style sheet, a picture or a followed link,
+/// in bytes.
 /// The page process shortens a link's longer address, which the browser then
 /// refuses as it would the whole one.
 pub const MAX_ADDRESS: usize = 8192;
 /// The most style sheets a page is given. The engine reads no more than this.
 pub const MAX_STYLE_SHEETS: usize = 256;
+/// The most pictures a page is given.
+pub const MAX_IMAGES: usize = 256;
 /// The longest title a page process sends, in bytes. It shortens longer ones.
 pub const MAX_TITLE: usize = 2048;
 /// The longest text one "text typed" message carries, in bytes. The browser
@@ -179,19 +183,21 @@ impl From<Refused> for ReadError {
     }
 }
 
-/// A style sheet a page links to or imports, by its address.
+/// A style sheet or a picture a page uses, by its address. Pictures are sent as
+/// the files they are: only the page process decodes them.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct StyleSheet {
+pub struct PageFile {
     pub address: String,
     pub bytes: Vec<u8>,
 }
 
-/// A page to show: its address, its bytes and its style sheets.
+/// A page to show: its address, its bytes, its style sheets and its pictures.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Content {
     pub address: String,
     pub html: Vec<u8>,
-    pub style_sheets: Vec<StyleSheet>,
+    pub style_sheets: Vec<PageFile>,
+    pub images: Vec<PageFile>,
 }
 
 /// A new size for the page area, with the memory its pictures go into.
@@ -417,10 +423,12 @@ impl Writer {
                 out.extend(scroll.to_le_bytes());
                 put_text(&mut out, &content.address);
                 put_bytes(&mut out, &content.html);
-                out.extend((content.style_sheets.len() as u32).to_le_bytes());
-                for sheet in &content.style_sheets {
-                    put_text(&mut out, &sheet.address);
-                    put_bytes(&mut out, &sheet.bytes);
+                for files in [&content.style_sheets, &content.images] {
+                    out.extend((files.len() as u32).to_le_bytes());
+                    for file in files {
+                        put_text(&mut out, &file.address);
+                        put_bytes(&mut out, &file.bytes);
+                    }
                 }
                 Kind::Content
             }
@@ -728,6 +736,22 @@ impl<'a> Fields<'a> {
             .map_err(|_| Refused::BadText)
     }
 
+    /// At most `limit` files with their addresses.
+    fn files(&mut self, limit: usize) -> Result<Vec<PageFile>, Refused> {
+        let count = self.word()? as usize;
+        if count > limit {
+            return Err(Refused::BadValue);
+        }
+        let mut files = Vec::with_capacity(count);
+        for _ in 0..count {
+            files.push(PageFile {
+                address: self.text(MAX_ADDRESS)?,
+                bytes: self.bytes()?.to_vec(),
+            });
+        }
+        Ok(files)
+    }
+
     fn end(self) -> Result<(), Refused> {
         if self.rest.is_empty() {
             Ok(())
@@ -755,17 +779,8 @@ fn read_to_page(kind: Kind, contents: &[u8]) -> Result<ToPage, Refused> {
             let scroll = fields.scroll()?;
             let address = fields.text(MAX_ADDRESS)?;
             let html = fields.bytes()?.to_vec();
-            let count = fields.word()? as usize;
-            if count > MAX_STYLE_SHEETS {
-                return Err(Refused::BadValue);
-            }
-            let mut style_sheets = Vec::with_capacity(count);
-            for _ in 0..count {
-                style_sheets.push(StyleSheet {
-                    address: fields.text(MAX_ADDRESS)?,
-                    bytes: fields.bytes()?.to_vec(),
-                });
-            }
+            let style_sheets = fields.files(MAX_STYLE_SHEETS)?;
+            let images = fields.files(MAX_IMAGES)?;
             ToPage::Content {
                 number,
                 scroll,
@@ -773,6 +788,7 @@ fn read_to_page(kind: Kind, contents: &[u8]) -> Result<ToPage, Refused> {
                     address,
                     html,
                     style_sheets,
+                    images,
                 },
             }
         }
@@ -870,9 +886,13 @@ mod tests {
         Content {
             address: "rust-browser:test/start".into(),
             html: b"<title>Start</title><p>Hello".to_vec(),
-            style_sheets: vec![StyleSheet {
+            style_sheets: vec![PageFile {
                 address: "rust-browser:test/start.css".into(),
                 bytes: b"p { color: green }".to_vec(),
+            }],
+            images: vec![PageFile {
+                address: "rust-browser:test/start.png".into(),
+                bytes: vec![0x89, b'P', b'N', b'G', 0, 0xFF],
             }],
         }
     }
@@ -1238,12 +1258,19 @@ mod tests {
     }
 
     #[test]
-    fn too_many_style_sheets_are_refused() {
-        let mut content = content();
-        content.style_sheets = vec![content.style_sheets[0].clone(); MAX_STYLE_SHEETS + 1];
-        let bytes = Writer::new(1).to_page(&opening(content));
-        let result = Reader::new(1).from_browser(&mut bytes.as_slice());
-        assert!(matches!(result, Err(ReadError::Refused(Refused::BadValue))));
+    fn too_many_style_sheets_or_pictures_are_refused() {
+        let read = |sheets: usize, images: usize| {
+            let mut content = content();
+            content.style_sheets = vec![content.style_sheets[0].clone(); sheets];
+            content.images = vec![content.images[0].clone(); images];
+            let bytes = Writer::new(1).to_page(&opening(content));
+            Reader::new(1).from_browser(&mut bytes.as_slice())
+        };
+        assert!(read(MAX_STYLE_SHEETS, MAX_IMAGES).is_ok());
+        for (sheets, images) in [(MAX_STYLE_SHEETS + 1, 0), (0, MAX_IMAGES + 1)] {
+            let result = read(sheets, images);
+            assert!(matches!(result, Err(ReadError::Refused(Refused::BadValue))));
+        }
     }
 
     #[test]

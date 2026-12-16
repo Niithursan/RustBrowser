@@ -11,10 +11,10 @@ harfrust = "0.16"
 # Line breaks and graphemes from tables alone: no dictionaries or models for
 # languages whose words are not separated (and no floating-point code).
 icu_segmenter = { version = "2.4", default-features = false, features = ["compiled_data"] }
+png = "0.18"
 skrifa = "0.50"
 
 [dev-dependencies]
-png = "0.18"
 serde_json = "1"
 sha2 = "0.10"
 

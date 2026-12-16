@@ -7,7 +7,7 @@
 //! through [`Memory`], so the loop is tested on every system.
 
 use own_engine::{
-    Event, Fonts, Input, Notice as EngineNotice, Page, Picture, Resources, StyleSheetFile, Viewport,
+    Event, Fonts, Input, Notice as EngineNotice, Page, PageFile, Picture, Resources, Viewport,
 };
 use page_bridge::message::{
     self, FONT_FILES, Key, Modifiers, Notice, ReadError, Reader, Size, ToBrowser, ToPage, Writer,
@@ -245,14 +245,8 @@ impl<W: Write, M: Memory> Loop<'_, W, M> {
                     .ok_or(Exit::BadMessage("content before fonts"))?;
                 let resources = Resources {
                     fonts,
-                    style_sheets: content
-                        .style_sheets
-                        .into_iter()
-                        .map(|sheet| StyleSheetFile {
-                            address: sheet.address,
-                            bytes: sheet.bytes,
-                        })
-                        .collect(),
+                    style_sheets: engine_files(content.style_sheets),
+                    images: engine_files(content.images),
                 };
                 if !self.send(&ToBrowser::PageOpened { number }) {
                     return Err(Exit::Broken);
@@ -470,6 +464,15 @@ fn engine_modifiers(held: Modifiers) -> own_engine::Modifiers {
     }
 }
 
+/// What the engine takes a file of the page as.
+fn engine_files(files: Vec<page_bridge::message::PageFile>) -> Vec<PageFile> {
+    let file = |file: page_bridge::message::PageFile| PageFile {
+        address: file.address,
+        bytes: file.bytes,
+    };
+    files.into_iter().map(file).collect()
+}
+
 fn set_viewport(page: &mut Page, size: Size) -> Result<(), Exit> {
     let viewport = Viewport {
         width: size.width,
@@ -486,7 +489,7 @@ fn set_viewport(page: &mut Page, size: Size) -> Result<(), Exit> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use page_bridge::message::{Content, StyleSheet};
+    use page_bridge::message::{Content, PageFile};
     use std::{
         collections::HashMap,
         sync::{Arc, Mutex},
@@ -529,16 +532,27 @@ mod tests {
         assert_eq!(FONT_FILES, Fonts::NAMES);
     }
 
+    /// The picture in the page, by its address.
+    const HOUSE: (&str, &[u8]) = (
+        "rust-browser:test/pictures-house.png",
+        include_bytes!("../../engine/pages/pictures-house.png"),
+    );
+
     const PAGE: &[u8] =
-        b"<title>Test page</title><style>p { color: green }</style><p>Hello from the page process";
+        b"<title>Test page</title><style>p { color: green }</style><p>Hello from the page process\
+          <img src=pictures-house.png>";
 
     fn content() -> Content {
         Content {
             address: "rust-browser:test/start".into(),
             html: PAGE.to_vec(),
-            style_sheets: vec![StyleSheet {
+            style_sheets: vec![PageFile {
                 address: "rust-browser:test/unused.css".into(),
                 bytes: b"p { color: red }".to_vec(),
+            }],
+            images: vec![PageFile {
+                address: HOUSE.0.into(),
+                bytes: HOUSE.1.to_vec(),
             }],
         }
     }
@@ -620,6 +634,10 @@ mod tests {
         let resources = Resources {
             fonts: fonts(),
             style_sheets: vec![],
+            images: vec![own_engine::PageFile {
+                address: HOUSE.0.into(),
+                bytes: HOUSE.1.to_vec(),
+            }],
         };
         let mut page = Page::load(PAGE, "rust-browser:test/start", resources);
         assert!(page.set_viewport(Viewport {

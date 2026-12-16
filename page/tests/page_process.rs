@@ -6,10 +6,10 @@
 //! before each release.
 #![cfg(windows)]
 
-use own_engine::{Fonts, Input, Page, Picture, Resources, StyleSheetFile, Viewport};
+use own_engine::{Fonts, Input, Page, Picture, Resources, Viewport};
 use page_bridge::{
     host::{Change, HANG, PageProcess, SharedFonts, Status, Stop, TICK},
-    message::{Content, FONT_FILES, Key, Modifiers, StyleSheet},
+    message::{Content, FONT_FILES, Key, Modifiers, PageFile},
     windows::{Launcher, Lockdown},
 };
 use page_program::Misbehaviour;
@@ -51,14 +51,13 @@ fn shared_fonts() -> SharedFonts {
     SharedFonts::new(files.each_ref().map(Vec::as_slice)).unwrap()
 }
 
-/// A test page that ships with the browser, with every style sheet beside it.
-fn content(name: &str) -> Content {
-    let pages = engine_dir().join("pages");
-    let mut style_sheets: Vec<StyleSheet> = std::fs::read_dir(&pages)
+/// The files with this ending beside the test pages, by their addresses.
+fn files(ending: &str) -> Vec<PageFile> {
+    let mut files: Vec<PageFile> = std::fs::read_dir(engine_dir().join("pages"))
         .unwrap()
         .map(|entry| entry.unwrap().path())
-        .filter(|path| path.extension().is_some_and(|e| e == "css"))
-        .map(|path| StyleSheet {
+        .filter(|path| path.extension().is_some_and(|e| e == ending))
+        .map(|path| PageFile {
             address: format!(
                 "rust-browser:test/{}",
                 path.file_name().unwrap().to_str().unwrap()
@@ -66,11 +65,19 @@ fn content(name: &str) -> Content {
             bytes: std::fs::read(&path).unwrap(),
         })
         .collect();
-    style_sheets.sort_by(|a, b| a.address.cmp(&b.address));
+    files.sort_by(|a, b| a.address.cmp(&b.address));
+    files
+}
+
+/// A test page that ships with the browser, with every style sheet and picture
+/// beside it.
+fn content(name: &str) -> Content {
+    let page = engine_dir().join("pages").join(format!("{name}.html"));
     Content {
         address: format!("rust-browser:test/{name}"),
-        html: std::fs::read(pages.join(format!("{name}.html"))).unwrap(),
-        style_sheets,
+        html: std::fs::read(page).unwrap(),
+        style_sheets: files("css"),
+        images: files("png"),
     }
 }
 
@@ -86,16 +93,17 @@ fn engine_picture_at(
     scale: f32,
     y: f32,
 ) -> Vec<u8> {
+    let files = |files: &[PageFile]| {
+        let file = |file: &PageFile| own_engine::PageFile {
+            address: file.address.clone(),
+            bytes: file.bytes.clone(),
+        };
+        files.iter().map(file).collect()
+    };
     let resources = Resources {
         fonts: fonts(),
-        style_sheets: content
-            .style_sheets
-            .iter()
-            .map(|sheet| StyleSheetFile {
-                address: sheet.address.clone(),
-                bytes: sheet.bytes.clone(),
-            })
-            .collect(),
+        style_sheets: files(&content.style_sheets),
+        images: files(&content.images),
     };
     let mut page = Page::load(&content.html, &content.address, resources);
     assert!(page.set_viewport(Viewport {
@@ -166,29 +174,32 @@ fn picture_of(process: &PageProcess, size: (u32, u32)) -> bool {
 fn a_test_page_comes_back_identical_to_the_engines_own_picture() {
     let launcher = launcher();
     let fonts = shared_fonts();
-    let signal = Arc::new(Signal::default());
-    let mut process = PageProcess::start(&launcher, &fonts, signal.wake()).unwrap();
-    let page = content("rules");
-    process.load(page.clone(), 0.0);
-    process.resize(1200, 820, 1.0).unwrap();
-    let changes = signal.until(&mut process, |p, _| picture_of(p, (1200, 820)));
+    // The Pictures page also needs files decoded under the lockdown.
+    for name in ["rules", "pictures"] {
+        let signal = Arc::new(Signal::default());
+        let mut process = PageProcess::start(&launcher, &fonts, signal.wake()).unwrap();
+        let page = content(name);
+        process.load(page.clone(), 0.0);
+        process.resize(1200, 820, 1.0).unwrap();
+        let changes = signal.until(&mut process, |p, _| picture_of(p, (1200, 820)));
 
-    assert_eq!(process.status(), &Status::Running);
-    assert!(
-        changes.iter().any(|c| matches!(c, Change::Title(_))),
-        "{changes:?}"
-    );
-    let picture = process.picture().unwrap();
-    assert!(picture.complete);
-    let expected = engine_picture(&page, 1200, 820, 1.0);
-    assert!(
-        picture.pixels == expected,
-        "the page process's picture differs from the engine's own"
-    );
-    assert!(
-        picture.pixels.chunks(4).any(|p| p != [255; 4]),
-        "blank picture"
-    );
+        assert_eq!(process.status(), &Status::Running);
+        assert!(
+            changes.iter().any(|c| matches!(c, Change::Title(_))),
+            "{name}: {changes:?}"
+        );
+        let picture = process.picture().unwrap();
+        assert!(picture.complete);
+        let expected = engine_picture(&page, 1200, 820, 1.0);
+        assert!(
+            picture.pixels == expected,
+            "{name}: the page process's picture differs from the engine's own"
+        );
+        assert!(
+            picture.pixels.chunks(4).any(|p| p != [255; 4]),
+            "{name}: blank picture"
+        );
+    }
 }
 
 #[test]

@@ -1124,15 +1124,20 @@ style and line height, `text-align` with `justify`, `text-indent`, `letter-spaci
 `height`, their minimums and maximums, margins, padding, borders in every style,
 `box-sizing`), `position` (all but `sticky`) with its offsets and `z-index`, `float`,
 `clear`, `overflow` (`visible` and `hidden`), `opacity`, `visibility`,
-`background-color`, `list-style` (the types of CSS 2, but no pictures), and
-generated text (`content` with strings, `counter()`, `counters()`, `attr()` and quote
+`background` (its colour, and one picture with `background-repeat`,
+`background-position` and `background-attachment`), `list-style` (the types of CSS 2,
+but no pictures), and generated text (`content` with strings, `counter()`, `counters()`, `attr()` and quote
 marks, `counter-reset`, `counter-increment`, `quotes`); anything else is ignored
 as if never written and named in the page's list of what it ignored
 (`Page::ignored`). Lengths take `px`, `em`, `rem`, `%`, `ex`, `ch` and the print
 units. Block boxes follow the CSS 2 box model, vertical margins collapse where
 CSS 2 says they do, and border widths snap to whole screen pixels. Lines go around
 floats, and everything is painted in the order of CSS 2 appendix E. Shapes are cut to
-what shows before they are filled. List items are numbered by the counter `list-item`,
+what shows before they are filled. `<img>` and background pictures are PNG files of
+every colour type, interlaced ones too; text and colour profiles inside the files are
+not read. The browser hands over a picture's bytes and only the page process decodes
+them. One that is missing, damaged or too large, or that makes the decoder fail, shows as
+missing like in Edge: an icon with its `alt` text, or a frame of its size. List items are numbered by the counter `list-item`,
 with HTML's `start`, `reversed`, `value` and `type`; quote marks are English ones unless
 the page sets others, whatever its language. Text is split into
 runs by node, font and script, shaped by `harfrust` (kerning and ligatures included)
@@ -1145,14 +1150,17 @@ with the browser are in `engine/pages/`: Start (`start.html`) lists the others, 
 (`boxes.html`) shows sizes, margins, margin collapsing, borders, padding, units and
 colours, Article (`article.html`) shows text: lines, alignment, styles, spacing,
 white space and inline blocks, Magazine (`magazine.html`) shows floats, positioned
-and overlapping boxes, opacity and a header that stays in place, and Lists
+and overlapping boxes, opacity and a header that stays in place, Lists
 (`lists.html`) shows nested lists, numbers and bullets, counters, quotes and text that
-only the style sheet adds.
+only the style sheet adds, and Pictures (`pictures.html`) shows PNG pictures and
+backgrounds with their sizes, transparency, repeating and positions, and missing ones.
 Tables, SVG, MathML and templates are read but not drawn yet. Elements nest at most
 512 levels, and a page stops loading at 2 million nodes. Past 256 MiB of copies for
 nested `opacity`, each thing fades on its own instead of as a group. Style sheets add
 at most 1 MiB of text to a page with `content`, and a `counter-reset` or
-`counter-increment` with more than 100 counters is ignored.
+`counter-increment` with more than 100 counters is ignored. A picture has at most 16,384
+pixels on a side, the decoded pictures of a page take at most 256 MiB and its scaled
+copies at most 64 MiB; the browser gives a page at most 256 pictures.
 Own engine test pages (Windows, development builds only): Settings > System >
 **Own engine (experimental)**, off by default, adds **Own engine test pages** to the
 Menu's New group in normal windows. It opens a tab in which the own engine draws the

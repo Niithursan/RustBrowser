@@ -1,0 +1,114 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Pictures</title>
+<style>
+html { background: #f3f1ec url(pictures-strip.png) repeat-x }
+body { font: 15px/1.5 Arial, sans-serif; color: #222; margin: 32px auto 40px; width: 1080px }
+h1 { font-size: 28px; line-height: 1.2; margin: 0 0 8px }
+h2 { font-size: 18px; line-height: 1.3; margin: 0 0 10px; color: #1f4f82 }
+p { margin: 0 0 12px }
+a { color: #1f4f82 }
+.card { float: left; height: 278px; margin: 0 18px 18px 0; padding: 14px 18px; border: 1px solid #c9c2b4; background: #fff; box-sizing: border-box; width: 348px }
+.third { margin-right: 0 }
+.row { clear: both }
+.name { font-size: 12px; line-height: 16px; color: #555 }
+
+.frame { float: left; margin: 0 10px 10px 0 }
+.frame img { display: block }
+.frame .name { display: block; padding-top: 3px }
+
+.ground { float: left; width: 96px; height: 128px; margin-right: 11px; text-align: center }
+.ground img { margin-top: 8px }
+.last { margin-right: 0 }
+.ground .name { display: block; margin-top: 8px }
+
+.tiled { float: left; box-sizing: border-box; width: 150px; height: 84px; margin: 0 10px 10px 0; border: 1px solid #c9c2b4; padding: 2px 6px; background: #f7f5ef url(pictures-leaves.png) }
+.even { margin-right: 0 }
+.tiled .name { background: #fff; padding: 0 3px }
+
+.window { height: 84px; margin: 0 0 10px; border: 2px solid #8a3b2e; background: #cfe0ea url(pictures-scene.png) no-repeat fixed 88% 88% }
+.word { background: url(pictures-leaves.png) 0 50%; padding: 5px 4px; border: 1px solid #4d7a4a }
+.text img { margin: 0 2px }
+</style>
+</head>
+<body>
+<h1>Pictures</h1>
+<p>PNG files as pictures and as backgrounds. Each is decoded in the page process, and one that
+cannot be shows as missing. <a href="rust-browser:test/start">All test pages</a></p>
+
+<div class="card">
+<h2>Sizes</h2>
+<div class="frame"><img src="pictures-scene.png" width="160" alt="Hills at sunset"><span class="name">width 160, height from its shape</span></div>
+<div class="frame last"><img src="pictures-scene.png" width="60" height="100" alt="Hills"><span class="name">60 by 100</span></div>
+<div class="frame row"><img src="pictures-house.png" alt="A house"><span class="name">its own</span></div>
+<div class="frame"><img src="pictures-house.png" width="64" alt="A house"><span class="name">four times</span></div>
+<div class="frame"><img src="pictures-scene.png" style="max-width: 80px; max-height: 30px" alt="Hills"><span class="name">at most 80 by 30</span></div>
+<div class="frame last"><img src="pictures-scene.png" style="width: 40px; box-sizing: border-box; padding: 4px; border: 2px solid #8a3b2e" alt="Hills"><span class="name">framed</span></div>
+</div>
+
+<div class="card">
+<h2>Transparency</h2>
+<div class="ground" style="background: #cfe0ea"><img src="pictures-balloon.png" alt="A balloon"><span class="name">soft edges</span></div>
+<div class="ground" style="background: #1f3347"><img src="pictures-balloon.png" alt="A balloon"><span class="name">on a dark box</span></div>
+<div class="ground last" style="background: #cfe0ea url(pictures-leaves.png)"><img src="pictures-balloon.png" style="opacity: 0.5" alt="A balloon"><span class="name">half opaque</span></div>
+</div>
+
+<div class="card third">
+<h2>Kinds of PNG</h2>
+<div class="frame"><img src="pictures-grey.png" alt="Grey hills"><span class="name">16 greys</span></div>
+<div class="frame"><img src="pictures-deep.png" alt="Hills"><span class="name">16 bits, interlaced</span></div>
+<div class="frame last" style="background: #e2ddd2"><img src="pictures-house.png" width="60" height="60" alt="A house"><span class="name">a palette</span></div>
+<div class="row"></div>
+<div class="frame" style="background: #f0d9a8"><img src="pictures-ring.png" alt="A ring"></div>
+<p>The ring is grey with opacity. The house lies on a half transparent shadow, which its palette holds.</p>
+</div>
+
+<div class="card row text">
+<h2>In a line of text</h2>
+<p>A picture stands <img src="pictures-house.png" alt="a house"> on the line like a letter, in the
+<img src="pictures-house.png" width="32" style="vertical-align: middle" alt="a house"> middle of it, or at its
+<img src="pictures-house.png" width="32" style="vertical-align: top" alt="a house"> top.</p>
+<p><img src="pictures-balloon.png" style="float: right; width: 63px; margin: 0 0 4px 10px" alt="">A picture that
+floats has the text beside it. This one is three quarters as wide as its file, and as high as its shape asks.</p>
+</div>
+
+<div class="card">
+<h2>Missing pictures</h2>
+<p>With words: <img src="pictures-missing.png" alt="a lake in winter">.</p>
+<p>Without any: <img src="pictures-missing.png">, and with empty ones: <img src="pictures-missing.png" alt="">.</p>
+<div class="frame"><img src="pictures-missing.png" width="140" height="70"><span class="name">its size is kept</span></div>
+<div class="frame last"><img src="pictures-damaged.png" width="140" height="70"><span class="name">a damaged file</span></div>
+</div>
+
+<div class="card third">
+<h2>Repeating</h2>
+<div class="tiled"><span class="name">repeat</span></div>
+<div class="tiled even" style="background-repeat: repeat-x"><span class="name">repeat-x</span></div>
+<div class="tiled" style="background-repeat: repeat-y"><span class="name">repeat-y</span></div>
+<div class="tiled even" style="background-repeat: no-repeat"><span class="name">no-repeat</span></div>
+</div>
+
+<div class="card row">
+<h2>Positions</h2>
+<div class="tiled" style="background-repeat: no-repeat; background-position: center"><span class="name">center</span></div>
+<div class="tiled even" style="background-repeat: no-repeat; background-position: right bottom"><span class="name">right bottom</span></div>
+<div class="tiled" style="background-repeat: no-repeat; background-position: 75% 40px"><span class="name">75% 40px</span></div>
+<div class="tiled even" style="background-position: 12px 12px"><span class="name">12px 12px, repeated</span></div>
+</div>
+
+<div class="card">
+<h2>Behind other things</h2>
+<p style="line-height: 2">Words can have a <span class="word">background of leaves that goes on from this line</span> to the next.</p>
+<div style="height: 108px; border: 8px solid #3a6ea5; border-style: dashed solid; background: url(pictures-scene.png) center"></div>
+</div>
+
+<div class="card third">
+<h2>Fixed to the page area</h2>
+<div class="window"></div>
+<div class="window"></div>
+<p class="name">Both boxes show one picture, which stays in place when the page scrolls.</p>
+</div>
+</body>
+</html>

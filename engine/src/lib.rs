@@ -7,8 +7,9 @@
 //! page's style sheets and `style` attributes), text shaped in the shipped
 //! fonts and broken into lines, lists and the text style sheets generate, block
 //! layout with the CSS 2 box model, floats and positioned boxes, painting in CSS
-//! 2's order with clipping and opacity, backgrounds and borders, letters filled by
-//! our own code, scrolling, and links found by looking up what is at a point.
+//! 2's order with clipping and opacity, backgrounds and borders, PNG pictures,
+//! letters filled by our own code, scrolling, and links found by looking up what
+//! is at a point.
 
 mod counters;
 mod css;
@@ -18,6 +19,7 @@ mod floats;
 mod flow;
 mod font;
 mod html;
+mod image;
 mod layout;
 mod lines;
 mod lookup;
@@ -29,7 +31,7 @@ mod text;
 
 pub use dom::NodeId;
 pub use font::Fonts;
-pub use style::sheets::StyleSheetFile;
+pub use style::sheets::PageFile;
 
 use std::collections::VecDeque;
 
@@ -194,7 +196,9 @@ impl Picture {
 pub struct Resources {
     pub fonts: Fonts,
     /// The style sheets the page links to or imports, by their addresses.
-    pub style_sheets: Vec<StyleSheetFile>,
+    pub style_sheets: Vec<PageFile>,
+    /// The pictures it can show, all PNG files, by their addresses.
+    pub images: Vec<PageFile>,
 }
 
 /// A page laid out for one viewport.
@@ -216,8 +220,10 @@ pub struct Page {
     /// The boxes and the shaped text, which every layout reads.
     flow: flow::FlowTree,
     fonts: Fonts,
-    /// The letters drawn so far.
+    images: image::Images,
+    /// The letters and the scaled pictures drawn so far.
     shapes: shapes::Shapes,
+    scaled: image::Scaled,
     viewport: Option<Viewport>,
     /// Laid out for the current viewport; `None` until needed again.
     drawing: Option<Drawing>,
@@ -253,14 +259,28 @@ impl Page {
             events.push_back(Event::Title(title));
         }
         let mut ignored = style::Ignored::default();
-        let page_rules =
-            style::sheets::page_rules(&document, base, &resources.style_sheets, &mut ignored);
+        let mut images = image::Images::new(resources.images);
+        let page_rules = style::sheets::page_rules(
+            &document,
+            base,
+            &resources.style_sheets,
+            &mut images,
+            &mut ignored,
+        );
         let fonts = resources.fonts;
-        let styles = style::compute(&document, &page_rules, &fonts, &mut ignored);
+        let styles = style::compute(
+            &document,
+            &page_rules,
+            base,
+            &fonts,
+            &mut images,
+            &mut ignored,
+        );
+        images.finish();
         let flow = if stopped {
             flow::FlowTree::default()
         } else {
-            flow::build(&document, &styles, &fonts)
+            flow::build(&document, &styles, &fonts, &images)
         };
         Page {
             document,
@@ -268,7 +288,9 @@ impl Page {
             styles,
             flow,
             fonts,
+            images,
             shapes: shapes::Shapes::default(),
+            scaled: image::Scaled::default(),
             ignored,
             viewport: None,
             drawing: None,
@@ -379,8 +401,8 @@ impl Page {
             scale: viewport.scale,
         };
         let tree = layout::layout(&self.document, &self.styles, &self.flow, &self.fonts, area);
-        let list = display::build(&tree, viewport.scale);
-        let canvas = display::over_white(tree.canvas);
+        let list = display::build(&tree, &self.images, viewport.scale);
+        let canvas = display::over_white(tree.canvas.color);
         self.background = [canvas.r, canvas.g, canvas.b];
         self.drawing = Some(Drawing {
             list,
@@ -393,7 +415,7 @@ impl Page {
         }
     }
 
-    /// The colour behind the page, for what a picture does not cover: white
+    /// The colour behind the page, for what the last drawing does not cover: white
     /// until the page is first laid out.
     pub fn background(&self) -> [u8; 3] {
         self.background
@@ -444,8 +466,13 @@ impl Page {
         self.lay_out();
         let scroll = self.scroll_pixels(viewport);
         let list = &self.drawing.as_ref()?.list;
-        let shapes = &mut self.shapes;
-        Some(raster::draw(list, &self.fonts, shapes, scroll, picture))
+        let supplies = raster::Supplies {
+            fonts: &self.fonts,
+            images: &self.images,
+            shapes: &mut self.shapes,
+            scaled: &mut self.scaled,
+        };
+        Some(raster::draw(list, supplies, scroll, picture))
     }
 
     /// What the page had that the engine ignored, for developers: unsupported

@@ -27,13 +27,14 @@
 use crate::css::selector::PseudoElement;
 use crate::dom::{Document, Namespace, NodeId};
 use crate::floats::{FloatBox, Floats, Row};
-use crate::flow::{Containing, Content, FlowTree, Paragraph, Token};
+use crate::flow::{Containing, Content, FlowTree, Paragraph, Picture, Source, Token};
 use crate::font::Fonts;
+use crate::image::ImageId;
 use crate::lines::{self, InlineBlock, Line, Piece, Room, SLACK, Setup};
 use crate::paint::Clip;
 use crate::style::{
-    BOTTOM, Border, BoxSizing, Clear, Color, ComputedStyle, Display, Float, LEFT, Position, RIGHT,
-    Size, Styles, TOP, TextAlign,
+    BOTTOM, BackgroundImage, Border, BoxSizing, Clear, Color, ComputedStyle, Display, Float, LEFT,
+    Position, RIGHT, Size, Styles, TOP, TextAlign,
 };
 use std::collections::HashMap;
 
@@ -42,13 +43,6 @@ use std::collections::HashMap;
 pub struct BlockBox {
     pub node: NodeId,
     /// Set for a box an element's `::before` or `::after` makes.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "room for selection and screen readers; nothing reads it yet"
-        )
-    )]
     pub pseudo: Option<PseudoElement>,
     /// The box it is placed in, which comes before it in
     /// [`LayoutTree::boxes`]: the one around it, or the one that contains it
@@ -62,6 +56,9 @@ pub struct BlockBox {
     /// By side, with widths a whole number of screen pixels.
     pub border: [Border; 4],
     pub background: Color,
+    pub background_image: BackgroundImage,
+    /// The picture it shows inside its border and padding.
+    pub picture: Option<PlacedPicture>,
     pub visible: bool,
     /// Cuts its contents to its padding box.
     pub clips: bool,
@@ -76,6 +73,30 @@ pub struct BlockBox {
     /// Inline blocks are on its lines.
     pub children: Vec<usize>,
     pub lines: Vec<Line>,
+}
+
+/// A picture, by the edges of its area from the corner of the border box around
+/// it.
+#[derive(Clone, Copy, Debug)]
+pub struct PlacedPicture {
+    pub node: NodeId,
+    pub image: ImageId,
+    pub left: f32,
+    pub top: f32,
+    pub right: f32,
+    pub bottom: f32,
+}
+
+/// What is behind everything: the root element's background, or the body's when
+/// the root has none.
+#[derive(Debug)]
+pub struct Canvas {
+    /// Transparent when neither has one.
+    pub color: Color,
+    pub image: BackgroundImage,
+    /// The root element's box, in [`LayoutTree::boxes`], which the picture is
+    /// placed in whichever element it came from. It covers the whole canvas.
+    pub root: usize,
 }
 
 /// An element that paints on its own. See [`crate::flow::Layer`].
@@ -94,9 +115,9 @@ pub struct LayoutTree {
     pub boxes: Vec<BlockBox>,
     /// In the order of the page. The first is the page's own.
     pub layers: Vec<PaintLayer>,
-    /// The canvas behind everything: the root element's background, or the
-    /// body's when the root has none. Transparent when neither has one.
-    pub canvas: Color,
+    pub canvas: Canvas,
+    /// The width and height of the page area.
+    pub area: (f32, f32),
     /// How far down the page its contents reach, the margins at its end and
     /// anything sticking out of its box included; 0 when the page does not
     /// scroll (`overflow: hidden` on the root element).
@@ -350,7 +371,8 @@ pub fn layout(
             .filter_map(|id| Some((id, styles.of(id)?)))
             .find(|(_, style)| style.display != Display::None && has(style))
     };
-    let background = first_with(&|style| style.background.a != 0);
+    let background =
+        first_with(&|style| style.background.a != 0 || style.background_image.image.is_some());
     let unscrolled = first_with(&|style| style.clips).map(|(id, _)| id);
     let contents = flow.boxes.iter().flat_map(|holder| &holder.contents);
     let chunks = contents.map(|content| match content {
@@ -369,6 +391,8 @@ pub fn layout(
             height: 0.0,
             border: [no_border; 4],
             background: Color::TRANSPARENT,
+            background_image: BackgroundImage::NONE,
+            picture: None,
             visible: true,
             clips: false,
             fixed: false,
@@ -438,10 +462,19 @@ pub fn layout(
             opacity: layer.opacity,
         }
     });
+    let layers = layers.collect();
+    let is_root = |block: &BlockBox| Some(block.node) == root && block.pseudo.is_none();
+    let background = background.map_or(&layout.initial, |(_, style)| style);
+    let canvas = Canvas {
+        color: background.background,
+        image: background.background_image,
+        root: layout.boxes.iter().position(is_root).unwrap_or(0),
+    };
     let mut tree = LayoutTree {
-        layers: layers.collect(),
+        layers,
         boxes: layout.boxes,
-        canvas: background.map_or(Color::TRANSPARENT, |(_, style)| style.background),
+        canvas,
+        area: (area.width, area.height),
         height: 0.0,
     };
     if unscrolled.is_none() {
@@ -570,6 +603,52 @@ impl Sizing {
             height: down(style.height),
             min_height: down(style.min_height).unwrap_or(0.0),
             max_height: down(style.max_height).unwrap_or(f32::INFINITY),
+        }
+    }
+
+    /// Sets the size of a box that shows a picture (CSS 2 sections 10.3.2, 10.4
+    /// and 10.6.2): what the page leaves open follows from the picture's own size
+    /// and shape.
+    fn fit(&mut self, picture: &Picture) {
+        let (own_width, own_height) = (picture.width, picture.height);
+        let ratio = own_width / own_height;
+        let (width, height) = match (self.width, self.height) {
+            (Some(width), Some(height)) => (width, height),
+            (Some(width), None) => (width, self.clamp_width(width) / ratio),
+            (None, Some(height)) => (self.clamp_height(height) * ratio, height),
+            (None, None) => self.fit_limits(own_width, own_height),
+        };
+        self.width = Some(self.clamp_width(width));
+        self.height = Some(self.clamp_height(height));
+    }
+
+    /// CSS 2's table of what to do when the picture's own size is past a limit.
+    fn fit_limits(&self, width: f32, height: f32) -> (f32, f32) {
+        let (min_width, min_height) = (self.min_width, self.min_height);
+        let (max_width, max_height) = (
+            self.max_width.max(min_width),
+            self.max_height.max(min_height),
+        );
+        let high = |of_width: f32| of_width * height / width;
+        let wide = |of_height: f32| of_height * width / height;
+        let (over_width, over_height) = (width > max_width, height > max_height);
+        let (under_width, under_height) = (width < min_width, height < min_height);
+        match (over_width, over_height, under_width, under_height) {
+            (true, true, ..) if high(max_width) <= max_height => {
+                (max_width, high(max_width).max(min_height))
+            }
+            (true, true, ..) => (wide(max_height).max(min_width), max_height),
+            (.., true, true) if high(min_width) >= min_height => {
+                (min_width, high(min_width).min(max_height))
+            }
+            (.., true, true) => (wide(min_height).min(max_width), min_height),
+            (true, _, _, true) => (max_width, min_height),
+            (_, true, true, _) => (min_width, max_height),
+            (true, ..) => (max_width, high(max_width).max(min_height)),
+            (_, true, ..) => (wide(max_height).max(min_width), max_height),
+            (_, _, true, _) => (min_width, high(min_width).min(max_height)),
+            (.., true) => (wide(min_height).min(max_width), min_height),
+            _ => (width, height),
         }
     }
 
@@ -728,17 +807,35 @@ impl Layout<'_> {
             .unwrap_or(&self.initial)
     }
 
+    /// The picture a box of the flow tree shows.
+    fn picture(&self, flow: usize) -> Option<&Picture> {
+        self.tree.boxes.get(flow)?.picture.as_ref()
+    }
+
+    /// The edges and sizes of a box of the flow tree in a containing block of
+    /// this size, as far as that is known.
+    fn sizing(&self, flow: usize, width: Option<f32>, height: Option<f32>) -> Sizing {
+        let mut sizing = Sizing::of(self.style(flow), width, height, self.area.scale);
+        if let Some(picture) = self.picture(flow) {
+            sizing.fit(picture);
+        }
+        sizing
+    }
+
     /// Whether a box of the flow tree cuts its contents: the page area does it
     /// for the element it took `overflow` from.
     fn clips(&self, flow: usize) -> bool {
         let source = self.tree.boxes.get(flow).map(|holder| holder.source);
-        let taken = |s: crate::flow::Source| s.pseudo.is_none() && self.unscrolled == Some(s.node);
-        self.style(flow).clips && !source.is_some_and(taken)
+        let taken = |s: Source| s.pseudo.is_none() && self.unscrolled == Some(s.node);
+        // There is nothing in a picture to cut.
+        self.style(flow).clips && self.picture(flow).is_none() && !source.is_some_and(taken)
     }
 
     /// Whether a block box in the flow holds its own floats and margins.
     fn stands_alone(&self, flow: usize) -> bool {
-        self.style(flow).display == Display::FlowRoot || self.clips(flow)
+        self.style(flow).display == Display::FlowRoot
+            || self.clips(flow)
+            || self.picture(flow).is_some()
     }
 
     /// Works out [`Layout::extremes`], inner boxes first.
@@ -793,11 +890,16 @@ impl Layout<'_> {
     /// The same for a box's margin box, once its contents are measured.
     fn outer_extremes(&self, flow: usize) -> (f32, f32) {
         let style = self.style(flow);
-        let sizing = Sizing::of(style, None, None, self.area.scale);
+        let sizing = self.sizing(flow, None, None);
         let margin = |side: usize| style.margin[side].resolve(0.0);
         let around = margin(LEFT) + margin(RIGHT) + sizing.horizontal;
         let (least, most) = self.extremes.get(flow).copied().unwrap_or_default();
         let outer = |contents: f32| sizing.clamp_width(sizing.width.unwrap_or(contents)) + around;
+        // A picture that takes a part of the room there is asks for none.
+        let part = |size: Size| matches!(size, Size::Percent(_));
+        if self.picture(flow).is_some() && (part(style.width) || part(style.max_width)) {
+            return (sizing.min_width + around, outer(most));
+        }
         (outer(least), outer(most))
     }
 
@@ -1116,11 +1218,20 @@ impl Layout<'_> {
         let holder = &self.tree.boxes[flow];
         let source = holder.source;
         let style = self.style(flow);
-        let background = if self.propagated == Some(source.node) && source.pseudo.is_none() {
-            Color::TRANSPARENT
+        let taken = self.propagated == Some(source.node) && source.pseudo.is_none();
+        let (background, background_image) = if taken {
+            (Color::TRANSPARENT, BackgroundImage::NONE)
         } else {
-            style.background
+            (style.background, style.background_image)
         };
+        let picture = holder.picture.map(|picture| PlacedPicture {
+            node: source.node,
+            image: picture.image,
+            left: sizing.edge(LEFT),
+            top: sizing.edge(TOP),
+            right: sizing.edge(LEFT) + width,
+            bottom: sizing.edge(TOP) + sizing.height.unwrap_or(0.0),
+        });
         let own = relative_offset(style, containing.0, containing.1);
         let around = self.inline_shift(flow, containing);
         let frame = Frame {
@@ -1149,6 +1260,8 @@ impl Layout<'_> {
             height: 0.0,
             border: sizing.border,
             background,
+            background_image,
+            picture,
             visible: style.visible,
             clips: self.clips(flow),
             fixed: style.position == Position::Fixed,
@@ -1236,7 +1349,7 @@ impl Layout<'_> {
             return;
         }
         let style = self.style(flow);
-        let sizing = Sizing::of(style, Some(containing.0), containing.1, self.area.scale);
+        let sizing = self.sizing(flow, Some(containing.0), containing.1);
         let (width, margin_left) = block_width(style, &sizing, containing.0);
         let x = parent_left + margin_left;
         let index = self.open_box(flow, &sizing, (x, None), width, containing);
@@ -1290,7 +1403,7 @@ impl Layout<'_> {
         let containing = parent.containing();
         let right = left + containing.0;
         let style = self.style(spot.flow);
-        let sizing = Sizing::of(style, Some(containing.0), containing.1, self.area.scale);
+        let sizing = self.sizing(spot.flow, Some(containing.0), containing.1);
         let margin = |side: usize| style.margin[side].resolve(containing.0);
         let floats = &self.flow.floats;
         let width = loop {
@@ -1384,7 +1497,7 @@ impl Layout<'_> {
         };
         let containing = parent.containing();
         let style = self.style(flow);
-        let sizing = Sizing::of(style, Some(containing.0), containing.1, self.area.scale);
+        let sizing = self.sizing(flow, Some(containing.0), containing.1);
         let width = sizing.width.unwrap_or_else(|| {
             let margin = |side: usize| style.margin[side].resolve(containing.0);
             let around = margin(LEFT) + margin(RIGHT) + sizing.horizontal;
@@ -1409,7 +1522,13 @@ impl Layout<'_> {
         // An inline block stands on its last line's baseline, or without lines,
         // or when it cuts them, on the bottom of its margin.
         let bottom = block.height + margin[BOTTOM];
-        let on_line = !block.clips && !block.floats;
+        // What stands for a missing picture does so even when it is cut.
+        let words = Source {
+            node: block.node,
+            pseudo: Some(PseudoElement::PictureText),
+        };
+        let missing = block.pseudo.is_none() && words.style(self.styles).is_some();
+        let on_line = (!block.clips || missing) && !block.floats;
         let baseline = baseline.filter(|_| on_line).unwrap_or(bottom);
         let made = InlineBlock {
             index,
@@ -1563,7 +1682,7 @@ impl Layout<'_> {
         }
 
         let style = self.style(out.flow);
-        let mut sizing = Sizing::of(style, Some(width), Some(height), self.area.scale);
+        let mut sizing = self.sizing(out.flow, Some(width), Some(height));
         let margin = |side: usize| style.margin[side].definite(Some(width));
         let across = Along {
             before: style.offset[LEFT].definite(Some(width)),
@@ -1796,23 +1915,30 @@ fn paragraph(tree: &FlowTree, flow: usize, at: usize) -> Option<&Paragraph> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::html;
-    use crate::style::{self, Ignored, sheets};
+    use crate::image::tests::opaque;
+    use crate::{Page, PageFile, Resources, Viewport};
 
-    /// Each element box with an `id`: its border box on the page.
+    /// Each element box with an `id`: its border box on the page. `wide.png` is
+    /// a picture of 40 by 20 pixels.
     fn laid_out(page: &str, scale: f32) -> (LayoutTree, Vec<(String, [f32; 4])>) {
-        let document = html::read(page.as_bytes()).document;
-        let mut ignored = Ignored::default();
-        let rules = sheets::page_rules(&document, "rust-browser:test/t", &[], &mut ignored);
-        let fonts = Fonts::default();
-        let styles = style::compute(&document, &rules, &fonts, &mut ignored);
-        let area = Area {
-            width: 800.0,
-            height: 600.0,
-            scale,
+        let wide = PageFile {
+            address: "rust-browser:test/wide.png".into(),
+            bytes: opaque(40, 20),
         };
-        let flow = crate::flow::build(&document, &styles, &fonts);
-        let tree = layout(&document, &styles, &flow, &fonts, area);
+        let resources = Resources {
+            images: vec![wide],
+            ..Resources::default()
+        };
+        let mut page = Page::load(page.as_bytes(), "rust-browser:test/t", resources);
+        let [width, height] = [800.0, 600.0].map(|side: f32| (side * scale) as u32);
+        assert!(page.set_viewport(Viewport {
+            width,
+            height,
+            scale,
+        }));
+        page.lay_out();
+        let tree = page.drawing.take().unwrap().tree;
+        let document = page.document;
         let mut found = Vec::new();
         for (block, place) in tree.boxes.iter().zip(tree.places()) {
             if block.pseudo.is_none()
@@ -2017,7 +2143,7 @@ mod tests {
 
     #[test]
     fn the_canvas_takes_the_roots_background_or_else_the_bodys() {
-        let canvas = |page: &str| laid_out(page, 1.0).0.canvas;
+        let canvas = |page: &str| laid_out(page, 1.0).0.canvas.color;
         let red = Color {
             r: 255,
             g: 0,

@@ -22,6 +22,7 @@ fn load(contents: &str) -> Page {
     let resources = Resources {
         fonts: Fonts::new(Fonts::NAMES.map(|name| std::fs::read(dir.join(name)).unwrap())),
         style_sheets: vec![],
+        images: vec![],
     };
     let html = format!("{STYLE}{contents}");
     let mut page = Page::load(html.as_bytes(), "rust-browser:test/x", resources);
@@ -297,6 +298,18 @@ fn bounds(picture: &Picture, colour: [u8; 3]) -> Option<[usize; 4]> {
             let [left, top, right, bottom] = bounds.unwrap_or([x, y, x, y]);
             Some([left.min(x), top.min(y), right.max(x + 1), bottom.max(y + 1)])
         })
+}
+
+#[test]
+fn an_inline_element_has_its_left_edge_once_when_a_block_splits_it() {
+    let split = "<style>body { font: 10px/10px 'Liberation Mono' }\
+        span { padding: 0 5px; margin-left: 4px; border-left: 3px solid blue }\
+        div { height: 10px } b { background: green; color: green }</style>\
+        <span><div></div><b>x</b></span>";
+    let picture = draw(&mut load(split));
+    // The edges are Edge's.
+    assert_eq!(bounds(&picture, BLUE), Some([4, 0, 7, 10]));
+    assert_eq!(bounds(&picture, GREEN), Some([0, 19, 6, 30]));
 }
 
 /// List items with red square markers, 40 pixels in; the text in `<b>` is white.

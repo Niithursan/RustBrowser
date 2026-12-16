@@ -35,6 +35,12 @@ pub fn at(tree: &LayoutTree, document: &Document, (x, y): (f32, f32), scroll: f3
             Part::Inline(shape) => {
                 within(shape.width, shape.height).then_some((shape.source.node, None))
             }
+            // Its box is there too, but other boxes can be painted in between.
+            Part::Picture(picture) => {
+                let across = left + picture.left..left + picture.right;
+                let down = top + picture.top..top + picture.bottom;
+                (across.contains(&x) && down.contains(&y)).then_some((picture.node, None))
+            }
             Part::Text(piece) => {
                 let baseline = top + piece.baseline;
                 let down = baseline - piece.ascent..baseline + piece.descent;
@@ -91,6 +97,7 @@ mod tests {
         let resources = Resources {
             fonts: crate::font::shipped(),
             style_sheets: vec![],
+            images: vec![],
         };
         let mut page = Page::load(html, "rust-browser:test/x", resources);
         assert!(page.set_viewport(Viewport {

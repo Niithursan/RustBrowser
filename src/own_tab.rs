@@ -397,6 +397,7 @@ impl OwnTab {
                 address: self.address(),
                 html: html.to_vec(),
                 style_sheets: Vec::new(),
+                images: Vec::new(),
             };
             process.load(content, 0.0);
         }

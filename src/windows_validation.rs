@@ -8155,6 +8155,72 @@ fn native_own_engine_links_and_history() {
     let _ = std::fs::remove_dir_all(root);
 }
 
+/// Seam 3 of pictures: the Pictures page shows its background picture and a
+/// picture in it, which its page process decoded from the files it was sent.
+fn own_engine_pictures_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
+    match p.phase {
+        0 => {
+            p.command(el, 0, Command::SetOwnEngine(true))?;
+            let s = p.s()?;
+            s.open_test_page("pictures").map_err(|e| e.to_string())?;
+            s.activate().map_err(|e| e.to_string())?;
+            p.next();
+        }
+        1 => {
+            let s = p.s()?;
+            let title = s.tabs.active().map(|tab| tab.title.clone());
+            let scale = s.window.scale_factor();
+            if title.as_deref() == Some("Pictures")
+                && let Some((own, ..)) = own_page_rows(s)
+            {
+                own.with_picture(|picture| {
+                    let picture = picture.ok_or("No picture")?;
+                    // The page's column is 1080 wide and in the middle.
+                    let margin = ((f64::from(picture.width) / scale - 1080.0) / 2.0).max(0.0);
+                    for (what, x, y, colour) in [
+                        ("strip's first part", 8.0, 1.0, [58, 110, 165]),
+                        ("strip's second part", 24.0, 1.0, [138, 59, 46]),
+                        ("hills' sun", margin + 136.0, 188.0, [252, 244, 212]),
+                    ] {
+                        let [x, y] = [x, y].map(|at: f64| (at * scale) as usize);
+                        let at = (y * picture.width as usize + x) * 4;
+                        if picture.pixels.get(at..at + 3) != Some(&colour[..]) {
+                            let found = picture.pixels.get(at..at + 3);
+                            return Err(format!("The {what} is {found:?}, not {colour:?}"));
+                        }
+                    }
+                    Ok(())
+                })?;
+                p.log
+                    .push("own engine: the Pictures page's pictures".into());
+                p.done = true;
+                el.exit();
+            }
+        }
+        _ => {}
+    }
+    if p.phase > 0 && p.at.elapsed() > Duration::from_secs(20) {
+        let s = p.s()?;
+        let own = s.tabs.active().and_then(|t| t.content.engine.own());
+        let state = own.map(|own| (own.area().shown_size(), own.stopped()));
+        return Err(format!(
+            "The Pictures page did not show: {state:?}, {}",
+            s.notice
+        ));
+    }
+    Ok(())
+}
+
+/// Seam 3 of pictures. Needs the page program built
+/// (`cargo build -p rust-browser-page`); CI machines run it with
+/// `PAGE_LOCKDOWN=appcontainer`.
+#[test]
+#[ignore = "Requires Windows/WebView2 and the page program"]
+fn native_own_engine_shows_the_pictures_page() {
+    let (root, _) = run("own-engine-pictures", own_engine_pictures_steps, |_, _| {});
+    let _ = std::fs::remove_dir_all(root);
+}
+
 /// The child window of the browser window that has the point (`x`, `y`) of the
 /// page area on screen, the toolbar's clip included: what a click there reaches.
 fn window_at(own: &crate::own_tab::OwnTab, x: i32, y: i32) -> windows::Win32::Foundation::HWND {

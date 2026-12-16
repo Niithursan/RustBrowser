@@ -2,7 +2,7 @@
 //! give the engine that one number. A page zoomed while it is open must look
 //! exactly like the same page on a display of that scale.
 
-use own_engine::{Event, Fonts, Input, Page, Picture, Resources, StyleSheetFile, Viewport};
+use own_engine::{Event, Fonts, Input, Page, PageFile, Picture, Resources, Viewport};
 use std::path::PathBuf;
 
 const WIDTH: u32 = 1200;
@@ -29,15 +29,18 @@ fn shipped(extension: &str) -> Vec<(String, Vec<u8>)> {
 
 fn load(html: &[u8]) -> Page {
     let font = |name: &str| std::fs::read(engine_dir().join("fonts").join(name)).unwrap();
+    let files = |extension: &str| {
+        let files = shipped(extension).into_iter();
+        let file = |(name, bytes)| PageFile {
+            address: format!("rust-browser:test/{name}"),
+            bytes,
+        };
+        files.map(file).collect()
+    };
     let resources = Resources {
         fonts: Fonts::new(Fonts::NAMES.map(font)),
-        style_sheets: shipped("css")
-            .into_iter()
-            .map(|(name, bytes)| StyleSheetFile {
-                address: format!("rust-browser:test/{name}"),
-                bytes,
-            })
-            .collect(),
+        style_sheets: files("css"),
+        images: files("png"),
     };
     Page::load(html, "rust-browser:test/x", resources)
 }
