@@ -612,7 +612,7 @@ Public releases leave this out; use the owner build or a source build with
 1. Settings > System: turn on **Own engine (experimental)**. Open Menu > **Own
    engine test pages**.
 2. Compare the tab with Edge showing `engine/pages/start.html`: a warm off-white
-   page with a heading and two cards (headings are not bold yet). Resize the
+   page with a heading and a card for each of the other test pages. Resize the
    window and switch to another tab and back.
 3. Click the address: it shows `rust-browser:test/start` and typing changes nothing.
 4. Exit and start the browser: the test page tab returns. Turn the switch off,

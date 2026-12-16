@@ -237,6 +237,19 @@ fn magazine_page_at_scale_2() {
     check_sized("magazine", 2, MAGAZINE_HEIGHT);
 }
 
+/// And the Lists page.
+const LISTS_HEIGHT: u32 = 1020;
+
+#[test]
+fn lists_page_at_scale_1() {
+    check_sized("lists", 1, LISTS_HEIGHT);
+}
+
+#[test]
+fn lists_page_at_scale_2() {
+    check_sized("lists", 2, LISTS_HEIGHT);
+}
+
 #[test]
 fn the_magazine_pages_header_stays_in_place_when_it_scrolls() {
     let mut page = load("magazine");
@@ -263,8 +276,8 @@ fn the_magazine_pages_header_stays_in_place_when_it_scrolls() {
 }
 
 #[test]
-fn the_article_and_magazine_pages_use_only_what_the_engine_supports() {
-    for name in ["article", "magazine"] {
+fn the_article_magazine_and_lists_pages_use_only_what_the_engine_supports() {
+    for name in ["article", "magazine", "lists"] {
         assert_eq!(load(name).ignored(), [""; 0], "{name}");
     }
 }

@@ -286,3 +286,235 @@ fn huge_and_nonsense_sizes_draw_what_shows_in_reasonable_time() {
     let took = start.elapsed();
     assert!(took.as_secs() < 20, "{took:?}");
 }
+
+/// The left, top, right and bottom edges of everything that has this colour.
+fn bounds(picture: &Picture, colour: [u8; 3]) -> Option<[usize; 4]> {
+    let (width, height) = (200, 100);
+    let points = (0..width).flat_map(|x| (0..height).map(move |y| (x, y)));
+    points
+        .filter(|&(x, y)| pixel(picture, x, y) == colour)
+        .fold(None, |bounds, (x, y)| {
+            let [left, top, right, bottom] = bounds.unwrap_or([x, y, x, y]);
+            Some([left.min(x), top.min(y), right.max(x + 1), bottom.max(y + 1)])
+        })
+}
+
+/// List items with red square markers, 40 pixels in; the text in `<b>` is white.
+const LIST: &str = "<style>ul { margin: 0; padding: 0 0 0 40px; list-style: square; color: red }\
+    li { font-size: 20px; line-height: 30px } b { color: white; font-weight: normal }</style>";
+
+#[test]
+fn markers_stand_beside_their_item_on_its_first_line() {
+    // The edges are Edge's.
+    for (contents, marker) in [
+        ("<ul><li><b>x</b></ul>", [21, 13, 27, 19]),
+        // Beside the border edge, whatever is inside it.
+        (
+            "<ul><li style='border-left: 5px solid blue; padding-left: 9px'><b>x</b></ul>",
+            [21, 13, 27, 19],
+        ),
+        (
+            "<ul style='list-style-position: inside'><li><b>x</b></ul>",
+            [40, 13, 46, 19],
+        ),
+        // A float beside the item moves it, one in the item does not.
+        (
+            "<div style='float: left; width: 60px; height: 50px'></div><ul><li><b>x</b></ul>",
+            [41, 13, 47, 19],
+        ),
+        (
+            "<ul><li><div style='float: left; width: 30px; height: 9px'></div><b>x</b></ul>",
+            [21, 13, 27, 19],
+        ),
+        // Nor does one that only starts further down beside the marker.
+        (
+            "<div style='height: 0'><div style='height: 20px'></div>\
+             <div style='float: left; width: 60px; height: 50px'></div></div><ul><li></ul>",
+            [21, 13, 27, 19],
+        ),
+        // The first line can be in another box.
+        (
+            "<ul><li><div><p style='margin: 0; padding-top: 25px'><b>x</b></div></ul>",
+            [21, 38, 27, 44],
+        ),
+        (
+            "<ul><li><div style='overflow: hidden; padding-top: 12px'><b>x</b></div></ul>",
+            [21, 25, 27, 31],
+        ),
+        (
+            "<ul><li><p style='margin: 20px 0'><b>x</b></ul>",
+            [21, 33, 27, 39],
+        ),
+        // Without a line it has one of its own.
+        ("<ul><li></ul>", [21, 13, 27, 19]),
+        ("<ul><li style='height: 60px'></ul>", [21, 13, 27, 19]),
+        // A smaller line moves down to it, and it moves down to a larger one.
+        (
+            "<ul><li><b style='font-size: 10px; display: block; line-height: 10px'>x</b></ul>",
+            [21, 13, 27, 19],
+        ),
+        (
+            "<ul><li><b style='font-size: 40px; display: block; line-height: 50px'>x</b></ul>",
+            [21, 30, 27, 36],
+        ),
+        (
+            "<ul><li style='text-align: center'><b>x</b></ul>",
+            [21, 13, 27, 19],
+        ),
+    ] {
+        let picture = draw(&mut load(&format!("{LIST}{contents}")));
+        assert_eq!(bounds(&picture, RED), Some(marker), "{contents}");
+    }
+}
+
+#[test]
+fn an_item_has_room_for_its_marker() {
+    let style = "<style>body { width: 150px; font: 10px/12px 'Liberation Mono' }\
+        ul { margin: 0; padding: 0 0 0 26px; list-style: square } p { margin: 0 }\
+        li { color: red } b { color: white; font-weight: normal } .in { background: blue }\
+        .small { font-size: 5px; line-height: 4px }</style>";
+    // The edges of the marker, of what is blue in the item, and the top of what
+    // follows the item. They are Edge's.
+    for (contents, marker, inside, next) in [
+        // Boxes without a line: it stands at the item's top, whatever the
+        // item's height is meant to be.
+        (
+            "<ul><li style='padding: 2px'><div class=in style='height: 3px'></div></ul>",
+            [14, 4, 17, 7],
+            [28, 2, 148, 5],
+            12,
+        ),
+        (
+            "<ul><li style='height: 0'><div class=in style='height: 3px'></div></ul>",
+            [14, 4, 17, 7],
+            [26, 0, 150, 3],
+            12,
+        ),
+        (
+            "<ul><li style='max-height: 5px'><div class=in style='height: 3px'></div></ul>",
+            [14, 4, 17, 7],
+            [26, 0, 150, 3],
+            12,
+        ),
+        (
+            "<ul><li><div class=in style='height: 3px; margin-bottom: 4px'></div></ul>",
+            [14, 4, 17, 7],
+            [26, 0, 150, 3],
+            16,
+        ),
+        // Margins that would collapse through the item count on both sides.
+        (
+            "<div class=in style='height: 5px'></div>\
+             <ul><li style='margin: 5px 0 3px'><p style='margin: 7px 0 4px'></p></ul>",
+            [14, 16, 17, 19],
+            [0, 0, 150, 5],
+            31,
+        ),
+        // The item around one without a line waits for the next line.
+        (
+            "<ul><li><ul><li><div class=in style='height: 3px'></div></ul><p><b>x</b></p></ul>",
+            [14, 4, 43, 19],
+            [52, 0, 150, 3],
+            24,
+        ),
+        // It moves what the line is in down, with everything in that.
+        (
+            "<ul><li><div class=in><div style='height: 2px'></div><p class=small><b>x</b></p></div></ul>",
+            [14, 4, 17, 7],
+            [26, 3, 150, 9],
+            9,
+        ),
+        (
+            "<ul><li><div class=small><div class=in \
+             style='float: right; width: 20px; height: 10px'></div><b>x</b></div></ul>",
+            [14, 4, 17, 7],
+            [130, 5, 150, 15],
+            9,
+        ),
+        (
+            "<ul><li><div class='in small' style='display: flow-root'><b>x</b></div></ul>",
+            [14, 4, 17, 7],
+            [26, 5, 150, 9],
+            9,
+        ),
+        // A line that is cut off is no lower than what cuts it.
+        (
+            "<ul><li><p class=in style='overflow: hidden; height: 3px'><b>x</b></p></ul>",
+            [14, 4, 17, 7],
+            [26, 5, 150, 8],
+            8,
+        ),
+        // An item with only a float has a line, which goes where one fits.
+        (
+            "<div style='float: right; width: 45px; height: 4px'></div><ul \
+             style='margin-left: 52px'><li><div class=in \
+             style='float: left; width: 45px; height: 6px'></div></ul>",
+            [66, 8, 69, 11],
+            [78, 4, 123, 10],
+            16,
+        ),
+        // Text that does not fit beside a float takes the marker with it.
+        (
+            "<div class=in style='float: left; width: 140px; height: 8px'></div>\
+             <ul><li><b>xxxxx</b></ul>",
+            [14, 12, 17, 15],
+            [0, 0, 140, 8],
+            20,
+        ),
+    ] {
+        let next_box = "<div style='background: green; height: 5px'></div>";
+        let mut page = load(&format!("{style}{contents}{next_box}"));
+        assert_eq!(page.ignored(), [""; 0], "{contents}");
+        let picture = draw(&mut page);
+        assert_eq!(bounds(&picture, RED), Some(marker), "{contents}");
+        assert_eq!(bounds(&picture, BLUE), Some(inside), "{contents}");
+        let top = bounds(&picture, GREEN).map(|edges| edges[1]);
+        assert_eq!(top, Some(next), "{contents}");
+    }
+}
+
+#[test]
+fn some_boxes_show_no_marker() {
+    for contents in [
+        "<ul><li style='display: block'><b>x</b></ul>",
+        "<ul style='list-style: none'><li><b>x</b></ul>",
+        "<ul style='visibility: hidden'><li><b>x</b></ul>",
+        // Outside the item, so cut off.
+        "<ul><li style='overflow: hidden'><b>x</b></ul>",
+    ] {
+        let picture = draw(&mut load(&format!("{LIST}{contents}")));
+        assert_eq!(bounds(&picture, RED), None, "{contents}");
+    }
+}
+
+#[test]
+fn a_marker_belongs_to_its_list_item() {
+    let mut page = load(&format!("{LIST}<ul><li id=i><b>x</b></ul>"));
+    let marker = page.lookup(24.0, 16.0).unwrap();
+    // To the right of the text is the list item's own box.
+    assert_eq!(marker, page.lookup(150.0, 16.0).unwrap());
+    assert_eq!(marker.offset, None);
+    assert_ne!(marker.node, page.lookup(5.0, 16.0).unwrap().node);
+}
+
+#[test]
+fn many_and_deep_lists_are_numbered_in_reasonable_time() {
+    let pages = [
+        format!("<ol>{}</ol>", "<li>x".repeat(20_000)),
+        format!("<ol reversed>{}</ol>", "<li>".repeat(20_000)),
+        "<ol><li>".repeat(2_000),
+        // Each marker waits for the one line at the end.
+        format!("{}x", "<ul><li>".repeat(2_000)),
+        format!(
+            "<style>p {{ counter-reset: a }} p::before {{ content: counters(a, '.') }}</style>{}",
+            "<p>".repeat(20_000)
+        ),
+        "<q>".repeat(5_000),
+    ];
+    for contents in pages {
+        let start = Instant::now();
+        draw(&mut load(&contents));
+        let took = start.elapsed();
+        assert!(took.as_secs() < 5, "{took:?}: {}", &contents[..40]);
+    }
+}

@@ -11,6 +11,10 @@
 //! shaped on its own ([`crate::text`]), so text from different nodes is never
 //! merged. Then it is cut where a line may end.
 //!
+//! What `::before`, `::after` and the markers of list items show is worked out
+//! on the way ([`crate::counters`]). A marker inside its list item starts the
+//! item's first paragraph; one beside it is a paragraph of its own.
+//!
 //! What paints on its own (positioned and translucent elements) is a layer. Which
 //! stacking context orders a layer depends on the page alone, so it is found
 //! here.
@@ -18,6 +22,7 @@
 //! The walk uses an explicit stack, never recursion, because the page decides
 //! how deep its tree is.
 
+use crate::counters::Counters;
 use crate::css::selector::PseudoElement;
 use crate::dom::{Document, Namespace, NodeData, NodeId};
 use crate::font::Fonts;
@@ -28,7 +33,7 @@ use crate::text::{self, Glyph, Hyphen, Letter, Shaper};
 use icu_segmenter::{LineSegmenter, LineSegmenterBorrowed, options::LineBreakOptions};
 use std::ops::Range;
 
-/// An element, or the text its `::before` or `::after` generates.
+/// An element, or the text its `::before`, `::after` or marker generates.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Source {
     pub node: NodeId,
@@ -70,6 +75,8 @@ pub struct FlowBox {
     /// What `top`, `left` and percentages are measured from when it is out of
     /// the flow.
     pub containing: Containing,
+    /// What stands beside it when it is a list item: one line of text.
+    pub marker: Option<Paragraph>,
 }
 
 /// The box that contains one taken out of the flow.
@@ -147,6 +154,8 @@ pub struct Run {
     /// Where its last letter ends in the node's text.
     source_end: usize,
     script: Option<harfrust::Script>,
+    /// Shows as letters, which a tab and a list item's bullet do not.
+    shaped: bool,
     /// The innermost inline box it is in.
     pub inline: Option<usize>,
     /// The innermost element decorating it, in [`FlowTree::decorations`].
@@ -179,6 +188,8 @@ pub enum Token {
         run: usize,
         at: usize,
     },
+    /// The bullet of a list item, by its run.
+    Bullet(usize),
     /// A forced line break.
     Break,
     InlineBlock {
@@ -197,7 +208,11 @@ impl Token {
     /// Takes room on a line, or ends one.
     pub fn is_content(&self) -> bool {
         match self {
-            Token::Text(_) | Token::Tab { .. } | Token::Break | Token::InlineBlock { .. } => true,
+            Token::Text(_)
+            | Token::Tab { .. }
+            | Token::Bullet(_)
+            | Token::Break
+            | Token::InlineBlock { .. } => true,
             Token::Open(_) | Token::Close(_) | Token::Float(_) | Token::Out(_) => false,
         }
     }
@@ -250,6 +265,7 @@ enum Item {
         run: usize,
         at: usize,
     },
+    Bullet(usize),
     Break,
     /// A zero-width space of no run, for `<wbr>`.
     WordBreak,
@@ -343,6 +359,7 @@ pub fn build(document: &Document, styles: &Styles, fonts: &Fonts) -> FlowTree {
                 layer: Some(0),
                 inside: None,
                 containing: Containing::Page,
+                marker: None,
             }],
             decorations: Vec::new(),
             layers: vec![Layer {
@@ -370,6 +387,7 @@ pub fn build(document: &Document, styles: &Styles, fonts: &Fonts) -> FlowTree {
         }],
         breaks: LineSegmenter::new_for_non_complex_scripts(LineBreakOptions::default()),
     };
+    let mut counters = Counters::new(document, styles);
     let element = |node| Source { node, pseudo: None };
     let children = |id: NodeId| -> Vec<NodeId> { document.nodes.children(id).collect() };
     let mut walk: Vec<Walk> = children(document.root)
@@ -393,14 +411,19 @@ pub fn build(document: &Document, styles: &Styles, fonts: &Fonts) -> FlowTree {
                 Display::Inline => reading.close_inline(style),
                 _ => reading.close_box(),
             }
+            counters.leave();
             continue;
         }
         if source.pseudo.is_some() {
-            let Some(text) = style.generated_text() else {
+            let Some(parts) = style.generates() else {
                 continue;
             };
+            counters.count(None, style);
+            let text = counters.text(parts, &style.quotes, document.element(source.node));
             reading.open(source, style);
-            reading.text(source, text, style);
+            reading.marker(source, style, &mut counters);
+            reading.text(source, &text, style);
+            counters.enter(None);
             walk.push(Walk::Close(source));
             continue;
         }
@@ -409,10 +432,19 @@ pub fn build(document: &Document, styles: &Styles, fonts: &Fonts) -> FlowTree {
         };
         match &node.data {
             NodeData::Text(text) => reading.text(source, text, style),
-            NodeData::Element(e) if e.is(Namespace::Html, "br") => reading.line_break(),
-            NodeData::Element(e) if e.is(Namespace::Html, "wbr") => reading.word_break(),
-            NodeData::Element(_) => {
+            NodeData::Element(e) => {
+                counters.count(Some((source.node, e)), style);
+                if e.is(Namespace::Html, "br") {
+                    reading.line_break();
+                    continue;
+                }
+                if e.is(Namespace::Html, "wbr") {
+                    reading.word_break();
+                    continue;
+                }
                 reading.open(source, style);
+                reading.marker(source, style, &mut counters);
+                counters.enter(Some(e));
                 walk.push(Walk::Close(source));
                 let generated = |pseudo| {
                     Walk::Open(Source {
@@ -456,7 +488,7 @@ impl Reading<'_> {
         match style.display {
             Display::None => {}
             Display::Inline => self.open_inline(source, style),
-            Display::Block | Display::FlowRoot => {
+            Display::Block | Display::FlowRoot | Display::ListItem => {
                 let out = style.position.out_of_flow();
                 if out || style.float != Float::None {
                     self.open_aside(source, style, out);
@@ -543,8 +575,38 @@ impl Reading<'_> {
                 Position::Fixed => Containing::Page,
                 _ => around.containing,
             },
+            marker: None,
         });
         flow
+    }
+
+    /// Adds the marker of `item`, whose box was opened last, if it is a list
+    /// item with one.
+    fn marker(&mut self, item: Source, style: &ComputedStyle, counters: &mut Counters) {
+        if !style.has_marker() {
+            return;
+        }
+        let source = Source {
+            node: item.node,
+            pseudo: Some(PseudoElement::marker_of(item.pseudo)),
+        };
+        let (Some(container), Some(own)) = (self.containers.last_mut(), source.style(self.styles))
+        else {
+            return;
+        };
+        let text = counters.marker(style.list_style);
+        if style.marker_inside {
+            let decoration = container.decoration;
+            let (paragraph, _) = container.paragraph();
+            paragraph.marker(source, &text, own, decoration);
+            return;
+        }
+        let mut builder = Builder::new(false);
+        builder.marker(source, &text, own, None);
+        let marker = builder.finish(self.styles, &mut self.shaper, self.breaks);
+        if let Some(holder) = self.tree.boxes.get_mut(container.flow) {
+            holder.marker = Some(marker);
+        }
     }
 
     /// Adds the element's layer, if it paints on its own.
@@ -678,8 +740,23 @@ impl Reading<'_> {
 
     /// Ends the innermost block container.
     fn close_box(&mut self) {
+        self.add_marker_line();
         self.end_paragraph();
         self.containers.pop();
+    }
+
+    /// Gives the innermost block container an empty line if it is a list item
+    /// with a marker beside it and has neither a line nor a block.
+    fn add_marker_line(&mut self) {
+        let Some(container) = self.containers.last_mut() else {
+            return;
+        };
+        let aside = |content: &Content| matches!(content, Content::Float(_) | Content::Out(_));
+        let holder = self.tree.boxes.get(container.flow);
+        let bare = holder.is_some_and(|h| h.marker.is_some() && h.contents.iter().all(aside));
+        if bare && container.paragraph.as_ref().is_none_or(|p| !p.solid) {
+            container.paragraph().0.line_break(0);
+        }
     }
 
     fn line_break(&mut self) {
@@ -752,16 +829,7 @@ impl Container {
     fn paragraph(&mut self) -> (&mut Builder, Option<usize>) {
         let inlines = &mut self.inlines;
         let builder = self.paragraph.get_or_insert_with(|| {
-            let mut builder = Builder {
-                paragraph: Paragraph::default(),
-                items: Vec::new(),
-                after_space: true,
-                in_word: false,
-                solid: false,
-                wraps: vec![self.wraps],
-                common: 0,
-                joints: Vec::new(),
-            };
+            let mut builder = Builder::new(self.wraps);
             let mut parent = None;
             for open in inlines.iter_mut() {
                 open.index = builder.paragraph.inlines.len();
@@ -789,6 +857,53 @@ fn is_white_space(c: char) -> bool {
 }
 
 impl Builder {
+    /// `wraps` is whether lines wrap in the block container.
+    fn new(wraps: bool) -> Builder {
+        Builder {
+            paragraph: Paragraph::default(),
+            items: Vec::new(),
+            after_space: true,
+            in_word: false,
+            solid: false,
+            wraps: vec![wraps],
+            common: 0,
+            joints: Vec::new(),
+        }
+    }
+
+    /// Adds a list item's marker. The text after it starts as it would without
+    /// one.
+    fn marker(
+        &mut self,
+        source: Source,
+        text: &str,
+        style: &ComputedStyle,
+        decoration: Option<usize>,
+    ) {
+        if style.list_style.is_symbol() {
+            self.content();
+            let start = self.paragraph.text.len();
+            for (at, c) in text.char_indices() {
+                self.push(c, at);
+            }
+            self.items.push(Item::Bullet(self.paragraph.runs.len()));
+            self.paragraph.runs.push(Run {
+                source,
+                text: start..self.paragraph.text.len(),
+                source_end: text.len(),
+                script: None,
+                shaped: false,
+                inline: None,
+                decoration: None,
+                letters: 0..0,
+            });
+        } else {
+            self.text(source, text, style, None, decoration);
+        }
+        self.after_space = true;
+        self.in_word = false;
+    }
+
     fn open(&mut self, inline: Inline, wraps: bool) {
         self.items.push(Item::Open(self.paragraph.inlines.len()));
         self.paragraph.inlines.push(inline);
@@ -845,6 +960,7 @@ impl Builder {
             text: start..start,
             source_end: end,
             script,
+            shaped: true,
             inline,
             decoration,
             letters: 0..0,
@@ -880,6 +996,7 @@ impl Builder {
                 let index = self.paragraph.runs.len();
                 let mut tab = run(start, end, None);
                 tab.text.end = start + 1;
+                tab.shaped = false;
                 self.paragraph.runs.push(tab);
                 self.items.push(Item::Tab {
                     run: index,
@@ -950,7 +1067,7 @@ impl Builder {
         for run in &mut paragraph.runs {
             let start = paragraph.letters.len();
             let text = paragraph.text.get(run.text.clone()).unwrap_or_default();
-            if text != "\t" {
+            if run.shaped {
                 shaper.shape(
                     text,
                     run.text.start,
@@ -1013,6 +1130,10 @@ impl Builder {
                 Item::Tab { run, at } => {
                     reached = at + 1;
                     cutter.add(Token::Tab { run, at }, reached);
+                }
+                Item::Bullet(run) => {
+                    reached = paragraph.runs.get(run).map_or(reached, |run| run.text.end);
+                    cutter.add(Token::Bullet(run), reached);
                 }
                 Item::InlineBlock { flow, inline } => {
                     reached = after('\u{FFFC}', reached);
@@ -1227,6 +1348,7 @@ mod tests {
                             out.push_str(&paragraph.text[start..end]);
                         }
                         Token::Tab { .. } => out.push('\t'),
+                        Token::Bullet(_) => out.push('*'),
                         Token::Break => out.push('/'),
                         Token::InlineBlock { .. } => out.push('#'),
                         Token::Float(_) => out.push('~'),
@@ -1310,6 +1432,174 @@ mod tests {
         assert_eq!(
             paragraphs(&format!("<p>a <i>b</i> {float}")),
             ["a |<b> ~", "F"]
+        );
+    }
+
+    /// The markers beside the page's list items, in order.
+    fn markers(page: &str) -> Vec<String> {
+        let tree = tree(page);
+        let boxes = tree.boxes.iter();
+        boxes
+            .filter_map(|b| Some(describe(b.marker.as_ref()?)))
+            .collect()
+    }
+
+    /// What the page's text is, generated text included.
+    fn text(page: &str) -> String {
+        let tree = tree(page);
+        let contents = tree.boxes.iter().flat_map(|holder| &holder.contents);
+        let texts = contents.filter_map(|content| match content {
+            Content::Lines(paragraph) => Some(paragraph.text.clone()),
+            _ => None,
+        });
+        texts.collect::<Vec<_>>().join("/")
+    }
+
+    #[test]
+    fn list_items_are_numbered() {
+        let cases: [(&str, &[&str]); 12] = [
+            (
+                "<ol><li>a<li>b<ol><li>c</ol><li>d</ol>",
+                &["1. ", "2. ", "1. ", "3. "],
+            ),
+            (
+                "<ol start=5><li>a<li value=9>b<li value=x>c</ol>",
+                &["5. ", "9. ", "10. "],
+            ),
+            (
+                "<ol reversed><li>a<ul><li>x</ul><li hidden>n<li>b</ol>",
+                &["2. ", "*", "1. "],
+            ),
+            (
+                "<ol reversed start=10><li>a<li value=3>b<li>c</ol>",
+                &["10. ", "3. ", "2. "],
+            ),
+            // Items that are no list items are not counted.
+            (
+                "<ol><li>a<li style='display: block'>b<li>c</ol>",
+                &["1. ", "2. "],
+            ),
+            // The page's own counters do not stop the list's.
+            (
+                "<ol style='counter-reset: x'><li>a<li style='counter-increment: x'>b</ol>",
+                &["1. ", "2. "],
+            ),
+            (
+                "<ol style='counter-reset: list-item 7'><li>a\
+                 <li style='counter-increment: list-item 5'>b</ol>",
+                &["8. ", "13. "],
+            ),
+            (
+                "<ol><li value=5 style='counter-increment: list-item 2'>a<li>b</ol>",
+                &["5. ", "6. "],
+            ),
+            ("<ol type=i><li>a<li type=A>b</ol>", &["i. ", "B. "]),
+            // Outside any list they are numbered with their siblings.
+            (
+                "<style>p { display: list-item; list-style: decimal }</style>\
+                 <p>a<p>b<div><p>c</div><p>d",
+                &["1. ", "2. ", "3. ", "4. "],
+            ),
+            ("<ol style='list-style: none'><li>a</ol>", &[]),
+            (
+                "<style>p::before { display: list-item; content: 'x'; list-style: decimal }</style><p>a",
+                &["1. "],
+            ),
+        ];
+        for (page, expected) in cases {
+            assert_eq!(markers(page), expected, "{page}");
+        }
+    }
+
+    #[test]
+    fn a_marker_inside_its_list_item_starts_the_first_line() {
+        let inside = |list: &str| format!("<{list} style='list-style-position: inside'>");
+        // White space at the start of the item still goes away.
+        let page = inside("ol") + "<li> a b<li><div>c</div><li></ol>";
+        assert_eq!(paragraphs(&page), ["1. |a |b", "2. ", "c", "3. "]);
+        assert_eq!(paragraphs(&(inside("ul") + "<li>a")), ["*|a"]);
+        assert!(markers(&page).is_empty());
+    }
+
+    #[test]
+    fn counters_count_in_the_order_of_the_page() {
+        // From the public CSS 2 tests counters-scope-000 to -004 and
+        // counters-scope-implied-001.
+        let scope = "<style>.scope { counter-reset: c 1 } .scope::before, .scope::after, \
+            .c::before { content: counter(c) } .one::before { counter-reset: c 2 } \
+            .two { counter-reset: c 3 }</style>";
+        let page = |inner: &str| {
+            format!(
+                "{scope}<p><b class=scope><b class='{inner} c'><b class=c></b></b>\
+                 <b class=c></b></b><b class=c></b>"
+            )
+        };
+        assert_eq!(text(&page("one")), "122111");
+        assert_eq!(text(&page("two")), "133331");
+
+        let nested = |reset: &str, contents: &str| {
+            text(&format!(
+                "<style>b::before {{ counter-increment: c 1; content: 'B' counters(c, '.') '-' }} \
+                 b::after {{ counter-increment: c 1; content: 'A' counters(c, '.') '-' }} \
+                 body, {reset} {{ counter-reset: c 0 }}</style><p>{contents}"
+            ))
+        };
+        assert_eq!(
+            nested(
+                "#r",
+                "<b><b><b id=r><b></b><b></b></b><b><b></b></b></b></b>"
+            ),
+            "B1-B2-B2.1-B2.2-A2.3-B2.4-A2.5-A2.6-B2.7-B2.8-A2.9-A2.10-A2.11-A3-"
+        );
+        let contents = "<b><b id=r><b></b></b></b>";
+        assert_eq!(nested("#r::before", contents), "B1-B1.1-B1.2-A1.3-A1.4-A2-");
+        assert_eq!(nested("#r::after", contents), "B1-B2-B3-A4-A4.1-A5-");
+
+        assert_eq!(
+            text(
+                "<style>.reset { counter-reset: c } .rb::before { counter-reset: c; content: 'R' } \
+                 .use { counter-increment: c } .use::before { content: counters(c, '.') ' ' }</style>\
+                 <p><b class=reset></b><b class=use></b><b class=reset></b><b class=use></b>\
+                 <b class=rb><b class=use></b><b class=reset></b><b class=use></b></b>"
+            ),
+            "1 1 R1.1 1.1 "
+        );
+        assert_eq!(
+            text(
+                "<style>.i { counter-increment: c } .r { counter-reset: c } \
+                 .u::before { content: counters(c, '.') ' ' }</style>\
+                 <p><b class=u></b><b class=r><b class='i u'></b></b>"
+            ),
+            "0 1 "
+        );
+        // What has no box counts nothing.
+        assert_eq!(
+            text(
+                "<style>b { counter-increment: c } i::before { content: counter(c, upper-roman) }\
+                 </style><p><b></b><b hidden><b></b></b><b style='visibility: hidden'></b><i></i>"
+            ),
+            "II"
+        );
+    }
+
+    #[test]
+    fn quotes_nest_and_attributes_show() {
+        assert_eq!(text("<p><q>a <q>b <q>c</q></q></q> d"), "“a ‘b ‘c’’” d");
+        let style = "<style>p { quotes: '<' '>' '[' ']' }</style>";
+        assert_eq!(
+            text(&format!("{style}<p><q>a<q>b<q>c</q></q></q>")),
+            "<a[b[c]]>"
+        );
+        assert_eq!(text("<p style='quotes: none'><q>a<q>b</q></q>"), "ab");
+        // A mark that closes nothing is left out, and the rest stays.
+        let style = "<style>p::before { content: close-quote '1' open-quote no-open-quote } \
+            p::after { content: open-quote '2' no-close-quote close-quote close-quote close-quote }";
+        assert_eq!(text(&format!("{style}</style><p>x")), "1“x‘2’”");
+        assert_eq!(
+            text(
+                "<style>p::after { content: '[' attr(DATA-x) attr(none) ']' }</style><p data-x=v>"
+            ),
+            "[v]"
         );
     }
 

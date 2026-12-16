@@ -118,6 +118,21 @@ impl Side {
             }
         }
     }
+
+    /// How far in the first `count` floats reach between `y` and `end`, if that
+    /// is further than `from`.
+    fn furthest(&self, count: usize, from: f32, y: f32, end: f32) -> f32 {
+        let beside = |top: &f32| *top <= y || *top < end;
+        let mut furthest = from;
+        self.search(count.min(self.tops.partition_point(beside)), |floats| {
+            let counts = floats.last_end > y && floats.inward > furthest;
+            if counts && floats.first_end > y {
+                furthest = floats.inward;
+            }
+            !counts || floats.first_end > y
+        });
+        furthest
+    }
 }
 
 /// The floats of one block formatting context, by side: left, right.
@@ -159,23 +174,34 @@ impl Floats {
     /// What is left between `left` and `right` for something that starts at
     /// `y` and is `height` tall.
     pub fn between(&self, left: f32, right: f32, y: f32, height: f32) -> (f32, f32) {
-        let end = y + height;
-        let furthest = |side: &Side, from: f32| {
-            let beside = |top: &f32| *top <= y || *top < end;
-            let mut furthest = from;
-            side.search(side.tops.partition_point(beside), |floats| {
-                let counts = floats.last_end > y && floats.inward > furthest;
-                if counts && floats.first_end > y {
-                    furthest = floats.inward;
-                }
-                !counts || floats.first_end > y
-            });
-            furthest
-        };
+        let furthest = |side: &Side, from: f32| side.furthest(usize::MAX, from, y, y + height);
         (
             furthest(&self.sides[0], left),
             -furthest(&self.sides[1], -right),
         )
+    }
+
+    /// Whether even a line without a width has no place between `left` and
+    /// `right` when it starts at `y` and is `height` tall. Where floats on one
+    /// side cover all of that it has, unless one on the other side reaches past
+    /// them there or anywhere further down. CSS 2 leaves this open; it is what
+    /// Chromium does.
+    pub fn closed(&self, left: f32, right: f32, y: f32, height: f32) -> bool {
+        let past = |(from, to): (f32, f32)| from > to + SLACK;
+        let everywhere = (f32::NEG_INFINITY, f32::INFINITY);
+        past(self.between(left, right, y, height))
+            && past(self.between(everywhere.0, everywhere.1, y, f32::INFINITY))
+    }
+
+    /// How many floats on the left there are so far.
+    pub fn on_left(&self) -> usize {
+        self.sides[0].tops.len()
+    }
+
+    /// Where the room from `left` on starts at `y`, beside the first `count`
+    /// floats on the left.
+    pub fn start(&self, count: usize, left: f32, y: f32) -> f32 {
+        self.sides[0].furthest(count, left, y, y)
     }
 
     /// Where the first float to end below `y` ends.
@@ -297,6 +323,14 @@ mod tests {
                 beside(1).fold(300.0, f32::min),
             );
             assert_eq!(floats.between(0.0, 300.0, y, tall), expected, "{count}");
+            let few = floats.on_left() / 2;
+            let lefts = all.iter().filter(|f| f.0 == 0).take(few);
+            let there = lefts.filter(|f| f.2 <= y && f.3 > y).map(|f| f.1);
+            assert_eq!(
+                floats.start(few, 5.0, y),
+                there.fold(5.0, f32::max),
+                "{count}"
+            );
             let ends = all.iter().map(|f| f.3).filter(|&end| end > y);
             assert_eq!(floats.next(y), ends.reduce(f32::min), "{count}");
         }

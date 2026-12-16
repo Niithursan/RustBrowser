@@ -1117,31 +1117,37 @@ and `all`, and `style` attributes, with `!important`, `inherit`, `initial` and
 `unset`. Selectors: type, class, ID, attribute, the four combinators, `:root`,
 `:empty`, `:link`, `:not()`, the `:first-child` and `:nth-child()` family,
 `::before` and `::after`. Properties so far: `display` (`block`, `flow-root`,
-`inline`, `inline-block`, `none`), `color`, text (`font` and its family, size, weight,
+`list-item`, `inline`, `inline-block`, `none`), `color`, text (`font` and its family, size, weight,
 style and line height, `text-align` with `justify`, `text-indent`, `letter-spacing`,
 `word-spacing`, `text-transform`, `text-decoration` with its line and colour,
 `white-space`, `vertical-align`), the box model (`width`,
 `height`, their minimums and maximums, margins, padding, borders in every style,
 `box-sizing`), `position` (all but `sticky`) with its offsets and `z-index`, `float`,
 `clear`, `overflow` (`visible` and `hidden`), `opacity`, `visibility`,
-`background-color` and `content` strings; anything else is ignored
+`background-color`, `list-style` (the types of CSS 2, but no pictures), and
+generated text (`content` with strings, `counter()`, `counters()`, `attr()` and quote
+marks, `counter-reset`, `counter-increment`, `quotes`); anything else is ignored
 as if never written and named in the page's list of what it ignored
 (`Page::ignored`). Lengths take `px`, `em`, `rem`, `%`, `ex`, `ch` and the print
 units. Block boxes follow the CSS 2 box model, vertical margins collapse where
 CSS 2 says they do, and border widths snap to whole screen pixels. Lines go around
 floats, and everything is painted in the order of CSS 2 appendix E. Shapes are cut to
-what shows before they are filled. Text is split into
+what shows before they are filled. List items are numbered by the counter `list-item`,
+with HTML's `start`, `reversed`, `value` and `type`; quote marks are English ones unless
+the page sets others, whatever its language. Text is split into
 runs by node, font and script, shaped by `harfrust` (kerning and ligatures included)
 and broken into lines where `icu_segmenter` allows it; there is no hyphenation except
-at soft hyphens. A character the fonts do not have shows as an empty box, and
-right-to-left text is drawn from left to right. The letter shapes a page has drawn are
+at soft hyphens. A character the fonts do not have shows as an empty box (Armenian and
+Georgian numbers do), and right-to-left text is drawn from left to right. The letter shapes a page has drawn are
 kept in at most 8 MiB. The test pages that ship
 with the browser are in `engine/pages/`: Start (`start.html`) lists the others, Rules
 (`rules.html`) shows each selector and cascade rule as a green line, Boxes
 (`boxes.html`) shows sizes, margins, margin collapsing, borders, padding, units and
 colours, Article (`article.html`) shows text: lines, alignment, styles, spacing,
-white space and inline blocks, and Magazine (`magazine.html`) shows floats, positioned
-and overlapping boxes, opacity and a header that stays in place.
+white space and inline blocks, Magazine (`magazine.html`) shows floats, positioned
+and overlapping boxes, opacity and a header that stays in place, and Lists
+(`lists.html`) shows nested lists, numbers and bullets, counters, quotes and text that
+only the style sheet adds.
 Tables, SVG, MathML and templates are read but not drawn yet. Elements nest at most
 512 levels, and a page stops loading at 2 million nodes. Past 256 MiB of copies for
 nested `opacity`, each thing fades on its own instead of as a group.

@@ -1,0 +1,171 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Lists</title>
+<style>
+html { background: #f3f1ec }
+body { font: 15px/1.5 Arial, sans-serif; color: #222; margin: 32px auto 40px; width: 1080px; counter-reset: part }
+h1 { font-size: 28px; line-height: 1.2; margin: 0 0 8px }
+h2 { font-size: 18px; line-height: 1.3; margin: 0 0 10px; color: #1f4f82; counter-increment: part }
+h2::before { content: counter(part, upper-roman) ". "; color: #8a3b2e }
+p { margin: 0 0 12px }
+a { color: #1f4f82 }
+.card { float: left; height: 278px; margin: 0 18px 18px 0; padding: 14px 18px; border: 1px solid #c9c2b4; background: #fff; box-sizing: border-box; width: 348px }
+.third { margin-right: 0 }
+.row { clear: both }
+.pair { float: left; width: 155px }
+.pair ol, .pair ul { margin: 0 0 8px; padding-left: 44px }
+ul, ol { margin: 0 0 10px }
+li ul, li ol { margin: 0 }
+
+.inside { list-style-position: inside; padding: 0 }
+.inside li, .outside li { background: #e2ddd2; margin-bottom: 6px }
+.big { font: 30px/1.2 "Times New Roman", serif; color: #8a3b2e }
+
+.outline, .outline ol { counter-reset: item; list-style: none; margin: 0; padding: 0 0 0 22px }
+.outline { padding: 0 }
+.outline li { counter-increment: item }
+.outline li::before { content: counters(item, ".") "  "; white-space: pre; font-weight: bold; color: #3a6ea5 }
+
+.steps { counter-reset: step 3 }
+.steps p { counter-increment: step -1; margin: 0 0 6px }
+.steps p::before { content: counter(step, decimal-leading-zero); background: #3a6ea5; color: #fff; padding: 1px 6px; margin-right: 8px }
+.steps p::after { content: " (" attr(data-note) ")"; color: #8a3b2e; font-style: italic }
+.skip { counter-increment: step 10 }
+
+.guillemets { quotes: "\AB" "\BB" "\2039" "\203A" }
+blockquote { margin: 0 0 10px; padding-left: 12px; border-left: 4px solid #8a3b2e; font: italic 17px/1.4 "Times New Roman", serif }
+blockquote p { margin: 0 }
+blockquote p::before { content: open-quote }
+blockquote p::after { content: no-close-quote }
+blockquote .end::after { content: close-quote }
+.note::before { content: "Note"; display: block; font-weight: bold; color: #fff; background: #4d7a4a; padding: 2px 10px; margin: 0 0 6px }
+.note::after { content: ""; display: block; height: 6px; background: #a8bf83 }
+.star::before { content: "\2022\A0"; color: #e0a03c; font-size: 22px; line-height: 1 }
+</style>
+</head>
+<body>
+<h1>Lists</h1>
+<p>Markers, counters, quotes and generated text. The numbers, bullets and quote marks on this
+page are not in its text: the engine makes them. <a href="rust-browser:test/start">All test pages</a></p>
+
+<div class="card">
+<h2>Nested lists</h2>
+<ul>
+<li>Bread
+<ul>
+<li>Rye
+<ul>
+<li>Dark
+<li>Light
+</ul>
+<li>Wheat
+</ul>
+<li>Cheese
+<ol>
+<li>Hard
+<li>Soft, with a name long enough to need a second line
+</ol>
+</ul>
+</div>
+
+<div class="card">
+<h2>Styles of numbers</h2>
+<div class="pair">
+<ol><li>decimal<li>and two</ol>
+<ol style="list-style: decimal-leading-zero"><li>leading zero<li>and two</ol>
+<ol type="a"><li>lower-alpha<li>and two</ol>
+<ol style="list-style: lower-greek"><li>lower-greek<li>and two</ol>
+</div>
+<div class="pair">
+<ol type="i" start="8"><li>lower-roman<li>and nine</ol>
+<ol type="I" start="2014"><li>upper-roman<li>and 2015</ol>
+<ol type="A" start="26"><li>upper-alpha<li>and 27</ol>
+<ul style="list-style: none"><li>none<li>and none</ul>
+</div>
+</div>
+
+<div class="card third">
+<h2>Where they count from</h2>
+<div class="pair">
+<ol start="5"><li>starts at five<li value="9">is nine<li>is ten</ol>
+<ol start="-1"><li>minus one<li>zero<li>one</ol>
+</div>
+<div class="pair">
+<ol reversed><li>three<li>two<li>one</ol>
+<ol reversed start="10"><li>ten<li>nine<li style="display: block">no marker<li>eight</ol>
+</div>
+</div>
+
+<div class="card row">
+<h2>Inside and outside</h2>
+<ul class="inside">
+<li>A bullet inside is part of the first line, so the second line starts under it
+</ul>
+<ol class="outside" start="99">
+<li>A number outside hangs beside the box, however wide it is
+<li><span class="big">Large text</span> takes the number to its baseline
+</ol>
+</div>
+
+<div class="card">
+<h2>Bullets of every size</h2>
+<ul style="font-size: 11px"><li>disc at 11 pixels</ul>
+<ul style="font-size: 20px; list-style-type: circle; color: #3a6ea5"><li>circle at 20 pixels</ul>
+<ul style="font-size: 28px; list-style-type: square; color: #8a3b2e"><li>square at 28</ul>
+<ul style="font-size: 40px"><li>disc at 40</ul>
+</div>
+
+<div class="card third">
+<h2>Counters in counters</h2>
+<ol class="outline">
+<li>Engine
+<ol>
+<li>Reading
+<li>Styling
+<ol>
+<li>Selectors
+<li>Cascade
+</ol>
+<li>Drawing
+</ol>
+<li>Browser
+<ol>
+<li>Tabs
+</ol>
+</ol>
+</div>
+
+<div class="card row">
+<h2>Counting down and attributes</h2>
+<div class="steps">
+<p data-note="first of all">Open the box</p>
+<p data-note="then">Read the manual</p>
+<p data-note="at last">Start</p>
+<div class="skip"></div>
+<p data-note="ten more, less one">After a jump</p>
+</div>
+<p class="star">A bullet made by <b>content</b></p>
+</div>
+
+<div class="card">
+<h2>Quotes</h2>
+<p><q>She said <q>he said <q>they said</q></q> twice,</q> I wrote.</p>
+<p class="guillemets"><q>In other marks, <q>inside</q> too,</q> I wrote.</p>
+<blockquote>
+<p>A quote of two paragraphs opens twice</p>
+<p class="end">and closes once.</p>
+</blockquote>
+<p style="quotes: none"><q>These have no marks.</q></p>
+</div>
+
+<div class="card third">
+<h2>Boxes made of nothing</h2>
+<div class="note">
+<p>The green title above and the bar below are not in the page: the
+style sheet makes them with <b>content</b> and shows them as blocks.</p>
+</div>
+</div>
+</body>
+</html>
