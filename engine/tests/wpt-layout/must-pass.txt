@@ -3347,6 +3347,7 @@ css/CSS2/text/white-space-processing-043.xht
 css/CSS2/text/white-space-processing-044.xht
 css/CSS2/text/white-space-processing-045.xht
 css/CSS2/text/white-space-processing-046.xht
+css/CSS2/text/white-space-processing-047.xht
 css/CSS2/text/white-space-processing-048.xht
 css/CSS2/text/white-space-processing-049.xht
 css/CSS2/text/white-space-processing-052.xht
@@ -3891,6 +3892,7 @@ css/css-text/white-space/object-replacement-2.html
 css/css-text/white-space/pre-line-051.html
 css/css-text/white-space/pre-line-052.html
 css/css-text/white-space/pre-wrap-014.html
+css/css-text/white-space/pre-wrap-018.html
 css/css-text/white-space/pre-wrap-051.html
 css/css-text/white-space/pre-wrap-052.html
 css/css-text/white-space/pre-wrap-align-center-001.html
@@ -3938,6 +3940,7 @@ css/css-text/white-space/white-space-pre-wrap-justify-001.html
 css/css-text/white-space/white-space-pre-wrap-justify-002.html
 css/css-text/white-space/white-space-pre-wrap-justify-003.html
 css/css-text/white-space/white-space-pre-wrap-justify-005.html
+css/css-text/white-space/white-space-pre-wrap-trailing-spaces-001.html
 css/css-text/white-space/white-space-pre-wrap-trailing-spaces-004.html
 css/css-text/white-space/white-space-pre-wrap-trailing-spaces-005.html
 css/css-text/white-space/white-space-pre-wrap-trailing-spaces-012.html

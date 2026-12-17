@@ -793,7 +793,10 @@ impl Maker<'_> {
     /// of the flow would stand.
     fn line(&self, span: &Span, y: f32, outs: &mut Vec<Anchor>) -> Line {
         let tokens = self.setup.tokens(&span.tokens);
-        let shown = trim(tokens);
+        let mut shown = trim(tokens);
+        if span.last {
+            self.keep_spaces(tokens, &mut shown, span);
+        }
         let free = span.width - self.width(tokens, &shown, span);
         // A line too long for its box starts at the left and sticks out right.
         let mut start = span.indent;
@@ -841,6 +844,30 @@ impl Maker<'_> {
         }
     }
 
+    /// Shows again the kept spaces at the end of a line that does not wrap, as
+    /// many as fit on it: the others hang over its end. Only the spaces at the
+    /// end were taken away.
+    fn keep_spaces(&self, tokens: &[Token], shown: &mut [usize], span: &Span) {
+        let mut x = self.width(tokens, shown, span);
+        let letters = &self.setup.paragraph.letters;
+        for (token, shown) in tokens.iter().zip(shown.iter_mut()) {
+            let Token::Text(text) = token else {
+                continue;
+            };
+            if !text.kept {
+                continue;
+            }
+            let hidden = letters.get(text.letters.start + *shown..text.letters.end);
+            for letter in hidden.unwrap_or(&[]) {
+                if x + letter.advance > span.width + SLACK {
+                    return;
+                }
+                x += letter.advance;
+                *shown += 1;
+            }
+        }
+    }
+
     /// How wide the line is from its box's left edge.
     fn width(&self, tokens: &[Token], shown: &[usize], span: &Span) -> f32 {
         let mut x = span.indent;
@@ -849,7 +876,11 @@ impl Maker<'_> {
                 Token::Open(inline) => self.edge(*inline, LEFT),
                 Token::Close(inline) => self.edge(*inline, RIGHT),
                 Token::Break | Token::Float(_) | Token::Out(_) => 0.0,
-                Token::Text(text) if shown < text.letters.len() => text.width - text.spaces_width,
+                Token::Text(text) if shown < text.letters.len() => {
+                    let letters = &self.setup.paragraph.letters;
+                    let hidden = letters.get(text.letters.start + shown..text.letters.end);
+                    text.width - hidden.unwrap_or(&[]).iter().map(|l| l.advance).sum::<f32>()
+                }
                 Token::Text(text) => text.width,
                 Token::Tab { run, .. } => self.setup.tab(*run, x),
                 Token::Bullet(run) => self.setup.bullet(*run).map_or(0.0, |b| b.advance),
@@ -1524,6 +1555,24 @@ mod tests {
         );
         // Too long for its box: it sticks out on the right.
         assert_eq!(lefts("<p style='text-align: center'>aaaaaaaaaaaaaa"), [0.0]);
+    }
+
+    #[test]
+    fn kept_spaces_at_the_end_of_the_last_line_count_as_far_as_they_fit() {
+        let pre_wrap = |align: &str, text: &str| {
+            lefts(&format!(
+                "<p style='white-space: pre-wrap; text-align: {align}'>{text}"
+            ))
+        };
+        assert_eq!(pre_wrap("right", "a  "), [42.0]);
+        assert_eq!(pre_wrap("center", " b "), [21.0]);
+        // Only those that fit: the others hang over the end.
+        assert_eq!(pre_wrap("center", &format!("b{}", " ".repeat(20))), [0.0]);
+        // Before a forced break too.
+        assert_eq!(pre_wrap("right", "a \nb"), [48.0, 54.0]);
+        // Where the line wraps they hang, as in other text.
+        assert_eq!(pre_wrap("right", "aaaa bbbb cc"), [6.0, 48.0]);
+        assert_eq!(lefts("<p style='text-align: right'>a  "), [54.0]);
     }
 
     #[test]

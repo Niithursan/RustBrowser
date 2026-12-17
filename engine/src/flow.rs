@@ -296,6 +296,10 @@ pub struct TextToken {
     /// wide they are.
     pub spaces: usize,
     pub spaces_width: f32,
+    /// Its spaces are kept as written (`pre-wrap`): at the end of a line that a
+    /// forced break or the paragraph's end ends, they hang only as far as they
+    /// do not fit (CSS Text 3 section 4.1.3).
+    pub kept: bool,
     /// Drawn when a line ends here: the token ends with a soft hyphen.
     pub hyphen: Option<Hyphen>,
 }
@@ -1458,6 +1462,7 @@ impl Cutter {
                     width: width(taken),
                     spaces,
                     spaces_width: width(&taken[taken.len() - spaces..]),
+                    kept: white_space == WhiteSpace::PreWrap,
                     hyphen: soft_hyphen.then(hyphen).flatten(),
                 }),
                 end,
