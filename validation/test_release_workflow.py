@@ -91,7 +91,7 @@ class LinuxPackageTests(unittest.TestCase):
         return match.group(1)
 
     def test_linux_jobs_build_only_an_approved_tag(self):
-        for name in ['linux', 'arch']:
+        for name in ['linux', 'arch', 'engine']:
             job = self.job(name)
             self.assertIn('sh packaging/linux/check-release-tag.sh "$RELEASE_TAG"', job, name)
             self.assertIn('fetch-depth: 0', job, name)
@@ -110,9 +110,21 @@ class LinuxPackageTests(unittest.TestCase):
         self.assertIn('pacman -U --noconfirm', arch)
         self.assertIn('check-installed.sh', arch)
 
+    def test_the_engine_runs_its_full_set_on_both_systems(self):
+        engine = self.job('engine')
+        self.assertIn('os: [windows-latest, ubuntu-24.04]', engine)
+        self.assertIn('runs-on: ${{ matrix.os }}', engine)
+        self.assertIn('-p own-engine-layout-tests -- --fetch --full', engine)
+        # The same packages as the engine jobs of a pull request.
+        tested = re.findall(r'run: cargo test ((?:-p [\w-]+ )+)--locked', CI)
+        self.assertEqual(len(tested), 2)
+        for packages in tested:
+            self.assertIn(f'cargo test {packages}--locked', engine)
+        self.assertIn('PAGE_LOCKDOWN: appcontainer', engine)
+
     def test_publishing_waits_for_and_attaches_every_package(self):
         publish = self.job('publish')
-        self.assertIn('needs: [package, linux, arch]', publish)
+        self.assertIn('needs: [package, linux, arch, engine]', publish)
         for artifact in ['windows-release-package', 'linux-release-package', 'arch-release-package']:
             self.assertIn(f"'{artifact}'", publish, artifact)
             self.assertIn(f'name: {artifact}', RELEASE, artifact)

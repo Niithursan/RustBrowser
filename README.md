@@ -1226,6 +1226,12 @@ no page may crash the engine or take longer than 10 seconds. How to run one area
 the pictures of a failing test and add tests to the list is in
 `engine/tests/wpt-layout/README.md`.
 
+Every night a workflow on `main` also draws the other 18,052 public pages that run no
+script, and fuzzes the HTML, CSS and PNG readers for 5 minutes each with
+[cargo-fuzz](https://github.com/rust-fuzz/cargo-fuzz), the only thing that uses nightly
+Rust. An input that crashes a reader becomes a crash test in `engine/tests/crashes/`;
+how is in `engine/fuzz/README.md`.
+
 Development uses feature branches and pull requests into `main`, with Conventional
 Commits. See [CONTRIBUTING.md](https://github.com/Niithursan/RustBrowser/blob/main/CONTRIBUTING.md) for the workflow and release steps.
 Toolchain version is recorded in `rust-toolchain.toml`; commit `Cargo.lock` updates.

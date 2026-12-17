@@ -43,7 +43,7 @@ Pushing the tag starts **Release** automatically. This run builds and checks
 everything but does not publish.
 
 1. Open **Actions → Release** and select the run for `v0.23.0`.
-2. Wait for all three build jobs to finish with a green check. They build without a
+2. Wait for all build and test jobs to finish with a green check. They build without a
    cache, so expect them to take much longer than a CI run.
    - **package** (Windows; the v0.21.0 package job took 19 minutes, its limit is 40)
      runs a clean build, every regular and native test, three daily-driver runs and
@@ -53,6 +53,9 @@ everything but does not publish.
      installs it in a clean Ubuntu 24.04 container and checks it.
    - **arch** (limit 45 minutes) builds the Arch package with its tests in an Arch
      Linux container, installs it there and checks it.
+   - **engine** (Windows and Linux, limit 40 minutes each) runs the own engine's tests and
+     draws every public test page that runs no script. The share of layout tests that pass
+     is in the run's summary.
 
    If a job hits its limit or fails, report the run ID; do not publish.
 3. Open the run's **Summary**, then **Artifacts**, and download all three:

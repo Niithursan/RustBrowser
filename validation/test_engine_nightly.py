@@ -1,0 +1,81 @@
+"""The nightly engine workflow runs every public page and fuzzes every reader, and can
+neither write to the repository nor block anything.
+
+These checks read the workflow files as text and the fuzz package; they run nothing.
+"""
+from pathlib import Path
+import re
+import unittest
+
+REPO = Path(__file__).resolve().parents[1]
+WORKFLOWS = REPO / '.github' / 'workflows'
+NIGHTLY = (WORKFLOWS / 'engine-nightly.yml').read_text(encoding='utf-8')
+CI = (WORKFLOWS / 'ci.yml').read_text(encoding='utf-8')
+FUZZ = REPO / 'engine' / 'fuzz'
+READERS = {'html', 'css', 'png'}
+
+
+def job(name):
+    match = re.search(rf'^  {name}:\n(.*?)(?=^  [a-z-]+:\n|\Z)', NIGHTLY, re.M | re.S)
+    if match is None:
+        raise AssertionError(f'engine-nightly.yml has no {name} job')
+    return match.group(1)
+
+
+class WorkflowTests(unittest.TestCase):
+    def test_it_runs_every_night_and_when_asked(self):
+        triggers = re.search(r'^on:\n(.*?)^permissions:', NIGHTLY, re.M | re.S).group(1)
+        self.assertEqual(re.findall(r'^  (\w+):', triggers, re.M), ['schedule', 'workflow_dispatch'])
+        self.assertRegex(triggers, r"- cron: '\d+ \d+ \* \* \*'")
+
+    def test_it_can_only_read_the_repository(self):
+        self.assertEqual(re.findall(r'^ *permissions:.*\n((?: +[a-z-]+: \w+\n)+)', NIGHTLY, re.M),
+                         ['  contents: read\n'])
+        self.assertNotIn('secrets.', NIGHTLY)
+        self.assertNotIn('github.token', NIGHTLY)
+        self.assertEqual(NIGHTLY.count('actions/checkout@'), NIGHTLY.count('persist-credentials: false'))
+
+    def test_every_action_is_one_that_ci_already_pins(self):
+        def pins(text):
+            return {(name, pin) for name, pin in re.findall(r'uses: ([\w-]+/[\w-]+)[\w/-]*@(\S+)', text)}
+        self.assertTrue(pins(NIGHTLY))
+        self.assertLessEqual(pins(NIGHTLY), pins(CI))
+
+    def test_the_full_run_draws_every_page_on_linux(self):
+        full = job('full')
+        self.assertIn('runs-on: ubuntu-24.04', full)
+        self.assertIn('cargo run --release --locked -p own-engine-layout-tests -- --fetch --full', full)
+
+
+class FuzzTests(unittest.TestCase):
+    def test_the_nightly_job_fuzzes_every_reader(self):
+        fuzz = job('fuzz')
+        readers = re.search(r'reader: \[([^\]]*)\]', fuzz).group(1)
+        self.assertEqual({name.strip() for name in readers.split(',')}, READERS)
+        self.assertIn('sh engine/fuzz/run.sh "$READER" 300', fuzz)
+        manifest = (FUZZ / 'Cargo.toml').read_text(encoding='utf-8')
+        self.assertEqual(set(re.findall(r'^path = "targets/(\w+)\.rs"', manifest, re.M)), READERS)
+
+    def test_the_corpus_is_cached_and_crashes_are_kept(self):
+        fuzz = job('fuzz')
+        for step in ['actions/cache/restore@', 'actions/cache/save@']:
+            self.assertIn(step, fuzz)
+        self.assertEqual(fuzz.count('path: engine/fuzz/corpus/${{ matrix.reader }}'), 2)
+        self.assertIn('path: engine/fuzz/artifacts/', fuzz)
+
+    def test_every_reader_has_a_dictionary_and_crash_tests(self):
+        for reader in READERS:
+            self.assertTrue((FUZZ / 'dictionaries' / f'{reader}.txt').is_file(), reader)
+            self.assertTrue(any((REPO / 'engine' / 'tests' / 'crashes' / reader).iterdir()), reader)
+
+    def test_only_fuzzing_uses_nightly_rust(self):
+        self.assertRegex((FUZZ / 'rust-toolchain.toml').read_text(encoding='utf-8'),
+                         r'channel = "nightly-\d{4}-\d\d-\d\d"')
+        self.assertNotIn('nightly', (REPO / 'rust-toolchain.toml').read_text(encoding='utf-8'))
+        for workflow in ['ci.yml', 'release.yml']:
+            text = (WORKFLOWS / workflow).read_text(encoding='utf-8')
+            self.assertNotRegex(text, r'nightly|engine/fuzz', workflow)
+
+
+if __name__ == '__main__':
+    unittest.main()

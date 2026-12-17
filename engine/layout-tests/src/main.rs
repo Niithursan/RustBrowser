@@ -210,7 +210,7 @@ fn run(options: &Options) -> Result<bool, String> {
         chosen.iter().copied().zip(&answers),
         &listed_here.cloned().collect(),
     );
-    let text = report.text();
+    let text = report.text(options.full);
     say!("Ran {} tests in {seconds:.1} s.\n\n{text}", chosen.len());
     write_results(&options.out, &chosen, &answers)?;
 
