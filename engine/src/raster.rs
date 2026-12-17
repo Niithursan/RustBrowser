@@ -259,17 +259,35 @@ impl Canvas<'_> {
                     pixel[..3].copy_from_slice(&[r, g, b]);
                     continue;
                 }
-                for (under, over) in pixel.iter_mut().zip([r, g, b]) {
-                    let mixed = u32::from(over) * alpha + u32::from(*under) * (255 - alpha);
-                    *under = ((mixed + 127) / 255) as u8;
-                }
+                blend_pixel(pixel, [r, g, b, 255], alpha as u16);
             }
         }
     }
 
+    fn fill_polygon(&mut self, points: &[(f32, f32)], color: Color) {
+        let scroll = self.scroll;
+        let edges = points.iter().enumerate().map(|(i, &a)| {
+            let b = points[(i + 1) % points.len()];
+            [(a.0, a.1 - scroll), (b.0, b.1 - scroll)]
+        });
+        if let Some(mask) = cut_mask(edges, self.cut) {
+            self.picture.blend(&mask, 0, 0, color, self.cut);
+        }
+    }
+
+    /// Whether something between these edges on the page may show. Most of a long
+    /// page does not, so this is asked before anything else.
+    fn may_show(&self, top: f32, bottom: f32) -> bool {
+        // A pixel more on each side, for what rounding does. Nonsense may show.
+        let above = bottom - self.scroll + 1.0 < self.cut.top as f32;
+        let below = top - self.scroll - 1.0 > self.cut.bottom as f32;
+        !above && !below
+    }
+
     fn step(&mut self, step: &Step, supplies: &mut Supplies<'_>) {
+        let fade = self.fade;
         let color = |color: &Color| Color {
-            a: (f32::from(color.a) * self.fade).round() as u8,
+            a: (f32::from(color.a) * fade).round() as u8,
             ..*color
         };
         match step {
@@ -288,6 +306,9 @@ impl Canvas<'_> {
                 height,
                 color: own,
             } => {
+                if !self.may_show(*y, y + height) {
+                    return;
+                }
                 let top = y - self.scroll;
                 let rect = [*x, top, *x + width, top + height];
                 self.picture.fill_rect(rect, color(own), self.cut);
@@ -299,14 +320,22 @@ impl Canvas<'_> {
                 repeat,
                 pinned,
             } => self.draw_image(*image, (*area, *tile), *repeat, *pinned, supplies),
-            Step::Polygon { points, color: own } => {
-                let (scroll, own) = (self.scroll, color(own));
-                let edges = points.iter().enumerate().map(|(i, &a)| {
-                    let b = points[(i + 1) % points.len()];
-                    [(a.0, a.1 - scroll), (b.0, b.1 - scroll)]
-                });
-                if let Some(mask) = cut_mask(edges, self.cut) {
-                    self.picture.blend(&mask, 0, 0, own, self.cut);
+            Step::Polygon { points, color: own } => self.fill_polygon(points, color(own)),
+            Step::Pattern(pattern) => {
+                let Area {
+                    left,
+                    top,
+                    right,
+                    bottom,
+                } = self.cut;
+                let shown = Edges {
+                    left: left as f32,
+                    top: top as f32 + self.scroll,
+                    right: right as f32,
+                    bottom: bottom as f32 + self.scroll,
+                };
+                for outline in pattern.outlines(shown) {
+                    self.fill_polygon(&outline, color(&pattern.color));
                 }
             }
             Step::Glyphs {
@@ -324,21 +353,22 @@ impl Canvas<'_> {
                 if !seen.is_finite() || seen + reach < top || seen - reach > bottom {
                     return;
                 }
-                let (Some(font), own) = (supplies.fonts.outlines(*face), color(own)) else {
-                    return;
-                };
-                let outlines = font.outline_glyphs();
+                let own = color(own);
                 for &(glyph, x, y) in glyphs {
                     let at = (x * SUBPIXEL).round() / SUBPIXEL;
                     let whole = at.floor();
+                    // Only for a shape that is not kept, as reading the font takes
+                    // longer than drawing a word.
                     let outline = |shift: f32| {
+                        let font = supplies.fonts.outlines(*face)?;
                         let mut pen = Flatten::new(shift);
                         if glyph == GlyphId::NOTDEF {
                             missing(&mut pen, font::advance(&font, glyph, *size), *size);
                         } else {
                             let size = Size::new(*size);
                             let settings = DrawSettings::unhinted(size, LocationRef::default());
-                            outlines.get(glyph)?.draw(settings, &mut pen).ok()?;
+                            let outline = font.outline_glyphs().get(glyph)?;
+                            outline.draw(settings, &mut pen).ok()?;
                         }
                         Some(pen)
                     };
@@ -685,11 +715,28 @@ impl Accumulator {
     }
 }
 
+/// `value` divided by 255 and rounded to the nearest whole number, for products
+/// of two bytes: small steps on small numbers, which the compiler can do for many
+/// pixels at once.
+fn over_255(value: u16) -> u16 {
+    let value = value + 128;
+    (value + (value >> 8)) >> 8
+}
+
+/// `over` drawn on `under`, `alpha` of 255 parts opaque.
+fn mixed(under: u8, over: u8, alpha: u16) -> u8 {
+    over_255(u16::from(over) * alpha + u16::from(under) * (255 - alpha)) as u8
+}
+
+/// The same for a pixel. Pictures are opaque, and so is `over`.
+fn blend_pixel(under: &mut [u8; 4], over: [u8; 4], alpha: u16) {
+    *under = std::array::from_fn(|at| mixed(under[at], over[at], alpha));
+}
+
 impl Picture {
     fn fill(&mut self, color: Color) {
-        for pixel in self.pixels.as_chunks_mut::<4>().0 {
-            pixel.copy_from_slice(&[color.r, color.g, color.b, 255]);
-        }
+        let pixels = self.pixels.as_chunks_mut::<4>().0;
+        pixels.fill([color.r, color.g, color.b, 255]);
     }
 
     fn area(&self) -> Area {
@@ -725,13 +772,12 @@ impl Picture {
         if area.is_empty() {
             return;
         }
-        let alpha = u32::from(alpha);
+        let alpha = u16::from(alpha);
         let rows = before.chunks_exact((area.right - area.left) as usize * 4);
         for (y, before) in (area.top..area.bottom).zip(rows) {
             let row = self.row(y, area.left, area.right);
             for (now, before) in row.iter_mut().zip(before) {
-                let mixed = u32::from(*now) * alpha + u32::from(*before) * (255 - alpha);
-                *now = ((mixed + 127) / 255) as u8;
+                *now = mixed(*before, *now, alpha);
             }
         }
     }
@@ -751,14 +797,15 @@ impl Picture {
         if area.is_empty() || color.a == 0 {
             return;
         }
-        let alpha = u32::from(color.a);
+        let source = [color.r, color.g, color.b, 255];
+        let alpha = u16::from(color.a);
         for y in area.top..area.bottom {
-            let pixels = self.row(y, area.left, area.right);
-            for pixel in pixels.as_chunks_mut::<4>().0 {
-                for (channel, source) in pixel.iter_mut().zip([color.r, color.g, color.b]) {
-                    *channel =
-                        ((u32::from(source) * alpha + u32::from(*channel) * (255 - alpha) + 127)
-                            / 255) as u8;
+            let pixels = self.row(y, area.left, area.right).as_chunks_mut::<4>().0;
+            if alpha == 255 {
+                pixels.fill(source);
+            } else {
+                for pixel in pixels {
+                    blend_pixel(pixel, source, alpha);
                 }
             }
         }
@@ -778,6 +825,7 @@ impl Picture {
         if left >= right {
             return;
         }
+        let source = [color.r, color.g, color.b, 255];
         for y in top..bottom {
             let start = (y - from_y) as usize * mask.width;
             let columns = (left - from_x) as usize..(right - from_x) as usize;
@@ -786,16 +834,11 @@ impl Picture {
                 .get(start + columns.start..start + columns.end);
             let pixels = self.row(y, left, right).as_chunks_mut::<4>().0;
             for (pixel, &coverage) in pixels.iter_mut().zip(covered.unwrap_or_default()) {
-                let alpha = (u32::from(coverage) * u32::from(color.a) + 127) / 255;
-                if alpha == 0 {
+                if coverage == 0 {
                     continue;
                 }
-                for (channel, source) in pixel.iter_mut().zip([color.r, color.g, color.b]) {
-                    let blended =
-                        (u32::from(source) * alpha + u32::from(*channel) * (255 - alpha) + 127)
-                            / 255;
-                    *channel = blended as u8;
-                }
+                let alpha = over_255(u16::from(coverage) * u16::from(color.a));
+                blend_pixel(pixel, source, alpha);
             }
         }
     }
@@ -851,6 +894,14 @@ mod tests {
         let mask = pen.into_mask().unwrap();
         assert_eq!(mask.coverage.len(), mask.width * mask.height);
         assert!(mask.coverage.contains(&255));
+    }
+
+    #[test]
+    fn products_of_bytes_are_divided_exactly() {
+        for value in 0..=255 * 255u16 {
+            let rounded = (u32::from(value) + 127) / 255;
+            assert_eq!(u32::from(over_255(value)), rounded, "{value}");
+        }
     }
 
     #[test]
