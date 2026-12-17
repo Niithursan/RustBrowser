@@ -1,0 +1,5 @@
+# Fuzzing needs nightly Rust, and only fuzzing uses it: in this folder rustup
+# takes this toolchain instead of the repository's. Pinned, like the other one.
+[toolchain]
+channel = "nightly-2026-12-15"
+profile = "minimal"

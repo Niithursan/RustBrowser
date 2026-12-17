@@ -9,6 +9,10 @@ use std::fmt::Write;
 /// The most names one part of the summary lists.
 const LISTED: usize = 100;
 
+/// The share of the counted tests that milestone 1 is to reach, in percent. A
+/// full run reports it; nothing enforces it.
+const TARGET: usize = 75;
+
 /// The must-pass list's names, or what is wrong with the file: one name per
 /// line, sorted, each once.
 pub fn read_list(text: &str) -> Result<BTreeSet<String>, String> {
@@ -119,8 +123,9 @@ impl Report {
         self.lost.is_empty() && self.broken.is_empty()
     }
 
-    /// The report as Markdown, for a terminal and the job summary.
-    pub fn text(&self) -> String {
+    /// The report as Markdown, for a terminal and the job summary. `full` is a
+    /// run of every page, which also says how far the milestone is.
+    pub fn text(&self, full: bool) -> String {
         let mut out = String::new();
         let passed = self.passing.len();
         let share = 100.0 * passed as f64 / self.counted.max(1) as f64;
@@ -139,6 +144,14 @@ impl Report {
             self.lost.len(),
             self.new.len(),
         );
+        if full {
+            let reached = 100 * passed >= TARGET * self.counted;
+            let stands = if reached { "reaches" } else { "is below" };
+            let _ = writeln!(
+                out,
+                "- That share {stands} milestone 1's target of {TARGET}%"
+            );
+        }
         let with_reasons = |names: &[(String, String)]| {
             let lines = names.iter().map(|(name, why)| format!("{name}: {why}"));
             lines.collect::<Vec<_>>()

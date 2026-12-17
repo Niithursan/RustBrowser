@@ -27,3 +27,7 @@ local-diagnostics/
 Thumbs.db
 .DS_Store
 __pycache__/
+/engine/fuzz/target/
+/engine/fuzz/corpus/
+/engine/fuzz/artifacts/
+/engine/fuzz/coverage/

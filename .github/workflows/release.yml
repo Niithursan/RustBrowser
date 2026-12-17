@@ -234,9 +234,50 @@ jobs:
           name: arch-release-package
           path: release/*
           if-no-files-found: error
+  # The own engine on both systems: what its pull requests run, with every public
+  # page that runs no script and not only those that count for the must-pass list.
+  # The share of layout tests that pass is in each job's summary.
+  engine:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+          ref: ${{ inputs.release_tag || github.ref }}
+      - name: Validate release tag and ancestry
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ inputs.release_tag || github.ref_name }}
+        run: sh packaging/linux/check-release-tag.sh "$RELEASE_TAG"
+      - run: rustup toolchain install 1.99.1 --profile minimal
+      # Page processes (Windows only) start under a standard AppContainer here;
+      # LPAC is an owner checklist item on a real machine.
+      - run: cargo test -p own-engine -p own-engine-layout-tests -p page-bridge -p rust-browser-page --locked
+        env:
+          PAGE_LOCKDOWN: appcontainer
+      - name: Every public page and the must-pass list
+        run: cargo run --release --locked -p own-engine-layout-tests -- --fetch --full
+      # Adds each test page's drawing times to the job summary, and on Linux its
+      # peak memory, the only thing here that can fail.
+      - name: Measure the test pages
+        run: cargo test --release -p own-engine --test measure --locked
+      - if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: engine-failures-${{ matrix.os }}
+          path: |
+            target/picture-failures/
+            target/layout-tests/
+          if-no-files-found: ignore
   publish:
     if: github.event_name == 'workflow_dispatch' && inputs.publish
-    needs: [package, linux, arch]
+    needs: [package, linux, arch, engine]
     runs-on: windows-latest
     timeout-minutes: 10
     permissions:

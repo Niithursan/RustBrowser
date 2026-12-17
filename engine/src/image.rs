@@ -98,8 +98,12 @@ fn decode_png(file: &[u8], room: usize) -> Option<Bitmap> {
     );
     let header = decoder.read_header_info().ok()?;
     let (width, height) = (header.width, header.height);
+    // Before anything is worked out from them: a file can say any size.
+    if !(1..=MAX_SIDE).contains(&width) || !(1..=MAX_SIDE).contains(&height) {
+        return None;
+    }
     let size = width as usize * height as usize * 4;
-    if !(1..=MAX_SIDE).contains(&width) || !(1..=MAX_SIDE).contains(&height) || size > room {
+    if size > room {
         return None;
     }
     let mut reader = decoder.read_info().ok()?;

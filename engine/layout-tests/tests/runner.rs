@@ -195,3 +195,16 @@ fn a_full_run_also_draws_pages_that_do_not_count() {
     assert!(printed(&output).contains("1 crash tests and 1 other pages drawn"));
     assert_eq!(checkout.result("css/a/flex.html").as_deref(), Some("drawn"));
 }
+
+#[test]
+fn a_full_run_compares_the_share_with_the_milestones_target_and_enforces_nothing() {
+    let checkout = Checkout::new("target");
+    let output = checkout.run(&["--full"]);
+    assert!(output.status.success(), "{output:?}");
+    let missed = "is below milestone 1's target of 75%";
+    assert!(checkout.read("summary.md").contains(missed));
+    let output = checkout.run(&["--full", "css/a/right.html"]);
+    assert!(printed(&output).contains("reaches milestone 1's target of 75%"));
+    // Pull requests only keep what passes.
+    assert!(!printed(&checkout.run(&[])).contains("target of"));
+}

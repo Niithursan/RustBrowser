@@ -57,6 +57,27 @@ mod tests {
     }
 
     #[test]
+    fn a_selectedcontent_inside_an_option_gets_no_copy() {
+        let contents = |page: &str| {
+            let names = names(&read(page.as_bytes()).document);
+            let options = names.iter().filter(|n| n.contains("\"x\"")).count();
+            let marks = names.iter().filter(|n| n.ends_with(" b")).count();
+            (options, marks)
+        };
+        let inside = "<select><option>x<b></b><selectedcontent></selectedcontent></option>";
+        assert_eq!(contents(inside), (1, 1));
+        // The next one, outside of it, still gets its copy, with what is in it.
+        let both = "<select><option>a<selectedcontent></selectedcontent></option>\
+            <button><selectedcontent></selectedcontent></button>\
+            <option selected>x<b></b></option>";
+        assert_eq!(contents(both), (2, 2));
+        // Nor does one in a select inside another, which could double it.
+        let nested = "<select><object><select><selectedcontent></selectedcontent>\
+            <option>x<b></b></option></select></object></select>";
+        assert_eq!(contents(nested), (1, 1));
+    }
+
+    #[test]
     fn reads_nested_elements_text_and_references() {
         let parsed = read(b"<!DOCTYPE html><html><head><title>A &amp; B</title></head><body><h1 class=x>Hi</h1><p>One<br>two &lt;3 &hearts;</p><!-- kept --></body></html>");
         assert!(!parsed.too_large);

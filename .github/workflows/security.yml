@@ -55,3 +55,6 @@ jobs:
           test "${actual##* }" = "$CARGO_AUDIT_VERSION"
       - if: steps.deps.outputs.deps == 'true'
         run: cargo audit --deny warnings
+      # The fuzzing package has a lock file of its own.
+      - if: steps.deps.outputs.deps == 'true'
+        run: cargo audit --deny warnings --file engine/fuzz/Cargo.lock

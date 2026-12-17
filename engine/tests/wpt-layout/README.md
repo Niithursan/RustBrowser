@@ -36,6 +36,13 @@ what the engine ignored on its page, and `pictures/`, with the test, its referen
 the difference (red) of each failing test that was asked for or that is on the must-pass
 list.
 
+Pull requests run the second command. The full run is part of the nightly workflow
+**Engine nightly** (`.github/workflows/engine-nightly.yml`, on `main`, Linux) and of the
+release workflow (Windows and Linux). To get one for a pull request, start that workflow
+by hand on its branch, in the Actions tab or with
+`gh workflow run engine-nightly.yml --ref BRANCH`. Its report also says whether the share
+reaches milestone 1's target of 75%, which nothing enforces.
+
 The program fails when a test on the must-pass list does not pass, or when any page
 crashes or hangs the engine. A test that passes without being listed, or fails without
 being listed, is only reported.
