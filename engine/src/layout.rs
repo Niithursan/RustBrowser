@@ -177,9 +177,13 @@ struct MadeFrom {
     /// From the content box's left edge to its right one. Rounding can make it
     /// differ from the width.
     room: u32,
-    /// The inline blocks: where they are in the layout tree and their measures.
-    blocks: Box<[Option<(usize, [u32; 5])>]>,
+    /// The inline blocks in it, each once it is laid out.
+    blocks: Box<[Option<KeptBlock>]>,
 }
+
+/// An inline block in a paragraph: where it is in the layout tree and its
+/// measures, bit by bit.
+type KeptBlock = (usize, [u32; 5]);
 
 /// Vertical margins waiting to be placed: they collapse into the largest
 /// positive one plus the most negative one.
