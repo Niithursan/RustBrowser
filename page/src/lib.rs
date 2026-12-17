@@ -538,6 +538,15 @@ mod tests {
         assert_eq!(FONT_FILES, Fonts::NAMES);
     }
 
+    /// The browser's warning of a picture cut short names the limit.
+    #[test]
+    fn the_browser_knows_the_engines_drawing_limit() {
+        assert_eq!(
+            page_bridge::message::MAX_DRAWING_STEPS,
+            own_engine::MAX_DRAWING_STEPS
+        );
+    }
+
     /// The picture in the page, by its address.
     const HOUSE: (&str, &[u8]) = (
         "rust-browser:test/pictures-house.png",

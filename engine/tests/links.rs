@@ -1,6 +1,8 @@
 //! Following links through the engine's public calls: a press and a release of
 //! the pointer's main button on the same link ask for its address.
 
+mod shipped;
+
 use own_engine::{Event, Fonts, Input, Page, Picture, Resources, Viewport};
 use std::path::Path;
 
@@ -47,9 +49,9 @@ const AT: (f32, f32) = (5.0, 12.0);
 
 #[test]
 fn the_start_pages_links_lead_to_every_other_test_page() {
-    let pages = Path::new(env!("CARGO_MANIFEST_DIR")).join("pages");
-    let start = std::fs::read(pages.join("start.html")).unwrap();
-    let mut page = load(&start, "rust-browser:test/start");
+    let pages = shipped::files("html");
+    let start = pages.iter().find(|page| shipped::name(page) == "start");
+    let mut page = load(&start.unwrap().bytes, "rust-browser:test/start");
     assert!(page.set_viewport(Viewport {
         width: 1200,
         height: 820,
@@ -69,12 +71,10 @@ fn the_start_pages_links_lead_to_every_other_test_page() {
         }
     }
     found.sort();
-    let mut others: Vec<String> = std::fs::read_dir(pages)
-        .unwrap()
-        .map(|entry| entry.unwrap().path())
-        .filter(|path| path.extension().is_some_and(|e| e == "html"))
-        .map(|path| path.file_stem().unwrap().to_str().unwrap().to_owned())
-        .filter(|name| name != "start")
+    let mut others: Vec<String> = pages
+        .iter()
+        .map(shipped::name)
+        .filter(|&name| name != "start")
         .map(|name| format!("rust-browser:test/{name}"))
         .collect();
     others.sort();

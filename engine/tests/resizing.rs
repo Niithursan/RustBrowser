@@ -1,7 +1,9 @@
 //! A new size takes over what the last layout left unchanged. What it shows is
 //! the same as what a page that was never another size shows.
 
-use own_engine::{Event, Fonts, Hit, Input, Key, Modifiers, Page, PageFile, Picture};
+mod shipped;
+
+use own_engine::{Event, Fonts, Hit, Input, Key, Modifiers, Page, Picture};
 use own_engine::{Resources, Viewport};
 use std::path::{Path, PathBuf};
 
@@ -9,28 +11,13 @@ fn folder(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join(name)
 }
 
-fn files(extension: &str) -> Vec<PageFile> {
-    std::fs::read_dir(folder("pages"))
-        .unwrap()
-        .map(|entry| entry.unwrap().path())
-        .filter(|path| path.extension().is_some_and(|e| e == extension))
-        .map(|path| PageFile {
-            address: format!(
-                "rust-browser:test/{}",
-                path.file_name().unwrap().to_str().unwrap()
-            ),
-            bytes: std::fs::read(&path).unwrap(),
-        })
-        .collect()
-}
-
 fn resources() -> Resources {
     Resources {
         fonts: Fonts::new(
             Fonts::NAMES.map(|name| std::fs::read(folder("fonts").join(name)).unwrap()),
         ),
-        style_sheets: files("css"),
-        images: files("png"),
+        style_sheets: shipped::files("css"),
+        images: shipped::files("png"),
     }
 }
 
@@ -101,12 +88,8 @@ fn resized_is_fresh(name: &str, html: &[u8], resources: &Resources) {
 #[test]
 fn a_resized_test_page_is_the_same_as_a_fresh_one() {
     let resources = resources();
-    for entry in std::fs::read_dir(folder("pages")).unwrap() {
-        let path = entry.unwrap().path();
-        if path.extension().is_some_and(|e| e == "html") {
-            let name = path.file_stem().unwrap().to_str().unwrap();
-            resized_is_fresh(name, &std::fs::read(&path).unwrap(), &resources);
-        }
+    for page in shipped::files("html") {
+        resized_is_fresh(shipped::name(&page), &page.bytes, &resources);
     }
 }
 

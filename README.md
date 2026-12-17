@@ -1247,7 +1247,7 @@ how is in `engine/fuzz/README.md`.
 `cargo test --release -p own-engine --test measure -- --nocapture` prints how long each
 test page takes to open, draw, scroll and resize, and on Linux its peak memory, with a
 process for each page. CI adds that table to the job summary. A page over its memory limit
-(48 MiB, Long 96 MiB; on Windows 96 MiB for a real page process) fails the test; times
+(48 MiB, Long 96 MiB; on Windows 22 MiB, Long 64 MiB for a real page process) fails the test; times
 never do.
 
 Development uses feature branches and pull requests into `main`, with Conventional

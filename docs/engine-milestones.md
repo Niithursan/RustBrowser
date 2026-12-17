@@ -49,7 +49,8 @@ steps are the 95th percentile of 100 steps. Peak memory is the process's `VmHWM`
 on Windows it is the page process's private and shared memory after its first
 picture at 1200 x 820, from
 `cargo test --release -p rust-browser-page --test page_process every_test_page_stays_within_its_memory_limit -- --nocapture`
-(under LPAC). Limits: 48 MiB a page, 96 MiB for Long (enforced); the speed goals
+(under LPAC). Limits (enforced): on Linux 48 MiB a page and 96 MiB for Long; on
+Windows 22 MiB a page and 64 MiB for Long, half as much again as measured; the speed goals
 of #115 are 7 ms for a scroll step and 16.7 ms for a resize step.
 
 | Page | Windows: open / first picture (ms) | Scroll 95% | Resize 95% | Page process memory (MiB) | Linux: open / first picture (ms) | Scroll 95% | Resize 95% | Peak memory (MiB) |

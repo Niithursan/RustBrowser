@@ -678,6 +678,17 @@ mod tests {
         assert_eq!(partial.warning(), Some(TOO_LARGE));
     }
 
+    #[test]
+    fn the_cut_short_warning_names_the_engines_drawing_limit() {
+        let limit = page_bridge::message::MAX_DRAWING_STEPS;
+        let millions = limit / 1_000_000;
+        assert_eq!(millions * 1_000_000, limit);
+        assert!(
+            CUT_SHORT.contains(&format!(" {millions} million ")),
+            "{CUT_SHORT}"
+        );
+    }
+
     /// Opens an own-engine tab on the "rules" test page as it ships with the
     /// browser and resizes it through `ContentEngine`, under the lockdown the
     /// browser uses (a standard AppContainer with `PAGE_LOCKDOWN=appcontainer`,

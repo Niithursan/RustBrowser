@@ -5,7 +5,9 @@
 //! nothing else in it. An optimised run on GitHub Actions also adds the report to the
 //! job summary: `cargo test --release -p own-engine --test measure`.
 
-use own_engine::{Drawn, Fonts, Input, Page, PageFile, Picture, Resources, Viewport};
+mod shipped;
+
+use own_engine::{Drawn, Fonts, Input, Page, Picture, Resources, Viewport};
 use std::{
     io::Write,
     path::{Path, PathBuf},
@@ -33,32 +35,6 @@ const STEPS: usize = if cfg!(debug_assertions) { 5 } else { 100 };
 
 fn pages() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("pages")
-}
-
-fn names() -> Vec<String> {
-    let mut names: Vec<String> = std::fs::read_dir(pages())
-        .unwrap()
-        .map(|entry| entry.unwrap().path())
-        .filter(|path| path.extension().is_some_and(|e| e == "html"))
-        .map(|path| path.file_stem().unwrap().to_str().unwrap().to_owned())
-        .collect();
-    names.sort();
-    names
-}
-
-fn files(extension: &str) -> Vec<PageFile> {
-    std::fs::read_dir(pages())
-        .unwrap()
-        .map(|entry| entry.unwrap().path())
-        .filter(|path| path.extension().is_some_and(|e| e == extension))
-        .map(|path| PageFile {
-            address: format!(
-                "rust-browser:test/{}",
-                path.file_name().unwrap().to_str().unwrap()
-            ),
-            bytes: std::fs::read(&path).unwrap(),
-        })
-        .collect()
 }
 
 /// The most memory this process ever had in use, in MiB, where the system says.
@@ -93,8 +69,8 @@ fn measured_page() {
     let fonts = Path::new(env!("CARGO_MANIFEST_DIR")).join("fonts");
     let resources = Resources {
         fonts: Fonts::new(Fonts::NAMES.map(|name| std::fs::read(fonts.join(name)).unwrap())),
-        style_sheets: files("css"),
-        images: files("png"),
+        style_sheets: shipped::files("css"),
+        images: shipped::files("png"),
     };
     let start = Instant::now();
     let mut page = Page::load(&html, &format!("rust-browser:test/{name}"), resources);
@@ -165,14 +141,15 @@ fn every_page_stays_within_its_memory_limit() {
         },
     );
     let mut over = Vec::new();
-    for name in names() {
-        let [open, first, half, most, resize_half, resize_most, memory] = measure(&name);
+    for page in shipped::files("html") {
+        let name = shipped::name(&page);
+        let [open, first, half, most, resize_half, resize_most, memory] = measure(name);
         let peak = if memory > 0.0 {
             format!("{memory:.1} MiB")
         } else {
             "not known".into()
         };
-        let limit = most_memory(&name);
+        let limit = most_memory(name);
         assert!(memory > 0.0 || cfg!(not(target_os = "linux")), "{name}");
         report += &format!(
             "| {name} | {open:.1} ms | {first:.1} ms | {half:.1} / {most:.1} ms | \

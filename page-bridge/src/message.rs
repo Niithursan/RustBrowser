@@ -346,6 +346,11 @@ pub enum ToPage {
     Close,
 }
 
+/// The engine's drawing limit: a picture that is not `complete` stopped at this
+/// many steps (`own_engine::MAX_DRAWING_STEPS`; the page program's tests check
+/// that they agree).
+pub const MAX_DRAWING_STEPS: usize = 1_000_000;
+
 /// A problem with the page, from the engine.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Notice {

@@ -7,7 +7,9 @@
 //! and list the changed pictures in the pull request: the owner's review approves
 //! them.
 
-use own_engine::{Drawn, Fonts, Input, Page, PageFile, Picture, Resources, Viewport};
+mod shipped;
+
+use own_engine::{Drawn, Fonts, Input, Page, Picture, Resources, Viewport};
 use std::path::{Path, PathBuf};
 
 const WIDTH: u32 = 1200;
@@ -32,31 +34,12 @@ fn page_dir(page_name: &str) -> PathBuf {
     }
 }
 
-/// The files with this extension beside the shipped test pages, by the addresses
-/// the pages use.
-fn files(extension: &str) -> Vec<PageFile> {
-    let mut files: Vec<PageFile> = std::fs::read_dir(engine_dir().join("pages"))
-        .unwrap()
-        .map(|entry| entry.unwrap().path())
-        .filter(|path| path.extension().is_some_and(|e| e == extension))
-        .map(|path| PageFile {
-            address: format!(
-                "rust-browser:test/{}",
-                path.file_name().unwrap().to_str().unwrap()
-            ),
-            bytes: std::fs::read(&path).unwrap(),
-        })
-        .collect();
-    files.sort_by(|a, b| a.address.cmp(&b.address));
-    files
-}
-
 fn load(page_name: &str) -> Page {
     let bytes = std::fs::read(page_dir(page_name).join(format!("{page_name}.html"))).unwrap();
     let resources = Resources {
         fonts: fonts(),
-        style_sheets: files("css"),
-        images: files("png"),
+        style_sheets: shipped::files("css"),
+        images: shipped::files("png"),
     };
     Page::load(&bytes, &format!("rust-browser:test/{page_name}"), resources)
 }
@@ -296,18 +279,29 @@ fn long_page_at_scale_2() {
 /// Where the Long page's screen of small text begins, in CSS pixels.
 const SMALL_TEXT: f32 = 1507.0;
 
-#[test]
-fn long_page_scrolled_to_its_small_text() {
+/// The Long page scrolled down to its screen of small text.
+fn check_long_scrolled(scale: u32) {
     let mut page = load("long");
-    assert!(page.set_viewport(Viewport {
-        width: WIDTH,
-        height: HEIGHT,
-        scale: 1.0,
-    }));
+    let viewport = Viewport {
+        width: WIDTH * scale,
+        height: HEIGHT * scale,
+        scale: scale as f32,
+    };
+    assert!(page.set_viewport(viewport));
     page.input(Input::Wheel { y: SMALL_TEXT });
-    let mut picture = Picture::new(WIDTH, HEIGHT).unwrap();
+    let mut picture = Picture::new(viewport.width, viewport.height).unwrap();
     assert_eq!(page.draw(&mut picture), Some(Drawn::Complete));
-    check_picture("long-scrolled@1x", &picture);
+    check_picture(&format!("long-scrolled@{scale}x"), &picture);
+}
+
+#[test]
+fn long_page_scrolled_to_its_small_text_at_scale_1() {
+    check_long_scrolled(1);
+}
+
+#[test]
+fn long_page_scrolled_to_its_small_text_at_scale_2() {
+    check_long_scrolled(2);
 }
 
 #[test]
@@ -414,15 +408,9 @@ fn shipped_fonts_are_the_pinned_release() {
 /// the engine or to a page shows in review. Rewritten together with the pictures.
 #[test]
 fn the_developer_list_names_what_each_page_had_ignored() {
-    let mut pages: Vec<String> = std::fs::read_dir(engine_dir().join("pages"))
-        .unwrap()
-        .map(|entry| entry.unwrap().path())
-        .filter(|path| path.extension().is_some_and(|e| e == "html"))
-        .map(|path| path.file_stem().unwrap().to_str().unwrap().to_owned())
-        .collect();
-    pages.sort();
     let mut list = String::new();
-    for name in &pages {
+    for file in shipped::files("html") {
+        let name = shipped::name(&file);
         let page = load(name);
         let ignored = page.ignored();
         list += &format!("{name}: {}\n", ignored.len());

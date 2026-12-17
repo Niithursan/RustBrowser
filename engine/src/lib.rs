@@ -31,6 +31,7 @@ mod text;
 #[cfg(feature = "layout-tests")]
 mod tree;
 
+pub use display::MAX_STEPS as MAX_DRAWING_STEPS;
 pub use dom::NodeId;
 pub use font::Fonts;
 #[cfg(feature = "layout-tests")]
@@ -158,7 +159,7 @@ pub struct Hit {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Drawn {
     Complete,
-    /// The page needed more than the drawing limit; the rest is not drawn.
+    /// The page needed more than [`MAX_DRAWING_STEPS`]; the rest is not drawn.
     CutShort,
 }
 

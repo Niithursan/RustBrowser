@@ -217,10 +217,15 @@ fn a_test_page_comes_back_identical_to_the_engines_own_picture() {
     }
 }
 
-/// The most memory a page process may use for one shipped page at 1200 by 820,
-/// shared memory included: far under its limit of 1 GiB, so that a page that
-/// suddenly needs much more is noticed.
-const MOST_MEMORY: u64 = 96 << 20;
+/// The most memory a page process may use for one shipped page once it shows
+/// it at 1200 by 820, shared memory included, in MiB. Each is half as much
+/// again as measured on Windows 11 (the same in debug and release builds): 13
+/// to 14.3 MiB, of which the fonts and one picture are about 8, and 42.4 MiB for
+/// Long. Far under the page process's limit of 1 GiB, and near enough that a
+/// page that suddenly needs much more is noticed.
+fn most_memory(name: &str) -> f64 {
+    if name == "long" { 64.0 } else { 22.0 }
+}
 
 #[test]
 fn every_test_page_stays_within_its_memory_limit() {
@@ -233,16 +238,22 @@ fn every_test_page_stays_within_its_memory_limit() {
         .map(|path| path.file_stem().unwrap().to_str().unwrap().to_owned())
         .collect();
     assert_eq!(names.len(), 9);
+    let mut over = Vec::new();
     for name in names {
         let signal = Arc::new(Signal::default());
         let mut process = PageProcess::start(&launcher, &fonts, signal.wake()).unwrap();
         process.load(content(&name), 0.0);
         process.resize(1200, 820, 1.0).unwrap();
         signal.until(&mut process, |p, _| picture_of(p, (1200, 820)));
-        let memory = process.memory_for_tests().unwrap();
-        println!("{name}: {} MiB", memory >> 20);
-        assert!(memory > 0 && memory < MOST_MEMORY, "{name}: {memory} bytes");
+        let memory = process.memory_for_tests().unwrap() as f64 / f64::from(1 << 20);
+        let limit = most_memory(&name);
+        println!("{name}: {memory:.1} MiB, at most {limit} MiB");
+        assert!(memory > 0.0, "{name}");
+        if memory > limit {
+            over.push(format!("{name}: {memory:.1} MiB, not {limit} MiB"));
+        }
     }
+    assert!(over.is_empty(), "over the memory limit: {over:?}");
 }
 
 #[test]
