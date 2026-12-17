@@ -65,7 +65,7 @@ const GROUP: usize = 16;
 /// One side's floats in the order of the page, which is also that of their tops.
 /// They are kept in groups too, in groups of groups and so on, so that a search
 /// looks at many of them at once.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 struct Side {
     tops: Vec<f32>,
     /// The floats themselves, then the groups of them, the largest last.
@@ -136,7 +136,7 @@ impl Side {
 }
 
 /// The floats of one block formatting context, by side: left, right.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Floats {
     sides: [Side; 2],
     /// The lowest bottom on each side.

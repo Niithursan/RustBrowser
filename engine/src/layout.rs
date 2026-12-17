@@ -270,6 +270,14 @@ impl Cleared {
     }
 }
 
+/// Where a block that holds its own floats goes, as far as the floats say.
+enum Fit {
+    /// Here, at this left edge and this wide.
+    Here { x: f32, width: f32 },
+    /// It does not fit: try again this far down.
+    Lower(f32),
+}
+
 /// Blocks beside floats may lay out this many times the page again. Past that
 /// they stay where they are, even if they grew to lie under a float.
 const AGAIN: usize = 16;
@@ -1452,10 +1460,14 @@ impl Layout<'_> {
         let containing = parent.containing();
         let style = self.style(flow);
         let (clear, margin_top) = (style.clear, style.margin[TOP].resolve(containing.0));
+        let alone = parent_index == 0 || self.stands_alone(flow);
         let cleared = self.clearance(clear, margin_top);
-        self.flow.pending.add(margin_top);
+        let separated = alone && cleared.is_none() && self.loses_margin(flow, margin_top);
+        if !separated {
+            self.flow.pending.add(margin_top);
+        }
         // The root element holds its own floats and margins too.
-        if parent_index == 0 || self.stands_alone(flow) {
+        if alone {
             let y = self.settle();
             self.flow.cursor = cleared.map_or(y, |cleared| cleared.start(y));
             let spot = Spot {
@@ -1490,6 +1502,39 @@ impl Layout<'_> {
         push_contents(walk, self.tree, flow);
     }
 
+    /// Whether a block that holds its own floats, with `margin_top`, would not
+    /// fit beside the floats that wait for the same margins. Then its margin
+    /// does not collapse with those before it, and the floats go where those
+    /// alone take them, as with clearance; it goes below them, where it fits,
+    /// its own margin left out. That is what Chromium does, and Edge passes the
+    /// public tests of it (`css/CSS2/floats/new-fc-separates-from-float*`).
+    fn loses_margin(&self, flow: usize, margin_top: f32) -> bool {
+        if margin_top == 0.0 || !self.flow.waiting_floats.any() {
+            return false;
+        }
+        let Some(parent) = self.frames.last() else {
+            return false;
+        };
+        let mut margins = self.flow.pending;
+        margins.add(margin_top);
+        let mut y = self.flow.cursor + margins.total();
+        let waits = |frame: &&Frame| frame.top.is_none();
+        for frame in self.frames.iter().rev().take_while(waits) {
+            y = frame.cleared.map_or(y, |cleared| cleared.start(y));
+        }
+        let mut floats = self.flow.floats.clone();
+        for waiting in &self.flow.waiting {
+            if let Waiting::Float { flow, left, right } = *waiting
+                && let Some(float) = self.float_box(flow)
+            {
+                floats.add(&float, left, right, y);
+            }
+        }
+        let containing = parent.containing();
+        let sizing = self.sizing(flow, Some(containing.0), containing.1);
+        matches!(self.beside(&floats, flow, &sizing, y, 0.0), Fit::Lower(_))
+    }
+
     /// How far down a box has to start to be below the floats it clears, if its
     /// margins do not take it there (CSS 2 section 9.5.2).
     fn clearance(&mut self, clear: Clear, margin_top: f32) -> Option<Cleared> {
@@ -1520,44 +1565,59 @@ impl Layout<'_> {
         let Some(parent) = self.frames.last() else {
             return;
         };
-        let (parent_index, left) = (parent.box_index, parent.content_left);
+        let parent_index = parent.box_index;
         let containing = parent.containing();
-        let right = left + containing.0;
-        let style = self.style(spot.flow);
         let sizing = self.sizing(spot.flow, Some(containing.0), containing.1);
-        let margin = |side: usize| style.margin[side].resolve(containing.0);
-        let floats = &self.flow.floats;
-        let width = loop {
-            let (from, to) = floats.between(left, right, spot.y, spot.height);
-            if from <= left && to >= right {
-                let (width, margin_left) = block_width(style, &sizing, containing.0);
-                spot.x = left + margin_left;
-                break width;
-            }
-            // Its margins may lie under the floats.
-            let start = from.max(left + margin(LEFT));
-            let free = to.min(right - margin(RIGHT)) - start - sizing.horizontal;
-            let width = sizing.clamp_width(sizing.width.unwrap_or(free.max(0.0)));
-            // With a set width its right margin gives way.
-            let room = to - start - sizing.horizontal;
-            match floats.next(spot.y) {
-                Some(next) if width > room + SLACK => spot.y = next,
-                _ => {
-                    let spare = (free - width).max(0.0);
-                    let auto = |side: usize| style.margin[side] == Size::Auto;
-                    spot.x = match (auto(LEFT), auto(RIGHT)) {
-                        (true, true) => start + spare / 2.0,
-                        (true, false) => start + spare,
-                        (false, _) => start,
-                    };
-                    break width;
-                }
+        let (x, width) = loop {
+            match self.beside(&self.flow.floats, spot.flow, &sizing, spot.y, spot.height) {
+                Fit::Here { x, width } => break (x, width),
+                Fit::Lower(next) => spot.y = next,
             }
         };
+        spot.x = x;
         let index = self.open_alone(spot.flow, &sizing, width, containing);
         self.boxes[parent_index].children.push(index);
         walk.push(Walk::CloseAlone(spot));
         push_contents(walk, self.tree, spot.flow);
+    }
+
+    /// Where a block that holds its own floats goes beside `floats` at `y`, as
+    /// tall as `height`, or how far down it has to try again.
+    fn beside(&self, floats: &Floats, flow: usize, sizing: &Sizing, y: f32, height: f32) -> Fit {
+        let Some(parent) = self.frames.last() else {
+            return Fit::Here { x: 0.0, width: 0.0 };
+        };
+        let (left, containing) = (parent.content_left, parent.containing());
+        let right = left + containing.0;
+        let style = self.style(flow);
+        let margin = |side: usize| style.margin[side].resolve(containing.0);
+        let (from, to) = floats.between(left, right, y, height);
+        if from <= left && to >= right {
+            let (width, margin_left) = block_width(style, sizing, containing.0);
+            return Fit::Here {
+                x: left + margin_left,
+                width,
+            };
+        }
+        // Its margins may lie under the floats.
+        let start = from.max(left + margin(LEFT));
+        let free = to.min(right - margin(RIGHT)) - start - sizing.horizontal;
+        let width = sizing.clamp_width(sizing.width.unwrap_or(free.max(0.0)));
+        // With a set width its right margin gives way.
+        let room = to - start - sizing.horizontal;
+        match floats.next(y) {
+            Some(next) if width > room + SLACK => Fit::Lower(next),
+            _ => {
+                let spare = (free - width).max(0.0);
+                let auto = |side: usize| style.margin[side] == Size::Auto;
+                let x = match (auto(LEFT), auto(RIGHT)) {
+                    (true, true) => start + spare / 2.0,
+                    (true, false) => start + spare,
+                    (false, _) => start,
+                };
+                Fit::Here { x, width }
+            }
+        }
     }
 
     /// Ends such a block. One that turned out to reach down to floats it does
@@ -2424,6 +2484,50 @@ mod tests {
                 ("a", [0.0, 50.0, 800.0, 5.0]),
                 ("f", [0.0, 50.0, 10.0, 10.0]),
                 ("b", [0.0, 50.0, 800.0, 5.0]),
+            ],
+        );
+    }
+
+    #[test]
+    fn a_new_context_that_cannot_go_beside_waiting_floats_leaves_them_its_margin() {
+        // It would collapse its margin with theirs, but then it would not fit
+        // beside them: they stay where the margins before it take them, and it
+        // goes below them, its own margin left out (as in Chromium and Edge).
+        let block = "overflow: hidden; width: 200px; height: 10px";
+        assert_rects(
+            &format!(
+                "<div style='width: 200px'><div id=a><div><div id=f style='float: left; \
+                 width: 200px; height: 200px'></div></div>\
+                 <div id=b style='margin-top: 300px; {block}'></div></div></div>"
+            ),
+            &[
+                ("a", [0.0, 0.0, 200.0, 210.0]),
+                ("f", [0.0, 0.0, 200.0, 200.0]),
+                ("b", [0.0, 200.0, 200.0, 10.0]),
+            ],
+        );
+        // The margins before it still move the floats.
+        assert_rects(
+            &format!(
+                "<div style='width: 200px'><div style='margin-top: 20px'><div id=f \
+                 style='float: left; width: 200px; height: 50px'></div>\
+                 <div id=b style='margin-top: 100px; {block}'></div></div></div>"
+            ),
+            &[
+                ("f", [0.0, 20.0, 200.0, 50.0]),
+                ("b", [0.0, 70.0, 200.0, 10.0]),
+            ],
+        );
+        // One that fits beside them keeps its margin, and the floats wait for it.
+        assert_rects(
+            &format!(
+                "<div style='width: 300px'><div><div id=f style='float: left; \
+                 width: 100px; height: 50px'></div>\
+                 <div id=b style='margin-top: 30px; {block}'></div></div></div>"
+            ),
+            &[
+                ("f", [0.0, 30.0, 100.0, 50.0]),
+                ("b", [100.0, 30.0, 200.0, 10.0]),
             ],
         );
     }

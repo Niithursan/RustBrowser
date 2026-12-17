@@ -993,6 +993,10 @@ css/CSS2/floats/new-fc-beside-adjoining-float.html
 css/CSS2/floats/new-fc-beside-float-with-margin.html
 css/CSS2/floats/new-fc-beside-float-with-min-width.html
 css/CSS2/floats/new-fc-relayout.html
+css/CSS2/floats/new-fc-separates-from-float-2.html
+css/CSS2/floats/new-fc-separates-from-float-3.html
+css/CSS2/floats/new-fc-separates-from-float-4.html
+css/CSS2/floats/new-fc-separates-from-float.html
 css/CSS2/floats/non-overhanging-float-paint-order.html
 css/CSS2/floats/overhanging-float-paint-order.html
 css/CSS2/floats/zero-available-space-float-positioning.html
