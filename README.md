@@ -1235,7 +1235,8 @@ web-platform-tests, fetched into `target/wpt` at a pinned commit (about 300 MB, 
 Tests on the must-pass list (`engine/tests/wpt-layout/must-pass.txt`) have to pass, and
 no page may crash the engine or take longer than 10 seconds. How to run one area, see
 the pictures of a failing test and add tests to the list is in
-`engine/tests/wpt-layout/README.md`.
+`engine/tests/wpt-layout/README.md`. What each engine milestone reached, beside Edge's
+result, is recorded in `docs/engine-milestones.md`.
 
 Every night a workflow on `main` also draws the other 18,052 public pages that run no
 script, and fuzzes the HTML, CSS and PNG readers for 5 minutes each with

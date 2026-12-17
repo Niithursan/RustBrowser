@@ -43,6 +43,8 @@ by hand on its branch, in the Actions tab or with
 `gh workflow run engine-nightly.yml --ref BRANCH`. Its report also says whether the share
 reaches milestone 1's target of 75%, which nothing enforces.
 
+What each milestone reached, beside Edge's result, is in `docs/engine-milestones.md`.
+
 The program fails when a test on the must-pass list does not pass, or when any page
 crashes or hangs the engine. A test that passes without being listed, or fails without
 being listed, is only reported.
