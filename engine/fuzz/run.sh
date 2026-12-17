@@ -1,0 +1,39 @@
+#!/bin/sh
+# Fuzzes one reader: run.sh html|css|png [SECONDS], 5 minutes by default, on
+# JOBS processors (all of them by default). New inputs go to corpus/ and a crash
+# or hang to artifacts/, which makes it fail. See README.md.
+set -eu
+
+reader=${1:?usage: run.sh html|css|png [SECONDS]}
+seconds=${2:-300}
+jobs=${JOBS:-$(nproc)}
+cd "$(dirname "$0")"
+
+# Long inputs mostly repeat themselves and make each try slower. Our own code
+# may not use `unsafe`, so the HTML and CSS readers can only panic or hang, and
+# run several times faster without the address sanitizer. The PNG decoder is
+# other people's code with `unsafe` in it, so it keeps that.
+case $reader in
+  html) longest=2048 sanitizer=none seeds='../pages ../tests/wpt-tree' ;;
+  css) longest=1024 sanitizer=none seeds='../pages ../tests/css-parsing' ;;
+  png) longest=4096 sanitizer=address seeds='../pages' ;;
+  *) echo "run.sh: no reader called $reader" >&2; exit 2 ;;
+esac
+
+mkdir -p "corpus/$reader"
+# 10 seconds count as a hang, as in the layout tests. With several processes
+# libFuzzer would go on after a hang or running out of memory.
+# shellcheck disable=SC2086 # the seeds are several folders
+cargo fuzz run --fuzz-dir . --sanitizer "$sanitizer" --jobs "$jobs" "$reader" \
+  "corpus/$reader" "../tests/crashes/$reader" $seeds -- \
+  -max_total_time="$seconds" -timeout=10 -ignore_timeouts=0 -ignore_ooms=0 -max_len="$longest" \
+  -dict="dictionaries/$reader.txt"
+# What breaks the engine already among the seeds or the corpus is left in
+# artifacts/ too, but does not make libFuzzer fail.
+if [ -n "$(ls -A "artifacts/$reader" 2>/dev/null)" ]; then
+  echo "run.sh: there are crashes or hangs in engine/fuzz/artifacts/$reader/" >&2
+  exit 1
+fi
+# Keep only the inputs that reach something no other one does, so that the next
+# run spends its time on new ones.
+cargo fuzz cmin --fuzz-dir . --sanitizer "$sanitizer" "$reader" "corpus/$reader"
