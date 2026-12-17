@@ -1,0 +1,44 @@
+article: 0
+boxes: 0
+broken: 32
+    @media features
+    @nonsense
+    @supports
+    element button
+    element canvas
+    element details
+    element iframe
+    element input
+    element math
+    element progress
+    element select
+    element svg
+    element table
+    element textarea
+    element video
+    property border-radius
+    property box-shadow
+    property colour
+    property custom properties
+    property gap
+    property grid-template-columns
+    property justify-content
+    property transform
+    selector :hover
+    value background: linear-gradient(90deg, #b00020, #1f4f82)
+    value border-color: ?
+    value color:
+    value color: #b00020 color: #b00020
+    value color: var(--accent)
+    value display: flex
+    value display: grid
+    value width: calc(50% - 20px)
+lists: 0
+long: 0
+magazine: 0
+pictures: 0
+rules: 3
+    @import after other rules
+    selector ::nonsense
+    value color: greem
+start: 0

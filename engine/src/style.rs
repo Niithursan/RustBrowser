@@ -638,6 +638,14 @@ impl Ignored {
     }
 }
 
+/// HTML elements that need more than the styles the engine has: they show what
+/// is inside them, or nothing. Anything inside a table goes with it.
+const NOT_DRAWN: [&str; 19] = [
+    "audio", "button", "canvas", "details", "dialog", "embed", "fieldset", "frameset", "iframe",
+    "input", "marquee", "meter", "object", "progress", "ruby", "select", "table", "textarea",
+    "video",
+];
+
 /// The browser's default rules, read once.
 fn default_rules() -> &'static RuleSet {
     static RULES: OnceLock<RuleSet> = OnceLock::new();
@@ -724,6 +732,9 @@ pub fn compute(
                 }
                 hidden[id.index()] |= style.display == Display::None;
                 let shown = !hidden[id.index()];
+                if shown && NOT_DRAWN.contains(&element.name.as_str()) {
+                    ignored.note(format!("element {}", element.name));
+                }
                 if let Some(image) = style.background_image.image.filter(|_| shown) {
                     images.load(image);
                 }
@@ -756,10 +767,16 @@ pub fn compute(
                 style
             }
             // SVG and MathML are read but not drawn yet.
-            NodeData::Element(_) => ComputedStyle {
-                display: Display::None,
-                ..ComputedStyle::inherited_from(&parent)
-            },
+            NodeData::Element(element) => {
+                if !hidden[id.index()] {
+                    ignored.note(format!("element {}", element.name));
+                }
+                hidden[id.index()] = true;
+                ComputedStyle {
+                    display: Display::None,
+                    ..ComputedStyle::inherited_from(&parent)
+                }
+            }
             NodeData::Text(_) => ComputedStyle::inherited_from(&parent),
             // Not drawn, so without a style.
             NodeData::Document { .. }
@@ -1393,6 +1410,24 @@ mod tests {
     };
 
     #[test]
+    fn elements_that_are_not_drawn_as_they_should_be_are_listed_once() {
+        let (_, _, ignored) = styled(
+            "<table><tr><td>a<td>b</table><table></table><video>none</video><p>text</p>
+             <svg><rect/><g><rect/></g></svg><math></math><x-new>new</x-new>
+             <div hidden><iframe></iframe><svg></svg></div><audio></audio><input type=hidden>",
+        );
+        assert_eq!(
+            ignored.list(),
+            [
+                "element math",
+                "element svg",
+                "element table",
+                "element video"
+            ]
+        );
+    }
+
+    #[test]
     fn headings_scale_from_their_parent_and_equal_styles_are_shared() {
         let (document, styles, _) = styled("<body><h1 id=h>A</h1><p>B</p><p>C</p></body>");
         let h1 = style_of(&document, &styles, "h");
@@ -1732,23 +1767,43 @@ mod tests {
 
     #[test]
     fn many_elements_and_rules_style_in_reasonable_time() {
-        let mut page = String::from("<!DOCTYPE html><style>");
-        for n in 0..500 {
-            page.push_str(&format!(
-                ".c{n} p:nth-child(2n+1) {{ color: red }} #i{n} {{ color: green }}\n"
-            ));
+        // How the time grows, not how long it takes, so that a slow or busy
+        // machine passes. Eight times the elements take about eight times as
+        // long; comparing each with all the others would take 64 times.
+        fn check(few: usize, page: impl Fn(usize) -> String) {
+            let time = |elements: usize| {
+                let page = page(elements);
+                let start = std::time::Instant::now();
+                let (_, styles, _) = styled(&page);
+                assert!(styles.distinct() < 10);
+                start.elapsed()
+            };
+            let least = (0..3).map(|_| time(few)).min().unwrap_or_default();
+            let many = time(few * 8);
+            assert!(many < least * 24, "{least:?} became {many:?}");
         }
-        page.push_str("</style>");
-        for n in 0..10_000 {
-            page.push_str(&format!(
-                "<div class=c{}><p id=i{}>x</p></div>",
-                n % 500,
-                n % 700
-            ));
-        }
-        let start = std::time::Instant::now();
-        let (_, styles, _) = styled(&page);
-        assert!(styles.distinct() < 10);
-        assert!(start.elapsed().as_secs() < 5, "{:?}", start.elapsed());
+        // Many rules to try for each element.
+        check(1_250, |elements| {
+            let mut page = String::from("<!DOCTYPE html><style>");
+            for n in 0..500 {
+                page.push_str(&format!(
+                    ".c{n} p:nth-child(2n+1) {{ color: red }} #i{n} {{ color: green }}\n"
+                ));
+            }
+            page.push_str("</style>");
+            for n in 0..elements {
+                page.push_str(&format!(
+                    "<div class=c{}><p id=i{}>x</p></div>",
+                    n % 500,
+                    n % 700
+                ));
+            }
+            page
+        });
+        // Many siblings to count for each element.
+        check(5_000, |elements| {
+            let rule = "<!DOCTYPE html><style>p:nth-child(2n+1) { color: red }</style>";
+            format!("{rule}{}", "<p>x</p>".repeat(elements))
+        });
     }
 }

@@ -115,6 +115,7 @@ class LinuxPackageTests(unittest.TestCase):
         self.assertIn('os: [windows-latest, ubuntu-24.04]', engine)
         self.assertIn('runs-on: ${{ matrix.os }}', engine)
         self.assertIn('-p own-engine-layout-tests -- --fetch --full', engine)
+        self.assertIn('cargo test --release -p own-engine --test measure --locked', engine)
         # The same packages as the engine jobs of a pull request.
         tested = re.findall(r'run: cargo test ((?:-p [\w-]+ )+)--locked', CI)
         self.assertEqual(len(tested), 2)
