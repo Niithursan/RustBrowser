@@ -238,12 +238,14 @@ pub fn build(tree: &LayoutTree, images: &Images, scale: f32) -> DrawingList {
         page: tree.area,
         scale,
     };
-    let mut steps = Vec::new();
+    let painting = tree.painting();
+    // At least most of them are a step, and growing means copying.
+    let mut steps = Vec::with_capacity(painting.len().min(MAX_STEPS));
     backgrounds.canvas(&mut steps, tree);
     // How many steps there are, and how many of those in `steps` are counted.
     let (mut needed_steps, mut counted) = (0, 0);
     let mut window = Window::default();
-    for paint in tree.painting() {
+    for paint in painting {
         needed_steps += steps[counted..].iter().map(Step::count).sum::<usize>();
         counted = steps.len();
         if needed_steps > MAX_STEPS {

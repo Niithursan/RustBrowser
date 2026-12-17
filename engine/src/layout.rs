@@ -431,28 +431,31 @@ pub fn layout(
         Content::Block(_) | Content::Float(_) | Content::Out(_) => 0,
     });
     let chunks: usize = chunks.sum();
+    // Growing means copying, and every box of the page has one here.
+    let mut boxes = Vec::with_capacity(flow.boxes.len());
+    boxes.push(BlockBox {
+        node: document.root,
+        pseudo: None,
+        parent: 0,
+        x: 0.0,
+        y: 0.0,
+        width: area.width,
+        height: 0.0,
+        border: [no_border; 4],
+        background: Color::TRANSPARENT,
+        background_image: BackgroundImage::NONE,
+        picture: None,
+        visible: true,
+        clips: false,
+        fixed: false,
+        floats: false,
+        layer: Some(0),
+        inside: None,
+        children: Vec::new(),
+        lines: Vec::new(),
+    });
     let mut layout = Layout {
-        boxes: vec![BlockBox {
-            node: document.root,
-            pseudo: None,
-            parent: 0,
-            x: 0.0,
-            y: 0.0,
-            width: area.width,
-            height: 0.0,
-            border: [no_border; 4],
-            background: Color::TRANSPARENT,
-            background_image: BackgroundImage::NONE,
-            picture: None,
-            visible: true,
-            clips: false,
-            fixed: false,
-            floats: false,
-            layer: Some(0),
-            inside: None,
-            children: Vec::new(),
-            lines: Vec::new(),
-        }],
+        boxes,
         alone: vec![true],
         shifts: vec![(0.0, 0.0)],
         frames: vec![Frame {
