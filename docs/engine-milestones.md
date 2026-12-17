@@ -106,6 +106,7 @@ light automatic hinting (vertical only, as FreeType's light hinting that
 Chromium uses on Linux) made 60 more tests pass (4,151 of 4,526, 91.7%,
 measured before the `pre-wrap` fix of #137) and failed none on the must-pass
 list, but changed the stored pictures of the test pages (all ten at scale 1
-that the run reported differed, by their text). It needs the owner's decision,
+that the run reported differed, by their text). It would have needed
 a hinting instance kept for each font and size, and new pictures approved beside
-Edge.
+Edge. The owner decided on 2026-12-17 not to fit letter edges to whole pixels, so
+the engine keeps drawing letters unhinted.
