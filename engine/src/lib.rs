@@ -28,10 +28,17 @@ mod raster;
 mod shapes;
 mod style;
 mod text;
+#[cfg(feature = "layout-tests")]
+mod tree;
 
+pub use display::MAX_STEPS as MAX_DRAWING_STEPS;
 pub use dom::NodeId;
 pub use font::Fonts;
+#[cfg(feature = "layout-tests")]
+pub use html::named_reference;
 pub use style::sheets::PageFile;
+#[cfg(feature = "layout-tests")]
+pub use tree::{ElementKind, Tree, TreeAttribute};
 
 use std::collections::VecDeque;
 
@@ -131,8 +138,8 @@ pub enum Event {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Notice {
-    /// The page has more nodes than the engine keeps; it stopped loading and
-    /// shows what came before.
+    /// The page has more nodes than the engine keeps, or more boxes and text
+    /// than fit in memory; it stopped loading and shows what came before.
     TooLarge,
     /// A number inside the page's own structure was out of date; the page is
     /// stopped and draws nothing more.
@@ -152,7 +159,7 @@ pub struct Hit {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Drawn {
     Complete,
-    /// The page needed more than the drawing limit; the rest is not drawn.
+    /// The page needed more than [`MAX_DRAWING_STEPS`]; the rest is not drawn.
     CutShort,
 }
 
@@ -219,6 +226,8 @@ pub struct Page {
     styles: style::Styles,
     /// The boxes and the shaped text, which every layout reads.
     flow: flow::FlowTree,
+    /// What the last layout left for the next.
+    layout_cache: layout::LayoutCache,
     fonts: Fonts,
     images: image::Images,
     /// The letters and the scaled pictures drawn so far.
@@ -237,6 +246,8 @@ pub struct Page {
     /// Stopped for a broken structure: nothing more is drawn.
     stopped: bool,
     ignored: style::Ignored,
+    /// The addresses of files it needs but was not handed.
+    missing: Vec<String>,
 }
 
 impl Page {
@@ -246,12 +257,16 @@ impl Page {
         Page::from_parsed(html::read(bytes), base, resources)
     }
 
+    /// A page whose tree another reader built, such as the layout test
+    /// runner's XML reader.
+    #[cfg(feature = "layout-tests")]
+    pub fn from_tree(tree: Tree, base: &str, resources: Resources) -> Page {
+        Page::from_parsed(tree.finish(), base, resources)
+    }
+
     fn from_parsed(parsed: html::Parsed, base: &str, resources: Resources) -> Page {
         let document = parsed.document;
         let mut events = VecDeque::new();
-        if parsed.too_large {
-            events.push_back(Event::Notice(Notice::TooLarge));
-        }
         let stopped = document.nodes.verify().is_err();
         if stopped {
             events.push_back(Event::Notice(Notice::BrokenStructure));
@@ -260,10 +275,11 @@ impl Page {
         }
         let mut ignored = style::Ignored::default();
         let mut images = image::Images::new(resources.images);
+        let mut style_sheets = style::sheets::Files::new(&resources.style_sheets);
         let page_rules = style::sheets::page_rules(
             &document,
             base,
-            &resources.style_sheets,
+            &mut style_sheets,
             &mut images,
             &mut ignored,
         );
@@ -276,22 +292,28 @@ impl Page {
             &mut images,
             &mut ignored,
         );
-        images.finish();
+        let mut missing = style_sheets.missing;
+        missing.extend(images.finish());
         let flow = if stopped {
             flow::FlowTree::default()
         } else {
             flow::build(&document, &styles, &fonts, &images)
         };
+        if parsed.too_large || flow.too_large {
+            events.push_front(Event::Notice(Notice::TooLarge));
+        }
         Page {
             document,
             base: base.to_owned(),
             styles,
             flow,
+            layout_cache: layout::LayoutCache::default(),
             fonts,
             images,
             shapes: shapes::Shapes::default(),
             scaled: image::Scaled::default(),
             ignored,
+            missing,
             viewport: None,
             drawing: None,
             scroll_y: 0.0,
@@ -303,7 +325,7 @@ impl Page {
     }
 
     /// Sets the page area. Returns false, changing nothing, for a size or scale
-    /// the engine does not draw. A new one lays the whole page out again; the
+    /// the engine does not draw. A new one lays the page out again; the
     /// scroll position stays as far as the page still reaches.
     pub fn set_viewport(&mut self, viewport: Viewport) -> bool {
         if !viewport.usable() {
@@ -400,7 +422,14 @@ impl Page {
             height: viewport.height as f32 / viewport.scale,
             scale: viewport.scale,
         };
-        let tree = layout::layout(&self.document, &self.styles, &self.flow, &self.fonts, area);
+        let tree = layout::layout(
+            &self.document,
+            &self.styles,
+            &self.flow,
+            &self.fonts,
+            area,
+            &mut self.layout_cache,
+        );
         let list = display::build(&tree, &self.images, viewport.scale);
         let canvas = display::over_white(tree.canvas.color);
         self.background = [canvas.r, canvas.g, canvas.b];
@@ -479,6 +508,13 @@ impl Page {
     /// properties, values, selectors and rules, each kind once.
     pub fn ignored(&self) -> Vec<String> {
         self.ignored.list()
+    }
+
+    /// The addresses of the style sheets and pictures the page would use but
+    /// was not handed, each once: those that loading the page again can add to
+    /// its [`Resources`]. A style sheet that is added can name more.
+    pub fn missing_files(&self) -> &[String] {
+        &self.missing
     }
 
     /// The next thing the page has to report, oldest first.

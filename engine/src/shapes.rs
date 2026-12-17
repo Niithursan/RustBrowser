@@ -6,6 +6,7 @@ use crate::font::Face;
 use crate::raster::Mask;
 use skrifa::GlyphId;
 use std::collections::HashMap;
+use std::hash::{BuildHasher, Hasher, RandomState};
 
 /// What one page's shapes may take, in bytes.
 const LIMIT: usize = 8 * 1024 * 1024;
@@ -23,6 +24,60 @@ pub struct Key {
     pub glyph: GlyphId,
     pub size: u32,
     pub quarter: u8,
+}
+
+/// Hashes keys faster than the standard library, which takes longer than drawing
+/// a small letter. Each page starts from a random number, so that a page cannot
+/// choose sizes that all have the same hash.
+#[derive(Clone, Copy, Debug)]
+struct Quick(u64);
+
+impl Quick {
+    fn new() -> Quick {
+        Quick(RandomState::new().hash_one(0))
+    }
+}
+
+impl BuildHasher for Quick {
+    type Hasher = Quick;
+
+    fn build_hasher(&self) -> Quick {
+        *self
+    }
+}
+
+impl Hasher for Quick {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        for &byte in bytes {
+            self.write_u64(byte.into());
+        }
+    }
+
+    fn write_u8(&mut self, number: u8) {
+        self.write_u64(number.into());
+    }
+
+    fn write_u32(&mut self, number: u32) {
+        self.write_u64(number.into());
+    }
+
+    fn write_u64(&mut self, number: u64) {
+        // An odd number with no pattern in its bits, here the golden ratio's.
+        let product = u128::from(self.0 ^ number) * 0x9E37_79B9_7F4A_7C15;
+        self.0 = (product as u64) ^ ((product >> 64) as u64);
+    }
+
+    fn write_usize(&mut self, number: usize) {
+        self.write_u64(number as u64);
+    }
+
+    fn write_isize(&mut self, number: isize) {
+        self.write_u64(number as u64);
+    }
 }
 
 #[derive(Debug)]
@@ -44,7 +99,7 @@ impl Slot {
 pub struct Shapes {
     limit: usize,
     used: usize,
-    index: HashMap<Key, usize>,
+    index: HashMap<Key, usize, Quick>,
     slots: Vec<Slot>,
     /// The ends of the list through the slots, by last use.
     newest: usize,
@@ -64,7 +119,7 @@ impl Shapes {
         Shapes {
             limit,
             used: 0,
-            index: HashMap::new(),
+            index: HashMap::with_hasher(Quick::new()),
             slots: Vec::new(),
             newest: NONE,
             oldest: NONE,
@@ -75,8 +130,10 @@ impl Shapes {
     /// The shape for `key`, which `fill` makes unless it is kept already.
     pub fn get(&mut self, key: Key, fill: impl FnOnce() -> Option<Mask>) -> Option<&Mask> {
         if let Some(&at) = self.index.get(&key) {
-            self.unlink(at);
-            self.link(at);
+            if at != self.newest {
+                self.unlink(at);
+                self.link(at);
+            }
             return self.slots.get(at)?.mask.as_ref();
         }
         let slot = Slot {

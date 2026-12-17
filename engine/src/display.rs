@@ -17,8 +17,10 @@ use crate::style::{
     BOTTOM, BackgroundImage, Border, BorderStyle, BulletShape, Color, LEFT, RIGHT, Repeat, Size,
     TOP,
 };
+use crate::text::Glyph;
 use skrifa::GlyphId;
 use std::ops::Range;
+use std::sync::Arc;
 
 #[derive(Debug)]
 pub enum Step {
@@ -37,6 +39,8 @@ pub enum Step {
         points: Vec<(f32, f32)>,
         color: Color,
     },
+    /// Fill each dash or dot of a border side, one after the other.
+    Pattern(Box<Pattern>),
     /// Draw letters from one node.
     #[cfg_attr(
         not(test),
@@ -56,8 +60,7 @@ pub enum Step {
         size: f32,
         color: Color,
         baseline: f32,
-        /// Each shape and where its left edge and baseline go.
-        glyphs: Vec<(GlyphId, f32, f32)>,
+        glyphs: Glyphs,
     },
     /// Draw a picture.
     Picture {
@@ -83,6 +86,29 @@ pub enum Step {
     FadeEnd,
 }
 
+/// Letters, which the layout shares. Where they go is worked out when they are
+/// drawn, as most of a long page is not on the screen.
+#[derive(Debug)]
+pub struct Glyphs {
+    /// In CSS pixels from `left`, `y` pointing up from the baseline.
+    shapes: Arc<Vec<Glyph>>,
+    /// In CSS pixels.
+    left: f32,
+    /// In screen pixels.
+    baseline: f32,
+    scale: f32,
+}
+
+impl Glyphs {
+    /// Each shape and where its left edge and baseline go, in screen pixels.
+    pub fn placed(&self) -> impl Iterator<Item = (GlyphId, f32, f32)> {
+        self.shapes.iter().map(|glyph| {
+            let x = (self.left + glyph.x) * self.scale;
+            (glyph.id, x, self.baseline - glyph.y * self.scale)
+        })
+    }
+}
+
 /// Where steps may draw, and whether they scroll.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Window {
@@ -92,9 +118,16 @@ pub struct Window {
     pub fixed: bool,
 }
 
+/// At most this many steps are drawn into one picture; the rest is cut off.
+/// Each dash or dot of a border counts as one.
+pub const MAX_STEPS: usize = 1_000_000;
+
 #[derive(Debug, Default)]
 pub struct DrawingList {
+    /// At most [`MAX_STEPS`].
     pub steps: Vec<Step>,
+    /// The page needed more.
+    pub cut_short: bool,
 }
 
 /// What backgrounds are drawn with.
@@ -197,16 +230,27 @@ fn padding_box(
 }
 
 /// Turns a layout into drawing steps at `scale` screen pixels per CSS pixel.
+/// It stops once there are more than may be drawn, so a page with countless
+/// steps takes no more memory than one at the limit.
 pub fn build(tree: &LayoutTree, images: &Images, scale: f32) -> DrawingList {
     let backgrounds = Backgrounds {
         images,
         page: tree.area,
         scale,
     };
-    let mut steps = Vec::new();
+    let painting = tree.painting();
+    // At least most of them are a step, and growing means copying.
+    let mut steps = Vec::with_capacity(painting.len().min(MAX_STEPS));
     backgrounds.canvas(&mut steps, tree);
+    // How many steps there are, and how many of those in `steps` are counted.
+    let (mut needed_steps, mut counted) = (0, 0);
     let mut window = Window::default();
-    for paint in tree.painting() {
+    for paint in painting {
+        needed_steps += steps[counted..].iter().map(Step::count).sum::<usize>();
+        counted = steps.len();
+        if needed_steps > MAX_STEPS {
+            break;
+        }
         let Painted {
             part,
             left,
@@ -291,11 +335,38 @@ pub fn build(tree: &LayoutTree, images: &Images, scale: f32) -> DrawingList {
             window = needed;
         }
     }
+    let cut_short = cut(&mut steps, MAX_STEPS);
     measure_fades(&mut steps);
-    DrawingList { steps }
+    DrawingList { steps, cut_short }
 }
 
-/// Works out how far what each [`Step::Fade`] holds reaches.
+/// Keeps the first `most` steps and returns whether there were more.
+fn cut(steps: &mut Vec<Step>, most: usize) -> bool {
+    let mut left = most;
+    let past = steps.iter().position(|step| {
+        let count = step.count();
+        let fits = count <= left;
+        if fits {
+            left -= count;
+        }
+        !fits
+    });
+    let Some(at) = past else {
+        return false;
+    };
+    if let Step::Pattern(pattern) = &mut steps[at]
+        && left > 0
+    {
+        pattern.count = left;
+        steps.truncate(at + 1);
+    } else {
+        steps.truncate(at);
+    }
+    true
+}
+
+/// Works out how far what each [`Step::Fade`] holds reaches. One that is cut
+/// short has no end; it holds what is there.
 fn measure_fades(steps: &mut [Step]) {
     // The fades that are open, with what they hold so far.
     let mut open: Vec<(usize, [Option<Edges>; 2])> = Vec::new();
@@ -311,17 +382,7 @@ fn measure_fades(steps: &mut [Step]) {
                 None
             }
             Step::FadeEnd => {
-                let Some((fade, held)) = open.pop() else {
-                    continue;
-                };
-                if let Step::Fade { bounds, .. } = &mut steps[fade] {
-                    *bounds = held;
-                }
-                if let Some((_, around)) = open.last_mut() {
-                    for (around, held) in around.iter_mut().zip(held) {
-                        *around = Edges::around(*around, held);
-                    }
-                }
+                end_fade(steps, &mut open);
                 None
             }
             step if !open.is_empty() => step.reach(),
@@ -331,6 +392,25 @@ fn measure_fades(steps: &mut [Step]) {
             let cut = window.clip.map_or(reach, |clip| reach.cut(clip));
             let held = &mut held[usize::from(window.fixed)];
             *held = Edges::around(*held, Some(cut));
+        }
+    }
+    while !open.is_empty() {
+        end_fade(steps, &mut open);
+    }
+}
+
+/// Gives the innermost open fade the reach of what it holds, which the one
+/// around it then holds too.
+fn end_fade(steps: &mut [Step], open: &mut Vec<(usize, [Option<Edges>; 2])>) {
+    let Some((fade, held)) = open.pop() else {
+        return;
+    };
+    if let Step::Fade { bounds, .. } = &mut steps[fade] {
+        *bounds = held;
+    }
+    if let Some((_, around)) = open.last_mut() {
+        for (around, held) in around.iter_mut().zip(held) {
+            *around = Edges::around(*around, held);
         }
     }
 }
@@ -381,14 +461,12 @@ fn text(steps: &mut Vec<Step>, piece: &TextPiece, left: f32, top: f32, scale: f3
         size: piece.size * scale,
         color: piece.color,
         baseline,
-        glyphs: piece
-            .glyphs
-            .iter()
-            .map(|glyph| {
-                let x = (left + glyph.x) * scale;
-                (glyph.id, x, baseline - glyph.y * scale)
-            })
-            .collect(),
+        glyphs: Glyphs {
+            shapes: piece.glyphs.clone(),
+            left,
+            baseline,
+            scale,
+        },
     });
     strokes(steps, true);
 }
@@ -451,6 +529,14 @@ pub fn over_white(color: Color) -> Color {
 }
 
 impl Step {
+    /// How many steps it counts as.
+    fn count(&self) -> usize {
+        match self {
+            Step::Pattern(pattern) => pattern.count,
+            _ => 1,
+        }
+    }
+
     /// A rectangle around what it draws.
     fn reach(&self) -> Option<Edges> {
         let around = |points: &mut dyn Iterator<Item = (f32, f32)>, by: f32| {
@@ -477,8 +563,9 @@ impl Step {
             }),
             Step::Picture { area, .. } => Some(*area),
             Step::Polygon { points, .. } => around(&mut points.iter().copied(), 0.0),
+            Step::Pattern(pattern) => around(&mut pattern.shape.iter().copied(), 0.0),
             Step::Glyphs { size, glyphs, .. } => {
-                let mut corners = glyphs.iter().map(|&(_, x, y)| (x, y));
+                let mut corners = glyphs.placed().map(|(_, x, y)| (x, y));
                 around(&mut corners, GLYPH_REACH * size)
             }
             Step::Canvas(_) | Step::Window(_) | Step::Fade { .. } | Step::FadeEnd => None,
@@ -837,41 +924,113 @@ fn pattern(
         fill(steps, shape, color);
         return;
     }
-    let mut at = start;
-    while at < start + length - 0.01 {
-        let piece: Vec<(f32, f32)> = if round_dots {
-            let radius = width / 2.0;
-            let centre_along = at + radius;
-            let centre_across = across_start + radius;
-            circle(radius)
-                .into_iter()
-                .map(|(along, across)| {
-                    let (a, c) = (centre_along + along, centre_across + across);
-                    if horizontal { (a, c) } else { (c, a) }
-                })
-                .collect()
-        } else {
-            let end = at + dash;
-            [
-                (at, across_start),
-                (end, across_start),
-                (end, across_end),
-                (at, across_end),
-            ]
-            .into_iter()
-            .map(|(a, c)| if horizontal { (a, c) } else { (c, a) })
-            .collect()
+    let mut pattern = Pattern {
+        horizontal,
+        round: round_dots,
+        start,
+        end: start + length - 0.01,
+        dash,
+        pitch: dash + gap,
+        across: (across_start, across_end),
+        shape,
+        color,
+        count: usize::MAX,
+    };
+    pattern.count = pattern.starts().count();
+    steps.push(Step::Pattern(Box::new(pattern)));
+}
+
+/// The dashes or dots of one border side. They are made when they are drawn, as
+/// most of a long page's borders are not on the screen.
+#[derive(Debug)]
+pub struct Pattern {
+    /// Along the top or bottom, and else down the left or right.
+    horizontal: bool,
+    round: bool,
+    /// Along the side: where the first one starts, what none starts past, how
+    /// long each one is and how far apart they start.
+    start: f32,
+    end: f32,
+    dash: f32,
+    pitch: f32,
+    /// The side's outer and inner edge, the smaller first.
+    across: (f32, f32),
+    /// The band they are cut to.
+    shape: [(f32, f32); 4],
+    pub color: Color,
+    /// At most this many of them are drawn.
+    count: usize,
+}
+
+impl Pattern {
+    /// Where each one starts along the side.
+    fn starts(&self) -> impl Iterator<Item = f32> {
+        let next = |&at: &f32| {
+            let next = at + self.pitch;
+            // It can be so far out that the next one is in the same place.
+            (next > at).then_some(next)
         };
-        let cut = clip(&piece, &shape);
-        if cut.len() >= 3 {
-            steps.push(Step::Polygon { points: cut, color });
+        std::iter::successors(Some(self.start), next)
+            .take_while(|&at| at < self.end)
+            .take(self.count)
+    }
+
+    /// Gives `draw` the outline of each one that may show inside `shown`.
+    pub fn outlines(&self, shown: Edges, mut draw: impl FnMut(&[(f32, f32)])) {
+        let (along, across) = if self.horizontal {
+            ((shown.left, shown.right), (shown.top, shown.bottom))
+        } else {
+            ((shown.top, shown.bottom), (shown.left, shown.right))
+        };
+        // A pixel more on each side, for what rounding does.
+        if self.across.1 + 1.0 < across.0 || self.across.0 - 1.0 > across.1 {
+            return;
         }
-        // So far out that the next one is in the same place.
-        let next = at + (dash + gap);
-        if next <= at {
-            break;
+        let place = |(along, across): (f32, f32)| {
+            if self.horizontal {
+                (along, across)
+            } else {
+                (across, along)
+            }
+        };
+        let radius = self.dash / 2.0;
+        let circle = if self.round {
+            circle(radius)
+        } else {
+            Vec::new()
+        };
+        let mut dot = Vec::with_capacity(circle.len());
+        for at in self.starts() {
+            if at + self.dash + 1.0 < along.0 || at - 1.0 > along.1 {
+                continue;
+            }
+            let end = at + self.dash;
+            let dash = [
+                (at, self.across.0),
+                (end, self.across.0),
+                (end, self.across.1),
+                (at, self.across.1),
+            ]
+            .map(place);
+            let outline = if self.round {
+                let centre = (at + radius, self.across.0 + radius);
+                let around = |&(x, y): &(f32, f32)| place((centre.0 + x, centre.1 + y));
+                dot.clear();
+                dot.extend(circle.iter().map(around));
+                &dot[..]
+            } else {
+                &dash
+            };
+            // Only those at the ends of the side reach out of its band.
+            if inside(outline, &self.shape) {
+                draw(outline);
+                continue;
+            }
+            let outline = clip(outline, &self.shape);
+            if outline.len() >= 3 {
+                draw(&outline);
+            }
         }
-        at = next;
     }
 }
 
@@ -907,25 +1066,43 @@ fn fine_circle(radius: f32) -> Vec<(f32, f32)> {
     points.into_iter().map(sized).collect()
 }
 
-/// The part of the polygon `subject` inside the convex polygon `shape`
-/// (Sutherland and Hodgman).
-fn clip(subject: &[(f32, f32)], shape: &[(f32, f32); 4]) -> Vec<(f32, f32)> {
-    // Which way round the shape goes decides which side of an edge is in.
+/// Which way round `shape` goes, which decides which side of an edge is in.
+fn orientation(shape: &[(f32, f32); 4]) -> f32 {
     let area: f32 = (0..4)
         .map(|i| {
             let (a, b) = (shape[i], shape[(i + 1) % 4]);
             a.0 * b.1 - b.0 * a.1
         })
         .sum();
-    let orientation = if area < 0.0 { -1.0 } else { 1.0 };
+    if area < 0.0 { -1.0 } else { 1.0 }
+}
+
+/// How far in `p` is from the edge from `a` to `b`, less than 0 being out.
+fn depth(orientation: f32, (a, b): ((f32, f32), (f32, f32)), p: (f32, f32)) -> f32 {
+    orientation * ((b.0 - a.0) * (p.1 - a.1) - (b.1 - a.1) * (p.0 - a.0))
+}
+
+/// Whether [`clip`] would leave `subject` as it is.
+fn inside(subject: &[(f32, f32)], shape: &[(f32, f32); 4]) -> bool {
+    let orientation = orientation(shape);
+    (0..4).all(|i| {
+        let edge = (shape[i], shape[(i + 1) % 4]);
+        let within = |&p: &(f32, f32)| depth(orientation, edge, p) >= 0.0;
+        edge.0 == edge.1 || subject.iter().all(within)
+    })
+}
+
+/// The part of the polygon `subject` inside the convex polygon `shape`
+/// (Sutherland and Hodgman).
+fn clip(subject: &[(f32, f32)], shape: &[(f32, f32); 4]) -> Vec<(f32, f32)> {
+    let orientation = orientation(shape);
     let mut out = subject.to_vec();
     for i in 0..4 {
         let (a, b) = (shape[i], shape[(i + 1) % 4]);
         if a == b {
             continue;
         }
-        let side =
-            |p: (f32, f32)| orientation * ((b.0 - a.0) * (p.1 - a.1) - (b.1 - a.1) * (p.0 - a.0));
+        let side = |p: (f32, f32)| depth(orientation, (a, b), p);
         let input = std::mem::take(&mut out);
         for (j, &current) in input.iter().enumerate() {
             let previous = input[(j + input.len() - 1) % input.len()];
@@ -1050,9 +1227,11 @@ mod tests {
         };
         borders(&mut steps, outer(), &sides, 1.0);
         let first = steps.first().unwrap();
-        let Step::Polygon { points, .. } = first else {
+        let Step::Pattern(pattern) = first else {
             panic!("{first:?}")
         };
+        let mut points = Vec::new();
+        pattern.outlines(outer(), |outline| points.extend_from_slice(outline));
         assert!(points.iter().any(|&(x, _)| x == 10.0));
     }
 

@@ -74,6 +74,8 @@ pub enum Misbehaviour {
     OutOfOrder,
     /// Reports that the engine stopped the page because its structure broke.
     BrokenStructure,
+    /// Never sends a picture, but goes on answering.
+    NoPicture,
     /// Sends its first picture, then stops answering.
     Hang,
     /// Sends its first picture, then takes more memory of its own than its
@@ -86,12 +88,13 @@ pub enum Misbehaviour {
 
 #[cfg(feature = "misbehave")]
 impl Misbehaviour {
-    pub const ALL: [Misbehaviour; 8] = [
+    pub const ALL: [Misbehaviour; 9] = [
         Misbehaviour::Crash,
         Misbehaviour::BadMessage,
         Misbehaviour::PictureNotFit,
         Misbehaviour::OutOfOrder,
         Misbehaviour::BrokenStructure,
+        Misbehaviour::NoPicture,
         Misbehaviour::Hang,
         Misbehaviour::GrowMemory,
         Misbehaviour::GrowSharedMemory,
@@ -105,6 +108,7 @@ impl Misbehaviour {
             Misbehaviour::PictureNotFit => "picture-not-fit",
             Misbehaviour::OutOfOrder => "out-of-order",
             Misbehaviour::BrokenStructure => "broken-structure",
+            Misbehaviour::NoPicture => "no-picture",
             Misbehaviour::Hang => "hang",
             Misbehaviour::GrowMemory => "grow-memory",
             Misbehaviour::GrowSharedMemory => "grow-shared-memory",
@@ -395,6 +399,8 @@ impl<W: Write, M: Memory> Loop<'_, W, M> {
             Misbehaviour::BrokenStructure => self
                 .writer
                 .to_browser(&ToBrowser::Notice(Notice::BrokenStructure)),
+            // The memory stays lent, so nothing is drawn after it either.
+            Misbehaviour::NoPicture => return Ok(()),
             Misbehaviour::Hang | Misbehaviour::GrowMemory | Misbehaviour::GrowSharedMemory => {
                 let bytes = self.writer.to_browser(&picture);
                 message::send(self.output, &bytes).map_err(|_| Exit::Broken)?;
@@ -530,6 +536,15 @@ mod tests {
     #[test]
     fn the_browser_sends_the_fonts_in_the_engines_order() {
         assert_eq!(FONT_FILES, Fonts::NAMES);
+    }
+
+    /// The browser's warning of a picture cut short names the limit.
+    #[test]
+    fn the_browser_knows_the_engines_drawing_limit() {
+        assert_eq!(
+            page_bridge::message::MAX_DRAWING_STEPS,
+            own_engine::MAX_DRAWING_STEPS
+        );
     }
 
     /// The picture in the page, by its address.
@@ -1017,6 +1032,11 @@ mod tests {
                             ToBrowser::Notice(Notice::BrokenStructure)
                         ]
                     );
+                    assert_eq!(refused, None);
+                }
+                Misbehaviour::NoPicture => {
+                    assert_eq!(exit, Exit::Closed);
+                    assert_eq!(sent, [started(), opened(1), title()]);
                     assert_eq!(refused, None);
                 }
                 // The page program does these itself once the loop hands them back.

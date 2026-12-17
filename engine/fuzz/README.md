@@ -1,0 +1,54 @@
+# Fuzzing
+
+[cargo-fuzz](https://github.com/rust-fuzz/cargo-fuzz) feeds the own engine's HTML, CSS
+and PNG readers millions of made-up inputs, looking for one that crashes it or takes
+longer than 10 seconds. The nightly workflow
+(`.github/workflows/engine-nightly.yml`) does this for 5 minutes for each reader.
+
+Every input becomes a small page that is loaded, laid out, drawn and scrolled
+(`engine/tests/crashes/readers.rs`), so fuzzing also reaches what comes after the
+readers. The crash tests use the same code.
+
+| Path | What it is |
+| --- | --- |
+| `run.sh` | Fuzzes one reader; CI runs the same script |
+| `targets/` | One program for each reader; the pages they show are the `readers` library (`engine/tests/crashes/readers.rs`) |
+| `dictionaries/` | Words of each language, which fuzzing puts into inputs |
+| `rust-toolchain.toml` | The nightly Rust that only this folder uses |
+| `corpus/`, `artifacts/` | The inputs worth keeping, and those that crashed; not in Git |
+
+The package is a workspace of its own with its own `Cargo.lock`, because fuzzing builds
+it only with cargo-fuzz. The Engine (Linux) job in CI checks its formatting and runs
+Clippy on it with the repository's Rust. In the nightly workflow the corpus is in the
+Actions cache.
+
+## Running it
+
+On Linux (a container will do, best with the repository on its own disk):
+
+```sh
+cd engine/fuzz
+rustup toolchain install          # the pinned nightly Rust
+cargo install cargo-fuzz --locked --version 0.13.2
+sh run.sh html                    # or css, or png; a number of seconds may follow
+```
+
+`JOBS=4` before the command limits it to 4 processors.
+
+## A crash becomes a crash test
+
+1. Take the input: the file in `engine/fuzz/artifacts/<reader>/`, which a failed nightly
+   run has as its `fuzz-crash-<reader>` artifact. Its content is made up and nothing in
+   it is run.
+2. Make it smaller, in this folder:
+   `cargo fuzz tmin --fuzz-dir . <reader> artifacts/<reader>/<file>`.
+3. Put it into `engine/tests/crashes/<reader>/`, named after what goes wrong and without
+   a file extension. `cargo test -p own-engine --test crashes` now fails. This test runs
+   for every pull request that changes the engine, on Windows and Linux.
+4. Fix the engine. The test passes, and fuzzing starts from that file from now on.
+
+A panic inside the `png` crate stops fuzzing although the engine survives it (the
+picture shows as missing): update the crate or report it there, and keep the file as a
+crash test all the same.
+
+CI only reads the repository, so it cannot add the crash test itself.

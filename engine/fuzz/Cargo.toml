@@ -1,0 +1,47 @@
+[package]
+name = "own-engine-fuzz"
+version = "0.0.0"
+edition = "2024"
+description = "Fuzzing of the own engine's HTML, CSS and PNG readers"
+license = "MIT"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+# Its own workspace and lock file: it builds only with nightly Rust and
+# cargo-fuzz, so no other build may take it along.
+[workspace]
+
+[dependencies]
+libfuzzer-sys = "0.4"
+own-engine = { path = ".." }
+
+# The pages the targets show, shared with the crash tests
+# (engine/tests/crashes.rs).
+[lib]
+name = "readers"
+path = "../tests/crashes/readers.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "html"
+path = "targets/html.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "css"
+path = "targets/css.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "png"
+path = "targets/png.rs"
+test = false
+doc = false
+bench = false

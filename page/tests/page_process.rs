@@ -9,7 +9,7 @@
 use own_engine::{Fonts, Input, Page, Picture, Resources, Viewport};
 use page_bridge::{
     host::{Change, HANG, PageProcess, SharedFonts, Status, Stop, TICK},
-    message::{Content, FONT_FILES, Key, Modifiers, PageFile},
+    message::{Content, FONT_FILES, Key, Modifiers, Notice, PageFile},
     windows::{Launcher, Lockdown},
 };
 use page_program::Misbehaviour;
@@ -20,6 +20,10 @@ use std::{
 };
 
 const WAIT: Duration = Duration::from_secs(20);
+
+/// The same for a page as large as a page may be, which a build that is not
+/// optimised reads slowly on a busy machine.
+const LONG_WAIT: Duration = Duration::from_secs(90);
 
 fn lockdown() -> Lockdown {
     match std::env::var("PAGE_LOCKDOWN").as_deref() {
@@ -137,9 +141,19 @@ impl Signal {
     fn until(
         &self,
         process: &mut PageProcess,
+        done: impl FnMut(&PageProcess, &[Change]) -> bool,
+    ) -> Vec<Change> {
+        self.within(WAIT, process, done)
+    }
+
+    /// The same, or fails after `wait`.
+    fn within(
+        &self,
+        wait: Duration,
+        process: &mut PageProcess,
         mut done: impl FnMut(&PageProcess, &[Change]) -> bool,
     ) -> Vec<Change> {
-        let deadline = Instant::now() + WAIT;
+        let deadline = Instant::now() + wait;
         let mut changes = Vec::new();
         loop {
             changes.extend(process.pump());
@@ -150,7 +164,7 @@ impl Signal {
                 .checked_duration_since(Instant::now())
                 .unwrap_or_else(|| {
                     panic!(
-                        "nothing within {WAIT:?}: {changes:?}, {:?}",
+                        "nothing within {wait:?}: {changes:?}, {:?}",
                         process.status()
                     )
                 });
@@ -174,8 +188,9 @@ fn picture_of(process: &PageProcess, size: (u32, u32)) -> bool {
 fn a_test_page_comes_back_identical_to_the_engines_own_picture() {
     let launcher = launcher();
     let fonts = shared_fonts();
-    // The Pictures page also needs files decoded under the lockdown.
-    for name in ["rules", "pictures"] {
+    // The Pictures page also needs files decoded under the lockdown, the Broken
+    // page reads the worst HTML and the Long page has the most to send.
+    for name in ["rules", "pictures", "broken", "long"] {
         let signal = Arc::new(Signal::default());
         let mut process = PageProcess::start(&launcher, &fonts, signal.wake()).unwrap();
         let page = content(name);
@@ -200,6 +215,45 @@ fn a_test_page_comes_back_identical_to_the_engines_own_picture() {
             "{name}: blank picture"
         );
     }
+}
+
+/// The most memory a page process may use for one shipped page once it shows
+/// it at 1200 by 820, shared memory included, in MiB. Each is half as much
+/// again as measured on Windows 11 (the same in debug and release builds): 13
+/// to 14.3 MiB, of which the fonts and one picture are about 8, and 42.4 MiB for
+/// Long. Far under the page process's limit of 1 GiB, and near enough that a
+/// page that suddenly needs much more is noticed.
+fn most_memory(name: &str) -> f64 {
+    if name == "long" { 64.0 } else { 22.0 }
+}
+
+#[test]
+fn every_test_page_stays_within_its_memory_limit() {
+    let launcher = launcher();
+    let fonts = shared_fonts();
+    let pages = std::fs::read_dir(engine_dir().join("pages")).unwrap();
+    let names: Vec<String> = pages
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.extension().is_some_and(|e| e == "html"))
+        .map(|path| path.file_stem().unwrap().to_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(names.len(), 9);
+    let mut over = Vec::new();
+    for name in names {
+        let signal = Arc::new(Signal::default());
+        let mut process = PageProcess::start(&launcher, &fonts, signal.wake()).unwrap();
+        process.load(content(&name), 0.0);
+        process.resize(1200, 820, 1.0).unwrap();
+        signal.until(&mut process, |p, _| picture_of(p, (1200, 820)));
+        let memory = process.memory_for_tests().unwrap() as f64 / f64::from(1 << 20);
+        let limit = most_memory(&name);
+        println!("{name}: {memory:.1} MiB, at most {limit} MiB");
+        assert!(memory > 0.0, "{name}");
+        if memory > limit {
+            over.push(format!("{name}: {memory:.1} MiB, not {limit} MiB"));
+        }
+    }
+    assert!(over.is_empty(), "over the memory limit: {over:?}");
 }
 
 #[test]
@@ -562,4 +616,84 @@ fn a_page_process_past_the_limit_with_shared_memory_is_ended() {
     // Read once a second, so ended well before it would count as hung.
     assert!(since.elapsed() < HANG, "ended after {:?}", since.elapsed());
     assert!(process.has_ended(WAIT));
+}
+
+/// A page process given `html`, and what it sent up to its first picture, however
+/// long that takes.
+fn opened(html: String) -> (PageProcess, Vec<Change>) {
+    let launcher = launcher();
+    let fonts = shared_fonts();
+    let signal = Arc::new(Signal::default());
+    let mut process = PageProcess::start(&launcher, &fonts, signal.wake()).unwrap();
+    process.load(
+        Content {
+            address: "rust-browser:test/x".into(),
+            html: html.into_bytes(),
+            style_sheets: vec![],
+            images: vec![],
+        },
+        0.0,
+    );
+    process.resize(100, 50, 1.0).unwrap();
+    let changes = signal.within(LONG_WAIT, &mut process, |p, _| picture_of(p, (100, 50)));
+    (process, changes)
+}
+
+#[test]
+fn a_page_of_countless_drawing_steps_comes_cut_short_within_the_memory_limit() {
+    // 80 million steps if they were all made: far more than 1 GiB.
+    let page = "<!DOCTYPE html><style>body { margin: 0; background: blue }
+        div { position: absolute; top: 60px; width: 9998px; height: 9998px; border: 1px dashed }
+        </style>"
+        .to_owned()
+        + &"<div></div>".repeat(10_000);
+    let (process, _) = opened(page);
+    assert_eq!(process.status(), &Status::Running);
+    let picture = process.picture().unwrap();
+    assert!(!picture.complete);
+    assert_eq!(picture.pixels[..4], [0, 0, 255, 255]);
+}
+
+#[test]
+fn a_page_past_two_million_nodes_shows_what_it_has_with_a_notice() {
+    // Empty comments, which are read fastest.
+    let page = "<!DOCTYPE html><body style='background: blue'>".to_owned()
+        + &"<!>".repeat(2_000_001)
+        + "<style>html { background: red }</style>";
+    let (process, changes) = opened(page);
+    assert_eq!(process.status(), &Status::Running);
+    assert!(
+        changes.contains(&Change::Notice(Notice::TooLarge)),
+        "{changes:?}"
+    );
+    let picture = process.picture().unwrap();
+    assert!(picture.complete);
+    assert_eq!(picture.pixels[..4], [0, 0, 255, 255]);
+}
+
+#[test]
+fn a_picture_that_takes_too_long_is_a_hang_even_if_the_page_process_answers() {
+    let mut launcher = launcher();
+    launcher.misbehave(Misbehaviour::NoPicture.name());
+    let fonts = shared_fonts();
+    let signal = Arc::new(Signal::default());
+    let mut process = PageProcess::start(&launcher, &fonts, signal.wake()).unwrap();
+    process.load(content("start"), 0.0);
+    process.resize(320, 200, 1.0).unwrap();
+    let since = Instant::now();
+    let changes = signal.until(&mut process, |p, _| p.hung());
+    assert!(since.elapsed() >= HANG - Duration::from_millis(100));
+    assert!(!changes.contains(&Change::Picture), "{changes:?}");
+
+    // It goes on answering, which does not end the hang; Wait does, for a while.
+    let until = Instant::now() + 3 * TICK;
+    let changes = signal.until(&mut process, |_, _| Instant::now() >= until);
+    assert_eq!(changes, []);
+    assert!(process.hung());
+    process.wait();
+    assert!(!process.hung());
+    signal.until(&mut process, |p, _| p.hung());
+    assert_eq!(process.status(), &Status::Running);
+    process.close_hung();
+    assert_eq!(process.status(), &Status::Stopped(Stop::Hung));
 }

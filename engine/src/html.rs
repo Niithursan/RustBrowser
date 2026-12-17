@@ -16,6 +16,23 @@ pub fn read(bytes: &[u8]) -> Parsed {
     tree_builder::parse(&decode(bytes))
 }
 
+/// What `&name;` stands for among the standard's named character references,
+/// for the layout test runner's XHTML reader.
+#[cfg(feature = "layout-tests")]
+pub fn named_reference(name: &str) -> Option<String> {
+    let name = format!("{name};");
+    let at = entities::NAMED
+        .binary_search_by_key(&name.as_str(), |&(name, _, _)| name)
+        .ok()?;
+    let (_, first, second) = entities::NAMED.get(at)?;
+    let second = Some(*second).filter(|&code| code != 0);
+    [Some(*first), second]
+        .into_iter()
+        .flatten()
+        .map(char::from_u32)
+        .collect()
+}
+
 #[cfg(test)]
 pub(crate) fn read_with(bytes: &[u8], limits: tree_builder::Limits) -> Parsed {
     tree_builder::parse_with(&decode(bytes), limits)
@@ -54,6 +71,27 @@ mod tests {
             NodeData::Document { quirks } => Some(quirks),
             _ => None,
         }
+    }
+
+    #[test]
+    fn a_selectedcontent_inside_an_option_gets_no_copy() {
+        let contents = |page: &str| {
+            let names = names(&read(page.as_bytes()).document);
+            let options = names.iter().filter(|n| n.contains("\"x\"")).count();
+            let marks = names.iter().filter(|n| n.ends_with(" b")).count();
+            (options, marks)
+        };
+        let inside = "<select><option>x<b></b><selectedcontent></selectedcontent></option>";
+        assert_eq!(contents(inside), (1, 1));
+        // The next one, outside of it, still gets its copy, with what is in it.
+        let both = "<select><option>a<selectedcontent></selectedcontent></option>\
+            <button><selectedcontent></selectedcontent></button>\
+            <option selected>x<b></b></option>";
+        assert_eq!(contents(both), (2, 2));
+        // Nor does one in a select inside another, which could double it.
+        let nested = "<select><object><select><selectedcontent></selectedcontent>\
+            <option>x<b></b></option></select></object></select>";
+        assert_eq!(contents(nested), (1, 1));
     }
 
     #[test]

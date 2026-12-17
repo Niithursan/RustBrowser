@@ -1,6 +1,8 @@
 //! Following links through the engine's public calls: a press and a release of
 //! the pointer's main button on the same link ask for its address.
 
+mod shipped;
+
 use own_engine::{Event, Fonts, Input, Page, Picture, Resources, Viewport};
 use std::path::Path;
 
@@ -46,9 +48,10 @@ fn followed(address: &str) -> Vec<Event> {
 const AT: (f32, f32) = (5.0, 12.0);
 
 #[test]
-fn the_start_pages_links_lead_to_the_other_test_pages() {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("pages/start.html");
-    let mut page = load(&std::fs::read(path).unwrap(), "rust-browser:test/start");
+fn the_start_pages_links_lead_to_every_other_test_page() {
+    let pages = shipped::files("html");
+    let start = pages.iter().find(|page| shipped::name(page) == "start");
+    let mut page = load(&start.unwrap().bytes, "rust-browser:test/start");
     assert!(page.set_viewport(Viewport {
         width: 1200,
         height: 820,
@@ -59,22 +62,24 @@ fn the_start_pages_links_lead_to_the_other_test_pages() {
     for y in 0..820 {
         let at = (75.0, y as f32);
         for event in click(&mut page, at, at) {
-            if !found.contains(&event) {
-                found.push(event);
+            let Event::LinkFollowed(address) = event else {
+                panic!("a click gave {event:?}");
+            };
+            if !found.contains(&address) {
+                found.push(address);
             }
         }
     }
-    assert_eq!(
-        found,
-        [
-            Event::LinkFollowed("rust-browser:test/boxes".into()),
-            Event::LinkFollowed("rust-browser:test/article".into()),
-            Event::LinkFollowed("rust-browser:test/magazine".into()),
-            Event::LinkFollowed("rust-browser:test/lists".into()),
-            Event::LinkFollowed("rust-browser:test/pictures".into()),
-            Event::LinkFollowed("rust-browser:test/rules".into()),
-        ]
-    );
+    found.sort();
+    let mut others: Vec<String> = pages
+        .iter()
+        .map(shipped::name)
+        .filter(|&name| name != "start")
+        .map(|name| format!("rust-browser:test/{name}"))
+        .collect();
+    others.sort();
+    assert_eq!(others.len(), 8);
+    assert_eq!(found, others);
 }
 
 #[test]

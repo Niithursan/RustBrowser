@@ -2,7 +2,9 @@
 //! give the engine that one number. A page zoomed while it is open must look
 //! exactly like the same page on a display of that scale.
 
-use own_engine::{Event, Fonts, Input, Page, PageFile, Picture, Resources, Viewport};
+mod shipped;
+
+use own_engine::{Event, Fonts, Input, Page, Picture, Resources, Viewport};
 use std::path::PathBuf;
 
 const WIDTH: u32 = 1200;
@@ -12,35 +14,12 @@ fn engine_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
 }
 
-/// The shipped test pages' files with this extension, as (name, bytes).
-fn shipped(extension: &str) -> Vec<(String, Vec<u8>)> {
-    let mut files: Vec<_> = std::fs::read_dir(engine_dir().join("pages"))
-        .unwrap()
-        .map(|entry| entry.unwrap().path())
-        .filter(|path| path.extension().is_some_and(|e| e == extension))
-        .map(|path| {
-            let name = path.file_name().unwrap().to_str().unwrap().to_owned();
-            (name, std::fs::read(&path).unwrap())
-        })
-        .collect();
-    files.sort();
-    files
-}
-
 fn load(html: &[u8]) -> Page {
     let font = |name: &str| std::fs::read(engine_dir().join("fonts").join(name)).unwrap();
-    let files = |extension: &str| {
-        let files = shipped(extension).into_iter();
-        let file = |(name, bytes)| PageFile {
-            address: format!("rust-browser:test/{name}"),
-            bytes,
-        };
-        files.map(file).collect()
-    };
     let resources = Resources {
         fonts: Fonts::new(Fonts::NAMES.map(font)),
-        style_sheets: files("css"),
-        images: files("png"),
+        style_sheets: shipped::files("css"),
+        images: shipped::files("png"),
     };
     Page::load(html, "rust-browser:test/x", resources)
 }
@@ -59,11 +38,12 @@ fn draw(page: &mut Page, display_scale: f32, zoom_percent: f32) -> Picture {
 
 #[test]
 fn scale_1_at_zoom_200_and_scale_2_at_zoom_100_give_identical_pictures() {
-    let pages = shipped("html");
+    let pages = shipped::files("html");
     assert!(!pages.is_empty());
-    for (name, html) in pages {
+    for page in &pages {
+        let (name, html) = (shipped::name(page), &page.bytes);
         // Open and scrolled at 100% before it is zoomed.
-        let mut zoomed = load(&html);
+        let mut zoomed = load(html);
         let before = draw(&mut zoomed, 1.0, 100.0);
         let events = zoomed.input(Input::Wheel { y: 50.0 });
         let scroll = events.iter().find_map(|event| match event {
@@ -72,7 +52,7 @@ fn scale_1_at_zoom_200_and_scale_2_at_zoom_100_give_identical_pictures() {
         });
         let zoomed = draw(&mut zoomed, 1.0, 200.0);
 
-        let mut dense = load(&html);
+        let mut dense = load(html);
         dense.start_at(scroll.unwrap_or(0.0));
         let dense = draw(&mut dense, 2.0, 100.0);
 

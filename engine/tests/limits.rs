@@ -1,0 +1,95 @@
+//! Pages past the engine's limits show what they have and say so. These pages
+//! are generated here and do not ship.
+
+use own_engine::{Drawn, Event, Fonts, Notice, Page, Picture, Resources, Viewport};
+use std::path::Path;
+
+const WIDTH: u32 = 200;
+const HEIGHT: u32 = 100;
+
+fn load(html: &str) -> Page {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("fonts");
+    let read = |name: &str| std::fs::read(dir.join(name)).unwrap();
+    let resources = Resources {
+        fonts: Fonts::new(Fonts::NAMES.map(read)),
+        ..Resources::default()
+    };
+    let mut page = Page::load(html.as_bytes(), "rust-browser:test/x", resources);
+    assert!(page.set_viewport(Viewport {
+        width: WIDTH,
+        height: HEIGHT,
+        scale: 1.0,
+    }));
+    page
+}
+
+fn draw(page: &mut Page) -> (Drawn, Picture) {
+    let mut picture = Picture::new(WIDTH, HEIGHT).unwrap();
+    let drawn = page.draw(&mut picture).unwrap();
+    (drawn, picture)
+}
+
+fn pixel(picture: &Picture, x: u32, y: u32) -> [u8; 3] {
+    let at = ((y * picture.width() + x) * 4) as usize;
+    picture.pixels()[at..at + 3].try_into().unwrap()
+}
+
+/// `boxes` boxes whose dashed borders take 8,000 drawing steps each, a blue box
+/// painted before them and a red one after them, which `around` may wrap.
+fn dashed(boxes: usize, around: (&str, &str)) -> String {
+    format!(
+        "<!DOCTYPE html><style>body {{ margin: 0 }}
+        .d {{ position: absolute; top: 60px; left: 0; width: 9998px; height: 9998px; border: 1px dashed green }}
+        .first, .last {{ position: absolute; top: 0; left: 0; width: 50px; height: 50px; background: blue }}
+        .last {{ left: 100px; background: red }}</style>
+        {}<div class=first></div>{}<div class=last></div>{}",
+        around.0,
+        "<div class=d></div>".repeat(boxes),
+        around.1
+    )
+}
+
+const BLUE: [u8; 3] = [0, 0, 255];
+const RED: [u8; 3] = [255, 0, 0];
+const WHITE: [u8; 3] = [255; 3];
+
+#[test]
+fn a_picture_under_a_million_steps_is_complete() {
+    let (drawn, picture) = draw(&mut load(&dashed(120, ("", ""))));
+    assert_eq!(drawn, Drawn::Complete);
+    assert_eq!(pixel(&picture, 20, 20), BLUE);
+    assert_eq!(pixel(&picture, 120, 20), RED);
+}
+
+#[test]
+fn a_picture_past_a_million_steps_shows_the_first_million() {
+    let (drawn, picture) = draw(&mut load(&dashed(130, ("", ""))));
+    assert_eq!(drawn, Drawn::CutShort);
+    assert_eq!(pixel(&picture, 20, 20), BLUE);
+    assert_eq!(pixel(&picture, 120, 20), WHITE);
+}
+
+#[test]
+fn what_is_drawn_as_one_still_shows_when_it_is_cut_short() {
+    let faded = ("<div style='opacity: 0.5'>", "</div>");
+    let (drawn, picture) = draw(&mut load(&dashed(130, faded)));
+    assert_eq!(drawn, Drawn::CutShort);
+    assert_eq!(pixel(&picture, 20, 20), [127, 127, 255]);
+    assert_eq!(pixel(&picture, 120, 20), WHITE);
+}
+
+/// Far fewer nodes than may be kept, but with their boxes and text they would
+/// take more memory than a page process has.
+#[test]
+fn a_page_that_does_not_fit_in_memory_says_so_and_shows_its_start() {
+    let start = dashed(0, ("", ""));
+    let text = "a b ".repeat(1_800_000);
+    let mut page = load(&(start.clone() + &text + "<p>Not even this."));
+    assert_eq!(page.next_event(), Some(Event::Notice(Notice::TooLarge)));
+    assert_eq!(page.next_event(), None);
+    let (_, picture) = draw(&mut page);
+    assert_eq!(pixel(&picture, 20, 20), BLUE);
+
+    let mut page = load(&(start + &text[..40_000]));
+    assert_eq!(page.next_event(), None);
+}

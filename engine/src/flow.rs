@@ -65,6 +65,45 @@ pub struct FlowTree {
     /// Some box is as wide as its contents: an inline block, a float or a
     /// box taken out of the flow.
     pub has_shrunk_boxes: bool,
+    /// The page has more than fits in [`MOST_MEMORY`]; the end is left out.
+    pub too_large: bool,
+    /// How many paragraphs its boxes hold, markers not counted.
+    pub paragraphs: usize,
+}
+
+/// About the most memory a page's nodes, boxes and text may take, so that one
+/// past it shows its start instead of being ended at the page process's 1 GiB.
+/// Only pages of hundreds of thousands of elements, or of several megabytes of
+/// text, come near it.
+const MOST_MEMORY: usize = 850 << 20;
+/// About what a node takes, with its style.
+const NODE_MEMORY: usize = 300;
+/// About what an element or a piece of text that shows takes besides: here, in
+/// the layout and in the drawing list.
+const SHOWN_MEMORY: usize = 1000;
+/// About the most each byte of text takes in all of them, lists that grow
+/// included.
+const BYTE_MEMORY: usize = 130;
+
+/// What is left of [`MOST_MEMORY`].
+struct Room(usize);
+
+impl Room {
+    /// Takes room for an element, or for as much of `text` as there is room
+    /// for. Returns that part; `None` if there is no room at all.
+    fn take<'a>(&mut self, text: &'a str) -> Option<&'a str> {
+        self.0 = self.0.checked_sub(SHOWN_MEMORY)?;
+        let mut end = text.len().min(self.0 / BYTE_MEMORY);
+        while !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        if end < text.len() {
+            self.0 = 0;
+        } else {
+            self.0 -= end * BYTE_MEMORY;
+        }
+        text.get(..end)
+    }
 }
 
 /// A block container.
@@ -170,6 +209,8 @@ pub struct Paragraph {
     /// Its first line is its block container's first, which `text-indent`
     /// moves.
     pub first: bool,
+    /// Its place among [`FlowTree::paragraphs`].
+    pub number: usize,
 }
 
 /// Text from one node in one script.
@@ -255,6 +296,10 @@ pub struct TextToken {
     /// wide they are.
     pub spaces: usize,
     pub spaces_width: f32,
+    /// Its spaces are kept as written (`pre-wrap`): at the end of a line that a
+    /// forced break or the paragraph's end ends, they hang only as far as they
+    /// do not fit (CSS Text 3 section 4.1.3).
+    pub kept: bool,
     /// Drawn when a line ends here: the token ends with a soft hyphen.
     pub hyphen: Option<Hyphen>,
 }
@@ -267,6 +312,30 @@ pub struct Chunk {
 }
 
 impl Paragraph {
+    /// The inline blocks in it, by their places in [`FlowTree::boxes`], or `None`
+    /// if it also has floats or places of boxes out of the flow.
+    pub fn inline_blocks(&self) -> Option<impl Iterator<Item = usize>> {
+        let aside = |token: &Token| matches!(token, Token::Float(_) | Token::Out(_));
+        let blocks = self.tokens.iter().filter_map(|token| match token {
+            Token::InlineBlock { flow, .. } => Some(*flow),
+            _ => None,
+        });
+        (!self.tokens.iter().any(aside)).then_some(blocks)
+    }
+
+    /// Gives back the room its lists did not need, which in many short
+    /// paragraphs is most of what they take.
+    fn shrink(&mut self) {
+        self.text.shrink_to_fit();
+        self.sources.shrink_to_fit();
+        self.runs.shrink_to_fit();
+        self.inlines.shrink_to_fit();
+        self.tokens.shrink_to_fit();
+        self.chunks.shrink_to_fit();
+        self.letters.shrink_to_fit();
+        self.glyphs.shrink_to_fit();
+    }
+
     /// The byte in the node's text where the letter at byte `at` of the
     /// paragraph's text starts.
     pub fn source_of(&self, at: usize) -> usize {
@@ -401,6 +470,8 @@ pub fn build(document: &Document, styles: &Styles, fonts: &Fonts, images: &Image
                 outer: None,
             }],
             has_shrunk_boxes: false,
+            too_large: false,
+            paragraphs: 0,
         },
         containers: vec![Container {
             flow: 0,
@@ -424,6 +495,8 @@ pub fn build(document: &Document, styles: &Styles, fonts: &Fonts, images: &Image
         .rev()
         .map(|id| Walk::Open(element(id)))
         .collect();
+    let nodes = document.nodes.len() * NODE_MEMORY;
+    let mut room = Room(MOST_MEMORY.saturating_sub(nodes));
     while let Some(step) = walk.pop() {
         let (source, closing) = match step {
             Walk::Open(source) => (source, false),
@@ -449,9 +522,13 @@ pub fn build(document: &Document, styles: &Styles, fonts: &Fonts, images: &Image
             };
             counters.count(None, style);
             let text = counters.text(parts, &style.quotes, document.element(source.node));
+            let Some(text) = room.take(&text) else {
+                reading.tree.too_large = true;
+                continue;
+            };
             reading.open(source, style);
             reading.marker(source, style, &mut counters);
-            reading.text(source, &text, style);
+            reading.text(source, text, style);
             counters.enter(None);
             walk.push(Walk::Close(source));
             continue;
@@ -459,8 +536,14 @@ pub fn build(document: &Document, styles: &Styles, fonts: &Fonts, images: &Image
         let Some(node) = document.nodes.get(source.node) else {
             continue;
         };
+        let text = document.text(source.node).unwrap_or_default();
+        let Some(fits) = room.take(text) else {
+            reading.tree.too_large = true;
+            continue;
+        };
+        reading.tree.too_large |= fits.len() < text.len();
         match &node.data {
-            NodeData::Text(text) => reading.text(source, text, style),
+            NodeData::Text(_) => reading.text(source, fits, style),
             NodeData::Element(e) => {
                 counters.count(Some((source.node, e)), style);
                 if e.is(Namespace::Html, "br") {
@@ -828,7 +911,11 @@ impl Reading<'_> {
     fn close_box(&mut self) {
         self.add_marker_line();
         self.end_paragraph();
-        self.containers.pop();
+        if let Some(closed) = self.containers.pop()
+            && let Some(holder) = self.tree.boxes.get_mut(closed.flow)
+        {
+            holder.contents.shrink_to_fit();
+        }
     }
 
     /// Gives the innermost block container an empty line if it is a list item
@@ -904,6 +991,8 @@ impl Reading<'_> {
         if let Some(holder) = self.tree.boxes.get_mut(container.flow) {
             let before = |c: &Content| matches!(c, Content::Block(_) | Content::Lines(_));
             paragraph.first = !holder.contents.iter().any(before);
+            paragraph.number = self.tree.paragraphs;
+            self.tree.paragraphs += 1;
             holder.contents.push(Content::Lines(paragraph));
         }
     }
@@ -1258,6 +1347,7 @@ impl Builder {
             before.tokens.end = last.tokens.end;
             paragraph.chunks.pop();
         }
+        paragraph.shrink();
         paragraph
     }
 }
@@ -1372,6 +1462,7 @@ impl Cutter {
                     width: width(taken),
                     spaces,
                     spaces_width: width(&taken[taken.len() - spaces..]),
+                    kept: white_space == WhiteSpace::PreWrap,
                     hyphen: soft_hyphen.then(hyphen).flatten(),
                 }),
                 end,
@@ -1409,7 +1500,13 @@ mod tests {
         let mut ignored = Ignored::default();
         let mut images = Images::default();
         let address = "rust-browser:test/t";
-        let rules = sheets::page_rules(&document, address, &[], &mut images, &mut ignored);
+        let rules = sheets::page_rules(
+            &document,
+            address,
+            &mut sheets::Files::default(),
+            &mut images,
+            &mut ignored,
+        );
         let fonts = crate::font::shipped();
         let styles = style::compute(
             &document,

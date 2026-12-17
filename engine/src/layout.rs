@@ -133,6 +133,58 @@ pub struct Area {
     pub scale: f32,
 }
 
+/// What one layout of a page leaves for the next, which takes over the parts
+/// that come out the same: what a resize does not change is not worked out again.
+/// A layout with it is the same as one without.
+#[derive(Debug, Default)]
+pub struct LayoutCache {
+    /// The scale it was all made at, as bits.
+    scale: u32,
+    /// [`Layout::extremes`]. They depend on nothing but the page and the scale.
+    extremes: Vec<(f32, f32)>,
+    /// By [`Paragraph::number`].
+    lines: Vec<Option<CachedLines>>,
+}
+
+impl LayoutCache {
+    /// Drops what does not hold for a layout at `scale`.
+    fn start(&mut self, flow: &FlowTree, scale: f32) {
+        if self.scale != scale.to_bits() {
+            *self = LayoutCache {
+                scale: scale.to_bits(),
+                ..LayoutCache::default()
+            };
+        }
+        self.lines.resize_with(flow.paragraphs, || None);
+    }
+}
+
+/// A paragraph's lines as they were before they got their places on the page.
+#[derive(Debug)]
+struct CachedLines {
+    made_from: MadeFrom,
+    lines: Box<[Line]>,
+}
+
+/// All that decides the lines of a paragraph without floats beside it, besides
+/// the page and the scale. It is compared bit by bit, so that even rounding
+/// comes out the same.
+#[derive(Debug, PartialEq)]
+struct MadeFrom {
+    /// The width of the content box, and its height if that is known.
+    width: u32,
+    height: Option<u32>,
+    /// From the content box's left edge to its right one. Rounding can make it
+    /// differ from the width.
+    room: u32,
+    /// The inline blocks in it, each once it is laid out.
+    blocks: Box<[Option<CachedBlock>]>,
+}
+
+/// An inline block in a paragraph: where it is in the layout tree and its
+/// measures, bit by bit.
+type CachedBlock = (usize, [u32; 5]);
+
 /// Vertical margins waiting to be placed: they collapse into the largest
 /// positive one plus the most negative one.
 #[derive(Clone, Copy, Debug, Default)]
@@ -216,6 +268,14 @@ impl Cleared {
             Cleared::At(bottom) => bottom,
         }
     }
+}
+
+/// Where a block that holds its own floats goes, as far as the floats say.
+enum Fit {
+    /// Here, at this left edge and this wide.
+    Here { x: f32, width: f32 },
+    /// It does not fit: try again this far down.
+    Lower(f32),
 }
 
 /// Blocks beside floats may lay out this many times the page again. Past that
@@ -342,14 +402,17 @@ pub fn root_and_body(document: &Document) -> (Option<NodeId>, Option<NodeId>) {
 }
 
 /// Lays the page out in `area`. `flow` is the page's boxes and text in order,
-/// as [`crate::flow::build`] read them.
+/// as [`crate::flow::build`] read them, and `cache` is what the last layout of the
+/// same page left.
 pub fn layout(
     document: &Document,
     styles: &Styles,
     flow: &FlowTree,
     fonts: &Fonts,
     area: Area,
+    cache: &mut LayoutCache,
 ) -> LayoutTree {
+    cache.start(flow, area.scale);
     let no_border = Border {
         width: 0.0,
         style: crate::style::BorderStyle::None,
@@ -380,28 +443,31 @@ pub fn layout(
         Content::Block(_) | Content::Float(_) | Content::Out(_) => 0,
     });
     let chunks: usize = chunks.sum();
+    // Growing means copying, and every box of the page has one here.
+    let mut boxes = Vec::with_capacity(flow.boxes.len());
+    boxes.push(BlockBox {
+        node: document.root,
+        pseudo: None,
+        parent: 0,
+        x: 0.0,
+        y: 0.0,
+        width: area.width,
+        height: 0.0,
+        border: [no_border; 4],
+        background: Color::TRANSPARENT,
+        background_image: BackgroundImage::NONE,
+        picture: None,
+        visible: true,
+        clips: false,
+        fixed: false,
+        floats: false,
+        layer: Some(0),
+        inside: None,
+        children: Vec::new(),
+        lines: Vec::new(),
+    });
     let mut layout = Layout {
-        boxes: vec![BlockBox {
-            node: document.root,
-            pseudo: None,
-            parent: 0,
-            x: 0.0,
-            y: 0.0,
-            width: area.width,
-            height: 0.0,
-            border: [no_border; 4],
-            background: Color::TRANSPARENT,
-            background_image: BackgroundImage::NONE,
-            picture: None,
-            visible: true,
-            clips: false,
-            fixed: false,
-            floats: false,
-            layer: Some(0),
-            inside: None,
-            children: Vec::new(),
-            lines: Vec::new(),
-        }],
+        boxes,
         alone: vec![true],
         shifts: vec![(0.0, 0.0)],
         frames: vec![Frame {
@@ -428,7 +494,8 @@ pub fn layout(
         } else {
             Vec::new()
         },
-        extremes: Vec::new(),
+        extremes: std::mem::take(&mut cache.extremes),
+        cached_lines: &mut cache.lines,
         outs: Vec::new(),
         inline_areas: HashMap::new(),
         work: 0,
@@ -441,7 +508,7 @@ pub fn layout(
         propagated: background.map(|(id, _)| id),
         unscrolled,
     };
-    if flow.has_shrunk_boxes {
+    if flow.has_shrunk_boxes && layout.extremes.is_empty() {
         layout.measure();
     }
     layout.walk(0);
@@ -463,6 +530,7 @@ pub fn layout(
         }
     });
     let layers = layers.collect();
+    cache.extremes = std::mem::take(&mut layout.extremes);
     let is_root = |block: &BlockBox| Some(block.node) == root && block.pseudo.is_none();
     let background = background.map_or(&layout.initial, |(_, style)| style);
     let canvas = Canvas {
@@ -688,6 +756,8 @@ struct Layout<'a> {
     /// wide they are on lines that never wrap. Only worked out for a page with
     /// boxes that are as wide as their contents.
     extremes: Vec<(f32, f32)>,
+    /// [`LayoutCache::lines`].
+    cached_lines: &'a mut [Option<CachedLines>],
     /// Boxes out of the flow found so far.
     outs: Vec<Out>,
     /// The padding box of each positioned inline element, by its layer: the
@@ -940,19 +1010,38 @@ impl Layout<'_> {
             return;
         };
         let (parent, left, containing) = (frame.box_index, frame.content_left, frame.containing());
-        let mut room = Beside {
-            floats: std::mem::take(&mut self.flow.floats),
-            float_box: &|flow| self.float_box(flow),
-            left,
-            right: left + containing.0,
-            top,
-            placed: Vec::new(),
+        let made_from = self.made_from(paragraph, (left, top), containing);
+        let slot = self.cached_lines.get_mut(paragraph.number);
+        let cached = slot.and_then(|slot| {
+            // Lines made from anything else are of no more use, and the old layout
+            // is gone: they go before new ones take up memory.
+            slot.take_if(|cached| made_from.as_ref() != Some(&cached.made_from))
+                .map_or(slot.as_ref(), |_| None)
+        });
+        let (mut lines, anchors, placed) = if let Some(cached) = cached {
+            (cached.lines.to_vec(), Vec::new(), Vec::new())
+        } else {
+            let mut room = Beside {
+                floats: std::mem::take(&mut self.flow.floats),
+                float_box: &|flow| self.float_box(flow),
+                left,
+                right: left + containing.0,
+                top,
+                placed: Vec::new(),
+            };
+            let inline_blocks = |flow: usize| self.shrunk.get(flow).copied().flatten();
+            let setup = self.setup(frame.flow, paragraph, containing, &inline_blocks);
+            let (lines, anchors) = lines::lines(&setup, &mut room);
+            let Beside { floats, placed, .. } = room;
+            self.flow.floats = floats;
+            if let Some(slot) = self.cached_lines.get_mut(paragraph.number) {
+                *slot = made_from.map(|made_from| CachedLines {
+                    made_from,
+                    lines: lines.as_slice().into(),
+                });
+            }
+            (lines, anchors, placed)
         };
-        let inline_blocks = |flow: usize| self.shrunk.get(flow).copied().flatten();
-        let setup = self.setup(frame.flow, paragraph, containing, &inline_blocks);
-        let (mut lines, anchors) = lines::lines(&setup, &mut room);
-        let Beside { floats, placed, .. } = room;
-        self.flow.floats = floats;
         if let Some(line) = lines.first() {
             let y = top + line.y;
             self.first_line(y, y + line.baseline);
@@ -983,7 +1072,47 @@ impl Layout<'_> {
             self.flow.cursor = last.y + last.height;
             self.flow.baseline = Some(last.y + last.baseline);
         }
-        block.lines.extend(lines);
+        if block.lines.is_empty() {
+            block.lines = lines;
+        } else {
+            block.lines.extend(lines);
+        }
+    }
+
+    /// What the lines of a paragraph at (`left`, `top`) are made from, or `None`
+    /// if floats, or boxes out of the flow, have a part in it.
+    fn made_from(
+        &self,
+        paragraph: &Paragraph,
+        (left, top): (f32, f32),
+        (width, height): ContainingSize,
+    ) -> Option<MadeFrom> {
+        let floats = self.flow.floats.bottom(Clear {
+            left: true,
+            right: true,
+        });
+        // All floats end above it.
+        if floats > top || top.is_nan() {
+            return None;
+        }
+        let block = |flow: usize| {
+            let block = self.shrunk.get(flow).copied().flatten()?;
+            let InlineBlock {
+                index,
+                width,
+                above,
+                below,
+                left,
+                top,
+            } = block;
+            Some((index, [width, above, below, left, top].map(f32::to_bits)))
+        };
+        Some(MadeFrom {
+            width: width.to_bits(),
+            height: height.map(f32::to_bits),
+            room: (left + width - left).to_bits(),
+            blocks: paragraph.inline_blocks()?.map(block).collect(),
+        })
     }
 
     /// Notes the marker of a list item whose box was opened last.
@@ -1331,10 +1460,14 @@ impl Layout<'_> {
         let containing = parent.containing();
         let style = self.style(flow);
         let (clear, margin_top) = (style.clear, style.margin[TOP].resolve(containing.0));
+        let alone = parent_index == 0 || self.stands_alone(flow);
         let cleared = self.clearance(clear, margin_top);
-        self.flow.pending.add(margin_top);
+        let separated = alone && cleared.is_none() && self.loses_margin(flow, margin_top);
+        if !separated {
+            self.flow.pending.add(margin_top);
+        }
         // The root element holds its own floats and margins too.
-        if parent_index == 0 || self.stands_alone(flow) {
+        if alone {
             let y = self.settle();
             self.flow.cursor = cleared.map_or(y, |cleared| cleared.start(y));
             let spot = Spot {
@@ -1369,6 +1502,39 @@ impl Layout<'_> {
         push_contents(walk, self.tree, flow);
     }
 
+    /// Whether a block that holds its own floats, with `margin_top`, would not
+    /// fit beside the floats that wait for the same margins. Then its margin
+    /// does not collapse with those before it, and the floats go where those
+    /// alone take them, as with clearance; it goes below them, where it fits,
+    /// its own margin left out. That is what Chromium does, and Edge passes the
+    /// public tests of it (`css/CSS2/floats/new-fc-separates-from-float*`).
+    fn loses_margin(&self, flow: usize, margin_top: f32) -> bool {
+        if margin_top == 0.0 || !self.flow.waiting_floats.any() {
+            return false;
+        }
+        let Some(parent) = self.frames.last() else {
+            return false;
+        };
+        let mut margins = self.flow.pending;
+        margins.add(margin_top);
+        let mut y = self.flow.cursor + margins.total();
+        let waits = |frame: &&Frame| frame.top.is_none();
+        for frame in self.frames.iter().rev().take_while(waits) {
+            y = frame.cleared.map_or(y, |cleared| cleared.start(y));
+        }
+        let mut floats = self.flow.floats.clone();
+        for waiting in &self.flow.waiting {
+            if let Waiting::Float { flow, left, right } = *waiting
+                && let Some(float) = self.float_box(flow)
+            {
+                floats.add(&float, left, right, y);
+            }
+        }
+        let containing = parent.containing();
+        let sizing = self.sizing(flow, Some(containing.0), containing.1);
+        matches!(self.beside(&floats, flow, &sizing, y, 0.0), Fit::Lower(_))
+    }
+
     /// How far down a box has to start to be below the floats it clears, if its
     /// margins do not take it there (CSS 2 section 9.5.2).
     fn clearance(&mut self, clear: Clear, margin_top: f32) -> Option<Cleared> {
@@ -1399,44 +1565,59 @@ impl Layout<'_> {
         let Some(parent) = self.frames.last() else {
             return;
         };
-        let (parent_index, left) = (parent.box_index, parent.content_left);
+        let parent_index = parent.box_index;
         let containing = parent.containing();
-        let right = left + containing.0;
-        let style = self.style(spot.flow);
         let sizing = self.sizing(spot.flow, Some(containing.0), containing.1);
-        let margin = |side: usize| style.margin[side].resolve(containing.0);
-        let floats = &self.flow.floats;
-        let width = loop {
-            let (from, to) = floats.between(left, right, spot.y, spot.height);
-            if from <= left && to >= right {
-                let (width, margin_left) = block_width(style, &sizing, containing.0);
-                spot.x = left + margin_left;
-                break width;
-            }
-            // Its margins may lie under the floats.
-            let start = from.max(left + margin(LEFT));
-            let free = to.min(right - margin(RIGHT)) - start - sizing.horizontal;
-            let width = sizing.clamp_width(sizing.width.unwrap_or(free.max(0.0)));
-            // With a set width its right margin gives way.
-            let room = to - start - sizing.horizontal;
-            match floats.next(spot.y) {
-                Some(next) if width > room + SLACK => spot.y = next,
-                _ => {
-                    let spare = (free - width).max(0.0);
-                    let auto = |side: usize| style.margin[side] == Size::Auto;
-                    spot.x = match (auto(LEFT), auto(RIGHT)) {
-                        (true, true) => start + spare / 2.0,
-                        (true, false) => start + spare,
-                        (false, _) => start,
-                    };
-                    break width;
-                }
+        let (x, width) = loop {
+            match self.beside(&self.flow.floats, spot.flow, &sizing, spot.y, spot.height) {
+                Fit::Here { x, width } => break (x, width),
+                Fit::Lower(next) => spot.y = next,
             }
         };
+        spot.x = x;
         let index = self.open_alone(spot.flow, &sizing, width, containing);
         self.boxes[parent_index].children.push(index);
         walk.push(Walk::CloseAlone(spot));
         push_contents(walk, self.tree, spot.flow);
+    }
+
+    /// Where a block that holds its own floats goes beside `floats` at `y`, as
+    /// tall as `height`, or how far down it has to try again.
+    fn beside(&self, floats: &Floats, flow: usize, sizing: &Sizing, y: f32, height: f32) -> Fit {
+        let Some(parent) = self.frames.last() else {
+            return Fit::Here { x: 0.0, width: 0.0 };
+        };
+        let (left, containing) = (parent.content_left, parent.containing());
+        let right = left + containing.0;
+        let style = self.style(flow);
+        let margin = |side: usize| style.margin[side].resolve(containing.0);
+        let (from, to) = floats.between(left, right, y, height);
+        if from <= left && to >= right {
+            let (width, margin_left) = block_width(style, sizing, containing.0);
+            return Fit::Here {
+                x: left + margin_left,
+                width,
+            };
+        }
+        // Its margins may lie under the floats.
+        let start = from.max(left + margin(LEFT));
+        let free = to.min(right - margin(RIGHT)) - start - sizing.horizontal;
+        let width = sizing.clamp_width(sizing.width.unwrap_or(free.max(0.0)));
+        // With a set width its right margin gives way.
+        let room = to - start - sizing.horizontal;
+        match floats.next(y) {
+            Some(next) if width > room + SLACK => Fit::Lower(next),
+            _ => {
+                let spare = (free - width).max(0.0);
+                let auto = |side: usize| style.margin[side] == Size::Auto;
+                let x = match (auto(LEFT), auto(RIGHT)) {
+                    (true, true) => start + spare / 2.0,
+                    (true, false) => start + spare,
+                    (false, _) => start,
+                };
+                Fit::Here { x, width }
+            }
+        }
     }
 
     /// Ends such a block. One that turned out to reach down to floats it does
@@ -1744,7 +1925,7 @@ impl Layout<'_> {
             let mut lines = std::mem::take(&mut self.boxes[index].lines);
             for line in &mut lines {
                 line.y -= y;
-                for piece in &line.pieces {
+                for piece in line.pieces.iter() {
                     if let Piece::Block {
                         index,
                         x: left,
@@ -1778,7 +1959,7 @@ impl Layout<'_> {
     fn note_inline_areas(&mut self, first: usize) {
         for (index, block) in self.boxes.iter().enumerate().skip(first) {
             for line in &block.lines {
-                for piece in &line.pieces {
+                for piece in line.pieces.iter() {
                     let Piece::Inline(shape) = piece else {
                         continue;
                     };
@@ -2303,6 +2484,50 @@ mod tests {
                 ("a", [0.0, 50.0, 800.0, 5.0]),
                 ("f", [0.0, 50.0, 10.0, 10.0]),
                 ("b", [0.0, 50.0, 800.0, 5.0]),
+            ],
+        );
+    }
+
+    #[test]
+    fn a_new_context_that_cannot_go_beside_waiting_floats_leaves_them_its_margin() {
+        // It would collapse its margin with theirs, but then it would not fit
+        // beside them: they stay where the margins before it take them, and it
+        // goes below them, its own margin left out (as in Chromium and Edge).
+        let block = "overflow: hidden; width: 200px; height: 10px";
+        assert_rects(
+            &format!(
+                "<div style='width: 200px'><div id=a><div><div id=f style='float: left; \
+                 width: 200px; height: 200px'></div></div>\
+                 <div id=b style='margin-top: 300px; {block}'></div></div></div>"
+            ),
+            &[
+                ("a", [0.0, 0.0, 200.0, 210.0]),
+                ("f", [0.0, 0.0, 200.0, 200.0]),
+                ("b", [0.0, 200.0, 200.0, 10.0]),
+            ],
+        );
+        // The margins before it still move the floats.
+        assert_rects(
+            &format!(
+                "<div style='width: 200px'><div style='margin-top: 20px'><div id=f \
+                 style='float: left; width: 200px; height: 50px'></div>\
+                 <div id=b style='margin-top: 100px; {block}'></div></div></div>"
+            ),
+            &[
+                ("f", [0.0, 20.0, 200.0, 50.0]),
+                ("b", [0.0, 70.0, 200.0, 10.0]),
+            ],
+        );
+        // One that fits beside them keeps its margin, and the floats wait for it.
+        assert_rects(
+            &format!(
+                "<div style='width: 300px'><div><div id=f style='float: left; \
+                 width: 100px; height: 50px'></div>\
+                 <div id=b style='margin-top: 30px; {block}'></div></div></div>"
+            ),
+            &[
+                ("f", [0.0, 30.0, 100.0, 50.0]),
+                ("b", [100.0, 30.0, 200.0, 10.0]),
             ],
         );
     }

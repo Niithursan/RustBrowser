@@ -1680,6 +1680,16 @@ impl WindowState {
             .is_some_and(crate::own_tab::OwnTab::awaits_picture)
     }
 
+    /// The selected own-engine tab whose warning is the notice shown, with that
+    /// warning: it shows only while the window has no notice of its own.
+    fn own_warning(&self) -> Option<(&crate::own_tab::OwnTab, &'static str)> {
+        if !self.notice.is_empty() {
+            return None;
+        }
+        let own = self.tabs.active()?.content.engine.own()?;
+        Some((own, own.warning()?))
+    }
+
     /// Show `text` as information (a completed action, progress), not as a problem.
     fn inform(&mut self, text: String) {
         self.info_notice.clone_from(&text);
@@ -2319,7 +2329,7 @@ impl Session {
     }
 
     /// An own-engine tab's page process sent something: show its picture,
-    /// title, notices or why it stopped. A stop writes only its code to the
+    /// title, warning or why it stopped. A stop writes only its code to the
     /// diagnostics record.
     fn own_page(&mut self, id: TabId) {
         use crate::own_tab::Cause;
@@ -2332,16 +2342,17 @@ impl Session {
         let Some(own) = tab.content.engine.own() else {
             return;
         };
-        let mut notice = None;
         let mut links = Vec::new();
         let mut causes = Vec::new();
+        let warning = own.warning();
         let changes = own.pump();
         // The page process's clock wakes this once a second with nothing new,
         // and scrolling changes only what the page area shows.
         let state = &tab.content.state;
         let settled = !state.loading && !state.failed && state.message.is_empty();
+        let same_warning = own.warning() == warning;
         let only_page = |change: &Change| match change {
-            Change::Picture => settled,
+            Change::Picture => settled && same_warning,
             Change::Scrolled(_) => true,
             _ => false,
         };
@@ -2364,11 +2375,8 @@ impl Session {
                         .collect();
                 }
                 Change::LinkFollowed(address) => links.push(test_pages::name(&address)),
-                Change::Notice(_) => {
-                    notice = Some(
-                        "This test page is too large for the own engine; it shows what it read.",
-                    )
-                }
+                // The tab warns of it as long as it shows the page.
+                Change::Notice(_) => {}
                 // The page area dims itself; the toolbar asks whether to wait.
                 Change::Hung | Change::Responding => {}
                 Change::Stopped(stop) => {
@@ -2381,9 +2389,6 @@ impl Session {
                     causes.push(cause);
                 }
             }
-        }
-        if let Some(text) = notice {
-            window.notice = text.into();
         }
         // A link is only a request: exactly the shipped test pages open, and
         // nothing a page asks for ever goes to the system engine. The first
@@ -3508,7 +3513,9 @@ impl Session {
             page: &active.content.state,
             active_id: active.id,
             search_engine: self.settings.search_engine,
-            notice: &self.notice,
+            notice: self
+                .own_warning()
+                .map_or(self.notice.as_str(), |(_, warning)| warning),
             notice_kind: ui::notice_kind(&self.notice, &self.info_notice),
             panel: self.effective_panel(),
             library: &self.library_data,
@@ -3797,7 +3804,12 @@ impl Session {
                     serde_json::to_string(&text)?
                 ))?;
             }
-            Command::DismissNotice => self.notice.clear(),
+            Command::DismissNotice => {
+                if let Some((own, _)) = self.own_warning() {
+                    own.dismiss_warning();
+                }
+                self.notice.clear();
+            }
             Command::ClearDiagnostics { confirmed } => self.diagnostics.clear(confirmed)?,
             Command::ToolbarHeight(height) => {
                 if !height.is_finite() || !(40.0..=320.0).contains(&height) {
@@ -4661,7 +4673,7 @@ impl Session {
                     tab.content.leaving_for_home = false;
                     if tab.content.engine.own().is_some() {
                         follow_own_page(tab);
-                        // A warning about a test page lasts until the tab moves on.
+                        // What was said about the page before goes with it.
                         if !matches!(other, Command::Stop) {
                             self.notice.clear();
                         }

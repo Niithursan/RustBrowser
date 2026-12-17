@@ -20,9 +20,11 @@ use crate::style::{
 use crate::text::Glyph;
 use std::collections::HashMap;
 use std::ops::Range;
+use std::sync::Arc;
 
-/// Lengths are in CSS pixels.
-#[derive(Debug)]
+/// Lengths are in CSS pixels. A copy shares what is on the line, so that a later
+/// layout can take it over.
+#[derive(Clone, Debug)]
 pub struct Line {
     /// The line's left edge, relative to the box's left border edge.
     pub x: f32,
@@ -34,7 +36,7 @@ pub struct Line {
     /// How many of its block container's children come before it.
     pub after: usize,
     /// In painting order.
-    pub pieces: Vec<Piece>,
+    pub pieces: Arc<Vec<Piece>>,
 }
 
 /// Something on a line. Its position is relative to the line's top-left corner.
@@ -102,7 +104,8 @@ pub struct TextPiece {
     /// `width`.
     pub letters: Vec<(usize, f32)>,
     /// Each shape, from the piece's left edge and baseline, `y` pointing up.
-    pub glyphs: Vec<Glyph>,
+    /// The drawing list shares them.
+    pub glyphs: Arc<Vec<Glyph>>,
     /// Lines drawn along it.
     pub strokes: Vec<Stroke>,
     /// Drawn instead of letters: a list item's bullet.
@@ -612,8 +615,11 @@ impl Maker<'_> {
             return;
         }
         fn shapes(lines: &mut [Line]) -> impl Iterator<Item = &mut InlineBox> {
-            let pieces = lines.iter_mut().flat_map(|line| &mut line.pieces);
-            pieces.filter_map(|piece| match piece {
+            // Nothing shares the lines yet.
+            let pieces = lines
+                .iter_mut()
+                .filter_map(|line| Arc::get_mut(&mut line.pieces));
+            pieces.flatten().filter_map(|piece| match piece {
                 Piece::Inline(shape) if shape.background_image.image.is_some() => Some(shape),
                 _ => None,
             })
@@ -787,7 +793,10 @@ impl Maker<'_> {
     /// of the flow would stand.
     fn line(&self, span: &Span, y: f32, outs: &mut Vec<Anchor>) -> Line {
         let tokens = self.setup.tokens(&span.tokens);
-        let shown = trim(tokens);
+        let mut shown = trim(tokens);
+        if span.last {
+            self.keep_spaces(tokens, &mut shown, span);
+        }
         let free = span.width - self.width(tokens, &shown, span);
         // A line too long for its box starts at the left and sticks out right.
         let mut start = span.indent;
@@ -835,6 +844,30 @@ impl Maker<'_> {
         }
     }
 
+    /// Shows again the kept spaces at the end of a line that does not wrap, as
+    /// many as fit on it: the others hang over its end. Only the spaces at the
+    /// end were taken away.
+    fn keep_spaces(&self, tokens: &[Token], shown: &mut [usize], span: &Span) {
+        let mut x = self.width(tokens, shown, span);
+        let letters = &self.setup.paragraph.letters;
+        for (token, shown) in tokens.iter().zip(shown.iter_mut()) {
+            let Token::Text(text) = token else {
+                continue;
+            };
+            if !text.kept {
+                continue;
+            }
+            let hidden = letters.get(text.letters.start + *shown..text.letters.end);
+            for letter in hidden.unwrap_or(&[]) {
+                if x + letter.advance > span.width + SLACK {
+                    return;
+                }
+                x += letter.advance;
+                *shown += 1;
+            }
+        }
+    }
+
     /// How wide the line is from its box's left edge.
     fn width(&self, tokens: &[Token], shown: &[usize], span: &Span) -> f32 {
         let mut x = span.indent;
@@ -843,7 +876,11 @@ impl Maker<'_> {
                 Token::Open(inline) => self.edge(*inline, LEFT),
                 Token::Close(inline) => self.edge(*inline, RIGHT),
                 Token::Break | Token::Float(_) | Token::Out(_) => 0.0,
-                Token::Text(text) if shown < text.letters.len() => text.width - text.spaces_width,
+                Token::Text(text) if shown < text.letters.len() => {
+                    let letters = &self.setup.paragraph.letters;
+                    let hidden = letters.get(text.letters.start + shown..text.letters.end);
+                    text.width - hidden.unwrap_or(&[]).iter().map(|l| l.advance).sum::<f32>()
+                }
                 Token::Text(text) => text.width,
                 Token::Tab { run, .. } => self.setup.tab(*run, x),
                 Token::Bullet(run) => self.setup.bullet(*run).map_or(0.0, |b| b.advance),
@@ -965,7 +1002,7 @@ impl Maker<'_> {
                     {
                         self.add_letters(piece, text, shown, widen);
                         if let Some(hyphen) = hyphen.take_if(|_| last == Some(at)) {
-                            piece.glyphs.push(Glyph {
+                            Arc::make_mut(&mut piece.glyphs).push(Glyph {
                                 id: hyphen.glyph,
                                 x: piece.width,
                                 y: 0.0,
@@ -1090,7 +1127,7 @@ impl Maker<'_> {
                 size: style.font_size,
                 color: style.color,
                 letters: Vec::new(),
-                glyphs: Vec::new(),
+                glyphs: Arc::default(),
                 strokes: Vec::new(),
                 bullet: None,
             }),
@@ -1120,13 +1157,15 @@ impl Maker<'_> {
         {
             piece.range.start = paragraph.source_of(first.at as usize);
         }
+        // Nothing shares them yet, so nothing is copied.
+        let glyphs = Arc::make_mut(&mut piece.glyphs);
         for letter in letters {
             piece
                 .letters
                 .push((paragraph.source_of(letter.at as usize), piece.width));
             let end = letter.glyphs as usize;
             for shape in paragraph.glyphs.get(glyph..end).unwrap_or(&[]) {
-                piece.glyphs.push(Glyph {
+                glyphs.push(Glyph {
                     x: piece.width + shape.x,
                     ..*shape
                 });
@@ -1282,7 +1321,7 @@ impl Maker<'_> {
             y,
             height,
             baseline: above,
-            pieces,
+            pieces: Arc::new(pieces),
         }
     }
 
@@ -1516,6 +1555,24 @@ mod tests {
         );
         // Too long for its box: it sticks out on the right.
         assert_eq!(lefts("<p style='text-align: center'>aaaaaaaaaaaaaa"), [0.0]);
+    }
+
+    #[test]
+    fn kept_spaces_at_the_end_of_the_last_line_count_as_far_as_they_fit() {
+        let pre_wrap = |align: &str, text: &str| {
+            lefts(&format!(
+                "<p style='white-space: pre-wrap; text-align: {align}'>{text}"
+            ))
+        };
+        assert_eq!(pre_wrap("right", "a  "), [42.0]);
+        assert_eq!(pre_wrap("center", " b "), [21.0]);
+        // Only those that fit: the others hang over the end.
+        assert_eq!(pre_wrap("center", &format!("b{}", " ".repeat(20))), [0.0]);
+        // Before a forced break too.
+        assert_eq!(pre_wrap("right", "a \nb"), [48.0, 54.0]);
+        // Where the line wraps they hang, as in other text.
+        assert_eq!(pre_wrap("right", "aaaa bbbb cc"), [6.0, 48.0]);
+        assert_eq!(lefts("<p style='text-align: right'>a  "), [54.0]);
     }
 
     #[test]

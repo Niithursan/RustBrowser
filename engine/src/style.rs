@@ -167,7 +167,14 @@ pub struct ComputedStyle {
     pub margin: [Size; 4],
     /// By side; never `Auto`.
     pub padding: [Size; 4],
+    /// As used: no width where the style is `none` or `hidden`.
     pub border: [Border; 4],
+    /// The border widths as computed, which children inherit: a width stays
+    /// whatever the style (CSS Backgrounds 3 since 2025, and Chromium).
+    border_widths: [f32; 4],
+    /// Where the border colour computes to `currentcolor`, which children
+    /// inherit as itself (CSS Color 4): their own colour.
+    border_current: [bool; 4],
     pub width: Size,
     pub height: Size,
     pub min_width: Size,
@@ -176,6 +183,9 @@ pub struct ComputedStyle {
     pub max_height: Size,
     pub box_sizing: BoxSizing,
     pub background: Color,
+    /// The background colour computes to `currentcolor`, which inherits as
+    /// itself.
+    background_current: bool,
     pub background_image: BackgroundImage,
     pub position: Position,
     /// How far a positioned box is from each side of its containing block.
@@ -219,7 +229,7 @@ impl Hash for ComputedStyle {
 }
 
 /// How many numbers [`ComputedStyle::key`] gives.
-const KEY_LENGTH: usize = 91;
+const KEY_LENGTH: usize = 100;
 
 /// A length's bits, with a negative zero made positive.
 fn bits(value: f32) -> u32 {
@@ -261,6 +271,9 @@ impl ComputedStyle {
             margin: [Size::Px(0.0); 4],
             padding: [Size::Px(0.0); 4],
             border: [border; 4],
+            border_widths: [values::MEDIUM_BORDER; 4],
+            border_current: [true; 4],
+            background_current: false,
             width: Size::Auto,
             height: Size::Auto,
             min_width: Size::Auto,
@@ -370,6 +383,10 @@ impl ComputedStyle {
             put(kind);
             put(value);
         }
+        for (&width, &current) in self.border_widths.iter().zip(&self.border_current) {
+            put(bits(width));
+            put(u32::from(current));
+        }
         for border in &self.border {
             put(bits(border.width));
             put(border.style as u32);
@@ -377,6 +394,7 @@ impl ComputedStyle {
         }
         put(self.box_sizing as u32);
         put(packed(self.background));
+        put(u32::from(self.background_current));
         let picture = &self.background_image;
         put(u32::from(picture.image.is_some())
             | u32::from(picture.repeat.across) << 1
@@ -638,6 +656,14 @@ impl Ignored {
     }
 }
 
+/// HTML elements that need more than the styles the engine has: they show what
+/// is inside them, or nothing. Anything inside a table goes with it.
+const NOT_DRAWN: [&str; 19] = [
+    "audio", "button", "canvas", "details", "dialog", "embed", "fieldset", "frameset", "iframe",
+    "input", "marquee", "meter", "object", "progress", "ruby", "select", "table", "textarea",
+    "video",
+];
+
 /// The browser's default rules, read once.
 fn default_rules() -> &'static RuleSet {
     static RULES: OnceLock<RuleSet> = OnceLock::new();
@@ -724,6 +750,9 @@ pub fn compute(
                 }
                 hidden[id.index()] |= style.display == Display::None;
                 let shown = !hidden[id.index()];
+                if shown && NOT_DRAWN.contains(&element.name.as_str()) {
+                    ignored.note(format!("element {}", element.name));
+                }
                 if let Some(image) = style.background_image.image.filter(|_| shown) {
                     images.load(image);
                 }
@@ -756,10 +785,16 @@ pub fn compute(
                 style
             }
             // SVG and MathML are read but not drawn yet.
-            NodeData::Element(_) => ComputedStyle {
-                display: Display::None,
-                ..ComputedStyle::inherited_from(&parent)
-            },
+            NodeData::Element(element) => {
+                if !hidden[id.index()] {
+                    ignored.note(format!("element {}", element.name));
+                }
+                hidden[id.index()] = true;
+                ComputedStyle {
+                    display: Display::None,
+                    ..ComputedStyle::inherited_from(&parent)
+                }
+            }
             NodeData::Text(_) => ComputedStyle::inherited_from(&parent),
             // Not drawn, so without a style.
             NodeData::Document { .. }
@@ -1110,14 +1145,19 @@ fn compute_style(
         };
         let width = match get(values::BORDER_WIDTHS[side]) {
             Source::Own(Declared::Length(l)) => length(*l).resolve(0.0).max(0.0),
-            Source::Parent => parent.border[side].width,
+            Source::Parent => parent.border_widths[side],
             _ => values::MEDIUM_BORDER,
         };
-        let color = match get(values::BORDER_COLORS[side]) {
-            Source::Own(Declared::Color(c)) => absolute(c, style.color),
-            Source::Parent => parent.border[side].color,
-            _ => style.color,
+        style.border_widths[side] = width;
+        let (color, current) = match get(values::BORDER_COLORS[side]) {
+            Source::Own(Declared::Color(c)) => (
+                absolute(c, style.color),
+                *c == css_color::Color::CurrentColor,
+            ),
+            Source::Parent if !parent.border_current[side] => (parent.border[side].color, false),
+            _ => (style.color, true),
         };
+        style.border_current[side] = current;
         style.border[side] = Border {
             width: match border_style {
                 BorderStyle::None | BorderStyle::Hidden => 0.0,
@@ -1198,10 +1238,14 @@ fn compute_style(
         Source::Parent => parent.box_sizing,
         _ => BoxSizing::ContentBox,
     };
-    style.background = match get(Property::BackgroundColor) {
-        Source::Own(Declared::Color(c)) => absolute(c, style.color),
-        Source::Parent => parent.background,
-        _ => Color::TRANSPARENT,
+    (style.background, style.background_current) = match get(Property::BackgroundColor) {
+        Source::Own(Declared::Color(c)) => (
+            absolute(c, style.color),
+            *c == css_color::Color::CurrentColor,
+        ),
+        Source::Parent if parent.background_current => (style.color, true),
+        Source::Parent => (parent.background, false),
+        _ => (Color::TRANSPARENT, false),
     };
     let around = &parent.background_image;
     style.background_image = BackgroundImage {
@@ -1357,7 +1401,13 @@ mod tests {
         let mut ignored = Ignored::default();
         let mut images = Images::default();
         let address = "rust-browser:test/t";
-        let rules = sheets::page_rules(&document, address, &[], &mut images, &mut ignored);
+        let rules = sheets::page_rules(
+            &document,
+            address,
+            &mut sheets::Files::default(),
+            &mut images,
+            &mut ignored,
+        );
         let fonts = Fonts::default();
         let styles = compute(
             &document,
@@ -1387,6 +1437,24 @@ mod tests {
     };
 
     #[test]
+    fn elements_that_are_not_drawn_as_they_should_be_are_listed_once() {
+        let (_, _, ignored) = styled(
+            "<table><tr><td>a<td>b</table><table></table><video>none</video><p>text</p>
+             <svg><rect/><g><rect/></g></svg><math></math><x-new>new</x-new>
+             <div hidden><iframe></iframe><svg></svg></div><audio></audio><input type=hidden>",
+        );
+        assert_eq!(
+            ignored.list(),
+            [
+                "element math",
+                "element svg",
+                "element table",
+                "element video"
+            ]
+        );
+    }
+
+    #[test]
     fn headings_scale_from_their_parent_and_equal_styles_are_shared() {
         let (document, styles, _) = styled("<body><h1 id=h>A</h1><p>B</p><p>C</p></body>");
         let h1 = style_of(&document, &styles, "h");
@@ -1404,7 +1472,8 @@ mod tests {
             "<div id=a style='color: green; border: 2px solid'></div>\
              <div id=b style='border-width: 4px'></div>\
              <div id=c style='border: thin dotted red; border-left-style: hidden'></div>\
-             <div id=d style='font-size: 10px; border: 0.5em solid; border-top-width: inherit'></div>",
+             <div id=d style='font-size: 10px; border: 0.5em solid; border-top-width: inherit'></div>\
+             <div style='color: red; border-left-color: blue'><div id=e style='color: green; border: solid; border-color: inherit'></div></div>",
         );
         let a = style_of(&document, &styles, "a");
         assert_eq!(a.border[LEFT].width, 2.0);
@@ -1417,8 +1486,30 @@ mod tests {
         assert_eq!(c.border[LEFT].width, 0.0);
         let d = style_of(&document, &styles, "d");
         assert_eq!(d.border[RIGHT].width, 5.0);
-        // The body's border, which has none.
-        assert_eq!(d.border[TOP].width, 0.0);
+        // The body's width, which it does not use without a style: `medium`.
+        assert_eq!(d.border[TOP].width, 3.0);
+        // `currentcolor` inherits as itself, and is the child's colour there.
+        let e = style_of(&document, &styles, "e");
+        assert_eq!(e.border[TOP].color, GREEN);
+        assert_eq!(
+            e.border[LEFT].color,
+            Color {
+                r: 0,
+                g: 0,
+                b: 255,
+                a: 255
+            }
+        );
+    }
+
+    #[test]
+    fn a_background_of_currentcolor_inherits_as_itself() {
+        let (document, styles, _) = styled(
+            "<div style='color: red; background-color: currentcolor'>\
+             <div style='background-color: inherit'>\
+             <div id=a style='color: green; background-color: inherit'></div></div></div>",
+        );
+        assert_eq!(style_of(&document, &styles, "a").background, GREEN);
     }
 
     #[test]
@@ -1726,23 +1817,43 @@ mod tests {
 
     #[test]
     fn many_elements_and_rules_style_in_reasonable_time() {
-        let mut page = String::from("<!DOCTYPE html><style>");
-        for n in 0..500 {
-            page.push_str(&format!(
-                ".c{n} p:nth-child(2n+1) {{ color: red }} #i{n} {{ color: green }}\n"
-            ));
+        // How the time grows, not how long it takes, so that a slow or busy
+        // machine passes. Eight times the elements take about eight times as
+        // long; comparing each with all the others would take 64 times.
+        fn check(few: usize, page: impl Fn(usize) -> String) {
+            let time = |elements: usize| {
+                let page = page(elements);
+                let start = std::time::Instant::now();
+                let (_, styles, _) = styled(&page);
+                assert!(styles.distinct() < 10);
+                start.elapsed()
+            };
+            let least = (0..3).map(|_| time(few)).min().unwrap_or_default();
+            let many = time(few * 8);
+            assert!(many < least * 24, "{least:?} became {many:?}");
         }
-        page.push_str("</style>");
-        for n in 0..10_000 {
-            page.push_str(&format!(
-                "<div class=c{}><p id=i{}>x</p></div>",
-                n % 500,
-                n % 700
-            ));
-        }
-        let start = std::time::Instant::now();
-        let (_, styles, _) = styled(&page);
-        assert!(styles.distinct() < 10);
-        assert!(start.elapsed().as_secs() < 5, "{:?}", start.elapsed());
+        // Many rules to try for each element.
+        check(1_250, |elements| {
+            let mut page = String::from("<!DOCTYPE html><style>");
+            for n in 0..500 {
+                page.push_str(&format!(
+                    ".c{n} p:nth-child(2n+1) {{ color: red }} #i{n} {{ color: green }}\n"
+                ));
+            }
+            page.push_str("</style>");
+            for n in 0..elements {
+                page.push_str(&format!(
+                    "<div class=c{}><p id=i{}>x</p></div>",
+                    n % 500,
+                    n % 700
+                ));
+            }
+            page
+        });
+        // Many siblings to count for each element.
+        check(5_000, |elements| {
+            let rule = "<!DOCTYPE html><style>p:nth-child(2n+1) { color: red }</style>";
+            format!("{rule}{}", "<p>x</p>".repeat(elements))
+        });
     }
 }

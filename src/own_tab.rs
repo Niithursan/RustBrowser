@@ -27,7 +27,7 @@ use crate::{
 };
 use page_bridge::{
     host::{Change, PageProcess, SharedFonts, Stop},
-    message::Content,
+    message::{Content, Notice},
     windows::Launcher,
 };
 use rust_browser::engine_api::{
@@ -46,6 +46,55 @@ use windows::Win32::Foundation::HWND;
 pub const ONLY_TEST_PAGES: &str = "The own engine opens only test pages for now";
 /// What zoom commands say in an own-engine tab.
 pub const NO_ZOOM: &str = "Zoom is not available for own engine test pages yet";
+
+/// The warning of a page past the engine's limits, which shows what it read.
+const TOO_LARGE: &str = "This test page is too large for the own engine; it shows what it read.";
+/// The warning of a picture cut short at the drawing limit.
+const CUT_SHORT: &str =
+    "This test page takes more than 1 million drawing steps; the rest is not drawn.";
+
+/// What is missing from the page an own-engine tab shows, which it warns of
+/// until the tab moves to another page.
+#[derive(Clone, Copy, Debug, Default)]
+struct Partial {
+    /// The page was too large to read whole.
+    too_large: bool,
+    /// Its latest picture was cut short.
+    cut_short: bool,
+    /// The warning was put away by hand.
+    dismissed: bool,
+}
+
+impl Partial {
+    /// The page process gave this notice. A broken structure stops the page
+    /// instead, which the stopped page tells.
+    fn noticed(&mut self, notice: Notice) {
+        match notice {
+            Notice::TooLarge => self.too_large = true,
+            Notice::BrokenStructure => {}
+        }
+    }
+
+    /// A picture came, whole or cut short.
+    fn drawn(&mut self, complete: bool) {
+        self.cut_short = !complete;
+    }
+
+    /// The person put the warning away.
+    fn dismiss(&mut self) {
+        self.dismissed = true;
+    }
+
+    fn warning(self) -> Option<&'static str> {
+        if self.dismissed {
+            None
+        } else if self.too_large {
+            Some(TOO_LARGE)
+        } else {
+            self.cut_short.then_some(CUT_SHORT)
+        }
+    }
+}
 
 /// The stopped page's heading and its hint, the same for every cause.
 const STOPPED_HEADING: &str = "This test page stopped";
@@ -124,6 +173,8 @@ pub struct OwnTab {
     titled: Cell<bool>,
     /// Why the stopped page is shown, if it is.
     stopped: Cell<Option<Cause>>,
+    /// What is missing from the page shown, for its warning.
+    partial: Cell<Partial>,
     /// Changes not from a page process (a start that failed), handed out by
     /// the next [`OwnTab::pump`].
     pending: RefCell<Vec<Change>>,
@@ -163,6 +214,7 @@ impl OwnTab {
             loading: Cell::new(false),
             titled: Cell::new(false),
             stopped: Cell::new(None),
+            partial: Cell::new(Partial::default()),
             pending: RefCell::new(Vec::new()),
             area,
             scale: Cell::new(1.0),
@@ -216,6 +268,28 @@ impl OwnTab {
     fn begin_loading(&self) {
         self.loading.set(true);
         self.titled.set(false);
+        self.partial.set(Partial::default());
+    }
+
+    /// What to warn of as long as the tab shows this page: that some of it is
+    /// missing.
+    pub fn warning(&self) -> Option<&'static str> {
+        if self.stopped.get().is_some() {
+            None
+        } else {
+            self.partial.get().warning()
+        }
+    }
+
+    /// The person put the warning away; it stays away until the next page.
+    pub fn dismiss_warning(&self) {
+        self.update_partial(Partial::dismiss);
+    }
+
+    fn update_partial(&self, change: impl FnOnce(&mut Partial)) {
+        let mut partial = self.partial.get();
+        change(&mut partial);
+        self.partial.set(partial);
     }
 
     /// Opens the list's current page where it was scrolled to: in the page
@@ -300,6 +374,7 @@ impl OwnTab {
             match change {
                 Change::Scrolled(y) => self.history.borrow_mut().scrolled(*y),
                 Change::Title(_) => self.titled.set(true),
+                Change::Notice(notice) => self.update_partial(|partial| partial.noticed(*notice)),
                 Change::Stopped(stop) => {
                     self.loading.set(false);
                     if let Some(cause) = Cause::of(stop) {
@@ -318,6 +393,7 @@ impl OwnTab {
             && let Some(picture) = self.process.borrow().as_ref().and_then(|p| p.picture())
         {
             self.area.show(picture);
+            self.update_partial(|partial| partial.drawn(picture.complete));
             self.loading.set(false);
         }
         if was_loading && !self.loading.get() {
@@ -591,6 +667,26 @@ mod tests {
                 .join(path),
         )
         .unwrap()
+    }
+
+    #[test]
+    fn only_a_page_too_large_to_read_whole_warns_that_it_is() {
+        let mut partial = Partial::default();
+        partial.noticed(Notice::BrokenStructure);
+        assert_eq!(partial.warning(), None);
+        partial.noticed(Notice::TooLarge);
+        assert_eq!(partial.warning(), Some(TOO_LARGE));
+    }
+
+    #[test]
+    fn the_cut_short_warning_names_the_engines_drawing_limit() {
+        let limit = page_bridge::message::MAX_DRAWING_STEPS;
+        let millions = limit / 1_000_000;
+        assert_eq!(millions * 1_000_000, limit);
+        assert!(
+            CUT_SHORT.contains(&format!(" {millions} million ")),
+            "{CUT_SHORT}"
+        );
     }
 
     /// Opens an own-engine tab on the "rules" test page as it ships with the

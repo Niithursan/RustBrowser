@@ -149,34 +149,30 @@ impl LayoutTree {
         }
     }
 
-    /// What is in a box, in the order of the page, each with the layer of the
-    /// inline element it is in, if that paints on its own. What is a layer
-    /// itself is left out.
-    fn contents(&self, index: usize) -> Vec<(Found, Option<usize>)> {
+    /// Gives `find` what is in a box, in the order of the page, each with the
+    /// layer of the inline element it is in, if that paints on its own. What is a
+    /// layer itself is left out.
+    fn contents(&self, index: usize, mut find: impl FnMut(Found, Option<usize>)) {
         let Some(block) = self.boxes.get(index) else {
-            return Vec::new();
+            return;
         };
-        let mut contents = Vec::new();
         if block.picture.is_some() {
-            contents.push((Found::Picture(index), None));
+            find(Found::Picture(index), None);
         }
         let mut lines = block.lines.iter().enumerate().peekable();
         for at in 0..=block.children.len() {
             while let Some((line, on)) = lines.next_if(|(_, line)| line.after <= at) {
-                let pieces = on.pieces.iter().enumerate();
-                contents
-                    .extend(pieces.map(|(at, piece)| {
-                        (Found::Piece((index, line, at)), self.layer_of(piece))
-                    }));
+                for (at, piece) in on.pieces.iter().enumerate() {
+                    find(Found::Piece((index, line, at)), self.layer_of(piece));
+                }
             }
             if let Some(&child) = block.children.get(at)
                 && let Some(inner) = self.boxes.get(child)
                 && inner.layer.is_none()
             {
-                contents.push((Found::Box(child), inner.inside));
+                find(Found::Box(child), inner.inside);
             }
         }
-        contents
     }
 
     /// What each inline layer holds.
@@ -186,11 +182,11 @@ impl LayoutTree {
             return held;
         }
         for index in 0..self.boxes.len() {
-            for (found, layer) in self.contents(index) {
+            self.contents(index, |found, layer| {
                 if let Some(held) = layer.and_then(|at| held.get_mut(at)) {
                     held.push(found);
                 }
-            }
+            });
         }
         held
     }
@@ -215,8 +211,11 @@ impl LayoutTree {
     pub fn painting(&self) -> Vec<Paint<'_>> {
         let places = self.places();
         let (mut held, mut ordered) = (self.held(), self.ordered());
-        let mut painting = Vec::new();
+        // Room for a box and a text in each, as growing means copying.
+        let mut painting = Vec::with_capacity(2 * self.boxes.len());
         let mut work = vec![Work::Layer(0)];
+        // Used again for each box, as a page has many small ones.
+        let (mut inside, mut floats) = (Vec::new(), Vec::new());
         while let Some(next) = work.pop() {
             match next {
                 Work::FadeEnd => painting.push(Paint::FadeEnd),
@@ -230,20 +229,23 @@ impl LayoutTree {
                         painting.push(Paint::Fade(layer.opacity));
                         work.push(Work::FadeEnd);
                     }
-                    let inside = match layer.root {
+                    let own = match layer.root {
                         Some(root) => {
                             self.paint_box(root, &places, &mut painting);
-                            let mut inside = root;
+                            let mut around = root;
                             // The page's own box is the viewport: the root
                             // element's is behind all that is in it too.
-                            if index == 0
-                                && let [Found::Box(element)] = self.painted_with(root)[..]
-                                && !self.boxes[element].floats
-                            {
-                                self.paint_box(element, &places, &mut painting);
-                                inside = element;
+                            if index == 0 {
+                                self.painted_with(root, &mut inside);
+                                if let [Found::Box(element)] = inside[..]
+                                    && !self.boxes[element].floats
+                                {
+                                    self.paint_box(element, &places, &mut painting);
+                                    around = element;
+                                }
+                                inside.clear();
                             }
-                            Work::Inside(inside)
+                            Work::Inside(around)
                         }
                         None => Work::Held(index),
                     };
@@ -252,7 +254,7 @@ impl LayoutTree {
                     let split = inner.partition_point(|&layer| self.layers[layer].z < 0);
                     let (under, over) = inner.split_at(split);
                     work.extend(over.iter().rev().map(|&layer| Work::Layer(layer)));
-                    work.push(inside);
+                    work.push(own);
                     work.extend(under.iter().rev().map(|&layer| Work::Layer(layer)));
                 }
                 Work::Box(index) => {
@@ -260,12 +262,19 @@ impl LayoutTree {
                     work.push(Work::Inside(index));
                 }
                 Work::Inside(index) => {
-                    let inside = self.painted_with(index);
-                    self.paint_inside(inside, &places, &mut painting, &mut work);
+                    self.painted_with(index, &mut inside);
+                    self.paint_inside(
+                        (&mut inside, &mut floats),
+                        &places,
+                        &mut painting,
+                        &mut work,
+                    );
                 }
                 Work::Held(layer) => {
-                    let inside = held.get_mut(layer).map(std::mem::take).unwrap_or_default();
-                    self.paint_inside(inside, &places, &mut painting, &mut work);
+                    let mut held = held.get_mut(layer).map(std::mem::take).unwrap_or_default();
+                    // To look at next, the last one first.
+                    held.reverse();
+                    self.paint_inside((&mut held, &mut floats), &places, &mut painting, &mut work);
                 }
                 Work::Piece(at) => self.paint_piece(at, &places, &mut painting, &mut work),
                 Work::Picture(index) => {
@@ -278,41 +287,43 @@ impl LayoutTree {
         painting
     }
 
-    /// What a box holds that no layer inside it paints.
-    fn painted_with(&self, index: usize) -> Vec<Found> {
-        let contents = self.contents(index).into_iter();
-        contents
-            .filter_map(|(found, layer)| layer.is_none().then_some(found))
-            .collect()
+    /// Adds what a box holds that no layer inside it paints, the first one last.
+    fn painted_with(&self, index: usize, inside: &mut Vec<Found>) {
+        let from = inside.len();
+        self.contents(index, |found, layer| {
+            if layer.is_none() {
+                inside.push(found);
+            }
+        });
+        inside[from..].reverse();
     }
 
-    /// Paints the backgrounds and borders of the blocks, and leaves the floats
-    /// and then the pictures and what is on the lines to be painted over them.
+    /// Paints the backgrounds and borders of the blocks `inside`, the last one
+    /// first, and leaves the floats and then the pictures and what is on the lines
+    /// to be painted over them. Both lists are empty in the end.
     fn paint_inside<'a>(
         &'a self,
-        mut inside: Vec<Found>,
+        (inside, floats): (&mut Vec<Found>, &mut Vec<Work>),
         places: &[Place],
         painting: &mut Vec<Paint<'a>>,
         work: &mut Vec<Work>,
     ) {
-        let (mut floats, mut over) = (Vec::new(), Vec::new());
-        // To look at next, the last one first.
-        inside.reverse();
+        let from = work.len();
         while let Some(found) = inside.pop() {
             match found {
-                Found::Piece(at) => over.push(Work::Piece(at)),
-                Found::Picture(index) => over.push(Work::Picture(index)),
+                Found::Piece(at) => work.push(Work::Piece(at)),
+                Found::Picture(index) => work.push(Work::Picture(index)),
                 Found::Box(index) if self.boxes.get(index).is_some_and(|b| b.floats) => {
-                    floats.push(index);
+                    floats.push(Work::Box(index));
                 }
                 Found::Box(index) => {
                     self.paint_box(index, places, painting);
-                    inside.extend(self.painted_with(index).into_iter().rev());
+                    self.painted_with(index, inside);
                 }
             }
         }
-        work.extend(over.into_iter().rev());
-        work.extend(floats.into_iter().rev().map(Work::Box));
+        work[from..].reverse();
+        work.extend(floats.drain(..).rev());
     }
 
     fn paint_box<'a>(&'a self, index: usize, places: &[Place], painting: &mut Vec<Paint<'a>>) {

@@ -1,0 +1,340 @@
+//! Finds the tests in a checkout by the rules of web-platform-tests' own
+//! manifest tool (tools/manifest/sourcefile.py), for the kinds run here: picture
+//! tests, which link to reference pages, and crash tests.
+
+use crate::checkout::Checkout;
+use crate::compare::Fuzz;
+use crate::features::{self, Features, Files};
+use crate::markup::{Piece, pieces};
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::collections::{BTreeSet, HashSet};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+
+/// A page that a test is compared with.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Reference {
+    /// `None` for a page outside the checkout, such as `about:blank`.
+    pub path: Option<String>,
+    /// The test must look different from it.
+    pub mismatch: bool,
+    pub fuzz: Fuzz,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Kind {
+    Layout,
+    Crash,
+}
+
+/// A test that runs no script.
+#[derive(Clone, Debug)]
+pub struct Test {
+    pub kind: Kind,
+    /// What the must-pass list calls it: its path, with its variant if it has
+    /// one.
+    pub name: String,
+    pub path: String,
+    pub references: Vec<Reference>,
+    /// The features it or its references use that milestone 1 does not support.
+    pub unsupported: BTreeSet<String>,
+}
+
+/// The tests of a checkout, sorted by name.
+#[derive(Debug, Default)]
+pub struct Found {
+    /// The script-free ones.
+    pub tests: Vec<Test>,
+    /// How many picture tests and crash tests there are, scripts included.
+    pub layout_tests: usize,
+    pub crash_tests: usize,
+}
+
+/// What finding tests needs to know about one page.
+struct Read {
+    features: Features,
+    pieces: Vec<Piece>,
+}
+
+struct Reader<'a> {
+    checkout: &'a Checkout,
+    pages: Mutex<HashMap<String, Option<Arc<Features>>>>,
+}
+
+impl Files for Reader<'_> {
+    fn read(&self, path: &str) -> Option<String> {
+        self.checkout.text(path)
+    }
+
+    fn local(&self, base: &str, address: &str) -> Option<String> {
+        self.checkout.local(base, address)
+    }
+}
+
+impl Reader<'_> {
+    fn read_page(&self, path: &str, text: &str) -> Read {
+        let pieces = pieces(text);
+        let features = features::of_page(path, &pieces, self);
+        Read { features, pieces }
+    }
+
+    /// The features of the page at `path`, read once; `None` without one.
+    fn features(&self, path: &str) -> Option<Arc<Features>> {
+        if let Ok(pages) = self.pages.lock()
+            && let Some(known) = pages.get(path)
+        {
+            return known.clone();
+        }
+        let text = self.checkout.text(path);
+        let features = text.map(|text| Arc::new(self.read_page(path, &text).features));
+        if let Ok(mut pages) = self.pages.lock() {
+            pages.insert(path.to_owned(), features.clone());
+        }
+        features
+    }
+
+    /// Whether any of `paths` or the pages embedded in them runs a script, and
+    /// what they all use.
+    fn together(&self, paths: impl Iterator<Item = String>) -> (bool, BTreeSet<String>) {
+        let mut script = false;
+        let mut used = BTreeSet::new();
+        let mut waiting: Vec<String> = paths.collect();
+        let mut seen: HashSet<String> = waiting.iter().cloned().collect();
+        while let Some(path) = waiting.pop() {
+            let Some(features) = self.features(&path) else {
+                used.insert("x:missing-page".to_owned());
+                continue;
+            };
+            script |= features.script;
+            used.extend(features.used.iter().cloned());
+            let embeds = features.embeds.iter();
+            waiting.extend(embeds.filter(|e| seen.insert((*e).clone())).cloned());
+        }
+        (script, used)
+    }
+
+    /// The tests in one file, and whether they count as picture or crash tests.
+    fn tests(&self, path: &str) -> Option<(Kind, usize, Vec<Test>)> {
+        let kind = kind_by_name(path)?;
+        let bytes = self.checkout.bytes(path)?;
+        let wide = matches!(bytes.get(..2), Some([0xFF, 0xFE] | [0xFE, 0xFF]));
+        // Most pages are not tests of these kinds.
+        if kind == Kind::Layout && !wide && !bytes.windows(5).any(|w| w == b"match") {
+            return None;
+        }
+        let text = crate::checkout::text_of(&bytes);
+        let Read { features, pieces } = self.read_page(path, &text);
+        if let Ok(mut pages) = self.pages.lock() {
+            pages.insert(path.to_owned(), Some(Arc::new(features)));
+        }
+        let (references, variants) = match kind {
+            Kind::Crash => (Vec::new(), vec![String::new()]),
+            Kind::Layout => {
+                if is_other_test(path, &pieces) {
+                    return None;
+                }
+                let references = self.references(path, &pieces);
+                if references.is_empty() {
+                    return None;
+                }
+                (references, variants(&pieces))
+            }
+        };
+        let referred = references.iter().filter_map(|r| r.path.clone());
+        let (script, used) = self.together(referred.chain([path.to_owned()]));
+        if script {
+            return Some((kind, variants.len(), Vec::new()));
+        }
+        let unsupported = used.into_iter().filter(|f| !features::is_supported(f));
+        let unsupported: BTreeSet<String> = unsupported.collect();
+        let tests = variants.iter().map(|variant| Test {
+            kind,
+            name: format!("{path}{variant}"),
+            path: path.to_owned(),
+            references: references.clone(),
+            unsupported: unsupported.clone(),
+        });
+        Some((kind, variants.len(), tests.collect()))
+    }
+
+    /// The pages linked with `rel=match`, then those with `rel=mismatch`.
+    fn references(&self, path: &str, pieces: &[Piece]) -> Vec<Reference> {
+        let fuzz: Vec<(Option<String>, Fuzz)> = metas(pieces, "fuzzy")
+            .filter_map(|content| {
+                let (page, ranges) = match content.rsplit_once(':') {
+                    Some((page, ranges)) => (Some(self.checkout.local(path, page)?), ranges),
+                    None => (None, content),
+                };
+                Some((page, Fuzz::read(ranges)?))
+            })
+            .collect();
+        let links = |rel: &'static str| {
+            pieces.iter().filter_map(move |piece| {
+                let link = is_element(piece, "link") && piece.attribute("rel") == Some(rel);
+                piece.attribute("href").filter(|_| link)
+            })
+        };
+        let pages = links("match").map(|href| (href, false));
+        let pages = pages.chain(links("mismatch").map(|href| (href, true)));
+        pages
+            .map(|(href, mismatch)| {
+                let path = self.checkout.local(path, href);
+                let named = fuzz.iter().find(|(p, _)| p.is_some() && *p == path);
+                let fuzz = named.or_else(|| fuzz.iter().find(|(p, _)| p.is_none()));
+                Reference {
+                    path,
+                    mismatch,
+                    fuzz: fuzz.map(|(_, fuzz)| *fuzz).unwrap_or_default(),
+                }
+            })
+            .collect()
+    }
+}
+
+/// The kind of test a file can be by its name alone.
+fn kind_by_name(path: &str) -> Option<Kind> {
+    let mut folders: Vec<&str> = path.split('/').collect();
+    let file = folders.pop()?;
+    let (name, extension) = file.rsplit_once('.')?;
+    if !matches!(extension, "html" | "htm" | "xhtml" | "xht" | "xml" | "svg") {
+        return None;
+    }
+    let in_folder = |wanted: &str| folders.contains(&wanted);
+    if file.starts_with('.')
+        || name.starts_with("MANIFEST")
+        || ["resources", "support", "tools"].into_iter().any(in_folder)
+        || path.starts_with("css/CSS2/archive/")
+        || path.starts_with("css/common/")
+    {
+        return None;
+    }
+    // The flag at the end of the name, such as `-manual`, perhaps with others
+    // after it, such as `.https`.
+    let flag = name.rsplit_once('-').map(|(_, flag)| flag);
+    match flag.and_then(|flag| flag.split('.').next()) {
+        Some("manual" | "visual") => None,
+        Some("crash") => Some(Kind::Crash),
+        _ if in_folder("crashtests") => Some(Kind::Crash),
+        Some("print") => None,
+        _ if in_folder("print") => None,
+        _ => Some(Kind::Layout),
+    }
+}
+
+/// Whether a page that links to a reference is another kind of test after all:
+/// one for a person, or one that runs the script test harness.
+fn is_other_test(path: &str, pieces: &[Piece]) -> bool {
+    let for_people = metas(pieces, "flags").any(|flags| {
+        flags.split_whitespace().any(|flag| {
+            matches!(
+                flag,
+                "animated" | "font" | "history" | "interact" | "paged" | "speech" | "userstyle"
+            )
+        })
+    });
+    let harness = pieces.iter().any(|piece| {
+        is_element(piece, "script") && piece.attribute("src") == Some("/resources/testharness.js")
+    });
+    (for_people && !is_reference_name(path)) || harness
+}
+
+/// Whether the name says that a page is a reference: `ref` or `notref`, perhaps
+/// with a number, between hyphens or underscores.
+fn is_reference_name(path: &str) -> bool {
+    let file = path.rsplit('/').next().unwrap_or(path);
+    let name = file.rsplit_once('.').map_or(file, |(name, _)| name);
+    path.contains("/reference/")
+        || name.split(['-', '_']).any(|word| {
+            let word = word.trim_end_matches(|c: char| c.is_ascii_digit());
+            matches!(word, "ref" | "notref")
+        })
+}
+
+fn is_element(piece: &Piece, wanted: &str) -> bool {
+    matches!(piece, Piece::Start { name, .. } if name.rsplit(':').next() == Some(wanted))
+}
+
+/// The contents of the `<meta>` elements called `name`.
+fn metas<'a>(pieces: &'a [Piece], name: &'a str) -> impl Iterator<Item = &'a str> {
+    pieces.iter().filter_map(move |piece| {
+        let meta = is_element(piece, "meta") && piece.attribute("name") == Some(name);
+        piece.attribute("content").filter(|_| meta)
+    })
+}
+
+/// What is added to a page's address for each test in it.
+fn variants(pieces: &[Piece]) -> Vec<String> {
+    let variants: Vec<String> = metas(pieces, "variant").map(str::to_owned).collect();
+    if variants.is_empty() {
+        vec![String::new()]
+    } else {
+        variants
+    }
+}
+
+/// Finds every test in the checkout, on `jobs` threads.
+pub fn tests(checkout: &Checkout, jobs: usize) -> Found {
+    let files = checkout.files();
+    let reader = Reader {
+        checkout,
+        pages: Mutex::default(),
+    };
+    let next = AtomicUsize::new(0);
+    let parts: Vec<Found> = std::thread::scope(|scope| {
+        let threads: Vec<_> = (0..jobs)
+            .map(|_| {
+                scope.spawn(|| {
+                    let mut found = Found::default();
+                    while let Some(path) = files.get(next.fetch_add(1, Ordering::Relaxed)) {
+                        let Some((kind, count, tests)) = reader.tests(path) else {
+                            continue;
+                        };
+                        match kind {
+                            Kind::Layout => found.layout_tests += count,
+                            Kind::Crash => found.crash_tests += count,
+                        }
+                        found.tests.extend(tests);
+                    }
+                    found
+                })
+            })
+            .collect();
+        threads.into_iter().flat_map(|t| t.join()).collect()
+    });
+    let mut found = Found::default();
+    for part in parts {
+        found.layout_tests += part.layout_tests;
+        found.crash_tests += part.crash_tests;
+        found.tests.extend(part.tests);
+    }
+    found.tests.sort_unstable_by(|a, b| a.name.cmp(&b.name));
+    found
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_say_what_can_be_a_test() {
+        for (path, kind) in [
+            ("css/a/b-001.xht", Some(Kind::Layout)),
+            ("css/a/b-crash.html", Some(Kind::Crash)),
+            ("css/a/b-crash.https.html", Some(Kind::Crash)),
+            ("css/a/crashtests/b.html", Some(Kind::Crash)),
+            ("css/a/b-print.html", None),
+            ("css/a/print/b.html", None),
+            ("css/a/support/b.html", None),
+            ("css/a/b-manual.html", None),
+            ("css/a/b-support.html", Some(Kind::Layout)),
+            ("css/a/b.css", None),
+        ] {
+            assert_eq!(kind_by_name(path), kind, "{path}");
+        }
+        for path in ["css/a-ref.html", "css/b-notref2.xht", "a/reference/b.html"] {
+            assert!(is_reference_name(path), "{path}");
+        }
+        assert!(!is_reference_name("css/prefer-ref2x.html"));
+    }
+}

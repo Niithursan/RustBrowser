@@ -12,6 +12,9 @@ pub enum Family {
     Serif,
     Sans,
     Mono,
+    /// The public layout tests' own font (see [`Fonts::with_ahem`]).
+    #[cfg(feature = "layout-tests")]
+    Ahem,
 }
 
 /// One font of a family: each comes in four.
@@ -35,12 +38,72 @@ struct File {
     bytes: Arc<Vec<u8>>,
     /// Keeps what shaping has to know about the font, worked out once.
     shaping: harfrust::Font,
+    measures: Measures,
+}
+
+/// A font's vertical measures in font units, `per_em` of them to its size. Kept
+/// because each line needs them, and finding them in the file takes longer than
+/// the rest of what a short line needs.
+#[derive(Clone, Copy)]
+struct Measures {
+    per_em: f32,
+    ascent: f32,
+    descent: f32,
+    gap: f32,
+    x_height: Option<f32>,
+}
+
+impl Measures {
+    fn of(font: &FontRef<'_>) -> Measures {
+        let metrics = font.metrics(Size::unscaled(), LocationRef::default());
+        Measures {
+            per_em: f32::from(metrics.units_per_em),
+            ascent: metrics.ascent,
+            descent: metrics.descent,
+            gap: metrics.leading,
+            x_height: metrics.x_height,
+        }
+    }
+
+    /// Font units to CSS pixels.
+    fn scale(&self, size: f32) -> f32 {
+        if self.per_em > 0.0 {
+            size / self.per_em
+        } else {
+            1.0
+        }
+    }
+
+    /// The x-height, or half the size when the font does not say (as the CSS
+    /// standard allows).
+    fn x_height(&self, size: f32) -> f32 {
+        self.x_height
+            .map(|height| height * self.scale(size))
+            .filter(|h| h.is_finite() && *h > 0.0)
+            .unwrap_or(size / 2.0)
+    }
+}
+
+impl File {
+    fn read(bytes: Vec<u8>) -> Option<File> {
+        let measures = Measures::of(&FontRef::new(&bytes).ok()?);
+        let bytes = Arc::new(bytes);
+        let shared: Arc<dyn AsRef<[u8]> + Send + Sync> = bytes.clone();
+        let shaping = harfrust::Font::new(shared, 0)?;
+        Some(File {
+            bytes,
+            shaping,
+            measures,
+        })
+    }
 }
 
 /// The shipped fonts. Cloning shares them.
 #[derive(Clone, Default)]
 pub struct Fonts {
     files: [Option<File>; Fonts::NAMES.len()],
+    #[cfg(feature = "layout-tests")]
+    ahem: Option<File>,
 }
 
 impl std::fmt::Debug for Fonts {
@@ -74,18 +137,28 @@ impl Fonts {
     /// Bytes that are not a font we can read count as missing.
     pub fn new(files: [Vec<u8>; Fonts::NAMES.len()]) -> Fonts {
         Fonts {
-            files: files.map(|bytes| {
-                FontRef::new(&bytes).ok()?;
-                let bytes = Arc::new(bytes);
-                let shared: Arc<dyn AsRef<[u8]> + Send + Sync> = bytes.clone();
-                let shaping = harfrust::Font::new(shared, 0)?;
-                Some(File { bytes, shaping })
-            }),
+            files: files.map(File::read),
+            #[cfg(feature = "layout-tests")]
+            ahem: None,
+        }
+    }
+
+    /// These fonts and Ahem, whose letters are solid squares, for pages that
+    /// name it. Only the public layout tests do.
+    #[cfg(feature = "layout-tests")]
+    pub fn with_ahem(self, bytes: Vec<u8>) -> Fonts {
+        Fonts {
+            ahem: File::read(bytes),
+            ..self
         }
     }
 
     /// The file for `face`, or the family's regular one when it is missing.
     fn file(&self, face: Face) -> Option<&File> {
+        #[cfg(feature = "layout-tests")]
+        if face.family == Family::Ahem {
+            return self.ahem.as_ref();
+        }
         let regular = Face {
             bold: false,
             italic: false,
@@ -121,16 +194,17 @@ pub struct LineMetrics {
 /// make them, so that lines of text are evenly spaced. All are 0 without the
 /// font.
 pub fn line_metrics(fonts: &Fonts, face: Face, size: f32, scale: f32) -> LineMetrics {
-    let Some(font) = fonts.outlines(face) else {
+    let Some(file) = fonts.file(face) else {
         return LineMetrics::default();
     };
-    let metrics = font.metrics(Size::new(size), LocationRef::default());
-    let whole = |value: f32| (value * scale).round() / scale;
+    let measures = file.measures;
+    let to_pixels = measures.scale(size);
+    let whole = |units: f32| (units * to_pixels * scale).round() / scale;
     LineMetrics {
-        ascent: whole(metrics.ascent),
-        descent: whole(-metrics.descent),
-        gap: whole(metrics.leading),
-        x_height: x_height_of(&font, size),
+        ascent: whole(measures.ascent),
+        descent: whole(-measures.descent),
+        gap: whole(measures.gap),
+        x_height: measures.x_height(size),
     }
 }
 
@@ -141,20 +215,11 @@ pub fn advance(font: &FontRef<'_>, glyph: GlyphId, size: f32) -> f32 {
         .unwrap_or(0.0)
 }
 
-/// The x-height, or half the size when the font does not say (as the CSS
-/// standard allows).
-fn x_height_of(font: &FontRef<'_>, size: f32) -> f32 {
-    font.metrics(Size::new(size), LocationRef::default())
-        .x_height
-        .filter(|h| h.is_finite() && *h > 0.0)
-        .unwrap_or(size / 2.0)
-}
-
 /// The x-height of `face` at `size` CSS pixels.
 pub fn x_height(fonts: &Fonts, face: Face, size: f32) -> f32 {
     fonts
-        .outlines(face)
-        .map_or(size / 2.0, |font| x_height_of(&font, size))
+        .file(face)
+        .map_or(size / 2.0, |file| file.measures.x_height(size))
 }
 
 /// The width of `0` in `face` at `size` CSS pixels, for `ch`, or half the
@@ -175,4 +240,39 @@ pub fn zero_width(fonts: &Fonts, face: Face, size: f32) -> f32 {
 pub fn shipped() -> Fonts {
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fonts");
     Fonts::new(Fonts::NAMES.map(|name| std::fs::read(dir.join(name)).unwrap()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The measures kept for each font give what reading its file again would.
+    #[test]
+    fn kept_measures_are_those_of_the_font_at_every_size() {
+        let fonts = shipped();
+        for family in [Family::Serif, Family::Sans, Family::Mono] {
+            for (bold, italic) in [(false, false), (false, true), (true, false), (true, true)] {
+                let face = Face {
+                    family,
+                    bold,
+                    italic,
+                };
+                let font = fonts.outlines(face).unwrap();
+                for step in 0..2000 {
+                    let size = step as f32 * 0.37;
+                    for scale in [1.0, 1.25, 2.0] {
+                        let read = font.metrics(Size::new(size), LocationRef::default());
+                        let whole = |value: f32| (value * scale).round() / scale;
+                        let expected = LineMetrics {
+                            ascent: whole(read.ascent),
+                            descent: whole(-read.descent),
+                            gap: whole(read.leading),
+                            x_height: read.x_height.filter(|h| *h > 0.0).unwrap_or(size / 2.0),
+                        };
+                        assert_eq!(line_metrics(&fonts, face, size, scale), expected);
+                    }
+                }
+            }
+        }
+    }
 }

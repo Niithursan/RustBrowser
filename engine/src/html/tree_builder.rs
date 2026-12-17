@@ -193,7 +193,9 @@ struct TreeBuilder {
 
 #[derive(Debug, Default)]
 struct SelectState {
-    /// The first `<selectedcontent>` made inside the select.
+    /// The first `<selectedcontent>` made inside the select that may have a
+    /// copy of an option: not one inside an option or another one, which would
+    /// be copied into itself.
     content: Option<NodeId>,
     /// The last option with `selected`, or else the first not disabled.
     selected: Option<NodeId>,
@@ -445,15 +447,22 @@ impl TreeBuilder {
         if name != "option" && name != "selectedcontent" {
             return;
         }
-        let Some(select) = self
-            .open
-            .iter()
-            .rev()
-            .copied()
-            .find(|&open| self.is_html(open, "select"))
-        else {
+        let Some(at) = self.open.iter().rposition(|&o| self.is_html(o, "select")) else {
             return;
         };
+        let select = self.open[at];
+        if name == "selectedcontent" {
+            // The standard's "disabled" ones. They also are those in a select
+            // that is inside another.
+            let (outside, inside) = self.open.split_at(at);
+            if outside.iter().any(|&o| self.is_html(o, "select"))
+                || inside
+                    .iter()
+                    .any(|&o| self.is_html_in(o, &["option", "selectedcontent"]))
+            {
+                return;
+            }
+        }
         let (selected, disabled) = self
             .element(id)
             .map(|e| {
@@ -1064,26 +1073,30 @@ impl TreeBuilder {
         if state.selected != Some(option) {
             return;
         }
+        // All of it is listed before anything is added: the target can have been
+        // moved into the option, and the copy must not have itself in it. Each
+        // entry is a node and the place of its parent in the list.
+        let mut sources = vec![(option, 0)];
+        let mut at = 0;
+        while let Some(&(source, _)) = sources.get(at) {
+            let children = self.nodes.children(source);
+            sources.extend(children.map(|child| (child, at)));
+            at += 1;
+        }
         let old: Vec<_> = self.nodes.children(target).collect();
         for child in old {
             self.nodes.detach(child);
         }
-        let mut copy: Vec<(NodeId, NodeId)> = self
-            .nodes
-            .children(option)
-            .map(|child| (child, target))
-            .collect();
-        copy.reverse();
-        while let Some((source, parent)) = copy.pop() {
+        let mut copies = vec![target];
+        for &(source, parent) in &sources[1..] {
             let Some(data) = self.nodes.get(source).map(|n| copy_data(&n.data)) else {
-                continue;
+                return;
             };
             let Some(id) = self.add_node(data) else {
                 return;
             };
-            self.nodes.append(parent, id);
-            let children: Vec<_> = self.nodes.children(source).collect();
-            copy.extend(children.into_iter().rev().map(|c| (c, id)));
+            self.nodes.append(copies[parent], id);
+            copies.push(id);
         }
     }
 

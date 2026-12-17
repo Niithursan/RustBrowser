@@ -1,0 +1,98 @@
+name: Engine nightly
+# The own engine's slow checks: every public page that runs no script, and
+# fuzzing. No other workflow waits for this one and it is not a required check,
+# so a failure blocks nothing and opens no issue: it shows in the Actions tab.
+# For a pull request, choose Run workflow and its branch there, or
+# `gh workflow run engine-nightly.yml --ref BRANCH`.
+on:
+  # Scheduled runs use the latest main.
+  schedule:
+    - cron: '17 4 * * *'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: engine-nightly-${{ github.ref }}
+  cancel-in-progress: false
+env:
+  CARGO_TERM_COLOR: never
+jobs:
+  full:
+    name: Every public page (Linux)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Rust
+        run: rustup toolchain install 1.99.1 --profile minimal
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      # The same key as the Linux engine job in ci.yml: both fetch the same files.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: target/wpt
+          key: wpt-linux-${{ hashFiles('engine/tests/wpt-layout/commit.txt', 'engine/layout-tests/src/checkout.rs') }}
+      # Writes the share of layout tests that pass, and what crashed or hung, to
+      # the job summary (engine/tests/wpt-layout/README.md).
+      - name: All layout tests, and every other page for crashes and hangs
+        run: cargo run --release --locked -p own-engine-layout-tests -- --fetch --full
+      - if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: engine-full-run
+          path: target/layout-tests/
+          if-no-files-found: ignore
+
+  fuzz:
+    name: Fuzzing (${{ matrix.reader }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      # A crash in one reader must not stop the others.
+      fail-fast: false
+      matrix:
+        reader: [html, css, png]
+    env:
+      READER: ${{ matrix.reader }}
+      CARGO_FUZZ_VERSION: 0.13.2
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Only here: this folder's rust-toolchain.toml pins a nightly Rust.
+      - name: Install nightly Rust and cargo-fuzz
+        working-directory: engine/fuzz
+        run: |
+          rustup toolchain install
+          cargo install cargo-fuzz --locked --version "$CARGO_FUZZ_VERSION"
+      # The inputs that earlier runs found worth keeping. A cache never changes,
+      # so each run saves a new one and the next takes the newest.
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: engine/fuzz/corpus/${{ matrix.reader }}
+          key: fuzz-corpus-${{ matrix.reader }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: fuzz-corpus-${{ matrix.reader }}-
+      - name: Fuzz for 5 minutes
+        run: sh engine/fuzz/run.sh "$READER" 300
+      - if: ${{ !cancelled() }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: engine/fuzz/corpus/${{ matrix.reader }}
+          key: fuzz-corpus-${{ matrix.reader }}-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Say what to do with a crash
+        if: failure()
+        run: |
+          {
+            echo "## Fuzzing the $READER reader failed"
+            echo
+            echo "If it found a crash or a hang, the input is in this run's"
+            echo "\`fuzz-crash-$READER\` artifact. Make it a crash test and fix it:"
+            echo "see \`engine/fuzz/README.md\`."
+          } >> "$GITHUB_STEP_SUMMARY"
+      - if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fuzz-crash-${{ matrix.reader }}
+          path: engine/fuzz/artifacts/
+          if-no-files-found: ignore

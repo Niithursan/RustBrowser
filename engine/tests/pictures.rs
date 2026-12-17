@@ -2,11 +2,14 @@
 //!
 //! A mismatch writes the expected, actual and difference pictures to
 //! `target/picture-failures/`. After an intended change, rewrite the stored
-//! pictures with `UPDATE_PICTURES=1 cargo test -p own-engine --test pictures`
+//! pictures (and `ignored.txt`, the list of what each page had ignored) with
+//! `UPDATE_PICTURES=1 cargo test -p own-engine --test pictures`
 //! and list the changed pictures in the pull request: the owner's review approves
 //! them.
 
-use own_engine::{Drawn, Fonts, Input, Page, PageFile, Picture, Resources, Viewport};
+mod shipped;
+
+use own_engine::{Drawn, Fonts, Input, Page, Picture, Resources, Viewport};
 use std::path::{Path, PathBuf};
 
 const WIDTH: u32 = 1200;
@@ -31,31 +34,12 @@ fn page_dir(page_name: &str) -> PathBuf {
     }
 }
 
-/// The files with this extension beside the shipped test pages, by the addresses
-/// the pages use.
-fn files(extension: &str) -> Vec<PageFile> {
-    let mut files: Vec<PageFile> = std::fs::read_dir(engine_dir().join("pages"))
-        .unwrap()
-        .map(|entry| entry.unwrap().path())
-        .filter(|path| path.extension().is_some_and(|e| e == extension))
-        .map(|path| PageFile {
-            address: format!(
-                "rust-browser:test/{}",
-                path.file_name().unwrap().to_str().unwrap()
-            ),
-            bytes: std::fs::read(&path).unwrap(),
-        })
-        .collect();
-    files.sort_by(|a, b| a.address.cmp(&b.address));
-    files
-}
-
 fn load(page_name: &str) -> Page {
     let bytes = std::fs::read(page_dir(page_name).join(format!("{page_name}.html"))).unwrap();
     let resources = Resources {
         fonts: fonts(),
-        style_sheets: files("css"),
-        images: files("png"),
+        style_sheets: shipped::files("css"),
+        images: shipped::files("png"),
     };
     Page::load(&bytes, &format!("rust-browser:test/{page_name}"), resources)
 }
@@ -107,8 +91,12 @@ fn check(page_name: &str, scale: u32) {
 /// The same for a picture `height` CSS pixels tall, for a page longer than
 /// one screen.
 fn check_sized(page_name: &str, scale: u32, height: u32) {
-    let name = format!("{page_name}@{scale}x");
     let picture = draw_sized(page_name, scale, height);
+    check_picture(&format!("{page_name}@{scale}x"), &picture);
+}
+
+/// Checks a picture against the stored one called `name`, or rewrites that one.
+fn check_picture(name: &str, picture: &Picture) {
     let (width, height) = (picture.width(), picture.height());
     let stored = engine_dir()
         .join("tests/pictures")
@@ -265,6 +253,57 @@ fn pictures_page_at_scale_2() {
     check_sized("pictures", 2, PICTURES_HEIGHT);
 }
 
+/// And the Broken page, which shows how far each kind of damage reaches.
+const BROKEN_HEIGHT: u32 = 1210;
+
+#[test]
+fn broken_page_at_scale_1() {
+    check_sized("broken", 1, BROKEN_HEIGHT);
+}
+
+#[test]
+fn broken_page_at_scale_2() {
+    check_sized("broken", 2, BROKEN_HEIGHT);
+}
+
+#[test]
+fn long_page_at_scale_1() {
+    check("long", 1);
+}
+
+#[test]
+fn long_page_at_scale_2() {
+    check("long", 2);
+}
+
+/// Where the Long page's screen of small text begins, in CSS pixels.
+const SMALL_TEXT: f32 = 1507.0;
+
+/// The Long page scrolled down to its screen of small text.
+fn check_long_scrolled(scale: u32) {
+    let mut page = load("long");
+    let viewport = Viewport {
+        width: WIDTH * scale,
+        height: HEIGHT * scale,
+        scale: scale as f32,
+    };
+    assert!(page.set_viewport(viewport));
+    page.input(Input::Wheel { y: SMALL_TEXT });
+    let mut picture = Picture::new(viewport.width, viewport.height).unwrap();
+    assert_eq!(page.draw(&mut picture), Some(Drawn::Complete));
+    check_picture(&format!("long-scrolled@{scale}x"), &picture);
+}
+
+#[test]
+fn long_page_scrolled_to_its_small_text_at_scale_1() {
+    check_long_scrolled(1);
+}
+
+#[test]
+fn long_page_scrolled_to_its_small_text_at_scale_2() {
+    check_long_scrolled(2);
+}
+
 #[test]
 fn the_magazine_pages_header_stays_in_place_when_it_scrolls() {
     let mut page = load("magazine");
@@ -292,7 +331,7 @@ fn the_magazine_pages_header_stays_in_place_when_it_scrolls() {
 
 #[test]
 fn the_pages_about_layout_and_text_use_only_what_the_engine_supports() {
-    for name in ["article", "magazine", "lists", "pictures"] {
+    for name in ["article", "magazine", "lists", "long", "pictures"] {
         assert_eq!(load(name).ignored(), [""; 0], "{name}");
     }
 }
@@ -363,4 +402,33 @@ fn shipped_fonts_are_the_pinned_release() {
             .collect();
         assert_eq!(digest, sha256, "{name}");
     }
+}
+
+/// The developer list: what every shipped page had ignored, so that a change to
+/// the engine or to a page shows in review. Rewritten together with the pictures.
+#[test]
+fn the_developer_list_names_what_each_page_had_ignored() {
+    let mut list = String::new();
+    for file in shipped::files("html") {
+        let name = shipped::name(&file);
+        let page = load(name);
+        let ignored = page.ignored();
+        list += &format!("{name}: {}\n", ignored.len());
+        for what in ignored {
+            // Without a space at the end, for a value of nothing.
+            list += &format!("    {}\n", what.trim_end());
+        }
+    }
+    let stored = engine_dir().join("tests/ignored.txt");
+    if std::env::var_os("UPDATE_PICTURES").is_some() {
+        std::fs::write(&stored, &list).unwrap();
+        return;
+    }
+    let expected = std::fs::read_to_string(&stored).unwrap_or_default();
+    assert_eq!(
+        list.lines().collect::<Vec<_>>(),
+        expected.lines().collect::<Vec<_>>(),
+        "what the pages had ignored changed; see {}",
+        stored.display()
+    );
 }

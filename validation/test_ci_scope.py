@@ -61,7 +61,8 @@ BROWSER_WITH_ENGINE = lambda head: '[dependencies]\nown-engine = { path = "engin
 class EngineTests(unittest.TestCase):
     def test_engine_files_skip_platform_jobs_while_the_browser_does_not_use_them(self):
         for paths in (['engine/src/lib.rs'], ['engine/Cargo.toml', 'engine/tests/pictures/start.png'],
-                      ['engine/src/lib.rs', 'docs/adr/0008-x.md']):
+                      ['engine/src/lib.rs', 'docs/adr/0008-x.md'],
+                      ['engine/tests/wpt-layout/must-pass.txt', 'engine/layout-tests/src/main.rs']):
             self.assertTrue(SCOPE.is_engine_or_docs_only(paths, False), paths)
 
     def test_engine_files_run_everything_once_the_browser_uses_the_engine(self):
@@ -107,6 +108,8 @@ class EngineTests(unittest.TestCase):
 class EngineJobTests(unittest.TestCase):
     def test_engine_and_build_files_run_the_engine_jobs(self):
         for path in ['engine/src/lib.rs', 'engine/tests/pictures/first@1x.png', 'engine/Cargo.toml',
+                     'engine/tests/wpt-layout/commit.txt', 'engine/tests/wpt-layout/must-pass.txt',
+                     'engine/layout-tests/src/main.rs', 'engine/layout-tests/Cargo.toml',
                      'page/src/lib.rs', 'page/tests/page_process.rs', 'page-bridge/src/windows.rs',
                      'page-bridge/Cargo.toml', 'Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml',
                      '.github/workflows/ci.yml', '.github/scripts/ci_scope.py']:
