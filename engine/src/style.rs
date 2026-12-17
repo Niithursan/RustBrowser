@@ -183,6 +183,9 @@ pub struct ComputedStyle {
     pub max_height: Size,
     pub box_sizing: BoxSizing,
     pub background: Color,
+    /// The background colour computes to `currentcolor`, which inherits as
+    /// itself.
+    background_current: bool,
     pub background_image: BackgroundImage,
     pub position: Position,
     /// How far a positioned box is from each side of its containing block.
@@ -226,7 +229,7 @@ impl Hash for ComputedStyle {
 }
 
 /// How many numbers [`ComputedStyle::key`] gives.
-const KEY_LENGTH: usize = 99;
+const KEY_LENGTH: usize = 100;
 
 /// A length's bits, with a negative zero made positive.
 fn bits(value: f32) -> u32 {
@@ -270,6 +273,7 @@ impl ComputedStyle {
             border: [border; 4],
             border_widths: [values::MEDIUM_BORDER; 4],
             border_current: [true; 4],
+            background_current: false,
             width: Size::Auto,
             height: Size::Auto,
             min_width: Size::Auto,
@@ -390,6 +394,7 @@ impl ComputedStyle {
         }
         put(self.box_sizing as u32);
         put(packed(self.background));
+        put(u32::from(self.background_current));
         let picture = &self.background_image;
         put(u32::from(picture.image.is_some())
             | u32::from(picture.repeat.across) << 1
@@ -1233,10 +1238,14 @@ fn compute_style(
         Source::Parent => parent.box_sizing,
         _ => BoxSizing::ContentBox,
     };
-    style.background = match get(Property::BackgroundColor) {
-        Source::Own(Declared::Color(c)) => absolute(c, style.color),
-        Source::Parent => parent.background,
-        _ => Color::TRANSPARENT,
+    (style.background, style.background_current) = match get(Property::BackgroundColor) {
+        Source::Own(Declared::Color(c)) => (
+            absolute(c, style.color),
+            *c == css_color::Color::CurrentColor,
+        ),
+        Source::Parent if parent.background_current => (style.color, true),
+        Source::Parent => (parent.background, false),
+        _ => (Color::TRANSPARENT, false),
     };
     let around = &parent.background_image;
     style.background_image = BackgroundImage {
@@ -1491,6 +1500,16 @@ mod tests {
                 a: 255
             }
         );
+    }
+
+    #[test]
+    fn a_background_of_currentcolor_inherits_as_itself() {
+        let (document, styles, _) = styled(
+            "<div style='color: red; background-color: currentcolor'>\
+             <div style='background-color: inherit'>\
+             <div id=a style='color: green; background-color: inherit'></div></div></div>",
+        );
+        assert_eq!(style_of(&document, &styles, "a").background, GREEN);
     }
 
     #[test]

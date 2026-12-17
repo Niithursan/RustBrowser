@@ -3549,6 +3549,7 @@ css/css-color/color-001.html
 css/css-color/color-002.html
 css/css-color/color-003.html
 css/css-color/currentcolor-001.html
+css/css-color/currentcolor-002.html
 css/css-color/currentcolor-visited-fallback.html
 css/css-color/hex-001.html
 css/css-color/hex-002.html
@@ -3605,6 +3606,7 @@ css/css-color/t423-transparent-1-a.xht
 css/css-color/t423-transparent-2-a.xht
 css/css-color/t44-currentcolor-background-b.xht
 css/css-color/t44-currentcolor-border-b.xht
+css/css-color/t44-currentcolor-inherited-c.xht
 css/css-color/tagged-images-002.html
 css/css-content/attr-case-sensitivity-001.html
 css/css-content/quotes-002.html
