@@ -167,7 +167,14 @@ pub struct ComputedStyle {
     pub margin: [Size; 4],
     /// By side; never `Auto`.
     pub padding: [Size; 4],
+    /// As used: no width where the style is `none` or `hidden`.
     pub border: [Border; 4],
+    /// The border widths as computed, which children inherit: a width stays
+    /// whatever the style (CSS Backgrounds 3 since 2025, and Chromium).
+    border_widths: [f32; 4],
+    /// Where the border colour computes to `currentcolor`, which children
+    /// inherit as itself (CSS Color 4): their own colour.
+    border_current: [bool; 4],
     pub width: Size,
     pub height: Size,
     pub min_width: Size,
@@ -219,7 +226,7 @@ impl Hash for ComputedStyle {
 }
 
 /// How many numbers [`ComputedStyle::key`] gives.
-const KEY_LENGTH: usize = 91;
+const KEY_LENGTH: usize = 99;
 
 /// A length's bits, with a negative zero made positive.
 fn bits(value: f32) -> u32 {
@@ -261,6 +268,8 @@ impl ComputedStyle {
             margin: [Size::Px(0.0); 4],
             padding: [Size::Px(0.0); 4],
             border: [border; 4],
+            border_widths: [values::MEDIUM_BORDER; 4],
+            border_current: [true; 4],
             width: Size::Auto,
             height: Size::Auto,
             min_width: Size::Auto,
@@ -369,6 +378,10 @@ impl ComputedStyle {
             let [kind, value] = size.bits();
             put(kind);
             put(value);
+        }
+        for (&width, &current) in self.border_widths.iter().zip(&self.border_current) {
+            put(bits(width));
+            put(u32::from(current));
         }
         for border in &self.border {
             put(bits(border.width));
@@ -1127,14 +1140,19 @@ fn compute_style(
         };
         let width = match get(values::BORDER_WIDTHS[side]) {
             Source::Own(Declared::Length(l)) => length(*l).resolve(0.0).max(0.0),
-            Source::Parent => parent.border[side].width,
+            Source::Parent => parent.border_widths[side],
             _ => values::MEDIUM_BORDER,
         };
-        let color = match get(values::BORDER_COLORS[side]) {
-            Source::Own(Declared::Color(c)) => absolute(c, style.color),
-            Source::Parent => parent.border[side].color,
-            _ => style.color,
+        style.border_widths[side] = width;
+        let (color, current) = match get(values::BORDER_COLORS[side]) {
+            Source::Own(Declared::Color(c)) => (
+                absolute(c, style.color),
+                *c == css_color::Color::CurrentColor,
+            ),
+            Source::Parent if !parent.border_current[side] => (parent.border[side].color, false),
+            _ => (style.color, true),
         };
+        style.border_current[side] = current;
         style.border[side] = Border {
             width: match border_style {
                 BorderStyle::None | BorderStyle::Hidden => 0.0,
@@ -1445,7 +1463,8 @@ mod tests {
             "<div id=a style='color: green; border: 2px solid'></div>\
              <div id=b style='border-width: 4px'></div>\
              <div id=c style='border: thin dotted red; border-left-style: hidden'></div>\
-             <div id=d style='font-size: 10px; border: 0.5em solid; border-top-width: inherit'></div>",
+             <div id=d style='font-size: 10px; border: 0.5em solid; border-top-width: inherit'></div>\
+             <div style='color: red; border-left-color: blue'><div id=e style='color: green; border: solid; border-color: inherit'></div></div>",
         );
         let a = style_of(&document, &styles, "a");
         assert_eq!(a.border[LEFT].width, 2.0);
@@ -1458,8 +1477,20 @@ mod tests {
         assert_eq!(c.border[LEFT].width, 0.0);
         let d = style_of(&document, &styles, "d");
         assert_eq!(d.border[RIGHT].width, 5.0);
-        // The body's border, which has none.
-        assert_eq!(d.border[TOP].width, 0.0);
+        // The body's width, which it does not use without a style: `medium`.
+        assert_eq!(d.border[TOP].width, 3.0);
+        // `currentcolor` inherits as itself, and is the child's colour there.
+        let e = style_of(&document, &styles, "e");
+        assert_eq!(e.border[TOP].color, GREEN);
+        assert_eq!(
+            e.border[LEFT].color,
+            Color {
+                r: 0,
+                g: 0,
+                b: 255,
+                a: 255
+            }
+        );
     }
 
     #[test]

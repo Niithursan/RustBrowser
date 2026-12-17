@@ -296,6 +296,8 @@ css/CSS2/borders/border-color-001.xht
 css/CSS2/borders/border-color-005.xht
 css/CSS2/borders/border-color-006.xht
 css/CSS2/borders/border-color-010.xht
+css/CSS2/borders/border-color-011.xht
+css/CSS2/borders/border-color-012.xht
 css/CSS2/borders/border-color-applies-to-009.xht
 css/CSS2/borders/border-color-applies-to-012.xht
 css/CSS2/borders/border-color-shorthand-001.xht
@@ -537,6 +539,8 @@ css/CSS2/borders/border-width-007.xht
 css/CSS2/borders/border-width-008.xht
 css/CSS2/borders/border-width-009.xht
 css/CSS2/borders/border-width-010.xht
+css/CSS2/borders/border-width-011.xht
+css/CSS2/borders/border-width-012.xht
 css/CSS2/borders/border-width-013.xht
 css/CSS2/borders/border-width-014.xht
 css/CSS2/borders/border-width-applies-to-008.xht
@@ -621,7 +625,6 @@ css/CSS2/cascade/cascade-007.xht
 css/CSS2/cascade/cascade-009.xht
 css/CSS2/cascade/cascade-012.xht
 css/CSS2/cascade/html-attribute-028.xht
-css/CSS2/cascade/inherit-computed-001.html
 css/CSS2/cascade/inherit-computed-002.html
 css/CSS2/cascade/sort-by-order-001.xht
 css/CSS2/cascade/specificity-001.xht
