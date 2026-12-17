@@ -12,13 +12,15 @@ readers. The crash tests use the same code.
 | Path | What it is |
 | --- | --- |
 | `run.sh` | Fuzzes one reader; CI runs the same script |
-| `targets/` | One program for each reader |
+| `targets/` | One program for each reader; the pages they show are the `readers` library (`engine/tests/crashes/readers.rs`) |
 | `dictionaries/` | Words of each language, which fuzzing puts into inputs |
 | `rust-toolchain.toml` | The nightly Rust that only this folder uses |
 | `corpus/`, `artifacts/` | The inputs worth keeping, and those that crashed; not in Git |
 
-The package is a workspace of its own with its own `Cargo.lock`, because it builds only
-with cargo-fuzz. In the nightly workflow the corpus is in the Actions cache.
+The package is a workspace of its own with its own `Cargo.lock`, because fuzzing builds
+it only with cargo-fuzz. The Engine (Linux) job in CI checks its formatting and runs
+Clippy on it with the repository's Rust. In the nightly workflow the corpus is in the
+Actions cache.
 
 ## Running it
 

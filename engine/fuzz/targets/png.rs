@@ -1,9 +1,5 @@
 #![no_main]
 
-#[path = "../../tests/crashes/readers.rs"]
-#[allow(dead_code)]
-mod readers;
-
 /// libFuzzer stops at every panic, caught or not. Those the engine is meant to
 /// survive are no find.
 fn pass_over_the_decoders_panics() {

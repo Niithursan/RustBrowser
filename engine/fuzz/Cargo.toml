@@ -17,6 +17,14 @@ cargo-fuzz = true
 libfuzzer-sys = "0.4"
 own-engine = { path = ".." }
 
+# The pages the targets show, shared with the crash tests
+# (engine/tests/crashes.rs).
+[lib]
+name = "readers"
+path = "../tests/crashes/readers.rs"
+test = false
+doc = false
+
 [[bin]]
 name = "html"
 path = "targets/html.rs"
