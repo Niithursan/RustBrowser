@@ -354,7 +354,7 @@ impl Canvas<'_> {
                     return;
                 }
                 let own = color(own);
-                for &(glyph, x, y) in glyphs {
+                for (glyph, x, y) in glyphs.placed() {
                     let at = (x * SUBPIXEL).round() / SUBPIXEL;
                     let whole = at.floor();
                     // Only for a shape that is not kept, as reading the font takes

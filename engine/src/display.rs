@@ -17,8 +17,10 @@ use crate::style::{
     BOTTOM, BackgroundImage, Border, BorderStyle, BulletShape, Color, LEFT, RIGHT, Repeat, Size,
     TOP,
 };
+use crate::text::Glyph;
 use skrifa::GlyphId;
 use std::ops::Range;
+use std::sync::Arc;
 
 #[derive(Debug)]
 pub enum Step {
@@ -58,8 +60,7 @@ pub enum Step {
         size: f32,
         color: Color,
         baseline: f32,
-        /// Each shape and where its left edge and baseline go.
-        glyphs: Vec<(GlyphId, f32, f32)>,
+        glyphs: Glyphs,
     },
     /// Draw a picture.
     Picture {
@@ -83,6 +84,29 @@ pub enum Step {
         bounds: [Option<Edges>; 2],
     },
     FadeEnd,
+}
+
+/// Letters, which the layout shares. Where they go is worked out when they are
+/// drawn, as most of a long page is not on the screen.
+#[derive(Debug)]
+pub struct Glyphs {
+    /// In CSS pixels from `left`, `y` pointing up from the baseline.
+    shapes: Arc<Vec<Glyph>>,
+    /// In CSS pixels.
+    left: f32,
+    /// In screen pixels.
+    baseline: f32,
+    scale: f32,
+}
+
+impl Glyphs {
+    /// Each shape and where its left edge and baseline go, in screen pixels.
+    pub fn placed(&self) -> impl Iterator<Item = (GlyphId, f32, f32)> {
+        self.shapes.iter().map(|glyph| {
+            let x = (self.left + glyph.x) * self.scale;
+            (glyph.id, x, self.baseline - glyph.y * self.scale)
+        })
+    }
 }
 
 /// Where steps may draw, and whether they scroll.
@@ -435,14 +459,12 @@ fn text(steps: &mut Vec<Step>, piece: &TextPiece, left: f32, top: f32, scale: f3
         size: piece.size * scale,
         color: piece.color,
         baseline,
-        glyphs: piece
-            .glyphs
-            .iter()
-            .map(|glyph| {
-                let x = (left + glyph.x) * scale;
-                (glyph.id, x, baseline - glyph.y * scale)
-            })
-            .collect(),
+        glyphs: Glyphs {
+            shapes: piece.glyphs.clone(),
+            left,
+            baseline,
+            scale,
+        },
     });
     strokes(steps, true);
 }
@@ -541,7 +563,7 @@ impl Step {
             Step::Polygon { points, .. } => around(&mut points.iter().copied(), 0.0),
             Step::Pattern(pattern) => around(&mut pattern.shape.iter().copied(), 0.0),
             Step::Glyphs { size, glyphs, .. } => {
-                let mut corners = glyphs.iter().map(|&(_, x, y)| (x, y));
+                let mut corners = glyphs.placed().map(|(_, x, y)| (x, y));
                 around(&mut corners, GLYPH_REACH * size)
             }
             Step::Canvas(_) | Step::Window(_) | Step::Fade { .. } | Step::FadeEnd => None,

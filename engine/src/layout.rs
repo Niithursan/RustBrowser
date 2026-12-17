@@ -133,6 +133,54 @@ pub struct Area {
     pub scale: f32,
 }
 
+/// What one layout of a page leaves for the next, which takes over the parts
+/// that come out the same: what a resize does not change is not worked out again.
+/// A layout with it is the same as one without.
+#[derive(Debug, Default)]
+pub struct Kept {
+    /// The scale it was all made at, as bits.
+    scale: u32,
+    /// [`Layout::extremes`]. They depend on nothing but the page and the scale.
+    extremes: Vec<(f32, f32)>,
+    /// By [`Paragraph::number`].
+    lines: Vec<Option<KeptLines>>,
+}
+
+impl Kept {
+    /// Drops what does not hold for a layout at `scale`.
+    fn start(&mut self, flow: &FlowTree, scale: f32) {
+        if self.scale != scale.to_bits() {
+            *self = Kept {
+                scale: scale.to_bits(),
+                ..Kept::default()
+            };
+        }
+        self.lines.resize_with(flow.paragraphs, || None);
+    }
+}
+
+/// A paragraph's lines as they were before they got their places on the page.
+#[derive(Debug)]
+struct KeptLines {
+    made_from: MadeFrom,
+    lines: Box<[Line]>,
+}
+
+/// All that decides the lines of a paragraph without floats beside it, besides
+/// the page and the scale. It is compared bit by bit, so that even rounding
+/// comes out the same.
+#[derive(Debug, PartialEq)]
+struct MadeFrom {
+    /// The width of the content box, and its height if that is known.
+    width: u32,
+    height: Option<u32>,
+    /// From the content box's left edge to its right one. Rounding can make it
+    /// differ from the width.
+    room: u32,
+    /// The inline blocks: where they are in the layout tree and their measures.
+    blocks: Box<[Option<(usize, [u32; 5])>]>,
+}
+
 /// Vertical margins waiting to be placed: they collapse into the largest
 /// positive one plus the most negative one.
 #[derive(Clone, Copy, Debug, Default)]
@@ -342,14 +390,17 @@ pub fn root_and_body(document: &Document) -> (Option<NodeId>, Option<NodeId>) {
 }
 
 /// Lays the page out in `area`. `flow` is the page's boxes and text in order,
-/// as [`crate::flow::build`] read them.
+/// as [`crate::flow::build`] read them, and `kept` is what the last layout of the
+/// same page left.
 pub fn layout(
     document: &Document,
     styles: &Styles,
     flow: &FlowTree,
     fonts: &Fonts,
     area: Area,
+    kept: &mut Kept,
 ) -> LayoutTree {
+    kept.start(flow, area.scale);
     let no_border = Border {
         width: 0.0,
         style: crate::style::BorderStyle::None,
@@ -428,7 +479,8 @@ pub fn layout(
         } else {
             Vec::new()
         },
-        extremes: Vec::new(),
+        extremes: std::mem::take(&mut kept.extremes),
+        kept: &mut kept.lines,
         outs: Vec::new(),
         inline_areas: HashMap::new(),
         work: 0,
@@ -441,7 +493,7 @@ pub fn layout(
         propagated: background.map(|(id, _)| id),
         unscrolled,
     };
-    if flow.has_shrunk_boxes {
+    if flow.has_shrunk_boxes && layout.extremes.is_empty() {
         layout.measure();
     }
     layout.walk(0);
@@ -463,6 +515,7 @@ pub fn layout(
         }
     });
     let layers = layers.collect();
+    kept.extremes = std::mem::take(&mut layout.extremes);
     let is_root = |block: &BlockBox| Some(block.node) == root && block.pseudo.is_none();
     let background = background.map_or(&layout.initial, |(_, style)| style);
     let canvas = Canvas {
@@ -688,6 +741,8 @@ struct Layout<'a> {
     /// wide they are on lines that never wrap. Only worked out for a page with
     /// boxes that are as wide as their contents.
     extremes: Vec<(f32, f32)>,
+    /// [`Kept::lines`].
+    kept: &'a mut [Option<KeptLines>],
     /// Boxes out of the flow found so far.
     outs: Vec<Out>,
     /// The padding box of each positioned inline element, by its layer: the
@@ -940,19 +995,38 @@ impl Layout<'_> {
             return;
         };
         let (parent, left, containing) = (frame.box_index, frame.content_left, frame.containing());
-        let mut room = Beside {
-            floats: std::mem::take(&mut self.flow.floats),
-            float_box: &|flow| self.float_box(flow),
-            left,
-            right: left + containing.0,
-            top,
-            placed: Vec::new(),
+        let made_from = self.made_from(paragraph, (left, top), containing);
+        let slot = self.kept.get_mut(paragraph.number);
+        let kept = slot.and_then(|slot| {
+            // Lines made from anything else are of no more use, and the old layout
+            // is gone: they go before new ones take up memory.
+            slot.take_if(|kept| made_from.as_ref() != Some(&kept.made_from))
+                .map_or(slot.as_ref(), |_| None)
+        });
+        let (mut lines, anchors, placed) = if let Some(kept) = kept {
+            (kept.lines.to_vec(), Vec::new(), Vec::new())
+        } else {
+            let mut room = Beside {
+                floats: std::mem::take(&mut self.flow.floats),
+                float_box: &|flow| self.float_box(flow),
+                left,
+                right: left + containing.0,
+                top,
+                placed: Vec::new(),
+            };
+            let inline_blocks = |flow: usize| self.shrunk.get(flow).copied().flatten();
+            let setup = self.setup(frame.flow, paragraph, containing, &inline_blocks);
+            let (lines, anchors) = lines::lines(&setup, &mut room);
+            let Beside { floats, placed, .. } = room;
+            self.flow.floats = floats;
+            if let Some(slot) = self.kept.get_mut(paragraph.number) {
+                *slot = made_from.map(|made_from| KeptLines {
+                    made_from,
+                    lines: lines.as_slice().into(),
+                });
+            }
+            (lines, anchors, placed)
         };
-        let inline_blocks = |flow: usize| self.shrunk.get(flow).copied().flatten();
-        let setup = self.setup(frame.flow, paragraph, containing, &inline_blocks);
-        let (mut lines, anchors) = lines::lines(&setup, &mut room);
-        let Beside { floats, placed, .. } = room;
-        self.flow.floats = floats;
         if let Some(line) = lines.first() {
             let y = top + line.y;
             self.first_line(y, y + line.baseline);
@@ -983,7 +1057,47 @@ impl Layout<'_> {
             self.flow.cursor = last.y + last.height;
             self.flow.baseline = Some(last.y + last.baseline);
         }
-        block.lines.extend(lines);
+        if block.lines.is_empty() {
+            block.lines = lines;
+        } else {
+            block.lines.extend(lines);
+        }
+    }
+
+    /// What the lines of a paragraph at (`left`, `top`) are made from, or `None`
+    /// if floats, or boxes out of the flow, have a part in it.
+    fn made_from(
+        &self,
+        paragraph: &Paragraph,
+        (left, top): (f32, f32),
+        (width, height): ContainingSize,
+    ) -> Option<MadeFrom> {
+        let floats = self.flow.floats.bottom(Clear {
+            left: true,
+            right: true,
+        });
+        // All floats end above it.
+        if floats > top || top.is_nan() {
+            return None;
+        }
+        let block = |flow: usize| {
+            let block = self.shrunk.get(flow).copied().flatten()?;
+            let InlineBlock {
+                index,
+                width,
+                above,
+                below,
+                left,
+                top,
+            } = block;
+            Some((index, [width, above, below, left, top].map(f32::to_bits)))
+        };
+        Some(MadeFrom {
+            width: width.to_bits(),
+            height: height.map(f32::to_bits),
+            room: (left + width - left).to_bits(),
+            blocks: paragraph.inline_blocks()?.map(block).collect(),
+        })
     }
 
     /// Notes the marker of a list item whose box was opened last.
@@ -1744,7 +1858,7 @@ impl Layout<'_> {
             let mut lines = std::mem::take(&mut self.boxes[index].lines);
             for line in &mut lines {
                 line.y -= y;
-                for piece in &line.pieces {
+                for piece in line.pieces.iter() {
                     if let Piece::Block {
                         index,
                         x: left,
@@ -1778,7 +1892,7 @@ impl Layout<'_> {
     fn note_inline_areas(&mut self, first: usize) {
         for (index, block) in self.boxes.iter().enumerate().skip(first) {
             for line in &block.lines {
-                for piece in &line.pieces {
+                for piece in line.pieces.iter() {
                     let Piece::Inline(shape) = piece else {
                         continue;
                     };

@@ -67,6 +67,8 @@ pub struct FlowTree {
     pub has_shrunk_boxes: bool,
     /// The page has more than fits in [`MOST_MEMORY`]; the end is left out.
     pub too_large: bool,
+    /// How many paragraphs its boxes hold, markers not counted.
+    pub paragraphs: usize,
 }
 
 /// About the most memory a page's nodes, boxes and text may take, so that one
@@ -207,6 +209,8 @@ pub struct Paragraph {
     /// Its first line is its block container's first, which `text-indent`
     /// moves.
     pub first: bool,
+    /// Its place among [`FlowTree::paragraphs`].
+    pub number: usize,
 }
 
 /// Text from one node in one script.
@@ -304,6 +308,17 @@ pub struct Chunk {
 }
 
 impl Paragraph {
+    /// The inline blocks in it, by their places in [`FlowTree::boxes`], or `None`
+    /// if it also has floats or places of boxes out of the flow.
+    pub fn inline_blocks(&self) -> Option<impl Iterator<Item = usize>> {
+        let aside = |token: &Token| matches!(token, Token::Float(_) | Token::Out(_));
+        let blocks = self.tokens.iter().filter_map(|token| match token {
+            Token::InlineBlock { flow, .. } => Some(*flow),
+            _ => None,
+        });
+        (!self.tokens.iter().any(aside)).then_some(blocks)
+    }
+
     /// Gives back the room its lists did not need, which in many short
     /// paragraphs is most of what they take.
     fn shrink(&mut self) {
@@ -452,6 +467,7 @@ pub fn build(document: &Document, styles: &Styles, fonts: &Fonts, images: &Image
             }],
             has_shrunk_boxes: false,
             too_large: false,
+            paragraphs: 0,
         },
         containers: vec![Container {
             flow: 0,
@@ -971,6 +987,8 @@ impl Reading<'_> {
         if let Some(holder) = self.tree.boxes.get_mut(container.flow) {
             let before = |c: &Content| matches!(c, Content::Block(_) | Content::Lines(_));
             paragraph.first = !holder.contents.iter().any(before);
+            paragraph.number = self.tree.paragraphs;
+            self.tree.paragraphs += 1;
             holder.contents.push(Content::Lines(paragraph));
         }
     }

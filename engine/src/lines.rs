@@ -20,9 +20,11 @@ use crate::style::{
 use crate::text::Glyph;
 use std::collections::HashMap;
 use std::ops::Range;
+use std::sync::Arc;
 
-/// Lengths are in CSS pixels.
-#[derive(Debug)]
+/// Lengths are in CSS pixels. A copy shares what is on the line, so that a later
+/// layout can take it over.
+#[derive(Clone, Debug)]
 pub struct Line {
     /// The line's left edge, relative to the box's left border edge.
     pub x: f32,
@@ -34,7 +36,7 @@ pub struct Line {
     /// How many of its block container's children come before it.
     pub after: usize,
     /// In painting order.
-    pub pieces: Vec<Piece>,
+    pub pieces: Arc<Vec<Piece>>,
 }
 
 /// Something on a line. Its position is relative to the line's top-left corner.
@@ -102,7 +104,8 @@ pub struct TextPiece {
     /// `width`.
     pub letters: Vec<(usize, f32)>,
     /// Each shape, from the piece's left edge and baseline, `y` pointing up.
-    pub glyphs: Vec<Glyph>,
+    /// The drawing list shares them.
+    pub glyphs: Arc<Vec<Glyph>>,
     /// Lines drawn along it.
     pub strokes: Vec<Stroke>,
     /// Drawn instead of letters: a list item's bullet.
@@ -612,8 +615,11 @@ impl Maker<'_> {
             return;
         }
         fn shapes(lines: &mut [Line]) -> impl Iterator<Item = &mut InlineBox> {
-            let pieces = lines.iter_mut().flat_map(|line| &mut line.pieces);
-            pieces.filter_map(|piece| match piece {
+            // Nothing shares the lines yet.
+            let pieces = lines
+                .iter_mut()
+                .filter_map(|line| Arc::get_mut(&mut line.pieces));
+            pieces.flatten().filter_map(|piece| match piece {
                 Piece::Inline(shape) if shape.background_image.image.is_some() => Some(shape),
                 _ => None,
             })
@@ -965,7 +971,7 @@ impl Maker<'_> {
                     {
                         self.add_letters(piece, text, shown, widen);
                         if let Some(hyphen) = hyphen.take_if(|_| last == Some(at)) {
-                            piece.glyphs.push(Glyph {
+                            Arc::make_mut(&mut piece.glyphs).push(Glyph {
                                 id: hyphen.glyph,
                                 x: piece.width,
                                 y: 0.0,
@@ -1090,7 +1096,7 @@ impl Maker<'_> {
                 size: style.font_size,
                 color: style.color,
                 letters: Vec::new(),
-                glyphs: Vec::new(),
+                glyphs: Arc::default(),
                 strokes: Vec::new(),
                 bullet: None,
             }),
@@ -1120,13 +1126,15 @@ impl Maker<'_> {
         {
             piece.range.start = paragraph.source_of(first.at as usize);
         }
+        // Nothing shares them yet, so nothing is copied.
+        let glyphs = Arc::make_mut(&mut piece.glyphs);
         for letter in letters {
             piece
                 .letters
                 .push((paragraph.source_of(letter.at as usize), piece.width));
             let end = letter.glyphs as usize;
             for shape in paragraph.glyphs.get(glyph..end).unwrap_or(&[]) {
-                piece.glyphs.push(Glyph {
+                glyphs.push(Glyph {
                     x: piece.width + shape.x,
                     ..*shape
                 });
@@ -1282,7 +1290,7 @@ impl Maker<'_> {
             y,
             height,
             baseline: above,
-            pieces,
+            pieces: Arc::new(pieces),
         }
     }
 

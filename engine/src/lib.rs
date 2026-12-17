@@ -223,6 +223,8 @@ pub struct Page {
     styles: style::Styles,
     /// The boxes and the shaped text, which every layout reads.
     flow: flow::FlowTree,
+    /// What the last layout left for the next.
+    kept: layout::Kept,
     fonts: Fonts,
     images: image::Images,
     /// The letters and the scaled pictures drawn so far.
@@ -302,6 +304,7 @@ impl Page {
             base: base.to_owned(),
             styles,
             flow,
+            kept: layout::Kept::default(),
             fonts,
             images,
             shapes: shapes::Shapes::default(),
@@ -319,7 +322,7 @@ impl Page {
     }
 
     /// Sets the page area. Returns false, changing nothing, for a size or scale
-    /// the engine does not draw. A new one lays the whole page out again; the
+    /// the engine does not draw. A new one lays the page out again; the
     /// scroll position stays as far as the page still reaches.
     pub fn set_viewport(&mut self, viewport: Viewport) -> bool {
         if !viewport.usable() {
@@ -416,7 +419,14 @@ impl Page {
             height: viewport.height as f32 / viewport.scale,
             scale: viewport.scale,
         };
-        let tree = layout::layout(&self.document, &self.styles, &self.flow, &self.fonts, area);
+        let tree = layout::layout(
+            &self.document,
+            &self.styles,
+            &self.flow,
+            &self.fonts,
+            area,
+            &mut self.kept,
+        );
         let list = display::build(&tree, &self.images, viewport.scale);
         let canvas = display::over_white(tree.canvas.color);
         self.background = [canvas.r, canvas.g, canvas.b];
