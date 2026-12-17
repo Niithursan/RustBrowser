@@ -18,6 +18,13 @@ pub enum ElementKind {
     MathMl,
 }
 
+/// An attribute of an element given to [`Tree::open`], by its local name.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TreeAttribute {
+    pub name: String,
+    pub value: String,
+}
+
 /// A page tree being built: elements are opened and closed in document order.
 #[derive(Debug)]
 pub struct Tree {
@@ -43,12 +50,11 @@ impl Default for Tree {
 }
 
 impl Tree {
-    /// Opens an element inside the one last opened, with its attributes by
-    /// their local names.
-    pub fn open(&mut self, kind: ElementKind, name: &str, attributes: Vec<(String, String)>) {
+    /// Opens an element inside the one last opened, with its attributes.
+    pub fn open(&mut self, kind: ElementKind, name: &str, attributes: Vec<TreeAttribute>) {
         let attributes = attributes
             .into_iter()
-            .map(|(name, value)| Attribute {
+            .map(|TreeAttribute { name, value }| Attribute {
                 name,
                 value,
                 namespace: None,

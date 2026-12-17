@@ -1680,6 +1680,16 @@ impl WindowState {
             .is_some_and(crate::own_tab::OwnTab::awaits_picture)
     }
 
+    /// The selected own-engine tab whose warning is the notice shown, with that
+    /// warning: it shows only while the window has no notice of its own.
+    fn own_warning(&self) -> Option<(&crate::own_tab::OwnTab, &'static str)> {
+        if !self.notice.is_empty() {
+            return None;
+        }
+        let own = self.tabs.active()?.content.engine.own()?;
+        Some((own, own.warning()?))
+    }
+
     /// Show `text` as information (a completed action, progress), not as a problem.
     fn inform(&mut self, text: String) {
         self.info_notice.clone_from(&text);
@@ -3503,16 +3513,9 @@ impl Session {
             page: &active.content.state,
             active_id: active.id,
             search_engine: self.settings.search_engine,
-            notice: if self.notice.is_empty() {
-                active
-                    .content
-                    .engine
-                    .own()
-                    .and_then(crate::own_tab::OwnTab::warning)
-                    .unwrap_or_default()
-            } else {
-                &self.notice
-            },
+            notice: self
+                .own_warning()
+                .map_or(self.notice.as_str(), |(_, warning)| warning),
             notice_kind: ui::notice_kind(&self.notice, &self.info_notice),
             panel: self.effective_panel(),
             library: &self.library_data,
@@ -3802,10 +3805,7 @@ impl Session {
                 ))?;
             }
             Command::DismissNotice => {
-                // A test page's warning shows only while there is no other notice.
-                if self.notice.is_empty()
-                    && let Some(own) = self.tabs.active().and_then(|t| t.content.engine.own())
-                {
+                if let Some((own, _)) = self.own_warning() {
                     own.dismiss_warning();
                 }
                 self.notice.clear();

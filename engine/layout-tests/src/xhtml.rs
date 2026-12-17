@@ -1,16 +1,10 @@
 //! Reads XHTML and other XML pages into a page tree. The engine reads only
 //! HTML; most of the CSS 2 tests are XHTML files.
 
-use own_engine::{ElementKind, Tree};
+use own_engine::{ElementKind, Tree, TreeAttribute};
 use quick_xml::NsReader;
 use quick_xml::events::{BytesStart, Event};
 use quick_xml::name::{PrefixDeclaration, ResolveResult};
-
-// The references a page with an XHTML doctype may use: the engine's table has
-// them all.
-#[path = "../../src/html/entities.rs"]
-#[allow(dead_code)]
-mod entities;
 
 /// Builds the tree of a page. At the first error in the XML the page ends, with
 /// what came before it.
@@ -74,7 +68,7 @@ pub fn read(text: &str) -> Tree {
 
 /// A tag's attributes by their local names, or `None` if they are malformed.
 /// Those of a language of their own, such as `xml:lang`, are left out.
-fn attributes(tag: &BytesStart<'_>) -> Option<Vec<(String, String)>> {
+fn attributes(tag: &BytesStart<'_>) -> Option<Vec<TreeAttribute>> {
     let mut attributes = Vec::new();
     for attribute in tag.attributes() {
         let attribute = attribute.ok()?;
@@ -86,7 +80,10 @@ fn attributes(tag: &BytesStart<'_>) -> Option<Vec<(String, String)>> {
         }
         let value = std::str::from_utf8(&attribute.value).ok()?;
         let name = std::str::from_utf8(key.as_ref()).ok()?;
-        attributes.push((name.to_owned(), attribute_value(value)?));
+        attributes.push(TreeAttribute {
+            name: name.to_owned(),
+            value: attribute_value(value)?,
+        });
     }
     Some(attributes)
 }
@@ -119,14 +116,9 @@ fn reference(name: &str) -> Option<String> {
     if name == "apos" {
         return Some("'".to_owned());
     }
-    let (name, all) = (format!("{name};"), &entities::NAMED);
-    let at = all
-        .binary_search_by_key(&name.as_str(), |(n, _, _)| n)
-        .ok()?;
-    let (_, first, second) = all[at];
-    let second = Some(second).filter(|&code| code != 0);
-    let codes = [Some(first), second].into_iter().flatten();
-    codes.map(char::from_u32).collect()
+    // The references a page with an XHTML doctype may use: the engine's table
+    // has them all.
+    own_engine::named_reference(name)
 }
 
 #[cfg(test)]

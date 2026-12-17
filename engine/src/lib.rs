@@ -33,9 +33,11 @@ mod tree;
 
 pub use dom::NodeId;
 pub use font::Fonts;
+#[cfg(feature = "layout-tests")]
+pub use html::named_reference;
 pub use style::sheets::PageFile;
 #[cfg(feature = "layout-tests")]
-pub use tree::{ElementKind, Tree};
+pub use tree::{ElementKind, Tree, TreeAttribute};
 
 use std::collections::VecDeque;
 
@@ -224,7 +226,7 @@ pub struct Page {
     /// The boxes and the shaped text, which every layout reads.
     flow: flow::FlowTree,
     /// What the last layout left for the next.
-    kept: layout::Kept,
+    layout_cache: layout::LayoutCache,
     fonts: Fonts,
     images: image::Images,
     /// The letters and the scaled pictures drawn so far.
@@ -304,7 +306,7 @@ impl Page {
             base: base.to_owned(),
             styles,
             flow,
-            kept: layout::Kept::default(),
+            layout_cache: layout::LayoutCache::default(),
             fonts,
             images,
             shapes: shapes::Shapes::default(),
@@ -425,7 +427,7 @@ impl Page {
             &self.flow,
             &self.fonts,
             area,
-            &mut self.kept,
+            &mut self.layout_cache,
         );
         let list = display::build(&tree, &self.images, viewport.scale);
         let canvas = display::over_white(tree.canvas.color);

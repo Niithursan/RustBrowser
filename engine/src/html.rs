@@ -16,6 +16,23 @@ pub fn read(bytes: &[u8]) -> Parsed {
     tree_builder::parse(&decode(bytes))
 }
 
+/// What `&name;` stands for among the standard's named character references,
+/// for the layout test runner's XHTML reader.
+#[cfg(feature = "layout-tests")]
+pub fn named_reference(name: &str) -> Option<String> {
+    let name = format!("{name};");
+    let at = entities::NAMED
+        .binary_search_by_key(&name.as_str(), |&(name, _, _)| name)
+        .ok()?;
+    let (_, first, second) = entities::NAMED.get(at)?;
+    let second = Some(*second).filter(|&code| code != 0);
+    [Some(*first), second]
+        .into_iter()
+        .flatten()
+        .map(char::from_u32)
+        .collect()
+}
+
 #[cfg(test)]
 pub(crate) fn read_with(bytes: &[u8], limits: tree_builder::Limits) -> Parsed {
     tree_builder::parse_with(&decode(bytes), limits)
