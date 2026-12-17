@@ -373,9 +373,9 @@ jobs:
       - run: cargo clippy -p own-engine -p own-engine-layout-tests -p page-bridge -p rust-browser-page --locked --all-targets -- -D warnings
       - run: cargo test -p own-engine -p own-engine-layout-tests -p page-bridge -p rust-browser-page --locked
       # The fuzzing package (engine/fuzz/) is a workspace of its own that only the
-      # nightly workflow runs. Checked here with this Rust, which builds it without
-      # cargo-fuzz; from the repository's folder, so rustup does not take the
-      # fuzzing's nightly Rust.
+      # scheduled fuzzing builds. Checked here as an ordinary package with this
+      # Rust: from the repository's folder, so rustup takes this Rust and not the
+      # one pinned for fuzzing.
       - name: Check the fuzzing package
         run: |
           cargo fmt --manifest-path engine/fuzz/Cargo.toml -- --check

@@ -74,7 +74,18 @@ class FuzzTests(unittest.TestCase):
         self.assertNotIn('nightly', (REPO / 'rust-toolchain.toml').read_text(encoding='utf-8'))
         for workflow in ['ci.yml', 'release.yml']:
             text = (WORKFLOWS / workflow).read_text(encoding='utf-8')
-            self.assertNotRegex(text, r'nightly|engine/fuzz', workflow)
+            self.assertNotRegex(text, r'nightly|cargo[ -]fuzz', workflow)
+        self.assertNotIn('engine/fuzz', (WORKFLOWS / 'release.yml').read_text(encoding='utf-8'))
+
+    def test_ci_checks_the_fuzzing_package_with_the_repositorys_rust(self):
+        # Only through its manifest, from the repository's folder: rustup picks the
+        # toolchain by the folder a command runs in.
+        mentions = re.findall(r'\S*engine/fuzz\S*', CI)
+        self.assertEqual(mentions.count('engine/fuzz/Cargo.toml'), 2)
+        self.assertEqual(set(mentions) - {'(engine/fuzz/)'}, {'engine/fuzz/Cargo.toml'})
+        self.assertIn('cargo fmt --manifest-path engine/fuzz/Cargo.toml -- --check', CI)
+        self.assertIn('cargo clippy --manifest-path engine/fuzz/Cargo.toml --locked '
+                      '--all-targets -- -D warnings', CI)
 
 
 if __name__ == '__main__':
