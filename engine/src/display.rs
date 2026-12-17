@@ -973,25 +973,17 @@ impl Pattern {
             .take(self.count)
     }
 
-    /// The outline of each one that may show inside `shown`.
-    pub fn outlines(&self, shown: Edges) -> impl Iterator<Item = Vec<(f32, f32)>> {
+    /// Gives `draw` the outline of each one that may show inside `shown`.
+    pub fn outlines(&self, shown: Edges, mut draw: impl FnMut(&[(f32, f32)])) {
         let (along, across) = if self.horizontal {
             ((shown.left, shown.right), (shown.top, shown.bottom))
         } else {
             ((shown.top, shown.bottom), (shown.left, shown.right))
         };
         // A pixel more on each side, for what rounding does.
-        let beside = self.across.1 + 1.0 < across.0 || self.across.0 - 1.0 > across.1;
-        let starts = self
-            .starts()
-            .filter(move |at| !beside && at + self.dash + 1.0 >= along.0 && at - 1.0 <= along.1);
-        starts
-            .map(|at| clip(&self.outline(at), &self.shape))
-            .filter(|outline| outline.len() >= 3)
-    }
-
-    /// The outline of the one that starts at `at`, before it is cut.
-    fn outline(&self, at: f32) -> Vec<(f32, f32)> {
+        if self.across.1 + 1.0 < across.0 || self.across.0 - 1.0 > across.1 {
+            return;
+        }
         let place = |(along, across): (f32, f32)| {
             if self.horizontal {
                 (along, across)
@@ -999,23 +991,44 @@ impl Pattern {
                 (across, along)
             }
         };
-        if self.round {
-            let radius = self.dash / 2.0;
-            let centre = (at + radius, self.across.0 + radius);
-            let points = circle(radius).into_iter();
-            return points
-                .map(|(along, across)| place((centre.0 + along, centre.1 + across)))
-                .collect();
+        let radius = self.dash / 2.0;
+        let circle = if self.round {
+            circle(radius)
+        } else {
+            Vec::new()
+        };
+        let mut dot = Vec::with_capacity(circle.len());
+        for at in self.starts() {
+            if at + self.dash + 1.0 < along.0 || at - 1.0 > along.1 {
+                continue;
+            }
+            let end = at + self.dash;
+            let dash = [
+                (at, self.across.0),
+                (end, self.across.0),
+                (end, self.across.1),
+                (at, self.across.1),
+            ]
+            .map(place);
+            let outline = if self.round {
+                let centre = (at + radius, self.across.0 + radius);
+                let around = |&(x, y): &(f32, f32)| place((centre.0 + x, centre.1 + y));
+                dot.clear();
+                dot.extend(circle.iter().map(around));
+                &dot[..]
+            } else {
+                &dash
+            };
+            // Only those at the ends of the side reach out of its band.
+            if inside(outline, &self.shape) {
+                draw(outline);
+                continue;
+            }
+            let outline = clip(outline, &self.shape);
+            if outline.len() >= 3 {
+                draw(&outline);
+            }
         }
-        let end = at + self.dash;
-        [
-            (at, self.across.0),
-            (end, self.across.0),
-            (end, self.across.1),
-            (at, self.across.1),
-        ]
-        .map(place)
-        .to_vec()
     }
 }
 
@@ -1051,25 +1064,43 @@ fn fine_circle(radius: f32) -> Vec<(f32, f32)> {
     points.into_iter().map(sized).collect()
 }
 
-/// The part of the polygon `subject` inside the convex polygon `shape`
-/// (Sutherland and Hodgman).
-fn clip(subject: &[(f32, f32)], shape: &[(f32, f32); 4]) -> Vec<(f32, f32)> {
-    // Which way round the shape goes decides which side of an edge is in.
+/// Which way round `shape` goes, which decides which side of an edge is in.
+fn orientation(shape: &[(f32, f32); 4]) -> f32 {
     let area: f32 = (0..4)
         .map(|i| {
             let (a, b) = (shape[i], shape[(i + 1) % 4]);
             a.0 * b.1 - b.0 * a.1
         })
         .sum();
-    let orientation = if area < 0.0 { -1.0 } else { 1.0 };
+    if area < 0.0 { -1.0 } else { 1.0 }
+}
+
+/// How far in `p` is from the edge from `a` to `b`, less than 0 being out.
+fn depth(orientation: f32, (a, b): ((f32, f32), (f32, f32)), p: (f32, f32)) -> f32 {
+    orientation * ((b.0 - a.0) * (p.1 - a.1) - (b.1 - a.1) * (p.0 - a.0))
+}
+
+/// Whether [`clip`] would leave `subject` as it is.
+fn inside(subject: &[(f32, f32)], shape: &[(f32, f32); 4]) -> bool {
+    let orientation = orientation(shape);
+    (0..4).all(|i| {
+        let edge = (shape[i], shape[(i + 1) % 4]);
+        let within = |&p: &(f32, f32)| depth(orientation, edge, p) >= 0.0;
+        edge.0 == edge.1 || subject.iter().all(within)
+    })
+}
+
+/// The part of the polygon `subject` inside the convex polygon `shape`
+/// (Sutherland and Hodgman).
+fn clip(subject: &[(f32, f32)], shape: &[(f32, f32); 4]) -> Vec<(f32, f32)> {
+    let orientation = orientation(shape);
     let mut out = subject.to_vec();
     for i in 0..4 {
         let (a, b) = (shape[i], shape[(i + 1) % 4]);
         if a == b {
             continue;
         }
-        let side =
-            |p: (f32, f32)| orientation * ((b.0 - a.0) * (p.1 - a.1) - (b.1 - a.1) * (p.0 - a.0));
+        let side = |p: (f32, f32)| depth(orientation, (a, b), p);
         let input = std::mem::take(&mut out);
         for (j, &current) in input.iter().enumerate() {
             let previous = input[(j + input.len() - 1) % input.len()];
@@ -1197,7 +1228,8 @@ mod tests {
         let Step::Pattern(pattern) = first else {
             panic!("{first:?}")
         };
-        let points = pattern.outlines(outer()).next().unwrap();
+        let mut points = Vec::new();
+        pattern.outlines(outer(), |outline| points.extend_from_slice(outline));
         assert!(points.iter().any(|&(x, _)| x == 10.0));
     }
 
