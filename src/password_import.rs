@@ -3,8 +3,8 @@
 //! Firefox (`url,username,password,httpRealm,formActionOrigin,guid,...`).
 //!
 //! The file is hostile text holding passwords in the clear. It is read once
-//! into memory, never copied, and no field of it appears in any error, report
-//! or `Debug` output: problems name row numbers only. Columns are found by
+//! into memory and never written anywhere, and no field of it appears in any
+//! error, report or `Debug` output: problems name row numbers only. Columns are found by
 //! their header names, so column order and the aliases other exporters use do
 //! not matter. Every login follows the form helper's rules (`logins`).
 use crate::logins;
@@ -202,10 +202,14 @@ pub fn plan(
     let text = std::str::from_utf8(bytes).map_err(|_| FileError::NotUtf8)?;
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let mut records = Records::new(text);
-    let columns = records
-        .next()
-        .and_then(|(header, _)| Columns::find(&header))
-        .ok_or(FileError::NotPasswords)?;
+    let header = loop {
+        match records.next() {
+            Some((fields, true)) if blank(&fields) => continue,
+            Some((fields, _)) => break fields,
+            None => return Err(FileError::NotPasswords),
+        }
+    };
+    let columns = Columns::find(&header).ok_or(FileError::NotPasswords)?;
 
     let saved_keys: HashSet<(&str, &str)> = saved.iter().map(|s| (s.origin, s.username)).collect();
     let mut per_origin: HashMap<String, usize> = HashMap::new();
@@ -217,7 +221,7 @@ pub fn plan(
     let mut report = Report::default();
 
     while let Some((fields, complete)) = records.next() {
-        if fields.iter().all(String::is_empty) && fields.len() <= 1 && complete {
+        if complete && blank(&fields) {
             continue;
         }
         report.rows += 1;
@@ -274,7 +278,9 @@ pub fn plan(
             continue;
         }
         let key = (origin, username.to_owned());
-        if seen.contains(&key) {
+        // A row repeating an earlier one is a repeat whatever became of
+        // the earlier one.
+        if !seen.insert(key.clone()) {
             report.repeated += 1;
             continue;
         }
@@ -289,7 +295,6 @@ pub fn plan(
             username: key.1.clone(),
             password: password.clone(),
         });
-        seen.insert(key);
         report.added += 1;
     }
     Ok((added, report))
@@ -305,22 +310,24 @@ struct Columns {
 
 impl Columns {
     /// The columns a header names, if it names an address and a password
-    /// column, each once.
+    /// column. When several names of one column appear, the first in its list
+    /// is used; a name written twice refuses the header.
     fn find(header: &[String]) -> Option<Self> {
         let find = |names: &[&str]| -> Result<Option<usize>, ()> {
-            let mut found = header
-                .iter()
-                .enumerate()
-                .filter(|(_, name)| {
-                    let name = name.trim();
-                    names.iter().any(|n| name.eq_ignore_ascii_case(n))
-                })
-                .map(|(at, _)| at);
-            let first = found.next();
-            match found.next() {
-                Some(_) => Err(()),
-                None => Ok(first),
+            for name in names {
+                let mut found = header
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, written)| written.trim().eq_ignore_ascii_case(name))
+                    .map(|(at, _)| at);
+                if let Some(at) = found.next() {
+                    return match found.next() {
+                        Some(_) => Err(()),
+                        None => Ok(Some(at)),
+                    };
+                }
             }
+            Ok(None)
         };
         Some(Self {
             url: find(&URL_NAMES).ok()??,
@@ -329,6 +336,11 @@ impl Columns {
             realm: find(&REALM_NAMES).ok()?,
         })
     }
+}
+
+/// A line holding nothing but white space.
+fn blank(fields: &[String]) -> bool {
+    matches!(fields, [only] if only.trim().is_empty())
 }
 
 /// The records of RFC 4180 text: fields separated by commas, records by CRLF,
@@ -550,7 +562,6 @@ mod tests {
             "url,username,note\nhttps://a.test,me,x\n",
             "username,password\nme,pw\n",
             "<!DOCTYPE NETSCAPE-Bookmark-file-1>\n<DL><DT><A HREF=\"https://a.test\">a</A></DL>",
-            "url,url,password\nhttps://a.test,https://b.test,pw\n",
             "\"url,username,password\"\nhttps://a.test,me,pw\n",
         ] {
             assert_eq!(
@@ -701,6 +712,47 @@ mod tests {
             ]
         );
         assert_eq!(report.over_limit, 2);
+    }
+
+    #[test]
+    fn a_row_repeating_one_over_the_limit_counts_as_repeated() {
+        let (added, report) = import_into(
+            "url,username,password\n\
+             https://a.test,one,pw\n\
+             https://a.test,two,pw\n\
+             https://a.test,two,pw\n",
+            &[],
+            &[],
+            1,
+        );
+        assert_eq!(added, [login("https://a.test", "one", "pw")]);
+        assert_eq!((report.over_limit, report.repeated), (1, 1));
+    }
+
+    #[test]
+    fn a_header_with_several_aliases_uses_the_most_usual_name() {
+        let (added, _) = import(
+            "origin,url,login,username,password\n\
+             https://other.test,https://a.test,other,me,pw\n",
+        );
+        assert_eq!(added, [login("https://a.test", "me", "pw")]);
+        assert_eq!(
+            plan(
+                b"url,URL,password\nhttps://a.test,https://b.test,pw\n",
+                &[],
+                &[],
+                20
+            ),
+            Err(FileError::NotPasswords)
+        );
+    }
+
+    #[test]
+    fn blank_lines_before_the_header_are_skipped_and_blank_rows_are_not_rows() {
+        let (added, report) =
+            import("\r\n  \nurl,username,password\n   \nhttps://a.test,me,pw\n\t\n");
+        assert_eq!(added, [login("https://a.test", "me", "pw")]);
+        assert_eq!(report.rows, 1);
     }
 
     #[test]
