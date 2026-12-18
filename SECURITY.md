@@ -301,8 +301,10 @@ is unchanged. Decision: `docs/adr/0001-own-login-store-on-windows.md`.
   `Runtime.addBinding` limited to that world by `executionContextName`. A new view's
   first page waits for this (at most 2 s) so it has the helper too.
 - The browser keeps the numbers of the live contexts named for the helper's world
-  (from `Runtime.executionContextCreated`, `...Destroyed` and `...sCleared`). A
-  message counts only from one of them; a fill goes only to one of them, through
+  (from `Runtime.executionContextCreated`, `...Destroyed` and `...sCleared`), with
+  the frame each belongs to, and the view's top frame (from `Page.frameNavigated`).
+  A message counts only from one of them in the top frame, so a frame's helper is
+  refused even if its script did not return; a fill goes only to one of them, through
   `Runtime.callFunctionOn` with the username and password as call arguments, never
   as script text. A context number the engine has since given to the page's own
   world is never used, so a fill cannot reach a page script.
@@ -314,13 +316,15 @@ is unchanged. Decision: `docs/adr/0001-own-login-store-on-windows.md`.
 - Private windows never get the helper, never open the store and refuse fills.
 - Clear browsing data with Saved passwords removes `logins.json` (also when it
   cannot be read) and WebView2's `PASSWORD_AUTOSAVE` data.
-- No site, username or password appears in a notice, error or diagnostics record.
+- No username or password appears in a notice, error, debug output or diagnostics
+  record; notices name only the site's host. A store that cannot be read is
+  reported once and not read again until saved passwords are cleared.
 
 | Threat | Mitigation | Evidence |
 | --- | --- | --- |
 | A page reads or forges the helper's messages | Helper in its own world; binding only in that world; messages only from live helper contexts | `native_pages_cannot_reach_the_login_helper`, `native_form_helper_runs_in_its_own_script_world` |
 | A fill reaches the page's own function of the same name | Fills go only to a live helper context, as call arguments | `native_pages_cannot_reach_the_login_helper`, `only_live_contexts_named_for_the_helper_are_its_worlds` |
-| A frame offers or receives a login | Helper returns at once outside the top document; origin must be the tab's | `native_pages_cannot_reach_the_login_helper` |
+| A frame offers or receives a login | Helper returns at once outside the top document; the browser takes messages and fills only in the top frame's helper world; origin must be the tab's | `native_pages_cannot_reach_the_login_helper`, `only_live_contexts_named_for_the_helper_are_its_worlds` |
 | Passwords in plain text on disk | DPAPI per password | `the_file_on_disk_holds_no_password_in_plain_text`, `native_logins_are_offered_saved_and_filled` |
 | A damaged or foreign file is overwritten | Open refuses it; nothing replaces it | `a_file_that_cannot_be_read_or_decrypted_is_an_error_and_left_in_place` |
 | Private browsing leaves logins | No helper, no store in private windows | `native_private_windows_never_save_passwords_or_forms` |

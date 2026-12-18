@@ -752,6 +752,9 @@ struct Session {
     /// This profile's own logins, read when first needed. Not kept while its
     /// file cannot be read, so the file is never replaced.
     logins: Option<rust_browser::login_store::LoginStore>,
+    /// Why this profile's logins could not be read, once they could not: the
+    /// file is not read again until passwords are cleared.
+    logins_failed: Option<String>,
     /// A submitted login waiting for the user's answer.
     offer: Option<Offer>,
     /// The last offer number handed out.
@@ -825,8 +828,22 @@ impl Session {
         if self.private {
             return Err("Private windows never save passwords.".into());
         }
+        if let Some(error) = &self.logins_failed {
+            return Err(error.clone().into());
+        }
         if self.logins.is_none() {
-            self.logins = Some(rust_browser::login_store::LoginStore::open(&self.profile)?);
+            match rust_browser::login_store::LoginStore::open(&self.profile) {
+                Ok(store) => self.logins = Some(store),
+                Err(error @ rust_browser::login_store::StoreError::Damaged) => {
+                    // Said once, as a problem; later uses fail quietly with
+                    // the same reason instead of reading the file again.
+                    let error = error.to_string();
+                    self.notice.clone_from(&error);
+                    self.logins_failed = Some(error.clone());
+                    return Err(error.into());
+                }
+                Err(error) => return Err(error.into()),
+            }
         }
         self.logins
             .as_mut()
@@ -940,39 +957,51 @@ impl Session {
         let Some(offer) = self.offer.take_if(|o| o.id == id) else {
             return Ok(());
         };
-        match answer {
-            ui::OfferAnswer::NotNow => {}
-            ui::OfferAnswer::Never => {
-                let never = &mut self.settings.password_never_sites;
-                if never.len() >= rust_browser::settings::MAX_PAUSED_SITES {
-                    return Err("Too many sites never save passwords.".into());
-                }
-                if !never.contains(&offer.origin) {
-                    never.push(offer.origin);
-                }
-                self.persist();
-                self.inform(format!(
-                    "Rust Browser will not offer to save passwords for {}.",
-                    offer.host
-                ));
+        let answered = match answer {
+            ui::OfferAnswer::NotNow => Ok(()),
+            ui::OfferAnswer::Never => self.never_offer(&offer),
+            ui::OfferAnswer::Save => self.save_offer(&offer),
+        };
+        if answered.is_err() {
+            // Keep the offer, so the user can choose again.
+            self.offer = Some(offer);
+        }
+        answered
+    }
+
+    /// Never offer to save passwords for the offer's site again.
+    fn never_offer(&mut self, offer: &Offer) -> Result<(), Box<dyn std::error::Error>> {
+        let never = &mut self.settings.password_never_sites;
+        if !never.contains(&offer.origin) {
+            if never.len() >= rust_browser::settings::MAX_PAUSED_SITES {
+                return Err("Too many sites never save passwords.".into());
             }
-            ui::OfferAnswer::Save => {
-                self.login_store()?
-                    .save(&offer.origin, &offer.username, &offer.password)?;
-                for window in &mut self.windows {
-                    for tab in &mut window.tabs.items {
-                        let forms = &mut tab.content.forms;
-                        if rust_browser::logins::origin(&tab.url).as_deref() == Some(&offer.origin)
-                            && !forms.logins.contains(&offer.username)
-                        {
-                            forms.logins.push(offer.username.clone());
-                            forms.logins.sort();
-                        }
-                    }
+            never.push(offer.origin.clone());
+        }
+        self.persist();
+        self.inform(format!(
+            "Rust Browser will not offer to save passwords for {}.",
+            offer.host
+        ));
+        Ok(())
+    }
+
+    /// Save the offered login, and let every open page of its site fill it.
+    fn save_offer(&mut self, offer: &Offer) -> Result<(), Box<dyn std::error::Error>> {
+        self.login_store()?
+            .save(&offer.origin, &offer.username, &offer.password)?;
+        for window in &mut self.windows {
+            for tab in &mut window.tabs.items {
+                let forms = &mut tab.content.forms;
+                if rust_browser::logins::origin(&tab.url).as_deref() == Some(&offer.origin)
+                    && !forms.logins.contains(&offer.username)
+                {
+                    forms.logins.push(offer.username.clone());
+                    forms.logins.sort();
                 }
-                self.inform(format!("Password saved for {}.", offer.host));
             }
         }
+        self.inform(format!("Password saved for {}.", offer.host));
         Ok(())
     }
 
@@ -2439,6 +2468,7 @@ impl Session {
             extension_popups: std::collections::HashMap::new(),
             popup_tickets: 0,
             logins: None,
+            logins_failed: None,
             offer: None,
             offers: 0,
             #[cfg(test)]
@@ -5454,6 +5484,7 @@ impl Session {
             // Rust Browser's own logins; WebView2's leftover saved passwords are
             // cleared with the engine data below.
             self.logins = None;
+            self.logins_failed = None;
             self.offer = None;
             let result = rust_browser::login_store::LoginStore::clear(&self.profile);
             if let Some(clear) = &mut self.clearing {

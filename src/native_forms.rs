@@ -27,7 +27,7 @@
 //! the origin a message names against the view's own.
 use crate::native_shield::parameters;
 use rust_browser::forms::{CHANNEL, MAX_MESSAGE, WORLD};
-use std::{cell::RefCell, collections::BTreeSet, collections::VecDeque, rc::Rc};
+use std::{cell::RefCell, collections::BTreeMap, collections::VecDeque, rc::Rc};
 use webview2_com::{
     CallDevToolsProtocolMethodCompletedHandler, DevToolsProtocolEventReceivedEventHandler,
     Microsoft::Web::WebView2::Win32::ICoreWebView2,
@@ -48,30 +48,58 @@ pub enum Helper {
     Message { context: i64, text: String },
 }
 
-/// The execution contexts of a view that are the helper's world, live now,
-/// and whether its registration has finished.
+/// The execution contexts of a view that are the helper's world in its top
+/// frame, live now, and whether the helper's registration has finished.
 #[derive(Default)]
-pub struct Worlds(RefCell<BTreeSet<i64>>, std::cell::Cell<bool>);
+pub struct Worlds {
+    /// Live contexts named [`WORLD`], with the frame each belongs to.
+    live: RefCell<BTreeMap<i64, String>>,
+    /// The view's top frame, as its last top-level navigation named it.
+    top: RefCell<Option<String>>,
+    settled: std::cell::Cell<bool>,
+}
 
 impl Worlds {
     /// Whether the engine accepted or refused every registration step. Until
     /// then a new document might start without the helper.
     pub fn settled(&self) -> bool {
-        self.1.get()
+        self.settled.get()
     }
 
-    /// Whether `context` is one of the helper's worlds, live now.
+    /// Whether `context` is one of the helper's worlds in the top frame, live
+    /// now. The script stays out of frames too; this does not rely on it.
     pub fn contains(&self, context: i64) -> bool {
-        self.0.borrow().contains(&context)
+        let top = self.top.borrow();
+        self.live
+            .borrow()
+            .get(&context)
+            .is_some_and(|frame| top.as_deref() == Some(frame.as_str()))
     }
 
     /// Follow a context event (`Runtime.executionContextCreated`,
-    /// `...Destroyed` or `...sCleared`).
+    /// `...Destroyed` or `...sCleared`) or a navigation (`Page.frameNavigated`).
     fn follow(&self, event: &str, parameters: &str) {
         #[derive(serde::Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Aux {
+            frame_id: String,
+        }
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = "camelCase")]
         struct Context {
             id: i64,
             name: String,
+            aux_data: Aux,
+        }
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Frame {
+            id: String,
+            parent_id: Option<String>,
+        }
+        #[derive(serde::Deserialize)]
+        struct Navigated {
+            frame: Frame,
         }
         #[derive(serde::Deserialize)]
         #[serde(rename_all = "camelCase")]
@@ -83,13 +111,21 @@ impl Worlds {
         struct Destroyed {
             execution_context_id: i64,
         }
-        let mut worlds = self.0.borrow_mut();
+        if event == "Page.frameNavigated" {
+            if let Ok(navigated) = serde_json::from_str::<Navigated>(parameters)
+                && navigated.frame.parent_id.is_none()
+            {
+                *self.top.borrow_mut() = Some(navigated.frame.id);
+            }
+            return;
+        }
+        let mut worlds = self.live.borrow_mut();
         match event {
             "Runtime.executionContextCreated" => {
                 if let Ok(created) = serde_json::from_str::<Created>(parameters)
                     && created.context.name == WORLD
                 {
-                    worlds.insert(created.context.id);
+                    worlds.insert(created.context.id, created.context.aux_data.frame_id);
                 }
             }
             "Runtime.executionContextDestroyed" => {
@@ -140,6 +176,7 @@ pub fn isolate(
         "Runtime.executionContextCreated",
         "Runtime.executionContextDestroyed",
         "Runtime.executionContextsCleared",
+        "Page.frameNavigated",
     ] {
         let followed = worlds.clone();
         // SAFETY: registration on this live view in its UI apartment; the
@@ -196,7 +233,7 @@ pub fn isolate(
         steps,
         Rc::new(move |heard: Helper| {
             if matches!(heard, Helper::Registered | Helper::Refused(_)) {
-                settled.1.set(true);
+                settled.settled.set(true);
             }
             hear(heard);
         }),
@@ -322,19 +359,37 @@ mod tests {
     #[test]
     fn only_live_contexts_named_for_the_helper_are_its_worlds() {
         let worlds = Worlds::default();
-        let created = |id: i64, name: &str| {
+        let created = |id: i64, name: &str, frame: &str| {
             serde_json::json!({
                 "context": { "id": id, "name": name, "origin": "https://a.test",
-                    "uniqueId": "x", "auxData": { "isDefault": name.is_empty() } }
+                    "uniqueId": "x", "auxData": { "isDefault": name.is_empty(), "frameId": frame } }
             })
             .to_string()
         };
-        worlds.follow("Runtime.executionContextCreated", &created(1, ""));
-        worlds.follow("Runtime.executionContextCreated", &created(2, WORLD));
-        worlds.follow("Runtime.executionContextCreated", &created(3, "other"));
-        worlds.follow("Runtime.executionContextCreated", &created(4, WORLD));
+        let navigated = |frame: &str, parent: Option<&str>| {
+            serde_json::json!({ "frame": { "id": frame, "parentId": parent, "loaderId": "l",
+                "url": "https://a.test/", "securityOrigin": "https://a.test",
+                "mimeType": "text/html" } })
+            .to_string()
+        };
+        worlds.follow("Page.frameNavigated", &navigated("top", None));
+        worlds.follow("Page.frameNavigated", &navigated("child", Some("top")));
+        worlds.follow("Runtime.executionContextCreated", &created(1, "", "top"));
+        worlds.follow("Runtime.executionContextCreated", &created(2, WORLD, "top"));
+        worlds.follow(
+            "Runtime.executionContextCreated",
+            &created(3, "other", "top"),
+        );
+        worlds.follow("Runtime.executionContextCreated", &created(4, WORLD, "top"));
         assert!(!worlds.contains(1) && worlds.contains(2));
         assert!(!worlds.contains(3) && worlds.contains(4));
+        // The helper's world in a frame is never one of its worlds, even if
+        // the script ran there.
+        worlds.follow(
+            "Runtime.executionContextCreated",
+            &created(5, WORLD, "child"),
+        );
+        assert!(!worlds.contains(5));
         worlds.follow(
             "Runtime.executionContextDestroyed",
             r#"{"executionContextId":2,"executionContextUniqueId":"x"}"#,
@@ -344,7 +399,11 @@ mod tests {
         assert!(!worlds.contains(4));
         // The page's own world, made later with a number the helper once had,
         // is not the helper's.
-        worlds.follow("Runtime.executionContextCreated", &created(4, ""));
+        worlds.follow("Runtime.executionContextCreated", &created(4, "", "top"));
         assert!(!worlds.contains(4));
+        // Before any top-level navigation is known, nothing counts.
+        let fresh = Worlds::default();
+        fresh.follow("Runtime.executionContextCreated", &created(6, WORLD, "top"));
+        assert!(!fresh.contains(6));
     }
 }

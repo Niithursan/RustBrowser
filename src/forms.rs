@@ -43,8 +43,9 @@ pub const CONTACT_FIELDS: [&str; 15] = [
     "country-name",
 ];
 
-/// What the helper reports.
-#[derive(Debug, Deserialize, PartialEq, Eq)]
+/// What the helper reports. Its `Debug` output leaves out passwords and
+/// contact values.
+#[derive(Deserialize, PartialEq, Eq)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Message {
     /// The page has a login form, or a contact form.
@@ -64,6 +65,32 @@ pub enum Message {
         origin: String,
         values: BTreeMap<String, String>,
     },
+}
+
+impl std::fmt::Debug for Message {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Fields {
+                origin,
+                login,
+                contact,
+            } => f
+                .debug_struct("Fields")
+                .field("origin", origin)
+                .field("login", login)
+                .field("contact", contact)
+                .finish(),
+            Self::Login { origin, .. } => f
+                .debug_struct("Login")
+                .field("origin", origin)
+                .finish_non_exhaustive(),
+            Self::Contact { origin, values } => f
+                .debug_struct("Contact")
+                .field("origin", origin)
+                .field("fields", &values.keys().collect::<Vec<_>>())
+                .finish_non_exhaustive(),
+        }
+    }
 }
 
 impl Message {
@@ -117,6 +144,19 @@ pub fn merge_contact(saved: Option<&str>, values: BTreeMap<String, String>) -> S
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn debug_output_leaves_out_passwords_and_contact_values() {
+        let login = read(
+            r#"{"kind":"login","origin":"https://a.test","username":"me","password":"hunter2-secret"}"#,
+        );
+        let contact =
+            read(r#"{"kind":"contact","origin":"https://a.test","values":{"email":"me@a.test"}}"#);
+        let shown = format!("{login:?} {contact:?}");
+        assert!(shown.contains("https://a.test") && shown.contains("email"));
+        assert!(!shown.contains("hunter2-secret") && !shown.contains("me@a.test"));
+        assert!(!shown.contains("\"me\""));
+    }
 
     #[test]
     fn only_bounded_well_formed_messages_are_read() {

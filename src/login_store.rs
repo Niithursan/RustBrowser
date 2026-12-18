@@ -177,17 +177,15 @@ impl LoginStore {
     pub fn save_all(&mut self, logins: &[Login]) -> Result<usize, StoreError> {
         let mut all = self.contents.logins.clone();
         let mut per_site: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
+        let mut known: std::collections::HashSet<(&str, &str)> = std::collections::HashSet::new();
         for entry in &self.contents.logins {
             *per_site.entry(&entry.origin).or_default() += 1;
+            known.insert((&entry.origin, &entry.username));
         }
         let mut added = 0;
         for login in logins {
             let count = per_site.entry(&login.origin).or_default();
-            if *count >= MAX_PER_SITE
-                || all
-                    .iter()
-                    .any(|e| e.origin == login.origin && e.username == login.username)
-            {
+            if *count >= MAX_PER_SITE || !known.insert((&login.origin, &login.username)) {
                 continue;
             }
             all.push(Entry {
@@ -320,7 +318,11 @@ fn crypt(data: &[u8], seal: bool) -> Result<Vec<u8>, StoreError> {
             )
         }
         .map_err(|_| StoreError::Protection)?;
-        let bytes = std::slice::from_raw_parts(output.pbData, output.cbData as usize).to_vec();
+        let bytes = if output.pbData.is_null() || output.cbData == 0 {
+            Vec::new()
+        } else {
+            std::slice::from_raw_parts(output.pbData, output.cbData as usize).to_vec()
+        };
         let _ = LocalFree(Some(HLOCAL(output.pbData.cast())));
         Ok(bytes)
     }
