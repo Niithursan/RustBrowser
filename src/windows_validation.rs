@@ -108,6 +108,13 @@ struct Probe {
     steps: fn(&mut Probe, &ActiveEventLoop) -> Result<(), String>,
     /// Start a private window instead of a normal one.
     private: bool,
+    /// When the first window's toolbar announced itself (`Command::Ready`).
+    /// Steps wait for it: `evaluate_script` runs in whatever document the view
+    /// holds, so a script sent before the toolbar page committed ran in the
+    /// initial blank document and was lost (PR #168 run 50330524244).
+    toolbar_ready: Option<Duration>,
+    /// Whether the steps have run once (the session and toolbar were ready).
+    steps_started: bool,
 }
 
 /// Empties `result` for a new script and returns the callback that fills it,
@@ -196,6 +203,18 @@ impl ApplicationHandler<Event> for Probe {
         self.app.window_event(el, id, event)
     }
     fn user_event(&mut self, el: &ActiveEventLoop, event: Event) {
+        // A fresh fixture profile has no side views, which load the same page,
+        // so the first window's first `Ready` is its toolbar's.
+        if self.toolbar_ready.is_none()
+            && let Event::WindowCommand(id, Command::Ready) = &event
+            && self
+                .app
+                .session
+                .as_ref()
+                .is_some_and(|s| s.windows.first().is_some_and(|w| w.window.id() == *id))
+        {
+            self.toolbar_ready = Some(self.started.elapsed());
+        }
         self.app.user_event(el, event)
     }
     fn about_to_wait(&mut self, el: &ActiveEventLoop) {
@@ -206,17 +225,32 @@ impl ApplicationHandler<Event> for Probe {
             return;
         }
         if self.started.elapsed() > self.limit {
-            self.failure = Some(format!("Windows fixture timed out at phase {}", self.phase));
+            self.failure = Some(format!(
+                "Windows fixture timed out at phase {} (toolbar ready {:?} after launch)",
+                self.phase, self.toolbar_ready
+            ));
             el.exit();
             el.set_control_flow(ControlFlow::Poll);
             return;
         }
-        let ready =
-            self.app.session.as_ref().is_some_and(|s| s.ready) || self.app.closing.is_some();
+        let ready = (self.app.session.as_ref().is_some_and(|s| s.ready)
+            && self.toolbar_ready.is_some())
+            || self.app.closing.is_some();
+        if ready && self.phase == 0 && !self.steps_started {
+            // Fixed waits in the first phase count from here, not from launch.
+            self.steps_started = true;
+            self.at = Instant::now();
+        }
         if ready {
             let steps = self.steps;
             if let Err(error) = steps(self, el) {
-                self.failure = Some(error);
+                // When start-up was slow on a CI runner, the times say so.
+                self.failure = Some(format!(
+                    "{error} (phase {}; toolbar ready {:?} and failed {:?} after launch)",
+                    self.phase,
+                    self.toolbar_ready,
+                    self.started.elapsed()
+                ));
                 el.exit();
                 el.set_control_flow(ControlFlow::Poll);
                 return;
@@ -291,6 +325,8 @@ fn drive_with(
         reply: None,
         steps,
         private,
+        toolbar_ready: None,
+        steps_started: false,
     };
     let result = event_loop.run_app(&mut probe);
     let failure = probe.failure.clone();
@@ -2417,6 +2453,30 @@ fn native_address_enter_navigates_without_a_go_button() {
 /// The address field, its selection and the suggestion list, as JSON.
 const SUGGEST_REPORT: &str = "(()=>{const a=document.getElementById('address'),p=document.getElementById('suggest-panel'),rows=[...p.querySelectorAll('[role=option]')];return JSON.stringify({value:a.value,start:a.selectionStart,end:a.selectionEnd,open:!p.hidden,expanded:a.getAttribute('aria-expanded'),rows:rows.map(r=>r.dataset.target),titles:rows.map(r=>r.textContent),focused:document.activeElement===a})})()";
 
+/// Whether the last `SUGGEST_REPORT` found the address field holding the
+/// keyboard; asks again until it does. Typing through DevTools goes to whatever
+/// element has focus, so text sent before `focusAddress()` ran was lost.
+fn address_focused(p: &mut Probe, when: &str) -> Result<bool, String> {
+    let Some(r) = answer(p)? else {
+        if p.at.elapsed() > Duration::from_secs(10) {
+            return Err(format!(
+                "The toolbar never reported the address field {when}"
+            ));
+        }
+        return Ok(false);
+    };
+    if r["focused"] == true {
+        return Ok(true);
+    }
+    if p.at.elapsed() > Duration::from_secs(10) {
+        return Err(format!(
+            "The address field never took the keyboard {when}: {r}"
+        ));
+    }
+    eval_toolbar(p, SUGGEST_REPORT)?;
+    Ok(false)
+}
+
 /// One key through Chromium's own keyboard input, as the user presses it.
 fn press_toolbar_key(s: &Session, key: &str, code: i32, text: &str) -> Result<(), String> {
     for kind in ["rawKeyDown", "char", "keyUp"] {
@@ -2469,9 +2529,14 @@ fn suggest_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
             }
             // As Ctrl+L: the toolbar takes the keyboard and selects the address.
             p.command(el, 0, Command::FocusAddress)?;
+            // Runs after `focusAddress()`, which was queued first.
+            eval_toolbar(p, SUGGEST_REPORT)?;
             p.next();
         }
-        1 if p.at.elapsed() > Duration::from_millis(500) => {
+        1 => {
+            if !address_focused(p, "before typing 127")? {
+                return Ok(());
+            }
             let s = p.app.session.as_mut().ok_or("No session")?;
             for text in ["1", "2", "7"] {
                 toolbar_cdp(s, "Input.insertText", serde_json::json!({ "text": text }))?;
@@ -2525,6 +2590,7 @@ fn suggest_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
                 p.log
                     .push("suggestions: arrow keys and Enter open a listed page".into());
                 p.command(el, 0, Command::FocusAddress)?;
+                eval_toolbar(p, SUGGEST_REPORT)?;
                 p.next();
             } else if p.at.elapsed() > Duration::from_secs(10) {
                 return Err(format!(
@@ -2533,7 +2599,10 @@ fn suggest_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
                 ));
             }
         }
-        5 if p.at.elapsed() > Duration::from_millis(500) => {
+        5 => {
+            if !address_focused(p, "before typing a draft")? {
+                return Ok(());
+            }
             let s = p.app.session.as_mut().ok_or("No session")?;
             toolbar_cdp(
                 s,
@@ -3575,15 +3644,20 @@ fn library_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
         }
         9 if p.at.elapsed() > Duration::from_millis(800) => {
             let s = p.app.session.as_mut().ok_or("No session")?;
-            check_no_overlap(s, "library beside new tab")?;
             let views = shown_views(s);
+            // The library column is a view of its own, built on the first
+            // press: wait for it to show rather than for a fixed time.
             let (Some(toolbar), Some(library)) =
                 (named(&views, "toolbar"), named(&views, "library"))
             else {
-                return Err(format!(
-                    "New tab and library should both show side by side: {views:?}"
-                ));
+                if p.at.elapsed() > Duration::from_secs(10) {
+                    return Err(format!(
+                        "New tab and library should both show side by side: {views:?}"
+                    ));
+                }
+                return Ok(());
             };
+            check_no_overlap(s, "library beside new tab")?;
             if named(&views, "page").is_some()
                 || (toolbar.right - library.left).abs() > 2
                 || s.windows[0].library_panel != Some(Panel::Bookmarks)
@@ -7454,7 +7528,30 @@ fn own_engine_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
             el.exit();
         }
         4 | 5 if p.at.elapsed() > Duration::from_secs(30) => {
-            return Err(format!("Phase {} did not finish", p.phase));
+            let phase = p.phase;
+            let s = p.s()?;
+            let tabs: Vec<_> = s.windows[0]
+                .tabs
+                .items
+                .iter()
+                .map(|t| {
+                    (
+                        t.url.clone(),
+                        if t.content.engine.own().is_some() {
+                            "own"
+                        } else {
+                            "system"
+                        },
+                        t.content.state.loading,
+                        t.content.state.message.clone(),
+                    )
+                })
+                .collect();
+            return Err(format!(
+                "Phase {} did not finish: tabs {tabs:?}, handover {}",
+                phase,
+                s.windows[0].outgoing.is_some()
+            ));
         }
         _ => {}
     }
