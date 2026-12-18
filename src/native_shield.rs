@@ -97,9 +97,13 @@ pub fn blocked_redirect(json: &str) -> bool {
     to.starts_with(EXTENSION) && from.is_some_and(|from| !from.starts_with(EXTENSION))
 }
 
+/// A DevTools event's parameters as JSON, or nothing.
+///
 /// # Safety
 /// `args` must be the live event arguments of the callback being handled.
-unsafe fn parameters(args: &ICoreWebView2DevToolsProtocolEventReceivedEventArgs) -> String {
+pub(crate) unsafe fn parameters(
+    args: &ICoreWebView2DevToolsProtocolEventReceivedEventArgs,
+) -> String {
     let mut json = PWSTR::null();
     // SAFETY: a property read on live arguments; take_pwstr frees the string.
     if unsafe { args.ParameterObjectAsJson(&mut json) }.is_err() {
