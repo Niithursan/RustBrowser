@@ -115,6 +115,8 @@ pub enum Event {
     DownloadRecovery(String),
     /// An own-engine tab's page process sent something.
     OwnPage(TabId),
+    /// The login helper in a tab's page reported something.
+    Forms(TabId, crate::native_forms::Helper),
 }
 
 /// Whether a tab showing `tab_url` has gone back to the hidden blank document a
@@ -273,7 +275,7 @@ fn build_toolbar(
         .build_as_child(window)?;
     // The toolbar never saves passwords or fills in forms (WebView2 would offer
     // autofill in the address field by default).
-    native_security::apply_forms(&toolbar, native_security::Forms::default())?;
+    native_security::apply_forms(&toolbar, false)?;
     if private {
         native_security::verify_private(&toolbar)?;
     }
@@ -536,7 +538,44 @@ struct Page {
     opener: Option<TabId>,
     /// Home was chosen and the view has not reached its blank document yet.
     leaving_for_home: bool,
+    /// What the login helper found on the page.
+    forms: Forms,
 }
+
+/// What the login helper found on a tab's page.
+#[derive(Default)]
+struct Forms {
+    /// The page has a login form.
+    login: bool,
+    /// The helper's script world in the page, to fill into.
+    context: Option<i64>,
+    /// Usernames saved for the page's origin.
+    logins: Vec<String>,
+}
+
+/// A submitted login the browser offers to save. Its password is kept in
+/// memory only until the user answers, the tab closes or five minutes pass.
+struct Offer {
+    id: u64,
+    tab: TabId,
+    origin: String,
+    host: String,
+    username: String,
+    password: String,
+    /// A different password is saved for this username.
+    update: bool,
+    at: Instant,
+}
+
+/// The longest a new view's first page waits for the login helper.
+const HELPER_WAIT: Duration = Duration::from_secs(2);
+
+/// How long an unanswered offer to save a login is kept.
+const OFFER_LIFETIME: Duration = Duration::from_secs(300);
+
+/// Shown once to a profile that had "Offer to save passwords" on before
+/// Rust Browser kept its own logins (ADR 0001).
+pub const OWN_LOGINS_NOTICE: &str = "Passwords are now saved by Rust Browser itself. Passwords WebView2 saved before cannot be moved: if they are synced to Microsoft Edge, export them there, or save them again when you next sign in.";
 struct Clearing {
     failed: bool,
     ticket: u64,
@@ -710,6 +749,16 @@ struct Session {
     extension_popups: std::collections::HashMap<String, Option<String>>,
     /// The last extension popup ticket handed out (in every window).
     popup_tickets: u64,
+    /// This profile's own logins, read when first needed. Not kept while its
+    /// file cannot be read, so the file is never replaced.
+    logins: Option<rust_browser::login_store::LoginStore>,
+    /// Why this profile's logins could not be read, once they could not: the
+    /// file is not read again until passwords are cleared.
+    logins_failed: Option<String>,
+    /// A submitted login waiting for the user's answer.
+    offer: Option<Offer>,
+    /// The last offer number handed out.
+    offers: u64,
     /// The last `native_extensions::installed` answer (tests only).
     #[cfg(test)]
     extension_probe: Option<Result<Vec<native_extensions::Info>, String>>,
@@ -758,6 +807,254 @@ impl Session {
             None => false,
         }
     }
+    /// Tell a profile that had "Offer to save passwords" on before Rust Browser
+    /// kept its own logins that its old passwords stay behind. Once per
+    /// profile: the flag is set for every profile at its first start.
+    fn explain_own_logins_once(&mut self) {
+        if self.private || self.settings.own_logins_explained {
+            return;
+        }
+        self.settings.own_logins_explained = true;
+        if self.settings.save_passwords {
+            self.inform(OWN_LOGINS_NOTICE.into());
+        }
+        self.persist();
+    }
+
+    /// This profile's own logins, read from its folder the first time.
+    fn login_store(
+        &mut self,
+    ) -> Result<&mut rust_browser::login_store::LoginStore, Box<dyn std::error::Error>> {
+        if self.private {
+            return Err("Private windows never save passwords.".into());
+        }
+        if let Some(error) = &self.logins_failed {
+            return Err(error.clone().into());
+        }
+        if self.logins.is_none() {
+            match rust_browser::login_store::LoginStore::open(&self.profile) {
+                Ok(store) => self.logins = Some(store),
+                Err(error @ rust_browser::login_store::StoreError::Damaged) => {
+                    // Said once, as a problem; later uses fail quietly with
+                    // the same reason instead of reading the file again.
+                    let error = error.to_string();
+                    self.notice.clone_from(&error);
+                    self.logins_failed = Some(error.clone());
+                    return Err(error.into());
+                }
+                Err(error) => return Err(error.into()),
+            }
+        }
+        self.logins
+            .as_mut()
+            .ok_or_else(|| "Saved passwords could not be read.".into())
+    }
+
+    /// What the login helper in tab `id` reported. A message counts only while
+    /// the tab's view still shows the origin it names.
+    fn forms_heard(&mut self, id: TabId, heard: crate::native_forms::Helper) {
+        use crate::native_forms::Helper;
+        use rust_browser::forms::Message;
+        let (context, text) = match heard {
+            Helper::Message { context, text } => (context, text),
+            Helper::Registered | Helper::Refused(_) => {
+                // The view's first page waited for this; a refused helper
+                // leaves the page without saving logins.
+                if let Some(engine) = self
+                    .tabs
+                    .items
+                    .iter()
+                    .find(|t| t.id == id)
+                    .and_then(|t| t.content.engine.system())
+                    && engine.release().is_err()
+                {
+                    self.notice = "The page could not load.".into();
+                }
+                return;
+            }
+        };
+        if self.private {
+            return;
+        }
+        let Some(message) = rust_browser::forms::read(&text) else {
+            return;
+        };
+        let save = self.settings.save_passwords;
+        let Some(tab) = self.tabs.get_mut(id) else {
+            return;
+        };
+        let shown =
+            page_url(&tab.content.engine).and_then(|url| rust_browser::logins::origin(&url));
+        if shown.as_deref() != Some(message.origin()) {
+            return;
+        }
+        match message {
+            Message::Fields { origin, login, .. } => {
+                tab.content.forms.login = login;
+                tab.content.forms.context = Some(context);
+                if login && save {
+                    let logins = self
+                        .login_store()
+                        .map(|store| store.usernames(&origin))
+                        .unwrap_or_default();
+                    if let Some(tab) = self.tabs.get_mut(id) {
+                        tab.content.forms.logins = logins;
+                    }
+                }
+            }
+            Message::Login {
+                origin,
+                username,
+                password,
+            } => {
+                if !save || self.settings.password_never_sites.contains(&origin) {
+                    return;
+                }
+                // A login already saved as it is is not offered again; one
+                // whose password cannot be read is offered, and saving says why.
+                let saved = self
+                    .login_store()
+                    .ok()
+                    .map(|store| store.password(&origin, &username));
+                let update = match saved {
+                    Some(Ok(Some(known))) if known == password => {
+                        if self.offer.as_ref().is_some_and(|o| o.tab == id) {
+                            self.offer = None;
+                        }
+                        return;
+                    }
+                    Some(Ok(Some(_))) => true,
+                    _ => false,
+                };
+                let host = url::Url::parse(&origin)
+                    .ok()
+                    .and_then(|u| u.host_str().map(str::to_string))
+                    .unwrap_or_else(|| origin.clone());
+                self.offers += 1;
+                self.offer = Some(Offer {
+                    id: self.offers,
+                    tab: id,
+                    origin,
+                    host,
+                    username,
+                    password,
+                    update,
+                    at: Instant::now(),
+                });
+            }
+            // Contact details stay with WebView2's own autofill on Windows.
+            Message::Contact { .. } => return,
+        }
+        self.render();
+    }
+
+    /// The user answered the offer to save a login.
+    fn answer_offer(
+        &mut self,
+        id: u64,
+        answer: ui::OfferAnswer,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let Some(offer) = self.offer.take_if(|o| o.id == id) else {
+            return Ok(());
+        };
+        let answered = match answer {
+            ui::OfferAnswer::NotNow => Ok(()),
+            ui::OfferAnswer::Never => self.never_offer(&offer),
+            ui::OfferAnswer::Save => self.save_offer(&offer),
+        };
+        if answered.is_err() {
+            // Keep the offer, so the user can choose again.
+            self.offer = Some(offer);
+        }
+        answered
+    }
+
+    /// Never offer to save passwords for the offer's site again.
+    fn never_offer(&mut self, offer: &Offer) -> Result<(), Box<dyn std::error::Error>> {
+        let never = &mut self.settings.password_never_sites;
+        if !never.contains(&offer.origin) {
+            if never.len() >= rust_browser::settings::MAX_PAUSED_SITES {
+                return Err("Too many sites never save passwords.".into());
+            }
+            never.push(offer.origin.clone());
+        }
+        self.persist();
+        self.inform(format!(
+            "Rust Browser will not offer to save passwords for {}.",
+            offer.host
+        ));
+        Ok(())
+    }
+
+    /// Save the offered login, and let every open page of its site fill it.
+    fn save_offer(&mut self, offer: &Offer) -> Result<(), Box<dyn std::error::Error>> {
+        self.login_store()?
+            .save(&offer.origin, &offer.username, &offer.password)?;
+        for window in &mut self.windows {
+            for tab in &mut window.tabs.items {
+                let forms = &mut tab.content.forms;
+                if rust_browser::logins::origin(&tab.url).as_deref() == Some(&offer.origin)
+                    && !forms.logins.contains(&offer.username)
+                {
+                    forms.logins.push(offer.username.clone());
+                    forms.logins.sort();
+                }
+            }
+        }
+        self.inform(format!("Password saved for {}.", offer.host));
+        Ok(())
+    }
+
+    /// Fill the selected tab's login form with the saved login of `username`,
+    /// the user's choice in the toolbar.
+    fn fill_login(&mut self, username: &str) -> Result<(), Box<dyn std::error::Error>> {
+        let tab = self.tabs.active().ok_or("No tab is open.")?;
+        let origin = page_url(&tab.content.engine)
+            .and_then(|url| rust_browser::logins::origin(&url))
+            .ok_or("This page cannot be filled.")?;
+        let forms = &tab.content.forms;
+        if !self.settings.save_passwords || !forms.logins.iter().any(|u| u == username) {
+            return Err("No password is saved for that username here.".into());
+        }
+        let password = self
+            .login_store()?
+            .password(&origin, username)?
+            .ok_or("That password is no longer saved.")?;
+        let tab = self.tabs.active().ok_or("No tab is open.")?;
+        let engine = tab.content.engine.system();
+        let (Some(engine), Some(context)) = (engine, tab.content.forms.context) else {
+            return Err("This page cannot be filled.".into());
+        };
+        let worlds = engine.forms.as_ref().ok_or("This page cannot be filled.")?;
+        crate::native_forms::fill_login(&engine.view, worlds, context, username, &password)?;
+        Ok(())
+    }
+
+    /// The password panel's view of the selected tab, when it has something
+    /// to show.
+    fn password_state<'a>(
+        &'a self,
+        active: &'a rust_browser::tabs::Tab<Page>,
+        host: &'a Option<String>,
+    ) -> Option<ui::PasswordState<'a>> {
+        if self.private || !self.settings.save_passwords {
+            return None;
+        }
+        let offer = self.offer.as_ref().filter(|o| o.tab == active.id);
+        let host = offer.map(|o| o.host.as_str()).or(host.as_deref())?;
+        let forms = &active.content.forms;
+        Some(ui::PasswordState {
+            host,
+            offer: offer.map(|o| ui::PasswordOffer {
+                id: o.id,
+                username: &o.username,
+                update: o.update,
+            }),
+            logins: if forms.login { &forms.logins } else { &[] },
+            contact: false,
+        })
+    }
+
     /// Remove the toolbar profile's leftover form data once (before 0.19 WebView2
     /// had autofill on in the address field). Only the toolbar profile, only
     /// general autofill; a failure is retried at the next start.
@@ -1364,23 +1661,17 @@ impl Session {
         }
     }
 
-    /// Password saving and autofill for new content views. Private windows never
-    /// have either.
-    fn forms(&self) -> native_security::Forms {
-        if self.private {
-            return native_security::Forms::default();
-        }
-        native_security::Forms {
-            passwords: self.settings.save_passwords,
-            autofill: self.settings.autofill,
-        }
+    /// WebView2's form autofill (contact details) for new content views.
+    /// Private windows never have it; logins are Rust Browser's own.
+    fn autofill(&self) -> bool {
+        !self.private && self.settings.autofill
     }
 
     /// Apply the switches to every open content view of every window, so a
     /// change takes effect without a restart. Views created later get them from
     /// `forms()`.
     fn apply_forms_everywhere(&self) -> Result<(), Box<dyn std::error::Error>> {
-        let forms = self.forms();
+        let autofill = self.autofill();
         let mut failed = false;
         for window in &self.windows {
             for engine in window
@@ -1389,7 +1680,7 @@ impl Session {
                 .iter()
                 .filter_map(|t| t.content.engine.system())
             {
-                failed |= native_security::apply_forms(&engine.view, forms).is_err();
+                failed |= native_security::apply_forms(&engine.view, autofill).is_err();
             }
         }
         if failed {
@@ -1635,6 +1926,7 @@ impl Session {
             | Event::ZoomChanged(tab)
             | Event::FindResult(tab, _)
             | Event::OwnPage(tab)
+            | Event::Forms(tab, _)
             | Event::Blocked(tab)
             | Event::DownloadRequested(_, tab)
             | Event::SuspensionResult { id: tab, .. } => {
@@ -1842,6 +2134,7 @@ impl Session {
         if !private {
             session.start_handoff();
             session.clear_toolbar_autofill_once();
+            session.explain_own_logins_once();
             session.refresh_extensions();
         }
         session.start_built_in_blocker();
@@ -2174,6 +2467,10 @@ impl Session {
             built_in_error: None,
             extension_popups: std::collections::HashMap::new(),
             popup_tickets: 0,
+            logins: None,
+            logins_failed: None,
+            offer: None,
+            offers: 0,
             #[cfg(test)]
             extension_probe: None,
             #[cfg(test)]
@@ -2323,6 +2620,7 @@ impl Session {
             lifecycle: Lifecycle::default(),
             opener: None,
             leaving_for_home: false,
+            forms: Forms::default(),
         };
         self.tabs.push(url, page)?;
         Ok(())
@@ -2469,6 +2767,7 @@ impl Session {
             lifecycle: Lifecycle::default(),
             opener: None,
             leaving_for_home: false,
+            forms: Forms::default(),
         })
     }
 
@@ -2479,7 +2778,7 @@ impl Session {
             webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Environment,
         >,
     ) -> Result<Engine, Box<dyn std::error::Error>> {
-        let forms = self.forms();
+        let autofill = self.autofill();
         let engine = Engine::new(
             &self.windows[self.current].window,
             &mut self.content_context,
@@ -2490,7 +2789,7 @@ impl Session {
             engine::Options {
                 private: self.private,
                 environment,
-                forms,
+                autofill,
             },
         )?;
         engine::accelerators(&engine.view, self.proxy.clone())?;
@@ -2991,6 +3290,7 @@ impl Session {
                         lifecycle: Lifecycle::default(),
                         opener: None,
                         leaving_for_home: false,
+                        forms: Forms::default(),
                     };
                 }
                 Err(_) => failed = true,
@@ -3025,7 +3325,10 @@ impl Session {
         let engine = page.engine.system().ok_or(NO_SYSTEM_TAB)?;
         request.attach(&engine.view)?;
         crate::native_activity::watch_resources(&engine.view, engine.activity.clone())?;
-        self.tabs.push(request.url.clone(), page)?;
+        let url = request.url.clone();
+        // Its first page waits for the login helper, like any new view's.
+        engine.open_window(request);
+        self.tabs.push(url, page)?;
         self.panel = None;
         self.activate()?;
         self.persist();
@@ -3491,6 +3794,9 @@ impl Session {
             }
         };
         let layout = self.current_layout();
+        let password_host = rust_browser::logins::origin(&active.url)
+            .and_then(|_| url::Url::parse(&active.url).ok())
+            .and_then(|url| url.host_str().map(str::to_string));
         let state = ToolbarState {
             zoom_percent: active
                 .content
@@ -3553,8 +3859,7 @@ impl Session {
             count_blocked: self.settings.count_blocked,
             // An extension's own panel keeps its site exceptions on Windows.
             shield_site: None,
-            // WebView2 offers to save and fill passwords itself.
-            passwords: None,
+            passwords: self.password_state(active, &password_host),
             blocked: if self.counts_blocked() {
                 active
                     .content
@@ -3649,6 +3954,9 @@ impl Session {
     }
 
     fn close_tab(&mut self, id: TabId) -> Result<(), Box<dyn std::error::Error>> {
+        if self.offer.as_ref().is_some_and(|o| o.tab == id) {
+            self.offer = None;
+        }
         let return_to = self
             .tabs
             .active()
@@ -3970,17 +4278,10 @@ impl Session {
                     })
                     .map_err(|_| "Could not read the new tab picture.")?;
             }
-            Command::AnswerPasswordOffer { id, answer } => {
-                // Never sent here: the toolbar shows no offer on Windows.
-                let _ = (id, answer);
-                return Err("WebView2 offers to save passwords itself.".into());
-            }
-            Command::FillLogin(username) => {
-                // Never sent here, like the offer above.
-                let _ = username;
-                return Err("WebView2 fills saved passwords itself.".into());
-            }
-            Command::FillContact => return Err("WebView2 fills forms itself.".into()),
+            Command::AnswerPasswordOffer { id, answer } => return self.answer_offer(id, answer),
+            Command::FillLogin(username) => return self.fill_login(&username),
+            // Contact details stay with WebView2's own autofill on Windows.
+            Command::FillContact => return Err("WebView2 fills contact details itself.".into()),
             Command::SetSiteBlocking(on) => {
                 return Err(format!(
                     "Use the extension's own panel to turn blocking {} for a site.",
@@ -4252,7 +4553,11 @@ impl Session {
                     return Err("Private windows never save passwords.".into());
                 }
                 self.settings.save_passwords = value;
-                self.apply_forms_everywhere()?;
+                // Switched on now, so passwords are Rust Browser's own already.
+                self.settings.own_logins_explained = true;
+                if !value {
+                    self.offer = None;
+                }
             }
             Command::SetAutofill(value) => {
                 if self.private {
@@ -4714,6 +5019,8 @@ impl Session {
                 tab.content.state.loading = true;
                 tab.content.state.failed = false;
                 tab.content.state.message = "Loading…".into();
+                // A new document: its helper reports its own forms.
+                tab.content.forms = Forms::default();
             }
             PageEvent::Cancelled => {
                 if tab.content.state.loading {
@@ -4979,6 +5286,27 @@ impl Session {
         }
         let current = self.current;
         let mut changed = false;
+        if self
+            .offer
+            .as_ref()
+            .is_some_and(|o| o.at.elapsed() > OFFER_LIFETIME)
+        {
+            self.offer = None;
+            changed = true;
+        }
+        // A first page never waits long for the login helper.
+        for window in &mut self.windows {
+            for tab in &window.tabs.items {
+                if let Some(engine) = tab.content.engine.system()
+                    && engine
+                        .held_since()
+                        .is_some_and(|at| at.elapsed() > HELPER_WAIT)
+                    && engine.release().is_err()
+                {
+                    window.notice = "A page could not load.".into();
+                }
+            }
+        }
         for index in 0..self.windows.len() {
             self.current = index;
             changed |= self.background_window();
@@ -5150,6 +5478,25 @@ impl Session {
             if let Some(clear) = &mut self.clearing {
                 clear.failed |= result.is_err();
                 clear.results.push(if result.is_ok(){"Saved session URLs and session recovery files cleared; restoration is now disabled."}else{"Session clearing failed or was partial; recovery files may remain."}.into());
+            }
+        }
+        if request.passwords {
+            // Rust Browser's own logins; WebView2's leftover saved passwords are
+            // cleared with the engine data below.
+            self.logins = None;
+            self.logins_failed = None;
+            self.offer = None;
+            let result = rust_browser::login_store::LoginStore::clear(&self.profile);
+            if let Some(clear) = &mut self.clearing {
+                clear.failed |= result.is_err();
+                clear.results.push(
+                    if result.is_ok() {
+                        "Saved passwords cleared."
+                    } else {
+                        "Saved passwords could not be cleared; some may remain."
+                    }
+                    .into(),
+                );
             }
         }
         if request.history || request.permissions {
@@ -5916,6 +6263,7 @@ impl ApplicationHandler<Event> for App {
                 }
             }
             Event::Page(id, event) => session.page_event(id, event),
+            Event::Forms(id, heard) => session.forms_heard(id, heard),
             Event::OwnPage(id) => session.own_page(id),
             // The page was pressed while a dropdown was open over it: close it, as
             // a press anywhere else in the toolbar would.

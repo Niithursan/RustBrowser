@@ -24,13 +24,28 @@ pub struct Engine {
     pub activity: std::rc::Rc<crate::native_activity::Activity>,
     /// Requests extensions stopped for this view's document (the shield).
     pub blocked: std::rc::Rc<crate::native_shield::Blocked>,
+    /// The login helper's live script worlds (`None`: private, or not isolated).
+    pub forms: Option<std::rc::Rc<crate::native_forms::Worlds>>,
+    /// The view's first page, held until the login helper is registered, so
+    /// that page has it too (see `release`).
+    held: std::cell::RefCell<Option<(std::time::Instant, Held)>>,
     progress: std::rc::Rc<NavigationProgress>,
 }
+/// What a new view's first page waits on while the login helper registers.
+enum Held {
+    /// A load the browser asked for.
+    Load(LoadTarget),
+    /// A page's request for a new window: WebView2 navigates it once the
+    /// request is let go.
+    Popup(crate::native_popup::Request),
+}
+
 pub struct Options {
     pub private: bool,
     pub environment: Option<ICoreWebView2Environment>,
-    /// Password saving and autofill for this view; forced off when private.
-    pub forms: crate::native_security::Forms,
+    /// WebView2's form autofill (contact details) for this view; forced off
+    /// when private.
+    pub autofill: bool,
 }
 
 /// Small bound for remembered superseded loads/rejected starts; only rapid
@@ -457,12 +472,18 @@ impl Engine {
             crate::native_security::verify_private_storage(&view)?;
         }
         // Private windows never save passwords or form data, whatever the switches.
+        crate::native_security::apply_forms(&view, options.autofill && !private)?;
+        // Rust Browser's own login helper, in normal windows only. A view the
+        // engine will not isolate it in still works, without saving logins.
         let forms = if private {
-            crate::native_security::Forms::default()
+            None
         } else {
-            options.forms
+            let proxy = proxy.clone();
+            crate::native_forms::isolate(&view, rust_browser::forms::SCRIPT, move |heard| {
+                let _ = proxy.send_event(Event::Forms(id, heard));
+            })
+            .ok()
         };
-        crate::native_security::apply_forms(&view, forms)?;
         crate::native_security::install(&view, permissions, proxy.clone(), id)?;
         crate::native_downloads::install(&view, downloads, proxy.clone(), id)?;
         let progress = std::rc::Rc::new(NavigationProgress::default());
@@ -663,6 +684,8 @@ impl Engine {
             view,
             activity,
             blocked: Default::default(),
+            forms,
+            held: Default::default(),
             progress,
         })
     }
@@ -670,6 +693,49 @@ impl Engine {
 
 /// Page operations are methods of a content engine, never of the trusted toolbar.
 impl Engine {
+    /// Whether the login helper is still registering in this view.
+    fn helper_pending(&self) -> bool {
+        self.forms.as_ref().is_some_and(|worlds| !worlds.settled())
+    }
+
+    /// Open a page's new window in this view: at once, or once the login
+    /// helper is registered.
+    pub fn open_window(&self, request: crate::native_popup::Request) {
+        if self.helper_pending() {
+            *self.held.borrow_mut() = Some((std::time::Instant::now(), Held::Popup(request)));
+        }
+    }
+
+    /// When the first page started waiting for the login helper, if it waits.
+    pub fn held_since(&self) -> Option<std::time::Instant> {
+        self.held.borrow().as_ref().map(|(at, _)| *at)
+    }
+
+    /// Let the held first page go: the helper is registered or refused, or it
+    /// took too long.
+    pub fn release(&self) -> EngineResult<()> {
+        let held = self.held.borrow_mut().take();
+        match held {
+            Some((_, Held::Load(target))) => self.load_now(&target),
+            // Dropping the request lets WebView2 navigate the new window.
+            Some((_, Held::Popup(request))) => {
+                drop(request);
+                Ok(())
+            }
+            None => Ok(()),
+        }
+    }
+
+    fn load_now(&self, target: &LoadTarget) -> EngineResult<()> {
+        let previous = self.progress.supersede();
+        self.progress.expect(&previous, target.as_str());
+        if let Err(error) = self.view.load_url(target.as_str()) {
+            self.progress.restore_rejected(previous);
+            return Err(error.into());
+        }
+        Ok(())
+    }
+
     pub fn zoom_factor(&self) -> windows::core::Result<f64> {
         let mut factor = 1.0;
         // SAFETY: property of this content controller in its owning apartment.
@@ -760,13 +826,17 @@ impl ContentEngine for Engine {
         }
     }
     fn load(&self, target: &LoadTarget) -> EngineResult<()> {
-        let previous = self.progress.supersede();
-        self.progress.expect(&previous, target.as_str());
-        if let Err(error) = self.view.load_url(target.as_str()) {
-            self.progress.restore_rejected(previous);
-            return Err(error.into());
+        if self.helper_pending() {
+            // A new window's request, if held, is let go: this load replaces
+            // what it would have opened.
+            let held = self.held.replace(Some((
+                std::time::Instant::now(),
+                Held::Load(target.clone()),
+            )));
+            drop(held);
+            return Ok(());
         }
-        Ok(())
+        self.load_now(target)
     }
     fn set_visible(&self, visible: bool) -> EngineResult<()> {
         self.view.set_visible(visible)?;

@@ -263,22 +263,25 @@ pub fn verify_private_storage(view: &WebView) -> windows::core::Result<()> {
     }
 }
 
-/// Whether a view may save passwords and fill in forms.
+/// A view's WebView2 password saving and form autofill, as read back.
+#[cfg(test)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Forms {
     pub passwords: bool,
     pub autofill: bool,
 }
 
-/// Set a view's password saving and form autofill. WebView2 applies these per
-/// view: a view created later starts from WebView2's own defaults (password
-/// saving off, autofill on), so every view is set as it is created.
-pub fn apply_forms(view: &WebView, forms: Forms) -> windows::core::Result<()> {
+/// Set a view's form autofill (contact details), and turn WebView2's own
+/// password saving off: Rust Browser keeps its own logins (ADR 0001). WebView2
+/// applies these per view: a view created later starts from WebView2's own
+/// defaults (password saving off, autofill on), so every view is set as it is
+/// created.
+pub fn apply_forms(view: &WebView, autofill: bool) -> windows::core::Result<()> {
     // SAFETY: setting changes on a live view, on the UI thread that owns it.
     unsafe {
         let settings: ICoreWebView2Settings4 = view.webview().Settings()?.cast()?;
-        settings.SetIsPasswordAutosaveEnabled(forms.passwords)?;
-        settings.SetIsGeneralAutofillEnabled(forms.autofill)?;
+        settings.SetIsPasswordAutosaveEnabled(false)?;
+        settings.SetIsGeneralAutofillEnabled(autofill)?;
     }
     Ok(())
 }

@@ -34,8 +34,9 @@ pub struct Settings {
     pub theme: Theme,
     pub favorites: Vec<Favorite>,
     pub show_recent: bool,
-    /// Let WebView2 offer to save passwords and fill them in (v0.19, opt-in).
-    /// Missing from older files, so existing profiles start with it off.
+    /// Offer to save passwords and fill them in (v0.19, opt-in). Missing from
+    /// older files, so existing profiles start with it off. Since v0.24 it
+    /// switches Rust Browser's own logins on Windows too, not WebView2's.
     pub save_passwords: bool,
     /// Let WebView2 fill in forms (addresses and similar) automatically (v0.19,
     /// opt-in). Off by default even though WebView2's own default is on.
@@ -61,10 +62,16 @@ pub struct Settings {
     /// Windows an extension's own panel keeps its site exceptions.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub shield_paused_sites: Vec<String>,
-    /// Linux only: origins where the user chose never to save passwords. On
-    /// Windows WebView2 keeps its own list.
+    /// Origins where the user chose never to save passwords (on Windows since
+    /// v0.24, when Rust Browser began keeping its own logins there).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub password_never_sites: Vec<String>,
+    /// Windows: set at a profile's first start with Rust Browser's own logins
+    /// (v0.24), after telling a profile that had `save_passwords` on that its
+    /// WebView2 passwords stay behind. Missing from older files. Written only
+    /// when set.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub own_logins_explained: bool,
     /// The ad blocker that comes with Rust Browser (v0.23): uBlock Origin on
     /// Windows, hBlock's domain list on Linux. On when missing, so existing
     /// profiles get it; removing or turning it off sets this to false, so it is
@@ -207,6 +214,7 @@ impl Default for Settings {
             bookmarks_bar: true,
             shield_paused_sites: Vec::new(),
             password_never_sites: Vec::new(),
+            own_logins_explained: false,
             built_in_blocker: true,
             own_engine: false,
         }

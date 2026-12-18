@@ -123,8 +123,9 @@ folder.
   panel of an extension that blocks requests opens (from the shield); on Linux
   extensions cannot run at all, and only their blocking rules are used (see
   [Linux differences](#linux-differences)).
-- Saved passwords cannot be imported, listed or viewed; they can only be removed all
-  at once with [Clear browsing data](#clear-browsing-data).
+- Saved passwords cannot be imported, listed or viewed yet; they can only be removed
+  all at once with [Clear browsing data](#clear-browsing-data). On Windows, passwords
+  WebView2 saved before Rust Browser kept its own cannot be moved over.
 - No sync, reader mode or translation.
 - Tested on one Windows 11 PC and on Ubuntu 24.04; other hardware, languages, screen
   readers and display setups have had limited testing. Windows 10, Arm computers and
@@ -423,10 +424,11 @@ the current page and its status unchanged; a blocked app link shows a notice.
 
 Cookies, site storage and cache persist in `%LOCALAPPDATA%\RustBrowser\v0.1\content`.
 The toolbar has its own `toolbar` profile folder. The existing v0.1 folder is reused
-to preserve normal cookies and data on upgrade. Saved passwords and form data, when
-you turn them on, are kept by WebView2 in the same `content` folder (see
-[Passwords and autofill](#passwords-and-autofill)); there is no separate password
-manager. Each [profile](#profiles) has its own folder; private windows use separate
+to preserve normal cookies and data on upgrade. Saved passwords, when you turn them
+on, are kept by Rust Browser in `logins.json` in the profile's folder, each one
+encrypted by Windows for your account; form data for contact details is kept by
+WebView2 in the `content` folder (see [Passwords and autofill](#passwords-and-autofill)).
+Each [profile](#profiles) has its own folder; private windows use separate
 temporary storage. Close every instance before manually removing a profile folder.
 
 ### Windows
@@ -731,30 +733,43 @@ Windows, or other software. Downloads and their metadata can remain on disk.
 
 Menu (⋮) → Settings → Privacy & security → **Passwords and forms** has two switches:
 
-- **Offer to save passwords**: WebView2 offers to save a password when you sign in,
-  and fills it in next time.
-- **Fill in forms automatically**: WebView2 suggests and fills addresses and other
-  form entries you typed before.
+- **Offer to save passwords**: after you sign in on an HTTPS site (or a site on this
+  computer), the key button in the address field asks whether to save the login:
+  **Save**, **Never for this site** or **Not now**. On a sign-in page where a login
+  is saved, the key button lists it, and Rust Browser fills it only when you choose
+  it there. Pages are never filled by themselves.
+- **Fill in forms automatically**: on Windows, WebView2 suggests and fills addresses
+  and other contact entries you typed before; on Linux, the key button fills saved
+  contact details.
 
 Both are off for new profiles and for profiles from earlier versions. WebView2
 itself turns form autofill on by default; Rust Browser turns it off until you opt
 in. A change applies at once to every open tab in every window, and to tabs,
 windows and popups opened later and to pages rebuilt after an engine restart.
-Private windows never save passwords or form data, whatever the switches say, and
-the switches cannot be changed there. The toolbar never saves or fills anything,
-including the address field.
+Private windows never save or fill passwords or form data, whatever the switches
+say, and the switches cannot be changed there. The toolbar never saves or fills
+anything, including the address field. A site keeps at most 20 logins.
 
-The data is stored by WebView2 inside the profile's `content` folder
-(`%LOCALAPPDATA%\RustBrowser\v0.1\content`), protected by Windows for your user
-account. Rust Browser never reads, decrypts, lists or exports it. WebView2 offers
-no way to list, view or delete one saved password: to remove them, use
-**Clear browsing data → Saved passwords** (or **Autofill data**), which removes all of
-them. Turning a switch off stops saving and filling; to remove what was saved, clear it.
+On Windows, saved logins are kept by Rust Browser in `logins.json` in the profile's
+folder: the sites and usernames as written, and each password encrypted by Windows
+(DPAPI) for your user account, so other Windows accounts cannot read them, while
+programs running as you can, as with every browser. Deleting the profile deletes
+them. WebView2's own password saving is always off. A file that cannot be read (for
+example copied from another account) is left as it is and nothing is saved until it
+is cleared. Passwords WebView2 saved before cannot be moved over: if you used
+"Offer to save passwords" before, Rust Browser says so once; export them from
+Microsoft Edge if they were synced there, or save them again when you sign in. On
+Linux, logins are kept in your desktop keyring (see
+[Linux differences](#linux-differences)).
 
-Passwords cannot be imported: WebView2 has no import interface (the WebView2 API
-used here has only the two switches and the clearing kinds). Keep using your old
-browser's saved passwords for sites you have not signed in to yet, or use a
-separate password manager app.
+The form helper that notices sign-ins and fills logins runs in a script world of
+its own in the top document of each page: the page's own scripts cannot see it,
+call it or read what it fills, and frames inside a page are never filled.
+
+Rust Browser cannot list, show, import or export saved passwords yet. To remove
+them, use **Clear browsing data → Saved passwords** (or **Autofill data**), which
+removes all of them. Turning a switch off stops saving and filling; to remove what
+was saved, clear it.
 
 ## Extensions and ad blocking
 
@@ -854,7 +869,8 @@ the active library and engine history; cookies include site storage; cache inclu
 disk cache and Cache Storage. Engine results are reported only after its callback.
 
 **Saved passwords** and **Autofill data** are separate choices, unchecked by
-default; they use WebView2's own password and autofill clearing. Clearing history,
+default. Saved passwords removes Rust Browser's own logins and, on Windows, anything
+WebView2 saved before; autofill data uses WebView2's own clearing. Clearing history,
 cookies or anything else never removes saved passwords or form data.
 
 Saved session clearing disables URL retention and removes session recovery files.

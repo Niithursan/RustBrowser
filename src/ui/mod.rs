@@ -96,14 +96,15 @@ pub enum Command {
     ClosePage,
     /// Linux: block requests on the selected tab's site (true), or pause it.
     SetSiteBlocking(bool),
-    /// Linux: answer the offer to save a submitted login.
+    /// Answer the offer to save a submitted login.
     AnswerPasswordOffer {
         id: u64,
         answer: OfferAnswer,
     },
-    /// Linux: fill the page's login form with the saved login of this username.
+    /// Fill the page's login form with the saved login of this username.
     FillLogin(String),
-    /// Linux: fill the page's empty contact fields with saved details.
+    /// Linux: fill the page's empty contact fields with saved details (WebView2
+    /// fills them on Windows).
     FillContact,
     /// Show the bookmarks bar under the address line (Settings > Appearance).
     SetBookmarksBar(bool),

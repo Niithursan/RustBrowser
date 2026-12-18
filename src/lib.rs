@@ -8,11 +8,14 @@ pub mod download_recovery;
 pub mod downloads;
 pub mod engine_api;
 pub mod extension_manifest;
+pub mod forms;
 pub mod handoff;
 pub mod hblock;
 pub mod launch;
 pub mod layout;
 pub mod library;
+#[cfg(windows)]
+pub mod login_store;
 pub mod logins;
 pub mod navigation;
 pub mod password_import;

@@ -1,18 +1,27 @@
-// Rust Browser's form helper on Linux. It runs in its own script world, so the
-// page's scripts can neither see it nor send its messages. It reports whether
-// the page has a login or contact form, sends a submitted login or contact
-// details to the browser, and fills a form only when the browser calls
+// Rust Browser's form helper, on Linux and Windows. It runs in its own script
+// world, so the page's scripts can neither see it nor send its messages. It
+// reports whether the page has a login or contact form, sends a submitted login
+// or contact details to the browser, and fills a form only when the browser calls
 // rustBrowserFillLogin or rustBrowserFillContact after the user chose to.
 (() => {
   'use strict';
+  // The top document only: logins are never offered from or filled into a
+  // frame. (Linux injects it there alone; on Windows it reaches every frame.)
+  if (window.top !== window) return;
   const CONTACT = new Set([
     'name', 'given-name', 'additional-name', 'family-name', 'email', 'tel',
     'organization', 'street-address', 'address-line1', 'address-line2',
     'address-level1', 'address-level2', 'postal-code', 'country', 'country-name',
   ]);
+  // The channel only this world has: WebKit's message handler on Linux, the
+  // browser's DevTools binding on Windows.
+  const channel = window.webkit?.messageHandlers?.rustBrowserForms;
+  const binding = typeof rustBrowserForms === 'function' ? rustBrowserForms : null;
   const post = (message) => {
     try {
-      window.webkit.messageHandlers.rustBrowserForms.postMessage(JSON.stringify(message));
+      const text = JSON.stringify(message);
+      if (channel) channel.postMessage(text);
+      else if (binding) binding(text);
     } catch (_) {
       // The browser is not listening (a private window): nothing is sent.
     }
