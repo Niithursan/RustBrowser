@@ -17,7 +17,7 @@ const SCHEMA: &str = "org.rustbrowser.Credentials";
 const PASSWORD: &str = "password";
 const CONTACT: &str = "contact";
 /// The most saved logins listed for one site.
-pub const MAX_LOGINS: usize = 20;
+pub const MAX_LOGINS: usize = rust_browser::logins::MAX_PER_SITE;
 
 fn schema() -> Schema {
     let attributes = HashMap::from([
