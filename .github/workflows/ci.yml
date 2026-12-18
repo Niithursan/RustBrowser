@@ -186,6 +186,8 @@ jobs:
         run: cargo test --locked --bin rust-browser native_passwords_and_autofill_follow_the_switches -- --ignored --test-threads=1
       - name: Native private windows never save passwords or forms
         run: cargo test --locked --bin rust-browser native_private_windows_never_save_passwords_or_forms -- --ignored --test-threads=1
+      - name: Native form helper runs in its own script world
+        run: cargo test --locked --bin rust-browser native_form_helper_runs_in_its_own_script_world -- --ignored --test-threads=1
       - name: Native bookmark import
         run: cargo test --locked --bin rust-browser native_bookmark_import_reaches_the_library -- --ignored --test-threads=1
       - name: Native toolbar autofill is cleared once on upgrade

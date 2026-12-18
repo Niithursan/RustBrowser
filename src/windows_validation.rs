@@ -1060,6 +1060,152 @@ fn native_private_windows_never_save_passwords_or_forms() {
     let _ = std::fs::remove_dir_all(root);
 }
 
+/// What the browser heard from the form helper's world, in order. A static,
+/// not a probe field: the callback outlives any borrow of the probe, and each
+/// native test runs in its own process.
+static HEARD: Mutex<Vec<crate::native_forms::Helper>> = Mutex::new(Vec::new());
+
+/// A stand-in for the form helper: from the top document only, it reports the
+/// address, whether it can see the page's own global, and what the page's own
+/// script found (written to the document once the page loaded): whether it saw
+/// the helper or could call it, and which getters ran in objects it logged.
+const HELPER_PROBE: &str = "(()=>{if(window.top!==window)return;window.rustBrowserFormsHelper='helper';const send=rustBrowserForms;const report=()=>send(JSON.stringify({kind:'loaded',href:location.href,pageMarker:typeof window.pageMarker,pageSaw:document.documentElement.dataset.pageSaw??null,cdp:document.documentElement.dataset.cdp??null}));addEventListener('load',()=>setTimeout(report,0),{once:true})})()";
+
+/// The helper's messages so far, parsed; any message that is not the probe's
+/// own report fails the test.
+fn helper_reports() -> Result<Vec<serde_json::Value>, String> {
+    use crate::native_forms::Helper;
+    let heard = HEARD.lock().unwrap();
+    let mut reports = Vec::new();
+    for event in heard.iter() {
+        let text = match event {
+            Helper::Registered => continue,
+            Helper::Refused(why) => {
+                return Err(format!(
+                    "WebView2 refused the isolated helper ({why}); stop and ask the owner"
+                ));
+            }
+            Helper::Message(text) => text,
+        };
+        let report: serde_json::Value =
+            serde_json::from_str(text).map_err(|_| format!("Unreadable message: {text}"))?;
+        if report["kind"] != "loaded" {
+            return Err(format!("The browser received a forged message: {text}"));
+        }
+        reports.push(report);
+    }
+    Ok(reports)
+}
+
+/// The `count`th report for `address` (other documents, such as the blank
+/// one a view starts with, report too), once it came.
+fn report_for(address: &str, count: usize) -> Result<Option<serde_json::Value>, String> {
+    let reports = helper_reports()?;
+    let Some(report) = reports
+        .into_iter()
+        .filter(|r| r["href"] == address)
+        .nth(count - 1)
+    else {
+        return Ok(None);
+    };
+    // The helper cannot see the page's world; the page could neither see the
+    // helper or its binding nor call it, as it started or after it loaded.
+    if report["cdp"] != "[]" {
+        return Err(format!("A getter ran in what the page logged: {report}"));
+    }
+    if report["pageMarker"] != "undefined" {
+        return Err(format!("The helper saw the page's global: {report}"));
+    }
+    let saw: serde_json::Value = report["pageSaw"]
+        .as_str()
+        .and_then(|s| serde_json::from_str(s).ok())
+        .ok_or_else(|| format!("No page findings: {report}"))?;
+    for when in ["early", "late"] {
+        let f = &saw[when];
+        if f["binding"] != "undefined"
+            || f["helper"] != "undefined"
+            || f["names"] != serde_json::json!([])
+            || f["called"] != "threw"
+            || f["calledAgain"] != "threw"
+        {
+            return Err(format!("The page's world reached the helper ({when}): {f}"));
+        }
+    }
+    Ok(Some(report))
+}
+
+/// The form helper runs in its own script world through the DevTools Protocol:
+/// it reports on the first load, after a reload and after a move to another
+/// site, and the page's own scripts cannot see or call it, nor notice it by
+/// logging objects with getters.
+fn forms_world_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
+    let first = format!("{}forms-probe.html?first", p.url);
+    let other = format!(
+        "{}forms-probe.html?other",
+        p.url.replace("127.0.0.1", "localhost")
+    );
+    match p.phase {
+        0 => {
+            HEARD.lock().unwrap().clear();
+            let s = p.s()?;
+            crate::native_forms::isolate(
+                &s.tabs.items[0].content.engine.web().view,
+                HELPER_PROBE,
+                |heard| HEARD.lock().unwrap().push(heard),
+            )
+            .map_err(|e| format!("The isolated helper could not be set up: {e}"))?;
+            p.next();
+        }
+        1 => {
+            helper_reports()?;
+            if HEARD
+                .lock()
+                .unwrap()
+                .contains(&crate::native_forms::Helper::Registered)
+            {
+                p.command(el, 0, Command::Navigate(first))?;
+                p.next();
+            }
+        }
+        2 => {
+            if report_for(&first, 1)?.is_some() {
+                p.log.push("forms world: first load reported".into());
+                p.command(el, 0, Command::Reload)?;
+                p.next();
+            }
+        }
+        3 => {
+            if report_for(&first, 2)?.is_some() {
+                p.log.push("forms world: reload reported".into());
+                p.command(el, 0, Command::Navigate(other))?;
+                p.next();
+            }
+        }
+        4 if report_for(&other, 1)?.is_some() => {
+            p.log
+                .push("forms world: another site reported; the page never reached it".into());
+            p.done = true;
+            el.exit();
+        }
+        _ => {}
+    }
+    if !p.done && p.at.elapsed() > Duration::from_secs(20) {
+        return Err(format!(
+            "No helper report at phase {}: {:?}",
+            p.phase,
+            HEARD.lock().unwrap()
+        ));
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "Requires Windows/WebView2"]
+fn native_form_helper_runs_in_its_own_script_world() {
+    let (root, _) = run("forms-world", forms_world_steps, |_, _| {});
+    let _ = std::fs::remove_dir_all(root);
+}
+
 fn bookmark_fixture(name: &str) -> Vec<u8> {
     std::fs::read(
         PathBuf::from(env!("CARGO_MANIFEST_DIR"))

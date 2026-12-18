@@ -41,6 +41,8 @@ mod native_downloads;
 mod native_extension_popup;
 #[cfg(windows)]
 mod native_extensions;
+#[cfg(all(windows, test))]
+mod native_forms;
 #[cfg(windows)]
 mod native_handoff;
 #[cfg(windows)]
