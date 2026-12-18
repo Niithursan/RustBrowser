@@ -948,14 +948,17 @@ fn expect_forms(s: &Session, pages: Forms, step: &str) -> Result<(), String> {
 }
 
 use native_security::Forms;
-const BOTH: Forms = Forms {
-    passwords: true,
+/// "Fill in forms automatically" on. WebView2's own password saving stays off
+/// whatever "Offer to save passwords" says: Rust Browser keeps its own logins.
+const AUTOFILL: Forms = Forms {
+    passwords: false,
     autofill: true,
 };
 
 /// The switches start off (WebView2's own default turns autofill on), apply at
 /// once to open views, reach new tabs, new windows and views rebuilt after an
-/// engine restart, and never reach a toolbar.
+/// engine restart, and never reach a toolbar. WebView2's password saving is
+/// never on.
 fn forms_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
     let url = p.url.clone();
     match p.phase {
@@ -972,10 +975,10 @@ fn forms_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
             if !s.settings.save_passwords || !s.settings.autofill {
                 return Err("The switches were not saved in settings".into());
             }
-            expect_forms(s, BOTH, "switched on")?;
+            expect_forms(s, AUTOFILL, "switched on")?;
             p.command(el, 0, Command::NewTab)?;
             let s = p.app.session.as_mut().ok_or("No session")?;
-            expect_forms(s, BOTH, "new tab")?;
+            expect_forms(s, AUTOFILL, "new tab")?;
             p.app
                 .proxy
                 .send_event(Event::Command(Command::NewWindow))
@@ -984,7 +987,7 @@ fn forms_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
         }
         1 if p.app.session.as_ref().is_some_and(|s| s.windows.len() == 2) => {
             let s = p.app.session.as_mut().ok_or("No session")?;
-            expect_forms(s, BOTH, "new window")?;
+            expect_forms(s, AUTOFILL, "new window")?;
             p.next();
         }
         2 if p.at.elapsed() > Duration::from_secs(1)
@@ -1016,17 +1019,10 @@ fn forms_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
                 {
                     return Err("The engine restart did not rebuild every view".into());
                 }
-                expect_forms(s, BOTH, "after engine restart")?;
+                expect_forms(s, AUTOFILL, "after engine restart")?;
                 p.command(el, 1, Command::SetAutofill(false))?;
                 let s = p.app.session.as_mut().ok_or("No session")?;
-                expect_forms(
-                    s,
-                    Forms {
-                        passwords: true,
-                        autofill: false,
-                    },
-                    "autofill switched off",
-                )?;
+                expect_forms(s, Forms::default(), "autofill switched off")?;
                 p.log
                     .push("forms: switches apply live, to new tabs, windows and restarts".into());
                 p.done = true;
@@ -1054,10 +1050,13 @@ fn native_passwords_and_autofill_follow_the_switches() {
 /// A private window never saves passwords or fills forms, even when its
 /// in-memory settings say so, and refuses to change the switches.
 fn private_forms_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
-    if p.at.elapsed() < Duration::from_secs(1) {
+    if p.phase == 0 && p.at.elapsed() < Duration::from_secs(1) {
         return Ok(());
     }
     let s = p.app.session.as_mut().ok_or("No session")?;
+    if p.phase > 0 {
+        return private_sign_in(p, el);
+    }
     if !s.private {
         return Err("The fixture did not start a private window".into());
     }
@@ -1082,17 +1081,449 @@ fn private_forms_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String
     s.open_tab(navigation::HOME.into())
         .map_err(|e| e.to_string())?;
     expect_forms(s, Forms::default(), "private new tab")?;
-    p.log
-        .push("forms: private windows never save passwords or forms".into());
-    p.done = true;
-    el.exit();
+    // No website view of a private window carries the login helper.
+    if s.tabs
+        .items
+        .iter()
+        .any(|t| t.content.engine.system().is_some_and(|e| e.forms.is_some()))
+    {
+        return Err("A private window's page has the login helper".into());
+    }
+    let url = format!("{}login.html", p.url);
+    p.command(el, 0, Command::Navigate(url))?;
+    p.next();
     Ok(())
+}
+
+/// A login submitted in a private window, with saving switched on in memory,
+/// is never offered, kept or filled.
+fn private_sign_in(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
+    match p.phase {
+        1 if loaded_login(p) => {
+            eval_page(p, &submit_login("private-user", "private-secret"))?;
+            p.next();
+        }
+        // The page counted its submission, so a helper would have sent it.
+        2 if page_answer(p)?.is_some_and(|v| v == 1) => {
+            let file = p.root.join(rust_browser::login_store::FILE);
+            let s = p.s()?;
+            if s.offer.is_some() || s.offers != 0 {
+                return Err("A private window offered to save a login".into());
+            }
+            if s.login_store().is_ok() || file.exists() {
+                return Err("A private window kept a login store".into());
+            }
+            if s.command(Command::FillLogin("private-user".into())).is_ok() {
+                return Err("A private window filled a login".into());
+            }
+            p.log
+                .push("forms: private windows never save passwords or forms".into());
+            p.done = true;
+            el.exit();
+        }
+        _ if p.at.elapsed() > Duration::from_secs(20) => {
+            return Err(format!("Private sign-in stalled at phase {}", p.phase));
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+/// Fill the fixture's sign-in form as typing would and submit it; answers
+/// how many times the page counted a submission.
+fn submit_login(username: &str, password: &str) -> String {
+    format!(
+        "(()=>{{const set=(id,v)=>{{const e=document.getElementById(id);e.value=v;e.dispatchEvent(new Event('input',{{bubbles:true}}))}};set('u',{});set('p',{});document.getElementById('f').requestSubmit();return Number(document.documentElement.dataset.submitted)}})()",
+        serde_json::to_string(username).unwrap_or_default(),
+        serde_json::to_string(password).unwrap_or_default()
+    )
+}
+
+/// The active tab shows a sign-in page that finished loading.
+fn loaded_login(p: &Probe) -> bool {
+    p.app.session.as_ref().is_some_and(|s| {
+        s.tabs
+            .active()
+            .is_some_and(|t| t.url.contains("login") && !t.content.state.loading)
+    })
+}
+
+/// The answer to the last page or toolbar script, as JSON (`None` until it
+/// came).
+fn page_answer(p: &Probe) -> Result<Option<serde_json::Value>, String> {
+    let Some(text) = p.result.lock().unwrap().clone() else {
+        return Ok(None);
+    };
+    let value: serde_json::Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
+    // Scripts that return JSON text are answered with it as a string.
+    Ok(Some(match &value {
+        serde_json::Value::String(inner) => serde_json::from_str(inner).unwrap_or(value),
+        _ => value,
+    }))
 }
 
 #[test]
 #[ignore = "Requires Windows/WebView2; opens a real private window"]
 fn native_private_windows_never_save_passwords_or_forms() {
     let (root, _) = run("private-forms", private_forms_steps, |_, _| {});
+    let _ = std::fs::remove_dir_all(root);
+}
+
+/// The active tab's login form state: whether the helper found a login form,
+/// and the usernames saved for its site.
+fn active_forms(p: &Probe) -> Option<(bool, Vec<String>)> {
+    let tab = p.app.session.as_ref()?.tabs.active()?;
+    Some((tab.content.forms.login, tab.content.forms.logins.clone()))
+}
+
+/// The helper world the active tab's page reported from, as a number.
+fn active_context(p: &Probe) -> Option<usize> {
+    let tab = p.app.session.as_ref()?.tabs.active()?;
+    usize::try_from(tab.content.forms.context?).ok()
+}
+
+/// The password panel as the toolbar shows it, as JSON; then `then` runs in
+/// the toolbar (a click on one of its buttons).
+fn password_panel(then: &str) -> String {
+    format!(
+        "(()=>{{const b=id=>document.getElementById(id);const r={{button:!b('password-button').hidden,open:!b('password-panel').hidden,title:b('password-title').textContent,detail:b('password-detail').textContent,note:b('password-note').textContent,fill:[...b('password-fill').querySelectorAll('button')].map(x=>x.textContent)}};{then};return JSON.stringify(r)}})()"
+    )
+}
+
+/// The sign-in form's values, as JSON.
+const LOGIN_VALUES: &str =
+    "JSON.stringify({u:document.getElementById('u').value,p:document.getElementById('p').value})";
+
+/// Ask `script` of the page again every 300 ms until `done` accepts its answer.
+fn poll_page(
+    p: &mut Probe,
+    script: &str,
+    done: impl Fn(&serde_json::Value) -> bool,
+) -> Result<Option<serde_json::Value>, String> {
+    if let Some(answer) = page_answer(p)?
+        && done(&answer)
+    {
+        return Ok(Some(answer));
+    }
+    let waited = p.at.elapsed().as_millis() as usize;
+    if p.marks
+        .first()
+        .is_none_or(|asked| waited.saturating_sub(*asked) > 300)
+    {
+        eval_page(p, script)?;
+        p.marks = vec![waited];
+    }
+    Ok(None)
+}
+
+/// Rust Browser's own logins on Windows: a new tab's first page already has the
+/// helper; a submitted login is offered in the password panel and saved from
+/// it, encrypted in the profile; the panel then offers to fill it and fills it
+/// when chosen; a login saved as it is is not offered again; "Never for this
+/// site" stops offers there but not on another site.
+fn logins_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
+    use rust_browser::login_store::{FILE, LoginStore};
+    let login = format!("{}login.html", p.url);
+    let other = login.replace("127.0.0.1", "localhost");
+    let origin = rust_browser::logins::origin(&login).ok_or("Fixture origin")?;
+    let offer = |p: &Probe| {
+        p.app.session.as_ref().and_then(|s| {
+            s.offer
+                .as_ref()
+                .map(|o| (o.id, o.username.clone(), s.offers))
+        })
+    };
+    if p.at.elapsed() > Duration::from_secs(20) {
+        return Err(format!(
+            "Logins stalled: forms {:?}, offer {:?}, notice {:?}, answer {:?}",
+            active_forms(p),
+            offer(p),
+            p.app.session.as_ref().map(|s| s.notice.clone()),
+            p.result.lock().unwrap().clone()
+        ));
+    }
+    match p.phase {
+        0 if p.at.elapsed() > Duration::from_secs(1) => {
+            p.command(el, 0, Command::SetSavePasswords(true))?;
+            // The view's very first page: the helper must already be there.
+            p.command(el, 0, Command::NewTab)?;
+            p.command(el, 0, Command::Navigate(login))?;
+            p.next();
+        }
+        1 if loaded_login(p) && active_forms(p).is_some_and(|(found, _)| found) => {
+            eval_page(p, &submit_login("me@fixture", "fixture-secret-1"))?;
+            p.next();
+        }
+        2 if offer(p).is_some_and(|(_, user, count)| user == "me@fixture" && count == 1) => {
+            eval_toolbar(p, &password_panel("b('password-save').click()"))?;
+            p.next();
+        }
+        3 if offer(p).is_none() && page_answer(p)?.is_some() => {
+            let panel = page_answer(p)?.unwrap_or_default();
+            if panel["open"] != true
+                || panel["title"] != "Save password for 127.0.0.1?"
+                || panel["detail"] != "Username: me@fixture"
+                || !panel["note"]
+                    .as_str()
+                    .is_some_and(|n| n.contains("Windows account"))
+            {
+                return Err(format!("The offer was shown as {panel}"));
+            }
+            let store = LoginStore::open(&p.root).map_err(|e| e.to_string())?;
+            if store
+                .password(&origin, "me@fixture")
+                .map_err(|e| e.to_string())?
+                .as_deref()
+                != Some("fixture-secret-1")
+            {
+                return Err("Save did not keep the login".into());
+            }
+            let file = std::fs::read(p.root.join(FILE)).map_err(|e| e.to_string())?;
+            if String::from_utf8_lossy(&file).contains("fixture-secret-1") {
+                return Err("The login store holds a password in plain text".into());
+            }
+            p.log
+                .push("logins: offered in the panel and saved encrypted".into());
+            // The reloaded page reports from a helper world of its own.
+            p.marks = vec![active_context(p).unwrap_or_default()];
+            p.command(el, 0, Command::Reload)?;
+            p.next();
+        }
+        4 if loaded_login(p)
+            && active_context(p).is_some_and(|c| Some(&c) != p.marks.first())
+            && active_forms(p).is_some_and(|(found, logins)| found && logins == ["me@fixture"]) =>
+        {
+            p.marks.clear();
+            let fill = "b('password-button').click();[...b('password-fill').querySelectorAll('button')].find(x=>x.textContent==='Fill me@fixture')?.click()";
+            eval_toolbar(p, &password_panel(fill))?;
+            p.next();
+        }
+        5 if p.marks.is_empty() => {
+            let panel = page_answer(p)?;
+            if let Some(panel) = panel {
+                if panel["fill"] != serde_json::json!(["Fill me@fixture"])
+                    || panel["title"] != "Saved for 127.0.0.1"
+                {
+                    return Err(format!("The fill choices were shown as {panel}"));
+                }
+                p.marks = vec![0];
+                forget_answer(&p.result, &p.asked);
+            }
+        }
+        5 => {
+            if poll_page(p, LOGIN_VALUES, |v| {
+                v["u"] == "me@fixture" && v["p"] == "fixture-secret-1"
+            })?
+            .is_some()
+            {
+                p.log.push("logins: filled when chosen in the panel".into());
+                p.marks.clear();
+                // The filled login as it is (not offered), then a new one.
+                let script = format!(
+                    "{};{}",
+                    "document.getElementById('f').requestSubmit()",
+                    submit_login("second@fixture", "fixture-secret-2")
+                );
+                eval_page(p, &script)?;
+                p.next();
+            }
+        }
+        6 if offer(p).is_some_and(|(_, user, _)| user == "second@fixture") => {
+            let (id, _, count) = offer(p).ok_or("offer")?;
+            if count != 2 {
+                return Err(format!("A saved login was offered again ({count} offers)"));
+            }
+            p.command(
+                el,
+                0,
+                Command::AnswerPasswordOffer {
+                    id,
+                    answer: ui::OfferAnswer::Never,
+                },
+            )?;
+            if !p.s()?.settings.password_never_sites.contains(&origin) {
+                return Err("Never for this site was not kept".into());
+            }
+            forget_answer(&p.result, &p.asked);
+            eval_page(p, &submit_login("third@fixture", "fixture-secret-3"))?;
+            p.next();
+        }
+        7 if page_answer(p)?.is_some() => {
+            p.command(el, 0, Command::Navigate(other))?;
+            p.next();
+        }
+        8 if loaded_login(p)
+            && active_forms(p).is_some_and(|(found, _)| found)
+            && p.app
+                .session
+                .as_ref()
+                .and_then(|s| s.tabs.active())
+                .is_some_and(|t| t.url.contains("localhost")) =>
+        {
+            eval_page(p, &submit_login("elsewhere@fixture", "fixture-secret-4"))?;
+            p.next();
+        }
+        9 if offer(p).is_some() => {
+            let (_, user, count) = offer(p).ok_or("offer")?;
+            if user != "elsewhere@fixture" || count != 3 {
+                return Err(format!(
+                    "After Never for this site: offer for {user}, {count} offers"
+                ));
+            }
+            p.log
+                .push("logins: saved ones and never-sites are not offered".into());
+            p.command(
+                el,
+                0,
+                Command::ClearData(rust_browser::privacy::ClearRequest {
+                    passwords: true,
+                    confirmed: true,
+                    ..Default::default()
+                }),
+            )?;
+            p.next();
+        }
+        10 if p.app.session.as_ref().is_some_and(|s| s.clearing.is_none()) => {
+            let s = p.s()?;
+            if s.offer.is_some() || !s.notice.contains("Saved passwords cleared.") {
+                return Err(format!(
+                    "Clearing passwords left an offer or said {:?}",
+                    s.notice
+                ));
+            }
+            if p.root.join(FILE).exists() {
+                return Err("Clearing passwords left the login store".into());
+            }
+            p.log.push("logins: cleared with browsing data".into());
+            p.done = true;
+            el.exit();
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "Requires Windows/WebView2; opens a real window"]
+fn native_logins_are_offered_saved_and_filled() {
+    let (root, _) = run("logins", logins_steps, |_, _| {});
+    let saved = storage::load(&root.join("session.json")).unwrap();
+    assert!(saved.settings.save_passwords);
+    assert_eq!(saved.settings.password_never_sites.len(), 1);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+/// A hostile page cannot reach the login helper: it cannot see or call the
+/// helper's channel, so its forged login is never offered; a same-site frame's
+/// submitted login is not offered either; and a fill chosen by the user goes
+/// to the helper, never to the page's own function of the same name, and
+/// never into the frame.
+fn login_isolation_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
+    let probe = format!("{}login-probe.html", p.url);
+    const FRAME: &str = "document.documentElement.dataset.frameSubmitted||''";
+    const REPORT: &str = "JSON.stringify({u:document.getElementById('u').value,p:document.getElementById('p').value,stolen:document.documentElement.dataset.stolen??null,saw:JSON.parse(document.documentElement.dataset.pageSaw||'null'),frame:{u:frames[0].document.getElementById('u').value,p:frames[0].document.getElementById('p').value}})";
+    if p.at.elapsed() > Duration::from_secs(20) {
+        return Err(format!(
+            "Isolation stalled: forms {:?}, answer {:?}",
+            active_forms(p),
+            p.result.lock().unwrap().clone()
+        ));
+    }
+    match p.phase {
+        0 if p.at.elapsed() > Duration::from_secs(1) => {
+            p.command(el, 0, Command::SetSavePasswords(true))?;
+            p.command(el, 0, Command::Navigate(probe))?;
+            p.next();
+        }
+        1 if loaded_login(p)
+            && active_forms(p).is_some_and(|(found, logins)| found && logins == ["saved-user"]) =>
+        {
+            p.next();
+        }
+        2 => {
+            if poll_page(p, FRAME, |v| v == "yes")?.is_some() {
+                p.marks.clear();
+                eval_page(p, &submit_login("top-user", "top-secret"))?;
+                p.next();
+            }
+        }
+        3 if p.app.session.as_ref().is_some_and(|s| s.offer.is_some()) => {
+            let s = p.s()?;
+            let (id, user) = s
+                .offer
+                .as_ref()
+                .map(|o| (o.id, o.username.clone()))
+                .ok_or("offer")?;
+            if user != "top-user" || s.offers != 1 {
+                return Err(format!(
+                    "A forged or framed login was offered: {user}, {} offers",
+                    s.offers
+                ));
+            }
+            p.command(
+                el,
+                0,
+                Command::AnswerPasswordOffer {
+                    id,
+                    answer: ui::OfferAnswer::NotNow,
+                },
+            )?;
+            let s = p.s()?;
+            if s.command(Command::FillLogin("frame-user".into())).is_ok() {
+                return Err("A login that is not saved was filled".into());
+            }
+            s.command(Command::FillLogin("saved-user".into()))
+                .map_err(|e| format!("Fill refused: {e}"))?;
+            forget_answer(&p.result, &p.asked);
+            p.next();
+        }
+        4 => {
+            if let Some(report) = poll_page(p, REPORT, |v| v["u"] == "saved-user")? {
+                let saw = &report["saw"];
+                for when in ["early", "late"] {
+                    let f = &saw[when];
+                    if f["binding"] != "undefined"
+                        || f["webkit"] != "undefined"
+                        || f["called"] != "threw"
+                    {
+                        return Err(format!("The page reached the helper ({when}): {f}"));
+                    }
+                }
+                if saw["early"]["names"] != serde_json::json!([])
+                    || saw["late"]["names"] != serde_json::json!(["rustBrowserFillLogin"])
+                {
+                    return Err(format!("The page saw the helper's names: {saw}"));
+                }
+                if report["p"] != "saved-secret" || !report["stolen"].is_null() {
+                    return Err(format!("The fill reached the page's own script: {report}"));
+                }
+                if report["frame"] != serde_json::json!({"u": "frame-user", "p": "frame-secret"}) {
+                    return Err(format!("The fill reached the frame: {report}"));
+                }
+                if p.s()?.offers != 1 {
+                    return Err("A later forged login was offered".into());
+                }
+                p.log
+                    .push("logins: pages and frames cannot reach the helper".into());
+                p.done = true;
+                el.exit();
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "Requires Windows/WebView2; opens a real window"]
+fn native_pages_cannot_reach_the_login_helper() {
+    let (root, _) = run("login-isolation", login_isolation_steps, |root, url| {
+        let origin = rust_browser::logins::origin(url).unwrap();
+        rust_browser::login_store::LoginStore::open(root)
+            .unwrap()
+            .save(&origin, "saved-user", "saved-secret")
+            .unwrap();
+    });
     let _ = std::fs::remove_dir_all(root);
 }
 
@@ -1121,10 +1552,15 @@ fn helper_reports() -> Result<Vec<serde_json::Value>, String> {
                     "WebView2 refused the isolated helper ({why}); stop and ask the owner"
                 ));
             }
-            Helper::Message(text) => text,
+            Helper::Message { text, .. } => text,
         };
         let report: serde_json::Value =
             serde_json::from_str(text).map_err(|_| format!("Unreadable message: {text}"))?;
+        // Website views also carry the browser's own helper, whose reports
+        // this listener hears too.
+        if ["fields", "login", "contact"].contains(&report["kind"].as_str().unwrap_or("")) {
+            continue;
+        }
         if report["kind"] != "loaded" {
             return Err(format!("The browser received a forged message: {text}"));
         }
@@ -1396,10 +1832,13 @@ fn native_bookmark_import_reaches_the_library() {
 
 /// Write a 0.19-shaped session file: settings without `toolbar_autofill_cleared`
 /// (or with it, when `cleared`), and website password saving on.
+/// With `cleared`, the one-time upgrade steps already ran: the toolbar
+/// cleanup, and the notice that passwords are now Rust Browser's own.
 fn write_019_session(root: &Path, cleared: bool) {
     let mut settings = serde_json::to_value(rust_browser::settings::Settings {
         save_passwords: true,
         toolbar_autofill_cleared: cleared,
+        own_logins_explained: cleared,
         ..Default::default()
     })
     .unwrap();
@@ -1419,7 +1858,9 @@ fn write_019_session(root: &Path, cleared: bool) {
 }
 
 /// Upgrading from 0.19 clears the toolbar profile's form data once, on the
-/// toolbar view only, and leaves website password saving as it was.
+/// toolbar view only, and leaves "Offer to save passwords" on; WebView2's own
+/// password saving is off, and the profile is told once that its passwords
+/// are now Rust Browser's own.
 fn toolbar_cleanup_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
     let s = p.app.session.as_mut().ok_or("No session")?;
     if s.settings.toolbar_autofill_cleared {
@@ -1435,8 +1876,15 @@ fn toolbar_cleanup_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), Stri
         }
         let page = native_security::forms(&s.tabs.items[0].content.engine.web().view)
             .map_err(|e| e.to_string())?;
-        if !page.passwords {
-            return Err("A website view lost password saving".into());
+        if page.passwords {
+            return Err("WebView2 still saves passwords in a website view".into());
+        }
+        if s.windows[0].notice != crate::app::OWN_LOGINS_NOTICE || !s.settings.own_logins_explained
+        {
+            return Err(format!(
+                "The switch to Rust Browser's own logins was not explained: {:?}",
+                s.windows[0].notice
+            ));
         }
         p.log.push("toolbar: leftover autofill cleared once".into());
         p.done = true;
@@ -1459,6 +1907,7 @@ fn native_toolbar_autofill_is_cleared_once_on_upgrade() {
     let saved = storage::load(&root.join("session.json")).unwrap();
     assert!(saved.settings.toolbar_autofill_cleared);
     assert!(saved.settings.save_passwords);
+    assert!(saved.settings.own_logins_explained);
     let _ = std::fs::remove_dir_all(root);
 }
 
@@ -1469,6 +1918,9 @@ fn toolbar_cleanup_done_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(),
     let s = p.app.session.as_mut().ok_or("No session")?;
     if !s.toolbar_autofill_clears.is_empty() {
         return Err("The toolbar cleanup ran again after it had finished".into());
+    }
+    if s.windows[0].notice == crate::app::OWN_LOGINS_NOTICE {
+        return Err("The own-logins notice was shown again".into());
     }
     p.done = true;
     el.exit();

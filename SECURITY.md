@@ -278,9 +278,59 @@ makes the saved session invalid, and with the switch off they are dropped at sta
   `main`, with the exact five checked files and the reviewed release notes. See
   RELEASING.md and packaging/windows/UPDATE_SECURITY.md.
 
+## v0.24 Rust Browser's own logins on Windows
+
+Replaces the v0.19 password boundary below for passwords; contact-detail autofill
+is unchanged. Decision: `docs/adr/0001-own-login-store-on-windows.md`.
+
+- WebView2's password saving (`IsPasswordAutosaveEnabled`) is off on every view,
+  whatever the switch says. "Offer to save passwords" now switches Rust Browser's own
+  logins, still off until the user turns it on.
+- The store is `logins.json` in the profile's folder (`src/login_store.rs`). Each
+  password is encrypted on its own with DPAPI (`CryptProtectData`, current user,
+  fixed entropy, no prompt); sites and usernames are kept as written so the list
+  never decrypts a password. An encrypted check value is tied to the file: a file
+  that does not parse, is of another version or whose check does not decrypt
+  (another account or computer) is an error and is never replaced; nothing is saved
+  until it is cleared. Writes go to `logins.json.tmp` and are renamed over the file,
+  so a failure leaves the old file. Any program running as the same user can decrypt
+  the passwords, as with every browser on Windows.
+- The form helper (`src/forms.js`, shared with Linux) runs in a script world of its
+  own made through the DevTools Protocol (`src/native_forms.rs`):
+  `Page.addScriptToEvaluateOnNewDocument` with `worldName`, and a
+  `Runtime.addBinding` limited to that world by `executionContextName`. A new view's
+  first page waits for this (at most 2 s) so it has the helper too.
+- The browser keeps the numbers of the live contexts named for the helper's world
+  (from `Runtime.executionContextCreated`, `...Destroyed` and `...sCleared`). A
+  message counts only from one of them; a fill goes only to one of them, through
+  `Runtime.callFunctionOn` with the username and password as call arguments, never
+  as script text. A context number the engine has since given to the page's own
+  world is never used, so a fill cannot reach a page script.
+- Every message is at most 16 KiB, checked field by field (`src/forms.rs`), and its
+  origin must be the origin the tab shows now (HTTPS, or HTTP on loopback). The
+  helper reports only from the top document; the browser fills only after the user
+  chooses a login in the toolbar's password panel. A submitted password stays in
+  memory only until the user answers the offer, the tab closes or 5 minutes pass.
+- Private windows never get the helper, never open the store and refuse fills.
+- Clear browsing data with Saved passwords removes `logins.json` (also when it
+  cannot be read) and WebView2's `PASSWORD_AUTOSAVE` data.
+- No site, username or password appears in a notice, error or diagnostics record.
+
+| Threat | Mitigation | Evidence |
+| --- | --- | --- |
+| A page reads or forges the helper's messages | Helper in its own world; binding only in that world; messages only from live helper contexts | `native_pages_cannot_reach_the_login_helper`, `native_form_helper_runs_in_its_own_script_world` |
+| A fill reaches the page's own function of the same name | Fills go only to a live helper context, as call arguments | `native_pages_cannot_reach_the_login_helper`, `only_live_contexts_named_for_the_helper_are_its_worlds` |
+| A frame offers or receives a login | Helper returns at once outside the top document; origin must be the tab's | `native_pages_cannot_reach_the_login_helper` |
+| Passwords in plain text on disk | DPAPI per password | `the_file_on_disk_holds_no_password_in_plain_text`, `native_logins_are_offered_saved_and_filled` |
+| A damaged or foreign file is overwritten | Open refuses it; nothing replaces it | `a_file_that_cannot_be_read_or_decrypted_is_an_error_and_left_in_place` |
+| Private browsing leaves logins | No helper, no store in private windows | `native_private_windows_never_save_passwords_or_forms` |
+
 ## v0.19 passwords, autofill and imported bookmark files
 
 ### Password saving and autofill boundary
+
+Since v0.24 passwords follow the section above; what follows still holds for
+contact-detail autofill.
 
 - Passwords and form data are saved only by WebView2's own features, and only after
   the user turns on "Offer to save passwords" or "Fill in forms automatically". Both

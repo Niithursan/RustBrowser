@@ -4551,7 +4551,7 @@ fn toolbar_document(path: &str) -> wry::http::Response<std::borrow::Cow<'static,
 
 /// What differs in the shared toolbar document on Linux: each Windows text, and
 /// what Linux shows instead.
-const LINUX_TEXT: [[&str; 2]; 8] = [
+const LINUX_TEXT: [[&str; 2]; 9] = [
     // How the default browser is chosen.
     [
         "Windows lets only you choose your default browser: this opens Windows Settings at Default apps, where you pick Rust Browser for web links.",
@@ -4559,8 +4559,13 @@ const LINUX_TEXT: [[&str; 2]; 8] = [
     ],
     // Where saved passwords and form data are kept.
     [
-        "Saved passwords and form data are kept by WebView2 in this profile, protected by Windows for your account. Rust Browser cannot list, show, export or import them; remove them with Clear browsing data.",
+        "Saved passwords are kept in this profile's folder, each encrypted by Windows for your account, and are deleted with the profile. Rust Browser fills a login only when you choose it from the key button in the address field. Contact details for forms are kept by WebView2 in this profile. Remove either with Clear browsing data.",
         "Saved passwords and contact details are kept in your desktop keyring (such as GNOME Keyring or KWallet), protected by your login, never in this profile's files. Rust Browser fills a form only when you choose a login or your contact details from the key button in the address field. Remove them with Clear browsing data or your keyring's own app.",
+    ],
+    // Where the password panel says saved passwords are kept.
+    [
+        "'Saved passwords are kept in this profile, encrypted for your Windows account.'",
+        "'Saved passwords are kept in your desktop keyring.'",
     ],
     // What Settings says sleeping does.
     [

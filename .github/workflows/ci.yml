@@ -188,6 +188,10 @@ jobs:
         run: cargo test --locked --bin rust-browser native_private_windows_never_save_passwords_or_forms -- --ignored --test-threads=1
       - name: Native form helper runs in its own script world
         run: cargo test --locked --bin rust-browser native_form_helper_runs_in_its_own_script_world -- --ignored --test-threads=1
+      - name: Native logins are offered, saved, filled and cleared
+        run: cargo test --locked --bin rust-browser native_logins_are_offered_saved_and_filled -- --ignored --test-threads=1
+      - name: Native pages cannot reach the login helper
+        run: cargo test --locked --bin rust-browser native_pages_cannot_reach_the_login_helper -- --ignored --test-threads=1
       - name: Native bookmark import
         run: cargo test --locked --bin rust-browser native_bookmark_import_reaches_the_library -- --ignored --test-threads=1
       - name: Native toolbar autofill is cleared once on upgrade

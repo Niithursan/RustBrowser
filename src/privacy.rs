@@ -14,7 +14,8 @@ pub struct ClearRequest {
     pub cache: bool,
     pub session: bool,
     pub permissions: bool,
-    /// Passwords saved by WebView2. Never implied by clearing history.
+    /// Saved passwords: Rust Browser's own logins and, on Windows, what
+    /// WebView2 saved before. Never implied by clearing history.
     pub passwords: bool,
     /// Form data saved by WebView2 autofill. Never implied by clearing history.
     pub autofill: bool,
