@@ -10,6 +10,7 @@
 //! page as call arguments, never as script text.
 use gtk::glib;
 use javascriptcore::ValueExt;
+use rust_browser::logins::{self, plain};
 use serde::Deserialize;
 use std::collections::BTreeMap;
 use webkit2gtk::gio;
@@ -24,8 +25,6 @@ const HANDLER: &str = "rustBrowserForms";
 const SCRIPT: &str = include_str!("linux_forms.js");
 /// The longest message the helper may send.
 const MAX_MESSAGE: usize = 16 * 1024;
-const MAX_USERNAME: usize = 256;
-const MAX_PASSWORD: usize = 1024;
 const MAX_VALUE: usize = 256;
 /// The contact fields the helper may report, by autocomplete token.
 pub const CONTACT_FIELDS: [&str; 15] = [
@@ -79,11 +78,6 @@ impl Message {
     }
 }
 
-/// Text from a page: within `max` characters and without control characters.
-fn plain(text: &str, max: usize) -> bool {
-    text.chars().count() <= max && !text.chars().any(char::is_control)
-}
-
 /// A message from the helper, if it is well formed and within limits.
 pub fn read(body: &str) -> Option<Message> {
     if body.len() > MAX_MESSAGE {
@@ -94,7 +88,7 @@ pub fn read(body: &str) -> Option<Message> {
         Message::Fields { .. } => true,
         Message::Login {
             username, password, ..
-        } => !password.is_empty() && plain(username, MAX_USERNAME) && plain(password, MAX_PASSWORD),
+        } => logins::valid_username(username) && logins::valid_password(password),
         Message::Contact { values, .. } => {
             !values.is_empty()
                 && values.iter().all(|(field, value)| {
@@ -107,21 +101,8 @@ pub fn read(body: &str) -> Option<Message> {
     ok.then_some(message)
 }
 
-/// The origin passwords are saved under for a page at `url`: HTTPS sites,
-/// and HTTP only on this computer (loopback), as for site permissions.
-pub fn origin(url: &str) -> Option<String> {
-    let url = url::Url::parse(url).ok()?;
-    let secure = match url.scheme() {
-        "https" => true,
-        "http" => {
-            matches!(url.host(), Some(url::Host::Domain("localhost")))
-                || matches!(url.host(), Some(url::Host::Ipv4(ip)) if ip.is_loopback())
-                || matches!(url.host(), Some(url::Host::Ipv6(ip)) if ip.is_loopback())
-        }
-        _ => false,
-    };
-    secure.then(|| url.origin().ascii_serialization())
-}
+/// The origin passwords are saved under for a page at `url`.
+pub use rust_browser::logins::origin;
 
 /// Install the helper in a website view and pass its messages, from that view
 /// only, to `message`.
@@ -236,29 +217,6 @@ mod tests {
         ] {
             assert_eq!(read(&bad), None, "{bad}");
         }
-    }
-
-    #[test]
-    fn passwords_are_kept_only_for_secure_or_local_sites() {
-        assert_eq!(
-            origin("https://a.test/login?x=1").as_deref(),
-            Some("https://a.test")
-        );
-        assert_eq!(
-            origin("https://a.test:8443/").as_deref(),
-            Some("https://a.test:8443")
-        );
-        assert_eq!(
-            origin("http://localhost:8000/x").as_deref(),
-            Some("http://localhost:8000")
-        );
-        assert_eq!(
-            origin("http://127.0.0.1/").as_deref(),
-            Some("http://127.0.0.1")
-        );
-        assert_eq!(origin("http://a.test/"), None);
-        assert_eq!(origin("about:blank"), None);
-        assert_eq!(origin("rust-browser://toolbar/"), None);
     }
 
     #[test]
