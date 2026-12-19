@@ -16,7 +16,7 @@ own-engine = { path = "..", features = ["layout-tests"] }
 png = "0.18"
 # XHTML pages: most of the CSS 2 tests. The engine itself reads only HTML. The
 # release already in the lock file through winit's build.
-quick-xml = "0.41"
+quick-xml = "0.42"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 url = "2.5.9"
