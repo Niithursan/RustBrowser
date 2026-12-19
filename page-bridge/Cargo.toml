@@ -9,7 +9,7 @@ publish = false
 [target.'cfg(windows)'.dependencies]
 # Already in the lock file. Only kernel32, advapi32, userenv and combase functions: the
 # page program links this package, and user32 and gdi32 do not load in it.
-windows-sys = { version = "0.61", features = [
+windows-sys = { version = "0.101", features = [
     "Win32_Foundation",
     "Win32_Security",
     "Win32_Security_Authorization",
