@@ -635,6 +635,18 @@ Use a disposable profile, and an export from the browser you are switching from.
 **Pass:** the report counts what was added and skipped, **Save and fill passwords** is
 on, the login fills, and the second import adds nothing.
 
+## 51. Passwords list (3 minutes)
+
+Continue in the profile from item 50.
+
+1. Menu (⋮) → Settings → **Passwords**: search for one imported site, then for a
+   username.
+2. Click **Show** on a row, compare the password with the original browser, then **Hide**.
+3. Click **Delete** on a login you do not need and confirm.
+
+**Pass:** the search finds the logins, the password is right and disappears when hidden,
+and only the deleted login is gone.
+
 ## Reporting
 
 Report every item as pass, fail or not tested, with the exact version/commit

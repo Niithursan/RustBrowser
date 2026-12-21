@@ -330,7 +330,14 @@ is unchanged. Decision: `docs/adr/0001-own-login-store-on-windows.md`.
   atomic write; on Linux the keyring is unlocked
   first (a locked one hides its logins, so the import stops) and they go in one by one;
   saving an offered
-  login and clearing passwords are refused until the import ends.
+  login, deleting one and clearing passwords are refused until the import ends.
+- Settings > Passwords (both platforms, normal windows only) gets sites and usernames;
+  no password is decrypted for it or sent to the toolbar until the user presses Show
+  on a row, and then only that one. It is kept only in that row and removed when it
+  is hidden, the list changes or Settings closes. There is no extra sign-in prompt, so
+  anyone at an unlocked computer can read the passwords, as they could by filling them.
+  On Linux only Show, Delete and Try again may ask to unlock the keyring; opening
+  Settings does not.
 
 | Threat | Mitigation | Evidence |
 | --- | --- | --- |
@@ -340,7 +347,8 @@ is unchanged. Decision: `docs/adr/0001-own-login-store-on-windows.md`.
 | Passwords in plain text on disk | DPAPI per password | `the_file_on_disk_holds_no_password_in_plain_text`, `native_logins_are_offered_saved_and_filled` |
 | A damaged or foreign file is overwritten | Open refuses it; nothing replaces it | `a_file_that_cannot_be_read_or_decrypted_is_an_error_and_left_in_place` |
 | An import leaks or replaces logins | Counts only leave the importer; clashes keep the saved login; no copy of the file | `no_report_error_or_debug_text_holds_a_field_from_the_file`, `native_passwords_import_from_a_csv_and_fill` |
-| Private browsing leaves logins | No helper, no store in private windows | `native_private_windows_never_save_passwords_or_forms` |
+| The toolbar page holds every password | The Passwords list carries sites and usernames only; one password is sent for one Show | `settings_lists_logins_without_their_passwords`, `native_passwords_list_searches_shows_and_deletes` |
+| Private browsing leaves logins | No helper, no store, no Passwords list in private windows | `native_private_windows_never_save_passwords_or_forms` |
 
 ## v0.19 passwords, autofill and imported bookmark files
 
@@ -508,7 +516,7 @@ keeps nothing in the profile's files.
 | A page script reads a filled password | Nothing is filled on page load. A login or contact details are filled only when the user chooses them from the key button in the address field. Values reach the page as call arguments, never as script text | GUI check in the container (fill after choosing) |
 | Saving more than the user meant | A submitted login is only offered (Save, Never for this site, Not now). Its password stays in memory until it is answered, its tab closes or five minutes pass, and it never reaches the toolbar page. Contact details are saved only from a submitted form, only for known fields (name, email, phone, organization, address), never passwords or card fields | `contact_details_merge_known_fields_only`, `the_script_reports_only_what_the_browser_reads` |
 | Profiles see each other's logins | Every keyring item carries a digest of its profile's folder, and every search names it | `profiles_have_separate_items` |
-| Visiting a page prompts for the keyring | Listing usernames and checking for contact details never unlock the keyring. Only saving, filling and a submitted login's check do | Design |
+| Visiting a page prompts for the keyring | Listing usernames and checking for contact details never unlock the keyring. Only saving, filling, a submitted login's check, and Show, Delete and Try again in Settings > Passwords do | Design |
 
 Clear browsing data removes this profile's saved passwords or contact details
 from the keyring (checked in the container with `secret-tool`). Without a

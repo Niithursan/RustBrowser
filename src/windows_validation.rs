@@ -1119,6 +1119,16 @@ fn private_sign_in(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
             if s.command(Command::FillLogin("private-user".into())).is_ok() {
                 return Err("A private window filled a login".into());
             }
+            let login = || crate::ui::LoginId {
+                origin: "https://a.test".into(),
+                username: "me".into(),
+            };
+            if s.command(Command::ListLogins { retry: true }).is_ok()
+                || s.command(Command::ShowLogin(login())).is_ok()
+                || s.command(Command::DeleteLogin(login())).is_ok()
+            {
+                return Err("A private window listed, showed or deleted a login".into());
+            }
             p.log
                 .push("forms: private windows never save passwords or forms".into());
             p.done = true;
@@ -1430,26 +1440,6 @@ fn import_through_settings(p: &mut Probe, file: &str) -> Result<(), String> {
     eval_toolbar(p, "document.getElementById('import-passwords').click()")
 }
 
-/// Ask the toolbar for the import report every 300 ms until `done` accepts it.
-fn poll_import(
-    p: &mut Probe,
-    done: impl Fn(&serde_json::Value) -> bool,
-) -> Result<Option<serde_json::Value>, String> {
-    if let Some(answer) = page_answer(p)?
-        && answer.is_object()
-        && done(&answer)
-    {
-        p.marks.clear();
-        return Ok(Some(answer));
-    }
-    let waited = p.at.elapsed().as_millis() as usize;
-    if waited.saturating_sub(p.marks.first().copied().unwrap_or(0)) > 300 {
-        eval_toolbar(p, IMPORT_REPORT)?;
-        p.marks = vec![waited];
-    }
-    Ok(None)
-}
-
 /// Settings > Import passwords: a CSV is imported into the encrypted store with
 /// a counted report, saving and filling turns on, an imported login fills an
 /// HTTPS page, the report's button turns saving off again, a second import adds
@@ -1475,7 +1465,7 @@ fn password_import_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), Stri
             p.next();
         }
         1 => {
-            if let Some(report) = poll_import(p, |r| r["shown"] == true)? {
+            if let Some(report) = poll_toolbar(p, IMPORT_REPORT, |r| r["shown"] == true)? {
                 let expected = serde_json::json!({
                     "shown": true,
                     "kind": "info",
@@ -1564,7 +1554,7 @@ fn password_import_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), Stri
             }
         }
         5 => {
-            if let Some(report) = poll_import(p, |r| r["on"] == false)? {
+            if let Some(report) = poll_toolbar(p, IMPORT_REPORT, |r| r["on"] == false)? {
                 if report["off"] != false
                     || report["saving"]
                         != "Save and fill passwords is off, so these logins are kept but not filled."
@@ -1577,7 +1567,9 @@ fn password_import_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), Stri
             }
         }
         6 => {
-            if let Some(report) = poll_import(p, |r| r["summary"] == "No passwords were added.")? {
+            if let Some(report) = poll_toolbar(p, IMPORT_REPORT, |r| {
+                r["summary"] == "No passwords were added."
+            })? {
                 // Every row that was added before is now already saved.
                 if report["skipped"][0] != "22 already saved (the saved login was kept)"
                     || report["on"] != false
@@ -1598,7 +1590,7 @@ fn password_import_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), Stri
             }
         }
         7 => {
-            if let Some(report) = poll_import(p, |r| r["kind"] == "error")? {
+            if let Some(report) = poll_toolbar(p, IMPORT_REPORT, |r| r["kind"] == "error")? {
                 if !report["summary"]
                     .as_str()
                     .is_some_and(|t| t.starts_with("This is not a passwords file"))
@@ -1669,6 +1661,219 @@ fn native_passwords_import_from_a_csv_and_fill() {
         read += 1;
     }
     assert!(read >= 2, "only {read} files checked");
+    let _ = std::fs::remove_dir_all(root);
+}
+
+/// What Settings > Passwords shows, as JSON: each row's site, username and
+/// password (`null` while hidden), and whether the toolbar holds any of the
+/// fixture's passwords.
+const LOGIN_LIST: &str = "(()=>{const b=id=>document.getElementById(id);const l=b('logins-list');return JSON.stringify({rows:[...l.children].map(r=>{const p=r.querySelector('.login-password');return [r.querySelector('.title').textContent,r.querySelector('.secondary').textContent,p.hidden?null:p.textContent,r.querySelector('button').textContent]}),shown:l.getClientRects().length>0,status:b('logins-status').textContent,holds:/-secret/.test(document.documentElement.outerHTML+JSON.stringify(savedRows)),focus:!!document.activeElement.closest('#logins-list')})})()";
+
+/// Ask the toolbar for `script`'s answer every 300 ms until `done` accepts it.
+fn poll_toolbar(
+    p: &mut Probe,
+    script: &str,
+    done: impl Fn(&serde_json::Value) -> bool,
+) -> Result<Option<serde_json::Value>, String> {
+    if let Some(answer) = page_answer(p)?
+        && answer.is_object()
+        && done(&answer)
+    {
+        p.marks.clear();
+        return Ok(Some(answer));
+    }
+    let waited = p.at.elapsed().as_millis() as usize;
+    if waited.saturating_sub(p.marks.first().copied().unwrap_or(0)) > 300 {
+        eval_toolbar(p, script)?;
+        p.marks = vec![waited];
+    }
+    Ok(None)
+}
+
+/// Settings > Passwords: every login is listed with its password hidden and not
+/// sent; an import adds its login to the open list; search narrows it by site or
+/// username; Show fetches one password and Hide removes it; Delete removes one
+/// login and leaves the others; leaving Settings forgets the list.
+fn password_list_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
+    use serde_json::json;
+    if p.at.elapsed() > Duration::from_secs(20) {
+        return Err(format!(
+            "The Passwords list stalled: notice {:?}, answer {:?}",
+            p.app.session.as_ref().map(|s| s.notice.clone()),
+            p.result.lock().unwrap().clone()
+        ));
+    }
+    let click = |row: usize, button: usize| {
+        format!(
+            "document.getElementById('logins-list').children[{row}].querySelectorAll('button')[{button}].click()"
+        )
+    };
+    let search = |text: &str| {
+        format!(
+            "(()=>{{const q=document.getElementById('logins-query');q.value='{text}';q.dispatchEvent(new Event('input',{{bubbles:true}}))}})()"
+        )
+    };
+    let hidden = |site: &str, name: &str| json!([site, name, null, "Show"]);
+    let local = hidden("http://127.0.0.1:8080", "No username");
+    let ann = hidden("alpha.test", "ann");
+    let bob = hidden("beta.test:8443", "bob");
+    let cy = hidden("gamma.test", "cy");
+    match p.phase {
+        0 => {
+            p.command(el, 0, Command::ShowPanel(Panel::Settings))?;
+            p.next();
+        }
+        1 => {
+            let rows = json!([local, ann, bob]);
+            if let Some(list) = poll_toolbar(p, LOGIN_LIST, |l| l["rows"] == rows)? {
+                if list["shown"] != true
+                    || list["holds"] != false
+                    || list["status"] != "3 saved passwords"
+                {
+                    return Err(format!("The list opened as {list}"));
+                }
+                p.log.push("passwords: listed without passwords".into());
+                import_through_settings(p, "passwords.csv")?;
+                p.next();
+            }
+        }
+        2 => {
+            let rows = json!([local, ann, bob, cy]);
+            if poll_toolbar(p, LOGIN_LIST, |l| l["rows"] == rows)?.is_some() {
+                p.log.push("passwords: an import updates the list".into());
+                eval_toolbar(p, &search("BETA"))?;
+                p.next();
+            }
+        }
+        3 => {
+            let rows = json!([bob]);
+            if let Some(list) = poll_toolbar(p, LOGIN_LIST, |l| l["rows"] == rows)? {
+                if list["status"] != "1 of 4 saved passwords matches" {
+                    return Err(format!("A site search showed {list}"));
+                }
+                eval_toolbar(p, &search("ann"))?;
+                p.next();
+            }
+        }
+        4 => {
+            let rows = json!([ann]);
+            if poll_toolbar(p, LOGIN_LIST, |l| l["rows"] == rows)?.is_some() {
+                eval_toolbar(p, &search("nobody"))?;
+                p.next();
+            }
+        }
+        5 => {
+            if poll_toolbar(p, LOGIN_LIST, |l| {
+                l["rows"] == json!([]) && l["status"] == "No saved passwords match."
+            })?
+            .is_some()
+            {
+                p.log
+                    .push("passwords: searched by site and username".into());
+                eval_toolbar(p, &search(""))?;
+                p.next();
+            }
+        }
+        6 => {
+            let rows = json!([local, ann, bob, cy]);
+            if poll_toolbar(p, LOGIN_LIST, |l| l["rows"] == rows)?.is_some() {
+                eval_toolbar(p, &click(2, 0))?;
+                p.next();
+            }
+        }
+        7 => {
+            let shown = json!(["beta.test:8443", "bob", "<b>beta-secret\"", "Hide"]);
+            let rows = json!([local, ann, shown, cy]);
+            if poll_toolbar(p, LOGIN_LIST, |l| l["rows"] == rows)?.is_some() {
+                eval_toolbar(p, &click(2, 0))?;
+                p.next();
+            }
+        }
+        8 => {
+            let rows = json!([local, ann, bob, cy]);
+            if poll_toolbar(p, LOGIN_LIST, |l| l["rows"] == rows && l["holds"] == false)?.is_some()
+            {
+                p.log.push("passwords: shown and hidden again".into());
+                // Delete asks first, then Delete password confirms.
+                let delete = "(()=>{const d=document.getElementById('logins-list').children[1].querySelectorAll('button')[1];d.focus();d.click();const asked=document.getElementById('confirm-dialog').open;document.getElementById('confirm-ok').click();return JSON.stringify({asked})})()";
+                eval_toolbar(p, delete)?;
+                p.next();
+            }
+        }
+        9 if page_answer(p)?.is_some() => {
+            if page_answer(p)?.is_some_and(|a| a["asked"] != true) {
+                return Err("Deleting a login did not ask first".into());
+            }
+            p.next();
+        }
+        10 => {
+            let rows = json!([local, bob, cy]);
+            if let Some(list) = poll_toolbar(p, LOGIN_LIST, |l| l["rows"] == rows)? {
+                if list["focus"] != true {
+                    return Err(format!("Deleting lost the keyboard's place: {list}"));
+                }
+                let s = p.s()?;
+                let store = s.login_store().map_err(|e| e.to_string())?;
+                let kept = store
+                    .password("https://beta.test:8443", "bob")
+                    .map_err(|e| e.to_string())?;
+                if store.list().len() != 3 || kept.as_deref() != Some("<b>beta-secret\"") {
+                    return Err("Deleting a login changed another".into());
+                }
+                p.log.push("passwords: one login deleted".into());
+                eval_toolbar(p, &click(0, 0))?;
+                p.next();
+            }
+        }
+        11 => {
+            if poll_toolbar(p, LOGIN_LIST, |l| l["rows"][0][2] == "local-secret")?.is_some() {
+                p.command(el, 0, Command::ClosePanel)?;
+                p.next();
+            }
+        }
+        12 => {
+            let forgotten = poll_toolbar(p, LOGIN_LIST, |l| {
+                l["rows"] == json!([]) && l["holds"] == false
+            })?;
+            if forgotten.is_some() {
+                p.log
+                    .push("passwords: forgotten when Settings closes".into());
+                p.done = true;
+                el.exit();
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "Requires Windows/WebView2; opens a real window"]
+fn native_passwords_list_searches_shows_and_deletes() {
+    let (root, _) = run("password-list", password_list_steps, |root, _| {
+        let mut store = rust_browser::login_store::LoginStore::open(root).unwrap();
+        for (origin, username, password) in [
+            ("https://beta.test:8443", "bob", "<b>beta-secret\""),
+            ("https://alpha.test", "ann", "alpha-secret"),
+            ("http://127.0.0.1:8080", "", "local-secret"),
+        ] {
+            store.save(origin, username, password).unwrap();
+        }
+        std::fs::create_dir(root.join("export")).unwrap();
+        std::fs::write(
+            root.join("export/passwords.csv"),
+            "url,username,password\r\nhttps://gamma.test/,cy,gamma-secret\r\n",
+        )
+        .unwrap();
+    });
+    let left = rust_browser::login_store::LoginStore::open(&root)
+        .unwrap()
+        .list();
+    assert!(
+        !left
+            .iter()
+            .any(|(origin, _)| origin == "https://alpha.test")
+    );
     let _ = std::fs::remove_dir_all(root);
 }
 

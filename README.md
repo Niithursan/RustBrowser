@@ -123,9 +123,9 @@ folder.
   panel of an extension that blocks requests opens (from the shield); on Linux
   extensions cannot run at all, and only their blocking rules are used (see
   [Linux differences](#linux-differences)).
-- Saved passwords cannot be listed or viewed yet; they can only be removed all at
-  once with [Clear browsing data](#clear-browsing-data). On Windows, passwords
-  WebView2 saved before Rust Browser kept its own cannot be moved over.
+- Saved passwords cannot be edited, copied with a button or exported yet. On
+  Windows, passwords WebView2 saved before Rust Browser kept its own cannot be
+  moved over.
 - No sync, reader mode or translation.
 - Tested on one Windows 11 PC and on Ubuntu 24.04; other hardware, languages, screen
   readers and display setups have had limited testing. Windows 10, Arm computers and
@@ -369,6 +369,7 @@ thin strip at the top of the tab strip.
 | Bookmark manager | Menu (⋮) → Bookmarks, or Ctrl+Shift+O |
 | Import bookmarks from another browser | Menu (⋮) → Settings → Import → Import bookmarks… (an exported bookmarks HTML file) |
 | Import passwords from another browser | Menu (⋮) → Settings → Import → Import passwords… (an exported passwords CSV file) |
+| See, search or delete saved passwords | Menu (⋮) → Settings → Passwords |
 | Save and fill passwords / fill in forms | Menu (⋮) → Settings → Privacy & security → Passwords and forms (both off by default) |
 | Browsing history | Menu (⋮) → History, or Ctrl+H |
 | Download manager | Menu (⋮) → Downloads, or Ctrl+J |
@@ -788,10 +789,19 @@ There the logins are added in one step, all or none; on Linux they go into
 the keyring one by one, so if it locks part way the report says how many were added,
 and importing the file again adds the rest. Private windows cannot import.
 
-Rust Browser cannot list, show or export saved passwords yet. To remove
-them, use **Clear browsing data → Saved passwords** (or **Autofill data**), which
-removes all of them. Turning a switch off stops saving and filling; to remove what
-was saved, clear it.
+### Seeing and deleting passwords
+
+Menu (⋮) → Settings → **Passwords** lists the site and username of every login saved
+in this profile, whether or not saving is on. Search narrows the list by site or
+username; it shows at most 200 logins at a time. **Show** shows one password, without
+asking you to sign in again, until you hide it, the list changes or you leave Settings.
+**Delete** asks first and removes that one login. On Linux a locked keyring is not
+unlocked just because you open Settings: the section says it is locked, and **Try
+again** asks to unlock it. Private windows show no passwords.
+
+To remove all of them, use **Clear browsing data → Saved passwords** (or **Autofill
+data**). Turning a switch off stops saving and filling; what was saved is kept until
+you delete or clear it. Rust Browser cannot edit or export saved passwords yet.
 
 ## Extensions and ad blocking
 
