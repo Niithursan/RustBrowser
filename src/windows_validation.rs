@@ -949,7 +949,7 @@ fn expect_forms(s: &Session, pages: Forms, step: &str) -> Result<(), String> {
 
 use native_security::Forms;
 /// "Fill in forms automatically" on. WebView2's own password saving stays off
-/// whatever "Offer to save passwords" says: Rust Browser keeps its own logins.
+/// whatever "Save and fill passwords" says: Rust Browser keeps its own logins.
 const AUTOFILL: Forms = Forms {
     passwords: false,
     autofill: true,
@@ -1072,6 +1072,9 @@ fn private_forms_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String
             .is_ok()
     {
         return Err("A private window accepted a bookmark import".into());
+    }
+    if s.command(Command::ImportPasswords).is_ok() {
+        return Err("A private window accepted a password import".into());
     }
     if !s.toolbar_autofill_clears.is_empty() {
         return Err("A private window ran the toolbar autofill cleanup".into());
@@ -1410,6 +1413,262 @@ fn native_logins_are_offered_saved_and_filled() {
     let saved = storage::load(&root.join("session.json")).unwrap();
     assert!(saved.settings.save_passwords);
     assert_eq!(saved.settings.password_never_sites.len(), 1);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+/// The site the import fixture's logins belong to: HTTPS, served from a folder
+/// by WebView2 itself, so no certificate or network is needed.
+const IMPORT_HOST: &str = "import-fixture.test";
+
+/// What Settings shows of the password import, as JSON.
+const IMPORT_REPORT: &str = "(()=>{const b=id=>document.getElementById(id);const r=b('password-import-report');return JSON.stringify({shown:!r.hidden&&r.getClientRects().length>0,kind:r.dataset.kind||'',summary:b('password-import-summary').textContent,skipped:[...b('password-import-skipped').children].map(x=>x.textContent),remind:!b('password-import-remind').hidden,saving:b('password-import-saving').textContent,off:!b('password-import-off').hidden,on:b('save-passwords').checked})})()";
+
+/// Choose `file` in Settings: the next file picker answers with it at once.
+fn import_through_settings(p: &mut Probe, file: &str) -> Result<(), String> {
+    let path = p.root.join("export").join(file);
+    p.s()?.picked_passwords = Some(path);
+    eval_toolbar(p, "document.getElementById('import-passwords').click()")
+}
+
+/// Ask the toolbar for the import report every 300 ms until `done` accepts it.
+fn poll_import(
+    p: &mut Probe,
+    done: impl Fn(&serde_json::Value) -> bool,
+) -> Result<Option<serde_json::Value>, String> {
+    if let Some(answer) = page_answer(p)?
+        && answer.is_object()
+        && done(&answer)
+    {
+        p.marks.clear();
+        return Ok(Some(answer));
+    }
+    let waited = p.at.elapsed().as_millis() as usize;
+    if waited.saturating_sub(p.marks.first().copied().unwrap_or(0)) > 300 {
+        eval_toolbar(p, IMPORT_REPORT)?;
+        p.marks = vec![waited];
+    }
+    Ok(None)
+}
+
+/// Settings > Import passwords: a CSV is imported into the encrypted store with
+/// a counted report, saving and filling turns on, an imported login fills an
+/// HTTPS page, the report's button turns saving off again, a second import adds
+/// nothing, and a file that is not a passwords file is refused.
+fn password_import_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
+    if p.at.elapsed() > Duration::from_secs(20) {
+        return Err(format!(
+            "The password import stalled: forms {:?}, notice {:?}, answer {:?}",
+            active_forms(p),
+            p.app.session.as_ref().map(|s| s.notice.clone()),
+            p.result.lock().unwrap().clone()
+        ));
+    }
+    match p.phase {
+        0 => {
+            let s = p.s()?;
+            s.settings.password_never_sites = vec!["https://never.test".into()];
+            if s.settings.save_passwords {
+                return Err("The fixture started with password saving on".into());
+            }
+            p.command(el, 0, Command::ShowPanel(Panel::Settings))?;
+            import_through_settings(p, "passwords.csv")?;
+            p.next();
+        }
+        1 => {
+            if let Some(report) = poll_import(p, |r| r["shown"] == true)? {
+                let expected = serde_json::json!({
+                    "shown": true,
+                    "kind": "info",
+                    "summary": "21 passwords added.",
+                    "skipped": [
+                        "1 already saved (the saved login was kept)",
+                        "1 not for an HTTPS site",
+                        "1 for a site set to never save",
+                        "1 past the limit of logins for one site",
+                        "1 empty or not valid (rows 5)",
+                    ],
+                    "remind": true,
+                    "saving": "Save and fill passwords was turned on, so Rust Browser can fill these logins.",
+                    "off": true,
+                    "on": true,
+                });
+                if report != expected {
+                    return Err(format!("The report was {report}"));
+                }
+                let site = p.root.join("site");
+                let s = p.s()?;
+                if !s.settings.save_passwords || !s.settings.own_logins_explained {
+                    return Err("The import did not turn password saving on".into());
+                }
+                let store = s.login_store().map_err(|e| e.to_string())?;
+                let kept = store
+                    .password("https://saved.test", "me")
+                    .map_err(|e| e.to_string())?;
+                if store.list().len() != 22 || kept.as_deref() != Some("kept-secret") {
+                    return Err("The import replaced or lost a saved login".into());
+                }
+                // SAFETY: a live view of this fixture; the strings outlive the call.
+                unsafe {
+                    s.tabs
+                        .active()
+                        .ok_or("No tab")?
+                        .content
+                        .engine
+                        .web()
+                        .view
+                        .webview()
+                        .cast::<webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2_3>()
+                        .and_then(|view| {
+                            view.SetVirtualHostNameToFolderMapping(
+                                &windows::core::HSTRING::from(IMPORT_HOST),
+                                &windows::core::HSTRING::from(site.as_os_str()),
+                                webview2_com::Microsoft::Web::WebView2::Win32::COREWEBVIEW2_HOST_RESOURCE_ACCESS_KIND_DENY,
+                            )
+                        })
+                        .map_err(|e| format!("The HTTPS page could not be served: {e}"))?;
+                }
+                p.log
+                    .push("password import: counted report in Settings".into());
+                p.command(
+                    el,
+                    0,
+                    Command::Navigate(format!("https://{IMPORT_HOST}/login.html")),
+                )?;
+                p.next();
+            }
+        }
+        2 if loaded_login(p)
+            && active_forms(p).is_some_and(|(found, logins)| found && logins == ["me@import"]) =>
+        {
+            let fill = "b('password-button').click();[...b('password-fill').querySelectorAll('button')].find(x=>x.textContent==='Fill me@import')?.click()";
+            eval_toolbar(p, &password_panel(fill))?;
+            p.next();
+        }
+        3 if page_answer(p)?.is_some() => {
+            forget_answer(&p.result, &p.asked);
+            p.next();
+        }
+        4 => {
+            // The quoted field keeps its comma and doubled quote.
+            if poll_page(p, LOGIN_VALUES, |v| {
+                v["u"] == "me@import" && v["p"] == "imported,\"secret"
+            })?
+            .is_some()
+            {
+                p.marks.clear();
+                p.log
+                    .push("password import: filled on an HTTPS page".into());
+                p.command(el, 0, Command::ShowPanel(Panel::Settings))?;
+                eval_toolbar(p, "document.getElementById('password-import-off').click()")?;
+                p.next();
+            }
+        }
+        5 => {
+            if let Some(report) = poll_import(p, |r| r["on"] == false)? {
+                if report["off"] != false
+                    || report["saving"]
+                        != "Save and fill passwords is off, so these logins are kept but not filled."
+                    || p.s()?.settings.save_passwords
+                {
+                    return Err(format!("Turning saving off showed {report}"));
+                }
+                import_through_settings(p, "passwords.csv")?;
+                p.next();
+            }
+        }
+        6 => {
+            if let Some(report) = poll_import(p, |r| r["summary"] == "No passwords were added.")? {
+                // Every row that was added before is now already saved.
+                if report["skipped"][0] != "22 already saved (the saved login was kept)"
+                    || report["on"] != false
+                    || report["saving"] != ""
+                    || p.s()?
+                        .login_store()
+                        .map_err(|e| e.to_string())?
+                        .list()
+                        .len()
+                        != 22
+                {
+                    return Err(format!("A second import showed {report}"));
+                }
+                p.log
+                    .push("password import: a second import adds nothing".into());
+                import_through_settings(p, "bookmarks.html")?;
+                p.next();
+            }
+        }
+        7 => {
+            if let Some(report) = poll_import(p, |r| r["kind"] == "error")? {
+                if !report["summary"]
+                    .as_str()
+                    .is_some_and(|t| t.starts_with("This is not a passwords file"))
+                    || report["remind"] != false
+                {
+                    return Err(format!("A wrong file showed {report}"));
+                }
+                p.log
+                    .push("password import: a wrong file is refused".into());
+                p.done = true;
+                el.exit();
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "Requires Windows/WebView2; opens a real window"]
+fn native_passwords_import_from_a_csv_and_fill() {
+    let (root, _) = run("password-import", password_import_steps, |root, _| {
+        rust_browser::login_store::LoginStore::open(root)
+            .unwrap()
+            .save("https://saved.test", "me", "kept-secret")
+            .unwrap();
+        let mut csv = format!(
+            "name,url,username,password,note\r\n\
+             a,https://{IMPORT_HOST}/login,me@import,\"imported,\"\"secret\",\r\n\
+             b,https://saved.test/,me,import-secret-2,\r\n\
+             c,http://plain.test/,me,import-secret-3,\r\n\
+             d,https://never.test/,me,import-secret-4,\r\n\
+             e,https://empty.test/,me,,\r\n"
+        );
+        for i in 0..21 {
+            csv += &format!("f,https://many.test/,user{i},import-secret-5,\r\n");
+        }
+        std::fs::create_dir(root.join("export")).unwrap();
+        std::fs::write(root.join("export/passwords.csv"), csv).unwrap();
+        std::fs::write(
+            root.join("export/bookmarks.html"),
+            "<!DOCTYPE NETSCAPE-Bookmark-file-1>",
+        )
+        .unwrap();
+        std::fs::create_dir(root.join("site")).unwrap();
+        std::fs::write(
+            root.join("site/login.html"),
+            "<!doctype html><title>Sign in</title><form id='f'><input id='u' autocomplete='username'><input id='p' type='password'><button>Sign in</button></form>",
+        )
+        .unwrap();
+    });
+    // Nothing the browser itself wrote holds a password or a skipped login.
+    let mut files = vec![root.clone()];
+    let mut read = 0;
+    while let Some(path) = files.pop() {
+        let name = path.file_name().unwrap_or_default().to_os_string();
+        if path.is_dir() {
+            // The export itself, and WebView2's own data.
+            if name != "export" && name != "content" && name != "toolbar" {
+                files.extend(std::fs::read_dir(&path).unwrap().map(|e| e.unwrap().path()));
+            }
+            continue;
+        }
+        let text = String::from_utf8_lossy(&std::fs::read(&path).unwrap()).into_owned();
+        for secret in ["imported,", "import-secret", "plain.test"] {
+            assert!(!text.contains(secret), "{} holds {secret}", path.display());
+        }
+        read += 1;
+    }
+    assert!(read >= 2, "only {read} files checked");
     let _ = std::fs::remove_dir_all(root);
 }
 
@@ -1858,7 +2117,7 @@ fn write_019_session(root: &Path, cleared: bool) {
 }
 
 /// Upgrading from 0.19 clears the toolbar profile's form data once, on the
-/// toolbar view only, and leaves "Offer to save passwords" on; WebView2's own
+/// toolbar view only, and leaves "Save and fill passwords" on; WebView2's own
 /// password saving is off, and the profile is told once that its passwords
 /// are now Rust Browser's own.
 fn toolbar_cleanup_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {

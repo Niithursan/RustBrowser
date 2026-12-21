@@ -367,8 +367,9 @@ thin strip at the top of the tab strip.
 | Focus webpage from toolbar | F7 |
 | Bookmark current page | Ctrl+D |
 | Bookmark manager | Menu (⋮) → Bookmarks, or Ctrl+Shift+O |
-| Import bookmarks from another browser | Menu (⋮) → Bookmarks → Import from file… (an exported bookmarks HTML file) |
-| Offer to save passwords / fill in forms | Menu (⋮) → Settings → Privacy & security → Passwords and forms (both off by default) |
+| Import bookmarks from another browser | Menu (⋮) → Settings → Import → Import bookmarks… (an exported bookmarks HTML file) |
+| Import passwords from another browser | Menu (⋮) → Settings → Import → Import passwords… (an exported passwords CSV file) |
+| Save and fill passwords / fill in forms | Menu (⋮) → Settings → Privacy & security → Passwords and forms (both off by default) |
 | Browsing history | Menu (⋮) → History, or Ctrl+H |
 | Download manager | Menu (⋮) → Downloads, or Ctrl+J |
 | New window | Menu (⋮) → New window, or Ctrl+N (up to 8 normal windows) |
@@ -733,7 +734,7 @@ Windows, or other software. Downloads and their metadata can remain on disk.
 
 Menu (⋮) → Settings → Privacy & security → **Passwords and forms** has two switches:
 
-- **Offer to save passwords**: after you sign in on an HTTPS site (or a site on this
+- **Save and fill passwords**: after you sign in on an HTTPS site (or a site on this
   computer), the key button in the address field asks whether to save the login:
   **Save**, **Never for this site** or **Not now**. On a sign-in page where a login
   is saved, the key button lists it, and Rust Browser fills it only when you choose
@@ -757,7 +758,7 @@ programs running as you can, as with every browser. Deleting the profile deletes
 them. WebView2's own password saving is always off. A file that cannot be read (for
 example copied from another account) is left as it is and nothing is saved until it
 is cleared. Passwords WebView2 saved before cannot be moved over: if you used
-"Offer to save passwords" before, Rust Browser says so once; export them from
+"Save and fill passwords" before, Rust Browser says so once; export them from
 Microsoft Edge if they were synced there, or save them again when you sign in. On
 Linux, logins are kept in your desktop keyring (see
 [Linux differences](#linux-differences)).
@@ -766,7 +767,26 @@ The form helper that notices sign-ins and fills logins runs in a script world of
 its own in the top document of each page: the page's own scripts cannot see it,
 call it or read what it fills, and frames inside a page are never filled.
 
-Rust Browser cannot list, show, import or export saved passwords yet. To remove
+### Importing passwords
+
+Menu (⋮) → Settings → **Import** (also **Import passwords…** in the key button's
+panel) takes the passwords CSV file that Chrome, Edge, Brave or Firefox exports; the
+section lists the export steps for each. Rust Browser reads only the file you choose,
+once, never copies it, and never reads another browser's own files. Cookies are not
+imported: sign in once on each site and fill in the imported login.
+
+When it is done, the section says how many logins were added and how many rows were
+skipped and why: already saved (your saved login is kept), repeated in the file, not
+for an HTTPS site (app logins, plain HTTP), HTTP authentication, a site set to "Never
+for this site", more than 20 logins for one site, or empty or not valid (with row
+numbers). An import that adds logins turns **Save and fill passwords** on, and the
+report has a button to turn it off again. Then delete the exported file: it holds
+your passwords in plain text. The file may be at most 10 MiB with at most 50,000
+rows. On Windows the logins are added in one step, all or none; on Linux they go into
+the keyring one by one, so if it locks part way the report says how many were added,
+and importing the file again adds the rest. Private windows cannot import.
+
+Rust Browser cannot list, show or export saved passwords yet. To remove
 them, use **Clear browsing data → Saved passwords** (or **Autofill data**), which
 removes all of them. Turning a switch off stops saving and filling; to remove what
 was saved, clear it.
@@ -958,7 +978,7 @@ Database files/backups contain personal data, are not encrypted and must stay ou
 
 ## Importing bookmarks
 
-Menu (⋮) → Bookmarks → **Import from file…** opens a Windows file dialog. Choose a
+Menu (⋮) → Settings → Import → **Import bookmarks…** opens a file dialog. Choose a
 bookmarks HTML file exported from another browser:
 
 - Firefox: Bookmarks → Manage bookmarks → Import and Backup → Export Bookmarks to HTML.

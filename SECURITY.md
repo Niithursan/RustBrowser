@@ -284,7 +284,7 @@ Replaces the v0.19 password boundary below for passwords; contact-detail autofil
 is unchanged. Decision: `docs/adr/0001-own-login-store-on-windows.md`.
 
 - WebView2's password saving (`IsPasswordAutosaveEnabled`) is off on every view,
-  whatever the switch says. "Offer to save passwords" now switches Rust Browser's own
+  whatever the switch says. "Save and fill passwords" now switches Rust Browser's own
   logins, still off until the user turns it on.
 - The store is `logins.json` in the profile's folder (`src/login_store.rs`). Each
   password is encrypted on its own with DPAPI (`CryptProtectData`, current user,
@@ -319,6 +319,16 @@ is unchanged. Decision: `docs/adr/0001-own-login-store-on-windows.md`.
 - No username or password appears in a notice, error, debug output or diagnostics
   record; notices name only the site's host. A store that cannot be read is
   reported once and not read again until saved passwords are cleared.
+- Importing passwords (Settings > Import, both platforms, normal windows only) reads
+  one CSV file the user chose in the system file dialog, at most 10 MiB, once into
+  memory (`src/password_import.rs`); it is never copied, and the memory is freed when
+  the import ends. The toolbar only asks for the dialog and gets counts, reasons and
+  row numbers: no site, username or password from the file appears in the report, a
+  notice, an error or the diagnostics record. A saved login is never replaced, sites
+  on "Never for this site" and sites without HTTPS (loopback excepted) are skipped,
+  and at most 20 logins are kept for one site. On Windows the logins are added in one
+  atomic write; on Linux they go into the keyring one by one, and saving an offered
+  login or clearing passwords waits until the import ends.
 
 | Threat | Mitigation | Evidence |
 | --- | --- | --- |
@@ -327,6 +337,7 @@ is unchanged. Decision: `docs/adr/0001-own-login-store-on-windows.md`.
 | A frame offers or receives a login | Helper returns at once outside the top document; the browser takes messages and fills only in the top frame's helper world; origin must be the tab's | `native_pages_cannot_reach_the_login_helper`, `only_live_contexts_named_for_the_helper_are_its_worlds` |
 | Passwords in plain text on disk | DPAPI per password | `the_file_on_disk_holds_no_password_in_plain_text`, `native_logins_are_offered_saved_and_filled` |
 | A damaged or foreign file is overwritten | Open refuses it; nothing replaces it | `a_file_that_cannot_be_read_or_decrypted_is_an_error_and_left_in_place` |
+| An import leaks or replaces logins | Counts only leave the importer; clashes keep the saved login; no copy of the file | `no_report_error_or_debug_text_holds_a_field_from_the_file`, `native_passwords_import_from_a_csv_and_fill` |
 | Private browsing leaves logins | No helper, no store in private windows | `native_private_windows_never_save_passwords_or_forms` |
 
 ## v0.19 passwords, autofill and imported bookmark files
@@ -480,7 +491,7 @@ hand-off as any other launch.
 ### Saved passwords and form data on Linux
 
 WebKitGTK has no password manager, so Linux has its own, behind the same
-Settings switches as Windows ("Offer to save passwords", "Fill in forms
+Settings switches as Windows ("Save and fill passwords", "Fill in forms
 automatically"; both off by default, never in private windows). Logins and
 contact details are kept in the desktop keyring (the Secret Service: GNOME
 Keyring, KWallet and others, through libsecret), which encrypts them and unlocks

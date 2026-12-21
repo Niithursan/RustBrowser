@@ -106,6 +106,9 @@ pub enum Event {
     /// An exported bookmarks file was chosen and read (or why not). `None` when
     /// the user cancelled.
     BookmarkFile(Result<Option<Vec<u8>>, String>),
+    /// An exported passwords CSV was chosen and read (or why not) for the window
+    /// that asked. `None` when the user cancelled.
+    PasswordFile(WindowId, Result<Option<Vec<u8>>, String>),
     /// A picture for the new-tab page was chosen and saved (its `data:` URL), or
     /// why not. `None` when the user cancelled.
     WallpaperChosen(Result<Option<String>, String>),
@@ -573,7 +576,7 @@ const HELPER_WAIT: Duration = Duration::from_secs(2);
 /// How long an unanswered offer to save a login is kept.
 const OFFER_LIFETIME: Duration = Duration::from_secs(300);
 
-/// Shown once to a profile that had "Offer to save passwords" on before
+/// Shown once to a profile that had "Save and fill passwords" on before
 /// Rust Browser kept its own logins (ADR 0001).
 pub const OWN_LOGINS_NOTICE: &str = "Passwords are now saved by Rust Browser itself. Passwords WebView2 saved before cannot be moved: if they are synced to Microsoft Edge, export them there, or save them again when you next sign in.";
 struct Clearing {
@@ -759,6 +762,11 @@ struct Session {
     offer: Option<Offer>,
     /// The last offer number handed out.
     offers: u64,
+    /// How the last passwords import ended, for Settings.
+    password_import: Option<rust_browser::password_import::Outcome>,
+    /// The file the next passwords import takes instead of asking (tests only).
+    #[cfg(test)]
+    picked_passwords: Option<PathBuf>,
     /// The last `native_extensions::installed` answer (tests only).
     #[cfg(test)]
     extension_probe: Option<Result<Vec<native_extensions::Info>, String>>,
@@ -807,7 +815,7 @@ impl Session {
             None => false,
         }
     }
-    /// Tell a profile that had "Offer to save passwords" on before Rust Browser
+    /// Tell a profile that had "Save and fill passwords" on before Rust Browser
     /// kept its own logins that its old passwords stay behind. Once per
     /// profile: the flag is set for every profile at its first start.
     fn explain_own_logins_once(&mut self) {
@@ -1003,6 +1011,80 @@ impl Session {
         }
         self.inform(format!("Password saved for {}.", offer.host));
         Ok(())
+    }
+
+    /// Import the logins of an exported passwords CSV and show how it went, in
+    /// Settings or, when the window that asked shows something else, as a notice.
+    fn import_passwords(&mut self, read: Result<Option<Vec<u8>>, String>) {
+        let imported = match read {
+            Ok(None) => return,
+            Ok(Some(bytes)) => self.add_logins(&bytes).map_err(|e| e.to_string()),
+            Err(error) => Err(error),
+        };
+        use rust_browser::password_import::Outcome;
+        let outcome = match imported {
+            Ok(report) => {
+                let turned_on = report.added > 0 && !self.settings.save_passwords;
+                if turned_on {
+                    self.settings.save_passwords = true;
+                    // Its passwords are Rust Browser's own already.
+                    self.settings.own_logins_explained = true;
+                    self.persist();
+                }
+                if report.added > 0 {
+                    self.refresh_logins();
+                }
+                Outcome::finished(&report, turned_on)
+            }
+            Err(error) => Outcome::stopped(error, 0, false),
+        };
+        if self.panel != Some(Panel::Settings) {
+            if outcome.error.is_some() {
+                self.notice = outcome.notice();
+            } else {
+                self.inform(outcome.notice());
+            }
+        }
+        self.password_import = Some(outcome);
+    }
+
+    /// Save the logins of a passwords CSV that this profile does not have yet,
+    /// in one write.
+    fn add_logins(
+        &mut self,
+        bytes: &[u8],
+    ) -> Result<rust_browser::password_import::Report, Box<dyn std::error::Error>> {
+        use rust_browser::password_import::{Saved, plan};
+        let known = self.login_store()?.list();
+        let saved: Vec<Saved> = known
+            .iter()
+            .map(|(origin, username)| Saved { origin, username })
+            .collect();
+        let (logins, report) = plan(
+            bytes,
+            &saved,
+            &self.settings.password_never_sites,
+            rust_browser::logins::MAX_PER_SITE,
+        )
+        .map_err(|error| error.message())?;
+        self.login_store()?.save_all(&logins)?;
+        Ok(report)
+    }
+
+    /// Let every open sign-in page fill the logins its site has now.
+    fn refresh_logins(&mut self) {
+        // Taken out while the tabs are changed; put back below.
+        let Some(store) = self.logins.take() else {
+            return;
+        };
+        for tab in self.windows.iter_mut().flat_map(|w| &mut w.tabs.items) {
+            if tab.content.forms.login
+                && let Some(origin) = rust_browser::logins::origin(&tab.url)
+            {
+                tab.content.forms.logins = store.usernames(&origin);
+            }
+        }
+        self.logins = Some(store);
     }
 
     /// Fill the selected tab's login form with the saved login of `username`,
@@ -2471,6 +2553,9 @@ impl Session {
             logins_failed: None,
             offer: None,
             offers: 0,
+            password_import: None,
+            #[cfg(test)]
+            picked_passwords: None,
             #[cfg(test)]
             extension_probe: None,
             #[cfg(test)]
@@ -3860,6 +3945,7 @@ impl Session {
             // An extension's own panel keeps its site exceptions on Windows.
             shield_site: None,
             passwords: self.password_state(active, &password_host),
+            password_import: self.password_import.as_ref(),
             blocked: if self.counts_blocked() {
                 active
                     .content
@@ -4545,6 +4631,41 @@ impl Session {
                     .spawn(move || {
                         let result = native_downloads::choose_bookmarks_file(owner);
                         let _ = proxy.send_event(Event::BookmarkFile(result));
+                    })
+                    .map_err(|_| "Could not open the file picker.")?;
+            }
+            Command::ImportPasswords => {
+                if self.private {
+                    return Err("Import passwords from a normal window; private windows never save passwords.".into());
+                }
+                let owner = match self.window.window_handle().map(|handle| handle.as_raw()) {
+                    Ok(RawWindowHandle::Win32(handle)) => handle.hwnd.get(),
+                    _ => {
+                        return Err(
+                            "Could not identify the browser window for the file picker.".into()
+                        );
+                    }
+                };
+                #[cfg(test)]
+                let picked = self.picked_passwords.take();
+                #[cfg(not(test))]
+                let picked: Option<PathBuf> = None;
+                let (proxy, window) = (self.proxy.clone(), self.window.id());
+                std::thread::Builder::new()
+                    .name("password-file-picker".into())
+                    .spawn(move || {
+                        let chosen = match picked {
+                            Some(path) => Ok(Some(path)),
+                            None => native_downloads::choose_passwords_file(owner),
+                        };
+                        let read = chosen.and_then(|path| {
+                            path.map(|path| {
+                                rust_browser::password_import::read_file(&path)
+                                    .map_err(|error| error.message())
+                            })
+                            .transpose()
+                        });
+                        let _ = proxy.send_event(Event::PasswordFile(window, read));
                     })
                     .map_err(|_| "Could not open the file picker.")?;
             }
@@ -5486,6 +5607,7 @@ impl Session {
             self.logins = None;
             self.logins_failed = None;
             self.offer = None;
+            self.password_import = None;
             let result = rust_browser::login_store::LoginStore::clear(&self.profile);
             if let Some(clear) = &mut self.clearing {
                 clear.failed |= result.is_err();
@@ -6233,6 +6355,11 @@ impl ApplicationHandler<Event> for App {
                 },
                 Err(message) => session.notice = message,
             },
+            Event::PasswordFile(window, read) => {
+                // A window closed meanwhile leaves the outcome to the focused one.
+                session.select_window(window);
+                session.import_passwords(read);
+            }
             Event::Extension(reply) => session.extension_reply(reply),
             Event::BuiltInUnpacked(result) => session.built_in_unpacked(result),
             Event::ExtensionPopupTarget(ticket, origin) => {

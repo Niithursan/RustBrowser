@@ -8,6 +8,7 @@
 //! thread from GTK's main loop; the keyring may ask the user to unlock it.
 use gtk::glib;
 use libsecret::{Schema, SchemaAttributeType, SchemaFlags, SearchFlags, prelude::*};
+use rust_browser::password_import::Login;
 use std::{collections::HashMap, path::Path};
 use webkit2gtk::gio;
 
@@ -81,6 +82,61 @@ impl Keyring {
             password,
             gio::Cancellable::NONE,
             move |result| done(result.map_err(|e| reason(&e))),
+        );
+    }
+
+    /// Add `logins` one after another, since the keyring takes one at a time:
+    /// `done` gets how many were saved and, if it stopped before the last, why.
+    pub fn save_logins(
+        &self,
+        logins: Vec<Login>,
+        done: impl FnOnce(usize, Option<String>) + 'static,
+    ) {
+        self.save_next(logins.into_iter(), 0, done);
+    }
+
+    fn save_next(
+        &self,
+        mut rest: std::vec::IntoIter<Login>,
+        saved: usize,
+        done: impl FnOnce(usize, Option<String>) + 'static,
+    ) {
+        let Some(login) = rest.next() else {
+            return done(saved, None);
+        };
+        let keyring = self.clone();
+        self.save_login(
+            &login.origin,
+            &login.username,
+            &login.password,
+            move |result| match result {
+                Ok(()) => keyring.save_next(rest, saved + 1, done),
+                Err(error) => done(saved, Some(error)),
+            },
+        );
+    }
+
+    /// Every login's site and username, without unlocking any password.
+    pub fn logins(&self, done: impl FnOnce(Result<Vec<(String, String)>, String>) + 'static) {
+        libsecret::password_search(
+            Some(&schema()),
+            self.attributes(PASSWORD),
+            SearchFlags::ALL,
+            gio::Cancellable::NONE,
+            move |result| {
+                done(result.map_err(|e| reason(&e)).map(|items| {
+                    items
+                        .iter()
+                        .filter_map(|item| {
+                            let attributes = item.attributes();
+                            Some((
+                                attributes.get("origin")?.clone(),
+                                attributes.get("username")?.clone(),
+                            ))
+                        })
+                        .collect()
+                }))
+            },
         );
     }
 

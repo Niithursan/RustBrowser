@@ -253,7 +253,7 @@ password you use anywhere else.
 
 ## 22. Save a password (4 minutes)
 
-1. Menu (⋮) → Settings → Privacy & security → turn on **Offer to save passwords**.
+1. Menu (⋮) → Settings → Privacy & security → turn on **Save and fill passwords**.
 2. Sign in to your throwaway test account on its website and accept WebView2's
    offer to save the password.
 3. Sign out, then go back to the sign-in page.
@@ -292,8 +292,8 @@ there.
 
 1. In Firefox: Bookmarks → Manage bookmarks → Import and Backup → Export Bookmarks
    to HTML, and save the file.
-2. In Rust Browser: Menu (⋮) → Bookmarks → **Import from file…** and choose that
-   file.
+2. In Rust Browser: Menu (⋮) → Settings → Import → **Import bookmarks…** and choose
+   that file.
 
 **Pass:** a notice says how many were added, skipped and refused; the bookmarks and
 their folders appear in the bookmark manager. Importing the same file again adds
@@ -621,6 +621,19 @@ Public releases leave this out; use the owner build or a source build with
 **Pass:** the page appears within a second, follows the window size without
 flicker, the address stays read-only, and the tab returns and leaves as described.
 The menu item and switch are absent from private windows.
+
+## 50. Import passwords (5 minutes)
+
+Use a disposable profile, and an export from the browser you are switching from.
+
+1. Follow the export steps in Menu (⋮) → Settings → Import → **How to export
+   passwords** and note whether the menu names match that browser.
+2. Click **Import passwords…** and choose the CSV file.
+3. Open a site whose login was imported and choose it under the key button.
+4. Import the same file again, then delete the CSV file.
+
+**Pass:** the report counts what was added and skipped, **Save and fill passwords** is
+on, the login fills, and the second import adds nothing.
 
 ## Reporting
 
