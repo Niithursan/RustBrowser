@@ -36,6 +36,10 @@ _Avoid_: Main engine, Edge, the engine (alone)
 The separate, locked-down program in which the own engine runs. Each one serves a single site in a single tab.
 _Avoid_: Renderer, content process, worker, sandbox (for the program)
 
+**Network process**:
+The separate, locked-down program that fetches real websites for the own engine. Each running browser profile has at most one, shared by all its own-engine tabs; it never shows or interprets a page.
+_Avoid_: Network service, socket process, downloader, proxy
+
 **Stopped page**:
 What the browser itself shows in an own-engine tab whose page process ended or could not start, with one sentence saying why. Nothing on it comes from the page.
 _Avoid_: Crash page, error page, sad tab
