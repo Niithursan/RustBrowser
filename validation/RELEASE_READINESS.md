@@ -8,7 +8,7 @@ WebView2 stays production and Servo remains experimental/fixture-only.
 
 ## v0.24.0 release candidate (2026-12-21)
 
-The owner asked on 2026-12-21 for a v0.24.0 candidate once PR #173 was merged and `main` was green (CI 50834084045 and Dependency security 50834083972 passed on `c25cf71`, its merge commit). The candidate is `docs/release-v0.24.0` from `c25cf71`: version 0.24.0 (new features since 0.23.0: Rust Browser's own password store on Windows, password import, the Passwords list, the Black theme; fixed: the flashes on tab switches and panels) and `release-notes/v0.24.0.md`. The own engine's switch is compiled out of public releases, but its page program and font licence are in the Windows packages.
+The owner asked on 2026-12-21 for a v0.24.0 candidate once PR #173 was merged and `main` was green (CI 50834084045 and Dependency security 50834083972 passed on `c25cf71`, its merge commit). The candidate is `docs/release-v0.24.0` from `c25cf71`, with `main` at `06eef22` merged in (PR #171: `rusqlite` 0.44.0 and `wry` 0.57.4; PR #175: longer limits in the native tests): version 0.24.0 (new features since 0.23.0: Rust Browser's own password store on Windows, password import, the Passwords list, the Black theme; fixed: the flashes on tab switches and panels) and `release-notes/v0.24.0.md`. The own engine's switch is compiled out of public releases, but its page program and font licence are in the Windows packages.
 
 | # | Status |
 | --- | --- |
@@ -21,7 +21,7 @@ The owner asked on 2026-12-21 for a v0.24.0 candidate once PR #173 was merged an
 | A8 | README, CHANGELOG, RELEASING and `release-notes/v0.24.0.md` describe this candidate |
 | A9 | To be recorded from the tag run |
 
-Known CI flake: the native find, zoom and print test (#141). A tag run that fails in it is re-run, not published from a partial run.
+Known CI flakes: the native find, zoom and print test (#141), and stalls of 10 to 20 seconds on GitHub's Windows runners, which failed one native test each on #171 and on `main` at `bdbe854` (both passed on re-run) before PR #175 raised the limits to 45 seconds. A tag run that fails in either is re-run, not published from a partial run.
 
 The `v0.24.0` tag goes on this pull request's merge commit. Tagging and publishing remain the owner's decisions (see RELEASING.md). Nothing has been tagged or published.
 
