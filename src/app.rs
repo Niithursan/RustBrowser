@@ -1009,7 +1009,7 @@ impl Session {
                 }
             }
         }
-        self.send_logins();
+        self.send_logins(None);
         self.inform(format!("Password saved for {}.", offer.host));
         Ok(())
     }
@@ -1034,7 +1034,7 @@ impl Session {
                 }
                 if report.added > 0 {
                     self.refresh_logins();
-                    self.send_logins();
+                    self.send_logins(None);
                 }
                 Outcome::finished(&report, turned_on)
             }
@@ -1089,26 +1089,24 @@ impl Session {
         self.logins = Some(store);
     }
 
-    /// Every saved login's site and username, for Settings > Passwords.
-    fn login_ids(&mut self) -> Result<Vec<ui::LoginId>, Box<dyn std::error::Error>> {
-        Ok(self
-            .login_store()?
-            .list()
-            .into_iter()
-            .map(|(origin, username)| ui::LoginId { origin, username })
-            .collect())
-    }
-
-    /// Give every window that shows Settings the Passwords list as it is now.
-    fn send_logins(&mut self) {
-        let settings = |w: &&WindowState| w.panel == Some(Panel::Settings);
-        if self.private || !self.windows.iter().any(|w| settings(&w)) {
+    /// Give Settings the Passwords list as it is now: in `window`, which asked, or
+    /// in every window that shows it, after a change.
+    fn send_logins(&mut self, window: Option<WindowId>) {
+        let wanted = |w: &WindowState| {
+            w.panel == Some(Panel::Settings) && window.is_none_or(|id| id == w.window.id())
+        };
+        if self.private || !self.windows.iter().any(wanted) {
             return;
         }
-        let logins = self.login_ids().map_err(|error| error.to_string());
-        let script = ui::logins_script(logins.as_deref().map_err(String::as_str));
-        for window in self.windows.iter().filter(settings) {
-            let _ = window.toolbar.evaluate_script(&script);
+        let logins = self
+            .login_store()
+            .map(|store| store.list())
+            .map_err(|error| error.to_string());
+        let script = ui::logins_script(logins);
+        for window in &self.windows {
+            if wanted(window) {
+                let _ = window.toolbar.evaluate_script(&script);
+            }
         }
     }
 
@@ -1127,7 +1125,7 @@ impl Session {
     fn delete_login(&mut self, login: &ui::LoginId) -> Result<(), Box<dyn std::error::Error>> {
         self.login_store()?.delete(&login.origin, &login.username)?;
         self.refresh_logins();
-        self.send_logins();
+        self.send_logins(None);
         Ok(())
     }
 
@@ -4417,7 +4415,7 @@ impl Session {
                 if retry {
                     self.logins_failed = None;
                 }
-                self.send_logins();
+                self.send_logins(Some(self.window.id()));
                 return Ok(());
             }
             Command::ShowLogin(login) => return self.show_login(&login),
@@ -5676,7 +5674,7 @@ impl Session {
                     .into(),
                 );
             }
-            self.send_logins();
+            self.send_logins(None);
         }
         if request.history || request.permissions {
             let action = if let Some((origin, capability)) = revoke {

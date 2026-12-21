@@ -51,10 +51,19 @@ fn reason(error: &glib::Error) -> String {
 /// What the user is told when the keyring stays locked.
 const LOCKED: &str = "The keyring is locked. Unlock it, then try again.";
 
+/// What to do when the keyring is locked.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WhenLocked {
+    /// Ask the user to unlock it.
+    Ask,
+    /// Report it, without asking.
+    Report,
+}
+
 /// Make sure the keyring new logins are saved in is unlocked: a locked one is
-/// an error, or, with `ask`, unlocked first, which may ask the user. A keyring
-/// that does not exist yet has nothing to unlock.
-fn need_unlocked(ask: bool, done: impl FnOnce(Result<(), String>) + 'static) {
+/// an error, or, with [`WhenLocked::Ask`], unlocked first, which may ask the
+/// user. A keyring that does not exist yet has nothing to unlock.
+fn need_unlocked(locked: WhenLocked, done: impl FnOnce(Result<(), String>) + 'static) {
     Collection::for_alias(
         None::<&Service>,
         libsecret::COLLECTION_DEFAULT,
@@ -63,7 +72,7 @@ fn need_unlocked(ask: bool, done: impl FnOnce(Result<(), String>) + 'static) {
         move |found| {
             let collection = match found {
                 Ok(Some(collection)) if collection.is_locked() => {
-                    if !ask {
+                    if locked == WhenLocked::Report {
                         return done(Err(LOCKED.into()));
                     }
                     collection
@@ -172,14 +181,13 @@ impl Keyring {
         );
     }
 
-    /// Every login's site and username, sorted. A locked keyring is an error, or,
-    /// with `ask`, the user is asked to unlock it. A keyring still locked since the session began does not list its
-    /// logins (a search finds nothing, or only digests of them), and that is an
-    /// error rather than a shorter list: an import planned against it would
-    /// replace the logins it cannot see.
+    /// Every login's site and username, sorted. A keyring still locked since
+    /// the session began does not list its logins (a search finds nothing, or
+    /// only digests of them), and that is an error rather than a shorter list: an
+    /// import planned against it would replace the logins it cannot see.
     pub fn logins(
         &self,
-        ask: bool,
+        locked: WhenLocked,
         done: impl FnOnce(Result<Vec<(String, String)>, String>) + 'static,
     ) {
         let attributes: HashMap<String, String> = self
@@ -187,7 +195,7 @@ impl Keyring {
             .into_iter()
             .map(|(name, value)| (name.into(), value.into()))
             .collect();
-        need_unlocked(ask, move |unlocked| {
+        need_unlocked(locked, move |unlocked| {
             if let Err(error) = unlocked {
                 return done(Err(error));
             }
@@ -250,28 +258,35 @@ impl Keyring {
     }
 
     /// The password saved for `username` on `origin`, if any. The keyring
-    /// may ask the user to unlock it first.
+    /// is unlocked first, which may ask the user: when it stays locked, that is the
+    /// answer, not a missing password.
     pub fn password(
         &self,
         origin: &str,
         username: &str,
         done: impl FnOnce(Result<Option<String>, String>) + 'static,
     ) {
-        let mut attributes = self.attributes(PASSWORD);
-        attributes.insert("origin", origin);
-        attributes.insert("username", username);
-        libsecret::password_lookup(
-            Some(&schema()),
-            attributes,
-            gio::Cancellable::NONE,
-            move |result| {
-                done(
-                    result
-                        .map(|p| p.map(|p| p.to_string()))
-                        .map_err(|e| reason(&e)),
-                )
-            },
-        );
+        let (keyring, origin, username) = (self.clone(), origin.to_string(), username.to_string());
+        need_unlocked(WhenLocked::Ask, move |unlocked| {
+            if let Err(error) = unlocked {
+                return done(Err(error));
+            }
+            let mut attributes = keyring.attributes(PASSWORD);
+            attributes.insert("origin", &origin);
+            attributes.insert("username", &username);
+            libsecret::password_lookup(
+                Some(&schema()),
+                attributes,
+                gio::Cancellable::NONE,
+                move |result| {
+                    done(
+                        result
+                            .map(|p| p.map(|p| p.to_string()))
+                            .map_err(|e| reason(&e)),
+                    )
+                },
+            );
+        });
     }
 
     /// Delete the login of `username` on `origin`. The keyring is unlocked first,
@@ -283,7 +298,7 @@ impl Keyring {
         done: impl FnOnce(Result<(), String>) + 'static,
     ) {
         let (keyring, origin, username) = (self.clone(), origin.to_string(), username.to_string());
-        need_unlocked(true, move |unlocked| {
+        need_unlocked(WhenLocked::Ask, move |unlocked| {
             if let Err(error) = unlocked {
                 return done(Err(error));
             }

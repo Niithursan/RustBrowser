@@ -1751,18 +1751,26 @@ fn password_list_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String
                 if list["status"] != "1 of 4 saved passwords matches" {
                     return Err(format!("A site search showed {list}"));
                 }
-                eval_toolbar(p, &search("ann"))?;
+                // An address pasted whole finds its site.
+                eval_toolbar(p, &search("https://alpha.test/login"))?;
                 p.next();
             }
         }
         4 => {
             let rows = json!([ann]);
             if poll_toolbar(p, LOGIN_LIST, |l| l["rows"] == rows)?.is_some() {
-                eval_toolbar(p, &search("nobody"))?;
+                eval_toolbar(p, &search("CY"))?;
                 p.next();
             }
         }
         5 => {
+            let rows = json!([cy]);
+            if poll_toolbar(p, LOGIN_LIST, |l| l["rows"] == rows)?.is_some() {
+                eval_toolbar(p, &search("nobody"))?;
+                p.next();
+            }
+        }
+        6 => {
             if poll_toolbar(p, LOGIN_LIST, |l| {
                 l["rows"] == json!([]) && l["status"] == "No saved passwords match."
             })?
@@ -1774,14 +1782,14 @@ fn password_list_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String
                 p.next();
             }
         }
-        6 => {
+        7 => {
             let rows = json!([local, ann, bob, cy]);
             if poll_toolbar(p, LOGIN_LIST, |l| l["rows"] == rows)?.is_some() {
                 eval_toolbar(p, &click(2, 0))?;
                 p.next();
             }
         }
-        7 => {
+        8 => {
             let shown = json!(["beta.test:8443", "bob", "<b>beta-secret\"", "Hide"]);
             let rows = json!([local, ann, shown, cy]);
             if poll_toolbar(p, LOGIN_LIST, |l| l["rows"] == rows)?.is_some() {
@@ -1789,7 +1797,7 @@ fn password_list_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String
                 p.next();
             }
         }
-        8 => {
+        9 => {
             let rows = json!([local, ann, bob, cy]);
             if poll_toolbar(p, LOGIN_LIST, |l| l["rows"] == rows && l["holds"] == false)?.is_some()
             {
@@ -1800,13 +1808,13 @@ fn password_list_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String
                 p.next();
             }
         }
-        9 if page_answer(p)?.is_some() => {
+        10 if page_answer(p)?.is_some() => {
             if page_answer(p)?.is_some_and(|a| a["asked"] != true) {
                 return Err("Deleting a login did not ask first".into());
             }
             p.next();
         }
-        10 => {
+        11 => {
             let rows = json!([local, bob, cy]);
             if let Some(list) = poll_toolbar(p, LOGIN_LIST, |l| l["rows"] == rows)? {
                 if list["focus"] != true {
@@ -1825,13 +1833,13 @@ fn password_list_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String
                 p.next();
             }
         }
-        11 => {
+        12 => {
             if poll_toolbar(p, LOGIN_LIST, |l| l["rows"][0][2] == "local-secret")?.is_some() {
                 p.command(el, 0, Command::ClosePanel)?;
                 p.next();
             }
         }
-        12 => {
+        13 => {
             let forgotten = poll_toolbar(p, LOGIN_LIST, |l| {
                 l["rows"] == json!([]) && l["holds"] == false
             })?;

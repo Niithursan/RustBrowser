@@ -546,17 +546,27 @@ pub fn suggestions_script(found: &rust_browser::suggestions::Suggestions) -> Str
     format!("window.addressSuggestions&&addressSuggestions({json})")
 }
 
-/// The script that gives an open Settings its Passwords list, or why there is
-/// none. Sent when it changes, not with every state: it can be thousands of rows.
-pub fn logins_script(logins: Result<&[LoginId], &str>) -> String {
+/// The script that gives an open Settings its Passwords list (each login's origin
+/// and username), or why there is none. Sent when it changes, not with every
+/// state: it can be thousands of rows.
+pub fn logins_script(logins: Result<Vec<(String, String)>, String>) -> String {
     #[derive(Serialize)]
-    struct List<'a> {
-        logins: &'a [LoginId],
-        error: &'a str,
+    struct List {
+        logins: Vec<LoginId>,
+        error: String,
     }
-    let list = List {
-        logins: logins.unwrap_or_default(),
-        error: logins.err().unwrap_or_default(),
+    let list = match logins {
+        Ok(logins) => List {
+            logins: logins
+                .into_iter()
+                .map(|(origin, username)| LoginId { origin, username })
+                .collect(),
+            error: String::new(),
+        },
+        Err(error) => List {
+            logins: Vec::new(),
+            error,
+        },
     };
     let json = serde_json::to_string(&list).unwrap_or_else(|_| "null".into());
     format!("window.savedLogins&&savedLogins({json})")
@@ -1117,11 +1127,11 @@ mod tests {
             username: "say \"hi\"".into(),
         };
         assert_eq!(
-            logins_script(Ok(std::slice::from_ref(&login))),
+            logins_script(Ok(vec![(login.origin.clone(), login.username.clone())])),
             r#"window.savedLogins&&savedLogins({"logins":[{"origin":"https://a.test","username":"say \"hi\""}],"error":""})"#
         );
         assert_eq!(
-            logins_script(Err("Locked.")),
+            logins_script(Err("Locked.".into())),
             r#"window.savedLogins&&savedLogins({"logins":[],"error":"Locked."})"#
         );
         assert_eq!(
