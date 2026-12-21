@@ -72,6 +72,10 @@ _Avoid_: Test case, scenario, user story
 The memory a tab may use to show one of the sites on the reading list. Going over it fails our tests; it never closes a page.
 _Avoid_: Memory limit, hard limit (the point where the browser ends the page)
 
+**Hard limit**:
+The memory at which the browser ends a **page process** or the **network process**, whatever it shows. It is far above any **memory budget** and is reached only by a broken or hostile page.
+_Avoid_: Memory budget, memory cap, ceiling
+
 **On par**:
 The state in which the own engine may become the default, with the system engine still available for sites people choose. The sites on the owner's list work, speed and memory match the system engine on them, it runs in a sandbox, the browser's own features work with it, and the owner approves after a trial.
 _Avoid_: Parity, finished, compatible
