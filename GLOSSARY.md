@@ -52,8 +52,16 @@ _Avoid_: Allow list, expectations, baseline
 How the own engine shows a website before it has JavaScript: any page may open, but its scripts never run. A page that depends on scripts may look broken or empty in it.
 _Avoid_: Script-free site, reader mode, no-JS mode
 
+**Reading list**:
+The real sites the own engine must show well in script-free view, each with its reading tasks. It is not the owner's list in "on par", whose sites need scripts and signing in.
+_Avoid_: Site list, supported sites, allow list
+
+**Reading task**:
+Something a person does on a reading-list site only by reading and following links. A site works when every one of its reading tasks succeeds.
+_Avoid_: Test case, scenario, user story
+
 **Memory budget**:
-The memory a tab may use to show one of the sites the own engine is checked against. Going over it fails our tests; it never closes a page.
+The memory a tab may use to show one of the sites on the reading list. Going over it fails our tests; it never closes a page.
 _Avoid_: Memory limit, hard limit (the point where the browser ends the page)
 
 **On par**:
