@@ -6,6 +6,25 @@ are the proposed acceptance baseline; [owner checks](OWNER_CHECKLIST.md) must be
 repeated on the exact next candidate. They remain open for v0.16.
 WebView2 stays production and Servo remains experimental/fixture-only.
 
+## v0.24.0 release candidate (2026-12-21)
+
+The owner asked on 2026-12-21 for a v0.24.0 candidate once PR #173 was merged and `main` was green (CI 50834084045 and Dependency security 50834083972 passed on `c25cf71`, its merge commit). The candidate is `docs/release-v0.24.0` from `c25cf71`: version 0.24.0 (new features since 0.23.0: Rust Browser's own password store on Windows, password import, the Passwords list, the Black theme; fixed: the flashes on tab switches and panels) and `release-notes/v0.24.0.md`. The own engine's switch is compiled out of public releases, but its page program and font licence are in the Windows packages.
+
+| # | Status |
+| --- | --- |
+| A1 | Local checks on this branch are listed in the pull request; the native suites and installer lifecycle run in its CI, and the release workflow repeats everything on the tag. The release workflow's engine job (#136) and the Windows build with `RUST_BROWSER_PUBLIC_RELEASE` run for the first time on this tag |
+| A2 | No known open data-loss, profile-corruption or crash defect. Passwords WebView2 saved in earlier versions cannot be moved and are no longer filled; the notes and a one-time notice say so |
+| A3 | Pending CI: the installer upgrade now starts from the published v0.23.0 (`aaa7786`), packaged with `-PredatesOwnEngine` because v0.23.0 has no page program; library schema 5 is unchanged since 0.23.0, and the session file only gains an optional field |
+| A4, A5 | Not run for this candidate (public-site survey, 30-minute soak) |
+| A6 | Owner checklist: items 1 to 4, 12 to 14, 22 to 25, 30, 46, 48 and 50 to 53 on this candidate; the owner runs items 50 and 51 (password import and list) before publishing |
+| A7 | Section B dispositions unchanged; unsigned builds and no updater remain accepted risks, and the Linux packages are unsigned and come from no package repository |
+| A8 | README, CHANGELOG, RELEASING and `release-notes/v0.24.0.md` describe this candidate |
+| A9 | To be recorded from the tag run |
+
+Known CI flake: the native find, zoom and print test (#141). A tag run that fails in it is re-run, not published from a partial run.
+
+The `v0.24.0` tag goes on this pull request's merge commit. Tagging and publishing remain the owner's decisions (see RELEASING.md). Nothing has been tagged or published.
+
 ## v0.23.0 published (2026-11-27)
 
 - Tag `v0.23.0` on `aaa7786` (PR #87's merge commit; CI 46042177196 and Dependency security 46042177002 passed on it).
