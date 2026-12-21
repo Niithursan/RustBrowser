@@ -349,13 +349,16 @@ mod tests {
     }
 
     fn profile() -> Profile {
+        // Counted, not timed: two tests can start in the same clock tick, and the
+        // first to end would remove the other's folder.
+        static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
         let folder = std::env::temp_dir().join(format!(
             "rust-browser-login-store-{}-{}",
             std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(0, |d| d.as_nanos())
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
         ));
+        // Left by a stopped run whose process number came up again.
+        let _ = std::fs::remove_dir_all(&folder);
         std::fs::create_dir_all(&folder).unwrap();
         Profile(folder)
     }
