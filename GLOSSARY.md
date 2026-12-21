@@ -52,6 +52,10 @@ _Avoid_: Crash page, error page, sad tab
 A page this project writes and ships with the browser for the own engine to open before it opens real sites. Tests written by others, such as web-platform-tests, are public tests, not test pages.
 _Avoid_: Demo page, sample page, fixture
 
+**Saved page**:
+A private copy of a page from a site on the reading list, with its style sheets and pictures, that tests open instead of the live site. It guards against steps backwards and never shows that a site works.
+_Avoid_: Snapshot, recording, fixture, test page (a page this project writes)
+
 **Must-pass list**:
 The public tests the own engine must keep passing. A test joins once it passes and leaves only with a written reason.
 _Avoid_: Allow list, expectations, baseline
