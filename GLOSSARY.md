@@ -48,6 +48,10 @@ _Avoid_: Network service, socket process, downloader, proxy
 What the browser itself shows in an own-engine tab whose page process ended or could not start, with one sentence saying why. Nothing on it comes from the page.
 _Avoid_: Crash page, error page, sad tab
 
+**Refusal page**:
+What the browser itself shows in an own-engine tab in place of an address it did not open, because its rules forbid it or the site could not be reached. It says why, and nothing on it comes from the site.
+_Avoid_: Error page, blocked page, stopped page (a page that had a page process and lost it)
+
 **Test page**:
 A page this project writes and ships with the browser for the own engine to open before it opens real sites. Tests written by others, such as web-platform-tests, are public tests, not test pages.
 _Avoid_: Demo page, sample page, fixture
