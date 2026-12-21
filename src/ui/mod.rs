@@ -170,8 +170,13 @@ pub enum Command {
         right: f64,
         top: f64,
     },
-    /// Bookmarks > Import from file: the browser asks for the file natively.
+    /// Settings > Import from another browser: the browser asks for the exported
+    /// bookmarks file natively.
     ImportBookmarks,
+    /// Settings > Import from another browser: the browser asks for the exported
+    /// passwords CSV natively, then reads and imports it. The toolbar never
+    /// sees the file or a password.
+    ImportPasswords,
     /// Privacy & security > Extensions > Add from folder (native folder dialog).
     AddExtension,
     /// Turn an extension the user added on or off.
@@ -181,7 +186,7 @@ pub enum Command {
     },
     /// Remove an extension the user added.
     RemoveExtension(String),
-    /// Privacy & security: "Offer to save passwords".
+    /// Privacy & security: "Save and fill passwords".
     SetSavePasswords(bool),
     /// Privacy & security: "Fill in forms automatically".
     SetAutofill(bool),
@@ -421,6 +426,8 @@ pub struct ToolbarState<'a> {
     /// sent on Windows, where WebView2 shows its own.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub passwords: Option<PasswordState<'a>>,
+    /// How the last passwords import ended, for Settings.
+    pub password_import: Option<&'a rust_browser::password_import::Outcome>,
     /// Extensions the user added, with their current state.
     pub extensions: Vec<ExtensionRow>,
     /// The ad blocker that comes with Rust Browser.
@@ -986,6 +993,40 @@ mod tests {
                 "the toolbar never sends {name}"
             );
         }
+    }
+
+    /// Both imports live in Settings > Import from another browser, with steps
+    /// for exporting from each browser, and ask the browser to choose the file.
+    #[test]
+    fn settings_imports_from_the_four_browsers() {
+        let section = HTML
+            .split("<h2 id=\"settings-import\"")
+            .nth(1)
+            .and_then(|rest| rest.split("<h2 ").next())
+            .expect("import section");
+        assert!(HTML.contains("data-section=\"settings-import\""));
+        assert_eq!(HTML.matches("id=\"import-bookmarks\"").count(), 1);
+        for (button, action) in [
+            ("import-bookmarks", "import_bookmarks"),
+            ("import-passwords", "import_passwords"),
+        ] {
+            assert!(section.contains(&format!("id=\"{button}\"")), "{button}");
+            assert!(HTML.contains(&format!("send('{action}')")), "{action}");
+        }
+        for browser in ["Chrome", "Edge", "Brave", "Firefox"] {
+            // Once in the bookmarks steps and once in the passwords steps.
+            assert_eq!(
+                section
+                    .matches(&format!("<strong>{browser}</strong>"))
+                    .count(),
+                2,
+                "{browser}"
+            );
+        }
+        assert!(matches!(
+            serde_json::from_str::<Command>(r#"{"action":"import_passwords"}"#).unwrap(),
+            Command::ImportPasswords
+        ));
     }
 
     #[test]

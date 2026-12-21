@@ -34,7 +34,7 @@ pub struct Settings {
     pub theme: Theme,
     pub favorites: Vec<Favorite>,
     pub show_recent: bool,
-    /// Offer to save passwords and fill them in (v0.19, opt-in). Missing from
+    /// "Save and fill passwords" (v0.19, opt-in). Missing from
     /// older files, so existing profiles start with it off. Since v0.24 it
     /// switches Rust Browser's own logins on Windows too, not WebView2's.
     pub save_passwords: bool,

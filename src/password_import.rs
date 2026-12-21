@@ -8,6 +8,7 @@
 //! their header names, so column order and the aliases other exporters use do
 //! not matter. Every login follows the form helper's rules (`logins`).
 use crate::logins;
+use serde::Serialize;
 use std::{
     collections::{HashMap, HashSet},
     io::Read,
@@ -117,39 +118,112 @@ impl Report {
             + self.malformed
     }
 
-    /// The notice shown after an import. It holds counts and row numbers only.
-    pub fn message(&self) -> String {
-        let mut text = format!("Passwords imported: {} added.", self.added);
-        let skipped = [
+    /// Why rows were skipped, one line for each reason that applies. The lines
+    /// hold counts and row numbers only.
+    fn skipped(&self) -> Vec<String> {
+        let rows: Vec<String> = self.malformed_rows.iter().map(usize::to_string).collect();
+        let more = if self.malformed > self.malformed_rows.len() {
+            " and more"
+        } else {
+            ""
+        };
+        let malformed = format!("empty or not valid (rows {}{more})", rows.join(", "));
+        [
             (
                 self.already_saved,
                 "already saved (the saved login was kept)",
             ),
             (self.repeated, "repeated in the file"),
-            (self.not_secure, "not HTTPS sites"),
+            (self.not_secure, "not for an HTTPS site"),
             (self.http_auth, "HTTP authentication logins"),
-            (self.never_for_site, "sites set to never save"),
+            (self.never_for_site, "for a site set to never save"),
             (self.over_limit, "past the limit of logins for one site"),
-            (self.malformed, "empty or not valid"),
-        ];
-        let reasons: Vec<String> = skipped
-            .iter()
-            .filter(|(count, _)| *count > 0)
-            .map(|(count, reason)| format!("{count} {reason}"))
-            .collect();
-        if !reasons.is_empty() {
-            text += &format!(" Skipped: {}.", reasons.join(", "));
+            (self.malformed, malformed.as_str()),
+        ]
+        .iter()
+        .filter(|(count, _)| *count > 0)
+        .map(|(count, reason)| format!("{count} {reason}"))
+        .collect()
+    }
+}
+
+/// How an import ended, as Settings shows it. Holds counts and row numbers
+/// only, never a field of the file.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Outcome {
+    /// Why the import stopped, if it did.
+    pub error: Option<String>,
+    /// How many logins were added.
+    pub summary: String,
+    /// Why rows were skipped, one line for each reason.
+    pub skipped: Vec<String>,
+    /// The file held passwords, so say to delete it.
+    pub remind: bool,
+    /// The import turned "Save and fill passwords" on.
+    pub turned_on: bool,
+}
+
+impl Outcome {
+    /// The whole file was read and its logins saved.
+    pub fn finished(report: &Report, turned_on: bool) -> Self {
+        Self {
+            error: None,
+            summary: summary(report.added),
+            skipped: report.skipped(),
+            remind: true,
+            turned_on,
         }
-        if !self.malformed_rows.is_empty() {
-            let rows: Vec<String> = self.malformed_rows.iter().map(usize::to_string).collect();
-            let more = if self.malformed > self.malformed_rows.len() {
-                " and more"
-            } else {
-                ""
-            };
-            text += &format!(" Rows not valid: {}{more}.", rows.join(", "));
+    }
+
+    /// Saving stopped because of `error`, after `saved` of the logins `report`
+    /// counts as added.
+    pub fn stopped(error: String, report: &Report, saved: usize, turned_on: bool) -> Self {
+        let mut skipped = report.skipped();
+        skipped.push(format!(
+            "{} not saved, because the import stopped",
+            report.added.saturating_sub(saved)
+        ));
+        Self {
+            error: Some(error),
+            summary: summary(saved),
+            skipped,
+            remind: true,
+            turned_on,
         }
-        text
+    }
+
+    /// Nothing was imported, because of `error`.
+    pub fn refused(error: String) -> Self {
+        Self {
+            error: Some(error),
+            summary: summary(0),
+            skipped: Vec::new(),
+            remind: false,
+            turned_on: false,
+        }
+    }
+
+    /// The outcome as one line, for a window that does not show Settings.
+    pub fn notice(&self) -> String {
+        let mut parts: Vec<String> = self.error.iter().cloned().collect();
+        parts.push(self.summary.clone());
+        if !self.skipped.is_empty() {
+            parts.push(format!("Skipped: {}.", self.skipped.join("; ")));
+        }
+        if self.remind {
+            parts.push(
+                "Delete the exported file: it holds your passwords in plain text.".to_owned(),
+            );
+        }
+        parts.join(" ")
+    }
+}
+
+fn summary(added: usize) -> String {
+    match added {
+        0 => "No passwords were added.".into(),
+        1 => "1 password added.".into(),
+        _ => format!("{added} passwords added."),
     }
 }
 
@@ -169,16 +243,16 @@ impl FileError {
     /// The message for the user.
     pub fn message(self) -> String {
         match self {
-            Self::Unreadable => "The file could not be read, so nothing was imported.".into(),
+            Self::Unreadable => "The file could not be read.".into(),
             Self::NotAFile => "Choose a file, not a folder.".into(),
             Self::TooLarge => format!(
-                "The file is larger than {} MiB, so nothing was imported.",
+                "The file is larger than {} MiB.",
                 MAX_FILE_BYTES / (1024 * 1024)
             ),
-            Self::NotUtf8 => "The file is not valid UTF-8 text, so nothing was imported.".into(),
-            Self::NotPasswords => "This is not a passwords file exported from Chrome, Edge, Brave or Firefox (a CSV file with url and password columns), so nothing was imported.".into(),
+            Self::NotUtf8 => "The file is not valid UTF-8 text.".into(),
+            Self::NotPasswords => "This is not a passwords file exported from Chrome, Edge, Brave or Firefox (a CSV file with url and password columns).".into(),
             Self::TooManyRows => format!(
-                "The file has more than {MAX_ROWS} rows, so nothing was imported."
+                "The file has more than {MAX_ROWS} rows."
             ),
         }
     }
@@ -804,7 +878,10 @@ mod tests {
         csv += "n,secret-site.test,SECRETUSER,SECRETPASS,SECRETNOTE\n";
         csv += "n,https://secret-site.test,SECRETUSER,\n";
         let (added, report) = import(&csv);
-        let mut texts = vec![report.message(), format!("{report:?}")];
+        let mut texts = vec![
+            Outcome::finished(&report, true).notice(),
+            format!("{report:?}"),
+        ];
         for error in [
             FileError::Unreadable,
             FileError::NotAFile,
@@ -830,8 +907,12 @@ mod tests {
             assert!(!shown.contains(secret), "{shown}");
         }
         assert_eq!(
-            report.message(),
-            "Passwords imported: 1 added. Skipped: 1 repeated in the file, 1 not HTTPS sites, 2 empty or not valid. Rows not valid: 4, 5."
+            Outcome::finished(&report, true).skipped,
+            [
+                "1 repeated in the file",
+                "1 not for an HTTPS site",
+                "2 empty or not valid (rows 4, 5)",
+            ]
         );
     }
 
@@ -872,5 +953,64 @@ mod tests {
             b"url,password\nhttps://a.test,pw\n"
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_outcome_says_what_was_added_and_why_the_rest_was_not() {
+        let report = Report {
+            rows: 9,
+            added: 2,
+            already_saved: 1,
+            not_secure: 2,
+            never_for_site: 1,
+            over_limit: 1,
+            malformed: 2,
+            malformed_rows: vec![3, 7],
+            ..Default::default()
+        };
+        let outcome = Outcome::finished(&report, true);
+        assert_eq!(outcome.summary, "2 passwords added.");
+        assert_eq!(outcome.error, None);
+        assert!(outcome.turned_on);
+        assert_eq!(
+            outcome.skipped,
+            [
+                "1 already saved (the saved login was kept)",
+                "2 not for an HTTPS site",
+                "1 for a site set to never save",
+                "1 past the limit of logins for one site",
+                "2 empty or not valid (rows 3, 7)",
+            ]
+        );
+        assert_eq!(
+            outcome.notice(),
+            "2 passwords added. Skipped: 1 already saved (the saved login was kept); 2 not for an HTTPS site; 1 for a site set to never save; 1 past the limit of logins for one site; 2 empty or not valid (rows 3, 7). Delete the exported file: it holds your passwords in plain text."
+        );
+    }
+
+    #[test]
+    fn an_import_that_stops_part_way_says_why_and_what_it_had_added() {
+        let refused = Outcome::refused("The keyring is locked.".into());
+        assert_eq!(
+            refused.notice(),
+            "The keyring is locked. No passwords were added."
+        );
+        let report = Report {
+            rows: 6,
+            added: 5,
+            already_saved: 1,
+            ..Default::default()
+        };
+        let partly = Outcome::stopped("The keyring is locked.".into(), &report, 1, true);
+        assert_eq!(partly.summary, "1 password added.");
+        assert_eq!(
+            partly.skipped,
+            [
+                "1 already saved (the saved login was kept)",
+                "4 not saved, because the import stopped",
+            ]
+        );
+        assert!(partly.remind && !refused.remind);
+        assert!(partly.turned_on);
     }
 }

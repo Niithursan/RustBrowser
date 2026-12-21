@@ -134,6 +134,12 @@ pub enum Event {
     WallpaperLoaded(WindowId, Option<String>),
     /// The chosen bookmarks file, read and parsed, or why it was refused.
     BookmarksRead(Result<rust_browser::bookmark_import::Parsed, String>),
+    /// The passwords file chooser of a window closed: the chosen file, or none.
+    PasswordFile(WindowId, Option<PathBuf>),
+    /// The chosen passwords file, read, or why it was refused.
+    PasswordsRead(WindowId, Result<Vec<u8>, String>),
+    /// A passwords import ended, or why nothing was imported.
+    PasswordsImported(WindowId, Result<Imported, String>),
     /// The extension folder chooser closed: the chosen folder, or none.
     ExtensionFolder(Option<PathBuf>),
     /// An extension's blocking rules, translated off the UI thread, or why not.
@@ -853,7 +859,25 @@ struct Browser {
     offers: u64,
     /// Whether contact details are saved, once known.
     contact_saved: Option<bool>,
+    /// A chosen passwords file is being imported into the keyring.
+    importing_passwords: bool,
+    /// How the last passwords import ended, for Settings.
+    password_import: Option<rust_browser::password_import::Outcome>,
 }
+
+/// What a passwords import did in the keyring.
+#[derive(Debug)]
+pub struct Imported {
+    report: rust_browser::password_import::Report,
+    /// How many of the logins the report counts as added were saved.
+    saved: usize,
+    /// Why saving stopped before the last, if it did.
+    error: Option<String>,
+}
+
+/// Why the keyring's logins cannot be changed while an import runs: the import
+/// was planned against them.
+const IMPORTING: &str = "Passwords are being imported. Try again when the import has finished.";
 
 impl std::ops::Deref for Browser {
     type Target = Win;
@@ -1108,6 +1132,8 @@ impl Browser {
             keyring: linux_keyring::Keyring::for_profile(profile),
             offer: None,
             offers: 0,
+            importing_passwords: false,
+            password_import: None,
             contact_saved: None,
         };
         let restore = !private && browser.settings.restore_session;
@@ -1721,6 +1747,9 @@ impl Browser {
     }
 
     fn answer_offer(&mut self, id: u64, answer: ui::OfferAnswer) -> Result<(), Box<dyn Error>> {
+        if self.importing_passwords && answer == ui::OfferAnswer::Save {
+            return Err(IMPORTING.into());
+        }
         let Some(offer) = self.offer.take_if(|o| o.id == id) else {
             return Ok(());
         };
@@ -2387,26 +2416,63 @@ impl Browser {
     }
 
     fn choose_bookmarks_file(&mut self) -> Result<(), Box<dyn Error>> {
-        use gtk::prelude::{FileChooserExt, NativeDialogExt};
         if self.private {
             return Err(
                 "Import bookmarks from a normal window; private windows do not write bookmarks."
                     .into(),
             );
         }
+        self.choose_import_file(
+            "Import bookmarks",
+            "Exported bookmarks (*.html, *.htm)",
+            &["*.html", "*.htm", "*.HTML", "*.HTM"],
+            Event::BookmarkFile,
+        )
+    }
+
+    /// Ask for a passwords CSV another browser exported.
+    fn choose_passwords_file(&mut self) -> Result<(), Box<dyn Error>> {
+        if self.private {
+            return Err(
+                "Import passwords from a normal window; private windows never save passwords."
+                    .into(),
+            );
+        }
+        if self.importing_passwords {
+            return Err(IMPORTING.into());
+        }
+        let window = self.window.id();
+        self.choose_import_file(
+            "Import passwords",
+            "Exported passwords (*.csv)",
+            &["*.csv", "*.CSV"],
+            move |file| Event::PasswordFile(window, file),
+        )
+    }
+
+    /// Ask for a file to import from; `answer` makes the event that carries the
+    /// chosen file, or none.
+    fn choose_import_file(
+        &mut self,
+        title: &str,
+        kind: &str,
+        patterns: &[&str],
+        answer: impl Fn(Option<PathBuf>) -> Event + 'static,
+    ) -> Result<(), Box<dyn Error>> {
+        use gtk::prelude::{FileChooserExt, NativeDialogExt};
         if self.import_chooser.is_some() {
-            return Err("Choose the bookmarks file in the window that is already open.".into());
+            return Err("Choose the file to import in the window that is already open.".into());
         }
         let chooser = gtk::FileChooserNative::new(
-            Some("Import bookmarks"),
+            Some(title),
             None::<&gtk::Window>,
             gtk::FileChooserAction::Open,
             Some("Import"),
             Some("Cancel"),
         );
         let filter = gtk::FileFilter::new();
-        filter.set_name(Some("Exported bookmarks (*.html, *.htm)"));
-        for pattern in ["*.html", "*.htm", "*.HTML", "*.HTM"] {
+        filter.set_name(Some(kind));
+        for pattern in patterns {
             filter.add_pattern(pattern);
         }
         chooser.add_filter(filter);
@@ -2415,7 +2481,7 @@ impl Browser {
             let file = (response == gtk::ResponseType::Accept)
                 .then(|| chooser.filename())
                 .flatten();
-            let _ = proxy.send_event(Event::BookmarkFile(file));
+            let _ = proxy.send_event(answer(file));
         });
         chooser.show();
         self.import_chooser = Some(chooser);
@@ -2531,6 +2597,119 @@ impl Browser {
         if started.is_err() {
             self.notice = "The bookmarks file could not be read.".into();
         }
+    }
+
+    /// The passwords file chooser closed. A chosen file is read off the UI
+    /// thread.
+    fn password_file(&mut self, window: WindowId, file: Option<PathBuf>) {
+        use gtk::prelude::NativeDialogExt;
+        if let Some(chooser) = self.import_chooser.take() {
+            chooser.destroy();
+        }
+        let Some(file) = file else {
+            return;
+        };
+        if self.clearing.is_some() {
+            self.notice =
+                "Browsing data is being cleared. Import the file again when that has finished."
+                    .into();
+            return;
+        }
+        let proxy = self.proxy.clone();
+        let started = std::thread::Builder::new()
+            .name("password-file".into())
+            .spawn(move || {
+                let read = rust_browser::password_import::read_file(&file);
+                let _ = proxy.send_event(Event::PasswordsRead(
+                    window,
+                    read.map_err(|error| error.message()),
+                ));
+            });
+        match started {
+            Ok(_) => self.importing_passwords = true,
+            Err(_) => self.notice = "The passwords file could not be read.".into(),
+        }
+    }
+
+    /// Import the logins of an exported passwords CSV into the keyring; the
+    /// end arrives as `Event::PasswordsImported`.
+    fn import_passwords(&mut self, window: WindowId, read: Result<Vec<u8>, String>) {
+        use rust_browser::password_import::{Saved, plan};
+        let proxy = self.proxy.clone();
+        let done = move |imported| {
+            let _ = proxy.send_event(Event::PasswordsImported(window, imported));
+        };
+        let bytes = match read {
+            Ok(bytes) => bytes,
+            Err(error) => return done(Err(error)),
+        };
+        let keyring = self.keyring.clone();
+        let never = self.settings.password_never_sites.clone();
+        self.keyring.logins(move |known| {
+            let planned = known.and_then(|known| {
+                let saved: Vec<Saved> = known
+                    .iter()
+                    .map(|(origin, username)| Saved { origin, username })
+                    .collect();
+                plan(&bytes, &saved, &never, rust_browser::logins::MAX_PER_SITE)
+                    .map_err(|error| error.message())
+            });
+            match planned {
+                Ok((logins, report)) => keyring.save_logins(logins, move |saved, error| {
+                    done(Ok(Imported {
+                        report,
+                        saved,
+                        error,
+                    }))
+                }),
+                Err(error) => done(Err(error)),
+            }
+        });
+    }
+
+    /// An import ended: turn saving and filling on if it added logins, let open
+    /// sign-in pages fill them, and show how it went, in Settings or, when the
+    /// window that asked shows something else, as a notice.
+    fn passwords_imported(&mut self, imported: Result<Imported, String>) {
+        use rust_browser::password_import::Outcome;
+        self.importing_passwords = false;
+        let added = imported.as_ref().map_or(0, |i| i.saved);
+        let turned_on = added > 0 && !self.settings.save_passwords;
+        if turned_on {
+            self.settings.save_passwords = true;
+            self.persist();
+        }
+        if added > 0 {
+            for tab in self.windows.iter().flat_map(|w| &w.tabs.items) {
+                if tab.content.forms.login
+                    && let Some(origin) = linux_forms::origin(&tab.url)
+                {
+                    let (id, proxy, asked) = (tab.id, self.proxy.clone(), origin.clone());
+                    self.keyring.usernames(&origin, move |result| {
+                        let _ = proxy.send_event(Event::Logins(id, asked, result));
+                    });
+                }
+            }
+        }
+        let outcome = match imported {
+            Err(error) => Outcome::refused(error),
+            Ok(Imported {
+                report,
+                saved,
+                error,
+            }) => match error {
+                None => Outcome::finished(&report, turned_on),
+                Some(error) => Outcome::stopped(error, &report, saved, turned_on),
+            },
+        };
+        if self.panel != Some(Panel::Settings) {
+            if outcome.error.is_some() {
+                self.notice = outcome.notice();
+            } else {
+                self.inform(outcome.notice());
+            }
+        }
+        self.password_import = Some(outcome);
     }
 
     /// Wake each window's selected tab if it sleeps. A tab whose waking failed
@@ -3109,6 +3288,7 @@ impl Browser {
                 paused: self.settings.shield_paused_sites.iter().any(|s| s == host),
             }),
             passwords: self.password_state(active, &secure_host),
+            password_import: self.password_import.as_ref(),
             extensions: self.extension_rows(),
             built_in_blocker: self.blocker_state(),
             extension_popup: None,
@@ -3367,6 +3547,7 @@ impl Browser {
             }
             Command::DeleteProfile(id) => self.delete_profile(&id)?,
             Command::ImportBookmarks => self.choose_bookmarks_file()?,
+            Command::ImportPasswords => self.choose_passwords_file()?,
             Command::AddExtension => self.choose_extension_folder()?,
             Command::SetExtensionEnabled { id, enabled } => {
                 return self.set_extension_enabled(&id, enabled);
@@ -4126,6 +4307,9 @@ impl Browser {
         if self.clearing.is_some() {
             return Err("Browsing data is already being cleared.".into());
         }
+        if request.passwords && self.importing_passwords {
+            return Err(IMPORTING.into());
+        }
         if self.downloads.borrow().active_count() > 0 {
             return Err("Cancel or finish all downloads before clearing browsing data.".into());
         }
@@ -4160,6 +4344,9 @@ impl Browser {
                 .push("Private windows never save passwords or form data.".into());
         } else {
             self.offer = None;
+            if request.passwords {
+                self.password_import = None;
+            }
             for (wanted, passwords) in [(request.passwords, true), (request.autofill, false)] {
                 if wanted {
                     clearing.keyring_pending += 1;
@@ -4798,6 +4985,20 @@ impl ApplicationHandler<Event> for App {
         let result = match event {
             Event::BookmarkFile(file) => {
                 browser.bookmark_file(file);
+                Ok(())
+            }
+            Event::PasswordFile(window, file) => {
+                browser.password_file(window, file);
+                Ok(())
+            }
+            Event::PasswordsRead(window, read) => {
+                browser.import_passwords(window, read);
+                Ok(())
+            }
+            Event::PasswordsImported(window, imported) => {
+                // A window closed meanwhile leaves the outcome to the focused one.
+                browser.select_window(window);
+                browser.passwords_imported(imported);
                 Ok(())
             }
             Event::WallpaperFile(file) => {

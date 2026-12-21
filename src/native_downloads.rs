@@ -524,6 +524,17 @@ pub fn choose_bookmarks_file(owner: isize) -> Result<Option<Vec<u8>>, String> {
     }
 }
 
+/// Ask for a passwords CSV another browser exported. Runs on its own STA thread
+/// like `choose_folder`. Returns `None` when the user cancels.
+pub fn choose_passwords_file(owner: isize) -> Result<Option<PathBuf>, String> {
+    choose_file(
+        owner,
+        "Import passwords from an exported CSV file",
+        "Exported passwords (*.csv)",
+        "*.csv",
+    )
+}
+
 /// Ask for a picture for the new-tab page. Runs on its own STA thread like
 /// `choose_folder`. Returns `None` when the user cancels.
 pub fn choose_picture(owner: isize) -> Result<Option<PathBuf>, String> {
