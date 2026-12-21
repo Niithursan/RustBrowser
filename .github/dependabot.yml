@@ -12,6 +12,25 @@ updates:
     groups:
       cargo:
         patterns: ['*']
+    # Held at the releases wry 0.57 uses. Raise them together with wry.
+    ignore:
+      # wry's and webview2-com's public types; another release does not compile.
+      - dependency-name: windows
+        versions: ['>=0.63']
+      # wry pins the GTK 3 stack on glib 0.18; these need glib 0.22.
+      - dependency-name: javascriptcore-rs
+        versions: ['>=2']
+      - dependency-name: libsecret
+        versions: ['>=0.5']
+      - dependency-name: soup3
+        versions: ['>=0.6']
+      # Shared with wry, winit and others; a newer one only adds a second copy.
+      - dependency-name: sha2
+        versions: ['>=0.11']
+      - dependency-name: quick-xml
+        versions: ['>=0.42']
+      - dependency-name: windows-sys
+        versions: ['>=0.62']
     commit-message:
       prefix: 'chore(deps)'
   - package-ecosystem: github-actions
