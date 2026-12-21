@@ -11,8 +11,9 @@ replacement for Firefox or Chrome: read [Known limitations](#known-limitations)
 before relying on it.
 
 **Latest release: [v0.23.0](https://github.com/Niithursan/RustBrowser/releases/latest)**
-(2026-11-27), the first with Linux packages. What changed in each version is in
-[CHANGELOG.md](CHANGELOG.md).
+(2026-11-27), the first with Linux packages. v0.24.0 is a release candidate, not yet
+published: this page already describes it, while the download commands below are for
+v0.23.0. What changed in each version is in [CHANGELOG.md](CHANGELOG.md).
 
 ## Download
 

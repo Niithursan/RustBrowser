@@ -1,4 +1,4 @@
-# Owner checklist (about 155 minutes)
+# Owner checklist (about 180 minutes)
 
 Checks only a person can do. Automated tests cover the rest (see
 [VALIDATION.md](../VALIDATION.md)). Do them on the build under review, note
@@ -254,12 +254,12 @@ password you use anywhere else.
 ## 22. Save a password (4 minutes)
 
 1. Menu (⋮) → Settings → Privacy & security → turn on **Save and fill passwords**.
-2. Sign in to your throwaway test account on its website and accept WebView2's
-   offer to save the password.
-3. Sign out, then go back to the sign-in page.
+2. Sign in to your throwaway test account on its website, then click the key button in
+   the address field and choose **Save**.
+3. Sign out, go back to the sign-in page, click the key button and choose the login.
 
-**Pass:** the save offer appears after signing in, and on the sign-in page the saved
-user name and password are offered.
+**Pass:** the key button offers to save after signing in, nothing is filled until you
+choose the login, and then the user name and password are filled.
 
 ## 23. A private window never offers to save (2 minutes)
 
@@ -285,7 +285,7 @@ again, nothing is suggested.
    Clear selected data.
 2. Go back to the test account's sign-in page.
 
-**Pass:** the saved password is no longer offered. Bookmarks and history are still
+**Pass:** the key button no longer lists the saved login. Bookmarks and history are still
 there.
 
 ## 26. Import Firefox bookmarks (4 minutes)
@@ -647,11 +647,34 @@ Continue in the profile from item 50.
 **Pass:** the search finds the logins, the password is right and disappears when hidden,
 and only the deleted login is gone.
 
+## 52. The Black theme and tab switching (3 minutes)
+
+1. Settings > Appearance: choose **Black**. Look at the tabs, toolbar, menu, Settings
+   and the new-tab page, then exit and start again.
+2. In Black and in a light theme, switch between two loaded sites, open a new tab, and
+   open and close Settings a few times.
+
+**Pass:** every surface of the browser's own interface is pure black, text and the
+selected tab stay easy to see, and the theme is kept after the restart. Nothing
+flashes white or black between two pages.
+
+## 53. Passwords saved before 0.24 (3 minutes, Windows)
+
+Use a disposable copy of a profile in which 0.23.0 had **Save and fill passwords** on
+and saved a login.
+
+1. Start the candidate with that profile and read the notice, then exit and start
+   again.
+2. Open that login's sign-in page.
+
+**Pass:** the notice that older passwords cannot be moved appears at the first start
+only, the old password is not filled, and signing in again offers to save it.
+
 ## Reporting
 
 Report every item as pass, fail or not tested, with the exact version/commit
-and executable SHA-256 from the bundle's `owner.json`. For the v0.23.0 candidate,
-items 1 to 4, 12 to 14, 28, 30 and 43 to 47 matter most (the v0.22.0 candidate's
+and executable SHA-256 from the bundle's `owner.json`. For the v0.24.0 candidate,
+items 1 to 4, 12 to 14, 22 to 25, 30, 46, 48 and 50 to 53 matter most (the v0.22.0 candidate's
 checks passed; the v0.21.0 candidate passed every item on bundle `o-656195c3`). The historical 2026-11-10 report covered only items 1 to 8
 on bundle o-d8ee96f5, not the new items or a later candidate.
 For a failure, include one sentence about what happened. Share only screenshots
