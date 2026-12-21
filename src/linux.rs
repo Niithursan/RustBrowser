@@ -138,12 +138,8 @@ pub enum Event {
     PasswordFile(WindowId, Option<PathBuf>),
     /// The chosen passwords file, read, or why it was refused.
     PasswordsRead(WindowId, Result<Vec<u8>, String>),
-    /// A passwords import ended: its report, or why it stopped and how many
-    /// logins it had added.
-    PasswordsImported(
-        WindowId,
-        Result<rust_browser::password_import::Report, (String, usize)>,
-    ),
+    /// A passwords import ended, or why nothing was imported.
+    PasswordsImported(WindowId, Result<Imported, String>),
     /// The extension folder chooser closed: the chosen folder, or none.
     ExtensionFolder(Option<PathBuf>),
     /// An extension's blocking rules, translated off the UI thread, or why not.
@@ -867,6 +863,16 @@ struct Browser {
     importing_passwords: bool,
     /// How the last passwords import ended, for Settings.
     password_import: Option<rust_browser::password_import::Outcome>,
+}
+
+/// What a passwords import did in the keyring.
+#[derive(Debug)]
+pub struct Imported {
+    report: rust_browser::password_import::Report,
+    /// How many of the logins the report counts as added were saved.
+    saved: usize,
+    /// Why saving stopped before the last, if it did.
+    error: Option<String>,
 }
 
 /// Why the keyring's logins cannot be changed while an import runs: the import
@@ -2603,6 +2609,12 @@ impl Browser {
         let Some(file) = file else {
             return;
         };
+        if self.clearing.is_some() {
+            self.notice =
+                "Browsing data is being cleared. Import the file again when that has finished."
+                    .into();
+            return;
+        }
         let proxy = self.proxy.clone();
         let started = std::thread::Builder::new()
             .name("password-file".into())
@@ -2629,7 +2641,7 @@ impl Browser {
         };
         let bytes = match read {
             Ok(bytes) => bytes,
-            Err(error) => return done(Err((error, 0))),
+            Err(error) => return done(Err(error)),
         };
         let keyring = self.keyring.clone();
         let never = self.settings.password_never_sites.clone();
@@ -2643,13 +2655,14 @@ impl Browser {
                     .map_err(|error| error.message())
             });
             match planned {
-                Ok((logins, report)) => {
-                    keyring.save_logins(logins, move |saved, error| match error {
-                        None => done(Ok(report)),
-                        Some(error) => done(Err((error, saved))),
-                    })
-                }
-                Err(error) => done(Err((error, 0))),
+                Ok((logins, report)) => keyring.save_logins(logins, move |saved, error| {
+                    done(Ok(Imported {
+                        report,
+                        saved,
+                        error,
+                    }))
+                }),
+                Err(error) => done(Err(error)),
             }
         });
     }
@@ -2657,16 +2670,10 @@ impl Browser {
     /// An import ended: turn saving and filling on if it added logins, let open
     /// sign-in pages fill them, and show how it went, in Settings or, when the
     /// window that asked shows something else, as a notice.
-    fn passwords_imported(
-        &mut self,
-        imported: Result<rust_browser::password_import::Report, (String, usize)>,
-    ) {
+    fn passwords_imported(&mut self, imported: Result<Imported, String>) {
         use rust_browser::password_import::Outcome;
         self.importing_passwords = false;
-        let added = match &imported {
-            Ok(report) => report.added,
-            Err((_, added)) => *added,
-        };
+        let added = imported.as_ref().map_or(0, |i| i.saved);
         let turned_on = added > 0 && !self.settings.save_passwords;
         if turned_on {
             self.settings.save_passwords = true;
@@ -2685,8 +2692,15 @@ impl Browser {
             }
         }
         let outcome = match imported {
-            Ok(report) => Outcome::finished(&report, turned_on),
-            Err((error, added)) => Outcome::stopped(error, added, turned_on),
+            Err(error) => Outcome::refused(error),
+            Ok(Imported {
+                report,
+                saved,
+                error,
+            }) => match error {
+                None => Outcome::finished(&report, turned_on),
+                Some(error) => Outcome::stopped(error, &report, saved, turned_on),
+            },
         };
         if self.panel != Some(Panel::Settings) {
             if outcome.error.is_some() {

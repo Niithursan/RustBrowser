@@ -157,6 +157,8 @@ pub struct Outcome {
     pub summary: String,
     /// Why rows were skipped, one line for each reason.
     pub skipped: Vec<String>,
+    /// The file held passwords, so say to delete it.
+    pub remind: bool,
     /// The import turned "Save and fill passwords" on.
     pub turned_on: bool,
 }
@@ -168,30 +170,52 @@ impl Outcome {
             error: None,
             summary: summary(report.added),
             skipped: report.skipped(),
+            remind: true,
             turned_on,
         }
     }
 
-    /// The import stopped because of `error`, after `added` logins were saved.
-    pub fn stopped(error: String, added: usize, turned_on: bool) -> Self {
+    /// Saving stopped because of `error`, after `saved` of the logins `report`
+    /// counts as added.
+    pub fn stopped(error: String, report: &Report, saved: usize, turned_on: bool) -> Self {
+        let mut skipped = report.skipped();
+        skipped.push(format!(
+            "{} not saved, because the import stopped",
+            report.added.saturating_sub(saved)
+        ));
         Self {
             error: Some(error),
-            summary: summary(added),
-            skipped: Vec::new(),
+            summary: summary(saved),
+            skipped,
+            remind: true,
             turned_on,
+        }
+    }
+
+    /// Nothing was imported, because of `error`.
+    pub fn refused(error: String) -> Self {
+        Self {
+            error: Some(error),
+            summary: summary(0),
+            skipped: Vec::new(),
+            remind: false,
+            turned_on: false,
         }
     }
 
     /// The outcome as one line, for a window that does not show Settings.
     pub fn notice(&self) -> String {
-        if let Some(error) = &self.error {
-            return format!("{error} {}", self.summary);
-        }
-        let mut text = self.summary.clone();
+        let mut parts: Vec<String> = self.error.iter().cloned().collect();
+        parts.push(self.summary.clone());
         if !self.skipped.is_empty() {
-            text += &format!(" Skipped: {}.", self.skipped.join("; "));
+            parts.push(format!("Skipped: {}.", self.skipped.join("; ")));
         }
-        text + " Delete the exported file: it holds your passwords in plain text."
+        if self.remind {
+            parts.push(
+                "Delete the exported file: it holds your passwords in plain text.".to_owned(),
+            );
+        }
+        parts.join(" ")
     }
 }
 
@@ -966,15 +990,27 @@ mod tests {
 
     #[test]
     fn an_import_that_stops_part_way_says_why_and_what_it_had_added() {
-        let refused = Outcome::stopped("The keyring is locked.".into(), 0, false);
-        assert_eq!(refused.error.as_deref(), Some("The keyring is locked."));
-        assert_eq!(refused.summary, "No passwords were added.");
+        let refused = Outcome::refused("The keyring is locked.".into());
         assert_eq!(
             refused.notice(),
             "The keyring is locked. No passwords were added."
         );
-        let partly = Outcome::stopped("The keyring is locked.".into(), 1, true);
+        let report = Report {
+            rows: 6,
+            added: 5,
+            already_saved: 1,
+            ..Default::default()
+        };
+        let partly = Outcome::stopped("The keyring is locked.".into(), &report, 1, true);
         assert_eq!(partly.summary, "1 password added.");
+        assert_eq!(
+            partly.skipped,
+            [
+                "1 already saved (the saved login was kept)",
+                "4 not saved, because the import stopped",
+            ]
+        );
+        assert!(partly.remind && !refused.remind);
         assert!(partly.turned_on);
     }
 }

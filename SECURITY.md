@@ -327,8 +327,10 @@ is unchanged. Decision: `docs/adr/0001-own-login-store-on-windows.md`.
   notice, an error or the diagnostics record. A saved login is never replaced, sites
   on "Never for this site" and sites without HTTPS (loopback excepted) are skipped,
   and at most 20 logins are kept for one site. On Windows the logins are added in one
-  atomic write; on Linux they go into the keyring one by one, and saving an offered
-  login or clearing passwords waits until the import ends.
+  atomic write; on Linux the keyring is unlocked
+  first (a locked one hides its logins, so the import stops) and they go in one by one;
+  saving an offered
+  login and clearing passwords are refused until the import ends.
 
 | Threat | Mitigation | Evidence |
 | --- | --- | --- |
@@ -344,8 +346,9 @@ is unchanged. Decision: `docs/adr/0001-own-login-store-on-windows.md`.
 
 ### Password saving and autofill boundary
 
-Since v0.24 passwords follow the section above; what follows still holds for
-contact-detail autofill.
+Since v0.24 passwords follow the section above, including saving, import and
+clearing; what this section says about passwords describes v0.19 to v0.23. It still
+holds for contact-detail autofill.
 
 - Passwords and form data are saved only by WebView2's own features, and only after
   the user turns on "Offer to save passwords" or "Fill in forms automatically". Both
@@ -366,7 +369,7 @@ contact-detail autofill.
 - Clearing uses WebView2's `PASSWORD_AUTOSAVE` and `GENERAL_AUTOFILL` kinds only
   when those separate choices are checked; clearing history never includes them.
   WebView2 cannot remove one saved password, so clearing removes all of them.
-- Password import is not offered: the WebView2 API in use has no import interface
+- Password import was not offered before v0.24: the WebView2 API in use has no import interface
   (the `webview2-com-sys` 0.39.1 bindings define 266 `ICoreWebView2*` interfaces,
   none with an import member; the only password members are the autosave switches
   and HTTP basic authentication responses).

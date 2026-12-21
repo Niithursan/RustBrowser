@@ -6,8 +6,11 @@
 //! Every item carries the profile it belongs to, so profiles never see each
 //! other's passwords. Calls are asynchronous and their callbacks run on the UI
 //! thread from GTK's main loop; the keyring may ask the user to unlock it.
-use gtk::glib;
-use libsecret::{Schema, SchemaAttributeType, SchemaFlags, SearchFlags, prelude::*};
+use gtk::glib::{self, Cast};
+use libsecret::{
+    Collection, CollectionFlags, Schema, SchemaAttributeType, SchemaFlags, SearchFlags, Service,
+    prelude::*,
+};
 use rust_browser::password_import::Login;
 use std::{collections::HashMap, path::Path};
 use webkit2gtk::gio;
@@ -43,6 +46,39 @@ fn reason(error: &glib::Error) -> String {
         "The keyring could not be used ({}). Check that a keyring such as GNOME Keyring or KWallet is running and unlocked.",
         error.message()
     )
+}
+
+/// What the user is told when the keyring stays locked.
+const LOCKED: &str = "The keyring is locked. Unlock it, then try again.";
+
+/// Unlock the keyring new logins are saved in, which may ask the user. A
+/// keyring that does not exist yet has nothing to unlock.
+fn unlock_default(done: impl FnOnce(Result<(), String>) + 'static) {
+    Collection::for_alias(
+        None::<&Service>,
+        libsecret::COLLECTION_DEFAULT,
+        CollectionFlags::NONE,
+        gio::Cancellable::NONE,
+        move |found| {
+            let collection = match found {
+                Ok(Some(collection)) if collection.is_locked() => collection,
+                Ok(_) => return done(Ok(())),
+                Err(error) => return done(Err(reason(&error))),
+            };
+            collection.service().unlock(
+                &[collection.clone().upcast()],
+                gio::Cancellable::NONE,
+                move |opened| {
+                    done(match opened {
+                        // Dismissing the prompt opens nothing and is no error.
+                        Ok(opened) if opened.is_empty() => Err(LOCKED.into()),
+                        Ok(_) => Ok(()),
+                        Err(error) => Err(reason(&error)),
+                    })
+                },
+            );
+        },
+    );
 }
 
 impl Keyring {
@@ -116,28 +152,46 @@ impl Keyring {
         );
     }
 
-    /// Every login's site and username, without unlocking any password.
+    /// Every login's site and username, asking the user to unlock the keyring if
+    /// needed. A keyring still locked since the session began does not list its
+    /// logins (a search finds nothing, or only digests of them), and that is an
+    /// error rather than a shorter list: an import planned against it would
+    /// replace the logins it cannot see.
     pub fn logins(&self, done: impl FnOnce(Result<Vec<(String, String)>, String>) + 'static) {
-        libsecret::password_search(
-            Some(&schema()),
-            self.attributes(PASSWORD),
-            SearchFlags::ALL,
-            gio::Cancellable::NONE,
-            move |result| {
-                done(result.map_err(|e| reason(&e)).map(|items| {
-                    items
-                        .iter()
-                        .filter_map(|item| {
-                            let attributes = item.attributes();
-                            Some((
-                                attributes.get("origin")?.clone(),
-                                attributes.get("username")?.clone(),
-                            ))
-                        })
-                        .collect()
-                }))
-            },
-        );
+        let attributes: HashMap<String, String> = self
+            .attributes(PASSWORD)
+            .into_iter()
+            .map(|(name, value)| (name.into(), value.into()))
+            .collect();
+        unlock_default(move |unlocked| {
+            if let Err(error) = unlocked {
+                return done(Err(error));
+            }
+            libsecret::password_search(
+                Some(&schema()),
+                attributes
+                    .iter()
+                    .map(|(name, value)| (name.as_str(), value.as_str()))
+                    .collect(),
+                SearchFlags::ALL,
+                gio::Cancellable::NONE,
+                move |result| {
+                    done(result.map_err(|e| reason(&e)).and_then(|items| {
+                        items
+                            .iter()
+                            .map(|item| {
+                                let attributes = item.attributes();
+                                Some((
+                                    attributes.get("origin")?.clone(),
+                                    attributes.get("username")?.clone(),
+                                ))
+                            })
+                            .collect::<Option<Vec<_>>>()
+                            .ok_or_else(|| LOCKED.into())
+                    }))
+                },
+            );
+        });
     }
 
     /// The usernames saved for `origin`, without unlocking any password.

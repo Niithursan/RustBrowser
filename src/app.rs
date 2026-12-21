@@ -1036,7 +1036,7 @@ impl Session {
                 }
                 Outcome::finished(&report, turned_on)
             }
-            Err(error) => Outcome::stopped(error, 0, false),
+            Err(error) => Outcome::refused(error),
         };
         if self.panel != Some(Panel::Settings) {
             if outcome.error.is_some() {

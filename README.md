@@ -123,8 +123,8 @@ folder.
   panel of an extension that blocks requests opens (from the shield); on Linux
   extensions cannot run at all, and only their blocking rules are used (see
   [Linux differences](#linux-differences)).
-- Saved passwords cannot be imported, listed or viewed yet; they can only be removed
-  all at once with [Clear browsing data](#clear-browsing-data). On Windows, passwords
+- Saved passwords cannot be listed or viewed yet; they can only be removed all at
+  once with [Clear browsing data](#clear-browsing-data). On Windows, passwords
   WebView2 saved before Rust Browser kept its own cannot be moved over.
 - No sync, reader mode or translation.
 - Tested on one Windows 11 PC and on Ubuntu 24.04; other hardware, languages, screen
@@ -782,7 +782,9 @@ for this site", more than 20 logins for one site, or empty or not valid (with ro
 numbers). An import that adds logins turns **Save and fill passwords** on, and the
 report has a button to turn it off again. Then delete the exported file: it holds
 your passwords in plain text. The file may be at most 10 MiB with at most 50,000
-rows. On Windows the logins are added in one step, all or none; on Linux they go into
+rows; on Windows the window does not respond while the logins are encrypted, which
+takes a moment for hundreds of logins and several seconds for a file near that limit.
+There the logins are added in one step, all or none; on Linux they go into
 the keyring one by one, so if it locks part way the report says how many were added,
 and importing the file again adds the rest. Private windows cannot import.
 

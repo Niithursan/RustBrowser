@@ -627,7 +627,7 @@ The menu item and switch are absent from private windows.
 Use a disposable profile, and an export from the browser you are switching from.
 
 1. Follow the export steps in Menu (⋮) → Settings → Import → **How to export
-   passwords** and note whether the menu names match that browser.
+   passwords, and what is imported** and note whether the menu names match that browser.
 2. Click **Import passwords…** and choose the CSV file.
 3. Open a site whose login was imported and choose it under the key button.
 4. Import the same file again, then delete the CSV file.
