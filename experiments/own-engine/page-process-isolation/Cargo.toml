@@ -1,0 +1,34 @@
+[package]
+name = "iso"
+version = "0.1.0"
+edition = "2024"
+description = "What the browser and a page process share: the messages between them and, on Windows, the lockdown, shared memory and pipes"
+license = "MIT"
+publish = false
+
+[target.'cfg(windows)'.dependencies]
+# Already in the lock file. Only kernel32, advapi32, userenv and combase functions: the
+# page program links this package, and user32 and gdi32 do not load in it.
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Security","Win32_System_Registry",
+    "Win32_Security_Authorization",
+    "Win32_Security_Isolation",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Com",
+    "Win32_System_Diagnostics_ToolHelp","Win32_System_Diagnostics_Debug",
+    "Win32_System_JobObjects",
+    "Win32_System_Memory",
+    "Win32_System_Pipes",
+    "Win32_System_ProcessStatus",
+    "Win32_System_SystemServices",
+    "Win32_System_Threading",
+] }
+
+# Test builds only: lets a launcher ask the page program to misbehave, writes
+# messages no correct page process sends and lets a test end a page process.
+# Enabled through dev-dependencies, never by a product build.
+
+# The Windows module is the only place for `unsafe` (it allows it for itself),
+# and every block there has to say why it is sound.
+[workspace]
