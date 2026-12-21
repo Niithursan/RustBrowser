@@ -141,6 +141,7 @@ Clearly distinguish tests that passed from tests that could not be run.
 In native `winit`/WebView2 validation fixtures:
 
 - Wait for observable browser/DOM state rather than fixed sleep delays.
+- Give up waiting only after `STALLED` (45 s, `src/windows_validation.rs`): GitHub's Windows runners stall WebView2 for up to about 20 s at any step.
 - When calling `el.exit()` while a session is open, also set `ControlFlow::Poll` so `App::about_to_wait`'s `ControlFlow::Wait` does not block loop shutdown.
 - Preserve the first recorded fixture error (`get_or_insert`) rather than overwriting it on later ticks.
 
