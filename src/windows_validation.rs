@@ -83,6 +83,11 @@ fn terminate_engine(session: &Session) -> Result<(), String> {
     }
 }
 
+/// How long a step waits for a state before the fixture fails. Reaching the state
+/// ends the wait at once, so only a failing run takes this long. GitHub's Windows
+/// runners stall WebView2 for up to about 20 seconds at any step.
+const STALLED: Duration = Duration::from_secs(45);
+
 /// Shared driver: each test supplies its steps as a function of the phase.
 struct Probe {
     app: App,
@@ -438,7 +443,7 @@ fn routing_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
                     .evaluate_script("window.ipc.postMessage(JSON.stringify({action:'new_tab'}))")
                     .map_err(|_| "Toolbar IPC failed")?;
                 p.next();
-            } else if p.at.elapsed() > Duration::from_secs(20) {
+            } else if p.at.elapsed() > STALLED {
                 let found: Vec<Vec<String>> = s.windows.iter().map(urls).collect();
                 return Err(format!("Navigation did not stay in its window: {found:?}"));
             }
@@ -451,7 +456,7 @@ fn routing_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
                 p.reply = Some(hand_off(p, Request::Open(vec![format!("{url}?handed")]))?);
                 p.phase = 12;
                 p.at = Instant::now();
-            } else if p.at.elapsed() > Duration::from_secs(10) {
+            } else if p.at.elapsed() > STALLED {
                 return Err(format!(
                     "Toolbar IPC did not reach only its window: {counts:?}"
                 ));
@@ -723,7 +728,7 @@ fn engine_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
                     Event::ToolbarProcess(source, crate::native_activity::Failure::Renderer),
                 );
                 p.next();
-            } else if p.at.elapsed() > Duration::from_secs(30) {
+            } else if p.at.elapsed() > STALLED {
                 return Err("The engine restart did not reach every window".into());
             }
         }
@@ -797,7 +802,7 @@ fn engine_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
                     p.done = true;
                     el.exit();
                 }
-            } else if p.at.elapsed() > Duration::from_secs(30) {
+            } else if p.at.elapsed() > STALLED {
                 return Err("Engine clearing never started".into());
             }
         }
@@ -1027,7 +1032,7 @@ fn forms_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
                     .push("forms: switches apply live, to new tabs, windows and restarts".into());
                 p.done = true;
                 el.exit();
-            } else if p.at.elapsed() > Duration::from_secs(30) {
+            } else if p.at.elapsed() > STALLED {
                 return Err("The engine restart did not finish".into());
             }
         }
@@ -1134,7 +1139,7 @@ fn private_sign_in(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
             p.done = true;
             el.exit();
         }
-        _ if p.at.elapsed() > Duration::from_secs(20) => {
+        _ if p.at.elapsed() > STALLED => {
             return Err(format!("Private sign-in stalled at phase {}", p.phase));
         }
         _ => {}
@@ -1246,7 +1251,7 @@ fn logins_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
                 .map(|o| (o.id, o.username.clone(), s.offers))
         })
     };
-    if p.at.elapsed() > Duration::from_secs(20) {
+    if p.at.elapsed() > STALLED {
         return Err(format!(
             "Logins stalled: forms {:?}, offer {:?}, notice {:?}, answer {:?}",
             active_forms(p),
@@ -1445,7 +1450,7 @@ fn import_through_settings(p: &mut Probe, file: &str) -> Result<(), String> {
 /// HTTPS page, the report's button turns saving off again, a second import adds
 /// nothing, and a file that is not a passwords file is refused.
 fn password_import_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
-    if p.at.elapsed() > Duration::from_secs(20) {
+    if p.at.elapsed() > STALLED {
         return Err(format!(
             "The password import stalled: forms {:?}, notice {:?}, answer {:?}",
             active_forms(p),
@@ -1696,7 +1701,7 @@ fn poll_toolbar(
 /// login and leaves the others; leaving Settings forgets the list.
 fn password_list_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
     use serde_json::json;
-    if p.at.elapsed() > Duration::from_secs(20) {
+    if p.at.elapsed() > STALLED {
         return Err(format!(
             "The Passwords list stalled: notice {:?}, answer {:?}",
             p.app.session.as_ref().map(|s| s.notice.clone()),
@@ -1894,7 +1899,7 @@ fn login_isolation_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), Stri
     let probe = format!("{}login-probe.html", p.url);
     const FRAME: &str = "document.documentElement.dataset.frameSubmitted||''";
     const REPORT: &str = "JSON.stringify({u:document.getElementById('u').value,p:document.getElementById('p').value,stolen:document.documentElement.dataset.stolen??null,saw:JSON.parse(document.documentElement.dataset.pageSaw||'null'),frame:{u:frames[0].document.getElementById('u').value,p:frames[0].document.getElementById('p').value}})";
-    if p.at.elapsed() > Duration::from_secs(20) {
+    if p.at.elapsed() > STALLED {
         return Err(format!(
             "Isolation stalled: forms {:?}, answer {:?}",
             active_forms(p),
@@ -2133,7 +2138,7 @@ fn forms_world_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> 
         }
         _ => {}
     }
-    if !p.done && p.at.elapsed() > Duration::from_secs(20) {
+    if !p.done && p.at.elapsed() > STALLED {
         return Err(format!(
             "No helper report at phase {}: {:?}",
             p.phase,
@@ -2226,7 +2231,7 @@ fn import_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
                 eval_library(p, LIBRARY_PATHS)?;
                 p.next();
                 p.marks = vec![0];
-            } else if p.at.elapsed() > Duration::from_secs(10) {
+            } else if p.at.elapsed() > STALLED {
                 return Err(format!("The import never finished: {:?}", s.notice));
             }
         }
@@ -2262,7 +2267,7 @@ fn import_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
                     ))))
                     .map_err(|_| "proxy")?;
                 p.next();
-            } else if waited > Duration::from_secs(10) {
+            } else if waited > STALLED {
                 return Err(format!(
                     "The nested bookmark UI did not render its path: {report:?}"
                 ));
@@ -2286,7 +2291,7 @@ fn import_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
                 );
                 p.done = true;
                 el.exit();
-            } else if p.at.elapsed() > Duration::from_secs(10) {
+            } else if p.at.elapsed() > STALLED {
                 return Err(format!("A refused file was not explained: {:?}", s.notice));
             }
         }
@@ -2361,7 +2366,7 @@ fn toolbar_cleanup_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), Stri
         p.log.push("toolbar: leftover autofill cleared once".into());
         p.done = true;
         el.exit();
-    } else if p.at.elapsed() > Duration::from_secs(15) {
+    } else if p.at.elapsed() > STALLED {
         return Err(format!(
             "The toolbar cleanup never finished ({} requests)",
             s.toolbar_autofill_clears.len()
@@ -2472,7 +2477,7 @@ fn extension_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
             if names(s) == [(MARKER_A.to_string(), "on")] {
                 add_marker(p, 'b')?;
                 p.next();
-            } else if p.at.elapsed() > Duration::from_secs(20) {
+            } else if p.at.elapsed() > STALLED {
                 return Err(format!("Adding A: {:?}, notice {:?}", names(s), s.notice));
             }
         }
@@ -2481,7 +2486,7 @@ fn extension_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
             if names(s) == [(MARKER_A.to_string(), "on"), (MARKER_B.to_string(), "on")] {
                 p.command(el, 0, Command::Navigate(format!("{url}?extensions")))?;
                 p.next();
-            } else if p.at.elapsed() > Duration::from_secs(20) {
+            } else if p.at.elapsed() > STALLED {
                 return Err(format!("Adding B: {:?}, notice {:?}", names(s), s.notice));
             }
         }
@@ -2530,7 +2535,7 @@ fn extension_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
             if names(s) == [(MARKER_A.to_string(), "off")] {
                 p.command(el, 0, Command::Reload)?;
                 p.next();
-            } else if p.at.elapsed() > Duration::from_secs(20) {
+            } else if p.at.elapsed() > STALLED {
                 return Err(format!(
                     "Turning off and removing: {:?}, notice {:?}",
                     names(s),
@@ -2584,7 +2589,7 @@ fn extension_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
                 }
                 p.phase = 80;
                 p.at = Instant::now();
-            } else if p.at.elapsed() > Duration::from_secs(10) {
+            } else if p.at.elapsed() > STALLED {
                 return Err("The toolbar profile was never listed".into());
             }
         }
@@ -2597,9 +2602,9 @@ fn extension_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
                 p.app.user_event(el, Event::Command(Command::ExitBrowser));
                 p.phase = 9;
                 p.at = Instant::now();
-            } else if p.at.elapsed() > Duration::from_secs(15) {
+            } else if p.at.elapsed() > STALLED {
                 return Err("Adding to the toolbar profile never answered".into());
-            } else if p.at.elapsed() > Duration::from_secs(10) {
+            } else if p.at.elapsed() > STALLED {
                 return Err("The toolbar profile was never listed".into());
             }
         }
@@ -2625,7 +2630,7 @@ fn extension_restart_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), St
                 }
                 p.command(el, 0, Command::Navigate(format!("{url}?restart")))?;
                 p.next();
-            } else if p.at.elapsed() > Duration::from_secs(20) {
+            } else if p.at.elapsed() > STALLED {
                 return Err("Extensions were never listed after restart".into());
             }
         }
@@ -2664,7 +2669,7 @@ fn extension_restart_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), St
                 p.log.push("extensions: state kept after restart".into());
                 p.done = true;
                 el.exit();
-            } else if p.at.elapsed() > Duration::from_secs(10) {
+            } else if p.at.elapsed() > STALLED {
                 return Err("The profile was never listed after restart".into());
             }
         }
@@ -2723,7 +2728,7 @@ fn private_extension_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), St
                 return Err("The fixture did not start a private window".into());
             }
             if !s.extensions.iter().any(|e| e.name.contains('A')) {
-                if p.at.elapsed() > Duration::from_secs(20) {
+                if p.at.elapsed() > STALLED {
                     return Err(format!(
                         "The user's extension was not added to the private window: {:?}",
                         s.extensions
@@ -2781,7 +2786,7 @@ fn private_extension_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), St
             if s.built_in_private.is_some() {
                 p.command(el, 0, Command::Navigate(format!("{url}article.html")))?;
                 p.next();
-            } else if p.at.elapsed() > Duration::from_secs(40) {
+            } else if p.at.elapsed() > STALLED {
                 return Err(format!(
                     "The built-in ad blocker never started in a private window: {:?}",
                     s.built_in_error
@@ -2873,7 +2878,7 @@ fn built_in_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
                 }
                 p.command(el, 0, Command::Navigate(format!("{url}article.html")))?;
                 p.next();
-            } else if p.at.elapsed() > Duration::from_secs(40) {
+            } else if p.at.elapsed() > STALLED {
                 return Err(format!(
                     "The built-in ad blocker never started: {:?}, {state:?}",
                     s.built_in_error
@@ -2915,7 +2920,7 @@ fn built_in_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
                 s.refresh_extensions();
                 p.command(el, 0, Command::Navigate(format!("{url}article.html?off")))?;
                 p.next();
-            } else if p.at.elapsed() > Duration::from_secs(15) {
+            } else if p.at.elapsed() > STALLED {
                 return Err("Turning the built-in ad blocker off did not remove it".into());
             }
         }
@@ -3329,7 +3334,7 @@ fn enter_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
         }
         1 => {
             let Some(answer) = p.result.lock().unwrap().clone() else {
-                if p.at.elapsed() > Duration::from_secs(10) {
+                if p.at.elapsed() > STALLED {
                     return Err("Address field script never answered".into());
                 }
                 return Ok(());
@@ -3358,7 +3363,7 @@ fn enter_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
                     .push("layout: Enter in the address field navigates".into());
                 p.done = true;
                 el.exit();
-            } else if p.at.elapsed() > Duration::from_secs(10) {
+            } else if p.at.elapsed() > STALLED {
                 return Err(format!("Enter did not navigate: {}", s.tabs.items[0].url));
             }
         }
@@ -3382,7 +3387,7 @@ const SUGGEST_REPORT: &str = "(()=>{const a=document.getElementById('address'),p
 /// element has focus, so text sent before `focusAddress()` ran was lost.
 fn address_focused(p: &mut Probe, when: &str) -> Result<bool, String> {
     let Some(r) = answer(p)? else {
-        if p.at.elapsed() > Duration::from_secs(10) {
+        if p.at.elapsed() > STALLED {
             return Err(format!(
                 "The toolbar never reported the address field {when}"
             ));
@@ -3392,7 +3397,7 @@ fn address_focused(p: &mut Probe, when: &str) -> Result<bool, String> {
     if r["focused"] == true {
         return Ok(true);
     }
-    if p.at.elapsed() > Duration::from_secs(10) {
+    if p.at.elapsed() > STALLED {
         return Err(format!(
             "The address field never took the keyboard {when}: {r}"
         ));
@@ -3478,7 +3483,7 @@ fn suggest_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
                 && r["value"] == host
                 && r["rows"].as_array().is_some_and(|rows| rows.len() >= 3);
             if !ready {
-                if p.at.elapsed() > Duration::from_secs(10) {
+                if p.at.elapsed() > STALLED {
                     return Err(format!("No completion or list for 127: {r}"));
                 }
                 eval_toolbar(p, SUGGEST_REPORT)?;
@@ -3516,7 +3521,7 @@ fn suggest_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
                 p.command(el, 0, Command::FocusAddress)?;
                 eval_toolbar(p, SUGGEST_REPORT)?;
                 p.next();
-            } else if p.at.elapsed() > Duration::from_secs(10) {
+            } else if p.at.elapsed() > STALLED {
                 return Err(format!(
                     "Enter did not open the picked page: {}",
                     s.tabs.items[0].url
@@ -3541,7 +3546,7 @@ fn suggest_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
         6 => {
             let Some(r) = answer(p)? else { return Ok(()) };
             if r["open"] != true || r["value"] != "a draft" {
-                if p.at.elapsed() > Duration::from_secs(10) {
+                if p.at.elapsed() > STALLED {
                     return Err(format!("No list for a typed draft: {r}"));
                 }
                 eval_toolbar(p, SUGGEST_REPORT)?;
@@ -3568,7 +3573,7 @@ fn suggest_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
         9 => {
             let Some(r) = answer(p)? else { return Ok(()) };
             if r["open"] != false || r["value"] != one.as_str() {
-                if p.at.elapsed() > Duration::from_secs(10) {
+                if p.at.elapsed() > STALLED {
                     return Err(format!("A press on the page kept the draft: {r}"));
                 }
                 eval_toolbar(p, SUGGEST_REPORT)?;
@@ -3652,7 +3657,7 @@ fn close_icon_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
                     .push("tabs: one click on the close icon closes the tab".into());
                 p.done = true;
                 el.exit();
-            } else if waited > Duration::from_secs(10) {
+            } else if waited > STALLED {
                 return Err(format!(
                     "One click on the close icon did not close the tab ({} tabs, first still open: {})",
                     s.tabs.items.len(),
@@ -4078,7 +4083,7 @@ fn sidebar_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
                     "(()=>{const m=document.getElementById('tab-actions').getBoundingClientRect(),b=document.getElementById('more').getBoundingClientRect(),a=JSON.parse(menuArea||'null');return JSON.stringify({under:m.top>=b.bottom&&m.top-b.bottom<12,aligned:Math.abs(m.right-b.right)<=1,inside:m.bottom<=innerHeight&&m.left>=0,full:m.top<=0||m.bottom>=innerHeight-1&&m.height>innerHeight*0.95,narrow:m.width<innerWidth/2,shown:!document.getElementById('tab-actions').hidden,expanded:document.getElementById('more').getAttribute('aria-expanded'),area:!!a&&Math.abs(a.x-m.left)<1&&Math.abs(a.y-m.top)<1&&Math.abs(a.height-m.height)<1})})()",
                 )?;
                 p.next();
-            } else if p.at.elapsed() > Duration::from_secs(10) {
+            } else if p.at.elapsed() > STALLED {
                 return Err("The menu sidebar never opened".into());
             }
         }
@@ -4138,7 +4143,7 @@ fn sidebar_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
                 );
                 p.done = true;
                 el.exit();
-            } else if p.at.elapsed() > Duration::from_secs(10) {
+            } else if p.at.elapsed() > STALLED {
                 return Err("Focusing the page did not close the dropdown".into());
             }
         }
@@ -4378,7 +4383,7 @@ fn newtab_menu_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> 
                     "(()=>{const b=document.getElementById('menu-backdrop'),h=document.getElementById('newtab-body'),r=h.getBoundingClientRect(),m=document.getElementById('tab-actions').getBoundingClientRect(),x=Math.min(r.left+r.width/2,m.left-20),y=r.top+Math.min(r.height/2,40);return JSON.stringify({backdrop:!b.hidden,background:getComputedStyle(b).backgroundColor,still:!!document.getElementById('menu-snapshot'),home:!h.hidden&&r.width>0&&r.height>0,under:document.elementsFromPoint(x,y).some(e=>h.contains(e)),scrim:getComputedStyle(b,'::after').backgroundColor})})()",
                 )?;
                 p.next();
-            } else if waited > Duration::from_secs(10) {
+            } else if waited > STALLED {
                 return Err("The menu sidebar never opened".into());
             }
         }
@@ -4574,7 +4579,7 @@ fn library_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
             let (Some(toolbar), Some(library)) =
                 (named(&views, "toolbar"), named(&views, "library"))
             else {
-                if p.at.elapsed() > Duration::from_secs(10) {
+                if p.at.elapsed() > STALLED {
                     return Err(format!(
                         "New tab and library should both show side by side: {views:?}"
                     ));
@@ -4776,7 +4781,7 @@ fn shield_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
                 // A second extension that does not ask to block requests.
                 p.marks.push(1);
                 add_marker(p, 'a')?;
-            } else if p.at.elapsed() > Duration::from_secs(20) {
+            } else if p.at.elapsed() > STALLED {
                 return Err(format!(
                     "Adding the blocker: {:?}, notice {:?}",
                     names(s),
@@ -4797,7 +4802,7 @@ fn shield_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
                 p.log.push("shield: 2 of 2 blocked requests counted".into());
                 eval_toolbar(p, "document.getElementById('shield').click()")?;
                 p.next();
-            } else if p.at.elapsed() > Duration::from_secs(15) {
+            } else if p.at.elapsed() > STALLED {
                 return Err(format!("The shield counted {count:?}, not 2"));
             }
         }
@@ -4900,7 +4905,7 @@ fn shield_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
             if names(s) == [(BLOCKER.to_string(), "off"), (MARKER_A.to_string(), "on")] {
                 p.command(el, 0, Command::Navigate(format!("{url}shield.html?off")))?;
                 p.next();
-            } else if p.at.elapsed() > Duration::from_secs(20) {
+            } else if p.at.elapsed() > STALLED {
                 return Err(format!("Turning the blocker off: {:?}", names(s)));
             }
         }
@@ -5013,7 +5018,7 @@ fn shield_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
                 }
                 p.done = true;
                 el.exit();
-            } else if p.at.elapsed() > Duration::from_secs(20) {
+            } else if p.at.elapsed() > STALLED {
                 return Err(format!("Removing extensions: {:?}", names(s)));
             }
         }
@@ -5113,7 +5118,7 @@ fn extension_popup_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), Stri
             {
                 p.command(el, 0, Command::Navigate(page))?;
                 p.next();
-            } else if p.at.elapsed() > Duration::from_secs(20) {
+            } else if p.at.elapsed() > STALLED {
                 return Err(format!(
                     "Adding the popup blocker: {:?}, notice {:?}",
                     names(s),
@@ -5140,7 +5145,7 @@ fn extension_popup_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), Stri
                 }
                 eval_extension_popup(p, "document.getElementById('tab').textContent")?;
                 p.next();
-            } else if p.at.elapsed() > Duration::from_secs(10) {
+            } else if p.at.elapsed() > STALLED {
                 return Err("The extension popup never showed".into());
             }
         }
@@ -5199,7 +5204,7 @@ fn extension_popup_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), Stri
                     .focus()
                     .map_err(|e| e.to_string())?;
                 p.next();
-            } else if p.at.elapsed() > Duration::from_secs(10) {
+            } else if p.at.elapsed() > STALLED {
                 return Err("The popup did not open again".into());
             }
         }
@@ -5222,7 +5227,7 @@ fn extension_popup_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), Stri
             if popup_shown(s)? {
                 eval_toolbar(p, "document.getElementById('shield').click()")?;
                 p.next();
-            } else if p.at.elapsed() > Duration::from_secs(10) {
+            } else if p.at.elapsed() > STALLED {
                 return Err("The popup did not open a third time".into());
             }
         }
@@ -5267,7 +5272,7 @@ fn extension_popup_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), Stri
                     &format!("chrome.tabs.create({{url:'{url}shield.html?from-popup'}});true"),
                 )?;
                 p.next();
-            } else if p.at.elapsed() > Duration::from_secs(10) {
+            } else if p.at.elapsed() > STALLED {
                 return Err("The popup did not open after the details".into());
             }
         }
@@ -5284,7 +5289,7 @@ fn extension_popup_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), Stri
                 );
                 p.done = true;
                 el.exit();
-            } else if p.at.elapsed() > Duration::from_secs(10) {
+            } else if p.at.elapsed() > STALLED {
                 return Err(format!(
                     "A website opened from the popup should be a new active tab: {} tabs, active {active}, popup open {}",
                     s.tabs.items.len(),
@@ -5943,7 +5948,7 @@ fn tiles_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
                 p.command(el, 0, Command::Navigate(format!("{url}?other-page")))?;
                 p.phase = 9;
                 p.next();
-            } else if p.at.elapsed() > Duration::from_secs(15) {
+            } else if p.at.elapsed() > STALLED {
                 // Say whether the engine gave the tab an icon at all, or the icon
                 // arrived and was not matched to the favourite.
                 let tab = &s.windows[0].tabs.items[0];
@@ -6049,7 +6054,7 @@ fn shield_frame_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String>
             if names(s) == [(BLOCKER.to_string(), "on")] {
                 p.command(el, 0, Command::Navigate(format!("{url}shield-frame.html")))?;
                 p.next();
-            } else if p.at.elapsed() > Duration::from_secs(20) {
+            } else if p.at.elapsed() > STALLED {
                 return Err(format!("Adding the blocker: {:?}", names(s)));
             }
         }
@@ -6134,7 +6139,7 @@ fn shield_narrow_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String
             } else if names(s) == [(BLOCKER.to_string(), "on")] && p.marks.is_empty() {
                 p.marks.push(1);
                 add_marker(p, 'a')?;
-            } else if p.at.elapsed() > Duration::from_secs(20) {
+            } else if p.at.elapsed() > STALLED {
                 return Err(format!("Adding extensions: {:?}", names(s)));
             }
         }
@@ -6336,7 +6341,7 @@ fn side_restriction_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), Str
                 .all(|(n, old)| n.is_some_and(|n| n != *old))
             {
                 p.next();
-            } else if p.at.elapsed() > Duration::from_secs(30) {
+            } else if p.at.elapsed() > STALLED {
                 return Err(format!(
                     "Not every trusted view was replaced: {now:?} was {:?}",
                     p.marks
@@ -6816,7 +6821,7 @@ fn back_to_new_tab_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), Stri
             // loading first: a navigation that starts while it is still loading replaces
             // it instead of adding to the history. A slow machine is not done at 1s.
             if s.tabs.items[0].content.state.loading {
-                if p.started.elapsed() > Duration::from_secs(20) {
+                if p.started.elapsed() > STALLED {
                     return Err("The new tab's blank document did not finish loading".into());
                 }
                 return Ok(());
@@ -6839,7 +6844,7 @@ fn back_to_new_tab_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), Stri
                     .evaluate_script("history.back()")
                     .map_err(|_| "Back script failed".to_string())?;
                 p.next();
-            } else if waited > Duration::from_secs(10) {
+            } else if waited > STALLED {
                 return Err(if loaded {
                     "The page has no back entry to the new tab".into()
                 } else {
@@ -6865,7 +6870,7 @@ fn back_to_new_tab_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), Stri
                 }
                 p.command(el, 0, Command::Forward)?;
                 p.next();
-            } else if waited > Duration::from_secs(10) {
+            } else if waited > STALLED {
                 return Err(format!(
                     "Back did not return to the new-tab page: {} ({:?})",
                     tab.url,
@@ -6885,7 +6890,7 @@ fn back_to_new_tab_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), Stri
                 );
                 p.done = true;
                 el.exit();
-            } else if waited > Duration::from_secs(10) {
+            } else if waited > STALLED {
                 return Err(format!("Forward did not return to the page: {}", tab.url));
             }
         }
@@ -7210,7 +7215,7 @@ fn window_edges_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String>
                 p.done = true;
                 el.set_control_flow(winit::event_loop::ControlFlow::Poll);
                 el.exit();
-            } else if waited > Duration::from_secs(10) {
+            } else if waited > STALLED {
                 return Err("The window did not maximize".into());
             }
         }
@@ -7289,7 +7294,7 @@ fn bookmark_menu_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String
             let s = p.s()?;
             if s.notice.starts_with("Bookmarks imported") && !s.library_data.bar.is_empty() {
                 p.next();
-            } else if waited > Duration::from_secs(10) {
+            } else if waited > STALLED {
                 return Err(format!("The bar did not appear: {:?}", s.notice));
             }
         }
@@ -7343,7 +7348,7 @@ fn bookmark_menu_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String
                 if r["label"] == "Open all in tabs (2)" && r["off"] == false {
                     eval_toolbar(p, &bookmark_menu_click("bm-open-all"))?;
                     p.next();
-                } else if waited > Duration::from_secs(10) {
+                } else if waited > STALLED {
                     return Err(format!("Open all never counted the folder: {r}"));
                 } else {
                     eval_toolbar(p, BOOKMARK_OPEN_ALL)?;
@@ -7389,7 +7394,7 @@ fn bookmark_menu_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String
             if labels.first().map(String::as_str) == Some("Renamed") {
                 eval_toolbar(p, &bookmark_menu_open("Renamed"))?;
                 p.next();
-            } else if waited > Duration::from_secs(10) {
+            } else if waited > STALLED {
                 return Err(format!("Edit bookmark did not rename it: {labels:?}"));
             }
         }
@@ -7415,7 +7420,7 @@ fn bookmark_menu_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String
             if labels == ["Renamed", "[Work]", "[Reading]"] {
                 eval_toolbar(p, &bookmark_menu_open("Renamed"))?;
                 p.next();
-            } else if waited > Duration::from_secs(10) {
+            } else if waited > STALLED {
                 return Err(format!("Add folder went wrong: {labels:?}"));
             }
         }
@@ -7442,7 +7447,7 @@ fn bookmark_menu_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String
                 p.done = true;
                 el.set_control_flow(winit::event_loop::ControlFlow::Poll);
                 el.exit();
-            } else if waited > Duration::from_secs(10) {
+            } else if waited > STALLED {
                 return Err(format!(
                     "Open in new window did not open one: {}",
                     s.windows.len()
@@ -7510,7 +7515,7 @@ fn bar_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
                 p.marks = if agrees { vec![held] } else { Vec::new() };
                 // A measurement that agrees always gets its confirming second one;
                 // only a toolbar that still disagrees runs out of time.
-                if !agrees && p.started.elapsed() > Duration::from_secs(30) {
+                if !agrees && p.started.elapsed() > STALLED {
                     return Err(format!("The toolbar did not settle: {r} {held}"));
                 }
                 eval_toolbar(p, SETTLED_REPORT)?;
@@ -7531,7 +7536,7 @@ fn bar_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
             if s.notice.starts_with("Bookmarks imported") && s.chrome_height as usize > first {
                 eval_toolbar(p, BAR_REPORT)?;
                 p.next();
-            } else if waited > Duration::from_secs(10) {
+            } else if waited > STALLED {
                 return Err(format!(
                     "The bar did not appear: {:?} {} (before: {first})",
                     s.notice, s.chrome_height
@@ -7558,7 +7563,7 @@ fn bar_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
             if s.tabs.items[0].url.ends_with("?bar-link") && s.effective_panel().is_none() {
                 click(p, "Work")?;
                 p.next();
-            } else if waited > Duration::from_secs(10) {
+            } else if waited > STALLED {
                 return Err(format!(
                     "The bar link did not open: {}",
                     s.tabs.items[0].url
@@ -7576,7 +7581,7 @@ fn bar_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
             {
                 eval_toolbar(p, FOLDER_REPORT)?;
                 p.next();
-            } else if waited > Duration::from_secs(10) {
+            } else if waited > STALLED {
                 return Err("The bar folder did not open as a dropdown".into());
             }
         }
@@ -7603,7 +7608,7 @@ fn bar_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
             {
                 eval_toolbar(p, FOLDER_REPORT)?;
                 p.next();
-            } else if waited > Duration::from_secs(10) {
+            } else if waited > STALLED {
                 return Err("The subfolder did not open in the dropdown".into());
             }
         }
@@ -7631,7 +7636,7 @@ fn bar_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
             {
                 p.command(el, 0, Command::SetBookmarksBar(false))?;
                 p.next();
-            } else if waited > Duration::from_secs(10) {
+            } else if waited > STALLED {
                 return Err(format!(
                     "The dropdown bookmark did not open: {}",
                     s.tabs.items[0].url
@@ -7644,7 +7649,7 @@ fn bar_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
                 check_no_overlap(s, "bar hidden")?;
                 eval_toolbar(p, BAR_REPORT)?;
                 p.next();
-            } else if waited > Duration::from_secs(10) {
+            } else if waited > STALLED {
                 return Err(format!(
                     "The toolbar did not shrink: {} (before: {first})",
                     s.chrome_height
@@ -7694,7 +7699,7 @@ fn star_site_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
     match p.phase {
         0 if waited > Duration::from_secs(1) => {
             if p.s()?.tabs.items[0].content.state.loading {
-                if p.started.elapsed() > Duration::from_secs(20) {
+                if p.started.elapsed() > STALLED {
                     return Err("The new tab's blank document did not finish loading".into());
                 }
                 return Ok(());
@@ -7709,7 +7714,7 @@ fn star_site_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
                 // Ctrl+D reaches the browser as this command.
                 p.command(el, 0, Command::BookmarkCurrent)?;
                 p.next();
-            } else if waited > Duration::from_secs(20) {
+            } else if waited > STALLED {
                 return Err(format!(
                     "The page did not load: {} ({})",
                     tab.url, tab.content.state.message
@@ -7727,7 +7732,7 @@ fn star_site_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
                 }
                 eval_toolbar(p, STAR_REPORT)?;
                 p.next();
-            } else if waited > Duration::from_secs(10) {
+            } else if waited > STALLED {
                 return Err("The star's dropdown did not open with the new bookmark".into());
             }
         }
@@ -7761,7 +7766,7 @@ fn star_site_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
                 // Again: the page is already bookmarked; Remove deletes it.
                 p.command(el, 0, Command::BookmarkCurrent)?;
                 p.next();
-            } else if waited > Duration::from_secs(10) {
+            } else if waited > STALLED {
                 return Err(format!(
                     "Done did not rename the bookmark: {:?}",
                     page_bookmarks(s)
@@ -7773,7 +7778,7 @@ fn star_site_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
             // take longer than the first look. Still exactly one bookmark: no copy.
             let s = p.s()?;
             if !s.windows[0].menu_open || page_bookmarks(s).len() != 1 {
-                if waited > Duration::from_secs(10) {
+                if waited > STALLED {
                     return Err(format!(
                         "The star's dropdown did not open again: open {}, bookmarks {:?}",
                         s.windows[0].menu_open,
@@ -7790,7 +7795,7 @@ fn star_site_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
             if page_bookmarks(s).is_empty() && !s.windows[0].menu_open {
                 eval_toolbar(p, "document.getElementById('security').click()")?;
                 p.next();
-            } else if waited > Duration::from_secs(10) {
+            } else if waited > STALLED {
                 return Err("Remove did not delete the bookmark".into());
             }
         }
@@ -7829,7 +7834,7 @@ fn star_site_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
                     .push("dropdowns: star (save, rename, remove) and site information".into());
                 p.done = true;
                 el.exit();
-            } else if waited > Duration::from_secs(10) {
+            } else if waited > STALLED {
                 return Err("Escape did not close the site dropdown".into());
             }
         }
@@ -7866,7 +7871,7 @@ fn profile_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
             if title.ends_with("Rust Browser - Default") {
                 eval_toolbar(p, PROFILE_REPORT)?;
                 p.next();
-            } else if waited > Duration::from_secs(10) {
+            } else if waited > STALLED {
                 return Err(format!("The title does not name the profile: {title}"));
             }
         }
@@ -7878,7 +7883,7 @@ fn profile_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
                     || r["color"] != "rgb(14, 111, 124)"
                     || r["label"] != "Profile: Default"
                 {
-                    if waited > Duration::from_secs(10) {
+                    if waited > STALLED {
                         return Err(format!("Wrong profile button: {r}"));
                     }
                     eval_toolbar(p, PROFILE_REPORT)?;
@@ -7892,7 +7897,7 @@ fn profile_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
             if p.s()?.windows[0].menu_open {
                 eval_toolbar(p, PROFILE_REPORT)?;
                 p.next();
-            } else if waited > Duration::from_secs(10) {
+            } else if waited > STALLED {
                 return Err("The profile dropdown did not open".into());
             }
         }
@@ -7915,7 +7920,7 @@ fn profile_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
         4 => {
             let opened = super::OPENED_PROFILES.with(|o| o.borrow().clone());
             if opened.is_empty() || p.s()?.windows[0].menu_open {
-                if waited > Duration::from_secs(10) {
+                if waited > STALLED {
                     return Err(format!("Choosing Work did not open it: {opened:?}"));
                 }
                 return Ok(());
@@ -7978,7 +7983,7 @@ fn profile_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
             if gone && p.s()?.effective_panel() == Some(Panel::Settings) {
                 eval_toolbar(p, PROFILE_REPORT)?;
                 p.next();
-            } else if waited > Duration::from_secs(10) {
+            } else if waited > STALLED {
                 return Err("Deleting Office kept its profile or folder".into());
             }
         }
@@ -8350,7 +8355,7 @@ fn own_engine_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
                 p.next();
             }
             Some(answer) => return Err(format!("Switch or Menu item not shown: {answer}")),
-            None if p.at.elapsed() > Duration::from_secs(10) => {
+            None if p.at.elapsed() > STALLED => {
                 return Err("The toolbar never answered".into());
             }
             None => {}
@@ -8378,7 +8383,7 @@ fn own_engine_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
                     "JSON.stringify([document.getElementById('address').value,document.getElementById('address').readOnly])",
                 )?;
                 p.next();
-            } else if p.at.elapsed() > Duration::from_secs(30) {
+            } else if p.at.elapsed() > STALLED {
                 let s = p.s()?;
                 let state = s.tabs.active().map(|t| {
                     (
@@ -8415,7 +8420,7 @@ fn own_engine_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
                 p.next();
             }
             Some(answer) => return Err(format!("Address field: {answer}")),
-            None if p.at.elapsed() > Duration::from_secs(10) => {
+            None if p.at.elapsed() > STALLED => {
                 return Err("The toolbar never answered".into());
             }
             None => {}
@@ -8451,7 +8456,7 @@ fn own_engine_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
             p.done = true;
             el.exit();
         }
-        4 | 5 if p.at.elapsed() > Duration::from_secs(30) => {
+        4 | 5 if p.at.elapsed() > STALLED => {
             let phase = p.phase;
             let s = p.s()?;
             let tabs: Vec<_> = s.windows[0]
@@ -8527,7 +8532,7 @@ fn own_engine_restart_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), S
                 p.log.push("own engine: restored with the switch on".into());
                 p.done = true;
                 el.exit();
-            } else if p.at.elapsed() > Duration::from_secs(30) {
+            } else if p.at.elapsed() > STALLED {
                 return Err("The restored own-engine tab never showed its page".into());
             }
         }
@@ -8554,7 +8559,7 @@ fn own_engine_restart_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), S
                 el.exit();
             }
             Some(answer) => return Err(format!("Switch or Menu item: {answer}")),
-            None if p.at.elapsed() > Duration::from_secs(10) => {
+            None if p.at.elapsed() > STALLED => {
                 return Err("The toolbar never answered".into());
             }
             None => {}
@@ -8713,7 +8718,7 @@ fn own_engine_stopped_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), S
         }
         _ => {}
     }
-    if p.phase > 0 && p.at.elapsed() > Duration::from_secs(30) {
+    if p.phase > 0 && p.at.elapsed() > STALLED {
         let s = p.s()?;
         let state = s.tabs.active().map(|t| {
             (
@@ -8849,7 +8854,7 @@ fn own_engine_hang_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), Stri
         }
         _ => {}
     }
-    if p.phase > 0 && p.at.elapsed() > Duration::from_secs(20) {
+    if p.phase > 0 && p.at.elapsed() > STALLED {
         let s = p.s()?;
         let state = s
             .tabs
@@ -9096,7 +9101,7 @@ fn own_engine_scroll_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), St
         }
         _ => {}
     }
-    if p.phase > 0 && p.at.elapsed() > Duration::from_secs(20) {
+    if p.phase > 0 && p.at.elapsed() > STALLED {
         let s = p.s()?;
         let state = s
             .tabs
@@ -9299,7 +9304,7 @@ fn own_engine_link_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), Stri
         _ => {}
     }
     let phase = p.phase;
-    if phase > 0 && p.at.elapsed() > Duration::from_secs(20) {
+    if phase > 0 && p.at.elapsed() > STALLED {
         let s = p.s()?;
         let own = s.tabs.active().and_then(|t| t.content.engine.own());
         let state = own.map(|own| (own.scroll(), own.area().shown_size(), own.stopped()));
@@ -9366,7 +9371,7 @@ fn own_engine_pictures_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), 
         }
         _ => {}
     }
-    if p.phase > 0 && p.at.elapsed() > Duration::from_secs(20) {
+    if p.phase > 0 && p.at.elapsed() > STALLED {
         let s = p.s()?;
         let own = s.tabs.active().and_then(|t| t.content.engine.own());
         let state = own.map(|own| (own.area().shown_size(), own.stopped()));
@@ -9864,7 +9869,7 @@ fn own_engine_life_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), Stri
         }
         _ => {}
     }
-    if p.phase > 0 && p.at.elapsed() > Duration::from_secs(20) {
+    if p.phase > 0 && p.at.elapsed() > STALLED {
         let s = p.s()?;
         let (_, own) = the_own_tab(s)?;
         return Err(format!(
