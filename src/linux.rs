@@ -140,6 +140,13 @@ pub enum Event {
     PasswordsRead(WindowId, Result<Vec<u8>, String>),
     /// A passwords import ended, or why nothing was imported.
     PasswordsImported(WindowId, Result<Imported, String>),
+    /// Every saved login's site and username, for the Settings > Passwords of
+    /// one window or of all.
+    LoginList(Option<WindowId>, Result<Vec<(String, String)>, String>),
+    /// The password a window's Settings asked to show.
+    ShownLogin(WindowId, ui::LoginId, Result<Option<String>, String>),
+    /// One login was deleted from Settings > Passwords, or not.
+    LoginDeleted(Result<(), String>),
     /// The extension folder chooser closed: the chosen folder, or none.
     ExtensionFolder(Option<PathBuf>),
     /// An extension's blocking rules, translated off the UI thread, or why not.
@@ -875,6 +882,8 @@ pub struct Imported {
     error: Option<String>,
 }
 
+/// Why a private window lists, shows and deletes no logins.
+const NO_PRIVATE_LOGINS: &str = "Private windows never save passwords.";
 /// Why the keyring's logins cannot be changed while an import runs: the import
 /// was planned against them.
 const IMPORTING: &str = "Passwords are being imported. Try again when the import has finished.";
@@ -2645,26 +2654,27 @@ impl Browser {
         };
         let keyring = self.keyring.clone();
         let never = self.settings.password_never_sites.clone();
-        self.keyring.logins(move |known| {
-            let planned = known.and_then(|known| {
-                let saved: Vec<Saved> = known
-                    .iter()
-                    .map(|(origin, username)| Saved { origin, username })
-                    .collect();
-                plan(&bytes, &saved, &never, rust_browser::logins::MAX_PER_SITE)
-                    .map_err(|error| error.message())
+        self.keyring
+            .logins(linux_keyring::WhenLocked::Ask, move |known| {
+                let planned = known.and_then(|known| {
+                    let saved: Vec<Saved> = known
+                        .iter()
+                        .map(|(origin, username)| Saved { origin, username })
+                        .collect();
+                    plan(&bytes, &saved, &never, rust_browser::logins::MAX_PER_SITE)
+                        .map_err(|error| error.message())
+                });
+                match planned {
+                    Ok((logins, report)) => keyring.save_logins(logins, move |saved, error| {
+                        done(Ok(Imported {
+                            report,
+                            saved,
+                            error,
+                        }))
+                    }),
+                    Err(error) => done(Err(error)),
+                }
             });
-            match planned {
-                Ok((logins, report)) => keyring.save_logins(logins, move |saved, error| {
-                    done(Ok(Imported {
-                        report,
-                        saved,
-                        error,
-                    }))
-                }),
-                Err(error) => done(Err(error)),
-            }
-        });
     }
 
     /// An import ended: turn saving and filling on if it added logins, let open
@@ -2680,16 +2690,8 @@ impl Browser {
             self.persist();
         }
         if added > 0 {
-            for tab in self.windows.iter().flat_map(|w| &w.tabs.items) {
-                if tab.content.forms.login
-                    && let Some(origin) = linux_forms::origin(&tab.url)
-                {
-                    let (id, proxy, asked) = (tab.id, self.proxy.clone(), origin.clone());
-                    self.keyring.usernames(&origin, move |result| {
-                        let _ = proxy.send_event(Event::Logins(id, asked, result));
-                    });
-                }
-            }
+            self.refresh_logins();
+            self.refresh_login_list();
         }
         let outcome = match imported {
             Err(error) => Outcome::refused(error),
@@ -2710,6 +2712,82 @@ impl Browser {
             }
         }
         self.password_import = Some(outcome);
+    }
+
+    /// Let every open sign-in page fill the logins its site has now; they arrive
+    /// as `Event::Logins`.
+    fn refresh_logins(&self) {
+        for tab in self.windows.iter().flat_map(|w| &w.tabs.items) {
+            if tab.content.forms.login
+                && let Some(origin) = linux_forms::origin(&tab.url)
+            {
+                let (id, proxy, asked) = (tab.id, self.proxy.clone(), origin.clone());
+                self.keyring.usernames(&origin, move |result| {
+                    let _ = proxy.send_event(Event::Logins(id, asked, result));
+                });
+            }
+        }
+    }
+
+    /// Look up the Passwords list; it arrives as `Event::LoginList` for `window`,
+    /// which asked, or for every window that shows Settings.
+    fn list_logins(&self, window: Option<WindowId>, locked: linux_keyring::WhenLocked) {
+        let proxy = self.proxy.clone();
+        self.keyring.logins(locked, move |result| {
+            let _ = proxy.send_event(Event::LoginList(window, result));
+        });
+    }
+
+    /// The saved logins changed: look them up again for an open Settings.
+    fn refresh_login_list(&self) {
+        if self
+            .windows
+            .iter()
+            .any(|w| w.panel == Some(Panel::Settings))
+        {
+            self.list_logins(None, linux_keyring::WhenLocked::Report);
+        }
+    }
+
+    /// Give Settings the Passwords list, or why there is none.
+    fn send_logins(&self, window: Option<WindowId>, logins: Result<Vec<(String, String)>, String>) {
+        let script = ui::logins_script(logins);
+        for win in &self.windows {
+            if win.panel == Some(Panel::Settings) && window.is_none_or(|id| id == win.window.id()) {
+                let _ = win.toolbar.evaluate_script(&script);
+            }
+        }
+    }
+
+    /// Fetch one password for the Settings that asked; it arrives as
+    /// `Event::ShownLogin`.
+    fn show_login(&self, login: ui::LoginId) -> Result<(), Box<dyn Error>> {
+        if self.private {
+            return Err(NO_PRIVATE_LOGINS.into());
+        }
+        let (window, proxy, asked) = (self.window.id(), self.proxy.clone(), login.clone());
+        self.keyring
+            .password(&login.origin, &login.username, move |result| {
+                let _ = proxy.send_event(Event::ShownLogin(window, asked, result));
+            });
+        Ok(())
+    }
+
+    /// Delete one login from the keyring; the end arrives as
+    /// `Event::LoginDeleted`.
+    fn delete_login(&self, login: &ui::LoginId) -> Result<(), Box<dyn Error>> {
+        if self.private {
+            return Err(NO_PRIVATE_LOGINS.into());
+        }
+        if self.importing_passwords {
+            return Err(IMPORTING.into());
+        }
+        let proxy = self.proxy.clone();
+        self.keyring
+            .delete_login(&login.origin, &login.username, move |result| {
+                let _ = proxy.send_event(Event::LoginDeleted(result));
+            });
+        Ok(())
     }
 
     /// Wake each window's selected tab if it sleeps. A tab whose waking failed
@@ -3586,6 +3664,20 @@ impl Browser {
             }
             Command::AnswerPasswordOffer { id, answer } => return self.answer_offer(id, answer),
             Command::FillLogin(username) => return self.fill_login(username),
+            Command::ListLogins { retry } => {
+                if self.private {
+                    return Err(NO_PRIVATE_LOGINS.into());
+                }
+                let locked = if retry {
+                    linux_keyring::WhenLocked::Ask
+                } else {
+                    linux_keyring::WhenLocked::Report
+                };
+                self.list_logins(Some(self.window.id()), locked);
+                return Ok(());
+            }
+            Command::ShowLogin(login) => return self.show_login(login),
+            Command::DeleteLogin(login) => return self.delete_login(&login),
             Command::FillContact => return self.fill_contact(),
             Command::SetBuiltInBlocker(on) => return self.set_built_in_blocker(on),
             // Own-engine tabs exist only on Windows; the toolbar offers none of
@@ -5001,6 +5093,29 @@ impl ApplicationHandler<Event> for App {
                 browser.passwords_imported(imported);
                 Ok(())
             }
+            Event::LoginList(window, logins) => {
+                browser.send_logins(window, logins);
+                Ok(())
+            }
+            Event::ShownLogin(window, login, result) => match result {
+                Ok(Some(password)) => {
+                    if browser.select_window(window) {
+                        browser
+                            .toolbar
+                            .evaluate_script(&ui::password_script(&login, &password))
+                            .map_err(Into::into)
+                    } else {
+                        Ok(())
+                    }
+                }
+                Ok(None) => Err("That password is no longer in the keyring.".into()),
+                Err(error) => Err(error.into()),
+            },
+            Event::LoginDeleted(result) => {
+                browser.refresh_logins();
+                browser.refresh_login_list();
+                result.map_err(Into::into)
+            }
             Event::WallpaperFile(file) => {
                 browser.wallpaper_file(file);
                 Ok(())
@@ -5247,6 +5362,8 @@ impl ApplicationHandler<Event> for App {
                 Ok(text) if text.is_empty() => Ok(()),
                 Ok(text) => {
                     browser.inform(text);
+                    // A login was saved.
+                    browser.refresh_login_list();
                     Ok(())
                 }
                 Err(error) => Err(error.into()),
@@ -5275,6 +5392,9 @@ impl ApplicationHandler<Event> for App {
                             tab.content.forms.logins.clear();
                         }
                     }
+                }
+                if passwords {
+                    browser.refresh_login_list();
                 }
                 browser.finish_clear();
                 Ok(())

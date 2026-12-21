@@ -1009,6 +1009,7 @@ impl Session {
                 }
             }
         }
+        self.send_logins(None);
         self.inform(format!("Password saved for {}.", offer.host));
         Ok(())
     }
@@ -1033,6 +1034,7 @@ impl Session {
                 }
                 if report.added > 0 {
                     self.refresh_logins();
+                    self.send_logins(None);
                 }
                 Outcome::finished(&report, turned_on)
             }
@@ -1085,6 +1087,46 @@ impl Session {
             }
         }
         self.logins = Some(store);
+    }
+
+    /// Give Settings the Passwords list as it is now: in `window`, which asked, or
+    /// in every window that shows it, after a change.
+    fn send_logins(&mut self, window: Option<WindowId>) {
+        let wanted = |w: &WindowState| {
+            w.panel == Some(Panel::Settings) && window.is_none_or(|id| id == w.window.id())
+        };
+        if self.private || !self.windows.iter().any(wanted) {
+            return;
+        }
+        let logins = self
+            .login_store()
+            .map(|store| store.list())
+            .map_err(|error| error.to_string());
+        let script = ui::logins_script(logins);
+        for window in &self.windows {
+            if wanted(window) {
+                let _ = window.toolbar.evaluate_script(&script);
+            }
+        }
+    }
+
+    /// Show one saved password in the Settings that asked for it.
+    fn show_login(&mut self, login: &ui::LoginId) -> Result<(), Box<dyn std::error::Error>> {
+        let password = self
+            .login_store()?
+            .password(&login.origin, &login.username)?
+            .ok_or("That password is no longer saved.")?;
+        self.toolbar
+            .evaluate_script(&ui::password_script(login, &password))?;
+        Ok(())
+    }
+
+    /// Delete one saved login, and stop offering it on open sign-in pages.
+    fn delete_login(&mut self, login: &ui::LoginId) -> Result<(), Box<dyn std::error::Error>> {
+        self.login_store()?.delete(&login.origin, &login.username)?;
+        self.refresh_logins();
+        self.send_logins(None);
+        Ok(())
     }
 
     /// Fill the selected tab's login form with the saved login of `username`,
@@ -4366,6 +4408,18 @@ impl Session {
             }
             Command::AnswerPasswordOffer { id, answer } => return self.answer_offer(id, answer),
             Command::FillLogin(username) => return self.fill_login(&username),
+            Command::ListLogins { retry } => {
+                if self.private {
+                    return Err("Private windows never save passwords.".into());
+                }
+                if retry {
+                    self.logins_failed = None;
+                }
+                self.send_logins(Some(self.window.id()));
+                return Ok(());
+            }
+            Command::ShowLogin(login) => return self.show_login(&login),
+            Command::DeleteLogin(login) => return self.delete_login(&login),
             // Contact details stay with WebView2's own autofill on Windows.
             Command::FillContact => return Err("WebView2 fills contact details itself.".into()),
             Command::SetSiteBlocking(on) => {
@@ -5620,6 +5674,7 @@ impl Session {
                     .into(),
                 );
             }
+            self.send_logins(None);
         }
         if request.history || request.permissions {
             let action = if let Some((origin, capability)) = revoke {

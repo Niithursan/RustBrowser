@@ -194,6 +194,8 @@ jobs:
         run: cargo test --locked --bin rust-browser native_pages_cannot_reach_the_login_helper -- --ignored --test-threads=1
       - name: Native password import from a CSV
         run: cargo test --locked --bin rust-browser native_passwords_import_from_a_csv_and_fill -- --ignored --test-threads=1
+      - name: Native Passwords list
+        run: cargo test --locked --bin rust-browser native_passwords_list_searches_shows_and_deletes -- --ignored --test-threads=1
       - name: Native bookmark import
         run: cargo test --locked --bin rust-browser native_bookmark_import_reaches_the_library -- --ignored --test-threads=1
       - name: Native toolbar autofill is cleared once on upgrade

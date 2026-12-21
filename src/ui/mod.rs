@@ -177,6 +177,18 @@ pub enum Command {
     /// passwords CSV natively, then reads and imports it. The toolbar never
     /// sees the file or a password.
     ImportPasswords,
+    /// Settings > Passwords: send every saved login's site and username
+    /// (`logins_script`), never a password. `retry` is the user's Try again after
+    /// it failed: Linux may then ask to unlock the keyring, which opening
+    /// Settings alone never does, and Windows reads a damaged file again.
+    ListLogins {
+        retry: bool,
+    },
+    /// Settings > Passwords > Show: send this login's password
+    /// (`password_script`).
+    ShowLogin(LoginId),
+    /// Settings > Passwords > Delete (the toolbar asked first).
+    DeleteLogin(LoginId),
     /// Privacy & security > Extensions > Add from folder (native folder dialog).
     AddExtension,
     /// Turn an extension the user added on or off.
@@ -303,6 +315,14 @@ pub enum OfferAnswer {
     /// Never offer for this site again.
     Never,
     NotNow,
+}
+
+/// Which saved login a row of Settings > Passwords is. Never its password.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct LoginId {
+    pub origin: String,
+    pub username: String,
 }
 
 /// The selected tab's site in the password panel.
@@ -524,6 +544,43 @@ pub fn repeatable(command: &Command) -> bool {
 pub fn suggestions_script(found: &rust_browser::suggestions::Suggestions) -> String {
     let json = serde_json::to_string(found).unwrap_or_else(|_| "null".into());
     format!("window.addressSuggestions&&addressSuggestions({json})")
+}
+
+/// The script that gives an open Settings its Passwords list (each login's origin
+/// and username), or why there is none. Sent when it changes, not with every
+/// state: it can be thousands of rows.
+pub fn logins_script(logins: Result<Vec<(String, String)>, String>) -> String {
+    #[derive(Serialize)]
+    struct List {
+        logins: Vec<LoginId>,
+        error: String,
+    }
+    let list = match logins {
+        Ok(logins) => List {
+            logins: logins
+                .into_iter()
+                .map(|(origin, username)| LoginId { origin, username })
+                .collect(),
+            error: String::new(),
+        },
+        Err(error) => List {
+            logins: Vec::new(),
+            error,
+        },
+    };
+    let json = serde_json::to_string(&list).unwrap_or_else(|_| "null".into());
+    format!("window.savedLogins&&savedLogins({json})")
+}
+
+/// The script that shows one password in Settings > Passwords, after the user
+/// pressed Show there.
+pub fn password_script(login: &LoginId, password: &str) -> String {
+    let json = |value: serde_json::Result<String>| value.unwrap_or_else(|_| "null".into());
+    format!(
+        "window.loginPassword&&loginPassword({},{})",
+        json(serde_json::to_string(login)),
+        json(serde_json::to_string(password))
+    )
 }
 
 #[cfg(test)]
@@ -1027,6 +1084,60 @@ mod tests {
             serde_json::from_str::<Command>(r#"{"action":"import_passwords"}"#).unwrap(),
             Command::ImportPasswords
         ));
+    }
+
+    /// Settings > Passwords lists sites and usernames only; a password is sent
+    /// alone, for the login it was asked for.
+    #[test]
+    fn settings_lists_logins_without_their_passwords() {
+        let section = HTML
+            .split("<h2 id=\"settings-passwords\"")
+            .nth(1)
+            .and_then(|rest| rest.split("<h2 ").next())
+            .expect("passwords section");
+        assert!(HTML.contains("data-section=\"settings-passwords\""));
+        for control in ["logins-query", "logins-import", "logins-list"] {
+            assert!(section.contains(&format!("id=\"{control}\"")), "{control}");
+        }
+        let parse = |body: &str| serde_json::from_str::<Command>(body).unwrap();
+        assert!(matches!(
+            parse(r#"{"action":"list_logins","value":{"retry":true}}"#),
+            Command::ListLogins { retry: true }
+        ));
+        assert!(matches!(
+            parse(r#"{"action":"show_login","value":{"origin":"https://a.test","username":"me"}}"#),
+            Command::ShowLogin(LoginId { origin, username }) if origin == "https://a.test" && username == "me"
+        ));
+        assert!(matches!(
+            parse(r#"{"action":"delete_login","value":{"origin":"https://a.test","username":""}}"#),
+            Command::DeleteLogin(LoginId { origin, username }) if origin == "https://a.test" && username.is_empty()
+        ));
+        // A login needs both its site and its username, and never a password.
+        for body in [
+            r#"{"action":"delete_login","value":{"origin":"https://a.test"}}"#,
+            r#"{"action":"show_login","value":{"origin":"https://a.test","username":"me","password":"x"}}"#,
+        ] {
+            assert!(serde_json::from_str::<Command>(body).is_err(), "{body}");
+        }
+        for name in ["list_logins", "show_login", "delete_login"] {
+            assert!(HTML.contains(&format!("'{name}'")), "{name}");
+        }
+        let login = LoginId {
+            origin: "https://a.test".into(),
+            username: "say \"hi\"".into(),
+        };
+        assert_eq!(
+            logins_script(Ok(vec![(login.origin.clone(), login.username.clone())])),
+            r#"window.savedLogins&&savedLogins({"logins":[{"origin":"https://a.test","username":"say \"hi\""}],"error":""})"#
+        );
+        assert_eq!(
+            logins_script(Err("Locked.".into())),
+            r#"window.savedLogins&&savedLogins({"logins":[],"error":"Locked."})"#
+        );
+        assert_eq!(
+            password_script(&login, "p\"w"),
+            r#"window.loginPassword&&loginPassword({"origin":"https://a.test","username":"say \"hi\""},"p\"w")"#
+        );
     }
 
     #[test]

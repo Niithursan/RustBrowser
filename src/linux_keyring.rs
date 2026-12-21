@@ -51,9 +51,19 @@ fn reason(error: &glib::Error) -> String {
 /// What the user is told when the keyring stays locked.
 const LOCKED: &str = "The keyring is locked. Unlock it, then try again.";
 
-/// Unlock the keyring new logins are saved in, which may ask the user. A
-/// keyring that does not exist yet has nothing to unlock.
-fn unlock_default(done: impl FnOnce(Result<(), String>) + 'static) {
+/// What to do when the keyring is locked.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WhenLocked {
+    /// Ask the user to unlock it.
+    Ask,
+    /// Report it, without asking.
+    Report,
+}
+
+/// Make sure the keyring new logins are saved in is unlocked: a locked one is
+/// an error, or, with [`WhenLocked::Ask`], unlocked first, which may ask the
+/// user. A keyring that does not exist yet has nothing to unlock.
+fn need_unlocked(locked: WhenLocked, done: impl FnOnce(Result<(), String>) + 'static) {
     Collection::for_alias(
         None::<&Service>,
         libsecret::COLLECTION_DEFAULT,
@@ -61,7 +71,12 @@ fn unlock_default(done: impl FnOnce(Result<(), String>) + 'static) {
         gio::Cancellable::NONE,
         move |found| {
             let collection = match found {
-                Ok(Some(collection)) if collection.is_locked() => collection,
+                Ok(Some(collection)) if collection.is_locked() => {
+                    if locked == WhenLocked::Report {
+                        return done(Err(LOCKED.into()));
+                    }
+                    collection
+                }
                 Ok(_) => return done(Ok(())),
                 Err(error) => return done(Err(reason(&error))),
             };
@@ -77,6 +92,20 @@ fn unlock_default(done: impl FnOnce(Result<(), String>) + 'static) {
                     })
                 },
             );
+        },
+    );
+}
+
+/// Delete every item that has `attributes`.
+fn clear_items(attributes: HashMap<&str, &str>, done: impl FnOnce(Result<(), String>) + 'static) {
+    libsecret::password_clear(
+        Some(&schema()),
+        attributes,
+        gio::Cancellable::NONE,
+        move |result| match result {
+            // Nothing saved is nothing to clear.
+            Err(e) if e.matches(gio::IOErrorEnum::NotFound) => done(Ok(())),
+            other => done(other.map_err(|e| reason(&e))),
         },
     );
 }
@@ -152,18 +181,21 @@ impl Keyring {
         );
     }
 
-    /// Every login's site and username, asking the user to unlock the keyring if
-    /// needed. A keyring still locked since the session began does not list its
-    /// logins (a search finds nothing, or only digests of them), and that is an
-    /// error rather than a shorter list: an import planned against it would
-    /// replace the logins it cannot see.
-    pub fn logins(&self, done: impl FnOnce(Result<Vec<(String, String)>, String>) + 'static) {
+    /// Every login's site and username, sorted. A keyring still locked since
+    /// the session began does not list its logins (a search finds nothing, or
+    /// only digests of them), and that is an error rather than a shorter list: an
+    /// import planned against it would replace the logins it cannot see.
+    pub fn logins(
+        &self,
+        locked: WhenLocked,
+        done: impl FnOnce(Result<Vec<(String, String)>, String>) + 'static,
+    ) {
         let attributes: HashMap<String, String> = self
             .attributes(PASSWORD)
             .into_iter()
             .map(|(name, value)| (name.into(), value.into()))
             .collect();
-        unlock_default(move |unlocked| {
+        need_unlocked(locked, move |unlocked| {
             if let Err(error) = unlocked {
                 return done(Err(error));
             }
@@ -177,7 +209,7 @@ impl Keyring {
                 gio::Cancellable::NONE,
                 move |result| {
                     done(result.map_err(|e| reason(&e)).and_then(|items| {
-                        items
+                        let mut logins = items
                             .iter()
                             .map(|item| {
                                 let attributes = item.attributes();
@@ -187,7 +219,10 @@ impl Keyring {
                                 ))
                             })
                             .collect::<Option<Vec<_>>>()
-                            .ok_or_else(|| LOCKED.into())
+                            .ok_or(LOCKED)?;
+                        logins.sort();
+                        logins.dedup();
+                        Ok(logins)
                     }))
                 },
             );
@@ -223,28 +258,55 @@ impl Keyring {
     }
 
     /// The password saved for `username` on `origin`, if any. The keyring
-    /// may ask the user to unlock it first.
+    /// is unlocked first, which may ask the user: when it stays locked, that is the
+    /// answer, not a missing password.
     pub fn password(
         &self,
         origin: &str,
         username: &str,
         done: impl FnOnce(Result<Option<String>, String>) + 'static,
     ) {
-        let mut attributes = self.attributes(PASSWORD);
-        attributes.insert("origin", origin);
-        attributes.insert("username", username);
-        libsecret::password_lookup(
-            Some(&schema()),
-            attributes,
-            gio::Cancellable::NONE,
-            move |result| {
-                done(
-                    result
-                        .map(|p| p.map(|p| p.to_string()))
-                        .map_err(|e| reason(&e)),
-                )
-            },
-        );
+        let (keyring, origin, username) = (self.clone(), origin.to_string(), username.to_string());
+        need_unlocked(WhenLocked::Ask, move |unlocked| {
+            if let Err(error) = unlocked {
+                return done(Err(error));
+            }
+            let mut attributes = keyring.attributes(PASSWORD);
+            attributes.insert("origin", &origin);
+            attributes.insert("username", &username);
+            libsecret::password_lookup(
+                Some(&schema()),
+                attributes,
+                gio::Cancellable::NONE,
+                move |result| {
+                    done(
+                        result
+                            .map(|p| p.map(|p| p.to_string()))
+                            .map_err(|e| reason(&e)),
+                    )
+                },
+            );
+        });
+    }
+
+    /// Delete the login of `username` on `origin`. The keyring is unlocked first,
+    /// which may ask the user: a locked one skips its items without an error.
+    pub fn delete_login(
+        &self,
+        origin: &str,
+        username: &str,
+        done: impl FnOnce(Result<(), String>) + 'static,
+    ) {
+        let (keyring, origin, username) = (self.clone(), origin.to_string(), username.to_string());
+        need_unlocked(WhenLocked::Ask, move |unlocked| {
+            if let Err(error) = unlocked {
+                return done(Err(error));
+            }
+            let mut attributes = keyring.attributes(PASSWORD);
+            attributes.insert("origin", &origin);
+            attributes.insert("username", &username);
+            clear_items(attributes, done);
+        });
     }
 
     /// Save the profile's contact details (JSON of field kind to value).
@@ -290,15 +352,9 @@ impl Keyring {
     /// Delete every saved login (`passwords`) or the contact details of this
     /// profile; other profiles' items are untouched.
     pub fn clear(&self, passwords: bool, done: impl FnOnce(Result<(), String>) + 'static) {
-        libsecret::password_clear(
-            Some(&schema()),
+        clear_items(
             self.attributes(if passwords { PASSWORD } else { CONTACT }),
-            gio::Cancellable::NONE,
-            move |result| match result {
-                // Nothing saved is nothing to clear.
-                Err(e) if e.matches(gio::IOErrorEnum::NotFound) => done(Ok(())),
-                other => done(other.map_err(|e| reason(&e))),
-            },
+            done,
         );
     }
 }
