@@ -21,6 +21,7 @@ pub mod attack;
 mod container;
 mod memory;
 mod program;
+mod retrieval;
 
 use container::Container;
 #[cfg(feature = "misbehave")]
@@ -29,6 +30,7 @@ pub use memory::{Ending, INTERVAL, MissingReading, SETTLE};
 use memory::{MemoryCheck, Process};
 use program::Permission;
 pub use program::Program;
+pub use retrieval::{Retrieve, retrieve_for_certificates};
 
 use std::{
     ffi::c_void,

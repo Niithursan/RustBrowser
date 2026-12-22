@@ -286,3 +286,36 @@ fn only_a_kept_connection_that_ended_is_replaced_and_only_once() {
     };
     assert_eq!(question.after(ended).err(), Some(ended));
 }
+
+#[test]
+fn a_certificate_may_only_name_public_addresses_without_encryption() {
+    for (address, server, target) in [
+        (
+            "http://ocsp.example/MFEw%2FJQ%3D",
+            "ocsp.example",
+            "/MFEw%2FJQ%3D",
+        ),
+        ("HTTP://CRL.example:80/a.crl?b", "crl.example", "/a.crl?b"),
+        ("http://1.1.1.1", "1.1.1.1", "/"),
+    ] {
+        let expected = Ok((server.to_owned(), target.to_owned()));
+        assert_eq!(named_by_certificate(address), expected, "{address}");
+    }
+    for (address, refusal) in [
+        ("https://ocsp.example/", Refusal::Scheme),
+        ("ldap://ocsp.example/", Refusal::Scheme),
+        ("file://server.example/a.crl", Refusal::Scheme),
+        ("\\\\server\\a.crl", Refusal::Scheme),
+        ("", Refusal::Scheme),
+        ("http://ocsp.example:8080/", Refusal::Port),
+        ("http://me:secret@ocsp.example/", Refusal::Login),
+        ("http://router/", Refusal::LocalName),
+        ("http://printer.local/", Refusal::LocalName),
+        ("http://localhost/", Refusal::LocalName),
+        ("http://192.168.1.1/", Refusal::NotPublic),
+        ("http://0x7f.1/", Refusal::NotPublic),
+        ("http://[::ffff:10.0.0.1]/", Refusal::NotPublic),
+    ] {
+        assert_eq!(named_by_certificate(address), Err(refusal), "{address}");
+    }
+}

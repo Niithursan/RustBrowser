@@ -1,15 +1,17 @@
 //! What only test builds have: a way to our own test server, and answers that no
 //! server sent.
 
+use crate::certificates;
 use crate::connect::{Dial, Names, Tls};
 use crate::kept::Kept;
 use crate::{Answered, Cancel, Fetcher, LONGEST_KEPT, Patience, ask};
-use request_rules::{Failure, HTTPS_PORT, Request};
+use request_rules::{Failure, HTTP_PORT, HTTPS_PORT, Request};
 use rustls::pki_types::CertificateDer;
 use rustls_platform_verifier::Verifier;
 use std::fmt;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
+use std::time::Duration;
 use ureq::Error;
 use ureq::config::Config;
 use ureq::http::Uri;
@@ -39,6 +41,24 @@ impl fmt::Debug for TestServer {
     }
 }
 
+/// [`certificate_file`](crate::certificate_file) with this in place of the internet.
+pub fn certificate_file_from(
+    server: TestServer,
+    address: &str,
+    most: usize,
+    wait: Duration,
+) -> Option<Vec<u8>> {
+    let server = Arc::new(server);
+    let dial = Dial {
+        test: Some(server.clone()),
+    };
+    let names = Names {
+        port: HTTP_PORT,
+        test: Some(server),
+    };
+    certificates::fetch(dial, names, address, most, wait)
+}
+
 impl Fetcher {
     pub fn for_test_server(server: TestServer) -> Result<Fetcher, Failure> {
         let issuer = CertificateDer::from(server.issuer.clone());
@@ -51,7 +71,10 @@ impl Fetcher {
         let kept = tls.kept.clone();
         Ok(Fetcher::with(
             ().chain(dial).chain(tls),
-            Names { test: Some(server) },
+            Names {
+                port: HTTPS_PORT,
+                test: Some(server),
+            },
             kept,
         ))
     }

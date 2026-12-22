@@ -2,6 +2,8 @@
 
 /// The only port that is ever contacted.
 pub const HTTPS_PORT: u16 = 443;
+/// The one asked for what a certificate names.
+pub const HTTP_PORT: u16 = 80;
 
 /// One `GET` over HTTPS, completely written by the browser. Nothing may be added
 /// to it but what the connection itself needs.

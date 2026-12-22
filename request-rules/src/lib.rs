@@ -16,7 +16,7 @@ mod question;
 mod redirect;
 mod retry;
 
-pub use exchange::{Answer, CertificateProblem, Failure, HTTPS_PORT, Request};
+pub use exchange::{Answer, CertificateProblem, Failure, HTTP_PORT, HTTPS_PORT, Request};
 pub use loader::{Connections, End, FileId, Impossible, Loader, Part, Reason, RequestId, Step};
 pub use public::is_public;
 
@@ -33,7 +33,7 @@ pub enum Refusal {
     Scheme,
     /// A username or password in the address.
     Login,
-    /// A port other than 443.
+    /// A port other than 443, or than 80 where a certificate names the address.
     Port,
     /// Over the longest address, `web_address::MAX_ADDRESS`, once it is `https`.
     TooLong,
@@ -114,10 +114,26 @@ impl Rules {
 /// The server of an `https` address, if the address itself says nothing against
 /// contacting it. Which number a name leads to is judged when it is looked up.
 fn contactable(address: &WebAddress) -> Result<String, Refusal> {
+    server(address, HTTPS_PORT)
+}
+
+/// The server and what to ask it for, at an address that a certificate names for its
+/// issuer's own certificate or for whether it was revoked. This computer's check of
+/// certificates wants those before it trusts anyone, so any server can name any address.
+/// They are signed themselves and therefore fetched without encryption.
+pub fn named_by_certificate(address: &str) -> Result<(String, String), Refusal> {
+    let address = WebAddress::parse(address).map_err(|_| Refusal::Scheme)?;
+    if address.scheme() != "http" {
+        return Err(Refusal::Scheme);
+    }
+    Ok((server(&address, HTTP_PORT)?, address.path_and_query()))
+}
+
+fn server(address: &WebAddress, port: u16) -> Result<String, Refusal> {
     if address.has_login() {
         return Err(Refusal::Login);
     }
-    if address.port() != Some(HTTPS_PORT) {
+    if address.port() != Some(port) {
         return Err(Refusal::Port);
     }
     let host = address.host().ok_or(Refusal::Scheme)?;

@@ -37,5 +37,9 @@ name = "local_server"
 required-features = ["test-server"]
 
 [[test]]
+name = "certificate_files"
+required-features = ["test-server"]
+
+[[test]]
 name = "crashes"
 required-features = ["test-server"]

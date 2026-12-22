@@ -28,6 +28,11 @@ fn run() -> i32 {
     // The lockdown's effect: this open must be refused. The browser checks the answer
     // before it asks for anything.
     let refused = ends.refused();
+    // Windows asks for what certificates name, private addresses too, and the lockdown
+    // does not stop all of those. Without this nothing is fetched at all.
+    if page_bridge::windows::retrieve_for_certificates(fetching::certificate_file).is_err() {
+        return 2;
+    }
     #[cfg(feature = "misbehave")]
     if let Some(name) = ends.misbehaviour.take() {
         return misbehave::run(ends, refused, &name);

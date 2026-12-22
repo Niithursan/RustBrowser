@@ -1,12 +1,13 @@
-//! What this computer's check of a certificate does inside the lockdown: Windows asks
-//! addresses that the certificate itself names, for its issuer and whether it was
-//! revoked, and nothing of ours stands between.
+//! This computer's check of a certificate in the network process. Windows wants what the
+//! certificate itself names, its issuer's own certificate and whether it was revoked, and
+//! gets it only from public addresses.
 #![cfg(windows)]
 
 mod common;
 
 use common::{Browser, launcher, launcher_that};
 use network_program::misbehave::{Misbehaviour, check};
+use page_bridge::windows::retrieve_for_certificates;
 use rcgen::{
     BasicConstraints, CertificateParams, CertifiedIssuer, CrlDistributionPoint, CustomExtension,
     DnType, IsCa, KeyPair, KeyUsagePurpose,
@@ -15,7 +16,10 @@ use request_rules::{CertificateProblem, Failure, Request};
 use std::{
     io::{Read, Write},
     net::TcpListener,
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -79,7 +83,7 @@ fn question(certificate: &[u8], trusted: &Issuer) -> Request {
 /// A server on this computer that says it has nothing, and keeps what it was asked for.
 fn listener() -> (String, Arc<Mutex<Vec<String>>>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let address = format!("http://{}", listener.local_addr().unwrap());
+    let address = listener.local_addr().unwrap().to_string();
     let asked = Arc::new(Mutex::new(Vec::new()));
     let keep = asked.clone();
     thread::spawn(move || {
@@ -95,45 +99,89 @@ fn listener() -> (String, Arc<Mutex<Vec<String>>>) {
 }
 
 /// The server is trusted, but whether its certificate was revoked cannot be learned.
-fn cannot_be_checked(browser: &mut Browser, list_at: &str) {
+fn cannot_be_checked(check: impl FnOnce(&Request) -> String, list_at: &str) -> Duration {
     let trusted = Issuer::new();
     let certificate = trusted.issue(None, Some(list_at));
     let since = Instant::now();
-    let result = browser.order(question(&certificate, &trusted));
+    let result = check(&question(&certificate, &trusted));
     println!("{list_at}: {result} after {:?}", since.elapsed());
     assert_eq!(result, "accepted", "{list_at}");
-    // A page waits 30 seconds for its server.
-    assert!(since.elapsed() < Duration::from_secs(25), "{list_at}");
+    since.elapsed()
 }
 
-#[test]
-fn a_blocked_and_a_slow_revocation_server_count_as_accepted() {
-    let mut browser = Browser::new(launcher_that(Misbehaviour::Attack));
-    // The lockdown keeps it from this computer, and nothing answers at the other.
-    let (blocked, _) = listener();
-    cannot_be_checked(&mut browser, &format!("{blocked}/revoked"));
-    cannot_be_checked(&mut browser, "http://192.0.2.1/revoked");
+/// Lets a server be asked that never answers, on this computer or not.
+const SLOW: &str = "http://slow.example/revoked";
+
+/// A folder that another computer shares, which has no scheme and no port of ours.
+const SHARE: &str = r"\\127.0.0.1\share\revoked";
+static SHARE_ASKED: AtomicBool = AtomicBool::new(false);
+
+fn certificate_file(address: &str, most: usize, wait: Duration) -> Option<Vec<u8>> {
+    if address == SHARE {
+        SHARE_ASKED.store(true, Ordering::Relaxed);
+    }
+    if address == SLOW {
+        thread::sleep(wait);
+        return None;
+    }
+    fetching::certificate_file(address, most, wait)
 }
 
-/// Windows would ask any address that any server's certificate names, trusted or not.
-/// `SECURITY.md` says which private ones the lockdown does not keep it from.
+/// Windows by itself asks any address that any server's certificate names, trusted or
+/// not. The network program has it ask where only public ones are asked. One test, because
+/// that holds for a whole process from then on.
 #[test]
-fn a_certificate_makes_the_network_process_ask_nothing_of_this_computer() {
+fn a_certificate_has_nothing_asked_of_a_private_address() {
+    let (here, asked) = listener();
+    let asked = || asked.lock().unwrap().drain(..).count();
+    let (trusted, stranger) = (Issuer::new(), Issuer::new());
+    let issuer_at = |address: &str| {
+        let certificate = stranger.issue(Some(address), None);
+        let result = check(&question(&certificate, &trusted));
+        assert_eq!(result, "InvalidCertificate(UnknownIssuer)", "{address}");
+    };
+
+    // What Windows does if it is left to itself.
+    issuer_at(&format!("http://{here}/issuer"));
+    assert_eq!(asked(), 1);
+    cannot_be_checked(check, &format!("http://{here}/revoked"));
+    assert_eq!(asked(), 1);
+    issuer_at(&format!("ldap://{here}/issuer"));
+    assert!(asked() > 0);
+
+    retrieve_for_certificates(certificate_file).unwrap();
+    for scheme in [
+        "http", "HTTP", "https", "ldap", "ldaps", "file", "ftp", "gopher",
+    ] {
+        issuer_at(&format!("{scheme}://{here}/issuer-then"));
+        cannot_be_checked(check, &format!("{scheme}://{here}/revoked-then"));
+        assert_eq!(asked(), 0, "{scheme}");
+    }
+
+    cannot_be_checked(check, SHARE);
+    assert!(SHARE_ASKED.load(Ordering::Relaxed));
+
+    // It is waited for, but not for as long as a page waits for its server.
+    let waited = cannot_be_checked(check, SLOW);
+    assert!(waited > Duration::from_secs(3), "{waited:?}");
+    assert!(waited < Duration::from_secs(25), "{waited:?}");
+}
+
+/// In the lockdown a connection to this computer is not refused: nothing ever comes of
+/// it, for 5 seconds and more. That there is no such wait shows that none was tried.
+#[test]
+fn the_network_program_has_windows_ask_there() {
     let mut browser = Browser::new(launcher_that(Misbehaviour::Attack));
     let (here, asked) = listener();
-    let asked = || asked.lock().unwrap().drain(..).collect::<Vec<_>>();
-    let (trusted, stranger) = (Issuer::new(), Issuer::new());
-    for (place, expected) in [("outside", 1), ("inside", 0)] {
-        let address = format!("{here}/{place}");
-        let certificate = stranger.issue(Some(&address), None);
-        let question = question(&certificate, &trusted);
-        let result = match place {
-            "outside" => check(&question),
-            _ => browser.order(question),
-        };
-        assert_eq!(result, "InvalidCertificate(UnknownIssuer)", "{place}");
-        assert_eq!(asked().len(), expected, "{place}");
-    }
+    // The first check of a process takes longer.
+    cannot_be_checked(
+        |question| browser.order(question.clone()),
+        "http://192.168.1.1/",
+    );
+    let address = format!("http://{here}/revoked");
+    let waited = cannot_be_checked(|question| browser.order(question.clone()), &address);
+    assert!(waited < Duration::from_secs(3), "{waited:?}");
+    assert!(asked.lock().unwrap().is_empty());
 }
 
 /// Visits real servers, so it runs only on the owner's computer and once a night. They

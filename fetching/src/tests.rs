@@ -8,7 +8,7 @@ mod server;
 
 use crate::connect::{Tls, encryption_failure};
 use crate::tcp::Tcp;
-use crate::{Cancel, Fetcher};
+use crate::{Cancel, Fetcher, certificate_file};
 use request_rules::{CertificateProblem, Failure, Request};
 use rustls::ClientConnection;
 use rustls::pki_types::ServerName;
@@ -87,4 +87,19 @@ fn nothing_is_sent_or_read_once_the_time_is_up() {
     let mut heard = [0; 4];
     server.read_exact(&mut heard).unwrap();
     assert_eq!(&heard, b"good");
+}
+
+#[test]
+fn a_certificate_leads_to_nothing_on_this_computer() {
+    // Something else may already listen there.
+    let listener = TcpListener::bind("127.0.0.1:80").ok();
+    for host in ["localhost", "127.0.0.1", "[::ffff:127.0.0.1]"] {
+        let address = format!("http://{host}/");
+        let found = certificate_file(&address, 1000, Duration::from_secs(5));
+        assert_eq!(found, None, "{address}");
+    }
+    if let Some(listener) = listener {
+        listener.set_nonblocking(true).unwrap();
+        assert!(listener.accept().is_err());
+    }
 }
