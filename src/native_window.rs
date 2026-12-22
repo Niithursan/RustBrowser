@@ -70,6 +70,13 @@ fn paint_background(window: &Window, theme: Theme) {
     }
 }
 
+/// Whether none of the browser's windows has the keyboard, as after the view that
+/// had it was destroyed.
+pub fn no_keyboard_focus() -> bool {
+    // SAFETY: reads the calling thread's focus, with no arguments.
+    unsafe { windows::Win32::UI::Input::KeyboardAndMouse::GetFocus() }.is_invalid()
+}
+
 pub fn apply_theme(window: &Window, theme: Theme) {
     paint_background(window, theme);
     let (background, foreground) = colors(theme);

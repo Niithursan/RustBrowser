@@ -936,6 +936,16 @@ mod tests {
             HTML.contains(r"/^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+\/]+=*$/.test(url)")
         );
     }
+
+    /// The browser answers `ready` by rendering, which uses elements down to the
+    /// last one: sent earlier, a fast answer failed halfway and left the library
+    /// column empty.
+    #[test]
+    fn the_toolbar_page_is_ready_only_once_all_of_it_is_there() {
+        let (_, rest) = HTML.split_once("send('ready');").expect("one ready");
+        assert_eq!(rest.trim(), "</script></body></html>");
+    }
+
     #[test]
     fn every_toolbar_control_has_an_accessible_name() {
         // Icon-only buttons must carry aria-label or title; text buttons name themselves.
