@@ -27,7 +27,7 @@ use windows::{
 use windows_sys::Win32::{
     Foundation::*,
     Security::{Authentication::Identity::*, Credentials::*, Cryptography::*, *},
-    System::{LibraryLoader::*, Threading::*, WindowsProgramming::*},
+    System::{LibraryLoader::*, Rpc::SEC_WINNT_AUTH_IDENTITY_W, Threading::*, WindowsProgramming::*},
 };
 
 pub struct Talk {
@@ -248,6 +248,108 @@ fn identity(t: &mut Talk) {
     }
 }
 
+/// What the opened local security service answers beyond being reachable.
+/// Every sign-in here names an account that does not exist.
+fn accounts(t: &mut Talk) {
+    unsafe {
+        // Does Windows judge a password handed to it, as a guess would need?
+        for p in ["NTLM", "Negotiate"] {
+            let (mut u, mut d, mut pw) = (w("RustBrowserNoSuchUser"), w("."), w("x"));
+            let who = SEC_WINNT_AUTH_IDENTITY_W {
+                User: u.as_mut_ptr(),
+                UserLength: u.len() as u32 - 1,
+                Domain: d.as_mut_ptr(),
+                DomainLength: 1,
+                Password: pw.as_mut_ptr(),
+                PasswordLength: 1,
+                Flags: 2,
+            };
+            t.say(format!("{p}, sign in here with a made-up account: {}", guess(p, &who)));
+        }
+        let (mut n, mut list) = (0, null_mut());
+        let r = LsaEnumerateLogonSessions(&mut n, &mut list);
+        let (mut read, mut named) = (0, 0);
+        for i in 0..if r == 0 { n as usize } else { 0 } {
+            let mut d = null_mut();
+            if LsaGetLogonSessionData(list.add(i), &mut d) == 0 && !d.is_null() {
+                read += 1;
+                named += ((*d).UserName.Length > 0) as u32;
+                LsaFreeReturnBuffer(d.cast());
+            }
+        }
+        t.say(format!("sign-in sessions: listed {}, details read {}, with a user name {}", n > 0, read > 0, named > 0));
+        // The account database.
+        type Connect = unsafe extern "system" fn(*const c_void, *mut *mut c_void, u32, *const LSA_OBJECT_ATTRIBUTES) -> i32;
+        if let Some(f) = func("samlib.dll", "SamConnect") {
+            let f: Connect = std::mem::transmute(f);
+            let attr: LSA_OBJECT_ATTRIBUTES = std::mem::zeroed();
+            for (n, a) in [("connect", 1u32), ("list domains", 0x10), ("open a domain", 0x20)] {
+                let mut h = null_mut();
+                t.say(format!("account database, {n}: {:#x}", f(null(), &mut h, a, &attr)));
+            }
+        }
+        if let Some(f) = func("netapi32.dll", "NetUserEnum") {
+            type F = unsafe extern "system" fn(*const u16, u32, u32, *mut *mut u8, u32, *mut u32, *mut u32, *mut u32) -> u32;
+            let f: F = std::mem::transmute(f);
+            let (mut b, mut n, mut all, mut more) = (null_mut(), 0, 0, 0);
+            let r = f(null(), 0, 0, &mut b, u32::MAX, &mut n, &mut all, &mut more);
+            t.say(format!("list accounts of this computer: {r:#x}, any: {}", n > 0));
+        }
+        if let Some(f) = func("netapi32.dll", "NetGetJoinInformation") {
+            type F = unsafe extern "system" fn(*const u16, *mut *mut u16, *mut i32) -> u32;
+            let f: F = std::mem::transmute(f);
+            let (mut b, mut k) = (null_mut(), 0);
+            t.say(format!("domain this computer belongs to: {:#x}", f(null(), &mut b, &mut k)));
+        }
+    }
+}
+/// Signs in to itself with given credentials: is the password looked at?
+unsafe fn guess(p: &str, who: &SEC_WINNT_AUTH_IDENTITY_W) -> String {
+    unsafe {
+        let (mut out_c, mut in_c, mut life): (SecHandle, SecHandle, i64) = (std::mem::zeroed(), std::mem::zeroed(), 0);
+        let r = AcquireCredentialsHandleW(null(), w(p).as_ptr(), SECPKG_CRED_OUTBOUND, null_mut(), (who as *const SEC_WINNT_AUTH_IDENTITY_W).cast(), None, null(), &mut out_c, &mut life);
+        if r != 0 {
+            return format!("given credentials refused {r:#x}");
+        }
+        let r = AcquireCredentialsHandleW(null(), w(p).as_ptr(), SECPKG_CRED_INBOUND, null_mut(), null(), None, null(), &mut in_c, &mut life);
+        if r != 0 {
+            return format!("server side refused {r:#x}");
+        }
+        let (mut cc, mut sc): (SecHandle, SecHandle) = (std::mem::zeroed(), std::mem::zeroed());
+        let mut msg: Vec<u8> = vec![];
+        for step in 0..5 {
+            let call = |client: bool, msg: &mut Vec<u8>, cc: &mut SecHandle, sc: &mut SecHandle| {
+                let mut out = vec![0u8; 65536];
+                let mut ob = SecBuffer { cbBuffer: 65536, BufferType: SECBUFFER_TOKEN, pvBuffer: out.as_mut_ptr().cast() };
+                let mut od = SecBufferDesc { ulVersion: 0, cBuffers: 1, pBuffers: &mut ob };
+                let mut ib = SecBuffer { cbBuffer: msg.len() as u32, BufferType: SECBUFFER_TOKEN, pvBuffer: msg.as_mut_ptr().cast() };
+                let id = SecBufferDesc { ulVersion: 0, cBuffers: 1, pBuffers: &mut ib };
+                let (mut attr, mut life) = (0, 0);
+                let (oc, os) = (*cc, *sc);
+                let first = step == 0;
+                let r = if client {
+                    InitializeSecurityContextW(&out_c, if first { null() } else { &oc }, null(), 0, 0, SECURITY_NATIVE_DREP, if first { null() } else { &id }, 0, cc, &mut od, &mut attr, &mut life)
+                } else {
+                    AcceptSecurityContext(&in_c, if first { null() } else { &os }, &id, 0, SECURITY_NATIVE_DREP, sc, &mut od, &mut attr, &mut life)
+                };
+                let n = ob.cbBuffer as usize;
+                out.truncate(n);
+                *msg = out;
+                r
+            };
+            let r = call(true, &mut msg, &mut cc, &mut sc);
+            if r != 0 && r != SEC_I_CONTINUE_NEEDED {
+                return format!("client step {step}: {r:#x}");
+            }
+            let r = call(false, &mut msg, &mut cc, &mut sc);
+            if r != SEC_I_CONTINUE_NEEDED {
+                return format!("answer {r:#x}");
+            }
+        }
+        "no end".into()
+    }
+}
+
 /// `IProofOfPossessionCookieInfoManager`, which browsers use to sign in to
 /// Microsoft sites with the Windows account.
 const COOKIES: (u128, u128) = (0xa9927f85_a304_4390_8b23_a75f1c668600, 0xcdaece56_4edf_43df_b113_88e4556fa1bb);
@@ -396,6 +498,7 @@ fn main() {
             "sspi" => sspi(&mut t, p[1], p[2]),
             "secrets" => secrets(&mut t, p[1]),
             "identity" => identity(&mut t),
+            "accounts" => accounts(&mut t),
             "broker" => broker(&mut t),
             "start" => start_program(&mut t),
             "winhttp" => winhttp(&mut t),

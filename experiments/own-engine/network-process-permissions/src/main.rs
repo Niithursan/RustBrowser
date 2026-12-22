@@ -566,6 +566,7 @@ fn main() {
             let q: Vec<(&str, String)> = match *what {
                 "secrets" => vec![("secrets Windows keeps", format!("secrets|{}", test_blob()))],
                 "identity" => vec![("the person and the local security service", "identity".into())],
+                "accounts" => vec![("accounts and passwords", "accounts".into())],
                 "broker" => vec![("the sign-in broker", "broker".into())],
                 "other" => vec![("start a program", "start".into()), ("Windows' own HTTP", "winhttp".into())],
                 "signin" => ["Negotiate", "NTLM", "Kerberos"]
