@@ -19,8 +19,13 @@
 #[cfg(feature = "misbehave")]
 pub mod attack;
 mod container;
+mod memory;
 
 use container::Container;
+#[cfg(feature = "misbehave")]
+pub use memory::Cost;
+pub use memory::{Ending, INTERVAL, MissingReading, SETTLE};
+use memory::{MemoryCheck, Process};
 
 use std::{
     ffi::c_void,
@@ -30,7 +35,7 @@ use std::{
     path::{Path, PathBuf},
     ptr,
     sync::{
-        Mutex, PoisonError,
+        Arc, Mutex, PoisonError,
         atomic::{AtomicBool, Ordering},
     },
 };
@@ -61,14 +66,13 @@ use windows_sys::Win32::{
             CreateJobObjectW, JOB_OBJECT_LIMIT_ACTIVE_PROCESS,
             JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION, JOB_OBJECT_LIMIT_JOB_MEMORY,
             JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
-            JobObjectExtendedLimitInformation, SetInformationJobObject, TerminateJobObject,
+            JobObjectExtendedLimitInformation, SetInformationJobObject,
         },
         Memory::{
             CreateFileMappingW, FILE_MAP_READ, FILE_MAP_WRITE, MEMORY_MAPPED_VIEW_ADDRESS,
             MapViewOfFile, PAGE_READWRITE, SEC_COMMIT, UnmapViewOfFile,
         },
         Pipes::CreatePipe,
-        ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS_EX2},
         SystemServices::SECURITY_MANDATORY_LOW_RID,
         Threading::{
             CREATE_NO_WINDOW, CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, CreateProcessAsUserW,
@@ -95,9 +99,9 @@ const NO_CHILD_PROCESSES: u32 = 1;
 const WIN32K_DISABLED: u64 = 1 << 28;
 /// The "all application packages" group, which LPAC leaves out.
 const ALL_APPLICATION_PACKAGES: &str = "S-1-15-2-1";
-/// The most memory a page process may use: its own memory (stopped by its job)
-/// and, read by the browser once a second, its own plus the shared memory it
-/// has mapped.
+/// The hard limit of a page process: the most memory it may use, its own and
+/// shared together. Its job refuses it more of its own; the memory check
+/// (`windows/memory.rs`) reads both every 10 ms and ends it past the limit.
 pub const MEMORY_LIMIT: u64 = 1 << 30;
 /// The exit code of a page process that could not get memory, because its job
 /// refused it more. Only the page process says so; it picks no more than which
@@ -197,6 +201,8 @@ pub struct Launcher {
     /// A container may be left behind: a start failed, or one could not be
     /// deleted yet.
     left_behind: AtomicBool,
+    /// Watches the memory of every process started here.
+    memory_check: MemoryCheck,
     /// How the page program is asked to misbehave, for tests.
     #[cfg(feature = "misbehave")]
     misbehaviour: Option<&'static str>,
@@ -206,6 +212,9 @@ pub struct Launcher {
     /// The last container made for a page process, for tests.
     #[cfg(feature = "misbehave")]
     last: Mutex<Option<ContainerDetails>>,
+    /// A limit for the memory check alone, below the job's, for tests.
+    #[cfg(feature = "misbehave")]
+    check_limit: Option<u64>,
 }
 
 /// Something that goes wrong with a page process's container while it is
@@ -243,6 +252,7 @@ impl Launcher {
     /// deletes the containers that browsers which crashed left behind.
     pub fn new(lockdown: Lockdown, program: &Path) -> Result<Launcher, LockdownError> {
         let left_behind = !container::delete_abandoned();
+        let memory_check = MemoryCheck::start()?;
         let stage = new_stage()?;
         let launcher = Launcher {
             lockdown,
@@ -250,12 +260,15 @@ impl Launcher {
             stage,
             starting: Mutex::new(()),
             left_behind: AtomicBool::new(left_behind),
+            memory_check,
             #[cfg(feature = "misbehave")]
             misbehaviour: None,
             #[cfg(feature = "misbehave")]
             hole: Mutex::new(None),
             #[cfg(feature = "misbehave")]
             last: Mutex::new(None),
+            #[cfg(feature = "misbehave")]
+            check_limit: None,
         };
         let copy = launcher.program();
         fs::copy(program, &copy).map_err(|e| io_error("copy the page program", e))?;
@@ -282,6 +295,13 @@ impl Launcher {
         self.lockdown
     }
 
+    /// Whether the memory check sees all the memory processes use, shared memory
+    /// included. Real sites must not open on an error, because their hard limit
+    /// would miss shared memory; ask again before each one. Test pages open anyway.
+    pub fn memory_reading(&self) -> Result<(), MissingReading> {
+        self.memory_check.reading()
+    }
+
     /// The file every page process must be refused. Only for tests that open
     /// a hole in the lockdown on purpose, to see it caught.
     pub fn sentinel(&self) -> &Path {
@@ -305,6 +325,33 @@ impl Launcher {
     #[cfg(feature = "misbehave")]
     pub fn misbehave(&mut self, how: &'static str) {
         self.misbehaviour = Some(how);
+    }
+
+    /// Gives the memory check a limit of its own for the page processes started
+    /// from now on; their jobs keep [`MEMORY_LIMIT`].
+    #[cfg(feature = "misbehave")]
+    pub fn check_memory_at(&mut self, limit: u64) {
+        self.check_limit = Some(limit);
+    }
+
+    /// Lets the memory check end the next `times` page processes as if Windows
+    /// reported low memory.
+    #[cfg(feature = "misbehave")]
+    pub fn simulate_low_memory(&self, times: u32) {
+        self.memory_check.simulate_low_memory(times);
+    }
+
+    /// Lets the memory check read memory as Windows did before September 2023,
+    /// without shared memory.
+    #[cfg(feature = "misbehave")]
+    pub fn simulate_older_windows(&self) {
+        self.memory_check.simulate_older_windows();
+    }
+
+    /// What the memory check has cost so far, for a measurement.
+    #[cfg(feature = "misbehave")]
+    pub fn memory_check_cost(&self) -> Cost {
+        self.memory_check.cost()
     }
 
     /// Makes `hole` in the containers of the page processes started from now on.
@@ -339,7 +386,7 @@ impl Launcher {
             let left_behind = !container::delete_abandoned();
             self.left_behind.store(left_behind, Ordering::Relaxed);
         }
-        let started = self.start_in_new_container(process);
+        let started = self.start_in_new_container(process, MEMORY_LIMIT);
         if started.is_err() {
             self.left_behind.store(true, Ordering::Relaxed);
         }
@@ -384,11 +431,16 @@ impl Launcher {
         container.confirm_deleted()
     }
 
-    fn start_in_new_container(&self, process: u32) -> Result<Started, LockdownError> {
+    /// `memory_limit` is the process's hard limit, for its job and the memory check.
+    fn start_in_new_container(
+        &self,
+        process: u32,
+        memory_limit: u64,
+    ) -> Result<Started, LockdownError> {
         let mut container = self.new_container()?;
         #[cfg(feature = "misbehave")]
         self.remember(&container);
-        let job = Job::new()?;
+        let job = Job::new(memory_limit)?;
         let (page_read, to_page) = pipe()?;
         let (from_page, page_write) = pipe()?;
         // Only the page's own ends are inherited, and only by the handle list.
@@ -523,17 +575,19 @@ impl Launcher {
             )
         };
         drop(list);
+        #[cfg(feature = "misbehave")]
+        let memory_limit = self.check_limit.unwrap_or(memory_limit);
         let child = Child {
-            process: process_handle,
-            job,
+            process: Arc::new(Process::new(process_handle, job, memory_limit)),
             #[cfg(feature = "misbehave")]
             container: container.details(),
         };
         // Until it is resumed it has run nothing; a failure from here on ends it
         // with `child`.
         revoked?;
-        verify(&child.process, container.sid())?;
+        verify(&child.process.handle, container.sid())?;
         self.delete(&mut container)?;
+        self.memory_check.watch(&child.process)?;
         // SAFETY: `thread` is the suspended main thread, owned above.
         if unsafe { ResumeThread(thread.as_raw_handle()) } == u32::MAX {
             return Err(failed("resume the page process"));
@@ -743,7 +797,8 @@ fn filtered_token() -> Result<OwnedHandle, LockdownError> {
 struct Job(OwnedHandle);
 
 impl Job {
-    fn new() -> Result<Job, LockdownError> {
+    /// `memory_limit` is the most memory of its own the process gets.
+    fn new(memory_limit: u64) -> Result<Job, LockdownError> {
         // SAFETY: an unnamed job with default security.
         let job = unsafe { CreateJobObjectW(ptr::null(), ptr::null()) };
         check(!job.is_null(), "make the page process's job")?;
@@ -756,9 +811,9 @@ impl Job {
             | JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION
             | JOB_OBJECT_LIMIT_JOB_MEMORY;
         limits.BasicLimitInformation.ActiveProcessLimit = 1;
-        // The job counts only the page process's own memory; shared memory is
-        // read by the browser (`Child::memory`).
-        limits.JobMemoryLimit = MEMORY_LIMIT as usize;
+        // The job counts only the process's own memory; the memory check also
+        // reads the shared memory.
+        limits.JobMemoryLimit = memory_limit as usize;
         // SAFETY: the job is open and `limits` is the structure the class names.
         let ok = unsafe {
             SetInformationJobObject(
@@ -933,8 +988,8 @@ pub struct Started {
 
 /// A running page process. Dropping it ends the process.
 pub struct Child {
-    process: OwnedHandle,
-    job: Job,
+    /// The memory check holds it too, until the process has ended.
+    process: Arc<Process>,
     #[cfg(feature = "misbehave")]
     container: ContainerDetails,
 }
@@ -942,39 +997,43 @@ pub struct Child {
 impl Child {
     /// Ends the page process now.
     pub fn kill(&self) {
-        // SAFETY: the job is open for as long as `self`.
-        unsafe { TerminateJobObject(self.job.0.as_raw_handle(), 1) };
+        self.process.kill();
+    }
+
+    /// Why the memory check ended the page process, if it did.
+    pub fn ended_by_check(&self) -> Option<Ending> {
+        self.process.ended_by_check()
+    }
+
+    /// Whether the person sees the page: when memory runs low, the memory check
+    /// ends hidden pages first. A page process starts out hidden.
+    pub fn set_shown(&self, shown: bool) {
+        self.process.set_shown(shown);
     }
 
     /// The exit code, if the page process ended within `wait_ms`.
     pub fn exit_code(&self, wait_ms: u32) -> Option<u32> {
         // SAFETY: the process handle is open for as long as `self`.
         unsafe {
-            if WaitForSingleObject(self.process.as_raw_handle(), wait_ms) != WAIT_OBJECT_0 {
+            if WaitForSingleObject(self.process.handle.as_raw_handle(), wait_ms) != WAIT_OBJECT_0 {
                 return None;
             }
             let mut code = 0;
-            (GetExitCodeProcess(self.process.as_raw_handle(), &mut code) != 0).then_some(code)
+            (GetExitCodeProcess(self.process.handle.as_raw_handle(), &mut code) != 0)
+                .then_some(code)
         }
     }
 
-    /// The memory the page process uses: its own, plus the shared memory it
-    /// has mapped (the browser's pictures and fonts, and any it made itself).
+    /// The memory the page process uses, its own and shared, for tests.
+    #[cfg(feature = "misbehave")]
     pub fn memory(&self) -> Option<u64> {
-        let mut counters = PROCESS_MEMORY_COUNTERS_EX2 {
-            cb: size_of::<PROCESS_MEMORY_COUNTERS_EX2>() as u32,
-            ..Default::default()
-        };
-        // SAFETY: the process handle is open; `counters` is the larger structure
-        // its `cb` names, which the function accepts in place of the base one.
-        let ok = unsafe {
-            K32GetProcessMemoryInfo(
-                self.process.as_raw_handle(),
-                (&raw mut counters).cast(),
-                counters.cb,
-            )
-        } != 0;
-        ok.then(|| (counters.PrivateUsage as u64).saturating_add(counters.SharedCommitUsage))
+        self.process.memory()
+    }
+
+    /// Whether the memory check still holds the page process, for tests.
+    #[cfg(feature = "misbehave")]
+    pub fn is_watched_for_tests(&self) -> bool {
+        Arc::strong_count(&self.process) > 1
     }
 
     /// The page process's container, for tests.
@@ -988,7 +1047,7 @@ impl Child {
     pub fn id_for_tests(&self) -> u32 {
         use windows_sys::Win32::System::Threading::GetProcessId;
         // SAFETY: the process handle is open for as long as `self`.
-        unsafe { GetProcessId(self.process.as_raw_handle()) }
+        unsafe { GetProcessId(self.process.handle.as_raw_handle()) }
     }
 
     /// Suspends (`true`) or resumes every thread of the page process, so a
@@ -1053,7 +1112,7 @@ impl Child {
             DuplicateHandle(
                 GetCurrentProcess(),
                 memory.section.as_raw_handle(),
-                self.process.as_raw_handle(),
+                self.process.handle.as_raw_handle(),
                 &mut theirs,
                 access,
                 0,

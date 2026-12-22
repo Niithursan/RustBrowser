@@ -8,11 +8,15 @@
 //! each one so the caller knows to pump.
 //!
 //! A third thread calls `wake` once a second. Each pump then asks the page
-//! process "are you still there?" (once the last question was answered) and
-//! reads its memory. A page process that has not started, answered or sent a
-//! picture it was asked for within [`HANG`] is hung ([`Change::Hung`]) until it
-//! does, [`PageProcess::wait`] gives it another [`HANG`], or
-//! [`PageProcess::close_hung`] ends it. One over [`MEMORY_LIMIT`] is ended.
+//! process "are you still there?" (once the last question was answered). A page
+//! process that has not started, answered or sent a picture it was asked for
+//! within [`HANG`] is hung ([`Change::Hung`]) until it does,
+//! [`PageProcess::wait`] gives it another [`HANG`], or
+//! [`PageProcess::close_hung`] ends it.
+//!
+//! Its memory is not watched here but by the [`Launcher`]'s memory check, on a
+//! thread of its own that ends a page process itself; this side then only reads
+//! why ([`Stop::OverMemory`], [`Stop::LowMemory`]).
 
 #[cfg(feature = "misbehave")]
 use crate::windows::ContainerDetails;
@@ -22,7 +26,7 @@ use crate::{
         ToBrowser, ToPage, Writer,
     },
     session::{Fault, Outcome, Session},
-    windows::{Child, Launcher, LockdownError, MEMORY_LIMIT, OUT_OF_MEMORY, SharedMemory},
+    windows::{Child, Ending, Launcher, LockdownError, OUT_OF_MEMORY, SharedMemory},
 };
 use std::{
     fs::File,
@@ -38,7 +42,7 @@ use std::{
 /// How long a page process may go without starting, answering "are you still
 /// there?" or sending a picture it was asked for before it counts as hung.
 pub const HANG: Duration = Duration::from_secs(5);
-/// How often the browser asks "are you still there?" and reads the memory.
+/// How often the browser asks "are you still there?".
 pub const TICK: Duration = Duration::from_secs(1);
 
 /// The largest page area side, in screen pixels.
@@ -92,9 +96,13 @@ pub enum Stop {
     BadMessage(String),
     /// The engine stopped the page itself, because the page's structure broke.
     BrokenStructure,
-    /// It used more than [`MEMORY_LIMIT`], shared memory included, or could not
-    /// get the memory it asked for.
+    /// It used more than its hard limit
+    /// ([`MEMORY_LIMIT`](crate::windows::MEMORY_LIMIT)), shared memory included, or
+    /// could not get the memory it asked for.
     OverMemory,
+    /// Windows reported that memory was running low, and this page process was
+    /// the first to go: the one that used the most, hidden ones before shown ones.
+    LowMemory,
     /// The browser closed it after it stopped answering.
     Hung,
     /// It ended by itself, with this exit code.
@@ -166,7 +174,7 @@ pub struct PageProcess {
     changes: Vec<Change>,
     /// Dropped to end the thread that wakes the caller every [`TICK`].
     clock: Option<Sender<()>>,
-    /// When the next "are you still there?" and memory reading are due.
+    /// When the next "are you still there?" is due.
     next_tick: Instant,
     /// Since when each thing the page process owes the browser is awaited:
     /// its start, an answer, the picture for the latest size or page.
@@ -285,6 +293,12 @@ impl PageProcess {
         self.child.memory()
     }
 
+    /// Whether the memory check still holds the page process, for tests.
+    #[cfg(feature = "misbehave")]
+    pub fn is_watched_for_tests(&self) -> bool {
+        self.child.is_watched_for_tests()
+    }
+
     /// The page process's container, as it was before it was deleted, for tests.
     #[cfg(feature = "misbehave")]
     pub fn container_for_tests(&self) -> &ContainerDetails {
@@ -295,6 +309,12 @@ impl PageProcess {
     #[cfg(feature = "misbehave")]
     pub fn id_for_tests(&self) -> u32 {
         self.child.id_for_tests()
+    }
+
+    /// Whether the person sees the page. When memory runs low, page processes
+    /// of hidden pages are ended first; one starts out hidden.
+    pub fn set_shown(&self, shown: bool) {
+        self.child.set_shown(shown);
     }
 
     /// Whether it has not answered within [`HANG`].
@@ -482,32 +502,39 @@ impl PageProcess {
             match incoming {
                 Incoming::Message(message) => self.handle(message),
                 Incoming::Refused(refused) => self.stop(Stop::BadMessage(format!("{refused:?}"))),
-                Incoming::Ended => {
-                    let code = self.child.exit_code(1000);
-                    self.stop(if code == Some(OUT_OF_MEMORY) {
-                        Stop::OverMemory
-                    } else {
-                        Stop::Crashed { code }
-                    })
-                }
+                Incoming::Ended => self.stop(self.why_it_ended(1000)),
             }
         }
         self.check(Instant::now());
         std::mem::take(&mut self.changes)
     }
 
-    /// Once a [`TICK`]: reads the memory and asks "are you still there?".
-    /// Then decides whether the page process is hung.
+    /// Why a page process that is gone, or going, ended. Waits at most
+    /// `wait_ms` for its exit code, if that has to tell.
+    fn why_it_ended(&self, wait_ms: u32) -> Stop {
+        match self.child.ended_by_check() {
+            Some(Ending::OverLimit) => Stop::OverMemory,
+            Some(Ending::LowMemory) => Stop::LowMemory,
+            None => match self.child.exit_code(wait_ms) {
+                Some(OUT_OF_MEMORY) => Stop::OverMemory,
+                code => Stop::Crashed { code },
+            },
+        }
+    }
+
+    /// Once a [`TICK`]: asks "are you still there?". Then decides whether the
+    /// page process is hung. One the memory check ended is stopped here if its
+    /// pipe has not told so yet.
     fn check(&mut self, now: Instant) {
         if matches!(self.status, Status::Stopped(_)) {
             return;
         }
+        if self.child.ended_by_check().is_some() {
+            self.stop(self.why_it_ended(0));
+            return;
+        }
         if now >= self.next_tick {
             self.next_tick = now + TICK;
-            if self.child.memory().is_some_and(|used| used > MEMORY_LIMIT) {
-                self.stop(Stop::OverMemory);
-                return;
-            }
             if self.session.confirmed() && !self.session.waiting_for_answer() {
                 let number = self.session.next_ping();
                 self.send(&ToPage::Ping { number });
@@ -611,7 +638,8 @@ impl PageProcess {
                 self.since_picture.get_or_insert_with(Instant::now);
                 self.send(&ToPage::Size(size));
             }
-            Err(_) => self.stop(Stop::Crashed { code: None }),
+            // Mostly because the page process is gone.
+            Err(_) => self.stop(self.why_it_ended(0)),
         }
     }
 
