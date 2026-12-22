@@ -26,12 +26,16 @@ pub const HANG: Duration = Duration::from_secs(5);
 /// How often the browser asks "are you still there?".
 pub const TICK: Duration = Duration::from_secs(1);
 
+/// How long a process that closed its pipe is given to end.
+const LAST_WORDS_MS: u32 = 1000;
+
 pub(crate) type Wake = Arc<dyn Fn() + Send + Sync>;
 
 pub(crate) enum Incoming<M> {
     Message(M),
     Refused(Refused),
-    /// The pipe closed, or broke in the middle of a message.
+    /// The pipe closed, or broke in the middle of a message. The process has ended, or was
+    /// given a second to.
     Ended,
 }
 
@@ -138,7 +142,12 @@ fn read_messages<M>(
                 child.kill();
                 Incoming::Refused(refused)
             }
-            Err(ReadError::Closed | ReadError::Io(_)) => Incoming::Ended,
+            Err(ReadError::Closed | ReadError::Io(_)) => {
+                // Its exit code says why, and comes a moment later. Waited for here, so
+                // that the thread that runs the browser need not.
+                child.exit_code(LAST_WORDS_MS);
+                Incoming::Ended
+            }
         };
         let last = !matches!(incoming, Incoming::Message(_));
         if !queue(incoming) {

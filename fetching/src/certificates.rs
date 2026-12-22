@@ -20,8 +20,9 @@ use ureq::unversioned::transport::Connector;
 /// seconds.
 const LONGEST: Duration = Duration::from_secs(15);
 /// The most of one, in bytes. Windows itself would take 100 MiB for a list of revoked
-/// certificates, of which three at once would end the network process.
-const MOST: usize = 16 * 1024 * 1024;
+/// certificates, and needs about four times a list's size to read it (measured), while the
+/// network process is ended at 256 MiB. The lists of real issuers seen had at most 0.3 MiB.
+const MOST: usize = 4 * 1024 * 1024;
 
 /// Asks a public address for what a certificate names, without encryption and without
 /// following a redirect. `None` if there is nothing within `wait`, or more than `most`.
@@ -54,8 +55,9 @@ pub fn fetch(
     let request = request.body(()).ok()?;
     let deadline = Instant::now() + wait;
     let (found, file) = mpsc::sync_channel(1);
-    // A thread of its own, because nothing can end a name lookup, and because the one
-    // that waits here is in the middle of a request whose connection it keeps account of.
+    // A thread of its own, because nothing can end a name lookup. Windows calls this on a
+    // thread of its own too, so nothing here knows for which request the check is, or that
+    // it was cancelled.
     thread::Builder::new()
         .name("certificate".to_owned())
         .spawn(move || {

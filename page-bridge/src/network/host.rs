@@ -5,8 +5,8 @@
 //! process. When that ends, every request under way fails, nothing is asked for again,
 //! and the next request starts another (decision record 0008).
 //!
-//! The thread that calls it does not wait for answers (`conversation.rs`), only for a
-//! process to start and, at most a second, for one that closed its pipe to end. What the process said waits
+//! The thread that calls it waits only for a process to start, not for what one says or
+//! for its end (`conversation.rs`). What the process said waits
 //! until [`Network::pump`], and `wake` is called after each message and once a second,
 //! so that somebody pumps. Each second it is asked "are you still there?"; one that
 //! does not answer for [`HANG`] is ended. A server that does not answer is no reason,
@@ -195,7 +195,7 @@ impl Network {
                 Incoming::Message(message) => self.handle(message),
                 Incoming::Refused(refused) => self.end(Stop::BadMessage(format!("{refused:?}"))),
                 Incoming::Ended => {
-                    let why = running.why_it_ended(1000);
+                    let why = running.why_it_ended();
                     self.end(why);
                 }
             }
@@ -320,7 +320,7 @@ impl Running {
     /// why it has to end, or has ended.
     fn look(&mut self, now: Instant) -> Option<Stop> {
         if self.child.ended_by_check().is_some() {
-            return Some(self.why_it_ended(0));
+            return Some(self.why_it_ended());
         }
         // Time in which the browser did not look is not held against it: it may have
         // answered since, or not have been able to, because the computer slept.
@@ -338,13 +338,13 @@ impl Running {
         None
     }
 
-    /// Waits at most `wait_ms` for its exit code, if that has to tell.
-    fn why_it_ended(&self, wait_ms: u32) -> Stop {
+    /// Why it is gone, or going.
+    fn why_it_ended(&self) -> Stop {
         match self.child.ended_by_check() {
             Some(Ending::OverLimit) => Stop::OverMemory,
             // Never the network process (`Program::makes_room`).
             Some(Ending::LowMemory) => Stop::Crashed { code: None },
-            None => match self.child.exit_code(wait_ms) {
+            None => match self.child.exit_code(0) {
                 Some(OUT_OF_MEMORY) => Stop::OverMemory,
                 code => Stop::Crashed { code },
             },

@@ -450,20 +450,19 @@ impl PageProcess {
             match incoming {
                 Incoming::Message(message) => self.handle(message),
                 Incoming::Refused(refused) => self.stop(Stop::BadMessage(format!("{refused:?}"))),
-                Incoming::Ended => self.stop(self.why_it_ended(1000)),
+                Incoming::Ended => self.stop(self.why_it_ended()),
             }
         }
         self.check(Instant::now());
         std::mem::take(&mut self.changes)
     }
 
-    /// Why a page process that is gone, or going, ended. Waits at most
-    /// `wait_ms` for its exit code, if that has to tell.
-    fn why_it_ended(&self, wait_ms: u32) -> Stop {
+    /// Why a page process that is gone, or going, ended.
+    fn why_it_ended(&self) -> Stop {
         match self.child.ended_by_check() {
             Some(Ending::OverLimit) => Stop::OverMemory,
             Some(Ending::LowMemory) => Stop::LowMemory,
-            None => match self.child.exit_code(wait_ms) {
+            None => match self.child.exit_code(0) {
                 Some(OUT_OF_MEMORY) => Stop::OverMemory,
                 code => Stop::Crashed { code },
             },
@@ -478,7 +477,7 @@ impl PageProcess {
             return;
         }
         if self.child.ended_by_check().is_some() {
-            self.stop(self.why_it_ended(0));
+            self.stop(self.why_it_ended());
             return;
         }
         if now >= self.next_tick {
@@ -587,7 +586,7 @@ impl PageProcess {
                 self.send(&ToPage::Size(size));
             }
             // Mostly because the page process is gone.
-            Err(_) => self.stop(self.why_it_ended(0)),
+            Err(_) => self.stop(self.why_it_ended()),
         }
     }
 

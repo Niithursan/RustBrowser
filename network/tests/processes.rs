@@ -139,6 +139,25 @@ fn a_tab_that_is_forgotten_hears_nothing_more() {
     assert!(!browser.has_answer(slow));
 }
 
+/// The browser does not stand still while it waits to learn why the process ended.
+#[test]
+fn a_process_that_hangs_up_and_stays_holds_nobody_up() {
+    let mut browser = Browser::new(launcher_that(Misbehaviour::HangsUp));
+    browser.ask("a.example", "/");
+    let deadline = Instant::now() + WAIT;
+    loop {
+        assert!(Instant::now() < deadline);
+        let since = Instant::now();
+        let events = browser.network.pump();
+        assert!(since.elapsed() < Duration::from_millis(500), "{events:?}");
+        if let Some(Event::Ended(why)) = events.last() {
+            assert_eq!(*why, Stop::Crashed { code: None });
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
 /// Some of what it says is impossible only by the rules (`request_rules::Loader`).
 #[test]
 fn it_is_ended_for_what_the_rules_find_impossible() {

@@ -36,11 +36,11 @@ says for one tab what to ask for and what to pass on, and whoever drives it does
   the one with which Windows asks, for every kind of address
   (`page-bridge/src/windows/retrieval.rs`), and does not run if it cannot. It asks only over
   `http`, on port 80, at public addresses, judged like any other when a name is looked up,
-  follows no redirect, and takes at most 16 MiB within the 5 or 10 seconds Windows allows
+  follows no redirect, and takes at most 4 MiB within the 5 or 10 seconds Windows allows
   (`fetching/src/certificates.rs`). What it may not or cannot get counts as not there: an
   unknown issuer stays unknown, and a certificate about which nobody answers counts as good.
   So a certificate whose list of withdrawn ones is only at a redirect, another port or
-  `https`, or over 16 MiB, counts as good too, where Windows by itself might have got it;
+  `https`, or over 4 MiB, counts as good too, where Windows by itself might have got it;
   how often that happens was not measured. A test shows that Windows by itself asks a
   listener on this computer over `http` and `ldap`, and that after this nothing arrives there
   over these or `https`, `ldaps`, `file`, `ftp` and `gopher`. The function is a documented part of
@@ -84,8 +84,10 @@ says for one tab what to ask for and what to pass on, and whoever drives it does
   before any answer.
 - **Limits.** An answer has to start within 30 seconds, counted from before the name is
   looked up, and then never be silent for 30 seconds; the whole may take as long as it likes.
-  After those first 30 seconds nothing more is contacted or sent for that request, though its
-  thread lives on until a name lookup or certificate check under way ends. The headers of an
+  After those first 30 seconds the server is contacted no more for that request, though its
+  thread lives on until a name lookup or certificate check under way ends. Such a check may
+  still ask at further addresses the certificate names, for about 15 seconds in all
+  (measured), because Windows does not say for whom it checks. The headers of an
   answer may have 64 KiB, an address 8,192 bytes. As they were sent, a page may have 16 MiB, of
   which the beginning is shown, a style sheet 4 MiB and a picture 16 MiB, or it is missing. All
   of a page together may have 64 MiB, its pictures 56 MiB of them, counted with what arrived of
@@ -99,7 +101,7 @@ says for one tab what to ask for and what to pass on, and whoever drives it does
   when the server ignores it and stays silent (`fetching/src/tcp.rs`; tested during
   the handshake, before an answer and in its contents). Three things end only by themselves: a
   name lookup, connecting to one address and a certificate check. Nothing more is contacted
-  or sent after them, and as a file keeps its place among the 8 until it is answered, has
+  or sent after them, only during such a check (above), and as a file keeps its place among the 8 until it is answered, has
   failed or the page is left, a server cannot pile them up by answering.
 - **The test server.** Tests use a server of ours on the same computer, with certificates
   made for each run and trusted by nobody else. The way to it is the feature `test-server`
@@ -143,7 +145,9 @@ and ended by the same code as a page process, described below. What differs:
   website is not a hang: every request has a thread of its own. All requests under way fail,
   none is made again by itself, and the next one starts a new process in a new container. When
   Windows runs low on memory it is not among those that are ended to make room. A waiting
-  request takes at most about 1 MiB (measured), and a tab makes 8 at once.
+  request takes at most about 1 MiB (measured), and a tab makes 8 at once. Someone who can
+  change unencrypted traffic could still end it with about 15 large lists of withdrawn
+  certificates at once; loads then fail and nothing else happens.
 - **Withdrawn certificates.** A test that visits servers kept for this purpose, each with a
   certificate its issuer withdrew, shows that the real process refuses them. It runs every
   night in a standard AppContainer and before a release in the full lockdown (owner

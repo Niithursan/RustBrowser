@@ -39,6 +39,8 @@ pub enum Misbehaviour {
     Oversized,
     /// Sends one piece more than the browser has room for.
     TooMuch,
+    /// Closes its pipe and goes on running.
+    HangsUp,
     /// Ends at once, as a crash would.
     Crash,
     /// Stops answering.
@@ -53,7 +55,7 @@ pub enum Misbehaviour {
 }
 
 impl Misbehaviour {
-    pub const ALL: [Misbehaviour; 13] = [
+    pub const ALL: [Misbehaviour; 14] = [
         Misbehaviour::Early,
         Misbehaviour::NeverStarts,
         Misbehaviour::BadMessage,
@@ -62,6 +64,7 @@ impl Misbehaviour {
         Misbehaviour::Late,
         Misbehaviour::Oversized,
         Misbehaviour::TooMuch,
+        Misbehaviour::HangsUp,
         Misbehaviour::Crash,
         Misbehaviour::Hang,
         Misbehaviour::GrowMemory,
@@ -80,6 +83,7 @@ impl Misbehaviour {
             Misbehaviour::Late => "late",
             Misbehaviour::Oversized => "oversized",
             Misbehaviour::TooMuch => "too-much",
+            Misbehaviour::HangsUp => "hangs-up",
             Misbehaviour::Crash => "crash",
             Misbehaviour::Hang => "hang",
             Misbehaviour::GrowMemory => "grow-memory",
@@ -164,6 +168,7 @@ pub fn serve(
                 say(&answered);
                 (0..=WINDOW).for_each(|_| say(&piece(1)));
             }
+            Misbehaviour::HangsUp => return Then::Do(how),
             Misbehaviour::Crash
             | Misbehaviour::Hang
             | Misbehaviour::GrowMemory
