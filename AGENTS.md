@@ -227,7 +227,7 @@ Maintain a changelog documenting meaningful changes.
 
 Keep `PRODUCT.md` (product context) and `DESIGN.md` (chrome design system derived from shipped UI) aligned with the actual implementation.
 
-Store all text files as UTF-8 without re-encoding, and never use em dashes in repository text files (`tests/source_text.rs` enforces both; use `" - "` in window titles).
+Store all text files as UTF-8 without re-encoding, and never use em dashes in documentation, the README, release notes or descriptions (packages, pull requests, issues). `tests/source_text.rs` checks the encoding, Markdown files and package descriptions; code, comments and test data are free to use them (owner decision 2026-12-21).
 
 Document important architectural decisions when needed.
 
