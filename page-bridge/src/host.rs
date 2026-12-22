@@ -290,7 +290,7 @@ impl PageProcess {
     /// The memory the page process uses, shared memory included, for tests.
     #[cfg(feature = "misbehave")]
     pub fn memory_for_tests(&self) -> Option<u64> {
-        self.child.memory()
+        self.child.memory_for_tests()
     }
 
     /// Whether the memory check still holds the page process, for tests.

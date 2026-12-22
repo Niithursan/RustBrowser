@@ -99,8 +99,8 @@ const NO_CHILD_PROCESSES: u32 = 1;
 const WIN32K_DISABLED: u64 = 1 << 28;
 /// The "all application packages" group, which LPAC leaves out.
 const ALL_APPLICATION_PACKAGES: &str = "S-1-15-2-1";
-/// The hard limit of a page process: the most memory it may use, its own and
-/// shared together. Its job refuses it more of its own; the memory check
+/// The hard limit of a page process: the most memory Windows may count for it, its
+/// own and shared together. Its job refuses it more of its own; the memory check
 /// (`windows/memory.rs`) reads both every 10 ms and ends it past the limit.
 pub const MEMORY_LIMIT: u64 = 1 << 30;
 /// The exit code of a page process that could not get memory, because its job
@@ -295,9 +295,10 @@ impl Launcher {
         self.lockdown
     }
 
-    /// Whether the memory check sees all the memory processes use, shared memory
-    /// included. Real sites must not open on an error, because their hard limit
-    /// would miss shared memory; ask again before each one. Test pages open anyway.
+    /// Whether the memory check sees all the memory Windows counts for a process,
+    /// shared memory included. Real sites must not open on an error, whichever it
+    /// is, because their hard limit could miss memory; ask again before each one.
+    /// Test pages open anyway.
     pub fn memory_reading(&self) -> Result<(), MissingReading> {
         self.memory_check.reading()
     }
@@ -1026,8 +1027,8 @@ impl Child {
 
     /// The memory the page process uses, its own and shared, for tests.
     #[cfg(feature = "misbehave")]
-    pub fn memory(&self) -> Option<u64> {
-        self.process.memory()
+    pub fn memory_for_tests(&self) -> Option<u64> {
+        self.process.memory_for_tests()
     }
 
     /// Whether the memory check still holds the page process, for tests.

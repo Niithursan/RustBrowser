@@ -987,35 +987,50 @@ fn when_memory_runs_low_the_biggest_hidden_page_process_goes_first_and_the_shown
     let mut launcher = launcher();
     launcher.misbehave(Misbehaviour::Attack.name());
     let fonts = shared_fonts();
-    let [mut shown, mut small, mut big] = [90, 30, 60].map(|size| {
+    // Own and shared MiB. Only the sum counts: of the hidden ones, `most_own` uses
+    // the most of its own and `most_shared` the most shared memory, `big` in all.
+    let sizes = [(40, 60), (30, 40), (45, 5), (5, 55)];
+    let [shown, big, most_own, most_shared] = sizes.map(|(own, shared)| {
         let mut page = attacker(&launcher, &fonts);
-        // Of both kinds, as only the sum counts.
-        assert_eq!(try_to(&mut page, &format!("own {}", size / 3)), 0);
-        assert_eq!(try_to(&mut page, &format!("share {}", size * 2 / 3)), 0);
+        assert_eq!(try_to(&mut page, &format!("own {own}")), 0);
+        assert_eq!(try_to(&mut page, &format!("share {shared}")), 0);
         page.0
     });
     shown.set_shown(true);
     big.set_shown(true);
     big.set_shown(false);
-    let running = |process: &PageProcess| !process.has_ended(Duration::ZERO);
 
-    // Again nothing pumps them while they are ended.
+    // Still low each time: the others follow, each once the one before had time
+    // to help. Again nothing pumps them while they are ended.
+    let mut left = vec![big, most_shared, most_own, shown];
     let since = Instant::now();
-    launcher.simulate_low_memory(1);
-    assert!(big.has_ended(WAIT));
-    assert!(running(&small) && running(&shown));
-    assert_eq!(big.pump(), [Change::Stopped(Stop::LowMemory)]);
+    for ended in 0..4 {
+        launcher.simulate_low_memory(1);
+        let mut next = left.remove(0);
+        assert!(next.has_ended(WAIT), "{ended} ended, not the next");
+        assert!(left.iter().all(|page| !page.has_ended(Duration::ZERO)));
+        assert!(since.elapsed() >= ended * SETTLE, "{:?}", since.elapsed());
+        assert_eq!(next.pump(), [Change::Stopped(Stop::LowMemory)]);
+    }
+}
 
-    // Still low: the others follow, each once the one before had time to help.
-    launcher.simulate_low_memory(1);
-    assert!(small.has_ended(WAIT));
-    assert!(since.elapsed() >= SETTLE, "{:?}", since.elapsed());
-    assert!(running(&shown));
-    launcher.simulate_low_memory(1);
-    assert!(shown.has_ended(WAIT));
-    assert!(since.elapsed() >= 2 * SETTLE, "{:?}", since.elapsed());
-    assert_eq!(small.pump(), [Change::Stopped(Stop::LowMemory)]);
-    assert_eq!(shown.pump(), [Change::Stopped(Stop::LowMemory)]);
+#[test]
+fn the_memory_of_a_page_process_is_read_at_least_every_20_ms() {
+    let launcher = launcher();
+    let signal = Arc::new(Signal::default());
+    let _page = PageProcess::start(&launcher, &shared_fonts(), signal.wake()).unwrap();
+    // A busy computer may hold the check up for a while, but not every time.
+    let rate = || {
+        let (before, since) = (launcher.memory_check_cost().rounds, Instant::now());
+        std::thread::sleep(Duration::from_millis(500));
+        let rounds = launcher.memory_check_cost().rounds - before;
+        rounds as f64 / since.elapsed().as_secs_f64()
+    };
+    let mut rates = Vec::new();
+    while !rates.last().is_some_and(|rate| *rate >= 50.0) {
+        assert!(rates.len() < 40, "checks a second: {rates:.0?}");
+        rates.push(rate());
+    }
 }
 
 #[test]
@@ -1023,7 +1038,7 @@ fn without_a_reading_of_shared_memory_the_check_says_so_and_test_pages_still_ope
     let launcher = launcher();
     assert_eq!(launcher.memory_reading(), Ok(()));
     launcher.simulate_older_windows();
-    assert_eq!(launcher.memory_reading(), Err(MissingReading));
+    assert_eq!(launcher.memory_reading(), Err(MissingReading::LeftOut));
     let fonts = shared_fonts();
     let signal = Arc::new(Signal::default());
     let mut process = PageProcess::start(&launcher, &fonts, signal.wake()).unwrap();
@@ -1031,7 +1046,7 @@ fn without_a_reading_of_shared_memory_the_check_says_so_and_test_pages_still_ope
     process.resize(320, 200, 1.0).unwrap();
     signal.until(&mut process, |p, _| picture_of(p, (320, 200)));
     assert_eq!(process.status(), &Status::Running);
-    assert_eq!(launcher.memory_reading(), Err(MissingReading));
+    assert_eq!(launcher.memory_reading(), Err(MissingReading::LeftOut));
 }
 
 /// Prints what the memory check costs with several page processes, and how long

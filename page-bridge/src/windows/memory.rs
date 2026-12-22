@@ -5,11 +5,14 @@
 //! Every [`INTERVAL`] it reads each process's own and shared memory and ends one
 //! over its hard limit. The process's job already refuses it more memory of its
 //! own; Windows offers no such wall for shared memory, which is why somebody has
-//! to look (decision record 0011).
+//! to look (decision record 0011). It sees only what Windows counts for the
+//! process: shared memory without a handle or a view, which a waiting thread can
+//! keep alive, and kernel objects are missing (`SECURITY.md`).
 //!
 //! When Windows reports that the computer's memory is running low, the check
 //! ends the process that uses the most, a hidden one before the shown one, and
-//! goes on with the next as long as that does not help.
+//! goes on with the next as long as that does not help. The network process
+//! (#212) will need a way to be left out of that choice.
 //!
 //! The thread keeps each process's handles open until the process has ended, so
 //! a handle or process number that Windows uses again can never make it read or
@@ -36,10 +39,12 @@ use windows_sys::{
         Foundation::{HANDLE, RtlNtStatusToDosError, UNICODE_STRING, WAIT_OBJECT_0},
         System::{
             JobObjects::TerminateJobObject,
-            ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS_EX2},
+            ProcessStatus::{
+                K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS_EX, PROCESS_MEMORY_COUNTERS_EX2,
+            },
             Threading::{
-                GetCurrentProcess, GetCurrentThread, SYNCHRONIZATION_SYNCHRONIZE,
-                SetThreadPriority, THREAD_PRIORITY_TIME_CRITICAL, WaitForSingleObject,
+                GetCurrentProcess, SYNCHRONIZATION_SYNCHRONIZE, SetThreadPriority,
+                THREAD_PRIORITY_TIME_CRITICAL, WaitForSingleObject,
             },
         },
     },
@@ -65,14 +70,25 @@ pub enum Ending {
     LowMemory,
 }
 
-/// Windows does not say how much shared memory a process uses, so its hard limit
-/// cannot see memory of that kind.
+/// Why nobody can say that the hard limit sees all the memory Windows counts for
+/// a process. Real sites must not open for either reason.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct MissingReading;
+pub enum MissingReading {
+    /// This Windows leaves shared memory out, as those from before September
+    /// 2023 do.
+    LeftOut,
+    /// The memory could not be read, so it was not checked. This may pass.
+    Failed,
+}
 
 impl fmt::Display for MissingReading {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("This version of Windows does not report how much shared memory a program uses")
+        f.write_str(match self {
+            Self::LeftOut => {
+                "This version of Windows does not report how much shared memory a program uses"
+            }
+            Self::Failed => "The memory a program uses could not be read",
+        })
     }
 }
 
@@ -127,7 +143,7 @@ impl Process {
 
     /// Its own memory and shared memory together, for tests.
     #[cfg(feature = "misbehave")]
-    pub(super) fn memory(&self) -> Option<u64> {
+    pub(super) fn memory_for_tests(&self) -> Option<u64> {
         read(self.handle.as_raw_handle()).map(Memory::total)
     }
 
@@ -156,13 +172,29 @@ impl Memory {
 type Read = fn(HANDLE) -> Option<Memory>;
 
 fn read(process: HANDLE) -> Option<Memory> {
+    read_into(process, false)
+}
+
+/// Reads as a Windows from before September 2023 does: it fills in the older,
+/// shorter structure and leaves the shared memory out. Test builds only.
+#[cfg(any(test, feature = "misbehave"))]
+fn read_as_older_windows(process: HANDLE) -> Option<Memory> {
+    read_into(process, true)
+}
+
+fn read_into(process: HANDLE, older: bool) -> Option<Memory> {
+    let size = if older {
+        size_of::<PROCESS_MEMORY_COUNTERS_EX>()
+    } else {
+        size_of::<PROCESS_MEMORY_COUNTERS_EX2>()
+    };
     let mut counters = PROCESS_MEMORY_COUNTERS_EX2 {
-        cb: size_of::<PROCESS_MEMORY_COUNTERS_EX2>() as u32,
+        cb: size as u32,
         ..Default::default()
     };
-    // SAFETY: Windows refuses a handle that is not an open process's; `counters`
-    // is the larger structure its `cb` names, which the function accepts in place
-    // of the base one.
+    // SAFETY: Windows refuses a handle that is not an open process's. It accepts
+    // either longer structure in place of the base one and writes no more than
+    // `cb` bytes; `counters` is the longest, and the other is the start of it.
     let ok =
         unsafe { K32GetProcessMemoryInfo(process, (&raw mut counters).cast(), counters.cb) } != 0;
     ok.then_some(Memory {
@@ -171,36 +203,16 @@ fn read(process: HANDLE) -> Option<Memory> {
     })
 }
 
-/// Reads as a Windows from before September 2023 does: it fills in the older,
-/// shorter structure and leaves the shared memory out. Test builds only.
-#[cfg(any(test, feature = "misbehave"))]
-fn read_as_older_windows(process: HANDLE) -> Option<Memory> {
-    use windows_sys::Win32::System::ProcessStatus::PROCESS_MEMORY_COUNTERS_EX;
-    let mut counters = PROCESS_MEMORY_COUNTERS_EX2::default();
-    // SAFETY: as in `read`; the shorter structure is the start of the longer one.
-    let ok = unsafe {
-        K32GetProcessMemoryInfo(
-            process,
-            (&raw mut counters).cast(),
-            size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32,
-        )
-    } != 0;
-    ok.then_some(Memory {
-        own: counters.PrivateUsage as u64,
-        shared: counters.SharedCommitUsage,
-    })
-}
-
 /// Checks that Windows reports shared memory, by this process's own reading
-/// while it holds some: an older Windows fails or leaves out the shared part
-/// without saying so.
+/// while it holds some: an older Windows leaves out the shared part without
+/// saying so.
 fn confirm_reading(read: Read) -> Result<(), MissingReading> {
     const PROBE: usize = 1 << 20;
-    let held = SharedMemory::new(PROBE).map_err(|_| MissingReading)?;
+    let held = SharedMemory::new(PROBE).map_err(|_| MissingReading::Failed)?;
     // SAFETY: gives this process's own pseudo-handle, which is always valid.
-    let memory = read(unsafe { GetCurrentProcess() }).ok_or(MissingReading)?;
+    let memory = read(unsafe { GetCurrentProcess() }).ok_or(MissingReading::Failed)?;
     if memory.shared < held.len() as u64 {
-        return Err(MissingReading);
+        return Err(MissingReading::LeftOut);
     }
     Ok(())
 }
@@ -248,12 +260,22 @@ impl LowMemory {
 }
 
 /// What the thread and the browser both use.
-#[derive(Default)]
 struct Shared {
-    /// A reading was missing.
-    missing: AtomicBool,
+    read: Read,
+    /// In the last round, the memory of a process could not be read.
+    failing: AtomicBool,
     #[cfg(feature = "misbehave")]
     tests: ForTests,
+}
+
+impl Shared {
+    fn reader(&self) -> Read {
+        #[cfg(feature = "misbehave")]
+        if self.tests.older_windows.load(Ordering::Relaxed) {
+            return read_as_older_windows;
+        }
+        self.read
+    }
 }
 
 /// What tests ask of the check, and how often it looked. Test builds only.
@@ -282,54 +304,70 @@ pub struct Cost {
 /// The browser's side of the check. The thread goes on after this is dropped,
 /// until the last process it watches has ended.
 pub(super) struct MemoryCheck {
-    processes: Sender<Arc<Process>>,
+    processes: Sender<Watched>,
     shared: Arc<Shared>,
-    #[cfg(feature = "misbehave")]
+    #[cfg(any(test, feature = "misbehave"))]
     thread: thread::JoinHandle<()>,
 }
 
 impl MemoryCheck {
     pub(super) fn start() -> Result<MemoryCheck, LockdownError> {
-        let shared = Arc::new(Shared::default());
-        let missing = confirm_reading(read).is_err();
-        shared.missing.store(missing, Ordering::Relaxed);
-        let low_memory = LowMemory::open(LOW_MEMORY)?;
+        MemoryCheck::start_with(read, LOW_MEMORY)
+    }
+
+    fn start_with(read: Read, low_memory: &str) -> Result<MemoryCheck, LockdownError> {
+        let shared = Arc::new(Shared {
+            read,
+            failing: AtomicBool::new(false),
+            #[cfg(feature = "misbehave")]
+            tests: ForTests::default(),
+        });
         let (processes, new) = mpsc::channel();
         let watcher = Watcher {
             new,
-            watched: Watched(Vec::new()),
-            low_memory,
+            watched: Vec::new(),
+            low_memory: LowMemory::open(low_memory)?,
             not_before: None,
             shared: Arc::clone(&shared),
         };
-        let handle = thread::Builder::new()
+        let thread = thread::Builder::new()
             .name("memory check".into())
             .spawn(move || watcher.run())
             .map_err(|e| io_error("start the memory check", e))?;
-        #[cfg(not(feature = "misbehave"))]
-        drop(handle);
+        // A page process may start more threads than the computer has
+        // processors; the check must not wait its turn behind them. If it cannot
+        // go first, nothing starts, as when it cannot run at all.
+        // SAFETY: the thread's handle is open for as long as `thread`.
+        let ok =
+            unsafe { SetThreadPriority(thread.as_raw_handle(), THREAD_PRIORITY_TIME_CRITICAL) };
+        super::check(ok != 0, "let the memory check go first")?;
         Ok(MemoryCheck {
             processes,
             shared,
-            #[cfg(feature = "misbehave")]
-            thread: handle,
+            #[cfg(any(test, feature = "misbehave"))]
+            thread,
         })
     }
 
     /// Watches `process` from now on. Call it before the process runs.
     pub(super) fn watch(&self, process: &Arc<Process>) -> Result<(), LockdownError> {
+        let watched = Watched {
+            process: Arc::clone(process),
+            used: 0,
+        };
         self.processes
-            .send(Arc::clone(process))
+            .send(watched)
             .map_err(|_| super::refuse("watch the page process's memory"))
     }
 
-    /// Whether every reading so far had the shared memory in it.
+    /// Whether the check sees all the memory Windows counts. Tries it each time,
+    /// so that a reading that failed once does not count for ever.
     pub(super) fn reading(&self) -> Result<(), MissingReading> {
-        if self.shared.missing.load(Ordering::Relaxed) {
-            Err(MissingReading)
-        } else {
-            Ok(())
+        confirm_reading(self.shared.reader())?;
+        if self.shared.failing.load(Ordering::Relaxed) {
+            return Err(MissingReading::Failed);
         }
+        Ok(())
     }
 
     /// Ends the next `times` processes as if Windows reported low memory.
@@ -346,8 +384,6 @@ impl MemoryCheck {
             .tests
             .older_windows
             .store(true, Ordering::Relaxed);
-        let missing = confirm_reading(read_as_older_windows).is_err();
-        self.shared.missing.store(missing, Ordering::Relaxed);
     }
 
     /// What the check has cost so far.
@@ -364,22 +400,24 @@ impl MemoryCheck {
     }
 }
 
-/// The processes the thread watches. It empties the list only as they end;
-/// should the thread itself ever fail, none may go on unwatched.
-struct Watched(Vec<(Arc<Process>, u64)>);
+/// A process the thread watches. Dropping it ends the process: the thread lets
+/// go of one only once it has ended, so should the thread itself ever fail, none
+/// goes on unwatched, also not one still on its way to the thread.
+struct Watched {
+    process: Arc<Process>,
+    /// The memory it used when last read.
+    used: u64,
+}
 
 impl Drop for Watched {
     fn drop(&mut self) {
-        for (process, _) in &self.0 {
-            process.kill();
-        }
+        self.process.kill();
     }
 }
 
 struct Watcher {
-    new: Receiver<Arc<Process>>,
-    /// Each with the memory it used when last read.
-    watched: Watched,
+    new: Receiver<Watched>,
+    watched: Vec<Watched>,
     low_memory: LowMemory,
     /// No process is ended for low memory before this.
     not_before: Option<Instant>,
@@ -388,20 +426,16 @@ struct Watcher {
 
 impl Watcher {
     fn run(mut self) {
-        // A page process may start more threads than the computer has
-        // processors; the check must not wait its turn behind them.
-        // SAFETY: this thread's own pseudo-handle.
-        unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL) };
         loop {
-            if self.watched.0.is_empty() {
-                let Ok(process) = self.new.recv() else {
+            if self.watched.is_empty() {
+                let Ok(first) = self.new.recv() else {
                     return;
                 };
-                self.watched.0.push((process, 0));
+                self.watched.push(first);
             }
-            while let Ok(process) = self.new.try_recv() {
-                self.watched.0.push((process, 0));
-            }
+            self.watched.extend(self.new.try_iter());
+            #[cfg(feature = "misbehave")]
+            self.count_round();
             self.round();
             // More exact than waiting for a new process with a time limit, which
             // would last until Windows' next clock tick, up to 16 ms.
@@ -410,16 +444,17 @@ impl Watcher {
     }
 
     fn round(&mut self) {
-        let read = self.reader();
-        self.watched.0.retain(|(process, _)| !process.has_ended());
-        for (process, used) in &mut self.watched.0 {
+        let read = self.shared.reader();
+        let mut failing = false;
+        self.watched.retain(|watched| !watched.process.has_ended());
+        for Watched { process, used } in &mut self.watched {
             if process.leaving.load(Ordering::Relaxed) {
                 // Once is enough, but none may go on because one call failed.
                 process.kill();
                 continue;
             }
             let Some(memory) = read(process.handle.as_raw_handle()) else {
-                self.shared.missing.store(true, Ordering::Relaxed);
+                failing |= !process.has_ended();
                 continue;
             };
             *used = memory.total();
@@ -428,6 +463,7 @@ impl Watcher {
                 self.not_before = Some(Instant::now() + SETTLE);
             }
         }
+        self.shared.failing.store(failing, Ordering::Relaxed);
         if self.memory_is_low()
             && self.not_before.is_none_or(|time| Instant::now() >= time)
             && let Some(process) = self.first_to_go()
@@ -442,11 +478,10 @@ impl Watcher {
     /// The process to end when memory runs low.
     fn first_to_go(&self) -> Option<&Process> {
         self.watched
-            .0
             .iter()
-            .filter(|(process, _)| !process.leaving.load(Ordering::Relaxed))
-            .max_by_key(|(process, used)| (!process.shown.load(Ordering::Relaxed), *used))
-            .map(|(process, _)| &**process)
+            .filter(|watched| !watched.process.leaving.load(Ordering::Relaxed))
+            .max_by_key(|watched| (!watched.process.shown.load(Ordering::Relaxed), watched.used))
+            .map(|watched| &*watched.process)
     }
 
     fn memory_is_low(&self) -> bool {
@@ -457,24 +492,13 @@ impl Watcher {
         self.low_memory.reported()
     }
 
-    #[cfg(not(feature = "misbehave"))]
-    fn reader(&self) -> Read {
-        read
-    }
-
     #[cfg(feature = "misbehave")]
-    fn reader(&self) -> Read {
-        let tests = &self.shared.tests;
+    fn count_round(&self) {
         let now = Instant::now();
-        let mut cost = tests.cost.lock().unwrap();
+        let mut cost = self.shared.tests.cost.lock().unwrap();
         cost.rounds += 1;
         if let Some(last) = cost.last.replace(now) {
             cost.longest_gap = cost.longest_gap.max(now - last);
-        }
-        if tests.older_windows.load(Ordering::Relaxed) {
-            read_as_older_windows
-        } else {
-            read
         }
     }
 
@@ -489,16 +513,123 @@ impl Watcher {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::{os::windows::process::CommandExt, process::Command};
+    use windows_sys::Win32::System::{
+        JobObjects::AssignProcessToJobObject,
+        Threading::{CREATE_SUSPENDED, CreateEventW, GetThreadPriority, SetEvent},
+    };
 
-    #[test]
-    fn a_reading_without_the_shared_memory_is_missing() {
-        assert_eq!(confirm_reading(read), Ok(()));
-        assert_eq!(confirm_reading(read_as_older_windows), Err(MissingReading));
-        assert_eq!(confirm_reading(|_| None), Err(MissingReading));
+    const WAIT: Duration = Duration::from_secs(20);
+
+    /// A process that never runs, in a job, with this `limit`.
+    fn paused(limit: u64) -> Arc<Process> {
+        let child = Command::new("cmd.exe")
+            .creation_flags(CREATE_SUSPENDED)
+            .spawn()
+            .unwrap();
+        let (handle, job) = (OwnedHandle::from(child), Job::new(limit).unwrap());
+        // SAFETY: both handles are open.
+        let ok = unsafe { AssignProcessToJobObject(job.0.as_raw_handle(), handle.as_raw_handle()) };
+        assert_ne!(ok, 0);
+        Arc::new(Process::new(handle, job, limit))
+    }
+
+    fn until(what: &str, done: impl Fn() -> bool) {
+        let deadline = Instant::now() + WAIT;
+        while !done() {
+            assert!(Instant::now() < deadline, "never: {what}");
+            thread::sleep(Duration::from_millis(5));
+        }
     }
 
     #[test]
-    fn windows_low_memory_report_can_be_waited_for() {
+    fn a_reading_that_failed_is_told_apart_from_one_without_shared_memory() {
+        assert_eq!(confirm_reading(read), Ok(()));
+        let left_out = Err(MissingReading::LeftOut);
+        assert_eq!(confirm_reading(read_as_older_windows), left_out);
+        assert_eq!(confirm_reading(|_| None), Err(MissingReading::Failed));
+    }
+
+    #[test]
+    fn a_process_that_cannot_be_read_is_reported_for_as_long_as_that_lasts() {
+        static FAILS: AtomicBool = AtomicBool::new(true);
+        // This process can always be read, the one watched only sometimes.
+        fn sometimes(process: HANDLE) -> Option<Memory> {
+            // SAFETY: a pseudo-handle.
+            let own = process == unsafe { GetCurrentProcess() };
+            if own || !FAILS.load(Ordering::Relaxed) {
+                read(process)
+            } else {
+                None
+            }
+        }
+        let check = MemoryCheck::start_with(sometimes, LOW_MEMORY).unwrap();
+        assert_eq!(check.reading(), Ok(()));
+        let process = paused(1 << 30);
+        check.watch(&process).unwrap();
+        until("the failure is reported", || {
+            check.reading() == Err(MissingReading::Failed)
+        });
+        assert!(!process.has_ended());
+        FAILS.store(false, Ordering::Relaxed);
+        until("the report ends", || check.reading() == Ok(()));
+        process.kill();
+    }
+
+    #[test]
+    fn a_check_that_fails_ends_every_process_it_was_given() {
+        static READING: AtomicBool = AtomicBool::new(false);
+        static ALL_SENT: AtomicBool = AtomicBool::new(false);
+        fn fails(_: HANDLE) -> Option<Memory> {
+            READING.store(true, Ordering::Relaxed);
+            until("all are sent", || ALL_SENT.load(Ordering::Relaxed));
+            panic!("on purpose");
+        }
+        let check = MemoryCheck::start_with(fails, LOW_MEMORY).unwrap();
+        let [listed, on_its_way] = [(); 2].map(|()| paused(1 << 30));
+        check.watch(&listed).unwrap();
+        until("it is read", || READING.load(Ordering::Relaxed));
+        check.watch(&on_its_way).unwrap();
+        ALL_SENT.store(true, Ordering::Relaxed);
+        until("the listed one ends", || listed.has_ended());
+        until("the other ends", || on_its_way.has_ended());
+        until("no more are taken", || check.watch(&listed).is_err());
+    }
+
+    #[test]
+    fn the_check_goes_before_the_threads_of_a_page_process() {
+        let check = MemoryCheck::start().unwrap();
+        // SAFETY: the thread's handle is open for as long as `check`.
+        let priority = unsafe { GetThreadPriority(check.thread.as_raw_handle()) };
+        assert_eq!(priority, THREAD_PRIORITY_TIME_CRITICAL);
+    }
+
+    #[test]
+    fn a_process_is_ended_while_the_low_memory_event_is_set() {
+        let name = format!("RustBrowser.LowMemoryTest.{}", std::process::id());
+        let text: Vec<u16> = format!("Global\\{name}\0").encode_utf16().collect();
+        // SAFETY: a NUL-terminated name; stays set until told otherwise.
+        let event = unsafe { CreateEventW(ptr::null(), 1, 0, text.as_ptr()) };
+        assert!(!event.is_null());
+        // SAFETY: just made, owned from here on.
+        let event = unsafe { OwnedHandle::from_raw_handle(event) };
+        let path = format!("\\BaseNamedObjects\\{name}");
+        assert!(!LowMemory::open(&path).unwrap().reported());
+        let check = MemoryCheck::start_with(read, &path).unwrap();
+        let process = paused(1 << 30);
+        check.watch(&process).unwrap();
+        thread::sleep(10 * INTERVAL);
+        assert_eq!(process.ended_by_check(), None);
+
+        // SAFETY: the event is open.
+        assert_ne!(unsafe { SetEvent(event.as_raw_handle()) }, 0);
+        assert!(LowMemory::open(&path).unwrap().reported());
+        until("it has ended", || process.has_ended());
+        assert_eq!(process.ended_by_check(), Some(Ending::LowMemory));
+    }
+
+    #[test]
+    fn windows_own_low_memory_event_can_be_opened() {
         // Whether memory is low now is not ours to say; asking must work.
         LowMemory::open(LOW_MEMORY).unwrap().reported();
         let error = LowMemory::open("\\KernelObjects\\NoSuchCondition")
