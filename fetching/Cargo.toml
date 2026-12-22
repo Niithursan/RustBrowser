@@ -1,0 +1,39 @@
+[package]
+name = "fetching"
+version = "0.1.0"
+edition = "2024"
+description = "Fetches from real servers for the own engine: looks up names, connects only to public addresses, and speaks TLS and HTTP/1.1. The request rules decide everything else"
+license = "MIT"
+publish = false
+
+[dependencies]
+request-rules = { path = "../request-rules" }
+# The records of these are in docs/library-records.md. Exactly this release of
+# `ureq`: the part of it through which we look up names and connect may change in
+# any minor one. Without its default features it neither unpacks contents nor
+# brings TLS settings and trusted certificates of its own.
+ureq = { version = "=3.6.0", default-features = false }
+rustls = { version = "0.23.49", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "std", "tls12"] }
+rustls-platform-verifier = "0.7.1"
+
+[features]
+# Test builds only, and refused in release builds: a connection to our own test
+# server on this computer, whose certificates nobody trusts, and answers made up
+# for fuzzing.
+test-server = []
+
+[dev-dependencies]
+web-address = { path = "../web-address" }
+# Makes the test server's certificates while the tests run.
+rcgen = { version = "0.14.12", default-features = false, features = ["aws_lc_rs", "crypto"] }
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[[test]]
+name = "local_server"
+required-features = ["test-server"]
+
+[[test]]
+name = "crashes"
+required-features = ["test-server"]
