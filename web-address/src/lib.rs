@@ -5,7 +5,8 @@
 //! It only reads text. Which addresses may be opened or contacted is decided
 //! elsewhere.
 
-use url::{Host, ParseError, Url};
+pub use url::Host;
+use url::{ParseError, Url};
 
 /// The longest address, in bytes, both as it is written and once it is read.
 pub const MAX_ADDRESS: usize = 8192;
@@ -85,6 +86,41 @@ impl WebAddress {
     pub fn without_fragment(mut self) -> WebAddress {
         self.0.set_fragment(None);
         self
+    }
+
+    /// The server's name or number, as the standard writes it. None for an address
+    /// that names no server, such as `data:`.
+    pub fn host(&self) -> Option<Host<&str>> {
+        self.0.host()
+    }
+
+    /// The port it names, or the usual one of its scheme.
+    pub fn port(&self) -> Option<u16> {
+        self.0.port_or_known_default()
+    }
+
+    /// Whether it carries a username or a password.
+    pub fn has_login(&self) -> bool {
+        !self.0.username().is_empty() || self.0.password().is_some()
+    }
+
+    /// What a server is asked for: the path and the query, never the fragment.
+    pub fn path_and_query(&self) -> String {
+        match self.0.query() {
+            Some(query) => format!("{}?{query}", self.0.path()),
+            None => self.0.path().to_owned(),
+        }
+    }
+
+    /// The same address with `https` in place of `http`. None for any other scheme,
+    /// and if the longer address is over [`MAX_ADDRESS`].
+    #[must_use]
+    pub fn over_https(mut self) -> Option<WebAddress> {
+        if self.0.scheme() != "http" {
+            return (self.0.scheme() == "https").then_some(self);
+        }
+        self.0.set_scheme("https").ok()?;
+        WebAddress::checked(self.0).ok()
     }
 
     /// The site it belongs to; only `https` addresses have one.
@@ -294,5 +330,58 @@ mod tests {
             read("https://a.example/b?c")
         );
         assert_eq!(file("https://a.example/b"), read("https://a.example/b"));
+    }
+
+    #[test]
+    fn an_http_address_becomes_the_same_one_over_https() {
+        let over = |address: &str| read(address).over_https().map(|a| a.as_str().to_owned());
+        for (http, https) in [
+            ("http://a.example/b?c#d", "https://a.example/b?c#d"),
+            ("http://a.example:80/", "https://a.example/"),
+            ("http://a.example:443/", "https://a.example/"),
+            ("http://a.example:8080/", "https://a.example:8080/"),
+            ("http://name:word@[::1]/", "https://name:word@[::1]/"),
+            ("https://a.example/b", "https://a.example/b"),
+        ] {
+            assert_eq!(over(http).as_deref(), Some(https), "{http}");
+        }
+        for other in [
+            "ftp://a.example/",
+            "data:text/html,x",
+            "rust-browser:test/start",
+        ] {
+            assert_eq!(over(other), None, "{other}");
+        }
+        let longest = format!("http://a.example/{}", "x".repeat(MAX_ADDRESS - 17));
+        assert_eq!(read(&longest).over_https(), None);
+        assert!(read(&longest[..MAX_ADDRESS - 1]).over_https().is_some());
+    }
+
+    #[test]
+    fn the_parts_a_request_is_made_of() {
+        let address = read("https://A.example:0443/b c?d=\"e\"#f");
+        assert_eq!(address.host(), Some(Host::Domain("a.example")));
+        assert_eq!(address.port(), Some(443));
+        assert_eq!(address.path_and_query(), "/b%20c?d=%22e%22");
+        assert_eq!(read("https://a.example").path_and_query(), "/");
+        assert_eq!(read("https://a.example?").path_and_query(), "/?");
+        assert_eq!(read("http://a.example").port(), Some(80));
+        assert_eq!(read("https://a.example:8443").port(), Some(8443));
+        assert_eq!(
+            read("https://0x7f.1/").host(),
+            Some(Host::Ipv4([127, 0, 0, 1].into()))
+        );
+        assert_eq!(read("data:text/html,x").host(), None);
+
+        for address in ["https://a@b.example/", "https://:c@b.example/"] {
+            assert!(read(address).has_login(), "{address}");
+        }
+        for address in [
+            "https://b.example/",
+            "https://@b.example/",
+            "https://b.example/a@b",
+        ] {
+            assert!(!read(address).has_login(), "{address}");
+        }
     }
 }
