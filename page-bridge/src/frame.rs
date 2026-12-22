@@ -202,6 +202,11 @@ impl<'a> Fields<'a> {
         Ok(self.take(1)?[0])
     }
 
+    pub(crate) fn half(&mut self) -> Result<u16, Refused> {
+        let b = self.take(2)?;
+        Ok(u16::from_le_bytes([b[0], b[1]]))
+    }
+
     pub(crate) fn word(&mut self) -> Result<u32, Refused> {
         let b = self.take(4)?;
         Ok(u32::from_le_bytes([b[0], b[1], b[2], b[3]]))

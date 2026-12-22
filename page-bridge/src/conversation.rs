@@ -35,6 +35,9 @@ pub(crate) enum Incoming<M> {
     Ended,
 }
 
+/// Passes on what was received. `false` once nobody listens any more.
+type Queue<M> = Box<dyn Fn(Incoming<M>) -> bool + Send>;
+
 pub(crate) struct Conversation<M> {
     outgoing: Option<Sender<Vec<u8>>>,
     incoming: Receiver<Incoming<M>>,
@@ -44,10 +47,12 @@ pub(crate) struct Conversation<M> {
 
 impl<M: Send + 'static> Conversation<M> {
     /// Starts talking with a process that was just started. `read` reads and checks its
-    /// next message.
+    /// next message. With `most_waiting`, no more is read while that many messages wait
+    /// to be looked at.
     pub(crate) fn start(
         started: Started,
         wake: Wake,
+        most_waiting: Option<usize>,
         read: impl FnMut(&mut File) -> Result<M, ReadError> + Send + 'static,
     ) -> Result<(Arc<Child>, Conversation<M>), LockdownError> {
         let child = Arc::new(started.child);
@@ -59,7 +64,16 @@ impl<M: Send + 'static> Conversation<M> {
             }
         };
         spawn("clock", "start the process's clock", clock_thread)?;
-        let (queue, incoming) = mpsc::channel();
+        let (queue, incoming): (Queue<M>, _) = match most_waiting {
+            Some(most) => {
+                let (queue, incoming) = mpsc::sync_channel(most);
+                (Box::new(move |next| queue.send(next).is_ok()), incoming)
+            }
+            None => {
+                let (queue, incoming) = mpsc::channel();
+                (Box::new(move |next| queue.send(next).is_ok()), incoming)
+            }
+        };
         let (reader_child, from_process) = (Arc::clone(&child), started.from_process);
         spawn("reader", "start reading from the process", move || {
             read_messages(from_process, &reader_child, &queue, &*wake, read);
@@ -112,7 +126,7 @@ fn spawn(
 fn read_messages<M>(
     mut from_process: File,
     child: &Child,
-    queue: &Sender<Incoming<M>>,
+    queue: &Queue<M>,
     wake: &(dyn Fn() + Send + Sync),
     mut read: impl FnMut(&mut File) -> Result<M, ReadError>,
 ) {
@@ -127,7 +141,7 @@ fn read_messages<M>(
             Err(ReadError::Closed | ReadError::Io(_)) => Incoming::Ended,
         };
         let last = !matches!(incoming, Incoming::Message(_));
-        if queue.send(incoming).is_err() {
+        if !queue(incoming) {
             return;
         }
         wake();

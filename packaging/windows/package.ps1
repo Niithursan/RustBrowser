@@ -24,14 +24,17 @@ while($ancestor){
 }
 $exe=(Resolve-Path -LiteralPath $Executable).Path
 if((Split-Path $exe -Leaf) -ine 'rust-browser.exe' -or (Get-Item -LiteralPath $exe).Attributes -band [IO.FileAttributes]::ReparsePoint){throw 'Supply the built, ordinary rust-browser.exe.'}
-# The own engine's page program is built beside the browser (cargo build -p rust-browser-page).
+# The own engine's two programs are built beside the browser (cargo build -p <name>).
 $programs=@($exe)
 if(-not $PredatesOwnEngine){
-    $pageExe=Join-Path (Split-Path $exe -Parent) 'rust-browser-page.exe'
-    if(-not (Test-Path -LiteralPath $pageExe -PathType Leaf) -or (Get-Item -LiteralPath $pageExe).Attributes -band [IO.FileAttributes]::ReparsePoint){throw 'Build rust-browser-page.exe beside rust-browser.exe first.'}
-    # `cargo test` leaves a page program that can misbehave and attack in the same folder; it holds this text.
-    if([Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($pageExe)).Contains('rust-browser-page: built with test-only modes')){throw 'This rust-browser-page.exe was built for tests. Build it again with cargo build --release -p rust-browser-page.'}
-    $programs+=$pageExe
+    # `cargo test` leaves programs that can misbehave and attack in the same folder; they hold these texts.
+    $testOnly=[ordered]@{'rust-browser-page'='rust-browser-page: built with test-only modes';'rust-browser-network'='rust-browser-network: built with test-only modes'}
+    foreach($name in $testOnly.Keys){
+        $program=Join-Path (Split-Path $exe -Parent) "$name.exe"
+        if(-not (Test-Path -LiteralPath $program -PathType Leaf) -or (Get-Item -LiteralPath $program).Attributes -band [IO.FileAttributes]::ReparsePoint){throw "Build $name.exe beside rust-browser.exe first."}
+        if([Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($program)).Contains($testOnly[$name])){throw "This $name.exe was built for tests. Build it again with cargo build --release -p $name."}
+        $programs+=$program
+    }
 }
 foreach($program in $programs){
     $reader=[IO.BinaryReader]::new([IO.File]::OpenRead($program))

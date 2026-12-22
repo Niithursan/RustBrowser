@@ -1,0 +1,49 @@
+[package]
+name = "rust-browser-network"
+version = "0.1.0"
+edition = "2024"
+description = "The network program: fetches from real websites in a locked-down process of its own, as the browser tells it"
+license = "MIT"
+publish = false
+
+[lib]
+name = "network_program"
+path = "src/lib.rs"
+
+[[bin]]
+name = "rust-browser-network"
+path = "src/main.rs"
+
+[dependencies]
+fetching = { path = "../fetching" }
+page-bridge = { path = "../page-bridge" }
+request-rules = { path = "../request-rules" }
+
+[features]
+# The misbehaving mode, for tests only: bad, early, late and oversized messages, a crash,
+# a hang, and orders to attack something. Never enabled by a product build; the
+# dev-dependency below enables it for this package's tests.
+misbehave = ["page-bridge/misbehave", "dep:rustls", "dep:rustls-platform-verifier"]
+# Test builds only, and refused in release builds (see fetching/Cargo.toml).
+test-server = ["fetching/test-server"]
+
+[target.'cfg(windows)'.dependencies]
+# What `fetching` checks certificates with, so that a test can have one checked inside
+# the lockdown without a server.
+rustls = { version = "0.23.49", default-features = false, features = ["aws_lc_rs", "std"], optional = true }
+rustls-platform-verifier = { version = "0.7.1", optional = true }
+
+[dev-dependencies]
+rust-browser-network = { path = ".", features = ["misbehave"] }
+web-address = { path = "../web-address" }
+# The test server of `fetching`, and the certificates it makes while the tests run.
+rustls = { version = "0.23.49", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
+rcgen = { version = "0.14.12", default-features = false, features = ["aws_lc_rs", "crypto"] }
+
+# Every `unsafe` the network program needs is in page-bridge's Windows module.
+[lints.rust]
+unsafe_code = "forbid"
+
+[[test]]
+name = "loop"
+required-features = ["test-server"]

@@ -186,7 +186,7 @@ impl PageProcess {
             })?;
         let mut reader = Reader::new(number);
         let read = move |from: &mut std::fs::File| reader.from_page(from);
-        let (child, conversation) = Conversation::start(started, wake, read)?;
+        let (child, conversation) = Conversation::start(started, wake, None, read)?;
 
         Ok(PageProcess {
             number,

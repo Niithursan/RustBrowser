@@ -65,6 +65,9 @@ pub enum Failure {
     FellSilent,
     /// The browser ended it.
     Ended,
+    /// The process that fetches has ended, and with it all that it was doing. Only the
+    /// browser says this: that process cannot any more.
+    ProcessEnded,
 }
 
 /// What is wrong with a certificate.

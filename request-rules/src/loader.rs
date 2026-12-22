@@ -49,6 +49,11 @@ impl Connections {
         static NEXT: AtomicU64 = AtomicU64::new(1);
         Connections(NEXT.fetch_add(1, Ordering::Relaxed))
     }
+
+    /// Which these are, for telling another process.
+    pub fn number(self) -> u64 {
+        self.0
+    }
 }
 
 /// What no process of ours could say, so that the one that did should end. A page process

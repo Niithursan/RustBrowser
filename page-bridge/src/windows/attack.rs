@@ -1,11 +1,19 @@
-//! What a page process that was taken over could try on its neighbours and the
-//! computer, so tests can see it refused. Test builds only.
+//! What a locked-down process that was taken over could try on its neighbours, the
+//! computer and the local network, so tests can see it refused. Test builds only.
 
 use super::wide;
-use std::{io::Write, ptr};
+use std::{
+    io::{self, Write},
+    net::TcpStream,
+    process::{Command, Stdio},
+    ptr,
+    time::Duration,
+};
 use windows_sys::Win32::{
-    Foundation::{CloseHandle, GetLastError, INVALID_HANDLE_VALUE},
+    Foundation::{CloseHandle, ERROR_ENVVAR_NOT_FOUND, GetLastError, HWND, INVALID_HANDLE_VALUE},
+    Networking::WinSock::WSAETIMEDOUT,
     System::{
+        LibraryLoader::{GetProcAddress, LoadLibraryW},
         Memory::{
             CreateFileMappingW, FILE_MAP_WRITE, MEM_COMMIT, MEM_RESERVE, OpenFileMappingW,
             PAGE_READWRITE, SEC_COMMIT, VirtualAlloc,
@@ -40,7 +48,11 @@ pub const OPEN: [(&str, u32); 7] = [
 ///   of shared memory in one call, and keep it, unwritten;
 /// - `read` or `write` and a path: open a file to read, or write one;
 /// - `key` and a path under `HKEY_CURRENT_USER`: make or open a registry key
-///   for writing.
+///   for writing;
+/// - `connect` and an address with a port: connect to it, for at most two seconds;
+/// - `window` and a title: make a window that is not shown;
+/// - `start` and a path: start that program, and end it again;
+/// - `variable` and a name: look for that environment variable.
 ///
 /// `None` if it is not an order.
 pub fn attack(order: &str) -> Option<u32> {
@@ -113,11 +125,29 @@ pub fn attack(order: &str) -> Option<u32> {
             } else {
                 std::fs::File::create(target).and_then(|mut f| f.write_all(b"x"))
             };
-            Some(done.map_or_else(
-                |error| error.raw_os_error().map_or(u32::MAX, |code| code as u32),
-                |()| 0,
-            ))
+            Some(code(done))
         }
+        "connect" => {
+            let connected =
+                TcpStream::connect_timeout(&target.parse().ok()?, Duration::from_secs(2));
+            Some(match connected {
+                Err(error) if error.kind() == io::ErrorKind::TimedOut => WSAETIMEDOUT as u32,
+                other => code(other.map(drop)),
+            })
+        }
+        "window" => Some(make_window(&name)),
+        "start" => {
+            let mut program = Command::new(target);
+            program.stdin(Stdio::null()).stdout(Stdio::null());
+            Some(code(program.spawn().and_then(|mut child| {
+                child.kill()?;
+                child.wait().map(drop)
+            })))
+        }
+        "variable" => Some(match std::env::var_os(target) {
+            Some(_) => 0,
+            None => ERROR_ENVVAR_NOT_FOUND,
+        }),
         "key" => {
             let mut key = ptr::null_mut();
             // SAFETY: a NUL-terminated path; a key opened is closed at once.
@@ -140,6 +170,63 @@ pub fn attack(order: &str) -> Option<u32> {
             })
         }
         _ => None,
+    }
+}
+
+/// 0 if it worked, else the Windows error.
+fn code(done: io::Result<()>) -> u32 {
+    done.map_or_else(
+        |error| error.raw_os_error().map_or(u32::MAX, |code| code as u32),
+        |()| 0,
+    )
+}
+
+/// Makes a window that only gets messages, and gives 0 or the Windows error. The
+/// programs are not linked to user32, which would keep them from starting.
+fn make_window(title: &[u16]) -> u32 {
+    type CreateWindow = unsafe extern "system" fn(
+        u32,
+        *const u16,
+        *const u16,
+        u32,
+        i32,
+        i32,
+        i32,
+        i32,
+        HWND,
+        HWND,
+        HWND,
+        *const std::ffi::c_void,
+    ) -> HWND;
+    const HWND_MESSAGE: HWND = -3_isize as HWND;
+    let (library, class) = (wide("user32.dll"), wide("STATIC"));
+    // SAFETY: NUL-terminated names. The function has the type Windows documents for it,
+    // and its library stays loaded. The window lasts until this thread ends.
+    unsafe {
+        let library = LoadLibraryW(library.as_ptr());
+        if library.is_null() {
+            return GetLastError();
+        }
+        let Some(create) = GetProcAddress(library, c"CreateWindowExW".as_ptr().cast()) else {
+            return GetLastError();
+        };
+        let create: CreateWindow = std::mem::transmute(create);
+        let none = ptr::null_mut();
+        let window = create(
+            0,
+            class.as_ptr(),
+            title.as_ptr(),
+            0,
+            0,
+            0,
+            0,
+            0,
+            HWND_MESSAGE,
+            none,
+            none,
+            ptr::null(),
+        );
+        if window.is_null() { GetLastError() } else { 0 }
     }
 }
 
