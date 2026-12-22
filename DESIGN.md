@@ -18,7 +18,21 @@ colors:
   black-surface: "#000000"
   black-hairline: "#333333"
   black-field-hairline: "#6B6B6B"
+  slate-strip: "#141C23"
+  slate-surface: "#1F2A33"
+  slate-panel: "#1A232B"
+  slate-card: "#2A3742"
+  slate-field: "#162028"
+  slate-hairline: "#3D4D5A"
+  slate-field-hairline: "#677581"
   harbour-blue: "#7CC4E4"
+  plum-strip: "#1B1420"
+  plum-surface: "#2A2130"
+  plum-panel: "#231B29"
+  plum-card: "#382C40"
+  plum-field: "#1E1724"
+  plum-hairline: "#4C3D56"
+  plum-field-hairline: "#706D80"
   lilac: "#E3B5FF"
   cobalt: "#2446B8"
   paper-strip: "#D9DEE3"
@@ -32,6 +46,9 @@ colors:
   paper-field-hairline: "#808A95"
   paper-disabled: "#9BA4AE"
   warning-crimson: "#A3192A"
+  caption-close: "#C42B1C"
+  caption-close-pressed: "#A82014"
+  on-caption-close: "#FFFFFF"
 typography:
   clock:
     fontFamily: "'Segoe UI Variable Display', 'Segoe UI', sans-serif"
@@ -103,6 +120,7 @@ rounded:
   pill-40: "20px"
   pill-52: "26px"
   tile-hover: "12px"
+  suggestions: "12px"
   tile: "14px"
 spacing:
   hair: "2px"
@@ -119,6 +137,15 @@ components:
     rounded: "{rounded.sm}"
     padding: "0 12px"
     height: "32px"
+  button-main:
+    backgroundColor: "{colors.instrument-white}"
+    textColor: "{colors.graphite-surface}"
+    rounded: "{rounded.sm}"
+    padding: "0 12px"
+    height: "32px"
+  button-main-hover:
+    backgroundColor: "{colors.dial-grey}"
+    textColor: "{colors.graphite-surface}"
   button-quiet:
     backgroundColor: "transparent"
     textColor: "{colors.instrument-white}"
@@ -154,6 +181,23 @@ components:
     textColor: "{colors.dial-grey}"
     rounded: "{rounded.pill-28}"
     size: "28px"
+  location-icon-button:
+    backgroundColor: "transparent"
+    textColor: "{colors.dial-grey}"
+    rounded: "{rounded.pill-30}"
+    size: "30px"
+  suggestions:
+    backgroundColor: "{colors.graphite-panel}"
+    textColor: "{colors.instrument-white}"
+    rounded: "{rounded.suggestions}"
+    padding: "6px"
+  suggestion-row:
+    backgroundColor: "transparent"
+    textColor: "{colors.instrument-white}"
+    typography: "{typography.body}"
+    rounded: "{rounded.md}"
+    padding: "0 10px"
+    height: "36px"
   tab:
     backgroundColor: "transparent"
     textColor: "{colors.dial-grey}"
@@ -166,6 +210,14 @@ components:
     textColor: "{colors.instrument-white}"
     rounded: "10px 10px 0 0"
     height: "36px"
+  caption-button:
+    backgroundColor: "transparent"
+    textColor: "{colors.dial-grey}"
+    width: "46px"
+    height: "36px"
+  caption-button-close-hover:
+    backgroundColor: "{colors.caption-close}"
+    textColor: "{colors.on-caption-close}"
   dropdown:
     backgroundColor: "{colors.graphite-panel}"
     textColor: "{colors.instrument-white}"
@@ -288,10 +340,17 @@ names are read by the `ui::tests` contrast checks, so they must stay stable.
 - **Black Hairline** (`#333333`) and **Black Field Hairline** (`#6B6B6B`, 3.9:1 on black): neutral grey, since Dark's graphite tint shows on true black.
 - The Dusk and Panels new-tab backgrounds blend two of these layers, so in Black they look like Plain; Glow and the wallpapers still show.
 
+### Neutral (Slate and Plum)
+- **Slate** and **Plum Strip / Surface / Panel / Card / Field**: Dark's five layers in the same order of lightness, tinted blue in Slate and violet in Plum.
+- **Slate** and **Plum Hairline / Field Hairline**: the same two edge roles, tinted to match. Text, disabled and warning colours are Dark's.
+
 ### Neutral (Light)
 - **Paper Strip / Paper Surface / Paper Panel / Paper Card / Paper Field**: the same five layers, from greyest to white.
 - **Ink** and **Ink Secondary**: primary and secondary text.
 - **Paper Hairline**, **Paper Disabled**, **Warning Crimson**: as their dark counterparts.
+
+### Window controls
+- **Caption Close** and **Caption Close Pressed**, with **On Caption Close** for the cross: Windows' own red on the window's Close button, on hover and press only, the same in every theme. It is a Windows convention, not a warning, and nothing else uses it. In high contrast it yields to Highlight.
 
 ### Named Rules
 **The One Signal Rule.** Each theme has exactly one signal colour, and it only ever means *active, focused, in progress, private or waiting for your decision*. It never fills a large area at full strength: its biggest solid uses are the 2px loading bar, the selected tab's 2px top rule and the small private label. The one area use is the new-tab **Glow** background, which mixes 10% of the signal into the surface and only when the user chooses Glow.
@@ -343,7 +402,8 @@ and Menu (⋮) at the right, an optional **bookmarks bar** (28px items with `16x
 icons, borderless `4px`-rounded letter monogram chips in Graphite Card at 600, or 16px
 folder icons in the text colour; All bookmarks sits at the right end behind a hairline
 with its own library glyph, because it opens the library column rather than a folder),
-a notice row, and the 2px **loading bar** (carrying a 1px bottom hairline while
+a notice row, and the 2px **loading bar** (a signal segment that slides across in 1.2s
+while a page loads, a still full-width bar under reduced motion, and a 1px bottom hairline while
 idle so the toolbar cleanly separates from full panels and light webpages). The page view
 starts below `--chrome-height` (120px).
 
@@ -373,12 +433,13 @@ as joined to it, and fields sit a step darker as recesses. Edges are 1px hairlin
 ### Named Rules
 **The Float-Only Rule.** Only a surface that floats over the page gets a shadow. Cards, buttons, tabs and panels never do.
 
-**The Live-Page Rule.** While a dropdown is open, the page behind it stays live and undimmed: video keeps playing and a press on the page closes the dropdown. Over a webpage the toolbar is clipped to the chrome and the dropdown's rounded shape, so the dropdown's own shadow is not drawn there; its Hairline border marks its edge. Over a full panel (the new-tab page, Settings) the panel is dimmed by the menu backdrop scrim.
+**The Live-Page Rule.** While a dropdown is open, the page behind it stays live and undimmed: video keeps playing and a press on the page closes the dropdown. Over a webpage the toolbar is clipped to the chrome and the dropdown's rounded shape, so the dropdown's own shadow is not drawn there; its Hairline border marks its edge. Over a full panel (the new-tab page, Settings) the panel is dimmed by the menu backdrop scrim, except under the address suggestions, which never dim anything.
 
 ## Shapes
 
 Gently rounded, with the radius following function. Rectangular controls (buttons,
-inputs, menu items) use 6px; dropdowns, recent-page cards and tab tops use 10px; the
+inputs, menu items) use 6px; dropdowns, recent-page cards and tab tops use 10px, the
+address suggestions 12px and the address field's context menu 8px; the
 56px new-tab site tile uses 14px and its hover area 12px; small badges use 4px. Things
 the eye scans along (the address line, the security badge, the shield, the round
 navigation buttons, the 52px new-tab search pill and its 40px submit button, and a
@@ -417,7 +478,8 @@ the same round button turns a quiet Dial Grey arc (still in reduced motion), nam
 with the text-colour wash, an icon and a 12px/600 word, coral on *Not encrypted* or
 failure, Dial Grey and regular weight on browser pages), the **address** (an origin-emphasised view whose subdomains collapse
 before the registrable domain tail on narrow bars, hiding on focus to show the editable
-field), the **star** (30px round, Dial Grey at rest, filled in the theme signal when the
+field), the **key button** (30px round, Dial Grey; shown only while a website is in view
+and there is a login to save or something saved to fill), the **star** (30px round, Dial Grey at rest, filled in the theme signal when the
 current page is bookmarked) and the **shield** (32px pill, shown while the built-in ad
 blocker runs in the window, normal or private, or once an extension that can or may
 block requests is added; Dial Grey at rest, the text colour while a blocker can
@@ -429,6 +491,25 @@ a click opens it (the extension's page, drawn by the extension) right-aligned 4p
 the shield, clipped to an 8px radius and sized to its content; the shield then reads
 as pressed. A right-click opens the shield's own details dropdown.
 
+**Address suggestions.** As the user types, the field completes a site in place, with
+the added part selected, and a list opens 4px under the location line at exactly its
+width: Graphite Panel, 1px Hairline, 12px radius, 6px padding, the Float shadow. The
+first row says what Enter does now (open that address, or "Search with" the chosen
+engine); up to six pages from history and bookmarks follow. A row is 36px tall with an
+8px radius: a 16px Dial Grey icon for its kind (globe, magnifier, clock or star), the
+title in the text colour, then a hyphen and the address in Dial Grey, which shortens long before
+the title does. Matched words are set at 600, never coloured. Hover adds the wash; the
+row picked with the arrow keys takes the pressed wash and a 3px signal bar along its
+left edge (a Highlight outline in high contrast). The keyboard stays in the field, and
+nothing behind the list is dimmed.
+
+**Password panel.** The key button opens a 340px dropdown with the site in its heading.
+When a sign-in can be saved it opens by itself with Save focused: "Save password for
+example.com?", the username, one line on where passwords are kept, then Never for this
+site, Not now and Save as equal default buttons. Otherwise it lists one full-width button per saved login, named
+"Fill" and the username (on Linux also "Fill contact details"), then Import passwords….
+A form is filled only by one of those Fill buttons.
+
 **Fullscreen notice.** When a page enters fullscreen the chrome is hidden and, for 4
 seconds, a single Graphite Panel bubble (1px Hairline, 8px radius, 44px tall, at most
 440px wide and 16px from the top, centred) reads "**host** is now full screen" in
@@ -439,6 +520,7 @@ Grey. It has no motion and no close button; it simply goes away.
 - **Width:** every tab is 240px until the strip is full; then all shrink together to 64px before the strip scrolls, so a title change never moves another tab. After a close with the close button, every tab keeps its width while the pointer stays in the strip, so the next close button slides under the pointer; widths are released when the pointer leaves or a tab opens.
 - **Inactive:** transparent cards, 36px tall; title in Dial Grey, fading out over its last 20px when it is too long (no ellipsis); a 1px hairline separates neighbouring inactive tabs; the drawn close button sits at 55% opacity until hovered, and on a tab narrower than 96px it appears only on hover.
 - **Active:** takes Graphite Surface to join the toolbar, the signal rule along its top edge and a regular-weight 13px title in Instrument White. It keeps at least 120px however full the strip is, so the selected tab always shows its title, and it is scrolled back into view when the scroll arrows appear.
+- **Opening:** a new tab grows into place in 180ms (`cubic-bezier(.2,0,0,1)`), in width in the strip and in height in the column. Tabs restored at start appear at once, as every tab does under reduced motion.
 - **States:** a tab with no site icon shows the drawn globe; pinned tabs in the strip are a 44px card holding only the site icon, with no close button (middle-click, the tab menu's Close tab or Ctrl+W close them; their name stays on the tab for Narrator); sleeping tabs set their title in italic, and below 96px they drop the moon so the italic carries the state alone; a drop target shows a 3px signal rule on the insertion side.
 - **Bookmark menus:** right-click (or Shift+F10 and the Menu key) on a bookmarks-bar button or a row in a folder's dropdown opens the **bookmark menu**, the tab menu's 220px rows and hairlines opened at the pointer (from a folder's dropdown it replaces that dropdown). A bookmark gets Open in new tab, new window and new private window; Edit bookmark… and Delete bookmark; Copy link; Add bookmark… and Add folder…; Manage bookmarks. A folder gets Open all in tabs (with its count once read), Rename folder… and Delete folder…, the same Add rows and Manage bookmarks. The rows ending in an ellipsis open a 340px **bookmark editor** where the menu was, in the star's form style; Delete folder… is a confirmation in the same panel with Cancel focused and Delete folder in the error colour.
 - **Gestures:** middle-click closes any tab. Right-click (or Shift+F10 and the Menu key on a focused tab) opens the **tab menu**, a 220px dropdown under the tab that acts on that tab, not the selected one: Duplicate, Pin tab or Unpin tab, Move left and Move right (disabled at the end of the tab's pinned or unpinned group), then Close tab and Close other tabs (which keeps pinned tabs), then Reopen closed tab, with hairlines between the groups. The tab column has middle-click but no tab menu.
@@ -500,8 +582,8 @@ Under `forced-colors`, every colour yields to system colours: icons stroke in Bu
 ### Don't:
 - **Don't** add a second accent colour or use the signal for decoration, solid large fills or illustration (the Glow background's 10% tint is the only area use).
 - **Don't** put shadows on cards, buttons, tabs or panels; only floating dropdowns, menus and the confirmation dialog get the Float shadow.
-- **Don't** use the error colour for anything that is not a problem or a destructive action.
+- **Don't** use the Close button's red anywhere else, or the error colour for anything that is not a problem or a destructive action.
 - **Don't** load fonts, images or anything else from a website or a CDN into the chrome; icons are inline SVG and favicons arrive as checked data URLs.
 - **Don't** dim, freeze or replace the page behind a dropdown; it stays live (see the Live-Page Rule).
-- **Don't** imitate Fluent or Edge controls outright, and don't break Windows behaviour (title bar, Snap, Narrator, scaling) for the sake of the look.
+- **Don't** imitate Fluent or Edge controls outright, and don't break Windows behaviour (window dragging, caption buttons, Snap, Narrator, scaling) for the sake of the look.
 - **Don't** set anything else in the toolbar larger than the address origin, or at 600 weight and 15px or more.
