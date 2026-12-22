@@ -4,7 +4,8 @@
 //! The test pages are `engine/pages/` and the fonts `engine/fonts/`, built into
 //! the browser so they cannot be changed beside it. The page program
 //! (`rust-browser-page.exe`) ships beside the browser; the launcher copies it
-//! into a folder only the page processes' AppContainer may run it from.
+//! into a folder of its own and lets each page process run it only while it
+//! starts.
 use crate::{
     own_tab::{OwnTab, Starter},
     page_area::Listener,
@@ -185,6 +186,12 @@ impl OwnEngine {
     #[cfg(test)]
     pub fn staged_program(&self) -> PathBuf {
         self.starter.launcher.staged_program()
+    }
+
+    /// Makes a hole in the lockdown of the page processes started from now on.
+    #[cfg(test)]
+    pub fn make_hole(&self, hole: Option<page_bridge::windows::Hole>) {
+        self.starter.launcher.make_hole(hole);
     }
 
     /// Opens test page `name` in a new page process, drawn into a page area in

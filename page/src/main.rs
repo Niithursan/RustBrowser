@@ -50,6 +50,13 @@ fn run() -> i32 {
             }
             Some(own_engine::Fonts::new(files))
         }
+        #[cfg(feature = "misbehave")]
+        fn attack(&mut self, order: &str) -> String {
+            match page_bridge::windows::attack::attack(order) {
+                Some(error) => format!("{order}: {error}"),
+                None => format!("{order}: not an order"),
+            }
+        }
     }
 
     let args: Vec<String> = std::env::args().collect();

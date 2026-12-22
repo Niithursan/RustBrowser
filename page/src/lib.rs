@@ -21,6 +21,11 @@ pub trait Memory {
     fn picture(&mut self, handle: u64, length: usize) -> Option<Self::Picture>;
     /// Reads the twelve fonts, one after the other, from read-only memory.
     fn fonts(&mut self, handle: u64, lengths: [u32; FONT_FILES.len()]) -> Option<Fonts>;
+    /// Tries what [`Misbehaviour::Attack`] was told to, and says how it went.
+    #[cfg(feature = "misbehave")]
+    fn attack(&mut self, order: &str) -> String {
+        format!("cannot {order}")
+    }
 }
 
 /// Picture memory the page process may write while it holds it.
@@ -84,11 +89,15 @@ pub enum Misbehaviour {
     /// Sends its first picture, then makes shared memory of its own past the
     /// limit, which its job does not count.
     GrowSharedMemory,
+    /// Sends its first picture, then goes on answering but takes each typed
+    /// text as an order to attack something ([`Memory::attack`]). How that went
+    /// comes back as a title.
+    Attack,
 }
 
 #[cfg(feature = "misbehave")]
 impl Misbehaviour {
-    pub const ALL: [Misbehaviour; 9] = [
+    pub const ALL: [Misbehaviour; 10] = [
         Misbehaviour::Crash,
         Misbehaviour::BadMessage,
         Misbehaviour::PictureNotFit,
@@ -98,6 +107,7 @@ impl Misbehaviour {
         Misbehaviour::Hang,
         Misbehaviour::GrowMemory,
         Misbehaviour::GrowSharedMemory,
+        Misbehaviour::Attack,
     ];
 
     /// Its name on the page program's command line.
@@ -112,6 +122,7 @@ impl Misbehaviour {
             Misbehaviour::Hang => "hang",
             Misbehaviour::GrowMemory => "grow-memory",
             Misbehaviour::GrowSharedMemory => "grow-shared-memory",
+            Misbehaviour::Attack => "attack",
         }
     }
 
@@ -140,6 +151,9 @@ struct Loop<'a, W: Write, M: Memory> {
     /// How to misbehave instead of sending the first picture (test builds).
     #[cfg(feature = "misbehave")]
     misbehave: Option<Misbehaviour>,
+    /// Typed text is an order to attack (test builds).
+    #[cfg(feature = "misbehave")]
+    attacks: bool,
 }
 
 /// Runs the page process until the browser closes it. `refused` is the error
@@ -189,6 +203,8 @@ fn run<M: Memory>(
         dirty: false,
         #[cfg(feature = "misbehave")]
         misbehave,
+        #[cfg(feature = "misbehave")]
+        attacks: false,
     };
     if !state.send(&ToBrowser::Started { refused }) {
         return Exit::Broken;
@@ -299,6 +315,13 @@ impl<W: Write, M: Memory> Loop<'_, W, M> {
                 key: engine_key(key),
                 modifiers: engine_modifiers(modifiers),
             })?,
+            #[cfg(feature = "misbehave")]
+            ToPage::Text(order) if self.attacks => {
+                let went = self.memory.attack(&order);
+                if !self.send(&ToBrowser::Title(went)) {
+                    return Err(Exit::Broken);
+                }
+            }
             ToPage::Text(text) => self.input(Input::Text(text))?,
             ToPage::Focus { gained } => self.input(Input::Focus(gained))?,
             ToPage::PointerMoved { x, y } => {
@@ -399,6 +422,10 @@ impl<W: Write, M: Memory> Loop<'_, W, M> {
             Misbehaviour::BrokenStructure => self
                 .writer
                 .to_browser(&ToBrowser::Notice(Notice::BrokenStructure)),
+            Misbehaviour::Attack => {
+                self.attacks = true;
+                self.writer.to_browser(&picture)
+            }
             // The memory stays lent, so nothing is drawn after it either.
             Misbehaviour::NoPicture => return Ok(()),
             Misbehaviour::Hang | Misbehaviour::GrowMemory | Misbehaviour::GrowSharedMemory => {
@@ -991,6 +1018,10 @@ mod tests {
         for how in Misbehaviour::ALL {
             assert_eq!(Misbehaviour::from_name(how.name()), Some(how));
             let mut memory = memory_with(&[(7, 40 * 30 * 4)]);
+            let mut messages = messages.to_vec();
+            if how == Misbehaviour::Attack {
+                messages.push(ToPage::Text("find x".into()));
+            }
             let (exit, sent, refused) = run_as(&mut memory, &messages, Some(how));
             match how {
                 Misbehaviour::Crash => {
@@ -1037,6 +1068,21 @@ mod tests {
                 Misbehaviour::NoPicture => {
                     assert_eq!(exit, Exit::Closed);
                     assert_eq!(sent, [started(), opened(1), title()]);
+                    assert_eq!(refused, None);
+                }
+                Misbehaviour::Attack => {
+                    assert_eq!(exit, Exit::Closed);
+                    assert_eq!(
+                        sent[3..],
+                        [
+                            ToBrowser::Picture {
+                                size: 1,
+                                complete: true,
+                                background: [255; 3],
+                            },
+                            ToBrowser::Title("cannot find x".into())
+                        ]
+                    );
                     assert_eq!(refused, None);
                 }
                 // The page program does these itself once the loop hands them back.

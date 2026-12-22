@@ -10,10 +10,11 @@ use own_engine::{Fonts, Input, Page, Picture, Resources, Viewport};
 use page_bridge::{
     host::{Change, HANG, PageProcess, SharedFonts, Status, Stop, TICK},
     message::{Content, FONT_FILES, Key, Modifiers, Notice, PageFile},
-    windows::{Launcher, Lockdown},
+    windows::{Hole, Launcher, Lockdown, attack},
 };
 use page_program::Misbehaviour;
 use std::{
+    io::{BufRead, BufReader},
     path::{Path, PathBuf},
     sync::{Arc, Condvar, Mutex},
     time::{Duration, Instant},
@@ -696,4 +697,285 @@ fn a_picture_that_takes_too_long_is_a_hang_even_if_the_page_process_answers() {
     assert_eq!(process.status(), &Status::Running);
     process.close_hung();
     assert_eq!(process.status(), &Status::Stopped(Stop::Hung));
+}
+
+/// The registry key that holds the person's containers, under
+/// `HKEY_CURRENT_USER`.
+const CONTAINERS: &str =
+    "Software\\Classes\\Local Settings\\Software\\Microsoft\\Windows\\CurrentVersion\\AppContainer";
+
+#[test]
+fn every_page_process_gets_a_new_container_that_is_gone_before_it_runs() {
+    // Several browsers at once, each starting one page process after another.
+    let browsers: Vec<_> = (0..6)
+        .map(|_| {
+            std::thread::spawn(|| {
+                let launcher = launcher();
+                let fonts = shared_fonts();
+                let mut containers = Vec::new();
+                for _ in 0..5 {
+                    let signal = Arc::new(Signal::default());
+                    let mut process = PageProcess::start(&launcher, &fonts, signal.wake()).unwrap();
+                    let container = process.container_for_tests().clone();
+                    assert!(!container.folder.exists(), "{container:?}");
+                    signal.until(&mut process, |p, _| p.status() == &Status::Running);
+                    assert!(!container.folder.exists(), "{container:?}");
+                    containers.push(container);
+                }
+                containers
+            })
+        })
+        .collect();
+    let containers: Vec<_> = browsers
+        .into_iter()
+        .flat_map(|browser| browser.join().unwrap())
+        .collect();
+    assert_eq!(containers.len(), 30);
+    for (i, one) in containers.iter().enumerate() {
+        assert!(one.name.starts_with("RustBrowser.Page."), "{one:?}");
+        for other in &containers[..i] {
+            assert_ne!(one.name, other.name);
+            assert_ne!(one.sid, other.sid);
+            assert_ne!(one.folder, other.folder);
+        }
+    }
+}
+
+#[test]
+fn a_container_that_is_not_new_confirmed_and_deleted_keeps_the_page_closed() {
+    let launcher = launcher();
+    let fonts = shared_fonts();
+    let start = || {
+        let signal = Arc::new(Signal::default());
+        PageProcess::start(&launcher, &fonts, signal.wake())
+    };
+    let long = Duration::from_millis(1500);
+    for (hole, step) in [
+        (Hole::NameUsed, "claim the page process's AppContainer"),
+        (Hole::OtherContainer, "in another AppContainer"),
+        (
+            Hole::FolderHeld(long),
+            "delete the page process's AppContainer",
+        ),
+        (Hole::NotDeleted, "its AppContainer's folder is still there"),
+        (
+            Hole::RegistryLeft,
+            "its AppContainer's registry entries are still there",
+        ),
+    ] {
+        launcher.make_hole(Some(hole));
+        let error = start().err().unwrap_or_else(|| panic!("{hole:?}: started"));
+        assert_eq!(error.step, step, "{hole:?}");
+        let container = launcher.last_container_for_tests().unwrap();
+        if let Hole::FolderHeld(_) = hole {
+            // It cannot go while it is held, which keeps no other page closed.
+            launcher.make_hole(None);
+            drop(start().unwrap());
+            assert!(container.folder.exists());
+            std::thread::sleep(long);
+            drop(Launcher::new(
+                lockdown(),
+                Path::new(env!("CARGO_BIN_EXE_rust-browser-page")),
+            ));
+        }
+        assert!(!container.folder.exists(), "{hole:?}: {container:?}");
+        // The next start is a fresh try.
+        launcher.make_hole(None);
+        assert_ne!(start().unwrap().container_for_tests().name, container.name);
+    }
+}
+
+#[test]
+fn a_program_that_looks_into_the_containers_folder_for_a_moment_does_no_harm() {
+    let launcher = launcher();
+    launcher.make_hole(Some(Hole::FolderHeld(Duration::from_millis(60))));
+    let fonts = shared_fonts();
+    let signal = Arc::new(Signal::default());
+    let mut process = PageProcess::start(&launcher, &fonts, signal.wake()).unwrap();
+    assert!(!process.container_for_tests().folder.exists());
+    signal.until(&mut process, |p, _| p.status() == &Status::Running);
+}
+
+/// Not a test of its own: the browser that
+/// `a_crashed_browsers_container_is_cleared_at_the_next_start` ends.
+#[test]
+#[ignore = "run by another test, which ends it"]
+fn browser_that_stops_before_it_deletes_the_container() {
+    let launcher = launcher();
+    launcher.make_hole(Some(Hole::BrowserStops));
+    let _ = launcher.start(1);
+}
+
+#[test]
+fn a_crashed_browsers_container_is_cleared_at_the_next_start() {
+    let mut browser = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "browser_that_stops_before_it_deletes_the_container",
+            "--exact",
+            "--ignored",
+            "--nocapture",
+        ])
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let folder = BufReader::new(browser.stdout.take().unwrap())
+        .lines()
+        .map_while(Result::ok)
+        .find_map(|line| {
+            line.split_once("stopped with ")
+                .map(|(_, f)| PathBuf::from(f))
+        });
+    let Some(folder) = folder else {
+        let _ = browser.kill();
+        panic!("the other browser made no container");
+    };
+    // As long as that browser lives, its container is its own.
+    drop(launcher());
+    let kept = folder.is_dir();
+    browser.kill().unwrap();
+    browser.wait().unwrap();
+    assert!(kept, "a living browser's container was deleted");
+    assert!(folder.is_dir(), "nothing was left to clear");
+    drop(launcher());
+    assert!(!folder.exists(), "{}", folder.display());
+}
+
+/// A page process that attacks what it is told to, once it shows a page.
+fn attacker(launcher: &Launcher, fonts: &SharedFonts) -> (PageProcess, Arc<Signal>) {
+    let signal = Arc::new(Signal::default());
+    let mut process = PageProcess::start(launcher, fonts, signal.wake()).unwrap();
+    process.load(content("start"), 0.0);
+    process.resize(320, 200, 1.0).unwrap();
+    signal.until(&mut process, |p, _| picture_of(p, (320, 200)));
+    (process, signal)
+}
+
+/// Lets the page process try `order` and gives the Windows error, or 0 if it
+/// worked.
+fn try_to((process, signal): &mut (PageProcess, Arc<Signal>), order: &str) -> u32 {
+    process.text(order.into());
+    let answer = |change: &Change| match change {
+        Change::Title(title) => title.strip_prefix(order)?.strip_prefix(": ")?.parse().ok(),
+        _ => None,
+    };
+    let changes = signal.until(process, |_, changes| {
+        changes.iter().any(|c| answer(c).is_some())
+    });
+    changes.iter().find_map(answer).unwrap()
+}
+
+/// Each attack is also tried by this process, which is not locked down, to
+/// show that it would work.
+#[test]
+fn a_page_process_reaches_no_other_and_writes_nowhere() {
+    let mut launcher = launcher();
+    launcher.misbehave(Misbehaviour::Attack.name());
+    let fonts = shared_fonts();
+    let mut one = attacker(&launcher, &fonts);
+    let mut other = attacker(&launcher, &fonts);
+    let free = |order: &str| attack::attack(order).unwrap();
+    /// Access denied, or nothing there: no such file, no such folder.
+    const REFUSED: [u32; 3] = [5, 2, 3];
+    let mut worked = Vec::new();
+    let mut refused = |who: &mut (PageProcess, Arc<Signal>), order: String| {
+        let error = try_to(who, &order);
+        println!("{order}: {error}");
+        if !REFUSED.contains(&error) {
+            worked.push(format!("{order}: {error}"));
+        }
+    };
+
+    for (how, _) in attack::OPEN {
+        let order = format!("{how} {}", other.0.id_for_tests());
+        assert_eq!(free(&order), 0, "{order}");
+        refused(&mut one, order);
+        refused(&mut one, format!("{how} {}", std::process::id()));
+    }
+
+    let name = format!("rust-browser-test-{}", std::process::id());
+    assert_eq!(try_to(&mut other, &format!("make Local\\{name}")), 0);
+    assert_eq!(try_to(&mut other, &format!("find Local\\{name}")), 0);
+    let whole = format!(
+        "find AppContainerNamedObjects\\{}\\{name}",
+        other.0.container_for_tests().sid
+    );
+    assert_eq!(free(&whole), 0, "{whole}");
+    refused(&mut one, format!("find Local\\{name}"));
+    refused(&mut one, whole);
+
+    let local = PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap());
+    let low = local.with_file_name("LocalLow");
+    let program = launcher.staged_program();
+    let beside = program.parent().unwrap();
+    for folder in [&std::env::temp_dir(), &low, &local.join("Packages"), beside] {
+        let file = folder.join(&name);
+        let order = format!("write {}", file.display());
+        assert_eq!(free(&order), 0, "{order}");
+        std::fs::remove_file(&file).unwrap();
+        refused(&mut one, order);
+        assert!(!file.exists());
+    }
+    let order = format!("read {}", program.display());
+    assert_eq!(free(&order), 0, "{order}");
+    refused(&mut one, order);
+    let containers = [&one, &other].map(|(p, _)| p.container_for_tests().clone());
+    for container in &containers {
+        for file in ["x", "AC\\x", "AC\\Temp\\x"] {
+            let file = container.folder.join(file);
+            refused(&mut one, format!("write {}", file.display()));
+        }
+    }
+
+    let order = format!("key Software\\{name}");
+    assert_eq!(free(&order), 0, "{order}");
+    attack::delete_key(&format!("Software\\{name}"));
+    refused(&mut one, order);
+    let order = "key Software\\Microsoft\\Windows\\CurrentVersion\\Run".to_owned();
+    assert_eq!(free(&order), 0, "{order}");
+    refused(&mut one, order);
+    for container in &containers {
+        for key in [
+            format!("Mappings\\{}", container.sid),
+            format!("Storage\\{}", container.name),
+            format!("Storage\\{}\\x", container.name),
+        ] {
+            refused(&mut one, format!("key {CONTAINERS}\\{key}"));
+        }
+        assert!(!container.folder.exists());
+    }
+
+    assert!(worked.is_empty(), "not refused: {worked:#?}");
+    assert_eq!(one.0.status(), &Status::Running);
+    assert_eq!(other.0.status(), &Status::Running);
+}
+
+/// Prints how long a page process takes to start and to show the Start page.
+/// Run it alone, in a release build, to compare two versions:
+/// `cargo test --release -p rust-browser-page --test page_process -- --ignored --nocapture how_long`
+#[test]
+#[ignore = "a measurement, not a check"]
+fn how_long_a_page_process_takes_to_open_a_test_page() {
+    let launcher = launcher();
+    let fonts = shared_fonts();
+    let page = content("start");
+    let (mut starts, mut pictures) = (Vec::new(), Vec::new());
+    for _ in 0..50 {
+        let signal = Arc::new(Signal::default());
+        let since = Instant::now();
+        let mut process = PageProcess::start(&launcher, &fonts, signal.wake()).unwrap();
+        starts.push(since.elapsed());
+        process.load(page.clone(), 0.0);
+        process.resize(1200, 820, 1.0).unwrap();
+        signal.until(&mut process, |p, _| picture_of(p, (1200, 820)));
+        pictures.push(since.elapsed());
+    }
+    for (what, mut times) in [("started", starts), ("first picture", pictures)] {
+        times.sort();
+        println!(
+            "{what}: median {:.1?}, longest {:.1?} of {}",
+            times[times.len() / 2],
+            times[times.len() - 1],
+            times.len()
+        );
+    }
 }
