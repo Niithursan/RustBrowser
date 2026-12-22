@@ -322,6 +322,9 @@ impl Probe {
                     burst.extend(s.tabs.items.last().map(|t| t.id));
                 }
                 for id in burst.iter().rev() {
+                    // Each view's delay runs from its own close, so the clock has to
+                    // start before the last close and not after it.
+                    self.step = Instant::now();
                     s.command(Command::CloseTab(*id))
                         .map_err(|error| format!("Burst close failed: {error}"))?;
                 }
@@ -335,7 +338,6 @@ impl Probe {
                         burst.len()
                     ));
                 }
-                self.step = Instant::now();
                 self.phase = 8;
             }
             8 if s.retired.is_empty() => {
