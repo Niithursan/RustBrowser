@@ -97,7 +97,11 @@ fn run(test: &Value, state: &str) -> Outcome {
     }
 
     let text = preprocess(&input);
-    let mut tokenizer = Tokenizer::new(&text);
+    let mut tokenizer = Tokenizer::new();
+    // A character at a time, which has to give what the whole text does.
+    let mut rest = text
+        .char_indices()
+        .map(|(at, c)| &text[at..at + c.len_utf8()]);
     tokenizer.set_state(match state {
         "Data state" => Start::Data,
         "PLAINTEXT state" => Start::Plaintext,
@@ -111,7 +115,13 @@ fn run(test: &Value, state: &str) -> Outcome {
 
     let mut output: Vec<Value> = Vec::new();
     loop {
-        let token = tokenizer.next_token();
+        let Some(token) = tokenizer.next_token() else {
+            match rest.next() {
+                Some(piece) => tokenizer.add(piece),
+                None => tokenizer.end(),
+            }
+            continue;
+        };
         let value = match token {
             Token::EndOfFile => break,
             Token::Characters(text) => {
@@ -238,10 +248,12 @@ fn every_prefix_of_every_test_input_tokenizes() {
             for end in ends.chain([input.len()]) {
                 let text = preprocess(&input[..end]);
                 for start in starts {
-                    let mut tokenizer = Tokenizer::new(&text);
+                    let mut tokenizer = Tokenizer::new();
+                    tokenizer.add(&text);
+                    tokenizer.end();
                     tokenizer.set_state(start);
                     tokenizer.set_cdata_allowed(true);
-                    while tokenizer.next_token() != Token::EndOfFile {}
+                    while tokenizer.next_token() != Some(Token::EndOfFile) {}
                 }
             }
         }

@@ -25,9 +25,11 @@ mod html;
 mod image;
 mod layout;
 mod lines;
+mod loading;
 mod lookup;
 #[cfg(feature = "layout-tests")]
 mod measure;
+mod pace;
 mod paint;
 mod raster;
 mod shapes;
@@ -41,6 +43,7 @@ pub use dom::NodeId;
 pub use font::Fonts;
 #[cfg(feature = "layout-tests")]
 pub use html::named_reference;
+pub use loading::{Delivery, FileId, FileKind, MOST_FILES, Wanted};
 #[cfg(feature = "layout-tests")]
 pub use measure::Measured;
 pub use style::sheets::PageFile;
@@ -51,6 +54,7 @@ pub use web_address::MAX_ADDRESS;
 use css::selector::PseudoElement;
 use embedded::Embedded;
 use std::collections::VecDeque;
+use std::sync::Arc;
 
 /// The largest picture the engine draws, per side, in screen pixels.
 pub const MAX_PICTURE_SIDE: u32 = 16_384;
@@ -70,6 +74,14 @@ impl Viewport {
             && (1..=MAX_PICTURE_SIDE).contains(&self.height)
             && self.scale.is_finite()
             && (0.25..=8.0).contains(&self.scale)
+    }
+
+    fn area(self) -> layout::Area {
+        layout::Area {
+            width: self.width as f32 / self.scale,
+            height: self.height as f32 / self.scale,
+            scale: self.scale,
+        }
     }
 }
 
@@ -143,6 +155,13 @@ pub enum Event {
     LinkFollowed(String),
     /// Something the person should be told about the page.
     Notice(Notice),
+    /// The page needs this file: [`Page::deliver`] it, or say that it is missing.
+    Wanted(Wanted),
+    /// The page can be shown for the first time.
+    Ready,
+    /// The page is loaded: all its contents and files are in it, but for those that
+    /// are missing.
+    Complete,
 }
 
 /// A problem with a page, shown in the notice bar.
@@ -208,8 +227,7 @@ impl Picture {
     }
 }
 
-/// What the browser hands a page besides its bytes. The engine opens no files
-/// and fetches nothing.
+/// What a page that is loaded whole is handed besides its bytes.
 #[derive(Clone, Debug, Default)]
 pub struct Resources {
     pub fonts: Fonts,
@@ -234,9 +252,9 @@ pub struct Page {
     document: dom::Document,
     /// What links are resolved against.
     base: address::Base,
-    styles: style::Styles,
+    styles: Arc<style::Styles>,
     /// The boxes and the shaped text, which every layout reads.
-    flow: flow::FlowTree,
+    flow: Arc<flow::FlowTree>,
     /// What the last layout left for the next.
     layout_cache: layout::LayoutCache,
     fonts: Fonts,
@@ -257,15 +275,63 @@ pub struct Page {
     /// Stopped for a broken structure: nothing more is drawn.
     stopped: bool,
     ignored: style::Ignored,
-    /// The addresses of files it needs but was not handed.
+    /// The addresses of files it needs but did not get.
     missing: Vec<String>,
+    /// What is left of loading it.
+    loading: Option<Box<loading::Loading>>,
 }
 
 impl Page {
-    /// Reads a page from its bytes. Links, style sheets and pictures are
-    /// resolved against its address, or its `<base>`, by the URL standard.
+    /// Opens a page that arrives in pieces. Links, style sheets and pictures are
+    /// resolved against its address, which is the one it came from in the end, or its
+    /// `<base>`, by the URL standard. `encoding` is the one its server declared; so far
+    /// every page is read as UTF-8, and another encoding is only named by
+    /// [`Page::ignored`].
+    ///
+    /// [`Page::add`] its contents and [`Page::end`] them, call [`Page::work`] while
+    /// there is something to do, and see what the page reports with
+    /// [`Page::next_event`]: the files it needs, that it is ready to be shown, and that
+    /// it is complete. Until it is ready it draws nothing and takes no input. Set the
+    /// viewport before that, so that it is also laid out.
+    pub fn open(address: &str, encoding: Option<&str>, fonts: Fonts) -> Page {
+        let mut page = Page::empty(fonts);
+        page.note_encoding(encoding);
+        page.loading = Some(Box::new(loading::Loading::new(address)));
+        page
+    }
+
+    fn empty(fonts: Fonts) -> Page {
+        Page {
+            document: dom::Document::default(),
+            base: address::Base::default(),
+            styles: Arc::default(),
+            flow: Arc::default(),
+            layout_cache: layout::LayoutCache::default(),
+            fonts,
+            images: image::Images::default(),
+            shapes: shapes::Shapes::default(),
+            scaled: image::Scaled::default(),
+            viewport: None,
+            drawing: None,
+            scroll_y: 0.0,
+            pressed: None,
+            background: [255; 3],
+            events: VecDeque::new(),
+            stopped: false,
+            ignored: style::Ignored::default(),
+            missing: Vec::new(),
+            loading: None,
+        }
+    }
+
+    /// Loads a page from all its bytes and files at once. Files it needs but was not
+    /// handed count as missing.
     pub fn load(bytes: &[u8], address: &str, resources: Resources) -> Page {
-        Page::from_parsed(html::read(bytes), address, resources)
+        let mut page = Page::open(address, None, resources.fonts.clone());
+        page.add(bytes);
+        page.end();
+        page.finish_with(&resources);
+        page
     }
 
     /// A page whose tree another reader built, such as the layout test
@@ -275,66 +341,12 @@ impl Page {
         Page::from_parsed(tree.finish(), address, resources)
     }
 
+    #[cfg(any(test, feature = "layout-tests"))]
     fn from_parsed(parsed: html::Parsed, address: &str, resources: Resources) -> Page {
-        let mut document = parsed.document;
-        open_details(&mut document);
-        let base = address::Base::of_page(&document, address);
-        let mut events = VecDeque::new();
-        let stopped = document.nodes.verify().is_err();
-        if stopped {
-            events.push_back(Event::Notice(Notice::BrokenStructure));
-        } else if let Some(title) = title(&document) {
-            events.push_back(Event::Title(title));
-        }
-        let mut ignored = style::Ignored::default();
-        let mut images = image::Images::new(resources.images);
-        let mut style_sheets = style::sheets::Files::new(&resources.style_sheets);
-        let page_rules = style::sheets::page_rules(
-            &document,
-            &base,
-            &mut style_sheets,
-            &mut images,
-            &mut ignored,
-        );
-        let fonts = resources.fonts;
-        let styles = style::compute(
-            &document,
-            &page_rules,
-            &base,
-            &fonts,
-            &mut images,
-            &mut ignored,
-        );
-        let mut missing = style_sheets.missing;
-        missing.extend(images.finish());
-        let flow = if stopped {
-            flow::FlowTree::default()
-        } else {
-            flow::build(&document, &base, &styles, &fonts, &images)
-        };
-        if parsed.too_large || flow.too_large {
-            events.push_front(Event::Notice(Notice::TooLarge));
-        }
-        Page {
-            document,
-            base,
-            styles,
-            flow,
-            layout_cache: layout::LayoutCache::default(),
-            fonts,
-            images,
-            shapes: shapes::Shapes::default(),
-            scaled: image::Scaled::default(),
-            ignored,
-            missing,
-            viewport: None,
-            drawing: None,
-            scroll_y: 0.0,
-            pressed: None,
-            background: [255; 3],
-            events,
-            stopped,
-        }
+        let mut page = Page::empty(resources.fonts.clone());
+        page.loading = Some(Box::new(loading::Loading::of(parsed, address)));
+        page.finish_with(&resources);
+        page
     }
 
     /// Sets the page area. Returns false, changing nothing, for a size or scale
@@ -363,7 +375,7 @@ impl Page {
     /// Handles input and returns what it caused: after [`Event::Scrolled`] the
     /// page has to be drawn again.
     pub fn input(&mut self, input: Input) -> Vec<Event> {
-        let (Some(viewport), false) = (self.viewport, self.stopped) else {
+        let (Some(viewport), true) = (self.viewport, self.shows()) else {
             return Vec::new();
         };
         // First, as a new layout can move the scroll position.
@@ -425,24 +437,30 @@ impl Page {
         std::mem::replace(&mut self.scroll_y, y) != y
     }
 
+    /// Whether there is anything to see of it.
+    fn shows(&self) -> bool {
+        !self.stopped && self.loading.is_none()
+    }
+
     /// Lays the page out for the current viewport, unless that is done already.
     fn lay_out(&mut self) {
         let (Some(viewport), None) = (self.viewport, &self.drawing) else {
             return;
-        };
-        let area = layout::Area {
-            width: viewport.width as f32 / viewport.scale,
-            height: viewport.height as f32 / viewport.scale,
-            scale: viewport.scale,
         };
         let tree = layout::layout(
             &self.document,
             &self.styles,
             &self.flow,
             &self.fonts,
-            area,
+            viewport.area(),
             &mut self.layout_cache,
         );
+        self.show(tree, viewport);
+    }
+
+    /// Takes the page's layout for this viewport, the current one.
+    fn show(&mut self, tree: layout::LayoutTree, viewport: Viewport) {
+        let area = viewport.area();
         let list = display::build(&tree, &self.images, viewport.scale);
         let canvas = display::over_white(tree.canvas.color);
         self.background = [canvas.r, canvas.g, canvas.b];
@@ -471,7 +489,7 @@ impl Page {
     }
 
     fn find(&mut self, x: f32, y: f32) -> Option<lookup::Found> {
-        if self.stopped {
+        if !self.shows() {
             return None;
         }
         let viewport = self.viewport?;
@@ -513,7 +531,7 @@ impl Page {
     /// Draws the page area into `picture`, which must have the viewport's size.
     /// Without a viewport, or with a picture of another size, nothing is drawn.
     pub fn draw(&mut self, picture: &mut Picture) -> Option<Drawn> {
-        if self.stopped {
+        if !self.shows() {
             return None;
         }
         let viewport = self.viewport?;
@@ -539,8 +557,8 @@ impl Page {
     }
 
     /// The addresses of the style sheets and pictures the page would use but
-    /// was not handed, each once: those that loading the page again can add to
-    /// its [`Resources`]. A style sheet that is added can name more.
+    /// did not get, each once, when it is complete: those that loading the page again
+    /// can add to its [`Resources`]. A style sheet that is added can name more.
     pub fn missing_files(&self) -> &[String] {
         &self.missing
     }
@@ -549,39 +567,6 @@ impl Page {
     pub fn next_event(&mut self) -> Option<Event> {
         self.events.pop_front()
     }
-}
-
-/// Opens every `<details>`, for the page's own styles too: nothing could open
-/// one later.
-fn open_details(document: &mut dom::Document) {
-    for (id, _) in document.in_order() {
-        if document.element_name(id) == Some("details")
-            && let Some(node) = document.nodes.get_mut(id)
-            && let dom::NodeData::Element(details) = &mut node.data
-            && details.attribute("open").is_none()
-        {
-            details.attributes.push(dom::Attribute {
-                name: "open".to_owned(),
-                value: String::new(),
-                namespace: None,
-            });
-        }
-    }
-}
-
-/// The text of the first `<title>`, with white space collapsed.
-fn title(document: &dom::Document) -> Option<String> {
-    let (id, _) = document
-        .in_order()
-        .into_iter()
-        .find(|&(id, _)| document.element_name(id) == Some("title"))?;
-    let text: String = document
-        .nodes
-        .children(id)
-        .filter_map(|child| document.text(child))
-        .collect();
-    let title = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    (!title.is_empty()).then_some(title)
 }
 
 #[cfg(test)]

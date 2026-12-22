@@ -135,7 +135,16 @@ fn starts_number(first: Option<char>, second: Option<char>, third: Option<char>)
 
 impl<'a> Tokenizer<'a> {
     pub fn new(text: &'a str) -> Self {
-        Self { text, position: 0 }
+        Self::starting_at(text, 0)
+    }
+
+    /// One that goes on at the [`Tokenizer::position`] of another.
+    pub fn starting_at(text: &'a str, position: usize) -> Self {
+        Self { text, position }
+    }
+
+    pub fn position(&self) -> usize {
+        self.position
     }
 
     fn peek(&self, ahead: usize) -> Option<char> {

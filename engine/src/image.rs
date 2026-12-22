@@ -11,8 +11,7 @@
 
 use crate::address::Base;
 use crate::dom::NodeId;
-use crate::style::sheets::PageFile;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::io::Cursor;
 
 /// The longest side of a picture in a file, in its own pixels.
@@ -142,8 +141,12 @@ fn decode_png(file: &[u8], room: usize) -> Option<Bitmap> {
 
 #[derive(Debug)]
 enum Image {
-    /// Not decoded, as nothing that shows needed it yet.
-    Waiting(String),
+    /// At this address. Nothing that shows needed it yet.
+    Named(String),
+    /// Asked for.
+    Wanted,
+    /// Here, and not decoded yet.
+    File(Vec<u8>),
     Shown(Bitmap),
     Broken,
 }
@@ -151,42 +154,38 @@ enum Image {
 /// A page's pictures, by the addresses the page names them with.
 #[derive(Debug)]
 pub struct Images {
-    /// By address, until they are decoded.
-    files: HashMap<String, Vec<u8>>,
     ids: HashMap<String, ImageId>,
     images: Vec<Image>,
-    /// What each `<img>` shows.
+    /// What each `<img>` names.
     elements: HashMap<NodeId, ImageId>,
     /// The bytes that decoded pictures may still take.
     room: usize,
     /// The bytes that further addresses may still take.
     address_room: usize,
-    /// The addresses of pictures that would show but were not handed in.
-    missing: Vec<String>,
+    /// Those asked for since [`Images::take_wanted`] was last called.
+    wanted: Vec<(ImageId, String)>,
+    /// All that were asked for and are not decoded yet, in the order that the page
+    /// shows them.
+    to_decode: VecDeque<ImageId>,
 }
 
 impl Default for Images {
     fn default() -> Self {
-        Images::new(Vec::new())
+        Images::with_room(MAX_DECODED)
     }
 }
 
 impl Images {
-    pub fn new(files: Vec<PageFile>) -> Images {
-        Images::with_room(files, MAX_DECODED)
-    }
-
-    fn with_room(files: Vec<PageFile>, room: usize) -> Images {
+    fn with_room(room: usize) -> Images {
         let broken = decode(BROKEN, MAX_DECODED).map_or(Image::Broken, Image::Shown);
-        let files = files.into_iter().map(|file| (file.address, file.bytes));
         Images {
-            files: files.collect(),
             ids: HashMap::new(),
             images: vec![broken, Image::Broken],
             elements: HashMap::new(),
             room,
             address_room: MAX_ADDRESSES,
-            missing: Vec::new(),
+            wanted: Vec::new(),
+            to_decode: VecDeque::new(),
         }
     }
 
@@ -210,58 +209,70 @@ impl Images {
         };
         self.address_room = room;
         let id = ImageId(number);
-        self.images.push(Image::Waiting(address.clone()));
+        self.images.push(Image::Named(address.clone()));
         self.ids.insert(address, id);
         id
     }
 
-    /// Decodes a picture that will show, unless that is done already.
-    pub fn load(&mut self, id: ImageId) {
-        let Some(image) = self.images.get_mut(id.0 as usize) else {
-            return;
-        };
-        let Image::Waiting(address) = image else {
-            return;
-        };
-        let file = self.files.remove(address);
-        if file.is_none() {
-            self.missing.push(address.clone());
+    /// Asks for a picture that will show, unless that is done already.
+    pub fn want(&mut self, id: ImageId) {
+        if let Some(image) = self.images.get_mut(id.0 as usize)
+            && let Image::Named(address) = image
+        {
+            self.wanted.push((id, std::mem::take(address)));
+            self.to_decode.push_back(id);
+            *image = Image::Wanted;
         }
-        let bitmap = file.and_then(|file| decode(&file, self.room));
-        *image = match bitmap {
-            Some(bitmap) => {
-                self.room -= bitmap.pixels.len();
-                Image::Shown(bitmap)
-            }
-            None => Image::Broken,
+    }
+
+    /// Asks for the picture that an `<img>` names.
+    pub fn want_for(&mut self, node: NodeId, base: &Base, written: &str) {
+        let id = self.written(base, written);
+        self.want(id);
+        self.elements.insert(node, id);
+    }
+
+    /// What was asked for since this was last called, with the addresses.
+    pub fn take_wanted(&mut self) -> Vec<(ImageId, String)> {
+        std::mem::take(&mut self.wanted)
+    }
+
+    /// Takes the file of a picture that was asked for, `None` if it cannot be had.
+    pub fn deliver(&mut self, id: ImageId, file: Option<Vec<u8>>) {
+        if let Some(image) = self.images.get_mut(id.0 as usize)
+            && matches!(image, Image::Wanted)
+        {
+            *image = file.map_or(Image::Broken, Image::File);
+        }
+    }
+
+    /// Decodes the next picture that the page shows. Every one asked for has to be
+    /// here, or known to be missing, as how much room there is for one depends on
+    /// those before it. Returns false when there is none left.
+    pub fn decode_next(&mut self) -> bool {
+        let Some(id) = self.to_decode.pop_front() else {
+            return false;
         };
+        if let Some(image) = self.images.get_mut(id.0 as usize)
+            && let Image::File(file) = image
+        {
+            *image = match decode(file, self.room) {
+                Some(bitmap) => {
+                    self.room -= bitmap.pixels.len();
+                    Image::Shown(bitmap)
+                }
+                None => Image::Broken,
+            };
+        }
+        true
     }
 
-    /// Forgets the files that nothing on the page shows, and gives the
-    /// addresses of those that something would and that were not handed in.
-    pub fn finish(&mut self) -> Vec<String> {
-        self.files = HashMap::new();
-        std::mem::take(&mut self.missing)
-    }
-
-    /// A picture that was loaded; `None` for a broken one.
+    /// A picture that is decoded; `None` for a broken one.
     pub fn get(&self, id: ImageId) -> Option<&Bitmap> {
         match self.images.get(id.0 as usize)? {
             Image::Shown(bitmap) => Some(bitmap),
-            Image::Waiting(_) | Image::Broken => None,
+            Image::Named(_) | Image::Wanted | Image::File(_) | Image::Broken => None,
         }
-    }
-
-    /// Loads the picture an `<img>` names. Returns whether there is
-    /// one to show.
-    pub fn load_element(&mut self, node: NodeId, base: &Base, written: &str) -> bool {
-        let id = self.written(base, written);
-        self.load(id);
-        let shows = self.get(id).is_some();
-        if shows {
-            self.elements.insert(node, id);
-        }
-        shows
     }
 
     /// The picture an `<img>` shows, if that is not broken.
@@ -668,27 +679,34 @@ pub mod tests {
 
     #[test]
     fn pictures_are_decoded_once_and_within_one_limit() {
-        let file = |address: &str, side: u32| PageFile {
-            address: address.into(),
-            bytes: png(
+        let file = |side: u32| {
+            png(
                 (side, side),
                 png::ColorType::Rgba,
                 png::BitDepth::Eight,
                 &vec![9; (side * side * 4) as usize],
-            ),
+            )
         };
-        let mut images = Images::with_room(vec![file("a", 2), file("b", 3), file("c", 2)], 40);
+        let mut images = Images::with_room(40);
         let [a, b, c, gone] = ["a", "b", "c", "gone"].map(|name| images.at(name.into()));
         assert_eq!(images.at("a".into()), a);
         assert!(images.get(a).is_none(), "nothing showed it yet");
         for id in [a, a, b, c, gone] {
-            images.load(id);
+            images.want(id);
         }
+        let wanted = [(a, "a"), (b, "b"), (c, "c"), (gone, "gone")];
+        assert_eq!(images.take_wanted(), wanted.map(|(id, at)| (id, at.into())));
+        // However they arrive, they are decoded as the page shows them.
+        for (id, file) in [(c, Some(file(2))), (gone, None), (b, Some(file(3)))] {
+            images.deliver(id, file);
+        }
+        images.deliver(a, Some(file(2)));
+        images.deliver(a, Some(Vec::new()));
+        while images.decode_next() {}
         // 16 bytes, then 36 that do not fit, then 16 that do.
         let shown = [a, b, c, gone].map(|id| images.get(id).is_some());
         assert_eq!(shown, [true, false, true, false]);
         assert!(images.get(ImageId::BROKEN).is_some());
-        assert_eq!(images.finish(), ["gone"]);
     }
 
     #[test]

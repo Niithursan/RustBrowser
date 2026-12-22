@@ -10,10 +10,154 @@ pub mod tree_builder;
 
 pub use tree_builder::Parsed;
 
-/// Reads a page from its bytes, which are taken as UTF-8 (anything that is
-/// not becomes U+FFFD).
+use crate::dom::Element;
+use crate::pace::{Pace, Progress};
+use std::collections::VecDeque;
+use tokenizer::LineEnds;
+
+/// The most bytes decoded at once, which is as much as is read between two looks at
+/// the clock at the least.
+const DECODED_AT_ONCE: usize = 16 * 1024;
+
+/// Reads a page as its bytes arrive. They are taken as UTF-8; anything that is not
+/// becomes U+FFFD.
+#[derive(Debug)]
+pub struct Reader {
+    /// What arrived and is not decoded yet.
+    pieces: VecDeque<Vec<u8>>,
+    /// How much of the first piece is decoded.
+    decoded: usize,
+    ended: bool,
+    decoder: Decoder,
+    tree: tree_builder::Reader,
+}
+
+impl Reader {
+    pub fn new() -> Reader {
+        Reader::with(tree_builder::Limits::default())
+    }
+
+    fn with(limits: tree_builder::Limits) -> Reader {
+        Reader {
+            pieces: VecDeque::new(),
+            decoded: 0,
+            ended: false,
+            decoder: Decoder::default(),
+            tree: tree_builder::Reader::new(limits),
+        }
+    }
+
+    pub fn add(&mut self, bytes: &[u8]) {
+        if !self.ended {
+            self.pieces.push_back(bytes.to_vec());
+        }
+    }
+
+    pub fn end(&mut self) {
+        self.ended = true;
+    }
+
+    /// Reads what there is, as far as the pace allows. Done is only a page that has
+    /// ended.
+    pub fn read(&mut self, pace: &mut Pace) -> Progress {
+        loop {
+            let tree = self.tree.read(pace);
+            match tree {
+                Progress::More => return Progress::More,
+                // A page past the node limit is done before its end.
+                Progress::Done => self.pieces.clear(),
+                Progress::Waiting => {}
+            }
+            if let Some(piece) = self.pieces.front() {
+                let end = (self.decoded + DECODED_AT_ONCE).min(piece.len());
+                let mut text = String::new();
+                self.decoder.add(&piece[self.decoded..end], &mut text);
+                self.tree.add(&text);
+                self.decoded = end;
+                if end == piece.len() {
+                    self.pieces.pop_front();
+                    self.decoded = 0;
+                }
+            } else if !self.ended {
+                return Progress::Waiting;
+            } else if tree == Progress::Done {
+                return Progress::Done;
+            } else {
+                let mut text = String::new();
+                self.decoder.end(&mut text);
+                self.tree.add(&text);
+                self.tree.end();
+            }
+        }
+    }
+
+    /// See [`tree_builder::Reader::found`].
+    pub fn found(&mut self, each: impl FnMut(&Element)) {
+        self.tree.found(each);
+    }
+
+    /// The page once it is read, or as far as it is.
+    pub fn finish(self) -> Parsed {
+        self.tree.finish()
+    }
+}
+
+/// The standard's UTF-8 decode for bytes that come in pieces: a leading byte order
+/// mark is dropped, invalid bytes become U+FFFD, and line ends become LF.
+#[derive(Debug, Default)]
+struct Decoder {
+    /// Bytes that may be the start of a character, or at the very start of a byte
+    /// order mark, whose rest has not come.
+    rest: Vec<u8>,
+    /// Past where a byte order mark can be.
+    started: bool,
+    line_ends: LineEnds,
+}
+
+impl Decoder {
+    const MARK: &[u8] = b"\xEF\xBB\xBF";
+
+    fn add(&mut self, bytes: &[u8], out: &mut String) {
+        let joined;
+        let mut bytes = bytes;
+        if !self.rest.is_empty() {
+            self.rest.extend_from_slice(bytes);
+            joined = std::mem::take(&mut self.rest);
+            bytes = &joined;
+        }
+        if !self.started {
+            if bytes.len() < Self::MARK.len() && Self::MARK.starts_with(bytes) {
+                self.rest = bytes.to_vec();
+                return;
+            }
+            self.started = true;
+            bytes = bytes.strip_prefix(Self::MARK).unwrap_or(bytes);
+        }
+        while let Err(error) = std::str::from_utf8(bytes) {
+            let (valid, after) = bytes.split_at(error.valid_up_to());
+            self.line_ends.add(&String::from_utf8_lossy(valid), out);
+            let Some(invalid) = error.error_len() else {
+                self.rest = after.to_vec();
+                return;
+            };
+            self.line_ends.add("\u{FFFD}", out);
+            bytes = after.get(invalid..).unwrap_or_default();
+        }
+        self.line_ends.add(&String::from_utf8_lossy(bytes), out);
+    }
+
+    /// What is left at the end stands for one character that cannot be read.
+    fn end(&mut self, out: &mut String) {
+        self.started = true;
+        let rest = std::mem::take(&mut self.rest);
+        self.line_ends.add(&String::from_utf8_lossy(&rest), out);
+    }
+}
+
+/// Reads a page from all its bytes.
+#[cfg(test)]
 pub fn read(bytes: &[u8]) -> Parsed {
-    tree_builder::parse(&decode(bytes))
+    read_with(bytes, tree_builder::Limits::default())
 }
 
 /// What `&name;` stands for among the standard's named character references,
@@ -35,14 +179,11 @@ pub fn named_reference(name: &str) -> Option<String> {
 
 #[cfg(test)]
 pub(crate) fn read_with(bytes: &[u8], limits: tree_builder::Limits) -> Parsed {
-    tree_builder::parse_with(&decode(bytes), limits)
-}
-
-/// The standard's UTF-8 decode: a leading byte order mark is dropped, invalid
-/// bytes become U+FFFD, and line ends become LF.
-fn decode(bytes: &[u8]) -> String {
-    let bytes = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes);
-    tokenizer::preprocess(&String::from_utf8_lossy(bytes))
+    let mut reader = Reader::with(limits);
+    reader.add(bytes);
+    reader.end();
+    assert_eq!(reader.read(&mut Pace::unlimited()), Progress::Done);
+    reader.finish()
 }
 
 #[cfg(test)]

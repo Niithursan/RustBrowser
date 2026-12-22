@@ -154,25 +154,42 @@ pub struct ParseError {
     pub offset: usize,
 }
 
-/// The standard's "preprocessing the input stream": every CR LF pair and every
-/// lone CR becomes LF. (A UTF-8 decoder never produces surrogates, so the
-/// standard's surrogate errors cannot happen.)
-pub fn preprocess(text: &str) -> String {
-    if !text.contains('\r') {
-        return text.to_owned();
-    }
-    let mut out = String::with_capacity(text.len());
-    let mut chars = text.chars().peekable();
-    while let Some(c) = chars.next() {
-        if c == '\r' {
-            if chars.peek() == Some(&'\n') {
-                chars.next();
+/// The standard's "preprocessing the input stream", for text that comes in pieces:
+/// every CR LF pair and every lone CR becomes LF. (A UTF-8 decoder never produces
+/// surrogates, so the standard's surrogate errors cannot happen.)
+#[derive(Debug, Default)]
+pub struct LineEnds {
+    /// The text so far ended with a CR, for which there is a LF already.
+    after_cr: bool,
+}
+
+impl LineEnds {
+    /// Adds the next piece of text to `out`.
+    pub fn add(&mut self, text: &str, out: &mut String) {
+        out.reserve(text.len());
+        for part in text.split_inclusive('\r') {
+            let part = if std::mem::take(&mut self.after_cr) {
+                part.strip_prefix('\n').unwrap_or(part)
+            } else {
+                part
+            };
+            match part.strip_suffix('\r') {
+                Some(line) => {
+                    out.push_str(line);
+                    out.push('\n');
+                    self.after_cr = true;
+                }
+                None => out.push_str(part),
             }
-            out.push('\n');
-        } else {
-            out.push(c);
         }
     }
+}
+
+/// The same for a whole text.
+#[cfg(test)]
+pub fn preprocess(text: &str) -> String {
+    let mut out = String::new();
+    LineEnds::default().add(text, &mut out);
     out
 }
 
@@ -288,8 +305,22 @@ const ATTRIBUTES_CHECKED_BY_SCAN: usize = 16;
 /// is outside Unicode either way.
 const NUMERIC_CEILING: u32 = 0x11_0000;
 
-pub struct Tokenizer<'a> {
-    input: &'a str,
+/// While more text may come, this many bytes are kept back, so that no step runs
+/// into the end of what is there: more than any step looks at, which is a named
+/// character reference and the character after it.
+const KEPT_BACK: usize = 64;
+
+/// Text that was read is dropped once there is this much of it, in bytes.
+const DROPPED_AT: usize = 64 * 1024;
+
+#[derive(Debug)]
+pub struct Tokenizer {
+    /// What was not dropped yet of the text so far.
+    input: String,
+    /// How many bytes were dropped before it.
+    dropped: usize,
+    /// No more text comes.
+    ended: bool,
     /// The byte position of the next character to read.
     pos: usize,
     /// The character read last and where it starts; `None` is the end of file.
@@ -326,11 +357,13 @@ pub struct Tokenizer<'a> {
     errors: Vec<ParseError>,
 }
 
-impl<'a> Tokenizer<'a> {
-    /// A tokenizer over text that has been through [`preprocess`].
-    pub fn new(input: &'a str) -> Self {
+impl Tokenizer {
+    /// A tokenizer without any text yet.
+    pub fn new() -> Self {
         Self {
-            input,
+            input: String::new(),
+            dropped: 0,
+            ended: false,
             pos: 0,
             current: None,
             current_at: 0,
@@ -357,6 +390,26 @@ impl<'a> Tokenizer<'a> {
             #[cfg(test)]
             errors: Vec::new(),
         }
+    }
+
+    /// Adds text that has been through [`LineEnds`].
+    pub fn add(&mut self, text: &str) {
+        // Positions are only needed from the current character on.
+        if self.current_at >= DROPPED_AT {
+            let read = self.current_at;
+            self.input.drain(..read);
+            self.dropped += read;
+            self.current_at = 0;
+            self.pos -= read;
+            self.checked_up_to = self.checked_up_to.saturating_sub(read);
+            self.instruction_target_end = self.instruction_target_end.saturating_sub(read);
+        }
+        self.input.push_str(text);
+    }
+
+    /// Says that there is no more text.
+    pub fn end(&mut self) {
+        self.ended = true;
     }
 
     pub fn set_state(&mut self, start: Start) {
@@ -392,14 +445,19 @@ impl<'a> Tokenizer<'a> {
     }
 
     /// The next token; [`Token::EndOfFile`] once the input is used up, and on
-    /// every call after that.
-    pub fn next_token(&mut self) -> Token {
+    /// every call after that. `None` before the end when more text has to be
+    /// added first. Which tokens there are does not depend on how the text was
+    /// cut when it was added.
+    pub fn next_token(&mut self) -> Option<Token> {
         loop {
             if let Some(token) = self.queue.pop_front() {
-                return token;
+                return Some(token);
             }
             if self.done {
-                return Token::EndOfFile;
+                return Some(Token::EndOfFile);
+            }
+            if !self.ended && self.input.len() - self.current_at < KEPT_BACK {
+                return None;
             }
             self.step();
         }
@@ -477,6 +535,7 @@ impl<'a> Tokenizer<'a> {
     /// Keeps a parse error for the tests; outside them errors are dropped.
     #[cfg(test)]
     fn record(&mut self, kind: ErrorKind, offset: usize) {
+        let offset = self.dropped + offset;
         self.errors.push(ParseError { kind, offset });
     }
 
@@ -1899,10 +1958,12 @@ mod tests {
     use super::*;
 
     fn tokens(text: &str) -> Vec<Token> {
-        let mut tokenizer = Tokenizer::new(text);
+        let mut tokenizer = Tokenizer::new();
+        tokenizer.add(text);
+        tokenizer.end();
         let mut out = Vec::new();
         loop {
-            let token = tokenizer.next_token();
+            let token = tokenizer.next_token().unwrap();
             if token == Token::EndOfFile {
                 return out;
             }
@@ -1953,9 +2014,11 @@ mod tests {
 
     #[test]
     fn the_end_of_file_repeats() {
-        let mut tokenizer = Tokenizer::new("");
-        assert_eq!(tokenizer.next_token(), Token::EndOfFile);
-        assert_eq!(tokenizer.next_token(), Token::EndOfFile);
+        let mut tokenizer = Tokenizer::new();
+        assert_eq!(tokenizer.next_token(), None);
+        tokenizer.end();
+        assert_eq!(tokenizer.next_token(), Some(Token::EndOfFile));
+        assert_eq!(tokenizer.next_token(), Some(Token::EndOfFile));
     }
 }
 

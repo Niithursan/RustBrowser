@@ -7,6 +7,7 @@
 //! here (building, walking or dropping) recurses.
 
 use super::tokenizer::{self, Token, Tokenizer};
+use crate::pace::Pace;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BlockKind {
@@ -58,65 +59,72 @@ pub fn siblings(values: &[Value]) -> impl Iterator<Item = (&Value, &[Value])> {
     })
 }
 
+/// Component values being put together from tokens.
+#[derive(Debug, Default)]
+struct Builder {
+    out: Vec<Value>,
+    /// Open blocks and functions: where each starts in `out`, and the token that
+    /// closes it.
+    open: Vec<(usize, Token)>,
+}
+
+impl Builder {
+    /// Adds the next token. Returns the value that it ends, unless that is inside
+    /// another one.
+    fn push(&mut self, token: Token) -> Option<&Value> {
+        let mut start = self.out.len();
+        if self
+            .open
+            .last()
+            .is_some_and(|(_, closing)| *closing == token)
+        {
+            start = self.close()?;
+        } else {
+            let block = |kind| Value::Block { kind, len: 0 };
+            let (value, closing) = match token {
+                Token::OpenCurly => (block(BlockKind::Curly), Some(Token::CloseCurly)),
+                Token::OpenSquare => (block(BlockKind::Square), Some(Token::CloseSquare)),
+                Token::OpenParen => (block(BlockKind::Paren), Some(Token::CloseParen)),
+                Token::Function(name) => {
+                    (Value::Function { name, len: 0 }, Some(Token::CloseParen))
+                }
+                token => (Value::Token(token), None),
+            };
+            self.open.extend(closing.map(|closing| (start, closing)));
+            self.out.push(value);
+        }
+        self.out.get(start).filter(|_| self.open.is_empty())
+    }
+
+    /// Ends the innermost block or function, and returns where it starts.
+    fn close(&mut self) -> Option<usize> {
+        let (start, _) = self.open.pop()?;
+        let contents = self.out.len() - start - 1;
+        if let Some(Value::Block { len, .. } | Value::Function { len, .. }) =
+            self.out.get_mut(start)
+        {
+            *len = contents;
+        }
+        Some(start)
+    }
+
+    /// The values so far; the text ended.
+    fn finish(&mut self) -> Vec<Value> {
+        while self.close().is_some() {}
+        std::mem::take(&mut self.out)
+    }
+}
+
 /// Reads text, as the standard's "parse a list of component values". The
 /// text is preprocessed here.
 pub fn component_values(text: &str) -> Vec<Value> {
     let text = tokenizer::preprocess(text);
     let mut tokenizer = Tokenizer::new(&text);
-    let mut out: Vec<Value> = Vec::new();
-    // Open blocks and functions: where each starts in `out`, and the token
-    // that closes it.
-    let mut open: Vec<(usize, Token)> = Vec::new();
+    let mut values = Builder::default();
     while let Some(token) = tokenizer.next_token() {
-        if open.last().is_some_and(|(_, closing)| *closing == token) {
-            close(&mut out, &mut open);
-            continue;
-        }
-        let (value, closing) = match token {
-            Token::OpenCurly => (
-                Value::Block {
-                    kind: BlockKind::Curly,
-                    len: 0,
-                },
-                Token::CloseCurly,
-            ),
-            Token::OpenSquare => (
-                Value::Block {
-                    kind: BlockKind::Square,
-                    len: 0,
-                },
-                Token::CloseSquare,
-            ),
-            Token::OpenParen => (
-                Value::Block {
-                    kind: BlockKind::Paren,
-                    len: 0,
-                },
-                Token::CloseParen,
-            ),
-            Token::Function(name) => (Value::Function { name, len: 0 }, Token::CloseParen),
-            token => {
-                out.push(Value::Token(token));
-                continue;
-            }
-        };
-        open.push((out.len(), closing));
-        out.push(value);
+        values.push(token);
     }
-    while !open.is_empty() {
-        close(&mut out, &mut open);
-    }
-    out
-}
-
-fn close(out: &mut [Value], open: &mut Vec<(usize, Token)>) {
-    let Some((start, _)) = open.pop() else {
-        return;
-    };
-    let contents = out.len() - start - 1;
-    if let Some(Value::Block { len, .. } | Value::Function { len, .. }) = out.get_mut(start) {
-        *len = contents;
-    }
+    values.finish()
 }
 
 /// A rule or declaration, or why one could not be read.
@@ -244,29 +252,155 @@ fn qualified_rule(cursor: &mut Cursor) -> Item {
     Item::Invalid
 }
 
-/// "Consume a list of rules". At the top level of a style sheet, `<!--` and
-/// `-->` between rules are skipped.
-fn rules(values: &[Value], top_level: bool) -> Vec<Item> {
-    let mut cursor = Cursor::new(values);
-    let mut out = Vec::new();
-    while let Some(value) = cursor.peek() {
-        match value {
+/// The next of "consume a list of rules". At the top level of a style sheet,
+/// `<!--` and `-->` between rules are skipped.
+fn next_rule(cursor: &mut Cursor, top_level: bool) -> Option<Item> {
+    loop {
+        match cursor.peek()? {
             Value::Token(Token::Whitespace) => cursor.at += 1,
             Value::Token(Token::Cdo | Token::Cdc) if top_level => cursor.at += 1,
             Value::Token(Token::AtKeyword(name)) => {
                 cursor.at += 1;
-                out.push(at_rule(&mut cursor, name));
+                return Some(at_rule(cursor, name));
             }
-            _ => out.push(qualified_rule(&mut cursor)),
+            _ => return Some(qualified_rule(cursor)),
         }
     }
-    out
+}
+
+#[cfg(test)]
+fn rules(values: &[Value], top_level: bool) -> Vec<Item> {
+    let mut cursor = Cursor::new(values);
+    std::iter::from_fn(|| next_rule(&mut cursor, top_level)).collect()
+}
+
+/// "Parse a stylesheet", a rule at a time.
+#[derive(Debug)]
+pub struct Sheet {
+    /// Preprocessed.
+    text: String,
+    /// How far it is read.
+    at: usize,
+    /// The rule being read.
+    rule: Builder,
+}
+
+/// What [`Sheet::next`] came to.
+#[derive(Debug)]
+pub enum Next {
+    Item(Item),
+    /// The pace is over; the rule goes on.
+    More,
+    End,
+}
+
+impl Sheet {
+    pub fn new(text: &str) -> Sheet {
+        Sheet {
+            text: tokenizer::preprocess(text),
+            at: 0,
+            rule: Builder::default(),
+        }
+    }
+
+    /// Reads the next rule, as far as the pace allows.
+    pub fn next(&mut self, pace: &mut Pace) -> Next {
+        let mut tokenizer = Tokenizer::starting_at(&self.text, self.at);
+        loop {
+            if pace.is_over() {
+                self.at = tokenizer.position();
+                return Next::More;
+            }
+            let Some(token) = tokenizer.next_token() else {
+                self.at = tokenizer.position();
+                let last = self.rule.finish();
+                let last = next_rule(&mut Cursor::new(&last), true);
+                return last.map_or(Next::End, Next::Item);
+            };
+            if self.rule.out.is_empty()
+                && matches!(token, Token::Whitespace | Token::Cdo | Token::Cdc)
+            {
+                continue;
+            }
+            // A block in curly brackets ends any rule, a semicolon one with an `@`.
+            let ends = match self.rule.push(token) {
+                Some(Value::Token(Token::Semicolon)) => {
+                    matches!(self.rule.out[..], [Value::Token(Token::AtKeyword(_)), ..])
+                }
+                value => value.is_some_and(is_curly),
+            };
+            if ends {
+                self.at = tokenizer.position();
+                let rule = self.rule.finish();
+                if let Some(item) = next_rule(&mut Cursor::new(&rule), true) {
+                    return Next::Item(item);
+                }
+            }
+        }
+    }
+
+    /// The preludes of the `@import` rules at its start, where they count.
+    pub fn imports(text: &str) -> Vec<Vec<Value>> {
+        let text = tokenizer::preprocess(text);
+        let mut tokenizer = Tokenizer::new(&text);
+        let mut found = Vec::new();
+        while let Some(token) = tokenizer.next_token() {
+            let name = match token {
+                Token::Whitespace | Token::Cdo | Token::Cdc => continue,
+                Token::AtKeyword(name) => name,
+                _ => break,
+            };
+            let imports = name.eq_ignore_ascii_case("import");
+            if !imports && !name.eq_ignore_ascii_case("charset") {
+                break;
+            }
+            let mut prelude = Builder::default();
+            loop {
+                match tokenizer.next_token().map(|token| prelude.push(token)) {
+                    Some(Some(Value::Token(Token::Semicolon))) => {
+                        prelude.out.pop();
+                        break;
+                    }
+                    // Not an import after all, and none counts after it.
+                    Some(Some(value)) if is_curly(value) => return found,
+                    Some(_) => {}
+                    None => break,
+                }
+            }
+            if imports {
+                found.push(prelude.finish());
+            }
+        }
+        found
+    }
 }
 
 /// "Consume a list of rules" from values already read, such as the block of
-/// an `@media` rule.
-pub fn rules_in(values: &[Value]) -> Vec<Item> {
-    rules(values, false)
+/// an `@media` rule, a rule at a time.
+#[derive(Debug)]
+pub struct Rules {
+    values: Vec<Value>,
+    at: usize,
+}
+
+impl Rules {
+    pub fn new(values: Vec<Value>) -> Rules {
+        Rules { values, at: 0 }
+    }
+}
+
+impl Iterator for Rules {
+    type Item = Item;
+
+    fn next(&mut self) -> Option<Item> {
+        let mut cursor = Cursor {
+            values: &self.values,
+            at: self.at,
+        };
+        let item = next_rule(&mut cursor, false);
+        self.at = cursor.at;
+        item
+    }
 }
 
 /// Values written back as text, shortened to about `limit` characters, for
@@ -348,16 +482,25 @@ fn token_text(token: &Token) -> String {
     }
 }
 
-/// "Parse a stylesheet".
+/// "Parse a stylesheet", all at once.
+#[cfg(test)]
 pub fn stylesheet(text: &str) -> Vec<Item> {
-    rules(&component_values(text), true)
+    let mut sheet = Sheet::new(text);
+    let mut items = Vec::new();
+    loop {
+        // The shortest pieces there are, which have to give what one does.
+        match sheet.next(&mut Pace::within(std::time::Duration::ZERO)) {
+            Next::Item(item) => items.push(item),
+            Next::More => {}
+            Next::End => break,
+        }
+    }
+    assert_eq!(items, rules(&component_values(text), true));
+    items
 }
 
 /// "Parse a list of rules".
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "only the CSS parsing tests use it")
-)]
+#[cfg(test)]
 pub fn rule_list(text: &str) -> Vec<Item> {
     rules(&component_values(text), false)
 }
