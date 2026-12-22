@@ -32,17 +32,17 @@ fn passed_on(bytes: &[u8], piece: usize) -> Option<Vec<u8>> {
         status: 200,
         headers,
     };
-    loader.answered(page, Ok(&answer(vec![html])));
-    loader.arrived(page, Ok(None));
+    loader.answered(page, Ok(&answer(vec![html]))).unwrap();
+    loader.arrived(page, Ok(None)).unwrap();
     while loader.next_step().is_some() {}
 
     let file = loader.want(&address, FileKind::Picture).unwrap();
     let request = asked(&mut loader);
-    loader.answered(request, Ok(&answer(Vec::new())));
+    loader.answered(request, Ok(&answer(Vec::new()))).unwrap();
     for piece in bytes.chunks(piece) {
-        loader.arrived(request, Ok(Some(piece)));
+        loader.arrived(request, Ok(Some(piece))).unwrap();
     }
-    loader.arrived(request, Ok(None));
+    loader.arrived(request, Ok(None)).unwrap();
 
     let (mut contents, mut end) = (Vec::new(), None);
     while let Some(step) = loader.next_step() {

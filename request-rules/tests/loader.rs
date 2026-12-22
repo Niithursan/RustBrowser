@@ -126,14 +126,14 @@ impl Tab {
             headers: headers.collect(),
         };
         let id = self.sent_to(address).id;
-        self.loader.answered(id, Ok(&answer));
+        self.loader.answered(id, Ok(&answer)).unwrap();
         self.go();
     }
 
     fn fail(&mut self, address: &str, failure: Failure) {
         let id = self.sent_to(address).id;
         self.over(id);
-        self.loader.answered(id, Err(failure));
+        self.loader.answered(id, Err(failure)).unwrap();
         self.go();
     }
 
@@ -150,14 +150,14 @@ impl Tab {
 
     /// Whether the request goes on after this piece of its contents.
     fn piece(&mut self, id: RequestId, piece: &[u8]) -> bool {
-        self.loader.arrived(id, Ok(Some(piece)));
+        self.loader.arrived(id, Ok(Some(piece))).unwrap();
         self.go();
         self.under_way.iter().any(|sent| sent.id == id)
     }
 
     fn end(&mut self, id: RequestId) {
         self.over(id);
-        self.loader.arrived(id, Ok(None));
+        self.loader.arrived(id, Ok(None)).unwrap();
         self.go();
     }
 
@@ -525,9 +525,9 @@ fn the_requests_of_a_page_that_was_left_end_and_count_no_more() {
     tab.finish("a.example/next", b"");
 
     // What is still said about them counts for nothing.
-    tab.loader.arrived(begun, Ok(Some(PNG)));
-    tab.loader.arrived(begun, Ok(None));
-    tab.loader.answered(asked, Err(Failure::NoAnswer));
+    tab.loader.arrived(begun, Ok(Some(PNG))).unwrap();
+    tab.loader.arrived(begun, Ok(None)).unwrap();
+    tab.loader.answered(asked, Err(Failure::NoAnswer)).unwrap();
     tab.go();
     assert!(tab.all_are(&files, None));
     // The new page may load as much as any other.
@@ -549,13 +549,9 @@ fn what_was_still_to_be_done_for_a_page_that_was_left_is_not_done() {
     assert!(file.is_ok());
     // Before any step was taken.
     tab.loader.open(&read("https://a.example/next"), Load::Open);
-    let mut asked = Vec::new();
-    while let Some(step) = tab.loader.next_step() {
-        if let Step::Ask { request, .. } = step {
-            asked.push(request.target);
-        }
-    }
-    assert_eq!(asked, ["/next"]);
+    // Nor does the request end that nobody ever heard of: it would not be under way.
+    tab.go();
+    assert_eq!(tab.now(), ["a.example/next"]);
 }
 
 #[test]
@@ -587,6 +583,9 @@ fn connections_are_for_the_one_site_that_the_tab_shows() {
     tab.answer("b.example/", 302, &[("location", "https://a.example/3")]);
     let third = used(&tab);
     assert!(third != first && third != second);
+    // Nor are those of another tab ever the same, whoever fetches for both.
+    let other = used(&Tab::on("https://a.example/"));
+    assert!(![first, second, third].contains(&other));
 }
 
 #[test]
@@ -609,4 +608,28 @@ fn no_page_process_as_we_ship_it_asks_for_these() {
     assert_eq!(tab.loader.want(&file, Picture), Err(Impossible));
     tab.piece(page, b"<p>");
     assert!(tab.loader.want(&file, Picture).is_ok());
+}
+
+#[test]
+fn what_nobody_who_fetches_could_say_is_reported() {
+    let ok = Answer {
+        status: 200,
+        headers: vec![("content-type".to_owned(), b"text/html".to_vec())],
+    };
+    let mut tab = Tab::on("https://a.example/");
+    let page = tab.sent_to("a.example/").id;
+    // Contents, or their end, without an answer.
+    for piece in [Ok(Some(PNG)), Ok(None), Err(Failure::BrokeOff)] {
+        assert_eq!(tab.loader.arrived(page, piece), Err(Impossible));
+    }
+    assert_eq!(tab.loader.answered(page, Ok(&ok)), Ok(()));
+    // A second answer.
+    assert_eq!(tab.loader.answered(page, Ok(&ok)), Err(Impossible));
+    let failure = Err(Failure::NoAnswer);
+    assert_eq!(tab.loader.answered(page, failure), Err(Impossible));
+    // It harms nothing, and something about a request that is over may just be late.
+    tab.end(page);
+    assert!(tab.said.contains(&Step::PageEnd(End::Whole)));
+    assert_eq!(tab.loader.answered(page, Ok(&ok)), Ok(()));
+    assert_eq!(tab.loader.arrived(page, Ok(None)), Ok(()));
 }

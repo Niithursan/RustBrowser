@@ -3,7 +3,7 @@
 
 use crate::connect::{Dial, Names, Tls};
 use crate::kept::Kept;
-use crate::{Answered, Cancel, Fetcher, LONGEST_KEPT, Patience};
+use crate::{Answered, Cancel, Fetcher, LONGEST_KEPT, Patience, ask};
 use request_rules::{Failure, HTTPS_PORT, Request};
 use rustls::pki_types::CertificateDer;
 use rustls_platform_verifier::Verifier;
@@ -39,27 +39,15 @@ impl fmt::Debug for TestServer {
     }
 }
 
-impl TestServer {
-    /// The addresses to connect to in place of these.
-    pub(crate) fn instead_of(&self, details: &ConnectionDetails<'_>) -> ResolvedSocketAddrs {
-        let mut addrs = details.resolver.empty();
-        for address in &details.addrs {
-            if let Some(address) = (self.connect_to)(*address) {
-                addrs.push(address);
-            }
-        }
-        addrs
-    }
-}
-
 impl Fetcher {
     pub fn for_test_server(server: TestServer) -> Result<Fetcher, Failure> {
         let issuer = CertificateDer::from(server.issuer.clone());
         let tls =
             Tls::checked_by(|cryptography| Verifier::new_with_extra_roots([issuer], cryptography))?;
         let server = Arc::new(server);
-        let mut dial = Dial::default();
-        dial.test = Some(server.clone());
+        let dial = Dial {
+            test: Some(server.clone()),
+        };
         let kept = tls.kept.clone();
         Ok(Fetcher::with(
             ().chain(dial).chain(tls),
@@ -88,7 +76,12 @@ pub fn made_up_answer(bytes: &[u8], piece: usize) -> Answered {
         new_connection: false,
     };
     let fetcher = Fetcher::with(made_up, Nowhere, Kept::new(LONGEST_KEPT));
-    fetcher.fetch(&request, &Cancel::default())
+    // Here nothing has to be waited for, so this does without a thread of its own.
+    ask(
+        &fetcher.agent,
+        fetcher.written(&request)?,
+        Cancel::default(),
+    )
 }
 
 /// A server that has sent everything already and does not listen.

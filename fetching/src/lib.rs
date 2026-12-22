@@ -16,6 +16,7 @@
 mod cancel;
 mod connect;
 mod kept;
+mod tcp;
 #[cfg(feature = "test-server")]
 mod testing;
 
@@ -30,8 +31,8 @@ use std::fmt;
 use std::io::Read;
 use std::panic::resume_unwind;
 use std::sync::Arc;
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender};
-use std::thread::{self, JoinHandle};
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::thread;
 use std::time::{Duration, Instant};
 use ureq::http::header::TRANSFER_ENCODING;
 use ureq::http::{self, StatusCode, Uri, Version};
@@ -83,8 +84,7 @@ impl Default for Patience {
 /// `request_rules::Connections`. A server can tell that requests over one connection
 /// come from the same person, and so it can when TLS remembers an earlier connection.
 /// Both are kept for later requests, so another tab or site needs a `Fetcher` of its
-/// own. End its requests before it goes: dropping it closes all its connections, but on
-/// Windows a request that waits for a silent server does not notice.
+/// own. Dropping it ends all its requests and closes its connections.
 ///
 /// Only test builds have the way to our own test server.
 #[cfg_attr(
@@ -135,36 +135,28 @@ impl Fetcher {
     pub fn fetch(&self, request: &Request, cancel: &Cancel) -> Answered {
         let (agent, sent) = (self.agent.clone(), self.written(request)?);
         let deadline = Instant::now() + self.patience.answer;
-        // Room for one, so that ending a request can always be said to whoever waits.
-        let (say, arrivals) = mpsc::sync_channel(1);
-        let say = Arc::new(say);
-        cancel.waiting(Arc::downgrade(&say))?;
-        let asking = cancel.clone();
+        let (answered, answer) = mpsc::sync_channel(1);
+        let answered = Arc::new(answered);
+        cancel.waiting(Arc::downgrade(&answered))?;
+        let cancel = cancel.clone();
         // A thread of its own, because nothing can end a name lookup or this computer's
-        // check of a certificate, nor on Windows a read that has begun. It ends by itself
-        // when those do.
-        let thread = thread::Builder::new()
+        // check of a certificate. It ends by itself when those do.
+        let asking = thread::Builder::new()
             .name("fetching".to_owned())
             .spawn(move || {
-                connect::asking(deadline, asking);
-                let answered = ask(&agent, sent);
-                connect::answered();
-                pass_on(answered, &say);
+                connect::asking(deadline, cancel.clone());
+                // Whoever asked may have given up.
+                let _ = answered.send(ask(&agent, sent, cancel));
             })
             .map_err(|_| Failure::NoConnection)?;
-        let mut contents = Contents {
-            arrivals,
-            thread: Some(thread),
-            piece: Vec::new(),
-            cancel: cancel.clone(),
-            over: None,
-        };
-        match contents.arrivals.recv_timeout(self.patience.answer) {
-            Ok(Ok(Part::Answer(answer))) => Ok((answer, contents)),
-            Ok(Err(failure)) => Err(failure),
+        match answer.recv_timeout(self.patience.answer) {
+            Ok(answer) => answer,
             Err(RecvTimeoutError::Timeout) => Err(Failure::NoAnswer),
-            // Nothing else comes first.
-            Ok(Ok(_)) | Err(RecvTimeoutError::Disconnected) => Err(contents.thread_ended()),
+            // It never leaves without an answer but by a panic, which is not hidden.
+            Err(RecvTimeoutError::Disconnected) => match asking.join() {
+                Ok(()) => Err(Failure::NoAnswer),
+                Err(panic) => resume_unwind(panic),
+            },
         }
     }
 
@@ -194,47 +186,8 @@ impl Drop for Fetcher {
     }
 }
 
-/// What a request's thread says of its answer, in this order.
-enum Part {
-    Answer(Answer),
-    /// Of the contents, and never empty.
-    Piece(Vec<u8>),
-    Whole,
-}
-
-/// Says all of an answer, until it is over or nobody listens any more. It is at most two
-/// pieces ahead of whoever listens, one said and one in hand.
-fn pass_on(
-    answered: Result<(Answer, ureq::BodyReader<'static>), Failure>,
-    say: &SyncSender<Result<Part, Failure>>,
-) {
-    let (answer, mut contents) = match answered {
-        Ok(answered) => answered,
-        Err(failure) => {
-            let _ = say.send(Err(failure));
-            return;
-        }
-    };
-    let mut piece = vec![0; PIECE];
-    let mut part = Ok(Part::Answer(answer));
-    loop {
-        let goes_on = matches!(part, Ok(Part::Answer(_) | Part::Piece(_)));
-        if say.send(part).is_err() || !goes_on {
-            return;
-        }
-        part = match contents.read(&mut piece) {
-            Ok(0) => Ok(Part::Whole),
-            Ok(length) => Ok(Part::Piece(piece[..length].to_vec())),
-            Err(error) => Err(failure(error.into(), Failure::FellSilent)),
-        };
-    }
-}
-
 /// Sends the request and waits until the headers of the answer have arrived.
-fn ask(
-    agent: &ureq::Agent,
-    request: http::Request<()>,
-) -> Result<(Answer, ureq::BodyReader<'static>), Failure> {
+fn ask(agent: &ureq::Agent, request: http::Request<()>, cancel: Cancel) -> Answered {
     let answer = agent.run(request);
     let (head, body) = answer
         .map_err(|error| failure(error, Failure::NoAnswer))?
@@ -255,18 +208,21 @@ fn ask(
             .map(|(name, value)| (name.as_str().to_owned(), value.as_bytes().to_vec()))
             .collect(),
     };
-    Ok((answer, body.into_reader()))
+    let contents = Contents {
+        reader: body.into_reader(),
+        piece: vec![0; PIECE],
+        cancel,
+        failed: None,
+    };
+    Ok((answer, contents))
 }
 
 /// The contents of an answer, as they arrive. Dropping them ends the request.
 pub struct Contents {
-    arrivals: Receiver<Result<Part, Failure>>,
-    /// The one that says them, until it was seen to have ended.
-    thread: Option<JoinHandle<()>>,
+    reader: ureq::BodyReader<'static>,
     piece: Vec<u8>,
     cancel: Cancel,
-    /// How they ended.
-    over: Option<Result<(), Failure>>,
+    failed: Option<Failure>,
 }
 
 impl fmt::Debug for Contents {
@@ -279,38 +235,20 @@ impl Contents {
     /// Waits for the next piece, which is never empty. `None` once everything has
     /// arrived. After a failure there is nothing but that failure.
     pub fn next_piece(&mut self) -> Result<Option<&[u8]>, Failure> {
-        if self.over.is_none() {
-            let arrived = match self.arrivals.recv() {
-                Ok(arrived) => arrived,
-                Err(_) => Err(self.thread_ended()),
-            };
-            self.over = match arrived {
-                _ if self.cancel.is_cancelled() => Some(Err(Failure::Ended)),
-                Ok(Part::Piece(piece)) => {
-                    self.piece = piece;
-                    return Ok(Some(&self.piece));
-                }
-                Ok(Part::Whole) => Some(Ok(())),
-                // There is one answer, and it was the first.
-                Ok(Part::Answer(_)) => Some(Err(Failure::BadAnswer)),
-                Err(failure) => Some(Err(failure)),
-            };
+        // `ureq` would now say that everything has arrived.
+        if let Some(failed) = self.failed {
+            return Err(failed);
         }
-        self.over.unwrap_or(Ok(())).map(|()| None)
-    }
-
-    /// The thread never ends without saying how but by a panic, which is not hidden.
-    fn thread_ended(&mut self) -> Failure {
-        if let Some(Err(panic)) = self.thread.take().map(JoinHandle::join) {
-            resume_unwind(panic);
-        }
-        Failure::BadAnswer
-    }
-}
-
-impl Drop for Contents {
-    fn drop(&mut self) {
-        self.cancel.cancel();
+        let length = self.reader.read(&mut self.piece);
+        let length = length.map_err(|error| failure(error.into(), Failure::FellSilent));
+        let length = if self.cancel.is_cancelled() {
+            Err(Failure::Ended)
+        } else {
+            length
+        };
+        self.failed = length.err();
+        let length = length?;
+        Ok(self.piece.get(..length).filter(|piece| !piece.is_empty()))
     }
 }
 

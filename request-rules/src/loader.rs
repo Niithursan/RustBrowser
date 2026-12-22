@@ -4,6 +4,7 @@ use crate::first_bytes::is_picture;
 use crate::question::{Next, Purpose, Question};
 use crate::{Answer, Failure, FileKind, Load, Refusal, Request, Rules, Text};
 use std::collections::{BTreeMap, VecDeque};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 use web_address::{Site, WebAddress};
 
@@ -38,12 +39,22 @@ pub struct RequestId(u64);
 pub struct FileId(u64);
 
 /// Requests with the same one may use each other's connections, and what TLS
-/// remembers of them. Once there is another one, nothing of the one before may be
+/// remembers of them. No two tabs ever have the same. Once there is another one, nothing of the one before may be
 /// used again: the tab has moved to another site.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Connections(u64);
 
-/// A request for a file that no page process as we ship it could make.
+impl Connections {
+    fn new() -> Connections {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        Connections(NEXT.fetch_add(1, Ordering::Relaxed))
+    }
+}
+
+/// What no process of ours could say, so that the one that did should end. A page process
+/// wants a file before its page is there, or with any scheme but `https`; it has to change
+/// `http` to that itself. One that fetches answers a request twice, or has contents of an
+/// answer that it never gave.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Impossible;
 
@@ -255,7 +266,7 @@ impl Loader {
         Loader {
             rules,
             site: None,
-            connections: Connections::default(),
+            connections: Connections::new(),
             requests: 0,
             files: 0,
             page: None,
@@ -277,11 +288,20 @@ impl Loader {
 
     /// Ends all requests of the page. Nothing more is loaded for it.
     pub fn leave(&mut self) {
-        self.steps.retain(|step| matches!(step, Step::End(_)));
-        let Some(page) = self.page.take() else {
-            return;
-        };
-        self.steps.extend(page.running.into_keys().map(Step::End));
+        // Nobody has heard of these yet, so they do not have to end either.
+        let mut unsent = Vec::new();
+        for step in &self.steps {
+            if let Step::Ask { id, .. } = step {
+                unsent.push(*id);
+            }
+        }
+        let was_sent = |id: &RequestId| !unsent.contains(id);
+        self.steps
+            .retain(|step| matches!(step, Step::End(id) if was_sent(id)));
+        if let Some(page) = self.page.take() {
+            let running = page.running.into_keys().filter(was_sent);
+            self.steps.extend(running.map(Step::End));
+        }
     }
 
     /// A page process wants this file for the page that is shown. Only for the process
@@ -307,13 +327,18 @@ impl Loader {
         Ok(file)
     }
 
-    /// A request was answered, or was not.
-    pub fn answered(&mut self, id: RequestId, answer: Result<&Answer, Failure>) {
-        // One answer to each is enough.
-        let unanswered = |running: &&mut Running| running.arriving.is_none();
-        let Some(running) = self.running(id).filter(unanswered) else {
-            return;
+    /// A request was answered, or was not. Of one that is over this may just be late.
+    pub fn answered(
+        &mut self,
+        id: RequestId,
+        answer: Result<&Answer, Failure>,
+    ) -> Result<(), Impossible> {
+        let Some(running) = self.running(id) else {
+            return Ok(());
         };
+        if running.arriving.is_some() {
+            return Err(Impossible);
+        }
         let next = match answer {
             Ok(answer) => running.question.judge(answer).map_err(Reason::Refused),
             Err(failure) => {
@@ -330,7 +355,7 @@ impl Loader {
                 text,
                 received: 0,
             });
-            return;
+            return Ok(());
         }
         let whose = running.whose;
         let server = running.question.server().to_owned();
@@ -354,17 +379,27 @@ impl Loader {
             Err(reason) => self.nothing(whose, reason),
         }
         self.fill();
+        Ok(())
     }
 
     /// Some of an answer's contents have arrived: a piece, `None` once that was all, or
     /// a failure.
-    pub fn arrived(&mut self, id: RequestId, piece: Result<Option<&[u8]>, Failure>) {
+    pub fn arrived(
+        &mut self,
+        id: RequestId,
+        piece: Result<Option<&[u8]>, Failure>,
+    ) -> Result<(), Impossible> {
+        let answered = |running: &mut Running| running.arriving.is_some();
+        if !self.running(id).is_none_or(answered) {
+            return Err(Impossible);
+        }
         match piece {
             Ok(Some(piece)) => self.piece(id, piece),
             Ok(None) => self.all_arrived(id),
             Err(failure) => self.broke_off(id, failure),
         }
         self.fill();
+        Ok(())
     }
 
     fn piece(&mut self, id: RequestId, piece: &[u8]) {
@@ -478,7 +513,7 @@ impl Loader {
         };
         if whose == Whose::Page && self.site != question.address().site() {
             self.site = question.address().site();
-            self.connections.0 += 1;
+            self.connections = Connections::new();
         }
         page.spent.requests += 1;
         if matches!(whose, Whose::File(FileKind::Picture, _)) {

@@ -54,7 +54,7 @@ pub enum Refusal {
     NotCss,
     /// The server says that there is no such style sheet, or that something is wrong.
     NotFound,
-    /// It does not start like a picture in a format we read.
+    /// It does not start like a picture in a format we accept.
     NotPicture,
     /// Another site says that only its own pages may use it.
     KeptBack,

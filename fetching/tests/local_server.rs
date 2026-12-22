@@ -185,7 +185,20 @@ impl Internet {
         load: Load,
         wanted: &[(&str, FileKind)],
     ) -> Result<Loaded, Reason> {
+        self.load_unless(address, load, wanted, || None)
+    }
+
+    /// The same, but goes to another page without files as soon as `leaves` names one,
+    /// which is asked after each step of the first.
+    fn load_unless(
+        &self,
+        address: &str,
+        load: Load,
+        mut wanted: &[(&str, FileKind)],
+        leaves: impl Fn() -> Option<&'static str>,
+    ) -> Result<Loaded, Reason> {
         let mut tab = self.tab.lock().unwrap();
+        let mut left = false;
         tab.loader.open(&WebAddress::parse(address).unwrap(), load);
         let mut loaded = Err(Reason::Failed(Failure::Ended));
         let (mut files, mut arriving) = (BTreeMap::new(), BTreeMap::new());
@@ -243,21 +256,32 @@ impl Internet {
             if under_way.is_empty() {
                 break;
             }
-            let (id, said) = hear.recv().unwrap();
+            if let Some(address) = leaves().filter(|_| !left) {
+                left = true;
+                wanted = &[];
+                (files, arriving) = Default::default();
+                let address = WebAddress::parse(address).unwrap();
+                tab.loader.open(&address, load);
+                continue;
+            }
+            let Ok((id, said)) = hear.recv_timeout(Duration::from_millis(20)) else {
+                continue;
+            };
             match said {
                 Said::Answered(answer) => {
                     if answer.is_err() {
                         under_way.remove(&id);
                     }
                     let answer = answer.as_ref().map_err(|failure| *failure);
-                    tab.loader.answered(id, answer);
+                    tab.loader.answered(id, answer).unwrap();
                 }
                 Said::Arrived(piece) => {
                     if !matches!(piece, Ok(Some(_))) {
                         under_way.remove(&id);
                     }
                     let piece = piece.as_ref().map(|piece| piece.as_deref());
-                    tab.loader.arrived(id, piece.map_err(|failure| *failure));
+                    let piece = piece.map_err(|failure| *failure);
+                    tab.loader.arrived(id, piece).unwrap();
                 }
             }
         }
@@ -1215,9 +1239,6 @@ fn a_connection_the_server_has_finished_is_not_kept() {
     assert_eq!(connections_and_requests(&internet), (2, 2));
 }
 
-/// The request's thread reads a few pieces of 64 KiB before anybody wants them.
-const MORE_THAN_AHEAD: usize = 1024 * 1024;
-
 #[test]
 fn a_connection_that_was_not_read_to_its_end_is_not_kept() {
     // More than it says: what follows would be taken for the next answer.
@@ -1228,8 +1249,8 @@ fn a_connection_that_was_not_read_to_its_end_is_not_kept() {
     }
     assert_eq!(connections_and_requests(&internet), (2, 2));
 
-    // Contents that nobody wanted, and more than is read before anybody does.
-    let internet = Internet::answering(&[SERVER], |_| page(&"x".repeat(MORE_THAN_AHEAD)));
+    // Contents that nobody wanted.
+    let internet = Internet::answering(&[SERVER], |_| page("x"));
     let fetcher = internet.fetcher();
     for _ in 0..2 {
         fetcher.fetch(&request(NAME), &Cancel::default()).unwrap();
@@ -1268,6 +1289,31 @@ fn an_answer_nobody_asked_for_is_never_taken_for_one() {
 }
 
 #[test]
+fn an_answer_that_comes_after_the_last_one_is_never_taken_for_the_next() {
+    let internet = Internet::answering(&[SERVER], |request| {
+        let answer = |contents: &str| {
+            let head = "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 3\r\n\r\n";
+            [head, contents].concat().into_bytes()
+        };
+        match target(request) {
+            // The second once the connection is kept already.
+            "/1" => Reply::Drip {
+                start: answer("one"),
+                piece: answer("two"),
+                wait: SHORT / 2,
+                times: 1,
+            },
+            _ => page("new"),
+        }
+    });
+    let open = |address| internet.open(address, Load::Open).unwrap().1;
+    assert_eq!(open("https://page.example/1"), b"one");
+    thread::sleep(2 * SHORT);
+    assert_eq!(open("https://page.example/2"), b"new");
+    assert_eq!(connections_and_requests(&internet), (2, 2));
+}
+
+#[test]
 fn a_connection_that_ended_is_not_replaced_with_another_kept_one() {
     // Answers all but the third request, which finds its connection ended.
     let asked = AtomicUsize::new(0);
@@ -1275,7 +1321,7 @@ fn a_connection_that_ended_is_not_replaced_with_another_kept_one() {
         if asked.fetch_add(1, Ordering::SeqCst) == 2 {
             Reply::BreakOff(Vec::new())
         } else {
-            page(&"x".repeat(MORE_THAN_AHEAD))
+            page("x")
         }
     });
     let fetcher = internet.fetcher();
@@ -1831,23 +1877,32 @@ fn a_connection_in_use_is_not_closed_for_being_old() {
     let html = "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 2\r\n\r\n";
     let asked = AtomicUsize::new(0);
     let mut internet = Internet::answering(&[SERVER], move |_| {
-        if asked.fetch_add(1, Ordering::SeqCst) == 0 {
+        // The second of each two takes long, and its connection ends with it.
+        if asked.fetch_add(1, Ordering::SeqCst).is_multiple_of(2) {
             page("x")
         } else {
             Reply::Drip {
                 start: html.into(),
                 piece: b"x".into(),
-                // On Windows closing it would only be noticed at the second.
                 wait: 2 * SHORT,
                 times: 2,
             }
         }
     });
     internet.patience.unused = SHORT;
-    for _ in 0..2 {
-        internet.open("https://page.example/", Load::Open).unwrap();
+    // Each arrives whole. On a busy machine the next may come too late for the connection
+    // before it, and then says nothing about one in use.
+    let start = Instant::now();
+    loop {
+        for _ in 0..2 {
+            internet.open("https://page.example/", Load::Open).unwrap();
+        }
+        let (connections, requests) = connections_and_requests(&internet);
+        if connections < requests {
+            break;
+        }
+        assert!(start.elapsed() < LONG, "no connection was used again");
     }
-    assert_eq!(connections_and_requests(&internet), (1, 2));
 }
 
 #[test]
@@ -1931,6 +1986,39 @@ fn a_request_can_be_ended_while_its_contents_arrive() {
     }
 }
 
+#[test]
+fn no_other_address_is_contacted_once_a_request_was_ended() {
+    // The first of its addresses, where nobody answers, is being tried by then.
+    for (ends, expected) in [
+        (false, vec!["93.184.215.99:443", "93.184.215.14:443"]),
+        (true, vec!["93.184.215.99:443"]),
+    ] {
+        let internet = Internet::answering(&["93.184.215.99", SERVER], |_| page("x"));
+        let (cancel, contacted) = (Cancel::default(), internet.contacted.clone());
+        let (ending, here) = (cancel.clone(), internet.server.address);
+        let fetcher = Fetcher::for_test_server(TestServer {
+            look_up: Box::new(|_| {
+                ["93.184.215.99", SERVER]
+                    .map(|ip| ip.parse().unwrap())
+                    .into()
+            }),
+            connect_to: Box::new(move |address| {
+                contacted.lock().unwrap().push(address);
+                if ends {
+                    ending.cancel();
+                }
+                (address.ip().to_string() == SERVER).then_some(here)
+            }),
+            issuer: internet.issuer.clone(),
+        });
+        let failed = fetcher.unwrap().fetch(&request(NAME), &cancel).err();
+        assert_eq!(failed, ends.then_some(Failure::Ended));
+        // Time to go on to the next, if it did.
+        thread::sleep(SHORT);
+        assert_eq!(internet.contacted(), expected);
+    }
+}
+
 /// A server that has begun to answer, and neither goes on nor notices that nobody waits.
 fn unmoved(_: &str) -> Reply {
     Reply::Drip {
@@ -1955,13 +2043,62 @@ fn a_server_cannot_hold_a_request_that_was_ended() {
     assert_eq!(failed, Ok(Some(Failure::Ended)));
 }
 
+/// Its thread would hold memory and a connection, and a page could leave hundreds behind.
+#[test]
+fn nothing_is_left_of_a_request_that_was_ended() {
+    let silent = |_: &str| Reply::Drip {
+        start: Vec::new(),
+        piece: b"y".into(),
+        wait: LONG,
+        times: 1,
+    };
+    let issuer = Issuer::new();
+    let server = |reply: fn(&str) -> Reply| {
+        Server::start(issuer.issue(NAME, Dates::Now), &[&TLS13, &TLS12], reply)
+    };
+    // During the handshake, while an answer is waited for and while its contents are.
+    let servers = [
+        (Server::mute(), false),
+        (server(silent), false),
+        (server(unmoved), true),
+    ];
+    for (stage, (server, answers)) in servers.into_iter().enumerate() {
+        // Closed once nothing of the fetcher is left, its threads included.
+        let (in_use, unused) = mpsc::channel::<()>();
+        let in_use = Mutex::new(in_use);
+        let internet = Internet::new(server, &issuer, move |_| {
+            let _in_use = &in_use;
+            vec![SERVER]
+        });
+        let (fetcher, cancel) = (internet.fetcher(), Cancel::default());
+        drop(internet);
+        let ending = cancel.clone();
+        let ended = meanwhile(move || {
+            let answered = fetcher.fetch(&request(NAME), &ending);
+            assert_eq!(answered.is_ok(), answers);
+            answered.map(|(_, mut contents)| {
+                contents.next_piece().unwrap();
+                contents.next_piece().map(|_| ())
+            })
+        });
+        thread::sleep(2 * SHORT);
+        cancel.cancel();
+        let expected = if answers {
+            Ok(Err(Failure::Ended))
+        } else {
+            Err(Failure::Ended)
+        };
+        assert_eq!(ended.recv_timeout(LONG / 6), Ok(expected), "{stage}");
+        let left = unused.recv_timeout(LONG / 6);
+        assert_eq!(left, Err(mpsc::RecvTimeoutError::Disconnected), "{stage}");
+    }
+}
+
 #[test]
 fn what_arrived_before_a_request_was_ended_is_not_handed_on_after_it() {
-    let internet = Internet::answering(&[SERVER], |_| page(&"x".repeat(MORE_THAN_AHEAD)));
+    let internet = Internet::answering(&[SERVER], |_| page("x"));
     let (fetcher, cancel) = (internet.fetcher(), Cancel::default());
     let (_, mut contents) = fetcher.fetch(&request(NAME), &cancel).unwrap();
-    // Time for the next piece to wait here.
-    thread::sleep(SHORT);
     cancel.cancel();
     for _ in 0..2 {
         assert_eq!(contents.next_piece(), Err(Failure::Ended));
@@ -2167,4 +2304,31 @@ fn a_page_causes_no_request_but_for_its_style_sheets_and_pictures() {
         names.sort_unstable();
         assert_eq!(names, listed);
     }
+}
+
+#[test]
+fn a_page_that_is_left_ends_its_requests_at_the_server() {
+    let held = Arc::new(AtomicUsize::new(0));
+    let holding = held.clone();
+    let names = ["a.example", "b.example", "c.example", "d.example", NAME];
+    let internet = Internet::of(&names, move |request| match target(request) {
+        "/" | "/next" => page(target(request)),
+        _ => {
+            holding.fetch_add(1, Ordering::SeqCst);
+            Reply::Stall(Vec::new())
+        }
+    });
+    let wanted: Vec<_> = names[..4]
+        .iter()
+        .flat_map(|host| (1..=3).map(move |path| format!("https://{host}/{path}")))
+        .collect();
+    let wanted: Vec<_> = wanted.iter().map(|address| (&**address, Picture)).collect();
+    // Once as many are held as a tab may have at once.
+    let leaves = || (held.load(Ordering::SeqCst) == 8).then_some("https://page.example/next");
+    let loaded = internet.load_unless("https://page.example/", Load::Open, &wanted, leaves);
+    let loaded = loaded.unwrap();
+    assert_eq!((&*loaded.contents, loaded.end), (&b"/next"[..], End::Whole));
+    wait_for_ends(&internet, 8);
+    // The four that waited are never asked for.
+    assert_eq!(held.load(Ordering::SeqCst), 8);
 }

@@ -16,9 +16,12 @@ says for one tab what to ask for and what to pass on, and whoever drives it does
   is, and the same rules judge that; a refused one is missing. Nothing else a page or an
   answer names is asked for: icons, `preconnect`, `dns-prefetch`, `preload`, `prefetch`,
   `ping`, `Link` and `Refresh` headers, frames, scripts, fonts and media (tested with the
-  engine reading such a page). An address that no page process of ours would ask for, such as
-  one with another scheme or before its page is there, is reported as `Impossible`; whoever
-  runs the page process should end it (issue #212 or later).
+  engine reading such a page). What no page process of ours will ask for is reported as
+  `Impossible`, and whoever runs the page process should end it (issue #213): any scheme but
+  `https`, or a file before its page is there. That includes `http`, which the page process
+  has to change to `https` before it asks (issue #185); the engine does not do so yet. The
+  same is said of whoever fetches when it answers a request twice or has contents of an
+  answer it never gave (issue #212).
 - **What `fetching/` contacts.** It looks a name up once and connects to one of the
   addresses that came back, without a second lookup. Only addresses on the public internet
   are used, even when a name has others too (`request-rules/src/public.rs`). Refused are
@@ -39,16 +42,16 @@ says for one tab what to ask for and what to pass on, and whoever drives it does
   (`RustBrowser/<major>.<minor>`), `Accept`, `Accept-Language`, `Accept-Encoding`,
   `Sec-GPC`, and `Cache-Control` for Reload. No cookies and no referrer. The test server
   checks that nothing else arrives. A proxy in the environment is not used.
-- **What a server can connect.** A `Fetcher` keeps its connections for later requests and what
-  TLS remembers of them, and by either a server can tell that requests come from the same
-  person. So each tab, and each site shown in it, has a `Fetcher` of its own: the rules give
-  every request the number of the connections it belongs to (`Connections`), a new one as soon
-  as the tab's page is on another site, also through a redirect, and back again. Whoever
-  drives them has to keep to that (issue #212); the tests do, and check at the server that
-  tabs and sites share neither. A server of pictures that two sites use sees two strangers.
-  Both are dropped once unused for 15 seconds, without waiting for another request, and when
-  the `Fetcher` goes (`fetching/src/kept.rs`). Not hidden: the internet address, which every
-  tab shares, and the same few headers.
+- **What a server can connect.** A `Fetcher` keeps its connections for later requests and
+  what TLS remembers of them, and by either a server can tell that requests come from the
+  same person. So each tab, and each site shown in it, has a `Fetcher` of its own: the rules
+  give every request the number of the connections it belongs to (`Connections`), which no
+  two tabs share, a new one as soon as the tab's page is on another site, also through a
+  redirect, and back again. Whoever drives them has to keep to that (issue #212); the tests
+  do, and check at the server that tabs and sites share neither. A server of pictures that
+  two sites use sees two strangers. Both are dropped once unused for 15 seconds, without
+  waiting for another request, and when the `Fetcher` goes (`fetching/src/kept.rs`). Not
+  hidden: the internet address, which every tab shares, and the same few headers.
 - **Certificates.** This computer's own check decides, and neither a page nor a setting
   gets past it. On Linux, whoever starts the browser can replace the system's list of
   trusted issuers with the variables `SSL_CERT_FILE` and `SSL_CERT_DIR`; issue #212 should
@@ -58,16 +61,18 @@ says for one tab what to ask for and what to pass on, and whoever drives it does
   with gzip or not at all, and no part of one (206). A picture is known by its first bytes
   alone (PNG, JPEG or GIF), whatever type is declared, and may not be packed; until they are
   known nothing of it is passed on, and the check is fuzzed every night. A style sheet with
-  an error status is missing, while a picture sent with one is shown, as in other browsers. A
-  file whose `Cross-Origin-Resource-Policy` keeps it to its own site is missing on any other,
-  also when only a redirect to it says so; `same-site` counts as `same-origin`. A page process is told the address, the declared encoding and whether
-  the contents are packed; the status and all other headers stay with the browser.
-  Contents stay packed: neither side unpacks them.
+  an error status is missing, while a picture sent with one is shown, as in other browsers.
+  A file whose `Cross-Origin-Resource-Policy` keeps it to its own site is missing on any
+  other, also when only a redirect to it says so; `same-site` counts as `same-origin`. A
+  page process is told the address, the declared encoding and whether the contents are
+  packed; the status and all other headers stay with the browser. Contents stay packed:
+  neither side unpacks them.
 - **Redirects and retries.** `fetching/` follows none and repeats nothing: it reports, and
   the rules decide. The new address of a page or file is judged like the first one, and its
   name is looked up and judged again. At most 20 are followed, one to `http` as `https`. By
-  itself a request is repeated at most twice for one page or file: once when a busy server (429 or 503) names
-  a wait of up to 10 seconds, and once when a kept connection ended before any answer.
+  itself a request is repeated at most twice for one page or file: once when a busy server
+  (429 or 503) names a wait of up to 10 seconds, and once when a kept connection ended
+  before any answer.
 - **Limits.** An answer has to start within 30 seconds, counted from before the name is
   looked up, and then never be silent for 30 seconds; the whole may take as long as it likes.
   After those first 30 seconds nothing more is contacted or sent for that request, though its
@@ -81,10 +86,12 @@ says for one tab what to ask for and what to pass on, and whoever drives it does
 - **Leaving a page.** As soon as another page is asked for, or the tab goes, the requests of
   the page before end, those that waited are never sent, and nothing said about them reaches
   the new page or counts for it. Ending one closes its connection
-  (`fetching/src/cancel.rs`), and whoever waits for it is told at once. Its own thread may
-  live on for up to about 30 seconds after the last sign of life: a name lookup, a
-  certificate check and, on Windows, a read from a silent server that ignores the closing end
-  only by themselves. Nothing more is contacted, sent or handed on for it.
+  (`fetching/src/cancel.rs`), wakes whoever waits for it and leaves no thread behind, also
+  when the server ignores it and stays silent (`fetching/src/tcp.rs`; tested during
+  the handshake, before an answer and in its contents). Three things end only by themselves: a
+  name lookup, connecting to one address and a certificate check. Nothing more is contacted
+  or sent after them, and as a file keeps its place among the 8 until it is answered, has
+  failed or the page is left, a server cannot pile them up by answering.
 - **The test server.** Tests use a server of ours on the same computer, with certificates
   made for each run and trusted by nobody else. The way to it is the feature `test-server`
   of `fetching/`. Without the feature it is not compiled, a release build with it fails,

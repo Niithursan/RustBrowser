@@ -152,12 +152,12 @@ for too long only when the next request comes, so `fetching/src/kept.rs` closes 
 
 **Ending a request.** It has no way to, except for all requests of an agent at once
 (`Agent::shutdown`, which a `Fetcher` calls when it goes). Each connection registers a handle
-for that; `Dial` in `fetching/src/connect.rs` learns the handle on its way, and a request that
-is no longer wanted shuts down its own connection with it (`fetching/src/cancel.rs`). On
-Windows that does not wake a read that has begun: it goes on until the server says something,
-leaves, or was silent for too long. Reading with short limits instead is no way out, as Windows
-may lose what arrives just when one passes. So the thread that asks also reads the contents and
-hands them on, at most two pieces ahead, and whoever waits for them is told at once.
+for that, and a request that is no longer wanted ends its own connection with it
+(`fetching/src/cancel.rs`). The connections are ours (`fetching/src/tcp.rs`), not `ureq`'s: on
+Windows, shutting its own down does not wake a thread that already waits for the server. One
+page whose server stayed silent left 900 threads and 660 MB behind in that way, for up to 30
+seconds; the same page now leaves none. We also go through a name's addresses ourselves, as
+`ureq` would try the next one for a request that has ended.
 
 ## `rustls` 0.23.49 with `aws-lc-rs` 1.20.0, for encryption
 

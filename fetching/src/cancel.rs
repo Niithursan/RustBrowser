@@ -1,6 +1,6 @@
 //! Ending one request from another thread.
 
-use crate::Part;
+use crate::Answered;
 use request_rules::Failure;
 use std::sync::mpsc::SyncSender;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
@@ -14,23 +14,22 @@ pub struct Cancel(Arc<Mutex<State>>);
 #[derive(Debug, Default)]
 struct State {
     cancelled: bool,
-    /// To whoever waits for the answer or its contents. Gone once their thread is.
-    waiting: Option<Weak<SyncSender<Result<Part, Failure>>>>,
+    /// To whoever waits for the answer. Gone once its thread is.
+    waiting: Option<Weak<SyncSender<Answered>>>,
     /// The connection while it is used for this request, and not longer: the next one
     /// over it is another's.
     connection: Option<Weak<dyn ShutdownHandle>>,
 }
 
 impl Cancel {
-    /// The connection is closed. The request's thread may live on for a while: looking up
-    /// a name, connecting, this computer's check of a certificate and on Windows waiting
-    /// for a server that says nothing end only by themselves. Then nothing more is
-    /// contacted, sent or read.
+    /// The connection is closed. A name lookup, connecting to one address and this
+    /// computer's check of a certificate end only by themselves, but then nothing more is
+    /// contacted or sent.
     pub fn cancel(&self) {
         let mut state = self.state();
         state.cancelled = true;
         if let Some(waiting) = state.waiting.take().and_then(|waiting| waiting.upgrade()) {
-            // If there is no room, something has arrived, so nobody has to be woken.
+            // If there is an answer already, its contents will say so.
             let _ = waiting.try_send(Err(Failure::Ended));
         }
         let connection = state.connection.take();
@@ -43,11 +42,8 @@ impl Cancel {
         self.state().cancelled
     }
 
-    /// An answer and its contents are waited for. Fails if nobody wants one any more.
-    pub(crate) fn waiting(
-        &self,
-        waiting: Weak<SyncSender<Result<Part, Failure>>>,
-    ) -> Result<(), Failure> {
+    /// An answer is waited for. Fails if nobody wants one any more.
+    pub(crate) fn waiting(&self, waiting: Weak<SyncSender<Answered>>) -> Result<(), Failure> {
         let mut state = self.state();
         if state.cancelled {
             return Err(Failure::Ended);

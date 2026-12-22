@@ -38,8 +38,8 @@ fn judge(answer: &Answer) {
     let mut loader = Loader::new(Rules::new("0.0.0"));
     loader.open(&address, Load::Open);
     let page = asked(&mut loader);
-    loader.answered(page, Ok(answer));
-    loader.arrived(page, Ok(None));
+    loader.answered(page, Ok(answer)).unwrap();
+    loader.arrived(page, Ok(None)).unwrap();
     if let Some(Step::Page { .. }) = follows(&mut loader) {
         assert!(![206, 304].contains(&answer.status));
         assert!(answer.values("content-type").next().is_some());
@@ -52,14 +52,14 @@ fn judge(answer: &Answer) {
         status: 200,
         headers: vec![html],
     };
-    loader.answered(page, Ok(&html));
-    loader.arrived(page, Ok(None));
+    loader.answered(page, Ok(&html)).unwrap();
+    loader.arrived(page, Ok(None)).unwrap();
     while loader.next_step().is_some() {}
     for kind in [FileKind::StyleSheet, FileKind::Picture] {
         loader.want(&address, kind).unwrap();
         let file = asked(&mut loader);
-        loader.answered(file, Ok(answer));
-        loader.arrived(file, Ok(None));
+        loader.answered(file, Ok(answer)).unwrap();
+        loader.arrived(file, Ok(None)).unwrap();
         assert!(follows(&mut loader).is_some());
         while loader.next_step().is_some() {}
     }
