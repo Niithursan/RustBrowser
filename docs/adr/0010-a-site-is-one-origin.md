@@ -6,6 +6,8 @@ status: accepted
 
 A page process never holds two sites (decision record 0005), but that record did not define a site for real addresses. We decided that a site is one exact origin: scheme, host and port. Browsers group by registrable domain because scripts could once join subdomains, and script-free view runs no scripts. We also decided that the browser hands a page process only page contents, style sheets and pictures that pass a short list of checks, and that no address outside the public internet is ever contacted. The research is in `docs/research/engine-network-isolation.md` on the branch `research/engine-network-isolation`.
 
+Amended on 2026-12-22: there is one exception to the last rule. Windows' own certificate check contacts the addresses that a server's certificate names, over plain HTTP and on any host and port, private ones included, before the server is trusted. A hostile server can so make the computer send a request it chose, but does not see the answer. This was proved in the review of pull request #265, and the library offers no switch for it. We keep Windows' check, because it follows the computer's own trust settings. The network process (decision record 0008) must stop the requests to private addresses, and a test must show it, before any real site opens.
+
 ## Considered Options
 
 - **Scheme and registrable domain, as Chromium and Firefox do**: rejected. It needs the Public Suffix List, about 10,600 rules to ship and keep current, and groups more than an exact origin. It would save starting a page process, about 45 ms, when moving between subdomains.
