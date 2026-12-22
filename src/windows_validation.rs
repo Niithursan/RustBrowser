@@ -8670,20 +8670,6 @@ fn stopped_page_reads(
     Ok(false)
 }
 
-/// Presses a key in the first window's toolbar page.
-fn press_in_toolbar(s: &Session, key: &str, code: u32, text: &str) -> Result<(), String> {
-    for kind in ["keyDown", "keyUp"] {
-        toolbar_cdp(
-            s,
-            "Input.dispatchKeyEvent",
-            serde_json::json!({ "type": kind, "key": key, "code": key,
-                "text": if kind == "keyDown" { text } else { "" },
-                "windowsVirtualKeyCode": code }),
-        )?;
-    }
-    Ok(())
-}
-
 /// Seam 3: a page process that crashes leaves the stopped page and its code
 /// in the diagnostics record; "Try again", pressed with the keyboard, brings the
 /// page back in a new page process. Every other cause shows its own sentence,
@@ -8744,14 +8730,14 @@ fn own_engine_stopped_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), S
                         return Err(format!("Find or zoom on a stopped page said {notice:?}"));
                     }
                 }
-                press_in_toolbar(p.s()?, "Tab", 9, "")?;
+                press_toolbar_key(p.s()?, "Tab", 9, "")?;
                 ask_toolbar(p, STOPPED_PAGE)?;
                 p.next();
             }
         }
         4 => {
             if stopped_page_reads(p, Cause::Crashed, "try-again")? {
-                press_in_toolbar(p.s()?, "Enter", 13, "\r")?;
+                press_toolbar_key(p.s()?, "Enter", 13, "\r")?;
                 p.next();
             }
         }
@@ -8801,10 +8787,15 @@ fn own_engine_stopped_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), S
                     p.phase = 6;
                 } else {
                     let s = p.s()?;
-                    if s.current_layout().tabs.is_none() {
-                        return Err("The narrow window has no tab column".into());
+                    let size = s.windows[0]
+                        .window
+                        .inner_size()
+                        .to_logical::<f64>(s.windows[0].window.scale_factor());
+                    if s.current_layout().tabs.is_none() || size.width > 600.0 {
+                        return Err(format!("No narrow window with a tab column: {size:?}"));
                     }
-                    // F7 goes to the page: here, to its button.
+                    // F7 goes to the page: here, to its button, also from Settings.
+                    p.command(el, 0, Command::ShowPanel(Panel::Settings))?;
                     p.command(el, 0, Command::FocusPage)?;
                     ask_toolbar(p, STOPPED_PAGE)?;
                     p.next();
@@ -8909,6 +8900,141 @@ fn own_engine_stopped_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), S
         return Err(format!("Phase {} did not finish: {state:?}", p.phase));
     }
     Ok(())
+}
+
+/// Seam 3: where the keyboard goes when a page stops by itself. In the library
+/// column it stays there; from the hang prompt, which closes, it goes to the
+/// stopped page's heading.
+fn own_engine_stop_keyboard_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
+    use crate::own_tab::Cause;
+    const LIBRARY: &str = "(()=>{const q=document.getElementById('library-query');if(q)q.focus();return JSON.stringify(document.hasFocus()&&document.activeElement===q)})()";
+    const HANG: &str = "JSON.stringify(!document.getElementById('hang-panel').hidden)";
+    let ask_library = |p: &mut Probe| {
+        let answer = answer_slot(&p.result, &p.asked);
+        let s = p.app.session.as_ref().ok_or("No session")?;
+        let side = s.windows[0].library_view.as_ref().ok_or("No library")?;
+        side.view
+            .evaluate_script_with_callback(LIBRARY, answer)
+            .map_err(|_| "Library script failed".to_string())
+    };
+    let own = |s: &Session, act: &dyn Fn(&crate::own_tab::OwnTab)| {
+        let tab = s.tabs.active().and_then(|tab| tab.content.engine.own());
+        tab.map(act).ok_or("No own engine")
+    };
+    match p.phase {
+        0 => {
+            p.command(el, 0, Command::SetOwnEngine(true))?;
+            p.command(el, 0, Command::OpenTestPages)?;
+            p.next();
+        }
+        1 => {
+            if start_page_shown(p.s()?).is_some() {
+                p.command(el, 0, Command::ShowPanel(Panel::History))?;
+                let s = p.s()?;
+                let side = s.windows[0].library_view.as_ref().ok_or("No library")?;
+                side.view.focus().map_err(|_| "Library focus failed")?;
+                ask_library(p)?;
+                p.next();
+            }
+        }
+        2 => match toolbar_answer(p).as_deref() {
+            Some("true") => {
+                own(p.s()?, &|own| own.crash_for_tests())?;
+                p.next();
+            }
+            // Not focused yet, or its page was still loading.
+            _ if p.result.lock().unwrap().is_some() => {
+                let s = p.s()?;
+                let side = s.windows[0].library_view.as_ref().ok_or("No library")?;
+                side.view.focus().map_err(|_| "Library focus failed")?;
+                ask_library(p)?;
+            }
+            _ => {}
+        },
+        3 => {
+            if stopped_page_shown(p.s()?, Cause::Crashed).is_some() {
+                ask_toolbar(p, STOPPED_PAGE)?;
+                p.next();
+            }
+        }
+        // The toolbar page shows it, so anything that moves focus has run.
+        4 => {
+            if stopped_page_reads(p, Cause::Crashed, "stopped-title")? {
+                ask_library(p)?;
+                p.next();
+            }
+        }
+        5 => match toolbar_answer(p).as_deref() {
+            Some("true") => {
+                p.command(el, 0, Command::CloseLibrary)?;
+                p.command(el, 0, Command::Reload)?;
+                p.next();
+            }
+            Some(_) => return Err("The stopped page took the keyboard from the library".into()),
+            None => {}
+        },
+        6 => {
+            if start_page_shown(p.s()?).is_some() {
+                own(p.s()?, &|own| own.suspend_for_tests(true))?;
+                p.next();
+            }
+        }
+        7 => {
+            if hung_page_shown(p.s()?) {
+                ask_toolbar(p, HANG)?;
+                p.next();
+            }
+        }
+        8 => match toolbar_answer(p).as_deref() {
+            Some("true") => {
+                own(p.s()?, &|own| own.crash_for_tests())?;
+                p.next();
+            }
+            Some(_) => ask_toolbar(p, HANG)?,
+            None => {}
+        },
+        9 => {
+            if stopped_page_shown(p.s()?, Cause::Crashed).is_some() {
+                ask_toolbar(p, STOPPED_PAGE)?;
+                p.next();
+            }
+        }
+        10 => {
+            let reads = stopped_page_reads(p, Cause::Crashed, "stopped-title")?;
+            if !reads && p.at.elapsed() > STALLED {
+                return Err("The toolbar never described the stopped page".into());
+            }
+            if !reads {
+                return Ok(());
+            }
+            p.log
+                .push("own engine: the keyboard after a page stops by itself".into());
+            p.done = true;
+            el.exit();
+        }
+        _ => {}
+    }
+    if p.phase > 0 && p.at.elapsed() > STALLED {
+        return Err(format!(
+            "Phase {} did not finish: {:?}",
+            p.phase,
+            toolbar_answer(p)
+        ));
+    }
+    Ok(())
+}
+
+/// Needs the page program built (`cargo build -p rust-browser-page`); CI
+/// machines run it with `PAGE_LOCKDOWN=appcontainer`.
+#[test]
+#[ignore = "Requires Windows/WebView2 and the page program"]
+fn native_own_engine_keyboard_after_a_stop() {
+    let (root, _) = run(
+        "own-engine-stop-keyboard",
+        own_engine_stop_keyboard_steps,
+        |_, _| {},
+    );
+    let _ = std::fs::remove_dir_all(root);
 }
 
 /// The selected own-engine tab while its page process does not answer: the

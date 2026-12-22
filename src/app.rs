@@ -2771,6 +2771,7 @@ impl Session {
         let Some(own) = tab.content.engine.own() else {
             return;
         };
+        let had_keyboard = own.area().is_focused();
         let mut links = Vec::new();
         let mut causes = Vec::new();
         let warning = own.warning();
@@ -2845,9 +2846,17 @@ impl Session {
                 Cause::Hung => DiagnosticCode::PageProcessHung,
             });
         }
-        // The stopped page takes the page area's place.
-        if self.effective_panel() != panel && self.activate().is_err() {
-            self.diagnostics.record(DiagnosticCode::CommandFailed);
+        // The stopped page takes the page area's place, and its keyboard, but
+        // never the keyboard of the library or tab column in use.
+        if self.effective_panel() != panel {
+            let shown = if had_keyboard {
+                self.activate()
+            } else {
+                self.show_selected()
+            };
+            if shown.is_err() {
+                self.diagnostics.record(DiagnosticCode::CommandFailed);
+            }
         }
         // The title is saved with the session.
         self.persist();
@@ -3693,7 +3702,16 @@ impl Session {
         permissions.active = next;
     }
 
+    /// Shows the selected tab, or the browser page in its place, and gives it
+    /// the keyboard.
     fn activate(&mut self) -> Result<(), Box<dyn std::error::Error>> {
+        self.show_selected()?;
+        self.focus_active()
+    }
+
+    /// Shows the selected tab, or the browser page in its place, and leaves the
+    /// keyboard where it is.
+    fn show_selected(&mut self) -> Result<(), Box<dyn std::error::Error>> {
         // A popup acts on the tab it opened over; another tab closes it.
         let active = self.tabs.active().map(|t| t.id);
         if self
@@ -3779,8 +3797,7 @@ impl Session {
                     .set_visible(index == active && panel.is_none())?;
             }
         }
-        self.resize()?;
-        self.focus_active()
+        self.resize()
     }
 
     fn focus_active(&mut self) -> Result<(), Box<dyn std::error::Error>> {
@@ -5152,6 +5169,8 @@ impl Session {
                     _ => None,
                 };
                 if let Some(field) = field {
+                    // Only a field shown can take the keyboard.
+                    self.render();
                     self.toolbar
                         .evaluate_script(&format!("document.getElementById('{field}').focus()"))?;
                 } else if let Some(tab) = self.tabs.active() {

@@ -1186,6 +1186,8 @@ function renderStopped(s,changedPanel){
     const shown=s.panel==='stopped';byId('stopped-body').hidden=!shown;if(!shown)return;
     byId('stopped-reason').textContent=s.stopped_reason||'';byId('stopped-address').textContent=s.url;
     const otherTab=activeId!==s.active_id;if(!changedPanel&&!otherTab)return;
+    // There is nothing left to wait for.
+    closeHang();
     byId('manager').scrollTop=0;if(!dropdown&&(otherTab||!editing))byId('stopped-title').focus({preventScroll:true});
 }
 
@@ -1212,8 +1214,8 @@ window.render=incoming=>{
     const word={failed:'Not connected',connecting:'Connecting',encrypted:'Encrypted',plain:'Not encrypted',page:scheme==='local'?'Browser page':'No site'}[state];
     // While Settings (or another full panel) covers the page, the toolbar describes
     // that browser page, not the hidden website.
-    const tabsOwn=s.panel==='new_tab'||s.panel==='stopped';
-    coveredPanel=ROLE==='toolbar'&&s.panel&&!tabsOwn?({settings:'Settings',bookmarks:'Bookmarks',history:'History',downloads:'Downloads'}[s.panel]||'Browser page'):'';
+    const tabPage=s.panel==='new_tab'||s.panel==='stopped';
+    coveredPanel=ROLE==='toolbar'&&s.panel&&!tabPage?({settings:'Settings',bookmarks:'Bookmarks',history:'History',downloads:'Downloads'}[s.panel]||'Browser page'):'';
     const shownState=coveredPanel?'page':state,shownWord=coveredPanel?'Browser page':word,shownMessage=coveredPanel?coveredPanel+' is part of Rust Browser; nothing on it comes from a website.':s.security.message;
     byId('security').dataset.state=shownState;byId('security-word').textContent=shownWord;byId('security').title=shownMessage;
     byId('security').setAttribute('aria-label',coveredPanel?'Browser page: '+coveredPanel:word+'. Connection information for '+s.security.origin);
@@ -1247,7 +1249,7 @@ window.render=incoming=>{
     if(s.panel){
         byId('manager-title').textContent={bookmarks:'Bookmarks',history:'Browsing history',downloads:'Downloads',settings:'Settings',new_tab:'New tab'}[s.panel];
         byId('manager-description').textContent=s.panel==='bookmarks'?'Save and organize pages. Search shows up to 200 entries.':s.panel==='settings'?'How Rust Browser looks and works, and what it keeps. No setting makes you anonymous.':s.panel==='history'?'Pages you opened, newest first, up to 200. Addresses with a query (?…) or a password are not recorded, and the part after # is dropped.':'Choose a destination folder for each file. Existing files are kept. Downloaded files are never opened automatically. Records last for this browser session.';
-        byId('newtab-body').hidden=s.panel!=='new_tab';if(s.panel==='new_tab'){tickClock();wantWallpaper(s);if(!homeShown){homeShown=true;send('library',{kind:'refresh'})}}else{clearTimeout(clockTimer);homeShown=false}byId('manager').dataset.background=s.panel==='new_tab'?s.settings.newtab_background:'plain';document.querySelector('.manager-head').classList.toggle('visually-hidden',s.panel==='new_tab');document.querySelector('.manager-head').hidden=s.panel==='stopped';byId('close-manager').hidden=tabsOwn;byId('manager-description').hidden=tabsOwn;renderStopped(s,changedPanel);if(s.panel==='new_tab')renderHome(s);byId('settings-body').hidden=s.panel!=='settings';byId('library-tools').hidden=!['bookmarks','history'].includes(s.panel);byId('library-results').hidden=!['bookmarks','history'].includes(s.panel);byId('download-results').hidden=s.panel!=='downloads';byId('folder-filter').hidden=s.panel!=='bookmarks';
+        byId('newtab-body').hidden=s.panel!=='new_tab';if(s.panel==='new_tab'){tickClock();wantWallpaper(s);if(!homeShown){homeShown=true;send('library',{kind:'refresh'})}}else{clearTimeout(clockTimer);homeShown=false}byId('manager').dataset.background=s.panel==='new_tab'?s.settings.newtab_background:'plain';document.querySelector('.manager-head').classList.toggle('visually-hidden',s.panel==='new_tab');document.querySelector('.manager-head').hidden=s.panel==='stopped';byId('close-manager').hidden=tabPage;byId('manager-description').hidden=tabPage;renderStopped(s,changedPanel);if(s.panel==='new_tab')renderHome(s);byId('settings-body').hidden=s.panel!=='settings';byId('library-tools').hidden=!['bookmarks','history'].includes(s.panel);byId('library-results').hidden=!['bookmarks','history'].includes(s.panel);byId('download-results').hidden=s.panel!=='downloads';byId('folder-filter').hidden=s.panel!=='bookmarks';
         for(const element of document.querySelectorAll('.history-only'))element.hidden=s.panel!=='history';
         for(const element of document.querySelectorAll('.bookmarks-only'))element.hidden=s.panel!=='bookmarks'||s.private;
         if(s.panel!=='bookmarks'||s.private||changedPanel){bookmarkReturnId=null;showBookmarkEditor(false);showFolderTools(false)}
@@ -1256,7 +1258,7 @@ window.render=incoming=>{
         if(changedPanel){byId('library-query').value='';byId('history-from').value='';byId('history-until').value='';byId('folder-filter').value='';showDates(false);updateDateSummary();}
         syncManagerSticky();
         // Orient keyboard and screen-reader users on the opened panel.
-        if(changedPanel&&!tabsOwn)byId('manager-title').focus({preventScroll:true});
+        if(changedPanel&&!tabPage)byId('manager-title').focus({preventScroll:true});
         if(settingsSection&&s.panel==='settings'){pinnedSettingsSection=settingsSection;setSettingsCurrent(settingsSection);const heading=byId(settingsSection);settingsSection=null;heading.scrollIntoView({block:'start'});heading.focus({preventScroll:true})}
         else if(changedPanel&&s.panel==='settings'){byId('manager').scrollTop=0;updateSettingsCurrent()}
         if(changedPanel&&s.panel==='settings'){send('refresh_profiles');openLogins(s)}
@@ -1284,11 +1286,12 @@ window.render=incoming=>{
 // An own-engine page that stops answering: its picture is dimmed and this asks
 // whether to wait or close it. Closing the prompt any other way waits.
 let hangShown=false;
+function closeHang(){if(!hangShown)return;hangShown=false;if(dropdown?.panel===byId('hang-panel'))closeDropdown(false)}
 for(const [id,action] of [['hang-wait','wait_for_page'],['hang-close','close_page']])byId(id).onclick=()=>{hangShown=false;send(action);closeDropdown(false)};
 function updateHang(s){
     const hung=!!s.own_page_hung,panel=byId('hang-panel');
     if(hung&&!hangShown){hangShown=true;openDropdown(byId('security'),panel,byId('hang-wait'))}
-    else if(!hung&&hangShown){hangShown=false;if(dropdown?.panel===panel)closeDropdown(false)}
+    else if(!hung)closeHang();
 }
 function updatePermission(s){
     const prompt=s.permission_prompt||null,site=byId('site-panel');
