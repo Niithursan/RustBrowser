@@ -15,7 +15,7 @@ fn colors(theme: Theme) -> ([u8; 3], [u8; 3]) {
 }
 
 /// The theme's `--surface` colour (the toolbar's body and the plain new-tab page).
-fn surface(theme: Theme) -> [u8; 3] {
+pub fn surface(theme: Theme) -> [u8; 3] {
     match theme {
         Theme::Dark => [0x1E, 0x22, 0x28],
         Theme::Black => [0x00, 0x00, 0x00],
@@ -23,12 +23,6 @@ fn surface(theme: Theme) -> [u8; 3] {
         Theme::Slate => [0x1F, 0x2A, 0x33],
         Theme::Plum => [0x2A, 0x21, 0x30],
     }
-}
-
-/// The theme's surface and text colours, which the browser draws its own
-/// pages in (an own-engine tab's stopped page).
-pub fn page_colours(theme: Theme) -> ([u8; 3], [u8; 3]) {
-    (surface(theme), colors(theme).1)
 }
 
 /// Paint the window's own client area in the theme's surface colour.

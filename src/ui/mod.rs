@@ -10,6 +10,11 @@ pub enum Panel {
     Downloads,
     Settings,
     NewTab,
+    /// The stopped page of an own-engine tab. Only the browser shows it: the
+    /// toolbar page cannot ask for it.
+    #[cfg(windows)]
+    #[serde(skip_deserializing)]
+    Stopped,
 }
 
 /// The toolbar's starting height on Windows (Linux starts from `DEFAULT_CHROME`).
@@ -472,6 +477,9 @@ pub struct ToolbarState<'a> {
     /// The selected own-engine tab's page process is not answering: the
     /// toolbar asks whether to wait or close the page.
     pub own_page_hung: bool,
+    /// Why the selected own-engine tab's page stopped, if it did, in the
+    /// browser's own words: the sentence on its stopped page.
+    pub stopped_reason: Option<&'static str>,
 }
 
 /// One shortcut map for WebView2 controllers and the parent window's focus fallback.
@@ -965,6 +973,23 @@ mod tests {
         );
         assert_eq!(notice_kind("", ""), "error");
         assert_eq!(notice_kind("Extension removed.", ""), "error");
+    }
+
+    /// The browser alone decides that a tab shows its stopped page.
+    #[cfg(windows)]
+    #[test]
+    fn the_toolbar_page_cannot_ask_for_the_stopped_page() {
+        assert_eq!(
+            serde_json::to_string(&Panel::Stopped).unwrap(),
+            r#""stopped""#
+        );
+        let ask = |panel: &str| {
+            serde_json::from_str::<Command>(&format!(
+                r#"{{"action":"show_panel","value":"{panel}"}}"#
+            ))
+        };
+        assert!(ask("settings").is_ok());
+        assert!(ask("stopped").is_err());
     }
 
     /// The tab right-click menu and Menu's new rows send these messages; each must

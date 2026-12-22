@@ -63,7 +63,8 @@ pub struct Layout {
 pub enum Full {
     /// A webpage is shown below the toolbar.
     None,
-    /// The new-tab page fills the toolbar's column; the library may still sit beside it.
+    /// The new-tab page, or an own-engine tab's stopped page, fills the toolbar's
+    /// column; the library may still sit beside it.
     NewTab,
     /// A full panel (Settings), or a dropdown over one, covers everything except the tab column.
     Cover,

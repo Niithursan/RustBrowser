@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- **Own engine stopped page with a button (Windows, development builds):** the stopped page of an own-engine tab is now a page of the browser's own toolbar page, like the new-tab page, instead of text painted in the page area. It keeps its one sentence for each cause, shows the address, and has a Try again button, which does what Reload does in a new page process. It works with the keyboard, tells screen readers its heading, cause and button, and fits narrow windows, vertical tabs and every theme. Find and zoom on it say that they need a website page.
+- **Own engine page containers (Windows, development builds):** every page process now runs in a Windows container of its own, with a random name that is never used again. Its folder and registry entries are deleted before the page process runs, and a page whose container cannot be made, confirmed or deleted does not open. Tests show that one page process cannot open another, find its named memory, or write files or registry keys. Containers left by a crashed browser are cleared the next time an own-engine tab opens, and the page program's folder left by one can no longer keep pages from opening. Opening a test page takes about 11 ms longer. Packaging refuses a page program built for tests.
+- **Own engine web addresses (development builds):** links, style sheets, `@import` and pictures on the own engine's pages resolve their addresses by the URL standard, `<base>` included, and addresses over 8,192 bytes are refused.
+- **Own engine layout tests (development):** the public layout tests now count the 7,695 picture tests that need only milestone 2's features, with milestone 1's share still reported, and check the sizes and positions stated by 578 more public pages without running their scripts.
+
 ## 0.24.0 (release candidate, not published)
 
 - **Release:** Rust Browser's own password store on Windows, password import, the Passwords list, the Black theme and the flicker fixes. The own engine is still in development: its switch and test pages are left out of public releases, although its page program (`rust-browser-page.exe`) and font licence are in the Windows packages. The installer's upgrade check now starts from the published v0.23.0 (`aaa7786`) instead of v0.22.2. Release notes: `release-notes/v0.24.0.md`.

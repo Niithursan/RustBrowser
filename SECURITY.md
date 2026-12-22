@@ -69,10 +69,12 @@ makes the saved session invalid, and with the switch off they are dropped at sta
 - **Stopped page.** A page process that ends by itself, sends a message that
   fails a check, cannot be locked down, or whose engine stopped the page (broken
   structure; the browser then ends the process) leaves the tab on a stopped page
-  the browser draws itself in the page area: its own heading, one sentence for the
-  cause and a hint, in the theme's colours. Nothing on it comes from the page or
-  the page process (not even the reason a message was refused), and only a code
-  goes to the local diagnostics record. Reload, or going back or forward from
+  in the browser's own toolbar page, where the new-tab page is: its own heading,
+  one sentence for the cause, the address the browser opened and a Try again
+  button; the page area is hidden and holds no picture. Nothing on it comes from
+  the page or the page process (not even the reason a message was refused), and
+  only a code goes to the local diagnostics record. The toolbar page cannot ask for
+  a stopped page. Try again, which is Reload, or going back or forward from
   there, starts a new page process under the full lockdown, with its own process number; nothing restarts by itself and
   nothing falls back to the system engine or a weaker lockdown.
 - **Hangs.** A page process never makes the browser wait: its pipes are read and
