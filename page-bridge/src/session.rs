@@ -7,17 +7,43 @@
 
 use crate::message::{Notice, ToBrowser, ToPage};
 
-/// The Windows error for a refused file open (`ERROR_ACCESS_DENIED`). The page
+/// The Windows error for a refused file open (`ERROR_ACCESS_DENIED`). A locked-down
 /// process must get exactly this opening the file it must not open.
 pub const ACCESS_DENIED: u32 = 5;
 
-/// Why a page process was stopped by its messages.
+/// The browser's "are you still there?". It asks again only once the last one was
+/// answered, so at most one is ever unanswered.
+#[derive(Debug, Default)]
+pub(crate) struct Questions {
+    /// The number of the latest one, 0 before the first.
+    latest: u32,
+    unanswered: bool,
+}
+
+impl Questions {
+    pub(crate) fn next(&mut self) -> u32 {
+        self.latest += 1;
+        self.unanswered = true;
+        self.latest
+    }
+
+    pub(crate) fn waiting(&self) -> bool {
+        self.unanswered
+    }
+
+    /// Whether this answers the latest one, for the first time.
+    pub(crate) fn answered(&mut self, number: u32) -> bool {
+        std::mem::take(&mut self.unanswered) && number == self.latest
+    }
+}
+
+/// Why a locked-down process was stopped by its messages.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Fault {
-    /// The page process could open the file it must not open, or reported
+    /// It could open the file it must not open, or reported
     /// something other than a refusal: the lockdown is not confirmed.
     LockdownNotConfirmed { error: u32 },
-    /// A message no correct page process could send at that point.
+    /// A message no correct process could send at that point.
     BadMessage(&'static str),
 }
 
@@ -69,10 +95,7 @@ pub struct Session {
     phase: Phase,
     /// The number of the latest size sent, 0 before the first.
     size: u32,
-    /// The number of the latest "are you still there?" sent, 0 before the first.
-    ping: u32,
-    /// Whether that one was answered.
-    answered: bool,
+    questions: Questions,
     motion: Motion,
     /// The number of the latest page sent, 0 before the first, and of the latest
     /// one the page process opened.
@@ -103,8 +126,7 @@ impl Session {
         Session {
             phase: Phase::Starting,
             size: 0,
-            ping: 0,
-            answered: true,
+            questions: Questions::default(),
             motion: Motion::default(),
             page: 0,
             opened: 0,
@@ -166,17 +188,14 @@ impl Session {
         self.size
     }
 
-    /// Numbers a new "are you still there?". The browser asks again only once
-    /// the last one was answered, so at most one is ever unanswered.
+    /// Numbers a new "are you still there?", once the last one was answered.
     pub fn next_ping(&mut self) -> u32 {
-        self.ping += 1;
-        self.answered = false;
-        self.ping
+        self.questions.next()
     }
 
     /// Whether the latest "are you still there?" is still unanswered.
     pub fn waiting_for_answer(&self) -> bool {
-        !self.answered
+        self.questions.waiting()
     }
 
     /// The number of the latest size, if one was set.
@@ -273,8 +292,7 @@ impl Session {
                 }
             }
             (Phase::Running, ToBrowser::StillHere { number }) => {
-                if number == self.ping && !self.answered {
-                    self.answered = true;
+                if self.questions.answered(number) {
                     Outcome::StillHere
                 } else {
                     Outcome::Stop(Fault::BadMessage("an answer to a question never asked"))

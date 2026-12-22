@@ -11,10 +11,11 @@ repository = "https://github.com/Niithursan/RustBrowser"
 # Arch package is packaging/linux/arch/PKGBUILD; both install the same files.
 # The own engine is its own package in engine/, sharing this lock file. The
 # browser does not link it: on Windows it starts the page program (page/),
-# which does, through page-bridge/, the one package both share.
-# What will fetch real sites for it, request-rules/ and fetching/, is not used yet.
+# which does, through page-bridge/, the one package both share. The network program
+# (network/), which will fetch real sites for it with fetching/ under the rules in
+# request-rules/, is started in the same way, but not by the browser yet.
 [workspace]
-members = ["engine", "engine/layout-tests", "fetching", "page", "page-bridge", "request-rules", "web-address"]
+members = ["engine", "engine/layout-tests", "fetching", "network", "page", "page-bridge", "request-rules", "web-address"]
 
 [package.metadata.deb]
 maintainer = "Rust Browser developers"

@@ -685,6 +685,18 @@ Continue from item 49 with **Own engine (experimental)** on.
 **Pass:** the tab shows "This test page stopped"; Narrator reads that heading and the
 sentence under it, then "Try again, button"; Enter brings the page back.
 
+## 55. The own engine's network process under LPAC (3 minutes, from a source checkout)
+
+CI starts it under a standard AppContainer only. On a real Windows machine with an
+internet connection, in a checkout of the release's commit, run (without `PAGE_LOCKDOWN`)
+`cargo test -p rust-browser-network -- --include-ignored --nocapture`.
+Then connect a VPN, if you have one, and run
+`cargo test -p rust-browser-network --test certificates -- --ignored --nocapture` again.
+
+**Pass:** every test passes, and at least three servers are listed as
+`Err(Certificate(Revoked))` beside `example.com: Ok(200)`. With the VPN, report its name
+and what is listed; a failure there is a known limit, not a failed item.
+
 ## Reporting
 
 Report every item as pass, fail or not tested, with the exact version/commit

@@ -13,7 +13,7 @@ use crate::{
 use page_bridge::{
     host::SharedFonts,
     message::{Content, FONT_FILES, PageFile},
-    windows::{Launcher, Lockdown, PAGE_PROGRAM},
+    windows::{Launcher, Lockdown, Program},
 };
 use rust_browser::test_pages;
 use std::{path::PathBuf, rc::Rc};
@@ -139,10 +139,11 @@ pub fn content(name: &str) -> Option<Content> {
 fn page_program() -> Result<PathBuf, String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let folder = exe.parent().ok_or("The browser's folder is unknown.")?;
-    let beside = folder.join(PAGE_PROGRAM);
+    let name = Program::Page.file_name();
+    let beside = folder.join(name);
     #[cfg(test)]
     if !beside.exists()
-        && let Some(above) = folder.parent().map(|f| f.join(PAGE_PROGRAM))
+        && let Some(above) = folder.parent().map(|f| f.join(name))
         && above.exists()
     {
         return Ok(above);
@@ -151,7 +152,7 @@ fn page_program() -> Result<PathBuf, String> {
         Ok(beside)
     } else {
         Err(format!(
-            "The own engine's page program ({PAGE_PROGRAM}) is missing beside Rust Browser."
+            "The own engine's page program ({name}) is missing beside Rust Browser."
         ))
     }
 }
@@ -174,7 +175,8 @@ pub struct OwnEngine {
 
 impl OwnEngine {
     pub fn new() -> Result<OwnEngine, String> {
-        let launcher = Launcher::new(lockdown(), &page_program()?).map_err(|e| e.to_string())?;
+        let programs = [(Program::Page, &*page_program()?)];
+        let launcher = Launcher::new(lockdown(), &programs).map_err(|e| e.to_string())?;
         let fonts = SharedFonts::new(FONTS)
             .map_err(|e| format!("The own engine's fonts could not be shared ({e})."))?;
         Ok(OwnEngine {
@@ -186,7 +188,7 @@ impl OwnEngine {
     /// that no page process can start.
     #[cfg(test)]
     pub fn staged_program(&self) -> PathBuf {
-        self.starter.launcher.staged_program()
+        self.starter.launcher.staged_program(Program::Page)
     }
 
     /// Makes a hole in the lockdown of the page processes started from now on.

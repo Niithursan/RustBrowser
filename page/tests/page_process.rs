@@ -10,7 +10,7 @@ use own_engine::{Fonts, Input, Page, Picture, Resources, Viewport};
 use page_bridge::{
     host::{Change, HANG, PageProcess, SharedFonts, Status, Stop, TICK},
     message::{Content, FONT_FILES, Key, Modifiers, Notice, PageFile},
-    windows::{Launcher, Lockdown, MEMORY_LIMIT, MissingReading, SETTLE, attack},
+    windows::{Launcher, Lockdown, MissingReading, Program, SETTLE, attack},
 };
 use page_program::Misbehaviour;
 use std::{
@@ -35,7 +35,10 @@ fn lockdown() -> Lockdown {
 fn launcher() -> Launcher {
     Launcher::new(
         lockdown(),
-        Path::new(env!("CARGO_BIN_EXE_rust-browser-page")),
+        &[(
+            Program::Page,
+            Path::new(env!("CARGO_BIN_EXE_rust-browser-page")),
+        )],
     )
     .unwrap()
 }
@@ -518,13 +521,13 @@ fn a_broken_structure_stops_the_page_process() {
 #[test]
 fn a_page_program_that_cannot_start_is_a_lockdown_that_could_not_be_set_up() {
     let launcher = launcher();
-    std::fs::remove_file(launcher.staged_program()).unwrap();
+    std::fs::remove_file(launcher.staged_program(Program::Page)).unwrap();
     let fonts = shared_fonts();
     let signal = Arc::new(Signal::default());
     let error = PageProcess::start(&launcher, &fonts, signal.wake())
         .err()
         .expect("a page process started without its program");
-    assert_eq!(error.step, "start the page process");
+    assert_eq!(error.step, "start the process");
 }
 
 /// packaging/windows/package.ps1 refuses a page program that holds this text.
@@ -843,7 +846,7 @@ fn a_page_process_reaches_no_other_and_writes_nowhere() {
 
     let local = PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap());
     let low = local.with_file_name("LocalLow");
-    let program = launcher.staged_program();
+    let program = launcher.staged_program(Program::Page);
     let beside = program.parent().unwrap();
     for folder in [&std::env::temp_dir(), &low, &local.join("Packages"), beside] {
         let file = folder.join(&name);
@@ -899,7 +902,7 @@ fn just_below_the_limit_a_page_process_stays_and_just_above_it_is_ended() {
     let _turn = much_memory();
     let fonts = shared_fonts();
     // The limit as it is, and one the job does not enforce as well.
-    for limit in [MEMORY_LIMIT, 256 * MIB] {
+    for limit in [Program::Page.memory_limit(), 256 * MIB] {
         let mut launcher = launcher();
         launcher.misbehave(Misbehaviour::Attack.name());
         launcher.check_memory_at(limit);

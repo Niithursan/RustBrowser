@@ -142,7 +142,7 @@ So a thread of its own asks, and `Fetcher::fetch` waits for it no longer than th
 thread knows when its time is up (`in_time` in `fetching/src/connect.rs`) and then contacts
 and sends nothing more, but a lookup or a certificate check still has to end by itself. Whoever
 calls `fetch` is held up for up to 30 seconds, and so must not be the thread that answers
-whether its process still responds (issue #212).
+whether its process still responds; in the network process each request has its own.
 
 **Connections it keeps.** Before it uses one again it looks whether the server has closed it.
 Whether more arrived than the answer said it sees only in its own buffer. What waits in TLS or
@@ -210,7 +210,8 @@ them tests, of which the usual build names none, and over a million lines of ass
 (`.S` and `.asm`), written by a program for every kind of processor; one computer uses a
 part. It works on keys and on blocks of bytes; `rustls` reads the messages. On a Windows
 computer without NASM the build takes 26 assembled files that come ready-made in the
-package. With NASM they are built from source. The blocks in the verifier call Windows.
+package. With NASM they are built from source, as they are for the packages people get: there
+`AWS_LC_SYS_PREBUILT_NASM=0` makes a build without NASM fail. The blocks in the verifier call Windows.
 
 **Past flaws**, from the RustSec database on 2026-12-21. All are fixed in the versions
 used, and none in `rustls` was a memory error.
@@ -247,13 +248,15 @@ revocation lists). This happens before the server is trusted. Any host and port 
 a test server's certificate made Windows ask at 127.0.0.1, with the path and query it
 chose. If nobody says whether a certificate was withdrawn, it counts as good. The verifier
 has no switch for any of this: Windows' flag for asking nobody
-(`CERT_CHAIN_CACHE_ONLY_URL_RETRIEVAL`) is used in its own tests only. So issue #212 has to
-show with a test that the container of its process stops the requests to private addresses.
-On Linux nobody asks.
+(`CERT_CHAIN_CACHE_ONLY_URL_RETRIEVAL`) is used in its own tests only. The container of the
+network process does not stop all of the private part (measured, see `SECURITY.md`). So that
+process gives Windows a function of ours to ask with, which contacts public addresses only
+(`fetching/src/certificates.rs`). On Linux nobody asks.
 
 **What can change the list of issuers.** On Linux `rustls-native-certs` reads the variables
 `SSL_CERT_FILE` and `SSL_CERT_DIR`, and when either is set it uses what they name in place
-of the system's list. Issue #212 should clear both for the process that fetches.
+of the system's list. The network process is started without them, though it exists only on
+Windows so far.
 
 **Only in tests.** `rcgen` 0.14.12 makes the certificates of our test server while a test
 runs. No program contains it.

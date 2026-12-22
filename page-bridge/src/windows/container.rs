@@ -13,7 +13,7 @@
 //! ends. [`delete_abandoned`] deletes profiles with names of this pattern that
 //! have no such mutex, and touches no others.
 
-use super::{LockdownError, Sid, check, refuse, wide};
+use super::{LockdownError, Program, Sid, check, refuse, wide};
 use std::{
     fs,
     io::ErrorKind,
@@ -50,10 +50,6 @@ use windows_sys::Win32::{
     },
 };
 
-/// What the name of every page process's container starts with; 32 random hex
-/// digits follow. The one container all page processes shared before
-/// (`RustBrowser.PageProcess`) does not match: another version may be using it.
-const PREFIX: &str = "RustBrowser.Page.";
 /// Where Windows keeps the profiles of the person's containers, under
 /// `HKEY_CURRENT_USER`: `Mappings` by SID, `Storage` by name.
 const REGISTRY: &str =
@@ -143,12 +139,13 @@ pub(super) struct Container {
 
 impl Container {
     /// Makes a container that never existed before.
-    pub(super) fn new() -> Result<Container, LockdownError> {
-        Container::named(&format!("{PREFIX}{}", random_digits()?))
+    pub(super) fn new(program: Program) -> Result<Container, LockdownError> {
+        let name = format!("{}{}", program.container_prefix(), random_digits()?);
+        Container::named(program, &name)
     }
 
     /// Makes the container `name`, which must be of our pattern and new.
-    pub(super) fn named(name: &str) -> Result<Container, LockdownError> {
+    pub(super) fn named(program: Program, name: &str) -> Result<Container, LockdownError> {
         let in_use = mark_in_use(name)?;
         let sid = sid_of(name)?;
         // From here on a failure deletes whatever Windows made.
@@ -163,9 +160,10 @@ impl Container {
             _in_use: in_use,
         };
         let wide_name = wide(name);
-        let display = wide("Rust Browser page process");
+        let display = wide(program.container_title());
         let mut made = ptr::null_mut();
-        // SAFETY: all strings are NUL-terminated; no capabilities are passed.
+        // SAFETY: all strings are NUL-terminated; no capabilities are passed, as the
+        // process is given its own when it is made.
         // The SID written, if any, is freed at once by `Sid`.
         let result = unsafe {
             CreateAppContainerProfile(
@@ -186,7 +184,7 @@ impl Container {
         // One that exists already is refused too: it would not be new.
         if result != 0 {
             return Err(LockdownError {
-                step: "make the page process's AppContainer",
+                step: "make the process's AppContainer",
                 code: result as u32,
             });
         }
@@ -255,7 +253,7 @@ impl Container {
             }
             if since.elapsed() >= PATIENCE {
                 return Err(LockdownError {
-                    step: "delete the page process's AppContainer",
+                    step: "delete the process's AppContainer",
                     code,
                 });
             }
@@ -282,10 +280,10 @@ impl Drop for Container {
     }
 }
 
-/// Deletes every container that a browser made for a page process and left
+/// Deletes every container that a browser made for a process of its own and left
 /// behind, and says whether nothing of them is left. Those that cannot be
 /// deleted yet stay for the next time: no process will ever run in them again,
-/// so they do not keep a page from opening.
+/// so they keep nothing from starting.
 pub(super) fn delete_abandoned() -> bool {
     let Ok(packages) = packages() else {
         return false;
@@ -332,12 +330,15 @@ fn packages() -> Result<PathBuf, LockdownError> {
 /// `name` as [`Container::new`] wrote it, if it is one of its names: Windows
 /// keeps names in lower case.
 fn our_name(name: &str) -> Option<String> {
-    let (prefix, digits) = name.split_at_checked(PREFIX.len())?;
-    let digits = digits.to_ascii_lowercase();
-    (prefix.eq_ignore_ascii_case(PREFIX)
-        && digits.len() == 32
-        && digits.bytes().all(|b| b.is_ascii_hexdigit()))
-    .then(|| format!("{PREFIX}{digits}"))
+    Program::ALL.into_iter().find_map(|program| {
+        let ours = program.container_prefix();
+        let (prefix, digits) = name.split_at_checked(ours.len())?;
+        let digits = digits.to_ascii_lowercase();
+        (prefix.eq_ignore_ascii_case(ours)
+            && digits.len() == 32
+            && digits.bytes().all(|b| b.is_ascii_hexdigit()))
+        .then(|| format!("{ours}{digits}"))
+    })
 }
 
 /// 128 random bits as hex digits.
@@ -369,7 +370,7 @@ fn mutex_name(name: &str) -> Vec<u16> {
 }
 
 fn mark_in_use(name: &str) -> Result<OwnedHandle, LockdownError> {
-    const STEP: &str = "claim the page process's AppContainer";
+    const STEP: &str = "claim the process's AppContainer";
     let wide_name = mutex_name(name);
     // SAFETY: a NUL-terminated name and default security, which lets in only
     // this person and the system.
@@ -411,7 +412,7 @@ fn sid_of(name: &str) -> Result<Sid, LockdownError> {
     let result = unsafe { DeriveAppContainerSidFromAppContainerName(name.as_ptr(), &mut sid) };
     if result != 0 || sid.is_null() {
         return Err(LockdownError {
-            step: "the page process's AppContainer",
+            step: "the process's AppContainer",
             code: result as u32,
         });
     }
@@ -422,7 +423,7 @@ fn sid_text(sid: &Sid) -> Result<String, LockdownError> {
     let mut text = ptr::null_mut();
     // SAFETY: `sid` is a valid SID; Windows writes a string freed below.
     let ok = unsafe { ConvertSidToStringSidW(sid.sid, &mut text) } != 0;
-    check(ok, "name the page process's AppContainer")?;
+    check(ok, "name the process's AppContainer")?;
     // SAFETY: a NUL-terminated string Windows just made, freed once after it
     // was copied.
     unsafe {
@@ -456,7 +457,7 @@ fn folder_of(name: &str, sid_text: &str) -> Result<PathBuf, LockdownError> {
     let result = unsafe { GetAppContainerFolderPath(sid.as_ptr(), &mut path) };
     if result != 0 || path.is_null() {
         return Err(LockdownError {
-            step: "find the page process's AppContainer folder",
+            step: "find the process's AppContainer folder",
             code: result as u32,
         });
     }
@@ -611,7 +612,10 @@ mod tests {
 
     #[test]
     fn a_container_is_new_and_nothing_of_it_is_left_once_deleted() {
-        let (mut first, second) = (Container::new().unwrap(), Container::new().unwrap());
+        let (mut first, second) = (
+            Container::new(Program::Page).unwrap(),
+            Container::new(Program::Page).unwrap(),
+        );
         assert_ne!(first.profile.name, second.profile.name);
         assert_ne!(first.profile.sid, second.profile.sid);
         let folder = first.profile.folder.clone();
@@ -634,26 +638,26 @@ mod tests {
     #[test]
     fn a_name_that_was_used_is_refused() {
         let _turn = turn();
-        let first = Container::new().unwrap();
+        let first = Container::new(Program::Page).unwrap();
         let name = first.profile.name.clone();
         // While a browser is at work on it, and once only the profile is left.
         assert_eq!(
-            Container::named(&name).err().unwrap().code,
+            Container::named(Program::Page, &name).err().unwrap().code,
             ERROR_ALREADY_EXISTS
         );
         assert!(first.profile.folder.is_dir());
         abandon(first);
         assert_eq!(
-            Container::named(&name).err().unwrap().step,
-            "make the page process's AppContainer"
+            Container::named(Program::Page, &name).err().unwrap().step,
+            "make the process's AppContainer"
         );
     }
 
     #[test]
     fn only_abandoned_containers_are_cleared() {
         let _turn = turn();
-        let living = Container::new().unwrap();
-        let (_, left) = abandon(Container::new().unwrap());
+        let living = Container::new(Program::Page).unwrap();
+        let (_, left) = abandon(Container::new(Program::Page).unwrap());
         // A deletion that was cut short: Windows knows no profile any more.
         let only_folder = left.with_file_name(unused_name().to_lowercase());
         fs::create_dir_all(only_folder.join("AC")).unwrap();
@@ -675,7 +679,11 @@ mod tests {
 
     /// A name of our pattern that no container has.
     fn unused_name() -> String {
-        format!("{PREFIX}{}", random_digits().unwrap())
+        format!(
+            "{}{}",
+            Program::Page.container_prefix(),
+            random_digits().unwrap()
+        )
     }
 
     /// A folder of this test's own with a file in it, and a junction to it at
@@ -724,11 +732,11 @@ mod tests {
         // A name Windows never knew.
         let unknown = Victim::behind(packages.join(unused_name()));
         // A container left behind, its folder replaced by a junction.
-        let (_, folder) = abandon(Container::new().unwrap());
+        let (_, folder) = abandon(Container::new(Program::Page).unwrap());
         fs::remove_dir_all(&folder).unwrap();
         let replaced = Victim::behind(folder);
         // One with a junction inside its folder.
-        let (_, folder) = abandon(Container::new().unwrap());
+        let (_, folder) = abandon(Container::new(Program::Page).unwrap());
         let inside = Victim::behind(folder.join("AC").join("link"));
         delete_abandoned();
         for (victim, what) in [
@@ -781,7 +789,7 @@ mod tests {
     fn a_container_that_cannot_be_deleted_yet_counts_as_left() {
         use std::os::windows::fs::OpenOptionsExt;
         let _turn = turn();
-        let (_, folder) = abandon(Container::new().unwrap());
+        let (_, folder) = abandon(Container::new(Program::Page).unwrap());
         let file = folder.join("held");
         // Held without leave to delete it.
         let held = fs::OpenOptions::new()
@@ -800,10 +808,12 @@ mod tests {
     #[test]
     fn only_names_of_our_pattern_are_ours() {
         let digits = "0123456789abcdef0123456789abcdef";
-        let ours = format!("{PREFIX}{digits}");
-        assert_eq!(our_name(&ours), Some(ours.clone()));
-        assert_eq!(our_name(&ours.to_lowercase()), Some(ours.clone()));
-        assert_eq!(our_name(&ours.to_uppercase()), Some(ours.clone()));
+        let ours = format!("RustBrowser.Page.{digits}");
+        for ours in [&ours, &format!("RustBrowser.Network.{digits}")] {
+            assert_eq!(our_name(ours).as_ref(), Some(ours));
+            assert_eq!(our_name(&ours.to_lowercase()).as_ref(), Some(ours));
+            assert_eq!(our_name(&ours.to_uppercase()).as_ref(), Some(ours));
+        }
         for other in [
             "",
             "RustBrowser.PageProcess",
@@ -811,7 +821,8 @@ mod tests {
             "RustBrowser.Page.",
             &ours[..ours.len() - 1],
             &format!("{ours}0"),
-            &format!("{PREFIX}{}", "g".repeat(32)),
+            &format!("RustBrowser.Page.{}", "g".repeat(32)),
+            &format!("RustBrowser.Net.{digits}"),
             &format!("Rust-Browser.Page{digits}"),
             &format!("x{ours}"),
             "Microsoft.WindowsCalculator_8wekyb3d8bbwe",

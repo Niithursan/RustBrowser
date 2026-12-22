@@ -1,8 +1,8 @@
 //! Fetches from real servers for the own engine (decision record 0009). It looks up
 //! names, connects, and speaks TLS and HTTP/1.1; `ureq` and `rustls` do most of
 //! that. It decides one thing itself, because only it can: it connects to no address
-//! outside the public internet. (Windows' certificate check makes requests of its own,
-//! which this does not cover; see `docs/library-records.md`.)
+//! outside the public internet. Windows' certificate check makes requests of its own; the
+//! network program has it make them through [`certificate_file`], where the same holds.
 //!
 //! Everything else is decided by the browser's rules (`request-rules`), which write
 //! the whole [`Request`] and judge the [`Answer`]. Here a redirect is an answer like
@@ -14,6 +14,7 @@
 //! up to the browser, which stops asking for more.
 
 mod cancel;
+mod certificates;
 mod connect;
 mod kept;
 mod tcp;
@@ -21,12 +22,13 @@ mod tcp;
 mod testing;
 
 pub use cancel::Cancel;
+pub use certificates::certificate_file;
 #[cfg(feature = "test-server")]
-pub use testing::{TestServer, made_up_answer};
+pub use testing::{TestServer, certificate_file_from, made_up_answer};
 
 use connect::{Dial, Names, Stopped, Tls};
 use kept::Kept;
-use request_rules::{Answer, Failure, Request};
+use request_rules::{Answer, Failure, HTTPS_PORT, Request};
 use std::fmt;
 use std::io::Read;
 use std::panic::resume_unwind;
@@ -104,7 +106,7 @@ impl Fetcher {
         let tls = Tls::new()?;
         let kept = tls.kept.clone();
         let connector = ().chain(Dial::default()).chain(tls);
-        Ok(Fetcher::with(connector, Names::default(), kept))
+        Ok(Fetcher::with(connector, Names::at(HTTPS_PORT), kept))
     }
 
     fn with(connector: impl Connector, names: impl Resolver, kept: Arc<Kept>) -> Fetcher {

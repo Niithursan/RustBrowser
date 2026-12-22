@@ -666,7 +666,10 @@ impl ContentEngine for OwnTab {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use page_bridge::{message::FONT_FILES, windows::Lockdown};
+    use page_bridge::{
+        message::FONT_FILES,
+        windows::{Lockdown, Program},
+    };
     use std::{
         path::{Path, PathBuf},
         sync::{Condvar, Mutex},
@@ -682,7 +685,7 @@ mod tests {
     fn page_program() -> PathBuf {
         let test = std::env::current_exe().unwrap();
         let profile = test.parent().and_then(Path::parent).unwrap();
-        let program = profile.join(page_bridge::windows::PAGE_PROGRAM);
+        let program = profile.join(Program::Page.file_name());
         assert!(
             program.exists(),
             "build the page program first: cargo build -p rust-browser-page ({})",
@@ -731,7 +734,7 @@ mod tests {
             Ok("appcontainer") => Lockdown::AppContainer,
             _ => Lockdown::Lpac,
         };
-        let launcher = Launcher::new(lockdown, &page_program()).unwrap();
+        let launcher = Launcher::new(lockdown, &[(Program::Page, &page_program())]).unwrap();
         let fonts = SharedFonts::new(
             FONT_FILES
                 .map(|name| engine_file(&format!("fonts/{name}")))

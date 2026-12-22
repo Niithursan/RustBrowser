@@ -43,11 +43,14 @@ class TestServerTests(unittest.TestCase):
     """The way to our own test server is a feature that only its own steps turn on."""
 
     def test_both_kinds_of_build_are_tested_on_both_systems(self):
-        ordinary = re.findall(r'run: cargo test (-p own-engine .*-p fetching) --locked\n', CI)
+        ordinary = re.findall(r'run: cargo test (-p own-engine .*-p fetching -p rust-browser-network) --locked\n', CI)
         self.assertEqual(len(ordinary), 2)
         self.assertEqual(CI.count('run: cargo test -p fetching --features test-server --locked\n'), 2)
         self.assertIn(f'run: cargo test {ordinary[0]} --locked\n', RELEASE)
         self.assertIn('run: cargo test -p fetching --features test-server --locked\n', RELEASE)
+        loop = 'run: cargo test -p rust-browser-network --features test-server --test loop --test certificates --locked\n'
+        self.assertEqual(CI.count(loop), 2)
+        self.assertEqual(RELEASE.count(loop), 1)
 
     def test_a_release_build_is_shown_to_refuse_the_server(self):
         step = 'run: cargo test -p fetching --release --locked\n'
@@ -58,10 +61,29 @@ class TestServerTests(unittest.TestCase):
         for text in [CI, RELEASE]:
             for line in text.splitlines():
                 if 'test-server' in line:
-                    self.assertRegex(line, r'run: cargo (test|clippy) -p fetching --features test-server --locked')
+                    self.assertRegex(line, r'run: cargo (test|clippy) -p (fetching|rust-browser-network) '
+                                           r'--features test-server (--test loop --test certificates )?--locked')
         packaging = [path for path in (REPO / 'packaging').rglob('*') if path.is_file()]
         for path in packaging:
             self.assertNotIn(b'test-server', path.read_bytes(), path)
+
+
+class NetworkProgramTests(unittest.TestCase):
+    def test_its_cryptography_is_assembled_from_source(self):
+        # Without the assembler this setting makes the build fail (decision record 0009).
+        build = ('      - run: cargo build --locked --release -p rust-browser-network\n'
+                 '        env:\n'
+                 "          AWS_LC_SYS_PREBUILT_NASM: '0'\n")
+        for text in [CI, RELEASE]:
+            self.assertEqual(text.count('--release -p rust-browser-network\n'), 1)
+            self.assertEqual(text.count(build), 1)
+            before = text.index('install-nasm.ps1 -Destination')
+            self.assertLess(before, text.index(build))
+            self.assertLess(text.index(build), text.index('windows_package.ps1'))
+
+    def test_the_assembler_is_pinned(self):
+        script = (REPO / 'packaging' / 'windows' / 'install-nasm.ps1').read_text(encoding='utf-8')
+        self.assertEqual(len(re.findall(r"-ine '[0-9a-f]{64}'", script)), 2)
 
 
 class PublishTests(unittest.TestCase):

@@ -16,7 +16,7 @@ commit, an empty or failed diff, an unreadable manifest), runs everything.
 The engine jobs run when a change touches the own engine's package, the page
 program (page/), the package it shares with the browser (page-bridge/), the reader
 of web addresses (web-address/), the request rules (request-rules/), the library that
-fetches (fetching/) or anything that builds them (the workspace manifest and lock
+fetches (fetching/), the network program (network/) or anything that builds them (the workspace manifest and lock
 file, the toolchain, Cargo configuration, this script or the CI workflow), and on
 every run that is not diffed.
 
@@ -51,7 +51,8 @@ ENGINE_FILES_IN_BROWSER = ("engine/pages/", "engine/fonts/")
 # page-bridge/ and will on web-address/ and request-rules/, so changes to any also
 # run the browser's platform jobs.
 ENGINE_JOB_DIRS = (
-    ENGINE_DIR, "page/", "page-bridge/", "web-address/", "request-rules/", "fetching/"
+    ENGINE_DIR, "page/", "page-bridge/", "web-address/", "request-rules/", "fetching/",
+    "network/",
 )
 _ENGINE_PATH_DEPENDENCY = re.compile(r"""path\s*=\s*["'](?:\./)?engine/?["']""")
 # Files that change which crates Cargo resolves or how they are audited.

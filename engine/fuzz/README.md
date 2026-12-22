@@ -2,9 +2,10 @@
 
 [cargo-fuzz](https://github.com/rust-fuzz/cargo-fuzz) feeds the own engine's HTML, CSS
 and PNG readers, the reader of web addresses (`web-address/`), the reader of servers'
-answers (`fetching/`) and the check that knows a picture by its first bytes
-(`request-rules/`) millions of made-up inputs, looking for one that crashes it or
-takes longer than 10 seconds. The nightly workflow
+answers (`fetching/`), the check that knows a picture by its first bytes
+(`request-rules/`) and what the browser hears from its network process (`page-bridge/`)
+millions of made-up inputs, looking for one that crashes it or takes longer than 10
+seconds. The nightly workflow
 (`.github/workflows/engine-nightly.yml`) does this for 5 minutes for each reader.
 
 An input for the address reader is an address and one written on the page there; what is
@@ -12,7 +13,9 @@ read must mean the same when it is read again. One for the answer reader is what
 sends: it is read at once and byte by byte, which must say the same
 (`fetching/tests/crashes/reader.rs`). One for the picture check is a file that a server
 sends for a picture: all of it is passed on or none of it, however it arrives
-(`request-rules/tests/crashes/reader.rs`). Every other input becomes a small page
+(`request-rules/tests/crashes/reader.rs`). One for the network process is what it says
+while a page and its files are fetched: whatever that is, every request ends once
+(`page-bridge/tests/crashes/reader.rs`). Every other input becomes a small page
 that is loaded, laid out, drawn and scrolled
 (`engine/tests/crashes/readers.rs`), so fuzzing also reaches what comes after the
 readers. The crash tests use the same code.
@@ -38,7 +41,7 @@ On Linux (a container will do, best with the repository on its own disk):
 cd engine/fuzz
 rustup toolchain install          # the pinned nightly Rust
 cargo install cargo-fuzz --locked --version 0.13.2
-sh run.sh html                    # or css, png, address, answer or picture; a number of seconds may follow
+sh run.sh html                    # or css, png, address, answer, picture or network; a number of seconds may follow
 ```
 
 `JOBS=4` before the command limits it to 4 processors.
@@ -55,7 +58,9 @@ sh run.sh html                    # or css, png, address, answer or picture; a n
    into `fetching/tests/crashes/answer/`, and its test is
    `cargo test -p fetching --features test-server --test crashes`. A picture goes into
    `request-rules/tests/crashes/picture/`, and its test is
-   `cargo test -p request-rules --test crashes`. All run for every pull request that changes
+   `cargo test -p request-rules --test crashes`. What a network process said goes into
+   `page-bridge/tests/crashes/network/`, and its test is
+   `cargo test -p page-bridge --test crashes`. All run for every pull request that changes
    the engine, on Windows and Linux.
 4. Fix the engine. The test passes, and fuzzing starts from that file from now on.
 

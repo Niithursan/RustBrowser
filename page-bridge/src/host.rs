@@ -2,12 +2,11 @@
 //! fonts and the size, checks everything it sends back and keeps its own copy
 //! of each picture.
 //!
-//! The pipes are read and written on two threads of their own, so the thread
-//! that calls [`PageProcess`] never waits for the page process. Received
-//! messages wait in a queue until [`PageProcess::pump`]; `wake` is called after
-//! each one so the caller knows to pump.
+//! The thread that calls [`PageProcess`] never waits for the page process
+//! (`conversation.rs`). Received messages wait until [`PageProcess::pump`]; `wake`
+//! is called after each one so the caller knows to pump.
 //!
-//! A third thread calls `wake` once a second. Each pump then asks the page
+//! `wake` is also called once a second. Each pump then asks the page
 //! process "are you still there?" (once the last question was answered). A page
 //! process that has not started, answered or sent a picture it was asked for
 //! within [`HANG`] is hung ([`Change::Hung`]) until it does,
@@ -21,29 +20,22 @@
 #[cfg(feature = "misbehave")]
 use crate::windows::ContainerDetails;
 use crate::{
+    conversation::{Conversation, Incoming, Wake},
     message::{
-        self, Content, FONT_FILES, Key, Modifiers, Notice, ReadError, Reader, Refused, Size,
-        ToBrowser, ToPage, Writer,
+        Content, FONT_FILES, Key, Modifiers, Notice, Reader, Size, ToBrowser, ToPage, Writer,
     },
     session::{Fault, Outcome, Session},
-    windows::{Child, Ending, Launcher, LockdownError, OUT_OF_MEMORY, SharedMemory},
+    windows::{Child, Ending, Launcher, LockdownError, OUT_OF_MEMORY, Program, SharedMemory},
 };
 use std::{
-    fs::File,
     sync::{
         Arc,
         atomic::{AtomicU32, Ordering},
-        mpsc::{self, Receiver, RecvTimeoutError, Sender},
     },
-    thread,
-    time::{Duration, Instant},
+    time::Instant,
 };
 
-/// How long a page process may go without starting, answering "are you still
-/// there?" or sending a picture it was asked for before it counts as hung.
-pub const HANG: Duration = Duration::from_secs(5);
-/// How often the browser asks "are you still there?".
-pub const TICK: Duration = Duration::from_secs(1);
+pub use crate::conversation::{HANG, TICK};
 
 /// The largest page area side, in screen pixels.
 pub const MAX_SIDE: u32 = 16_384;
@@ -97,7 +89,7 @@ pub enum Stop {
     /// The engine stopped the page itself, because the page's structure broke.
     BrokenStructure,
     /// It used more than its hard limit
-    /// ([`MEMORY_LIMIT`](crate::windows::MEMORY_LIMIT)), shared memory included, or
+    /// ([`Program::memory_limit`]), shared memory included, or
     /// could not get the memory it asked for.
     OverMemory,
     /// Windows reported that memory was running low, and this page process was
@@ -139,13 +131,6 @@ pub enum Change {
     Stopped(Stop),
 }
 
-enum Incoming {
-    Message(ToBrowser),
-    Refused(Refused),
-    /// The pipe closed, or broke in the middle of a message.
-    Ended,
-}
-
 /// The memory of the current size.
 struct Area {
     size: Size,
@@ -156,8 +141,7 @@ pub struct PageProcess {
     number: u32,
     child: Arc<Child>,
     writer: Writer,
-    outgoing: Option<Sender<Vec<u8>>>,
-    incoming: Receiver<Incoming>,
+    conversation: Conversation<ToBrowser>,
     session: Session,
     status: Status,
     fonts: Option<(u64, [u32; FONT_FILES.len()])>,
@@ -172,8 +156,6 @@ pub struct PageProcess {
     scroll: f32,
     /// Not yet handed out by [`PageProcess::pump`].
     changes: Vec<Change>,
-    /// Dropped to end the thread that wakes the caller every [`TICK`].
-    clock: Option<Sender<()>>,
     /// When the next "are you still there?" is due.
     next_tick: Instant,
     /// Since when each thing the page process owes the browser is awaited:
@@ -190,60 +172,27 @@ impl PageProcess {
     pub fn start(
         launcher: &Launcher,
         fonts: &SharedFonts,
-        wake: Arc<dyn Fn() + Send + Sync>,
+        wake: Wake,
     ) -> Result<PageProcess, LockdownError> {
         static NEXT: AtomicU32 = AtomicU32::new(1);
         let number = NEXT.fetch_add(1, Ordering::Relaxed);
-        let started = launcher.start(number)?;
-        let child = Arc::new(started.child);
-        let font_handle = child
+        let started = launcher.start(Program::Page, number)?;
+        let font_handle = started
+            .child
             .give(&fonts.memory, false)
             .map_err(|e| LockdownError {
                 step: "give the page process its fonts",
                 code: e.raw_os_error().unwrap_or(0) as u32,
             })?;
-
-        let (clock, ticks) = mpsc::channel::<()>();
-        let clock_wake = Arc::clone(&wake);
-        thread::Builder::new()
-            .name("page process clock".into())
-            .spawn(move || {
-                while let Err(RecvTimeoutError::Timeout) = ticks.recv_timeout(TICK) {
-                    clock_wake();
-                }
-            })
-            .map_err(|e| LockdownError {
-                step: "start the page process clock",
-                code: e.raw_os_error().unwrap_or(0) as u32,
-            })?;
-        let (incoming_tx, incoming) = mpsc::channel();
-        let reader_child = Arc::clone(&child);
-        let mut from_page = started.from_page;
-        thread::Builder::new()
-            .name("page process reader".into())
-            .spawn(move || {
-                read_messages(number, &mut from_page, &reader_child, &incoming_tx, &*wake)
-            })
-            .map_err(|e| LockdownError {
-                step: "start reading from the page process",
-                code: e.raw_os_error().unwrap_or(0) as u32,
-            })?;
-        let (outgoing, outgoing_rx) = mpsc::channel::<Vec<u8>>();
-        let to_page = started.to_page;
-        thread::Builder::new()
-            .name("page process writer".into())
-            .spawn(move || write_messages(to_page, &outgoing_rx))
-            .map_err(|e| LockdownError {
-                step: "start writing to the page process",
-                code: e.raw_os_error().unwrap_or(0) as u32,
-            })?;
+        let mut reader = Reader::new(number);
+        let read = move |from: &mut std::fs::File| reader.from_page(from);
+        let (child, conversation) = Conversation::start(started, wake, None, read)?;
 
         Ok(PageProcess {
             number,
             child,
             writer: Writer::new(number),
-            outgoing: Some(outgoing),
-            incoming,
+            conversation,
             session: Session::new(),
             status: Status::Starting,
             fonts: Some((font_handle, fonts.lengths)),
@@ -254,7 +203,6 @@ impl PageProcess {
             focused: false,
             scroll: 0.0,
             changes: Vec::new(),
-            clock: Some(clock),
             next_tick: Instant::now() + TICK,
             since_start: Some(Instant::now()),
             since_question: None,
@@ -496,26 +444,25 @@ impl PageProcess {
     /// Handles everything the page process sent since the last call.
     pub fn pump(&mut self) -> Vec<Change> {
         while !matches!(self.status, Status::Stopped(_)) {
-            let Ok(incoming) = self.incoming.try_recv() else {
+            let Some(incoming) = self.conversation.next() else {
                 break;
             };
             match incoming {
                 Incoming::Message(message) => self.handle(message),
                 Incoming::Refused(refused) => self.stop(Stop::BadMessage(format!("{refused:?}"))),
-                Incoming::Ended => self.stop(self.why_it_ended(1000)),
+                Incoming::Ended => self.stop(self.why_it_ended()),
             }
         }
         self.check(Instant::now());
         std::mem::take(&mut self.changes)
     }
 
-    /// Why a page process that is gone, or going, ended. Waits at most
-    /// `wait_ms` for its exit code, if that has to tell.
-    fn why_it_ended(&self, wait_ms: u32) -> Stop {
+    /// Why a page process that is gone, or going, ended.
+    fn why_it_ended(&self) -> Stop {
         match self.child.ended_by_check() {
             Some(Ending::OverLimit) => Stop::OverMemory,
             Some(Ending::LowMemory) => Stop::LowMemory,
-            None => match self.child.exit_code(wait_ms) {
+            None => match self.child.exit_code(0) {
                 Some(OUT_OF_MEMORY) => Stop::OverMemory,
                 code => Stop::Crashed { code },
             },
@@ -530,7 +477,7 @@ impl PageProcess {
             return;
         }
         if self.child.ended_by_check().is_some() {
-            self.stop(self.why_it_ended(0));
+            self.stop(self.why_it_ended());
             return;
         }
         if now >= self.next_tick {
@@ -639,22 +586,17 @@ impl PageProcess {
                 self.send(&ToPage::Size(size));
             }
             // Mostly because the page process is gone.
-            Err(_) => self.stop(self.why_it_ended(0)),
+            Err(_) => self.stop(self.why_it_ended()),
         }
     }
 
     fn send(&mut self, message: &ToPage) {
-        let bytes = self.writer.to_page(message);
-        if let Some(outgoing) = &self.outgoing {
-            // A closed writer means the page process is gone; reading notices.
-            let _ = outgoing.send(bytes);
-        }
+        self.conversation.send(self.writer.to_page(message));
     }
 
     fn stop(&mut self, stop: Stop) {
         self.child.kill();
-        self.outgoing = None;
-        self.clock = None;
+        self.conversation.end();
         self.hung = false;
         self.area = None;
         self.status = Status::Stopped(stop.clone());
@@ -671,7 +613,6 @@ impl PageProcess {
     pub fn close(&mut self) {
         if !matches!(self.status, Status::Stopped(_)) {
             self.send(&ToPage::Close);
-            self.outgoing = None;
             self.stop(Stop::Closed);
         }
     }
@@ -681,42 +622,5 @@ impl Drop for PageProcess {
     fn drop(&mut self) {
         // The reader thread holds the process too; ending it ends that thread.
         self.child.kill();
-    }
-}
-
-fn read_messages(
-    number: u32,
-    from_page: &mut File,
-    child: &Child,
-    queue: &Sender<Incoming>,
-    wake: &(dyn Fn() + Send + Sync),
-) {
-    let mut reader = Reader::new(number);
-    loop {
-        let incoming = match reader.from_page(from_page) {
-            Ok(message) => Incoming::Message(message),
-            Err(ReadError::Refused(refused)) => {
-                // Ended at once, before the browser even looks at it.
-                child.kill();
-                Incoming::Refused(refused)
-            }
-            Err(ReadError::Closed | ReadError::Io(_)) => Incoming::Ended,
-        };
-        let last = !matches!(incoming, Incoming::Message(_));
-        if queue.send(incoming).is_err() {
-            return;
-        }
-        wake();
-        if last {
-            return;
-        }
-    }
-}
-
-fn write_messages(mut to_page: File, queue: &Receiver<Vec<u8>>) {
-    while let Ok(bytes) = queue.recv() {
-        if message::send(&mut to_page, &bytes).is_err() {
-            return;
-        }
     }
 }

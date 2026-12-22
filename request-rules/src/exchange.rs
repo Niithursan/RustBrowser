@@ -1,7 +1,9 @@
 //! What the browser and the library that fetches tell each other.
 
-/// The only port that is ever contacted.
+/// The only port contacted for a page and its files.
 pub const HTTPS_PORT: u16 = 443;
+/// The only one contacted for what a certificate names.
+pub const HTTP_PORT: u16 = 80;
 
 /// One `GET` over HTTPS, completely written by the browser. Nothing may be added
 /// to it but what the connection itself needs.
@@ -65,6 +67,9 @@ pub enum Failure {
     FellSilent,
     /// The browser ended it.
     Ended,
+    /// The process that fetches has ended, and with it all that it was doing. Only the
+    /// browser says this: that process cannot any more.
+    ProcessEnded,
 }
 
 /// What is wrong with a certificate.

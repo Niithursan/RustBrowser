@@ -4,9 +4,9 @@
 
 What will fetch real sites for the own engine is two packages. `request-rules/` is the
 browser's side and decides; `fetching/` does what it is told, with `ureq` and `rustls`
-(`docs/library-records.md`), and will run in a process of its own. They share only plain
+(`docs/library-records.md`), in the network process described below. They share only plain
 values. Together they load a page with its style sheets and pictures; no tab uses this yet,
-and no build people get contains it. The rules touch no network: `request_rules::Loader`
+and though the Windows packages contain the network process, nothing starts it. The rules touch no network: `request_rules::Loader`
 says for one tab what to ask for and what to pass on, and whoever drives it does that.
 
 - **What is asked for.** Only `https`, on port 443; `http` is tried as `https`. Refused
@@ -20,24 +20,32 @@ says for one tab what to ask for and what to pass on, and whoever drives it does
   `Impossible`, and whoever runs the page process should end it (issue #213): any scheme but
   `https`, or a file before its page is there. That includes `http`, which the page process
   has to change to `https` before it asks (issue #185); the engine does not do so yet. The
-  same is said of whoever fetches when it answers a request twice or has contents of an
-  answer it never gave (issue #212).
+  same is said of a network process that answers a request twice or has contents of an
+  answer it never gave, and that one is ended.
 - **What `fetching/` contacts.** It looks a name up once and connects to one of the
   addresses that came back, without a second lookup. Only addresses on the public internet
   are used, even when a name has others too (`request-rules/src/public.rs`). Refused are
   private, loopback, link-local, shared, multicast, documentation, benchmarking and other
   reserved ranges, and IPv6 addresses that contain such an IPv4 one (mapped, compatible,
   NAT64, 6to4, Teredo). Not recognised: a network's own prefix for NAT64, and ISATAP.
-- **What Windows contacts by itself.** These rules do not cover Windows' certificate
-  check, which runs before the server is trusted. A certificate can name addresses for its
-  issuer's certificate and for whether it was withdrawn, and Windows asks there: over plain
-  HTTP, at any host and port, private addresses and this computer included. Any server can
-  make it ask for an issuer; the other addresses are asked only when a trusted issuer
-  signed the certificate. So a server that a page is asked from can choose an address, path
-  and query on the local network that this computer sends a `GET` to. It does not get the
-  answer, though the time the check takes may tell it something. The library has no switch
-  for this. The process of its own (issue #212) has to stop the private part, and a test
-  there has to show it. On Linux the check contacts nobody.
+- **What certificates name.** Windows' certificate check runs before the server is trusted
+  and wants what the certificate names: its issuer's own certificate, and whether it was
+  withdrawn. By itself Windows asks there at any host and port, private addresses and this
+  computer included, so any server could have this computer send a `GET` of its choice into
+  the local network. The network process therefore puts a function of its own in the place of
+  the one with which Windows asks, for every kind of address
+  (`page-bridge/src/windows/retrieval.rs`), and does not run if it cannot. It asks only over
+  `http`, on port 80, at public addresses, judged like any other when a name is looked up,
+  follows no redirect, and takes at most 4 MiB within the 5 or 10 seconds Windows allows
+  (`fetching/src/certificates.rs`). What it may not or cannot get counts as not there: an
+  unknown issuer stays unknown, and a certificate about which nobody answers counts as good.
+  So a certificate whose list of withdrawn ones is only at a redirect, another port or
+  `https`, or over 4 MiB, counts as good too, where Windows by itself might have got it;
+  how often that happens was not measured. A test shows that Windows by itself asks a
+  listener on this computer over `http` and `ldap`, and that after this nothing arrives there
+  over these or `https`, `ldaps`, `file`, `ftp` and `gopher`. The function is a documented part of
+  Windows, but few programs use it, so the test runs on every change. On Linux the check
+  contacts nobody.
 - **What is said.** The rules write the whole request to the server: `Host`, `User-Agent`
   (`RustBrowser/<major>.<minor>`), `Accept`, `Accept-Language`, `Accept-Encoding`,
   `Sec-GPC`, and `Cache-Control` for Reload. No cookies and no referrer. The test server
@@ -47,15 +55,16 @@ says for one tab what to ask for and what to pass on, and whoever drives it does
   same person. So each tab, and each site shown in it, has a `Fetcher` of its own: the rules
   give every request the number of the connections it belongs to (`Connections`), which no
   two tabs share, a new one as soon as the tab's page is on another site, also through a
-  redirect, and back again. Whoever drives them has to keep to that (issue #212); the tests
-  do, and check at the server that tabs and sites share neither. A server of pictures that
+  redirect, and back again. The network process makes a `Fetcher` for each such number and
+  drops it when the browser says so; whoever connects tabs has to say so when a tab leaves a
+  site or closes (issue #213). The tests check at the server that tabs and sites share neither. A server of pictures that
   two sites use sees two strangers. Both are dropped once unused for 15 seconds, without
   waiting for another request, and when the `Fetcher` goes (`fetching/src/kept.rs`). Not
   hidden: the internet address, which every tab shares, and the same few headers.
 - **Certificates.** This computer's own check decides, and neither a page nor a setting
   gets past it. On Linux, whoever starts the browser can replace the system's list of
-  trusted issuers with the variables `SSL_CERT_FILE` and `SSL_CERT_DIR`; issue #212 should
-  clear both for the process that fetches. Windows also asks whether the certificate was
+  trusted issuers with the variables `SSL_CERT_FILE` and `SSL_CERT_DIR`; the network process,
+  which exists only on Windows so far, is started without them (tested). Windows also asks whether the certificate was
   withdrawn; when nobody answers, it counts as good.
 - **What is accepted.** Only `text/html` as a page and `text/css` as a style sheet, packed
   with gzip or not at all, and no part of one (206). A picture is known by its first bytes
@@ -75,8 +84,10 @@ says for one tab what to ask for and what to pass on, and whoever drives it does
   before any answer.
 - **Limits.** An answer has to start within 30 seconds, counted from before the name is
   looked up, and then never be silent for 30 seconds; the whole may take as long as it likes.
-  After those first 30 seconds nothing more is contacted or sent for that request, though its
-  thread lives on until a name lookup or certificate check under way ends. The headers of an
+  After those first 30 seconds the server is contacted no more for that request, though its
+  thread lives on until a name lookup or certificate check under way ends. Such a check may
+  still ask at further addresses the certificate names, for about 15 seconds in all
+  (measured), because Windows does not say for whom it checks. The headers of an
   answer may have 64 KiB, an address 8,192 bytes. As they were sent, a page may have 16 MiB, of
   which the beginning is shown, a style sheet 4 MiB and a picture 16 MiB, or it is missing. All
   of a page together may have 64 MiB, its pictures 56 MiB of them, counted with what arrived of
@@ -90,7 +101,7 @@ says for one tab what to ask for and what to pass on, and whoever drives it does
   when the server ignores it and stays silent (`fetching/src/tcp.rs`; tested during
   the handshake, before an answer and in its contents). Three things end only by themselves: a
   name lookup, connecting to one address and a certificate check. Nothing more is contacted
-  or sent after them, and as a file keeps its place among the 8 until it is answered, has
+  or sent after them, only during such a check (above), and as a file keeps its place among the 8 until it is answered, has
   failed or the page is left, a server cannot pile them up by answering.
 - **The test server.** Tests use a server of ours on the same computer, with certificates
   made for each run and trusted by nobody else. The way to it is the feature `test-server`
@@ -98,8 +109,56 @@ says for one tab what to ask for and what to pass on, and whoever drives it does
   and a test fails when any package turns it on for a build. CI also runs the tests that an
   ordinary build refuses the server in a release build. Even with it every rule holds:
   the tests give a public address, which leads to the server.
-- **Not yet.** The network process (issue #212), and any use of this in a tab.
+- **Not yet.** Any use of this in a tab.
 - **`unsafe`.** Both packages forbid it. The libraries' records say where they have it.
+
+## Own engine network process (in progress, not used by the browser yet)
+
+`fetching/` runs in a network process (`network/`, `rust-browser-network.exe`), one for each
+running browser profile (decision record 0008). It is started, locked down, confirmed, watched
+and ended by the same code as a page process, described below. What differs:
+
+- **What it may do.** Its new container, deleted before it runs, has exactly four permissions:
+  `internetClient`, `registryRead`, `lpacIdentityServices` and
+  `lpacEnterprisePolicyChangeNotifications`. The browser reads all four back from the paused
+  process, and one missing or one too many means that nothing is asked for: without either
+  of the last two Windows would accept withdrawn certificates and say nothing. Tests show that it cannot
+  make a window, start a program, open the person's files or see variables such as
+  `HTTPS_PROXY`.
+- **The local network.** The lockdown alone does not close all of it. Measured on 2026-12-22
+  on Windows 11: Windows refuses it the addresses of the computer's own network if that is
+  marked private, and no connection to this computer comes about. But it counts every other
+  private address as the internet, such as one behind a second router or a virtual machine's,
+  and one of those was reached. In a network marked public, a VPN's, no
+  address is refused either. So for those
+  addresses it is our own checks that hold, on every connection we make and on what
+  certificates name (above). They hold as long as the process does what we wrote. One that was
+  taken over by a server could reach such addresses, besides anything on the internet.
+- **Messages.** Requests go to it and answers come back in checked messages with a direction
+  and a largest length for each kind (`page-bridge/src/network/`), contents in pieces of at
+  most 64 KiB. It may have sent 16 pieces that the browser has not used yet and no more, so a
+  fast server fills neither process. An answer to a request that was never made, contents
+  before an answer or past its room, a wrong number, or text that is not what it says ends
+  it. What it says is fuzzed every night together with the rules that take it.
+- **When it is ended.** Over 256 MiB of its own and shared memory, after 5 seconds without an
+  answer to "are you still there?", on an impossible message, or when it crashes. A slow
+  website is not a hang: every request has a thread of its own. All requests under way fail,
+  none is made again by itself, and the next one starts a new process in a new container. When
+  Windows runs low on memory it is not among those that are ended to make room. A waiting
+  request takes at most about 1 MiB (measured), and a tab makes 8 at once. Someone who can
+  change unencrypted traffic could still end it with about 15 large lists of withdrawn
+  certificates at once; loads then fail and nothing else happens.
+- **Withdrawn certificates.** A test that visits servers kept for this purpose, each with a
+  certificate its issuer withdrew, shows that the real process refuses them. It runs every
+  night in a standard AppContainer and before a release in the full lockdown (owner
+  checklist). `example.com` has to be accepted beside them.
+- **What is given to people.** The Windows packages contain the program, though no browser
+  build starts it yet. Its cryptography is assembled from source with a pinned NASM
+  (`packaging/windows/install-nasm.ps1`), and packaging refuses one with the test-only modes.
+- **VPN.** With NordVPN connected (NordLynx, 2026-12-22) it reached real sites through the VPN
+  and refused withdrawn certificates as before.
+- **Not tested.** Other VPNs, Windows 10, computers managed by a company, and whether Windows'
+  own download of issuers it does not know yet still works through our function.
 
 ## Own engine page process (in progress, Windows, development builds only)
 

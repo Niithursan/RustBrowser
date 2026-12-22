@@ -6,7 +6,7 @@ use crate::tcp::Tcp;
 #[cfg(feature = "test-server")]
 use crate::testing::TestServer;
 use crate::{Cancel, LONGEST_KEPT};
-use request_rules::{CertificateProblem, Failure, HTTPS_PORT, is_public};
+use request_rules::{CertificateProblem, Failure, is_public};
 use rustls::client::Resumption;
 use rustls::client::danger::ServerCertVerifier;
 use rustls::crypto::{CryptoProvider, aws_lc_rs};
@@ -96,8 +96,9 @@ fn in_time(timeout: NextTimeout) -> NextTimeout {
 /// Looks a server's name up once and gives only addresses on the public internet.
 /// `ureq` connects to one of these and looks nothing up itself, so the address that
 /// was judged is the one connected to.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct Names {
+    pub port: u16,
     #[cfg(feature = "test-server")]
     pub test: Option<Arc<TestServer>>,
 }
@@ -127,7 +128,7 @@ impl Resolver for Names {
             .filter(|number| is_public(*number))
             .take(MOST_ADDRESSES)
         {
-            public.push(SocketAddr::new(number, HTTPS_PORT));
+            public.push(SocketAddr::new(number, self.port));
         }
         if public.is_empty() {
             return Err(stop(Failure::NotPublic));
@@ -137,12 +138,21 @@ impl Resolver for Names {
 }
 
 impl Names {
+    /// Leads to this port of the servers.
+    pub fn at(port: u16) -> Names {
+        Names {
+            port,
+            #[cfg(feature = "test-server")]
+            test: None,
+        }
+    }
+
     fn look_up(&self, name: &str) -> io::Result<Vec<IpAddr>> {
         #[cfg(feature = "test-server")]
         if let Some(test) = &self.test {
             return Ok((test.look_up)(name));
         }
-        let found = (name, HTTPS_PORT).to_socket_addrs()?;
+        let found = (name, self.port).to_socket_addrs()?;
         Ok(found.map(|address| address.ip()).collect())
     }
 }
@@ -227,7 +237,8 @@ pub struct Tls {
 
 impl Tls {
     /// This computer's own check decides on certificates. On Windows it also asks the
-    /// addresses a certificate names for its issuer and whether it was revoked.
+    /// addresses a certificate names for its issuer and whether it was revoked, unless
+    /// the program has it do so through [`certificate_file`](crate::certificate_file).
     pub fn new() -> Result<Tls, Failure> {
         Tls::checked_by(Verifier::new)
     }

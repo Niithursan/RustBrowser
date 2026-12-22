@@ -5,7 +5,7 @@
 //! `Launcher` clears whatever is abandoned at that moment, whoever left it.
 #![cfg(windows)]
 
-use page_bridge::windows::{Hole, Launcher, Lockdown};
+use page_bridge::windows::{Hole, Launcher, Lockdown, Program};
 use std::{
     io::{BufRead, BufReader},
     path::{Path, PathBuf},
@@ -28,7 +28,7 @@ fn launcher() -> Launcher {
         _ => Lockdown::Lpac,
     };
     let program = Path::new(env!("CARGO_BIN_EXE_rust-browser-page"));
-    Launcher::new(lockdown, program).unwrap()
+    Launcher::new(lockdown, &[(Program::Page, program)]).unwrap()
 }
 
 #[test]
@@ -36,7 +36,7 @@ fn a_container_that_is_not_new_confirmed_and_deleted_keeps_the_page_closed() {
     let _turn = turn();
     let launcher = launcher();
     for (hole, step) in [
-        (Hole::NameUsed, "claim the page process's AppContainer"),
+        (Hole::NameUsed, "claim the process's AppContainer"),
         (Hole::OtherContainer, "in another AppContainer"),
         (Hole::NotDeleted, "its AppContainer's folder is still there"),
         (
@@ -46,7 +46,7 @@ fn a_container_that_is_not_new_confirmed_and_deleted_keeps_the_page_closed() {
     ] {
         launcher.make_hole(Some(hole));
         let error = launcher
-            .start(1)
+            .start(Program::Page, 1)
             .err()
             .unwrap_or_else(|| panic!("{hole:?}: started"));
         assert_eq!(error.step, step, "{hole:?}");
@@ -54,7 +54,7 @@ fn a_container_that_is_not_new_confirmed_and_deleted_keeps_the_page_closed() {
         assert!(!container.folder.exists(), "{hole:?}: {container:?}");
         // The next start is a fresh try.
         launcher.make_hole(None);
-        launcher.start(2).unwrap();
+        launcher.start(Program::Page, 2).unwrap();
         let next = launcher.last_container_for_tests().unwrap();
         assert_ne!(next.name, container.name, "{hole:?}");
     }
@@ -67,19 +67,19 @@ fn a_container_held_open_keeps_its_page_closed_and_is_cleared_once_it_can_be() {
     let long = Duration::from_secs(3);
     launcher.make_hole(Some(Hole::FolderHeld(long)));
     let since = Instant::now();
-    let error = launcher.start(1).err().expect("started");
-    assert_eq!(error.step, "delete the page process's AppContainer");
+    let error = launcher.start(Program::Page, 1).err().expect("started");
+    assert_eq!(error.step, "delete the process's AppContainer");
     let held = launcher.last_container_for_tests().unwrap();
     // Other pages open meanwhile, and none of them forgets what is left.
     launcher.make_hole(None);
-    launcher.start(2).unwrap();
-    launcher.start(3).unwrap();
+    launcher.start(Program::Page, 2).unwrap();
+    launcher.start(Program::Page, 3).unwrap();
     assert!(held.folder.exists() || since.elapsed() >= long);
     let deadline = Instant::now() + WAIT;
     while held.folder.exists() {
         assert!(Instant::now() < deadline, "{held:?} is still there");
         std::thread::sleep(Duration::from_millis(100));
-        launcher.start(4).unwrap();
+        launcher.start(Program::Page, 4).unwrap();
     }
 }
 
@@ -88,7 +88,7 @@ fn a_program_that_looks_into_the_containers_folder_for_a_moment_does_no_harm() {
     let _turn = turn();
     let launcher = launcher();
     launcher.make_hole(Some(Hole::FolderHeld(Duration::from_millis(60))));
-    launcher.start(1).unwrap();
+    launcher.start(Program::Page, 1).unwrap();
     let container = launcher.last_container_for_tests().unwrap();
     assert!(!container.folder.exists());
 }
@@ -100,7 +100,7 @@ fn a_program_that_looks_into_the_containers_folder_for_a_moment_does_no_harm() {
 fn browser_that_stops_before_it_deletes_the_container() {
     let launcher = launcher();
     launcher.make_hole(Some(Hole::BrowserStops));
-    let _ = launcher.start(1);
+    let _ = launcher.start(Program::Page, 1);
 }
 
 /// Another browser, which stops before it deletes a container. Dropping it ends

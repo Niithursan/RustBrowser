@@ -74,9 +74,10 @@ class EngineTests(unittest.TestCase):
             self.assertFalse(SCOPE.is_engine_or_docs_only(['engine/src/lib.rs', other], False), other)
 
     def test_the_page_program_and_page_bridge_run_everything(self):
-        # The browser builds page-bridge and runs the page program in its tests.
+        # The browser builds page-bridge and runs the page program in its tests; both
+        # programs are packaged.
         for path in ['page/src/main.rs', 'page-bridge/src/host.rs', 'web-address/src/lib.rs',
-                     'request-rules/src/lib.rs', 'fetching/src/lib.rs']:
+                     'request-rules/src/lib.rs', 'fetching/src/lib.rs', 'network/src/lib.rs']:
             self.assertFalse(SCOPE.is_engine_or_docs_only([path], False), path)
             self.assertFalse(SCOPE.is_engine_or_docs_only(['engine/src/lib.rs', path], False), path)
 
@@ -114,6 +115,7 @@ class EngineJobTests(unittest.TestCase):
                      'page/src/lib.rs', 'page/tests/page_process.rs', 'page-bridge/src/windows.rs',
                      'page-bridge/Cargo.toml', 'web-address/src/lib.rs', 'request-rules/src/public.rs',
                      'fetching/src/connect.rs', 'fetching/tests/crashes/answer/two-lengths',
+                     'network/src/main.rs', 'network/tests/processes.rs',
                      'Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml',
                      '.github/workflows/ci.yml', '.github/scripts/ci_scope.py']:
             self.assertTrue(SCOPE.touches_engine(['CI.md', path]), path)
