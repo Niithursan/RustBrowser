@@ -6,6 +6,8 @@ status: accepted
 
 The own engine works out styles and layout in the page process (see `GLOSSARY.md`). We decided that milestone 1 does this on one core, in the page process's main thread, and starts no threads. The test pages are small, and a resize already redoes the whole layout. This is the same rule as for drawing: use one core until a target is missed. The engine still keeps the page's data in a shape that several cores could share, because changing that shape later would mean rewriting most of the engine.
 
+Amended on 2026-12-21, for real sites: milestone 2 also stays on one core, and the target now covers every saved page (see `GLOSSARY.md`) instead of only the largest test page. Measured that day on nine real pages, before tables, flexbox and grid exist, the slowest page resized in 25 ms in 95 of 100 steps, where the main thread of the system engine alone took 59 ms. Nothing yet shows a need for more cores.
+
 ## Considered Options
 
 - **Styles on several cores from the start**: rejected. It adds a thread library and work that cannot be measured yet. It would also have to be checked against the rule that results never depend on the processor.
@@ -15,7 +17,8 @@ The own engine works out styles and layout in the page process (see `GLOSSARY.md
 
 ## Consequences
 
-- The target: on the owner's PC, resizing the largest test page (styles, layout and drawing together) takes under 16.7 ms in 95 of 100 steps at 1920x1080. The owner checks it before releases. CI only reports the time.
+- The target: on the owner's PC, resizing the largest test page (styles, layout and drawing together) takes under 16.7 ms in 95 of 100 steps at 1920x1080. The owner checks it before releases that contain the own engine's switch (decision record 0014). CI only reports the time.
+- For milestone 2 the same holds for every saved page, zoom steps included, except that a page on which the system engine needs longer than 16.7 ms may take as long as the system engine. The other speed goals and how they are measured are in issue #195. Pull requests only report times; a miss on the owner's PC blocks the end of the milestone and a release that contains the own engine's switch, except an urgent security release (decision record 0014).
 - If the target is missed, the fixes come in this order: redo only what changed, then styles on several cores, then layout on several cores, the last only if real pages show the need.
 - From milestone 1 on, the page's data (the node table, shared styles, the layout tree and the drawing list) uses no single-thread-only types: no `Rc`, `RefCell`, `Cell` or thread-locals. A test checks at build time that these types are `Send + Sync`.
 - Style results go into their own table, written only by the style step and never stored inside nodes. Choosing which rules match an element reads only the structure, the style sheets and the parent's result. Nothing in the engine assumes it runs on a particular thread.

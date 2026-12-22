@@ -1,0 +1,27 @@
+---
+status: accepted
+---
+
+# A site is one exact origin, and a page process gets only what a short list allows
+
+A page process never holds two sites (decision record 0005), but that record did not define a site for real addresses. We decided that a site is one exact origin: scheme, host and port. Browsers group by registrable domain because scripts could once join subdomains, and script-free view runs no scripts. We also decided that the browser hands a page process only page contents, style sheets and pictures that pass a short list of checks, and that no address outside the public internet is ever contacted. The research is in `docs/research/engine-network-isolation.md` on the branch `research/engine-network-isolation`.
+
+## Considered Options
+
+- **Scheme and registrable domain, as Chromium and Firefox do**: rejected. It needs the Public Suffix List, about 10,600 rules to ship and keep current, and groups more than an exact origin. It would save starting a page process, about 45 ms, when moving between subdomains.
+- **Block only known bad answers from other sites, as Chromium's response blocking does**: rejected. Only style sheets and pictures ever cross sites here, so a list of what may pass is shorter and stricter.
+- **Accept wrongly labelled style sheets on quirks mode pages, as the HTML standard does**: rejected. The browser would have to trust the page process about the page's mode.
+- **Let a typed address reach the local network, as other browsers do**: rejected. Reading public sites does not need it, and the system engine can open it.
+- **Allow every port except a list of risky ones**: rejected. Every address checked on the reading list uses 443.
+
+## Consequences
+
+- The browser follows all redirects first and then compares only the final address. The same site keeps the page process; another site gets a new one. This holds for links, typed addresses, back and forward. Reload always starts a new one, and so does moving between a test page and a real site.
+- A page opens only as `text/html`, a style sheet passes only as `text/css`, and a picture only if its first bytes match a format we decode. SVG, if we support it, passes by its declared type.
+- `Cross-Origin-Resource-Policy` is obeyed. Without the Public Suffix List `same-site` is treated as `same-origin`, so some pictures that a site shares between its subdomains will be missing. This is looked at again if a site on the reading list is affected.
+- Only port 443 and public addresses are contacted, checked on the address really connected to and again for each redirect. If a name has public and other addresses, only the public ones are used. `localhost`, `.localhost`, `.local`, names without a dot and addresses with a username or password are refused before any lookup.
+- With a page or a style sheet the page process gets the contents, final address, declared encoding and compression; with a picture only the contents. For a refused file it learns only that it could not be loaded. The browser counts reasons as codes, never with addresses.
+- A request that a correct page process could never send ends it. A correct request that the rules refuse only makes the file missing.
+- A site's own content rules (Content Security Policy) are not applied in milestone 2. An injected picture or style may load where other browsers block it, and a page may look slightly different.
+- A page process that was taken over can send out what it holds, by putting it in the address of a picture. This is accepted: it holds one site's page and files, without cookies or sign-ins, though some pages are readable only from where the person is, such as journals on a university network.
+- Scripts or cookies would reopen this record, because both have rules that follow the registrable domain.

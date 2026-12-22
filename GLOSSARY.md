@@ -36,17 +36,61 @@ _Avoid_: Main engine, Edge, the engine (alone)
 The separate, locked-down program in which the own engine runs. Each one serves a single site in a single tab.
 _Avoid_: Renderer, content process, worker, sandbox (for the program)
 
+**Site**:
+For the own engine, one exact web address origin: `https`, the full host name and the port. `en.wikipedia.org` and `de.wikipedia.org` are two sites. On the reading list, "site" has its everyday meaning.
+_Avoid_: Domain, registrable domain, website (for this boundary)
+
+**Network process**:
+The separate, locked-down program that fetches real websites for the own engine. Each running browser profile has at most one, shared by all its own-engine tabs; it never shows or interprets a page.
+_Avoid_: Network service, socket process, downloader, proxy
+
 **Stopped page**:
 What the browser itself shows in an own-engine tab whose page process ended or could not start, with one sentence saying why. Nothing on it comes from the page.
 _Avoid_: Crash page, error page, sad tab
+
+**Refusal page**:
+What the browser itself shows in an own-engine tab in place of an address it did not open, because its rules forbid it or the site could not be reached. It says why, and nothing on it comes from the site.
+_Avoid_: Error page, blocked page, stopped page (a page that had a page process and lost it)
 
 **Test page**:
 A page this project writes and ships with the browser for the own engine to open before it opens real sites. Tests written by others, such as web-platform-tests, are public tests, not test pages.
 _Avoid_: Demo page, sample page, fixture
 
+**Saved page**:
+A private copy of a page from a site on the reading list, with its style sheets and pictures, that tests open instead of the live site. It guards against steps backwards and never shows that a site works.
+_Avoid_: Snapshot, recording, fixture, test page (a page this project writes)
+
 **Must-pass list**:
 The public tests the own engine must keep passing. A test joins once it passes and leaves only with a written reason.
 _Avoid_: Allow list, expectations, baseline
+
+**Script-free view**:
+How the own engine shows a website before it has JavaScript: any page may open, but its scripts never run. A page that depends on scripts may look broken or empty in it.
+_Avoid_: Script-free site, reader mode, no-JS mode
+
+**Reading list**:
+The real sites the own engine must show well in script-free view, each with its reading tasks. It is not the owner's list in "on par", whose sites need scripts and signing in.
+_Avoid_: Site list, supported sites, allow list
+
+**Reading task**:
+Something a person does on a reading-list site only by reading and following links. A site works when every one of its reading tasks succeeds.
+_Avoid_: Test case, scenario, user story
+
+**Memory budget**:
+The memory a tab may use to show one of the sites on the reading list. Going over it fails our tests; it never closes a page.
+_Avoid_: Memory limit, hard limit (the point where the browser ends the page)
+
+**Hard limit**:
+The memory at which the browser ends a **page process** or the **network process**, whatever it shows. It is far above any **memory budget** and is reached only by a broken or hostile page.
+_Avoid_: Memory budget, memory cap, ceiling
+
+**Opening gate**:
+What must be proven before any build, the owner's included, may open a real site in the **own engine**. It asks for safety only, and a flaw that breaks one of its promises shuts it again.
+_Avoid_: First gate, launch gate, the gate (alone: elsewhere in these documents a gate is any required check)
+
+**Release gate**:
+What must be proven before a public release may contain the switch that turns on the **own engine**. Each later milestone adds its own conditions to it.
+_Avoid_: Second gate, release checklist (that covers the whole browser), release candidate
 
 **On par**:
 The state in which the own engine may become the default, with the system engine still available for sites people choose. The sites on the owner's list work, speed and memory match the system engine on them, it runs in a sandbox, the browser's own features work with it, and the owner approves after a trial.
