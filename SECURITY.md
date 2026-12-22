@@ -5,7 +5,8 @@
 What will fetch real sites for the own engine is two packages. `request-rules/` is the
 browser's side and decides; `fetching/` does what it is told, with `ureq` and `rustls`
 (`docs/library-records.md`), and will run in a process of its own. They share only plain
-values. So far this fetches one page; no tab uses it, and no build people get contains it.
+values. So far this fetches pages without their style sheets and pictures; no tab uses it,
+and no build people get contains it.
 
 - **What is asked for.** Only `https`, on port 443; `http` is tried as `https`. Refused
   before anything is looked up: a username or password in the address, `localhost` and
@@ -29,8 +30,11 @@ values. So far this fetches one page; no tab uses it, and no build people get co
 - **What is said.** The rules write the whole request to the server: `Host`, `User-Agent`
   (`RustBrowser/<major>.<minor>`), `Accept`, `Accept-Language`, `Accept-Encoding`,
   `Sec-GPC`, and `Cache-Control` for Reload. No cookies and no referrer. The test server
-  checks that nothing else arrives. Each request has a connection of its own, and TLS keeps
-  nothing from one to the next. A proxy in the environment is not used.
+  checks that nothing else arrives. A proxy in the environment is not used.
+- **What a server can connect.** A `Fetcher` keeps its connections for later requests, and a
+  server can tell that requests over one connection come from the same person. So each tab,
+  and each site shown in it, needs a `Fetcher` of its own; whoever makes them has to see to
+  that (issues #211 and #212). TLS keeps nothing from one connection to the next.
 - **Certificates.** This computer's own check decides, and neither a page nor a setting
   gets past it. On Linux, whoever starts the browser can replace the system's list of
   trusted issuers with the variables `SSL_CERT_FILE` and `SSL_CERT_DIR`; issue #212 should
@@ -39,17 +43,27 @@ values. So far this fetches one page; no tab uses it, and no build people get co
 - **What is accepted.** Only `text/html` as a page, packed with gzip or not at all, and no
   part of one (206). A page process is told the address, the declared encoding and whether
   the contents are packed; the status and all other headers stay with the browser.
-  Contents stay packed: neither side unpacks them. A redirect is reported and not followed
-  yet.
+  Contents stay packed: neither side unpacks them.
+- **Redirects and retries.** `fetching/` follows none and repeats nothing: it reports, and
+  the rules decide. The new address of a page is judged like a typed one, and its name is
+  looked up and judged again. At most 20 are followed, one to `http` as `https`. By itself a
+  request is repeated at most twice for one page: once when a busy server (429 or 503) names
+  a wait of up to 10 seconds, and once when a kept connection ended before any answer.
+- **Limits.** An answer has to start within 30 seconds, counted from before the name is
+  looked up, and then never be silent for 30 seconds; the whole may take as long as it likes.
+  After those first 30 seconds nothing more is contacted or sent for that request, though its
+  thread lives on until a name lookup or certificate check under way ends. The headers of an
+  answer may have 64 KiB, an address 8,192 bytes. Of a page 16 MiB are passed on as they were
+  sent. The rest is not fetched.
 - **The test server.** Tests use a server of ours on the same computer, with certificates
   made for each run and trusted by nobody else. The way to it is the feature `test-server`
   of `fetching/`. Without the feature it is not compiled, a release build with it fails,
   and a test fails when any package turns it on for a build. CI also runs the tests that an
   ordinary build refuses the server in a release build. Even with it every rule holds:
   the tests give a public address, which leads to the server.
-- **Not yet.** Limits on time and on the size of contents (issue #210): until then a server
-  could keep a request waiting for ever. What `ureq`'s own limits leave out is in its record
-  (`docs/library-records.md`).
+- **Not yet.** Style sheets and pictures, how many requests run at once, and closing kept
+  connections that are not used (issue #211: until then one unused for 15 seconds is not used
+  again, but stays open until the next request).
 - **`unsafe`.** Both packages forbid it. The libraries' records say where they have it.
 
 ## Own engine page process (in progress, Windows, development builds only)
