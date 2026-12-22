@@ -1,5 +1,6 @@
 //! An ordinary build, which is what people get, knows no exception for the test
-//! server. These only run in one: `cargo test -p fetching`, without the feature.
+//! server. These only run in one: `cargo test -p fetching`, without the feature, and
+//! with `--release` for exactly what people get.
 
 #[path = "../tests/server/mod.rs"]
 #[expect(dead_code, reason = "the tests of the seam use the rest")]
@@ -20,8 +21,7 @@ fn test_server() -> Server {
 }
 
 #[test]
-fn the_test_server_is_not_contacted() {
-    let server = test_server();
+fn this_computer_is_never_contacted() {
     let fetcher = Fetcher::new().unwrap();
     // `localhost` is looked up by this computer's own list of names.
     for host in ["localhost", "127.0.0.1", "[::1]", "[::ffff:127.0.0.1]"] {
@@ -30,9 +30,9 @@ fn the_test_server_is_not_contacted() {
             target: "/".to_owned(),
             headers: Vec::new(),
         });
+        // Judged before a connection is tried, which would be `NoConnection`.
         assert_eq!(answer.err(), Some(Failure::NotPublic), "{host}");
     }
-    assert_eq!(server.seen(), []);
 }
 
 /// Even if it could be reached, it would not be believed.

@@ -28,7 +28,10 @@ fn no_answer_that_once_broke_the_reader_does_it_again() {
             reader::answer(&bytes);
             let _ = done.send(());
         });
-        let end = read.recv_timeout(LIMIT);
-        assert_eq!(end, Ok(()), "{}", file.display());
+        match read.recv_timeout(LIMIT) {
+            Ok(()) => {}
+            Err(mpsc::RecvTimeoutError::Timeout) => panic!("{} hangs", file.display()),
+            Err(mpsc::RecvTimeoutError::Disconnected) => panic!("{} crashes", file.display()),
+        }
     }
 }
