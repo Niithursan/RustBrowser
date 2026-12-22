@@ -1,6 +1,6 @@
 {
   "schemaVersion": 2,
-  "generatedAt": "2026-11-26T00:00:00+00:00",
+  "generatedAt": "2026-12-22T17:22:27+00:00",
   "title": "Design System: Rust Browser",
   "extensions": {
     "colorMeta": {
@@ -124,6 +124,21 @@
           "oklch(95% 0.008 257)"
         ]
       },
+      "field-hairline": {
+        "role": "neutral",
+        "displayName": "Field Hairline",
+        "canonical": "#656E79",
+        "tonalRamp": [
+          "oklch(15% 0.005 253)",
+          "oklch(26% 0.009 253)",
+          "oklch(38% 0.012 253)",
+          "oklch(49% 0.016 253)",
+          "oklch(61% 0.019 253)",
+          "oklch(72% 0.016 253)",
+          "oklch(84% 0.012 253)",
+          "oklch(95% 0.008 253)"
+        ]
+      },
       "disabled-grey": {
         "role": "neutral",
         "displayName": "Disabled Grey",
@@ -156,7 +171,7 @@
       },
       "signal-amber": {
         "role": "primary",
-        "displayName": "Signal Amber (Dark)",
+        "displayName": "Signal Amber (Dark and Black)",
         "canonical": "#F2C94C",
         "tonalRamp": [
           "oklch(15% 0.037 90)",
@@ -184,6 +199,156 @@
           "oklch(95% 0.005 258)"
         ]
       },
+      "black-surface": {
+        "role": "neutral",
+        "displayName": "Black Surface",
+        "canonical": "#000000",
+        "tonalRamp": [
+          "oklch(15% 0.000 0)",
+          "oklch(26% 0.000 0)",
+          "oklch(38% 0.000 0)",
+          "oklch(49% 0.000 0)",
+          "oklch(61% 0.000 0)",
+          "oklch(72% 0.000 0)",
+          "oklch(84% 0.000 0)",
+          "oklch(95% 0.000 0)"
+        ]
+      },
+      "black-hairline": {
+        "role": "neutral",
+        "displayName": "Black Hairline",
+        "canonical": "#333333",
+        "tonalRamp": [
+          "oklch(15% 0.000 0)",
+          "oklch(26% 0.000 0)",
+          "oklch(38% 0.000 0)",
+          "oklch(49% 0.000 0)",
+          "oklch(61% 0.000 0)",
+          "oklch(72% 0.000 0)",
+          "oklch(84% 0.000 0)",
+          "oklch(95% 0.000 0)"
+        ]
+      },
+      "black-field-hairline": {
+        "role": "neutral",
+        "displayName": "Black Field Hairline",
+        "canonical": "#6B6B6B",
+        "tonalRamp": [
+          "oklch(15% 0.000 0)",
+          "oklch(26% 0.000 0)",
+          "oklch(38% 0.000 0)",
+          "oklch(49% 0.000 0)",
+          "oklch(61% 0.000 0)",
+          "oklch(72% 0.000 0)",
+          "oklch(84% 0.000 0)",
+          "oklch(95% 0.000 0)"
+        ]
+      },
+      "slate-strip": {
+        "role": "neutral",
+        "displayName": "Slate Strip",
+        "canonical": "#141C23",
+        "tonalRamp": [
+          "oklch(15% 0.004 245)",
+          "oklch(26% 0.008 245)",
+          "oklch(38% 0.011 245)",
+          "oklch(49% 0.014 245)",
+          "oklch(61% 0.017 245)",
+          "oklch(72% 0.014 245)",
+          "oklch(84% 0.010 245)",
+          "oklch(95% 0.007 245)"
+        ]
+      },
+      "slate-surface": {
+        "role": "neutral",
+        "displayName": "Slate Surface",
+        "canonical": "#1F2A33",
+        "tonalRamp": [
+          "oklch(15% 0.005 243)",
+          "oklch(26% 0.009 243)",
+          "oklch(38% 0.014 243)",
+          "oklch(49% 0.018 243)",
+          "oklch(61% 0.021 243)",
+          "oklch(72% 0.017 243)",
+          "oklch(84% 0.013 243)",
+          "oklch(95% 0.009 243)"
+        ]
+      },
+      "slate-panel": {
+        "role": "neutral",
+        "displayName": "Slate Panel",
+        "canonical": "#1A232B",
+        "tonalRamp": [
+          "oklch(15% 0.005 246)",
+          "oklch(26% 0.008 246)",
+          "oklch(38% 0.012 246)",
+          "oklch(49% 0.016 246)",
+          "oklch(61% 0.019 246)",
+          "oklch(72% 0.015 246)",
+          "oklch(84% 0.012 246)",
+          "oklch(95% 0.008 246)"
+        ]
+      },
+      "slate-card": {
+        "role": "neutral",
+        "displayName": "Slate Card",
+        "canonical": "#2A3742",
+        "tonalRamp": [
+          "oklch(15% 0.006 244)",
+          "oklch(26% 0.011 244)",
+          "oklch(38% 0.016 244)",
+          "oklch(49% 0.020 244)",
+          "oklch(61% 0.025 244)",
+          "oklch(72% 0.020 244)",
+          "oklch(84% 0.015 244)",
+          "oklch(95% 0.010 244)"
+        ]
+      },
+      "slate-field": {
+        "role": "neutral",
+        "displayName": "Slate Field",
+        "canonical": "#162028",
+        "tonalRamp": [
+          "oklch(15% 0.005 243)",
+          "oklch(26% 0.009 243)",
+          "oklch(38% 0.013 243)",
+          "oklch(49% 0.016 243)",
+          "oklch(61% 0.020 243)",
+          "oklch(72% 0.016 243)",
+          "oklch(84% 0.012 243)",
+          "oklch(95% 0.008 243)"
+        ]
+      },
+      "slate-hairline": {
+        "role": "neutral",
+        "displayName": "Slate Hairline",
+        "canonical": "#3D4D5A",
+        "tonalRamp": [
+          "oklch(15% 0.007 243)",
+          "oklch(26% 0.013 243)",
+          "oklch(38% 0.018 243)",
+          "oklch(49% 0.023 243)",
+          "oklch(61% 0.028 243)",
+          "oklch(72% 0.023 243)",
+          "oklch(84% 0.017 243)",
+          "oklch(95% 0.012 243)"
+        ]
+      },
+      "slate-field-hairline": {
+        "role": "neutral",
+        "displayName": "Slate Field Hairline",
+        "canonical": "#677581",
+        "tonalRamp": [
+          "oklch(15% 0.006 244)",
+          "oklch(26% 0.011 244)",
+          "oklch(38% 0.015 244)",
+          "oklch(49% 0.020 244)",
+          "oklch(61% 0.024 244)",
+          "oklch(72% 0.019 244)",
+          "oklch(84% 0.015 244)",
+          "oklch(95% 0.010 244)"
+        ]
+      },
       "harbour-blue": {
         "role": "primary",
         "displayName": "Harbour Blue (Slate)",
@@ -197,6 +362,111 @@
           "oklch(72% 0.068 228)",
           "oklch(84% 0.052 228)",
           "oklch(95% 0.036 228)"
+        ]
+      },
+      "plum-strip": {
+        "role": "neutral",
+        "displayName": "Plum Strip",
+        "canonical": "#1B1420",
+        "tonalRamp": [
+          "oklch(15% 0.006 311)",
+          "oklch(26% 0.011 311)",
+          "oklch(38% 0.015 311)",
+          "oklch(49% 0.020 311)",
+          "oklch(61% 0.024 311)",
+          "oklch(72% 0.019 311)",
+          "oklch(84% 0.015 311)",
+          "oklch(95% 0.010 311)"
+        ]
+      },
+      "plum-surface": {
+        "role": "neutral",
+        "displayName": "Plum Surface",
+        "canonical": "#2A2130",
+        "tonalRamp": [
+          "oklch(15% 0.007 312)",
+          "oklch(26% 0.013 312)",
+          "oklch(38% 0.018 312)",
+          "oklch(49% 0.024 312)",
+          "oklch(61% 0.028 312)",
+          "oklch(72% 0.023 312)",
+          "oklch(84% 0.017 312)",
+          "oklch(95% 0.012 312)"
+        ]
+      },
+      "plum-panel": {
+        "role": "neutral",
+        "displayName": "Plum Panel",
+        "canonical": "#231B29",
+        "tonalRamp": [
+          "oklch(15% 0.007 310)",
+          "oklch(26% 0.012 310)",
+          "oklch(38% 0.017 310)",
+          "oklch(49% 0.022 310)",
+          "oklch(61% 0.027 310)",
+          "oklch(72% 0.022 310)",
+          "oklch(84% 0.017 310)",
+          "oklch(95% 0.011 310)"
+        ]
+      },
+      "plum-card": {
+        "role": "neutral",
+        "displayName": "Plum Card",
+        "canonical": "#382C40",
+        "tonalRamp": [
+          "oklch(15% 0.009 311)",
+          "oklch(26% 0.016 311)",
+          "oklch(38% 0.023 311)",
+          "oklch(49% 0.030 311)",
+          "oklch(61% 0.036 311)",
+          "oklch(72% 0.029 311)",
+          "oklch(84% 0.022 311)",
+          "oklch(95% 0.015 311)"
+        ]
+      },
+      "plum-field": {
+        "role": "neutral",
+        "displayName": "Plum Field",
+        "canonical": "#1E1724",
+        "tonalRamp": [
+          "oklch(15% 0.006 309)",
+          "oklch(26% 0.011 309)",
+          "oklch(38% 0.016 309)",
+          "oklch(49% 0.021 309)",
+          "oklch(61% 0.025 309)",
+          "oklch(72% 0.020 309)",
+          "oklch(84% 0.016 309)",
+          "oklch(95% 0.011 309)"
+        ]
+      },
+      "plum-hairline": {
+        "role": "neutral",
+        "displayName": "Plum Hairline",
+        "canonical": "#4C3D56",
+        "tonalRamp": [
+          "oklch(15% 0.011 311)",
+          "oklch(26% 0.019 311)",
+          "oklch(38% 0.027 311)",
+          "oklch(49% 0.036 311)",
+          "oklch(61% 0.043 311)",
+          "oklch(72% 0.035 311)",
+          "oklch(84% 0.027 311)",
+          "oklch(95% 0.018 311)"
+        ]
+      },
+      "plum-field-hairline": {
+        "role": "neutral",
+        "displayName": "Plum Field Hairline",
+        "canonical": "#706D80",
+        "tonalRamp": [
+          "oklch(15% 0.007 293)",
+          "oklch(26% 0.012 293)",
+          "oklch(38% 0.018 293)",
+          "oklch(49% 0.023 293)",
+          "oklch(61% 0.028 293)",
+          "oklch(72% 0.022 293)",
+          "oklch(84% 0.017 293)",
+          "oklch(95% 0.012 293)"
         ]
       },
       "lilac": {
@@ -349,6 +619,21 @@
           "oklch(95% 0.007 251)"
         ]
       },
+      "paper-field-hairline": {
+        "role": "neutral",
+        "displayName": "Paper Field Hairline",
+        "canonical": "#808A95",
+        "tonalRamp": [
+          "oklch(15% 0.005 251)",
+          "oklch(26% 0.009 251)",
+          "oklch(38% 0.012 251)",
+          "oklch(49% 0.016 251)",
+          "oklch(61% 0.019 251)",
+          "oklch(72% 0.015 251)",
+          "oklch(84% 0.012 251)",
+          "oklch(95% 0.008 251)"
+        ]
+      },
       "paper-disabled": {
         "role": "neutral",
         "displayName": "Paper Disabled",
@@ -377,6 +662,51 @@
           "oklch(72% 0.136 22)",
           "oklch(84% 0.104 22)",
           "oklch(95% 0.071 22)"
+        ]
+      },
+      "caption-close": {
+        "role": "window control",
+        "displayName": "Caption Close",
+        "canonical": "#C42B1C",
+        "tonalRamp": [
+          "oklch(15% 0.046 30)",
+          "oklch(26% 0.080 30)",
+          "oklch(38% 0.115 30)",
+          "oklch(49% 0.149 30)",
+          "oklch(61% 0.181 30)",
+          "oklch(72% 0.145 30)",
+          "oklch(84% 0.111 30)",
+          "oklch(95% 0.076 30)"
+        ]
+      },
+      "caption-close-pressed": {
+        "role": "window control",
+        "displayName": "Caption Close Pressed",
+        "canonical": "#A82014",
+        "tonalRamp": [
+          "oklch(15% 0.042 30)",
+          "oklch(26% 0.073 30)",
+          "oklch(38% 0.104 30)",
+          "oklch(49% 0.135 30)",
+          "oklch(61% 0.164 30)",
+          "oklch(72% 0.132 30)",
+          "oklch(84% 0.100 30)",
+          "oklch(95% 0.069 30)"
+        ]
+      },
+      "on-caption-close": {
+        "role": "neutral",
+        "displayName": "On Caption Close",
+        "canonical": "#FFFFFF",
+        "tonalRamp": [
+          "oklch(15% 0.000 0)",
+          "oklch(26% 0.000 0)",
+          "oklch(38% 0.000 0)",
+          "oklch(49% 0.000 0)",
+          "oklch(61% 0.000 0)",
+          "oklch(72% 0.000 0)",
+          "oklch(84% 0.000 0)",
+          "oklch(95% 0.000 0)"
         ]
       }
     },
@@ -423,19 +753,19 @@
       },
       "label": {
         "displayName": "Label",
-        "purpose": "Secondary text, form labels, the connection word and shield count."
+        "purpose": "Secondary text, form labels, bookmarks-bar items, the connection word and shield count."
       }
     },
     "shadows": [
       {
         "name": "float",
         "value": "0 6px 18px rgba(0,0,0,.35)",
-        "purpose": "Dropdowns, the address context menu and the confirmation dialog, the only floating surfaces. Light theme: 0 6px 18px rgba(27,36,48,.18)."
+        "purpose": "Dropdowns, address suggestions, the address context menu and the confirmation dialog, the only floating surfaces. Light theme: 0 6px 18px rgba(27,36,48,.18)."
       },
       {
         "name": "signal-rule",
-        "value": "inset 0 2px 0 var(--accent)",
-        "purpose": "Selected tab top edge (3px inset bar in the vertical column, 2px bottom rule on the active Settings section, and 3px insertion-edge rule when dragging tabs)."
+        "value": "inset 3px 0 0 var(--accent)",
+        "purpose": "The 3px signal bar at the left of the picked address suggestion and on the insertion side of a tab being dragged; an inset 2px bottom rule marks the active Settings section. The selected tab's own top rule is a drawn 2px bar inset 10px from each side, not a shadow."
       },
       {
         "name": "location-focus",
@@ -458,6 +788,11 @@
         "name": "loading-slide",
         "value": "1.2s ease-in-out infinite",
         "purpose": "The 2px loading bar; a static full-width bar under reduced motion."
+      },
+      {
+        "name": "badge-turn",
+        "value": ".9s linear infinite",
+        "purpose": "The quiet arc in the connection badge while a page loads; a still arc under reduced motion."
       }
     ],
     "breakpoints": [
@@ -475,7 +810,15 @@
       "refersTo": "button",
       "description": "Default action button: card fill, hairline border, 32px height, 1px active dip.",
       "html": "<button class=\"ds-btn\" type=\"button\">Back to page (F7)</button>",
-      "css": ":host{--strip:#131518;--surface:#1E2228;--panel:#191C21;--card:#272C34;--field:#15181C;--text:#E9ECEF;--secondary:#9AA5B1;--line:#3A414B;--error:#FF9B8F;--accent:#F2C94C;--on-accent:#1E2228;--hover:rgba(233,236,239,.07);--pressed:rgba(233,236,239,.14);--disabled:#5E6772;--shadow:0 6px 18px rgba(0,0,0,.35);--display:'Segoe UI Variable Display','Segoe UI',sans-serif;--ui:'Segoe UI Variable Text','Segoe UI',sans-serif}.ds-btn{font:13px/1.4 var(--ui);color:var(--text);height:32px;min-width:32px;padding:0 12px;border:1px solid var(--line);border-radius:6px;background:var(--card);cursor:pointer;transition:background-color .12s ease,border-color .12s ease,transform .12s ease}.ds-btn:hover{border-color:var(--secondary)}.ds-btn:active{background:var(--pressed);transform:translateY(1px)}.ds-btn:focus-visible{outline:2px solid var(--accent);outline-offset:2px}.ds-btn:disabled{color:var(--disabled);border-color:transparent;background:transparent;cursor:not-allowed}"
+      "css": ":host{--strip:#131518;--surface:#1E2228;--panel:#191C21;--card:#272C34;--field:#15181C;--text:#E9ECEF;--secondary:#9AA5B1;--line:#3A414B;--field-line:#656E79;--error:#FF9B8F;--accent:#F2C94C;--on-accent:#1E2228;--hover:rgba(233,236,239,.07);--pressed:rgba(233,236,239,.14);--disabled:#5E6772;--close-hover:#C42B1C;--close-pressed:#A82014;--on-close:#fff;--shadow:0 6px 18px rgba(0,0,0,.35);--scrim:rgba(0,0,0,.45);--chrome-height:120px;--display:'Segoe UI Variable Display','Segoe UI',sans-serif;--ui:'Segoe UI Variable Text','Segoe UI',sans-serif}.ds-btn{font:13px/1.4 var(--ui);color:var(--text);height:32px;min-width:32px;padding:0 12px;border:1px solid var(--line);border-radius:6px;background:var(--card);cursor:pointer;transition:background-color .12s ease,border-color .12s ease,transform .12s ease}.ds-btn:hover{border-color:var(--secondary)}.ds-btn:active{background:var(--pressed);transform:translateY(1px)}.ds-btn:focus-visible{outline:2px solid var(--accent);outline-offset:2px}.ds-btn:disabled{color:var(--disabled);border-color:transparent;background:transparent;cursor:not-allowed}"
+    },
+    {
+      "name": "Main Button",
+      "kind": "button",
+      "refersTo": "button-main",
+      "description": "The first action of a page the browser shows in place of a tab's page, such as Try again on a stopped page. Never used for a permission choice.",
+      "html": "<button class=\"ds-btn-main\" type=\"button\">Try again</button>",
+      "css": ":host{--strip:#131518;--surface:#1E2228;--panel:#191C21;--card:#272C34;--field:#15181C;--text:#E9ECEF;--secondary:#9AA5B1;--line:#3A414B;--field-line:#656E79;--error:#FF9B8F;--accent:#F2C94C;--on-accent:#1E2228;--hover:rgba(233,236,239,.07);--pressed:rgba(233,236,239,.14);--disabled:#5E6772;--close-hover:#C42B1C;--close-pressed:#A82014;--on-close:#fff;--shadow:0 6px 18px rgba(0,0,0,.35);--scrim:rgba(0,0,0,.45);--chrome-height:120px;--display:'Segoe UI Variable Display','Segoe UI',sans-serif;--ui:'Segoe UI Variable Text','Segoe UI',sans-serif}.ds-btn-main{font:600 13px/1.4 var(--ui);height:32px;min-width:32px;padding:0 12px;border:1px solid var(--text);border-radius:6px;background:var(--text);color:var(--surface);cursor:pointer;transition:background-color .12s ease,border-color .12s ease,transform .12s ease}.ds-btn-main:hover,.ds-btn-main:active{border-color:var(--secondary);background:var(--secondary)}.ds-btn-main:active{transform:translateY(1px)}.ds-btn-main:focus-visible{outline:2px solid var(--accent);outline-offset:2px}"
     },
     {
       "name": "Destructive Button",
@@ -483,7 +826,7 @@
       "refersTo": "button",
       "description": "Actions that delete or clear: default button shape with Warning Coral text and hover border.",
       "html": "<button class=\"ds-btn-danger\" type=\"button\">Clear selected data…</button>",
-      "css": ":host{--strip:#131518;--surface:#1E2228;--panel:#191C21;--card:#272C34;--field:#15181C;--text:#E9ECEF;--secondary:#9AA5B1;--line:#3A414B;--error:#FF9B8F;--accent:#F2C94C;--on-accent:#1E2228;--hover:rgba(233,236,239,.07);--pressed:rgba(233,236,239,.14);--disabled:#5E6772;--shadow:0 6px 18px rgba(0,0,0,.35);--display:'Segoe UI Variable Display','Segoe UI',sans-serif;--ui:'Segoe UI Variable Text','Segoe UI',sans-serif}.ds-btn-danger{font:13px/1.4 var(--ui);color:var(--error);height:32px;min-width:32px;padding:0 12px;border:1px solid var(--line);border-radius:6px;background:var(--card);cursor:pointer;transition:background-color .12s ease,border-color .12s ease,transform .12s ease}.ds-btn-danger:hover{border-color:var(--error)}.ds-btn-danger:active{background:var(--pressed);transform:translateY(1px)}.ds-btn-danger:focus-visible{outline:2px solid var(--accent);outline-offset:2px}"
+      "css": ":host{--strip:#131518;--surface:#1E2228;--panel:#191C21;--card:#272C34;--field:#15181C;--text:#E9ECEF;--secondary:#9AA5B1;--line:#3A414B;--field-line:#656E79;--error:#FF9B8F;--accent:#F2C94C;--on-accent:#1E2228;--hover:rgba(233,236,239,.07);--pressed:rgba(233,236,239,.14);--disabled:#5E6772;--close-hover:#C42B1C;--close-pressed:#A82014;--on-close:#fff;--shadow:0 6px 18px rgba(0,0,0,.35);--scrim:rgba(0,0,0,.45);--chrome-height:120px;--display:'Segoe UI Variable Display','Segoe UI',sans-serif;--ui:'Segoe UI Variable Text','Segoe UI',sans-serif}.ds-btn-danger{font:13px/1.4 var(--ui);color:var(--error);height:32px;min-width:32px;padding:0 12px;border:1px solid var(--line);border-radius:6px;background:var(--card);cursor:pointer;transition:background-color .12s ease,border-color .12s ease,transform .12s ease}.ds-btn-danger:hover{border-color:var(--error)}.ds-btn-danger:active{background:var(--pressed);transform:translateY(1px)}.ds-btn-danger:focus-visible{outline:2px solid var(--accent);outline-offset:2px}.ds-btn-danger:disabled{color:var(--disabled);border-color:transparent;background:transparent;cursor:not-allowed}"
     },
     {
       "name": "Quiet Button",
@@ -491,7 +834,7 @@
       "refersTo": "button-quiet",
       "description": "Borderless action and progressive-disclosure toggle for toolbars, menus and list rows.",
       "html": "<button class=\"ds-btn-quiet\" type=\"button\" aria-expanded=\"false\">Customize page</button>",
-      "css": ":host{--strip:#131518;--surface:#1E2228;--panel:#191C21;--card:#272C34;--field:#15181C;--text:#E9ECEF;--secondary:#9AA5B1;--line:#3A414B;--error:#FF9B8F;--accent:#F2C94C;--on-accent:#1E2228;--hover:rgba(233,236,239,.07);--pressed:rgba(233,236,239,.14);--disabled:#5E6772;--shadow:0 6px 18px rgba(0,0,0,.35);--display:'Segoe UI Variable Display','Segoe UI',sans-serif;--ui:'Segoe UI Variable Text','Segoe UI',sans-serif}.ds-btn-quiet{font:13px/1.4 var(--ui);color:var(--secondary);height:32px;padding:0 10px;border:1px solid transparent;border-radius:6px;background:transparent;cursor:pointer;transition:background-color .12s ease,border-color .12s ease,color .12s ease}.ds-btn-quiet:hover{background:var(--hover);color:var(--text)}.ds-btn-quiet[aria-expanded=true]{background:var(--hover);border-color:var(--line);color:var(--text)}.ds-btn-quiet:active{background:var(--pressed)}.ds-btn-quiet:focus-visible{outline:2px solid var(--accent);outline-offset:2px}"
+      "css": ":host{--strip:#131518;--surface:#1E2228;--panel:#191C21;--card:#272C34;--field:#15181C;--text:#E9ECEF;--secondary:#9AA5B1;--line:#3A414B;--field-line:#656E79;--error:#FF9B8F;--accent:#F2C94C;--on-accent:#1E2228;--hover:rgba(233,236,239,.07);--pressed:rgba(233,236,239,.14);--disabled:#5E6772;--close-hover:#C42B1C;--close-pressed:#A82014;--on-close:#fff;--shadow:0 6px 18px rgba(0,0,0,.35);--scrim:rgba(0,0,0,.45);--chrome-height:120px;--display:'Segoe UI Variable Display','Segoe UI',sans-serif;--ui:'Segoe UI Variable Text','Segoe UI',sans-serif}.ds-btn-quiet{font:13px/1.4 var(--ui);color:var(--secondary);height:32px;padding:0 10px;border:1px solid transparent;border-radius:6px;background:transparent;cursor:pointer;transition:background-color .12s ease,border-color .12s ease,color .12s ease}.ds-btn-quiet:hover{background:var(--hover);color:var(--text)}.ds-btn-quiet[aria-expanded=true]{background:var(--hover);border-color:var(--line);color:var(--text)}.ds-btn-quiet:active{background:var(--pressed)}.ds-btn-quiet:focus-visible{outline:2px solid var(--accent);outline-offset:2px}.ds-btn-quiet:disabled{color:var(--disabled);border-color:transparent;background:transparent;cursor:not-allowed}"
     },
     {
       "name": "Navigation Icon Button",
@@ -499,7 +842,7 @@
       "refersTo": "nav-icon-button",
       "description": "34px round icon button for back, forward, reload/stop and home.",
       "html": "<button class=\"ds-nav\" type=\"button\" aria-label=\"Reload\" title=\"Reload (Ctrl+R / F5)\"><svg class=\"ds-icon\" viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M18.5 12a6.5 6.5 0 1 1-2-4.7\"/><path d=\"M17.5 4v4h-4\"/></svg></button>",
-      "css": ":host{--strip:#131518;--surface:#1E2228;--panel:#191C21;--card:#272C34;--field:#15181C;--text:#E9ECEF;--secondary:#9AA5B1;--line:#3A414B;--error:#FF9B8F;--accent:#F2C94C;--on-accent:#1E2228;--hover:rgba(233,236,239,.07);--pressed:rgba(233,236,239,.14);--disabled:#5E6772;--shadow:0 6px 18px rgba(0,0,0,.35);--display:'Segoe UI Variable Display','Segoe UI',sans-serif;--ui:'Segoe UI Variable Text','Segoe UI',sans-serif}.ds-icon{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;vertical-align:middle;flex-shrink:0}.ds-nav{width:34px;height:34px;padding:0;border:1px solid transparent;border-radius:17px;background:transparent;color:var(--text);display:inline-flex;align-items:center;justify-content:center;cursor:pointer;transition:background-color .12s ease}.ds-nav:hover{background:var(--hover)}.ds-nav:active{background:var(--pressed)}.ds-nav:focus-visible{outline:2px solid var(--accent);outline-offset:2px}"
+      "css": ":host{--strip:#131518;--surface:#1E2228;--panel:#191C21;--card:#272C34;--field:#15181C;--text:#E9ECEF;--secondary:#9AA5B1;--line:#3A414B;--field-line:#656E79;--error:#FF9B8F;--accent:#F2C94C;--on-accent:#1E2228;--hover:rgba(233,236,239,.07);--pressed:rgba(233,236,239,.14);--disabled:#5E6772;--close-hover:#C42B1C;--close-pressed:#A82014;--on-close:#fff;--shadow:0 6px 18px rgba(0,0,0,.35);--scrim:rgba(0,0,0,.45);--chrome-height:120px;--display:'Segoe UI Variable Display','Segoe UI',sans-serif;--ui:'Segoe UI Variable Text','Segoe UI',sans-serif}.ds-icon{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;vertical-align:middle;flex-shrink:0}.ds-nav{width:34px;height:34px;padding:0;border:1px solid transparent;border-radius:17px;background:transparent;color:var(--text);display:inline-flex;align-items:center;justify-content:center;cursor:pointer;transition:background-color .12s ease}.ds-nav:hover{background:var(--hover)}.ds-nav:active{background:var(--pressed)}.ds-nav:focus-visible{outline:2px solid var(--accent);outline-offset:2px}"
     },
     {
       "name": "Text Input",
@@ -507,23 +850,31 @@
       "refersTo": "input",
       "description": "Recessed field: Graphite Field fill, hairline border, Dial Grey AA placeholder and signal caret.",
       "html": "<input class=\"ds-input\" placeholder=\"Search titles and addresses\" aria-label=\"Search library\">",
-      "css": ":host{--strip:#131518;--surface:#1E2228;--panel:#191C21;--card:#272C34;--field:#15181C;--text:#E9ECEF;--secondary:#9AA5B1;--line:#3A414B;--error:#FF9B8F;--accent:#F2C94C;--on-accent:#1E2228;--hover:rgba(233,236,239,.07);--pressed:rgba(233,236,239,.14);--disabled:#5E6772;--shadow:0 6px 18px rgba(0,0,0,.35);--display:'Segoe UI Variable Display','Segoe UI',sans-serif;--ui:'Segoe UI Variable Text','Segoe UI',sans-serif}.ds-input{font:13px/1.4 var(--ui);color:var(--text);height:32px;min-width:220px;padding:0 12px;border:1px solid var(--line);border-radius:6px;background:var(--field);caret-color:var(--accent);transition:border-color .12s ease}.ds-input::placeholder{color:var(--secondary);opacity:1}.ds-input::selection{background:color-mix(in srgb,var(--accent) 28%,transparent);color:var(--text)}.ds-input:focus-visible{outline:2px solid var(--accent);outline-offset:2px}"
+      "css": ":host{--strip:#131518;--surface:#1E2228;--panel:#191C21;--card:#272C34;--field:#15181C;--text:#E9ECEF;--secondary:#9AA5B1;--line:#3A414B;--field-line:#656E79;--error:#FF9B8F;--accent:#F2C94C;--on-accent:#1E2228;--hover:rgba(233,236,239,.07);--pressed:rgba(233,236,239,.14);--disabled:#5E6772;--close-hover:#C42B1C;--close-pressed:#A82014;--on-close:#fff;--shadow:0 6px 18px rgba(0,0,0,.35);--scrim:rgba(0,0,0,.45);--chrome-height:120px;--display:'Segoe UI Variable Display','Segoe UI',sans-serif;--ui:'Segoe UI Variable Text','Segoe UI',sans-serif}.ds-input{font:13px/1.4 var(--ui);color:var(--text);height:32px;min-width:220px;padding:0 12px;border:1px solid var(--line);border-radius:6px;background:var(--field);caret-color:var(--accent);transition:border-color .12s ease}.ds-input::placeholder{color:var(--secondary);opacity:1}.ds-input::selection{background:color-mix(in srgb,var(--accent) 28%,transparent);color:var(--text)}.ds-input:focus-visible{outline:2px solid var(--accent);outline-offset:2px}"
     },
     {
       "name": "Location Line",
       "kind": "custom",
       "refersTo": "location-line",
-      "description": "The one bold element: security badge, origin-emphasised address, star and shield in a 36px pill.",
-      "html": "<div class=\"ds-loc\"><span class=\"ds-sec\"><svg class=\"ds-icon\" viewBox=\"0 0 24 24\" aria-hidden=\"true\"><rect x=\"6.5\" y=\"10.5\" width=\"11\" height=\"8\" rx=\"1.5\"/><path d=\"M9 10.5V8a3 3 0 0 1 6 0v2.5\"/></svg>Encrypted</span><span class=\"ds-addr\"><span class=\"ds-origin\">www.rust-lang.org</span><span class=\"ds-rest\">/learn</span></span><button class=\"ds-round\" type=\"button\" aria-label=\"Bookmark this page (Ctrl+D)\"><svg class=\"ds-icon\" viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"m12 4.8 2.2 4.6 5 .6-3.7 3.4 1 4.9L12 15.9l-4.5 2.4 1-4.9L4.8 10l5-.6Z\"/></svg></button><button class=\"ds-round ds-shield\" type=\"button\" aria-label=\"Ad blocking\"><svg class=\"ds-icon\" viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M12 3.6 18.6 6v5.6c0 4.1-2.7 7.3-6.6 8.8-3.9-1.5-6.6-4.7-6.6-8.8V6Z\"/><path d=\"m9 12 2.1 2.1L15.2 10\"/></svg><span class=\"ds-count\">12</span></button></div>",
-      "css": ":host{--strip:#131518;--surface:#1E2228;--panel:#191C21;--card:#272C34;--field:#15181C;--text:#E9ECEF;--secondary:#9AA5B1;--line:#3A414B;--error:#FF9B8F;--accent:#F2C94C;--on-accent:#1E2228;--hover:rgba(233,236,239,.07);--pressed:rgba(233,236,239,.14);--disabled:#5E6772;--shadow:0 6px 18px rgba(0,0,0,.35);--display:'Segoe UI Variable Display','Segoe UI',sans-serif;--ui:'Segoe UI Variable Text','Segoe UI',sans-serif}.ds-icon{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;vertical-align:middle;flex-shrink:0}.ds-loc{display:flex;align-items:center;width:560px;max-width:100%;height:36px;border:1px solid var(--line);border-radius:18px;background:var(--field);color:var(--text);font:15px var(--ui)}.ds-loc:focus-within{border-color:var(--accent);box-shadow:0 0 0 1px var(--accent)}.ds-sec{display:inline-flex;align-items:center;gap:4px;height:28px;margin-left:4px;padding:0 12px 0 8px;border-radius:14px;background:var(--hover);font:600 12px var(--ui)}.ds-sec .ds-icon{width:15px;height:15px}.ds-addr{flex:1;min-width:0;padding-left:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.ds-origin{font:600 15.5px var(--display);letter-spacing:-.005em}.ds-rest{color:var(--secondary)}.ds-round{height:30px;min-width:30px;margin-right:4px;padding:0 6px;border:0;border-radius:15px;background:transparent;color:var(--secondary);display:inline-flex;align-items:center;gap:4px;cursor:pointer}.ds-round:hover{background:var(--hover);color:var(--text)}.ds-round:focus-visible{outline:2px solid var(--accent);outline-offset:2px}.ds-shield{color:var(--accent)}.ds-count{font:600 12px var(--ui);color:var(--text)}"
+      "description": "The one bold element: a quiet lock on an encrypted page, the origin-emphasised address, and the key, star and shield buttons in a 36px pill.",
+      "html": "<div class=\"ds-loc\"><button class=\"ds-lock\" type=\"button\" aria-label=\"Encrypted\"><svg class=\"ds-icon\" viewBox=\"0 0 24 24\" aria-hidden=\"true\"><rect x=\"6.5\" y=\"10.5\" width=\"11\" height=\"8\" rx=\"1.5\"/><path d=\"M9 10.5V8a3 3 0 0 1 6 0v2.5\"/></svg></button><span class=\"ds-addr\"><span class=\"ds-origin\">www.rust-lang.org</span><span class=\"ds-rest\">/learn</span></span><button class=\"ds-round\" type=\"button\" aria-label=\"Saved passwords\"><svg class=\"ds-icon\" viewBox=\"0 0 24 24\" aria-hidden=\"true\"><circle cx=\"8\" cy=\"12\" r=\"3.5\"/><path d=\"M11.5 12H20m-2.5 0v3m-3-3v2\"/></svg></button><button class=\"ds-round ds-saved\" type=\"button\" aria-label=\"Edit bookmark (Ctrl+D)\"><svg class=\"ds-icon\" viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"m12 4.8 2.2 4.6 5 .6-3.7 3.4 1 4.9L12 15.9l-4.5 2.4 1-4.9L4.8 10l5-.6Z\"/></svg></button><button class=\"ds-round ds-shield\" type=\"button\" aria-label=\"Ad blocking: 12 requests blocked\"><svg class=\"ds-icon\" viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M12 3.6 18.6 6v5.6c0 4.1-2.7 7.3-6.6 8.8-3.9-1.5-6.6-4.7-6.6-8.8V6Z\"/></svg><span class=\"ds-count\">12</span></button></div>",
+      "css": ":host{--strip:#131518;--surface:#1E2228;--panel:#191C21;--card:#272C34;--field:#15181C;--text:#E9ECEF;--secondary:#9AA5B1;--line:#3A414B;--field-line:#656E79;--error:#FF9B8F;--accent:#F2C94C;--on-accent:#1E2228;--hover:rgba(233,236,239,.07);--pressed:rgba(233,236,239,.14);--disabled:#5E6772;--close-hover:#C42B1C;--close-pressed:#A82014;--on-close:#fff;--shadow:0 6px 18px rgba(0,0,0,.35);--scrim:rgba(0,0,0,.45);--chrome-height:120px;--display:'Segoe UI Variable Display','Segoe UI',sans-serif;--ui:'Segoe UI Variable Text','Segoe UI',sans-serif}.ds-icon{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;vertical-align:middle;flex-shrink:0}.ds-loc{display:flex;align-items:center;box-sizing:border-box;width:560px;max-width:100%;height:36px;border:1px solid var(--field-line);border-radius:18px;background:var(--field);color:var(--text);font:15px var(--ui)}.ds-loc:focus-within{border-color:var(--accent);box-shadow:0 0 0 1px var(--accent)}.ds-lock{flex-shrink:0;display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;margin-left:4px;padding:0;border:0;border-radius:14px;background:transparent;color:var(--secondary);cursor:pointer}.ds-lock .ds-icon{width:15px;height:15px}.ds-addr{flex:1;min-width:0;padding-left:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.ds-origin{font:600 15.5px var(--display);letter-spacing:-.005em}.ds-rest{color:var(--secondary)}.ds-round{flex-shrink:0;display:inline-flex;align-items:center;justify-content:center;gap:4px;width:30px;height:30px;margin-right:4px;padding:0;border:0;border-radius:15px;background:transparent;color:var(--secondary);cursor:pointer}.ds-lock:hover,.ds-round:hover{background:var(--hover);color:var(--text)}.ds-lock:focus-visible,.ds-round:focus-visible{outline:2px solid var(--accent);outline-offset:2px}.ds-saved,.ds-saved:hover{color:var(--accent)}.ds-saved .ds-icon{fill:currentColor}.ds-shield{width:auto;min-width:32px;height:32px;padding:0 8px;border-radius:16px;color:var(--text)}.ds-count{font:600 12px var(--ui);color:var(--secondary);font-variant-numeric:tabular-nums}"
+    },
+    {
+      "name": "Address Suggestions",
+      "kind": "custom",
+      "refersTo": "suggestions",
+      "description": "The list under the location line while typing: what Enter does first, then matching history and bookmarks. The picked row takes a 3px signal bar.",
+      "html": "<div class=\"ds-sugg\" role=\"listbox\" aria-label=\"Suggestions\"><div class=\"ds-row\" role=\"option\" aria-selected=\"false\"><svg class=\"ds-icon\" viewBox=\"0 0 24 24\" aria-hidden=\"true\"><circle cx=\"12\" cy=\"12\" r=\"7\"/><path d=\"M5 12h14M12 5c2 2 2.8 4.5 2.8 7S14 17 12 19c-2-2-2.8-4.5-2.8-7S10 7 12 5Z\"/></svg><span class=\"ds-u\"><mark>rust</mark>-lang.org</span></div><div class=\"ds-row\" role=\"option\" aria-selected=\"true\"><svg class=\"ds-icon\" viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"m12 4.8 2.2 4.6 5 .6-3.7 3.4 1 4.9L12 15.9l-4.5 2.4 1-4.9L4.8 10l5-.6Z\"/></svg><span class=\"ds-t\">The <mark>Rust</mark> Programming Language</span><span class=\"ds-u\">- doc.<mark>rust</mark>-lang.org/book</span></div><div class=\"ds-row\" role=\"option\" aria-selected=\"false\"><svg class=\"ds-icon\" viewBox=\"0 0 24 24\" aria-hidden=\"true\"><circle cx=\"12\" cy=\"12\" r=\"7\"/><path d=\"M12 8.5V12l2.5 1.5\"/></svg><span class=\"ds-t\"><mark>Rust</mark> by Example</span><span class=\"ds-u\">- doc.<mark>rust</mark>-lang.org/rust-by-example</span></div></div>",
+      "css": ":host{--strip:#131518;--surface:#1E2228;--panel:#191C21;--card:#272C34;--field:#15181C;--text:#E9ECEF;--secondary:#9AA5B1;--line:#3A414B;--field-line:#656E79;--error:#FF9B8F;--accent:#F2C94C;--on-accent:#1E2228;--hover:rgba(233,236,239,.07);--pressed:rgba(233,236,239,.14);--disabled:#5E6772;--close-hover:#C42B1C;--close-pressed:#A82014;--on-close:#fff;--shadow:0 6px 18px rgba(0,0,0,.35);--scrim:rgba(0,0,0,.45);--chrome-height:120px;--display:'Segoe UI Variable Display','Segoe UI',sans-serif;--ui:'Segoe UI Variable Text','Segoe UI',sans-serif}.ds-icon{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;vertical-align:middle;flex-shrink:0}.ds-sugg{box-sizing:border-box;width:560px;max-width:100%;padding:6px;border:1px solid var(--line);border-radius:12px;background:var(--panel);color:var(--text);box-shadow:var(--shadow);font:13px/1.4 var(--ui)}.ds-row{display:flex;align-items:center;gap:12px;min-height:36px;padding:0 10px;border-radius:8px;white-space:nowrap;cursor:pointer}.ds-row:hover{background:var(--hover)}.ds-row[aria-selected=true]{background:var(--pressed);box-shadow:inset 3px 0 0 var(--accent)}.ds-row .ds-icon{width:16px;height:16px;stroke:var(--secondary)}.ds-t{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis}.ds-u{flex:0 100 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;color:var(--secondary)}.ds-row mark{background:transparent;color:inherit;font-weight:600}"
     },
     {
       "name": "Tab Strip",
       "kind": "nav",
       "refersTo": "tab",
-      "description": "Card tabs merged into the window top edge with flush 46x36 caption controls; the active tab joins the toolbar and carries a 2px signal rule.",
-      "html": "<div class=\"ds-strip\"><div class=\"ds-tab ds-active\"><span class=\"ds-title\">New tab</span><button class=\"ds-x\" type=\"button\" aria-label=\"Close tab\">×</button></div><div class=\"ds-tab\"><span class=\"ds-title\">The Rust Programming Language</span><button class=\"ds-x\" type=\"button\" aria-label=\"Close tab\">×</button></div><div class=\"ds-wc\"><button type=\"button\" aria-label=\"Minimize\">−</button><button type=\"button\" aria-label=\"Maximize\">□</button><button class=\"ds-wc-close\" type=\"button\" aria-label=\"Close\">×</button></div></div><div class=\"ds-bar\"></div>",
-      "css": ":host{--strip:#131518;--surface:#1E2228;--panel:#191C21;--card:#272C34;--field:#15181C;--text:#E9ECEF;--secondary:#9AA5B1;--line:#3A414B;--error:#FF9B8F;--accent:#F2C94C;--on-accent:#1E2228;--hover:rgba(233,236,239,.07);--pressed:rgba(233,236,239,.14);--disabled:#5E6772;--shadow:0 6px 18px rgba(0,0,0,.35);--display:'Segoe UI Variable Display','Segoe UI',sans-serif;--ui:'Segoe UI Variable Text','Segoe UI',sans-serif}.ds-strip{display:flex;align-items:flex-end;gap:2px;padding:6px 0 0 8px;background:var(--strip);font:13px/1.4 var(--ui)}.ds-tab{position:relative;display:flex;align-items:center;gap:4px;height:36px;max-width:240px;padding:0 4px 0 12px;border-radius:10px 10px 0 0;color:var(--secondary);cursor:grab}.ds-tab:not(.ds-active):hover{background:var(--hover);color:var(--text)}.ds-tab:not(.ds-active)+.ds-tab:not(.ds-active)::before{content:'';position:absolute;left:-2px;top:10px;bottom:10px;width:1px;background:var(--line)}.ds-title{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:180px}.ds-active{background:var(--surface);box-shadow:inset 0 2px 0 var(--accent);color:var(--text)}.ds-x{width:24px;height:24px;padding:0;border:0;border-radius:6px;background:transparent;color:inherit;opacity:.55;cursor:pointer}.ds-tab:hover .ds-x,.ds-active .ds-x{opacity:1}.ds-x:hover{background:var(--hover)}.ds-wc{display:inline-flex;align-self:flex-start;margin:-6px 0 0 auto}.ds-wc button{width:46px;height:36px;border:0;background:transparent;color:var(--secondary);cursor:pointer}.ds-wc button:hover{background:var(--hover);color:var(--text)}.ds-wc .ds-wc-close:hover{background:#C42B1C;color:#fff}.ds-bar{height:12px;background:var(--surface)}"
+      "description": "Card tabs merged into the window top edge with flush 46x36 caption controls; the active tab joins the toolbar under a 2px signal rule that stops short of its rounded corners.",
+      "html": "<div class=\"ds-strip\"><div class=\"ds-tab ds-active\"><span class=\"ds-title\">New tab</span><button class=\"ds-x\" type=\"button\" aria-label=\"Close tab\"><svg class=\"ds-icon\" viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"m7 7 10 10M17 7 7 17\"/></svg></button></div><div class=\"ds-tab\"><span class=\"ds-title\">The Rust Programming Language</span><button class=\"ds-x\" type=\"button\" aria-label=\"Close tab\"><svg class=\"ds-icon\" viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"m7 7 10 10M17 7 7 17\"/></svg></button></div><div class=\"ds-tab\"><span class=\"ds-title\">Crates</span><button class=\"ds-x\" type=\"button\" aria-label=\"Close tab\"><svg class=\"ds-icon\" viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"m7 7 10 10M17 7 7 17\"/></svg></button></div><div class=\"ds-wc\"><button type=\"button\" aria-label=\"Minimize\"><svg class=\"ds-win\" viewBox=\"0 0 12 12\" aria-hidden=\"true\"><path d=\"M1 6h10\"/></svg></button><button type=\"button\" aria-label=\"Maximize\"><svg class=\"ds-win\" viewBox=\"0 0 12 12\" aria-hidden=\"true\"><rect x=\"1.5\" y=\"1.5\" width=\"9\" height=\"9\"/></svg></button><button class=\"ds-wc-close\" type=\"button\" aria-label=\"Close\"><svg class=\"ds-win\" viewBox=\"0 0 12 12\" aria-hidden=\"true\"><path d=\"m1.5 1.5 9 9M10.5 1.5l-9 9\"/></svg></button></div></div><div class=\"ds-bar\"></div>",
+      "css": ":host{--strip:#131518;--surface:#1E2228;--panel:#191C21;--card:#272C34;--field:#15181C;--text:#E9ECEF;--secondary:#9AA5B1;--line:#3A414B;--field-line:#656E79;--error:#FF9B8F;--accent:#F2C94C;--on-accent:#1E2228;--hover:rgba(233,236,239,.07);--pressed:rgba(233,236,239,.14);--disabled:#5E6772;--close-hover:#C42B1C;--close-pressed:#A82014;--on-close:#fff;--shadow:0 6px 18px rgba(0,0,0,.35);--scrim:rgba(0,0,0,.45);--chrome-height:120px;--display:'Segoe UI Variable Display','Segoe UI',sans-serif;--ui:'Segoe UI Variable Text','Segoe UI',sans-serif}.ds-icon{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;vertical-align:middle;flex-shrink:0}.ds-x .ds-icon{width:14px;height:14px}.ds-strip{box-shadow:inset 0 -1px 0 var(--line);display:flex;align-items:flex-end;gap:2px;padding:6px 0 0 8px;background:var(--strip);font:13px/1.4 var(--ui)}.ds-tab{position:relative;display:flex;align-items:center;gap:4px;box-sizing:border-box;flex:0 1 240px;min-width:64px;height:36px;padding:0 4px 0 12px;border-radius:10px 10px 0 0;color:var(--secondary);cursor:grab}.ds-tab:not(.ds-active):hover{background:var(--hover);color:var(--text)}.ds-tab:not(.ds-active)+.ds-tab:not(.ds-active)::before{content:'';position:absolute;left:-2px;top:10px;bottom:10px;width:1px;background:var(--line)}.ds-title{flex:1;min-width:0;overflow:hidden;white-space:nowrap;mask-image:linear-gradient(to right,#000 calc(100% - 20px),transparent)}.ds-active{min-width:120px;background:var(--surface);color:var(--text)}.ds-active::after{content:'';position:absolute;top:0;left:10px;right:10px;height:2px;border-radius:0 0 2px 2px;background:var(--accent)}.ds-x{flex-shrink:0;display:inline-flex;align-items:center;justify-content:center;width:24px;height:24px;padding:0;border:0;border-radius:6px;background:transparent;color:inherit;opacity:.55;cursor:pointer}.ds-tab:hover .ds-x,.ds-active .ds-x{opacity:1}.ds-x:hover{background:var(--hover)}.ds-wc{display:inline-flex;align-self:flex-start;margin:-6px 0 0 auto;flex-shrink:0}.ds-wc button{width:46px;height:36px;border:0;background:transparent;color:var(--secondary);cursor:pointer}.ds-wc button:hover{background:var(--hover);color:var(--text)}.ds-wc .ds-wc-close:hover{background:var(--close-hover);color:var(--on-close)}.ds-wc .ds-wc-close:active{background:var(--close-pressed);color:var(--on-close)}.ds-x:focus-visible{outline:2px solid var(--accent);outline-offset:2px}.ds-win{width:10px;height:10px;fill:none;stroke:currentColor;stroke-width:1.1}.ds-bar{height:12px;background:var(--surface)}"
     },
     {
       "name": "Dropdown Menu",
@@ -531,7 +882,7 @@
       "refersTo": "dropdown",
       "description": "Floating grouped menu: panel fill, hairline border, 10px radius, Float shadow, shortcuts at the right.",
       "html": "<div class=\"ds-menu\" role=\"menu\"><span class=\"ds-group\">This page</span><button type=\"button\" role=\"menuitem\"><span>Find in page</span><kbd>Ctrl+F</kbd></button><button type=\"button\" role=\"menuitem\"><span>Print…</span><kbd>Ctrl+P</kbd></button><hr><span class=\"ds-group\">This tab</span><button type=\"button\" role=\"menuitemcheckbox\" aria-checked=\"false\"><span>Keep tab awake</span><span class=\"ds-state\">Off</span></button><hr><button type=\"button\" role=\"menuitem\"><span>Settings</span></button></div>",
-      "css": ":host{--strip:#131518;--surface:#1E2228;--panel:#191C21;--card:#272C34;--field:#15181C;--text:#E9ECEF;--secondary:#9AA5B1;--line:#3A414B;--error:#FF9B8F;--accent:#F2C94C;--on-accent:#1E2228;--hover:rgba(233,236,239,.07);--pressed:rgba(233,236,239,.14);--disabled:#5E6772;--shadow:0 6px 18px rgba(0,0,0,.35);--display:'Segoe UI Variable Display','Segoe UI',sans-serif;--ui:'Segoe UI Variable Text','Segoe UI',sans-serif}.ds-menu{display:flex;flex-direction:column;gap:2px;width:280px;padding:8px;border:1px solid var(--line);border-radius:10px;background:var(--panel);box-shadow:var(--shadow);font:13px/1.4 var(--ui)}.ds-group{padding:4px 12px 2px;font-size:12px;color:var(--secondary)}.ds-menu button{display:flex;align-items:center;justify-content:space-between;gap:12px;height:32px;padding:0 12px;border:0;border-radius:6px;background:transparent;color:var(--text);text-align:left;font:inherit;cursor:pointer}.ds-menu button:hover{background:var(--hover)}.ds-menu button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}.ds-menu kbd,.ds-state{font:12px var(--ui);color:var(--secondary)}.ds-menu hr{width:100%;margin:4px 0;border:0;border-top:1px solid var(--line)}"
+      "css": ":host{--strip:#131518;--surface:#1E2228;--panel:#191C21;--card:#272C34;--field:#15181C;--text:#E9ECEF;--secondary:#9AA5B1;--line:#3A414B;--field-line:#656E79;--error:#FF9B8F;--accent:#F2C94C;--on-accent:#1E2228;--hover:rgba(233,236,239,.07);--pressed:rgba(233,236,239,.14);--disabled:#5E6772;--close-hover:#C42B1C;--close-pressed:#A82014;--on-close:#fff;--shadow:0 6px 18px rgba(0,0,0,.35);--scrim:rgba(0,0,0,.45);--chrome-height:120px;--display:'Segoe UI Variable Display','Segoe UI',sans-serif;--ui:'Segoe UI Variable Text','Segoe UI',sans-serif}.ds-menu{display:flex;flex-direction:column;gap:2px;width:280px;padding:8px;border:1px solid var(--line);border-radius:10px;background:var(--panel);box-shadow:var(--shadow);font:13px/1.4 var(--ui)}.ds-group{padding:4px 12px 2px;font-size:12px;color:var(--secondary)}.ds-menu button{display:flex;align-items:center;justify-content:space-between;gap:12px;height:32px;padding:0 12px;border:0;border-radius:6px;background:transparent;color:var(--text);text-align:left;font:inherit;cursor:pointer}.ds-menu button:hover{background:var(--hover)}.ds-menu button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}.ds-menu kbd,.ds-state{font:12px var(--ui);color:var(--secondary)}.ds-menu hr{width:100%;margin:4px 0;border:0;border-top:1px solid var(--line)}"
     },
     {
       "name": "Confirmation Dialog",
@@ -539,7 +890,7 @@
       "refersTo": "dropdown",
       "description": "Modal confirmation for destructive actions: states what changes and what is kept, with Cancel focused.",
       "html": "<div class=\"ds-dialog\" role=\"dialog\" aria-label=\"Remove folder\"><h2 class=\"ds-dialog-title\">Remove folder \"Work\"?</h2><p>Bookmarks in this folder move to Unfiled, and subfolders move up one level.</p><p class=\"ds-muted\">No bookmarks are deleted.</p><div class=\"ds-actions\"><button class=\"ds-btn\" type=\"button\">Cancel</button><button class=\"ds-btn-danger\" type=\"button\">Remove folder</button></div></div>",
-      "css": ":host{--strip:#131518;--surface:#1E2228;--panel:#191C21;--card:#272C34;--field:#15181C;--text:#E9ECEF;--secondary:#9AA5B1;--line:#3A414B;--error:#FF9B8F;--accent:#F2C94C;--on-accent:#1E2228;--hover:rgba(233,236,239,.07);--pressed:rgba(233,236,239,.14);--disabled:#5E6772;--shadow:0 6px 18px rgba(0,0,0,.35);--display:'Segoe UI Variable Display','Segoe UI',sans-serif;--ui:'Segoe UI Variable Text','Segoe UI',sans-serif}.ds-dialog{width:380px;max-width:100%;padding:20px;border:1px solid var(--line);border-radius:10px;background:var(--panel);color:var(--text);box-shadow:var(--shadow);font:13px/1.5 var(--ui)}.ds-dialog-title{margin:0 0 8px;font:600 15px/1.3 var(--display)}.ds-dialog p{margin:4px 0}.ds-muted{color:var(--secondary);font-size:12px}.ds-actions{display:flex;justify-content:flex-end;gap:8px;margin-top:12px}.ds-btn,.ds-btn-danger{font:13px/1.4 var(--ui);height:32px;padding:0 12px;border:1px solid var(--line);border-radius:6px;background:var(--card);cursor:pointer}.ds-btn{color:var(--text)}.ds-btn:hover{border-color:var(--secondary)}.ds-btn-danger{color:var(--error)}.ds-btn-danger:hover{border-color:var(--error)}.ds-btn:focus-visible,.ds-btn-danger:focus-visible{outline:2px solid var(--accent);outline-offset:2px}"
+      "css": ":host{--strip:#131518;--surface:#1E2228;--panel:#191C21;--card:#272C34;--field:#15181C;--text:#E9ECEF;--secondary:#9AA5B1;--line:#3A414B;--field-line:#656E79;--error:#FF9B8F;--accent:#F2C94C;--on-accent:#1E2228;--hover:rgba(233,236,239,.07);--pressed:rgba(233,236,239,.14);--disabled:#5E6772;--close-hover:#C42B1C;--close-pressed:#A82014;--on-close:#fff;--shadow:0 6px 18px rgba(0,0,0,.35);--scrim:rgba(0,0,0,.45);--chrome-height:120px;--display:'Segoe UI Variable Display','Segoe UI',sans-serif;--ui:'Segoe UI Variable Text','Segoe UI',sans-serif}.ds-dialog{width:380px;max-width:100%;padding:20px;border:1px solid var(--line);border-radius:10px;background:var(--panel);color:var(--text);box-shadow:var(--shadow);font:13px/1.5 var(--ui)}.ds-dialog-title{margin:0 0 8px;font:600 15px/1.3 var(--display)}.ds-dialog p{margin:4px 0}.ds-muted{color:var(--secondary);font-size:12px}.ds-actions{display:flex;justify-content:flex-end;gap:8px;margin-top:12px}.ds-btn,.ds-btn-danger{font:13px/1.4 var(--ui);height:32px;padding:0 12px;border:1px solid var(--line);border-radius:6px;background:var(--card);cursor:pointer}.ds-btn{color:var(--text)}.ds-btn:hover{border-color:var(--secondary)}.ds-btn-danger{color:var(--error)}.ds-btn-danger:hover{border-color:var(--error)}.ds-btn:focus-visible,.ds-btn-danger:focus-visible{outline:2px solid var(--accent);outline-offset:2px}"
     },
     {
       "name": "Site Tile & Private Badge",
@@ -547,12 +898,12 @@
       "refersTo": "site-tile",
       "description": "New-tab site tiles (a favorite with its hover remove button, and the dashed Add favorite tile) beside the signal-filled Private window badge.",
       "html": "<div class=\"ds-row\"><div class=\"ds-site\"><button class=\"ds-visit\" type=\"button\"><span class=\"ds-tile\">R</span><span class=\"ds-name\">Rust</span></button><button class=\"ds-rem\" type=\"button\" aria-label=\"Remove favorite Rust\" title=\"Remove favorite\"><svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"m7 7 10 10M17 7 7 17\"/></svg></button></div><div class=\"ds-site\"><button class=\"ds-visit\" type=\"button\"><span class=\"ds-tile ds-add\"><svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M12 6v12M6 12h12\"/></svg></span><span class=\"ds-name\">Add favorite</span></button></div><span class=\"ds-private\">Private</span></div>",
-      "css": ":host{--strip:#131518;--surface:#1E2228;--panel:#191C21;--card:#272C34;--field:#15181C;--text:#E9ECEF;--secondary:#9AA5B1;--line:#3A414B;--field-line:#656E79;--error:#FF9B8F;--accent:#F2C94C;--on-accent:#1E2228;--hover:rgba(233,236,239,.07);--display:'Segoe UI Variable Display','Segoe UI',sans-serif;--ui:'Segoe UI Variable Text','Segoe UI',sans-serif}.ds-row{display:flex;align-items:center;gap:12px;flex-wrap:wrap}.ds-site{position:relative;width:96px}.ds-visit{display:flex;flex-direction:column;align-items:center;gap:8px;width:100%;padding:8px 4px 6px;border:0;border-radius:12px;background:transparent;color:var(--text);font:400 12px/1.4 var(--ui);cursor:pointer}.ds-visit:hover{background:var(--hover)}.ds-visit:focus-visible,.ds-rem:focus-visible{outline:2px solid var(--accent);outline-offset:2px}.ds-tile{display:grid;place-items:center;width:56px;height:56px;box-sizing:border-box;border:1px solid var(--line);border-radius:14px;background:var(--card);font:600 22px/1 var(--display)}.ds-add{border:1px dashed var(--field-line);background:transparent;color:var(--secondary)}.ds-add svg{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round}.ds-name{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.ds-rem{position:absolute;top:2px;right:10px;display:grid;place-items:center;width:22px;height:22px;padding:0;border:1px solid var(--line);border-radius:11px;background:var(--panel);opacity:0;cursor:pointer}.ds-site:hover .ds-rem,.ds-site:focus-within .ds-rem{opacity:1}.ds-rem svg{width:12px;height:12px;fill:none;stroke:var(--secondary);stroke-width:1.8;stroke-linecap:round}.ds-rem:hover svg{stroke:var(--error)}.ds-private{display:inline-block;padding:2px 8px;border-radius:4px;background:var(--accent);color:var(--on-accent);font:600 12px var(--ui)}"
+      "css": ":host{--strip:#131518;--surface:#1E2228;--panel:#191C21;--card:#272C34;--field:#15181C;--text:#E9ECEF;--secondary:#9AA5B1;--line:#3A414B;--field-line:#656E79;--error:#FF9B8F;--accent:#F2C94C;--on-accent:#1E2228;--hover:rgba(233,236,239,.07);--pressed:rgba(233,236,239,.14);--disabled:#5E6772;--close-hover:#C42B1C;--close-pressed:#A82014;--on-close:#fff;--shadow:0 6px 18px rgba(0,0,0,.35);--scrim:rgba(0,0,0,.45);--chrome-height:120px;--display:'Segoe UI Variable Display','Segoe UI',sans-serif;--ui:'Segoe UI Variable Text','Segoe UI',sans-serif}.ds-row{display:flex;align-items:center;gap:12px;flex-wrap:wrap}.ds-site{position:relative;width:96px}.ds-visit{display:flex;flex-direction:column;align-items:center;gap:8px;width:100%;padding:8px 4px 6px;border:0;border-radius:12px;background:transparent;color:var(--text);font:400 12px/1.4 var(--ui);cursor:pointer}.ds-visit:hover{background:var(--hover)}.ds-visit:focus-visible,.ds-rem:focus-visible{outline:2px solid var(--accent);outline-offset:2px}.ds-tile{display:grid;place-items:center;width:56px;height:56px;box-sizing:border-box;border:1px solid var(--line);border-radius:14px;background:var(--card);font:600 22px/1 var(--display)}.ds-add{border:1px dashed var(--field-line);background:transparent;color:var(--secondary)}.ds-add svg{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round}.ds-name{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.ds-rem{position:absolute;top:2px;right:10px;display:grid;place-items:center;width:22px;height:22px;padding:0;border:1px solid var(--line);border-radius:11px;background:var(--panel);opacity:0;cursor:pointer}.ds-site:hover .ds-rem,.ds-site:focus-within .ds-rem{opacity:1}.ds-rem svg{width:12px;height:12px;fill:none;stroke:var(--secondary);stroke-width:1.8;stroke-linecap:round}.ds-rem:hover svg{stroke:var(--error)}.ds-private{display:inline-block;padding:2px 8px;border-radius:4px;background:var(--accent);color:var(--on-accent);font:600 12px var(--ui)}"
     }
   ],
   "narrative": {
     "northStar": "The Instrument Panel",
-    "overview": "Rust Browser's chrome is an instrument panel for the web: a row of precise, legible\ncontrols whose job is to report state honestly and get out of the way. Every reading\nmeans something. The connection badge says *Encrypted*, *Not encrypted* or *Browser\npage* in plain words; the shield shows a number only when it is counting; the loading\nbar moves only while a page loads. Nothing on the panel is decoration, and nothing\npretends to know more than it does.\n\nThe panel is graphite and restrained: four stacked tonal layers (tab strip, toolbar,\npanel, card) separated by hairlines rather than shadows, one typeface family from\nWindows itself, and a single **signal** colour per theme that marks what is active,\nfocused or in progress. The address line is the one bold element; it carries the\nsite's origin in a heavier display cut so the user always knows where they are. All\nelse stays quiet so the website, not the browser, is the picture.\n\nThe panel has its own look rather than imitating Fluent or Edge, but it is mounted in\na Windows window and respects that window's behaviour: the native title bar, Snap,\nNarrator, high contrast, reduced motion and display scaling (checked at 100% and 150%).\nDensity is compact and desktop-first: 32px controls, 13px text, 4px spacing steps.",
+    "overview": "Rust Browser's chrome is an instrument panel for the web: a row of precise, legible\ncontrols whose job is to report state honestly and get out of the way. Every reading\nmeans something. An encrypted page, the normal case, shows only a quiet lock; the\nconnection badge speaks up in plain words when there is something to read (*Not\nencrypted*, *Not connected*, *Browser page*); the shield appears only once an extension\ncan block requests and shows a number only when it is counting; the loading bar moves\nonly while a page loads. Nothing on the panel is decoration, and nothing\npretends to know more than it does.\n\nThe panel is graphite and restrained: four stacked tonal layers (tab strip, toolbar,\npanel, card) separated by hairlines rather than shadows, one typeface family from\nWindows itself, and a single **signal** colour per theme that marks what is active,\nfocused or in progress. The address line is the one bold element; it carries the\nsite's origin in a heavier display cut so the user always knows where they are. All\nelse stays quiet so the website, not the browser, is the picture.\n\nThe panel has its own look rather than imitating Fluent or Edge, and merges the tab strip\ninto the top of a frameless Windows window with flush `46x36` Minimize, Maximize/Restore\nand Close caption buttons at the top-right corner while preserving Windows 11 rounded\ncorners, theme-coloured borders, Snap, Narrator, high contrast, reduced motion and display\nscaling (checked at 100% and 150%). Every edge resizes a restored window: Windows keeps\nits invisible resize border outside the left, right and bottom edges (the window\nsubclasses `WM_NCCALCSIZE` so only the caption is removed), and a 4px strip\n(`#resize-top`) along the top of the chrome resizes the top edge and its corners.\nDensity is compact and desktop-first: 32px controls, 13px text, 4px spacing steps.",
     "keyCharacteristics": [
       "Graphite tonal layers and 1px hairlines; shadows only on things that float.",
       "One signal colour per theme, used for state, never for decoration.",
@@ -584,7 +935,7 @@
       },
       {
         "name": "The Plain Word Rule",
-        "body": "State is written as a word as well as shown by an icon or colour (*Not encrypted*, a blocked-request count, \"Private\"), so it survives high contrast, colour blindness and Narrator.",
+        "body": "State is written as a word as well as shown by an icon or colour (*Not encrypted*, a blocked-request count, \"Private\"), so it survives high contrast, colour blindness and Narrator. The one exception is the normal case, an encrypted connection: it is a quiet lock with no word on screen (its button is still named \"Encrypted\" for Narrator), so the word appears only when the state is worth reading and a change of state is a change of shape.",
         "section": "typography"
       },
       {
@@ -594,13 +945,13 @@
       },
       {
         "name": "The Live-Page Rule",
-        "body": "While a dropdown is open, the page behind it stays live and undimmed: video keeps playing and a press on the page closes the dropdown. Over a webpage the toolbar is clipped to the chrome and the dropdown's rounded shape, so the dropdown's own shadow is not drawn there; its Hairline border marks its edge. Over a full panel (the new-tab page, Settings) the panel is dimmed by the menu backdrop scrim.",
+        "body": "While a dropdown is open, the page behind it stays live and undimmed: video keeps playing and a press on the page closes the dropdown. Over a webpage the toolbar is clipped to the chrome and the dropdown's rounded shape, so the dropdown's own shadow is not drawn there; its Hairline border marks its edge. Over a full panel (the new-tab page, Settings) the panel is dimmed by the menu backdrop scrim, except under the address suggestions, which never dim anything.",
         "section": "elevation"
       }
     ],
     "dos": [
       "**Do** use the theme variables for every colour so Dark, Black, Slate, Plum, Light and high contrast all work, and keep their names stable for the contrast tests (the new-tab wallpapers are the one exception; see the Wallpaper Rule).",
-      "**Do** keep the signal colour for state: selected, focused, loading, private, active shield, a pending permission decision.",
+      "**Do** keep the signal colour for state: selected, focused, loading, private, a saved bookmark, a pending permission decision.",
       "**Do** ask before anything destructive in the browser's confirmation dialog, with Cancel focused and a button that names the action.",
       "**Do** keep permission choices equal in weight, and let only Allow grant: closing or waiting answers Don't allow.",
       "**Do** give every icon-only control an accessible name and put its keyboard shortcut in the tooltip.",
@@ -612,10 +963,10 @@
     "donts": [
       "**Don't** add a second accent colour or use the signal for decoration, solid large fills or illustration (the Glow background's 10% tint is the only area use).",
       "**Don't** put shadows on cards, buttons, tabs or panels; only floating dropdowns, menus and the confirmation dialog get the Float shadow.",
-      "**Don't** use the error colour for anything that is not a problem or a destructive action.",
+      "**Don't** use the Close button's red anywhere else, or the error colour for anything that is not a problem or a destructive action.",
       "**Don't** load fonts, images or anything else from a website or a CDN into the chrome; icons are inline SVG and favicons arrive as checked data URLs.",
-      "**Don't** freeze or dim the page behind a dropdown; clip the toolbar to the dropdown so the page keeps running.",
-      "**Don't** imitate Fluent or Edge controls outright, and don't break Windows behaviour (title bar, Snap, Narrator, scaling) for the sake of the look.",
+      "**Don't** dim, freeze or replace the page behind a dropdown; it stays live (see the Live-Page Rule).",
+      "**Don't** imitate Fluent or Edge controls outright, and don't break Windows behaviour (window dragging, caption buttons, Snap, Narrator, scaling) for the sake of the look.",
       "**Don't** set anything else in the toolbar larger than the address origin, or at 600 weight and 15px or more."
     ]
   }
