@@ -274,6 +274,8 @@ pub struct Page {
     events: VecDeque<Event>,
     /// Stopped for a broken structure: nothing more is drawn.
     stopped: bool,
+    /// [`Notice::TooLarge`] was given.
+    said_too_large: bool,
     ignored: style::Ignored,
     /// The addresses of files it needs but did not get.
     missing: Vec<String>,
@@ -295,7 +297,7 @@ impl Page {
     /// viewport before that, so that it is also laid out.
     pub fn open(address: &str, encoding: Option<&str>, fonts: Fonts) -> Page {
         let mut page = Page::empty(fonts);
-        page.note_encoding(encoding);
+        page.ignored.note_encoding(encoding);
         page.loading = Some(Box::new(loading::Loading::new(address)));
         page
     }
@@ -318,6 +320,7 @@ impl Page {
             background: [255; 3],
             events: VecDeque::new(),
             stopped: false,
+            said_too_large: false,
             ignored: style::Ignored::default(),
             missing: Vec::new(),
             loading: None,

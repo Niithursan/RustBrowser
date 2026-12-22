@@ -790,6 +790,15 @@ impl Ignored {
         }
     }
 
+    /// Notes a declared encoding that is not read; everything is read as UTF-8.
+    pub fn note_encoding(&mut self, encoding: Option<&str>) {
+        if let Some(encoding) = encoding
+            && !["utf-8", "utf8"].contains(&&*encoding.to_ascii_lowercase())
+        {
+            self.note(format!("encoding {encoding}"));
+        }
+    }
+
     pub fn is_empty(&self) -> bool {
         self.kinds.is_empty() && !self.more
     }
@@ -888,7 +897,7 @@ impl Computing {
         pace: &mut Pace,
     ) -> Progress {
         while let Some(&(id, depth)) = self.order.get(self.at) {
-            if pace.is_over_now() {
+            if pace.ends_before_long_step() {
                 return Progress::More;
             }
             self.at += 1;

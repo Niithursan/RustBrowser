@@ -307,7 +307,7 @@ impl Sheet {
     pub fn next(&mut self, pace: &mut Pace) -> Next {
         let mut tokenizer = Tokenizer::starting_at(&self.text, self.at);
         loop {
-            if pace.is_over() {
+            if pace.ends_before_step() {
                 self.at = tokenizer.position();
                 return Next::More;
             }
@@ -339,12 +339,16 @@ impl Sheet {
         }
     }
 
-    /// The preludes of the `@import` rules at its start, where they count.
-    pub fn imports(text: &str) -> Vec<Vec<Value>> {
+    /// The preludes of the first `@import` rules at its start, where they count. A quick
+    /// look ahead, which gives up at one that is unusually long.
+    pub fn imports(text: &str, most: usize) -> Vec<Vec<Value>> {
+        const LONGEST_PRELUDE: usize = 1000;
         let text = tokenizer::preprocess(text);
         let mut tokenizer = Tokenizer::new(&text);
         let mut found = Vec::new();
-        while let Some(token) = tokenizer.next_token() {
+        while found.len() < most
+            && let Some(token) = tokenizer.next_token()
+        {
             let name = match token {
                 Token::Whitespace | Token::Cdo | Token::Cdc => continue,
                 Token::AtKeyword(name) => name,
@@ -356,6 +360,9 @@ impl Sheet {
             }
             let mut prelude = Builder::default();
             loop {
+                if prelude.out.len() > LONGEST_PRELUDE {
+                    return found;
+                }
                 match tokenizer.next_token().map(|token| prelude.push(token)) {
                     Some(Some(Value::Token(Token::Semicolon))) => {
                         prelude.out.pop();

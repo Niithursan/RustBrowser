@@ -79,7 +79,7 @@ impl Reader {
     pub fn read(&mut self, pace: &mut Pace) -> Progress {
         // Past the limit everything else is passed over.
         while !self.builder.too_large {
-            if pace.is_over() {
+            if pace.ends_before_step() {
                 return Progress::More;
             }
             self.tokenizer

@@ -14,7 +14,7 @@ use crate::html::{self, Parsed};
 use crate::image::ImageId;
 use crate::layout::{Layout, LayoutCache};
 use crate::pace::{Pace, Progress};
-use crate::style::sheets::{Collector, RuleSet, Sheets};
+use crate::style::sheets::{Arrived, Collector, MOST_WANTED, RuleSet, Sheets};
 use crate::style::{self, Computing};
 use crate::{Event, Notice, Page, Resources, Viewport};
 use std::sync::Arc;
@@ -23,6 +23,8 @@ use std::time::Duration;
 /// The most files one page asks for. Any others are missing without asking. The rules
 /// for real sites allow fewer.
 pub const MOST_FILES: usize = 4096;
+/// Those that can be pictures, however many style sheets there are.
+const MOST_PICTURES: usize = MOST_FILES - MOST_WANTED;
 
 /// A file that a page asked for. A page numbers them from 1 on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -65,18 +67,20 @@ struct Files {
     asked: Vec<Asked>,
     /// How many of them have not come to anything yet.
     open: usize,
-    /// The addresses of the pictures past [`MOST_FILES`].
+    pictures: usize,
+    /// The addresses of the pictures past [`MOST_PICTURES`].
     left_out: Vec<String>,
 }
 
 struct Asked {
     address: String,
-    what: What,
+    purpose: Purpose,
     state: State,
 }
 
+/// What a file was asked for, and where it goes.
 #[derive(Clone, Copy)]
-enum What {
+enum Purpose {
     StyleSheet,
     Picture(ImageId),
 }
@@ -89,27 +93,28 @@ enum State {
 }
 
 impl Files {
-    /// Asks for a file. `None` if the page may not ask for more.
-    fn ask(&mut self, address: String, what: What) -> Option<Wanted> {
-        let number = u32::try_from(self.asked.len() + 1).ok();
-        let Some(number) = number.filter(|_| self.asked.len() < MOST_FILES) else {
-            if let What::Picture(_) = what {
+    /// Asks for a file. `None` for a picture if the page may not ask for more.
+    fn ask(&mut self, address: String, purpose: Purpose) -> Option<Wanted> {
+        if let Purpose::Picture(_) = purpose {
+            if self.pictures >= MOST_PICTURES {
                 self.left_out.push(address);
+                return None;
             }
-            return None;
-        };
+            self.pictures += 1;
+        }
         let wanted = Wanted {
-            file: FileId(number),
-            kind: match what {
-                What::StyleSheet => FileKind::StyleSheet,
-                What::Picture(_) => FileKind::Picture,
+            // At most `MOST_FILES`.
+            file: FileId(self.asked.len() as u32 + 1),
+            kind: match purpose {
+                Purpose::StyleSheet => FileKind::StyleSheet,
+                Purpose::Picture(_) => FileKind::Picture,
             },
             address: address.clone(),
         };
         self.open += 1;
         self.asked.push(Asked {
             address,
-            what,
+            purpose,
             state: State::Open,
         });
         Some(wanted)
@@ -118,7 +123,7 @@ impl Files {
     /// The addresses of the pictures that are missing, in the order of the page.
     fn into_missing_pictures(self) -> impl Iterator<Item = String> {
         let missing = |file: Asked| {
-            let picture = matches!(file.what, What::Picture(_));
+            let picture = matches!(file.purpose, Purpose::Picture(_));
             (picture && file.state == State::Missing).then_some(file.address)
         };
         let missing = self.asked.into_iter().filter_map(missing);
@@ -130,7 +135,13 @@ impl Files {
 enum Stage {
     Reading(Box<Reading>),
     Read(Box<Parsed>),
+    /// The tree is there; what the page says of itself is not taken from it yet.
+    Tree,
+    /// Its style sheets that were not found while it was read are not named yet.
+    Links,
     Rules(Box<Collector>),
+    /// The rules are there, and no style is computed yet.
+    Unstyled(Box<RuleSet>),
     Styles(Box<RuleSet>, Box<Computing>),
     /// Waiting for the pictures, then decoding them.
     Pictures(Box<Computing>),
@@ -195,13 +206,11 @@ impl Loading {
             let stage = std::mem::replace(&mut self.stage, Stage::Done);
             let (stage, progress) = self.step(stage, page, pace);
             self.stage = stage;
-            let left_out = self.ask(page);
+            self.ask(page);
             match progress {
-                Progress::More => return Progress::More,
-                // What it waits for may just have turned out to be missing.
-                Progress::Waiting if !left_out => return Progress::Waiting,
-                _ if matches!(self.stage, Stage::Done) => return Progress::Done,
-                _ => {}
+                Progress::More | Progress::Waiting => return progress,
+                Progress::Done if matches!(self.stage, Stage::Done) => return Progress::Done,
+                Progress::Done => {}
             }
         }
     }
@@ -230,11 +239,28 @@ impl Loading {
                 let parsed = Box::new(reading.reader.finish());
                 (Stage::Read(parsed), Progress::Done)
             }
-            Stage::Read(parsed) => {
-                if pace.is_over_now() {
-                    return (Stage::Read(parsed), Progress::More);
-                }
-                (self.take_document(*parsed, page), Progress::Done)
+            // The walks over the whole tree are done in one go, but not all in the same.
+            Stage::Read(_) | Stage::Tree | Stage::Links | Stage::Unstyled(_)
+                if pace.ends_before_long_step() =>
+            {
+                (stage, Progress::More)
+            }
+            Stage::Read(parsed) => (take_tree(*parsed, page), Progress::Done),
+            Stage::Tree => {
+                open_details(&mut page.document);
+                page.base = Base::of_page(&page.document, &self.address);
+                let title = title(&page.document);
+                page.events.extend(title.map(Event::Title));
+                (Stage::Links, Progress::Done)
+            }
+            Stage::Links => {
+                self.sheets.want_all(&page.document, &page.base);
+                let collector = Collector::new(&page.document);
+                (Stage::Rules(Box::new(collector)), Progress::Done)
+            }
+            Stage::Unstyled(rules) => {
+                let computing = Box::new(Computing::new(&page.document));
+                (Stage::Styles(rules, computing), Progress::Done)
             }
             Stage::Rules(mut collector) => {
                 let (images, ignored) = (&mut page.images, &mut page.ignored);
@@ -243,9 +269,7 @@ impl Loading {
                 match collector.collect(document, base, sheets, images, ignored, pace) {
                     Progress::Done => {
                         page.missing = std::mem::take(&mut self.sheets).into_missing();
-                        let computing = Box::new(Computing::new(document));
-                        let rules = Box::new(collector.rules);
-                        (Stage::Styles(rules, computing), Progress::Done)
+                        (Stage::Unstyled(Box::new(collector.rules)), Progress::Done)
                     }
                     progress => (Stage::Rules(collector), progress),
                 }
@@ -268,7 +292,7 @@ impl Loading {
                     return (Stage::Pictures(computing), Progress::Waiting);
                 }
                 loop {
-                    if pace.is_over_now() {
+                    if pace.ends_before_long_step() {
                         return (Stage::Pictures(computing), Progress::More);
                     }
                     if !page.images.decode_next() {
@@ -327,49 +351,18 @@ impl Loading {
         }
     }
 
-    /// Takes the tree of a page that was read.
-    fn take_document(&mut self, parsed: Parsed, page: &mut Page) -> Stage {
-        page.document = parsed.document;
-        if page.document.nodes.verify().is_err() {
-            page.stopped = true;
-            page.events
-                .push_back(Event::Notice(Notice::BrokenStructure));
-            return Stage::Done;
-        }
-        if parsed.too_large {
-            page.too_large();
-        }
-        open_details(&mut page.document);
-        page.base = Base::of_page(&page.document, &self.address);
-        let title = title(&page.document);
-        page.events.extend(title.map(Event::Title));
-        self.sheets.want_all(&page.document, &page.base);
-        Stage::Rules(Box::new(Collector::new(&page.document)))
-    }
-
-    /// Asks for the files that the page turned out to need. Returns whether one it may
-    /// not ask for is missing now.
-    fn ask(&mut self, page: &mut Page) -> bool {
-        let mut left_out = false;
+    /// Asks for the files that the page turned out to need.
+    fn ask(&mut self, page: &mut Page) {
         for address in self.sheets.take_wanted() {
-            match self.files.ask(address.clone(), What::StyleSheet) {
-                Some(wanted) => page.events.push_back(Event::Wanted(wanted)),
-                None => {
-                    self.sheets.deliver(&address, None);
-                    left_out = true;
-                }
-            }
+            let wanted = self.files.ask(address, Purpose::StyleSheet);
+            page.events.extend(wanted.map(Event::Wanted));
         }
         for (id, address) in page.images.take_wanted() {
-            match self.files.ask(address, What::Picture(id)) {
+            match self.files.ask(address, Purpose::Picture(id)) {
                 Some(wanted) => page.events.push_back(Event::Wanted(wanted)),
-                None => {
-                    page.images.deliver(id, None);
-                    left_out = true;
-                }
+                None => page.images.deliver(id, None),
             }
         }
-        left_out
     }
 
     fn deliver(&mut self, page: &mut Page, file: FileId, delivery: Delivery) -> bool {
@@ -381,29 +374,34 @@ impl Loading {
             return false;
         }
         asked.state = State::Here;
-        match (asked.what, delivery) {
-            (what, Delivery::Missing) => {
+        match (asked.purpose, delivery) {
+            (purpose, Delivery::Missing) => {
                 asked.state = State::Missing;
-                match what {
-                    What::StyleSheet => self.sheets.deliver(&asked.address, None),
-                    What::Picture(id) => page.images.deliver(id, None),
+                match purpose {
+                    Purpose::StyleSheet => self.sheets.deliver(&asked.address, None),
+                    Purpose::Picture(id) => page.images.deliver(id, None),
                 }
             }
             (
-                What::StyleSheet,
+                Purpose::StyleSheet,
                 Delivery::StyleSheet {
                     address,
                     encoding,
                     bytes,
                 },
             ) => {
-                page.note_encoding(encoding.as_deref());
-                self.sheets
-                    .deliver(&asked.address, Some((&address, &bytes)));
+                let arrived = Arrived {
+                    address: &address,
+                    encoding,
+                    bytes: &bytes,
+                };
+                self.sheets.deliver(&asked.address, Some(arrived));
             }
-            (What::Picture(id), Delivery::Picture(bytes)) => page.images.deliver(id, Some(bytes)),
-            (What::StyleSheet, Delivery::Picture(_))
-            | (What::Picture(_), Delivery::StyleSheet { .. }) => {
+            (Purpose::Picture(id), Delivery::Picture(bytes)) => {
+                page.images.deliver(id, Some(bytes))
+            }
+            (Purpose::StyleSheet, Delivery::Picture(_))
+            | (Purpose::Picture(_), Delivery::StyleSheet { .. }) => {
                 asked.state = State::Open;
                 return false;
             }
@@ -446,8 +444,9 @@ impl Page {
     /// do right away; if not, the page is complete or waits for something to arrive.
     ///
     /// A few things are done in one go and can take longer: shaping or laying out one
-    /// paragraph, reading one style rule, decoding one picture, and making the list of
-    /// what is drawn. `Duration::ZERO` does the least there is to do at once.
+    /// paragraph, reading one style rule, decoding one picture, making the list of what
+    /// is drawn, and each walk over the whole tree, of which there are several between
+    /// two stages. `Duration::ZERO` does the least there is to do at once.
     pub fn work(&mut self, at_most: Duration) -> bool {
         self.go_on(&mut Pace::within(at_most)) == Progress::More
     }
@@ -488,17 +487,8 @@ impl Page {
     }
 
     fn too_large(&mut self) {
-        let notice = Event::Notice(Notice::TooLarge);
-        if !self.events.contains(&notice) {
-            self.events.push_back(notice);
-        }
-    }
-
-    pub(crate) fn note_encoding(&mut self, encoding: Option<&str>) {
-        if let Some(encoding) = encoding
-            && !["utf-8", "utf8"].contains(&&*encoding.to_ascii_lowercase())
-        {
-            self.ignored.note(format!("encoding {encoding}"));
+        if !std::mem::replace(&mut self.said_too_large, true) {
+            self.events.push_back(Event::Notice(Notice::TooLarge));
         }
     }
 }
@@ -522,6 +512,21 @@ impl Resources {
             FileKind::Picture => Delivery::Picture(file.bytes.clone()),
         }
     }
+}
+
+/// Takes the tree of a page that was read.
+fn take_tree(parsed: Parsed, page: &mut Page) -> Stage {
+    page.document = parsed.document;
+    if page.document.nodes.verify().is_err() {
+        page.stopped = true;
+        page.events
+            .push_back(Event::Notice(Notice::BrokenStructure));
+        return Stage::Done;
+    }
+    if parsed.too_large {
+        page.too_large();
+    }
+    Stage::Tree
 }
 
 /// Opens every `<details>`, for the page's own styles too: nothing could open

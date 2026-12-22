@@ -423,6 +423,68 @@ fn a_page_that_is_too_large_still_ends() {
     );
 }
 
+/// Its two reasons are found in different stages, with other work in between.
+#[test]
+fn a_page_that_is_too_large_twice_over_says_so_once() {
+    let mut page = Page::open("https://a.example/", None, fonts());
+    page.add("<p>x".repeat(1_000_001).as_bytes());
+    page.end();
+    let mut events = Vec::new();
+    while page.work(Duration::from_millis(8)) {
+        events.extend(std::iter::from_fn(|| page.next_event()));
+    }
+    events.extend(std::iter::from_fn(|| page.next_event()));
+    let too_large = Event::Notice(Notice::TooLarge);
+    assert_eq!(events, [too_large, Event::Ready, Event::Complete]);
+}
+
+/// Naming files early must not use up what the page may have, or which of them count
+/// would depend on which arrived first.
+#[test]
+fn a_page_with_too_many_files_ends_the_same_however_they_arrive() {
+    let imports = |name: &str| -> String {
+        let import = |n| format!("@import '{name}{n}.css';");
+        (0..4090).map(import).collect()
+    };
+    let sheet = |name: &str, text: String| PageFile {
+        address: format!("https://a.example/{name}"),
+        bytes: text.into_bytes(),
+    };
+    let mut files = Resources {
+        fonts: fonts(),
+        style_sheets: vec![
+            sheet("a.css", imports("a")),
+            sheet("b.css", imports("b")),
+            sheet("a500.css", "p { color: red }".into()),
+            sheet("b500.css", "p { font-size: 40px }".into()),
+            sheet("last.css", "p { margin: 30px }".into()),
+        ],
+        images: Vec::new(),
+    };
+    let ways = [SMALL, BYTE_BY_BYTE];
+    let page = |links: &str, rest: &str| format!("{links}<p>text</p>{rest}").into_bytes();
+    let link = |name: &str| format!("<link rel=stylesheet href={name}>");
+    let address = "https://a.example/";
+    let html = page(&(link("a.css") + &link("b.css")), "");
+    assert_same("imports", &html, address, &files, &ways);
+    // One that comes after too many others to be asked for early still counts.
+    let with_it = in_pieces(&html, address, &files, SMALL).pixels;
+    files.style_sheets.remove(2);
+    assert!(in_pieces(&html, address, &files, SMALL).pixels != with_it);
+
+    // More than a page may have of either kind.
+    let links: String = (0..1100).map(|n| link(&format!("{n}.css"))).collect();
+    let images: String = (0..2100).map(|n| format!("<img src={n}.png>")).collect();
+    let html = page(&(links + &link("last.css")), &images);
+    assert_same("links and pictures", &html, address, &files, &ways[..1]);
+    let missing = whole(&html, address, &files).missing;
+    assert_eq!(
+        missing.len(),
+        1100 + 1 + 2100,
+        "the last sheet is one too many"
+    );
+}
+
 fn idle_quickly(page: &mut Page) -> Vec<Event> {
     while page.work(MUCH) {}
     std::iter::from_fn(|| page.next_event()).collect()
@@ -441,6 +503,37 @@ fn an_encoding_that_is_not_read_is_named() {
         idle(&mut page);
         assert_eq!(page.ignored(), ignored);
     }
+}
+
+/// The list of what was ignored has an end, so what comes first counts.
+#[test]
+fn encodings_of_style_sheets_are_named_in_the_order_of_the_page() {
+    let ignored = |last_first: bool| {
+        let mut page = Page::open("https://a.example/", None, Fonts::default());
+        let link = |n| format!("<link rel=stylesheet href={n}.css>");
+        page.add((0..250).map(link).collect::<String>().as_bytes());
+        page.end();
+        let mut wanted = Vec::new();
+        loop {
+            idle(&mut page).into_iter().for_each(|event| match event {
+                Event::Wanted(file) => wanted.push(file),
+                other => assert!(matches!(other, Event::Ready | Event::Complete)),
+            });
+            if wanted.is_empty() {
+                return page.ignored();
+            }
+            let at = if last_first { wanted.len() - 1 } else { 0 };
+            let file = wanted.remove(at);
+            let encoding = file.address.replace(['/', ':'], "");
+            let sheet = Delivery::StyleSheet {
+                address: file.address,
+                encoding: Some(encoding),
+                bytes: Vec::new(),
+            };
+            assert!(page.deliver(file.file, sheet));
+        }
+    };
+    assert_eq!(ignored(false), ignored(true));
 }
 
 /// How many of the smallest pieces of work a page takes that has all its contents.

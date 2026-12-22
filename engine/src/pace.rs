@@ -55,19 +55,19 @@ impl Pace {
         }
     }
 
-    /// Whether the piece ends before the next step. Asked before every step; the
-    /// first is always allowed, so that work gets on.
-    pub fn is_over(&mut self) -> bool {
+    /// Whether the piece of work ends before the next step. Asked once before every
+    /// step, as it counts them; the first is always allowed, so that work gets on.
+    pub fn ends_before_step(&mut self) -> bool {
         if self.started && self.left > 0 {
             self.left -= 1;
             return self.over;
         }
         self.left = self.every;
-        self.is_over_now()
+        self.ends_before_long_step()
     }
 
     /// The same before a step that takes much longer than a look at the clock.
-    pub fn is_over_now(&mut self) -> bool {
+    pub fn ends_before_long_step(&mut self) -> bool {
         if !std::mem::replace(&mut self.started, true) {
             return false;
         }

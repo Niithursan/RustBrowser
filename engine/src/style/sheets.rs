@@ -39,6 +39,15 @@ pub struct Sheets {
     used: Vec<String>,
 }
 
+/// A style sheet that arrived.
+pub struct Arrived<'a> {
+    /// The address it came from in the end.
+    pub address: &'a str,
+    /// The encoding its server declared.
+    pub encoding: Option<String>,
+    pub bytes: &'a [u8],
+}
+
 #[derive(Debug)]
 struct SheetFile {
     /// Imports between it and the page, where it was named first.
@@ -56,31 +65,59 @@ enum Contents {
         text: Arc<str>,
         /// What addresses in it are resolved against.
         base: Base,
+        encoding: Option<String>,
     },
     Missing,
 }
 
+impl SheetFile {
+    fn wanted(depth: usize) -> SheetFile {
+        SheetFile {
+            depth,
+            is_used: false,
+            contents: Contents::Wanted,
+        }
+    }
+}
+
 impl Sheets {
-    /// Names a style sheet, which is then wanted if it was not named before.
-    pub fn want(&mut self, address: String, depth: usize) {
-        if let Entry::Vacant(place) = self.files.entry(address) {
+    /// How many more are asked for before it is known whether the page uses them.
+    fn room_for_early(&self) -> usize {
+        MOST_EARLY.saturating_sub(self.files.len())
+    }
+
+    /// Names a style sheet that the page probably uses, so that it is there by then.
+    /// Which these are can depend on what arrives first, so they decide nothing.
+    fn want_early(&mut self, address: String, depth: usize) {
+        let has_room = self.room_for_early() > 0;
+        if let Entry::Vacant(place) = self.files.entry(address)
+            && has_room
+        {
             self.wanted.push(place.key().clone());
-            place.insert(SheetFile {
-                depth,
-                is_used: false,
-                contents: Contents::Wanted,
-            });
+            place.insert(SheetFile::wanted(depth));
         }
     }
 
-    /// Names a style sheet that the page uses, and gives what there is of it.
-    fn using(&mut self, address: &str, depth: usize) -> Option<&Contents> {
-        self.want(address.to_owned(), depth);
-        let file = self.files.get_mut(address)?;
+    /// Names a style sheet that the page uses, and gives what there is of it. Past
+    /// [`MOST_USED`] it is missing, even if it was asked for early.
+    fn using(&mut self, address: &str, depth: usize) -> &Contents {
+        let may = self.used.len() < MOST_USED;
+        let file = match self.files.entry(address.to_owned()) {
+            Entry::Occupied(file) => file.into_mut(),
+            Entry::Vacant(place) => {
+                if may {
+                    self.wanted.push(address.to_owned());
+                }
+                place.insert(SheetFile::wanted(depth))
+            }
+        };
         if !std::mem::replace(&mut file.is_used, true) {
             self.used.push(address.to_owned());
+            if !may {
+                file.contents = Contents::Missing;
+            }
         }
-        Some(&file.contents)
+        &file.contents
     }
 
     /// The addresses of those that the page uses and that are missing, once its rules
@@ -100,22 +137,28 @@ impl Sheets {
         std::mem::take(&mut self.wanted)
     }
 
-    /// Takes a wanted style sheet, `None` for one that cannot be had: its bytes and
-    /// the address they came from in the end. What it imports is wanted at once.
-    pub fn deliver(&mut self, address: &str, file: Option<(&str, &[u8])>) {
+    /// Takes a wanted style sheet, `None` for one that cannot be had. What it imports
+    /// is wanted at once.
+    pub fn deliver(&mut self, address: &str, file: Option<Arrived<'_>>) {
         let Some(sheet) = self.files.get_mut(address) else {
             return;
         };
-        let Some((from, bytes)) = file else {
+        // One asked for early can be missing by now.
+        if !matches!(sheet.contents, Contents::Wanted) {
+            return;
+        }
+        let Some(file) = file else {
             sheet.contents = Contents::Missing;
             return;
         };
-        let (text, base, depth) = (crate::css::decode(bytes), Base::at(from), sheet.depth);
+        let (text, base) = (crate::css::decode(file.bytes), Base::at(file.address));
+        let depth = sheet.depth;
+        sheet.contents = Contents::Here {
+            text: (&*text).into(),
+            base: base.clone(),
+            encoding: file.encoding,
+        };
         self.want_imports(&text, &base, depth);
-        if let Some(sheet) = self.files.get_mut(address) {
-            let text = text.into();
-            sheet.contents = Contents::Here { text, base };
-        }
     }
 
     /// Names what a style sheet imports, before it is read. Reading it decides what
@@ -124,12 +167,12 @@ impl Sheets {
         if depth >= MAX_IMPORT_DEPTH {
             return;
         }
-        for prelude in parser::Sheet::imports(text) {
+        for prelude in parser::Sheet::imports(text, self.room_for_early()) {
             if let Some((href, media)) = import_prelude(&prelude)
                 && media_list_matches(media, &mut Ignored::default())
                 && let Some(address) = base.file(&href)
             {
-                self.want(address, depth + 1);
+                self.want_early(address, depth + 1);
             }
         }
     }
@@ -155,15 +198,21 @@ impl Sheets {
 
     fn want_link(&mut self, href: &str, base: &Base) {
         if let Some(address) = base.file(href) {
-            self.want(address, 0);
+            self.want_early(address, 0);
         }
     }
 }
 
 /// Imports nest at most this deep; deeper ones are ignored.
 const MAX_IMPORT_DEPTH: usize = 16;
-/// A page reads at most this many style sheets, imports included.
+/// An element reads at most this many style sheets, imports included.
 const MAX_SHEETS: usize = 256;
+/// A page has at most this many different style sheets, the first ones it uses.
+const MOST_USED: usize = 1024;
+/// A page asks for at most this many before it is known whether it uses them.
+const MOST_EARLY: usize = 256;
+/// What a page asks for at most, so that pictures always have the same room left.
+pub const MOST_WANTED: usize = MOST_USED + MOST_EARLY;
 /// `@media` rules nest at most this deep.
 const MAX_MEDIA_DEPTH: usize = 32;
 /// The longest prelude text kept for the ignored list.
@@ -519,7 +568,7 @@ impl Collector {
             let Some(&(id, _)) = self.order.get(self.at) else {
                 return Progress::Done;
             };
-            if pace.is_over() {
+            if pace.ends_before_step() {
                 return Progress::More;
             }
             match source(document, id, ignored) {
@@ -529,12 +578,17 @@ impl Collector {
                 Some(Source::File(href)) => {
                     if let Some(address) = base.file(href) {
                         match sheets.using(&address, 0) {
-                            Some(Contents::Wanted) => return Progress::Waiting,
-                            Some(Contents::Here { text, base }) => {
+                            Contents::Wanted => return Progress::Waiting,
+                            Contents::Here {
+                                text,
+                                base,
+                                encoding,
+                            } => {
+                                ignored.note_encoding(encoding.as_deref());
                                 let sheet = parser::Sheet::new(text);
                                 self.open(sheet, base.clone(), Some(address));
                             }
-                            Some(Contents::Missing) | None => {}
+                            Contents::Missing => {}
                         }
                     }
                 }
@@ -571,11 +625,16 @@ impl Collector {
             if let Some(target) = reading.import.take() {
                 let depth = reading.depth + 1;
                 match sheets.using(&target, depth) {
-                    Some(Contents::Wanted) => {
+                    Contents::Wanted => {
                         reading.import = Some(target);
                         return Progress::Waiting;
                     }
-                    Some(Contents::Here { text, base }) => {
+                    Contents::Here {
+                        text,
+                        base,
+                        encoding,
+                    } => {
+                        ignored.note_encoding(encoding.as_deref());
                         self.sheets_read += 1;
                         self.stack.push(Reading {
                             items: Items::Sheet(Box::new(parser::Sheet::new(text))),
@@ -587,7 +646,7 @@ impl Collector {
                             import: None,
                         });
                     }
-                    Some(Contents::Missing) | None => {}
+                    Contents::Missing => {}
                 }
                 continue;
             }
@@ -597,7 +656,7 @@ impl Collector {
                     Next::More => return Progress::More,
                     Next::End => None,
                 },
-                Items::Block(_) if pace.is_over() => return Progress::More,
+                Items::Block(_) if pace.ends_before_step() => return Progress::More,
                 Items::Block(rules) => rules.next(),
             };
             let Some(item) = item else {
@@ -697,7 +756,12 @@ pub fn page_rules(
         }
         for address in sheets.take_wanted() {
             let file = files.iter().find(|file| file.address == address);
-            sheets.deliver(&address, file.map(|file| (&*file.address, &*file.bytes)));
+            let file = file.map(|file| Arrived {
+                address: &file.address,
+                encoding: None,
+                bytes: &file.bytes,
+            });
+            sheets.deliver(&address, file);
         }
     }
 }

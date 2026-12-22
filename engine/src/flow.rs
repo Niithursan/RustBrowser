@@ -576,7 +576,7 @@ impl Building {
             })
         };
         loop {
-            if pace.is_over_now() {
+            if pace.ends_before_long_step() {
                 return Progress::More;
             }
             let Some(step) = walk.pop() else {

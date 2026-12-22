@@ -567,7 +567,7 @@ pub fn root_and_body(document: &Document) -> (Option<NodeId>, Option<NodeId>) {
 }
 
 /// Lays the page out in `area`. `flow` is the page's boxes and text in order,
-/// as [`crate::flow::build`] read them, and `cache` is what the last layout of the
+/// as [`crate::flow::Building`] made them, and `cache` is what the last layout of the
 /// same page left.
 pub fn layout(
     document: &Document,
@@ -656,7 +656,7 @@ impl Layout {
         let repeats_left = AGAIN * (flow.boxes.len() + chunks);
         #[cfg(test)]
         let repeats_left = cache.trial.start(repeats_left);
-        // Where one page has as much to measure as to lay out.
+        // Nothing needs its widths measured first, or the last layout did that.
         let measured = !flow.has_shrunk_boxes || !cache.extremes.is_empty();
         let mut steps = Vec::new();
         push_contents(&mut steps, &flow, 0);
@@ -728,7 +728,7 @@ impl Layout {
                         self.stage = Stage::Flow;
                         continue;
                     };
-                    if pace.is_over_now() {
+                    if pace.ends_before_long_step() {
                         return Progress::More;
                     }
                     self.measure(flow);
@@ -746,7 +746,7 @@ impl Layout {
                     let Some(&out) = self.outs.get(at) else {
                         return Progress::Done;
                     };
-                    if pace.is_over_now() {
+                    if pace.ends_before_long_step() {
                         return Progress::More;
                     }
                     self.stage = match self.open_out_of_the_flow(out) {
@@ -1150,7 +1150,7 @@ impl Layout {
         let mut walk = std::mem::take(&mut self.steps);
         let tree = Arc::clone(&self.tree);
         while !walk.is_empty() {
-            if pace.is_over_now() {
+            if pace.ends_before_long_step() {
                 self.steps = walk;
                 return Progress::More;
             }
