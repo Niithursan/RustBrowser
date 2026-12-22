@@ -1279,13 +1279,14 @@ cargo clippy -p own-engine -p own-engine-layout-tests -p web-address -p request-
 cargo test -p own-engine -p own-engine-layout-tests -p web-address -p request-rules -p fetching --locked
 cargo clippy -p fetching --features test-server --locked --all-targets -- -D warnings
 cargo test -p fetching --features test-server --locked
+cargo test -p fetching --release --locked
 cargo run --release -p own-engine-layout-tests -- --fetch
 ```
 
 The two commands with `test-server` build `fetching/` once more, with a way to a test
-server that the tests start on this computer. Builds for people cannot contain it, and the
-tests contact no other server. (Windows itself may ask Microsoft about an issuer of
-certificates it does not know, which one test shows it.)
+server that the tests start on this computer. Builds for people cannot contain it, which the
+command after them shows, and the tests contact no other server. (Windows itself may ask
+Microsoft about an issuer of certificates it does not know, which one test shows it.)
 
 The picture tests compare exact pixels with the stored pictures in
 `engine/tests/pictures/`. After an intended change, rewrite them with

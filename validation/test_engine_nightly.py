@@ -54,6 +54,7 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn('os: [windows-latest, ubuntu-24.04]', requests)
         self.assertIn('run: cargo test -p request-rules -p fetching --locked\n', requests)
         self.assertIn('run: cargo test -p fetching --features test-server --locked\n', requests)
+        self.assertIn('run: cargo test -p fetching --release --locked\n', requests)
 
 
 class FuzzTests(unittest.TestCase):

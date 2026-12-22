@@ -49,6 +49,11 @@ class TestServerTests(unittest.TestCase):
         self.assertIn(f'run: cargo test {ordinary[0]} --locked\n', RELEASE)
         self.assertIn('run: cargo test -p fetching --features test-server --locked\n', RELEASE)
 
+    def test_a_release_build_is_shown_to_refuse_the_server(self):
+        step = 'run: cargo test -p fetching --release --locked\n'
+        self.assertEqual(CI.count(step), 2)
+        self.assertEqual(RELEASE.count(step), 1)
+
     def test_nothing_that_is_shipped_is_built_with_it(self):
         for text in [CI, RELEASE]:
             for line in text.splitlines():

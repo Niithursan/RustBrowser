@@ -389,6 +389,9 @@ jobs:
       # our own test server on this machine; the one above shows that it may not.
       - run: cargo clippy -p fetching --features test-server --locked --all-targets -- -D warnings
       - run: cargo test -p fetching --features test-server --locked
+      # A release build, as people get it: it refuses the server, and there is none
+      # with the way to it.
+      - run: cargo test -p fetching --release --locked
       # The fuzzing package (engine/fuzz/) is a workspace of its own that only the
       # scheduled fuzzing builds. Checked here as an ordinary package with this
       # Rust: from the repository's folder, so rustup takes this Rust and not the
@@ -443,6 +446,9 @@ jobs:
       # our own test server on this machine; the one above shows that it may not.
       - run: cargo clippy -p fetching --features test-server --locked --all-targets -- -D warnings
       - run: cargo test -p fetching --features test-server --locked
+      # A release build, as people get it: it refuses the server, and there is none
+      # with the way to it.
+      - run: cargo test -p fetching --release --locked
       # The public picture and crash tests (engine/tests/wpt-layout/README.md), with
       # the release build their time limit is meant for. This cache comes after the
       # one above, so that it is saved before that one empties unknown folders.
