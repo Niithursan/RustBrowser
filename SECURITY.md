@@ -86,17 +86,47 @@ makes the saved session invalid, and with the switch off they are dropped at sta
   also waits) and Close page, which ends it and shows the stopped page for a hang.
 - **Memory.** The page process's job refuses it more than 1 GiB of its own memory;
   its allocator then ends it with an exit code of its own, which only picks the
-  "over 1 GiB" sentence instead of "crashed". Once a second the browser also reads
-  its own memory plus the shared memory it has mapped (`SharedCommitUsage`, which
-  the job does not count) and ends a process over 1 GiB.
+  "over 1 GiB" sentence instead of "crashed". The job does not count shared memory
+  the process makes itself, so a thread of the browser that does nothing else
+  (`page-bridge/src/windows/memory.rs`) reads the process's own and shared memory
+  (`SharedCommitUsage`) every 10 ms and ends one over 1 GiB itself, however busy the
+  rest of the browser is. A process is watched from before its first instruction until
+  it has ended, by a handle that stays open meanwhile. If the thread cannot run ahead
+  of other threads, no page process starts; should it fail, every page process it was
+  given ends.
+- **What the memory check cannot do.** It takes time. A page process told to take
+  1.1 GiB of shared memory at once, without writing to it, was gone after 4 to 10 ms
+  (medians of three runs of 40) and after 74 ms at the longest, on a busy Windows 11 PC;
+  ending one that has written 1 GiB takes longer. Until then a page that has taken over
+  its page process can take the computer's free memory. Decision record 0011 accepts
+  that, with an estimate of 10 to 20 ms from before this measurement. And the check
+  ends processes over the limit of *counted* memory only. Windows counts
+  shared memory for a process while the process has a handle or a view of it. A page
+  that runs its own machine code can close both and keep the memory alive with a thread
+  that waits for it: such a process held 280 MiB at a reading of 6 MiB, and its job did
+  not stop it either. It cannot use that memory again, but the computer gets it back
+  only when the process ends. Kernel objects such as events are not counted either.
+- **Low memory.** The same thread asks Windows' event for low commit
+  (`HighCommitCondition`). While it is set, the thread ends the page process that uses
+  the most, hidden ones before shown ones, one a second at most. The tab shows the
+  stopped page with a sentence for this cause. The order comes from the same reading,
+  so a page process that holds memory it is not counted for can outlast innocent pages,
+  which are ended before it.
+- **Missing memory readings.** Windows versions from before September 2023 leave
+  shared memory out of the reading without saying so, and a reading can fail.
+  `Launcher::memory_reading` tries one on shared memory of the browser's own each time
+  it is asked, looks whether every page process could be read in the last round, and
+  tells the two cases apart. With either, test pages still open; real sites, once they
+  exist, must not.
 - **Pages that are too large.** The engine stops reading at 2 million nodes, stops making
   boxes and text at about 850 MiB of estimated memory, and stops a picture at 1 million
   drawing steps. The page then shows what it has and the browser's own notice bar says
   which limit it was, in the browser's words; the page process sends only a code.
 - **Misbehaving mode (tests only).** The page program can crash, send text that is
   not UTF-8, a picture for a size never set or a message out of order, report a
-  broken structure, stop answering, or take more than 1 GiB of its own or of shared
-  memory, so tests can check each case. Native tests make a page process stop
+  broken structure, stop answering, or take as much memory of its own or shared memory
+  as a test asks for, so tests can check each case. Tests can also report low memory or
+  an older Windows to the memory check without either being true. Native tests make a page process stop
   answering by suspending its threads, also only in test builds. It can also try
   attacks a test names on other page processes, files and the registry, and tests can
   make each step of the container fail. It is behind the `misbehave`

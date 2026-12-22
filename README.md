@@ -1247,15 +1247,20 @@ next start (a version without own-engine tabs opens a new-tab page in their plac
 When its page process does not answer for 5 seconds (it is asked once a second), or takes
 longer than that for a picture, the
 picture is dimmed and the toolbar asks "This page isn't responding" with **Wait**
-(another 5 seconds) and **Close page**. A page process using more than 1 GiB of memory,
-shared memory included, is ended.
+(another 5 seconds) and **Close page**. The browser reads the memory of every page
+process about every 10 ms, on a thread of its own, and ends one that uses more than
+1 GiB, shared memory included. When Windows reports that the computer is running low on
+memory, it ends the page process that uses the most, those of hidden tabs before those of
+shown ones, and after a second the next one if memory is still low.
 When its page process crashes, sends something a correct page process never sends,
-cannot be locked down, uses more than 1 GiB, is closed after it stopped responding, or
+cannot be locked down, uses more than 1 GiB, is ended because the computer runs low on
+memory, is closed after it stopped responding, or
 the engine stops the page because its structure broke, the
 tab shows a stopped page in the browser's own toolbar page (nothing on it comes from the
 page) with one sentence for the cause and a **Try again** button, and writes only a code to the local diagnostics
 record (`page_process_crashed`, `page_process_bad_message`, `page_structure_broken`,
-`page_lockdown_failed`, `page_process_over_memory`, `page_process_hung`). Try again does what Reload does: it starts the page again in a new,
+`page_lockdown_failed`, `page_process_over_memory`, `page_process_low_memory`,
+`page_process_hung`). Try again does what Reload does: it starts the page again in a new,
 fully locked-down page process; nothing restarts by itself or falls back to the system
 engine. The page program and the Liberation fonts'
 licence (`LICENSE-LIBERATION-FONTS.txt`) ship in the ZIP and Setup; public releases
