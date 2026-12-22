@@ -47,6 +47,10 @@ impl Checkout {
                 html(same, &format!("<div style='display: flex'>{square}")),
             ),
             (
+                "css/a/columns.html",
+                html(same, &format!("<div style='columns: 2'>{square}")),
+            ),
+            (
                 "css/a/script.html",
                 html(same, &format!("<script>x</script>{square}")),
             ),
@@ -72,6 +76,18 @@ impl Checkout {
         }
         checkout.write("must-pass.txt", "css/a/right.html\ncss/b/page.xht\n");
         checkout
+    }
+
+    /// Adds a page that checks sizes: 50 wide and `height` high, by its
+    /// attributes. `script` is what it runs.
+    fn write_check(&self, path: &str, height: &str, script: &str) {
+        let page = format!(
+            "<!DOCTYPE html><script src=/resources/testharness.js></script>\
+             <script src=/resources/check-layout-th.js></script>\
+             <body onload=\"{script}\"><div class=a style='{SQUARE}' \
+             data-expected-width=50 data-expected-height={height} data-offset-x=8></div>"
+        );
+        self.write(path, &page);
     }
 
     fn write(&self, path: &str, text: &str) {
@@ -126,18 +142,85 @@ fn each_test_is_judged_by_its_references() {
             Some("looks like a page it must differ from"),
         ),
         ("css/a/one-crash.html", Some("drawn")),
-        // These do not count: one needs more than milestone 1, one a script.
-        ("css/a/flex.html", None),
+        // Counts for milestone 2 only.
+        ("css/a/flex.html", Some("passed")),
+        // These do not count: one needs more than milestone 2, one a script.
+        ("css/a/columns.html", None),
         ("css/a/script.html", None),
     ] {
         assert_eq!(checkout.result(test).as_deref(), result, "{test}");
     }
     // The newly passing test is named, and is no failure.
     for text in [&printed(&output), &checkout.read("summary.md")] {
-        assert!(text.contains("3 of 6 picture tests pass (50.0%)"), "{text}");
+        assert!(text.contains("4 of 7 picture tests pass (57.1%)"), "{text}");
+        let first = "3 of 6 of milestone 1's picture tests pass (50.0%)";
+        assert!(text.contains(first), "{text}");
         assert!(text.contains("\ncss/a/nearly.html\n"), "{text}");
-        assert!(text.contains("| css/a | 3 | 5 | 2 | 1 | 0 |"), "{text}");
+        assert!(text.contains("| css/a | 3 | 6 | 2 | 1 | 0 |"), "{text}");
     }
+}
+
+#[test]
+fn size_and_position_checks_are_judged_by_their_attributes_and_reported_apart() {
+    let checkout = Checkout::new("checks");
+    let check = "checkLayout('.a')";
+    for (path, height, script) in [
+        ("css/css-grid/right.html", "50", check),
+        ("css/css-grid/wrong.html", "52", check),
+        ("css/css-grid/nothing.html", "50", "checkLayout('.b')"),
+        (
+            "css/css-grid/unread.html",
+            "50",
+            "checkLayout('.a:unknown')",
+        ),
+        (
+            "css/css-grid/scripted.html",
+            "50",
+            "change(); checkLayout('.a')",
+        ),
+        ("css/a/elsewhere.html", "50", check),
+    ] {
+        checkout.write_check(path, height, script);
+    }
+    checkout.write("must-pass.txt", "css/css-grid/right.html\n");
+    let output = checkout.run(&[]);
+    assert!(output.status.success(), "{output:?}");
+    for (test, result) in [
+        ("css/css-grid/right.html", Some("passed")),
+        (
+            "css/css-grid/wrong.html",
+            Some("1 of 3 measures are wrong, first div data-expected-height 52: 50"),
+        ),
+        (
+            "css/css-grid/nothing.html",
+            Some("nothing was checked: nothing it selects says a size"),
+        ),
+        (
+            "css/css-grid/unread.html",
+            Some("nothing was checked: the engine cannot read \".a:unknown\""),
+        ),
+        ("css/css-grid/scripted.html", None),
+        ("css/a/elsewhere.html", None),
+    ] {
+        assert_eq!(checkout.result(test).as_deref(), result, "{test}");
+    }
+    let text = printed(&output);
+    let checks = "1 of 4 size and position checks pass (25.0%), apart from the picture tests";
+    assert!(text.contains(checks), "{text}");
+    assert!(text.contains("4 of 7 picture tests pass (57.1%)"), "{text}");
+    assert!(
+        text.contains("| css/css-grid | 3 | 4 | 1 | 2 | 0 |"),
+        "{text}"
+    );
+
+    // One on the must-pass list that fails is lost, as a picture test is.
+    checkout.write("must-pass.txt", "css/css-grid/wrong.html\n");
+    assert_eq!(checkout.run(&[]).status.code(), Some(1));
+    // Elsewhere it is only drawn, and only in a full run.
+    checkout.write("must-pass.txt", "");
+    checkout.run(&["--full"]);
+    let drawn = checkout.result("css/a/elsewhere.html");
+    assert_eq!(drawn.as_deref(), Some("drawn"));
 }
 
 #[test]
@@ -169,7 +252,7 @@ fn update_list_adds_what_newly_passes_and_removes_nothing() {
     assert_eq!(output.status.code(), Some(1));
     assert_eq!(
         checkout.read("must-pass.txt"),
-        "css/a/nearly.html\ncss/a/right.html\ncss/a/wrong.html\ncss/b/page.xht\n"
+        "css/a/flex.html\ncss/a/nearly.html\ncss/a/right.html\ncss/a/wrong.html\ncss/b/page.xht\n"
     );
 }
 
@@ -181,8 +264,8 @@ fn a_path_keeps_the_tests_and_the_list_to_itself() {
     assert!(output.status.success(), "{output:?}");
     assert!(printed(&output).contains("1 of 1 picture tests pass"));
     // Asking for a test that does not count says why.
-    let output = checkout.run(&["flex"]);
-    assert!(printed(&output).contains("css/a/flex.html needs display:flex"));
+    let output = checkout.run(&["columns"]);
+    assert!(printed(&output).contains("css/a/columns.html needs prop:columns"));
     assert!(!output.status.success());
 }
 
@@ -191,20 +274,28 @@ fn a_full_run_also_draws_pages_that_do_not_count() {
     let checkout = Checkout::new("full");
     let output = checkout.run(&["--full"]);
     assert!(output.status.success(), "{output:?}");
-    assert!(printed(&output).contains("3 of 6 picture tests pass"));
+    assert!(printed(&output).contains("4 of 7 picture tests pass"));
     assert!(printed(&output).contains("1 crash tests and 1 other pages drawn"));
-    assert_eq!(checkout.result("css/a/flex.html").as_deref(), Some("drawn"));
+    assert_eq!(
+        checkout.result("css/a/columns.html").as_deref(),
+        Some("drawn")
+    );
 }
 
 #[test]
-fn a_full_run_compares_the_share_with_the_milestones_target_and_enforces_nothing() {
+fn a_full_run_compares_the_shares_with_the_milestones_targets_and_enforces_nothing() {
     let checkout = Checkout::new("target");
     let output = checkout.run(&["--full"]);
     assert!(output.status.success(), "{output:?}");
-    let missed = "is below milestone 1's target of 75%";
-    assert!(checkout.read("summary.md").contains(missed));
+    for missed in [
+        "is below milestone 1's target of 75%",
+        "is below milestone 2's target of 80%",
+    ] {
+        assert!(checkout.read("summary.md").contains(missed), "{missed}");
+    }
     let output = checkout.run(&["--full", "css/a/right.html"]);
     assert!(printed(&output).contains("reaches milestone 1's target of 75%"));
+    assert!(printed(&output).contains("reaches milestone 2's target of 80%"));
     // Pull requests only keep what passes.
     assert!(!printed(&checkout.run(&[])).contains("target of"));
 }

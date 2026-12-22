@@ -2,7 +2,7 @@
 name = "own-engine-layout-tests"
 version = "0.1.0"
 edition = "2024"
-description = "Runs web-platform-tests' picture and crash tests against the own engine"
+description = "Runs web-platform-tests' picture, crash and size tests against the own engine"
 license = "MIT"
 publish = false
 
