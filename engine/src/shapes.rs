@@ -30,10 +30,10 @@ pub struct Key {
 /// a small letter. Each page starts from a random number, so that a page cannot
 /// choose sizes that all have the same hash.
 #[derive(Clone, Copy, Debug)]
-struct Quick(u64);
+pub struct Quick(u64);
 
 impl Quick {
-    fn new() -> Quick {
+    pub fn new() -> Quick {
         Quick(RandomState::new().hash_one(0))
     }
 }
