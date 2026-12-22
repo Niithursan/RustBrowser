@@ -8816,11 +8816,14 @@ fn own_engine_low_memory_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<()
         3 => {
             let s = p.s()?;
             if causes(s) == [Some(Cause::LowMemory), None] {
-                if start_page_shown(s).is_none() || !recorded(s, Code::PageProcessLowMemory) {
-                    return Err("The shown page changed, or no code was recorded".into());
+                if start_page_shown(s).is_none() {
+                    return Err("The shown page changed with the hidden one".into());
                 }
-                low_memory(s)?;
-                p.next();
+                // A thread of its own keeps the record, after any write to disk.
+                if recorded(s, Code::PageProcessLowMemory) {
+                    low_memory(s)?;
+                    p.next();
+                }
             } else if causes(s) != [None, None] {
                 return Err(format!("Ended in another order: {:?}", causes(s)));
             }
@@ -8859,7 +8862,12 @@ fn own_engine_low_memory_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<()
         }
         _ => {}
     }
-    let state = format!("{:?}", causes(p.s()?));
+    let s = p.s()?;
+    let state = format!(
+        "{:?}, code recorded: {}",
+        causes(s),
+        recorded(s, Code::PageProcessLowMemory)
+    );
     waiting_for_own_engine(p, state)
 }
 
