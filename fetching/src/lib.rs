@@ -68,7 +68,7 @@ impl Default for Patience {
     }
 }
 
-/// Fetches for one tab while it shows one site (decision record 0009). A server can
+/// Fetches for one tab while it shows one site (issue #184). A server can
 /// tell that requests over one connection come from the same person, and connections
 /// are kept for later requests, so another tab or site needs a `Fetcher` of its own.
 /// What TLS remembers of a connection is never used again.
@@ -140,7 +140,8 @@ impl Fetcher {
         }
     }
 
-    /// The request for `ureq`, with the silence allowed in the contents of its answer.
+    /// The request for `ureq`, with what holds for this one only: the silence allowed in
+    /// the contents of its answer, and whether a kept connection will do.
     fn written(&self, request: &Request) -> Result<http::Request<()>, Failure> {
         let mut written = http::Request::get(address(request).ok_or(Failure::Request)?);
         for (name, value) in &request.headers {
@@ -148,7 +149,13 @@ impl Fetcher {
         }
         let written = written.body(()).map_err(|_| Failure::Request)?;
         let config = self.agent.configure_request(written);
-        Ok(config.timeout_per_read(Some(self.patience.silence)).build())
+        let config = config.timeout_per_read(Some(self.patience.silence));
+        let config = if request.new_connection {
+            config.max_idle_age(Duration::ZERO)
+        } else {
+            config
+        };
+        Ok(config.build())
     }
 }
 

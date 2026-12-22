@@ -14,6 +14,8 @@ pub struct Request {
     pub target: String,
     /// All of them, `Host` too.
     pub headers: Vec<(String, String)>,
+    /// Not to be sent over a connection kept from an earlier request.
+    pub new_connection: bool,
 }
 
 /// How a server's answer starts. Its contents come after it, in pieces.
@@ -52,7 +54,7 @@ pub enum Failure {
     Encryption,
     /// The answer breaks the rules of HTTP.
     BadAnswer,
-    /// The answer starts with more headers than are read.
+    /// The headers of the answer take more room than is read.
     LongHeaders,
     /// A connection kept from an earlier request ended before any of the answer had
     /// arrived. Servers close those when they like, so asking again may well help.

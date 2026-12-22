@@ -107,15 +107,14 @@ impl Rules {
             headers: headers
                 .map(|(name, value)| (name.to_owned(), value))
                 .collect(),
+            new_connection: false,
         };
         Ok(PageRequest {
             rules: self.clone(),
             load,
             address,
             request,
-            redirects: 0,
-            waited: false,
-            reconnected: false,
+            tried: Tried::default(),
         })
     }
 }
@@ -160,10 +159,16 @@ pub struct PageRequest {
     load: Load,
     address: WebAddress,
     request: Request,
+    tried: Tried,
+}
+
+/// What was done already to open one page, wherever it has moved since.
+#[derive(Clone, Copy, Debug, Default)]
+struct Tried {
     redirects: u8,
-    /// A busy server was already given the time it asked for.
+    /// A busy server was given the time it asked for.
     waited: bool,
-    /// A kept connection had ended already, and another one was asked for.
+    /// A kept connection had ended, and a new one was asked for.
     reconnected: bool,
 }
 
@@ -209,9 +214,12 @@ impl PageRequest {
                 wait: Duration::ZERO,
             });
         }
-        if let Some(wait) = retry::short_wait(answer).filter(|_| !self.waited) {
+        if let Some(wait) = retry::short_wait(answer).filter(|_| !self.tried.waited) {
             let request = PageRequest {
-                waited: true,
+                tried: Tried {
+                    waited: true,
+                    ..self.tried
+                },
                 ..self.clone()
             };
             return Ok(Next::Ask { request, wait });
@@ -230,24 +238,26 @@ impl PageRequest {
     /// What is asked for after a request without an answer. Otherwise the failure
     /// stands, and nothing is asked again unless the person says so.
     pub fn after(&self, failure: Failure) -> Result<PageRequest, Failure> {
-        if failure != Failure::KeptConnectionEnded || self.reconnected {
+        if failure != Failure::KeptConnectionEnded || self.tried.reconnected {
             return Err(failure);
         }
-        Ok(PageRequest {
-            reconnected: true,
-            ..self.clone()
-        })
+        let mut again = self.clone();
+        again.tried.reconnected = true;
+        // Another kept one may have ended in the same way.
+        again.request.new_connection = true;
+        Ok(again)
     }
 
     /// The request for the address this page has moved to, judged like any other.
     fn follow(&self, address: &WebAddress) -> Result<PageRequest, Refusal> {
-        if self.redirects == MOST_REDIRECTS {
+        if self.tried.redirects == MOST_REDIRECTS {
             return Err(Refusal::TooManyRedirects);
         }
         Ok(PageRequest {
-            redirects: self.redirects + 1,
-            waited: self.waited,
-            reconnected: self.reconnected,
+            tried: Tried {
+                redirects: self.tried.redirects + 1,
+                ..self.tried
+            },
             ..self.rules.ask_for_page(address, self.load)?
         })
     }

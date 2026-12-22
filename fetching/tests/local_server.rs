@@ -146,6 +146,7 @@ impl Internet {
             host: host.to_owned(),
             target: "/".to_owned(),
             headers: vec![("Host".to_owned(), host.to_owned())],
+            new_connection: false,
         });
         answer.map(|(answer, _)| answer)
     }
@@ -314,6 +315,7 @@ fn a_request_the_rules_could_not_have_written_is_not_sent() {
         host: NAME.to_owned(),
         target: "/".to_owned(),
         headers: Vec::new(),
+        new_connection: false,
     };
     let mut bad = Vec::new();
     for host in [
@@ -616,19 +618,20 @@ fn a_redirect_to_a_name_that_is_not_public_is_not_followed() {
 }
 
 /// Answers the first requests with these, in order, and every other with a page.
-fn at_first(replies: Vec<String>) -> impl Fn(&str) -> Reply + Send + Sync {
+fn at_first(replies: Vec<Reply>) -> impl Fn(&str) -> Reply + Send + Sync {
     let asked = AtomicUsize::new(0);
     move |_| match replies.get(asked.fetch_add(1, Ordering::SeqCst)) {
-        Some(reply) => Reply::Send(reply.clone().into()),
+        Some(reply) => reply.clone(),
         None => page("here"),
     }
 }
 
 /// The page of a server that is too busy.
-fn busy(status: u16, headers: &str) -> String {
-    format!(
+fn busy(status: u16, headers: &str) -> Reply {
+    let sent = format!(
         "HTTP/1.1 {status} Busy\r\nContent-Type: text/html\r\n{headers}Content-Length: 4\r\n\r\nbusy"
-    )
+    );
+    Reply::Send(sent.into())
 }
 
 #[test]
@@ -666,10 +669,9 @@ fn a_server_that_stays_busy_is_not_asked_a_third_time() {
     assert_eq!(internet.server.requests().len(), 2);
 
     // Nor after it moved the page elsewhere in between.
-    let moved = "HTTP/1.1 302 Moved\r\nLocation: /b\r\nContent-Length: 0\r\n\r\n";
     let internet = Internet::answering(
         &[SERVER],
-        at_first(vec![wait.clone(), moved.to_owned(), wait]),
+        at_first(vec![wait.clone(), moved(302, "/b"), wait]),
     );
     let (_, contents) = internet.open("https://page.example/", Load::Open).unwrap();
     assert_eq!(contents, b"busy");
@@ -1005,6 +1007,59 @@ fn a_connection_that_was_not_read_to_its_end_is_not_kept() {
     assert_eq!(connections_and_requests(&internet), (2, 2));
 }
 
+/// Otherwise what followed would be taken for the answer to the next request.
+#[test]
+fn an_answer_nobody_asked_for_is_never_taken_for_one() {
+    let whole = |contents: &[u8]| {
+        let head = "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n";
+        let head = format!("{head}Content-Length: {}\r\n\r\n", contents.len());
+        [head.as_bytes(), contents].concat()
+    };
+    for length in [1, 5_000, 40_000, 200_000] {
+        let first = vec![b'1'; length];
+        let sent = [whole(&first), whole(b"old")];
+        let internet = Internet::answering(&[SERVER], move |request| {
+            if request.starts_with("GET /1 ") {
+                Reply::Together(sent.to_vec())
+            } else {
+                page("new")
+            }
+        });
+        let open = |address| internet.open(address, Load::Open).unwrap().1;
+        assert!(open("https://page.example/1") == first, "{length}");
+        assert_eq!(open("https://page.example/2"), b"new", "{length}");
+        assert_eq!(connections_and_requests(&internet), (2, 2), "{length}");
+    }
+}
+
+#[test]
+fn a_connection_that_ended_is_not_replaced_with_another_kept_one() {
+    // Answers all but the third request, which finds its connection ended.
+    let asked = AtomicUsize::new(0);
+    let internet = Internet::answering(&[SERVER], move |_| {
+        if asked.fetch_add(1, Ordering::SeqCst) == 2 {
+            Reply::BreakOff(Vec::new())
+        } else {
+            page("x")
+        }
+    });
+    let address = WebAddress::parse("https://page.example/").unwrap();
+    let request = Rules::new("0.24.0").ask_for_page(&address, Load::Open);
+    let request = request.unwrap();
+    // Both at once, so that there are two connections to keep.
+    let both = [(); 2].map(|()| internet.fetcher.fetch(request.request()).unwrap());
+    for (_, mut contents) in both {
+        while contents.next_piece().unwrap().is_some() {}
+    }
+    assert_eq!(connections_and_requests(&internet), (2, 2));
+
+    let end = || internet.fetcher.fetch(request.request()).err();
+    assert_eq!(end(), Some(Failure::KeptConnectionEnded));
+    let again = request.after(Failure::KeptConnectionEnded).unwrap();
+    assert!(internet.fetcher.fetch(again.request()).is_ok());
+    assert_eq!(connections_and_requests(&internet), (3, 4));
+}
+
 #[test]
 fn a_kept_connection_that_closes_without_an_answer_is_replaced_once() {
     // Requests by their number, over all connections.
@@ -1074,7 +1129,12 @@ fn a_server_that_does_not_answer_in_time() {
     let nothing: fn() -> Reply = || Reply::Stall(Vec::new());
     let half_of_its_headers = || Reply::Stall(START.to_vec());
     // Each is a sign of life, but none is an answer.
-    let only_hints = || Reply::Drip(HINT.to_vec(), HINT.to_vec(), SHORT / 30, usize::MAX);
+    let only_hints = || Reply::Drip {
+        start: HINT.to_vec(),
+        piece: HINT.to_vec(),
+        wait: SHORT / 30,
+        times: usize::MAX,
+    };
     for reply in [nothing, half_of_its_headers, only_hints] {
         let mut internet = Internet::answering(&[SERVER], move |_| reply());
         internet.fetcher.be_patient(hasty());
@@ -1144,8 +1204,11 @@ fn a_page_that_falls_silent_is_handed_on_as_far_as_it_came() {
 #[test]
 fn a_server_may_think_before_it_answers() {
     let sent = "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 1\r\n\r\nx";
-    let mut internet = Internet::answering(&[SERVER], move |_| {
-        Reply::Drip(Vec::new(), sent.into(), 2 * SHORT, 1)
+    let mut internet = Internet::answering(&[SERVER], move |_| Reply::Drip {
+        start: Vec::new(),
+        piece: sent.into(),
+        wait: 2 * SHORT,
+        times: 1,
     });
     internet.fetcher.be_patient(Patience {
         silence: SHORT,
@@ -1160,8 +1223,11 @@ fn a_slow_page_may_take_as_long_as_it_likes() {
     // Longer in all than either limit, but never silent for nearly as long.
     let limit = Duration::from_secs(3);
     let html = "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n";
-    let mut internet = Internet::answering(&[SERVER], move |_| {
-        Reply::Drip(html.into(), b"x".into(), limit / 10, 12)
+    let mut internet = Internet::answering(&[SERVER], move |_| Reply::Drip {
+        start: html.into(),
+        piece: b"x".into(),
+        wait: limit / 10,
+        times: 12,
     });
     internet.fetcher.be_patient(Patience {
         answer: limit,

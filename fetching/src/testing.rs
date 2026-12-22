@@ -81,6 +81,7 @@ pub fn made_up_answer(bytes: &[u8], piece: usize) -> Result<(Answer, Contents), 
         host: "a.example".to_owned(),
         target: "/".to_owned(),
         headers: Vec::new(),
+        new_connection: false,
     };
     let fetcher = Fetcher::with(made_up, Nowhere);
     // Here nothing has to be waited for, so this does without a thread of its own.

@@ -321,8 +321,14 @@ impl<In: Transport> Transport for Encrypted<In> {
         Ok(amount > 0)
     }
 
+    /// Whether it can be kept for another request. What has arrived already but was not
+    /// read may wait in any layer, and would be taken for the next answer.
     fn is_open(&mut self) -> bool {
-        self.stream.sock.get_mut().is_open()
+        let tls = self.stream.conn.process_new_packets();
+        let nothing_waits =
+            tls.is_ok_and(|state| state.plaintext_bytes_to_read() == 0 && !state.peer_has_closed());
+        let below = self.stream.sock.get_mut();
+        nothing_waits && below.buffers().input().is_empty() && below.is_open()
     }
 
     fn is_tls(&self) -> bool {

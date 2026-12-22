@@ -96,6 +96,7 @@ pub enum Seen {
 }
 
 /// What the server does once it has a request.
+#[derive(Clone)]
 pub enum Reply {
     /// Sends these bytes. If they do not say how long they are, it says that it has
     /// finished; otherwise it waits for the next request.
@@ -106,9 +107,16 @@ pub enum Reply {
     BreakOff(Vec<u8>),
     /// Sends these bytes, and then nothing more, but stays.
     Stall(Vec<u8>),
-    /// Sends these bytes, and then the others again and again with a wait before each,
-    /// this many times or until the visitor leaves.
-    Drip(Vec<u8>, Vec<u8>, Duration, usize),
+    /// Sends the start, and then the piece again and again with a wait before each, this
+    /// many times or until the visitor leaves.
+    Drip {
+        start: Vec<u8>,
+        piece: Vec<u8>,
+        wait: Duration,
+        times: usize,
+    },
+    /// Sends these at once, but encrypts each on its own, and waits for the next request.
+    Together(Vec<Vec<u8>>),
 }
 
 pub struct Server {
@@ -232,7 +240,20 @@ fn serve(
                 stream.read_to_end(&mut Vec::new())?;
                 return Ok(());
             }
-            Reply::Drip(start, piece, wait, times) => {
+            Reply::Together(records) => {
+                // Otherwise it takes no more than 64 KiB before they are sent.
+                stream.conn.set_buffer_limit(None);
+                for record in records {
+                    stream.conn.writer().write_all(&record)?;
+                }
+                stream.flush()?;
+            }
+            Reply::Drip {
+                start,
+                piece,
+                wait,
+                times,
+            } => {
                 stream.write_all(&start)?;
                 for _ in 0..times {
                     thread::sleep(wait);

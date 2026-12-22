@@ -271,7 +271,11 @@ fn only_a_kept_connection_that_ended_is_replaced_and_only_once() {
     }
     let ended = Failure::KeptConnectionEnded;
     let again = page.after(ended).unwrap();
-    assert_eq!(again.request(), page.request());
+    let expected = Request {
+        new_connection: true,
+        ..page.request().clone()
+    };
+    assert_eq!(again.request(), &expected);
     assert_eq!(again.after(ended).err(), Some(ended));
     // Nor once the page has moved.
     let moved = again.judge(&answer(302, &[("location", "/c")]));

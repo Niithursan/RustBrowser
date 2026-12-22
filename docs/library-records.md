@@ -116,8 +116,10 @@ one before 0.5.2 ([RUSTSEC-2017-0004](https://rustsec.org/advisories/RUSTSEC-201
 in its `unversioned` module and may change in any minor release, so exactly this release
 is asked for. Look again at what is on by default: in this one it would take a proxy from
 the environment and follow ten redirects. It is not strict about the sizes of chunks (it
-takes `+5`), and contents that end in an error may lose what came with it. In an answer of
-HTTP/1.0 it leaves the sizes of chunks in the contents, so we refuse such an answer.
+takes `+5`), and contents that end in an error may lose what came with it: a broken chunk, or
+a TLS record that cannot be decrypted, takes along the good contents that arrived with it. In
+an answer of HTTP/1.0 it leaves the sizes of chunks in the contents, so we refuse such an
+answer.
 
 **Limits we add.** The start of an answer may have 64 KiB (`LongHeaders`). More than 128
 headers are refused too, which is its own limit (`BadAnswer`). An answer has to start within
@@ -142,9 +144,11 @@ and sends nothing more, but a lookup or a certificate check still has to end by 
 calls `fetch` is held up for up to 30 seconds, and so must not be the thread that answers
 whether its process still responds (issue #212).
 
-**Connections it keeps.** Before it uses one again it looks whether the server has closed it,
-and does not keep one on which more arrived than the answer said. It closes those unused for
-too long only when the next request comes.
+**Connections it keeps.** Before it uses one again it looks whether the server has closed it.
+Whether more arrived than the answer said it sees only in its own buffer. What waits in TLS or
+below it would be taken for the next answer, so `Encrypted::is_open` in
+`fetching/src/connect.rs` looks there and such a connection is not kept. It closes those unused
+for too long only when the next request comes.
 
 ## `rustls` 0.23.49 with `aws-lc-rs` 1.20.0, for encryption
 
