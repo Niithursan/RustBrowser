@@ -36,7 +36,6 @@ fn every_message_to_the_network_process() -> Vec<ToNetwork> {
         ToNetwork::Stop { id: 6 },
         ToNetwork::Forget { connections: 3 },
         ToNetwork::Ping { number: 8 },
-        ToNetwork::Close,
     ]
 }
 

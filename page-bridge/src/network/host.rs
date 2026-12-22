@@ -5,7 +5,8 @@
 //! process. When that ends, every request under way fails, nothing is asked for again,
 //! and the next request starts another (decision record 0008).
 //!
-//! The thread that calls it never waits (`conversation.rs`): what the process said waits
+//! The thread that calls it does not wait for answers (`conversation.rs`), only for a
+//! process to start and, at most a second, for one that closed its pipe to end. What the process said waits
 //! until [`Network::pump`], and `wake` is called after each message and once a second,
 //! so that somebody pumps. Each second it is asked "are you still there?"; one that
 //! does not answer for [`HANG`] is ended. A server that does not answer is no reason,

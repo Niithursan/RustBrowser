@@ -1294,7 +1294,8 @@ cargo clippy -p own-engine -p own-engine-layout-tests -p web-address -p request-
 cargo test -p own-engine -p own-engine-layout-tests -p web-address -p request-rules -p fetching -p rust-browser-network --locked
 cargo clippy -p fetching --features test-server --locked --all-targets -- -D warnings
 cargo test -p fetching --features test-server --locked
-cargo test -p rust-browser-network --features test-server --test loop --locked
+cargo clippy -p rust-browser-network --features test-server --locked --all-targets -- -D warnings
+cargo test -p rust-browser-network --features test-server --test loop --test certificates --locked
 cargo test -p fetching --release --locked
 cargo run --release -p own-engine-layout-tests -- --fetch
 ```

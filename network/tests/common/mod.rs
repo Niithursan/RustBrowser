@@ -54,6 +54,8 @@ pub struct Browser {
     woken: Receiver<()>,
     /// Answers nobody has waited for yet.
     answers: Vec<(Asked, Result<Answer, Failure>)>,
+    /// What arrived of their contents, and whether that is all.
+    arrived: Vec<(Asked, Vec<u8>, bool)>,
 }
 
 impl Browser {
@@ -68,6 +70,7 @@ impl Browser {
             connections: connections(),
             woken,
             answers: Vec::new(),
+            arrived: Vec::new(),
         }
     }
 
@@ -119,14 +122,52 @@ impl Browser {
                 return self.answers.remove(at).1;
             }
             assert!(Instant::now() < deadline, "no answer");
-            for event in self.pump() {
-                match event {
-                    Event::Answered(about, answer) => self.answers.push((about, answer)),
-                    Event::Arrived(_, Ok(_)) => {}
-                    other => panic!("{other:?}"),
+            self.hear();
+        }
+    }
+
+    fn hear(&mut self) {
+        for event in self.pump() {
+            match event {
+                Event::Answered(about, answer) => {
+                    self.answers.push((about, answer));
+                    self.arrived.push((about, Vec::new(), false));
                 }
+                Event::Arrived(about, Ok(piece)) => {
+                    let of = self.arrived.iter_mut().find(|(of, ..)| *of == about);
+                    let (_, contents, whole) = of.expect("an answer before its contents");
+                    match piece {
+                        Some(piece) => contents.extend(piece),
+                        None => *whole = true,
+                    }
+                    self.network.used(about);
+                }
+                other => panic!("{other:?}"),
             }
         }
+    }
+
+    /// Everything that comes after an answer.
+    pub fn contents(&mut self, asked: Asked) -> Option<Vec<u8>> {
+        let deadline = Instant::now() + WAIT;
+        while Instant::now() < deadline {
+            let whole = |(of, _, whole): &(Asked, Vec<u8>, bool)| *of == asked && *whole;
+            if let Some(at) = self.arrived.iter().position(whole) {
+                return Some(self.arrived.remove(at).1);
+            }
+            self.hear();
+        }
+        None
+    }
+
+    pub fn has_answer(&self, asked: Asked) -> bool {
+        self.answers.iter().any(|(about, _)| *about == asked)
+    }
+
+    /// The tab is closed, and another one opened.
+    pub fn forget(&mut self) {
+        self.network.forget(self.connections);
+        self.connections = connections();
     }
 
     pub fn failure(&mut self, asked: Asked) -> Failure {

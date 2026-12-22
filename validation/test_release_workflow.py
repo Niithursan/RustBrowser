@@ -48,7 +48,7 @@ class TestServerTests(unittest.TestCase):
         self.assertEqual(CI.count('run: cargo test -p fetching --features test-server --locked\n'), 2)
         self.assertIn(f'run: cargo test {ordinary[0]} --locked\n', RELEASE)
         self.assertIn('run: cargo test -p fetching --features test-server --locked\n', RELEASE)
-        loop = 'run: cargo test -p rust-browser-network --features test-server --test loop --locked\n'
+        loop = 'run: cargo test -p rust-browser-network --features test-server --test loop --test certificates --locked\n'
         self.assertEqual(CI.count(loop), 2)
         self.assertEqual(RELEASE.count(loop), 1)
 
@@ -62,7 +62,7 @@ class TestServerTests(unittest.TestCase):
             for line in text.splitlines():
                 if 'test-server' in line:
                     self.assertRegex(line, r'run: cargo (test|clippy) -p (fetching|rust-browser-network) '
-                                           r'--features test-server (--test loop )?--locked')
+                                           r'--features test-server (--test loop --test certificates )?--locked')
         packaging = [path for path in (REPO / 'packaging').rglob('*') if path.is_file()]
         for path in packaging:
             self.assertNotIn(b'test-server', path.read_bytes(), path)

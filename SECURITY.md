@@ -39,8 +39,11 @@ says for one tab what to ask for and what to pass on, and whoever drives it does
   follows no redirect, and takes at most 16 MiB within the 5 or 10 seconds Windows allows
   (`fetching/src/certificates.rs`). What it may not or cannot get counts as not there: an
   unknown issuer stays unknown, and a certificate about which nobody answers counts as good.
-  A test shows that Windows by itself asks a listener on this computer, and that after this
-  nothing arrives there, whatever the kind of address. The function is a documented part of
+  So a certificate whose list of withdrawn ones is only at a redirect, another port or
+  `https`, or over 16 MiB, counts as good too, where Windows by itself might have got it;
+  how often that happens was not measured. A test shows that Windows by itself asks a
+  listener on this computer over `http` and `ldap`, and that after this nothing arrives there
+  over these or `https`, `ldaps`, `file`, `ftp` and `gopher`. The function is a documented part of
   Windows, but few programs use it, so the test runs on every change. On Linux the check
   contacts nobody.
 - **What is said.** The rules write the whole request to the server: `Host`, `User-Agent`
@@ -116,15 +119,16 @@ and ended by the same code as a page process, described below. What differs:
 - **What it may do.** Its new container, deleted before it runs, has exactly four permissions:
   `internetClient`, `registryRead`, `lpacIdentityServices` and
   `lpacEnterprisePolicyChangeNotifications`. The browser reads all four back from the paused
-  process, and one missing or one too many means that nothing is asked for: with one missing
-  Windows would accept withdrawn certificates without saying so. Tests show that it cannot
+  process, and one missing or one too many means that nothing is asked for: without either
+  of the last two Windows would accept withdrawn certificates and say nothing. Tests show that it cannot
   make a window, start a program, open the person's files or see variables such as
   `HTTPS_PROXY`.
 - **The local network.** The lockdown alone does not close all of it. Measured on 2026-12-22
   on Windows 11: Windows refuses it the addresses of the computer's own network if that is
   marked private, and no connection to this computer comes about. But it counts every other
   private address as the internet, such as one behind a second router or a virtual machine's,
-  and one of those was reached. A network marked public was not measured. So for those
+  and one of those was reached. In a network marked public, a VPN's, no
+  address is refused either. So for those
   addresses it is our own checks that hold, on every connection we make and on what
   certificates name (above). They hold as long as the process does what we wrote. One that was
   taken over by a server could reach such addresses, besides anything on the internet.
@@ -147,7 +151,9 @@ and ended by the same code as a page process, described below. What differs:
 - **What is given to people.** The Windows packages contain the program, though no browser
   build starts it yet. Its cryptography is assembled from source with a pinned NASM
   (`packaging/windows/install-nasm.ps1`), and packaging refuses one with the test-only modes.
-- **Not tested.** Most VPNs, Windows 10, computers managed by a company, and whether Windows'
+- **VPN.** With NordVPN connected (NordLynx, 2026-12-22) it reached real sites through the VPN
+  and refused withdrawn certificates as before.
+- **Not tested.** Other VPNs, Windows 10, computers managed by a company, and whether Windows'
   own download of issuers it does not know yet still works through our function.
 
 ## Own engine page process (in progress, Windows, development builds only)

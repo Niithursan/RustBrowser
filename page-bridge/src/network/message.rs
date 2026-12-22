@@ -26,7 +26,6 @@ pub enum Kind {
     Stop = 3,
     Forget = 4,
     Ping = 5,
-    Close = 6,
     Started = 101,
     StillHere = 102,
     Answered = 103,
@@ -36,13 +35,12 @@ pub enum Kind {
 }
 
 impl Kind {
-    const ALL: [Kind; 12] = [
+    const ALL: [Kind; 11] = [
         Kind::Ask,
         Kind::GoOn,
         Kind::Stop,
         Kind::Forget,
         Kind::Ping,
-        Kind::Close,
         Kind::Started,
         Kind::StillHere,
         Kind::Answered,
@@ -72,7 +70,6 @@ impl MessageKind for Kind {
             Kind::Ask => MOST_REQUEST,
             Kind::GoOn | Kind::Stop | Kind::Forget => 8,
             Kind::Ping => 4,
-            Kind::Close => 0,
             Kind::Started => 4,
             Kind::StillHere => 4,
             // A number, the status, how many headers, and two lengths for each.
@@ -97,23 +94,14 @@ pub enum ToNetwork {
     },
     /// The browser has used one more piece of this answer, so another may be sent (see
     /// [`WINDOW`](super::session::WINDOW)).
-    GoOn {
-        id: u64,
-    },
+    GoOn { id: u64 },
     /// End this request, whatever it is doing. Its last message still comes.
-    Stop {
-        id: u64,
-    },
+    Stop { id: u64 },
     /// End every request with these connections, close them and remember nothing.
-    Forget {
-        connections: u64,
-    },
+    Forget { connections: u64 },
     /// "Are you still there?": answered with [`FromNetwork::StillHere`] and the same
     /// number.
-    Ping {
-        number: u32,
-    },
-    Close,
+    Ping { number: u32 },
 }
 
 /// From the network process to the browser.
@@ -226,7 +214,6 @@ impl Writer {
                 out.extend(number.to_le_bytes());
                 Kind::Ping
             }
-            ToNetwork::Close => Kind::Close,
         };
         (out.len() <= kind.limit()).then(|| self.0.write(kind, &out))
     }
@@ -324,7 +311,6 @@ fn read_to_network(kind: Kind, contents: &[u8]) -> Result<ToNetwork, Refused> {
         Kind::Ping => ToNetwork::Ping {
             number: fields.word()?,
         },
-        Kind::Close => ToNetwork::Close,
         _ => return Err(Refused::WrongDirection),
     };
     fields.end()?;

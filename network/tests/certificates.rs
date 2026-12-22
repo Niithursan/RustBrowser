@@ -109,8 +109,12 @@ fn cannot_be_checked(check: impl FnOnce(&Request) -> String, list_at: &str) -> D
     since.elapsed()
 }
 
-/// Lets a server be asked that never answers, on this computer or not.
+/// Stands for a public server that never answers.
 const SLOW: &str = "http://slow.example/revoked";
+
+const SCHEMES: [&str; 8] = [
+    "http", "HTTP", "https", "ldap", "ldaps", "file", "ftp", "gopher",
+];
 
 /// A folder that another computer shares, which has no scheme and no port of ours.
 const SHARE: &str = r"\\127.0.0.1\share\revoked";
@@ -121,10 +125,32 @@ fn certificate_file(address: &str, most: usize, wait: Duration) -> Option<Vec<u8
         SHARE_ASKED.store(true, Ordering::Relaxed);
     }
     if address == SLOW {
-        thread::sleep(wait);
-        return None;
+        return from_a_silent_server(address, most, wait);
     }
     fetching::certificate_file(address, most, wait)
+}
+
+/// A server on this computer that takes the request and says nothing.
+#[cfg(feature = "test-server")]
+fn from_a_silent_server(address: &str, most: usize, wait: Duration) -> Option<Vec<u8>> {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let here = listener.local_addr().unwrap();
+    let server = fetching::TestServer {
+        look_up: Box::new(|_| vec![[93, 184, 215, 14].into()]),
+        connect_to: Box::new(move |_| Some(here)),
+        issuer: Vec::new(),
+    };
+    let found = fetching::certificate_file_from(server, address, most, wait);
+    let (mut asked, _) = listener.accept().unwrap();
+    assert_ne!(asked.read(&mut [0; 16]).unwrap(), 0, "it was asked");
+    found
+}
+
+/// Without the way to a server of ours, only what Windows makes of the wait.
+#[cfg(not(feature = "test-server"))]
+fn from_a_silent_server(_: &str, _: usize, wait: Duration) -> Option<Vec<u8>> {
+    thread::sleep(wait);
+    None
 }
 
 /// Windows by itself asks any address that any server's certificate names, trusted or
@@ -146,13 +172,19 @@ fn a_certificate_has_nothing_asked_of_a_private_address() {
     assert_eq!(asked(), 1);
     cannot_be_checked(check, &format!("http://{here}/revoked"));
     assert_eq!(asked(), 1);
-    issuer_at(&format!("ldap://{here}/issuer"));
-    assert!(asked() > 0);
+    let mut by_itself = Vec::new();
+    for scheme in SCHEMES {
+        // Of its own for each: Windows remembers for a while what it did not get.
+        issuer_at(&format!("{scheme}://{here}/issuer-over-{scheme}"));
+        if asked() > 0 {
+            by_itself.push(scheme);
+        }
+    }
+    println!("Windows by itself asks over {by_itself:?}");
+    assert_eq!(by_itself, ["http", "HTTP", "ldap"]);
 
     retrieve_for_certificates(certificate_file).unwrap();
-    for scheme in [
-        "http", "HTTP", "https", "ldap", "ldaps", "file", "ftp", "gopher",
-    ] {
+    for scheme in SCHEMES {
         issuer_at(&format!("{scheme}://{here}/issuer-then"));
         cannot_be_checked(check, &format!("{scheme}://{here}/revoked-then"));
         assert_eq!(asked(), 0, "{scheme}");
@@ -192,6 +224,8 @@ fn real_revoked_certificates_are_refused_and_a_normal_site_is_accepted() {
     let mut browser = Browser::new(launcher());
     let asked = browser.ask("example.com", "/");
     let normal = browser.answer(asked);
+    let page = browser.contents(asked).expect("the whole page");
+    assert!(page.ends_with(b"</html>\n"), "{} bytes", page.len());
     println!(
         "example.com: {:?}",
         normal.as_ref().map(|answer| answer.status)

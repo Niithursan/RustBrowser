@@ -4,8 +4,8 @@
 //!
 //! It decides and touches nothing: no name is looked up and nothing is sent here.
 //! [`Request`] goes to the library that fetches, and an [`Answer`] or a [`Failure`]
-//! comes back. All three are plain values, because that library will run in a
-//! process of its own.
+//! comes back. All three are plain values, because that library runs in a process of
+//! its own (`network/`).
 
 mod content_type;
 mod exchange;

@@ -1,5 +1,6 @@
 //! The network program. The browser starts it locked down, one for each running profile;
-//! it is not meant to be run by hand. It opens no files and reaches no local network. It
+//! it is not meant to be run by hand. It opens no files and asks nothing of the local
+//! network. It
 //! must not link user32 or gdi32, which do not load with Win32k system calls disabled.
 #![windows_subsystem = "windows"]
 

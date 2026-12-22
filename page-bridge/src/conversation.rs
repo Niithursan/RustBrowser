@@ -1,7 +1,7 @@
 //! The browser's end of the pipes with one locked-down process.
 //!
 //! They are read and written on two threads of their own, so that the thread that
-//! runs the browser never waits for the process. What was received waits in a queue;
+//! runs the browser never waits for what the process says. What was received waits in a queue;
 //! `wake` is called after each message so that somebody looks. A third thread calls
 //! `wake` once a [`TICK`], for as long as the process runs.
 

@@ -25,7 +25,7 @@ use std::{
 /// Why the loop ended.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Exit {
-    /// The browser asked it to close, or closed its end between messages.
+    /// The browser closed its end between messages.
     Closed,
     /// The browser sent something no browser sends.
     BadMessage,
@@ -76,7 +76,7 @@ fn run(process: u32, refused: u32, input: &mut impl Read, shared: &Arc<Shared>) 
         return Exit::Broken;
     }
     let mut reader = Reader::new(process);
-    let mut connections: HashMap<u64, Arc<Connections>> = HashMap::new();
+    let mut connections: HashMap<u64, Arc<SharedFetcher>> = HashMap::new();
     loop {
         let message = match reader.from_browser(input) {
             Ok(message) => message,
@@ -122,7 +122,6 @@ fn run(process: u32, refused: u32, input: &mut impl Read, shared: &Arc<Shared>) 
                     return Exit::Broken;
                 }
             }
-            ToNetwork::Close => return Exit::Closed,
         }
     }
 }
@@ -152,9 +151,9 @@ impl Browser {
 /// The connections that some requests may share. What fetches over them is made by the
 /// first request's thread, because that reads this computer's certificates.
 #[derive(Default)]
-struct Connections(Mutex<Option<Arc<Fetcher>>>);
+struct SharedFetcher(Mutex<Option<Arc<Fetcher>>>);
 
-impl Connections {
+impl SharedFetcher {
     fn fetcher(&self, new: &NewFetcher) -> Result<Arc<Fetcher>, Failure> {
         let mut fetcher = lock(&self.0);
         if let Some(fetcher) = &*fetcher {
@@ -210,7 +209,7 @@ impl Shared {
         self: &Arc<Shared>,
         id: u64,
         number: u64,
-        over: &Arc<Connections>,
+        over: &Arc<SharedFetcher>,
         request: Request,
     ) -> io::Result<()> {
         let under_way = Arc::new(UnderWay {
@@ -254,7 +253,7 @@ impl Shared {
         &self,
         id: u64,
         under_way: &UnderWay,
-        over: &Connections,
+        over: &SharedFetcher,
         request: &Request,
     ) -> io::Result<FromNetwork> {
         let failed = |failure| Ok(FromNetwork::Failed { id, failure });

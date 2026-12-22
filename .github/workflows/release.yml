@@ -273,7 +273,9 @@ jobs:
           PAGE_LOCKDOWN: appcontainer
       # The library that fetches, once more with the way to our own test server.
       - run: cargo test -p fetching --features test-server --locked
-      - run: cargo test -p rust-browser-network --features test-server --test loop --locked
+      - run: cargo test -p rust-browser-network --features test-server --test loop --test certificates --locked
+        env:
+          PAGE_LOCKDOWN: appcontainer
       # And as people get it: a release build, which has no such way.
       - run: cargo test -p fetching --release --locked
       - name: Every public page and the must-pass list

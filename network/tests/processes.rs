@@ -9,9 +9,12 @@
 mod common;
 
 use common::{Browser, WAIT, launcher, launcher_that};
-use network_program::misbehave::{Misbehaviour, TEST_ONLY_MODES};
+use network_program::misbehave::{ALL_THERE_IS_ROOM_FOR, Misbehaviour, TEST_ONLY_MODES};
 use page_bridge::{
-    network::host::{Event, HANG, Stop},
+    network::{
+        host::{Event, HANG, Stop},
+        session::WINDOW,
+    },
     windows::{Hole, Program, attack},
 };
 use request_rules::Failure;
@@ -87,6 +90,67 @@ fn with_a_permission_missing_or_one_too_many_nothing_opens() {
     browser.launcher.make_hole(None);
     let asked = browser.ask("127.0.0.1", "/");
     assert_eq!(browser.failure(asked), Failure::NotPublic);
+}
+
+/// The file it must not open is open to every container.
+#[test]
+fn a_file_it_can_open_is_noticed_and_nothing_is_answered() {
+    let mut browser = Browser::new(launcher());
+    for group in ["*S-1-15-2-1:(R)", "*S-1-15-2-2:(R)"] {
+        let mut icacls = Command::new("icacls");
+        let file = browser.launcher.sentinel();
+        let done = icacls.arg(file).args(["/grant", group]).output().unwrap();
+        assert!(done.status.success());
+    }
+    // Had it been asked, it would have refused this as `NotPublic`.
+    let asked = browser.ask("127.0.0.1", "/");
+    let events = browser.until_ended();
+    let [
+        Event::Answered(about, Err(Failure::ProcessEnded)),
+        Event::Ended(Stop::Lockdown(_)),
+    ] = &events[..]
+    else {
+        panic!("{events:?}")
+    };
+    assert_eq!(*about, asked);
+}
+
+#[test]
+fn contents_arrive_whole_and_in_order() {
+    let mut browser = Browser::new(launcher_that(Misbehaviour::Attack));
+    let asked = browser.ask("a.example", ALL_THERE_IS_ROOM_FOR);
+    browser.answer(asked).unwrap();
+    let contents = browser.contents(asked).unwrap();
+    assert_eq!(contents.len(), WINDOW as usize * 64 * 1024);
+    let numbers = contents.chunks(64 * 1024).zip(0..);
+    for (piece, number) in numbers {
+        assert!(piece.iter().all(|&byte| byte == number), "{number}");
+    }
+}
+
+#[test]
+fn a_tab_that_is_forgotten_hears_nothing_more() {
+    let mut browser = Browser::new(launcher_that(Misbehaviour::Attack));
+    // Nobody answers there, so this takes two seconds.
+    let slow = browser.ask("a.example", "connect 192.0.2.1:80");
+    browser.forget();
+    browser.look_for(Duration::from_secs(3));
+    assert_ne!(browser.try_to("connect 192.0.2.1:80"), 0);
+    assert!(!browser.has_answer(slow));
+}
+
+/// Some of what it says is impossible only by the rules (`request_rules::Loader`).
+#[test]
+fn it_is_ended_for_what_the_rules_find_impossible() {
+    let mut browser = Browser::new(launcher_that(Misbehaviour::Attack));
+    let asked = browser.ask("a.example", "connect 192.0.2.1:80");
+    browser.network.impossible("two answers");
+    let expected = [
+        Event::Answered(asked, Err(Failure::ProcessEnded)),
+        Event::Ended(Stop::BadMessage("two answers".to_owned())),
+    ];
+    assert_eq!(browser.until_ended(), expected);
+    assert!(!browser.network.is_running());
 }
 
 /// Makes two requests to a process that misbehaves in this way, and gives why it ended.
@@ -289,6 +353,8 @@ fn it_does_not_reach_the_network_at_home() {
     println!("a neighbour of {own}: {error}");
     if is_private_network(own) {
         assert_eq!(error, REFUSED);
+    } else {
+        println!("NOT CHECKED: Windows does not call this computer's network private");
     }
 }
 

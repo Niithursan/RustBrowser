@@ -300,20 +300,16 @@ fn why_there_is_no_answer_is_passed_on() {
 }
 
 #[test]
-fn it_ends_when_the_browser_closes_it_goes_or_makes_no_sense() {
+fn it_ends_when_the_browser_goes_or_makes_no_sense() {
     let mut browser = Browser::start(|_| Reply::Stall(Vec::new()));
     browser.ask(1, 1);
-    browser.say(ToNetwork::Close);
+    drop(browser.to_loop);
     assert_eq!(browser.running.join().unwrap(), Exit::Closed);
     // Its requests end with it.
     let last = browser.reader.from_network(&mut browser.from_loop);
     assert_eq!(last.unwrap(), failed(1, Failure::Ended));
     let last = browser.reader.from_network(&mut browser.from_loop);
     assert!(matches!(last, Err(ReadError::Closed)));
-
-    let browser = Browser::start(|_| answer(b"x"));
-    drop(browser.to_loop);
-    assert_eq!(browser.running.join().unwrap(), Exit::Closed);
 
     let mut browser = Browser::start(|_| answer(b"x"));
     browser.to_loop.write_all(&[0; 20]).unwrap();

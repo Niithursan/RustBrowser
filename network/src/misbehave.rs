@@ -17,6 +17,9 @@ use std::{
 /// (`packaging/windows/package.ps1`) can refuse to ship one.
 pub const TEST_ONLY_MODES: &str = "rust-browser-network: built with test-only modes";
 
+/// An order in [`Misbehaviour::Attack`]: contents that fill all the room for an answer.
+pub const ALL_THERE_IS_ROOM_FOR: &str = "contents";
+
 /// Done once the browser asks for something, unless it says otherwise.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Misbehaviour {
@@ -124,7 +127,6 @@ pub fn serve(
                 say(&FromNetwork::StillHere { number });
                 continue;
             }
-            ToNetwork::Close => return Then::Exit(Exit::Closed),
             _ => continue,
         };
         let answered = FromNetwork::Answered {
@@ -176,6 +178,13 @@ pub fn serve(
                         headers: vec![result],
                     };
                     let _ = browser.say(&FromNetwork::Answered { id, answer });
+                    // As much as the browser has room for, if that is the order.
+                    if request.target == ALL_THERE_IS_ROOM_FOR {
+                        for number in 0..WINDOW {
+                            let bytes = vec![number as u8; MOST_PIECE];
+                            let _ = browser.say(&FromNetwork::Piece { id, bytes });
+                        }
+                    }
                     let _ = browser.say(&FromNetwork::Whole { id });
                 });
             }

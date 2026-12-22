@@ -1035,8 +1035,8 @@ fn verify(
 }
 
 /// Checks that the token has exactly these permissions: each of them, switched on,
-/// and no other. A missing one can go unnoticed for good, because Windows then only
-/// stops asking whether certificates were withdrawn.
+/// and no other. Two of the network process's can be missing without anybody noticing,
+/// because Windows then only stops asking whether certificates were withdrawn.
 fn verify_permissions(
     token: &OwnedHandle,
     permissions: &[Permission],

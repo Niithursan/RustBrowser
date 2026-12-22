@@ -399,9 +399,9 @@ jobs:
       # our own test server on this machine; the one above shows that it may not.
       - run: cargo clippy -p fetching --features test-server --locked --all-targets -- -D warnings
       - run: cargo test -p fetching --features test-server --locked
-      # The network program's loop with that server.
+      # The network program with that server.
       - run: cargo clippy -p rust-browser-network --features test-server --locked --all-targets -- -D warnings
-      - run: cargo test -p rust-browser-network --features test-server --test loop --locked
+      - run: cargo test -p rust-browser-network --features test-server --test loop --test certificates --locked
       # A release build, as people get it: it refuses the server, and there is none
       # with the way to it.
       - run: cargo test -p fetching --release --locked
@@ -459,9 +459,11 @@ jobs:
       # our own test server on this machine; the one above shows that it may not.
       - run: cargo clippy -p fetching --features test-server --locked --all-targets -- -D warnings
       - run: cargo test -p fetching --features test-server --locked
-      # The network program's loop with that server.
+      # The network program with that server.
       - run: cargo clippy -p rust-browser-network --features test-server --locked --all-targets -- -D warnings
-      - run: cargo test -p rust-browser-network --features test-server --test loop --locked
+      - run: cargo test -p rust-browser-network --features test-server --test loop --test certificates --locked
+        env:
+          PAGE_LOCKDOWN: appcontainer
       # A release build, as people get it: it refuses the server, and there is none
       # with the way to it.
       - run: cargo test -p fetching --release --locked
