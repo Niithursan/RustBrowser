@@ -4663,6 +4663,7 @@ css/css-style-attr/style-attr-cascade-007.xht
 css/css-style-attr/style-attr-specificity-001.xht
 css/css-style-attr/style-attr-specificity-002.xht
 css/css-style-attr/style-attr-urls-001.xht
+css/css-style-attr/style-attr-urls-002.xht
 css/css-style-attr/style-attr-urls-003.xht
 css/css-syntax/missing-semicolon.html
 css/css-tables/absolute-tables-007.html
@@ -5089,6 +5090,7 @@ html/rendering/the-details-element/details-display-type-001-ref.html
 html/semantics/document-metadata/the-link-element/link-rel-attribute-ascii-case-insensitive.html
 html/semantics/document-metadata/the-link-element/link-type-attribute.html
 html/semantics/document-metadata/the-link-element/stylesheet-empty-href.html
+html/semantics/document-metadata/the-link-element/stylesheet-with-base.html
 html/semantics/document-metadata/the-style-element/html_style_in_comment.xhtml
 html/semantics/document-metadata/the-style-element/update-style-block-ascii-case-insensitive.html
 html/semantics/embedded-content/the-img-element/document-base-url.html

@@ -14,6 +14,9 @@ use page_bridge::message::{
 };
 use std::io::{Read, Write};
 
+// The engine asks only for files whose addresses fit into a message.
+const _: () = assert!(own_engine::MAX_ADDRESS == message::MAX_ADDRESS);
+
 /// The memory the browser gives the page process, by the handle numbers it sends.
 pub trait Memory {
     type Picture: PictureMemory;

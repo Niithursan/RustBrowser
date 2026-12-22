@@ -1158,7 +1158,10 @@ passes the html5lib tokenizer tests (`engine/tests/html5lib/`), and the tree bui
 (`engine/src/html/tree_builder.rs`) passes the tree construction tests from
 web-platform-tests (`engine/tests/wpt-tree/`). The CSS reader (`engine/src/css/`)
 passes the CSS syntax and supported colour cases of css-parsing-tests
-(`engine/tests/css-parsing/`). Each README lists the exceptions. Pages are styled
+(`engine/tests/css-parsing/`). Links, style sheets, `@import` and pictures resolve their
+addresses by the URL standard, `<base>` included (`web-address/`, on the `url` library;
+its record is in `docs/library-records.md`), and pass its public tests
+(`web-address/tests/wpt-url/`). Each README lists the exceptions. Pages are styled
 by the cascade: the browser's default style sheet (`engine/src/style/default.css`,
 from the HTML standard's rendering section), the page's `<style>` and
 `<link rel=stylesheet>` sheets with `@import` and `@media` for `screen`, `print`
@@ -1264,12 +1267,12 @@ cargo build -p rust-browser-page
 cargo run
 ```
 
-Its own checks, which CI runs on Windows and Linux when `engine/` changes:
+Its own checks, which CI runs on Windows and Linux when `engine/` or `web-address/` changes:
 
 ```powershell
-cargo fmt -p own-engine -p own-engine-layout-tests -- --check
-cargo clippy -p own-engine -p own-engine-layout-tests --locked --all-targets -- -D warnings
-cargo test -p own-engine -p own-engine-layout-tests --locked
+cargo fmt -p own-engine -p own-engine-layout-tests -p web-address -- --check
+cargo clippy -p own-engine -p own-engine-layout-tests -p web-address --locked --all-targets -- -D warnings
+cargo test -p own-engine -p own-engine-layout-tests -p web-address --locked
 cargo run --release -p own-engine-layout-tests -- --fetch
 ```
 
@@ -1281,7 +1284,8 @@ pictures in the pull request; a mismatch leaves the expected, actual and
 difference pictures in `target/picture-failures/`.
 
 The last command runs the layout tests: 7,695 picture tests, 578 size and position
-checks and 654 crash tests from web-platform-tests, fetched into `target/wpt` at a pinned commit (about 300 MB, once).
+checks and 654 crash tests from web-platform-tests, fetched into `target/wpt` at a
+pinned commit (about 300 MB, once).
 Tests on the must-pass list (`engine/tests/wpt-layout/must-pass.txt`) have to pass, and
 no page may crash the engine or take longer than 10 seconds. How to run one area, see
 the pictures of a failing test and add tests to the list is in
@@ -1289,7 +1293,7 @@ the pictures of a failing test and add tests to the list is in
 result, is recorded in `docs/engine-milestones.md`.
 
 Every night a workflow on `main` also draws the other 14,982 public pages that run no
-script, and fuzzes the HTML, CSS and PNG readers for 5 minutes each with
+script, and fuzzes the HTML, CSS, PNG and web address readers for 5 minutes each with
 [cargo-fuzz](https://github.com/rust-fuzz/cargo-fuzz), the only thing that uses nightly
 Rust. An input that crashes a reader becomes a crash test in `engine/tests/crashes/`;
 how is in `engine/fuzz/README.md`.

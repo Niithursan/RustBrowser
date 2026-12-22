@@ -323,11 +323,9 @@ impl Worker {
     }
 
     /// The file at an address the engine made from the page's and the one
-    /// written there. It puts them together simply, so an address that starts at
-    /// the root shows as a second slash.
+    /// written there.
     fn file(&self, address: &str) -> Option<Vec<u8>> {
         let path = address.strip_prefix(ROOT)?;
-        let path = path.rfind("//").map_or(path, |root| &path[root + 1..]);
         self.checkout.bytes(&self.checkout.local("", path)?)
     }
 }

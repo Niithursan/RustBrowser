@@ -12,6 +12,7 @@ pub mod values;
 
 pub use values::{Color, Display};
 
+use crate::address::Base;
 use crate::css::color as css_color;
 use crate::css::selector::PseudoElement;
 use crate::dom::{Document, Element, Namespace, NodeData, NodeId, QuirksMode};
@@ -683,11 +684,11 @@ enum Tier {
 const STYLE_ATTRIBUTE: u32 = u32::MAX;
 
 /// Computes every node's style from its parent's, in document order, and loads
-/// the pictures that show. `address` is the page's.
+/// the pictures that show.
 pub fn compute(
     document: &Document,
     page_rules: &RuleSet,
-    address: &str,
+    base: &Base,
     fonts: &Fonts,
     images: &mut Images,
     ignored: &mut Ignored,
@@ -736,8 +737,7 @@ pub fn compute(
                     cascade.hints = size_hints(element);
                 }
                 if let Some(text) = element.attribute("style") {
-                    cascade.attribute =
-                        sheets::read_style_attribute(text, address, images, ignored);
+                    cascade.attribute = sheets::read_style_attribute(text, base, images, ignored);
                 }
                 let rem = if parent_is_document {
                     ComputedStyle::INITIAL_FONT_SIZE
@@ -774,8 +774,7 @@ pub fn compute(
                     let source = element
                         .attribute("src")
                         .filter(|src| !src.trim().is_empty());
-                    let shows = source
-                        .is_some_and(|src| images.load_element(id, sheets::resolve(address, src)));
+                    let shows = source.is_some_and(|src| images.load_element(id, base, src));
                     if !shows {
                         styles.break_picture(id, &mut style, element, source.is_some());
                     } else if style.display == Display::Inline {
@@ -1400,23 +1399,16 @@ mod tests {
         let document = html::read(page.as_bytes()).document;
         let mut ignored = Ignored::default();
         let mut images = Images::default();
-        let address = "rust-browser:test/t";
+        let base = Base::at("rust-browser:test/t");
         let rules = sheets::page_rules(
             &document,
-            address,
+            &base,
             &mut sheets::Files::default(),
             &mut images,
             &mut ignored,
         );
         let fonts = Fonts::default();
-        let styles = compute(
-            &document,
-            &rules,
-            address,
-            &fonts,
-            &mut images,
-            &mut ignored,
-        );
+        let styles = compute(&document, &rules, &base, &fonts, &mut images, &mut ignored);
         (document, styles, ignored)
     }
 

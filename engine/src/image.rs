@@ -9,6 +9,7 @@
 //! Scaling uses only `+ - * /` and `floor`, which IEEE 754 defines exactly, so
 //! the same picture gives the same pixels on every system.
 
+use crate::address::Base;
 use crate::dom::NodeId;
 use crate::style::sheets::PageFile;
 use std::collections::HashMap;
@@ -19,6 +20,9 @@ pub const MAX_SIDE: u32 = 16_384;
 /// What the pixels of one page's pictures may take together, in bytes. Those
 /// that come after show as broken.
 pub const MAX_DECODED: usize = 256 * 1024 * 1024;
+/// What the addresses of one page's pictures may take together, in bytes: a page
+/// can name very many, each as long as an address may be.
+const MAX_ADDRESSES: usize = 32 * 1024 * 1024;
 /// What the decoder may take besides the pixels it gives, in bytes.
 const DECODER_ROOM: usize = 8 * 1024 * 1024;
 
@@ -37,6 +41,9 @@ impl ImageId {
     pub fn numbered(number: u32) -> ImageId {
         ImageId(number)
     }
+
+    /// A picture that cannot be had whatever is handed in, and shows as broken.
+    const NONE: ImageId = ImageId(1);
 
     /// A number for keys of styles.
     pub fn number(self) -> u32 {
@@ -152,6 +159,8 @@ pub struct Images {
     elements: HashMap<NodeId, ImageId>,
     /// The bytes that decoded pictures may still take.
     room: usize,
+    /// The bytes that further addresses may still take.
+    address_room: usize,
     /// The addresses of pictures that would show but were not handed in.
     missing: Vec<String>,
 }
@@ -173,21 +182,33 @@ impl Images {
         Images {
             files: files.collect(),
             ids: HashMap::new(),
-            images: vec![broken],
+            images: vec![broken, Image::Broken],
             elements: HashMap::new(),
             room,
+            address_room: MAX_ADDRESSES,
             missing: Vec::new(),
         }
     }
 
-    /// The picture at `address`, which is not decoded yet.
-    pub fn at(&mut self, address: String) -> ImageId {
+    /// The picture a page or style sheet names, which is not decoded yet.
+    pub fn written(&mut self, base: &Base, written: &str) -> ImageId {
+        match base.file(written) {
+            Some(address) => self.at(address),
+            None => ImageId::NONE,
+        }
+    }
+
+    fn at(&mut self, address: String) -> ImageId {
         if let Some(&id) = self.ids.get(&address) {
             return id;
         }
-        let Ok(number) = u32::try_from(self.images.len()) else {
-            return ImageId::BROKEN;
+        let (Ok(number), Some(room)) = (
+            u32::try_from(self.images.len()),
+            self.address_room.checked_sub(address.len()),
+        ) else {
+            return ImageId::NONE;
         };
+        self.address_room = room;
         let id = ImageId(number);
         self.images.push(Image::Waiting(address.clone()));
         self.ids.insert(address, id);
@@ -231,10 +252,10 @@ impl Images {
         }
     }
 
-    /// Loads the picture at `address` for an `<img>`. Returns whether there is
+    /// Loads the picture an `<img>` names. Returns whether there is
     /// one to show.
-    pub fn load_element(&mut self, node: NodeId, address: String) -> bool {
-        let id = self.at(address);
+    pub fn load_element(&mut self, node: NodeId, base: &Base, written: &str) -> bool {
+        let id = self.written(base, written);
         self.load(id);
         let shows = self.get(id).is_some();
         if shows {
@@ -667,6 +688,21 @@ pub mod tests {
         let shown = [a, b, c, gone].map(|id| images.get(id).is_some());
         assert_eq!(shown, [true, false, true, false]);
         assert!(images.get(ImageId::BROKEN).is_some());
+        assert_eq!(images.finish(), ["gone"]);
+    }
+
+    #[test]
+    fn the_addresses_of_pictures_have_a_limit_together() {
+        let mut images = Images::default();
+        let base = Base::at("https://a.example/");
+        let mut long = |n: usize| images.written(&base, &format!("{n:08000}"));
+        let most = MAX_ADDRESSES / ("https://a.example/".len() + 8000);
+        let last = (0..most).map(&mut long).last();
+        assert_ne!(last, Some(ImageId::NONE));
+        assert_eq!(long(most), ImageId::NONE);
+        // Those before it are still found.
+        assert_eq!(Some(long(most - 1)), last);
+        assert_eq!(images.get(ImageId::NONE), None);
     }
 
     fn scaled(bitmap: &Bitmap, (width, height): (u32, u32), repeats: bool) -> Vec<[u8; 4]> {

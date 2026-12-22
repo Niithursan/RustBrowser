@@ -11,6 +11,7 @@
 //! letters filled by our own code, scrolling, and links found by looking up what
 //! is at a point.
 
+mod address;
 mod counters;
 mod css;
 mod display;
@@ -43,6 +44,7 @@ pub use measure::Measured;
 pub use style::sheets::PageFile;
 #[cfg(feature = "layout-tests")]
 pub use tree::{ElementKind, Tree, TreeAttribute};
+pub use web_address::MAX_ADDRESS;
 
 use std::collections::VecDeque;
 
@@ -132,7 +134,8 @@ pub enum Event {
     /// The page is now scrolled `y` CSS pixels down.
     Scrolled { y: f32 },
     /// A link was clicked. This is only a request: whoever shows the page
-    /// decides whether to open the address.
+    /// decides whether to open the address. One that cannot be read, or is over
+    /// [`MAX_ADDRESS`], comes as the page wrote it, so that they can say so.
     LinkFollowed(String),
     /// Something the person should be told about the page.
     Notice(Notice),
@@ -225,8 +228,8 @@ struct Drawing {
 #[derive(Debug)]
 pub struct Page {
     document: dom::Document,
-    /// The page's address, which links are resolved against.
-    base: String,
+    /// What links are resolved against.
+    base: address::Base,
     styles: style::Styles,
     /// The boxes and the shaped text, which every layout reads.
     flow: flow::FlowTree,
@@ -255,21 +258,22 @@ pub struct Page {
 }
 
 impl Page {
-    /// Reads a page from its bytes. `base` is the page's address, for links
-    /// and style sheets.
-    pub fn load(bytes: &[u8], base: &str, resources: Resources) -> Page {
-        Page::from_parsed(html::read(bytes), base, resources)
+    /// Reads a page from its bytes. Links, style sheets and pictures are
+    /// resolved against its address, or its `<base>`, by the URL standard.
+    pub fn load(bytes: &[u8], address: &str, resources: Resources) -> Page {
+        Page::from_parsed(html::read(bytes), address, resources)
     }
 
     /// A page whose tree another reader built, such as the layout test
     /// runner's XML reader.
     #[cfg(feature = "layout-tests")]
-    pub fn from_tree(tree: Tree, base: &str, resources: Resources) -> Page {
-        Page::from_parsed(tree.finish(), base, resources)
+    pub fn from_tree(tree: Tree, address: &str, resources: Resources) -> Page {
+        Page::from_parsed(tree.finish(), address, resources)
     }
 
-    fn from_parsed(parsed: html::Parsed, base: &str, resources: Resources) -> Page {
+    fn from_parsed(parsed: html::Parsed, address: &str, resources: Resources) -> Page {
         let document = parsed.document;
+        let base = address::Base::of_page(&document, address);
         let mut events = VecDeque::new();
         let stopped = document.nodes.verify().is_err();
         if stopped {
@@ -282,7 +286,7 @@ impl Page {
         let mut style_sheets = style::sheets::Files::new(&resources.style_sheets);
         let page_rules = style::sheets::page_rules(
             &document,
-            base,
+            &base,
             &mut style_sheets,
             &mut images,
             &mut ignored,
@@ -291,7 +295,7 @@ impl Page {
         let styles = style::compute(
             &document,
             &page_rules,
-            base,
+            &base,
             &fonts,
             &mut images,
             &mut ignored,
@@ -308,7 +312,7 @@ impl Page {
         }
         Page {
             document,
-            base: base.to_owned(),
+            base,
             styles,
             flow,
             layout_cache: layout::LayoutCache::default(),
@@ -476,8 +480,12 @@ impl Page {
     /// The link at a point of the page area and the address it leads to.
     fn link_at(&mut self, x: f32, y: f32) -> Option<(NodeId, String)> {
         let hit = self.lookup(x, y)?;
-        let (link, address) = lookup::link(&self.document, hit.node)?;
-        Some((link, style::sheets::resolve(&self.base, address)))
+        let (link, written) = lookup::link(&self.document, hit.node)?;
+        let address = match self.base.resolve(written) {
+            Ok(address) => address.as_str().to_owned(),
+            Err(_) => written.to_owned(),
+        };
+        Some((link, address))
     }
 
     /// The scroll position in whole screen pixels, so that boxes and letters

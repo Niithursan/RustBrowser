@@ -258,7 +258,7 @@ jobs:
       - run: rustup toolchain install 1.99.1 --profile minimal
       # Page processes (Windows only) start under a standard AppContainer here;
       # LPAC is an owner checklist item on a real machine.
-      - run: cargo test -p own-engine -p own-engine-layout-tests -p page-bridge -p rust-browser-page --locked
+      - run: cargo test -p own-engine -p own-engine-layout-tests -p page-bridge -p rust-browser-page -p web-address --locked
         env:
           PAGE_LOCKDOWN: appcontainer
       - name: Every public page and the must-pass list

@@ -1921,6 +1921,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "skrifa",
+ "web-address",
 ]
 
 [[package]]
@@ -3232,6 +3233,14 @@ dependencies = [
  "log",
  "once_cell",
  "pkg-config",
+]
+
+[[package]]
+name = "web-address"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+ "url",
 ]
 
 [[package]]
