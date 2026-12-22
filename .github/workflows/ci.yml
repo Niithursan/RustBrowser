@@ -311,8 +311,17 @@ jobs:
           # in this cache. Start a separate production namespace after moving them.
           shared-key: v013-production-only
       - run: cargo build --locked --release
-      # Packaged beside the browser; own-engine tabs start it.
+      # Packaged beside the browser; own-engine tabs start them. As in a release, the
+      # network program's cryptography is assembled from its source.
+      - name: Install the assembler
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          .\packaging\windows\install-nasm.ps1 -Destination (Join-Path $env:RUNNER_TEMP 'rust-browser-nasm') >> $env:GITHUB_PATH
       - run: cargo build --locked --release -p rust-browser-page
+      - run: cargo build --locked --release -p rust-browser-network
+        env:
+          AWS_LC_SYS_PREBUILT_NASM: '0'
       - name: Portable package metadata, integrity and output safety
         shell: powershell
         run: |
@@ -366,10 +375,10 @@ jobs:
   # documentation-only change reports success with both Windows jobs skipped.
   # The own engine's package (engine/), the page program (page/) and what it
   # shares with the browser (page-bridge/), the reader of web addresses
-  # (web-address/), the rules for requests (request-rules/) and the library that
-  # fetches (fetching/), on their own: they need no WebKitGTK or WebView2. The engine's
-  # picture tests compare exact pixels, the same on both systems; on Windows the
-  # page program also runs locked down.
+  # (web-address/), the rules for requests (request-rules/), the library that
+  # fetches (fetching/) and the network program (network/), on their own: they need no
+  # WebKitGTK or WebView2. The engine's picture tests compare exact pixels, the same on
+  # both systems; on Windows the page and network programs also run locked down.
   engine-linux:
     name: Engine (Linux)
     needs: scope
@@ -383,13 +392,16 @@ jobs:
       - name: Install Rust tools
         run: rustup toolchain install 1.99.1 --profile minimal --component rustfmt --component clippy
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - run: cargo fmt -p own-engine -p own-engine-layout-tests -p page-bridge -p rust-browser-page -p web-address -p request-rules -p fetching -- --check
-      - run: cargo clippy -p own-engine -p own-engine-layout-tests -p page-bridge -p rust-browser-page -p web-address -p request-rules -p fetching --locked --all-targets -- -D warnings
-      - run: cargo test -p own-engine -p own-engine-layout-tests -p page-bridge -p rust-browser-page -p web-address -p request-rules -p fetching --locked
+      - run: cargo fmt -p own-engine -p own-engine-layout-tests -p page-bridge -p rust-browser-page -p web-address -p request-rules -p fetching -p rust-browser-network -- --check
+      - run: cargo clippy -p own-engine -p own-engine-layout-tests -p page-bridge -p rust-browser-page -p web-address -p request-rules -p fetching -p rust-browser-network --locked --all-targets -- -D warnings
+      - run: cargo test -p own-engine -p own-engine-layout-tests -p page-bridge -p rust-browser-page -p web-address -p request-rules -p fetching -p rust-browser-network --locked
       # Another build of the library that fetches, and the only kind that may talk to
       # our own test server on this machine; the one above shows that it may not.
       - run: cargo clippy -p fetching --features test-server --locked --all-targets -- -D warnings
       - run: cargo test -p fetching --features test-server --locked
+      # The network program's loop with that server.
+      - run: cargo clippy -p rust-browser-network --features test-server --locked --all-targets -- -D warnings
+      - run: cargo test -p rust-browser-network --features test-server --test loop --locked
       # A release build, as people get it: it refuses the server, and there is none
       # with the way to it.
       - run: cargo test -p fetching --release --locked
@@ -436,17 +448,20 @@ jobs:
       - name: Install Rust tools
         run: rustup toolchain install 1.99.1 --profile minimal --component rustfmt --component clippy
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - run: cargo fmt -p own-engine -p own-engine-layout-tests -p page-bridge -p rust-browser-page -p web-address -p request-rules -p fetching -- --check
-      - run: cargo clippy -p own-engine -p own-engine-layout-tests -p page-bridge -p rust-browser-page -p web-address -p request-rules -p fetching --locked --all-targets -- -D warnings
-      # Page processes start under a standard AppContainer here; LPAC is checked
+      - run: cargo fmt -p own-engine -p own-engine-layout-tests -p page-bridge -p rust-browser-page -p web-address -p request-rules -p fetching -p rust-browser-network -- --check
+      - run: cargo clippy -p own-engine -p own-engine-layout-tests -p page-bridge -p rust-browser-page -p web-address -p request-rules -p fetching -p rust-browser-network --locked --all-targets -- -D warnings
+      # Page and network processes start under a standard AppContainer here; LPAC is checked
       # on a real machine before each release (owner checklist).
-      - run: cargo test -p own-engine -p own-engine-layout-tests -p page-bridge -p rust-browser-page -p web-address -p request-rules -p fetching --locked
+      - run: cargo test -p own-engine -p own-engine-layout-tests -p page-bridge -p rust-browser-page -p web-address -p request-rules -p fetching -p rust-browser-network --locked
         env:
           PAGE_LOCKDOWN: appcontainer
       # Another build of the library that fetches, and the only kind that may talk to
       # our own test server on this machine; the one above shows that it may not.
       - run: cargo clippy -p fetching --features test-server --locked --all-targets -- -D warnings
       - run: cargo test -p fetching --features test-server --locked
+      # The network program's loop with that server.
+      - run: cargo clippy -p rust-browser-network --features test-server --locked --all-targets -- -D warnings
+      - run: cargo test -p rust-browser-network --features test-server --test loop --locked
       # A release build, as people get it: it refuses the server, and there is none
       # with the way to it.
       - run: cargo test -p fetching --release --locked

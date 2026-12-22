@@ -197,11 +197,11 @@ impl Session {
                 Ok(request.unless_stopped(Outcome::Arrived(id, Ok(None))))
             }
             FromNetwork::Failed { id, failure } => {
-                let request = self.over(id)?;
                 // Nobody but the browser ends a request by choice.
-                if failure == Failure::Ended && !request.stopped {
+                if failure == Failure::Ended && !self.request(id)?.stopped {
                     return bad("ended a request by itself");
                 }
+                let request = self.over(id)?;
                 Ok(request.unless_stopped(request.failed(id, failure)))
             }
         }
@@ -397,8 +397,20 @@ mod tests {
         let whole = FromNetwork::Whole { id: 1 };
         assert_eq!(session.receive(whole), Outcome::Late);
         assert!(!session.stop(1), "a request that is over");
-        // No request ends by the choice of anyone else.
-        refused(&mut asking(), failed(1, Failure::Ended));
+    }
+
+    #[test]
+    fn the_request_that_a_bad_message_was_about_fails_like_the_others() {
+        for message in [
+            // No request ends by the choice of anyone but the browser.
+            failed(1, Failure::Ended),
+            FromNetwork::Whole { id: 1 },
+            piece(1),
+        ] {
+            let mut session = asking();
+            assert!(matches!(session.receive(message), Outcome::Stop(_)));
+            assert_eq!(session.all_failed().len(), 3);
+        }
     }
 
     #[test]

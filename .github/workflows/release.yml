@@ -105,6 +105,16 @@ jobs:
         env:
           RUST_BROWSER_PUBLIC_RELEASE: '1'
       - run: cargo build --locked --release -p rust-browser-page
+      # Everything in it is built from source: without the assembler, or with this set
+      # to anything else, its cryptography would come ready-made (decision record 0009).
+      - name: Install the assembler
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          .\packaging\windows\install-nasm.ps1 -Destination (Join-Path $env:RUNNER_TEMP 'release-nasm') >> $env:GITHUB_PATH
+      - run: cargo build --locked --release -p rust-browser-network
+        env:
+          AWS_LC_SYS_PREBUILT_NASM: '0'
       - name: Validate installer and portable packages
         id: packages
         shell: powershell
@@ -256,13 +266,14 @@ jobs:
           RELEASE_TAG: ${{ inputs.release_tag || github.ref_name }}
         run: sh packaging/linux/check-release-tag.sh "$RELEASE_TAG"
       - run: rustup toolchain install 1.99.1 --profile minimal
-      # Page processes (Windows only) start under a standard AppContainer here;
+      # Page and network processes (Windows only) start under a standard AppContainer here;
       # LPAC is an owner checklist item on a real machine.
-      - run: cargo test -p own-engine -p own-engine-layout-tests -p page-bridge -p rust-browser-page -p web-address -p request-rules -p fetching --locked
+      - run: cargo test -p own-engine -p own-engine-layout-tests -p page-bridge -p rust-browser-page -p web-address -p request-rules -p fetching -p rust-browser-network --locked
         env:
           PAGE_LOCKDOWN: appcontainer
       # The library that fetches, once more with the way to our own test server.
       - run: cargo test -p fetching --features test-server --locked
+      - run: cargo test -p rust-browser-network --features test-server --test loop --locked
       # And as people get it: a release build, which has no such way.
       - run: cargo test -p fetching --release --locked
       - name: Every public page and the must-pass list

@@ -555,8 +555,17 @@ dependencies = [
  "fetching",
  "libfuzzer-sys",
  "own-engine",
+ "page-bridge",
  "request-rules",
  "web-address",
+]
+
+[[package]]
+name = "page-bridge"
+version = "0.1.0"
+dependencies = [
+ "request-rules",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

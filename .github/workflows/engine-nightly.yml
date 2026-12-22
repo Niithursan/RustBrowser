@@ -1,7 +1,9 @@
 name: Engine nightly
 # The own engine's slow checks: every public page that runs no script, and
-# fuzzing. Also its requests to our own test server once more. No other workflow waits for this one and it is not a required check,
-# so a failure blocks nothing and opens no issue: it shows in the Actions tab.
+# fuzzing. Also its requests to our own test server once more, and whether Windows
+# refuses revoked certificates in the network process's lockdown. No other workflow waits
+# for this one and it is not a required check, so a failure blocks nothing and opens no
+# issue: it shows in the Actions tab.
 # For a pull request, choose Run workflow and its branch there, or
 # `gh workflow run engine-nightly.yml --ref BRANCH`.
 on:
@@ -65,6 +67,38 @@ jobs:
       - run: cargo test -p fetching --features test-server --locked
       - run: cargo test -p fetching --release --locked
 
+  # Visits servers that those who issue certificates keep for such tests, each with one
+  # they revoked, and example.com. In a standard AppContainer; the full lockdown is
+  # checked on the owner's computer.
+  certificates:
+    name: Revoked certificates (Windows)
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Rust
+        run: rustup toolchain install 1.99.1 --profile minimal
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Refuse revoked certificates, accept a normal site
+        shell: bash
+        env:
+          PAGE_LOCKDOWN: appcontainer
+        run: |
+          set -o pipefail
+          cargo test -p rust-browser-network --test certificates --locked -- --ignored --nocapture | tee certificates.txt
+      - if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          {
+            echo "## Certificates in the network process"
+            echo
+            echo '```'
+            grep -E ': (Ok|Err)' certificates.txt || echo "No answer was recorded."
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
   fuzz:
     name: Fuzzing (${{ matrix.reader }})
     runs-on: ubuntu-24.04
@@ -73,7 +107,7 @@ jobs:
       # A crash in one reader must not stop the others.
       fail-fast: false
       matrix:
-        reader: [html, css, png, address, answer, picture]
+        reader: [html, css, png, address, answer, picture, network]
     env:
       READER: ${{ matrix.reader }}
       CARGO_FUZZ_VERSION: 0.13.2

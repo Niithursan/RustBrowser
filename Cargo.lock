@@ -2155,6 +2155,7 @@ name = "page-bridge"
 version = "0.1.0"
 dependencies = [
  "request-rules",
+ "web-address",
  "windows-sys 0.61.2",
 ]
 

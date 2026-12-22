@@ -10,7 +10,7 @@ if((Get-Content -LiteralPath $one.checksum -Raw).Trim() -cne ($one.sha256+'  '+(
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 $zip=[IO.Compression.ZipFile]::OpenRead($one.archive)
 try{
-    $expected=@('rust-browser.exe','rust-browser-page.exe','LICENSE-LIBERATION-FONTS.txt','README.md','LICENSE','CHANGELOG.md','SECURITY.md','VALIDATION.md','INSTALL_WINDOWS.md','package.json') | Sort-Object
+    $expected=@('rust-browser.exe','rust-browser-page.exe','rust-browser-network.exe','LICENSE-LIBERATION-FONTS.txt','README.md','LICENSE','CHANGELOG.md','SECURITY.md','VALIDATION.md','INSTALL_WINDOWS.md','package.json') | Sort-Object
     $actual=@($zip.Entries.FullName | Sort-Object)
     if(($actual -join '|') -cne ($expected -join '|')){throw 'Package contains missing, duplicate or unexpected entries.'}
     foreach($entry in $zip.Entries){
@@ -18,7 +18,7 @@ try{
     }
     $reader=[IO.StreamReader]::new($zip.GetEntry('package.json').Open())
     try{$manifest=$reader.ReadToEnd() | ConvertFrom-Json}finally{$reader.Dispose()}
-    if($manifest.schema -ne 1 -or $manifest.version -cne $version -or $manifest.architecture -cne 'x64' -or $manifest.source_commit -cne $SourceCommit.ToLowerInvariant() -or @($manifest.files).Count -ne 9){throw 'Package manifest metadata is incorrect.'}
+    if($manifest.schema -ne 1 -or $manifest.version -cne $version -or $manifest.architecture -cne 'x64' -or $manifest.source_commit -cne $SourceCommit.ToLowerInvariant() -or @($manifest.files).Count -ne 10){throw 'Package manifest metadata is incorrect.'}
     if($manifest.runtime -notlike '*WebView2*Visual C++ v14*neither bundled*'){throw 'Package must disclose both external runtime prerequisites.'}
     # Packaged documentation is read offline: a relative link must name a packaged file.
     foreach($entry in ($zip.Entries | Where-Object {$_.FullName -like '*.md'})){
@@ -48,15 +48,22 @@ Refused { & $packageScript -Executable $Executable -OutputRoot $OutputRoot -Vers
 $owned=Join-Path $OutputRoot ('safety-'+[guid]::NewGuid().ToString('N'));New-Item -ItemType Directory -Path $owned | Out-Null
 $fake=Join-Path $owned 'rust-browser.exe';Set-Content -LiteralPath $fake -Value 'not a PE executable'
 Refused { & $packageScript -Executable $fake -OutputRoot $OutputRoot -Version $version -SourceCommit $SourceCommit }
-# A page program with the test-only modes: the real one with their text after its end.
+# Programs with the test-only modes: the real ones with their text after their end.
 $forTests=Join-Path $owned 'for-tests';New-Item -ItemType Directory -Path $forTests | Out-Null
 Copy-Item -LiteralPath $Executable -Destination $forTests
-$testPage=Join-Path $forTests 'rust-browser-page.exe'
-Copy-Item -LiteralPath (Join-Path (Split-Path (Resolve-Path -LiteralPath $Executable).Path -Parent) 'rust-browser-page.exe') -Destination $testPage
 $copy=Join-Path $forTests 'rust-browser.exe'
+$real=Split-Path (Resolve-Path -LiteralPath $Executable).Path -Parent
+$programs=@('rust-browser-page','rust-browser-network')
+foreach($name in $programs){Copy-Item -LiteralPath (Join-Path $real "$name.exe") -Destination $forTests}
 & $packageScript -Executable $copy -OutputRoot $OutputRoot -Version $version -SourceCommit $SourceCommit | Out-Null
-[IO.File]::AppendAllText($testPage,'rust-browser-page: built with test-only modes',[Text.Encoding]::ASCII)
-Refused { & $packageScript -Executable $copy -OutputRoot $OutputRoot -Version $version -SourceCommit $SourceCommit }
+foreach($name in $programs){
+    $program=Join-Path $forTests "$name.exe"
+    [IO.File]::AppendAllText($program,"${name}: built with test-only modes",[Text.Encoding]::ASCII)
+    Refused { & $packageScript -Executable $copy -OutputRoot $OutputRoot -Version $version -SourceCommit $SourceCommit }
+    Remove-Item -LiteralPath $program
+    Refused { & $packageScript -Executable $copy -OutputRoot $OutputRoot -Version $version -SourceCommit $SourceCommit }
+    Copy-Item -LiteralPath (Join-Path $real "$name.exe") -Destination $forTests
+}
 $protected=Join-Path $owned 'profile';New-Item -ItemType Directory -Path $protected | Out-Null
 Set-Content -LiteralPath (Join-Path $protected 'library.sqlite') -Value 'synthetic data to preserve'
 Refused { Assert-PackageOutput (Join-Path $protected 'nested') $repo }

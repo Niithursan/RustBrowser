@@ -12,10 +12,11 @@ WORKFLOWS = REPO / '.github' / 'workflows'
 NIGHTLY = (WORKFLOWS / 'engine-nightly.yml').read_text(encoding='utf-8')
 CI = (WORKFLOWS / 'ci.yml').read_text(encoding='utf-8')
 FUZZ = REPO / 'engine' / 'fuzz'
-READERS = {'html', 'css', 'png', 'address', 'answer', 'picture'}
+READERS = {'html', 'css', 'png', 'address', 'answer', 'picture', 'network'}
 CRASHES = REPO / 'engine' / 'tests' / 'crashes'
-# Those of the library that fetches and of the request rules are with them.
+# Those of the other packages are with them.
 CRASHES_ELSEWHERE = {
+    'network': REPO / 'page-bridge' / 'tests' / 'crashes' / 'network',
     'answer': REPO / 'fetching' / 'tests' / 'crashes' / 'answer',
     'picture': REPO / 'request-rules' / 'tests' / 'crashes' / 'picture',
 }
@@ -58,6 +59,15 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn('run: cargo test -p request-rules -p fetching --locked\n', requests)
         self.assertIn('run: cargo test -p fetching --features test-server --locked\n', requests)
         self.assertIn('run: cargo test -p fetching --release --locked\n', requests)
+
+
+    def test_revoked_certificates_are_tried_in_the_lockdown_and_reported(self):
+        certificates = job('certificates')
+        self.assertIn('runs-on: windows-latest', certificates)
+        self.assertIn('PAGE_LOCKDOWN: appcontainer', certificates)
+        self.assertIn('cargo test -p rust-browser-network --test certificates --locked '
+                      '-- --ignored --nocapture', certificates)
+        self.assertIn('GITHUB_STEP_SUMMARY', certificates)
 
 
 class FuzzTests(unittest.TestCase):
