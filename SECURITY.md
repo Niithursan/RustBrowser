@@ -205,8 +205,9 @@ makes the saved session invalid, and with the switch off they are dropped at sta
   files itself.
 - **Nothing from disk or the network.** The page program runs from a copy in a
   folder of the browser's own in the temporary folder. A page process's container may
-  read that copy only while the process is started, not once it runs. It receives the page and the style sheets and picture files
-  it asks for in messages, in pieces of at most 64 KiB, and the fonts as memory it can read but not change.
+  read that copy only while the process is started, not once it runs. It receives the
+  page and the style sheets and picture files it asks for in messages, in pieces of at
+  most 64 KiB, and the fonts as memory it can read but not change.
 - **Messages.** Our own format (`page-bridge/src/message.rs`): a fixed list of
   kinds, each with a direction and a largest length checked before anything is
   read, a process number, numbered in order, UTF-8 text checked. Nothing the page
@@ -217,13 +218,15 @@ makes the saved session invalid, and with the switch off they are dropped at sta
   fuzzed every night.
 - **Files a page asks for.** A request is a number, one of two purposes (style sheet or
   picture) and an address. A page process is ended when the number is not the next one,
-  when the page is not open or already complete, after 4,096 files, or when the address is
-  anything but a normal `https` one without a fragment; only the browser's own test pages may
+  before it was sent any page, when the page is already complete, after 4,096 files, or when
+  the address is anything but a normal `https` one without a fragment; only the browser's own test pages may
   also name files of the browser (`rust-browser:`). Whether an address may be contacted is
   decided by the rules above, once real sites open; until then only the files built into the
   browser are handed over, and everything else is missing. A page process is not told why a
   file is missing. It is also ended when it calls a page complete that is not, or sends a
-  picture of a page it has not called ready.
+  picture or a followed link of a page it has not called ready. Until it says that the
+  latest page is open, whatever it asks for belongs to the page before and is
+  ignored.
 - **Pictures.** Each size has a number; a picture for an earlier size is ignored.
   The browser copies each picture out of the shared memory and paints only its
   copy, so the page process cannot change pixels while they are shown. A page
