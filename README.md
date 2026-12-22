@@ -1252,10 +1252,10 @@ shared memory included, is ended.
 When its page process crashes, sends something a correct page process never sends,
 cannot be locked down, uses more than 1 GiB, is closed after it stopped responding, or
 the engine stops the page because its structure broke, the
-tab shows a stopped page drawn by the browser (in the theme's colours, nothing from the
-page) with one sentence for the cause, and writes only a code to the local diagnostics
+tab shows a stopped page in the browser's own toolbar page (nothing on it comes from the
+page) with one sentence for the cause and a **Try again** button, and writes only a code to the local diagnostics
 record (`page_process_crashed`, `page_process_bad_message`, `page_structure_broken`,
-`page_lockdown_failed`, `page_process_over_memory`, `page_process_hung`). Reload, and only Reload, starts the page again in a new,
+`page_lockdown_failed`, `page_process_over_memory`, `page_process_hung`). Try again does what Reload does: it starts the page again in a new,
 fully locked-down page process; nothing restarts by itself or falls back to the system
 engine. The page program and the Liberation fonts'
 licence (`LICENSE-LIBERATION-FONTS.txt`) ship in the ZIP and Setup; public releases

@@ -8619,8 +8619,8 @@ fn recorded(s: &Session, code: rust_browser::diagnostics::Code) -> bool {
         .any(|entry| entry.code == code)
 }
 
-/// The selected own-engine tab showing the stopped page for `cause`, with the
-/// cause's sentence on the page and in the tab's state.
+/// The selected own-engine tab showing the stopped page for `cause`: the
+/// toolbar page in place of the page area, which holds no picture.
 fn stopped_page_shown(
     s: &Session,
     cause: crate::own_tab::Cause,
@@ -8628,8 +8628,8 @@ fn stopped_page_shown(
     let tab = s.tabs.active()?;
     let own = tab.content.engine.own()?;
     (own.stopped() == Some(cause)
-        && own.area().is_visible()
-        && own.area().shown_stopped().as_deref() == Some(cause.sentence())
+        && s.effective_panel() == Some(Panel::Stopped)
+        && !own.area().is_visible()
         && own.area().shown_pixel(4, 4).is_none()
         && tab.content.state.failed
         && !tab.content.state.loading
@@ -8637,14 +8637,63 @@ fn stopped_page_shown(
     .then_some(tab)
 }
 
+/// What the toolbar page shows of a stopped page: its texts, every button a
+/// person can reach on it, what has the keyboard, and whether all of it is
+/// inside the window.
+const STOPPED_PAGE: &str = "(()=>{const text=id=>{const e=document.getElementById(id);return e&&e.offsetParent?e.textContent:null},m=document.getElementById('manager'),buttons=[...m.querySelectorAll('button,a,input,select')].filter(b=>b.offsetParent),inside=e=>{const r=e.getBoundingClientRect();return r.width>0&&r.left>=0&&r.top>=0&&r.right<=innerWidth&&r.bottom<=innerHeight};return JSON.stringify({title:text('stopped-title'),reason:text('stopped-reason'),address:text('stopped-address'),buttons:buttons.map(b=>b.textContent),focus:document.activeElement?.id,fits:m.scrollWidth<=m.clientWidth&&buttons.every(inside)})})()";
+
+/// Whether the toolbar page shows the stopped page for `cause` with the
+/// keyboard on `focus`; asks again until it does. Its only button is "Try
+/// again": no other engine can open a test page.
+fn stopped_page_reads(
+    p: &mut Probe,
+    cause: crate::own_tab::Cause,
+    focus: &str,
+) -> Result<bool, String> {
+    let expected = serde_json::json!({
+        "title": "This test page stopped",
+        "reason": cause.sentence(),
+        "address": test_pages::address(test_pages::START),
+        "buttons": ["Try again"],
+        "focus": focus,
+        "fits": true,
+    });
+    if let Some(answer) = toolbar_answer(p) {
+        if serde_json::from_str::<serde_json::Value>(&answer).ok() == Some(expected) {
+            return Ok(true);
+        }
+        if p.at.elapsed() > STALLED {
+            return Err(format!("The stopped page for {cause:?} reads {answer}"));
+        }
+        ask_toolbar(p, STOPPED_PAGE)?;
+    }
+    Ok(false)
+}
+
+/// Presses a key in the first window's toolbar page.
+fn press_in_toolbar(s: &Session, key: &str, code: u32, text: &str) -> Result<(), String> {
+    for kind in ["keyDown", "keyUp"] {
+        toolbar_cdp(
+            s,
+            "Input.dispatchKeyEvent",
+            serde_json::json!({ "type": kind, "key": key, "code": key,
+                "text": if kind == "keyDown" { text } else { "" },
+                "windowsVirtualKeyCode": code }),
+        )?;
+    }
+    Ok(())
+}
+
 /// Seam 3: a page process that crashes leaves the stopped page and its code
-/// in the diagnostics record; Reload brings the page back in a new page
-/// process. Then a page process that cannot be started (its program moved away)
-/// shows the stopped page for a lockdown that could not be set up, and so does
-/// each hole in making, confirming and deleting its container.
+/// in the diagnostics record; "Try again", pressed with the keyboard, brings the
+/// page back in a new page process. Every other cause shows its own sentence,
+/// also in a narrow window with vertical tabs. Then a page process that cannot
+/// be started (its program moved away) shows the stopped page for a lockdown
+/// that could not be set up, and so does each hole in making, confirming and
+/// deleting its container.
 fn own_engine_stopped_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
     use crate::own_tab::Cause;
-    use page_bridge::windows::Hole;
+    use page_bridge::{host::Stop, windows::Hole};
     use rust_browser::diagnostics::Code;
     const HOLES: [Hole; 5] = [
         Hole::NameUsed,
@@ -8652,6 +8701,12 @@ fn own_engine_stopped_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), S
         Hole::FolderHeld(Duration::from_secs(1)),
         Hole::NotDeleted,
         Hole::RegistryLeft,
+    ];
+    let others = [
+        (Cause::BadMessage, Stop::BadMessage("from the page".into())),
+        (Cause::BrokenStructure, Stop::BrokenStructure),
+        (Cause::OverMemory, Stop::OverMemory),
+        (Cause::Hung, Stop::Hung),
     ];
     match p.phase {
         0 => {
@@ -8674,11 +8729,33 @@ fn own_engine_stopped_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), S
             if stopped_page_shown(s, Cause::Crashed).is_some()
                 && recorded(s, Code::PageProcessCrashed)
             {
-                p.command(el, 0, Command::Reload)?;
+                ask_toolbar(p, STOPPED_PAGE)?;
                 p.next();
             }
         }
+        // The keyboard is on the heading; Tab goes to the button and Enter
+        // presses it. Find and zoom have nothing to act on.
         3 => {
+            if stopped_page_reads(p, Cause::Crashed, "stopped-title")? {
+                for command in [Command::FindInPage, Command::ZoomIn, Command::ResetZoom] {
+                    p.command(el, 0, command)?;
+                    let notice = &p.s()?.notice;
+                    if notice != "Error: Find, zoom and print require a website page." {
+                        return Err(format!("Find or zoom on a stopped page said {notice:?}"));
+                    }
+                }
+                press_in_toolbar(p.s()?, "Tab", 9, "")?;
+                ask_toolbar(p, STOPPED_PAGE)?;
+                p.next();
+            }
+        }
+        4 => {
+            if stopped_page_reads(p, Cause::Crashed, "try-again")? {
+                press_in_toolbar(p.s()?, "Enter", 13, "\r")?;
+                p.next();
+            }
+        }
+        5 => {
             let crashed = p.marks[0] as u32;
             let s = p.s()?;
             if let Some(tab) = start_page_shown(s) {
@@ -8687,8 +8764,62 @@ fn own_engine_stopped_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), S
                     return Err("The page came back still marked stopped".into());
                 }
                 if own.process_number() == Some(crashed) {
-                    return Err("Reload kept the crashed page process".into());
+                    return Err("Try again kept the crashed page process".into());
                 }
+                own.stop_for_tests(others[0].1.clone());
+                p.marks = vec![0];
+                p.next();
+            }
+        }
+        // Each other cause in turn, the last two in a narrow window with
+        // vertical tabs.
+        6 => {
+            let (cause, _) = others[p.marks[0]];
+            if stopped_page_shown(p.s()?, cause).is_some() {
+                ask_toolbar(p, STOPPED_PAGE)?;
+                p.next();
+            }
+        }
+        7 => {
+            let (cause, _) = others[p.marks[0]];
+            if stopped_page_reads(p, cause, "stopped-title")? {
+                p.marks[0] += 1;
+                if p.marks[0] == 2 {
+                    p.command(el, 0, Command::SetVerticalTabs(true))?;
+                    let _ = p.s()?.windows[0]
+                        .window
+                        .request_inner_size(winit::dpi::LogicalSize::new(560.0, 420.0));
+                }
+                if let Some((_, stop)) = others.get(p.marks[0]) {
+                    p.s()?
+                        .tabs
+                        .active()
+                        .and_then(|tab| tab.content.engine.own())
+                        .ok_or("No own engine")?
+                        .stop_for_tests(stop.clone());
+                    p.next();
+                    p.phase = 6;
+                } else {
+                    let s = p.s()?;
+                    if s.current_layout().tabs.is_none() {
+                        return Err("The narrow window has no tab column".into());
+                    }
+                    // F7 goes to the page: here, to its button.
+                    p.command(el, 0, Command::FocusPage)?;
+                    ask_toolbar(p, STOPPED_PAGE)?;
+                    p.next();
+                }
+            }
+        }
+        8 => {
+            if stopped_page_reads(p, Cause::Hung, "try-again")? {
+                ask_toolbar(p, "document.getElementById('try-again').click()")?;
+                p.next();
+            }
+        }
+        9 => {
+            let s = p.s()?;
+            if start_page_shown(s).is_some() {
                 let program = s
                     .own_engine
                     .as_ref()
@@ -8702,7 +8833,7 @@ fn own_engine_stopped_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), S
                 p.next();
             }
         }
-        4 => {
+        10 => {
             let s = p.s()?;
             if let Some(tab) = stopped_page_shown(s, Cause::Lockdown)
                 && recorded(s, Code::PageLockdownFailed)
@@ -8719,6 +8850,13 @@ fn own_engine_stopped_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), S
                 if tab.content.engine.system().is_some() {
                     return Err("The tab fell back to the system engine".into());
                 }
+                ask_toolbar(p, STOPPED_PAGE)?;
+                p.next();
+            }
+        }
+        11 => {
+            if stopped_page_reads(p, Cause::Lockdown, "stopped-title")? {
+                let s = p.s()?;
                 let own_engine = s.own_engine.as_ref().ok_or("No own engine started")?;
                 own_engine.make_hole(None);
                 // The first time round the program is still moved away.
@@ -8728,18 +8866,18 @@ fn own_engine_stopped_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), S
                         .map_err(|e| format!("Could not move the page program back: {e}"))?;
                     p.marks = vec![0];
                 }
-                p.command(el, 0, Command::Reload)?;
+                ask_toolbar(p, "document.getElementById('try-again').click()")?;
                 p.next();
             }
         }
         // The page is back: once for each hole, make it and reload.
-        5 => {
+        12 => {
             let next = p.marks[0];
             let s = p.s()?;
             if start_page_shown(s).is_some() {
                 let Some(hole) = HOLES.get(next) else {
                     p.log.push(
-                        "own engine: crash, stopped page, Reload, lockdown not set up, container holes"
+                        "own engine: every cause's stopped page, Try again, lockdown not set up, container holes"
                             .into(),
                     );
                     p.done = true;
@@ -8753,7 +8891,7 @@ fn own_engine_stopped_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), S
                 p.marks[0] += 1;
                 p.command(el, 0, Command::Reload)?;
                 p.next();
-                p.phase = 4;
+                p.phase = 10;
             }
         }
         _ => {}

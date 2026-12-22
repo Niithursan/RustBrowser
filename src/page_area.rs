@@ -5,8 +5,8 @@
 //!
 //! It shows only the browser's own copy of a picture (converted once more into
 //! its own buffer here); nothing the page process can reach is ever painted.
-//! When a page stops, it shows the browser's own stopped page instead: text
-//! the browser chose, in the theme's colours, with nothing from the page.
+//! It is hidden while its tab shows the stopped page, which is in the
+//! toolbar page.
 //!
 //! It takes the keyboard when it is clicked or its tab is selected. Every key
 //! is offered to the browser's shortcuts first ([`Listener::shortcut`]); the
@@ -26,11 +26,8 @@ use windows::{
     Win32::{
         Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM},
         Graphics::Gdi::{
-            BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BeginPaint, CLEARTYPE_QUALITY,
-            CLIP_DEFAULT_PRECIS, CreateFontW, CreateSolidBrush, DEFAULT_CHARSET, DIB_RGB_COLORS,
-            DT_CALCRECT, DT_NOPREFIX, DT_WORDBREAK, DeleteObject, DrawTextW, EndPaint, FF_SWISS,
-            FillRect, HDC, InvalidateRect, OUT_DEFAULT_PRECIS, PAINTSTRUCT, SelectObject,
-            SetBkMode, SetDIBitsToDevice, SetTextColor, TRANSPARENT,
+            BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BeginPaint, CreateSolidBrush, DIB_RGB_COLORS,
+            DeleteObject, EndPaint, FillRect, InvalidateRect, PAINTSTRUCT, SetDIBitsToDevice,
         },
         System::LibraryLoader::GetModuleHandleW,
         UI::{
@@ -192,30 +189,20 @@ fn halves(value: isize) -> (i16, i16) {
     (value as i16, (value >> 16) as i16)
 }
 
-/// What the window shows: the latest picture in Windows' pixel order, or the
-/// stopped page.
+/// What the window shows: the latest picture in Windows' pixel order.
 struct Frame {
     width: u32,
     height: u32,
     /// BGRX, four bytes a pixel, row by row from the top-left corner.
     pixels: Vec<u8>,
-    stopped: Option<Stopped>,
     /// The picture is shown dimmed: its page is not answering.
     dimmed: bool,
     /// The page's background, around a picture smaller than the area.
     background: COLORREF,
-    /// The theme's surface and text colours, for the stopped page.
+    /// The theme's surface colour, which a picture is dimmed towards.
     surface: COLORREF,
-    text: COLORREF,
     /// Screen pixels per logical pixel.
     scale: f64,
-}
-
-/// The browser's stopped page, as UTF-16 for drawing.
-struct Stopped {
-    heading: Vec<u16>,
-    sentence: Vec<u16>,
-    hint: Vec<u16>,
 }
 
 fn colour([red, green, blue]: [u8; 3]) -> COLORREF {
@@ -274,11 +261,9 @@ impl PageAreaWindow {
             width: 0,
             height: 0,
             pixels: Vec::new(),
-            stopped: None,
             dimmed: false,
             background: BACKGROUND,
             surface: BACKGROUND,
-            text: COLORREF(0),
             scale: 1.0,
         });
         let shared = Box::new(Shared {
@@ -379,7 +364,6 @@ impl PageAreaWindow {
     pub fn show(&self, picture: &Picture) {
         {
             let mut frame = self.shared.frame.borrow_mut();
-            frame.stopped = None;
             frame.width = picture.width;
             frame.height = picture.height;
             frame.background = colour(picture.background);
@@ -392,33 +376,13 @@ impl PageAreaWindow {
         self.repaint();
     }
 
-    /// Shows the browser's stopped page: `heading`, the `sentence` for the
-    /// cause and a `hint` on what to do, in place of any picture.
-    pub fn show_stopped(&self, heading: &str, sentence: &str, hint: &str) {
-        {
-            let mut frame = self.shared.frame.borrow_mut();
-            frame.pixels = Vec::new();
-            frame.width = 0;
-            frame.height = 0;
-            let wide = |text: &str| text.encode_utf16().collect();
-            frame.dimmed = false;
-            frame.stopped = Some(Stopped {
-                heading: wide(heading),
-                sentence: wide(sentence),
-                hint: wide(hint),
-            });
-        }
-        self.repaint();
-    }
-
-    /// Shows nothing until the next picture: a page starting again.
+    /// Shows nothing until the next picture: a page starting again or stopped.
     pub fn clear(&self) {
         {
             let mut frame = self.shared.frame.borrow_mut();
             frame.pixels = Vec::new();
             frame.width = 0;
             frame.height = 0;
-            frame.stopped = None;
             frame.dimmed = false;
             frame.background = BACKGROUND;
         }
@@ -453,17 +417,13 @@ impl PageAreaWindow {
         self.shared.frame.borrow().dimmed
     }
 
-    /// The theme's surface and text colours, which the stopped page is drawn in.
-    pub fn set_colours(&self, surface: [u8; 3], text: [u8; 3]) {
-        {
-            let mut frame = self.shared.frame.borrow_mut();
-            frame.surface = colour(surface);
-            frame.text = colour(text);
-        }
+    /// The theme's surface colour, which a picture is dimmed towards.
+    pub fn set_surface(&self, surface: [u8; 3]) {
+        self.shared.frame.borrow_mut().surface = colour(surface);
         self.repaint();
     }
 
-    /// Screen pixels per logical pixel, for input and the stopped page's text.
+    /// Screen pixels per logical pixel, for input.
     pub fn set_scale(&self, scale: f64) {
         self.shared.frame.borrow_mut().scale = scale;
     }
@@ -473,14 +433,6 @@ impl PageAreaWindow {
         unsafe {
             let _ = InvalidateRect(Some(self.hwnd), None, false);
         }
-    }
-
-    /// The cause sentence of the stopped page shown, for tests.
-    #[cfg(test)]
-    pub fn shown_stopped(&self) -> Option<String> {
-        let frame = self.shared.frame.borrow();
-        let stopped = frame.stopped.as_ref()?;
-        Some(String::from_utf16_lossy(&stopped.sentence))
     }
 
     #[cfg(test)]
@@ -562,13 +514,6 @@ unsafe extern "system" fn procedure(
                 let mut client = RECT::default();
                 let _ = GetClientRect(hwnd, &mut client);
                 let frame = shared.and_then(|shared| shared.frame.try_borrow().ok());
-                if let Some(frame) = &frame
-                    && let Some(stopped) = &frame.stopped
-                {
-                    paint_stopped(dc, client, frame, stopped);
-                    let _ = EndPaint(hwnd, &paint);
-                    return LRESULT(0);
-                }
                 let background = frame.as_ref().map_or(BACKGROUND, |frame| {
                     if frame.dimmed {
                         mix(frame.background, frame.surface, 0.5)
@@ -773,70 +718,6 @@ unsafe extern "system" fn procedure(
                 DefWindowProcW(hwnd, message, wparam, lparam)
             }
             _ => DefWindowProcW(hwnd, message, wparam, lparam),
-        }
-    }
-}
-
-/// Paints the stopped page: the theme's surface, then the heading, the cause
-/// and the hint, left-aligned in one column from about a fifth of the way down.
-///
-/// # Safety
-/// `dc` is the device context `BeginPaint` returned for the window painted.
-unsafe fn paint_stopped(dc: HDC, client: RECT, frame: &Frame, stopped: &Stopped) {
-    let pixels = |logical: f64| (logical * frame.scale).round() as i32;
-    // SAFETY: draws into `dc` with GDI objects made here and freed before
-    // returning; the font selected in is put back first.
-    unsafe {
-        let brush = CreateSolidBrush(frame.surface);
-        FillRect(dc, &client, brush);
-        let _ = DeleteObject(brush.into());
-        SetBkMode(dc, TRANSPARENT);
-
-        let margin = pixels(48.0);
-        let left = client.left + margin;
-        let right = (left + pixels(560.0))
-            .min(client.right - margin)
-            .max(left + 1);
-        let mut top = (client.bottom / 5).max(margin);
-        let muted = mix(frame.text, frame.surface, 0.35);
-        for (text, size, weight, colour, gap) in [
-            (&stopped.heading, 22.0, 600, frame.text, 12.0),
-            (&stopped.sentence, 15.0, 400, frame.text, 8.0),
-            (&stopped.hint, 13.0, 400, muted, 0.0),
-        ] {
-            let font = CreateFontW(
-                -pixels(size),
-                0,
-                0,
-                0,
-                weight,
-                0,
-                0,
-                0,
-                DEFAULT_CHARSET,
-                OUT_DEFAULT_PRECIS,
-                CLIP_DEFAULT_PRECIS,
-                CLEARTYPE_QUALITY,
-                FF_SWISS.0 as u32,
-                w!("Segoe UI"),
-            );
-            let previous = SelectObject(dc, font.into());
-            SetTextColor(dc, colour);
-            let mut text = text.clone();
-            let mut area = RECT {
-                left,
-                top,
-                right,
-                bottom: client.bottom,
-            };
-            let format = DT_WORDBREAK | DT_NOPREFIX;
-            DrawTextW(dc, &mut text, &mut area, format | DT_CALCRECT);
-            let height = area.bottom - area.top;
-            area.right = right;
-            DrawTextW(dc, &mut text, &mut area, format);
-            SelectObject(dc, previous);
-            let _ = DeleteObject(font.into());
-            top += height + pixels(gap);
         }
     }
 }

@@ -3380,6 +3380,7 @@ impl Browser {
             own_engine_available: false,
             own_page: false,
             own_page_hung: false,
+            stopped_reason: None,
         };
         if let Ok(json) = serde_json::to_string(&state) {
             let sides = [&self.tabs_view, &self.library_view]

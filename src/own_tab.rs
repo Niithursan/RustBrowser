@@ -7,7 +7,8 @@
 //!
 //! When the page process crashes, sends something no correct page process
 //! could send, cannot be locked down, uses more than 1 GiB, or its engine stops
-//! the page, the tab shows the browser's own stopped page for that [`Cause`].
+//! the page, the browser shows its own stopped page for that [`Cause`] in the
+//! toolbar page, in place of the page area.
 //! While it does not answer, its last picture is dimmed and the browser asks
 //! whether to wait for it or close it ([`OwnTab::hung`]). Only Reload, or going
 //! to another page of the tab's list, starts a page again, always in a fresh
@@ -95,10 +96,6 @@ impl Partial {
         }
     }
 }
-
-/// The stopped page's heading and its hint, the same for every cause.
-const STOPPED_HEADING: &str = "This test page stopped";
-const STOPPED_HINT: &str = "Reload starts it again in a new page process.";
 
 #[cfg(test)]
 use page_bridge::host::{Picture, Status};
@@ -349,7 +346,7 @@ impl OwnTab {
 
     /// Sends the page the input waiting in the page area and handles what the
     /// page process sent since the last call: a new picture is painted into the
-    /// page area, and a stop shows the stopped page.
+    /// page area, and a stop empties it for the stopped page.
     pub fn pump(&self) -> Vec<Change> {
         let was_loading = self.loading.get();
         let mut changes = std::mem::take(&mut *self.pending.borrow_mut());
@@ -379,8 +376,7 @@ impl OwnTab {
                     self.loading.set(false);
                     if let Some(cause) = Cause::of(stop) {
                         self.stopped.set(Some(cause));
-                        self.area
-                            .show_stopped(STOPPED_HEADING, cause.sentence(), STOPPED_HINT);
+                        self.area.clear();
                     }
                 }
                 Change::Hung => self.area.set_dimmed(true),
@@ -508,6 +504,13 @@ impl OwnTab {
         if let Some(process) = self.process.borrow().as_ref() {
             process.kill_for_tests();
         }
+    }
+
+    /// Stops the page for a reason no page process gave, for tests.
+    #[cfg(test)]
+    pub fn stop_for_tests(&self, stop: Stop) {
+        self.pending.borrow_mut().push(Change::Stopped(stop));
+        (self.wake)();
     }
 
     /// Calls `paint` with the browser's own copy of the latest picture: the only
