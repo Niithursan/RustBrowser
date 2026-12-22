@@ -3,7 +3,8 @@
 [cargo-fuzz](https://github.com/rust-fuzz/cargo-fuzz) feeds the own engine's HTML, CSS
 and PNG readers, the reader of web addresses (`web-address/`), the reader of servers'
 answers (`fetching/`), the check that knows a picture by its first bytes
-(`request-rules/`) and what the browser hears from its network process (`page-bridge/`)
+(`request-rules/`) and what the browser hears from its network process and its page
+processes (`page-bridge/`)
 millions of made-up inputs, looking for one that crashes it or takes longer than 10
 seconds. The nightly workflow
 (`.github/workflows/engine-nightly.yml`) does this for 5 minutes for each reader.
@@ -15,7 +16,9 @@ sends: it is read at once and byte by byte, which must say the same
 sends for a picture: all of it is passed on or none of it, however it arrives
 (`request-rules/tests/crashes/reader.rs`). One for the network process is what it says
 while a page and its files are fetched: whatever that is, every request ends once
-(`page-bridge/tests/crashes/reader.rs`). Every other input becomes a small page
+(`page-bridge/tests/crashes/network_reader.rs`). One for a page process is what it says
+while two pages load: a page is ready and complete once and in that order, and asks only
+for files it may have (`page-bridge/tests/crashes/page_reader.rs`). Every other input becomes a small page
 that is loaded, laid out, drawn and scrolled
 (`engine/tests/crashes/readers.rs`), so fuzzing also reaches what comes after the
 readers. The crash tests use the same code.
@@ -41,7 +44,7 @@ On Linux (a container will do, best with the repository on its own disk):
 cd engine/fuzz
 rustup toolchain install          # the pinned nightly Rust
 cargo install cargo-fuzz --locked --version 0.13.2
-sh run.sh html                    # or css, png, address, answer, picture or network; a number of seconds may follow
+sh run.sh html                    # or css, png, address, answer, picture, network or page; a number of seconds may follow
 ```
 
 `JOBS=4` before the command limits it to 4 processors.
@@ -60,7 +63,8 @@ sh run.sh html                    # or css, png, address, answer, picture or net
    `request-rules/tests/crashes/picture/`, and its test is
    `cargo test -p request-rules --test crashes`. What a network process said goes into
    `page-bridge/tests/crashes/network/`, and its test is
-   `cargo test -p page-bridge --test crashes`. All run for every pull request that changes
+   `cargo test -p page-bridge --test crashes`; for a page process it is the same with
+   `page/` in place of `network/`. All run for every pull request that changes
    the engine, on Windows and Linux.
 4. Fix the engine. The test passes, and fuzzing starts from that file from now on.
 
