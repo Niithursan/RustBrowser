@@ -84,6 +84,14 @@ _Avoid_: Memory limit, hard limit (the point where the browser ends the page)
 The memory at which the browser ends a **page process** or the **network process**, whatever it shows. It is far above any **memory budget** and is reached only by a broken or hostile page.
 _Avoid_: Memory budget, memory cap, ceiling
 
+**Opening gate**:
+What must be proven before any build, the owner's included, may open a real site in the **own engine**. It asks for safety only, and a flaw that breaks one of its promises shuts it again.
+_Avoid_: First gate, launch gate, the gate (alone: elsewhere in these documents a gate is any required check)
+
+**Release gate**:
+What must be proven before a public release may contain the switch that turns on the **own engine**. Each later milestone adds its own conditions to it.
+_Avoid_: Second gate, release checklist (that covers the whole browser), release candidate
+
 **On par**:
 The state in which the own engine may become the default, with the system engine still available for sites people choose. The sites on the owner's list work, speed and memory match the system engine on them, it runs in a sandbox, the browser's own features work with it, and the owner approves after a trial.
 _Avoid_: Parity, finished, compatible

@@ -18,5 +18,5 @@ The network process (decision record 0008) needs HTTP and TLS. We decided to use
 - `rustls` parses what a server sends in safe Rust. The C code mostly does arithmetic on keys and data, inside the locked-down process.
 - On Windows, `aws-lc-rs` ships ready-made machine code for builds without the NASM assembler. Builds given to people install NASM and set `AWS_LC_SYS_PREBUILT_NASM=0`, so that everything is built from source. Everyday and pull request builds may use the ready-made files.
 - We supply `ureq`'s name lookup, so that it connects only to addresses we have checked, and turn its redirects, proxy detection and unpacking off. The lookup interface may change in any minor release, so its version is pinned.
-- A security fix in these libraries reaches people only through a release of ours.
+- A security fix in these libraries reaches people only through a release of ours. Decision record 0014 says how soon that release follows, and what protects people who do not update.
 - System proxies are not supported yet. If Windows has a proxy or a proxy script set, no real site opens in the own engine, because connecting directly could bypass a proxy the person relies on.

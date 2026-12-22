@@ -1,0 +1,25 @@
+---
+status: accepted
+---
+
+# Real sites open behind two gates, and public builds stop opening them after 60 days
+
+Opening real websites means reading bytes from anyone. We decided on two gates (see `GLOSSARY.md`). The opening gate must be passed before any build opens a real site, the owner's included, and it asks for safety only. The release gate must be passed before a public release may contain the own engine's switch. Rust Browser has no updater and its builds are not signed, so a security fix never reaches someone who does not update. A public build therefore stops opening real sites in the own engine 60 days after it was built. The conditions of both gates are listed in issue #191.
+
+## Considered Options
+
+- **Ask for correct layout, speed and memory budgets at the opening gate too**: rejected. They protect nobody, and real pages would first be seen at the very end.
+- **Let the owner look at real sites before the gate**: rejected. A hostile page is as dangerous on the owner's PC as on any other.
+- **Rely on people to update by hand**: rejected. Someone could read hostile pages with a vulnerable version for years.
+- **Build a signed updater first**: put off. It is a project of its own (`packaging/windows/UPDATE_SECURITY.md`), required before the own engine becomes the default. The expiry needs no server, no signing and no contact with us.
+- **Require a review by an outside person**: rejected for script-free view that is off by default. A fresh agent attacks the code before the opening gate instead. That is not an independent review, and we say so. The milestone that adds scripts must answer this again.
+- **Read every line of the libraries ourselves**: rejected. We use reviews that others publish, through `cargo vet`, and write a short record for each library or version they do not cover.
+
+## Consequences
+
+- One constant in the code holds the opening gate shut. A single pull request turns it on, with the evidence for each condition on its exact commit, and the owner approves it. A flaw that breaks one of the gate's promises turns it off on `main` first; the fix and its test come after that.
+- Once a public release contains the switch, the next release has to follow within 60 days, or real sites stop opening in the own engine for everyone. A notice says so during the last 14 days. The rest of the browser is not affected, and test pages still open. The expiry goes by the PC's own clock.
+- In a public release, real sites open only on Windows versions on which the attack tests passed under the full lockdown. Today that is Windows 11. This narrows decision record 0011.
+- Saved pages, memory budgets and speed goals hold back only releases that contain the switch. This narrows decision record 0007.
+- A serious flaw is fixed in a release within 7 days of a fix existing. If there is no fix after 30 days, a version without the switch is released. An urgent release that contains nothing but the fix may skip the owner's trial, the speed goals and the memory budgets. It never skips the safety tests.
+- Passing the release gate does not end the hold on releases that the owner set on 2026-12-21 (`AGENTS.md`). Ending that needs scripts, whose milestone adds conditions of its own to this gate.

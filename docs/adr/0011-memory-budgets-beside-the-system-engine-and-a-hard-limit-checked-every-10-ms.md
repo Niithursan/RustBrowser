@@ -27,5 +27,5 @@ The own engine has two memory numbers. A memory budget for each reading-task pag
 - A page that a broken engine runs its own machine code in can still take the computer's free memory for about 10 to 20 ms (estimated) before it is ended. This is accepted.
 - When Windows reports that memory is running low, the browser ends the biggest own-engine page process, a hidden one before the shown one.
 - At the hard limit, or when ended for low memory, the tab shows its stopped page with Reload and "Open in system engine", with a sentence for each cause. Nothing restarts by itself.
-- Real sites open only on Windows that has `SharedCommitUsage` (from the September 2023 updates of Windows 10 22H2 and Windows 11 22H2). Elsewhere the own engine refuses them and says why; test pages still open.
+- Real sites open only on Windows that has `SharedCommitUsage` (from the September 2023 updates of Windows 10 22H2 and Windows 11 22H2). Elsewhere the own engine refuses them and says why; test pages still open. In a public release, real sites open only on Windows versions that passed the attack tests, today Windows 11 (decision record 0014).
 - The network process ending makes every page still loading fail; pages already loaded stay.
