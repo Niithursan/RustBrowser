@@ -271,7 +271,7 @@ names are read by the `ui::tests` contrast checks, so they must stay stable.
 ### Neutral (Dark)
 - **Graphite Strip**: the tab strip and the vertical tab column; the darkest layer.
 - **Graphite Surface**: the toolbar row and the selected tab (which joins it).
-- **Graphite Panel**: dropdowns, the library column, Privacy & security, the new-tab page and its recent-page cards.
+- **Graphite Panel**: dropdowns, the library column, Privacy & security, the new-tab page and its recent-page cards, an own-engine tab's stopped page.
 - **Graphite Card**: default button fill, the new-tab site tiles, the search pill's submit button and the recent card's site chip.
 - **Graphite Field**: the address line and text inputs; slightly darker than the surface so the field reads as a recess.
 - **Instrument White**: primary text.
@@ -314,7 +314,7 @@ no web font is ever loaded (the toolbar's security policy forbids it).
 - **Clock** (600, `clamp(64px, 9vw, 104px)`, 1, −0.04em, tabular figures, Display cut): the new-tab desk clock only, in the text colour. The day period (AM/PM, when the locale has one) follows at 0.24em in Dial Grey after a 0.2em gap, so the time stays the one focal reading.
 - **Greeting** (600, 19px, 1.3, Display cut; the Title values): the line under the clock ("Good morning" and so on), in the text colour.
 - **Date** (400, 13px; the Body values): the weekday and date under the greeting, in Dial Grey.
-- **Headline** (600, 28px, 1.15, −0.01em): full-panel titles. **Headline column** (22px) replaces it in the library column.
+- **Headline** (600, 28px, 1.15, −0.01em): full-panel titles. **Headline column** (22px) replaces it in the library column and on a stopped page, whose cause sentence is 15px regular.
 - **Title** (600, 19px, 1.3): section headings on full panels (Background tabs, Appearance, Extensions).
 - **Subtitle** (600, 15px, 1.3): sub-sections (Recent pages, centred over its cards on the new-tab page).
 - **Dropdown heading** (600, 14px, 1.3): the heading of a dropdown (site information, star, shield).
@@ -394,6 +394,7 @@ except the menu dots, the pin and a saved bookmark's star.
 Calm and exact; they confirm a press with a 1px dip, nothing more.
 - **Shape:** gently rounded (6px), 32px tall, 12px horizontal padding.
 - **Default:** Graphite Card fill, Hairline border, Instrument White text.
+- **Main:** Instrument White fill (the text colour) with a label in the surface colour; only for the first action of a page the browser shows in place of a tab's page, such as Try again on a stopped page. Hover and press fill it with Dial Grey instead of the wash.
 - **Quiet:** transparent with no border; used for toolbar, tab-strip, menu and list-row actions. Hover adds the text-colour wash.
 - **Destructive:** the default button with Warning Coral (Warning Crimson on Light) text, and its border turns that colour on hover. Used for actions that delete or clear (Clear selected data…, Clear all history…, the confirmation's action). The label names the action.
 - **Hover / Active / Focus:** hover brightens the border to Dial Grey; active applies the pressed wash and moves 1px down; focus shows the 2px signal ring. Transitions are 120ms ease and switch off under reduced motion.
@@ -478,7 +479,7 @@ When an own-engine tab's page process has not answered for 5 seconds, the page a
 The page's picture is drawn at its own size from the top-left corner, never stretched. While the area is larger than the picture (a resize whose new picture has not arrived), the page's own background colour fills the rest, white before the first picture. A tab shown again has to be drawn again: after a tab switch the page before stays in front until the picture is there, at most 500 ms; with no page before it (a panel, the new-tab page or the tab before it closing), the background colour shows until then. It shows no focus ring when it takes the keyboard, as a website's view does not.
 
 ### Own-engine stopped page
-Drawn by the browser itself (GDI, not a web view) in the page area of an own-engine tab whose page stopped (development builds, Windows). The whole area takes the theme's `--surface` colour; one left-aligned column 48px from the left edge, at most 560px wide, starting a fifth of the way down: "This test page stopped" in 22px Segoe UI semibold in the text colour, the cause sentence in 15px regular 12px below it, and "Reload starts it again in a new page process." in 13px regular 8px below that, in the text colour moved 35% towards the surface. No button: Reload in the toolbar is the action. Nothing on it comes from the page.
+What an own-engine tab shows when its page stopped (development builds, Windows): a page of the browser's own in the toolbar page, where the new-tab page is, on the panel colour with the tab strip and address line as they were and the library beside it if open. One left-aligned column 48px from the left edge (32px under 700px), at most 568px wide, starting `clamp(24px, 12vh, 120px)` down: "This test page stopped" in 22px semibold, the cause sentence in 15px 12px below it, then the address and "Try again starts it in a new page process." in 12px Dial Grey, 8px apart, and 20px below them the Try again button. Try again is the page's main button: filled with the text colour, its label in the surface colour, Dial Grey fill on hover. The keyboard goes to the heading when the page appears, so Narrator starts there, unless it is in the library, the tab column, a dropdown or an address being typed; Tab reaches the button; F7 goes to the button. It offers no "Open in system engine", because no other engine can open a test page. Nothing on it comes from the page.
 
 ### Windows high contrast
 Under `forced-colors`, every colour yields to system colours: icons stroke in ButtonText, focus becomes a 3px Highlight outline, and the active tab gains a Highlight outline and an underlined title so selection never depends on colour.

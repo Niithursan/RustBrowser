@@ -153,6 +153,9 @@ fn adopted_address(view_url: Option<&str>, leaving_for_home: &mut bool) -> Optio
 /// drawn by it.
 const NO_SYSTEM_TAB: &str = "This needs a tab showing a website.";
 
+/// What find, zoom and print say where there is no website page to act on.
+const NEEDS_WEBSITE_PAGE: &str = "Find, zoom and print require a website page.";
+
 /// The address the page's engine reports for it.
 fn page_url(engine: &TabEngine) -> Option<String> {
     engine.system().and_then(|engine| engine.view.url().ok())
@@ -2733,8 +2736,8 @@ impl Session {
         let window = &self.windows[self.current].window;
         let tab = own_engine.open(name, window, listener)?;
         tab.set_scale(window.scale_factor());
-        let (surface, text) = native_window::page_colours(self.settings.theme);
-        tab.area().set_colours(surface, text);
+        tab.area()
+            .set_surface(native_window::surface(self.settings.theme));
         let url = test_pages::address(name);
         let page = Page {
             engine: TabEngine::Own(tab),
@@ -2759,6 +2762,7 @@ impl Session {
     fn own_page(&mut self, id: TabId) {
         use crate::own_tab::Cause;
         use page_bridge::host::Change;
+        let panel = self.effective_panel();
         let current = self.current;
         let window = &mut self.windows[current];
         let Some(tab) = window.tabs.get_mut(id) else {
@@ -2767,6 +2771,7 @@ impl Session {
         let Some(own) = tab.content.engine.own() else {
             return;
         };
+        let had_keyboard = own.area().is_focused();
         let mut links = Vec::new();
         let mut causes = Vec::new();
         let warning = own.warning();
@@ -2840,6 +2845,18 @@ impl Session {
                 Cause::OverMemory => DiagnosticCode::PageProcessOverMemory,
                 Cause::Hung => DiagnosticCode::PageProcessHung,
             });
+        }
+        // The stopped page takes the page area's place, and its keyboard, but
+        // never the keyboard of the library or tab column in use.
+        if self.effective_panel() != panel {
+            let shown = if had_keyboard {
+                self.activate()
+            } else {
+                self.show_selected()
+            };
+            if shown.is_err() {
+                self.diagnostics.record(DiagnosticCode::CommandFailed);
+            }
         }
         // The title is saved with the session.
         self.persist();
@@ -3426,12 +3443,17 @@ impl Session {
         failed | self.activate().is_err()
     }
 
+    /// The browser page the toolbar shows in place of the selected tab's page:
+    /// the one opened over it, else the tab's own new-tab or stopped page.
     fn effective_panel(&self) -> Option<Panel> {
         self.panel.or_else(|| {
-            self.tabs
-                .active()
-                .filter(|tab| tab.url == navigation::HOME)
-                .map(|_| Panel::NewTab)
+            let tab = self.tabs.active()?;
+            if tab.url == navigation::HOME {
+                Some(Panel::NewTab)
+            } else {
+                tab.content.engine.own()?.stopped()?;
+                Some(Panel::Stopped)
+            }
         })
     }
 
@@ -3477,7 +3499,7 @@ impl Session {
             Full::Cover
         } else if self.menu_open {
             Full::Dropdown
-        } else if panel == Some(Panel::NewTab) {
+        } else if matches!(panel, Some(Panel::NewTab | Panel::Stopped)) {
             Full::NewTab
         } else if fullscreen {
             Full::Bare
@@ -3680,7 +3702,16 @@ impl Session {
         permissions.active = next;
     }
 
+    /// Shows the selected tab, or the browser page in its place, and gives it
+    /// the keyboard.
     fn activate(&mut self) -> Result<(), Box<dyn std::error::Error>> {
+        self.show_selected()?;
+        self.focus_active()
+    }
+
+    /// Shows the selected tab, or the browser page in its place, and leaves the
+    /// keyboard where it is.
+    fn show_selected(&mut self) -> Result<(), Box<dyn std::error::Error>> {
         // A popup acts on the tab it opened over; another tab closes it.
         let active = self.tabs.active().map(|t| t.id);
         if self
@@ -3766,8 +3797,7 @@ impl Session {
                     .set_visible(index == active && panel.is_none())?;
             }
         }
-        self.resize()?;
-        self.focus_active()
+        self.resize()
     }
 
     fn focus_active(&mut self) -> Result<(), Box<dyn std::error::Error>> {
@@ -3892,10 +3922,9 @@ impl Session {
         for window in &self.windows {
             if window.native_theme.replace(Some(theme)) != Some(theme) {
                 native_window::apply_theme(&window.window, theme);
-                let (surface, text) = native_window::page_colours(theme);
                 for tab in &window.tabs.items {
                     if let Some(own) = tab.content.engine.own() {
-                        own.area().set_colours(surface, text);
+                        own.area().set_surface(native_window::surface(theme));
                     }
                 }
             }
@@ -3966,6 +3995,12 @@ impl Session {
                 .engine
                 .own()
                 .is_some_and(crate::own_tab::OwnTab::hung),
+            stopped_reason: active
+                .content
+                .engine
+                .own()
+                .and_then(crate::own_tab::OwnTab::stopped)
+                .map(crate::own_tab::Cause::sentence),
             menu_open: self.windows[self.current].menu_open,
             library_panel: self.windows[self.current].library_panel,
             vertical_tabs: layout.tabs.is_some(),
@@ -4145,7 +4180,11 @@ impl Session {
             | Command::ZoomIn
             | Command::ZoomOut
             | Command::ResetZoom => {
-                if self.effective_panel().is_some() {
+                let panel = self.effective_panel();
+                if panel == Some(Panel::Stopped) {
+                    return Err(NEEDS_WEBSITE_PAGE.into());
+                }
+                if panel.is_some() {
                     return Err("Find, zoom and print apply to the visible website page. Return to the page first (F7).".into());
                 }
                 let tab = self.tabs.active().ok_or("No website tab is selected.")?;
@@ -4161,7 +4200,7 @@ impl Session {
                 let engine = tab.content.engine.system();
                 let url = page_url(&tab.content.engine).unwrap_or_default();
                 let Some(engine) = engine.filter(|_| navigation::allowed(&url)) else {
-                    return Err("Find, zoom and print require a website page.".into());
+                    return Err(NEEDS_WEBSITE_PAGE.into());
                 };
                 match command {
                     Command::FindInPage => engine.find_in_page("", self.proxy.clone(), tab.id)
@@ -5124,18 +5163,22 @@ impl Session {
             Command::FocusPage => {
                 self.panel = None;
                 self.activate()?;
-                if self
-                    .tabs
-                    .active()
-                    .is_some_and(|tab| tab.url == navigation::HOME)
-                {
+                let field = match self.effective_panel() {
+                    Some(Panel::NewTab) => Some("home-query"),
+                    Some(Panel::Stopped) => Some("try-again"),
+                    _ => None,
+                };
+                if let Some(field) = field {
+                    // Only a field shown can take the keyboard.
+                    self.render();
                     self.toolbar
-                        .evaluate_script("document.getElementById('home-query').focus()")?;
+                        .evaluate_script(&format!("document.getElementById('{field}').focus()"))?;
                 } else if let Some(tab) = self.tabs.active() {
                     tab.content.engine.focus()?;
                 }
             }
             other => {
+                let panel = self.effective_panel();
                 if let Some(tab) = self.tabs.active_mut() {
                     if matches!(other, Command::Back) && !tab.content.state.back
                         || matches!(other, Command::Forward) && !tab.content.state.forward
@@ -5161,6 +5204,10 @@ impl Session {
                         tab.content.state.loading = false;
                         tab.content.state.message = "Stopped.".into();
                     }
+                }
+                // A stopped page started again gets its page area back.
+                if self.effective_panel() != panel {
+                    self.activate()?;
                 }
             }
         }
