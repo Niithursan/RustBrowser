@@ -605,7 +605,7 @@ test page matches the engine's own, a picture for an old size is ignored, a file
 opened to every app container is caught as a lockdown failure, and
 `a_page_process_reaches_no_other_and_writes_nowhere` shows every attack on another
 page process, files and the registry refused, and
-`just_below_the_limit_a_page_process_stays_and_just_above_it_is_ended` shows the memory
+`just_below_the_limit_a_page_process_stays_and_just_above_it_is_ended` shows the hard
 limit of 1 GiB. The tests take up to about 1.5 GiB of memory at a time.
 
 ## 49. Own engine test pages (3 minutes, owner build only)
