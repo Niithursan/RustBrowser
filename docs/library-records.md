@@ -64,3 +64,140 @@ and none ever opens. The other libraries in the table have no entry.
 
 **Limits we add.** `web-address/` refuses an address over 8,192 bytes before the library
 sees it, and contains no `unsafe` itself.
+
+## `ureq` 3.6.0, for HTTP
+
+Added on 2026-12-22 to the library that fetches, `fetching/` (issue #209, decision record
+0009). Nothing people get uses that library yet.
+
+**What it does here.** It sends the request the browser wrote and reads the answer as
+HTTP/1.1: the first line, the headers and where the contents end. All of an answer is
+written by strangers. It decides nothing: following redirects, using a proxy, unpacking,
+and headers of its own are turned off or left out, and it neither looks names up nor
+brings TLS. We give it the addresses and the encrypted connection.
+
+**Who makes it.** Martin Algesten and others (<https://github.com/algesten/ureq>).
+`httparse` and `http` are by the makers of `hyper` (<https://github.com/hyperium>).
+
+**Why we trust it.** It and `ureq-proto`, where the protocol is, forbid `unsafe`. It is
+small enough to read: the parts named here were read for this record. How we use it is
+tested against a server of our own (`fetching/tests/local_server.rs`), which also checks
+that nothing is added to a request, and what it makes of answers is fuzzed every night
+(`engine/fuzz/README.md`).
+
+**What comes with it.**
+
+| Library | Version | For | `unsafe` blocks |
+| --- | --- | --- | ---: |
+| `ureq` | 3.6.0 | Requests and connections | 0, forbidden |
+| `ureq-proto` | 0.7.2 | HTTP/1.1, step by step | 0, forbidden |
+| `httparse` | 1.10.1 | The first line and the headers | 50 |
+| `http` | 1.5.0 | Types for requests and answers | 51 |
+| `bytes` | 1.12.1 | Shared pieces of memory | 62 |
+| `itoa` | 1.0.18 | Numbers as text | 12 |
+| `base64` | 0.23.1 | Passwords for proxies; not used by us | 10 |
+| `utf8-zero` | 0.8.1 | Text that arrives in pieces; not used by us | 3 |
+| `log` | 0.4.35 | Messages for developers, which nobody listens to | 3 |
+
+`http`, `bytes`, `itoa`, `base64` and `log` were in the project already.
+
+**`unsafe` and C.** No C code. The blocks were counted by searching the sources, without
+their tests, for the word outside comments. Those in `httparse` read bytes by pointer,
+several at a time; it is the only library here that reads a server's bytes with `unsafe`.
+
+**Past flaws**, from the RustSec database on 2026-12-21: none in `ureq`, `ureq-proto`,
+`httparse`, `itoa`, `utf8-zero` or `log`. `http` had two before 0.1.20
+([RUSTSEC-2019-0033](https://rustsec.org/advisories/RUSTSEC-2019-0033.html),
+[-0034](https://rustsec.org/advisories/RUSTSEC-2019-0034.html)), `bytes` one before 1.11.1
+([RUSTSEC-2026-0007](https://rustsec.org/advisories/RUSTSEC-2026-0007.html)) and `base64`
+one before 0.5.2 ([RUSTSEC-2017-0004](https://rustsec.org/advisories/RUSTSEC-2017-0004.html)).
+
+**What to know when raising it.** The part through which we look names up and connect is
+in its `unversioned` module and may change in any minor release, so exactly this release
+is asked for. Look again at what is on by default: in this one it would take a proxy from
+the environment and follow ten redirects. It is not strict about the sizes of chunks (it
+takes `+5`), and contents that end in an error may lose what came with it.
+
+**Limits we add.** Only the start of an answer has a limit so far: 64 KiB, and at most 128
+headers, which is its own. A limit on time and on contents comes with issue #210.
+
+## `rustls` 0.23.49 with `aws-lc-rs` 1.20.0, for encryption
+
+Added on 2026-12-22 to `fetching/` (issue #209, decision record 0009).
+
+**What it does here.** `rustls` speaks TLS 1.3 and 1.2 with servers and reads every
+message they send. `aws-lc-rs` does its arithmetic: exchanging keys,
+checking signatures, and encrypting. `rustls-platform-verifier` hands the server's
+certificate to this computer's own check: Windows' certificate functions, or on Linux the
+system's list of trusted issuers with `rustls-webpki`.
+
+**Who makes it.** The rustls project (<https://github.com/rustls>), which began the
+verifier together with 1Password. `aws-lc-rs` is by Amazon Web Services
+(<https://github.com/aws/aws-lc-rs>), on its own C library AWS-LC, which comes from
+Google's BoringSSL and OpenSSL.
+
+**Why we trust it.** `rustls` forbids `unsafe`, and `aws-lc-rs` is the cryptography its
+makers recommend. The research for issue #178 compared both with the alternatives: Windows'
+own TLS, `ring`, and `graviola`, which has no C but is very new. Windows' check also knows
+certificates that were withdrawn and those Windows no longer trusts.
+
+**What comes with it.**
+
+| Library | Version | For | `unsafe` blocks |
+| --- | --- | --- | ---: |
+| `rustls` | 0.23.49 | TLS | 0, forbidden |
+| `rustls-webpki` | 0.103.17 | Reads certificates; decides on them on Linux only | 0 |
+| `rustls-pki-types` | 1.16.0 | Types for certificates and names | 2 |
+| `untrusted` | 0.9.0 | Reads bytes without going past their end | 0 |
+| `subtle` | 2.6.1 | Compares secrets in constant time | 2 |
+| `zeroize` | 1.9.2 | Wipes secrets from memory | 16 |
+| `once_cell` | 1.21.4 | Values made once | 33 |
+| `rustls-platform-verifier` | 0.7.1 | Asks the system about certificates | 18 |
+| `windows-sys` | 0.61.2 | Windows' functions (Windows only) | Declarations |
+| `rustls-native-certs` | 0.8.5 | Finds trusted issuers (Linux only) | 0 |
+| `openssl-probe` | 0.2.2 | Finds their folder (Linux only) | 3 |
+| `aws-lc-rs` | 1.20.0 | Cryptography, in Rust around the C library | 329 |
+| `aws-lc-sys` | 0.48.0 | The C library | Declarations |
+
+`once_cell` and `windows-sys` were in the project already. Building it also
+takes `cc`, `cmake`, `dunce` and `jobserver`, which are not in the program.
+
+**`unsafe` and C.** This is the only C code in what the own engine brings: about 454,000
+lines and a good deal of assembly, for every kind of processor, of which one computer uses
+a part. It works on keys and on blocks of bytes; `rustls` reads the messages. On a Windows
+computer without NASM the build takes 26 assembled files that come ready-made in the
+package. With NASM they are built from source. The blocks in the verifier call Windows.
+
+**Past flaws**, from the RustSec database on 2026-12-21. All are fixed in the versions
+used, and none in `rustls` was a memory error.
+
+- `rustls` had seven. Two let the other side hang or crash a program
+  ([RUSTSEC-2024-0336](https://rustsec.org/advisories/RUSTSEC-2024-0336.html), and
+  [RUSTSEC-2024-0399](https://rustsec.org/advisories/RUSTSEC-2024-0399.html) in servers
+  only). Five are from 2026: messages taken at the wrong level of encryption
+  ([-0285](https://rustsec.org/advisories/RUSTSEC-2026-0285.html)), secrets in debugging
+  output ([-0346](https://rustsec.org/advisories/RUSTSEC-2026-0346.html)), data sent to the
+  wrong server after a refused encrypted hello
+  ([-0347](https://rustsec.org/advisories/RUSTSEC-2026-0347.html)), 1 GiB for a packed
+  certificate ([-0348](https://rustsec.org/advisories/RUSTSEC-2026-0348.html)) and later
+  connections with weaker keys ([-0349](https://rustsec.org/advisories/RUSTSEC-2026-0349.html)).
+- `rustls-webpki` had six, the last in October 2026
+  ([-0382](https://rustsec.org/advisories/RUSTSEC-2026-0382.html): it could accept a
+  distrusted issuer in between).
+- `aws-lc-sys` had five, all from March 2026 (RUSTSEC-2026-0044 to -0048), in its own
+  reading of certificates, in PKCS7 and in AES-CCM. `rustls` uses none of these.
+- `untrusted` and `once_cell` had one each, in 2018 and 2019.
+
+So this is the library to watch: the daily audit reports a new flaw, and a fix reaches
+people only with a release of ours.
+
+**Limits we add.** No connection remembers an earlier one: what TLS keeps for a faster
+second visit, by which a server could recognise it, is turned off. A connection that ends
+without TLS saying so counts as broken off, never as the end of a page.
+
+**What the check does by itself.** Windows may ask the network whether a certificate was
+withdrawn and for an issuer it does not know. If it gets no answer about the first, the
+certificate counts as good. On Linux nobody asks.
+
+**Only in tests.** `rcgen` 0.14.12 makes the certificates of our test server while a test
+runs. No program contains it.
