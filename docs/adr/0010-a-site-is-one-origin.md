@@ -8,6 +8,8 @@ A page process never holds two sites (decision record 0005), but that record did
 
 Amended on 2026-12-22: there is one exception to the last rule. Windows' own certificate check contacts the addresses that a server's certificate names, over plain HTTP and on any host and port, private ones included, before the server is trusted. A hostile server can so make the computer send a request it chose, but does not see the answer. This was proved in the review of pull request #265, and the library offers no switch for it. We keep Windows' check, because it follows the computer's own trust settings. The network process (decision record 0008) must stop the requests to private addresses, and a test must show it, before any real site opens.
 
+Amended again on 2026-12-22 (#212): the exception is closed, though not by the lockdown, which leaves most private addresses open. Windows lets a program replace the function with which it asks for what a certificate names. The network process does so, and ours asks only public addresses, on port 80 without encryption, since these files are signed themselves. Which certificates are accepted stays Windows' decision. Refusing to ask at all was rejected, because withdrawn certificates would be accepted, and sites that forget to send their issuer's certificate would not open.
+
 ## Considered Options
 
 - **Scheme and registrable domain, as Chromium and Firefox do**: rejected. It needs the Public Suffix List, about 10,600 rules to ship and keep current, and groups more than an exact origin. It would save starting a page process, about 45 ms, when moving between subdomains.

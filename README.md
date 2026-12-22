@@ -1286,23 +1286,32 @@ cargo run
 ```
 
 Its own checks, which CI runs on Windows and Linux when `engine/`, `web-address/`,
-`request-rules/` or `fetching/` changes:
+`request-rules/`, `fetching/` or `network/` changes:
 
 ```powershell
-cargo fmt -p own-engine -p own-engine-layout-tests -p web-address -p request-rules -p fetching -- --check
-cargo clippy -p own-engine -p own-engine-layout-tests -p web-address -p request-rules -p fetching --locked --all-targets -- -D warnings
-cargo test -p own-engine -p own-engine-layout-tests -p web-address -p request-rules -p fetching --locked
+cargo fmt -p own-engine -p own-engine-layout-tests -p web-address -p request-rules -p fetching -p rust-browser-network -- --check
+cargo clippy -p own-engine -p own-engine-layout-tests -p web-address -p request-rules -p fetching -p rust-browser-network --locked --all-targets -- -D warnings
+cargo test -p own-engine -p own-engine-layout-tests -p web-address -p request-rules -p fetching -p rust-browser-network --locked
 cargo clippy -p fetching --features test-server --locked --all-targets -- -D warnings
 cargo test -p fetching --features test-server --locked
+cargo test -p rust-browser-network --features test-server --test loop --locked
 cargo test -p fetching --release --locked
 cargo run --release -p own-engine-layout-tests -- --fetch
 ```
 
-The two commands with `test-server` build `fetching/` once more, with a way to a test
+The commands with `test-server` build `fetching/` once more, with a way to a test
 server that the tests start on this computer. Builds for people cannot contain it, which the
 command after them shows, and the tests contact no other server. (Windows itself may ask
-Microsoft about an issuer of certificates it does not know, which one test shows it. The
-test certificates name no address of their own to ask.)
+Microsoft about an issuer of certificates it does not know, which a few tests show it.)
+
+`fetching/` runs in the network program (`network/`, `rust-browser-network.exe`), which the
+browser will start locked down once own-engine tabs open real sites; it is packaged already
+and nothing starts it yet. On Windows its tests start it for real. One more, which visits
+servers with withdrawn certificates and runs every night, has to be asked for:
+
+```powershell
+cargo test -p rust-browser-network --test certificates -- --ignored --nocapture
+```
 
 The picture tests compare exact pixels with the stored pictures in
 `engine/tests/pictures/`. After an intended change, rewrite them with
@@ -1322,10 +1331,12 @@ result, is recorded in `docs/engine-milestones.md`.
 
 Every night a workflow on `main` also draws the other 14,982 public pages that run no
 script, and fuzzes the HTML, CSS, PNG and web address readers, the reader of servers'
-answers and the check that knows a picture by its first bytes for 5 minutes each with
+answers, the check that knows a picture by its first bytes and what the browser hears from
+its network process for 5 minutes each with
 [cargo-fuzz](https://github.com/rust-fuzz/cargo-fuzz), the only thing that uses nightly
 Rust. An input that crashes one becomes a crash test in `engine/tests/crashes/`,
-`fetching/tests/crashes/` or `request-rules/tests/crashes/`; how is in
+`fetching/tests/crashes/`, `request-rules/tests/crashes/` or `page-bridge/tests/crashes/`;
+how is in
 `engine/fuzz/README.md`.
 
 `cargo test --release -p own-engine --test measure -- --nocapture` prints how long each
