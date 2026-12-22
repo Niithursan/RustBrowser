@@ -31,7 +31,7 @@ use crate::{
     page_area::{Input, Listener, PageAreaWindow},
 };
 use page_bridge::{
-    host::{Change, FileId, PageProcess, SharedFonts, Stop},
+    host::{Change, PageProcess, SharedFonts, Stop, Wanted},
     message::{FileKind, FilePart, Notice, Opening},
     windows::Launcher,
 };
@@ -391,16 +391,9 @@ impl OwnTab {
                 }
             }
             for change in process.pump() {
-                if let Change::Wanted {
-                    file,
-                    kind,
-                    address,
-                } = change
-                {
-                    let bytes = own_engine::file(kind, address.as_str());
-                    answer(process, file, kind, address.as_str(), bytes);
-                } else {
-                    changes.push(change);
+                match change {
+                    Change::Wanted(wanted) => answer(process, &wanted),
+                    change => changes.push(change),
                 }
             }
         }
@@ -585,18 +578,13 @@ fn open(process: &mut PageProcess, opening: Opening, html: &[u8]) {
     process.end();
 }
 
-/// Tells a page what came of a file it asked for: these bytes, or nothing.
-fn answer(
-    process: &mut PageProcess,
-    file: FileId,
-    kind: FileKind,
-    address: &str,
-    bytes: Option<&[u8]>,
-) {
-    let Some(bytes) = bytes else {
+/// Gives a page the file it asked for, if it is one of those built into the browser.
+fn answer(process: &mut PageProcess, wanted: &Wanted) {
+    let (file, address) = (wanted.file, wanted.address.as_str());
+    let Some(bytes) = own_engine::file(wanted.kind, address) else {
         return process.tell(file, FilePart::Missing);
     };
-    if kind == FileKind::StyleSheet {
+    if wanted.kind == FileKind::StyleSheet {
         let address = address.to_owned();
         let encoding = None;
         process.tell(file, FilePart::StyleSheet { address, encoding });

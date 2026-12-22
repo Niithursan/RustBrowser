@@ -5,7 +5,7 @@
 use crate::messages::{PROCESS, with_headers};
 use page_bridge::{
     message::{FileKind, FilePart, HEADER, MAX_FILES, MAX_TITLE, ReadError, Reader, ToBrowser},
-    session::{ACCESS_DENIED, Outcome, Session},
+    session::{ACCESS_DENIED, Outcome, Session, Wanted},
 };
 
 /// Reads the bytes twice: as they are, and as short messages whose headers are right.
@@ -107,19 +107,19 @@ impl Browser {
             Outcome::Notice(_) => assert!(page.opened),
             Outcome::Scrolled(y) => assert!(page.opened && y >= 0.0 && y.is_finite()),
             Outcome::LinkFollowed(_) => {
-                assert!(page.opened && page.clicks > 0);
+                assert!(page.opened && page.ready && page.clicks > 0);
                 page.clicks -= 1;
             }
-            Outcome::Wanted {
+            Outcome::Wanted(Wanted {
                 file,
                 kind,
                 address,
-            } => {
+            }) => {
                 assert!(page.opened && !page.complete);
                 page.files += 1;
                 assert_eq!(file.number(), page.files);
                 assert!(page.files as usize <= MAX_FILES);
-                let own = page.own && address.scheme() == "rust-browser";
+                let own = page.own && address.is_own();
                 assert!(own || address.scheme() == "https", "{address:?}");
                 assert!(!address.as_str().contains('#'));
                 if kind == FileKind::Picture {

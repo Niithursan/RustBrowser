@@ -360,7 +360,7 @@ impl<W: Write, M: Memory> Loop<'_, W, M> {
         }
         self.opened = Some(Opened {
             page,
-            own: WebAddress::parse(&opening.address).is_ok_and(|address| address.scheme() == OWN),
+            own: WebAddress::parse(&opening.address).is_ok_and(|address| address.is_own()),
             ready: false,
             busy: false,
             files: Vec::new(),
@@ -702,14 +702,11 @@ impl Opened {
     }
 }
 
-/// The scheme of the browser's own pages, and of the files beside them.
-const OWN: &str = "rust-browser";
-
 /// The address to ask the browser for in place of this one: only `https`, which `http`
 /// becomes, and for the browser's own pages also the browser's own.
 fn may_ask(address: &str, own: bool) -> Option<String> {
     let address = WebAddress::parse(address).ok()?;
-    if own && address.scheme() == OWN {
+    if own && address.is_own() {
         return Some(address.as_str().to_owned());
     }
     Some(address.over_https()?.as_str().to_owned())

@@ -2824,7 +2824,7 @@ impl Session {
                 }
                 Change::Picture | Change::Scrolled(_) => {}
                 // A page counts as loaded once it is seen; its tab gives it its files.
-                Change::Ready | Change::Complete | Change::Wanted { .. } => {}
+                Change::Ready | Change::Complete | Change::Wanted(_) => {}
                 Change::Title(title) => {
                     tab.title = title
                         .chars()

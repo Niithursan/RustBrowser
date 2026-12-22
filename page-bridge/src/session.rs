@@ -75,11 +75,7 @@ pub enum Outcome {
     /// The page has all its contents and files.
     Complete,
     /// The page needs this file: [`Session::may_tell`] what comes of it.
-    Wanted {
-        file: FileId,
-        kind: FileKind,
-        address: WebAddress,
-    },
+    Wanted(Wanted),
     /// A link to this address was clicked. Only a request.
     LinkFollowed(String),
     Title(String),
@@ -108,6 +104,14 @@ impl FileId {
     }
 }
 
+/// A page's request for a file.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Wanted {
+    pub file: FileId,
+    pub kind: FileKind,
+    pub address: WebAddress,
+}
+
 /// How far the latest page is, as the browser knows it.
 #[derive(Debug, Default)]
 struct Loading {
@@ -120,9 +124,6 @@ struct Loading {
     ready: bool,
     complete: bool,
 }
-
-/// The scheme of the browser's own pages.
-const OWN: &str = "rust-browser";
 
 impl Loading {
     /// Checks a request for a file. A correct page process numbers them one after the
@@ -139,7 +140,7 @@ impl Loading {
         }
         let impossible = "a file wanted that no page may ask for";
         let parsed = WebAddress::parse(address).map_err(|_| impossible)?;
-        let may = parsed.site().is_some() || self.own && parsed.scheme() == OWN;
+        let may = parsed.site().is_some() || self.own && parsed.is_own();
         // It is the page process that reads what a page wrote.
         if !may || parsed.as_str() != address || address.contains('#') {
             return Err(impossible);
@@ -202,13 +203,13 @@ impl Session {
         }
     }
 
-    /// Numbers a new page to open, which came from this address. Until the page process opens it, what it
-    /// sends is about the page before. Moves and turns that still wait were
-    /// meant for that page too.
+    /// Numbers a new page to open, which came from this address. Until the page
+    /// process opens it, what it sends is about the page before. Moves and turns that
+    /// still wait were meant for that page too.
     pub fn next_page(&mut self, address: &str) -> u32 {
         self.page += 1;
         self.loading = Loading {
-            own: WebAddress::parse(address).is_ok_and(|address| address.scheme() == OWN),
+            own: WebAddress::parse(address).is_ok_and(|address| address.is_own()),
             ..Loading::default()
         };
         self.clicks = 0;
@@ -390,14 +391,14 @@ impl Session {
                     address,
                 },
             ) => match self.loading.want(number, &address) {
-                Ok(address) => Outcome::Wanted {
+                Ok(address) => Outcome::Wanted(Wanted {
                     file: FileId {
                         page: self.page,
                         number,
                     },
                     kind,
                     address,
-                },
+                }),
                 Err(what) => Outcome::Stop(Fault::BadMessage(what)),
             },
             (Phase::Running, ToBrowser::Ready) => {
@@ -419,6 +420,9 @@ impl Session {
                     return Outcome::Stop(Fault::BadMessage("a page complete too early or twice"));
                 }
                 Outcome::Complete
+            }
+            (Phase::Running, ToBrowser::LinkFollowed(_)) if !self.loading.ready => {
+                Outcome::Stop(Fault::BadMessage("a link of a page that is not ready"))
             }
             (Phase::Running, ToBrowser::LinkFollowed(address)) => {
                 match self.clicks.checked_sub(1) {
@@ -496,7 +500,7 @@ mod tests {
     /// The file that the page asks for with this.
     fn file(session: &mut Session, number: u32) -> FileId {
         match session.receive(wanted(number, "https://b.example/file")) {
-            Outcome::Wanted { file, .. } => file,
+            Outcome::Wanted(Wanted { file, .. }) => file,
             other => panic!("{other:?}"),
         }
     }
@@ -532,11 +536,11 @@ mod tests {
         ] {
             let mut session = opened(page);
             match session.receive(wanted(1, address)) {
-                Outcome::Wanted {
+                Outcome::Wanted(Wanted {
                     file,
                     kind: FileKind::Picture,
                     address: read,
-                } => {
+                }) => {
                     assert!(may && read.as_str() == address, "{address} on {page}");
                     assert_eq!(file.number(), 1);
                 }
@@ -828,7 +832,11 @@ mod tests {
 
     #[test]
     fn a_link_is_followed_at_most_once_for_each_click() {
-        let mut session = running();
+        // Nothing can be clicked before the page is shown.
+        let mut early = opened(PAGE);
+        early.clicked();
+        assert!(stops(&mut early, link()));
+        let mut session = ready();
         session.clicked();
         assert_eq!(
             session.receive(link()),

@@ -8,7 +8,7 @@
 
 use own_engine::{Fonts, Input, Page, PageFile, Picture, Resources, Viewport};
 use page_bridge::{
-    host::{Change, HANG, PageProcess, SharedFonts, Status, Stop, TICK},
+    host::{Change, HANG, PageProcess, SharedFonts, Status, Stop, TICK, Wanted},
     message::{FONT_FILES, FileKind, FilePart, Key, Modifiers, Notice, Opening},
     windows::{Launcher, Lockdown, MissingReading, Program, SETTLE, attack},
 };
@@ -159,11 +159,11 @@ impl Signal {
     fn give_files(&self, process: &mut PageProcess, changes: &[Change]) {
         let page = self.page.lock().unwrap();
         for change in changes {
-            let Change::Wanted {
+            let Change::Wanted(Wanted {
                 file,
                 kind,
                 address,
-            } = change
+            }) = change
             else {
                 continue;
             };
@@ -549,7 +549,7 @@ fn asking_for_a_file_on_the_computer_stops_the_page_as_a_bad_message() {
     let (process, changes) = stopped_by(Misbehaviour::ImpossibleFile);
     let why = "a file wanted that no page may ask for";
     assert_eq!(stop_of(&process), Stop::BadMessage(why.into()));
-    let asked = |change: &Change| matches!(change, Change::Wanted { .. });
+    let asked = |change: &Change| matches!(change, Change::Wanted(_));
     assert!(!changes.iter().any(asked), "{changes:?}");
 }
 
@@ -667,11 +667,11 @@ fn a_page_that_waits_for_a_file_is_not_hung_and_shows_nothing_yet() {
     while started.elapsed() < HANG + Duration::from_secs(1) {
         for change in process.pump() {
             match change {
-                Change::Wanted {
+                Change::Wanted(Wanted {
                     file,
                     kind,
                     address,
-                } => {
+                }) => {
                     assert_eq!(kind, FileKind::StyleSheet);
                     assert_eq!(address.as_str(), "https://b.example/a.css");
                     assert_eq!(wanted.replace(file), None);

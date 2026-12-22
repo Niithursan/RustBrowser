@@ -26,13 +26,12 @@ use crate::windows::ContainerDetails;
 use crate::{
     conversation::{Conversation, Incoming, Wake},
     message::{
-        FONT_FILES, FileKind, FilePart, Key, MAX_PIECE, Modifiers, Notice, Opening, Reader, Size,
-        ToBrowser, ToPage, Writer,
+        FONT_FILES, FilePart, Key, MAX_PIECE, Modifiers, Notice, Opening, Reader, Size, ToBrowser,
+        ToPage, Writer,
     },
     session::{Fault, Outcome, Session},
     windows::{Child, Ending, Launcher, LockdownError, OUT_OF_MEMORY, Program, SharedMemory},
 };
-use web_address::WebAddress;
 
 use std::{
     sync::{
@@ -43,7 +42,7 @@ use std::{
 };
 
 pub use crate::conversation::{HANG, TICK};
-pub use crate::session::FileId;
+pub use crate::session::{FileId, Wanted};
 
 /// The largest page area side, in screen pixels.
 pub const MAX_SIDE: u32 = 16_384;
@@ -132,11 +131,7 @@ pub enum Change {
     /// The page needs this file: [`PageProcess::tell`] it what comes of it. Only a
     /// request, too; all that is checked is that the address is `https`, or belongs to
     /// the browser and is asked for by a page of the browser.
-    Wanted {
-        file: FileId,
-        kind: FileKind,
-        address: WebAddress,
-    },
+    Wanted(Wanted),
     /// The page can be shown; its first picture follows if it has a page area.
     Ready,
     /// The page has all its contents and files, but for those that are missing.
@@ -331,6 +326,9 @@ impl PageProcess {
         self.scroll = opening.scroll;
         self.since_picture = None;
         let number = self.session.next_page(&opening.address);
+        // Every page is opened, in order, but nothing more of an earlier one is of use.
+        self.pending
+            .retain(|kept| !matches!(kept, ToPage::Contents(_) | ToPage::End));
         self.send_or_keep(ToPage::Open { number, opening });
     }
 
@@ -606,15 +604,7 @@ impl PageProcess {
                 self.changes.push(Change::Ready);
             }
             Outcome::Complete => self.changes.push(Change::Complete),
-            Outcome::Wanted {
-                file,
-                kind,
-                address,
-            } => self.changes.push(Change::Wanted {
-                file,
-                kind,
-                address,
-            }),
+            Outcome::Wanted(wanted) => self.changes.push(Change::Wanted(wanted)),
             Outcome::GiveBack { size } => self.send(&ToPage::BufferBack { size }),
             Outcome::LinkFollowed(address) => self.changes.push(Change::LinkFollowed(address)),
             Outcome::StillHere => self.since_question = None,

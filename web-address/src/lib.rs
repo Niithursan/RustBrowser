@@ -81,6 +81,11 @@ impl WebAddress {
         self.0.scheme()
     }
 
+    /// Whether it is one of the browser's own pages, or of the files beside them.
+    pub fn is_own(&self) -> bool {
+        self.scheme() == OWN_SCHEME
+    }
+
     /// The address of the file itself, without the part of it that is meant.
     #[must_use]
     pub fn without_fragment(mut self) -> WebAddress {
