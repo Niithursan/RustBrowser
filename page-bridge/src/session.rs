@@ -5,7 +5,8 @@
 //! checks, what the browser does with it. A message no correct page process
 //! could send stops the session for good.
 
-use crate::message::{Notice, ToBrowser, ToPage};
+use crate::message::{FileKind, FilePart, MAX_FILES, Notice, ToBrowser, ToPage};
+use web_address::WebAddress;
 
 /// The Windows error for a refused file open (`ERROR_ACCESS_DENIED`). A locked-down
 /// process must get exactly this opening the file it must not open.
@@ -69,6 +70,16 @@ pub enum Outcome {
     },
     /// The latest page is open; what follows is about it.
     Opened,
+    /// The page can be shown: a picture is owed from now on, if there is a page area.
+    Ready,
+    /// The page has all its contents and files.
+    Complete,
+    /// The page needs this file: [`Session::may_tell`] what comes of it.
+    Wanted {
+        file: FileId,
+        kind: FileKind,
+        address: WebAddress,
+    },
     /// A link to this address was clicked. Only a request.
     LinkFollowed(String),
     Title(String),
@@ -81,6 +92,61 @@ pub enum Outcome {
     MotionHandled,
     /// End the page process.
     Stop(Fault),
+}
+
+/// A file that a page asked for. No two files of one page process have the same.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct FileId {
+    page: u32,
+    number: u32,
+}
+
+impl FileId {
+    /// What the page process calls it.
+    pub fn number(self) -> u32 {
+        self.number
+    }
+}
+
+/// How far the latest page is, as the browser knows it.
+#[derive(Debug, Default)]
+struct Loading {
+    /// It is one of the browser's own, which use files of the browser.
+    own: bool,
+    /// It was sent the end of its contents.
+    ended: bool,
+    /// For each file it asked for, whether it was told all that came of it.
+    files: Vec<bool>,
+    ready: bool,
+    complete: bool,
+}
+
+/// The scheme of the browser's own pages.
+const OWN: &str = "rust-browser";
+
+impl Loading {
+    /// Checks a request for a file. A correct page process numbers them one after the
+    /// other and asks only for what a page may use.
+    fn want(&mut self, number: u32, address: &str) -> Result<WebAddress, &'static str> {
+        if self.complete {
+            return Err("a file wanted by a complete page");
+        }
+        if self.files.len() >= MAX_FILES {
+            return Err("more files wanted than a page may");
+        }
+        if number as usize != self.files.len() + 1 {
+            return Err("a file wanted out of order");
+        }
+        let impossible = "a file wanted that no page may ask for";
+        let parsed = WebAddress::parse(address).map_err(|_| impossible)?;
+        let may = parsed.site().is_some() || self.own && parsed.scheme() == OWN;
+        // It is the page process that reads what a page wrote.
+        if !may || parsed.as_str() != address || address.contains('#') {
+            return Err(impossible);
+        }
+        self.files.push(false);
+        Ok(parsed)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -101,6 +167,7 @@ pub struct Session {
     /// one the page process opened.
     page: u32,
     opened: u32,
+    loading: Loading,
     /// Clicks sent to the latest page that followed no link so far.
     clicks: u32,
 }
@@ -130,19 +197,54 @@ impl Session {
             motion: Motion::default(),
             page: 0,
             opened: 0,
+            loading: Loading::default(),
             clicks: 0,
         }
     }
 
-    /// Numbers a new page to open. Until the page process opens it, what it
+    /// Numbers a new page to open, which came from this address. Until the page process opens it, what it
     /// sends is about the page before. Moves and turns that still wait were
     /// meant for that page too.
-    pub fn next_page(&mut self) -> u32 {
+    pub fn next_page(&mut self, address: &str) -> u32 {
         self.page += 1;
+        self.loading = Loading {
+            own: WebAddress::parse(address).is_ok_and(|address| address.scheme() == OWN),
+            ..Loading::default()
+        };
         self.clicks = 0;
         self.motion.pointer = None;
         self.motion.wheel = None;
         self.page
+    }
+
+    /// Whether there is a page whose contents have not ended.
+    pub fn takes_contents(&self) -> bool {
+        self.page > 0 && !self.loading.ended
+    }
+
+    /// The latest page is sent the end of its contents. Returns false if it was already,
+    /// or if there is none.
+    pub fn end(&mut self) -> bool {
+        let takes = self.takes_contents();
+        self.loading.ended = true;
+        takes
+    }
+
+    /// Whether the page process may be told this of a file: only of one that the latest
+    /// page asked for, and nothing after its end.
+    pub fn may_tell(&mut self, file: FileId, part: &FilePart) -> bool {
+        let known = file.page == self.page;
+        let at = (file.number as usize).checked_sub(1).filter(|_| known);
+        let Some(over) = at.and_then(|at| self.loading.files.get_mut(at)) else {
+            return false;
+        };
+        let ends = matches!(part, FilePart::Whole | FilePart::Missing);
+        !std::mem::replace(over, *over || ends)
+    }
+
+    /// Whether the latest page can be shown, so that it owes a picture.
+    pub fn ready(&self) -> bool {
+        self.loading.ready
     }
 
     /// The pointer's button came up over the page, which may follow one link.
@@ -244,6 +346,8 @@ impl Session {
             ) => {
                 if size == 0 || size > self.size {
                     Outcome::Stop(Fault::BadMessage("a picture for a size never set"))
+                } else if self.opened == self.page && !self.loading.ready {
+                    Outcome::Stop(Fault::BadMessage("a picture of a page that is not ready"))
                 } else if size < self.size {
                     Outcome::Late
                 } else if self.opened != self.page {
@@ -268,8 +372,54 @@ impl Session {
                 ToBrowser::Title(_)
                 | ToBrowser::Notice(_)
                 | ToBrowser::Scrolled { .. }
-                | ToBrowser::LinkFollowed(_),
+                | ToBrowser::LinkFollowed(_)
+                | ToBrowser::Wanted { .. }
+                | ToBrowser::Ready
+                | ToBrowser::Complete,
             ) if self.opened != self.page => Outcome::Late,
+            (Phase::Running, ToBrowser::Wanted { .. } | ToBrowser::Ready | ToBrowser::Complete)
+                if self.page == 0 =>
+            {
+                Outcome::Stop(Fault::BadMessage("about a page before any"))
+            }
+            (
+                Phase::Running,
+                ToBrowser::Wanted {
+                    number,
+                    kind,
+                    address,
+                },
+            ) => match self.loading.want(number, &address) {
+                Ok(address) => Outcome::Wanted {
+                    file: FileId {
+                        page: self.page,
+                        number,
+                    },
+                    kind,
+                    address,
+                },
+                Err(what) => Outcome::Stop(Fault::BadMessage(what)),
+            },
+            (Phase::Running, ToBrowser::Ready) => {
+                if std::mem::replace(&mut self.loading.ready, true) {
+                    return Outcome::Stop(Fault::BadMessage("a page ready twice"));
+                }
+                Outcome::Ready
+            }
+            (Phase::Running, ToBrowser::Complete) => {
+                let Loading {
+                    ended,
+                    files,
+                    ready,
+                    complete,
+                    ..
+                } = &mut self.loading;
+                let all_there = *ready && *ended && files.iter().all(|over| *over);
+                if std::mem::replace(complete, true) || !all_there {
+                    return Outcome::Stop(Fault::BadMessage("a page complete too early or twice"));
+                }
+                Outcome::Complete
+            }
             (Phase::Running, ToBrowser::LinkFollowed(address)) => {
                 match self.clicks.checked_sub(1) {
                     Some(left) => {
@@ -306,6 +456,8 @@ impl Session {
 mod tests {
     use super::*;
 
+    const PAGE: &str = "https://a.example/page";
+
     fn running() -> Session {
         let mut session = Session::new();
         assert_eq!(
@@ -315,6 +467,170 @@ mod tests {
             Outcome::Confirmed
         );
         session
+    }
+
+    /// A page process that has opened a page from this address.
+    fn opened(address: &str) -> Session {
+        let mut session = running();
+        let number = session.next_page(address);
+        let said = session.receive(ToBrowser::PageOpened { number });
+        assert_eq!(said, Outcome::Opened);
+        session
+    }
+
+    /// The same, and the page can be shown.
+    fn ready() -> Session {
+        let mut session = opened(PAGE);
+        assert_eq!(session.receive(ToBrowser::Ready), Outcome::Ready);
+        session
+    }
+
+    fn wanted(number: u32, address: &str) -> ToBrowser {
+        ToBrowser::Wanted {
+            number,
+            kind: FileKind::Picture,
+            address: address.into(),
+        }
+    }
+
+    /// The file that the page asks for with this.
+    fn file(session: &mut Session, number: u32) -> FileId {
+        match session.receive(wanted(number, "https://b.example/file")) {
+            Outcome::Wanted { file, .. } => file,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    fn stops(session: &mut Session, message: ToBrowser) -> bool {
+        matches!(
+            session.receive(message),
+            Outcome::Stop(Fault::BadMessage(_))
+        )
+    }
+
+    #[test]
+    fn a_page_may_ask_for_public_files_and_one_of_the_browsers_own_for_those_too() {
+        let own = "rust-browser:test/start";
+        for (page, address, may) in [
+            (PAGE, "https://b.example/a.css?b=c", true),
+            (PAGE, "https://b.example:8443/a.css", true),
+            // The page process changes these before it asks.
+            (PAGE, "http://b.example/a.css", false),
+            (PAGE, "https://b.example/a.css#part", false),
+            (PAGE, "https://B.example/a.css", false),
+            (PAGE, " https://b.example/a.css", false),
+            (PAGE, "https://b.example", false),
+            (PAGE, "rust-browser:test/start.css", false),
+            (PAGE, "file:///C:/a.css", false),
+            (PAGE, "data:text/css,a", false),
+            (PAGE, "a.css", false),
+            (PAGE, "", false),
+            (own, "rust-browser:test/start.css", true),
+            (own, "https://b.example/a.css", true),
+            (own, "http://b.example/a.css", false),
+            (own, "file:///C:/a.css", false),
+        ] {
+            let mut session = opened(page);
+            match session.receive(wanted(1, address)) {
+                Outcome::Wanted {
+                    file,
+                    kind: FileKind::Picture,
+                    address: read,
+                } => {
+                    assert!(may && read.as_str() == address, "{address} on {page}");
+                    assert_eq!(file.number(), 1);
+                }
+                Outcome::Stop(Fault::BadMessage(_)) => assert!(!may, "{address} on {page}"),
+                other => panic!("{other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn files_are_numbered_one_after_the_other_and_limited() {
+        for wrong in [0, 2, u32::MAX] {
+            assert!(stops(&mut opened(PAGE), wanted(wrong, PAGE)));
+        }
+        let mut session = opened(PAGE);
+        for number in 1..=MAX_FILES as u32 {
+            file(&mut session, number);
+        }
+        assert!(stops(&mut session, wanted(MAX_FILES as u32 + 1, PAGE)));
+        let mut session = opened(PAGE);
+        file(&mut session, 1);
+        assert!(stops(&mut session, wanted(1, PAGE)));
+    }
+
+    #[test]
+    fn nothing_about_a_page_comes_before_there_is_one() {
+        for message in [wanted(1, PAGE), ToBrowser::Ready, ToBrowser::Complete] {
+            assert!(stops(&mut running(), message.clone()), "{message:?}");
+            // About the page before one that is being opened, it is late.
+            let mut session = ready();
+            session.next_page(PAGE);
+            assert_eq!(session.receive(message), Outcome::Late);
+        }
+    }
+
+    #[test]
+    fn a_file_is_told_of_only_until_its_end_and_only_to_the_page_that_asked() {
+        let mut session = opened(PAGE);
+        let [first, second] = [1, 2].map(|number| file(&mut session, number));
+        let contents = FilePart::Contents(vec![1]);
+        assert!(session.may_tell(first, &contents));
+        assert!(session.may_tell(first, &contents));
+        assert!(session.may_tell(first, &FilePart::Whole));
+        assert!(!session.may_tell(first, &contents));
+        assert!(!session.may_tell(first, &FilePart::Missing));
+        // The first file of the next page is another one.
+        let number = session.next_page(PAGE);
+        session.receive(ToBrowser::PageOpened { number });
+        file(&mut session, 1);
+        assert!(!session.may_tell(first, &contents));
+        assert!(!session.may_tell(second, &FilePart::Missing));
+    }
+
+    #[test]
+    fn a_page_is_complete_once_and_only_with_all_that_belongs_to_it() {
+        let mut session = opened(PAGE);
+        assert!(session.end() && !session.end());
+        let file = file(&mut session, 1);
+        assert_eq!(session.receive(ToBrowser::Ready), Outcome::Ready);
+        assert!(session.may_tell(file, &FilePart::Missing));
+        assert_eq!(session.receive(ToBrowser::Complete), Outcome::Complete);
+        assert!(stops(&mut session, ToBrowser::Complete));
+
+        // Before the end of its contents, before it is ready, or without a file.
+        assert!(stops(&mut ready(), ToBrowser::Complete));
+        let mut session = opened(PAGE);
+        session.end();
+        assert!(stops(&mut session, ToBrowser::Complete));
+        let mut session = ready();
+        session.end();
+        self::file(&mut session, 1);
+        assert!(stops(&mut session, ToBrowser::Complete));
+
+        // A complete page needs nothing more, and is ready only once.
+        let mut session = ready();
+        session.end();
+        session.receive(ToBrowser::Complete);
+        assert!(stops(&mut session, wanted(1, PAGE)));
+        assert!(stops(&mut ready(), ToBrowser::Ready));
+    }
+
+    #[test]
+    fn a_page_that_is_not_ready_has_no_picture() {
+        for size in [1, 2] {
+            let picture = ToBrowser::Picture {
+                size,
+                complete: true,
+                background: [9; 3],
+            };
+            let mut session = opened(PAGE);
+            session.next_size();
+            session.next_size();
+            assert!(stops(&mut session, picture));
+        }
     }
 
     #[test]
@@ -359,7 +675,7 @@ mod tests {
 
     #[test]
     fn a_picture_for_an_old_size_is_ignored_and_one_never_set_stops_the_page() {
-        let mut session = running();
+        let mut session = ready();
         assert!(matches!(
             session.receive(ToBrowser::Picture {
                 size: 1,
@@ -369,7 +685,7 @@ mod tests {
             Outcome::Stop(_)
         ));
 
-        let mut session = running();
+        let mut session = ready();
         let first = session.next_size();
         let second = session.next_size();
         assert_eq!(
@@ -533,13 +849,13 @@ mod tests {
             complete: true,
             background: [9; 3],
         };
-        let first = session.next_page();
+        let first = session.next_page(PAGE);
         assert_eq!(
             session.receive(ToBrowser::PageOpened { number: first }),
             Outcome::Opened
         );
         session.clicked();
-        let second = session.next_page();
+        let second = session.next_page(PAGE);
         for late in [
             link(),
             ToBrowser::Title("Before".into()),
@@ -553,6 +869,7 @@ mod tests {
             session.receive(ToBrowser::PageOpened { number: second }),
             Outcome::Opened
         );
+        assert_eq!(session.receive(ToBrowser::Ready), Outcome::Ready);
         assert!(matches!(session.receive(picture()), Outcome::Copy { .. }));
         assert_eq!(
             session.receive(ToBrowser::Title("Now".into())),
@@ -565,12 +882,12 @@ mod tests {
     #[test]
     fn moves_and_turns_waiting_for_the_page_before_never_reach_the_next() {
         let mut session = running();
-        session.next_page();
+        session.next_page(PAGE);
         session.wheel(10.0);
         assert_eq!(session.motion_due(), [ToPage::Wheel { y: 10.0 }]);
         session.wheel(100.0);
         session.pointer_moved(1.0, 2.0);
-        session.next_page();
+        session.next_page(PAGE);
         // The turn sent before is still answered.
         assert_eq!(
             session.receive(ToBrowser::MotionHandled),
@@ -583,8 +900,8 @@ mod tests {
     fn pages_open_once_each_in_the_order_sent() {
         for wrong in [0, 2, 3] {
             let mut session = running();
-            session.next_page();
-            session.next_page();
+            session.next_page(PAGE);
+            session.next_page(PAGE);
             assert!(matches!(
                 session.receive(ToBrowser::PageOpened { number: wrong }),
                 Outcome::Stop(Fault::BadMessage(_))
@@ -592,7 +909,7 @@ mod tests {
         }
         for wrong in [1, 2] {
             let mut session = running();
-            let number = session.next_page();
+            let number = session.next_page(PAGE);
             session.receive(ToBrowser::PageOpened { number });
             assert!(matches!(
                 session.receive(ToBrowser::PageOpened { number: wrong }),

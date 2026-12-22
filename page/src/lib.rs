@@ -3,19 +3,36 @@
 //! translator between the engine's events and messages; the engine never
 //! builds a message.
 //!
+//! A thread of its own reads the browser's messages, so that the loop can work on a page
+//! that loads for as long as there is no message, a little at a time, and still answers
+//! and takes input meanwhile.
+//!
 //! The loop knows nothing about Windows: the memory the browser shares comes
 //! through [`Memory`], so the loop is tested on every system.
 
 use own_engine::{
-    Event, Fonts, Input, Notice as EngineNotice, Page, PageFile, Picture, Resources, Viewport,
+    Delivery, Event, FileId, Fonts, Input, Notice as EngineNotice, Page, Picture, Viewport, Wanted,
 };
 use page_bridge::message::{
-    self, FONT_FILES, Key, Modifiers, Notice, ReadError, Reader, Size, ToBrowser, ToPage, Writer,
+    self, FONT_FILES, FileKind, FilePart, Key, Modifiers, Notice, Opening, ReadError, Reader, Size,
+    ToBrowser, ToPage, Writer,
 };
-use std::io::{Read, Write};
+use std::{
+    collections::BTreeMap,
+    io::{Read, Write},
+    sync::mpsc::{self, Receiver, TryRecvError},
+    time::Duration,
+};
+use web_address::WebAddress;
 
 // The engine asks only for files whose addresses fit into a message.
 const _: () = assert!(own_engine::MAX_ADDRESS == message::MAX_ADDRESS);
+
+/// How long the loop works on loading a page before it looks for a message again.
+const SLICE: Duration = Duration::from_millis(8);
+/// How many messages may wait for the loop. A page's contents are the largest, with at
+/// most 64 KiB each.
+const WAITING: usize = 16;
 
 /// The memory the browser gives the page process, by the handle numbers it sends.
 pub trait Memory {
@@ -72,8 +89,8 @@ impl Exit {
 pub const TEST_ONLY_MODES: &str = "rust-browser-page: built with test-only modes";
 
 /// The misbehaving mode, in test builds only. Each is something no correct
-/// page process does, done in place of sending its first picture, so tests can
-/// see the browser stop the page for the right cause.
+/// page process does, done in place of sending its first picture unless it says
+/// otherwise, so tests can see the browser stop the page for the right cause.
 #[cfg(feature = "misbehave")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Misbehaviour {
@@ -89,6 +106,8 @@ pub enum Misbehaviour {
     BrokenStructure,
     /// Never sends a picture, but goes on answering.
     NoPicture,
+    /// Asks for a file on the computer as soon as its first page is open.
+    ImpossibleFile,
     /// Sends its first picture, then stops answering.
     Hang,
     /// Sends its first picture, then takes more memory of its own than its
@@ -105,13 +124,14 @@ pub enum Misbehaviour {
 
 #[cfg(feature = "misbehave")]
 impl Misbehaviour {
-    pub const ALL: [Misbehaviour; 10] = [
+    pub const ALL: [Misbehaviour; 11] = [
         Misbehaviour::Crash,
         Misbehaviour::BadMessage,
         Misbehaviour::PictureNotFit,
         Misbehaviour::OutOfOrder,
         Misbehaviour::BrokenStructure,
         Misbehaviour::NoPicture,
+        Misbehaviour::ImpossibleFile,
         Misbehaviour::Hang,
         Misbehaviour::GrowMemory,
         Misbehaviour::GrowSharedMemory,
@@ -127,6 +147,7 @@ impl Misbehaviour {
             Misbehaviour::OutOfOrder => "out-of-order",
             Misbehaviour::BrokenStructure => "broken-structure",
             Misbehaviour::NoPicture => "no-picture",
+            Misbehaviour::ImpossibleFile => "impossible-file",
             Misbehaviour::Hang => "hang",
             Misbehaviour::GrowMemory => "grow-memory",
             Misbehaviour::GrowSharedMemory => "grow-shared-memory",
@@ -147,12 +168,35 @@ struct Area<P> {
     lent: bool,
 }
 
+/// The page the browser had opened last.
+struct Opened {
+    page: Page,
+    /// It is one of the browser's own, which use files of the browser.
+    own: bool,
+    /// It can be drawn and takes input.
+    ready: bool,
+    /// There may be something to do to load it.
+    busy: bool,
+    /// What the engine calls each file it asked the browser for; the browser knows them by
+    /// their places here, counted from 1.
+    files: Vec<FileId>,
+    /// What has come of files so far.
+    arriving: BTreeMap<u32, Arriving>,
+}
+
+#[derive(Default)]
+struct Arriving {
+    /// Of a style sheet: its address in the end, and the encoding its server declared.
+    sheet: Option<(String, Option<String>)>,
+    bytes: Vec<u8>,
+}
+
 struct Loop<'a, W: Write, M: Memory> {
     output: &'a mut W,
     writer: Writer,
     memory: &'a mut M,
     fonts: Option<Fonts>,
-    page: Option<Page>,
+    opened: Option<Opened>,
     area: Option<Area<M::Picture>>,
     /// The page has changed since its last picture.
     dirty: bool,
@@ -169,7 +213,7 @@ struct Loop<'a, W: Write, M: Memory> {
 pub fn serve<M: Memory>(
     process: u32,
     refused: u32,
-    input: &mut impl Read,
+    input: impl Read + Send + 'static,
     output: &mut impl Write,
     memory: &mut M,
 ) -> Exit {
@@ -185,7 +229,7 @@ pub fn serve<M: Memory>(
 pub fn serve_misbehaving<M: Memory>(
     process: u32,
     refused: u32,
-    input: &mut impl Read,
+    input: impl Read + Send + 'static,
     output: &mut impl Write,
     memory: &mut M,
     how: Misbehaviour,
@@ -196,7 +240,7 @@ pub fn serve_misbehaving<M: Memory>(
 fn run<M: Memory>(
     process: u32,
     refused: u32,
-    input: &mut impl Read,
+    input: impl Read + Send + 'static,
     output: &mut impl Write,
     memory: &mut M,
     #[cfg(feature = "misbehave")] misbehave: Option<Misbehaviour>,
@@ -206,7 +250,7 @@ fn run<M: Memory>(
         writer: Writer::new(process),
         memory,
         fonts: None,
-        page: None,
+        opened: None,
         area: None,
         dirty: false,
         #[cfg(feature = "misbehave")]
@@ -217,26 +261,38 @@ fn run<M: Memory>(
     if !state.send(&ToBrowser::Started { refused }) {
         return Exit::Broken;
     }
-    let mut reader = Reader::new(process);
+    let Some(messages) = listen(process, input) else {
+        return Exit::Broken;
+    };
     loop {
-        if state.can_draw() {
-            if let Err(exit) = state.draw() {
-                return exit;
-            }
-            continue;
-        }
-        let message = match reader.from_browser(input) {
-            Ok(message) => message,
-            Err(ReadError::Closed) => return Exit::Closed,
-            Err(ReadError::Io(_)) => return Exit::Broken,
-            Err(ReadError::Refused(_)) => return Exit::BadMessage("a message not in the format"),
-        };
-        match state.handle(message) {
+        match state.step(&messages) {
             Ok(true) => {}
             Ok(false) => return Exit::Closed,
             Err(exit) => return exit,
         }
     }
+}
+
+/// Reads the browser's messages on a thread of its own, up to the first that is none.
+/// `None` if there is no such thread.
+fn listen(
+    process: u32,
+    mut input: impl Read + Send + 'static,
+) -> Option<Receiver<Result<ToPage, ReadError>>> {
+    let (tell, messages) = mpsc::sync_channel(WAITING);
+    let read = move || {
+        let mut reader = Reader::new(process);
+        loop {
+            let message = reader.from_browser(&mut input);
+            let last = message.is_err();
+            if tell.send(message).is_err() || last {
+                return;
+            }
+        }
+    };
+    let thread = std::thread::Builder::new().name("messages".into());
+    thread.spawn(read).ok()?;
+    Some(messages)
 }
 
 impl<W: Write, M: Memory> Loop<'_, W, M> {
@@ -246,7 +302,110 @@ impl<W: Write, M: Memory> Loop<'_, W, M> {
     }
 
     fn can_draw(&self) -> bool {
-        self.dirty && self.page.is_some() && self.area.as_ref().is_some_and(|a| !a.lent)
+        self.dirty
+            && self.opened.as_ref().is_some_and(|opened| opened.ready)
+            && self.area.as_ref().is_some_and(|a| !a.lent)
+    }
+
+    /// Draws if there is something to draw, handles a message if one is there, or works
+    /// on loading the page; with nothing to do, waits for a message. `Ok(false)` to close.
+    fn step(&mut self, messages: &Receiver<Result<ToPage, ReadError>>) -> Result<bool, Exit> {
+        if self.can_draw() {
+            self.draw()?;
+            return Ok(true);
+        }
+        let busy = self.opened.as_ref().is_some_and(|opened| opened.busy);
+        let message = if busy {
+            match messages.try_recv() {
+                Ok(message) => message,
+                Err(TryRecvError::Empty) => {
+                    self.load()?;
+                    return Ok(true);
+                }
+                Err(TryRecvError::Disconnected) => return Err(Exit::Broken),
+            }
+        } else {
+            messages.recv().map_err(|_| Exit::Broken)?
+        };
+        match message {
+            Ok(message) => self.handle(message),
+            Err(ReadError::Closed) => Ok(false),
+            Err(ReadError::Io(_)) => Err(Exit::Broken),
+            Err(ReadError::Refused(_)) => Err(Exit::BadMessage("a message not in the format")),
+        }
+    }
+
+    /// Works on loading the page for a moment.
+    fn load(&mut self) -> Result<(), Exit> {
+        if let Some(opened) = &mut self.opened {
+            opened.busy = opened.page.work(SLICE);
+        }
+        self.report_events()
+    }
+
+    fn open(&mut self, number: u32, opening: Opening) -> Result<(), Exit> {
+        let fonts = self
+            .fonts
+            .clone()
+            .ok_or(Exit::BadMessage("a page before fonts"))?;
+        // The page before gives up its memory first.
+        self.opened = None;
+        if !self.send(&ToBrowser::PageOpened { number }) {
+            return Err(Exit::Broken);
+        }
+        let mut page = Page::open(&opening.address, opening.encoding.as_deref(), fonts);
+        page.start_at(opening.scroll);
+        if let Some(area) = &self.area {
+            set_viewport(&mut page, area.size)?;
+        }
+        self.opened = Some(Opened {
+            page,
+            own: WebAddress::parse(&opening.address).is_ok_and(|address| address.scheme() == OWN),
+            ready: false,
+            busy: false,
+            files: Vec::new(),
+            arriving: BTreeMap::new(),
+        });
+        #[cfg(feature = "misbehave")]
+        if self.misbehave == Some(Misbehaviour::ImpossibleFile) {
+            self.misbehave = None;
+            let wanted = ToBrowser::Wanted {
+                number: 1,
+                kind: FileKind::Picture,
+                address: "file:///C:/Windows/win.ini".into(),
+            };
+            return self.send(&wanted).then_some(()).ok_or(Exit::Broken);
+        }
+        Ok(())
+    }
+
+    /// The page that contents or files are for.
+    fn opened(&mut self) -> Result<&mut Opened, Exit> {
+        let none = Exit::BadMessage("contents before a page");
+        self.opened.as_mut().ok_or(none)
+    }
+
+    /// Asks the browser for a file, or says at once that it is missing if the page may not
+    /// have it. The browser would end a page process that asked for that.
+    fn want(&mut self, wanted: &Wanted) -> Result<(), Exit> {
+        let Some(opened) = &mut self.opened else {
+            return Ok(());
+        };
+        let Some(address) = may_ask(&wanted.address, opened.own) else {
+            opened.page.deliver(wanted.file, Delivery::Missing);
+            opened.busy = true;
+            return Ok(());
+        };
+        opened.files.push(wanted.file);
+        let message = ToBrowser::Wanted {
+            number: opened.files.len() as u32,
+            kind: match wanted.kind {
+                own_engine::FileKind::StyleSheet => FileKind::StyleSheet,
+                own_engine::FileKind::Picture => FileKind::Picture,
+            },
+            address,
+        };
+        self.send(&message).then_some(()).ok_or(Exit::Broken)
     }
 
     /// Handles one message; `Ok(false)` to close.
@@ -262,40 +421,26 @@ impl<W: Write, M: Memory> Loop<'_, W, M> {
                     .ok_or(Exit::BadMessage("fonts that cannot be read"))?;
                 self.fonts = Some(fonts);
             }
-            ToPage::Content {
-                number,
-                scroll,
-                content,
-            } => {
-                let fonts = self
-                    .fonts
-                    .clone()
-                    .ok_or(Exit::BadMessage("content before fonts"))?;
-                let resources = Resources {
-                    fonts,
-                    style_sheets: engine_files(content.style_sheets),
-                    images: engine_files(content.images),
-                };
-                if !self.send(&ToBrowser::PageOpened { number }) {
-                    return Err(Exit::Broken);
-                }
-                let mut page = Page::load(&content.html, &content.address, resources);
-                page.start_at(scroll);
-                if let Some(area) = &self.area {
-                    set_viewport(&mut page, area.size)?;
-                }
-                self.page = Some(page);
-                self.dirty = true;
-                self.report_events()?;
+            ToPage::Open { number, opening } => self.open(number, opening)?,
+            ToPage::Contents(piece) => {
+                let opened = self.opened()?;
+                opened.page.add(&piece);
+                opened.busy = true;
             }
+            ToPage::End => {
+                let opened = self.opened()?;
+                opened.page.end();
+                opened.busy = true;
+            }
+            ToPage::File { number, part } => self.opened()?.file(number, part)?,
             ToPage::Size(size) => {
                 // The old memory is released before the new one is mapped.
                 self.area = None;
                 let length = (size.width as usize) * (size.height as usize) * 4;
                 let picture = Picture::new(size.width, size.height)
                     .ok_or(Exit::BadMessage("a size the engine does not draw"))?;
-                if let Some(page) = &mut self.page {
-                    set_viewport(page, size)?;
+                if let Some(opened) = &mut self.opened {
+                    set_viewport(&mut opened.page, size)?;
                 }
                 let memory = self
                     .memory
@@ -354,7 +499,7 @@ impl<W: Write, M: Memory> Loop<'_, W, M> {
 
     /// Gives input to the page, if there is one, and reports what it caused.
     fn input(&mut self, input: Input) -> Result<(), Exit> {
-        let events = self.page.as_mut().map(|page| page.input(input));
+        let events = self.opened.as_mut().map(|opened| opened.page.input(input));
         for event in events.unwrap_or_default() {
             self.report(event)?;
         }
@@ -373,9 +518,10 @@ impl<W: Write, M: Memory> Loop<'_, W, M> {
     /// Draws a picture into the shared memory and lends it to the browser.
     fn draw(&mut self) -> Result<(), Exit> {
         self.dirty = false;
-        let (Some(page), Some(area)) = (&mut self.page, &mut self.area) else {
+        let (Some(opened), Some(area)) = (&mut self.opened, &mut self.area) else {
             return Ok(());
         };
+        let page = &mut opened.page;
         // A stopped page draws nothing; its notice was sent.
         let Some(drawn) = page.draw(&mut area.picture) else {
             return Ok(());
@@ -434,6 +580,8 @@ impl<W: Write, M: Memory> Loop<'_, W, M> {
                 self.attacks = true;
                 self.writer.to_browser(&picture)
             }
+            // Done before any picture.
+            Misbehaviour::ImpossibleFile => self.writer.to_browser(&picture),
             // The memory stays lent, so nothing is drawn after it either.
             Misbehaviour::NoPicture => return Ok(()),
             Misbehaviour::Hang | Misbehaviour::GrowMemory | Misbehaviour::GrowSharedMemory => {
@@ -447,7 +595,7 @@ impl<W: Write, M: Memory> Loop<'_, W, M> {
 
     /// Sends what the engine reported, as messages.
     fn report_events(&mut self) -> Result<(), Exit> {
-        while let Some(event) = self.page.as_mut().and_then(Page::next_event) {
+        while let Some(event) = self.opened.as_mut().and_then(|o| o.page.next_event()) {
             self.report(event)?;
         }
         Ok(())
@@ -465,6 +613,15 @@ impl<W: Write, M: Memory> Loop<'_, W, M> {
             Event::Notice(EngineNotice::BrokenStructure) => {
                 ToBrowser::Notice(Notice::BrokenStructure)
             }
+            Event::Wanted(wanted) => return self.want(&wanted),
+            Event::Ready => {
+                if let Some(opened) = &mut self.opened {
+                    opened.ready = true;
+                }
+                self.dirty = true;
+                ToBrowser::Ready
+            }
+            Event::Complete => ToBrowser::Complete,
             // Events added to the engine later have no message yet.
             _ => return Ok(()),
         };
@@ -505,13 +662,57 @@ fn engine_modifiers(held: Modifiers) -> own_engine::Modifiers {
     }
 }
 
-/// What the engine takes a file of the page as.
-fn engine_files(files: Vec<page_bridge::message::PageFile>) -> Vec<PageFile> {
-    let file = |file: page_bridge::message::PageFile| PageFile {
-        address: file.address,
-        bytes: file.bytes,
-    };
-    files.into_iter().map(file).collect()
+impl Opened {
+    /// Takes what came of a file, and hands it to the engine once it is whole.
+    fn file(&mut self, number: u32, part: FilePart) -> Result<(), Exit> {
+        let at = (number as usize).checked_sub(1);
+        let file = at.and_then(|at| self.files.get(at).copied());
+        let file = file.ok_or(Exit::BadMessage("a file never asked for"))?;
+        let delivery = match part {
+            FilePart::StyleSheet { address, encoding } => {
+                self.arriving.entry(number).or_default().sheet = Some((address, encoding));
+                return Ok(());
+            }
+            FilePart::Contents(piece) => {
+                let arriving = self.arriving.entry(number).or_default();
+                arriving.bytes.extend(piece);
+                return Ok(());
+            }
+            FilePart::Whole => {
+                let Arriving { sheet, bytes } = self.arriving.remove(&number).unwrap_or_default();
+                match sheet {
+                    Some((address, encoding)) => Delivery::StyleSheet {
+                        address,
+                        encoding,
+                        bytes,
+                    },
+                    None => Delivery::Picture(bytes),
+                }
+            }
+            FilePart::Missing => {
+                self.arriving.remove(&number);
+                Delivery::Missing
+            }
+        };
+        self.busy = true;
+        let taken = self.page.deliver(file, delivery);
+        taken
+            .then_some(())
+            .ok_or(Exit::BadMessage("a file twice or of another kind"))
+    }
+}
+
+/// The scheme of the browser's own pages, and of the files beside them.
+const OWN: &str = "rust-browser";
+
+/// The address to ask the browser for in place of this one: only `https`, which `http`
+/// becomes, and for the browser's own pages also the browser's own.
+fn may_ask(address: &str, own: bool) -> Option<String> {
+    let address = WebAddress::parse(address).ok()?;
+    if own && address.scheme() == OWN {
+        return Some(address.as_str().to_owned());
+    }
+    Some(address.over_https()?.as_str().to_owned())
 }
 
 fn set_viewport(page: &mut Page, size: Size) -> Result<(), Exit> {
@@ -530,10 +731,12 @@ fn set_viewport(page: &mut Page, size: Size) -> Result<(), Exit> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use page_bridge::message::{Content, PageFile};
+    use own_engine::{PageFile, Resources};
+    use page_bridge::message::Refused;
     use std::{
         collections::HashMap,
-        sync::{Arc, Mutex},
+        io::PipeWriter,
+        sync::{Arc, Mutex, mpsc::RecvTimeoutError},
     };
 
     /// Memory handed out by number, shared with the test.
@@ -582,6 +785,11 @@ mod tests {
         );
     }
 
+    #[test]
+    fn the_browser_allows_as_many_files_as_the_engine_asks_for() {
+        assert_eq!(message::MAX_FILES, own_engine::MOST_FILES);
+    }
+
     /// The picture in the page, by its address.
     const HOUSE: (&str, &[u8]) = (
         "rust-browser:test/pictures-house.png",
@@ -592,82 +800,213 @@ mod tests {
         b"<title>Test page</title><style>p { color: green }</style><p>Hello from the page process\
           <img src=pictures-house.png>";
 
+    /// A page, with the files that the browser has for it.
+    #[derive(Clone)]
+    struct Content {
+        address: &'static str,
+        html: Vec<u8>,
+        files: Vec<(&'static str, &'static [u8])>,
+    }
+
     fn content() -> Content {
         Content {
-            address: "rust-browser:test/start".into(),
+            address: "rust-browser:test/start",
             html: PAGE.to_vec(),
-            style_sheets: vec![PageFile {
-                address: "rust-browser:test/unused.css".into(),
-                bytes: b"p { color: red }".to_vec(),
-            }],
-            images: vec![PageFile {
-                address: HOUSE.0.into(),
-                bytes: HOUSE.1.to_vec(),
-            }],
+            files: vec![HOUSE],
         }
     }
 
-    fn open(number: u32, content: Content) -> ToPage {
-        ToPage::Content {
-            number,
-            scroll: 0.0,
-            content,
+    /// What the browser does in a test.
+    #[derive(Clone)]
+    enum Does {
+        Says(ToPage),
+        /// Opens a page this far down, gives it its files and waits until it is complete.
+        Opens(u32, f32, Content),
+    }
+
+    impl From<ToPage> for Does {
+        fn from(message: ToPage) -> Does {
+            Does::Says(message)
         }
+    }
+
+    fn open(number: u32, content: Content) -> Does {
+        Does::Opens(number, 0.0, content)
+    }
+
+    fn start(number: u32, scroll: f32, address: &str) -> ToPage {
+        ToPage::Open {
+            number,
+            opening: Opening {
+                address: address.into(),
+                encoding: None,
+                scroll,
+            },
+        }
+    }
+
+    fn told(number: u32, part: FilePart) -> ToPage {
+        ToPage::File { number, part }
     }
 
     fn opened(number: u32) -> ToBrowser {
         ToBrowser::PageOpened { number }
     }
 
-    fn size(number: u32, width: u32, height: u32, buffer: u64) -> ToPage {
-        ToPage::Size(Size {
+    fn size(number: u32, width: u32, height: u32, buffer: u64) -> Does {
+        Does::Says(ToPage::Size(Size {
             number,
             width,
             height,
             scale: 1.0,
             buffer,
+        }))
+    }
+
+    fn fonts_message() -> Does {
+        Does::Says(ToPage::Fonts {
+            memory: 1,
+            lengths: [0; FONT_FILES.len()],
         })
     }
 
-    fn fonts_message() -> ToPage {
-        ToPage::Fonts {
-            memory: 1,
-            lengths: [0; FONT_FILES.len()],
+    /// The browser's side of a page process that runs in another thread.
+    struct Browser {
+        writer: Writer,
+        input: PipeWriter,
+        output: Receiver<Result<ToBrowser, ReadError>>,
+        /// Everything it was sent.
+        heard: Vec<ToBrowser>,
+        /// Why a message was refused, if one was.
+        refused: Option<Refused>,
+    }
+
+    impl Browser {
+        /// A page process that has ended hears nothing.
+        fn say(&mut self, message: &ToPage) {
+            let _ = message::send(&mut self.input, &self.writer.to_page(message));
+        }
+
+        /// The next message. `None` once there are no more.
+        fn hear(&mut self) -> Option<ToBrowser> {
+            match self.output.recv_timeout(Duration::from_secs(60)) {
+                Ok(Ok(message)) => {
+                    self.heard.push(message.clone());
+                    Some(message)
+                }
+                Ok(Err(ReadError::Refused(refused))) => {
+                    self.refused = Some(refused);
+                    None
+                }
+                Ok(Err(_)) | Err(RecvTimeoutError::Disconnected) => None,
+                Err(RecvTimeoutError::Timeout) => {
+                    // Lets the page process end, so that the test does.
+                    self.input = std::io::pipe().unwrap().1;
+                    panic!("nothing more after {:?}", self.heard);
+                }
+            }
+        }
+
+        /// Everything up to this message, or to the last.
+        fn hear_until(&mut self, last: &ToBrowser) -> Vec<ToBrowser> {
+            let from = self.heard.len();
+            while let Some(message) = self.hear()
+                && message != *last
+            {}
+            self.heard[from..].to_vec()
+        }
+
+        fn does(&mut self, does: &Does) {
+            let (number, scroll, content) = match does {
+                Does::Says(message) => return self.say(message),
+                Does::Opens(number, scroll, content) => (*number, *scroll, content),
+            };
+            self.say(&start(number, scroll, content.address));
+            self.say(&ToPage::Contents(content.html.clone()));
+            self.say(&ToPage::End);
+            while let Some(message) = self.hear()
+                && message != ToBrowser::Complete
+            {
+                let ToBrowser::Wanted {
+                    number, address, ..
+                } = message
+                else {
+                    continue;
+                };
+                match content.files.iter().find(|file| file.0 == address) {
+                    Some((_, bytes)) => {
+                        self.say(&told(number, FilePart::Contents(bytes.to_vec())));
+                        self.say(&told(number, FilePart::Whole));
+                    }
+                    None => self.say(&told(number, FilePart::Missing)),
+                }
+            }
         }
     }
 
-    /// Runs the loop over `messages` and returns why it ended and what it sent.
-    fn run(memory: &mut TestMemory, messages: &[ToPage]) -> (Exit, Vec<ToBrowser>) {
-        let (exit, sent, refused) = run_as(memory, messages, None);
+    /// Runs the loop, misbehaving as `how` if given, while `browse` is its browser.
+    /// Returns why it ended, everything it sent and why a message was refused, if one was.
+    fn converse(
+        memory: &mut TestMemory,
+        how: Option<Misbehaviour>,
+        browse: impl FnOnce(&mut Browser),
+    ) -> (Exit, Vec<ToBrowser>, Option<Refused>) {
+        let (from_browser, input) = std::io::pipe().unwrap();
+        let (mut output, mut to_browser) = std::io::pipe().unwrap();
+        let (tell, heard) = mpsc::channel();
+        std::thread::spawn(move || {
+            let mut reader = Reader::new(4);
+            loop {
+                let message = reader.from_page(&mut output);
+                let last = message.is_err();
+                if tell.send(message).is_err() || last {
+                    return;
+                }
+            }
+        });
+        let mut browser = Browser {
+            writer: Writer::new(4),
+            input,
+            output: heard,
+            heard: Vec::new(),
+            refused: None,
+        };
+        std::thread::scope(|threads| {
+            let program = threads.spawn(move || match how {
+                Some(how) => serve_misbehaving(4, 5, from_browser, &mut to_browser, memory, how),
+                None => serve(4, 5, from_browser, &mut to_browser, memory),
+            });
+            browse(&mut browser);
+            // Closes the browser's end.
+            browser.input = std::io::pipe().unwrap().1;
+            while browser.hear().is_some() {}
+            (program.join().unwrap(), browser.heard, browser.refused)
+        })
+    }
+
+    /// Runs the loop while the browser does this. Returns why it ended and what it sent,
+    /// but for what pages say while they load, which has tests of its own.
+    fn run(memory: &mut TestMemory, does: &[Does]) -> (Exit, Vec<ToBrowser>) {
+        let (exit, sent, refused) = run_as(memory, does, None);
         assert_eq!(refused, None);
         (exit, sent)
     }
 
-    /// Runs the loop, misbehaving as `how` if given, and returns why it ended,
-    /// what it sent and why the browser's reader refused a message, if it did.
     fn run_as(
         memory: &mut TestMemory,
-        messages: &[ToPage],
+        does: &[Does],
         how: Option<Misbehaviour>,
-    ) -> (Exit, Vec<ToBrowser>, Option<page_bridge::message::Refused>) {
-        let mut writer = Writer::new(4);
-        let input: Vec<u8> = messages.iter().flat_map(|m| writer.to_page(m)).collect();
-        let mut output = Vec::new();
-        let exit = match how {
-            Some(how) => serve_misbehaving(4, 5, &mut input.as_slice(), &mut output, memory, how),
-            None => serve(4, 5, &mut input.as_slice(), &mut output, memory),
-        };
-        let mut reader = Reader::new(4);
-        let mut sent = Vec::new();
-        let mut rest = output.as_slice();
-        loop {
-            match reader.from_page(&mut rest) {
-                Ok(message) => sent.push(message),
-                Err(ReadError::Closed) => return (exit, sent, None),
-                Err(ReadError::Refused(refused)) => return (exit, sent, Some(refused)),
-                Err(error) => panic!("{error:?}"),
-            }
-        }
+    ) -> (Exit, Vec<ToBrowser>, Option<Refused>) {
+        let (exit, mut sent, refused) = converse(memory, how, |browser| {
+            does.iter().for_each(|does| browser.does(does));
+        });
+        sent.retain(|message| {
+            !matches!(
+                message,
+                ToBrowser::Wanted { .. } | ToBrowser::Ready | ToBrowser::Complete
+            )
+        });
+        (exit, sent, refused)
     }
 
     fn memory_with(buffers: &[(u64, usize)]) -> TestMemory {
@@ -684,7 +1023,7 @@ mod tests {
         let resources = Resources {
             fonts: fonts(),
             style_sheets: vec![],
-            images: vec![own_engine::PageFile {
+            images: vec![PageFile {
                 address: HOUSE.0.into(),
                 bytes: HOUSE.1.to_vec(),
             }],
@@ -736,8 +1075,8 @@ mod tests {
                 open(1, content()),
                 size(1, 40, 30, 7),
                 size(2, 50, 30, 8),
-                ToPage::BufferBack { size: 1 },
-                ToPage::BufferBack { size: 2 },
+                ToPage::BufferBack { size: 1 }.into(),
+                ToPage::BufferBack { size: 2 }.into(),
             ],
         );
         let pictures: Vec<_> = sent
@@ -765,7 +1104,7 @@ mod tests {
     const TALL: &[u8] =
         b"<!DOCTYPE html><style>html { background: #102030 } body { margin: 0 } div { height: 1000px }</style><div></div>";
 
-    fn tall() -> ToPage {
+    fn tall() -> Does {
         open(
             1,
             Content {
@@ -775,11 +1114,11 @@ mod tests {
         )
     }
 
-    fn key(key: Key) -> ToPage {
-        ToPage::Key {
+    fn key(key: Key) -> Does {
+        Does::Says(ToPage::Key {
             key,
             modifiers: Modifiers::default(),
-        }
+        })
     }
 
     #[test]
@@ -797,14 +1136,14 @@ mod tests {
                 size(1, 40, 100, 7),
                 tall(),
                 // The browser still has the first picture.
-                ToPage::Wheel { y: 120.0 },
+                ToPage::Wheel { y: 120.0 }.into(),
                 key(Key::Down),
-                ToPage::BufferBack { size: 1 },
+                ToPage::BufferBack { size: 1 }.into(),
                 key(Key::End),
-                ToPage::BufferBack { size: 1 },
+                ToPage::BufferBack { size: 1 }.into(),
                 // Nothing further down, so nothing to draw.
                 key(Key::End),
-                ToPage::Wheel { y: 120.0 },
+                ToPage::Wheel { y: 120.0 }.into(),
             ],
         );
         assert_eq!(exit, Exit::Closed);
@@ -838,11 +1177,11 @@ mod tests {
                 fonts_message(),
                 size(1, 40, 100, 7),
                 tall(),
-                ToPage::Hidden,
+                ToPage::Hidden.into(),
                 // Sent before it was hidden; there is no memory to draw into.
-                ToPage::BufferBack { size: 1 },
-                ToPage::Wheel { y: 120.0 },
-                ToPage::Ping { number: 1 },
+                ToPage::BufferBack { size: 1 }.into(),
+                ToPage::Wheel { y: 120.0 }.into(),
+                ToPage::Ping { number: 1 }.into(),
                 size(2, 40, 100, 8),
             ],
         );
@@ -871,7 +1210,7 @@ mod tests {
                 tall(),
                 key(Key::End),
                 size(2, 40, 400, 8),
-                ToPage::BufferBack { size: 2 },
+                ToPage::BufferBack { size: 2 }.into(),
             ],
         );
         assert!(sent.contains(&ToBrowser::Scrolled { y: 900.0 }));
@@ -888,14 +1227,14 @@ mod tests {
             &mut memory,
             &[
                 // Before there is a page, too.
-                ToPage::PointerMoved { x: 1.0, y: 1.0 },
+                ToPage::PointerMoved { x: 1.0, y: 1.0 }.into(),
                 fonts_message(),
                 tall(),
-                ToPage::Focus { gained: true },
+                ToPage::Focus { gained: true }.into(),
                 key(Key::Character('a')),
-                ToPage::Text("a".into()),
-                ToPage::PointerMoved { x: 1.0, y: 1.0 },
-                ToPage::Focus { gained: false },
+                ToPage::Text("a".into()).into(),
+                ToPage::PointerMoved { x: 1.0, y: 1.0 }.into(),
+                ToPage::Focus { gained: false }.into(),
             ],
         );
         assert_eq!(exit, Exit::Closed);
@@ -915,10 +1254,12 @@ mod tests {
             html: b"<!DOCTYPE html><title>Links</title><style>body { margin: 0 } a { font-size: 50px }</style><a href=boxes>xxxx</a>".to_vec(),
             ..content()
         };
-        let button = |pressed| ToPage::PointerButton {
-            x: 10.0,
-            y: 30.0,
-            pressed,
+        let button = |pressed| {
+            Does::Says(ToPage::PointerButton {
+                x: 10.0,
+                y: 30.0,
+                pressed,
+            })
         };
         let mut memory = memory_with(&[(7, 40 * 100 * 4)]);
         let (exit, sent) = run(
@@ -929,26 +1270,26 @@ mod tests {
                 open(1, linked),
                 button(true),
                 button(false),
-                ToPage::Content {
-                    number: 2,
-                    scroll: 400.0,
-                    content: Content {
+                Does::Opens(
+                    2,
+                    400.0,
+                    Content {
                         html: TALL.to_vec(),
                         ..content()
                     },
-                },
-                ToPage::BufferBack { size: 1 },
+                ),
+                ToPage::BufferBack { size: 1 }.into(),
                 key(Key::Down),
                 // Further down than the page reaches.
-                ToPage::Content {
-                    number: 3,
-                    scroll: 5000.0,
-                    content: Content {
+                Does::Opens(
+                    3,
+                    5000.0,
+                    Content {
                         html: TALL.to_vec(),
                         ..content()
                     },
-                },
-                ToPage::BufferBack { size: 1 },
+                ),
+                ToPage::BufferBack { size: 1 }.into(),
             ],
         );
         assert_eq!(exit, Exit::Closed);
@@ -979,7 +1320,7 @@ mod tests {
         let mut memory = memory_with(&[]);
         let (exit, sent) = run(
             &mut memory,
-            &[ToPage::Ping { number: 1 }, ToPage::Ping { number: 2 }],
+            &[1, 2].map(|number| ToPage::Ping { number }.into()),
         );
         assert_eq!(exit, Exit::Closed);
         assert_eq!(
@@ -995,15 +1336,26 @@ mod tests {
     #[test]
     fn close_ends_the_loop_at_once() {
         let mut memory = memory_with(&[]);
-        let (exit, sent) = run(&mut memory, &[ToPage::Close, fonts_message()]);
+        let (exit, sent) = run(&mut memory, &[ToPage::Close.into(), fonts_message()]);
         assert_eq!(exit, Exit::Closed);
         assert_eq!(sent, [ToBrowser::Started { refused: 5 }]);
     }
 
     #[test]
     fn messages_it_cannot_act_on_end_it() {
-        let cases: [(&[ToPage], &str); 4] = [
-            (&[open(1, content())], "content before fonts"),
+        let page = || start(1, 0.0, "https://a.example/").into();
+        let cases: [(&[Does], &str); 8] = [
+            (&[page()], "a page before fonts"),
+            (&[ToPage::End.into()], "contents before a page"),
+            (
+                &[ToPage::Contents(vec![1]).into()],
+                "contents before a page",
+            ),
+            (&[told(1, FilePart::Whole).into()], "contents before a page"),
+            (
+                &[fonts_message(), page(), told(1, FilePart::Whole).into()],
+                "a file never asked for",
+            ),
             (&[fonts_message(), fonts_message()], "fonts twice"),
             (
                 &[size(1, 10, 10, 99)],
@@ -1019,7 +1371,6 @@ mod tests {
 
     #[test]
     fn each_misbehaviour_replaces_the_first_picture_with_what_no_correct_page_process_sends() {
-        use page_bridge::message::Refused;
         let messages = [fonts_message(), size(1, 40, 30, 7), open(1, content())];
         let started = || ToBrowser::Started { refused: 5 };
         let title = || ToBrowser::Title("Test page".into());
@@ -1028,7 +1379,7 @@ mod tests {
             let mut memory = memory_with(&[(7, 40 * 30 * 4)]);
             let mut messages = messages.to_vec();
             if how == Misbehaviour::Attack {
-                messages.push(ToPage::Text("find x".into()));
+                messages.push(ToPage::Text("find x".into()).into());
             }
             let (exit, sent, refused) = run_as(&mut memory, &messages, Some(how));
             match how {
@@ -1093,6 +1444,8 @@ mod tests {
                     );
                     assert_eq!(refused, None);
                 }
+                // A page's own requests are left out of `sent`, so this is its own test below.
+                Misbehaviour::ImpossibleFile => assert_eq!(refused, None),
                 // The page program does these itself once the loop hands them back.
                 Misbehaviour::Hang | Misbehaviour::GrowMemory | Misbehaviour::GrowSharedMemory => {
                     assert_eq!(exit, Exit::Then(how));
@@ -1114,5 +1467,169 @@ mod tests {
             }
         }
         assert_eq!(Misbehaviour::from_name("sleep"), None);
+    }
+
+    /// Everything a page process sends about a page while it loads.
+    #[test]
+    fn a_page_in_pieces_asks_for_its_files_and_says_when_it_is_ready_and_complete() {
+        let wanted = |number, kind, address: &str| ToBrowser::Wanted {
+            number,
+            kind,
+            address: address.into(),
+        };
+        let sheet = |address: &str| FilePart::StyleSheet {
+            address: address.into(),
+            encoding: None,
+        };
+        let mut memory = memory_with(&[(7, 40 * 30 * 4)]);
+        let (exit, sent, _) = converse(&mut memory, None, |browser| {
+            browser.does(&fonts_message());
+            browser.does(&size(1, 40, 30, 7));
+            browser.say(&start(1, 0.0, "https://a.example/dir/page"));
+            let html = "<title>A</title><link rel=stylesheet href=http://b.example/a.css><p>";
+            // The engine keeps the last few bytes back, as they could go on differently.
+            let html = html.to_owned() + &" ".repeat(100);
+            browser.say(&ToPage::Contents(html.into_bytes()));
+            // Asked for before the page is there.
+            browser.hear_until(&wanted(1, FileKind::StyleSheet, "https://b.example/a.css"));
+            let html = b"<img src=file:///C:/a.png><img src=rust-browser:a.png><img src=p.png>";
+            browser.say(&ToPage::Contents(html.to_vec()));
+            browser.say(&ToPage::End);
+            browser.hear_until(&ToBrowser::Title("A".into()));
+            browser.say(&told(1, sheet("https://c.example/moved/a.css")));
+            for piece in ["@import 'b.css'; p { co", "lor: red }"] {
+                browser.say(&told(1, FilePart::Contents(piece.into())));
+            }
+            browser.say(&told(1, FilePart::Whole));
+            // From where the style sheet was in the end.
+            let imported = "https://c.example/moved/b.css";
+            browser.hear_until(&wanted(2, FileKind::StyleSheet, imported));
+            browser.say(&told(2, sheet(imported)));
+            // An empty one.
+            browser.say(&told(2, FilePart::Whole));
+            browser.hear_until(&wanted(3, FileKind::Picture, "https://a.example/dir/p.png"));
+            // It breaks off, so what came is of no use.
+            browser.say(&told(3, FilePart::Contents(HOUSE.1[..90].to_vec())));
+            browser.say(&told(3, FilePart::Missing));
+            browser.hear_until(&ToBrowser::Complete);
+        });
+        assert_eq!(exit, Exit::Closed);
+        let picture = ToBrowser::Picture {
+            size: 1,
+            complete: true,
+            background: [255; 3],
+        };
+        assert_eq!(
+            sent,
+            [
+                ToBrowser::Started { refused: 5 },
+                opened(1),
+                wanted(1, FileKind::StyleSheet, "https://b.example/a.css"),
+                ToBrowser::Title("A".into()),
+                wanted(2, FileKind::StyleSheet, "https://c.example/moved/b.css"),
+                wanted(3, FileKind::Picture, "https://a.example/dir/p.png"),
+                ToBrowser::Ready,
+                ToBrowser::Complete,
+                picture,
+            ]
+        );
+    }
+
+    #[test]
+    fn only_a_page_of_the_browser_asks_for_files_of_the_browser() {
+        for (address, own, asked) in [
+            ("https://b.example/a", false, Some("https://b.example/a")),
+            ("http://b.example/a", true, Some("https://b.example/a")),
+            ("rust-browser:test/a", true, Some("rust-browser:test/a")),
+            ("rust-browser:test/a", false, None),
+            ("file:///C:/a", true, None),
+            ("data:text/css,a", false, None),
+            ("about:blank", false, None),
+        ] {
+            assert_eq!(may_ask(address, own).as_deref(), asked, "{address}");
+        }
+    }
+
+    /// A page that takes far longer to load than a question to answer.
+    fn long_page() -> Content {
+        Content {
+            html: "<p>Some words <b>of</b> a long page</p>"
+                .repeat(1500)
+                .into_bytes(),
+            ..content()
+        }
+    }
+
+    #[test]
+    fn questions_and_input_are_answered_while_a_page_loads() {
+        let page = long_page();
+        let mut memory = memory_with(&[(7, 40 * 30 * 4), (8, 50 * 30 * 4)]);
+        let (_, sent, _) = converse(&mut memory, None, |browser| {
+            browser.does(&fonts_message());
+            browser.does(&size(1, 40, 30, 7));
+            browser.say(&start(1, 0.0, page.address));
+            browser.say(&ToPage::Contents(page.html.clone()));
+            browser.say(&ToPage::End);
+            for number in 1..=3 {
+                browser.say(&ToPage::Ping { number });
+                browser.hear_until(&ToBrowser::StillHere { number });
+            }
+            browser.say(&ToPage::Wheel { y: 100.0 });
+            browser.hear_until(&ToBrowser::MotionHandled);
+            browser.does(&size(2, 50, 30, 8));
+            browser.hear_until(&ToBrowser::Complete);
+        });
+        let place = |what: &ToBrowser| sent.iter().position(|message| message == what);
+        let ready = place(&ToBrowser::Ready).unwrap();
+        assert!(place(&ToBrowser::StillHere { number: 3 }).unwrap() < ready);
+        assert!(place(&ToBrowser::MotionHandled).unwrap() < ready);
+        // It did not move, and its only picture is for the latest size.
+        assert_eq!(
+            sent[ready..],
+            [
+                ToBrowser::Ready,
+                ToBrowser::Complete,
+                ToBrowser::Picture {
+                    size: 2,
+                    complete: true,
+                    background: [255; 3],
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn a_page_opened_while_another_loads_takes_its_place() {
+        let page = long_page();
+        let mut memory = memory_with(&[(7, 40 * 30 * 4)]);
+        let (exit, sent, _) = converse(&mut memory, None, |browser| {
+            browser.does(&fonts_message());
+            browser.does(&size(1, 40, 30, 7));
+            browser.say(&start(1, 0.0, page.address));
+            browser.say(&ToPage::Contents(page.html.clone()));
+            browser.say(&ToPage::End);
+            browser.does(&open(2, content()));
+        });
+        assert_eq!(exit, Exit::Closed);
+        let ready = |message: &&ToBrowser| **message == ToBrowser::Ready;
+        assert_eq!(sent.iter().filter(ready).count(), 1);
+        assert!(sent.contains(&opened(2)));
+        assert_eq!(*memory.pictures[&7].lock().unwrap(), engine_picture(40, 30));
+    }
+
+    #[test]
+    fn the_misbehaving_page_asks_for_a_file_on_the_computer() {
+        let mut memory = memory_with(&[(7, 40 * 30 * 4)]);
+        let how = Some(Misbehaviour::ImpossibleFile);
+        let (_, sent, _) = converse(&mut memory, how, |browser| {
+            browser.does(&fonts_message());
+            browser.does(&size(1, 40, 30, 7));
+            browser.does(&open(1, content()));
+        });
+        assert_eq!(sent[1], opened(1));
+        let ToBrowser::Wanted { address, .. } = &sent[2] else {
+            panic!("{sent:?}")
+        };
+        assert!(address.starts_with("file:"));
     }
 }

@@ -77,7 +77,7 @@ fn run() -> i32 {
         let exit = page_program::serve_misbehaving(
             ends.process,
             refused,
-            &mut ends.from_browser,
+            ends.from_browser,
             &mut ends.to_browser,
             &mut Shared,
             how,
@@ -88,7 +88,7 @@ fn run() -> i32 {
     serve(
         ends.process,
         refused,
-        &mut ends.from_browser,
+        ends.from_browser,
         &mut ends.to_browser,
         &mut Shared,
     )

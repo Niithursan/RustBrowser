@@ -17,6 +17,8 @@ path = "src/main.rs"
 [dependencies]
 own-engine = { path = "../engine" }
 page-bridge = { path = "../page-bridge" }
+# Decides which of the files a page names it may ask for.
+web-address = { path = "../web-address" }
 
 [features]
 # The misbehaving mode, for tests only: crash, bad messages, pictures that do

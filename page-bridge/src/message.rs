@@ -4,9 +4,15 @@
 //! Nothing a page process sends carries a handle, a file name or a memory size
 //! for the browser to use: pictures go into memory the browser made, at the
 //! size the browser chose.
+//!
+//! A page arrives in pieces: its start ([`ToPage::Open`]), its contents and their end.
+//! The page process asks for each style sheet and picture ([`ToBrowser::Wanted`]) and is
+//! told what came of it ([`ToPage::File`]), then says that the page can be shown and that
+//! it is complete.
 
 use crate::frame::{Fields, MessageKind, Numbered, put_bytes, put_text};
 pub use crate::frame::{HEADER, ReadError, Refused, VERSION, send};
+pub use request_rules::FileKind;
 use std::io::Read;
 
 /// The fonts a page process gets, by file name, in the order they are sent.
@@ -25,30 +31,35 @@ pub const FONT_FILES: [&str; 12] = [
     "LiberationMono-BoldItalic.ttf",
 ];
 
-/// The most content (page, style sheets, pictures and addresses together) one
-/// page can have.
-pub const MAX_CONTENT: usize = 32 << 20;
+/// The most contents of a page or a file in one message, in bytes.
+pub const MAX_PIECE: usize = 64 << 10;
+/// The longest name of an encoding, in bytes. The browser shortens longer ones, which
+/// name none that exists.
+pub const MAX_ENCODING: usize = 64;
 /// The longest address of a page, a style sheet, a picture or a followed link,
 /// in bytes.
 pub const MAX_ADDRESS: usize = 8192;
 /// What a page process sends of a link's longer address: too much for the browser
 /// to take it for a whole one, which it could open.
 const LINK_ADDRESS: usize = MAX_ADDRESS + 4;
-/// The most style sheets a page is given. The engine reads no more than this.
-pub const MAX_STYLE_SHEETS: usize = 256;
-/// The most pictures a page is given.
-pub const MAX_IMAGES: usize = 256;
+/// The most files one page asks for (`own_engine::MOST_FILES`; the page program's tests
+/// check that they agree).
+pub const MAX_FILES: usize = 4096;
 /// The longest title a page process sends, in bytes. It shortens longer ones.
 pub const MAX_TITLE: usize = 2048;
 /// The longest text one "text typed" message carries, in bytes. The browser
 /// shortens longer text.
 pub const MAX_TEXT: usize = 4096;
 
+/// The most room an address and an encoding take, with their lengths and whether there is
+/// an encoding.
+const ADDRESS_AND_ENCODING: usize = 4 + MAX_ADDRESS + 5 + MAX_ENCODING;
+
 /// What kind a message is. The number is what is sent.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
     Fonts = 1,
-    Content = 2,
+    Open = 2,
     Size = 3,
     BufferBack = 4,
     Close = 5,
@@ -60,6 +71,12 @@ pub enum Kind {
     Focus = 11,
     PointerButton = 12,
     Hidden = 13,
+    Contents = 14,
+    End = 15,
+    SheetStart = 16,
+    FileContents = 17,
+    FileWhole = 18,
+    FileMissing = 19,
     Started = 101,
     Picture = 102,
     Title = 103,
@@ -69,12 +86,15 @@ pub enum Kind {
     MotionHandled = 107,
     PageOpened = 108,
     LinkFollowed = 109,
+    Wanted = 110,
+    Ready = 111,
+    Complete = 112,
 }
 
 impl Kind {
-    const ALL: [Kind; 22] = [
+    const ALL: [Kind; 31] = [
         Kind::Fonts,
-        Kind::Content,
+        Kind::Open,
         Kind::Size,
         Kind::BufferBack,
         Kind::Close,
@@ -86,6 +106,12 @@ impl Kind {
         Kind::Focus,
         Kind::PointerButton,
         Kind::Hidden,
+        Kind::Contents,
+        Kind::End,
+        Kind::SheetStart,
+        Kind::FileContents,
+        Kind::FileWhole,
+        Kind::FileMissing,
         Kind::Started,
         Kind::Picture,
         Kind::Title,
@@ -95,6 +121,9 @@ impl Kind {
         Kind::MotionHandled,
         Kind::PageOpened,
         Kind::LinkFollowed,
+        Kind::Wanted,
+        Kind::Ready,
+        Kind::Complete,
     ];
 }
 
@@ -116,7 +145,8 @@ impl MessageKind for Kind {
     fn limit(self) -> usize {
         match self {
             Kind::Fonts => 8 + 4 * FONT_FILES.len(),
-            Kind::Content => MAX_CONTENT,
+            // A page number, how far down it starts, and its address and encoding.
+            Kind::Open => 8 + ADDRESS_AND_ENCODING,
             Kind::Size => 24,
             Kind::BufferBack => 4,
             Kind::Close => 0,
@@ -128,6 +158,11 @@ impl MessageKind for Kind {
             Kind::Focus => 1,
             Kind::PointerButton => 9,
             Kind::Hidden => 0,
+            Kind::Contents => 4 + MAX_PIECE,
+            Kind::End => 0,
+            Kind::SheetStart => 4 + ADDRESS_AND_ENCODING,
+            Kind::FileContents => 8 + MAX_PIECE,
+            Kind::FileWhole | Kind::FileMissing => 4,
             Kind::Started => 4,
             Kind::Picture => 8,
             Kind::Title => 4 + MAX_TITLE,
@@ -137,25 +172,41 @@ impl MessageKind for Kind {
             Kind::MotionHandled => 0,
             Kind::PageOpened => 4,
             Kind::LinkFollowed => 4 + LINK_ADDRESS,
+            // A file's number, what it is for, and its address.
+            Kind::Wanted => 9 + MAX_ADDRESS,
+            Kind::Ready | Kind::Complete => 0,
         }
     }
 }
 
-/// A style sheet or a picture a page uses, by its address. Pictures are sent as
-/// the files they are: only the page process decodes them.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct PageFile {
+/// How a page starts, before its contents.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Opening {
+    /// The address it came from in the end.
     pub address: String,
-    pub bytes: Vec<u8>,
+    /// The encoding its server declared.
+    pub encoding: Option<String>,
+    /// How far down the page starts, in CSS pixels.
+    pub scroll: f32,
 }
 
-/// A page to show: its address, its bytes, its style sheets and its pictures.
+/// What a page process is told of a file it asked for, in this order. Pictures are sent
+/// as the files they are: only the page process decodes them.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Content {
-    pub address: String,
-    pub html: Vec<u8>,
-    pub style_sheets: Vec<PageFile>,
-    pub images: Vec<PageFile>,
+pub enum FilePart {
+    /// Comes first of a style sheet, with the address it came from in the end and the
+    /// encoding its server declared. A picture starts with its contents.
+    StyleSheet {
+        address: String,
+        encoding: Option<String>,
+    },
+    /// The next piece of it, at most [`MAX_PIECE`] in one message.
+    Contents(Vec<u8>),
+    /// That was all of it.
+    Whole,
+    /// It could not be loaded, and what came of it already is of no use. The page process
+    /// is not told why.
+    Missing,
 }
 
 /// A new size for the page area, with the memory its pictures go into.
@@ -250,13 +301,21 @@ pub enum ToPage {
         memory: u64,
         lengths: [u32; FONT_FILES.len()],
     },
-    /// A page to open in place of the one before.
-    Content {
+    /// A page to open in place of the one before. Everything about a page or its files
+    /// that follows is about this one.
+    Open {
         /// One more than the page before; [`ToBrowser::PageOpened`] repeats it.
         number: u32,
-        /// How far down the page starts, in CSS pixels.
-        scroll: f32,
-        content: Content,
+        opening: Opening,
+    },
+    /// The next piece of the page's contents, at most [`MAX_PIECE`].
+    Contents(Vec<u8>),
+    /// That was all of the page's contents.
+    End,
+    /// What came of the file that the page asked for with this number.
+    File {
+        number: u32,
+        part: FilePart,
     },
     Size(Size),
     /// The browser has copied the picture for this size; the page process may
@@ -351,6 +410,17 @@ pub enum ToBrowser {
     },
     /// A link to this address was clicked. Only a request: the browser decides.
     LinkFollowed(String),
+    /// The page needs the file at this address. Only a request, too. A page numbers its
+    /// files from 1 on.
+    Wanted {
+        number: u32,
+        kind: FileKind,
+        address: String,
+    },
+    /// The page can be shown for the first time; its pictures follow.
+    Ready,
+    /// The page has all its contents and files, but for those that are missing.
+    Complete,
 }
 
 /// Writes messages from one side, numbering them.
@@ -374,23 +444,33 @@ impl Writer {
                 }
                 Kind::Fonts
             }
-            ToPage::Content {
-                number,
-                scroll,
-                content,
-            } => {
+            ToPage::Open { number, opening } => {
                 out.extend(number.to_le_bytes());
-                out.extend(scroll.to_le_bytes());
-                put_text(&mut out, &content.address);
-                put_bytes(&mut out, &content.html);
-                for files in [&content.style_sheets, &content.images] {
-                    out.extend((files.len() as u32).to_le_bytes());
-                    for file in files {
-                        put_text(&mut out, &file.address);
-                        put_bytes(&mut out, &file.bytes);
+                out.extend(opening.scroll.to_le_bytes());
+                put_text(&mut out, &opening.address);
+                put_encoding(&mut out, opening.encoding.as_deref());
+                Kind::Open
+            }
+            ToPage::Contents(bytes) => {
+                put_bytes(&mut out, bytes);
+                Kind::Contents
+            }
+            ToPage::End => Kind::End,
+            ToPage::File { number, part } => {
+                out.extend(number.to_le_bytes());
+                match part {
+                    FilePart::StyleSheet { address, encoding } => {
+                        put_text(&mut out, address);
+                        put_encoding(&mut out, encoding.as_deref());
+                        Kind::SheetStart
                     }
+                    FilePart::Contents(bytes) => {
+                        put_bytes(&mut out, bytes);
+                        Kind::FileContents
+                    }
+                    FilePart::Whole => Kind::FileWhole,
+                    FilePart::Missing => Kind::FileMissing,
                 }
-                Kind::Content
             }
             ToPage::Size(size) => {
                 out.extend(size.number.to_le_bytes());
@@ -493,6 +573,21 @@ impl Writer {
                 put_text(&mut out, shortened(address, LINK_ADDRESS));
                 Kind::LinkFollowed
             }
+            ToBrowser::Wanted {
+                number,
+                kind,
+                address,
+            } => {
+                out.extend(number.to_le_bytes());
+                out.push(match kind {
+                    FileKind::StyleSheet => 1,
+                    FileKind::Picture => 2,
+                });
+                put_text(&mut out, address);
+                Kind::Wanted
+            }
+            ToBrowser::Ready => Kind::Ready,
+            ToBrowser::Complete => Kind::Complete,
         };
         self.0.write(kind, &out)
     }
@@ -537,6 +632,13 @@ impl Reader {
     }
 }
 
+fn put_encoding(out: &mut Vec<u8>, encoding: Option<&str>) {
+    out.push(u8::from(encoding.is_some()));
+    if let Some(encoding) = encoding {
+        put_text(out, shortened(encoding, MAX_ENCODING));
+    }
+}
+
 /// The start of `text` that fits in `limit` bytes, whole characters only.
 fn shortened(text: &str, limit: usize) -> &str {
     let mut end = text.len().min(limit);
@@ -560,20 +662,17 @@ impl Fields<'_> {
             .and_then(|y| (y >= 0.0).then_some(y).ok_or(Refused::BadValue))
     }
 
-    /// At most `limit` files with their addresses.
-    fn files(&mut self, limit: usize) -> Result<Vec<PageFile>, Refused> {
-        let count = self.word()? as usize;
-        if count > limit {
+    fn encoding(&mut self) -> Result<Option<String>, Refused> {
+        self.flag()?.then(|| self.text(MAX_ENCODING)).transpose()
+    }
+
+    /// The next piece of something, never empty.
+    fn piece(&mut self) -> Result<Vec<u8>, Refused> {
+        let bytes = self.bytes()?;
+        if bytes.is_empty() || bytes.len() > MAX_PIECE {
             return Err(Refused::BadValue);
         }
-        let mut files = Vec::with_capacity(count);
-        for _ in 0..count {
-            files.push(PageFile {
-                address: self.text(MAX_ADDRESS)?,
-                bytes: self.bytes()?.to_vec(),
-            });
-        }
-        Ok(files)
+        Ok(bytes.to_vec())
     }
 }
 
@@ -590,21 +689,29 @@ fn read_to_page(kind: Kind, contents: &[u8]) -> Result<ToPage, Refused> {
                 lengths
             },
         },
-        Kind::Content => {
+        Kind::Open => {
             let number = fields.word()?;
             let scroll = fields.scroll()?;
-            let address = fields.text(MAX_ADDRESS)?;
-            let html = fields.bytes()?.to_vec();
-            let style_sheets = fields.files(MAX_STYLE_SHEETS)?;
-            let images = fields.files(MAX_IMAGES)?;
-            ToPage::Content {
-                number,
+            let opening = Opening {
+                address: fields.text(MAX_ADDRESS)?,
+                encoding: fields.encoding()?,
                 scroll,
-                content: Content {
-                    address,
-                    html,
-                    style_sheets,
-                    images,
+            };
+            ToPage::Open { number, opening }
+        }
+        Kind::Contents => ToPage::Contents(fields.piece()?),
+        Kind::End => ToPage::End,
+        Kind::SheetStart | Kind::FileContents | Kind::FileWhole | Kind::FileMissing => {
+            ToPage::File {
+                number: fields.word()?,
+                part: match kind {
+                    Kind::SheetStart => FilePart::StyleSheet {
+                        address: fields.text(MAX_ADDRESS)?,
+                        encoding: fields.encoding()?,
+                    },
+                    Kind::FileContents => FilePart::Contents(fields.piece()?),
+                    Kind::FileWhole => FilePart::Whole,
+                    _ => FilePart::Missing,
                 },
             }
         }
@@ -688,6 +795,17 @@ fn read_to_browser(kind: Kind, contents: &[u8]) -> Result<ToBrowser, Refused> {
             number: fields.word()?,
         },
         Kind::LinkFollowed => ToBrowser::LinkFollowed(fields.text(LINK_ADDRESS)?),
+        Kind::Wanted => ToBrowser::Wanted {
+            number: fields.word()?,
+            kind: match fields.byte()? {
+                1 => FileKind::StyleSheet,
+                2 => FileKind::Picture,
+                _ => return Err(Refused::BadValue),
+            },
+            address: fields.text(MAX_ADDRESS)?,
+        },
+        Kind::Ready => ToBrowser::Ready,
+        Kind::Complete => ToBrowser::Complete,
         _ => return Err(Refused::WrongDirection),
     };
     fields.end()?;
@@ -698,26 +816,33 @@ fn read_to_browser(kind: Kind, contents: &[u8]) -> Result<ToBrowser, Refused> {
 mod tests {
     use super::*;
 
-    fn content() -> Content {
-        Content {
-            address: "rust-browser:test/start".into(),
-            html: b"<title>Start</title><p>Hello".to_vec(),
-            style_sheets: vec![PageFile {
-                address: "rust-browser:test/start.css".into(),
-                bytes: b"p { color: green }".to_vec(),
-            }],
-            images: vec![PageFile {
-                address: "rust-browser:test/start.png".into(),
-                bytes: vec![0x89, b'P', b'N', b'G', 0, 0xFF],
-            }],
+    fn opening(scroll: f32) -> ToPage {
+        ToPage::Open {
+            number: 3,
+            opening: Opening {
+                address: "https://a.example/page".into(),
+                encoding: Some("windows-1252".into()),
+                scroll,
+            },
         }
     }
 
-    fn opening(content: Content) -> ToPage {
-        ToPage::Content {
-            number: 3,
-            scroll: 120.5,
-            content,
+    fn file(part: FilePart) -> ToPage {
+        ToPage::File { number: 8, part }
+    }
+
+    fn sheet(encoding: Option<&str>) -> ToPage {
+        file(FilePart::StyleSheet {
+            address: "https://b.example/ü.css".into(),
+            encoding: encoding.map(str::to_owned),
+        })
+    }
+
+    fn wanted(kind: FileKind) -> ToBrowser {
+        ToBrowser::Wanted {
+            number: 8,
+            kind,
+            address: "https://b.example/file".into(),
         }
     }
 
@@ -746,7 +871,14 @@ mod tests {
                 memory: 0x1234_5678_9abc,
                 lengths: std::array::from_fn(|at| at as u32 + 1),
             },
-            opening(content()),
+            opening(120.5),
+            ToPage::Contents(b"<title>Start</title><p>Hello".to_vec()),
+            ToPage::End,
+            sheet(None),
+            sheet(Some("utf-8")),
+            file(FilePart::Contents(vec![0x89, b'P', b'N', b'G', 0, 0xFF])),
+            file(FilePart::Whole),
+            file(FilePart::Missing),
             ToPage::Size(Size {
                 number: 7,
                 width: 1200,
@@ -791,6 +923,10 @@ mod tests {
             ToBrowser::MotionHandled,
             ToBrowser::PageOpened { number: 3 },
             ToBrowser::LinkFollowed("rust-browser:test/boxes".into()),
+            wanted(FileKind::StyleSheet),
+            wanted(FileKind::Picture),
+            ToBrowser::Ready,
+            ToBrowser::Complete,
         ]
     }
 
@@ -861,7 +997,7 @@ mod tests {
             Refused::UnknownKind
         );
         assert_eq!(
-            refused(read_changed(&title, |b| b[6] = Kind::Content as u8)),
+            refused(read_changed(&title, |b| b[6] = Kind::Open as u8)),
             Refused::WrongDirection
         );
         assert_eq!(
@@ -1004,11 +1140,7 @@ mod tests {
                     y: 0.0,
                     pressed: true,
                 },
-                ToPage::Content {
-                    number: 1,
-                    scroll: value,
-                    content: content(),
-                },
+                opening(value),
             ] {
                 assert_eq!(read_input(&message, |_| {}), Err(Refused::BadValue));
             }
@@ -1017,12 +1149,7 @@ mod tests {
         }
         let above = ToBrowser::Scrolled { y: -1.0 };
         assert_eq!(refused(read_changed(&above, |_| {})), Refused::BadValue);
-        let above = ToPage::Content {
-            number: 1,
-            scroll: -1.0,
-            content: content(),
-        };
-        assert_eq!(read_input(&above, |_| {}), Err(Refused::BadValue));
+        assert_eq!(read_input(&opening(-1.0), |_| {}), Err(Refused::BadValue));
         assert_eq!(
             read_input(&button(true), |b| b[HEADER + 8] = 2),
             Err(Refused::BadValue)
@@ -1086,19 +1213,61 @@ mod tests {
     }
 
     #[test]
-    fn too_many_style_sheets_or_pictures_are_refused() {
-        let read = |sheets: usize, images: usize| {
-            let mut content = content();
-            content.style_sheets = vec![content.style_sheets[0].clone(); sheets];
-            content.images = vec![content.images[0].clone(); images];
-            let bytes = Writer::new(1).to_page(&opening(content));
-            Reader::new(1).from_browser(&mut bytes.as_slice())
-        };
-        assert!(read(MAX_STYLE_SHEETS, MAX_IMAGES).is_ok());
-        for (sheets, images) in [(MAX_STYLE_SHEETS + 1, 0), (0, MAX_IMAGES + 1)] {
-            let result = read(sheets, images);
-            assert!(matches!(result, Err(ReadError::Refused(Refused::BadValue))));
+    fn contents_come_in_pieces_of_limited_size_and_never_empty() {
+        type Make = fn(Vec<u8>) -> ToPage;
+        let kinds: [Make; 2] = [ToPage::Contents, |bytes| file(FilePart::Contents(bytes))];
+        for make in kinds {
+            let most = make(vec![7; MAX_PIECE]);
+            assert_eq!(read_input(&most, |_| {}), Ok(most));
+            let more = make(vec![7; MAX_PIECE + 1]);
+            assert_eq!(read_input(&more, |_| {}), Err(Refused::TooLong));
+            assert_eq!(read_input(&make(vec![]), |_| {}), Err(Refused::BadValue));
         }
+    }
+
+    /// A server chooses how long the name of its encoding is.
+    #[test]
+    fn the_longest_address_and_encoding_fit_in_a_message() {
+        let address = "a".repeat(MAX_ADDRESS);
+        let encoding = Some("é".repeat(MAX_ENCODING));
+        let shortened = Some("é".repeat(MAX_ENCODING / 2));
+        let open = |encoding| ToPage::Open {
+            number: 1,
+            opening: Opening {
+                address: address.clone(),
+                encoding,
+                scroll: 0.0,
+            },
+        };
+        let read = read_input(&open(encoding.clone()), |_| {});
+        assert_eq!(read, Ok(open(shortened.clone())));
+        let sheet = |encoding| {
+            file(FilePart::StyleSheet {
+                address: address.clone(),
+                encoding,
+            })
+        };
+        assert_eq!(read_input(&sheet(encoding), |_| {}), Ok(sheet(shortened)));
+        let wanted = ToBrowser::Wanted {
+            number: 1,
+            kind: FileKind::Picture,
+            address,
+        };
+        assert_eq!(read_changed(&wanted, |_| {}).unwrap(), wanted);
+    }
+
+    #[test]
+    fn a_file_is_wanted_for_a_purpose_that_exists_and_by_a_short_address() {
+        for purpose in [0, 3, 255] {
+            let read = read_changed(&wanted(FileKind::Picture), |b| b[HEADER + 4] = purpose);
+            assert_eq!(refused(read), Refused::BadValue);
+        }
+        let long = ToBrowser::Wanted {
+            number: 1,
+            kind: FileKind::Picture,
+            address: "a".repeat(MAX_ADDRESS + 1),
+        };
+        assert_eq!(refused(read_changed(&long, |_| {})), Refused::TooLong);
     }
 
     #[test]

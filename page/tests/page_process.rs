@@ -6,10 +6,10 @@
 //! before each release.
 #![cfg(windows)]
 
-use own_engine::{Fonts, Input, Page, Picture, Resources, Viewport};
+use own_engine::{Fonts, Input, Page, PageFile, Picture, Resources, Viewport};
 use page_bridge::{
     host::{Change, HANG, PageProcess, SharedFonts, Status, Stop, TICK},
-    message::{Content, FONT_FILES, Key, Modifiers, Notice, PageFile},
+    message::{FONT_FILES, FileKind, FilePart, Key, Modifiers, Notice, Opening},
     windows::{Launcher, Lockdown, MissingReading, Program, SETTLE, attack},
 };
 use page_program::Misbehaviour;
@@ -58,6 +58,15 @@ fn shared_fonts() -> SharedFonts {
     SharedFonts::new(files.each_ref().map(Vec::as_slice)).unwrap()
 }
 
+/// A page, with the files that this browser has for it.
+#[derive(Clone, Default)]
+struct Content {
+    address: String,
+    html: Vec<u8>,
+    style_sheets: Vec<PageFile>,
+    images: Vec<PageFile>,
+}
+
 /// The files with this ending beside the test pages, by their addresses.
 fn files(ending: &str) -> Vec<PageFile> {
     let mut files: Vec<PageFile> = std::fs::read_dir(engine_dir().join("pages"))
@@ -100,17 +109,10 @@ fn engine_picture_at(
     scale: f32,
     y: f32,
 ) -> Vec<u8> {
-    let files = |files: &[PageFile]| {
-        let file = |file: &PageFile| own_engine::PageFile {
-            address: file.address.clone(),
-            bytes: file.bytes.clone(),
-        };
-        files.iter().map(file).collect()
-    };
     let resources = Resources {
         fonts: fonts(),
-        style_sheets: files(&content.style_sheets),
-        images: files(&content.images),
+        style_sheets: content.style_sheets.clone(),
+        images: content.images.clone(),
     };
     let mut page = Page::load(&content.html, &content.address, resources);
     assert!(page.set_viewport(Viewport {
@@ -124,9 +126,10 @@ fn engine_picture_at(
     picture.pixels().to_vec()
 }
 
-/// Wakes the test when the page process sent something.
+/// Wakes the test when the page process sent something, and has the page's files.
 #[derive(Default)]
 struct Signal {
+    page: Mutex<Content>,
     sent: Mutex<bool>,
     changed: Condvar,
 }
@@ -138,6 +141,48 @@ impl Signal {
             *signal.sent.lock().unwrap() = true;
             signal.changed.notify_all();
         })
+    }
+
+    /// Opens a page this far down, all at once; [`Signal::until`] gives it its files.
+    fn load(&self, process: &mut PageProcess, page: Content, scroll: f32) {
+        process.open(Opening {
+            address: page.address.clone(),
+            encoding: None,
+            scroll,
+        });
+        process.add(&page.html);
+        process.end();
+        *self.page.lock().unwrap() = page;
+    }
+
+    /// Gives the page the files that it asks for among these changes.
+    fn give_files(&self, process: &mut PageProcess, changes: &[Change]) {
+        let page = self.page.lock().unwrap();
+        for change in changes {
+            let Change::Wanted {
+                file,
+                kind,
+                address,
+            } = change
+            else {
+                continue;
+            };
+            let files = match kind {
+                FileKind::StyleSheet => &page.style_sheets,
+                FileKind::Picture => &page.images,
+            };
+            let address = address.as_str().to_owned();
+            let Some(found) = files.iter().find(|file| file.address == address) else {
+                process.tell(*file, FilePart::Missing);
+                continue;
+            };
+            if *kind == FileKind::StyleSheet {
+                let encoding = None;
+                process.tell(*file, FilePart::StyleSheet { address, encoding });
+            }
+            process.tell(*file, FilePart::Contents(found.bytes.clone()));
+            process.tell(*file, FilePart::Whole);
+        }
     }
 
     /// Pumps until `done` holds for what changed so far, or fails after [`WAIT`].
@@ -159,7 +204,9 @@ impl Signal {
         let deadline = Instant::now() + wait;
         let mut changes = Vec::new();
         loop {
-            changes.extend(process.pump());
+            let new = process.pump();
+            self.give_files(process, &new);
+            changes.extend(new);
             if done(process, &changes) {
                 return changes;
             }
@@ -197,7 +244,7 @@ fn a_test_page_comes_back_identical_to_the_engines_own_picture() {
         let signal = Arc::new(Signal::default());
         let mut process = PageProcess::start(&launcher, &fonts, signal.wake()).unwrap();
         let page = content(name);
-        process.load(page.clone(), 0.0);
+        signal.load(&mut process, page.clone(), 0.0);
         process.resize(1200, 820, 1.0).unwrap();
         let changes = signal.until(&mut process, |p, _| picture_of(p, (1200, 820)));
 
@@ -245,7 +292,7 @@ fn every_test_page_stays_within_its_memory_limit() {
     for name in names {
         let signal = Arc::new(Signal::default());
         let mut process = PageProcess::start(&launcher, &fonts, signal.wake()).unwrap();
-        process.load(content(&name), 0.0);
+        signal.load(&mut process, content(&name), 0.0);
         process.resize(1200, 820, 1.0).unwrap();
         signal.until(&mut process, |p, _| picture_of(p, (1200, 820)));
         let memory = process.memory_for_tests().unwrap() as f64 / f64::from(1 << 20);
@@ -266,7 +313,7 @@ fn a_picture_for_an_old_size_is_ignored() {
     let signal = Arc::new(Signal::default());
     let mut process = PageProcess::start(&launcher, &fonts, signal.wake()).unwrap();
     let page = content("boxes");
-    process.load(page.clone(), 0.0);
+    signal.load(&mut process, page.clone(), 0.0);
     process.resize(400, 300, 1.0).unwrap();
     process.resize(500, 320, 2.0).unwrap();
     signal.until(&mut process, |p, _| picture_of(p, (500, 320)));
@@ -288,7 +335,7 @@ fn wheel_and_keys_scroll_the_page_and_a_new_size_keeps_the_position() {
     let signal = Arc::new(Signal::default());
     let mut process = PageProcess::start(&launcher, &fonts, signal.wake()).unwrap();
     let page = content("boxes");
-    process.load(page.clone(), 0.0);
+    signal.load(&mut process, page.clone(), 0.0);
     process.set_focused(true);
     process.resize(600, 450, 1.5).unwrap();
     signal.until(&mut process, |p, _| picture_of(p, (600, 450)));
@@ -326,7 +373,7 @@ fn a_hidden_page_gives_up_its_picture_memory_and_comes_back_as_it_was() {
     let signal = Arc::new(Signal::default());
     let mut process = PageProcess::start(&launcher, &fonts, signal.wake()).unwrap();
     let page = content("boxes");
-    process.load(page.clone(), 100.0);
+    signal.load(&mut process, page.clone(), 100.0);
     process.resize(2000, 1500, 2.0).unwrap();
     signal.until(&mut process, |p, _| picture_of(p, (2000, 1500)));
     let wanted = engine_picture_at(&page, (2000, 1500), 2.0, 100.0);
@@ -360,7 +407,7 @@ fn a_clicked_link_is_only_reported_and_the_browser_opens_pages_where_it_wants() 
     let fonts = shared_fonts();
     let signal = Arc::new(Signal::default());
     let mut process = PageProcess::start(&launcher, &fonts, signal.wake()).unwrap();
-    process.load(content("start"), 0.0);
+    signal.load(&mut process, content("start"), 0.0);
     process.resize(600, 450, 1.0).unwrap();
     signal.until(&mut process, |p, _| picture_of(p, (600, 450)));
 
@@ -381,13 +428,17 @@ fn a_clicked_link_is_only_reported_and_the_browser_opens_pages_where_it_wants() 
     // picture stays until then.
     let number = process.number();
     let boxes = content("boxes");
-    process.load(boxes.clone(), 301.0);
+    signal.load(&mut process, boxes.clone(), 301.0);
     assert!(picture_of(&process, (600, 450)));
     assert_eq!(process.scroll(), 301.0);
     let changes = signal.until(&mut process, |_, c| c.contains(&Change::Picture));
     assert!(process.picture().unwrap().pixels == engine_picture_at(&boxes, (600, 450), 1.0, 301.0));
     assert!(
-        matches!(&changes[..], [Change::Title(title), Change::Picture] if title.contains("oxes")),
+        matches!(
+            &changes[..],
+            [Change::Title(title), Change::Ready, Change::Complete, Change::Picture]
+                if title.contains("oxes")
+        ),
         "{changes:?}"
     );
     assert_eq!(process.number(), number);
@@ -410,7 +461,7 @@ fn a_hole_in_the_lockdown_is_caught_and_nothing_is_sent() {
     let fonts = shared_fonts();
     let signal = Arc::new(Signal::default());
     let mut process = PageProcess::start(&launcher, &fonts, signal.wake()).unwrap();
-    process.load(content("start"), 0.0);
+    signal.load(&mut process, content("start"), 0.0);
     process.resize(100, 100, 1.0).unwrap();
     let changes = signal.until(&mut process, |p, _| {
         matches!(p.status(), Status::Stopped(_))
@@ -435,7 +486,7 @@ fn closing_ends_the_page_process() {
     let fonts = shared_fonts();
     let signal = Arc::new(Signal::default());
     let mut process = PageProcess::start(&launcher, &fonts, signal.wake()).unwrap();
-    process.load(content("start"), 0.0);
+    signal.load(&mut process, content("start"), 0.0);
     process.resize(200, 100, 1.0).unwrap();
     signal.until(&mut process, |p, _| picture_of(p, (200, 100)));
     process.close();
@@ -454,7 +505,7 @@ fn stopped_by(how: Misbehaviour) -> (PageProcess, Vec<Change>) {
     let fonts = shared_fonts();
     let signal = Arc::new(Signal::default());
     let mut process = PageProcess::start(&launcher, &fonts, signal.wake()).unwrap();
-    process.load(content("start"), 0.0);
+    signal.load(&mut process, content("start"), 0.0);
     process.resize(320, 200, 1.0).unwrap();
     let changes = signal.until(&mut process, |p, _| {
         matches!(p.status(), Status::Stopped(_))
@@ -491,6 +542,15 @@ fn a_crash_stops_the_page_as_crashed() {
 fn text_that_is_not_utf8_stops_the_page_as_a_bad_message() {
     let (process, _) = stopped_by(Misbehaviour::BadMessage);
     assert_eq!(stop_of(&process), Stop::BadMessage("BadText".into()));
+}
+
+#[test]
+fn asking_for_a_file_on_the_computer_stops_the_page_as_a_bad_message() {
+    let (process, changes) = stopped_by(Misbehaviour::ImpossibleFile);
+    let why = "a file wanted that no page may ask for";
+    assert_eq!(stop_of(&process), Stop::BadMessage(why.into()));
+    let asked = |change: &Change| matches!(change, Change::Wanted { .. });
+    assert!(!changes.iter().any(asked), "{changes:?}");
 }
 
 #[test]
@@ -564,7 +624,7 @@ fn first_picture_then(how: Misbehaviour) -> (Launcher, PageProcess, Arc<Signal>)
     let fonts = shared_fonts();
     let signal = Arc::new(Signal::default());
     let mut process = PageProcess::start(&launcher, &fonts, signal.wake()).unwrap();
-    process.load(content("start"), 0.0);
+    signal.load(&mut process, content("start"), 0.0);
     process.resize(320, 200, 1.0).unwrap();
     signal.until(&mut process, |p, _| picture_of(p, (320, 200)));
     (launcher, process, signal)
@@ -576,7 +636,7 @@ fn a_page_process_that_answers_is_never_hung() {
     let fonts = shared_fonts();
     let signal = Arc::new(Signal::default());
     let mut process = PageProcess::start(&launcher, &fonts, signal.wake()).unwrap();
-    process.load(content("start"), 0.0);
+    signal.load(&mut process, content("start"), 0.0);
     process.resize(200, 100, 1.0).unwrap();
     let started = Instant::now();
     let changes = signal.until(&mut process, |_, _| {
@@ -584,6 +644,63 @@ fn a_page_process_that_answers_is_never_hung() {
     });
     assert!(!changes.contains(&Change::Hung), "{changes:?}");
     assert!(!process.hung());
+    assert_eq!(process.status(), &Status::Running);
+}
+
+/// The browser asks again and again whether it still answers, and it does between two
+/// pieces of work. Nothing it waits for from the network makes it hung either.
+#[test]
+fn a_page_that_waits_for_a_file_is_not_hung_and_shows_nothing_yet() {
+    let launcher = launcher();
+    let fonts = shared_fonts();
+    let signal = Arc::new(Signal::default());
+    let mut process = PageProcess::start(&launcher, &fonts, signal.wake()).unwrap();
+    process.resize(100, 50, 1.0).unwrap();
+    process.open(Opening {
+        address: "https://a.example/page".into(),
+        encoding: Some("utf-8".into()),
+        scroll: 0.0,
+    });
+    process.add(b"<!DOCTYPE html><link rel=stylesheet href='http://b.example/a.css'>");
+    let started = Instant::now();
+    let mut wanted = None;
+    while started.elapsed() < HANG + Duration::from_secs(1) {
+        for change in process.pump() {
+            match change {
+                Change::Wanted {
+                    file,
+                    kind,
+                    address,
+                } => {
+                    assert_eq!(kind, FileKind::StyleSheet);
+                    assert_eq!(address.as_str(), "https://b.example/a.css");
+                    assert_eq!(wanted.replace(file), None);
+                }
+                other => panic!("{other:?}"),
+            }
+        }
+        // The page goes on arriving, a little at a time.
+        process.add(b"<p>More of the page</p>");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    process.end();
+    process.add(b"<style>html { background: red }</style>");
+    let file = wanted.expect("it asks before the page is all there");
+    process.tell(
+        file,
+        FilePart::StyleSheet {
+            address: "https://b.example/a.css".into(),
+            encoding: None,
+        },
+    );
+    process.tell(
+        file,
+        FilePart::Contents(b"html { background: blue }".to_vec()),
+    );
+    process.tell(file, FilePart::Whole);
+    let changes = signal.until(&mut process, |p, _| picture_of(p, (100, 50)));
+    assert_eq!(changes, [Change::Ready, Change::Complete, Change::Picture]);
+    assert_eq!(process.picture().unwrap().background, [0, 0, 255]);
     assert_eq!(process.status(), &Status::Running);
 }
 
@@ -667,7 +784,8 @@ fn opened(html: String) -> (Launcher, PageProcess, Vec<Change>) {
     let fonts = shared_fonts();
     let signal = Arc::new(Signal::default());
     let mut process = PageProcess::start(&launcher, &fonts, signal.wake()).unwrap();
-    process.load(
+    signal.load(
+        &mut process,
         Content {
             address: "rust-browser:test/x".into(),
             html: html.into_bytes(),
@@ -708,6 +826,8 @@ fn a_page_past_two_million_nodes_shows_what_it_has_with_a_notice() {
         changes.contains(&Change::Notice(Notice::TooLarge)),
         "{changes:?}"
     );
+    // It answers however long it takes to read.
+    assert!(!changes.contains(&Change::Hung), "{changes:?}");
     let picture = process.picture().unwrap();
     assert!(picture.complete);
     assert_eq!(picture.pixels[..4], [0, 0, 255, 255]);
@@ -720,7 +840,7 @@ fn a_picture_that_takes_too_long_is_a_hang_even_if_the_page_process_answers() {
     let fonts = shared_fonts();
     let signal = Arc::new(Signal::default());
     let mut process = PageProcess::start(&launcher, &fonts, signal.wake()).unwrap();
-    process.load(content("start"), 0.0);
+    signal.load(&mut process, content("start"), 0.0);
     process.resize(320, 200, 1.0).unwrap();
     let since = Instant::now();
     let changes = signal.until(&mut process, |p, _| p.hung());
@@ -786,7 +906,7 @@ fn every_page_process_gets_a_new_container_that_is_gone_before_it_runs() {
 fn attacker(launcher: &Launcher, fonts: &SharedFonts) -> (PageProcess, Arc<Signal>) {
     let signal = Arc::new(Signal::default());
     let mut process = PageProcess::start(launcher, fonts, signal.wake()).unwrap();
-    process.load(content("start"), 0.0);
+    signal.load(&mut process, content("start"), 0.0);
     process.resize(320, 200, 1.0).unwrap();
     signal.until(&mut process, |p, _| picture_of(p, (320, 200)));
     (process, signal)
@@ -1046,7 +1166,7 @@ fn without_a_reading_of_shared_memory_the_check_says_so_and_test_pages_still_ope
     let fonts = shared_fonts();
     let signal = Arc::new(Signal::default());
     let mut process = PageProcess::start(&launcher, &fonts, signal.wake()).unwrap();
-    process.load(content("start"), 0.0);
+    signal.load(&mut process, content("start"), 0.0);
     process.resize(320, 200, 1.0).unwrap();
     signal.until(&mut process, |p, _| picture_of(p, (320, 200)));
     assert_eq!(process.status(), &Status::Running);
@@ -1118,7 +1238,7 @@ fn how_long_a_page_process_takes_to_open_a_test_page() {
         let since = Instant::now();
         let mut process = PageProcess::start(&launcher, &fonts, signal.wake()).unwrap();
         starts.push(since.elapsed());
-        process.load(page.clone(), 0.0);
+        signal.load(&mut process, page.clone(), 0.0);
         process.resize(1200, 820, 1.0).unwrap();
         signal.until(&mut process, |p, _| picture_of(p, (1200, 820)));
         pictures.push(since.elapsed());
