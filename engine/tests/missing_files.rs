@@ -37,7 +37,7 @@ fn a_page_names_the_sheets_and_pictures_it_was_not_handed() {
         missing(&[], &["test:/pages/here.png"]),
         [
             "test:/pages/a.css",
-            "test:/pages/../b.css",
+            "test:/b.css",
             "test:/pages/back.png",
             "test:/pages/gone.png",
         ]
@@ -48,11 +48,11 @@ fn a_page_names_the_sheets_and_pictures_it_was_not_handed() {
 fn a_sheet_that_arrives_can_name_more_files() {
     let sheets = [
         ("test:/pages/a.css", ""),
-        ("test:/pages/../b.css", "@import 'c.css';"),
+        ("test:/b.css", "@import 'c.css';"),
     ];
     let images = ["test:/pages/here.png", "test:/pages/back.png"];
     assert_eq!(
         missing(&sheets, &images),
-        ["test:/pages/../c.css", "test:/pages/gone.png"]
+        ["test:/c.css", "test:/pages/gone.png"]
     );
 }

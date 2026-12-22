@@ -4,12 +4,13 @@
 //! could match it.
 //!
 //! Style sheets are handed in by whoever loads the page; the engine fetches
-//! nothing. Pictures they name are only numbered here ([`Images::at`]). `@import` is followed without recursion and `@media` is read for
-//! the media types `screen` (the engine's), `print` and `all`: a media query
+//! nothing. Pictures they name are only numbered here ([`Images::written`]).
+//! `@import` is followed without recursion and `@media` is read for the media types `screen` (the engine's), `print` and `all`: a media query
 //! with features never matches, and goes on the page's ignored list.
 
 use super::Ignored;
 use super::values::{self, Declared, Dropped, Property};
+use crate::address::Base;
 use crate::css::parser::{self, BlockKind, Item, Value, siblings, to_text};
 use crate::css::selector::{self, Combinator, Selector, Simple, Unsupported};
 use crate::css::tokenizer::Token;
@@ -17,7 +18,7 @@ use crate::dom::{Document, Namespace, NodeData, NodeId};
 use crate::image::Images;
 use std::collections::HashMap;
 
-/// A file handed to the page, by the address a page would use for it.
+/// A file handed to the page, by its address as `Page::missing_files` gives it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PageFile {
     pub address: String,
@@ -162,12 +163,11 @@ impl RuleSet {
         found
     }
 
-    /// `address` is the sheet's, for the addresses in the rule.
     fn add_style_rule(
         &mut self,
         prelude: &[Value],
         contents: &[Value],
-        address: &str,
+        base: &Base,
         images: &mut Images,
         ignored: &mut Ignored,
     ) {
@@ -179,7 +179,7 @@ impl RuleSet {
             }
             Err(Unsupported::Invalid) => return,
         };
-        let block = read_items(parser::block_contents(contents), address, images, ignored);
+        let block = read_items(parser::block_contents(contents), base, images, ignored);
         if block.normal.is_empty() && block.important.is_empty() {
             return;
         }
@@ -237,25 +237,19 @@ fn bucket(selector: &Selector) -> Option<Bucket> {
     id.or_else(class).or_else(kind)
 }
 
-/// Reads a `style` attribute of the page at `address`.
+/// Reads a `style` attribute.
 pub fn read_style_attribute(
     text: &str,
-    address: &str,
+    base: &Base,
     images: &mut Images,
     ignored: &mut Ignored,
 ) -> Block {
-    read_items(parser::declaration_list(text), address, images, ignored)
+    read_items(parser::declaration_list(text), base, images, ignored)
 }
 
-/// Reads declarations, each property read. `address` is that of the sheet or
-/// page they are in.
-fn read_items(
-    items: Vec<Item>,
-    address: &str,
-    images: &mut Images,
-    ignored: &mut Ignored,
-) -> Block {
-    let mut image = |href: &str| images.at(resolve(address, href));
+/// Reads declarations, each property read.
+fn read_items(items: Vec<Item>, base: &Base, images: &mut Images, ignored: &mut Ignored) -> Block {
+    let mut image = |href: &str| images.written(base, href);
     let mut block = Block::default();
     for item in items {
         match item {
@@ -290,7 +284,8 @@ pub fn default_rules() -> RuleSet {
     add_sheet(
         &mut rules,
         include_str!("default.css"),
-        "",
+        &Base::default(),
+        None,
         &mut Files::default(),
         &mut Images::default(),
         &mut ignored,
@@ -303,7 +298,7 @@ pub fn default_rules() -> RuleSet {
 /// elements in document order.
 pub fn page_rules(
     document: &Document,
-    base: &str,
+    base: &Base,
     files: &mut Files<'_>,
     images: &mut Images,
     ignored: &mut Ignored,
@@ -335,7 +330,7 @@ pub fn page_rules(
                         _ => None,
                     })
                     .collect();
-                add_sheet(&mut rules, &text, base, files, images, ignored);
+                add_sheet(&mut rules, &text, base, None, files, images, ignored);
             }
             "link" => {
                 let rel = element
@@ -350,12 +345,14 @@ pub fn page_rules(
                 let Some(href) = element.attribute("href").filter(|h| !h.trim().is_empty()) else {
                     continue;
                 };
-                let address = resolve(base, href);
-                if let Some(file) = files.get(&address) {
+                if let Some(address) = base.file(href)
+                    && let Some(file) = files.get(&address)
+                {
                     add_sheet(
                         &mut rules,
                         &crate::css::decode(&file.bytes),
-                        &address,
+                        &Base::at(&address),
+                        Some(&address),
                         files,
                         images,
                         ignored,
@@ -372,24 +369,25 @@ pub fn page_rules(
 struct Reading {
     items: Vec<Item>,
     at: usize,
-    /// The address that those in it are resolved against.
-    address: String,
+    /// What addresses in it are resolved against.
+    base: Base,
     /// Imports between this sheet and the page.
     depth: usize,
     /// `@media` rules around these items.
     media_depth: usize,
     /// `@import` is allowed only before other rules.
     imports_allowed: bool,
-    /// Whether this is a whole sheet (an import cycle check looks at these).
-    sheet: bool,
+    /// The address of the file that this is all of, to find import cycles.
+    file: Option<String>,
 }
 
 /// Adds a sheet's rules, then its imports' at their places, without
-/// recursion.
+/// recursion. `file` is its address, if it is a file.
 fn add_sheet(
     rules: &mut RuleSet,
     text: &str,
-    address: &str,
+    base: &Base,
+    file: Option<&str>,
     files: &mut Files<'_>,
     images: &mut Images,
     ignored: &mut Ignored,
@@ -398,11 +396,11 @@ fn add_sheet(
     let mut stack = vec![Reading {
         items: parser::stylesheet(text),
         at: 0,
-        address: address.to_owned(),
+        base: base.clone(),
         depth: 0,
         media_depth: 0,
         imports_allowed: true,
-        sheet: true,
+        file: file.map(str::to_owned),
     }];
     while let Some(reading) = stack.last_mut() {
         let Some(item) = reading.items.get_mut(reading.at) else {
@@ -414,7 +412,7 @@ fn add_sheet(
         match item {
             Item::QualifiedRule { prelude, block } => {
                 reading.imports_allowed = false;
-                rules.add_style_rule(&prelude, &block, &reading.address, images, ignored);
+                rules.add_style_rule(&prelude, &block, &reading.base, images, ignored);
             }
             Item::AtRule {
                 name,
@@ -423,7 +421,7 @@ fn add_sheet(
             } => match (name.to_ascii_lowercase().as_str(), block) {
                 ("charset", None) => {}
                 ("import", None) if reading.imports_allowed => {
-                    let (depth, from) = (reading.depth, reading.address.clone());
+                    let (depth, base) = (reading.depth, reading.base.clone());
                     let Some((href, media)) = import_prelude(&prelude) else {
                         ignored.note(format!("@import {}", to_text(&prelude, PRELUDE_TEXT)));
                         continue;
@@ -431,12 +429,14 @@ fn add_sheet(
                     if !media_list_matches(media, ignored) {
                         continue;
                     }
-                    let target = resolve(&from, &href);
+                    let Some(target) = base.file(&href) else {
+                        continue;
+                    };
                     if depth + 1 > MAX_IMPORT_DEPTH || sheets_read >= MAX_SHEETS {
                         ignored.note("style sheets imported too deep or too often".to_owned());
                         continue;
                     }
-                    if stack.iter().any(|r| r.sheet && r.address == target) {
+                    if stack.iter().any(|r| r.file.as_ref() == Some(&target)) {
                         continue;
                     }
                     let Some(file) = files.get(&target) else {
@@ -446,18 +446,18 @@ fn add_sheet(
                     stack.push(Reading {
                         items: parser::stylesheet(&crate::css::decode(&file.bytes)),
                         at: 0,
-                        address: target,
+                        base: Base::at(&target),
                         depth: depth + 1,
                         media_depth: 0,
                         imports_allowed: true,
-                        sheet: true,
+                        file: Some(target),
                     });
                 }
                 ("import", None) => ignored.note("@import after other rules".to_owned()),
                 ("media", Some(block)) => {
                     reading.imports_allowed = false;
-                    let (address, depth, media_depth) =
-                        (reading.address.clone(), reading.depth, reading.media_depth);
+                    let (base, depth, media_depth) =
+                        (reading.base.clone(), reading.depth, reading.media_depth);
                     if media_depth + 1 > MAX_MEDIA_DEPTH {
                         ignored.note(format!("@media nested more than {MAX_MEDIA_DEPTH} deep"));
                         continue;
@@ -466,11 +466,11 @@ fn add_sheet(
                         stack.push(Reading {
                             items: parser::rules_in(&block),
                             at: 0,
-                            address,
+                            base,
                             depth,
                             media_depth: media_depth + 1,
                             imports_allowed: false,
-                            sheet: false,
+                            file: None,
                         });
                     }
                 }
@@ -572,37 +572,6 @@ pub fn media_list_matches(values: &[Value], ignored: &mut Ignored) -> bool {
     any
 }
 
-/// The address `href` leads to from `base`, for links, style sheets and pictures. The
-/// engine's own test pages use addresses like `rust-browser:test/rules`, so for now an address with a
-/// scheme is used as it is and any other replaces the last part of the base;
-/// the URL standard's full resolution comes with real sites.
-pub fn resolve(base: &str, href: &str) -> String {
-    let href = href.trim_matches(|c: char| c.is_ascii_whitespace());
-    let scheme_end = href.find(':');
-    let path_start = href.find(['/', '?', '#']);
-    if let Some(colon) = scheme_end
-        && path_start.is_none_or(|p| colon < p)
-        && colon > 0
-    {
-        return href.to_owned();
-    }
-    let whole = base.split('#').next().unwrap_or_default();
-    let base = whole.split('?').next().unwrap_or_default();
-    // Another part, or another query, of the same page.
-    if href.is_empty() || href.starts_with('#') {
-        return format!("{whole}{href}");
-    }
-    if href.starts_with('?') {
-        return format!("{base}{href}");
-    }
-    let keep = base
-        .rfind('/')
-        .or_else(|| base.find(':'))
-        .map_or(0, |at| at + 1);
-    let href = href.strip_prefix("./").unwrap_or(href);
-    format!("{}{href}", &base[..keep])
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -632,28 +601,6 @@ mod tests {
         assert_eq!(ignored.list(), ["@media features"]);
     }
 
-    #[test]
-    fn addresses_resolve_against_the_page() {
-        assert_eq!(
-            resolve("rust-browser:test/rules", "rules.css"),
-            "rust-browser:test/rules.css"
-        );
-        assert_eq!(
-            resolve("rust-browser:test/rules", "./a.css"),
-            "rust-browser:test/a.css"
-        );
-        assert_eq!(
-            resolve("rust-browser:test/x/y?q#f", "z"),
-            "rust-browser:test/x/z"
-        );
-        assert_eq!(resolve("rust-browser:rules", "a.css"), "rust-browser:a.css");
-        assert_eq!(resolve("rust-browser:test/a", "other:b"), "other:b");
-        assert_eq!(
-            resolve("rust-browser:test/a", " b.css "),
-            "rust-browser:test/b.css"
-        );
-    }
-
     fn file(address: &str, text: &str) -> PageFile {
         PageFile {
             address: address.into(),
@@ -666,7 +613,7 @@ mod tests {
         let mut ignored = Ignored::default();
         let rules = page_rules(
             &document,
-            "rust-browser:test/p",
+            &Base::at("rust-browser:test/p"),
             &mut Files::new(files),
             &mut Images::default(),
             &mut ignored,

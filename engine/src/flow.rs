@@ -1478,6 +1478,7 @@ impl Cutter {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::address::Base;
     use crate::html;
     use crate::style::{self, Ignored, sheets};
 
@@ -1499,23 +1500,16 @@ mod tests {
         let document = html::read(page.as_bytes()).document;
         let mut ignored = Ignored::default();
         let mut images = Images::default();
-        let address = "rust-browser:test/t";
+        let base = Base::at("rust-browser:test/t");
         let rules = sheets::page_rules(
             &document,
-            address,
+            &base,
             &mut sheets::Files::default(),
             &mut images,
             &mut ignored,
         );
         let fonts = crate::font::shipped();
-        let styles = style::compute(
-            &document,
-            &rules,
-            address,
-            &fonts,
-            &mut images,
-            &mut ignored,
-        );
+        let styles = style::compute(&document, &rules, &base, &fonts, &mut images, &mut ignored);
         build(&document, &styles, &fonts, &images)
     }
 

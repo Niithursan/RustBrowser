@@ -3,7 +3,7 @@
 
 mod shipped;
 
-use own_engine::{Event, Fonts, Input, Page, Picture, Resources, Viewport};
+use own_engine::{Event, Fonts, Input, MAX_ADDRESS, Page, Picture, Resources, Viewport};
 use std::path::Path;
 
 fn load(html: &[u8], base: &str) -> Page {
@@ -140,10 +140,33 @@ fn addresses_are_handed_out_whole_for_the_browser_to_check() {
         ("#part", "rust-browser:test/here#part"),
         ("?a=b", "rust-browser:test/here?a=b"),
         ("", "rust-browser:test/here"),
+        // No address: as it is written.
+        ("https://a b/", "https://a b/"),
     ] {
         let mut page = line(&format!("<a href='{href}'>one</a>"));
         assert_eq!(click(&mut page, AT, AT), followed(address), "{href:?}");
     }
+}
+
+#[test]
+fn a_link_leads_where_the_base_element_says() {
+    let mut page = line("<base href='https://example.com/a/b'><a href='../c?d#e'>one</a>");
+    assert_eq!(
+        click(&mut page, AT, AT),
+        followed("https://example.com/c?d#e")
+    );
+}
+
+#[test]
+fn a_link_over_the_longest_address_comes_as_written() {
+    let start = "rust-browser:test/";
+    let longest = "x".repeat(MAX_ADDRESS - start.len());
+    let mut page = line(&format!("<a href='{longest}'>one</a>"));
+    let whole = format!("{start}{longest}");
+    assert_eq!(click(&mut page, AT, AT), followed(&whole));
+    let mut page = line(&format!("<a href='{longest}x'>one</a>"));
+    let written = format!("{longest}x");
+    assert_eq!(click(&mut page, AT, AT), followed(&written));
 }
 
 #[test]

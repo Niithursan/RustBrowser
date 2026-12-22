@@ -46,9 +46,10 @@ pub const HEADER: usize = 20;
 pub const MAX_CONTENT: usize = 32 << 20;
 /// The longest address of a page, a style sheet, a picture or a followed link,
 /// in bytes.
-/// The page process shortens a link's longer address, which the browser then
-/// refuses as it would the whole one.
 pub const MAX_ADDRESS: usize = 8192;
+/// What a page process sends of a link's longer address: too much for the browser
+/// to take it for a whole one, which it could open.
+const LINK_ADDRESS: usize = MAX_ADDRESS + 4;
 /// The most style sheets a page is given. The engine reads no more than this.
 pub const MAX_STYLE_SHEETS: usize = 256;
 /// The most pictures a page is given.
@@ -144,7 +145,7 @@ impl Kind {
             Kind::Scrolled => 4,
             Kind::MotionHandled => 0,
             Kind::PageOpened => 4,
-            Kind::LinkFollowed => 4 + MAX_ADDRESS,
+            Kind::LinkFollowed => 4 + LINK_ADDRESS,
         }
     }
 }
@@ -495,7 +496,7 @@ impl Writer {
 
     /// The bytes of the next message to the browser. A title past
     /// [`MAX_TITLE`] and an address past [`MAX_ADDRESS`] are shortened at a
-    /// character boundary.
+    /// character boundary, the address to one that is still too long.
     pub fn to_browser(&mut self, message: &ToBrowser) -> Vec<u8> {
         let mut out = Vec::new();
         let kind = match message {
@@ -535,7 +536,7 @@ impl Writer {
                 Kind::PageOpened
             }
             ToBrowser::LinkFollowed(address) => {
-                put_text(&mut out, shortened(address, MAX_ADDRESS));
+                put_text(&mut out, shortened(address, LINK_ADDRESS));
                 Kind::LinkFollowed
             }
         };
@@ -876,7 +877,7 @@ fn read_to_browser(kind: Kind, contents: &[u8]) -> Result<ToBrowser, Refused> {
         Kind::PageOpened => ToBrowser::PageOpened {
             number: fields.word()?,
         },
-        Kind::LinkFollowed => ToBrowser::LinkFollowed(fields.text(MAX_ADDRESS)?),
+        Kind::LinkFollowed => ToBrowser::LinkFollowed(fields.text(LINK_ADDRESS)?),
         _ => return Err(Refused::WrongDirection),
     };
     fields.end()?;
@@ -1245,12 +1246,24 @@ mod tests {
         );
         assert_eq!(
             refused(read_changed(&link("a:b".into()), |b| {
-                set_word(b, 16, 5 + MAX_ADDRESS as u32)
+                set_word(b, 16, 5 + LINK_ADDRESS as u32)
             })),
             Refused::TooLong
         );
-        let read = read_changed(&link("a".repeat(MAX_ADDRESS + 1)), |_| {}).unwrap();
-        assert_eq!(read, link("a".repeat(MAX_ADDRESS)));
+        // The longest address arrives whole; a longer one is still too long, also
+        // when a character has to be left out whole.
+        let longest = link("a".repeat(MAX_ADDRESS));
+        assert_eq!(read_changed(&longest, |_| {}).unwrap(), longest);
+        for letter in ["a", "é", "€", "😀"] {
+            for before in 0..letter.len() {
+                let long = "a".repeat(before) + &letter.repeat(2 * MAX_ADDRESS);
+                let read = read_changed(&link(long), |_| {}).unwrap();
+                let ToBrowser::LinkFollowed(read) = read else {
+                    panic!("{read:?}")
+                };
+                assert!((MAX_ADDRESS + 1..=LINK_ADDRESS).contains(&read.len()));
+            }
+        }
     }
 
     #[test]
