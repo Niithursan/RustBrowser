@@ -63,6 +63,11 @@ impl Exit {
     }
 }
 
+/// In every page program built with the misbehaving mode, so that the packaging
+/// (`packaging/windows/package.ps1`) can refuse to ship one.
+#[cfg(feature = "misbehave")]
+pub const TEST_ONLY_MODES: &str = "rust-browser-page: built with test-only modes";
+
 /// The misbehaving mode, in test builds only. Each is something no correct
 /// page process does, done in place of sending its first picture, so tests can
 /// see the browser stop the page for the right cause.

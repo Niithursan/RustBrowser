@@ -33,10 +33,16 @@ makes the saved session invalid, and with the switch off they are dropped at sta
   waited for up to 250 ms. So page processes share nothing: tests check that one cannot
   open another, find its named memory, write a file or a registry key, or read the
   page program. A browser that crashes between making and deleting a container leaves
-  it behind; the next browser that opens an own-engine tab deletes it. It touches only
+  it behind; the next browser that opens an own-engine tab deletes it, whether its
+  folder, its registry entries or both are left. It touches only
   names of this pattern that no living browser is at work on (each holds a named mutex
   meanwhile), so several profiles, private windows and tests can run at once. One that
-  cannot be deleted yet stays until the next time: nothing ever runs in it again.
+  cannot be deleted yet is tried again at each start and keeps no other page closed:
+  nothing ever runs in it again. The browser removes the folder itself before it calls
+  Windows, because Windows' own function follows a junction in the folder's place; a
+  junction there or inside is removed, never followed. A program already running as the
+  same person could still put one there between the two steps, and could delete the same
+  files itself.
 - **Nothing from disk or the network.** The page program runs from a copy in a
   folder of the browser's own in the temporary folder. A page process's container may
   read that copy only while the process is started, not once it runs. It receives the page, its style sheets and its picture files in
@@ -93,7 +99,8 @@ makes the saved session invalid, and with the switch off they are dropped at sta
   attacks a test names on other page processes, files and the registry, and tests can
   make each step of the container fail. It is behind the `misbehave`
   feature of `rust-browser-page` and `page-bridge`, which only dev-dependencies
-  turn on; the release workflow builds the page program without it, and a page
+  turn on; the release workflow builds the page program without it, packaging refuses
+  a page program built with it, and a page
   program built without it refuses the extra command-line argument and ends.
 - **Page area.** The browser shows its copy of each picture in a child window of
   its own (`src/page_area.rs`), placed and stacked like a website's view. The page

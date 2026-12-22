@@ -31,7 +31,7 @@ use std::{
     ptr,
     sync::{
         Mutex, PoisonError,
-        atomic::{AtomicBool, AtomicU32, Ordering},
+        atomic::{AtomicBool, Ordering},
     },
 };
 use windows_sys::Win32::{
@@ -194,7 +194,8 @@ pub struct Launcher {
     /// Held while a page process is started: the page program's access list
     /// changes meanwhile.
     starting: Mutex<()>,
-    /// A start failed, and may have left its container behind.
+    /// A container may be left behind: a start failed, or one could not be
+    /// deleted yet.
     left_behind: AtomicBool,
     /// How the page program is asked to misbehave, for tests.
     #[cfg(feature = "misbehave")]
@@ -222,8 +223,8 @@ pub enum Hole {
     NotDeleted,
     /// A registry entry is there again after the container was deleted.
     RegistryLeft,
-    /// The browser stops for good before it deletes the container, whose folder
-    /// it prints: a test then ends it, as a crash would.
+    /// The browser stops for good before it deletes the container. It
+    /// prints the container's folder and the page program's: a test then ends it, as a crash would.
     BrowserStops,
 }
 
@@ -241,14 +242,14 @@ impl Launcher {
     /// Prepares to start page processes from the page program at `program`, and
     /// deletes the containers that browsers which crashed left behind.
     pub fn new(lockdown: Lockdown, program: &Path) -> Result<Launcher, LockdownError> {
-        container::delete_abandoned();
+        let left_behind = !container::delete_abandoned();
         let stage = new_stage()?;
         let launcher = Launcher {
             lockdown,
             sentinel: stage.join("sentinel"),
             stage,
             starting: Mutex::new(()),
-            left_behind: AtomicBool::new(false),
+            left_behind: AtomicBool::new(left_behind),
             #[cfg(feature = "misbehave")]
             misbehaviour: None,
             #[cfg(feature = "misbehave")]
@@ -334,8 +335,9 @@ impl Launcher {
     /// container is deleted.
     pub fn start(&self, process: u32) -> Result<Started, LockdownError> {
         let _turn = self.starting.lock().unwrap_or_else(PoisonError::into_inner);
-        if self.left_behind.swap(false, Ordering::Relaxed) {
-            container::delete_abandoned();
+        if self.left_behind.load(Ordering::Relaxed) {
+            let left_behind = !container::delete_abandoned();
+            self.left_behind.store(left_behind, Ordering::Relaxed);
         }
         let started = self.start_in_new_container(process);
         if started.is_err() {
@@ -370,7 +372,8 @@ impl Launcher {
                 return confirmed;
             }
             Some(Hole::BrowserStops) => {
-                println!("stopped with {}", container.details().folder.display());
+                println!("container {}", container.details().folder.display());
+                println!("stage {}", self.stage.display());
                 loop {
                     std::thread::park();
                 }
@@ -582,14 +585,13 @@ fn hold_open(folder: &Path, time: std::time::Duration) {
     });
 }
 
-/// A new folder of this browser's own for the page program's copy.
+/// A new folder of this browser's own for the page program's copy. Its name is
+/// random: one with the process's number can be there already, left by a browser
+/// that crashed, because Windows uses the numbers again.
 fn new_stage() -> Result<PathBuf, LockdownError> {
-    static NEXT: AtomicU32 = AtomicU32::new(0);
-    let stage = std::env::temp_dir().join(format!(
-        "rust-browser-page-{}-{}",
-        std::process::id(),
-        NEXT.fetch_add(1, Ordering::Relaxed)
-    ));
+    let name = format!("rust-browser-page-{}", container::random_digits()?);
+    let stage = std::env::temp_dir().join(name);
+    // Fails if it exists.
     fs::create_dir(&stage).map_err(|e| io_error("make the page program's folder", e))?;
     Ok(stage)
 }
@@ -1369,6 +1371,19 @@ mod tests {
         assert_eq!(&out[4..8], b"page");
         assert_eq!(&out[..4], &[0; 4]);
         assert!(SharedMemory::new(0).is_err());
+    }
+
+    #[test]
+    fn every_page_program_folder_is_new() {
+        let stages = [new_stage().unwrap(), new_stage().unwrap()];
+        let id = std::process::id();
+        for stage in &stages {
+            assert!(stage.is_dir());
+            // The name a browser with this number that crashed could have used.
+            assert!(!stage.ends_with(format!("rust-browser-page-{id}-0")));
+            fs::remove_dir(stage).unwrap();
+        }
+        assert_ne!(stages[0], stages[1]);
     }
 
     #[test]

@@ -16,15 +16,19 @@
 use super::{LockdownError, Sid, check, refuse, wide};
 use std::{
     fs,
-    os::windows::io::{FromRawHandle, OwnedHandle},
+    io::ErrorKind,
+    os::windows::{
+        fs::{FileTypeExt, MetadataExt},
+        io::{FromRawHandle, OwnedHandle},
+    },
     path::{Path, PathBuf},
     ptr, thread,
     time::{Duration, Instant},
 };
 use windows_sys::Win32::{
     Foundation::{
-        CloseHandle, ERROR_ALREADY_EXISTS, ERROR_FILE_NOT_FOUND, ERROR_SUCCESS, GetLastError,
-        LocalFree,
+        CloseHandle, ERROR_ALREADY_EXISTS, ERROR_FILE_NOT_FOUND, ERROR_NO_MORE_ITEMS,
+        ERROR_SUCCESS, GetLastError, LocalFree,
     },
     Security::{
         Authorization::ConvertSidToStringSidW,
@@ -35,6 +39,7 @@ use windows_sys::Win32::{
         },
         PSID,
     },
+    Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT,
     System::{
         Com::CoTaskMemFree,
         Registry::{
@@ -57,14 +62,79 @@ const REGISTRY: &str =
 /// that has the new folder open for a moment.
 const PATIENCE: Duration = Duration::from_millis(250);
 
+/// What Windows keeps of a container: a folder and registry entries.
+struct Profile {
+    name: String,
+    /// The container's SID as text, as the registry names it.
+    sid: String,
+    folder: PathBuf,
+}
+
+impl Profile {
+    /// Deletes what there is of it and gives the Windows error, or 0.
+    ///
+    /// The folder goes first, by our own hand: `DeleteAppContainerProfile`
+    /// follows a junction in its place and empties what that leads to. Windows
+    /// is called only once there is no folder, for the registry entries. Someone
+    /// could still put a junction there between the two; only a program that runs
+    /// as this person can, and that could delete the same files itself.
+    fn delete(&self) -> u32 {
+        if let Err(error) = remove_folder(&self.folder) {
+            return error.raw_os_error().unwrap_or(0) as u32;
+        }
+        if !self.is_registered() {
+            return 0;
+        }
+        let name = wide(&self.name);
+        // SAFETY: a NUL-terminated name.
+        unsafe { DeleteAppContainerProfile(name.as_ptr()) as u32 }
+    }
+
+    /// Whether Windows has registry entries for it, or they cannot be read.
+    fn is_registered(&self) -> bool {
+        [
+            format!("{REGISTRY}\\Mappings\\{}", self.sid),
+            format!("{REGISTRY}\\Storage\\{}", self.name),
+        ]
+        .iter()
+        .any(|key| !matches!(Key::open(key), Err(ERROR_FILE_NOT_FOUND)))
+    }
+
+    /// What is left of it. Anything that cannot be read counts.
+    fn remains(&self) -> Option<&'static str> {
+        if !fs::symlink_metadata(&self.folder).is_err_and(|e| e.kind() == ErrorKind::NotFound) {
+            Some("its AppContainer's folder is still there")
+        } else if self.is_registered() {
+            Some("its AppContainer's registry entries are still there")
+        } else {
+            None
+        }
+    }
+}
+
+/// Removes `folder` and all in it, if it is there. A junction or other link in
+/// its place or inside it is removed, never followed.
+fn remove_folder(folder: &Path) -> std::io::Result<()> {
+    let removed = fs::symlink_metadata(folder).and_then(|found| {
+        if found.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0 {
+            // Opens everything without following links, by handle.
+            fs::remove_dir_all(folder)
+        } else if found.is_file() || FileTypeExt::is_symlink_file(&found.file_type()) {
+            fs::remove_file(folder)
+        } else {
+            fs::remove_dir(folder)
+        }
+    });
+    match removed {
+        Err(error) if error.kind() != ErrorKind::NotFound => Err(error),
+        _ => Ok(()),
+    }
+}
+
 /// A container whose profile this browser made and has not yet deleted.
 pub(super) struct Container {
-    name: String,
+    profile: Profile,
     sid: Sid,
-    /// The SID as text, as the registry names it.
-    sid_text: String,
-    /// The profile's folder, once Windows made it.
-    folder: Option<PathBuf>,
     deleted: bool,
     /// Tells other browsers that this one is at work on the container. Closed
     /// after the container is deleted.
@@ -83,10 +153,12 @@ impl Container {
         let sid = sid_of(name)?;
         // From here on a failure deletes whatever Windows made.
         let mut container = Container {
-            name: name.to_owned(),
-            sid_text: sid_text(&sid)?,
+            profile: Profile {
+                name: name.to_owned(),
+                sid: sid_text(&sid)?,
+                folder: packages()?.join(name),
+            },
             sid,
-            folder: None,
             deleted: false,
             _in_use: in_use,
         };
@@ -118,7 +190,7 @@ impl Container {
                 code: result as u32,
             });
         }
-        container.folder = Some(folder_of(name, &container.sid_text)?);
+        container.profile.folder = folder_of(name, &container.profile.sid)?;
         Ok(container)
     }
 
@@ -130,9 +202,9 @@ impl Container {
     #[cfg(feature = "misbehave")]
     pub(super) fn details(&self) -> super::ContainerDetails {
         super::ContainerDetails {
-            name: self.name.clone(),
-            sid: self.sid_text.clone(),
-            folder: self.folder.clone().unwrap_or_default(),
+            name: self.profile.name.clone(),
+            sid: self.profile.sid.clone(),
+            folder: self.profile.folder.clone(),
         }
     }
 
@@ -141,7 +213,7 @@ impl Container {
     #[cfg(feature = "misbehave")]
     pub(super) fn put_mapping_back(&self) {
         use windows_sys::Win32::System::Registry::{KEY_WRITE, RegCreateKeyExW};
-        let path = wide(&format!("{REGISTRY}\\Mappings\\{}", self.sid_text));
+        let path = wide(&format!("{REGISTRY}\\Mappings\\{}", self.profile.sid));
         let mut key = ptr::null_mut();
         // SAFETY: a NUL-terminated path; the key written is closed by `Key`.
         let result = unsafe {
@@ -165,7 +237,7 @@ impl Container {
     /// Takes away what [`Container::put_mapping_back`] made.
     #[cfg(feature = "misbehave")]
     pub(super) fn remove_mapping(&self) {
-        let path = wide(&format!("{REGISTRY}\\Mappings\\{}", self.sid_text));
+        let path = wide(&format!("{REGISTRY}\\Mappings\\{}", self.profile.sid));
         // SAFETY: a NUL-terminated path to an empty key this process made.
         unsafe {
             windows_sys::Win32::System::Registry::RegDeleteKeyW(HKEY_CURRENT_USER, path.as_ptr())
@@ -176,8 +248,8 @@ impl Container {
     pub(super) fn delete(&mut self) -> Result<(), LockdownError> {
         let since = Instant::now();
         loop {
-            let code = delete_profile(&self.name, self.folder.as_deref());
-            if self.remains().is_none() {
+            let code = self.profile.delete();
+            if self.profile.remains().is_none() {
                 self.deleted = true;
                 return Ok(());
             }
@@ -193,58 +265,68 @@ impl Container {
 
     /// Checks that nothing of the profile is left.
     pub(super) fn confirm_deleted(&self) -> Result<(), LockdownError> {
-        self.remains().map_or(Ok(()), |what| Err(refuse(what)))
-    }
-
-    /// What is left of the profile. Anything that cannot be read counts.
-    fn remains(&self) -> Option<&'static str> {
-        let gone = |path: &Path| {
-            fs::symlink_metadata(path).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
-        };
-        if !self.folder.as_deref().is_some_and(gone) {
-            return Some("its AppContainer's folder is still there");
-        }
-        let keys = [
-            format!("{REGISTRY}\\Mappings\\{}", self.sid_text),
-            format!("{REGISTRY}\\Storage\\{}", self.name),
-        ];
-        keys.iter()
-            .any(|key| !matches!(Key::open(key), Err(ERROR_FILE_NOT_FOUND)))
-            .then_some("its AppContainer's registry entries are still there")
+        self.profile
+            .remains()
+            .map_or(Ok(()), |what| Err(refuse(what)))
     }
 }
 
 impl Drop for Container {
     fn drop(&mut self) {
-        // A start that failed. What cannot be deleted now is abandoned, and
-        // deleted before the next start.
+        // A start that failed. What cannot be deleted now is abandoned:
+        // `Launcher` deletes it before the next start, and tries again at every
+        // start until nothing is left.
         if !self.deleted {
-            delete_profile(&self.name, self.folder.as_deref());
+            self.profile.delete();
         }
     }
 }
 
 /// Deletes every container that a browser made for a page process and left
-/// behind. Those that cannot be deleted yet stay for the next time: no process
-/// will ever run in them again, so they do not keep a page from opening.
-pub(super) fn delete_abandoned() {
-    let Some(packages) =
-        std::env::var_os("LOCALAPPDATA").map(|local| Path::new(&local).join("Packages"))
-    else {
-        return;
+/// behind, and says whether nothing of them is left. Those that cannot be
+/// deleted yet stay for the next time: no process will ever run in them again,
+/// so they do not keep a page from opening.
+pub(super) fn delete_abandoned() -> bool {
+    let Ok(packages) = packages() else {
+        return false;
     };
-    let mut names = registered();
+    let (mut names, mut all) = registered();
     // A deletion that was cut short can leave only the folder.
-    let folders = fs::read_dir(&packages).into_iter().flatten().flatten();
-    names.extend(folders.filter_map(|entry| entry.file_name().into_string().ok()));
+    match fs::read_dir(&packages) {
+        Ok(folders) => names.extend(
+            folders
+                .flatten()
+                .filter_map(|entry| entry.file_name().into_string().ok()),
+        ),
+        Err(error) => all &= error.kind() == ErrorKind::NotFound,
+    }
     let mut names: Vec<String> = names.iter().filter_map(|name| our_name(name)).collect();
     names.sort();
     names.dedup();
     for name in names {
-        if !is_in_use(&name) {
-            delete_profile(&name, Some(&packages.join(&name)));
+        if is_in_use(&name) {
+            continue;
         }
+        let Ok(sid) = sid_of(&name).and_then(|sid| sid_text(&sid)) else {
+            all = false;
+            continue;
+        };
+        let profile = Profile {
+            folder: folder_of(&name, &sid).unwrap_or_else(|_| packages.join(&name)),
+            name,
+            sid,
+        };
+        profile.delete();
+        all &= profile.remains().is_none();
     }
+    all
+}
+
+/// The folder with the folders of all containers.
+fn packages() -> Result<PathBuf, LockdownError> {
+    std::env::var_os("LOCALAPPDATA")
+        .map(|local| Path::new(&local).join("Packages"))
+        .ok_or_else(|| refuse("the environment"))
 }
 
 /// `name` as [`Container::new`] wrote it, if it is one of its names: Windows
@@ -258,22 +340,8 @@ fn our_name(name: &str) -> Option<String> {
     .then(|| format!("{PREFIX}{digits}"))
 }
 
-/// Deletes the profile `name` and its `folder`, and gives the Windows error or 0.
-fn delete_profile(name: &str, folder: Option<&Path>) -> u32 {
-    let wide_name = wide(name);
-    // SAFETY: a NUL-terminated name.
-    let result = unsafe { DeleteAppContainerProfile(wide_name.as_ptr()) } as u32;
-    // Windows can forget the profile and leave a folder it could not delete.
-    match folder.map(fs::remove_dir_all) {
-        Some(Err(error)) if error.kind() != std::io::ErrorKind::NotFound => {
-            error.raw_os_error().unwrap_or(0) as u32
-        }
-        _ => result,
-    }
-}
-
 /// 128 random bits as hex digits.
-fn random_digits() -> Result<String, LockdownError> {
+pub(super) fn random_digits() -> Result<String, LockdownError> {
     let mut bytes = [0u8; 16];
     // SAFETY: fills exactly the buffer given; the system's own generator needs
     // no algorithm handle.
@@ -287,7 +355,7 @@ fn random_digits() -> Result<String, LockdownError> {
     };
     if status != 0 {
         return Err(LockdownError {
-            step: "a new name for the page process's AppContainer",
+            step: "make a random name",
             code: status as u32,
         });
     }
@@ -429,30 +497,35 @@ impl Key {
         }
     }
 
-    /// The name of the subkey at `index`.
-    fn subkey(&self, index: u32) -> Option<Vec<u16>> {
-        // A key's name has at most 255 characters.
-        let mut name = vec![0u16; 256];
-        let mut length = name.len() as u32;
-        // SAFETY: the key is open and `name` holds `length` characters.
-        let result = unsafe {
-            RegEnumKeyExW(
-                self.0,
-                index,
-                name.as_mut_ptr(),
-                &mut length,
-                ptr::null(),
-                ptr::null_mut(),
-                ptr::null_mut(),
-                ptr::null_mut(),
-            )
-        };
-        if result != ERROR_SUCCESS {
-            return None;
+    /// The names of its subkeys, each with a NUL at the end, and whether these
+    /// are all.
+    fn subkeys(&self) -> (Vec<Vec<u16>>, bool) {
+        let mut names = Vec::new();
+        for index in 0.. {
+            // A key's name has at most 255 characters.
+            let mut name = vec![0u16; 256];
+            let mut length = name.len() as u32;
+            // SAFETY: the key is open and `name` holds `length` characters.
+            let result = unsafe {
+                RegEnumKeyExW(
+                    self.0,
+                    index,
+                    name.as_mut_ptr(),
+                    &mut length,
+                    ptr::null(),
+                    ptr::null_mut(),
+                    ptr::null_mut(),
+                    ptr::null_mut(),
+                )
+            };
+            if result != ERROR_SUCCESS {
+                return (names, result == ERROR_NO_MORE_ITEMS);
+            }
+            name.truncate(length as usize);
+            name.push(0);
+            names.push(name);
         }
-        name.truncate(length as usize);
-        name.push(0);
-        Some(name)
+        (names, false)
     }
 
     /// The text `value` of the subkey `subkey` (NUL-terminated), if it is as
@@ -490,34 +563,58 @@ impl Drop for Key {
     }
 }
 
-/// The names of all containers Windows knows for this person.
-fn registered() -> Vec<String> {
-    let Ok(mappings) = Key::open(&format!("{REGISTRY}\\Mappings")) else {
-        return Vec::new();
-    };
-    (0..)
-        .map_while(|index| mappings.subkey(index))
-        .filter_map(|sid| mappings.text(&sid, "Moniker"))
-        .collect()
+/// The names of all containers in this person's registry, and whether all of it
+/// could be read. A deletion that was cut short can leave a name in only one of
+/// the two places.
+fn registered() -> (Vec<String>, bool) {
+    let mut names = Vec::new();
+    let mut all = true;
+    for place in ["Mappings", "Storage"] {
+        let key = match Key::open(&format!("{REGISTRY}\\{place}")) {
+            Ok(key) => key,
+            Err(error) => {
+                all &= error == ERROR_FILE_NOT_FOUND;
+                continue;
+            }
+        };
+        let (subkeys, complete) = key.subkeys();
+        all &= complete;
+        names.extend(subkeys.iter().filter_map(|subkey| match place {
+            "Mappings" => key.text(subkey, "Moniker"),
+            _ => String::from_utf16(&subkey[..subkey.len() - 1]).ok(),
+        }));
+    }
+    (names, all)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::{Mutex, MutexGuard, PoisonError};
+
+    /// Clearing takes whatever is abandoned at that moment, so the tests that
+    /// abandon a container take turns.
+    fn turn() -> MutexGuard<'static, ()> {
+        static TURN: Mutex<()> = Mutex::new(());
+        TURN.lock().unwrap_or_else(PoisonError::into_inner)
+    }
 
     /// Leaves `container` as a browser that ended now would, and gives its name
     /// and folder.
     fn abandon(mut container: Container) -> (String, PathBuf) {
         container.deleted = true;
-        (container.name.clone(), container.folder.clone().unwrap())
+        (
+            container.profile.name.clone(),
+            container.profile.folder.clone(),
+        )
     }
 
     #[test]
     fn a_container_is_new_and_nothing_of_it_is_left_once_deleted() {
         let (mut first, second) = (Container::new().unwrap(), Container::new().unwrap());
-        assert_ne!(first.name, second.name);
-        assert_ne!(first.sid_text, second.sid_text);
-        let folder = first.folder.clone().unwrap();
+        assert_ne!(first.profile.name, second.profile.name);
+        assert_ne!(first.profile.sid, second.profile.sid);
+        let folder = first.profile.folder.clone();
         assert!(folder.is_dir());
         assert_eq!(
             first.confirm_deleted().unwrap_err().step,
@@ -528,7 +625,7 @@ mod tests {
         assert!(!folder.exists());
 
         // One that was never deleted goes with the start that failed.
-        let folder = second.folder.clone().unwrap();
+        let folder = second.profile.folder.clone();
         assert!(folder.is_dir());
         drop(second);
         assert!(!folder.exists());
@@ -536,14 +633,15 @@ mod tests {
 
     #[test]
     fn a_name_that_was_used_is_refused() {
+        let _turn = turn();
         let first = Container::new().unwrap();
-        let name = first.name.clone();
+        let name = first.profile.name.clone();
         // While a browser is at work on it, and once only the profile is left.
         assert_eq!(
             Container::named(&name).err().unwrap().code,
             ERROR_ALREADY_EXISTS
         );
-        assert!(first.folder.as_ref().unwrap().is_dir());
+        assert!(first.profile.folder.is_dir());
         abandon(first);
         assert_eq!(
             Container::named(&name).err().unwrap().step,
@@ -553,28 +651,150 @@ mod tests {
 
     #[test]
     fn only_abandoned_containers_are_cleared() {
+        let _turn = turn();
         let living = Container::new().unwrap();
         let (_, left) = abandon(Container::new().unwrap());
         // A deletion that was cut short: Windows knows no profile any more.
-        let only_folder = left.with_file_name(format!(
-            "{}{}",
-            PREFIX.to_lowercase(),
-            random_digits().unwrap()
-        ));
+        let only_folder = left.with_file_name(unused_name().to_lowercase());
         fs::create_dir_all(only_folder.join("AC")).unwrap();
         delete_abandoned();
         assert!(!left.exists());
         assert!(!only_folder.exists());
-        assert!(living.folder.as_ref().unwrap().is_dir());
+        assert!(living.profile.folder.is_dir());
         assert_eq!(
-            living.remains().unwrap(),
+            living.profile.remains().unwrap(),
             "its AppContainer's folder is still there"
         );
         assert!(
             registered()
+                .0
                 .iter()
-                .any(|name| name.eq_ignore_ascii_case(&living.name))
+                .any(|name| name.eq_ignore_ascii_case(&living.profile.name))
         );
+    }
+
+    /// A name of our pattern that no container has.
+    fn unused_name() -> String {
+        format!("{PREFIX}{}", random_digits().unwrap())
+    }
+
+    /// A folder of this test's own with a file in it, and a junction to it at
+    /// `link`. Dropping it removes the junction, never what it leads to.
+    struct Victim {
+        folder: PathBuf,
+        link: PathBuf,
+    }
+
+    impl Victim {
+        fn behind(link: PathBuf) -> Victim {
+            let folder = std::env::temp_dir().join(format!(
+                "rust-browser-test-victim-{}",
+                random_digits().unwrap()
+            ));
+            fs::create_dir(&folder).unwrap();
+            fs::write(folder.join("kept"), b"kept").unwrap();
+            let victim = Victim { folder, link };
+            let made = std::process::Command::new("cmd")
+                .args(["/c", "mklink", "/J"])
+                .args([&victim.link, &victim.folder])
+                .output()
+                .unwrap();
+            assert!(made.status.success(), "{made:?}");
+            assert_eq!(fs::read(victim.link.join("kept")).unwrap(), b"kept");
+            victim
+        }
+
+        fn is_unharmed(&self) -> bool {
+            fs::read(self.folder.join("kept")).is_ok_and(|kept| kept == b"kept")
+        }
+    }
+
+    impl Drop for Victim {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir(&self.link);
+            let _ = fs::remove_file(self.folder.join("kept"));
+            let _ = fs::remove_dir(&self.folder);
+        }
+    }
+
+    #[test]
+    fn a_junction_in_place_of_a_containers_folder_is_removed_and_not_followed() {
+        let _turn = turn();
+        let packages = packages().unwrap();
+        // A name Windows never knew.
+        let unknown = Victim::behind(packages.join(unused_name()));
+        // A container left behind, its folder replaced by a junction.
+        let (_, folder) = abandon(Container::new().unwrap());
+        fs::remove_dir_all(&folder).unwrap();
+        let replaced = Victim::behind(folder);
+        // One with a junction inside its folder.
+        let (_, folder) = abandon(Container::new().unwrap());
+        let inside = Victim::behind(folder.join("AC").join("link"));
+        delete_abandoned();
+        for (victim, what) in [
+            (&unknown, "unknown"),
+            (&replaced, "replaced"),
+            (&inside, "inside"),
+        ] {
+            assert!(victim.is_unharmed(), "{what}: the junction was followed");
+            assert!(
+                fs::symlink_metadata(&victim.link).is_err(),
+                "{what}: still there"
+            );
+        }
+        assert!(!folder.exists());
+    }
+
+    #[test]
+    fn a_registry_entry_left_on_its_own_is_cleared() {
+        use windows_sys::Win32::System::Registry::{KEY_WRITE, RegCreateKeyExW};
+        let _turn = turn();
+        let name = unused_name();
+        let storage = format!("{REGISTRY}\\Storage\\{name}");
+        let path = wide(&format!("{storage}\\Children"));
+        let mut key = ptr::null_mut();
+        // SAFETY: a NUL-terminated path; the key written is closed by `Key`.
+        let made = unsafe {
+            RegCreateKeyExW(
+                HKEY_CURRENT_USER,
+                path.as_ptr(),
+                0,
+                ptr::null(),
+                0,
+                KEY_WRITE,
+                ptr::null(),
+                &mut key,
+                ptr::null_mut(),
+            )
+        };
+        assert_eq!(made, ERROR_SUCCESS);
+        drop(Key(key));
+        delete_abandoned();
+        let left = Key::open(&storage).map(drop);
+        // Whatever happened, this test leaves nothing.
+        // SAFETY: a NUL-terminated name of our pattern, made up by this test.
+        unsafe { DeleteAppContainerProfile(wide(&name).as_ptr()) };
+        assert_eq!(left, Err(ERROR_FILE_NOT_FOUND));
+    }
+
+    #[test]
+    fn a_container_that_cannot_be_deleted_yet_counts_as_left() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let _turn = turn();
+        let (_, folder) = abandon(Container::new().unwrap());
+        let file = folder.join("held");
+        // Held without leave to delete it.
+        let held = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .share_mode(0)
+            .open(&file)
+            .unwrap();
+        assert!(!delete_abandoned());
+        assert!(file.exists());
+        drop(held);
+        delete_abandoned();
+        assert!(!folder.exists());
     }
 
     #[test]

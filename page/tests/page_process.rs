@@ -10,11 +10,10 @@ use own_engine::{Fonts, Input, Page, Picture, Resources, Viewport};
 use page_bridge::{
     host::{Change, HANG, PageProcess, SharedFonts, Status, Stop, TICK},
     message::{Content, FONT_FILES, Key, Modifiers, Notice, PageFile},
-    windows::{Hole, Launcher, Lockdown, attack},
+    windows::{Launcher, Lockdown, attack},
 };
 use page_program::Misbehaviour;
 use std::{
-    io::{BufRead, BufReader},
     path::{Path, PathBuf},
     sync::{Arc, Condvar, Mutex},
     time::{Duration, Instant},
@@ -528,6 +527,21 @@ fn a_page_program_that_cannot_start_is_a_lockdown_that_could_not_be_set_up() {
     assert_eq!(error.step, "start the page process");
 }
 
+/// packaging/windows/package.ps1 refuses a page program that holds this text.
+#[test]
+fn the_page_program_with_test_only_modes_says_so_to_the_packaging() {
+    let marker = page_program::TEST_ONLY_MODES;
+    let program = std::fs::read(env!("CARGO_BIN_EXE_rust-browser-page")).unwrap();
+    assert!(
+        program
+            .windows(marker.len())
+            .any(|w| w == marker.as_bytes())
+    );
+    let packaging = engine_dir().join("../packaging/windows/package.ps1");
+    let packaging = std::fs::read_to_string(packaging).unwrap();
+    assert!(packaging.contains(&format!("'{marker}'")));
+}
+
 #[test]
 fn every_page_process_gets_a_new_number() {
     let launcher = launcher();
@@ -539,7 +553,9 @@ fn every_page_process_gets_a_new_number() {
 }
 
 /// Starts a page process misbehaving as `how` and waits for its first picture.
-fn first_picture_then(how: Misbehaviour) -> (PageProcess, Arc<Signal>) {
+/// The launcher comes first: names are dropped last to first, and its folder
+/// can only go once the page process has ended.
+fn first_picture_then(how: Misbehaviour) -> (Launcher, PageProcess, Arc<Signal>) {
     let mut launcher = launcher();
     launcher.misbehave(how.name());
     let fonts = shared_fonts();
@@ -548,9 +564,7 @@ fn first_picture_then(how: Misbehaviour) -> (PageProcess, Arc<Signal>) {
     process.load(content("start"), 0.0);
     process.resize(320, 200, 1.0).unwrap();
     signal.until(&mut process, |p, _| picture_of(p, (320, 200)));
-    // The launcher's folder may go once the page process has started.
-    std::mem::forget(launcher);
-    (process, signal)
+    (launcher, process, signal)
 }
 
 #[test]
@@ -572,7 +586,7 @@ fn a_page_process_that_answers_is_never_hung() {
 
 #[test]
 fn a_page_process_that_stops_answering_is_hung_until_closed() {
-    let (mut process, signal) = first_picture_then(Misbehaviour::Hang);
+    let (_launcher, mut process, signal) = first_picture_then(Misbehaviour::Hang);
     let since = Instant::now();
     signal.until(&mut process, |p, _| p.hung());
     let waited = since.elapsed();
@@ -598,7 +612,7 @@ fn a_page_process_that_stops_answering_is_hung_until_closed() {
 
 #[test]
 fn a_page_process_over_its_own_memory_limit_is_stopped_as_over_memory() {
-    let (mut process, signal) = first_picture_then(Misbehaviour::GrowMemory);
+    let (_launcher, mut process, signal) = first_picture_then(Misbehaviour::GrowMemory);
     signal.until(&mut process, |p, _| {
         matches!(p.status(), Status::Stopped(_))
     });
@@ -608,7 +622,7 @@ fn a_page_process_over_its_own_memory_limit_is_stopped_as_over_memory() {
 
 #[test]
 fn a_page_process_past_the_limit_with_shared_memory_is_ended() {
-    let (mut process, signal) = first_picture_then(Misbehaviour::GrowSharedMemory);
+    let (_launcher, mut process, signal) = first_picture_then(Misbehaviour::GrowSharedMemory);
     let since = Instant::now();
     signal.until(&mut process, |p, _| {
         matches!(p.status(), Status::Stopped(_))
@@ -620,8 +634,8 @@ fn a_page_process_past_the_limit_with_shared_memory_is_ended() {
 }
 
 /// A page process given `html`, and what it sent up to its first picture, however
-/// long that takes.
-fn opened(html: String) -> (PageProcess, Vec<Change>) {
+/// long that takes. The launcher comes first, as in [`first_picture_then`].
+fn opened(html: String) -> (Launcher, PageProcess, Vec<Change>) {
     let launcher = launcher();
     let fonts = shared_fonts();
     let signal = Arc::new(Signal::default());
@@ -637,7 +651,7 @@ fn opened(html: String) -> (PageProcess, Vec<Change>) {
     );
     process.resize(100, 50, 1.0).unwrap();
     let changes = signal.within(LONG_WAIT, &mut process, |p, _| picture_of(p, (100, 50)));
-    (process, changes)
+    (launcher, process, changes)
 }
 
 #[test]
@@ -648,7 +662,7 @@ fn a_page_of_countless_drawing_steps_comes_cut_short_within_the_memory_limit() {
         </style>"
         .to_owned()
         + &"<div></div>".repeat(10_000);
-    let (process, _) = opened(page);
+    let (_launcher, process, _) = opened(page);
     assert_eq!(process.status(), &Status::Running);
     let picture = process.picture().unwrap();
     assert!(!picture.complete);
@@ -661,7 +675,7 @@ fn a_page_past_two_million_nodes_shows_what_it_has_with_a_notice() {
     let page = "<!DOCTYPE html><body style='background: blue'>".to_owned()
         + &"<!>".repeat(2_000_001)
         + "<style>html { background: red }</style>";
-    let (process, changes) = opened(page);
+    let (_launcher, process, changes) = opened(page);
     assert_eq!(process.status(), &Status::Running);
     assert!(
         changes.contains(&Change::Notice(Notice::TooLarge)),
@@ -739,105 +753,6 @@ fn every_page_process_gets_a_new_container_that_is_gone_before_it_runs() {
             assert_ne!(one.folder, other.folder);
         }
     }
-}
-
-#[test]
-fn a_container_that_is_not_new_confirmed_and_deleted_keeps_the_page_closed() {
-    let launcher = launcher();
-    let fonts = shared_fonts();
-    let start = || {
-        let signal = Arc::new(Signal::default());
-        PageProcess::start(&launcher, &fonts, signal.wake())
-    };
-    let long = Duration::from_millis(1500);
-    for (hole, step) in [
-        (Hole::NameUsed, "claim the page process's AppContainer"),
-        (Hole::OtherContainer, "in another AppContainer"),
-        (
-            Hole::FolderHeld(long),
-            "delete the page process's AppContainer",
-        ),
-        (Hole::NotDeleted, "its AppContainer's folder is still there"),
-        (
-            Hole::RegistryLeft,
-            "its AppContainer's registry entries are still there",
-        ),
-    ] {
-        launcher.make_hole(Some(hole));
-        let error = start().err().unwrap_or_else(|| panic!("{hole:?}: started"));
-        assert_eq!(error.step, step, "{hole:?}");
-        let container = launcher.last_container_for_tests().unwrap();
-        if let Hole::FolderHeld(_) = hole {
-            // It cannot go while it is held, which keeps no other page closed.
-            launcher.make_hole(None);
-            drop(start().unwrap());
-            assert!(container.folder.exists());
-            std::thread::sleep(long);
-            drop(Launcher::new(
-                lockdown(),
-                Path::new(env!("CARGO_BIN_EXE_rust-browser-page")),
-            ));
-        }
-        assert!(!container.folder.exists(), "{hole:?}: {container:?}");
-        // The next start is a fresh try.
-        launcher.make_hole(None);
-        assert_ne!(start().unwrap().container_for_tests().name, container.name);
-    }
-}
-
-#[test]
-fn a_program_that_looks_into_the_containers_folder_for_a_moment_does_no_harm() {
-    let launcher = launcher();
-    launcher.make_hole(Some(Hole::FolderHeld(Duration::from_millis(60))));
-    let fonts = shared_fonts();
-    let signal = Arc::new(Signal::default());
-    let mut process = PageProcess::start(&launcher, &fonts, signal.wake()).unwrap();
-    assert!(!process.container_for_tests().folder.exists());
-    signal.until(&mut process, |p, _| p.status() == &Status::Running);
-}
-
-/// Not a test of its own: the browser that
-/// `a_crashed_browsers_container_is_cleared_at_the_next_start` ends.
-#[test]
-#[ignore = "run by another test, which ends it"]
-fn browser_that_stops_before_it_deletes_the_container() {
-    let launcher = launcher();
-    launcher.make_hole(Some(Hole::BrowserStops));
-    let _ = launcher.start(1);
-}
-
-#[test]
-fn a_crashed_browsers_container_is_cleared_at_the_next_start() {
-    let mut browser = std::process::Command::new(std::env::current_exe().unwrap())
-        .args([
-            "browser_that_stops_before_it_deletes_the_container",
-            "--exact",
-            "--ignored",
-            "--nocapture",
-        ])
-        .stdout(std::process::Stdio::piped())
-        .spawn()
-        .unwrap();
-    let folder = BufReader::new(browser.stdout.take().unwrap())
-        .lines()
-        .map_while(Result::ok)
-        .find_map(|line| {
-            line.split_once("stopped with ")
-                .map(|(_, f)| PathBuf::from(f))
-        });
-    let Some(folder) = folder else {
-        let _ = browser.kill();
-        panic!("the other browser made no container");
-    };
-    // As long as that browser lives, its container is its own.
-    drop(launcher());
-    let kept = folder.is_dir();
-    browser.kill().unwrap();
-    browser.wait().unwrap();
-    assert!(kept, "a living browser's container was deleted");
-    assert!(folder.is_dir(), "nothing was left to clear");
-    drop(launcher());
-    assert!(!folder.exists(), "{}", folder.display());
 }
 
 /// A page process that attacks what it is told to, once it shows a page.

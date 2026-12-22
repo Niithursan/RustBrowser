@@ -48,6 +48,15 @@ Refused { & $packageScript -Executable $Executable -OutputRoot $OutputRoot -Vers
 $owned=Join-Path $OutputRoot ('safety-'+[guid]::NewGuid().ToString('N'));New-Item -ItemType Directory -Path $owned | Out-Null
 $fake=Join-Path $owned 'rust-browser.exe';Set-Content -LiteralPath $fake -Value 'not a PE executable'
 Refused { & $packageScript -Executable $fake -OutputRoot $OutputRoot -Version $version -SourceCommit $SourceCommit }
+# A page program with the test-only modes: the real one with their text after its end.
+$forTests=Join-Path $owned 'for-tests';New-Item -ItemType Directory -Path $forTests | Out-Null
+Copy-Item -LiteralPath $Executable -Destination $forTests
+$testPage=Join-Path $forTests 'rust-browser-page.exe'
+Copy-Item -LiteralPath (Join-Path (Split-Path (Resolve-Path -LiteralPath $Executable).Path -Parent) 'rust-browser-page.exe') -Destination $testPage
+$copy=Join-Path $forTests 'rust-browser.exe'
+& $packageScript -Executable $copy -OutputRoot $OutputRoot -Version $version -SourceCommit $SourceCommit | Out-Null
+[IO.File]::AppendAllText($testPage,'rust-browser-page: built with test-only modes',[Text.Encoding]::ASCII)
+Refused { & $packageScript -Executable $copy -OutputRoot $OutputRoot -Version $version -SourceCommit $SourceCommit }
 $protected=Join-Path $owned 'profile';New-Item -ItemType Directory -Path $protected | Out-Null
 Set-Content -LiteralPath (Join-Path $protected 'library.sqlite') -Value 'synthetic data to preserve'
 Refused { Assert-PackageOutput (Join-Path $protected 'nested') $repo }
@@ -61,4 +70,4 @@ $link=Join-Path $owned 'junction';$target=Join-Path $owned 'target';New-Item -It
 New-Item -ItemType Junction -Path $link -Target $target | Out-Null
 Refused { Assert-PackageOutput (Join-Path $link 'output') $repo }
 Refused { & $packageScript -Executable $Executable -OutputRoot (Join-Path $link 'output') -Version $version -SourceCommit $SourceCommit }
-'Portable packaging: deterministic ZIP, checksums, x64/version metadata, manifest hashes, unsafe input/profile/reparse refusal passed.'
+'Portable packaging: deterministic ZIP, checksums, x64/version metadata, manifest hashes, unsafe input/profile/reparse/test-build refusal passed.'
