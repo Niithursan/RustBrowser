@@ -166,6 +166,8 @@ pub struct LayoutCache {
 struct Trial {
     /// Lay every box out again instead of taking over [`Layout::kept`].
     keep_nothing: bool,
+    /// Lay out again as often as is asked for, whatever [`AGAIN`] says.
+    no_limit: bool,
     /// How many boxes and pieces of text the last layout laid out, one that was
     /// laid out again counting again and one taken over not.
     laid_out: usize,
@@ -175,13 +177,21 @@ struct Trial {
 
 #[cfg(test)]
 impl Trial {
-    fn start(&mut self, repeats_left: usize) {
+    fn start(&mut self, repeats_left: &mut usize) {
         self.laid_out = 0;
-        self.on_page = repeats_left / AGAIN;
+        self.on_page = *repeats_left / AGAIN;
+        if self.no_limit {
+            *repeats_left = usize::MAX;
+        }
     }
 
     fn count(&mut self, boxes: usize) {
         self.laid_out += boxes;
+        // Work that doubles with every level would never end without the limit.
+        assert!(
+            self.laid_out <= 1000 * self.on_page,
+            "far too much laid out again"
+        );
     }
 }
 
@@ -659,7 +669,7 @@ pub fn layout(
         unscrolled,
     };
     #[cfg(test)]
-    layout.trial.start(layout.repeats_left);
+    layout.trial.start(&mut layout.repeats_left);
     if flow.has_shrunk_boxes && layout.extremes.is_empty() {
         layout.measure();
     }
@@ -2450,22 +2460,26 @@ mod tests {
     use super::*;
     use crate::image::tests::opaque;
     use crate::{Page, PageFile, Resources, Viewport};
+    use std::sync::LazyLock;
+
+    fn resources() -> Resources {
+        static FONTS: LazyLock<Fonts> = LazyLock::new(crate::font::shipped);
+        Resources {
+            fonts: FONTS.clone(),
+            ..Resources::default()
+        }
+    }
 
     /// Each element box with an `id`: its border box on the page. `wide.png` is
     /// a picture of 40 by 20 pixels.
     fn laid_out(page: &str, scale: f32) -> (LayoutTree, Vec<(String, [f32; 4])>) {
-        let (tree, found, _) = tried(page, scale);
-        (tree, found)
-    }
-
-    fn tried(page: &str, scale: f32) -> (LayoutTree, Vec<(String, [f32; 4])>, Trial) {
         let wide = PageFile {
             address: "rust-browser:test/wide.png".into(),
             bytes: opaque(40, 20),
         };
         let resources = Resources {
             images: vec![wide],
-            ..Resources::default()
+            ..resources()
         };
         let mut page = Page::load(page.as_bytes(), "rust-browser:test/t", resources);
         let [width, height] = [800.0, 600.0].map(|side: f32| (side * scale) as u32);
@@ -2476,7 +2490,6 @@ mod tests {
         }));
         page.lay_out();
         let tree = page.drawing.take().unwrap().tree;
-        let trial = page.layout_cache.trial;
         let document = page.document;
         let mut found = Vec::new();
         for (block, place) in tree.boxes.iter().zip(tree.places()) {
@@ -2487,7 +2500,7 @@ mod tests {
                 found.push((id.to_owned(), rect));
             }
         }
-        (tree, found, trial)
+        (tree, found)
     }
 
     /// Checks where boxes are, all from one layout. The numbers are Edge's.
@@ -3076,38 +3089,34 @@ mod tests {
     }
 
     /// A block that first goes beside a narrow float and, once it is as tall as its
-    /// contents, has to make room for a wider one.
-    const BESIDE: &str = "<div class='l t'></div><div class=l \
-        style='clear: left; width: 20px; height: 9px'></div><div style='display: flow-root'>a";
-    /// One that has to go below the second float, as wide as before.
-    const BELOW: &str = "<div class='l t'></div><div class=l \
-        style='clear: left; width: 90px; height: 9px'></div>\
-        <div style='overflow: hidden; width: 95%; min-width: 80px'>a";
+    /// contents, has to make room for a wider one. Narrow enough for the page to
+    /// have room for as many levels as it may have.
+    const BESIDE: &str = "<div class=l style='width: 1px; height: 10px'></div><div class=l \
+        style='clear: left; width: 2px; height: 9px'></div><div style='display: flow-root'>a";
+    /// One that then has to go below the second float, as wide as before.
+    const BELOW: &str = "<div class=l style='width: 1px; height: 10px'></div><div class=l \
+        style='clear: left; width: 50px; height: 9px'></div>\
+        <div style='overflow: hidden; width: 90px'>a";
 
     /// How many kinds of nested boxes there are.
-    const NESTED: usize = 9;
+    const NESTED: usize = 5;
 
-    /// Boxes as wide as their contents, each in the one before, most kinds with
-    /// blocks beside floats between them, until `depth` are open. All that as often
-    /// as `copies`.
+    /// Boxes laid out on their own, each in the one before, with blocks between them
+    /// that are tried twice, until `depth` elements are open. All that as often as
+    /// `copies`.
     fn nested(kind: usize, depth: usize, copies: usize) -> String {
         let inline_block = "style='display: inline-block'";
-        let limited = "style='display: inline-block; max-width: 100px'";
+        let set = "style='display: inline-block; width: 100px'";
         let kinds: [&[(&str, &str)]; NESTED] = [
-            &[(inline_block, "a")],
-            &[("class=l", "a")],
-            &[("class=a", "a")],
             &[(inline_block, BESIDE)],
             &[("class=l", BESIDE)],
             &[("class=r", BESIDE)],
-            &[("class=a", BESIDE)],
-            &[(limited, BELOW)],
+            &[(set, BELOW)],
             &[
                 (inline_block, BESIDE),
                 ("class=l", "a"),
-                ("class=r", BELOW),
-                ("class=a", BESIDE),
-                ("class=l", BESIDE),
+                (set, BELOW),
+                ("class=r", BESIDE),
             ],
         ];
         let (mut one, mut open) = (String::new(), 0);
@@ -3127,25 +3136,51 @@ mod tests {
     }
 
     /// How often each box and piece of text of a page is laid out, on average.
-    fn times_made(page: &str) -> f32 {
-        let trial = tried(page, 1.0).2;
+    fn times_made(html: &str, trial: Trial) -> f32 {
+        let trial = lay_out(html, trial, (800, 1.0)).1;
         trial.laid_out as f32 / trial.on_page as f32
     }
+
+    const NO_LIMIT: Trial = Trial {
+        keep_nothing: false,
+        no_limit: true,
+        laid_out: 0,
+        on_page: 0,
+    };
+
+    const NOTHING_KEPT: Trial = Trial {
+        keep_nothing: true,
+        ..NO_LIMIT
+    };
 
     #[test]
     fn nested_boxes_are_not_laid_out_more_often_the_deeper_they_are() {
         for kind in 0..NESTED {
-            // About as many boxes on every page, so that only the depth differs. With
-            // those around them the deepest are at the limit of 512 levels.
-            let made = [2, 4, 8, 16, 32, 128, 508]
-                .map(|depth| times_made(&nested(kind, depth, 1016 / depth)));
-            // Each block beside floats is laid out twice itself, but not all that is
-            // in it.
-            assert!(
-                made.iter().all(|&times| times < 2.0),
-                "{kind}: {made:?} times"
-            );
+            // It is not the limit for the whole page that keeps the work down.
+            for trial in [NO_LIMIT, Trial::default()] {
+                // About as many boxes on every page, so that only the depth differs.
+                // With those around them the deepest are at the limit of 512 levels.
+                let made = [2, 4, 8, 16, 32, 128, 508]
+                    .map(|depth| times_made(&nested(kind, depth, 1016 / depth), trial));
+                // A block beside floats is laid out twice itself, but not all that is
+                // in it.
+                assert!(
+                    made.iter().all(|&times| times < 1.5),
+                    "{kind}, {trial:?}: {made:?} times"
+                );
+            }
+            // These pages do ask for boxes again and again.
+            let made = times_made(&nested(kind, 16, 4), NOTHING_KEPT);
+            assert!(made > 20.0, "{kind}: {made} times");
         }
+    }
+
+    /// Boxes as wide as their contents, which fill the width there is, so that each
+    /// is another width whenever the one around it is.
+    fn wrapping(levels: usize) -> String {
+        let text = "some words that wrap ".repeat(12);
+        let level = format!("<div style='display: inline-block'>{BESIDE} {text}");
+        BARE.to_owned() + &level.repeat(levels)
     }
 
     /// Blocks beside floats in each other. Each is tried at its largest width first,
@@ -3155,7 +3190,7 @@ mod tests {
         let level = |at: usize| {
             format!(
                 "<div class='l t'></div><div class=l style='clear: left; width: 20px; height: 9px'>\
-                 </div><div style='display: flow-root; max-width: {}px'>a",
+                 </div><div style='display: flow-root; max-width: {}px'><p style='margin: 0'>a</p>",
                 800 - 19 * (at + 1)
             )
         };
@@ -3163,15 +3198,37 @@ mod tests {
     }
 
     #[test]
-    fn a_width_tried_first_is_remembered_while_others_are_tried() {
-        let made = [1, 2, 3, 4, 5].map(|levels| times_made(&limited(levels)));
-        // Every width is a new one once, so each level adds something, but not more
-        // than the one before.
-        let added: Vec<f32> = made.windows(2).map(|two| two[1] - two[0]).collect();
-        assert!(
-            added.iter().all(|&more| more < 1.1 * added[0]),
-            "{made:?} times"
-        );
+    fn boxes_at_another_width_on_every_level_do_not_double_the_work() {
+        // Every width is a new one once, so each level adds something, but no more
+        // than the first. The limited ones only as far as all their widths are kept.
+        let pages: [(&str, fn(usize) -> String, usize); 2] =
+            [("wrapping", wrapping, 24), ("limited", limited, 4)];
+        for (name, page, most) in pages {
+            let made: Vec<f32> = (1..=most)
+                .map(|levels| times_made(&page(levels), NO_LIMIT))
+                .collect();
+            let added: Vec<f32> = made.windows(2).map(|two| two[1] - two[0]).collect();
+            assert!(
+                added.iter().all(|&more| more < 1.1 * added[0]),
+                "{name}: {made:?} times"
+            );
+            let doubled = times_made(&page(10), NOTHING_KEPT);
+            assert!(doubled > 50.0, "{name}: {doubled} times");
+        }
+    }
+
+    #[test]
+    fn a_cost_too_large_to_hold_stays_the_largest_number() {
+        let mut cost = Cost::default();
+        for _ in 0..100 {
+            // As if every level asked twice for the one in it.
+            cost.add(cost);
+            cost.add(Cost {
+                boxes: 3,
+                repeats: 3,
+            });
+        }
+        assert_eq!((cost.boxes, cost.repeats), (usize::MAX, usize::MAX));
     }
 
     /// No page can ask for the same box at two heights in one layout yet.
@@ -3190,29 +3247,37 @@ mod tests {
         assert_ne!(one, at(None));
     }
 
+    /// Lays a page out with the shipped fonts.
+    fn lay_out(html: &str, trial: Trial, (width, scale): (u32, f32)) -> (LayoutTree, Trial) {
+        let mut page = Page::load(html.as_bytes(), "rust-browser:test/t", resources());
+        page.layout_cache.trial = trial;
+        assert!(page.set_viewport(Viewport {
+            width,
+            height: 300,
+            scale
+        }));
+        page.lay_out();
+        (page.drawing.take().unwrap().tree, page.layout_cache.trial)
+    }
+
     /// Whether a page is laid out as if nothing had been taken over, and whether
     /// something was.
-    fn taken_over(html: &str, (width, scale): (u32, f32)) -> (bool, bool) {
-        let [kept, again] = [false, true].map(|keep_nothing| {
-            let mut page = Page::load(html.as_bytes(), "rust-browser:test/t", Resources::default());
-            page.layout_cache.trial.keep_nothing = keep_nothing;
-            let height = 300;
-            assert!(page.set_viewport(Viewport {
-                width,
-                height,
-                scale
-            }));
-            page.lay_out();
-            let tree = page.drawing.take().unwrap().tree;
-            (page.layout_cache.trial.laid_out, format!("{tree:?}"))
+    fn taken_over(html: &str, area: (u32, f32)) -> (bool, bool) {
+        let [(kept, few), (again, many)] = [false, true].map(|keep_nothing| {
+            let trial = Trial {
+                keep_nothing,
+                ..Trial::default()
+            };
+            let (tree, trial) = lay_out(html, trial, area);
+            (format!("{tree:?}"), trial.laid_out)
         });
-        (kept.1 == again.1, kept.0 < again.0)
+        (kept == again, few < many)
     }
 
     /// Everything that can decide how a box comes out where it is laid out more
     /// than once.
     fn page_of_nested_boxes(seed: u32) -> String {
-        const STYLES: [&str; 22] = [
+        const STYLES: [&str; 25] = [
             "display: inline-block",
             "display: flow-root",
             "overflow: hidden",
@@ -3234,6 +3299,9 @@ mod tests {
             "box-sizing: border-box; padding: 5px",
             "display: list-item; margin-left: 20px",
             "text-align: right",
+            "text-align: center; line-height: 1.5",
+            "text-align: justify; text-indent: 10%",
+            "font-size: 11px; vertical-align: middle",
             "",
         ];
         let mut state = seed.wrapping_mul(2_654_435_761) | 1;
@@ -3267,9 +3335,10 @@ mod tests {
                 _ => {
                     page += [
                         "a ",
+                        "some words that wrap where the width asks for it ",
                         "<i></i>",
                         "<i style='width: 30px'></i><i style='width: 45px'></i>",
-                    ][below(3)]
+                    ][below(4)]
                 }
             }
         }
@@ -3292,8 +3361,10 @@ mod tests {
         assert!(some > PAGES / 10, "{some}");
         // Also around the point where nothing more may be laid out again.
         for levels in (1..=12).chain([40]) {
-            let (same, _) = taken_over(&limited(levels), (800, 1.0));
-            assert!(same, "{levels} limited levels");
+            for page in [limited(levels), wrapping(levels)] {
+                let (same, _) = taken_over(&page, (800, 1.0));
+                assert!(same, "{levels} levels: {page}");
+            }
         }
         for kind in 0..NESTED {
             for depth in [2, 4, 5, 6, 8, 10, 12, 20, 80] {
