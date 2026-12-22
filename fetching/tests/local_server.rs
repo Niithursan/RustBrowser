@@ -553,6 +553,23 @@ fn an_answer_that_stops_too_early_or_is_none() {
     }
 }
 
+/// Only HTTP/1.1 has chunks. `ureq` would leave their sizes in the page.
+#[test]
+fn chunks_in_an_answer_of_http_1_0() {
+    for headers in [
+        "Transfer-Encoding: chunked",
+        "Transfer-Encoding: chunked\r\nContent-Length: 14",
+        "Transfer-Encoding: gzip, chunked",
+    ] {
+        let sent = format!(
+            "HTTP/1.0 200 OK\r\nContent-Type: text/html\r\n{headers}\r\n\r\n4\r\n<p>x\r\n0\r\n\r\n"
+        );
+        let internet = Internet::answering(&[SERVER], move |_| Reply::Finish(sent.clone().into()));
+        let opened = internet.open("https://page.example/", Load::Open);
+        assert_eq!(opened, Err(No::Failed(Failure::BadAnswer)), "{headers:?}");
+    }
+}
+
 /// A server that finishes properly, but before what it said it would send.
 #[test]
 fn an_answer_shorter_than_it_says() {

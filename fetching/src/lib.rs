@@ -22,7 +22,8 @@ use connect::{Dial, Names, Stopped, Tls};
 use request_rules::{Answer, Failure, Request};
 use std::fmt;
 use std::io::Read;
-use ureq::http::{self, StatusCode, Uri};
+use ureq::http::header::TRANSFER_ENCODING;
+use ureq::http::{self, StatusCode, Uri, Version};
 use ureq::unversioned::resolver::Resolver;
 use ureq::unversioned::transport::Connector;
 
@@ -86,6 +87,11 @@ impl Fetcher {
         let (head, body) = self.agent.run(sent).map_err(failure)?.into_parts();
         // The server would now speak something other than HTTP.
         if head.status == StatusCode::SWITCHING_PROTOCOLS {
+            return Err(Failure::BadAnswer);
+        }
+        // There are no chunks before HTTP/1.1, and `ureq` would leave their sizes in
+        // the contents (RFC 9112, section 6.1).
+        if head.version == Version::HTTP_10 && head.headers.contains_key(TRANSFER_ENCODING) {
             return Err(Failure::BadAnswer);
         }
         let headers = head.headers.iter();
