@@ -1,12 +1,13 @@
 # Fuzzing
 
 [cargo-fuzz](https://github.com/rust-fuzz/cargo-fuzz) feeds the own engine's HTML, CSS
-and PNG readers and the reader of web addresses (`web-address/`) millions of made-up inputs, looking for one that crashes it or takes
-longer than 10 seconds. The nightly workflow
+and PNG readers and the reader of web addresses (`web-address/`) millions of made-up
+inputs, looking for one that crashes it or takes longer than 10 seconds. The nightly workflow
 (`.github/workflows/engine-nightly.yml`) does this for 5 minutes for each reader.
 
 An input for the address reader is an address and one written on the page there; what is
-read must mean the same when it is read again. Every other input becomes a small page that is loaded, laid out, drawn and scrolled
+read must mean the same when it is read again. Every other input becomes a small page
+that is loaded, laid out, drawn and scrolled
 (`engine/tests/crashes/readers.rs`), so fuzzing also reaches what comes after the
 readers. The crash tests use the same code.
 

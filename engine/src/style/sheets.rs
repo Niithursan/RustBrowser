@@ -5,8 +5,9 @@
 //!
 //! Style sheets are handed in by whoever loads the page; the engine fetches
 //! nothing. Pictures they name are only numbered here ([`Images::written`]).
-//! `@import` is followed without recursion and `@media` is read for the media types `screen` (the engine's), `print` and `all`: a media query
-//! with features never matches, and goes on the page's ignored list.
+//! `@import` is followed without recursion and `@media` is read for the media
+//! types `screen` (the engine's), `print` and `all`: a media query with features
+//! never matches, and goes on the page's ignored list.
 
 use super::Ignored;
 use super::values::{self, Declared, Dropped, Property};
