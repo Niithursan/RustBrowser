@@ -1,6 +1,6 @@
 # Layout tests
 
-The picture and crash tests of
+The picture tests, crash tests, and size and position checks of
 [web-platform-tests](https://github.com/web-platform-tests/wpt), run against the own
 engine by the program in `engine/layout-tests/`. The tests themselves are not in this
 repository: they are fetched into `target/wpt`, treated as untrusted data, and nothing
@@ -9,7 +9,7 @@ from them is run.
 | File | What it is |
 | --- | --- |
 | `commit.txt` | The commit of web-platform-tests that is used |
-| `must-pass.txt` | The must-pass list: the picture tests that must keep passing, sorted, one path on each line |
+| `must-pass.txt` | The must-pass list: the picture tests and checks that must keep passing, sorted, one path on each line |
 
 ## Running them
 
@@ -29,7 +29,8 @@ cargo run --release -p own-engine-layout-tests -- --full
 
 Run the release build: the time limit is meant for it. `--help` lists every option.
 
-The report gives the share that passes, what crashed or hung, what was lost from the
+The report gives the share of milestone 2's picture tests that passes, milestone 1's
+share beside it, the size and position checks apart from both, what crashed or hung, what was lost from the
 must-pass list, what newly passes, and the failures by area. In CI it is also in the job
 summary. `target/layout-tests/` then holds `results.tsv`, with each test's result and
 what the engine ignored on its page, and `pictures/`, with the test, its reference and
@@ -40,10 +41,13 @@ Pull requests run the second command. The full run is part of the nightly workfl
 **Engine nightly** (`.github/workflows/engine-nightly.yml`, on `main`, Linux) and of the
 release workflow (Windows and Linux). To get one for a pull request, start that workflow
 by hand on its branch, in the Actions tab or with
-`gh workflow run engine-nightly.yml --ref BRANCH`. Its report also says whether the share
-reaches milestone 1's target of 75%, which nothing enforces.
+`gh workflow run engine-nightly.yml --ref BRANCH`. Its report also says whether the shares
+reach milestone 1's target of 75% and milestone 2's of 80%, which nothing enforces.
 
 What each milestone reached, beside Edge's result, is in `docs/engine-milestones.md`.
+Milestone 2 started, before any of its features was built, at 5,103 of 7,695 picture
+tests (66.3%) and 29 of 578 size and position checks (5.0%), the same tests on Windows and
+Linux.
 
 The program fails when a test on the must-pass list does not pass, or when any page
 crashes or hangs the engine. A test that passes without being listed, or fails without
@@ -70,6 +74,15 @@ fetch, and bring the list up to date with it.
 - A picture on which nothing was drawn fails, or an engine that draws nothing would pass
   most tests.
 - A crash test only has to be drawn.
+- A size and position check states what it expects in attributes such as
+  `data-expected-width` and `data-offset-x`. In a browser the script
+  `resources/check-layout-th.js` compares them with the page. Here no script runs: the
+  program reads the selectors from the page's `checkLayout("...")` calls, the engine
+  measures what they select (`engine/src/measure.rs`), and the program compares
+  (`engine/layout-tests/src/checks.rs`) by the script's rule, less than a pixel apart.
+  Every value on the page has to be right. A page on which nothing was checked fails.
+- The engine cannot say scrolled sizes (`data-expected-scroll-...`), paddings, margins
+  and `display` yet. A check that asks for one fails as "not measured": 9 of the 578 do.
 - 10 seconds for a test and its references together count as a hang (`LIMIT` in
   `engine/layout-tests/src/main.rs`; change it only with a written reason). Tests run in
   processes of their own, so a crash or a hang costs only that test.
@@ -84,12 +97,42 @@ fetch, and bring the list up to date with it.
 
 At the pinned commit, the folders `css`, `html`, `quirks`, `compat` and `acid` hold
 28,413 picture tests, of which 22,578 run no script, and 1,505 crash tests, of which 654
-run none. A picture test counts only when milestone 1 supports every feature that it and
-its references use: 4,526 do. The rules and the supported features are in
-`engine/layout-tests/src/features.rs`; they are those of the research that first counted
-them (`docs/research/engine-public-tests.md` on the branch
-`research/engine-public-tests`), and give the same tests. The supported features are
-never widened to reach a number.
+run none. A picture test counts only when a milestone supports every feature that it and
+its references use: 4,526 do for milestone 1, and 7,695 for milestone 2, those 4,526
+included. The rules and the supported features are in
+`engine/layout-tests/src/features.rs`. The rules and milestone 1's features are those of
+the research that first counted them (`docs/research/engine-public-tests.md` on the
+branch `research/engine-public-tests`), and give the same tests. Milestone 2's features
+are those chosen in #187. The supported features are never widened to reach a number.
+
+#187 estimated 7,666 tests from an unpublished list. A list that gives exactly that
+number, and #187's three other totals with columns, right-to-left text and web fonts
+added, is the research's own groups with viewport units, `overflow-wrap`, `word-break`
+and `border-radius`. The list here differs from it in four ways:
+
+| Change | Tests | Total |
+| --- | ---: | ---: |
+| The estimate | | 7,666 |
+| `overflow: clip` is left out: only `auto` and `scroll` were chosen | -15 | 7,651 |
+| The four corners of `border-radius`, such as `border-top-left-radius` | +34 | 7,685 |
+| Logical borders, and logical smallest and largest sizes | +8 | 7,693 |
+| `<nobr>` and the `background` attribute, from the ticket for old attributes (#240) | +2 | 7,695 |
+
+`position: sticky`, form controls, `<details>` and `fit-content()` do not count, because
+only a part of each was chosen and names alone do not tell that part apart.
+
+Some tests pass only because the engine ignores the same feature in the test and in its
+reference. They count and join the must-pass list like any other; a feature that is
+only half built can then make one fail, which has to be fixed or written down.
+
+**Size and position checks:** 1,247 pages in these folders use `check-layout-th.js`. In
+677 the only scripts are the test harness and plain calls of the checker, 673 of them in
+`css`, as the research counted. The 578 for alignment (97), flexbox (188), grid (189),
+sizing (65) and tables (39) are judged, by their folders `css/css-align`,
+`css/css-flexbox`, `css/css-grid`, `css/css-sizing` and `css/css-tables`; the other 99 are
+only drawn, in a full run. 105 of the 578 need only milestone 2's features, which the
+report says too. Pages that first wait for `document.fonts.ready` are not counted, like
+in the research: that is a script of their own.
 
 web-platform-tests is under the 3-clause BSD licence (`LICENSE.md` in the fetched
 folder), and Ahem is in the public domain.

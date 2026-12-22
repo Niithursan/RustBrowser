@@ -9,9 +9,9 @@ use std::fmt::Write;
 /// The most names one part of the summary lists.
 const LISTED: usize = 100;
 
-/// The share of the counted tests that milestone 1 is to reach, in percent. A
-/// full run reports it; nothing enforces it.
-const TARGET: usize = 75;
+/// The shares of their picture tests that milestones 1 and 2 are to reach, in
+/// percent. A full run reports it; nothing enforces it.
+const TARGETS: [usize; 2] = [75, 80];
 
 /// The must-pass list's names, or what is wrong with the file: one name per
 /// line, sorted, each once.
@@ -52,12 +52,42 @@ impl Area {
     }
 }
 
+/// How many of the tests that counted for something passed.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Share {
+    pub passed: usize,
+    pub counted: usize,
+}
+
+impl Share {
+    fn add(&mut self, passed: bool) {
+        self.counted += 1;
+        self.passed += usize::from(passed);
+    }
+
+    fn percent(self) -> f64 {
+        100.0 * self.passed as f64 / self.counted.max(1) as f64
+    }
+
+    fn reaches(self, target: usize) -> bool {
+        100 * self.passed >= target * self.counted
+    }
+}
+
 #[derive(Debug, Default)]
 pub struct Report {
-    /// The picture tests that counted, and those that passed.
-    pub counted: usize,
+    /// The picture tests of milestone 2, and those among them that milestone 1
+    /// already counted.
+    pub pictures: Share,
+    pub in_milestone_1: Share,
+    /// The size and position checks, and those among them that need only what
+    /// milestone 2 supports.
+    pub checks: Share,
+    pub supported_checks: Share,
+    /// The names of all that passed.
     pub passing: BTreeSet<String>,
-    pub areas: BTreeMap<String, Area>,
+    pub picture_areas: BTreeMap<String, Area>,
+    pub check_areas: BTreeMap<String, Area>,
     pub crash_tests: usize,
     /// Pages that were only drawn.
     pub drawn: usize,
@@ -86,21 +116,36 @@ impl Report {
                 report.crash_tests += 1;
                 continue;
             }
-            if !test.unsupported.is_empty() {
+            if !test.counts() {
                 report.drawn += 1;
                 continue;
             }
-            report.counted += 1;
-            let area = report.areas.entry(area(&test.name).to_owned()).or_default();
+            let passed = *outcome == Outcome::Passed;
+            let areas = if test.kind == Kind::Check {
+                report.checks.add(passed);
+                if test.unsupported.is_empty() {
+                    report.supported_checks.add(passed);
+                }
+                &mut report.check_areas
+            } else {
+                report.pictures.add(passed);
+                if test.in_milestone_1 {
+                    report.in_milestone_1.add(passed);
+                }
+                &mut report.picture_areas
+            };
+            let area = areas.entry(area(&test.name).to_owned()).or_default();
             match outcome {
                 Outcome::Passed => {
                     area.passed += 1;
                     report.passing.insert(test.name.clone());
                 }
-                Outcome::Blank => area.blank += 1,
-                Outcome::Differs(_) | Outcome::LooksTheSame | Outcome::NoPage | Outcome::Drawn => {
-                    area.wrong += 1
-                }
+                Outcome::Blank | Outcome::Unchecked(_) => area.blank += 1,
+                Outcome::Differs(_)
+                | Outcome::LooksTheSame
+                | Outcome::Mismeasured { .. }
+                | Outcome::NoPage
+                | Outcome::Drawn => area.wrong += 1,
                 Outcome::Crashed(_) | Outcome::Hung => area.broken += 1,
             }
             outcomes.insert(test.name.as_str(), outcome);
@@ -127,17 +172,28 @@ impl Report {
     /// run of every page, which also says how far the milestone is.
     pub fn text(&self, full: bool) -> String {
         let mut out = String::new();
-        let passed = self.passing.len();
-        let share = 100.0 * passed as f64 / self.counted.max(1) as f64;
+        let line = |share: Share, what: &str| {
+            let Share { passed, counted } = share;
+            format!("{passed} of {counted} {what} ({:.1}%)", share.percent())
+        };
         let _ = writeln!(
             out,
             "## Layout tests\n\n\
-             - {passed} of {} picture tests pass ({share:.1}%)\n\
+             - {}\n\
+             - {}\n\
+             - {}, apart from the picture tests\n\
+             - {}\n\
              - {} crash tests and {} other pages drawn\n\
              - {} pages crashed or hung the engine\n\
              - {} tests on the must-pass list fail\n\
              - {} tests pass that are not on it yet",
-            self.counted,
+            line(self.pictures, "picture tests pass"),
+            line(self.in_milestone_1, "of milestone 1's picture tests pass"),
+            line(self.checks, "size and position checks pass"),
+            line(
+                self.supported_checks,
+                "of the checks that need only milestone 2's features pass"
+            ),
             self.crash_tests,
             self.drawn,
             self.broken.len(),
@@ -145,12 +201,19 @@ impl Report {
             self.new.len(),
         );
         if full {
-            let reached = 100 * passed >= TARGET * self.counted;
-            let stands = if reached { "reaches" } else { "is below" };
-            let _ = writeln!(
-                out,
-                "- That share {stands} milestone 1's target of {TARGET}%"
-            );
+            let shares = [self.in_milestone_1, self.pictures];
+            for (at, (share, target)) in shares.into_iter().zip(TARGETS).enumerate() {
+                let stands = if share.reaches(target) {
+                    "reaches"
+                } else {
+                    "is below"
+                };
+                let _ = writeln!(
+                    out,
+                    "- The picture tests' share {stands} milestone {}'s target of {target}%",
+                    at + 1
+                );
+            }
         }
         let with_reasons = |names: &[(String, String)]| {
             let lines = names.iter().map(|(name, why)| format!("{name}: {why}"));
@@ -163,28 +226,41 @@ impl Report {
             "Newly passing (add them with --update-list)",
             &self.new,
         );
-        let mut failing: Vec<_> = self.areas.iter().filter(|(_, a)| a.failed() > 0).collect();
-        failing.sort_by_key(|(_, area)| std::cmp::Reverse(area.failed()));
-        if !failing.is_empty() {
-            let _ = writeln!(
-                out,
-                "\n### Failures by area\n\n\
-                 | Area | Failed | Of | Wrong | Blank | Broken |\n\
-                 | --- | ---: | ---: | ---: | ---: | ---: |"
-            );
-            for (name, area) in failing {
-                let _ = writeln!(
-                    out,
-                    "| {name} | {} | {} | {} | {} | {} |",
-                    area.failed(),
-                    area.failed() + area.passed,
-                    area.wrong,
-                    area.blank,
-                    area.broken
-                );
-            }
-        }
+        table(&mut out, "Failures by area", "Blank", &self.picture_areas);
+        table(
+            &mut out,
+            "Size and position checks that fail, by area",
+            "Unchecked",
+            &self.check_areas,
+        );
         out
+    }
+}
+
+/// The areas with failures, most first. `blank` heads the column of tests in
+/// which there was nothing to judge.
+fn table(out: &mut String, title: &str, blank: &str, areas: &BTreeMap<String, Area>) {
+    let mut failing: Vec<_> = areas.iter().filter(|(_, a)| a.failed() > 0).collect();
+    failing.sort_by_key(|(_, area)| std::cmp::Reverse(area.failed()));
+    if failing.is_empty() {
+        return;
+    }
+    let _ = writeln!(
+        out,
+        "\n### {title}\n\n\
+         | Area | Failed | Of | Wrong | {blank} | Broken |\n\
+         | --- | ---: | ---: | ---: | ---: | ---: |"
+    );
+    for (name, area) in failing {
+        let _ = writeln!(
+            out,
+            "| {name} | {} | {} | {} | {} | {} |",
+            area.failed(),
+            area.failed() + area.passed,
+            area.wrong,
+            area.blank,
+            area.broken
+        );
     }
 }
 
@@ -211,6 +287,12 @@ pub fn says(outcome: &Outcome) -> String {
         Outcome::Blank => "blank".to_owned(),
         Outcome::Differs(by) => format!("{} pixels differ, by {}", by.pixels, by.channel),
         Outcome::LooksTheSame => "looks like a page it must differ from".to_owned(),
+        Outcome::Mismeasured {
+            wrong,
+            checks,
+            first,
+        } => format!("{wrong} of {checks} measures are wrong, first {first}"),
+        Outcome::Unchecked(why) => format!("nothing was checked: {why}"),
         Outcome::NoPage => "the page is missing".to_owned(),
         Outcome::Crashed(how) => format!("crashed: {how}"),
         Outcome::Hung => format!("hung: no answer in {} s", crate::LIMIT.as_secs()),

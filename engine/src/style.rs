@@ -6,7 +6,7 @@
 //! structure, the style sheets and the parent's computed style, in document
 //! order.
 
-mod matching;
+pub(crate) mod matching;
 pub mod sheets;
 pub mod values;
 

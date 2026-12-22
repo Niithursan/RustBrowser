@@ -24,6 +24,8 @@ mod image;
 mod layout;
 mod lines;
 mod lookup;
+#[cfg(feature = "layout-tests")]
+mod measure;
 mod paint;
 mod raster;
 mod shapes;
@@ -37,6 +39,8 @@ pub use dom::NodeId;
 pub use font::Fonts;
 #[cfg(feature = "layout-tests")]
 pub use html::named_reference;
+#[cfg(feature = "layout-tests")]
+pub use measure::Measured;
 pub use style::sheets::PageFile;
 #[cfg(feature = "layout-tests")]
 pub use tree::{ElementKind, Tree, TreeAttribute};
