@@ -178,6 +178,8 @@ impl Browser {
     pub fn order(&mut self, request: Request) -> String {
         let asked = self.ask_for(request);
         let answer = self.answer(asked).unwrap();
+        // Its end is a message of its own, which whoever looks next does not expect.
+        self.contents(asked).expect("the end of the answer");
         let [(_, result)] = &answer.headers[..] else {
             panic!("{answer:?}")
         };
