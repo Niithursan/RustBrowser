@@ -14,6 +14,8 @@
 //! does, [`PageProcess::wait`] gives it another [`HANG`], or
 //! [`PageProcess::close_hung`] ends it. One over [`MEMORY_LIMIT`] is ended.
 
+#[cfg(feature = "misbehave")]
+use crate::windows::ContainerDetails;
 use crate::{
     message::{
         self, Content, FONT_FILES, Key, Modifiers, Notice, ReadError, Reader, Refused, Size,
@@ -281,6 +283,18 @@ impl PageProcess {
     #[cfg(feature = "misbehave")]
     pub fn memory_for_tests(&self) -> Option<u64> {
         self.child.memory()
+    }
+
+    /// The page process's container, as it was before it was deleted, for tests.
+    #[cfg(feature = "misbehave")]
+    pub fn container_for_tests(&self) -> &ContainerDetails {
+        self.child.container_for_tests()
+    }
+
+    /// The page process's number in Windows, for tests.
+    #[cfg(feature = "misbehave")]
+    pub fn id_for_tests(&self) -> u32 {
+        self.child.id_for_tests()
     }
 
     /// Whether it has not answered within [`HANG`].

@@ -29,6 +29,8 @@ $programs=@($exe)
 if(-not $PredatesOwnEngine){
     $pageExe=Join-Path (Split-Path $exe -Parent) 'rust-browser-page.exe'
     if(-not (Test-Path -LiteralPath $pageExe -PathType Leaf) -or (Get-Item -LiteralPath $pageExe).Attributes -band [IO.FileAttributes]::ReparsePoint){throw 'Build rust-browser-page.exe beside rust-browser.exe first.'}
+    # `cargo test` leaves a page program that can misbehave and attack in the same folder; it holds this text.
+    if([Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($pageExe)).Contains('rust-browser-page: built with test-only modes')){throw 'This rust-browser-page.exe was built for tests. Build it again with cargo build --release -p rust-browser-page.'}
     $programs+=$pageExe
 }
 foreach($program in $programs){

@@ -1,12 +1,13 @@
 //! Windows: starting a page process under the lockdown, shared memory and the
 //! pipes between the two sides.
 //!
-//! This is the only module of the browser and the page program with `unsafe`.
-//! Every block calls Windows functions with values this module made itself or
+//! This module and the ones in it are the only ones of this package and the page
+//! program with `unsafe`. Every block calls Windows functions with values this module made itself or
 //! checked, and says why that is sound.
 //!
 //! The lockdown follows `experiments/servo/isolation/` and the prototype on the
-//! branch `prototype/cpu-page-locked-process`: an AppContainer without
+//! branch `prototype/cpu-page-locked-process`: an AppContainer of the page
+//! process's own ([`container`]), deleted before the process runs, without
 //! capabilities and, for LPAC, without the "all application packages" group;
 //! low integrity, a filtered token without administrator rights or
 //! privileges, Win32k system calls disabled, no child processes, and a job
@@ -15,6 +16,12 @@
 //! confirmed by its effect (see [`crate::session::ACCESS_DENIED`]).
 #![allow(unsafe_code)]
 
+#[cfg(feature = "misbehave")]
+pub mod attack;
+mod container;
+
+use container::Container;
+
 use std::{
     ffi::c_void,
     fmt, fs,
@@ -22,7 +29,10 @@ use std::{
     os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
     path::{Path, PathBuf},
     ptr,
-    sync::atomic::{AtomicU32, Ordering},
+    sync::{
+        Mutex, PoisonError,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 use windows_sys::Win32::{
     Foundation::{
@@ -31,26 +41,22 @@ use windows_sys::Win32::{
     },
     Security::{
         Authorization::{
-            ConvertSidToStringSidW, ConvertStringSidToSidW, EXPLICIT_ACCESS_W, GRANT_ACCESS,
-            GetNamedSecurityInfoW, NO_MULTIPLE_TRUSTEE, SE_FILE_OBJECT, SetEntriesInAclW,
-            SetNamedSecurityInfoW, TRUSTEE_IS_SID, TRUSTEE_IS_WELL_KNOWN_GROUP, TRUSTEE_W,
+            ACCESS_MODE, ConvertStringSidToSidW, EXPLICIT_ACCESS_W, GRANT_ACCESS,
+            GetNamedSecurityInfoW, NO_MULTIPLE_TRUSTEE, REVOKE_ACCESS, SE_FILE_OBJECT,
+            SetEntriesInAclW, SetNamedSecurityInfoW, TRUSTEE_IS_SID, TRUSTEE_IS_WELL_KNOWN_GROUP,
+            TRUSTEE_W,
         },
         CreateRestrictedToken, CreateWellKnownSid, DACL_SECURITY_INFORMATION,
         DISABLE_MAX_PRIVILEGE, EqualSid, FreeSid, GetSidSubAuthority, GetSidSubAuthorityCount,
-        GetTokenInformation,
-        Isolation::{
-            CreateAppContainerProfile, DeriveAppContainerSidFromAppContainerName,
-            GetAppContainerFolderPath,
-        },
-        LUA_TOKEN, NO_INHERITANCE, PSID, SECURITY_ATTRIBUTES, SECURITY_CAPABILITIES,
-        SID_AND_ATTRIBUTES, TOKEN_ACCESS_MASK, TOKEN_APPCONTAINER_INFORMATION,
-        TOKEN_ASSIGN_PRIMARY, TOKEN_DUPLICATE, TOKEN_GROUPS, TOKEN_INFORMATION_CLASS,
-        TOKEN_MANDATORY_LABEL, TOKEN_QUERY, TokenAppContainerSid, TokenCapabilities,
-        TokenElevation, TokenIntegrityLevel, TokenIsAppContainer, WinBuiltinAdministratorsSid,
+        GetTokenInformation, LUA_TOKEN, NO_INHERITANCE, PSID, SECURITY_ATTRIBUTES,
+        SECURITY_CAPABILITIES, SID_AND_ATTRIBUTES, TOKEN_ACCESS_MASK,
+        TOKEN_APPCONTAINER_INFORMATION, TOKEN_ASSIGN_PRIMARY, TOKEN_DUPLICATE, TOKEN_GROUPS,
+        TOKEN_INFORMATION_CLASS, TOKEN_MANDATORY_LABEL, TOKEN_QUERY, TokenAppContainerSid,
+        TokenCapabilities, TokenElevation, TokenIntegrityLevel, TokenIsAppContainer,
+        WinBuiltinAdministratorsSid,
     },
     Storage::FileSystem::{FILE_GENERIC_EXECUTE, FILE_GENERIC_READ},
     System::{
-        Com::CoTaskMemFree,
         JobObjects::{
             CreateJobObjectW, JOB_OBJECT_LIMIT_ACTIVE_PROCESS,
             JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION, JOB_OBJECT_LIMIT_JOB_MEMORY,
@@ -87,9 +93,6 @@ const LEAVE_OUT_ALL_APPLICATION_PACKAGES: u32 = 1;
 const NO_CHILD_PROCESSES: u32 = 1;
 /// `PROCESS_CREATION_MITIGATION_POLICY_WIN32K_SYSTEM_CALL_DISABLE_ALWAYS_ON`.
 const WIN32K_DISABLED: u64 = 1 << 28;
-/// The AppContainer every page process runs in. Its profile is made once and
-/// kept, like any app's.
-const CONTAINER: &str = "RustBrowser.PageProcess";
 /// The "all application packages" group, which LPAC leaves out.
 const ALL_APPLICATION_PACKAGES: &str = "S-1-15-2-1";
 /// The most memory a page process may use: its own memory (stopped by its job)
@@ -180,32 +183,79 @@ impl Drop for Sid {
     }
 }
 
-/// Owns the page program's AppContainer and a folder with a copy of the page
-/// program that only it may run, and starts page processes. The browser keeps
-/// one for its whole run.
+/// Owns a folder with a copy of the page program, and starts page processes
+/// from it, each in a container of its own. The browser keeps one for its whole
+/// run.
 pub struct Launcher {
     lockdown: Lockdown,
-    container: Sid,
     stage: PathBuf,
     /// The file the page process must not be able to open.
     sentinel: PathBuf,
+    /// Held while a page process is started: the page program's access list
+    /// changes meanwhile.
+    starting: Mutex<()>,
+    /// A container may be left behind: a start failed, or one could not be
+    /// deleted yet.
+    left_behind: AtomicBool,
     /// How the page program is asked to misbehave, for tests.
     #[cfg(feature = "misbehave")]
     misbehaviour: Option<&'static str>,
+    /// What goes wrong with the next containers, for tests.
+    #[cfg(feature = "misbehave")]
+    hole: Mutex<Option<Hole>>,
+    /// The last container made for a page process, for tests.
+    #[cfg(feature = "misbehave")]
+    last: Mutex<Option<ContainerDetails>>,
+}
+
+/// Something that goes wrong with a page process's container while it is
+/// started, made on purpose to see the page not open. Test builds only.
+#[cfg(feature = "misbehave")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Hole {
+    /// The container's name was used before.
+    NameUsed,
+    /// The page process starts in another container than the one made for it.
+    OtherContainer,
+    /// Another program has the container's folder open for this long.
+    FolderHeld(std::time::Duration),
+    /// The container is not deleted, and nobody says so.
+    NotDeleted,
+    /// A registry entry is there again after the container was deleted.
+    RegistryLeft,
+    /// The browser stops for good before it deletes the container. It
+    /// prints the container's folder and the page program's: a test then ends it, as a crash would.
+    BrowserStops,
+}
+
+/// What Windows knew of a page process's container before it was deleted.
+/// Test builds only.
+#[cfg(feature = "misbehave")]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ContainerDetails {
+    pub name: String,
+    pub sid: String,
+    pub folder: PathBuf,
 }
 
 impl Launcher {
-    /// Prepares to start page processes from the page program at `program`.
+    /// Prepares to start page processes from the page program at `program`, and
+    /// deletes the containers that browsers which crashed left behind.
     pub fn new(lockdown: Lockdown, program: &Path) -> Result<Launcher, LockdownError> {
-        let container = container_sid()?;
+        let left_behind = !container::delete_abandoned();
         let stage = new_stage()?;
         let launcher = Launcher {
             lockdown,
-            container,
             sentinel: stage.join("sentinel"),
             stage,
+            starting: Mutex::new(()),
+            left_behind: AtomicBool::new(left_behind),
             #[cfg(feature = "misbehave")]
             misbehaviour: None,
+            #[cfg(feature = "misbehave")]
+            hole: Mutex::new(None),
+            #[cfg(feature = "misbehave")]
+            last: Mutex::new(None),
         };
         let copy = launcher.program();
         fs::copy(program, &copy).map_err(|e| io_error("copy the page program", e))?;
@@ -214,9 +264,6 @@ impl Launcher {
             b"The page process must not open this file.",
         )
         .map_err(|e| io_error("write the file the page process must not open", e))?;
-        // Only the container may run the copy, and see what is in its folder.
-        grant(&launcher.stage, launcher.container.sid)?;
-        grant(&copy, launcher.container.sid)?;
         if lockdown == Lockdown::Lpac {
             // A standard AppContainer could read this file, so only LPAC refuses it.
             let mut sid = ptr::null_mut();
@@ -226,7 +273,7 @@ impl Launcher {
             let ok = unsafe { ConvertStringSidToSidW(text.as_ptr(), &mut sid) } != 0;
             check(ok, "the all application packages group")?;
             let any_package = Sid { sid, local: true };
-            grant(&launcher.sentinel, any_package.sid)?;
+            change_access(&launcher.sentinel, any_package.sid, GRANT_ACCESS)?;
         }
         Ok(launcher)
     }
@@ -260,9 +307,87 @@ impl Launcher {
         self.misbehaviour = Some(how);
     }
 
-    /// Starts a page process numbered `process`. It runs only once every
-    /// restriction has been read back from it.
+    /// Makes `hole` in the containers of the page processes started from now on.
+    #[cfg(feature = "misbehave")]
+    pub fn make_hole(&self, hole: Option<Hole>) {
+        *self.hole.lock().unwrap_or_else(PoisonError::into_inner) = hole;
+    }
+
+    /// The container made for the last page process, even if that never started.
+    #[cfg(feature = "misbehave")]
+    pub fn last_container_for_tests(&self) -> Option<ContainerDetails> {
+        let last = self.last.lock().unwrap_or_else(PoisonError::into_inner);
+        last.clone()
+    }
+
+    #[cfg(feature = "misbehave")]
+    fn remember(&self, container: &Container) {
+        *self.last.lock().unwrap_or_else(PoisonError::into_inner) = Some(container.details());
+    }
+
+    #[cfg(feature = "misbehave")]
+    fn hole(&self) -> Option<Hole> {
+        *self.hole.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Starts a page process numbered `process` in a new container of its own.
+    /// It runs only once every restriction has been read back from it and its
+    /// container is deleted.
     pub fn start(&self, process: u32) -> Result<Started, LockdownError> {
+        let _turn = self.starting.lock().unwrap_or_else(PoisonError::into_inner);
+        if self.left_behind.load(Ordering::Relaxed) {
+            let left_behind = !container::delete_abandoned();
+            self.left_behind.store(left_behind, Ordering::Relaxed);
+        }
+        let started = self.start_in_new_container(process);
+        if started.is_err() {
+            self.left_behind.store(true, Ordering::Relaxed);
+        }
+        started
+    }
+
+    /// The container for one page process.
+    fn new_container(&self) -> Result<Container, LockdownError> {
+        #[cfg(feature = "misbehave")]
+        if self.hole() == Some(Hole::NameUsed) {
+            let used = Container::new()?;
+            self.remember(&used);
+            return Container::named(&used.details().name);
+        }
+        Container::new()
+    }
+
+    /// Deletes the container of a page process that is still paused, and checks
+    /// that it is gone.
+    fn delete(&self, container: &mut Container) -> Result<(), LockdownError> {
+        #[cfg(feature = "misbehave")]
+        match self.hole() {
+            Some(Hole::FolderHeld(time)) => hold_open(&container.details().folder, time),
+            Some(Hole::NotDeleted) => return container.confirm_deleted(),
+            Some(Hole::RegistryLeft) => {
+                container.delete()?;
+                container.put_mapping_back();
+                let confirmed = container.confirm_deleted();
+                container.remove_mapping();
+                return confirmed;
+            }
+            Some(Hole::BrowserStops) => {
+                println!("container {}", container.details().folder.display());
+                println!("stage {}", self.stage.display());
+                loop {
+                    std::thread::park();
+                }
+            }
+            _ => {}
+        }
+        container.delete()?;
+        container.confirm_deleted()
+    }
+
+    fn start_in_new_container(&self, process: u32) -> Result<Started, LockdownError> {
+        let mut container = self.new_container()?;
+        #[cfg(feature = "misbehave")]
+        self.remember(&container);
         let job = Job::new()?;
         let (page_read, to_page) = pipe()?;
         let (from_page, page_write) = pipe()?;
@@ -275,8 +400,15 @@ impl Launcher {
         }
         let token = filtered_token()?;
 
+        let started_in = container.sid();
+        #[cfg(feature = "misbehave")]
+        let other = (self.hole() == Some(Hole::OtherContainer))
+            .then(Container::new)
+            .transpose()?;
+        #[cfg(feature = "misbehave")]
+        let started_in = other.as_ref().map_or(started_in, Container::sid);
         let capabilities = SECURITY_CAPABILITIES {
-            AppContainerSid: self.container.sid,
+            AppContainerSid: started_in,
             Capabilities: ptr::null_mut(),
             CapabilityCount: 0,
             Reserved: 0,
@@ -336,12 +468,9 @@ impl Launcher {
             command.extend(wide(&format!(" {MISBEHAVE}{how}")));
         }
         // Windows finds the container's profile through LOCALAPPDATA.
-        let mut environment = String::new();
-        for name in ["LOCALAPPDATA", "SystemRoot"] {
-            let value = std::env::var(name).map_err(|_| refuse("the environment"))?;
-            environment += &format!("{name}={value}\0");
-        }
-        let environment = wide(&environment);
+        let variable = |name| std::env::var(name).map_err(|_| refuse("the environment"));
+        let (local, system_root) = (variable("LOCALAPPDATA")?, variable("SystemRoot")?);
+        let environment = wide(&format!("LOCALAPPDATA={local}\0SystemRoot={system_root}\0"));
 
         // SAFETY: STARTUPINFOEXW is plain data; zero is its empty value.
         let mut startup: STARTUPINFOEXW = unsafe { zeroed() };
@@ -352,7 +481,14 @@ impl Launcher {
         // SAFETY: plain data, filled by CreateProcessAsUserW.
         let mut info: PROCESS_INFORMATION = unsafe { zeroed() };
         let program_name = wide_path(&program);
-        let folder = wide_path(&self.stage);
+        // The page process may not even look into the copy's folder.
+        let folder = wide_path(Path::new(&system_root));
+        // Only the new container may run the copy, and only until it is started.
+        // A copy that is missing or cannot be changed is one that cannot start.
+        change_access(&program, container.sid(), GRANT_ACCESS).map_err(|error| LockdownError {
+            step: "start the page process",
+            ..error
+        })?;
         // SAFETY: every pointer is to a live, NUL-terminated or correctly sized
         // value above (the attribute list's values outlive the call); the
         // command line is writable as the function requires.
@@ -374,7 +510,10 @@ impl Launcher {
                 &mut info,
             )
         };
-        check(made != 0, "start the page process")?;
+        // Read before the next call can change the error.
+        let made = check(made != 0, "start the page process");
+        let revoked = change_access(&program, container.sid(), REVOKE_ACCESS);
+        made?;
         // SAFETY: both handles were just returned open by CreateProcessAsUserW
         // and are owned from here on.
         let (process_handle, thread) = unsafe {
@@ -387,15 +526,16 @@ impl Launcher {
         let child = Child {
             process: process_handle,
             job,
+            #[cfg(feature = "misbehave")]
+            container: container.details(),
         };
-        // Until it is resumed it has run nothing; a failure here ends it.
-        if let Err(error) = verify(&child.process, self.container.sid) {
-            child.kill();
-            return Err(error);
-        }
+        // Until it is resumed it has run nothing; a failure from here on ends it
+        // with `child`.
+        revoked?;
+        verify(&child.process, container.sid())?;
+        self.delete(&mut container)?;
         // SAFETY: `thread` is the suspended main thread, owned above.
         if unsafe { ResumeThread(thread.as_raw_handle()) } == u32::MAX {
-            child.kill();
             return Err(failed("resume the page process"));
         }
         Ok(Started {
@@ -425,96 +565,40 @@ fn io_error(step: &'static str, error: std::io::Error) -> LockdownError {
     }
 }
 
-/// The container's SID, making its profile the first time.
-///
-/// `CreateAppContainerProfile` is called only when the profile is missing:
-/// measured on 2026-12-13, calls on an existing profile at the same time as
-/// others made page processes of that container fail to start with Windows
-/// error 2. Within one browser the check and the making take turns.
-fn container_sid() -> Result<Sid, LockdownError> {
-    static MAKING: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    let _turn = MAKING
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let name = wide(CONTAINER);
-    let mut sid = ptr::null_mut();
-    // SAFETY: `name` is NUL-terminated; the SID written is freed by `Sid`. The
-    // SID follows from the name alone, whether or not the profile exists.
-    let result = unsafe { DeriveAppContainerSidFromAppContainerName(name.as_ptr(), &mut sid) };
-    if result != 0 || sid.is_null() {
-        return Err(LockdownError {
-            step: "the page process's AppContainer",
-            code: result as u32,
-        });
-    }
-    let sid = Sid { sid, local: false };
-    if profile_exists(&sid) {
-        return Ok(sid);
-    }
-    let display = wide("Rust Browser page process");
-    let mut made = ptr::null_mut();
-    // SAFETY: all strings are NUL-terminated; no capabilities are passed. The
-    // SID written, if any, is freed at once: `sid` already holds the same one.
-    let result = unsafe {
-        CreateAppContainerProfile(
-            name.as_ptr(),
-            display.as_ptr(),
-            display.as_ptr(),
-            ptr::null(),
-            0,
-            &mut made,
-        )
+/// Opens `folder` as another program might, so that it cannot be deleted, and
+/// closes it after `time`. Test builds only.
+#[cfg(feature = "misbehave")]
+fn hold_open(folder: &Path, time: std::time::Duration) {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_FLAG_BACKUP_SEMANTICS, FILE_SHARE_READ, FILE_SHARE_WRITE,
     };
-    if !made.is_null() {
-        drop(Sid {
-            sid: made,
-            local: false,
-        });
-    }
-    // Another browser may have made it meanwhile.
-    if result != 0 && !profile_exists(&sid) {
-        return Err(LockdownError {
-            step: "make the page process's AppContainer",
-            code: result as u32,
-        });
-    }
-    Ok(sid)
+    let held = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+        .open(folder)
+        .expect("the container's folder exists until it is deleted");
+    std::thread::spawn(move || {
+        std::thread::sleep(time);
+        drop(held);
+    });
 }
 
-/// True if the container's profile, and so its folder, exists.
-fn profile_exists(sid: &Sid) -> bool {
-    let mut text = ptr::null_mut();
-    // SAFETY: `sid` is a valid SID; Windows writes a string freed below.
-    if unsafe { ConvertSidToStringSidW(sid.sid, &mut text) } == 0 {
-        return false;
-    }
-    let mut path = ptr::null_mut();
-    // SAFETY: `text` is the NUL-terminated SID string just made; Windows writes
-    // a path freed below. Both are freed once.
-    unsafe {
-        let found = GetAppContainerFolderPath(text, &mut path) == 0;
-        if !path.is_null() {
-            CoTaskMemFree(path.cast());
-        }
-        LocalFree(text.cast());
-        found
-    }
-}
-
-/// A new folder of this browser's own for the page program's copy.
+/// A new folder of this browser's own for the page program's copy. Its name is
+/// random: one with the process's number can be there already, left by a browser
+/// that crashed, because Windows uses the numbers again.
 fn new_stage() -> Result<PathBuf, LockdownError> {
-    static NEXT: AtomicU32 = AtomicU32::new(0);
-    let stage = std::env::temp_dir().join(format!(
-        "rust-browser-page-{}-{}",
-        std::process::id(),
-        NEXT.fetch_add(1, Ordering::Relaxed)
-    ));
+    let name = format!("rust-browser-page-{}", container::random_digits()?);
+    let stage = std::env::temp_dir().join(name);
+    // Fails if it exists.
     fs::create_dir(&stage).map_err(|e| io_error("make the page program's folder", e))?;
     Ok(stage)
 }
 
-/// Lets `sid` read and run `path`, which this browser made. Not inherited.
-fn grant(path: &Path, sid: PSID) -> Result<(), LockdownError> {
+/// Lets `sid` read and run `path`, which this browser made (`GRANT_ACCESS`), or
+/// takes that away again (`REVOKE_ACCESS`). Not inherited.
+fn change_access(path: &Path, sid: PSID, mode: ACCESS_MODE) -> Result<(), LockdownError> {
     let name = wide_path(path);
     let mut old = ptr::null_mut();
     let mut descriptor = ptr::null_mut();
@@ -540,7 +624,7 @@ fn grant(path: &Path, sid: PSID) -> Result<(), LockdownError> {
     }
     let access = EXPLICIT_ACCESS_W {
         grfAccessPermissions: FILE_GENERIC_READ | FILE_GENERIC_EXECUTE,
-        grfAccessMode: GRANT_ACCESS,
+        grfAccessMode: mode,
         grfInheritance: NO_INHERITANCE,
         Trustee: TRUSTEE_W {
             pMultipleTrustee: ptr::null_mut(),
@@ -556,7 +640,7 @@ fn grant(path: &Path, sid: PSID) -> Result<(), LockdownError> {
     let merged = unsafe { SetEntriesInAclW(1, &access, old, &mut new) };
     let result = if merged != ERROR_SUCCESS {
         Err(LockdownError {
-            step: "grant the page process a file",
+            step: "change who may use a file",
             code: merged,
         })
     } else {
@@ -851,6 +935,8 @@ pub struct Started {
 pub struct Child {
     process: OwnedHandle,
     job: Job,
+    #[cfg(feature = "misbehave")]
+    container: ContainerDetails,
 }
 
 impl Child {
@@ -891,6 +977,20 @@ impl Child {
         ok.then(|| (counters.PrivateUsage as u64).saturating_add(counters.SharedCommitUsage))
     }
 
+    /// The page process's container, for tests.
+    #[cfg(feature = "misbehave")]
+    pub fn container_for_tests(&self) -> &ContainerDetails {
+        &self.container
+    }
+
+    /// The page process's number in Windows, for tests.
+    #[cfg(feature = "misbehave")]
+    pub fn id_for_tests(&self) -> u32 {
+        use windows_sys::Win32::System::Threading::GetProcessId;
+        // SAFETY: the process handle is open for as long as `self`.
+        unsafe { GetProcessId(self.process.as_raw_handle()) }
+    }
+
     /// Suspends (`true`) or resumes every thread of the page process, so a
     /// test can make it stop answering without a misbehaving page program.
     #[cfg(feature = "misbehave")]
@@ -900,10 +1000,9 @@ impl Child {
                 CreateToolhelp32Snapshot, TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First,
                 Thread32Next,
             },
-            Threading::{GetProcessId, OpenThread, SuspendThread, THREAD_SUSPEND_RESUME},
+            Threading::{OpenThread, SuspendThread, THREAD_SUSPEND_RESUME},
         };
-        // SAFETY: the process handle is open for as long as `self`.
-        let id = unsafe { GetProcessId(self.process.as_raw_handle()) };
+        let id = self.id_for_tests();
         // SAFETY: a snapshot of every thread, owned below.
         let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0) };
         if snapshot == INVALID_HANDLE_VALUE {
@@ -1272,6 +1371,19 @@ mod tests {
         assert_eq!(&out[4..8], b"page");
         assert_eq!(&out[..4], &[0; 4]);
         assert!(SharedMemory::new(0).is_err());
+    }
+
+    #[test]
+    fn every_page_program_folder_is_new() {
+        let stages = [new_stage().unwrap(), new_stage().unwrap()];
+        let id = std::process::id();
+        for stage in &stages {
+            assert!(stage.is_dir());
+            // The name a browser with this number that crashed could have used.
+            assert!(!stage.ends_with(format!("rust-browser-page-{id}-0")));
+            fs::remove_dir(stage).unwrap();
+        }
+        assert_ne!(stages[0], stages[1]);
     }
 
     #[test]

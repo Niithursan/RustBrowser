@@ -1223,7 +1223,8 @@ Own engine test pages (Windows, development builds only): Settings > System >
 **Own engine (experimental)**, off by default, adds **Own engine test pages** to the
 Menu's New group in normal windows. It opens a tab in which the own engine draws the
 Start test page in a locked-down page process (`rust-browser-page.exe`, beside
-`rust-browser.exe`). Its address, `rust-browser:test/start`, cannot be edited (an
+`rust-browser.exe`), which runs in a Windows container of its own that is deleted
+before the process runs. Its address, `rust-browser:test/start`, cannot be edited (an
 address sent to it anyway opens in a new tab with the system engine), and Home opens
 a new tab. The page scrolls with the wheel, the arrow keys, Page Up, Page Down, Space,
 Shift+Space, Home and End once it has the keyboard (click it or select its tab); the

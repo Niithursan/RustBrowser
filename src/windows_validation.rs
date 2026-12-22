@@ -8640,10 +8640,19 @@ fn stopped_page_shown(
 /// Seam 3: a page process that crashes leaves the stopped page and its code
 /// in the diagnostics record; Reload brings the page back in a new page
 /// process. Then a page process that cannot be started (its program moved away)
-/// shows the stopped page for a lockdown that could not be set up.
+/// shows the stopped page for a lockdown that could not be set up, and so does
+/// each hole in making, confirming and deleting its container.
 fn own_engine_stopped_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
     use crate::own_tab::Cause;
+    use page_bridge::windows::Hole;
     use rust_browser::diagnostics::Code;
+    const HOLES: [Hole; 5] = [
+        Hole::NameUsed,
+        Hole::OtherContainer,
+        Hole::FolderHeld(Duration::from_secs(1)),
+        Hole::NotDeleted,
+        Hole::RegistryLeft,
+    ];
     match p.phase {
         0 => {
             p.command(el, 0, Command::SetOwnEngine(true))?;
@@ -8710,10 +8719,41 @@ fn own_engine_stopped_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), S
                 if tab.content.engine.system().is_some() {
                     return Err("The tab fell back to the system engine".into());
                 }
-                p.log
-                    .push("own engine: crash, stopped page, Reload, lockdown not set up".into());
-                p.done = true;
-                el.exit();
+                let own_engine = s.own_engine.as_ref().ok_or("No own engine started")?;
+                own_engine.make_hole(None);
+                // The first time round the program is still moved away.
+                let program = own_engine.staged_program();
+                if !program.exists() {
+                    std::fs::rename(program.with_extension("moved"), &program)
+                        .map_err(|e| format!("Could not move the page program back: {e}"))?;
+                    p.marks = vec![0];
+                }
+                p.command(el, 0, Command::Reload)?;
+                p.next();
+            }
+        }
+        // The page is back: once for each hole, make it and reload.
+        5 => {
+            let next = p.marks[0];
+            let s = p.s()?;
+            if start_page_shown(s).is_some() {
+                let Some(hole) = HOLES.get(next) else {
+                    p.log.push(
+                        "own engine: crash, stopped page, Reload, lockdown not set up, container holes"
+                            .into(),
+                    );
+                    p.done = true;
+                    el.exit();
+                    return Ok(());
+                };
+                s.own_engine
+                    .as_ref()
+                    .ok_or("No own engine started")?
+                    .make_hole(Some(*hole));
+                p.marks[0] += 1;
+                p.command(el, 0, Command::Reload)?;
+                p.next();
+                p.phase = 4;
             }
         }
         _ => {}

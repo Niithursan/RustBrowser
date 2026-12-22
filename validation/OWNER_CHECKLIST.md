@@ -601,8 +601,10 @@ machine, in a checkout of the release's commit, run
 `cargo test -p rust-browser-page --test page_process` (without `PAGE_LOCKDOWN`).
 
 **Pass:** every test passes; among them, the page process starts as LPAC, its picture of the
-test page matches the engine's own, a picture for an old size is ignored, and a file
-opened to every app container is caught as a lockdown failure.
+test page matches the engine's own, a picture for an old size is ignored, a file
+opened to every app container is caught as a lockdown failure, and
+`a_page_process_reaches_no_other_and_writes_nowhere` shows every attack on another
+page process, files and the registry refused.
 
 ## 49. Own engine test pages (3 minutes, owner build only)
 

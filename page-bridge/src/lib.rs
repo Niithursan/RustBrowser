@@ -6,8 +6,10 @@
 //!   All platforms, no `unsafe`.
 //! - `windows` and `host` (Windows only): starting a page process under the
 //!   lockdown, shared memory and pipes, and the browser's side of one page
-//!   process. `windows` is the only module in the browser and the page program
-//!   with `unsafe`; every block says why it is sound.
+//!   process. Each page process gets a Windows container of its own
+//!   (`windows/container.rs`). `windows` and the modules in it are the only
+//!   ones here and in the page program with `unsafe`; every block says why it
+//!   is sound.
 
 pub mod message;
 pub mod session;

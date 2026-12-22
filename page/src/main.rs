@@ -50,8 +50,18 @@ fn run() -> i32 {
             }
             Some(own_engine::Fonts::new(files))
         }
+        #[cfg(feature = "misbehave")]
+        fn attack(&mut self, order: &str) -> String {
+            match page_bridge::windows::attack::attack(order) {
+                Some(error) => format!("{order}: {error}"),
+                None => format!("{order}: not an order"),
+            }
+        }
     }
 
+    // Keeps the text in the program.
+    #[cfg(feature = "misbehave")]
+    std::hint::black_box(page_program::TEST_ONLY_MODES);
     let args: Vec<String> = std::env::args().collect();
     let Some(mut ends) = PageEnds::from_args(&args) else {
         return 2;

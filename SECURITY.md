@@ -13,8 +13,8 @@ its address field is read-only, and an address sent to it anyway opens in a new
 tab with the system engine. Saved own-engine tabs must name a shipped page; anything else
 makes the saved session invalid, and with the switch off they are dropped at start.
 
-- **Lockdown.** `page-bridge/src/windows.rs` starts it in the AppContainer
-  `RustBrowser.PageProcess` with no capabilities and, in the browser, as LPAC
+- **Lockdown.** `page-bridge/src/windows.rs` starts it in an AppContainer of its
+  own (see below) with no capabilities and, in the browser, as LPAC
   (without the "all application packages" group); low integrity; a filtered token
   without administrator rights or privileges; Win32k system calls disabled; no
   child processes; a job that ends it with the browser's last handle; no standard
@@ -24,9 +24,28 @@ makes the saved session invalid, and with the switch off they are dropped at sta
   sends it nothing unless that open failed with "access denied". Any step that
   fails means the page does not open; there is no weaker fallback and no setting.
   CI machines check a standard AppContainer; LPAC is owner checklist item 48.
+- **A container of its own.** Every start of a page process makes a new AppContainer
+  (`page-bridge/src/windows/container.rs`) named `RustBrowser.Page.` and 128 random
+  bits, never used again; a name that exists already is refused. While the process is
+  still paused, the browser reads back that it is in exactly that container, deletes
+  the container's folder and registry entries, and checks that both are gone. If any
+  of this fails, the page does not open. Another program that has the folder open is
+  waited for up to 250 ms. So page processes share nothing: tests check that one cannot
+  open another, find its named memory, write a file or a registry key, or read the
+  page program. A browser that crashes between making and deleting a container leaves
+  it behind; the next browser that opens an own-engine tab deletes it, whether its
+  folder, its registry entries or both are left. It touches only
+  names of this pattern that no living browser is at work on (each holds a named mutex
+  meanwhile), so several profiles, private windows and tests can run at once. One that
+  cannot be deleted yet is tried again at each start and keeps no other page closed:
+  nothing ever runs in it again. The browser removes the folder itself before it calls
+  Windows, because Windows' own function follows a junction in the folder's place; a
+  junction there or inside is removed, never followed. A program already running as the
+  same person could still put one there between the two steps, and could delete the same
+  files itself.
 - **Nothing from disk or the network.** The page program runs from a copy in a
-  folder of the browser's own in the temporary folder, readable only by that
-  container. It receives the page, its style sheets and its picture files in
+  folder of the browser's own in the temporary folder. A page process's container may
+  read that copy only while the process is started, not once it runs. It receives the page, its style sheets and its picture files in
   messages and the fonts as memory it can read but not change.
 - **Messages.** Our own format (`page-bridge/src/message.rs`): a fixed list of
   kinds, each with a direction and a largest length checked before anything is
@@ -76,9 +95,12 @@ makes the saved session invalid, and with the switch off they are dropped at sta
   not UTF-8, a picture for a size never set or a message out of order, report a
   broken structure, stop answering, or take more than 1 GiB of its own or of shared
   memory, so tests can check each case. Native tests make a page process stop
-  answering by suspending its threads, also only in test builds. It is behind the `misbehave`
+  answering by suspending its threads, also only in test builds. It can also try
+  attacks a test names on other page processes, files and the registry, and tests can
+  make each step of the container fail. It is behind the `misbehave`
   feature of `rust-browser-page` and `page-bridge`, which only dev-dependencies
-  turn on; the release workflow builds the page program without it, and a page
+  turn on; the release workflow builds the page program without it, packaging refuses
+  a page program built with it, and a page
   program built without it refuses the extra command-line argument and ends.
 - **Page area.** The browser shows its copy of each picture in a child window of
   its own (`src/page_area.rs`), placed and stacked like a website's view. The page
@@ -101,13 +123,13 @@ makes the saved session invalid, and with the switch off they are dropped at sta
   scroll position (a finite number, not negative) and the background colour sent with
   each picture; an answer to input that was never sent ends the process.
 - **`unsafe`.** The engine forbids it and the page program forbids it. It is in
-  `page-bridge/src/windows.rs` and in the page area window (`src/page_area.rs`:
+  `page-bridge/src/windows.rs` with its folder, and in the page area window (`src/page_area.rs`:
   registering, placing and painting it, and reading its input), each block with the reason it is sound
   (Clippy's `undocumented_unsafe_blocks` is an error in `page-bridge`).
-- **Known limits.** Every page process shares the one AppContainer, so in principle
-  a compromised one could reach another; all test pages count as one site, and
-  this must change before real sites open. The staged copy of a browser that
-  crashed stays in the temporary folder.
+- **Known limits.** The staged copy of a browser that crashed stays in the temporary
+  folder. The empty container `RustBrowser.PageProcess`, which every page process
+  shared before, stays on computers that ran an earlier version. Containers were
+  measured on Windows 11 only.
 
 ## Extension popups and fullscreen (after v0.21.0)
 
