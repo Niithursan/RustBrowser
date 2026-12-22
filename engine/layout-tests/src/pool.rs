@@ -190,6 +190,7 @@ mod tests {
             path: path.into(),
             references: Vec::new(),
             compare: false,
+            measure: None,
             pictures: None,
         });
         let answers = run(&stand_in, &requests, 2, Duration::from_secs(2)).unwrap();

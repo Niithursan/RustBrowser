@@ -1280,15 +1280,15 @@ The picture tests compare exact pixels with the stored pictures in
 pictures in the pull request; a mismatch leaves the expected, actual and
 difference pictures in `target/picture-failures/`.
 
-The last command runs the layout tests: 4,526 picture tests and 654 crash tests from
-web-platform-tests, fetched into `target/wpt` at a pinned commit (about 300 MB, once).
+The last command runs the layout tests: 7,695 picture tests, 578 size and position
+checks and 654 crash tests from web-platform-tests, fetched into `target/wpt` at a pinned commit (about 300 MB, once).
 Tests on the must-pass list (`engine/tests/wpt-layout/must-pass.txt`) have to pass, and
 no page may crash the engine or take longer than 10 seconds. How to run one area, see
 the pictures of a failing test and add tests to the list is in
 `engine/tests/wpt-layout/README.md`. What each engine milestone reached, beside Edge's
 result, is recorded in `docs/engine-milestones.md`.
 
-Every night a workflow on `main` also draws the other 18,052 public pages that run no
+Every night a workflow on `main` also draws the other 14,982 public pages that run no
 script, and fuzzes the HTML, CSS and PNG readers for 5 minutes each with
 [cargo-fuzz](https://github.com/rust-fuzz/cargo-fuzz), the only thing that uses nightly
 Rust. An input that crashes a reader becomes a crash test in `engine/tests/crashes/`;
