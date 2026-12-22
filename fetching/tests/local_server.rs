@@ -1015,9 +1015,14 @@ fn an_answer_nobody_asked_for_is_never_taken_for_one() {
         let head = format!("{head}Content-Length: {}\r\n\r\n", contents.len());
         [head.as_bytes(), contents].concat()
     };
-    for length in [1, 5_000, 40_000, 200_000] {
+    // Whether the rest waits with `ureq` or below TLS depends on how long both are.
+    let lengths = [1, 5_000, 40_000, 200_000];
+    for (length, more) in lengths
+        .into_iter()
+        .flat_map(|length| lengths.map(|more| (length, more)))
+    {
         let first = vec![b'1'; length];
-        let sent = [whole(&first), whole(b"old")];
+        let sent = [whole(&first), whole(&vec![b'2'; more])];
         let internet = Internet::answering(&[SERVER], move |request| {
             if request.starts_with("GET /1 ") {
                 Reply::Together(sent.to_vec())
@@ -1026,9 +1031,9 @@ fn an_answer_nobody_asked_for_is_never_taken_for_one() {
             }
         });
         let open = |address| internet.open(address, Load::Open).unwrap().1;
-        assert!(open("https://page.example/1") == first, "{length}");
-        assert_eq!(open("https://page.example/2"), b"new", "{length}");
-        assert_eq!(connections_and_requests(&internet), (2, 2), "{length}");
+        assert!(open("https://page.example/1") == first, "{length}, {more}");
+        assert!(open("https://page.example/2") == b"new", "{length}, {more}");
+        assert_eq!(connections_and_requests(&internet), (2, 2));
     }
 }
 
