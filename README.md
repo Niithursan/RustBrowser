@@ -1206,11 +1206,20 @@ and overlapping boxes, opacity and a header that stays in place, Lists
 (`lists.html`) shows nested lists, numbers and bullets, counters, quotes and text that
 only the style sheet adds, Pictures (`pictures.html`) shows PNG pictures and
 backgrounds with their sizes, transparency, repeating and positions, and missing ones,
+Forms (`forms.html`) shows form controls, `<details>`, embedded pages and what is there
+for browsers without scripts,
 Broken (`broken.html`) has damaged HTML and style sheets, features the engine does not
 have, characters its fonts do not have and right-to-left text, and Long (`long.html`)
 has about 10,000 elements, 15,000 words and 50 pictures, with one screen full of small
 text. `engine/tests/ignored.txt` names what each of them had ignored.
-Tables, forms and other elements with a drawing of their own show only what is in them,
+Pages run no scripts: what `<noscript>` holds shows, in the head as well as the body, and
+`<details>` is always open. Form controls are plain boxes at about Edge's size with their
+label, value or chosen option, and do nothing; a password shows as dots, hidden fields do
+not show, and a range or colour field is an empty box. A page in an `<iframe>`,
+`<object>` or `<embed>` is never loaded: its box stays in its place and holds a link to
+it, "Embedded page:" with its title or address. An `<object>` that is not a page shows
+what stands in for it, as `<video>` and `<audio>` do.
+Tables and other elements with a drawing of their own show only what is in them,
 SVG, MathML and templates are read but not drawn yet, and each such element on a page is
 named in the same list. Elements nest at most
 512 levels. A page stops loading at 2 million nodes, or earlier when its boxes and text

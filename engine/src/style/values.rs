@@ -398,6 +398,14 @@ impl Property {
         self as usize
     }
 
+    /// A border or background property, which takes a form control's usual look
+    /// from it in other browsers.
+    pub fn draws_box(self) -> bool {
+        let border = [BORDER_WIDTHS, BORDER_STYLES, BORDER_COLORS].concat();
+        matches!(self, Property::BackgroundColor | Property::BackgroundImage)
+            || border.contains(&self)
+    }
+
     pub fn inherited(self) -> bool {
         matches!(
             self,

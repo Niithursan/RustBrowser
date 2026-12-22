@@ -6,6 +6,7 @@
 //! Box edges are snapped to whole screen pixels here, so that backgrounds,
 //! borders and pictures are sharp; border widths already are whole screen pixels.
 
+use crate::controls::Mark;
 use crate::css::selector::PseudoElement;
 use crate::dom::NodeId;
 use crate::font::Face;
@@ -289,6 +290,9 @@ pub fn build(tree: &LayoutTree, images: &Images, scale: f32) -> DrawingList {
                 let within = padding_box((left, top), size, &block.border);
                 backgrounds.draw(&mut steps, &block.background_image, outer, within);
                 borders(&mut steps, outer, &block.border, scale);
+                if let Some((mark, color)) = block.mark {
+                    draw_mark(&mut steps, mark, outer, color, scale);
+                }
             }
             Part::Inline(shape) => {
                 let outer = outer(shape.width, shape.height);
@@ -485,10 +489,7 @@ fn draw_bullet(
     }
     let (x, y) = (corner.0.round(), corner.1.round());
     let radius = size / 2.0;
-    let ring = |radius: f32| {
-        let around = |(a, b): (f32, f32)| (x + size / 2.0 + a, y + size / 2.0 + b);
-        fine_circle(radius).into_iter().map(around)
-    };
+    let centre = (x + radius, y + radius);
     match bullet.shape {
         BulletShape::Square => steps.push(Step::Rect {
             x,
@@ -497,22 +498,112 @@ fn draw_bullet(
             height: size,
             color,
         }),
-        BulletShape::Circle => {
-            // One screen pixel thick along the edge of the disc. The outside
-            // goes round one way and the inside the other, joined by a line that
-            // is gone over twice.
-            let outside: Vec<(f32, f32)> = ring(radius + 0.5).collect();
-            let inside: Vec<(f32, f32)> = ring(radius - 0.5).collect();
-            let mut points = outside.clone();
-            points.extend(outside.first());
-            points.extend(inside.first());
-            points.extend(inside.iter().rev());
-            steps.push(Step::Polygon { points, color });
-        }
-        BulletShape::Disc => steps.push(Step::Polygon {
-            points: ring(radius).collect(),
+        // One screen pixel thick along the edge of the disc.
+        BulletShape::Circle => steps.push(Step::Polygon {
+            points: ring(centre, radius + 0.5, radius - 0.5),
             color,
         }),
+        BulletShape::Disc => steps.push(Step::Polygon {
+            points: circle_at(centre, radius),
+            color,
+        }),
+    }
+}
+
+fn circle_at(centre: (f32, f32), radius: f32) -> Vec<(f32, f32)> {
+    let around = |(x, y): (f32, f32)| (centre.0 + x, centre.1 + y);
+    fine_circle(radius).into_iter().map(around).collect()
+}
+
+/// What is between two circles. The outside goes round one way and the inside
+/// the other, joined by a line that is gone over twice.
+fn ring(centre: (f32, f32), outside: f32, inside: f32) -> Vec<(f32, f32)> {
+    let mut points = circle_at(centre, outside);
+    let inside = circle_at(centre, inside);
+    points.extend(points.first().copied());
+    points.extend(inside.first());
+    points.extend(inside.iter().rev());
+    points
+}
+
+/// The colours of a box to tick, on and off, as in Edge.
+const TICKED: Color = Color {
+    r: 0,
+    g: 117,
+    b: 255,
+    a: 255,
+};
+const UNTICKED: Color = Color {
+    r: 118,
+    g: 118,
+    b: 118,
+    a: 255,
+};
+const WHITE: Color = Color {
+    r: 255,
+    g: 255,
+    b: 255,
+    a: 255,
+};
+
+/// Draws what a form control shows besides its text, in its border box.
+fn draw_mark(steps: &mut Vec<Step>, mark: Mark, outer: Edges, color: Color, scale: f32) {
+    let (width, height) = (outer.right - outer.left, outer.bottom - outer.top);
+    if width <= 0.0 || height <= 0.0 {
+        return;
+    }
+    let centre = (outer.left + width / 2.0, outer.top + height / 2.0);
+    // Edge's shapes are for boxes of 13 pixels.
+    let unit = width.min(height) / 13.0;
+    let shape = |points: &[(f32, f32)], (x, y): (f32, f32), unit: f32| {
+        let placed = points.iter().map(|&(a, b)| (x + a * unit, y + b * unit));
+        placed.collect::<Vec<_>>()
+    };
+    let line = scale.round().max(1.0);
+    match mark {
+        Mark::Check { on } => {
+            let color = if on { TICKED } else { UNTICKED };
+            fill_box(steps, outer, color);
+            if on {
+                let tick = [
+                    (-4.6, 0.6),
+                    (-3.2, -0.8),
+                    (-1.1, 1.3),
+                    (3.2, -4.0),
+                    (4.7, -2.8),
+                    (-1.0, 4.2),
+                ];
+                let points = shape(&tick, centre, unit);
+                let color = WHITE;
+                steps.push(Step::Polygon { points, color });
+            } else {
+                fill_box(steps, outer.inset([line; 4]), WHITE);
+            }
+        }
+        Mark::Radio { on } => {
+            let color = if on { TICKED } else { UNTICKED };
+            let radius = 6.5 * unit;
+            let mut disc = |points, color| steps.push(Step::Polygon { points, color });
+            disc(circle_at(centre, radius), WHITE);
+            disc(ring(centre, radius, (radius - line).max(0.0)), color);
+            if on {
+                disc(circle_at(centre, 3.5 * unit), color);
+            }
+        }
+        Mark::Arrow if color.a != 0 => {
+            let arrow = [
+                (-4.4, -2.3),
+                (-3.1, -3.6),
+                (0.0, -0.5),
+                (3.1, -3.6),
+                (4.4, -2.3),
+                (0.0, 2.1),
+            ];
+            let at = (outer.right - 9.0 * scale, centre.1);
+            let points = shape(&arrow, at, scale);
+            steps.push(Step::Polygon { points, color });
+        }
+        Mark::Arrow => {}
     }
 }
 

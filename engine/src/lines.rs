@@ -244,6 +244,12 @@ fn strut(fonts: &Fonts, style: &ComputedStyle, scale: f32) -> Strut {
     }
 }
 
+/// How tall a line of text in `style` is, in CSS pixels.
+pub fn one_line(fonts: &Fonts, style: &ComputedStyle, scale: f32) -> f32 {
+    let metrics = font::line_metrics(fonts, style.face(), style.font_size, scale);
+    line_height(style, &metrics, scale)
+}
+
 /// Line heights are whole 64ths of a screen pixel, rounded down, as in Chromium: the
 /// heights of many lines add up, and where a box lands on half a pixel decides
 /// which pixel it is drawn at.

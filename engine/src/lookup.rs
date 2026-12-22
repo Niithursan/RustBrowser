@@ -1,16 +1,29 @@
 //! "What is here?": the node and character position at a point of the page.
 //! Links use it now; text selection, carets and screen readers can reuse it.
 
+use crate::css::selector::PseudoElement;
 use crate::dom::{Document, Namespace, NodeId};
 use crate::layout::LayoutTree;
 use crate::lines::TextPiece;
 use crate::paint::{Painted, Part};
 use crate::{Hit, layout};
 
+/// What is at a point, and which part of it when it is text that the node only
+/// generates.
+pub struct Found {
+    pub hit: Hit,
+    pub pseudo: Option<PseudoElement>,
+}
+
 /// What is at (`x`, `y`) in the page area, in CSS pixels from its top-left
 /// corner, when the page is scrolled `scroll` down: the text or box painted last
 /// there, or else the root element.
-pub fn at(tree: &LayoutTree, document: &Document, (x, y): (f32, f32), scroll: f32) -> Option<Hit> {
+pub fn at(
+    tree: &LayoutTree,
+    document: &Document,
+    (x, y): (f32, f32),
+    scroll: f32,
+) -> Option<Found> {
     let mut found = None;
     for item in tree.painted() {
         let Painted {
@@ -31,15 +44,15 @@ pub fn at(tree: &LayoutTree, document: &Document, (x, y): (f32, f32), scroll: f3
             // The viewport's box is no element's.
             Part::Block(block) => (block.node != document.root
                 && within(block.width, block.height))
-            .then_some((block.node, None)),
+            .then_some((block.node, None, None)),
             Part::Inline(shape) => {
-                within(shape.width, shape.height).then_some((shape.source.node, None))
+                within(shape.width, shape.height).then_some((shape.source.node, None, None))
             }
             // Its box is there too, but other boxes can be painted in between.
             Part::Picture(picture) => {
                 let across = left + picture.left..left + picture.right;
                 let down = top + picture.top..top + picture.bottom;
-                (across.contains(&x) && down.contains(&y)).then_some((picture.node, None))
+                (across.contains(&x) && down.contains(&y)).then_some((picture.node, None, None))
             }
             Part::Text(piece) => {
                 let baseline = top + piece.baseline;
@@ -50,13 +63,17 @@ pub fn at(tree: &LayoutTree, document: &Document, (x, y): (f32, f32), scroll: f3
                     Some(_) => None,
                 };
                 ((left..left + piece.width).contains(&x) && down.contains(&y))
-                    .then(|| (piece.node, offset()))
+                    .then(|| (piece.node, offset(), piece.pseudo))
             }
         };
         found = hit.or(found);
     }
-    let (node, offset) = found.or_else(|| Some((layout::root_and_body(document).0?, None)))?;
-    Some(Hit { node, offset })
+    let root = || Some((layout::root_and_body(document).0?, None, None));
+    let (node, offset, pseudo) = found.or_else(root)?;
+    Some(Found {
+        hit: Hit { node, offset },
+        pseudo,
+    })
 }
 
 /// The position between two letters of the piece nearest to `x`, which is from

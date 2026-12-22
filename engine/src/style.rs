@@ -13,9 +13,11 @@ pub mod values;
 pub use values::{Color, Display};
 
 use crate::address::Base;
+use crate::controls::{self, Control};
 use crate::css::color as css_color;
 use crate::css::selector::PseudoElement;
 use crate::dom::{Document, Element, Namespace, NodeData, NodeId, QuirksMode};
+use crate::embedded::Embedded;
 use crate::font::{self, Face, Family, Fonts};
 use crate::image::{ImageId, Images};
 use matching::{Context, Positions};
@@ -487,6 +489,15 @@ impl ComputedStyle {
     }
 }
 
+/// How a box shows that holds everything in it, floats included.
+fn on_its_own(display: Display) -> Display {
+    match display {
+        Display::Inline => Display::InlineBlock,
+        Display::Block | Display::ListItem => Display::FlowRoot,
+        display => display,
+    }
+}
+
 /// The side of the icon for a picture that is not there, and the colour of the
 /// frame around it.
 const ICON: f32 = 16.0;
@@ -494,6 +505,36 @@ const FRAME: Color = Color {
     r: 192,
     g: 192,
     b: 192,
+    a: 255,
+};
+
+/// The link to an embedded page.
+const LINK_SIZE: f32 = 13.0;
+const LINK: Color = Color {
+    r: 0,
+    g: 0,
+    b: 238,
+    a: 255,
+};
+
+/// The line around a control, a button, and the words that say what to type, in
+/// Edge's colours.
+const CONTROL_LINE: Color = Color {
+    r: 118,
+    g: 118,
+    b: 118,
+    a: 255,
+};
+const BUTTON: Color = Color {
+    r: 240,
+    g: 240,
+    b: 240,
+    a: 255,
+};
+const PLACEHOLDER: Color = Color {
+    r: 117,
+    g: 117,
+    b: 117,
     a: 255,
 };
 
@@ -563,17 +604,8 @@ impl Styles {
             ..ComputedStyle::inherited_from(style)
         };
         let in_text = style.display == Display::Inline;
-        style.display = match style.display {
-            Display::Inline => Display::InlineBlock,
-            // It holds the floating icon.
-            Display::Block | Display::ListItem => Display::FlowRoot,
-            display => display,
-        };
-        let mut add = |pseudo: PseudoElement, style: ComputedStyle| {
-            if let Some(at) = self.intern(style) {
-                self.pseudo.insert((node, pseudo), at);
-            }
-        };
+        style.display = on_its_own(style.display);
+        let mut add = |pseudo, style| self.add_pseudo(node, pseudo, style);
         if framed {
             let small = |size: Size| matches!(size, Size::Px(px) if px <= ICON);
             if small(style.width) || small(style.height) {
@@ -610,6 +642,110 @@ impl Styles {
         }
         if has_words {
             add(PseudoElement::PictureText, inner);
+        }
+    }
+
+    /// Makes the box of the form control at `node`, whose own style is `style`,
+    /// and keeps the style of what it says. `plain` is whether the page left its
+    /// border and background alone: then its two pixels of border are one line
+    /// and room inside it, as in other browsers.
+    fn dress_control(
+        &mut self,
+        node: NodeId,
+        style: &mut ComputedStyle,
+        (control, label): (Control, Option<controls::Label<'_>>),
+        plain: bool,
+    ) {
+        style.display = on_its_own(style.display);
+        if plain {
+            for side in [TOP, RIGHT, BOTTOM, LEFT] {
+                if let (2.0, Size::Px(room)) = (style.border[side].width, style.padding[side]) {
+                    style.border[side] = Border {
+                        width: 1.0,
+                        style: BorderStyle::Solid,
+                        color: CONTROL_LINE,
+                    };
+                    style.padding[side] = Size::Px(room + 1.0);
+                }
+            }
+        }
+        style.clips |= control.cuts();
+        if let (Control::List, Size::Px(room)) = (control, style.padding[RIGHT]) {
+            style.padding[RIGHT] = Size::Px(room + controls::SCROLLBAR);
+        }
+        let Some(label) = label else {
+            return;
+        };
+        let inherited = ComputedStyle::inherited_from(style);
+        let mut own = ComputedStyle {
+            display: Display::Block,
+            white_space: WhiteSpace::Pre,
+            clips: true,
+            ..inherited
+        };
+        if label.placeholder {
+            own.color = PLACEHOLDER;
+        }
+        match control {
+            Control::DropDown => {
+                let [left, right] = controls::OPTION_ROOM.map(Size::Px);
+                own.margin = [Size::Px(1.0), right, Size::Px(1.0), left];
+            }
+            Control::TextArea => own.white_space = style.white_space,
+            Control::File => {
+                own.display = Display::InlineBlock;
+                let line = Border {
+                    width: 1.0,
+                    style: BorderStyle::Solid,
+                    color: CONTROL_LINE,
+                };
+                let button = ComputedStyle {
+                    border: [line; 4],
+                    padding: [2.0, 7.0, 2.0, 7.0].map(Size::Px),
+                    margin: [0.0, 4.0, 0.0, 0.0].map(Size::Px),
+                    background: BUTTON,
+                    ..own.clone()
+                };
+                self.add_pseudo(node, PseudoElement::FileButton, button);
+            }
+            _ => {}
+        }
+        self.add_pseudo(node, PseudoElement::Label, own);
+    }
+
+    /// Makes the box of an embedded page, whose own style is `style`, and keeps
+    /// the style of the link in it. That is always readable: pages hide the text
+    /// around such boxes with a font size of 0.
+    fn dress_embedded(&mut self, node: NodeId, style: &mut ComputedStyle, embedded: &Embedded) {
+        style.display = on_its_own(style.display);
+        style.clips = true;
+        if embedded.words.is_none() {
+            return;
+        }
+        let link = ComputedStyle {
+            display: Display::Block,
+            family: Family::Sans,
+            font_size: LINK_SIZE,
+            color: if embedded.address.is_some() {
+                LINK
+            } else {
+                Color::BLACK
+            },
+            decoration: DecorationLines {
+                underline: embedded.address.is_some(),
+                ..DecorationLines::default()
+            },
+            decoration_color: LINK,
+            margin: [Size::Px(4.0); 4],
+            visible: style.visible,
+            ..ComputedStyle::initial()
+        };
+        self.add_pseudo(node, PseudoElement::Label, link);
+    }
+
+    fn add_pseudo(&mut self, node: NodeId, pseudo: PseudoElement, style: ComputedStyle) {
+        if let Some(at) = self.intern(style) {
+            self.pseudo.insert((node, pseudo), at);
         }
     }
 
@@ -659,10 +795,9 @@ impl Ignored {
 
 /// HTML elements that need more than the styles the engine has: they show what
 /// is inside them, or nothing. Anything inside a table goes with it.
-const NOT_DRAWN: [&str; 19] = [
-    "audio", "button", "canvas", "details", "dialog", "embed", "fieldset", "frameset", "iframe",
-    "input", "marquee", "meter", "object", "progress", "ruby", "select", "table", "textarea",
-    "video",
+const NOT_DRAWN: [&str; 11] = [
+    "audio", "canvas", "dialog", "fieldset", "frameset", "marquee", "meter", "progress", "ruby",
+    "table", "video",
 ];
 
 /// The browser's default rules, read once.
@@ -731,9 +866,9 @@ pub fn compute(
                     .parent
                     .and_then(|p| document.nodes.get(p))
                     .is_some_and(|p| matches!(p.data, NodeData::Document { .. }));
-                let picture = element.is(Namespace::Html, "img");
+                let picture = is_picture(element);
                 let mut cascade = Cascade::new(&context, &ancestors, page_rules, id);
-                if picture {
+                if picture || matches!(element.name.as_str(), "iframe" | "embed" | "object") {
                     cascade.hints = size_hints(element);
                 }
                 if let Some(text) = element.attribute("style") {
@@ -768,6 +903,24 @@ pub fn compute(
                     if let Some(at) = styles.intern(generated) {
                         styles.pseudo.insert((id, pseudo), at);
                     }
+                }
+                if let Some(control) = Control::of(element).filter(|_| shown) {
+                    let plain = !cascade.page_draws_box();
+                    let label = control.label(document, id, element);
+                    styles.dress_control(id, &mut style, (control, label), plain);
+                    if control == Control::Blank {
+                        let kind = element.attribute("type").unwrap_or_default();
+                        ignored.note(format!("element input type={}", kind.to_lowercase()));
+                    }
+                }
+                if shown && let Some(embedded) = Embedded::of(document, id, base) {
+                    styles.dress_embedded(id, &mut style, &embedded);
+                    // What is in it only shows in browsers that know no such boxes.
+                    hidden[id.index()] = true;
+                }
+                if controls::option_label(element).is_some() {
+                    let label = ComputedStyle::inherited_from(&style);
+                    styles.add_pseudo(id, PseudoElement::Label, label);
                 }
                 styles.add_marker(id, None, &style);
                 if picture && shown {
@@ -810,13 +963,23 @@ pub fn compute(
     styles
 }
 
+/// An element that shows a picture: an `<img>`, or a button that is one.
+pub fn is_picture(element: &Element) -> bool {
+    let button = || {
+        let kind = element.attribute("type").unwrap_or_default();
+        element.is(Namespace::Html, "input") && kind.eq_ignore_ascii_case("image")
+    };
+    element.is(Namespace::Html, "img") || button()
+}
+
 /// What an `<img>` says in words: its `alt`, or else its `title`.
 pub fn picture_text(element: &Element) -> Option<&str> {
     let text = element.attribute("alt");
     text.or_else(|| element.attribute("title"))
 }
 
-/// The sizes the `width` and `height` attributes of an `<img>` ask for.
+/// The sizes the `width` and `height` attributes of a picture or an embedded page
+/// ask for.
 fn size_hints(element: &Element) -> Declarations {
     let sides = [("width", Property::Width), ("height", Property::Height)];
     let read = |(name, property): (&str, Property)| {
@@ -1001,6 +1164,19 @@ impl<'a> Cascade<'a> {
             apply(&mut winners, list);
         }
         winners
+    }
+
+    /// Whether the page sets a border or a background of the element itself.
+    fn page_draws_box(&self) -> bool {
+        let rules = self.found.iter().filter(|found| {
+            let page = matches!(found.tier, Tier::PageNormal | Tier::PageImportant);
+            page && found.pseudo.is_none()
+        });
+        let own = [&self.attribute.normal, &self.attribute.important];
+        rules
+            .flat_map(|found| found.declarations)
+            .chain(own.into_iter().flatten())
+            .any(|(property, _)| property.draws_box())
     }
 
     fn computed(

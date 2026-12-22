@@ -24,6 +24,7 @@
 //! collapse through it are settled; they are made relative to the parent box
 //! at the end.
 
+use crate::controls::{Mark, OwnHeight, OwnSize};
 use crate::css::selector::PseudoElement;
 use crate::dom::{Document, Namespace, NodeId};
 use crate::floats::{FloatBox, Floats, Row};
@@ -59,6 +60,8 @@ pub struct BlockBox {
     pub background_image: BackgroundImage,
     /// The picture it shows inside its border and padding.
     pub picture: Option<PlacedPicture>,
+    /// Drawn in it in this colour: it is a form control.
+    pub mark: Option<(Mark, Color)>,
     pub visible: bool,
     /// Cuts its contents to its padding box.
     pub clips: bool,
@@ -457,6 +460,7 @@ pub fn layout(
         background: Color::TRANSPARENT,
         background_image: BackgroundImage::NONE,
         picture: None,
+        mark: None,
         visible: true,
         clips: false,
         fixed: false,
@@ -626,6 +630,7 @@ fn limit(size: Size, of: Option<f32>) -> Option<f32> {
 }
 
 /// A box's edges, and the sizes asked for its content box.
+#[derive(Clone)]
 struct Sizing {
     border: [Border; 4],
     padding: [f32; 4],
@@ -882,12 +887,42 @@ impl Layout<'_> {
         self.tree.boxes.get(flow)?.picture.as_ref()
     }
 
+    /// The size of a box of the flow tree that stands for a control.
+    fn own(&self, flow: usize) -> Option<&OwnSize> {
+        self.tree.boxes.get(flow)?.own.as_ref()
+    }
+
+    /// Whether a box of the flow tree stands on its line even when it cuts it.
+    fn keeps_baseline(&self, flow: usize) -> bool {
+        let holder = self.tree.boxes.get(flow);
+        holder.is_some_and(|holder| holder.keeps_baseline)
+    }
+
     /// The edges and sizes of a box of the flow tree in a containing block of
     /// this size, as far as that is known.
     fn sizing(&self, flow: usize, width: Option<f32>, height: Option<f32>) -> Sizing {
         let mut sizing = Sizing::of(self.style(flow), width, height, self.area.scale);
         if let Some(picture) = self.picture(flow) {
             sizing.fit(picture);
+        }
+        if let Some(own) = self.own(flow) {
+            sizing.width = sizing.width.or(own.width);
+            let resolve = |height: OwnHeight| {
+                let style = self.style(flow);
+                let line = lines::one_line(self.fonts, style, self.area.scale);
+                height.resolve(line, style.font_size)
+            };
+            sizing.height = sizing.height.or(own.height.map(resolve));
+        }
+        sizing
+    }
+
+    /// The same for a block in the flow. One that stands for a control is only
+    /// as wide as it needs to be.
+    fn block_sizing(&self, flow: usize, (width, height): ContainingSize) -> Sizing {
+        let mut sizing = self.sizing(flow, Some(width), height);
+        if sizing.width.is_none() && self.own(flow).is_some() {
+            sizing.width = Some(self.shrink_in(flow, &sizing, width));
         }
         sizing
     }
@@ -965,9 +1000,11 @@ impl Layout<'_> {
         let around = margin(LEFT) + margin(RIGHT) + sizing.horizontal;
         let (least, most) = self.extremes.get(flow).copied().unwrap_or_default();
         let outer = |contents: f32| sizing.clamp_width(sizing.width.unwrap_or(contents)) + around;
-        // A picture that takes a part of the room there is asks for none.
+        // A picture or control that takes a part of the room there is asks for
+        // none.
         let part = |size: Size| matches!(size, Size::Percent(_));
-        if self.picture(flow).is_some() && (part(style.width) || part(style.max_width)) {
+        let replaced = self.picture(flow).is_some() || self.own(flow).is_some();
+        if replaced && (part(style.width) || part(style.max_width)) {
             return (sizing.min_width + around, outer(most));
         }
         (outer(least), outer(most))
@@ -979,6 +1016,13 @@ impl Layout<'_> {
     fn shrink(&self, flow: usize, available: f32) -> f32 {
         let (least, most) = self.extremes.get(flow).copied().unwrap_or_default();
         most.min(available.max(least))
+    }
+
+    /// The same in a containing block of this width.
+    fn shrink_in(&self, flow: usize, sizing: &Sizing, containing: f32) -> f32 {
+        let margin = |side: usize| self.style(flow).margin[side].resolve(containing);
+        let around = margin(LEFT) + margin(RIGHT) + sizing.horizontal;
+        self.shrink(flow, containing - around)
     }
 
     fn setup<'s>(
@@ -1391,6 +1435,7 @@ impl Layout<'_> {
             background,
             background_image,
             picture,
+            mark: holder.mark.map(|mark| (mark, style.color)),
             visible: style.visible,
             clips: self.clips(flow),
             fixed: style.position == Position::Fixed,
@@ -1436,18 +1481,35 @@ impl Layout<'_> {
         });
         let bottom = (self.flow.cursor + self.flow.pending.total()).max(floats);
         let used = frame.clamp(frame.height.unwrap_or(bottom - frame.above));
+        let own = self.own(frame.flow).copied();
+        // How far down the contents of a control go to be in its middle.
+        let spare = used - (bottom - frame.above);
+        let down = match own {
+            Some(own) if own.centred && spare > 0.0 => spare / 2.0,
+            _ => 0.0,
+        };
         if let Some(block) = self.boxes.get_mut(frame.box_index) {
             block.height = frame.above + used.max(0.0) + frame.below;
+            for line in &mut block.lines {
+                line.y += down;
+            }
+            for &child in &block.children {
+                if let Some(shift) = self.shifts.get_mut(child) {
+                    shift.1 += down;
+                }
+            }
             if let Some(marker) = marker {
                 block.height = block.height.max(marker.height);
                 block.lines.push(marker);
             }
         }
         let inner = std::mem::replace(&mut self.flow, self.outer.pop().unwrap_or_default());
+        // A control without a line stands on the bottom of its content box.
+        let bare = own.map(|_| frame.above + used.max(0.0));
         Some(Alone {
             index: frame.box_index,
-            first_baseline: inner.first_baseline,
-            baseline: inner.baseline,
+            first_baseline: inner.first_baseline.map(|y| y + down),
+            baseline: inner.baseline.map(|y| y + down).or(bare),
         })
     }
 
@@ -1530,8 +1592,7 @@ impl Layout<'_> {
                 floats.add(&float, left, right, y);
             }
         }
-        let containing = parent.containing();
-        let sizing = self.sizing(flow, Some(containing.0), containing.1);
+        let sizing = self.block_sizing(flow, parent.containing());
         matches!(self.beside(&floats, flow, &sizing, y, 0.0), Fit::Lower(_))
     }
 
@@ -1567,7 +1628,7 @@ impl Layout<'_> {
         };
         let parent_index = parent.box_index;
         let containing = parent.containing();
-        let sizing = self.sizing(spot.flow, Some(containing.0), containing.1);
+        let sizing = self.block_sizing(spot.flow, containing);
         let (x, width) = loop {
             match self.beside(&self.flow.floats, spot.flow, &sizing, spot.y, spot.height) {
                 Fit::Here { x, width } => break (x, width),
@@ -1651,7 +1712,8 @@ impl Layout<'_> {
             }));
             return;
         }
-        let (clips, containing) = (block.clips, parent.content_width);
+        let clips = block.clips && !self.keeps_baseline(spot.flow);
+        let containing = parent.content_width;
         if let Some(first) = first_baseline {
             // One that cuts its lines has no baseline below its bottom.
             let first = if clips { first.min(height) } else { first };
@@ -1677,13 +1739,9 @@ impl Layout<'_> {
             return;
         };
         let containing = parent.containing();
-        let style = self.style(flow);
         let sizing = self.sizing(flow, Some(containing.0), containing.1);
-        let width = sizing.width.unwrap_or_else(|| {
-            let margin = |side: usize| style.margin[side].resolve(containing.0);
-            let around = margin(LEFT) + margin(RIGHT) + sizing.horizontal;
-            self.shrink(flow, containing.0 - around)
-        });
+        let shrunk = || self.shrink_in(flow, &sizing, containing.0);
+        let width = sizing.width.unwrap_or_else(shrunk);
         self.open_alone(flow, &sizing, sizing.clamp_width(width), containing);
     }
 
@@ -1703,9 +1761,9 @@ impl Layout<'_> {
         // An inline block stands on its last line's baseline, or without lines,
         // or when it cuts them, on the bottom of its margin.
         let bottom = block.height + margin[BOTTOM];
-        // The words for a missing picture are on the line even when they are cut.
-        let broken = self.tree.boxes.get(flow).is_some_and(|b| b.broken);
-        let on_line = (!block.clips || broken) && !block.floats;
+        // The words for a missing picture, or on a control, are on the line even
+        // when they are cut.
+        let on_line = (!block.clips || self.keeps_baseline(flow)) && !block.floats;
         let baseline = baseline.filter(|_| on_line).unwrap_or(bottom);
         let made = InlineBlock {
             index,

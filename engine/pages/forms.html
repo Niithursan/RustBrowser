@@ -1,0 +1,118 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Forms</title>
+<style>
+html { background: #f3f1ec }
+body { font: 15px/1.5 Arial, sans-serif; color: #222; margin: 32px auto 40px; width: 1080px }
+h1 { font-size: 28px; line-height: 1.2; margin: 0 0 8px }
+h2 { font-size: 18px; line-height: 1.3; margin: 0 0 10px; color: #1f4f82 }
+p { margin: 0 0 10px }
+a { color: #1f4f82 }
+.card { float: left; box-sizing: border-box; width: 348px; height: 316px; margin: 0 18px 18px 0; padding: 14px 18px; border: 1px solid #c9c2b4; background: #fff; overflow: hidden }
+.third { margin-right: 0 }
+.row { clear: both }
+.name { float: left; clear: left; width: 104px }
+.line { margin: 0 0 7px }
+.own { font: 15px Arial, sans-serif; padding: 6px 12px; border: 1px solid #1f4f82; background: #e4edf5; color: #1f4f82 }
+.main { background: #1f4f82; color: #fff; font-weight: bold }
+.wide { display: block; box-sizing: border-box; width: 100%; margin: 0 0 10px }
+.scripts { color: #b00020 }
+details { margin: 0 0 10px; padding: 6px 10px; border: 1px solid #3a6ea5; background: #e4edf5 }
+details:not([open]) p { display: none }
+details p { margin: 4px 0 0 }
+summary { font-weight: bold }
+</style>
+<noscript><style>.scripts { color: #2e6b34 }</style></noscript>
+</head>
+<body>
+<h1>Forms</h1>
+<p>What a page shows without scripts. Nothing on this page can be typed in, ticked, chosen or sent.
+<a href="rust-browser:test/start">All test pages</a></p>
+
+<div class="card">
+<h2>Text fields</h2>
+<form action="rust-browser:test/start">
+<p class="line"><label for="a">Name</label> <input id="a" value="Ada Lovelace"></p>
+<p class="line">Password <input type="password" value="secret" size="12"></p>
+<p class="line">Search <input type="search" placeholder="What to look for"></p>
+<p class="line">Age <input type="number" value="36" style="width: 60px"> Post code <input size="6" value="N1 9GU"></p>
+<p class="line">Off <input value="cannot be changed" disabled></p>
+<p class="line">Born <input type="date" value="1815-12-10"></p>
+<input class="own wide" value="A field with the page's own styles">
+Hidden: <input type="hidden" value="never shown">nothing here.
+</form>
+</div>
+
+<div class="card">
+<h2>Buttons</h2>
+<p><button>Send</button> <input type="submit"> <input type="reset"> <input type="button" value="Look up"></p>
+<p><button disabled>Off</button> <button><b>Bold</b> and <i>italic</i></button> <button></button> is empty.</p>
+<p><button class="own">Styled</button> <button class="own main">The main one</button></p>
+<p><button style="width: 150px; height: 60px">In the middle<br>of two lines</button>
+<input type="image" src="pictures-house.png" alt="A house" width="60" height="60"></p>
+<button class="own" style="display: block; margin: 0 auto">On a line of its own</button>
+</div>
+
+<div class="card third">
+<h2>Boxes to tick</h2>
+<p><input type="checkbox" checked> <label>Bread</label><br>
+<input type="checkbox"> <label>Butter</label><br>
+<input type="checkbox" disabled> <label>Jam</label></p>
+<p><input type="radio" name="size"> Small <input type="radio" name="size" checked> Medium
+<input type="radio" name="size"> Large</p>
+<p><input type="checkbox" checked style="width: 26px; height: 26px"> <input type="radio" checked style="width: 26px; height: 26px"> Large ones</p>
+<p>A file: <input type="file"></p>
+</div>
+
+<div class="card row">
+<h2>Lists</h2>
+<p>Closed: <select><option>One<option selected>Two, which is chosen<option>Three</select></p>
+<p>In groups: <select><optgroup label="Fruit"><option>Apple<option>Pear</optgroup><optgroup label="Roots"><option>Carrot</select>
+none: <select></select></p>
+<p><select size="4"><option>Monday<option selected>Tuesday<option>Wednesday<option>Thursday<option>Friday</select>
+<select multiple size="6"><optgroup label="Fruit"><option selected>Apple<option>Pear</optgroup><optgroup label="Roots"><option selected>Carrot</select></p>
+<select class="own"><option>With the page's own styles</select>
+</div>
+
+<div class="card">
+<h2>Text areas</h2>
+<p><textarea>Two rows of
+twenty letters</textarea></p>
+<p><textarea rows="3" cols="30" placeholder="What to write here"></textarea></p>
+<textarea class="own" style="width: 280px; height: 62px">More text than there is room for, so the end of it is cut at the bottom edge of the box, and nobody can scroll down to it here.</textarea>
+</div>
+
+<div class="card third">
+<h2>Without scripts</h2>
+<p class="scripts">This line is green: a style for pages without scripts, in the head.</p>
+<noscript><p>This one is only there <b>without scripts</b>.</p></noscript>
+<script>document.write("<p>This one never shows.</p>")</script>
+<details><summary>Details are always open</summary><p>Even where the page hides what is in closed ones.</p></details>
+<details open><summary>Open from the start</summary><p>No different.</p></details>
+</div>
+
+<div class="card row">
+<h2>A page in a frame</h2>
+<p>Its words are a link to it. Nothing is loaded.</p>
+<iframe src="rust-browser:test/lists" title="Lists" width="300" height="90"></iframe>
+<iframe src="rust-browser:test/boxes" width="300" height="60" frameborder="0" style="background: #e4edf5"></iframe>
+</div>
+
+<div class="card">
+<h2>Embedded in other ways</h2>
+<p><object data="rust-browser:test/article" type="text/html" width="300" height="50" style="border: 1px solid #3a6ea5">not shown</object></p>
+<p><embed src="rust-browser:test/rules" type="text/html" width="300" height="50" style="border: 1px solid #3a6ea5"></p>
+<p><object data="film.swf" type="application/x-shockwave-flash">What stands in for a film shows.</object></p>
+<p>A frame without a page: <iframe width="60" height="20"></iframe></p>
+</div>
+
+<div class="card third">
+<h2>Video and audio</h2>
+<p><video controls width="300" height="150"><source src="film.mp4" type="video/mp4">The film cannot be played, but <a href="rust-browser:test/pictures">its pictures</a> can be seen.</video></p>
+<p><audio controls src="song.mp3">The song cannot be played.</audio></p>
+<p>Sound without controls: <audio src="song.mp3">not shown</audio>nothing here.</p>
+</div>
+</body>
+</html>
