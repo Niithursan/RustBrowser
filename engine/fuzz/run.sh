@@ -1,10 +1,10 @@
 #!/bin/sh
-# Fuzzes one reader: run.sh html|css|png [SECONDS], 5 minutes by default, on
+# Fuzzes one reader: run.sh html|css|png|address [SECONDS], 5 minutes by default, on
 # JOBS processors (all of them by default). New inputs go to corpus/ and a crash
 # or hang to artifacts/, which makes it fail. See README.md.
 set -eu
 
-reader=${1:?usage: run.sh html|css|png [SECONDS]}
+reader=${1:?usage: run.sh html|css|png|address [SECONDS]}
 seconds=${2:-300}
 jobs=${JOBS:-$(nproc)}
 cd "$(dirname "$0")"
@@ -17,6 +17,8 @@ case $reader in
   html) longest=2048 sanitizer=none seeds='../pages ../tests/wpt-tree' ;;
   css) longest=1024 sanitizer=none seeds='../pages ../tests/css-parsing' ;;
   png) longest=4096 sanitizer=address seeds='../pages' ;;
+  # Other people's code too. Its seeds are the crash tests.
+  address) longest=512 sanitizer=address seeds= ;;
   *) echo "run.sh: no reader called $reader" >&2; exit 2 ;;
 esac
 

@@ -2,7 +2,7 @@
 name = "own-engine-fuzz"
 version = "0.0.0"
 edition = "2024"
-description = "Fuzzing of the own engine's HTML, CSS and PNG readers"
+description = "Fuzzing of the own engine's HTML, CSS, PNG and web address readers"
 license = "MIT"
 publish = false
 
@@ -16,6 +16,7 @@ cargo-fuzz = true
 [dependencies]
 libfuzzer-sys = "0.4"
 own-engine = { path = ".." }
+web-address = { path = "../../web-address" }
 
 # The pages the targets show, shared with the crash tests
 # (engine/tests/crashes.rs).
@@ -42,6 +43,13 @@ bench = false
 [[bin]]
 name = "png"
 path = "targets/png.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "address"
+path = "targets/address.rs"
 test = false
 doc = false
 bench = false

@@ -1,15 +1,22 @@
-//! One page for each reader that takes a page's bytes: HTML, CSS and PNG. Used
+//! One page for each reader that takes a page's bytes: HTML, CSS and PNG, and
+//! the reader of web addresses. Used
 //! by the crash tests (engine/tests/crashes.rs) and the fuzzing (engine/fuzz/),
 //! so that a file fuzzing found does the same thing as a crash test.
 
 use own_engine::{Fonts, Input, Key, Modifiers, Page, PageFile, Picture, Resources, Viewport};
 use std::sync::OnceLock;
+use web_address::WebAddress;
 
 /// What is done with a file.
 type Show = fn(&[u8]);
 
 /// The folders of crash tests, which are also the names of the fuzz targets.
-pub const READERS: [(&str, Show); 3] = [("html", html), ("css", css), ("png", png)];
+pub const READERS: [(&str, Show); 4] = [
+    ("html", html),
+    ("css", css),
+    ("png", png),
+    ("address", address),
+];
 
 /// Whether the PNG decoder panicked, which is other people's code and does so on
 /// some broken files. The engine catches that and shows a missing picture, so it
@@ -64,6 +71,31 @@ pub fn png(bytes: &[u8]) {
         None,
         Some(("test:/a.png", &with_checksums(bytes))),
     );
+}
+
+/// Reads the first line as an address and the second as one written on the page
+/// there. What is read has to be within the limit and mean the same when it is
+/// read again: another process reads it again and must not find another site.
+/// That leaves out `file:` addresses, which never open and where the library has
+/// known faults (docs/library-records.md).
+pub fn address(bytes: &[u8]) {
+    let text = String::from_utf8_lossy(bytes);
+    let (page, written) = text.split_once('\n').unwrap_or((&text, ""));
+    let Ok(page) = WebAddress::parse(page) else {
+        return;
+    };
+    if page.scheme() == "file" {
+        return;
+    }
+    let read = page.resolve(written).ok();
+    let read = read.filter(|read| read.scheme() != "file");
+    for address in read.into_iter().chain([page]) {
+        assert!(address.as_str().len() <= own_engine::MAX_ADDRESS);
+        let again = WebAddress::parse(address.as_str());
+        assert_eq!(again.as_ref(), Ok(&address));
+        assert_eq!(again.map(|again| again.site()), Ok(address.site()));
+        assert_eq!(address.clone().without_fragment().site(), address.site());
+    }
 }
 
 /// The PNG file with the right checksum for each whole chunk: a length, four

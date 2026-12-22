@@ -12,7 +12,7 @@ WORKFLOWS = REPO / '.github' / 'workflows'
 NIGHTLY = (WORKFLOWS / 'engine-nightly.yml').read_text(encoding='utf-8')
 CI = (WORKFLOWS / 'ci.yml').read_text(encoding='utf-8')
 FUZZ = REPO / 'engine' / 'fuzz'
-READERS = {'html', 'css', 'png'}
+READERS = {'html', 'css', 'png', 'address'}
 
 
 def job(name):

@@ -363,9 +363,10 @@ jobs:
   # succeeds only if the scope check passed and every job it required passed; a
   # documentation-only change reports success with both Windows jobs skipped.
   # The own engine's package (engine/), the page program (page/) and what it
-  # shares with the browser (page-bridge/), on their own: they need no WebKitGTK
-  # or WebView2. The engine's picture tests compare exact pixels, the same on
-  # both systems; on Windows the page program also runs locked down.
+  # shares with the browser (page-bridge/), and the reader of web addresses
+  # (web-address/), on their own: they need no WebKitGTK or WebView2. The engine's
+  # picture tests compare exact pixels, the same on both systems; on Windows the
+  # page program also runs locked down.
   engine-linux:
     name: Engine (Linux)
     needs: scope
@@ -379,9 +380,9 @@ jobs:
       - name: Install Rust tools
         run: rustup toolchain install 1.99.1 --profile minimal --component rustfmt --component clippy
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - run: cargo fmt -p own-engine -p own-engine-layout-tests -p page-bridge -p rust-browser-page -- --check
-      - run: cargo clippy -p own-engine -p own-engine-layout-tests -p page-bridge -p rust-browser-page --locked --all-targets -- -D warnings
-      - run: cargo test -p own-engine -p own-engine-layout-tests -p page-bridge -p rust-browser-page --locked
+      - run: cargo fmt -p own-engine -p own-engine-layout-tests -p page-bridge -p rust-browser-page -p web-address -- --check
+      - run: cargo clippy -p own-engine -p own-engine-layout-tests -p page-bridge -p rust-browser-page -p web-address --locked --all-targets -- -D warnings
+      - run: cargo test -p own-engine -p own-engine-layout-tests -p page-bridge -p rust-browser-page -p web-address --locked
       # The fuzzing package (engine/fuzz/) is a workspace of its own that only the
       # scheduled fuzzing builds. Checked here as an ordinary package with this
       # Rust: from the repository's folder, so rustup takes this Rust and not the
@@ -425,11 +426,11 @@ jobs:
       - name: Install Rust tools
         run: rustup toolchain install 1.99.1 --profile minimal --component rustfmt --component clippy
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - run: cargo fmt -p own-engine -p own-engine-layout-tests -p page-bridge -p rust-browser-page -- --check
-      - run: cargo clippy -p own-engine -p own-engine-layout-tests -p page-bridge -p rust-browser-page --locked --all-targets -- -D warnings
+      - run: cargo fmt -p own-engine -p own-engine-layout-tests -p page-bridge -p rust-browser-page -p web-address -- --check
+      - run: cargo clippy -p own-engine -p own-engine-layout-tests -p page-bridge -p rust-browser-page -p web-address --locked --all-targets -- -D warnings
       # Page processes start under a standard AppContainer here; LPAC is checked
       # on a real machine before each release (owner checklist).
-      - run: cargo test -p own-engine -p own-engine-layout-tests -p page-bridge -p rust-browser-page --locked
+      - run: cargo test -p own-engine -p own-engine-layout-tests -p page-bridge -p rust-browser-page -p web-address --locked
         env:
           PAGE_LOCKDOWN: appcontainer
       # The public picture and crash tests (engine/tests/wpt-layout/README.md), with
