@@ -88,6 +88,15 @@ impl WebAddress {
         self
     }
 
+    /// This address, with the part of a page that `other` means if it means none
+    /// itself: where a page has moved, the same part of it is still meant.
+    pub fn or_fragment_of(mut self, other: &WebAddress) -> Result<WebAddress, Refused> {
+        if self.0.fragment().is_none() {
+            self.0.set_fragment(other.0.fragment());
+        }
+        WebAddress::checked(self.0)
+    }
+
     /// The server's name or number, as the standard writes it. None for an address
     /// that names no server, such as `data:`.
     pub fn host(&self) -> Option<Host<&str>> {
@@ -330,6 +339,27 @@ mod tests {
             read("https://a.example/b?c")
         );
         assert_eq!(file("https://a.example/b"), read("https://a.example/b"));
+    }
+
+    #[test]
+    fn the_part_that_is_meant_is_kept_when_a_page_moves() {
+        let from = read("https://a.example/#%C3%BC-1");
+        for (to, kept) in [
+            ("https://b.example/c", "https://b.example/c#%C3%BC-1"),
+            ("https://b.example/c#d", "https://b.example/c#d"),
+            ("https://b.example/c#", "https://b.example/c#"),
+        ] {
+            assert_eq!(read(to).or_fragment_of(&from), Ok(read(kept)), "{to}");
+        }
+        let none = read("https://a.example/");
+        let to = read("https://b.example/c");
+        assert_eq!(to.clone().or_fragment_of(&none), Ok(to));
+
+        let long = |length: usize| read(&format!("https://b.example/{}", "x".repeat(length - 18)));
+        let part = "#%C3%BC-1".len();
+        assert!(long(MAX_ADDRESS - part).or_fragment_of(&from).is_ok());
+        let refused = long(MAX_ADDRESS - part + 1).or_fragment_of(&from);
+        assert_eq!(refused, Err(Refused::TooLong));
     }
 
     #[test]

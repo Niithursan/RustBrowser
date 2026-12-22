@@ -2,7 +2,8 @@
 //! (fetching/tests/crashes.rs) and fuzzing (engine/fuzz/) share this.
 
 use fetching::made_up_answer;
-use request_rules::{Answer, Failure, Load, PageRequest, Rules};
+use request_rules::{Answer, Failure, Load, Next, PageRequest, Rules};
+use std::time::Duration;
 use web_address::WebAddress;
 
 /// An answer, all contents that arrived, and whether they ended as they should.
@@ -27,9 +28,16 @@ pub fn answer(bytes: &[u8]) {
         assert!(!name.is_empty() && !name.contains(char::is_uppercase));
         assert!(!value.contains(&b'\n') && !value.contains(&0));
     }
-    if page_request().judge(&answer).is_ok() {
-        assert!(![206, 304].contains(&answer.status));
-        assert!(answer.values("content-type").next().is_some());
+    match page_request().judge(&answer) {
+        Ok(Next::Show(_)) => {
+            assert!(![206, 304].contains(&answer.status));
+            assert!(answer.values("content-type").next().is_some());
+        }
+        Ok(Next::Ask { request, wait }) => {
+            assert_eq!(request.address().scheme(), "https");
+            assert!(wait <= Duration::from_secs(10));
+        }
+        Err(_) => {}
     }
 }
 

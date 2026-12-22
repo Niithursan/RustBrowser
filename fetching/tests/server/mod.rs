@@ -18,6 +18,7 @@ use std::io::{self, Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::sync::{Arc, Mutex};
 use std::thread;
+use std::time::Duration;
 
 /// Someone who issues certificates. Nobody trusts them but a test that says so.
 pub struct Issuer(CertifiedIssuer<'static, KeyPair>);
@@ -95,6 +96,7 @@ pub enum Seen {
 }
 
 /// What the server does once it has a request.
+#[derive(Clone)]
 pub enum Reply {
     /// Sends these bytes. If they do not say how long they are, it says that it has
     /// finished; otherwise it waits for the next request.
@@ -103,6 +105,18 @@ pub enum Reply {
     Finish(Vec<u8>),
     /// Sends these bytes, and then the connection breaks.
     BreakOff(Vec<u8>),
+    /// Sends these bytes, and then nothing more, but stays.
+    Stall(Vec<u8>),
+    /// Sends the start, and then the piece again and again with a wait before each, this
+    /// many times or until the visitor leaves.
+    Drip {
+        start: Vec<u8>,
+        piece: Vec<u8>,
+        wait: Duration,
+        times: usize,
+    },
+    /// Sends these at once, but encrypts each on its own, and waits for the next request.
+    Together(Vec<Vec<u8>>),
 }
 
 pub struct Server {
@@ -145,6 +159,20 @@ impl Server {
             }
         });
         Server { address, seen }
+    }
+
+    /// Takes connections and never says anything over them.
+    pub fn mute() -> Server {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let address = listener.local_addr().unwrap();
+        thread::spawn(move || {
+            let connections: Vec<_> = listener.incoming().collect();
+            drop(connections);
+        });
+        Server {
+            address,
+            seen: Arc::default(),
+        }
     }
 
     pub fn seen(&self) -> Vec<Seen> {
@@ -203,6 +231,36 @@ fn serve(
             }
             Reply::BreakOff(bytes) => {
                 stream.write_all(&bytes)?;
+                return stream.flush();
+            }
+            Reply::Stall(bytes) => {
+                stream.write_all(&bytes)?;
+                stream.flush()?;
+                // The visitor says nothing more, so this ends when they leave.
+                stream.read_to_end(&mut Vec::new())?;
+                return Ok(());
+            }
+            Reply::Together(records) => {
+                // Otherwise it takes no more than 64 KiB before they are sent.
+                stream.conn.set_buffer_limit(None);
+                for record in records {
+                    stream.conn.writer().write_all(&record)?;
+                }
+                stream.flush()?;
+            }
+            Reply::Drip {
+                start,
+                piece,
+                wait,
+                times,
+            } => {
+                stream.write_all(&start)?;
+                for _ in 0..times {
+                    thread::sleep(wait);
+                    stream.write_all(&piece)?;
+                    stream.flush()?;
+                }
+                stream.conn.send_close_notify();
                 return stream.flush();
             }
         }

@@ -29,6 +29,7 @@ fn this_computer_is_never_contacted() {
             host: host.to_owned(),
             target: "/".to_owned(),
             headers: Vec::new(),
+            new_connection: false,
         });
         // Judged before a connection is tried, which would be `NoConnection`.
         assert_eq!(answer.err(), Some(Failure::NotPublic), "{host}");

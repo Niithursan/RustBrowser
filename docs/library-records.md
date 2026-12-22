@@ -116,14 +116,17 @@ one before 0.5.2 ([RUSTSEC-2017-0004](https://rustsec.org/advisories/RUSTSEC-201
 in its `unversioned` module and may change in any minor release, so exactly this release
 is asked for. Look again at what is on by default: in this one it would take a proxy from
 the environment and follow ten redirects. It is not strict about the sizes of chunks (it
-takes `+5`), and contents that end in an error may lose what came with it. In an answer of
-HTTP/1.0 it leaves the sizes of chunks in the contents, so we refuse such an answer.
+takes `+5`), and contents that end in an error may lose what came with it: a broken chunk, or
+a TLS record that cannot be decrypted, takes along the good contents that arrived with it. In
+an answer of HTTP/1.0 it leaves the sizes of chunks in the contents, so we refuse such an
+answer.
 
-**Limits we add.** Only the start of an answer has a limit so far: 64 KiB. More than 128
-headers are refused too, which is its own limit; both give `BadAnswer`. A limit on time and
-on contents comes with issue #210.
+**Limits we add.** The start of an answer may have 64 KiB (`LongHeaders`). More than 128
+headers are refused too, which is its own limit (`BadAnswer`). An answer has to start within
+30 seconds (`NoAnswer`) and its contents may not be silent for 30 seconds (`FellSilent`). It
+sets no limit on contents; the rules stop taking them (`request-rules/src/contents.rs`).
 
-**What its limits on time leave out**, for issues #210 and #212:
+**What its limits on time leave out:**
 
 - Our name lookup. `ureq` hands the time that is left to whoever looks names up, and ours
   asks the system, which knows no limit.
@@ -135,8 +138,17 @@ on contents comes with issue #210.
   were taken. As each is a sign of life, a limit on silence does not end this; it takes one
   for the whole start of an answer.
 
-So the thread that fetches can be held up for longer than any limit set in `ureq`, and must
-not be the one that answers whether its process still responds.
+So a thread of its own asks, and `Fetcher::fetch` waits for it no longer than the limit. That
+thread knows when its time is up (`in_time` in `fetching/src/connect.rs`) and then contacts
+and sends nothing more, but a lookup or a certificate check still has to end by itself. Whoever
+calls `fetch` is held up for up to 30 seconds, and so must not be the thread that answers
+whether its process still responds (issue #212).
+
+**Connections it keeps.** Before it uses one again it looks whether the server has closed it.
+Whether more arrived than the answer said it sees only in its own buffer. What waits in TLS or
+below it would be taken for the next answer, so `Encrypted::is_open` in
+`fetching/src/connect.rs` looks there and such a connection is not kept. It closes those unused
+for too long only when the next request comes.
 
 ## `rustls` 0.23.49 with `aws-lc-rs` 1.20.0, for encryption
 

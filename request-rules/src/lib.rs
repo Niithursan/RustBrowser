@@ -8,14 +8,22 @@
 //! process of its own.
 
 mod content_type;
+mod contents;
 mod exchange;
 mod public;
+mod redirect;
+mod retry;
 
+pub use contents::{End, MOST_CONTENTS, PageContents};
 pub use exchange::{Answer, CertificateProblem, Failure, HTTPS_PORT, Request};
 pub use public::is_public;
 
 use std::net::IpAddr;
+use std::time::Duration;
 use web_address::{Host, WebAddress};
+
+/// The most redirects followed for one page.
+pub const MOST_REDIRECTS: u8 = 20;
 
 /// Why the browser does not open an address, or does not pass an answer on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -32,8 +40,10 @@ pub enum Refusal {
     LocalName,
     /// A number outside the public internet.
     NotPublic,
-    /// The page is somewhere else. Following it is not built yet.
-    Moved,
+    /// The page has moved, but not to one address that can be read.
+    NoNewAddress,
+    /// The page has moved more than [`MOST_REDIRECTS`] times in a row.
+    TooManyRedirects,
     /// An answer to a question we did not ask: a part of a page, or that a page has
     /// not changed.
     NotAsked,
@@ -97,8 +107,15 @@ impl Rules {
             headers: headers
                 .map(|(name, value)| (name.to_owned(), value))
                 .collect(),
+            new_connection: false,
         };
-        Ok(PageRequest { address, request })
+        Ok(PageRequest {
+            rules: self.clone(),
+            load,
+            address,
+            request,
+            tried: Tried::default(),
+        })
     }
 }
 
@@ -134,11 +151,37 @@ fn is_local(name: &str) -> bool {
     }
 }
 
-/// A page the browser asked for: what is sent, and what the answer is judged by.
+/// One request for a page: what is sent, and what the answer is judged by. It also
+/// knows what was asked for before it to open the same page.
 #[derive(Clone, Debug)]
 pub struct PageRequest {
+    rules: Rules,
+    load: Load,
     address: WebAddress,
     request: Request,
+    tried: Tried,
+}
+
+/// What was done already to open one page, wherever it has moved since.
+#[derive(Clone, Copy, Debug, Default)]
+struct Tried {
+    redirects: u8,
+    /// A busy server was given the time it asked for.
+    waited: bool,
+    /// A kept connection had ended, and a new one was asked for.
+    reconnected: bool,
+}
+
+/// What the browser does with an answer.
+#[derive(Clone, Debug)]
+pub enum Next {
+    /// Its contents go to a page process.
+    Show(Page),
+    /// It is dropped, and this is asked for in its place, after a wait.
+    Ask {
+        request: PageRequest,
+        wait: Duration,
+    },
 }
 
 /// What a page process is told about a page besides its contents. Decision record
@@ -162,20 +205,60 @@ impl PageRequest {
         &self.request
     }
 
-    /// Whether the contents of this answer may go to a page process. A page that says
-    /// something went wrong, such as 404, is shown like any other.
-    pub fn judge(&self, answer: &Answer) -> Result<Page, Refusal> {
-        if matches!(answer.status, 301 | 302 | 303 | 307 | 308) {
-            return Err(Refusal::Moved);
+    /// What becomes of this answer. A page that says something went wrong, such as
+    /// 404, is shown like any other.
+    pub fn judge(&self, answer: &Answer) -> Result<Next, Refusal> {
+        if let Some(address) = redirect::new_address(&self.address, answer)? {
+            return Ok(Next::Ask {
+                request: self.follow(&address)?,
+                wait: Duration::ZERO,
+            });
+        }
+        if let Some(wait) = retry::short_wait(answer).filter(|_| !self.tried.waited) {
+            let request = PageRequest {
+                tried: Tried {
+                    waited: true,
+                    ..self.tried
+                },
+                ..self.clone()
+            };
+            return Ok(Next::Ask { request, wait });
         }
         if matches!(answer.status, 206 | 304) {
             return Err(Refusal::NotAsked);
         }
         let html = content_type::html(answer.values("content-type")).ok_or(Refusal::NotHtml)?;
-        Ok(Page {
+        Ok(Next::Show(Page {
             address: self.address.clone(),
             charset: html.charset,
             gzip: is_gzip(answer)?,
+        }))
+    }
+
+    /// What is asked for after a request without an answer. Otherwise the failure
+    /// stands, and nothing is asked again unless the person says so.
+    pub fn after(&self, failure: Failure) -> Result<PageRequest, Failure> {
+        if failure != Failure::KeptConnectionEnded || self.tried.reconnected {
+            return Err(failure);
+        }
+        let mut again = self.clone();
+        again.tried.reconnected = true;
+        // Another kept one may have ended in the same way.
+        again.request.new_connection = true;
+        Ok(again)
+    }
+
+    /// The request for the address this page has moved to, judged like any other.
+    fn follow(&self, address: &WebAddress) -> Result<PageRequest, Refusal> {
+        if self.tried.redirects == MOST_REDIRECTS {
+            return Err(Refusal::TooManyRedirects);
+        }
+        Ok(PageRequest {
+            tried: Tried {
+                redirects: self.tried.redirects + 1,
+                ..self.tried
+            },
+            ..self.rules.ask_for_page(address, self.load)?
         })
     }
 }

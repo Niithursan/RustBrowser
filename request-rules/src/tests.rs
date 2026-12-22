@@ -8,6 +8,14 @@ fn ask(address: &str) -> Result<PageRequest, Refusal> {
     Rules::new(VERSION).ask_for_page(&address, Load::Open)
 }
 
+/// What a page process gets of this answer.
+fn shown(request: &PageRequest, answer: &Answer) -> Result<Page, Refusal> {
+    match request.judge(answer)? {
+        Next::Show(page) => Ok(page),
+        Next::Ask { request, .. } => panic!("asks for {:?}", request.address()),
+    }
+}
+
 fn answer(status: u16, headers: &[(&str, &str)]) -> Answer {
     let headers = headers.iter();
     Answer {
@@ -119,10 +127,8 @@ fn a_request_says_only_what_the_spec_lists() {
 #[test]
 fn only_an_html_page_is_passed_on() {
     let page = ask("http://a.example/b?c#d").unwrap();
-    let judged = page.judge(&answer(
-        200,
-        &[("content-type", "text/html; charset=utf-8")],
-    ));
+    let html = [("content-type", "text/html; charset=utf-8")];
+    let judged = shown(&page, &answer(200, &html));
     // Written out in full, as a page process is told nothing else (decision record
     // 0010), such as the status.
     assert_eq!(
@@ -134,7 +140,7 @@ fn only_an_html_page_is_passed_on() {
         })
     );
     // What a server says went wrong is a page too.
-    let missing = page.judge(&answer(404, &[("content-type", "text/html")]));
+    let missing = shown(&page, &answer(404, &[("content-type", "text/html")]));
     assert!(missing.is_ok());
 
     for headers in [
@@ -149,12 +155,8 @@ fn only_an_html_page_is_passed_on() {
         ],
         &[("x-content-type", "text/html")],
     ] {
-        let judged = page.judge(&answer(200, headers));
+        let judged = shown(&page, &answer(200, headers));
         assert_eq!(judged, Err(Refusal::NotHtml), "{headers:?}");
-    }
-    for status in [301, 302, 303, 307, 308] {
-        let moved = answer(status, &[("content-type", "text/html"), ("location", "/x")]);
-        assert_eq!(page.judge(&moved), Err(Refusal::Moved));
     }
     // We ask for no part of a page, and never whether it has changed.
     for status in [206, 304] {
@@ -162,7 +164,7 @@ fn only_an_html_page_is_passed_on() {
             ("content-type", "text/html"),
             ("content-range", "bytes 0-2/900"),
         ];
-        let judged = page.judge(&answer(status, &headers));
+        let judged = shown(&page, &answer(status, &headers));
         assert_eq!(judged, Err(Refusal::NotAsked), "{status}");
     }
 }
@@ -172,7 +174,7 @@ fn only_gzip_may_pack_a_page() {
     let page = ask("https://a.example/").unwrap();
     let gzip = |headers: &[(&str, &str)]| {
         let headers = [&[("content-type", "text/html")], headers].concat();
-        page.judge(&answer(200, &headers)).map(|page| page.gzip)
+        shown(&page, &answer(200, &headers)).map(|page| page.gzip)
     };
     assert_eq!(gzip(&[]), Ok(false));
     assert_eq!(gzip(&[("content-encoding", "identity")]), Ok(false));
@@ -198,4 +200,87 @@ fn only_gzip_may_pack_a_page() {
     ] {
         assert_eq!(gzip(headers), Err(Refusal::Packing), "{headers:?}");
     }
+}
+
+#[test]
+fn where_a_page_has_moved_to() {
+    let page = ask("https://a.example/b/c?d#e").unwrap();
+    let html = ("content-type", "text/html");
+    let next = |status, headers: &[(&str, &str)]| match page.judge(&answer(status, headers))? {
+        Next::Show(_) => Ok(None),
+        Next::Ask { request, wait } => {
+            assert_eq!(wait, Duration::ZERO);
+            Ok(Some(request.address().as_str().to_owned()))
+        }
+    };
+    for status in [301, 302, 303, 307, 308] {
+        // It need not be a page that says so.
+        let moved = next(status, &[("location", "../x")]);
+        assert_eq!(moved, Ok(Some("https://a.example/x#e".to_owned())));
+        // Without a new address it is a page like any other.
+        for nowhere in [&[html][..], &[html, ("location", " ")]] {
+            assert_eq!(next(status, nowhere), Ok(None));
+        }
+    }
+    // Neither of these sends anyone elsewhere.
+    for status in [200, 201, 300, 404] {
+        assert_eq!(next(status, &[html, ("location", "/x")]), Ok(None));
+    }
+    for (location, address) in [
+        ("//b.example", "https://b.example/#e"),
+        ("http://b.example:80/x#y", "https://b.example/x#y"),
+        ("?z", "https://a.example/b/c?z#e"),
+        ("  /x  ", "https://a.example/x#e"),
+        ("/ü", "https://a.example/%C3%BC#e"),
+        (
+            "https://bücher.example/",
+            "https://xn--bcher-kva.example/#e",
+        ),
+    ] {
+        let moved = next(302, &[("location", location)]);
+        assert_eq!(moved, Ok(Some(address.to_owned())), "{location}");
+    }
+    let twice = |a, b| next(302, &[("location", a), ("location", b)]);
+    assert!(twice("/x", "/x").is_ok());
+    assert_eq!(twice("/x", "/y"), Err(Refusal::NoNewAddress));
+
+    // Not text in any encoding we know of.
+    let odd = Answer {
+        status: 302,
+        headers: vec![("location".to_owned(), b"/\xfc".to_vec())],
+    };
+    let Ok(Next::Ask { request, .. }) = page.judge(&odd) else {
+        panic!("not followed")
+    };
+    assert_eq!(request.request().target, "/%FC");
+}
+
+#[test]
+fn only_a_kept_connection_that_ended_is_replaced_and_only_once() {
+    let page = ask("https://a.example/b").unwrap();
+    for failure in [
+        Failure::NameNotFound,
+        Failure::NotPublic,
+        Failure::NoConnection,
+        Failure::NoAnswer,
+        Failure::Certificate(CertificateProblem::Expired),
+        Failure::BadAnswer,
+        Failure::BrokeOff,
+    ] {
+        assert_eq!(page.after(failure).err(), Some(failure));
+    }
+    let ended = Failure::KeptConnectionEnded;
+    let again = page.after(ended).unwrap();
+    let expected = Request {
+        new_connection: true,
+        ..page.request().clone()
+    };
+    assert_eq!(again.request(), &expected);
+    assert_eq!(again.after(ended).err(), Some(ended));
+    // Nor once the page has moved.
+    let moved = again.judge(&answer(302, &[("location", "/c")]));
+    let Ok(Next::Ask { request, .. }) = moved else {
+        panic!("not followed")
+    };
+    assert_eq!(request.after(ended).err(), Some(ended));
 }
