@@ -4,17 +4,22 @@
 
 mod server;
 
-use fetching::{Fetcher, Patience, TestServer};
+use fetching::{Cancel, Contents, Fetcher, Patience, TestServer};
+use own_engine::{Fonts, Page, PageFile, Resources};
 use request_rules::{
-    Answer, CertificateProblem, End, Failure, Load, MOST_CONTENTS, Next, Page, PageContents,
-    Refusal, Request, Rules,
+    Answer, CertificateProblem, Connections, End, Failure, FileId, FileKind, Load, Loader, Part,
+    Reason, Refusal, Request, RequestId, Rules, Step, Text,
 };
+use rustls::SupportedProtocolVersion;
 use rustls::version::{TLS12, TLS13};
 use server::{Dates, Issuer, Reply, Seen, Server};
+use std::collections::{BTreeMap, HashMap};
 use std::net::{IpAddr, SocketAddr, TcpListener};
+use std::path::Path;
 use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, mpsc};
+use std::sync::{Arc, Condvar, Mutex, mpsc};
+use std::thread;
 use std::time::{Duration, Instant};
 use web_address::WebAddress;
 
@@ -25,23 +30,60 @@ const SERVER_V6: &str = "2606:2800:21f:cb07:6820:80da:af6b:8b2c";
 const SILENT: &str = "93.184.215.15";
 const NAME: &str = "page.example";
 
-/// An internet with one server.
+type LookUp = Arc<dyn Fn(usize) -> Vec<&'static str> + Send + Sync>;
+
+/// An internet with one server, and one tab that visits it.
 struct Internet {
     server: Server,
-    fetcher: Fetcher,
+    issuer: Vec<u8>,
+    /// The addresses of every name, at each lookup.
+    addresses: LookUp,
+    patience: Patience,
+    tab: Mutex<Tab>,
     /// The names looked up.
     looked_up: Arc<Mutex<Vec<String>>>,
     /// The addresses contacted, or tried.
     contacted: Arc<Mutex<Vec<SocketAddr>>>,
-    /// How long to wait before each request but the first.
+    /// How long to wait before each request that is a repetition.
     waits: Mutex<Vec<Duration>>,
 }
 
-/// Why a page did not come.
+/// A tab as the browser has it: the rules, and what fetches for them.
+struct Tab {
+    loader: Loader,
+    fetcher: Option<(Connections, Arc<Fetcher>)>,
+}
+
+impl Tab {
+    fn new() -> Tab {
+        Tab {
+            loader: Loader::new(Rules::new("0.24.0")),
+            fetcher: None,
+        }
+    }
+}
+
+/// What a page process gets of a page.
 #[derive(Debug, PartialEq, Eq)]
-enum No {
-    Refused(Refusal),
-    Failed(Failure),
+struct Loaded {
+    page: Text,
+    contents: Vec<u8>,
+    end: End,
+    /// In the order they were wanted.
+    files: Vec<Result<File, Reason>>,
+}
+
+/// What a page process gets of a style sheet or a picture.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct File {
+    text: Option<Text>,
+    contents: Vec<u8>,
+}
+
+/// What the process that fetches says about a request.
+enum Said {
+    Answered(Result<Answer, Failure>),
+    Arrived(Result<Option<Vec<u8>>, Failure>),
 }
 
 impl Internet {
@@ -51,32 +93,14 @@ impl Internet {
         issuer: &Issuer,
         addresses: impl Fn(usize) -> Vec<&'static str> + Send + Sync + 'static,
     ) -> Internet {
-        let looked_up = Arc::new(Mutex::new(Vec::new()));
-        let contacted = Arc::new(Mutex::new(Vec::new()));
-        let (lookups, contacts, here) = (looked_up.clone(), contacted.clone(), server.address);
-        let fetcher = Fetcher::for_test_server(TestServer {
-            look_up: Box::new(move |name| {
-                let mut lookups = lookups.lock().unwrap();
-                lookups.push(name.to_owned());
-                let addresses = addresses(lookups.len());
-                addresses
-                    .iter()
-                    .map(|address| address.parse().unwrap())
-                    .collect()
-            }),
-            connect_to: Box::new(move |address| {
-                contacts.lock().unwrap().push(address);
-                let is_server = [SERVER, SERVER_V6].contains(&&*address.ip().to_string());
-                // Whatever is not judged first would reach the server too.
-                (is_server || !request_rules::is_public(address.ip())).then_some(here)
-            }),
-            issuer: issuer.certificate(),
-        });
         Internet {
             server,
-            fetcher: fetcher.unwrap(),
-            looked_up,
-            contacted,
+            issuer: issuer.certificate(),
+            addresses: Arc::new(addresses),
+            patience: Patience::default(),
+            tab: Mutex::new(Tab::new()),
+            looked_up: Arc::default(),
+            contacted: Arc::default(),
             waits: Mutex::default(),
         }
     }
@@ -93,61 +117,195 @@ impl Internet {
         Internet::new(server, &issuer, |_| addresses.to_vec())
     }
 
+    /// One whose server is every one of these.
+    fn of(names: &[&str], reply: impl Fn(&str) -> Reply + Send + Sync + 'static) -> Internet {
+        let issuer = Issuer::new();
+        let certificate = issuer.issue_for(names, Dates::Now);
+        let server = Server::start(certificate, &[&TLS13, &TLS12], reply);
+        Internet::new(server, &issuer, |_| vec![SERVER])
+    }
+
+    fn fetcher(&self) -> Fetcher {
+        let (lookups, contacts) = (self.looked_up.clone(), self.contacted.clone());
+        let (addresses, here) = (self.addresses.clone(), self.server.address);
+        let mut fetcher = Fetcher::for_test_server(TestServer {
+            look_up: Box::new(move |name| {
+                let lookup = {
+                    let mut lookups = lookups.lock().unwrap();
+                    lookups.push(name.to_owned());
+                    lookups.len()
+                };
+                let addresses = addresses(lookup);
+                addresses
+                    .iter()
+                    .map(|address| address.parse().unwrap())
+                    .collect()
+            }),
+            connect_to: Box::new(move |address| {
+                contacts.lock().unwrap().push(address);
+                let is_server = [SERVER, SERVER_V6].contains(&&*address.ip().to_string());
+                // Whatever is not judged first would reach the server too.
+                (is_server || !request_rules::is_public(address.ip())).then_some(here)
+            }),
+            issuer: self.issuer.clone(),
+        })
+        .unwrap();
+        fetcher.be_patient(self.patience);
+        fetcher
+    }
+
+    /// Goes on in another tab.
+    fn new_tab(&self) {
+        *self.tab.lock().unwrap() = Tab::new();
+    }
+
     /// Opens a page of which everything arrives.
-    fn open(&self, address: &str, load: Load) -> Result<(Page, Vec<u8>), No> {
+    fn open(&self, address: &str, load: Load) -> Result<(Text, Vec<u8>), Reason> {
         let (page, contents, end) = self.load(address, load)?;
         assert_eq!(end, End::Whole);
         Ok((page, contents))
     }
 
-    /// Opens a page as the browser would, and waits for what a page process gets.
-    fn load(&self, address: &str, load: Load) -> Result<(Page, Vec<u8>, End), No> {
-        let address = WebAddress::parse(address).unwrap();
-        let mut request = Rules::new("0.24.0")
-            .ask_for_page(&address, load)
-            .map_err(No::Refused)?;
-        let (page, mut arriving) = loop {
-            let (answer, contents) = match self.fetcher.fetch(request.request()) {
-                Ok(fetched) => fetched,
-                Err(failure) => {
-                    request = request.after(failure).map_err(No::Failed)?;
-                    continue;
-                }
-            };
-            match request.judge(&answer).map_err(No::Refused)? {
-                Next::Show(page) => break (page, contents),
-                Next::Ask {
-                    request: next,
-                    wait,
-                } => {
-                    // The browser would wait this long; here only that it says so counts.
-                    self.waits.lock().unwrap().push(wait);
-                    request = next;
-                }
-            }
-        };
-        let (mut contents, mut all) = (PageContents::default(), Vec::new());
-        let end = loop {
-            let (piece, end) = contents
-                .pass_on(arriving.next_piece())
-                .map_err(No::Failed)?;
-            assert!(piece.len() <= 64 * 1024 && (end.is_some() || !piece.is_empty()));
-            all.extend(piece);
-            if let Some(end) = end {
-                break end;
-            }
-        };
-        Ok((page, all, end))
+    /// Opens a page without any files.
+    fn load(&self, address: &str, load: Load) -> Result<(Text, Vec<u8>, End), Reason> {
+        let loaded = self.load_with(address, load, &[])?;
+        Ok((loaded.page, loaded.contents, loaded.end))
     }
 
-    /// Asks for a page without asking the rules.
+    /// Opens a page that wants these files, whose addresses may be relative.
+    fn files(&self, wanted: &[(&str, FileKind)]) -> Vec<Result<File, Reason>> {
+        let loaded = self.load_with("https://page.example/", Load::Open, wanted);
+        loaded.unwrap().files
+    }
+
+    /// Opens a page as the browser would, and waits for what a page process gets.
+    fn load_with(
+        &self,
+        address: &str,
+        load: Load,
+        wanted: &[(&str, FileKind)],
+    ) -> Result<Loaded, Reason> {
+        self.load_unless(address, load, wanted, || None)
+    }
+
+    /// The same, but goes to another page without files as soon as `leaves` names one,
+    /// which is asked after each step of the first.
+    fn load_unless(
+        &self,
+        address: &str,
+        load: Load,
+        mut wanted: &[(&str, FileKind)],
+        leaves: impl Fn() -> Option<&'static str>,
+    ) -> Result<Loaded, Reason> {
+        let mut tab = self.tab.lock().unwrap();
+        let mut left = false;
+        tab.loader.open(&WebAddress::parse(address).unwrap(), load);
+        let mut loaded = Err(Reason::Failed(Failure::Ended));
+        let (mut files, mut arriving) = (BTreeMap::new(), BTreeMap::new());
+        let (say, hear) = mpsc::channel();
+        let mut under_way: HashMap<RequestId, Cancel> = HashMap::new();
+        loop {
+            while let Some(step) = tab.loader.next_step() {
+                match step {
+                    Step::Ask {
+                        id,
+                        connections,
+                        request,
+                        wait,
+                    } => {
+                        // The browser would wait this long; here only that it says so
+                        // counts.
+                        if !wait.is_zero() {
+                            self.waits.lock().unwrap().push(wait);
+                        }
+                        let cancel = Cancel::default();
+                        under_way.insert(id, cancel.clone());
+                        let fetcher = self.fetcher_for(&mut tab, connections);
+                        let say = say.clone();
+                        thread::spawn(move || {
+                            fetch(&fetcher, &request, &cancel, |said| {
+                                // Nobody listens once the page is loaded.
+                                let _ = say.send((id, said));
+                            });
+                        });
+                    }
+                    Step::End(id) => {
+                        under_way.remove(&id).unwrap().cancel();
+                    }
+                    Step::Page(page) => {
+                        for (address, kind) in wanted {
+                            let address = page.address.resolve(address).unwrap();
+                            tab.loader.want(&address, *kind).unwrap();
+                        }
+                        loaded = Ok(Loaded {
+                            page,
+                            contents: Vec::new(),
+                            end: End::TooLong,
+                            files: Vec::new(),
+                        });
+                    }
+                    Step::PageContents(piece) => {
+                        assert!(piece.len() <= 64 * 1024 && !piece.is_empty());
+                        loaded.as_mut().unwrap().contents.extend(piece);
+                    }
+                    Step::PageEnd(end) => loaded.as_mut().unwrap().end = end,
+                    Step::NoPage(reason) => loaded = Err(reason),
+                    Step::File(id, part) => take(&mut arriving, &mut files, id, part),
+                }
+            }
+            if under_way.is_empty() {
+                break;
+            }
+            if let Some(address) = leaves().filter(|_| !left) {
+                left = true;
+                wanted = &[];
+                (files, arriving) = Default::default();
+                let address = WebAddress::parse(address).unwrap();
+                tab.loader.open(&address, load);
+                continue;
+            }
+            let Ok((id, said)) = hear.recv_timeout(Duration::from_millis(20)) else {
+                continue;
+            };
+            match said {
+                Said::Answered(answer) => {
+                    if answer.is_err() {
+                        under_way.remove(&id);
+                    }
+                    let answer = answer.as_ref().map_err(|failure| *failure);
+                    tab.loader.answered(id, answer).unwrap();
+                }
+                Said::Arrived(piece) => {
+                    if !matches!(piece, Ok(Some(_))) {
+                        under_way.remove(&id);
+                    }
+                    let piece = piece.as_ref().map(|piece| piece.as_deref());
+                    let piece = piece.map_err(|failure| *failure);
+                    tab.loader.arrived(id, piece).unwrap();
+                }
+            }
+        }
+        let mut loaded = loaded?;
+        assert!(arriving.is_empty() && files.len() == wanted.len());
+        loaded.files = files.into_values().collect();
+        Ok(loaded)
+    }
+
+    /// What fetches over these connections. Those before are never needed again.
+    fn fetcher_for(&self, tab: &mut Tab, connections: Connections) -> Arc<Fetcher> {
+        match &tab.fetcher {
+            Some((same, fetcher)) if *same == connections => fetcher.clone(),
+            _ => {
+                let fetcher = Arc::new(self.fetcher());
+                tab.fetcher = Some((connections, fetcher.clone()));
+                fetcher
+            }
+        }
+    }
+
+    /// Asks for a page without asking the rules, from a tab of its own.
     fn fetch(&self, host: &str) -> Result<Answer, Failure> {
-        let answer = self.fetcher.fetch(&Request {
-            host: host.to_owned(),
-            target: "/".to_owned(),
-            headers: vec![("Host".to_owned(), host.to_owned())],
-            new_connection: false,
-        });
+        let answer = self.fetcher().fetch(&request(host), &Cancel::default());
         answer.map(|(answer, _)| answer)
     }
 
@@ -161,6 +319,75 @@ impl Internet {
             .iter()
             .map(|address| address.to_string())
             .collect()
+    }
+}
+
+/// Does what the process that fetches will do for one request.
+fn fetch(fetcher: &Fetcher, request: &Request, cancel: &Cancel, say: impl Fn(Said)) {
+    let mut contents = match fetcher.fetch(request, cancel) {
+        Ok((answer, contents)) => {
+            say(Said::Answered(Ok(answer)));
+            contents
+        }
+        Err(failure) => return say(Said::Answered(Err(failure))),
+    };
+    loop {
+        let piece = contents.next_piece().map(|piece| piece.map(<[u8]>::to_vec));
+        let more = matches!(piece, Ok(Some(_)));
+        say(Said::Arrived(piece));
+        if !more {
+            return;
+        }
+    }
+}
+
+/// Reads all there is.
+fn whole(mut contents: Contents) -> Vec<u8> {
+    let mut all = Vec::new();
+    while let Some(piece) = contents.next_piece().unwrap() {
+        all.extend(piece);
+    }
+    all
+}
+
+/// Keeps what a page process gets of a file until it ends.
+fn take(
+    arriving: &mut BTreeMap<FileId, File>,
+    files: &mut BTreeMap<FileId, Result<File, Reason>>,
+    id: FileId,
+    part: Part,
+) {
+    match part {
+        Part::StyleSheet(text) => {
+            let file = File {
+                text: Some(text),
+                contents: Vec::new(),
+            };
+            assert_eq!(arriving.insert(id, file), None);
+        }
+        Part::Contents(piece) => {
+            assert!(!piece.is_empty());
+            arriving.entry(id).or_default().contents.extend(piece);
+        }
+        Part::Whole => {
+            let file = arriving.remove(&id).unwrap();
+            assert_eq!(files.insert(id, Ok(file)), None);
+        }
+        Part::Missing(reason) => {
+            // Whatever came of it is of no use.
+            arriving.remove(&id);
+            assert_eq!(files.insert(id, Err(reason)), None);
+        }
+    }
+}
+
+/// One that says nothing but what it has to.
+fn request(host: &str) -> Request {
+    Request {
+        host: host.to_owned(),
+        target: "/".to_owned(),
+        headers: vec![("Host".to_owned(), host.to_owned())],
+        new_connection: false,
     }
 }
 
@@ -191,7 +418,7 @@ fn parts(request: &str) -> (&str, Vec<&str>) {
 #[test]
 fn a_page_arrives_and_its_request_says_only_what_the_spec_lists() {
     let internet = Internet::answering(&[SERVER], |_| page("<p>Grüße"));
-    let expected = Page {
+    let expected = Text {
         address: WebAddress::parse("https://page.example/a?b=c#d").unwrap(),
         charset: Some("utf-8".to_owned()),
         gzip: false,
@@ -304,7 +531,7 @@ fn a_part_of_a_page_is_not_a_page() {
         );
         let internet = Internet::answering(&[SERVER], move |_| Reply::Send(sent.clone().into()));
         let opened = internet.open("https://page.example/", Load::Open);
-        assert_eq!(opened, Err(No::Refused(Refusal::NotAsked)), "{status}");
+        assert_eq!(opened, Err(Reason::Refused(Refusal::NotAsked)), "{status}");
     }
 }
 
@@ -353,7 +580,7 @@ fn a_request_the_rules_could_not_have_written_is_not_sent() {
         });
     }
     for request in bad {
-        let failure = internet.fetcher.fetch(&request).err();
+        let failure = internet.fetcher().fetch(&request, &Cancel::default()).err();
         assert_eq!(failure, Some(Failure::Request), "{request:?}");
     }
     assert_eq!(internet.server.seen(), []);
@@ -376,7 +603,7 @@ fn what_the_rules_refuse_is_neither_looked_up_nor_contacted() {
         ("ftp://page.example/", Refusal::Scheme),
     ] {
         let opened = internet.open(address, Load::Open);
-        assert_eq!(opened, Err(No::Refused(refusal)), "{address}");
+        assert_eq!(opened, Err(Reason::Refused(refusal)), "{address}");
     }
     assert_eq!(internet.looked_up(), [""; 0]);
     assert_eq!(internet.contacted(), [""; 0]);
@@ -413,7 +640,7 @@ fn a_name_that_leads_outside_the_public_internet_is_not_contacted() {
         let server = Server::start(issuer.issue(NAME, Dates::Now), &[&TLS13], |_| page(""));
         let internet = Internet::new(server, &issuer, move |_| vec![address, address]);
         let opened = internet.open("https://page.example/", Load::Open);
-        assert_eq!(opened, Err(No::Failed(Failure::NotPublic)), "{address}");
+        assert_eq!(opened, Err(Reason::Failed(Failure::NotPublic)), "{address}");
         assert_eq!(internet.looked_up(), [NAME]);
         // As a number, and without the rules, which refuse these themselves.
         let number: IpAddr = address.parse().unwrap();
@@ -459,7 +686,7 @@ fn the_address_judged_is_the_one_contacted() {
     assert_eq!(internet.contacted(), ["93.184.215.14:443"]);
     // The next request looks it up and judges it again.
     let again = internet.open("https://page.example/", Load::Open);
-    assert_eq!(again, Err(No::Failed(Failure::NotPublic)));
+    assert_eq!(again, Err(Reason::Failed(Failure::NotPublic)));
     assert_eq!(internet.contacted().len(), 1);
 }
 
@@ -467,10 +694,10 @@ fn the_address_judged_is_the_one_contacted() {
 fn a_server_that_is_not_there() {
     let internet = Internet::answering(&[SILENT], |_| page(""));
     let opened = internet.open("https://page.example/", Load::Open);
-    assert_eq!(opened, Err(No::Failed(Failure::NoConnection)));
+    assert_eq!(opened, Err(Reason::Failed(Failure::NoConnection)));
     let nameless = Internet::answering(&[], |_| page(""));
     let opened = nameless.open("https://page.example/", Load::Open);
-    assert_eq!(opened, Err(No::Failed(Failure::NameNotFound)));
+    assert_eq!(opened, Err(Reason::Failed(Failure::NameNotFound)));
 }
 
 #[test]
@@ -495,7 +722,7 @@ fn only_html_is_accepted_as_a_page() {
     ] {
         let internet = Internet::answering(&[SERVER], move |_| answer(headers, b"<p>x"));
         let opened = internet.open("https://page.example/", Load::Open);
-        assert_eq!(opened, Err(No::Refused(refusal)), "{headers:?}");
+        assert_eq!(opened, Err(Reason::Refused(refusal)), "{headers:?}");
     }
 }
 
@@ -537,7 +764,7 @@ fn twenty_redirects_are_followed_and_the_next_is_refused() {
     assert_eq!(internet.looked_up().len(), 21);
 
     let opened = internet.open("https://page.example/21", Load::Open);
-    assert_eq!(opened, Err(No::Refused(Refusal::TooManyRedirects)));
+    assert_eq!(opened, Err(Reason::Refused(Refusal::TooManyRedirects)));
     // The page itself was one more redirect away, and was not asked for.
     let requests = internet.server.requests();
     assert_eq!(requests.len(), 42);
@@ -584,7 +811,7 @@ fn a_redirect_is_judged_like_any_other_address() {
         let reply = location.to_owned();
         let internet = Internet::answering(&[SERVER], move |_| moved(302, &reply));
         let opened = internet.open(start, Load::Open);
-        assert_eq!(opened, Err(No::Refused(refusal)), "{location:.40}");
+        assert_eq!(opened, Err(Reason::Refused(refusal)), "{location:.40}");
         assert_eq!(internet.looked_up(), [NAME], "{location:.40}");
         assert_eq!(internet.server.requests().len(), 1, "{location:.40}");
     }
@@ -613,7 +840,7 @@ fn a_redirect_to_a_name_that_is_not_public_is_not_followed() {
         vec![if lookup == 1 { SERVER } else { "192.168.1.1" }]
     });
     let opened = internet.open("https://page.example/", Load::Open);
-    assert_eq!(opened, Err(No::Failed(Failure::NotPublic)));
+    assert_eq!(opened, Err(Reason::Failed(Failure::NotPublic)));
     assert_eq!(internet.contacted(), ["93.184.215.14:443"]);
 }
 
@@ -652,10 +879,12 @@ fn a_busy_server_that_names_a_short_wait_is_asked_once_more() {
             // What it says without a wait is a page like any other.
             let expected: &[u8] = if waits.is_some() { b"here" } else { b"busy" };
             assert_eq!(contents, expected, "{status} {wait:?}");
+            // Judged again too.
+            let asked = 1 + usize::from(waits.is_some());
+            assert_eq!(internet.looked_up().len(), asked);
+            let waits = waits.filter(|&seconds| seconds > 0);
             let waits: Vec<_> = waits.into_iter().map(Duration::from_secs).collect();
             assert_eq!(*internet.waits.lock().unwrap(), waits, "{status} {wait:?}");
-            // Judged again too.
-            assert_eq!(internet.looked_up().len(), waits.len() + 1);
         }
     }
 }
@@ -766,7 +995,7 @@ fn an_answer_of_which_no_contents_arrive_is_a_failure() {
         let internet =
             Internet::answering(&[SERVER], move |_| Reply::BreakOff(sent.clone().into()));
         let opened = internet.load("https://page.example/", Load::Open);
-        assert_eq!(opened, Err(No::Failed(failure)), "{start:?}");
+        assert_eq!(opened, Err(Reason::Failed(failure)), "{start:?}");
     }
 }
 
@@ -774,7 +1003,6 @@ fn an_answer_of_which_no_contents_arrive_is_a_failure() {
 fn of_a_page_over_16_mib_only_the_beginning_is_handed_on() {
     // The spec's number.
     let most = 16 * 1024 * 1024;
-    assert_eq!(MOST_CONTENTS, most);
     // How the server says how long it is makes no difference.
     let counted = |contents: &[u8]| answer("Content-Type: text/html\r\n", contents);
     let in_chunks = |contents: &[u8]| {
@@ -813,8 +1041,8 @@ fn an_answer_with_headers_over_64_kib_is_refused() {
     for (length, expected) in [
         (most - 1, Ok(b"x".to_vec())),
         (most, Ok(b"x".to_vec())),
-        (most + 1, Err(No::Failed(Failure::LongHeaders))),
-        (3 * most, Err(No::Failed(Failure::LongHeaders))),
+        (most + 1, Err(Reason::Failed(Failure::LongHeaders))),
+        (3 * most, Err(Reason::Failed(Failure::LongHeaders))),
     ] {
         let sent = format!("{}x", head(length));
         let internet = Internet::answering(&[SERVER], move |_| Reply::Send(sent.clone().into()));
@@ -827,7 +1055,7 @@ fn an_answer_with_headers_over_64_kib_is_refused() {
         let headers = format!("Content-Type: text/html\r\n{}", many(number));
         let internet = Internet::answering(&[SERVER], move |_| answer(&headers, b"x"));
         let opened = internet.open("https://page.example/", Load::Open);
-        let refused = opened == Err(No::Failed(Failure::BadAnswer));
+        let refused = opened == Err(Reason::Failed(Failure::BadAnswer));
         assert_eq!((opened.is_ok(), refused), (fits, !fits), "{number}");
     }
 }
@@ -845,7 +1073,11 @@ fn chunks_in_an_answer_of_http_1_0() {
         );
         let internet = Internet::answering(&[SERVER], move |_| Reply::Finish(sent.clone().into()));
         let opened = internet.open("https://page.example/", Load::Open);
-        assert_eq!(opened, Err(No::Failed(Failure::BadAnswer)), "{headers:?}");
+        assert_eq!(
+            opened,
+            Err(Reason::Failed(Failure::BadAnswer)),
+            "{headers:?}"
+        );
     }
 }
 
@@ -871,7 +1103,7 @@ fn a_server_is_only_believed_with_a_good_certificate() {
     let stranger = Issuer::named("Another issuer");
     // Has the name of the one who is trusted, but not the key.
     let impostor = Issuer::new();
-    let bad = |problem| Err(No::Failed(Failure::Certificate(problem)));
+    let bad = |problem| Err(Reason::Failed(Failure::Certificate(problem)));
     let numbered = "https://93.184.215.14/";
     let open = |what: &str, address: &str, certificate| {
         let server = Server::start(certificate, &[&TLS13, &TLS12], |_| page(""));
@@ -956,17 +1188,35 @@ fn both_versions_of_tls_work() {
     }
 }
 
-/// How many connections were made, and how many requests came over them. TLS never
-/// remembers an earlier one.
+/// How often the server saw something like this.
+fn count(internet: &Internet, what: fn(&Seen) -> bool) -> usize {
+    internet
+        .server
+        .seen()
+        .iter()
+        .filter(|seen| what(seen))
+        .count()
+}
+
+/// How many connections were made, and how many requests came over them.
 fn connections_and_requests(internet: &Internet) -> (usize, usize) {
-    let seen = internet.server.seen();
-    let count = |what: fn(&Seen) -> bool| seen.iter().filter(|seen| what(seen)).count();
-    assert_eq!(count(|seen| *seen == Seen::Encrypted(true)), 0);
     (
-        count(|seen| *seen == Seen::Connection),
-        count(|seen| matches!(seen, Seen::Request(_))),
+        count(internet, |seen| *seen == Seen::Connection),
+        count(internet, |seen| matches!(seen, Seen::Request(_))),
     )
 }
+
+/// Waits until this many connections have ended.
+fn wait_for_ends(internet: &Internet, ends: usize) {
+    let start = Instant::now();
+    while count(internet, |seen| *seen == Seen::Over) < ends {
+        assert!(start.elapsed() < LONG, "{:?}", internet.server.seen());
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// Longer than anything here takes on a busy machine.
+const LONG: Duration = Duration::from_secs(30);
 
 #[test]
 fn a_connection_is_kept_for_the_next_request_to_the_same_server() {
@@ -1001,8 +1251,9 @@ fn a_connection_that_was_not_read_to_its_end_is_not_kept() {
 
     // Contents that nobody wanted.
     let internet = Internet::answering(&[SERVER], |_| page("x"));
+    let fetcher = internet.fetcher();
     for _ in 0..2 {
-        internet.fetch(NAME).unwrap();
+        fetcher.fetch(&request(NAME), &Cancel::default()).unwrap();
     }
     assert_eq!(connections_and_requests(&internet), (2, 2));
 }
@@ -1010,7 +1261,7 @@ fn a_connection_that_was_not_read_to_its_end_is_not_kept() {
 /// Otherwise what followed would be taken for the answer to the next request.
 #[test]
 fn an_answer_nobody_asked_for_is_never_taken_for_one() {
-    let whole = |contents: &[u8]| {
+    let sent_whole = |contents: &[u8]| {
         let head = "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n";
         let head = format!("{head}Content-Length: {}\r\n\r\n", contents.len());
         [head.as_bytes(), contents].concat()
@@ -1022,7 +1273,7 @@ fn an_answer_nobody_asked_for_is_never_taken_for_one() {
         .flat_map(|length| lengths.map(|more| (length, more)))
     {
         let first = vec![b'1'; length];
-        let sent = [whole(&first), whole(&vec![b'2'; more])];
+        let sent = [sent_whole(&first), sent_whole(&vec![b'2'; more])];
         let internet = Internet::answering(&[SERVER], move |request| {
             if request.starts_with("GET /1 ") {
                 Reply::Together(sent.to_vec())
@@ -1038,6 +1289,31 @@ fn an_answer_nobody_asked_for_is_never_taken_for_one() {
 }
 
 #[test]
+fn an_answer_that_comes_after_the_last_one_is_never_taken_for_the_next() {
+    let internet = Internet::answering(&[SERVER], |request| {
+        let answer = |contents: &str| {
+            let head = "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 3\r\n\r\n";
+            [head, contents].concat().into_bytes()
+        };
+        match target(request) {
+            // The second once the connection is kept already.
+            "/1" => Reply::Drip {
+                start: answer("one"),
+                piece: answer("two"),
+                wait: SHORT / 2,
+                times: 1,
+            },
+            _ => page("new"),
+        }
+    });
+    let open = |address| internet.open(address, Load::Open).unwrap().1;
+    assert_eq!(open("https://page.example/1"), b"one");
+    thread::sleep(2 * SHORT);
+    assert_eq!(open("https://page.example/2"), b"new");
+    assert_eq!(connections_and_requests(&internet), (2, 2));
+}
+
+#[test]
 fn a_connection_that_ended_is_not_replaced_with_another_kept_one() {
     // Answers all but the third request, which finds its connection ended.
     let asked = AtomicUsize::new(0);
@@ -1048,20 +1324,21 @@ fn a_connection_that_ended_is_not_replaced_with_another_kept_one() {
             page("x")
         }
     });
-    let address = WebAddress::parse("https://page.example/").unwrap();
-    let request = Rules::new("0.24.0").ask_for_page(&address, Load::Open);
-    let request = request.unwrap();
+    let fetcher = internet.fetcher();
+    let ask = |request: &Request| fetcher.fetch(request, &Cancel::default());
     // Both at once, so that there are two connections to keep.
-    let both = [(); 2].map(|()| internet.fetcher.fetch(request.request()).unwrap());
-    for (_, mut contents) in both {
-        while contents.next_piece().unwrap().is_some() {}
+    for (_, contents) in [(); 2].map(|()| ask(&request(NAME)).unwrap()) {
+        whole(contents);
     }
     assert_eq!(connections_and_requests(&internet), (2, 2));
 
-    let end = || internet.fetcher.fetch(request.request()).err();
-    assert_eq!(end(), Some(Failure::KeptConnectionEnded));
-    let again = request.after(Failure::KeptConnectionEnded).unwrap();
-    assert!(internet.fetcher.fetch(again.request()).is_ok());
+    let ended = ask(&request(NAME)).err();
+    assert_eq!(ended, Some(Failure::KeptConnectionEnded));
+    let again = Request {
+        new_connection: true,
+        ..request(NAME)
+    };
+    assert!(ask(&again).is_ok());
     assert_eq!(connections_and_requests(&internet), (3, 4));
 }
 
@@ -1079,7 +1356,7 @@ fn a_kept_connection_that_closes_without_an_answer_is_replaced_once() {
         })
     };
     let open = |internet: &Internet| internet.open("https://page.example/", Load::Open);
-    let broke_off = Err(No::Failed(Failure::BrokeOff));
+    let broke_off = Err(Reason::Failed(Failure::BrokeOff));
 
     let internet = closing_at(&[1]);
     open(&internet).unwrap();
@@ -1112,7 +1389,7 @@ fn a_kept_connection_that_closes_during_an_answer_is_not_replaced() {
     });
     internet.open("https://page.example/", Load::Open).unwrap();
     let opened = internet.open("https://page.example/", Load::Open);
-    assert_eq!(opened, Err(No::Failed(Failure::BrokeOff)));
+    assert_eq!(opened, Err(Reason::Failed(Failure::BrokeOff)));
     assert_eq!(connections_and_requests(&internet), (1, 2));
 }
 
@@ -1142,9 +1419,9 @@ fn a_server_that_does_not_answer_in_time() {
     };
     for reply in [nothing, half_of_its_headers, only_hints] {
         let mut internet = Internet::answering(&[SERVER], move |_| reply());
-        internet.fetcher.be_patient(hasty());
+        internet.patience = hasty();
         let opened = internet.open("https://page.example/", Load::Open);
-        assert_eq!(opened, Err(No::Failed(Failure::NoAnswer)));
+        assert_eq!(opened, Err(Reason::Failed(Failure::NoAnswer)));
         // Asking again would take as long again, so only the person can.
         assert!(internet.server.requests().len() <= 1);
     }
@@ -1153,9 +1430,9 @@ fn a_server_that_does_not_answer_in_time() {
 #[test]
 fn connecting_has_to_be_in_time_as_well() {
     let mut internet = Internet::new(Server::mute(), &Issuer::new(), |_| vec![SERVER]);
-    internet.fetcher.be_patient(hasty());
+    internet.patience = hasty();
     let opened = internet.open("https://page.example/", Load::Open);
-    assert_eq!(opened, Err(No::Failed(Failure::NoAnswer)));
+    assert_eq!(opened, Err(Reason::Failed(Failure::NoAnswer)));
     assert_eq!(internet.contacted(), ["93.184.215.14:443"]);
 }
 
@@ -1171,14 +1448,12 @@ fn a_name_that_is_found_too_late_is_not_contacted() {
         let _ = lookup.lock().unwrap().0.recv();
         vec![SERVER]
     });
-    internet.fetcher.be_patient(hasty());
+    internet.patience = hasty();
     let opened = internet.open("https://page.example/", Load::Open);
-    assert_eq!(opened, Err(No::Failed(Failure::NoAnswer)));
+    assert_eq!(opened, Err(Reason::Failed(Failure::NoAnswer)));
 
-    let Internet {
-        fetcher, contacted, ..
-    } = internet;
-    drop(fetcher);
+    let contacted = internet.contacted.clone();
+    drop(internet);
     drop(found);
     let ended = unused.recv_timeout(Duration::from_secs(30));
     assert_eq!(ended, Err(mpsc::RecvTimeoutError::Disconnected));
@@ -1195,14 +1470,14 @@ fn a_page_that_falls_silent_is_handed_on_as_far_as_it_came() {
     let load = |sent: String| {
         let mut internet =
             Internet::answering(&[SERVER], move |_| Reply::Stall(sent.clone().into()));
-        internet.fetcher.be_patient(patience);
+        internet.patience = patience;
         let loaded = internet.load("https://page.example/", Load::Open);
         loaded.map(|(_, contents, end)| (contents, end))
     };
     let silent = End::Incomplete(Failure::FellSilent);
     assert_eq!(load(format!("{html}<p>x")), Ok((b"<p>x".to_vec(), silent)));
     let nothing = load(html.to_owned());
-    assert_eq!(nothing, Err(No::Failed(Failure::FellSilent)));
+    assert_eq!(nothing, Err(Reason::Failed(Failure::FellSilent)));
 }
 
 /// The limit on silence is for contents; before them only the one on the answer holds.
@@ -1215,10 +1490,10 @@ fn a_server_may_think_before_it_answers() {
         wait: 2 * SHORT,
         times: 1,
     });
-    internet.fetcher.be_patient(Patience {
+    internet.patience = Patience {
         silence: SHORT,
         ..Patience::default()
-    });
+    };
     let (_, contents) = internet.open("https://page.example/", Load::Open).unwrap();
     assert_eq!(contents, b"x");
 }
@@ -1234,10 +1509,11 @@ fn a_slow_page_may_take_as_long_as_it_likes() {
         wait: limit / 10,
         times: 12,
     });
-    internet.fetcher.be_patient(Patience {
+    internet.patience = Patience {
         answer: limit,
         silence: limit,
-    });
+        ..Patience::default()
+    };
     let start = Instant::now();
     let (_, contents) = internet.open("https://page.example/", Load::Open).unwrap();
     assert_eq!(contents, [b'x'; 12]);
@@ -1245,11 +1521,814 @@ fn a_slow_page_may_take_as_long_as_it_likes() {
 }
 
 #[test]
-fn people_wait_for_30_seconds() {
+fn people_wait_for_30_seconds_and_connections_for_15() {
     let seconds = Duration::from_secs(30);
     let expected = Patience {
         answer: seconds,
         silence: seconds,
+        unused: Duration::from_secs(15),
     };
     assert_eq!(Patience::default(), expected);
+}
+
+use FileKind::{Picture, StyleSheet};
+
+/// The start of every PNG file.
+const PNG: &[u8] = b"\x89PNG\r\n\x1a\n";
+
+fn css(contents: &str) -> Reply {
+    answer("Content-Type: text/css\r\n", contents.as_bytes())
+}
+
+/// What is asked for, without `GET` and what follows.
+fn target(request: &str) -> &str {
+    request.split(' ').nth(1).unwrap()
+}
+
+/// A picture of which only the contents are passed on.
+fn picture(contents: &[u8]) -> Result<File, Reason> {
+    Ok(File {
+        text: None,
+        contents: contents.to_vec(),
+    })
+}
+
+#[test]
+fn files_arrive_and_their_requests_say_only_what_the_spec_lists() {
+    let internet = Internet::answering(&[SERVER], |request| match target(request) {
+        "/" => page("<p>x"),
+        "/a.css?b" => answer(
+            "Content-Type: text/css; charset=latin1\r\nContent-Encoding: gzip\r\n",
+            b"packed",
+        ),
+        "/c.png" => answer("Content-Type: text/plain\r\n", PNG),
+        other => panic!("{other}"),
+    });
+    let sheet = File {
+        text: Some(Text {
+            address: WebAddress::parse("https://page.example/a.css?b").unwrap(),
+            charset: Some("latin1".to_owned()),
+            gzip: true,
+        }),
+        contents: b"packed".to_vec(),
+    };
+    for load in [Load::Open, Load::Reload] {
+        let wanted = [("a.css?b", StyleSheet), ("c.png", Picture)];
+        let loaded = internet.load_with("https://page.example/", load, &wanted);
+        assert_eq!(loaded.unwrap().files, [Ok(sheet.clone()), picture(PNG)]);
+
+        let requests = internet.server.requests();
+        let last: HashMap<_, _> = requests[requests.len() - 3..]
+            .iter()
+            .map(|request| (target(request), parts(request).1))
+            .collect();
+        let listed = |accept: &'static str, packing: &'static str| {
+            let all = [
+                packing,
+                "accept-language: en-US,en;q=0.9",
+                accept,
+                "cache-control: no-cache",
+                "host: page.example",
+                "sec-gpc: 1",
+                "user-agent: RustBrowser/0.24",
+            ];
+            let mut headers = all.to_vec();
+            headers.retain(|header| load == Load::Reload || !header.starts_with("cache"));
+            headers
+        };
+        let sheet = listed("accept: text/css", "accept-encoding: gzip");
+        assert_eq!(last["/a.css?b"], sheet);
+        let picture = listed(
+            "accept: image/png,image/jpeg,image/gif",
+            "accept-encoding: identity",
+        );
+        assert_eq!(last["/c.png"], picture);
+    }
+}
+
+/// A server of a page that names one file, `/file`, answered like this.
+fn with_file(reply: impl Fn() -> Reply + Send + Sync + 'static) -> Internet {
+    Internet::of(&[NAME, "other.example"], move |request| {
+        if target(request) == "/" {
+            page("<p>x")
+        } else {
+            reply()
+        }
+    })
+}
+
+fn refused(refusal: Refusal) -> Result<File, Reason> {
+    Err(Reason::Refused(refusal))
+}
+
+#[test]
+fn only_css_is_accepted_as_a_style_sheet() {
+    for (status, headers, refusal) in [
+        ("200", "Content-Type: text/plain\r\n", Refusal::NotCss),
+        ("200", "Content-Type: text/html\r\n", Refusal::NotCss),
+        (
+            "200",
+            "Content-Type: text/css, text/plain\r\n",
+            Refusal::NotCss,
+        ),
+        ("200", "", Refusal::NotCss),
+        (
+            "200",
+            "Content-Type: text/css\r\nContent-Encoding: br\r\n",
+            Refusal::Packing,
+        ),
+        // The words of a server that has none are not styles.
+        ("404", "Content-Type: text/css\r\n", Refusal::NotFound),
+        ("500", "Content-Type: text/css\r\n", Refusal::NotFound),
+        ("206", "Content-Type: text/css\r\n", Refusal::NotAsked),
+        ("304", "Content-Type: text/css\r\n", Refusal::NotAsked),
+    ] {
+        let sent = format!("HTTP/1.1 {status} X\r\n{headers}Content-Length: 1\r\n\r\nx");
+        let internet = with_file(move || Reply::Send(sent.clone().into()));
+        let files = internet.files(&[("/file", StyleSheet)]);
+        assert_eq!(files, [refused(refusal)], "{status} {headers:?}");
+    }
+    // Empty, and with nothing said about its encoding.
+    let internet = with_file(|| css(""));
+    let files = internet.files(&[("/file", StyleSheet)]);
+    let file = files[0].clone().unwrap();
+    assert_eq!((file.contents, file.text.unwrap().charset), (vec![], None));
+}
+
+#[test]
+fn a_picture_is_known_by_its_first_bytes_whatever_is_declared() {
+    let jpeg = b"\xff\xd8\xff\xe0";
+    for start in [PNG, jpeg, b"GIF87a", b"GIF89a"] {
+        for more in [&b""[..], b"more"] {
+            let sent = [start, more].concat();
+            for declared in ["", "Content-Type: text/html\r\n"] {
+                let reply = sent.clone();
+                let internet = with_file(move || answer(declared, &reply));
+                let files = internet.files(&[("/file", Picture)]);
+                assert_eq!(files, [picture(&sent)], "{sent:?}");
+            }
+            // However it arrives.
+            let (first, rest) = (sent[..1].to_vec(), sent[1..].to_vec());
+            let head = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n";
+            let bytes = first.into_iter().chain(rest);
+            let mut pieces = vec![head.into()];
+            pieces.extend(bytes.map(|byte| [b"1\r\n", &[byte][..], b"\r\n"].concat()));
+            pieces.push(b"0\r\n\r\n".into());
+            let internet = with_file(move || Reply::Slowly(pieces.clone()));
+            let files = internet.files(&[("/file", Picture)]);
+            assert_eq!(files, [picture(&sent)], "{sent:?}");
+        }
+    }
+    for sent in [
+        &b""[..],
+        b"\x89PNG\r\n\x1a",
+        b"\x89PNG\n\x1a\n more",
+        b"\xff\xd8",
+        b"GIF88a",
+        b" GIF89a",
+        b"RIFF\x04\0\0\0WEBPVP8 ",
+        b"\0\0\0\x20ftypavif",
+        b"BM",
+        b"<svg xmlns='http://www.w3.org/2000/svg'/>",
+        b"<!DOCTYPE html>",
+    ] {
+        let internet = with_file(|| answer("Content-Type: image/png\r\n", sent));
+        let files = internet.files(&[("/file", Picture)]);
+        assert_eq!(files, [refused(Refusal::NotPicture)], "{sent:?}");
+    }
+}
+
+#[test]
+fn only_unpacked_pictures_are_accepted() {
+    for (status, headers, refusal) in [
+        ("200", "Content-Encoding: gzip\r\n", Some(Refusal::Packing)),
+        ("200", "Content-Encoding: br\r\n", Some(Refusal::Packing)),
+        ("200", "Content-Encoding: identity\r\n", None),
+        ("206", "", Some(Refusal::NotAsked)),
+        // Other browsers show a picture that is sent with an error.
+        ("404", "", None),
+    ] {
+        let head = format!("HTTP/1.1 {status} X\r\n{headers}Content-Length: 8\r\n\r\n");
+        let sent = [head.as_bytes(), PNG].concat();
+        let internet = with_file(move || Reply::Send(sent.clone()));
+        let files = internet.files(&[("/file", Picture)]);
+        let expected = refusal.map_or_else(|| picture(PNG), refused);
+        assert_eq!(files, [expected], "{status} {headers:?}");
+    }
+}
+
+#[test]
+fn a_file_that_another_site_keeps_to_itself_is_missing() {
+    let kept = [
+        "same-origin",
+        "same-site",
+        "Same-Origin",
+        " same-origin ",
+        "cross-origin, same-origin",
+        "same-origin\r\nCross-Origin-Resource-Policy: cross-origin",
+    ];
+    let free = ["cross-origin", "", "none", "same-origins"];
+    let all = kept.map(|value| (value, false)).into_iter();
+    for (policy, passes) in all.chain(free.map(|value| (value, true))) {
+        let headers =
+            format!("Content-Type: text/css\r\nCross-Origin-Resource-Policy: {policy}\r\n");
+        let internet = with_file(move || answer(&headers, PNG));
+        for kind in [StyleSheet, Picture] {
+            let wanted = [("/file", kind), ("https://other.example/file", kind)];
+            let files = internet.files(&wanted);
+            // The page's own site always gives them.
+            assert!(files[0].is_ok(), "{policy:?}");
+            if passes {
+                assert!(files[1].is_ok(), "{policy:?}");
+            } else {
+                assert_eq!(files[1], refused(Refusal::KeptBack), "{policy:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_redirect_that_another_site_keeps_to_itself_leads_nowhere() {
+    let internet = Internet::of(&[NAME, "other.example"], |request| match target(request) {
+        "/" => page("<p>x"),
+        "/away" => {
+            let head = "HTTP/1.1 302 Moved\r\nLocation: https://page.example/a.png\r\n";
+            let policy = "Cross-Origin-Resource-Policy: same-origin\r\n";
+            Reply::Send(format!("{head}{policy}Content-Length: 0\r\n\r\n").into())
+        }
+        _ => answer("", PNG),
+    });
+    let wanted = [("/away", Picture), ("https://other.example/away", Picture)];
+    let files = internet.files(&wanted);
+    assert_eq!(files, [picture(PNG), refused(Refusal::KeptBack)]);
+}
+
+#[test]
+fn a_file_at_an_address_that_is_refused_is_missing_and_never_asked_for() {
+    let start = "https://page.example/";
+    for (address, refusal) in [
+        ("https://localhost/a.png", Refusal::LocalName),
+        ("https://printer.local/a.png", Refusal::LocalName),
+        ("https://name:word@page.example/a.png", Refusal::Login),
+        ("https://page.example:8443/a.png", Refusal::Port),
+        ("https://192.168.1.1/a.png", Refusal::NotPublic),
+    ] {
+        for kind in [StyleSheet, Picture] {
+            let internet = with_file(|| answer("", PNG));
+            assert_eq!(internet.files(&[(address, kind)]), [refused(refusal)]);
+            assert_eq!(internet.server.requests().len(), 1, "{address}");
+            assert_eq!(internet.looked_up(), [NAME], "{address}");
+            // Nor if a server sends there.
+            let internet = with_file(move || moved(302, address));
+            assert_eq!(internet.files(&[("/file", kind)]), [refused(refusal)]);
+            assert_eq!(internet.server.requests().len(), 2, "{address}");
+        }
+    }
+    // Nor if its name turns out not to be public.
+    let issuer = Issuer::new();
+    let certificate = issuer.issue(NAME, Dates::Now);
+    let server = Server::start(certificate, &[&TLS13], |_| page("<p>x"));
+    let internet = Internet::new(server, &issuer, |lookup| {
+        vec![if lookup == 1 { SERVER } else { "10.0.0.1" }]
+    });
+    let files = internet.load_with(start, Load::Open, &[("https://b.example/", Picture)]);
+    let not_public = Reason::Failed(Failure::NotPublic);
+    assert_eq!(files.unwrap().files, [Err(not_public)]);
+}
+
+#[test]
+fn a_half_received_file_is_missing() {
+    let sheet = "HTTP/1.1 200 OK\r\nContent-Type: text/css\r\nContent-Length: 900\r\n\r\nb{}";
+    let picture = [&b"HTTP/1.1 200 OK\r\nContent-Length: 900\r\n\r\n"[..], PNG].concat();
+    for (kind, sent) in [(StyleSheet, sheet.into()), (Picture, picture)] {
+        let internet = with_file(move || Reply::BreakOff(sent.clone()));
+        let files = internet.files(&[("/file", kind)]);
+        assert_eq!(files, [Err(Reason::Failed(Failure::BrokeOff))]);
+    }
+}
+
+/// Without the first, which has nothing to remember.
+fn remembered(internet: &Internet) -> Vec<bool> {
+    let seen = internet.server.seen().into_iter();
+    let encrypted = seen.filter_map(|seen| match seen {
+        Seen::Encrypted(remembered) => Some(remembered),
+        _ => None,
+    });
+    encrypted.skip(1).collect()
+}
+
+/// A server that ends the connection after each page.
+fn short_of_connections(version: &'static SupportedProtocolVersion) -> Internet {
+    let issuer = Issuer::new();
+    let whole = "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 1\r\n\r\nx";
+    let certificate = issuer.issue_for(&[NAME, "other.example"], Dates::Now);
+    let server = Server::start(certificate, &[version], move |_| {
+        Reply::Finish(whole.into())
+    });
+    Internet::new(server, &issuer, |_| vec![SERVER])
+}
+
+#[test]
+fn tls_remembers_a_server_within_one_tab_and_site_only() {
+    for version in [&TLS12, &TLS13] {
+        let internet = short_of_connections(version);
+        let open = |address| internet.open(address, Load::Open).unwrap();
+        open("https://page.example/");
+        open("https://page.example/");
+        assert_eq!(remembered(&internet), [true], "{version:?}");
+        // Another site, and the same one again.
+        open("https://other.example/");
+        open("https://page.example/");
+        assert_eq!(remembered(&internet), [true, false, false], "{version:?}");
+        internet.new_tab();
+        open("https://page.example/");
+        assert_eq!(remembered(&internet)[3..], [false], "{version:?}");
+    }
+}
+
+#[test]
+fn what_tls_remembers_is_forgotten_when_it_was_not_used() {
+    for version in [&TLS12, &TLS13] {
+        let mut internet = short_of_connections(version);
+        internet.patience.unused = SHORT;
+        for _ in 0..2 {
+            internet.open("https://page.example/", Load::Open).unwrap();
+            thread::sleep(2 * SHORT);
+        }
+        assert_eq!(remembered(&internet), [false], "{version:?}");
+    }
+}
+
+#[test]
+fn an_unused_connection_is_closed_without_another_request() {
+    let mut internet = Internet::answering(&[SERVER], |_| page("x"));
+    internet.patience.unused = SHORT;
+    let start = Instant::now();
+    internet.open("https://page.example/", Load::Open).unwrap();
+    wait_for_ends(&internet, 1);
+    assert!(start.elapsed() >= SHORT);
+    // The next one takes a new one.
+    internet.open("https://page.example/", Load::Open).unwrap();
+    assert_eq!(connections_and_requests(&internet), (2, 2));
+}
+
+#[test]
+fn a_connection_in_use_is_not_closed_for_being_old() {
+    let html = "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 2\r\n\r\n";
+    let asked = AtomicUsize::new(0);
+    let mut internet = Internet::answering(&[SERVER], move |_| {
+        // The second of each two takes long, and its connection ends with it.
+        if asked.fetch_add(1, Ordering::SeqCst).is_multiple_of(2) {
+            page("x")
+        } else {
+            Reply::Drip {
+                start: html.into(),
+                piece: b"x".into(),
+                wait: 2 * SHORT,
+                times: 2,
+            }
+        }
+    });
+    internet.patience.unused = SHORT;
+    // Each arrives whole. On a busy machine the next may come too late for the connection
+    // before it, and then says nothing about one in use.
+    let start = Instant::now();
+    loop {
+        for _ in 0..2 {
+            internet.open("https://page.example/", Load::Open).unwrap();
+        }
+        let (connections, requests) = connections_and_requests(&internet);
+        if connections < requests {
+            break;
+        }
+        assert!(start.elapsed() < LONG, "no connection was used again");
+    }
+}
+
+#[test]
+fn tabs_and_sites_share_no_connection() {
+    let internet = Internet::of(
+        &[NAME, "other.example", "files.example"],
+        |request| match target(request) {
+            "/" => page("<p>x"),
+            _ => answer("", PNG),
+        },
+    );
+    let open = |address: &str| {
+        let before = connections_and_requests(&internet).0;
+        let wanted = [("https://files.example/a.png", Picture)];
+        let loaded = internet.load_with(address, Load::Open, &wanted).unwrap();
+        assert_eq!(loaded.files, [picture(PNG)]);
+        connections_and_requests(&internet).0 - before
+    };
+    assert_eq!(open("https://page.example/"), 2);
+    assert_eq!(open("https://page.example/"), 0);
+    // The same server of pictures cannot tell that these are the same person.
+    assert_eq!(open("https://other.example/"), 2);
+    wait_for_ends(&internet, 2);
+    assert_eq!(open("https://page.example/"), 2);
+    internet.new_tab();
+    assert_eq!(open("https://page.example/"), 2);
+    // The tab that went away and the site that was left keep none open.
+    wait_for_ends(&internet, 6);
+    assert_eq!(remembered(&internet), [false; 7]);
+}
+
+/// Waits for this in a thread of its own, so that a test can do something meanwhile.
+fn meanwhile<T: Send + 'static>(what: impl FnOnce() -> T + Send + 'static) -> mpsc::Receiver<T> {
+    let (say, hear) = mpsc::channel();
+    thread::spawn(move || say.send(what()));
+    hear
+}
+
+#[test]
+fn a_request_can_be_ended_while_its_answer_is_waited_for() {
+    let internet = Internet::answering(&[SERVER], |_| Reply::Stall(Vec::new()));
+    let (fetcher, cancel) = (Arc::new(internet.fetcher()), Cancel::default());
+    let (same, ending) = (fetcher.clone(), cancel.clone());
+    let failed = meanwhile(move || same.fetch(&request(NAME), &ending).err());
+    while internet.server.requests().is_empty() {
+        thread::sleep(Duration::from_millis(5));
+    }
+    cancel.cancel();
+    assert_eq!(failed.recv_timeout(LONG), Ok(Some(Failure::Ended)));
+    // The server learns of it too, while the fetcher goes on.
+    wait_for_ends(&internet, 1);
+    // One that was ended before it began is never sent.
+    let again = fetcher.fetch(&request(NAME), &cancel).err();
+    assert_eq!(again, Some(Failure::Ended));
+    assert_eq!(connections_and_requests(&internet), (1, 1));
+}
+
+#[test]
+fn a_request_can_be_ended_while_its_contents_arrive() {
+    let html = "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n";
+    for rest in [
+        "Content-Length: 9\r\n\r\n<p>x",
+        "Transfer-Encoding: chunked\r\n\r\n9\r\n<p>x",
+        "\r\n<p>x",
+    ] {
+        let sent = format!("{html}{rest}");
+        let internet = Internet::answering(&[SERVER], move |_| Reply::Stall(sent.clone().into()));
+        let (fetcher, cancel) = (internet.fetcher(), Cancel::default());
+        let (_, mut contents) = fetcher.fetch(&request(NAME), &cancel).unwrap();
+        assert_eq!(contents.next_piece(), Ok(Some(&b"<p>x"[..])));
+        let failed = meanwhile(move || {
+            let failed = contents.next_piece().err();
+            (failed, contents.next_piece().err())
+        });
+        // Most likely it waits by now; if not, it has to end all the same.
+        thread::sleep(SHORT / 10);
+        cancel.cancel();
+        let ended = Some(Failure::Ended);
+        assert_eq!(failed.recv_timeout(LONG), Ok((ended, ended)), "{rest:?}");
+        wait_for_ends(&internet, 1);
+    }
+}
+
+#[test]
+fn no_other_address_is_contacted_once_a_request_was_ended() {
+    // The first of its addresses, where nobody answers, is being tried by then.
+    for (ends, expected) in [
+        (false, vec!["93.184.215.99:443", "93.184.215.14:443"]),
+        (true, vec!["93.184.215.99:443"]),
+    ] {
+        let internet = Internet::answering(&["93.184.215.99", SERVER], |_| page("x"));
+        let (cancel, contacted) = (Cancel::default(), internet.contacted.clone());
+        let (ending, here) = (cancel.clone(), internet.server.address);
+        let fetcher = Fetcher::for_test_server(TestServer {
+            look_up: Box::new(|_| {
+                ["93.184.215.99", SERVER]
+                    .map(|ip| ip.parse().unwrap())
+                    .into()
+            }),
+            connect_to: Box::new(move |address| {
+                contacted.lock().unwrap().push(address);
+                if ends {
+                    ending.cancel();
+                }
+                (address.ip().to_string() == SERVER).then_some(here)
+            }),
+            issuer: internet.issuer.clone(),
+        });
+        let failed = fetcher.unwrap().fetch(&request(NAME), &cancel).err();
+        assert_eq!(failed, ends.then_some(Failure::Ended));
+        // Time to go on to the next, if it did.
+        thread::sleep(SHORT);
+        assert_eq!(internet.contacted(), expected);
+    }
+}
+
+/// A server that has begun to answer, and neither goes on nor notices that nobody waits.
+fn unmoved(_: &str) -> Reply {
+    Reply::Drip {
+        start: "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 9\r\n\r\n<p>x".into(),
+        piece: b"y".into(),
+        wait: LONG,
+        times: 1,
+    }
+}
+
+#[test]
+fn a_server_cannot_hold_a_request_that_was_ended() {
+    let internet = Internet::answering(&[SERVER], unmoved);
+    let (fetcher, cancel) = (internet.fetcher(), Cancel::default());
+    let (_, mut contents) = fetcher.fetch(&request(NAME), &cancel).unwrap();
+    assert_eq!(contents.next_piece(), Ok(Some(&b"<p>x"[..])));
+    let failed = meanwhile(move || contents.next_piece().err());
+    thread::sleep(SHORT);
+    cancel.cancel();
+    // Long before it says anything more, or has been silent for too long.
+    let failed = failed.recv_timeout(LONG / 6);
+    assert_eq!(failed, Ok(Some(Failure::Ended)));
+}
+
+/// Its thread would hold memory and a connection, and a page could leave hundreds behind.
+#[test]
+fn nothing_is_left_of_a_request_that_was_ended() {
+    let silent = |_: &str| Reply::Drip {
+        start: Vec::new(),
+        piece: b"y".into(),
+        wait: LONG,
+        times: 1,
+    };
+    let issuer = Issuer::new();
+    let server = |reply: fn(&str) -> Reply| {
+        Server::start(issuer.issue(NAME, Dates::Now), &[&TLS13, &TLS12], reply)
+    };
+    // During the handshake, while an answer is waited for and while its contents are.
+    let servers = [
+        (Server::mute(), false),
+        (server(silent), false),
+        (server(unmoved), true),
+    ];
+    for (stage, (server, answers)) in servers.into_iter().enumerate() {
+        // Closed once nothing of the fetcher is left, its threads included.
+        let (in_use, unused) = mpsc::channel::<()>();
+        let in_use = Mutex::new(in_use);
+        let internet = Internet::new(server, &issuer, move |_| {
+            let _in_use = &in_use;
+            vec![SERVER]
+        });
+        let (fetcher, cancel) = (internet.fetcher(), Cancel::default());
+        drop(internet);
+        let ending = cancel.clone();
+        let ended = meanwhile(move || {
+            let answered = fetcher.fetch(&request(NAME), &ending);
+            assert_eq!(answered.is_ok(), answers);
+            answered.map(|(_, mut contents)| {
+                contents.next_piece().unwrap();
+                contents.next_piece().map(|_| ())
+            })
+        });
+        thread::sleep(2 * SHORT);
+        cancel.cancel();
+        let expected = if answers {
+            Ok(Err(Failure::Ended))
+        } else {
+            Err(Failure::Ended)
+        };
+        assert_eq!(ended.recv_timeout(LONG / 6), Ok(expected), "{stage}");
+        let left = unused.recv_timeout(LONG / 6);
+        assert_eq!(left, Err(mpsc::RecvTimeoutError::Disconnected), "{stage}");
+    }
+}
+
+#[test]
+fn what_arrived_before_a_request_was_ended_is_not_handed_on_after_it() {
+    let internet = Internet::answering(&[SERVER], |_| page("x"));
+    let (fetcher, cancel) = (internet.fetcher(), Cancel::default());
+    let (_, mut contents) = fetcher.fetch(&request(NAME), &cancel).unwrap();
+    cancel.cancel();
+    for _ in 0..2 {
+        assert_eq!(contents.next_piece(), Err(Failure::Ended));
+    }
+}
+
+#[test]
+fn contents_that_nobody_wants_any_more_end_their_request() {
+    let start = "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n<p>x";
+    let internet = Internet::answering(&[SERVER], move |_| Reply::Stall(start.into()));
+    let fetcher = internet.fetcher();
+    let cancel = Cancel::default();
+    drop(fetcher.fetch(&request(NAME), &cancel).unwrap());
+    wait_for_ends(&internet, 1);
+    // So does the fetcher when it goes, though these are still wanted.
+    let cancel = Cancel::default();
+    let wanted = fetcher.fetch(&request(NAME), &cancel).unwrap();
+    drop(fetcher);
+    wait_for_ends(&internet, 2);
+    drop(wanted);
+}
+
+#[test]
+fn ending_a_request_that_is_over_does_not_harm_the_next() {
+    let internet = Internet::answering(&[SERVER], |_| page("x"));
+    let (fetcher, cancel) = (internet.fetcher(), Cancel::default());
+    let ask = |cancel: &Cancel| fetcher.fetch(&request(NAME), cancel).unwrap().1;
+    assert_eq!(whole(ask(&cancel)), b"x");
+    // The connection is kept, and used by another by now.
+    let next = ask(&Cancel::default());
+    cancel.cancel();
+    assert_eq!(whole(next), b"x");
+    assert_eq!(whole(ask(&Cancel::default())), b"x");
+    assert_eq!(connections_and_requests(&internet), (1, 3));
+}
+
+#[test]
+fn a_name_that_is_found_after_its_request_was_ended_is_not_contacted() {
+    let (found, lookup) = mpsc::channel::<()>();
+    let (started, begun) = mpsc::channel::<()>();
+    let lookup = Mutex::new((lookup, started));
+    let issuer = Issuer::new();
+    let server = Server::start(issuer.issue(NAME, Dates::Now), &[&TLS13], |_| page("x"));
+    let internet = Internet::new(server, &issuer, move |_| {
+        let lookup = lookup.lock().unwrap();
+        lookup.1.send(()).unwrap();
+        let _ = lookup.0.recv();
+        vec![SERVER]
+    });
+    let (fetcher, cancel) = (Arc::new(internet.fetcher()), Cancel::default());
+    let (same, ending) = (fetcher.clone(), cancel.clone());
+    let failed = meanwhile(move || same.fetch(&request(NAME), &ending).err());
+    begun.recv_timeout(LONG).unwrap();
+    cancel.cancel();
+    assert_eq!(failed.recv_timeout(LONG), Ok(Some(Failure::Ended)));
+    found.send(()).unwrap();
+    // The same thread would contact it at once, so another request comes long after.
+    drop(found);
+    whole(fetcher.fetch(&request(NAME), &Cancel::default()).unwrap().1);
+    assert_eq!(connections_and_requests(&internet), (1, 1));
+}
+
+/// How many requests a server has at once.
+#[derive(Default)]
+struct AtOnce {
+    now: HashMap<String, usize>,
+    most_for_one: usize,
+    most: usize,
+    /// Nobody has to wait any more.
+    released: bool,
+}
+
+#[test]
+fn a_server_sees_two_requests_at_once_and_a_tab_makes_eight() {
+    let hosts = ["a", "b", "c", "d", "e", "f"].map(|name| format!("{name}.example"));
+    let mut names: Vec<_> = hosts.iter().map(String::as_str).collect();
+    names.push(NAME);
+    let requests = Arc::new((Mutex::new(AtOnce::default()), Condvar::new()));
+    let here = requests.clone();
+    let internet = Internet::of(&names, move |request| {
+        if target(request) == "/" {
+            return page("<p>x");
+        }
+        let host = parts(request).1.into_iter();
+        let host = host.filter(|header| header.starts_with("host: "));
+        let host = host.collect::<String>();
+        let (at_once, changed) = &*here;
+        let mut at_once = at_once.lock().unwrap();
+        *at_once.now.entry(host.clone()).or_default() += 1;
+        at_once.most_for_one = at_once.most_for_one.max(at_once.now[&host]);
+        let all = at_once.now.values().sum();
+        at_once.most = at_once.most.max(all);
+        if all >= 8 {
+            // Time for another, if there were one.
+            at_once = changed.wait_timeout(at_once, SHORT).unwrap().0;
+            at_once.released = true;
+            changed.notify_all();
+        }
+        let waited = changed.wait_timeout_while(at_once, LONG, |at_once| !at_once.released);
+        *waited.unwrap().0.now.get_mut(&host).unwrap() -= 1;
+        answer("", PNG)
+    });
+    let wanted: Vec<_> = names
+        .iter()
+        .flat_map(|host| (1..=4).map(move |path| format!("https://{host}/{path}")))
+        .collect();
+    let wanted: Vec<_> = wanted.iter().map(|address| (&**address, Picture)).collect();
+    let files = internet.files(&wanted);
+    assert!(files.iter().all(|file| *file == picture(PNG)));
+    let at_once = requests.0.lock().unwrap();
+    assert_eq!((at_once.most_for_one, at_once.most), (2, 8));
+}
+
+/// Everything by which a page asks for more than its style sheets and pictures.
+const GREEDY: &str = r#"<!DOCTYPE html>
+<link rel="icon" href="/icon.png"><link rel="shortcut icon" href="/icon.ico">
+<link rel="apple-touch-icon" href="/touch.png"><link rel="mask-icon" href="/mask.svg">
+<link rel="manifest" href="/manifest.json">
+<link rel="preconnect" href="https://other.example">
+<link rel="dns-prefetch" href="//other.example">
+<link rel="preload" as="style" href="/preload.css">
+<link rel="preload" as="image" href="/preload.png">
+<link rel="modulepreload" href="/module.js"><link rel="prefetch" href="/next.html">
+<link rel="prerender" href="/next.html"><link rel="alternate stylesheet" href="/other.css">
+<meta http-equiv="refresh" content="0; url=/refresh.html">
+<link rel="stylesheet" href="/a.css"><script src="/a.js"></script>
+<style>@font-face { font-family: x; src: url(/font.woff2) } p { font-family: x }</style>
+<p>Text <a href="/next.html" ping="/ping">link</a>
+<img src="/a.png" srcset="/large.png 2x" alt="x">
+<iframe src="/frame.html"></iframe><embed src="/embed.png"><object data="/object.png"></object>
+<video src="/a.mp4" poster="/poster.png"></video><audio src="/a.mp3"></audio>"#;
+
+/// The addresses of the files that our engine wants for this page.
+fn named_by(contents: &[u8], style_sheets: Vec<PageFile>) -> Vec<String> {
+    let fonts = Path::new(env!("CARGO_MANIFEST_DIR")).join("../engine/fonts");
+    let resources = Resources {
+        fonts: Fonts::new(Fonts::NAMES.map(|name| std::fs::read(fonts.join(name)).unwrap())),
+        style_sheets,
+        images: Vec::new(),
+    };
+    let page = Page::load(contents, "https://page.example/", resources);
+    page.missing_files().to_vec()
+}
+
+#[test]
+fn a_page_causes_no_request_but_for_its_style_sheets_and_pictures() {
+    let internet = Internet::answering(&[SERVER], |request| match target(request) {
+        "/" => {
+            // Headers can ask for the same.
+            let link = "Link: </hint.css>; rel=preload; as=style, <https://other.example>; rel=preconnect\r\n";
+            let head = format!(
+                "HTTP/1.1 103 Early Hints\r\n{link}\r\nHTTP/1.1 200 OK\r\n{link}\
+                 Content-Type: text/html\r\nRefresh: 0; url=/refresh.html\r\n\
+                 Set-Cookie: a=b\r\nAccept-CH: Sec-CH-UA-Platform\r\nETag: \"x\"\r\n\
+                 Alt-Svc: h3=\":443\"\r\nContent-Length: {}\r\n\r\n",
+                GREEDY.len()
+            );
+            Reply::Together(vec![head.into(), GREEDY.into()])
+        }
+        "/a.css" => css("@import 'b.css'; p { background: url(b.png) }"),
+        "/b.css" => css("p { color: red }"),
+        _ => answer("Set-Cookie: c=d\r\n", PNG),
+    });
+    let start = "https://page.example/";
+    let (page, contents) = internet.open(start, Load::Open).unwrap();
+    assert_eq!(contents, GREEDY.as_bytes());
+    let first = named_by(&contents, Vec::new());
+    let expected = ["a.css", "a.png"].map(|file| format!("{start}{file}"));
+    assert_eq!(first, expected);
+    let style_sheet = PageFile {
+        address: expected[0].clone(),
+        bytes: b"@import 'b.css'; p { background: url(b.png) }".to_vec(),
+    };
+    let second = named_by(&contents, vec![style_sheet]);
+    assert_eq!(second.len(), 3, "{second:?}");
+
+    let mut wanted = vec![(&*first[0], StyleSheet), (&*first[1], Picture)];
+    wanted.push(("/b.css", StyleSheet));
+    wanted.push(("/b.png", Picture));
+    let asked_before = internet.server.requests().len();
+    let loaded = internet.load_with(page.address.as_str(), Load::Open, &wanted);
+    assert!(loaded.unwrap().files.iter().all(Result::is_ok));
+    let requests = internet.server.requests().split_off(asked_before);
+    let mut targets: Vec<_> = requests.iter().map(|request| target(request)).collect();
+    targets.sort_unstable();
+    assert_eq!(targets, ["/", "/a.css", "/a.png", "/b.css", "/b.png"]);
+    // Nor is anybody else looked up, or told what the answers before said.
+    assert!(internet.looked_up().iter().all(|name| name == NAME));
+    for request in &requests {
+        let headers = parts(request).1.into_iter();
+        let names: Vec<_> = headers
+            .map(|header| header.split(':').next().unwrap())
+            .collect();
+        let listed = [
+            "accept",
+            "accept-encoding",
+            "accept-language",
+            "host",
+            "sec-gpc",
+            "user-agent",
+        ];
+        let mut names = names;
+        names.sort_unstable();
+        assert_eq!(names, listed);
+    }
+}
+
+#[test]
+fn a_page_that_is_left_ends_its_requests_at_the_server() {
+    let held = Arc::new(AtomicUsize::new(0));
+    let holding = held.clone();
+    let names = ["a.example", "b.example", "c.example", "d.example", NAME];
+    let internet = Internet::of(&names, move |request| match target(request) {
+        "/" | "/next" => page(target(request)),
+        _ => {
+            holding.fetch_add(1, Ordering::SeqCst);
+            Reply::Stall(Vec::new())
+        }
+    });
+    let wanted: Vec<_> = names[..4]
+        .iter()
+        .flat_map(|host| (1..=3).map(move |path| format!("https://{host}/{path}")))
+        .collect();
+    let wanted: Vec<_> = wanted.iter().map(|address| (&**address, Picture)).collect();
+    // Once as many are held as a tab may have at once.
+    let leaves = || (held.load(Ordering::SeqCst) == 8).then_some("https://page.example/next");
+    let loaded = internet.load_unless("https://page.example/", Load::Open, &wanted, leaves);
+    let loaded = loaded.unwrap();
+    assert_eq!((&*loaded.contents, loaded.end), (&b"/next"[..], End::Whole));
+    wait_for_ends(&internet, 8);
+    // The four that waited are never asked for.
+    assert_eq!(held.load(Ordering::SeqCst), 8);
 }

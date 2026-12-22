@@ -1,18 +1,20 @@
-use super::*;
+use crate::question::{Next, Purpose, Question};
+use crate::*;
+use std::time::Duration;
 use web_address::MAX_ADDRESS;
 
 const VERSION: &str = "0.24.1";
 
-fn ask(address: &str) -> Result<PageRequest, Refusal> {
+fn ask(address: &str) -> Result<Question, Refusal> {
     let address = WebAddress::parse(address).unwrap();
-    Rules::new(VERSION).ask_for_page(&address, Load::Open)
+    Question::new(&Rules::new(VERSION), &address, Purpose::Page, Load::Open)
 }
 
 /// What a page process gets of this answer.
-fn shown(request: &PageRequest, answer: &Answer) -> Result<Page, Refusal> {
+fn shown(request: &Question, answer: &Answer) -> Result<Text, Refusal> {
     match request.judge(answer)? {
-        Next::Show(page) => Ok(page),
-        Next::Ask { request, .. } => panic!("asks for {:?}", request.address()),
+        Next::PassOn(text) => Ok(text.unwrap()),
+        Next::Ask { question, .. } => panic!("asks at {:?}", question.address()),
     }
 }
 
@@ -117,7 +119,7 @@ fn a_request_says_only_what_the_spec_lists() {
     .map(|(name, value)| (name.to_owned(), value.to_owned()));
     let address = WebAddress::parse("https://a.example/b").unwrap();
     let headers = |load| {
-        let page = Rules::new(VERSION).ask_for_page(&address, load).unwrap();
+        let page = Question::new(&Rules::new(VERSION), &address, Purpose::Page, load).unwrap();
         page.request().headers.clone()
     };
     assert_eq!(headers(Load::Reload), expected);
@@ -133,7 +135,7 @@ fn only_an_html_page_is_passed_on() {
     // 0010), such as the status.
     assert_eq!(
         judged,
-        Ok(Page {
+        Ok(Text {
             address: WebAddress::parse("https://a.example/b?c#d").unwrap(),
             charset: Some("utf-8".to_owned()),
             gzip: false,
@@ -207,10 +209,10 @@ fn where_a_page_has_moved_to() {
     let page = ask("https://a.example/b/c?d#e").unwrap();
     let html = ("content-type", "text/html");
     let next = |status, headers: &[(&str, &str)]| match page.judge(&answer(status, headers))? {
-        Next::Show(_) => Ok(None),
-        Next::Ask { request, wait } => {
+        Next::PassOn(_) => Ok(None),
+        Next::Ask { question, wait } => {
             assert_eq!(wait, Duration::ZERO);
-            Ok(Some(request.address().as_str().to_owned()))
+            Ok(Some(question.address().as_str().to_owned()))
         }
     };
     for status in [301, 302, 303, 307, 308] {
@@ -249,10 +251,10 @@ fn where_a_page_has_moved_to() {
         status: 302,
         headers: vec![("location".to_owned(), b"/\xfc".to_vec())],
     };
-    let Ok(Next::Ask { request, .. }) = page.judge(&odd) else {
+    let Ok(Next::Ask { question, .. }) = page.judge(&odd) else {
         panic!("not followed")
     };
-    assert_eq!(request.request().target, "/%FC");
+    assert_eq!(question.request().target, "/%FC");
 }
 
 #[test]
@@ -279,8 +281,8 @@ fn only_a_kept_connection_that_ended_is_replaced_and_only_once() {
     assert_eq!(again.after(ended).err(), Some(ended));
     // Nor once the page has moved.
     let moved = again.judge(&answer(302, &[("location", "/c")]));
-    let Ok(Next::Ask { request, .. }) = moved else {
+    let Ok(Next::Ask { question, .. }) = moved else {
         panic!("not followed")
     };
-    assert_eq!(request.after(ended).err(), Some(ended));
+    assert_eq!(question.after(ended).err(), Some(ended));
 }

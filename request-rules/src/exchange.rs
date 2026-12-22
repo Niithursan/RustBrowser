@@ -63,6 +63,8 @@ pub enum Failure {
     BrokeOff,
     /// Contents were still missing, and nothing had arrived for too long.
     FellSilent,
+    /// The browser ended it.
+    Ended,
 }
 
 /// What is wrong with a certificate.

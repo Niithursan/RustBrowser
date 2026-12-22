@@ -23,6 +23,8 @@ rustls-platform-verifier = "0.7.1"
 test-server = []
 
 [dev-dependencies]
+# Says which files a page names, so that the tests see what a real page asks for.
+own-engine = { path = "../engine" }
 web-address = { path = "../web-address" }
 # Makes the test server's certificates while the tests run.
 rcgen = { version = "0.14.12", default-features = false, features = ["aws_lc_rs", "crypto"] }

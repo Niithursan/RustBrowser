@@ -1161,10 +1161,10 @@ passes the CSS syntax and supported colour cases of css-parsing-tests
 (`engine/tests/css-parsing/`). Links, style sheets, `@import` and pictures resolve their
 addresses by the URL standard, `<base>` included (`web-address/`, on the `url` library;
 its record is in `docs/library-records.md`), and pass its public tests
-(`web-address/tests/wpt-url/`). Each README lists the exceptions. Fetching pages from
-real servers has begun in two packages that nothing uses yet: the rules for what is
-asked for and accepted (`request-rules/`), and the library that connects (`fetching/`);
-see `SECURITY.md`. Pages are styled
+(`web-address/tests/wpt-url/`). Each README lists the exceptions. Fetching pages with
+their style sheets and pictures from real servers has begun in two packages that nothing
+uses yet: the rules for what is asked for and accepted (`request-rules/`), and the library
+that connects (`fetching/`); see `SECURITY.md`. Pages are styled
 by the cascade: the browser's default style sheet (`engine/src/style/default.css`,
 from the HTML standard's rendering section), the page's `<style>` and
 `<link rel=stylesheet>` sheets with `@import` and `@media` for `screen`, `print`
@@ -1321,11 +1321,12 @@ the pictures of a failing test and add tests to the list is in
 result, is recorded in `docs/engine-milestones.md`.
 
 Every night a workflow on `main` also draws the other 14,982 public pages that run no
-script, and fuzzes the HTML, CSS, PNG and web address readers and the reader of servers'
-answers for 5 minutes each with
+script, and fuzzes the HTML, CSS, PNG and web address readers, the reader of servers'
+answers and the check that knows a picture by its first bytes for 5 minutes each with
 [cargo-fuzz](https://github.com/rust-fuzz/cargo-fuzz), the only thing that uses nightly
-Rust. An input that crashes a reader becomes a crash test in `engine/tests/crashes/`
-or `fetching/tests/crashes/`; how is in `engine/fuzz/README.md`.
+Rust. An input that crashes one becomes a crash test in `engine/tests/crashes/`,
+`fetching/tests/crashes/` or `request-rules/tests/crashes/`; how is in
+`engine/fuzz/README.md`.
 
 `cargo test --release -p own-engine --test measure -- --nocapture` prints how long each
 test page takes to open, draw, scroll and resize, and on Linux its peak memory, with a

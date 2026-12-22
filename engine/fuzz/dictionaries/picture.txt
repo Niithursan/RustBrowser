@@ -1,0 +1,13 @@
+# How files of pictures start, and what comes close.
+"\x89PNG\x0D\x0A\x1A\x0A"
+"\x89PNG"
+"\x0D\x0A\x1A\x0A"
+"\xFF\xD8\xFF"
+"\xFF\xD8"
+"GIF87a"
+"GIF89a"
+"GIF8"
+"RIFF"
+"WEBPVP8 "
+"ftypavif"
+"<svg"

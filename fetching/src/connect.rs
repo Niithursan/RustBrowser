@@ -1,8 +1,11 @@
 //! The way to a server: from its name to addresses, to a connection, to an encrypted
 //! one with the server that was asked for.
 
+use crate::kept::{Kept, Sessions};
+use crate::tcp::Tcp;
 #[cfg(feature = "test-server")]
 use crate::testing::TestServer;
+use crate::{Cancel, LONGEST_KEPT};
 use request_rules::{CertificateProblem, Failure, HTTPS_PORT, is_public};
 use rustls::client::Resumption;
 use rustls::client::danger::ServerCertVerifier;
@@ -11,19 +14,19 @@ use rustls::pki_types::ServerName;
 use rustls::version::{TLS12, TLS13};
 use rustls::{CertificateError, ClientConfig, ClientConnection, StreamOwned};
 use rustls_platform_verifier::Verifier;
-use std::cell::Cell;
+use std::cell::RefCell;
 use std::fmt;
 use std::io::{self, Read, Write};
 use std::net::{IpAddr, SocketAddr, ToSocketAddrs};
-use std::sync::Arc;
-use std::time::Instant;
+use std::sync::{Arc, Weak};
+use std::time::{Duration, Instant};
 use ureq::Error;
 use ureq::config::Config;
 use ureq::http::Uri;
 use ureq::unversioned::resolver::{ArrayVec, ResolvedSocketAddrs, Resolver};
 use ureq::unversioned::transport::{
-    Buffers, ConnectionDetails, Connector, LazyBuffers, NextTimeout, TcpConnector, Transport,
-    TransportAdapter,
+    Buffers, ConnectionDetails, Connector, LazyBuffers, NextTimeout, ShutdownHandle, Transport,
+    TransportAdapter, time,
 };
 
 /// The most addresses tried for one name.
@@ -45,31 +48,49 @@ fn stop(failure: Failure) -> Error {
     Error::Other(Box::new(Stopped(failure)))
 }
 
-thread_local! {
-    /// Until when the answer that this thread waits for has to have started. The parts
-    /// below learn of it here because `ureq` tells them nothing about a request but its
-    /// address, and because no limit of its own ends where the contents begin.
-    static DEADLINE: Cell<Option<Instant>> = const { Cell::new(None) };
+/// The one request that a thread waits for.
+struct Asking {
+    /// Until when its answer has to have started.
+    deadline: Instant,
+    cancel: Cancel,
+    /// Ends the connection that was made for it.
+    connection: Option<Weak<dyn ShutdownHandle>>,
 }
 
-/// Sets the time for the one answer that this thread waits for. Once it has passed,
-/// the thread contacts and sends nothing more.
-pub fn answer_by(deadline: Instant) {
-    DEADLINE.set(Some(deadline));
+thread_local! {
+    /// The parts below learn of the request here because `ureq` tells them nothing about
+    /// it but its address, and because no limit of its own ends where the contents begin.
+    static ASKING: RefCell<Option<Asking>> = const { RefCell::new(None) };
+}
+
+/// Says what this thread waits for. Once its time has passed or it was cancelled, the
+/// thread contacts and sends nothing more.
+pub fn asking(deadline: Instant, cancel: Cancel) {
+    ASKING.set(Some(Asking {
+        deadline,
+        cancel,
+        connection: None,
+    }));
 }
 
 /// The time to wait now: until the deadline, or once there is an answer until the
 /// server has been silent for too long, which `ureq` passes along.
 fn in_time(timeout: NextTimeout) -> NextTimeout {
-    let Some(deadline) = DEADLINE.get() else {
-        return timeout;
-    };
-    let left = deadline.saturating_duration_since(Instant::now()).into();
-    NextTimeout {
-        after: timeout.after.min(left),
-        per_read: None,
-        ..timeout
-    }
+    ASKING.with_borrow(|asking| {
+        let Some(asking) = asking else {
+            return timeout;
+        };
+        let left = if asking.cancel.is_cancelled() {
+            Duration::ZERO
+        } else {
+            asking.deadline.saturating_duration_since(Instant::now())
+        };
+        NextTimeout {
+            after: timeout.after.min(left.into()),
+            per_read: None,
+            ..timeout
+        }
+    })
 }
 
 /// Looks a server's name up once and gives only addresses on the public internet.
@@ -136,43 +157,63 @@ fn without_brackets(host: &str) -> &str {
 /// Connects to the first of the addresses that answers.
 #[derive(Debug, Default)]
 pub struct Dial {
-    tcp: TcpConnector,
     #[cfg(feature = "test-server")]
     pub test: Option<Arc<TestServer>>,
 }
 
 impl Connector<()> for Dial {
-    type Out = <TcpConnector as Connector<()>>::Out;
+    type Out = Tcp;
 
     fn connect(
         &self,
         details: &ConnectionDetails<'_>,
         _: Option<()>,
-    ) -> Result<Option<Self::Out>, Error> {
-        let addrs = details.addrs.clone();
-        #[cfg(feature = "test-server")]
-        let addrs = match &self.test {
-            Some(test) => test.instead_of(details),
-            None => addrs,
-        };
-        let details = ConnectionDetails {
-            uri: details.uri,
-            addrs,
-            config: details.config,
-            request_level: details.request_level,
-            resolver: details.resolver,
-            now: (details.current_time)(),
-            timeout: in_time(details.timeout),
-            current_time: details.current_time.clone(),
-            run_connector: details.run_connector.clone(),
-            register_shutdown: details.register_shutdown.clone(),
-        };
-        self.tcp
-            .connect(&details, None)
-            .map_err(|error| match error {
-                Error::Timeout(_) => error,
-                _ => stop(Failure::NoConnection),
-            })
+    ) -> Result<Option<Tcp>, Error> {
+        let mut failed = stop(Failure::NoConnection);
+        for (index, &address) in details.addrs.iter().enumerate() {
+            // For each of them, as the request may have ended while the one before was
+            // tried.
+            let mut limit = in_time(details.timeout);
+            if limit.after.is_zero() {
+                return Err(Error::Timeout(limit.reason));
+            }
+            #[cfg(feature = "test-server")]
+            let address = match &self.test {
+                Some(test) => match (test.connect_to)(address) {
+                    Some(address) => address,
+                    None => continue,
+                },
+                None => address,
+            };
+            // Half of the time for each but the last, so that one where nobody answers
+            // does not take it all.
+            if let time::Duration::Exact(left) = limit.after
+                && index + 1 < details.addrs.len()
+            {
+                limit.after = (left / 2).into();
+            }
+            let connection = match Tcp::connect(address, limit, details.config) {
+                Ok(connection) => connection,
+                Err(error @ Error::Timeout(_)) => {
+                    failed = error;
+                    continue;
+                }
+                Err(_) => {
+                    failed = stop(Failure::NoConnection);
+                    continue;
+                }
+            };
+            ASKING.with_borrow_mut(|asking| match asking {
+                Some(asking) => {
+                    asking.connection = Some(connection.handle());
+                    asking.cancel.uses(connection.handle()).map_err(stop)
+                }
+                None => Ok(()),
+            })?;
+            (details.register_shutdown)(connection.handle())?;
+            return Ok(Some(connection));
+        }
+        Err(failed)
     }
 }
 
@@ -181,6 +222,7 @@ impl Connector<()> for Dial {
 #[derive(Debug)]
 pub struct Tls {
     pub config: Arc<ClientConfig>,
+    pub kept: Arc<Kept>,
 }
 
 impl Tls {
@@ -202,9 +244,11 @@ impl Tls {
             .dangerous()
             .with_custom_certificate_verifier(Arc::new(verifier))
             .with_no_client_auth();
-        config.resumption = Resumption::disabled();
+        let kept = Kept::new(LONGEST_KEPT);
+        config.resumption = Resumption::store(Arc::new(Sessions(kept.clone())));
         Ok(Tls {
             config: Arc::new(config),
+            kept,
         })
     }
 }
@@ -237,7 +281,10 @@ impl<In: Transport> Connector<In> for Tls {
         Ok(Some(Encrypted {
             buffers: LazyBuffers::new(sizes.0, sizes.1),
             stream: StreamOwned::new(tls, socket),
-            kept: false,
+            connection: ASKING.with_borrow_mut(|asking| asking.as_mut()?.connection.take()),
+            kept_in: self.kept.clone(),
+            used_for: None,
+            reused: false,
             answered: false,
         }))
     }
@@ -269,8 +316,13 @@ pub fn encryption_failure(error: &io::Error) -> Failure {
 pub struct Encrypted<In: Transport> {
     buffers: LazyBuffers,
     stream: StreamOwned<ClientConnection, TransportAdapter<In>>,
+    /// Ends it from another thread.
+    connection: Option<Weak<dyn ShutdownHandle>>,
+    kept_in: Arc<Kept>,
+    /// The request it is used for.
+    used_for: Option<Cancel>,
     /// An earlier request was answered over it.
-    kept: bool,
+    reused: bool,
     /// Something has arrived since the last request was sent.
     answered: bool,
 }
@@ -289,7 +341,7 @@ impl<In: Transport> Encrypted<In> {
 
     /// Whether an end now would be that of a kept connection before any answer.
     fn ended_unanswered(&self) -> bool {
-        self.kept && !self.answered
+        self.reused && !self.answered
     }
 }
 
@@ -299,8 +351,16 @@ impl<In: Transport> Transport for Encrypted<In> {
     }
 
     fn transmit_output(&mut self, amount: usize, timeout: NextTimeout) -> Result<(), Error> {
-        self.kept |= self.answered;
+        self.reused |= self.answered;
         self.answered = false;
+        ASKING.with_borrow(|asking| {
+            if let (Some(asking), Some(connection)) = (asking, &self.connection) {
+                self.kept_in.used(connection);
+                asking.cancel.uses(connection.clone()).map_err(stop)?;
+                self.used_for = Some(asking.cancel.clone());
+            }
+            Ok::<_, Error>(())
+        })?;
         self.stream.sock.set_timeout(in_time(timeout));
         self.stream
             .write_all(&self.buffers.output()[..amount])
@@ -324,11 +384,21 @@ impl<In: Transport> Transport for Encrypted<In> {
     /// Whether it can be kept for another request. What has arrived already but was not
     /// read may wait in any layer, and would be taken for the next answer.
     fn is_open(&mut self) -> bool {
+        // `ureq` asks once a request is done with it, and before the next one. First, so
+        // that ending the one before from now on does not close it for the next.
+        if let Some(done) = self.used_for.take() {
+            done.lets_go();
+        }
         let tls = self.stream.conn.process_new_packets();
         let nothing_waits =
             tls.is_ok_and(|state| state.plaintext_bytes_to_read() == 0 && !state.peer_has_closed());
         let below = self.stream.sock.get_mut();
-        nothing_waits && below.buffers().input().is_empty() && below.is_open()
+        let is_open = nothing_waits && below.buffers().input().is_empty() && below.is_open();
+        // `ureq` closes any other.
+        if let (true, Some(connection)) = (is_open, &self.connection) {
+            self.kept_in.unused(connection);
+        }
+        is_open
     }
 
     fn is_tls(&self) -> bool {

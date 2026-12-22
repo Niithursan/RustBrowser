@@ -13,18 +13,24 @@
 //! and how long the headers of an answer may be. How much of the contents is wanted is
 //! up to the browser, which stops asking for more.
 
+mod cancel;
 mod connect;
+mod kept;
+mod tcp;
 #[cfg(feature = "test-server")]
 mod testing;
 
+pub use cancel::Cancel;
 #[cfg(feature = "test-server")]
 pub use testing::{TestServer, made_up_answer};
 
 use connect::{Dial, Names, Stopped, Tls};
+use kept::Kept;
 use request_rules::{Answer, Failure, Request};
 use std::fmt;
 use std::io::Read;
 use std::panic::resume_unwind;
+use std::sync::Arc;
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -46,8 +52,10 @@ const PIECE: usize = 64 * 1024;
 /// The most unused connections kept, in all and to one server.
 const MOST_KEPT: usize = 8;
 const MOST_KEPT_PER_SERVER: usize = 2;
-/// How long a connection may have been unused and still be used again.
+/// How long a connection may be unused before it is closed.
 const LONGEST_KEPT: Duration = Duration::from_secs(15);
+
+type Answered = Result<(Answer, Contents), Failure>;
 
 /// How long a server may take. There is no limit on the whole of an answer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -56,6 +64,9 @@ pub struct Patience {
     pub answer: Duration,
     /// Without anything arriving, once an answer has started.
     pub silence: Duration,
+    /// Until a connection that no request uses is closed, and what TLS remembers of one
+    /// is forgotten.
+    pub unused: Duration,
 }
 
 impl Default for Patience {
@@ -64,14 +75,16 @@ impl Default for Patience {
         Patience {
             answer: limit,
             silence: limit,
+            unused: LONGEST_KEPT,
         }
     }
 }
 
-/// Fetches for one tab while it shows one site (issue #184). A server can
-/// tell that requests over one connection come from the same person, and connections
-/// are kept for later requests, so another tab or site needs a `Fetcher` of its own.
-/// What TLS remembers of a connection is never used again.
+/// Fetches for one tab while it shows one site (issue #184): for each
+/// `request_rules::Connections`. A server can tell that requests over one connection
+/// come from the same person, and so it can when TLS remembers an earlier connection.
+/// Both are kept for later requests, so another tab or site needs a `Fetcher` of its
+/// own. Dropping it ends all its requests and closes its connections.
 ///
 /// Only test builds have the way to our own test server.
 #[cfg_attr(
@@ -81,17 +94,20 @@ impl Default for Patience {
 #[derive(Debug)]
 pub struct Fetcher {
     agent: ureq::Agent,
+    kept: Arc<Kept>,
     patience: Patience,
 }
 
 impl Fetcher {
     /// Fails if this computer's list of trusted certificates cannot be read.
     pub fn new() -> Result<Fetcher, Failure> {
-        let connector = ().chain(Dial::default()).chain(Tls::new()?);
-        Ok(Fetcher::with(connector, Names::default()))
+        let tls = Tls::new()?;
+        let kept = tls.kept.clone();
+        let connector = ().chain(Dial::default()).chain(tls);
+        Ok(Fetcher::with(connector, Names::default(), kept))
     }
 
-    fn with(connector: impl Connector, names: impl Resolver) -> Fetcher {
+    fn with(connector: impl Connector, names: impl Resolver, kept: Arc<Kept>) -> Fetcher {
         let config = ureq::config::Config::builder()
             .https_only(true)
             .max_redirects(0)
@@ -109,24 +125,28 @@ impl Fetcher {
             .build();
         Fetcher {
             agent: ureq::Agent::with_parts(config, connector, names),
+            kept,
             patience: Patience::default(),
         }
     }
 
     /// Sends the request and waits until the headers of the answer have arrived, but no
-    /// longer than [`Patience::answer`].
-    pub fn fetch(&self, request: &Request) -> Result<(Answer, Contents), Failure> {
+    /// longer than [`Patience::answer`]. `cancel` is for this request alone.
+    pub fn fetch(&self, request: &Request, cancel: &Cancel) -> Answered {
         let (agent, sent) = (self.agent.clone(), self.written(request)?);
         let deadline = Instant::now() + self.patience.answer;
         let (answered, answer) = mpsc::sync_channel(1);
+        let answered = Arc::new(answered);
+        cancel.waiting(Arc::downgrade(&answered))?;
+        let cancel = cancel.clone();
         // A thread of its own, because nothing can end a name lookup or this computer's
         // check of a certificate. It ends by itself when those do.
         let asking = thread::Builder::new()
             .name("fetching".to_owned())
             .spawn(move || {
-                connect::answer_by(deadline);
+                connect::asking(deadline, cancel.clone());
                 // Whoever asked may have given up.
-                let _ = answered.send(ask(&agent, sent));
+                let _ = answered.send(ask(&agent, sent, cancel));
             })
             .map_err(|_| Failure::NoConnection)?;
         match answer.recv_timeout(self.patience.answer) {
@@ -150,17 +170,24 @@ impl Fetcher {
         let written = written.body(()).map_err(|_| Failure::Request)?;
         let config = self.agent.configure_request(written);
         let config = config.timeout_per_read(Some(self.patience.silence));
-        let config = if request.new_connection {
-            config.max_idle_age(Duration::ZERO)
+        let config = config.max_idle_age(if request.new_connection {
+            Duration::ZERO
         } else {
-            config
-        };
+            self.patience.unused
+        });
         Ok(config.build())
     }
 }
 
+impl Drop for Fetcher {
+    fn drop(&mut self) {
+        self.agent.clone().shutdown();
+        self.kept.end();
+    }
+}
+
 /// Sends the request and waits until the headers of the answer have arrived.
-fn ask(agent: &ureq::Agent, request: http::Request<()>) -> Result<(Answer, Contents), Failure> {
+fn ask(agent: &ureq::Agent, request: http::Request<()>, cancel: Cancel) -> Answered {
     let answer = agent.run(request);
     let (head, body) = answer
         .map_err(|error| failure(error, Failure::NoAnswer))?
@@ -184,15 +211,17 @@ fn ask(agent: &ureq::Agent, request: http::Request<()>) -> Result<(Answer, Conte
     let contents = Contents {
         reader: body.into_reader(),
         piece: vec![0; PIECE],
+        cancel,
         failed: None,
     };
     Ok((answer, contents))
 }
 
-/// The contents of an answer, as they arrive.
+/// The contents of an answer, as they arrive. Dropping them ends the request.
 pub struct Contents {
     reader: ureq::BodyReader<'static>,
     piece: Vec<u8>,
+    cancel: Cancel,
     failed: Option<Failure>,
 }
 
@@ -210,11 +239,15 @@ impl Contents {
         if let Some(failed) = self.failed {
             return Err(failed);
         }
-        let length = self.reader.read(&mut self.piece).map_err(|error| {
-            let failed = failure(error.into(), Failure::FellSilent);
-            self.failed = Some(failed);
-            failed
-        })?;
+        let length = self.reader.read(&mut self.piece);
+        let length = length.map_err(|error| failure(error.into(), Failure::FellSilent));
+        let length = if self.cancel.is_cancelled() {
+            Err(Failure::Ended)
+        } else {
+            length
+        };
+        self.failed = length.err();
+        let length = length?;
         Ok(self.piece.get(..length).filter(|piece| !piece.is_empty()))
     }
 }

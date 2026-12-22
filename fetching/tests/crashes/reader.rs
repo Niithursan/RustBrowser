@@ -2,7 +2,7 @@
 //! (fetching/tests/crashes.rs) and fuzzing (engine/fuzz/) share this.
 
 use fetching::made_up_answer;
-use request_rules::{Answer, Failure, Load, Next, PageRequest, Rules};
+use request_rules::{Answer, Failure, FileKind, Load, Loader, RequestId, Rules, Step};
 use std::time::Duration;
 use web_address::WebAddress;
 
@@ -28,16 +28,59 @@ pub fn answer(bytes: &[u8]) {
         assert!(!name.is_empty() && !name.contains(char::is_uppercase));
         assert!(!value.contains(&b'\n') && !value.contains(&0));
     }
-    match page_request().judge(&answer) {
-        Ok(Next::Show(_)) => {
-            assert!(![206, 304].contains(&answer.status));
-            assert!(answer.values("content-type").next().is_some());
-        }
-        Ok(Next::Ask { request, wait }) => {
-            assert_eq!(request.address().scheme(), "https");
-            assert!(wait <= Duration::from_secs(10));
-        }
-        Err(_) => {}
+    judge(&answer);
+}
+
+/// The answer to a page and to each kind of file. Whatever it says, one thing follows
+/// for each: it is shown, it is not, or somebody else is asked over HTTPS.
+fn judge(answer: &Answer) {
+    let address = WebAddress::parse("https://a.example/").unwrap();
+    let mut loader = Loader::new(Rules::new("0.0.0"));
+    loader.open(&address, Load::Open);
+    let page = asked(&mut loader);
+    loader.answered(page, Ok(answer)).unwrap();
+    loader.arrived(page, Ok(None)).unwrap();
+    if let Some(Step::Page { .. }) = follows(&mut loader) {
+        assert!(![206, 304].contains(&answer.status));
+        assert!(answer.values("content-type").next().is_some());
+    }
+
+    loader.open(&address, Load::Open);
+    let page = asked(&mut loader);
+    let html = ("content-type".to_owned(), b"text/html".to_vec());
+    let html = Answer {
+        status: 200,
+        headers: vec![html],
+    };
+    loader.answered(page, Ok(&html)).unwrap();
+    loader.arrived(page, Ok(None)).unwrap();
+    while loader.next_step().is_some() {}
+    for kind in [FileKind::StyleSheet, FileKind::Picture] {
+        loader.want(&address, kind).unwrap();
+        let file = asked(&mut loader);
+        loader.answered(file, Ok(answer)).unwrap();
+        loader.arrived(file, Ok(None)).unwrap();
+        assert!(follows(&mut loader).is_some());
+        while loader.next_step().is_some() {}
+    }
+}
+
+/// What follows, apart from the end of a request.
+fn follows(loader: &mut Loader) -> Option<Step> {
+    let steps = std::iter::from_fn(|| loader.next_step());
+    let step = steps.into_iter().find(|step| !matches!(step, Step::End(_)));
+    if let Some(Step::Ask { request, wait, .. }) = &step {
+        assert!(!request.host.is_empty() && request.target.starts_with('/'));
+        assert!(*wait <= Duration::from_secs(10));
+    }
+    step
+}
+
+/// The request that is to be sent next.
+fn asked(loader: &mut Loader) -> RequestId {
+    match follows(loader) {
+        Some(Step::Ask { id, .. }) => id,
+        other => panic!("{other:?}"),
     }
 }
 
@@ -59,11 +102,4 @@ fn read(bytes: &[u8], piece: usize) -> Read {
         }
     };
     Ok((answer, contents, end))
-}
-
-fn page_request() -> PageRequest {
-    let address = WebAddress::parse("https://a.example/").unwrap();
-    Rules::new("0.0.0")
-        .ask_for_page(&address, Load::Open)
-        .unwrap()
 }

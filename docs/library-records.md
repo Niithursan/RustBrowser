@@ -124,7 +124,7 @@ answer.
 **Limits we add.** The start of an answer may have 64 KiB (`LongHeaders`). More than 128
 headers are refused too, which is its own limit (`BadAnswer`). An answer has to start within
 30 seconds (`NoAnswer`) and its contents may not be silent for 30 seconds (`FellSilent`). It
-sets no limit on contents; the rules stop taking them (`request-rules/src/contents.rs`).
+sets no limit on contents; the rules stop taking them (`request-rules/src/loader.rs`).
 
 **What its limits on time leave out:**
 
@@ -148,7 +148,16 @@ whether its process still responds (issue #212).
 Whether more arrived than the answer said it sees only in its own buffer. What waits in TLS or
 below it would be taken for the next answer, so `Encrypted::is_open` in
 `fetching/src/connect.rs` looks there and such a connection is not kept. It closes those unused
-for too long only when the next request comes.
+for too long only when the next request comes, so `fetching/src/kept.rs` closes them in time.
+
+**Ending a request.** It has no way to, except for all requests of an agent at once
+(`Agent::shutdown`, which a `Fetcher` calls when it goes). Each connection registers a handle
+for that, and a request that is no longer wanted ends its own connection with it
+(`fetching/src/cancel.rs`). The connections are ours (`fetching/src/tcp.rs`), not `ureq`'s: on
+Windows, shutting its own down does not wake a thread that already waits for the server. One
+page whose server stayed silent left 900 threads and 660 MB behind in that way, for up to 30
+seconds; the same page now leaves none. We also go through a name's addresses ourselves, as
+`ureq` would try the next one for a request that has ended.
 
 ## `rustls` 0.23.49 with `aws-lc-rs` 1.20.0, for encryption
 
@@ -226,8 +235,9 @@ used, and none in `rustls` was a memory error.
 So this is the library to watch: the daily audit reports a new flaw, and a fix reaches
 people only with a release of ours.
 
-**Limits we add.** No connection remembers an earlier one: what TLS keeps for a faster
-second visit, by which a server could recognise it, is turned off. A connection that ends
+**Limits we add.** What TLS keeps for a faster second visit, by which a server can recognise
+it, is kept only for one tab and the site it shows, for 15 seconds and at most 64 pieces at a
+time (`fetching/src/kept.rs`; the store that comes with it knows no time). A connection that ends
 without TLS saying so counts as broken off, never as the end of a page.
 
 **What the check does by itself.** Windows asks the network, over plain HTTP and at the

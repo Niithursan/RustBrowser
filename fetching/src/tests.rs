@@ -6,14 +6,20 @@
 #[expect(dead_code, reason = "the tests of the seam use the rest")]
 mod server;
 
-use crate::Fetcher;
 use crate::connect::{Tls, encryption_failure};
+use crate::tcp::Tcp;
+use crate::{Cancel, Fetcher};
 use request_rules::{CertificateProblem, Failure, Request};
 use rustls::ClientConnection;
 use rustls::pki_types::ServerName;
 use rustls::version::{TLS12, TLS13};
 use server::{Dates, Issuer, Reply, Seen, Server};
-use std::net::TcpStream;
+use std::io::{Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::time::Duration;
+use ureq::Error;
+use ureq::config::Config;
+use ureq::unversioned::transport::{NextTimeout, Transport};
 
 fn test_server() -> Server {
     let certificate = Issuer::new().issue_with_own("localhost", Dates::Now);
@@ -25,12 +31,13 @@ fn this_computer_is_never_contacted() {
     let fetcher = Fetcher::new().unwrap();
     // `localhost` is looked up by this computer's own list of names.
     for host in ["localhost", "127.0.0.1", "[::1]", "[::ffff:127.0.0.1]"] {
-        let answer = fetcher.fetch(&Request {
+        let request = Request {
             host: host.to_owned(),
             target: "/".to_owned(),
             headers: Vec::new(),
             new_connection: false,
-        });
+        };
+        let answer = fetcher.fetch(&request, &Cancel::default());
         // Judged before a connection is tried, which would be `NoConnection`.
         assert_eq!(answer.err(), Some(Failure::NotPublic), "{host}");
     }
@@ -48,4 +55,36 @@ fn the_test_servers_certificate_is_refused() {
     let expected = Failure::Certificate(CertificateProblem::UnknownIssuer);
     assert_eq!(encryption_failure(&error), expected);
     assert!(!server.seen().contains(&Seen::Encrypted(false)));
+}
+
+/// Such as one whose certificate was checked for too long.
+#[test]
+fn nothing_is_sent_or_read_once_the_time_is_up() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let limit = |after: Duration| NextTimeout {
+        after: after.into(),
+        reason: ureq::Timeout::Global,
+        per_read: None,
+        per_write: None,
+    };
+    let (long, over) = (limit(Duration::from_secs(30)), limit(Duration::ZERO));
+    let address = listener.local_addr().unwrap();
+    let mut connection = Tcp::connect(address, long, &Config::default()).unwrap();
+    let mut server = listener.accept().unwrap().0;
+    server.write_all(b"hello").unwrap();
+
+    let mut say = |text: &[u8], limit| {
+        connection.buffers().output()[..text.len()].copy_from_slice(text);
+        connection.transmit_output(text.len(), limit)
+    };
+    assert!(matches!(say(b"late", over), Err(Error::Timeout(_))));
+    say(b"good", long).unwrap();
+    assert!(matches!(
+        connection.await_input(over),
+        Err(Error::Timeout(_))
+    ));
+    assert!(connection.await_input(long).unwrap());
+    let mut heard = [0; 4];
+    server.read_exact(&mut heard).unwrap();
+    assert_eq!(&heard, b"good");
 }

@@ -738,6 +738,7 @@ dependencies = [
 name = "fetching"
 version = "0.1.0"
 dependencies = [
+ "own-engine",
  "rcgen",
  "request-rules",
  "rustls",
