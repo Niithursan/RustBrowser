@@ -163,6 +163,11 @@ fn random_page(seed: u64) -> String {
                     "<br>",
                     "<img src=pictures-house.png width=40>",
                     "<img src=pictures-balloon.png style='width: 10%; float: left'>",
+                    "<button style='height: 40px'>a <b>word</b></button>",
+                    "<input value=word style='width: 30%'>",
+                    "<select style='display: block'><option>One<option>Two</select>",
+                    "<textarea cols=9>some words in it</textarea>",
+                    "<iframe src=x width='40%' height=50></iframe>",
                 ]);
             }
             _ => {
@@ -220,6 +225,7 @@ fn nested_page(seed: u64, levels: usize) -> String {
             "a",
             "words that wrap in here ",
             "<img src=pictures-ring.png>",
+            "<button style='height: 40px'>a<i style='position: absolute'>b</i></button>",
         ]);
         html += &format!("<div style='{beside}'>{text}");
     }

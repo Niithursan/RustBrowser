@@ -266,6 +266,19 @@ fn broken_page_at_scale_2() {
     check_sized("broken", 2, BROKEN_HEIGHT);
 }
 
+/// And the Forms page.
+const FORMS_HEIGHT: u32 = 1140;
+
+#[test]
+fn forms_page_at_scale_1() {
+    check_sized("forms", 1, FORMS_HEIGHT);
+}
+
+#[test]
+fn forms_page_at_scale_2() {
+    check_sized("forms", 2, FORMS_HEIGHT);
+}
+
 #[test]
 fn long_page_at_scale_1() {
     check("long", 1);

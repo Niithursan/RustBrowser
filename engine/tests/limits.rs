@@ -93,3 +93,18 @@ fn a_page_that_does_not_fit_in_memory_says_so_and_shows_its_start() {
     let mut page = load(&(start + &text[..40_000]));
     assert_eq!(page.next_event(), None);
 }
+
+/// What a control says takes memory like any other text, and the width of a list
+/// is measured without keeping all of it.
+#[test]
+fn a_label_that_does_not_fit_in_memory_says_so() {
+    let long = "a b ".repeat(1_800_000);
+    for page in [
+        format!("<!DOCTYPE html><textarea placeholder='{long}'></textarea>"),
+        format!("<!DOCTYPE html><select><option>{long}</select>"),
+    ] {
+        let mut page = load(&page);
+        assert_eq!(page.next_event(), Some(Event::Notice(Notice::TooLarge)));
+        draw(&mut page);
+    }
+}

@@ -267,7 +267,6 @@ impl Color {
         b: 0,
         a: 255,
     };
-    #[cfg_attr(not(test), expect(dead_code, reason = "used by tests"))]
     pub const WHITE: Color = Color {
         r: 255,
         g: 255,
@@ -401,6 +400,15 @@ impl Property {
 
     pub fn index(self) -> usize {
         self as usize
+    }
+
+    /// A border or background property, which takes a form control's usual look
+    /// from it in other browsers.
+    pub fn draws_box(self) -> bool {
+        matches!(self, Property::BackgroundColor | Property::BackgroundImage)
+            || BORDER_WIDTHS.contains(&self)
+            || BORDER_STYLES.contains(&self)
+            || BORDER_COLORS.contains(&self)
     }
 
     pub fn inherited(self) -> bool {

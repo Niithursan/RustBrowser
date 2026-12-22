@@ -33,6 +33,10 @@ pub enum PseudoElement {
     PictureIcon,
     PictureText,
     PictureFrame,
+    /// What a form control or an `<option>` says instead of what is in it, the
+    /// link to an embedded page, and the button of a file field. No selector names these.
+    Label,
+    FileButton,
 }
 
 impl PseudoElement {

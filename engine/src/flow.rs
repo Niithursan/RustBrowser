@@ -25,9 +25,12 @@
 //! The walk uses an explicit stack, never recursion, because the page decides
 //! how deep its tree is.
 
+use crate::address::Base;
+use crate::controls::{self, Control, Mark, OwnSize};
 use crate::counters::Counters;
 use crate::css::selector::PseudoElement;
 use crate::dom::{Document, Namespace, NodeData, NodeId};
+use crate::embedded::{self, Embedded};
 use crate::font::Fonts;
 use crate::image::{Bitmap, ImageId, Images};
 use crate::style::{
@@ -36,6 +39,7 @@ use crate::style::{
 };
 use crate::text::{self, Glyph, Hyphen, Letter, Shaper};
 use icu_segmenter::{LineSegmenter, LineSegmenterBorrowed, options::LineBreakOptions};
+use std::borrow::Cow;
 use std::ops::Range;
 
 /// An element, or what its `::before`, `::after` or marker generates.
@@ -123,8 +127,12 @@ pub struct FlowBox {
     pub marker: Option<Paragraph>,
     /// It shows this picture, and has no contents.
     pub picture: Option<Picture>,
-    /// It holds what stands for a picture that is not there.
-    pub broken: bool,
+    /// It stands on the line in it even when it cuts what it holds.
+    pub keeps_baseline: bool,
+    /// How large it is when the page does not say: it stands for a control.
+    pub own: Option<OwnSize>,
+    /// Drawn in it, in the colour of its text.
+    pub mark: Option<Mark>,
 }
 
 /// A picture in the page, and its own size in CSS pixels.
@@ -440,7 +448,13 @@ fn has_edge(style: &ComputedStyle, side: usize) -> bool {
 }
 
 /// Reads the page's boxes and text in order, and shapes the text.
-pub fn build(document: &Document, styles: &Styles, fonts: &Fonts, images: &Images) -> FlowTree {
+pub fn build(
+    document: &Document,
+    base: &Base,
+    styles: &Styles,
+    fonts: &Fonts,
+    images: &Images,
+) -> FlowTree {
     let root = Source {
         node: document.root,
         pseudo: None,
@@ -457,7 +471,9 @@ pub fn build(document: &Document, styles: &Styles, fonts: &Fonts, images: &Image
                 containing: Containing::Page,
                 marker: None,
                 picture: None,
-                broken: false,
+                keeps_baseline: false,
+                own: None,
+                mark: None,
             }],
             decorations: Vec::new(),
             layers: vec![Layer {
@@ -489,12 +505,20 @@ pub fn build(document: &Document, styles: &Styles, fonts: &Fonts, images: &Image
     };
     let mut counters = Counters::new(document, styles);
     let element = |node| Source { node, pseudo: None };
-    let children = |id: NodeId| -> Vec<NodeId> { document.nodes.children(id).collect() };
-    let mut walk: Vec<Walk> = children(document.root)
-        .into_iter()
-        .rev()
-        .map(|id| Walk::Open(element(id)))
-        .collect();
+    let generated = |source: Source, pseudo| {
+        Walk::Open(Source {
+            pseudo: Some(pseudo),
+            ..source
+        })
+    };
+    let push_children = |walk: &mut Vec<Walk>, id: NodeId| {
+        let from = walk.len();
+        let children = document.nodes.children(id);
+        walk.extend(children.map(|id| Walk::Open(element(id))));
+        walk[from..].reverse();
+    };
+    let mut walk: Vec<Walk> = Vec::new();
+    push_children(&mut walk, document.root);
     let nodes = document.nodes.len() * NODE_MEMORY;
     let mut room = Room(MOST_MEMORY.saturating_sub(nodes));
     while let Some(step) = walk.pop() {
@@ -509,10 +533,7 @@ pub fn build(document: &Document, styles: &Styles, fonts: &Fonts, images: &Image
             continue;
         }
         if closing {
-            match style.display {
-                Display::Inline => reading.close_inline(style),
-                _ => reading.close_box(),
-            }
+            reading.close(style);
             counters.leave();
             continue;
         }
@@ -554,7 +575,7 @@ pub fn build(document: &Document, styles: &Styles, fonts: &Fonts, images: &Image
                     reading.word_break();
                     continue;
                 }
-                if e.is(Namespace::Html, "img") {
+                if style::is_picture(e) {
                     match images.of_element(source.node) {
                         Some((image, bitmap)) => {
                             reading.picture(source, style, Picture::new(image, bitmap));
@@ -563,24 +584,57 @@ pub fn build(document: &Document, styles: &Styles, fonts: &Fonts, images: &Image
                     }
                     continue;
                 }
+                if let Some(control) = Control::of(e) {
+                    let own = control.own_size(document, source.node, e, style, |text| {
+                        reading.width(text, style)
+                    });
+                    reading.open(source, style);
+                    reading.stands_for(own, control.mark(e), !control.cuts());
+                    if control == Control::File {
+                        let text = reading.fits(&mut room, "Choose File");
+                        reading.part(source, PseudoElement::FileButton, text);
+                    }
+                    if let Some(label) = control.label(document, source.node, e) {
+                        let text = reading.fits(&mut room, &label.text);
+                        reading.part(source, PseudoElement::Label, text);
+                    }
+                    if !control.shows_contents() {
+                        reading.close_box();
+                        continue;
+                    }
+                    counters.enter(Some(e));
+                    walk.push(Walk::Close(source));
+                    // Only a button has them, as in other browsers.
+                    let adds = control == Control::Button;
+                    walk.extend(adds.then(|| generated(source, PseudoElement::After)));
+                    push_children(&mut walk, source.node);
+                    walk.extend(adds.then(|| generated(source, PseudoElement::Before)));
+                    continue;
+                }
+                if let Some(embedded) = Embedded::of(document, source.node, base) {
+                    reading.open(source, style);
+                    reading.stands_for(embedded::OWN_SIZE, None, false);
+                    if let Some(words) = &embedded.words {
+                        let words = reading.fits(&mut room, words);
+                        reading.part(source, PseudoElement::Label, words);
+                    }
+                    reading.close_box();
+                    continue;
+                }
+                if let Some(label) = controls::option_label(e) {
+                    let text = reading.fits(&mut room, label);
+                    reading.open(source, style);
+                    reading.words(source, PseudoElement::Label, text);
+                    reading.close(style);
+                    continue;
+                }
                 reading.open(source, style);
                 reading.marker(source, style, &mut counters);
                 counters.enter(Some(e));
                 walk.push(Walk::Close(source));
-                let generated = |pseudo| {
-                    Walk::Open(Source {
-                        node: source.node,
-                        pseudo: Some(pseudo),
-                    })
-                };
-                walk.push(generated(PseudoElement::After));
-                walk.extend(
-                    children(source.node)
-                        .into_iter()
-                        .rev()
-                        .map(|id| Walk::Open(element(id))),
-                );
-                walk.push(generated(PseudoElement::Before));
+                walk.push(generated(source, PseudoElement::After));
+                push_children(&mut walk, source.node);
+                walk.push(generated(source, PseudoElement::Before));
             }
             NodeData::Document { .. }
             | NodeData::Doctype { .. }
@@ -593,6 +647,28 @@ pub fn build(document: &Document, styles: &Styles, fonts: &Fonts, images: &Image
         reading.close_box();
     }
     reading.tree
+}
+
+/// A text in the case it is drawn in, near enough to measure it.
+fn in_case(text: &str, transform: TextTransform) -> Cow<'_, str> {
+    match transform {
+        TextTransform::None => text.into(),
+        TextTransform::Uppercase => text.to_uppercase().into(),
+        TextTransform::Lowercase => text.to_lowercase().into(),
+        TextTransform::Capitalize => {
+            let mut word = false;
+            let mut out = String::with_capacity(text.len());
+            for c in text.chars() {
+                if !word && c.is_alphabetic() {
+                    out.extend(c.to_uppercase());
+                } else {
+                    out.push(c);
+                }
+                word = text::continues_word(c, word);
+            }
+            out.into()
+        }
+    }
 }
 
 struct Reading<'a> {
@@ -645,6 +721,14 @@ impl Reading<'_> {
         }
     }
 
+    /// Ends what [`Reading::open`] started, once its contents are read.
+    fn close(&mut self, style: &ComputedStyle) {
+        match style.display {
+            Display::Inline => self.close_inline(style),
+            _ => self.close_box(),
+        }
+    }
+
     /// Adds a box that shows a picture.
     fn picture(&mut self, source: Source, style: &ComputedStyle, picture: Picture) {
         self.open(source, style);
@@ -669,7 +753,7 @@ impl Reading<'_> {
         let words = part(PseudoElement::PictureText);
         self.open(source, style);
         if let Some(made) = self.tree.boxes.last_mut() {
-            made.broken = true;
+            made.keeps_baseline = true;
         }
         if let Some((part, style)) = frame {
             self.open(part, style);
@@ -689,6 +773,66 @@ impl Reading<'_> {
             self.close_box();
         }
         self.close_box();
+    }
+
+    /// As much of a text that the engine adds as there is room for.
+    fn fits<'t>(&mut self, room: &mut Room, text: &'t str) -> &'t str {
+        let fits = room.take(text);
+        self.tree.too_large |= fits.is_none_or(|fits| fits.len() < text.len());
+        fits.unwrap_or_default()
+    }
+
+    /// Makes the box that was opened last one that stands for a control.
+    fn stands_for(&mut self, own: OwnSize, mark: Option<Mark>, keeps_baseline: bool) {
+        self.tree.has_shrunk_boxes = true;
+        if let Some(made) = self.tree.boxes.last_mut() {
+            made.own = Some(own);
+            made.mark = mark;
+            made.keeps_baseline = keeps_baseline;
+        }
+    }
+
+    /// Adds a box in the element at `source` with what the engine says there, a
+    /// line even without any text.
+    fn part(&mut self, source: Source, pseudo: PseudoElement, text: &str) {
+        let part = Source {
+            pseudo: Some(pseudo),
+            ..source
+        };
+        let Some(style) = part.style(self.styles) else {
+            return;
+        };
+        self.open(part, style);
+        if let Some(made) = self.tree.boxes.last_mut() {
+            made.keeps_baseline = true;
+        }
+        if text.is_empty() {
+            self.line_break();
+        } else {
+            self.words(source, pseudo, text);
+        }
+        self.close_box();
+    }
+
+    /// Adds text that the engine puts in the element at `source`.
+    fn words(&mut self, source: Source, pseudo: PseudoElement, text: &str) {
+        let part = Source {
+            pseudo: Some(pseudo),
+            ..source
+        };
+        if let Some(style) = part.style(self.styles) {
+            self.text(part, text, style);
+        }
+    }
+
+    /// How wide a text is on one line.
+    fn width(&mut self, text: &str, style: &ComputedStyle) -> f32 {
+        let (mut letters, mut glyphs) = (Vec::new(), Vec::new());
+        let text = &*in_case(text, style.text_transform);
+        let script = text.chars().find_map(text::script);
+        self.shaper
+            .shape(text, 0, script, style, &mut letters, &mut glyphs);
+        letters.iter().map(|letter| letter.advance).sum()
     }
 
     /// Starts a float, or a box taken out of the flow: the text goes on as if
@@ -744,7 +888,9 @@ impl Reading<'_> {
             },
             marker: None,
             picture: None,
-            broken: false,
+            keeps_baseline: false,
+            own: None,
+            mark: None,
         });
         flow
     }
@@ -1510,7 +1656,7 @@ mod tests {
         );
         let fonts = crate::font::shipped();
         let styles = style::compute(&document, &rules, &base, &fonts, &mut images, &mut ignored);
-        build(&document, &styles, &fonts, &images)
+        build(&document, &base, &styles, &fonts, &images)
     }
 
     fn describe(paragraph: &Paragraph) -> String {

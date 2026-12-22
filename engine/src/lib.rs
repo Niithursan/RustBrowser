@@ -12,10 +12,12 @@
 //! is at a point.
 
 mod address;
+mod controls;
 mod counters;
 mod css;
 mod display;
 mod dom;
+mod embedded;
 mod floats;
 mod flow;
 mod font;
@@ -46,6 +48,8 @@ pub use style::sheets::PageFile;
 pub use tree::{ElementKind, Tree, TreeAttribute};
 pub use web_address::MAX_ADDRESS;
 
+use css::selector::PseudoElement;
+use embedded::Embedded;
 use std::collections::VecDeque;
 
 /// The largest picture the engine draws, per side, in screen pixels.
@@ -272,7 +276,8 @@ impl Page {
     }
 
     fn from_parsed(parsed: html::Parsed, address: &str, resources: Resources) -> Page {
-        let document = parsed.document;
+        let mut document = parsed.document;
+        open_details(&mut document);
         let base = address::Base::of_page(&document, address);
         let mut events = VecDeque::new();
         let stopped = document.nodes.verify().is_err();
@@ -305,7 +310,7 @@ impl Page {
         let flow = if stopped {
             flow::FlowTree::default()
         } else {
-            flow::build(&document, &styles, &fonts, &images)
+            flow::build(&document, &base, &styles, &fonts, &images)
         };
         if parsed.too_large || flow.too_large {
             events.push_front(Event::Notice(Notice::TooLarge));
@@ -462,6 +467,10 @@ impl Page {
     /// corner: the topmost text or else the topmost element, which is the root
     /// element where there is nothing else. `None` outside the page area.
     pub fn lookup(&mut self, x: f32, y: f32) -> Option<Hit> {
+        Some(self.find(x, y)?.hit)
+    }
+
+    fn find(&mut self, x: f32, y: f32) -> Option<lookup::Found> {
         if self.stopped {
             return None;
         }
@@ -479,8 +488,15 @@ impl Page {
 
     /// The link at a point of the page area and the address it leads to.
     fn link_at(&mut self, x: f32, y: f32) -> Option<(NodeId, String)> {
-        let hit = self.lookup(x, y)?;
-        let (link, written) = lookup::link(&self.document, hit.node)?;
+        let lookup::Found { hit, pseudo } = self.find(x, y)?;
+        let (link, written) = match Embedded::of(&self.document, hit.node, &self.base) {
+            // Its words are the link, not all of its box.
+            Some(embedded) => {
+                let words = pseudo == Some(PseudoElement::Label);
+                (hit.node, embedded.address.filter(|_| words)?)
+            }
+            None => lookup::link(&self.document, hit.node)?,
+        };
         let address = match self.base.resolve(written) {
             Ok(address) => address.as_str().to_owned(),
             Err(_) => written.to_owned(),
@@ -532,6 +548,24 @@ impl Page {
     /// The next thing the page has to report, oldest first.
     pub fn next_event(&mut self) -> Option<Event> {
         self.events.pop_front()
+    }
+}
+
+/// Opens every `<details>`, for the page's own styles too: nothing could open
+/// one later.
+fn open_details(document: &mut dom::Document) {
+    for (id, _) in document.in_order() {
+        if document.element_name(id) == Some("details")
+            && let Some(node) = document.nodes.get_mut(id)
+            && let dom::NodeData::Element(details) = &mut node.data
+            && details.attribute("open").is_none()
+        {
+            details.attributes.push(dom::Attribute {
+                name: "open".to_owned(),
+                value: String::new(),
+                namespace: None,
+            });
+        }
     }
 }
 
