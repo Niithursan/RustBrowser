@@ -151,9 +151,9 @@ makes the saved session invalid, and with the switch off they are dropped at sta
   (medians of three runs of 40) and after 74 ms at the longest, on a busy Windows 11 PC;
   ending one that has written 1 GiB takes longer. Until then a page that has taken over
   its page process can take the computer's free memory. Decision record 0011 accepts
-  that, with an estimate of 10 to 20 ms from before this measurement. And the check
-  ends processes over the limit of *counted* memory only. Windows counts
-  shared memory for a process while the process has a handle or a view of it. A page
+  that, with these figures. And the check ends processes over the limit of *counted*
+  memory only. Windows counts shared memory for a process while the process has a
+  handle or a view of it. A page
   that runs its own machine code can close both and keep the memory alive with a thread
   that waits for it: such a process held 280 MiB at a reading of 6 MiB, and its job did
   not stop it either. It cannot use that memory again, but the computer gets it back
