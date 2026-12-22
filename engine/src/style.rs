@@ -1620,11 +1620,12 @@ mod tests {
         let (_, _, ignored) = styled(
             "<table><tr><td>a<td>b</table><table></table><video>none</video><p>text</p>
              <svg><rect/><g><rect/></g></svg><math></math><x-new>new</x-new>
-             <div hidden><iframe></iframe><svg></svg></div><audio></audio><input type=hidden>",
+             <div hidden><canvas></canvas><svg></svg></div><audio></audio><input type=hidden>",
         );
         assert_eq!(
             ignored.list(),
             [
+                "element audio",
                 "element math",
                 "element svg",
                 "element table",
