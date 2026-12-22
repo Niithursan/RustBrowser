@@ -3201,9 +3201,7 @@ mod tests {
     fn boxes_at_another_width_on_every_level_do_not_double_the_work() {
         // Every width is a new one once, so each level adds something, but no more
         // than the first. The limited ones only as far as all their widths are kept.
-        let pages: [(&str, fn(usize) -> String, usize); 2] =
-            [("wrapping", wrapping, 24), ("limited", limited, 4)];
-        for (name, page, most) in pages {
+        let check = |name: &str, page: fn(usize) -> String, most: usize| {
             let made: Vec<f32> = (1..=most)
                 .map(|levels| times_made(&page(levels), NO_LIMIT))
                 .collect();
@@ -3214,7 +3212,9 @@ mod tests {
             );
             let doubled = times_made(&page(10), NOTHING_KEPT);
             assert!(doubled > 50.0, "{name}: {doubled} times");
-        }
+        };
+        check("wrapping", wrapping, 24);
+        check("limited", limited, 4);
     }
 
     #[test]
