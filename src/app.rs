@@ -82,6 +82,9 @@ pub enum Event {
     Command(Command),
     /// From a window's own toolbar.
     WindowCommand(WindowId, Command),
+    /// The page of the tab column or the library, by the view's build number, has
+    /// loaded.
+    SideReady(u64),
     Page(TabId, PageEvent),
     PopupRequested(u64),
     PopupBlocked,
@@ -275,7 +278,11 @@ fn build_toolbar(
             if request.body().len() <= 16384
                 && let Ok(command) = serde_json::from_str::<Command>(request.body())
             {
-                let _ = ipc_proxy.send_event(Event::WindowCommand(window_id, command));
+                let _ = ipc_proxy.send_event(match command {
+                    // The toolbar's `Ready` also gives the keyboard to the page.
+                    Command::Ready if role != ViewRole::Toolbar => Event::SideReady(source),
+                    command => Event::WindowCommand(window_id, command),
+                });
             }
         })
         .build_as_child(window)?;
@@ -1265,6 +1272,21 @@ impl Session {
         Ok(())
     }
 
+    /// A side view's page has loaded: have it sent the state again, as anything
+    /// sent before may have been lost. The keyboard stays where it is, because
+    /// the person may already be using the library, or something else since.
+    fn side_ready(&mut self, source: u64) {
+        for window in &self.windows {
+            for side in [&window.tabs_view, &window.library_view]
+                .into_iter()
+                .flatten()
+                .filter(|side| side.source == source)
+            {
+                side.last_render.borrow_mut().clear();
+            }
+        }
+    }
+
     /// A side view's own engine process failed: rebuild that view in its window.
     /// Returns whether `source` named a side view.
     fn side_failed(&mut self, source: u64) -> bool {
@@ -1286,6 +1308,10 @@ impl Session {
             ViewRole::Tabs => self.windows[index].tabs_view = None,
             ViewRole::Library => self.windows[index].library_view = None,
             ViewRole::Toolbar => {}
+        }
+        // The view may have taken the keyboard with it.
+        if native_window::no_keyboard_focus() {
+            let _ = self.focus_active();
         }
         // A column that keeps failing is not rebuilt again: the window falls back
         // to the tab strip, or closes the library.
@@ -6297,6 +6323,7 @@ impl ApplicationHandler<Event> for App {
                 }
             }
             Event::EngineProcess(id, failure) => session.process_failed(id, failure),
+            Event::SideReady(source) => session.side_ready(source),
             Event::ToolbarProcess(source, failure) => {
                 // A side view's own process: rebuild it; otherwise the toolbar's rules.
                 let side = failure != crate::native_activity::Failure::Unresponsive

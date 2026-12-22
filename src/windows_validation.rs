@@ -118,6 +118,8 @@ struct Probe {
     /// holds, so a script sent before the toolbar page committed ran in the
     /// initial blank document and was lost (PR #168 run 50330524244).
     toolbar_ready: Option<Duration>,
+    /// Whether a side view's page has loaded and the browser has handled that.
+    side_ready: bool,
     /// Whether the steps have run once (the session and toolbar were ready).
     steps_started: bool,
 }
@@ -208,8 +210,7 @@ impl ApplicationHandler<Event> for Probe {
         self.app.window_event(el, id, event)
     }
     fn user_event(&mut self, el: &ActiveEventLoop, event: Event) {
-        // A fresh fixture profile has no side views, which load the same page,
-        // so the first window's first `Ready` is its toolbar's.
+        // Side views, which load the same page, send `SideReady` instead.
         if self.toolbar_ready.is_none()
             && let Event::WindowCommand(id, Command::Ready) = &event
             && self
@@ -220,7 +221,9 @@ impl ApplicationHandler<Event> for Probe {
         {
             self.toolbar_ready = Some(self.started.elapsed());
         }
-        self.app.user_event(el, event)
+        let side_ready = matches!(event, Event::SideReady(_));
+        self.app.user_event(el, event);
+        self.side_ready |= side_ready;
     }
     fn about_to_wait(&mut self, el: &ActiveEventLoop) {
         self.app.about_to_wait(el);
@@ -331,6 +334,7 @@ fn drive_with(
         steps,
         private,
         toolbar_ready: None,
+        side_ready: false,
         steps_started: false,
     };
     let result = event_loop.run_app(&mut probe);
@@ -8903,9 +8907,10 @@ fn own_engine_stopped_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), S
     Ok(())
 }
 
-/// Seam 3: where the keyboard goes when a page stops by itself. In the library
-/// column it stays there; from the hang prompt, which closes, it goes to the
-/// stopped page's heading.
+/// Seam 3: where the keyboard goes when a page stops by itself. Opening the
+/// library column gives it the keyboard, and it stays there while the column's
+/// page loads and when the page beside it stops; from the hang prompt, which
+/// closes, it goes to the stopped page's heading.
 fn own_engine_stop_keyboard_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
     use crate::own_tab::Cause;
     const LIBRARY: &str = "(()=>{const q=document.getElementById('library-query');if(q)q.focus();return JSON.stringify(document.hasFocus()&&document.activeElement===q)})()";
@@ -8918,10 +8923,10 @@ fn own_engine_stop_keyboard_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result
             .evaluate_script_with_callback(LIBRARY, answer)
             .map_err(|_| "Library script failed".to_string())
     };
-    let own = |s: &Session, act: &dyn Fn(&crate::own_tab::OwnTab)| {
+    fn own<T>(s: &Session, act: &dyn Fn(&crate::own_tab::OwnTab) -> T) -> Result<T, String> {
         let tab = s.tabs.active().and_then(|tab| tab.content.engine.own());
-        tab.map(act).ok_or("No own engine")
-    };
+        tab.map(act).ok_or_else(|| "No own engine".into())
+    }
     match p.phase {
         0 => {
             p.command(el, 0, Command::SetOwnEngine(true))?;
@@ -8929,11 +8934,16 @@ fn own_engine_stop_keyboard_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result
             p.next();
         }
         1 => {
-            if start_page_shown(p.s()?).is_some() {
-                p.command(el, 0, Command::ShowPanel(Panel::History))?;
-                let s = p.s()?;
-                let side = s.windows[0].library_view.as_ref().ok_or("No library")?;
-                side.view.focus().map_err(|_| "Library focus failed")?;
+            if p.s()?.windows[0].library_view.is_none() {
+                if start_page_shown(p.s()?).is_some() {
+                    p.command(el, 0, Command::ShowPanel(Panel::History))?;
+                }
+            } else if p.side_ready {
+                // The column's page used to give the keyboard back to the page
+                // beside it as it loaded.
+                if own(p.s()?, &|own| own.area().is_focused())? {
+                    return Err("Loading the library took the keyboard from it".into());
+                }
                 ask_library(p)?;
                 p.next();
             }
@@ -8943,14 +8953,9 @@ fn own_engine_stop_keyboard_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result
                 own(p.s()?, &|own| own.crash_for_tests())?;
                 p.next();
             }
-            // Not focused yet, or its page was still loading.
-            _ if p.result.lock().unwrap().is_some() => {
-                let s = p.s()?;
-                let side = s.windows[0].library_view.as_ref().ok_or("No library")?;
-                side.view.focus().map_err(|_| "Library focus failed")?;
-                ask_library(p)?;
-            }
-            _ => {}
+            // The browser gave it the keyboard; its page learns so a little later.
+            Some(_) => ask_library(p)?,
+            None => {}
         },
         3 => {
             if stopped_page_shown(p.s()?, Cause::Crashed).is_some() {
@@ -8967,11 +8972,26 @@ fn own_engine_stop_keyboard_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result
         }
         5 => match toolbar_answer(p).as_deref() {
             Some("true") => {
+                // A library whose own process stops is rebuilt; the keyboard it had
+                // goes to the page rather than nowhere.
+                let side = p.s()?.windows[0].library_view.as_ref();
+                let source = side.ok_or("No library")?.source;
+                let stopped = crate::native_activity::Failure::Renderer;
+                p.app.user_event(el, Event::ToolbarProcess(source, stopped));
+                if crate::native_window::no_keyboard_focus() {
+                    return Err("A stopped library took the keyboard with it".into());
+                }
                 p.command(el, 0, Command::CloseLibrary)?;
                 p.command(el, 0, Command::Reload)?;
                 p.next();
             }
-            Some(_) => return Err("The stopped page took the keyboard from the library".into()),
+            // With no focus at all, another program's window was in front.
+            Some(_) => {
+                return Err(format!(
+                    "The stopped page took the keyboard from the library (no focus at all: {})",
+                    crate::native_window::no_keyboard_focus()
+                ));
+            }
             None => {}
         },
         6 => {
