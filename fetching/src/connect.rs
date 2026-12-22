@@ -1,0 +1,263 @@
+//! The way to a server: from its name to addresses, to a connection, to an encrypted
+//! one with the server that was asked for.
+
+#[cfg(feature = "test-server")]
+use crate::testing::TestServer;
+use request_rules::{CertificateProblem, Failure, HTTPS_PORT, is_public};
+use rustls::client::Resumption;
+use rustls::client::danger::ServerCertVerifier;
+use rustls::crypto::{CryptoProvider, aws_lc_rs};
+use rustls::pki_types::ServerName;
+use rustls::version::{TLS12, TLS13};
+use rustls::{CertificateError, ClientConfig, ClientConnection, StreamOwned};
+use rustls_platform_verifier::Verifier;
+use std::fmt;
+use std::io::{self, Read, Write};
+use std::net::{IpAddr, SocketAddr, ToSocketAddrs};
+use std::sync::Arc;
+use ureq::Error;
+use ureq::config::Config;
+use ureq::http::Uri;
+use ureq::unversioned::resolver::{ArrayVec, ResolvedSocketAddrs, Resolver};
+use ureq::unversioned::transport::{
+    Buffers, ConnectionDetails, Connector, LazyBuffers, NextTimeout, TcpConnector, Transport,
+    TransportAdapter,
+};
+
+/// The most addresses tried for one name.
+const MOST_ADDRESSES: usize = 16;
+
+/// A failure of ours on its way through `ureq`.
+#[derive(Debug)]
+pub struct Stopped(pub Failure);
+
+impl fmt::Display for Stopped {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{:?}", self.0)
+    }
+}
+
+impl std::error::Error for Stopped {}
+
+fn stop(failure: Failure) -> Error {
+    Error::Other(Box::new(Stopped(failure)))
+}
+
+/// Looks a server's name up once and gives only addresses on the public internet.
+/// `ureq` connects to one of these and looks nothing up itself, so the address that
+/// was judged is the one connected to.
+#[derive(Debug, Default)]
+pub struct Names {
+    #[cfg(feature = "test-server")]
+    pub test: Option<Arc<TestServer>>,
+}
+
+impl Resolver for Names {
+    fn resolve(
+        &self,
+        address: &Uri,
+        _: &Config,
+        _: NextTimeout,
+    ) -> Result<ResolvedSocketAddrs, Error> {
+        let host = address.host().ok_or_else(|| stop(Failure::Request))?;
+        let found = match without_brackets(host).parse::<IpAddr>() {
+            Ok(number) => vec![number],
+            Err(_) => self.look_up(host).unwrap_or_default(),
+        };
+        if found.is_empty() {
+            return Err(stop(Failure::NameNotFound));
+        }
+        let mut public: ArrayVec<SocketAddr, MOST_ADDRESSES> = self.empty();
+        for number in found
+            .into_iter()
+            .filter(|number| is_public(*number))
+            .take(MOST_ADDRESSES)
+        {
+            public.push(SocketAddr::new(number, HTTPS_PORT));
+        }
+        if public.is_empty() {
+            return Err(stop(Failure::NotPublic));
+        }
+        Ok(public)
+    }
+}
+
+impl Names {
+    fn look_up(&self, name: &str) -> io::Result<Vec<IpAddr>> {
+        #[cfg(feature = "test-server")]
+        if let Some(test) = &self.test {
+            return Ok((test.look_up)(name));
+        }
+        let found = (name, HTTPS_PORT).to_socket_addrs()?;
+        Ok(found.map(|address| address.ip()).collect())
+    }
+}
+
+fn without_brackets(host: &str) -> &str {
+    let inside = host
+        .strip_prefix('[')
+        .and_then(|host| host.strip_suffix(']'));
+    inside.unwrap_or(host)
+}
+
+/// Connects to the first of the addresses that answers.
+#[derive(Debug, Default)]
+pub struct Dial {
+    tcp: TcpConnector,
+    #[cfg(feature = "test-server")]
+    pub test: Option<Arc<TestServer>>,
+}
+
+impl Connector<()> for Dial {
+    type Out = <TcpConnector as Connector<()>>::Out;
+
+    fn connect(
+        &self,
+        details: &ConnectionDetails<'_>,
+        _: Option<()>,
+    ) -> Result<Option<Self::Out>, Error> {
+        #[cfg(feature = "test-server")]
+        let instead = self.test.as_ref().map(|test| test.instead_of(details));
+        #[cfg(feature = "test-server")]
+        let details = instead.as_ref().unwrap_or(details);
+        self.tcp
+            .connect(details, None)
+            .map_err(|_| stop(Failure::NoConnection))
+    }
+}
+
+/// Encrypts a connection with TLS 1.3 or 1.2, once the server has shown that it is
+/// the one asked for.
+#[derive(Debug)]
+pub struct Tls {
+    pub config: Arc<ClientConfig>,
+}
+
+impl Tls {
+    /// This computer's own check decides on certificates. On Windows it also asks the
+    /// addresses a certificate names for its issuer and whether it was revoked.
+    pub fn new() -> Result<Tls, Failure> {
+        Tls::checked_by(Verifier::new)
+    }
+
+    pub fn checked_by<V: ServerCertVerifier + 'static>(
+        verifier: impl FnOnce(Arc<CryptoProvider>) -> Result<V, rustls::Error>,
+    ) -> Result<Tls, Failure> {
+        let cryptography = Arc::new(aws_lc_rs::default_provider());
+        let verifier = verifier(cryptography.clone()).map_err(|_| Failure::Encryption)?;
+        let mut config = ClientConfig::builder_with_provider(cryptography)
+            .with_protocol_versions(&[&TLS13, &TLS12])
+            .map_err(|_| Failure::Encryption)?
+            // Its name for any check but the one built into `rustls`.
+            .dangerous()
+            .with_custom_certificate_verifier(Arc::new(verifier))
+            .with_no_client_auth();
+        config.resumption = Resumption::disabled();
+        Ok(Tls {
+            config: Arc::new(config),
+        })
+    }
+}
+
+impl<In: Transport> Connector<In> for Tls {
+    type Out = Encrypted<In>;
+
+    fn connect(
+        &self,
+        details: &ConnectionDetails<'_>,
+        connection: Option<In>,
+    ) -> Result<Option<Encrypted<In>>, Error> {
+        let connection = connection.ok_or_else(|| stop(Failure::NoConnection))?;
+        let host = without_brackets(details.uri.host().unwrap_or_default());
+        let server = ServerName::try_from(host.to_owned()).map_err(|_| stop(Failure::Request))?;
+        let mut tls = ClientConnection::new(self.config.clone(), server)
+            .map_err(|_| stop(Failure::Encryption))?;
+        let mut socket = TransportAdapter::new(connection, details.current_time.clone());
+        socket.set_timeout(details.timeout);
+        tls.complete_io(&mut socket)
+            .map_err(|error| stop(encryption_failure(&error)))?;
+        let sizes = (
+            details.config.input_buffer_size(),
+            details.config.output_buffer_size(),
+        );
+        Ok(Some(Encrypted {
+            buffers: LazyBuffers::new(sizes.0, sizes.1),
+            stream: StreamOwned::new(tls, socket),
+        }))
+    }
+}
+
+/// Why no encrypted connection came about.
+pub fn encryption_failure(error: &io::Error) -> Failure {
+    let error = error
+        .get_ref()
+        .and_then(|error| error.downcast_ref::<rustls::Error>());
+    let Some(rustls::Error::InvalidCertificate(error)) = error else {
+        return Failure::Encryption;
+    };
+    Failure::Certificate(match error {
+        CertificateError::Expired
+        | CertificateError::ExpiredContext { .. }
+        | CertificateError::NotValidYet
+        | CertificateError::NotValidYetContext { .. } => CertificateProblem::Expired,
+        CertificateError::NotValidForName | CertificateError::NotValidForNameContext { .. } => {
+            CertificateProblem::WrongName
+        }
+        CertificateError::UnknownIssuer => CertificateProblem::UnknownIssuer,
+        CertificateError::Revoked => CertificateProblem::Revoked,
+        _ => CertificateProblem::Other,
+    })
+}
+
+/// An encrypted connection.
+pub struct Encrypted<In: Transport> {
+    buffers: LazyBuffers,
+    stream: StreamOwned<ClientConnection, TransportAdapter<In>>,
+}
+
+impl<In: Transport> Transport for Encrypted<In> {
+    fn buffers(&mut self) -> &mut dyn Buffers {
+        &mut self.buffers
+    }
+
+    fn transmit_output(&mut self, amount: usize, timeout: NextTimeout) -> Result<(), Error> {
+        self.stream.sock.set_timeout(timeout);
+        self.stream
+            .write_all(&self.buffers.output()[..amount])
+            .map_err(broke_off)
+    }
+
+    fn await_input(&mut self, timeout: NextTimeout) -> Result<bool, Error> {
+        self.stream.sock.set_timeout(timeout);
+        let amount = self
+            .stream
+            .read(self.buffers.input_append_buf())
+            .map_err(broke_off)?;
+        self.buffers.input_appended(amount);
+        Ok(amount > 0)
+    }
+
+    fn is_open(&mut self) -> bool {
+        self.stream.sock.get_mut().is_open()
+    }
+
+    fn is_tls(&self) -> bool {
+        true
+    }
+}
+
+/// `ureq` takes a connection that breaks for the end of contents without a stated
+/// length. TLS says when a server has finished, so here it is never one.
+fn broke_off(error: io::Error) -> Error {
+    match error.into() {
+        Error::Io(_) => stop(Failure::BrokeOff),
+        // Its own, such as a limit on time.
+        error => error,
+    }
+}
+
+impl<In: Transport> fmt::Debug for Encrypted<In> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Encrypted").finish_non_exhaustive()
+    }
+}

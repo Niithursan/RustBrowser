@@ -12,8 +12,9 @@ repository = "https://github.com/Niithursan/RustBrowser"
 # The own engine is its own package in engine/, sharing this lock file. The
 # browser does not link it: on Windows it starts the page program (page/),
 # which does, through page-bridge/, the one package both share.
+# What will fetch real sites for it, request-rules/ and fetching/, is not used yet.
 [workspace]
-members = ["engine", "engine/layout-tests", "page", "page-bridge", "web-address"]
+members = ["engine", "engine/layout-tests", "fetching", "page", "page-bridge", "request-rules", "web-address"]
 
 [package.metadata.deb]
 maintainer = "Rust Browser developers"

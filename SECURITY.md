@@ -1,5 +1,57 @@
 # Security
 
+## Own engine requests (in progress, not used by the browser yet)
+
+What will fetch real sites for the own engine is two packages. `request-rules/` is the
+browser's side and decides; `fetching/` does what it is told, with `ureq` and `rustls`
+(`docs/library-records.md`), and will run in a process of its own. They share only plain
+values. So far this fetches one page; no tab uses it, and no build people get contains it.
+
+- **What is asked for.** Only `https`, on port 443; `http` is tried as `https`. Refused
+  before anything is looked up: a username or password in the address, `localhost` and
+  names under it, `.local`, names without a dot, and numbers outside the public internet.
+- **What `fetching/` contacts.** It looks a name up once and connects to one of the
+  addresses that came back, without a second lookup. Only addresses on the public internet
+  are used, even when a name has others too (`request-rules/src/public.rs`). Refused are
+  private, loopback, link-local, shared, multicast, documentation, benchmarking and other
+  reserved ranges, and IPv6 addresses that contain such an IPv4 one (mapped, compatible,
+  NAT64, 6to4, Teredo). Not recognised: a network's own prefix for NAT64, and ISATAP.
+- **What Windows contacts by itself.** These rules do not cover Windows' certificate
+  check, which runs before the server is trusted. A certificate can name addresses for its
+  issuer's certificate and for whether it was withdrawn, and Windows asks there: over plain
+  HTTP, at any host and port, private addresses and this computer included. Any server can
+  make it ask for an issuer; the other addresses are asked only when a trusted issuer
+  signed the certificate. So a server that a page is asked from can choose an address, path
+  and query on the local network that this computer sends a `GET` to. It does not get the
+  answer, though the time the check takes may tell it something. The library has no switch
+  for this. The process of its own (issue #212) has to stop the private part, and a test
+  there has to show it. On Linux the check contacts nobody.
+- **What is said.** The rules write the whole request to the server: `Host`, `User-Agent`
+  (`RustBrowser/<major>.<minor>`), `Accept`, `Accept-Language`, `Accept-Encoding`,
+  `Sec-GPC`, and `Cache-Control` for Reload. No cookies and no referrer. The test server
+  checks that nothing else arrives. Each request has a connection of its own, and TLS keeps
+  nothing from one to the next. A proxy in the environment is not used.
+- **Certificates.** This computer's own check decides, and neither a page nor a setting
+  gets past it. On Linux, whoever starts the browser can replace the system's list of
+  trusted issuers with the variables `SSL_CERT_FILE` and `SSL_CERT_DIR`; issue #212 should
+  clear both for the process that fetches. Windows also asks whether the certificate was
+  withdrawn; when nobody answers, it counts as good.
+- **What is accepted.** Only `text/html` as a page, packed with gzip or not at all, and no
+  part of one (206). A page process is told the address, the declared encoding and whether
+  the contents are packed; the status and all other headers stay with the browser.
+  Contents stay packed: neither side unpacks them. A redirect is reported and not followed
+  yet.
+- **The test server.** Tests use a server of ours on the same computer, with certificates
+  made for each run and trusted by nobody else. The way to it is the feature `test-server`
+  of `fetching/`. Without the feature it is not compiled, a release build with it fails,
+  and a test fails when any package turns it on for a build. CI also runs the tests that an
+  ordinary build refuses the server in a release build. Even with it every rule holds:
+  the tests give a public address, which leads to the server.
+- **Not yet.** Limits on time and on the size of contents (issue #210): until then a server
+  could keep a request waiting for ever. What `ureq`'s own limits leave out is in its record
+  (`docs/library-records.md`).
+- **`unsafe`.** Both packages forbid it. The libraries' records say where they have it.
+
 ## Own engine page process (in progress, Windows, development builds only)
 
 The own engine (`engine/`) draws pages only inside a page process: the page

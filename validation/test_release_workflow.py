@@ -39,6 +39,31 @@ class SuiteListTests(unittest.TestCase):
         self.assertIn('foreach ($attempt in 1..3)', RELEASE)
 
 
+class TestServerTests(unittest.TestCase):
+    """The way to our own test server is a feature that only its own steps turn on."""
+
+    def test_both_kinds_of_build_are_tested_on_both_systems(self):
+        ordinary = re.findall(r'run: cargo test (-p own-engine .*-p fetching) --locked\n', CI)
+        self.assertEqual(len(ordinary), 2)
+        self.assertEqual(CI.count('run: cargo test -p fetching --features test-server --locked\n'), 2)
+        self.assertIn(f'run: cargo test {ordinary[0]} --locked\n', RELEASE)
+        self.assertIn('run: cargo test -p fetching --features test-server --locked\n', RELEASE)
+
+    def test_a_release_build_is_shown_to_refuse_the_server(self):
+        step = 'run: cargo test -p fetching --release --locked\n'
+        self.assertEqual(CI.count(step), 2)
+        self.assertEqual(RELEASE.count(step), 1)
+
+    def test_nothing_that_is_shipped_is_built_with_it(self):
+        for text in [CI, RELEASE]:
+            for line in text.splitlines():
+                if 'test-server' in line:
+                    self.assertRegex(line, r'run: cargo (test|clippy) -p fetching --features test-server --locked')
+        packaging = [path for path in (REPO / 'packaging').rglob('*') if path.is_file()]
+        for path in packaging:
+            self.assertNotIn(b'test-server', path.read_bytes(), path)
+
+
 class PublishTests(unittest.TestCase):
     def test_publishing_needs_the_manual_input_and_an_existing_tag(self):
         self.assertIn("if: github.event_name == 'workflow_dispatch' && inputs.publish", RELEASE)

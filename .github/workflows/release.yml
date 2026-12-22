@@ -258,9 +258,13 @@ jobs:
       - run: rustup toolchain install 1.99.1 --profile minimal
       # Page processes (Windows only) start under a standard AppContainer here;
       # LPAC is an owner checklist item on a real machine.
-      - run: cargo test -p own-engine -p own-engine-layout-tests -p page-bridge -p rust-browser-page -p web-address --locked
+      - run: cargo test -p own-engine -p own-engine-layout-tests -p page-bridge -p rust-browser-page -p web-address -p request-rules -p fetching --locked
         env:
           PAGE_LOCKDOWN: appcontainer
+      # The library that fetches, once more with the way to our own test server.
+      - run: cargo test -p fetching --features test-server --locked
+      # And as people get it: a release build, which has no such way.
+      - run: cargo test -p fetching --release --locked
       - name: Every public page and the must-pass list
         run: cargo run --release --locked -p own-engine-layout-tests -- --fetch --full
       # Adds each test page's drawing times to the job summary, and on Linux its
