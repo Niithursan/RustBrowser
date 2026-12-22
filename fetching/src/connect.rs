@@ -134,8 +134,8 @@ pub struct Tls {
 }
 
 impl Tls {
-    /// This computer's own check decides on certificates. On Windows it also asks
-    /// whether one was revoked.
+    /// This computer's own check decides on certificates. On Windows it also asks the
+    /// addresses a certificate names for its issuer and whether it was revoked.
     pub fn new() -> Result<Tls, Failure> {
         Tls::checked_by(Verifier::new)
     }

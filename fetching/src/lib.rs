@@ -1,7 +1,8 @@
 //! Fetches from real servers for the own engine (decision record 0009). It looks up
 //! names, connects, and speaks TLS and HTTP/1.1; `ureq` and `rustls` do most of
 //! that. It decides one thing itself, because only it can: it connects to no address
-//! outside the public internet.
+//! outside the public internet. (Windows' certificate check makes requests of its own,
+//! which this does not cover; see `docs/library-records.md`.)
 //!
 //! Everything else is decided by the browser's rules (`request-rules`), which write
 //! the whole [`Request`] and judge the [`Answer`]. Here a redirect is an answer like

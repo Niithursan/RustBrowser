@@ -116,10 +116,27 @@ one before 0.5.2 ([RUSTSEC-2017-0004](https://rustsec.org/advisories/RUSTSEC-201
 in its `unversioned` module and may change in any minor release, so exactly this release
 is asked for. Look again at what is on by default: in this one it would take a proxy from
 the environment and follow ten redirects. It is not strict about the sizes of chunks (it
-takes `+5`), and contents that end in an error may lose what came with it.
+takes `+5`), and contents that end in an error may lose what came with it. In an answer of
+HTTP/1.0 it leaves the sizes of chunks in the contents, so we refuse such an answer.
 
-**Limits we add.** Only the start of an answer has a limit so far: 64 KiB, and at most 128
-headers, which is its own. A limit on time and on contents comes with issue #210.
+**Limits we add.** Only the start of an answer has a limit so far: 64 KiB. More than 128
+headers are refused too, which is its own limit; both give `BadAnswer`. A limit on time and
+on contents comes with issue #210.
+
+**What its limits on time leave out**, for issues #210 and #212:
+
+- Our name lookup. `ureq` hands the time that is left to whoever looks names up, and ours
+  asks the system, which knows no limit.
+- The certificate check. It runs between two reads of the connection, and only those are
+  timed. Four issuer addresses where nothing answered held a request for 15 seconds.
+- The limit for connecting starts again for the encryption after it, so both together can
+  take twice as long.
+- Answers that only announce another one (1xx). Their number has no limit: 400,000 in a row
+  were taken. As each is a sign of life, a limit on silence does not end this; it takes one
+  for the whole start of an answer.
+
+So the thread that fetches can be held up for longer than any limit set in `ureq`, and must
+not be the one that answers whether its process still responds.
 
 ## `rustls` 0.23.49 with `aws-lc-rs` 1.20.0, for encryption
 
@@ -162,9 +179,15 @@ certificates that were withdrawn and those Windows no longer trusts.
 `once_cell` and `windows-sys` were in the project already. Building it also
 takes `cc`, `cmake`, `dunce` and `jobserver`, which are not in the program.
 
-**`unsafe` and C.** This is the only C code in what the own engine brings: about 454,000
-lines and a good deal of assembly, for every kind of processor, of which one computer uses
-a part. It works on keys and on blocks of bytes; `rustls` reads the messages. On a Windows
+**`unsafe` and C.** This is the only C code in what the own engine brings. `aws-lc-sys`
+0.48.0 holds about 310,000 lines of it (150,335 in 429 `.c` files and 159,224 in 280 `.h`
+files), counted on 2026-12-22 with `wc -l` over the whole package, so with comments, empty
+lines, tests and parts that are not built. The 257 `.c` files that the usual build names
+(`builder/cc_builder/universal.rs`) have 82,612 of these lines, without the files they
+include. Counted in the same way there are 156,545 lines of C++ in 188 `.cc` files, 127 of
+them tests, of which the usual build names none, and over a million lines of assembly
+(`.S` and `.asm`), written by a program for every kind of processor; one computer uses a
+part. It works on keys and on blocks of bytes; `rustls` reads the messages. On a Windows
 computer without NASM the build takes 26 assembled files that come ready-made in the
 package. With NASM they are built from source. The blocks in the verifier call Windows.
 
@@ -195,9 +218,20 @@ people only with a release of ours.
 second visit, by which a server could recognise it, is turned off. A connection that ends
 without TLS saying so counts as broken off, never as the end of a page.
 
-**What the check does by itself.** Windows may ask the network whether a certificate was
-withdrawn and for an issuer it does not know. If it gets no answer about the first, the
-certificate counts as good. On Linux nobody asks.
+**What the check does by itself.** Windows asks the network, over plain HTTP and at the
+addresses that the certificate names: for the certificate of an issuer that the server did
+not send, and, if a trusted issuer signed it, whether it was withdrawn (OCSP and
+revocation lists). This happens before the server is trusted. Any host and port will do;
+a test server's certificate made Windows ask at 127.0.0.1, with the path and query it
+chose. If nobody says whether a certificate was withdrawn, it counts as good. The verifier
+has no switch for any of this: Windows' flag for asking nobody
+(`CERT_CHAIN_CACHE_ONLY_URL_RETRIEVAL`) is used in its own tests only. So issue #212 has to
+show with a test that the container of its process stops the requests to private addresses.
+On Linux nobody asks.
+
+**What can change the list of issuers.** On Linux `rustls-native-certs` reads the variables
+`SSL_CERT_FILE` and `SSL_CERT_DIR`, and when either is set it uses what they name in place
+of the system's list. Issue #212 should clear both for the process that fetches.
 
 **Only in tests.** `rcgen` 0.14.12 makes the certificates of our test server while a test
 runs. No program contains it.

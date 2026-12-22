@@ -1286,7 +1286,8 @@ cargo run --release -p own-engine-layout-tests -- --fetch
 The two commands with `test-server` build `fetching/` once more, with a way to a test
 server that the tests start on this computer. Builds for people cannot contain it, which the
 command after them shows, and the tests contact no other server. (Windows itself may ask
-Microsoft about an issuer of certificates it does not know, which one test shows it.)
+Microsoft about an issuer of certificates it does not know, which one test shows it. The
+test certificates name no address of their own to ask.)
 
 The picture tests compare exact pixels with the stored pictures in
 `engine/tests/pictures/`. After an intended change, rewrite them with
