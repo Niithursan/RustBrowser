@@ -20,12 +20,15 @@
 pub mod attack;
 mod container;
 mod memory;
+mod program;
 
 use container::Container;
 #[cfg(feature = "misbehave")]
 pub use memory::Cost;
 pub use memory::{Ending, INTERVAL, MissingReading, SETTLE};
 use memory::{MemoryCheck, Process};
+use program::Permission;
+pub use program::Program;
 
 use std::{
     ffi::c_void,
@@ -73,7 +76,7 @@ use windows_sys::Win32::{
             MapViewOfFile, PAGE_READWRITE, SEC_COMMIT, UnmapViewOfFile,
         },
         Pipes::CreatePipe,
-        SystemServices::SECURITY_MANDATORY_LOW_RID,
+        SystemServices::{SE_GROUP_ENABLED, SECURITY_MANDATORY_LOW_RID},
         Threading::{
             CREATE_NO_WINDOW, CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, CreateProcessAsUserW,
             DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT, GetCurrentProcess,
@@ -99,18 +102,12 @@ const NO_CHILD_PROCESSES: u32 = 1;
 const WIN32K_DISABLED: u64 = 1 << 28;
 /// The "all application packages" group, which LPAC leaves out.
 const ALL_APPLICATION_PACKAGES: &str = "S-1-15-2-1";
-/// The hard limit of a page process: the most memory Windows may count for it, its
-/// own and shared together. Its job refuses it more of its own; the memory check
-/// (`windows/memory.rs`) reads both every 10 ms and ends it past the limit.
-pub const MEMORY_LIMIT: u64 = 1 << 30;
-/// The exit code of a page process that could not get memory, because its job
-/// refused it more. Only the page process says so; it picks no more than which
-/// sentence its stopped page shows.
+/// The exit code of a process that could not get memory, because its job refused
+/// it more. Only the process says so; it picks no more than which reason is given
+/// for its end.
 pub const OUT_OF_MEMORY: u32 = 0x5242_4D45;
-/// The page program's file name, beside the browser.
-pub const PAGE_PROGRAM: &str = "rust-browser-page.exe";
 
-/// How tightly a page process is locked down.
+/// How tightly a process is locked down.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Lockdown {
     /// A less privileged AppContainer, which also leaves out the "all
@@ -133,7 +130,7 @@ impl fmt::Display for LockdownError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
-            "The page process could not be locked down ({}",
+            "A locked-down process could not be started ({}",
             self.step
         )?;
         if self.code != 0 {
@@ -187,29 +184,29 @@ impl Drop for Sid {
     }
 }
 
-/// Owns a folder with a copy of the page program, and starts page processes
+/// Owns a folder with a copy of each program, and starts locked-down processes
 /// from it, each in a container of its own. The browser keeps one for its whole
 /// run.
 pub struct Launcher {
     lockdown: Lockdown,
     stage: PathBuf,
-    /// The file the page process must not be able to open.
+    /// The file no process started here may be able to open.
     sentinel: PathBuf,
-    /// Held while a page process is started: the page program's access list
-    /// changes meanwhile.
+    /// Held while a process is started: its program's access list changes
+    /// meanwhile.
     starting: Mutex<()>,
     /// A container may be left behind: a start failed, or one could not be
     /// deleted yet.
     left_behind: AtomicBool,
     /// Watches the memory of every process started here.
     memory_check: MemoryCheck,
-    /// How the page program is asked to misbehave, for tests.
+    /// How the programs are asked to misbehave, for tests.
     #[cfg(feature = "misbehave")]
     misbehaviour: Option<&'static str>,
     /// What goes wrong with the next containers, for tests.
     #[cfg(feature = "misbehave")]
     hole: Mutex<Option<Hole>>,
-    /// The last container made for a page process, for tests.
+    /// The last container made for a process, for tests.
     #[cfg(feature = "misbehave")]
     last: Mutex<Option<ContainerDetails>>,
     /// A limit for the memory check alone, below the job's, for tests.
@@ -217,15 +214,20 @@ pub struct Launcher {
     check_limit: Option<u64>,
 }
 
-/// Something that goes wrong with a page process's container while it is
-/// started, made on purpose to see the page not open. Test builds only.
+/// Something that goes wrong with a process's container while it is started, made
+/// on purpose to see the process not run. Test builds only.
 #[cfg(feature = "misbehave")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Hole {
     /// The container's name was used before.
     NameUsed,
-    /// The page process starts in another container than the one made for it.
+    /// The process starts in another container than the one made for it.
     OtherContainer,
+    /// The process does not get this one of its program's permissions, counted from 0.
+    PermissionMissing(usize),
+    /// The process gets a permission its program must not have: to reach the local
+    /// network.
+    PermissionAdded,
     /// Another program has the container's folder open for this long.
     FolderHeld(std::time::Duration),
     /// The container is not deleted, and nobody says so.
@@ -233,11 +235,12 @@ pub enum Hole {
     /// A registry entry is there again after the container was deleted.
     RegistryLeft,
     /// The browser stops for good before it deletes the container. It
-    /// prints the container's folder and the page program's: a test then ends it, as a crash would.
+    /// prints the container's folder and the programs': a test then ends it, as a
+    /// crash would.
     BrowserStops,
 }
 
-/// What Windows knew of a page process's container before it was deleted.
+/// What Windows knew of a process's container before it was deleted.
 /// Test builds only.
 #[cfg(feature = "misbehave")]
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -248,9 +251,12 @@ pub struct ContainerDetails {
 }
 
 impl Launcher {
-    /// Prepares to start page processes from the page program at `program`, and
-    /// deletes the containers that browsers which crashed left behind.
-    pub fn new(lockdown: Lockdown, program: &Path) -> Result<Launcher, LockdownError> {
+    /// Prepares to start processes from these programs, each at its path, and deletes
+    /// the containers that browsers which crashed left behind.
+    pub fn new(
+        lockdown: Lockdown,
+        programs: &[(Program, &Path)],
+    ) -> Result<Launcher, LockdownError> {
         let left_behind = !container::delete_abandoned();
         let memory_check = MemoryCheck::start()?;
         let stage = new_stage()?;
@@ -270,13 +276,15 @@ impl Launcher {
             #[cfg(feature = "misbehave")]
             check_limit: None,
         };
-        let copy = launcher.program();
-        fs::copy(program, &copy).map_err(|e| io_error("copy the page program", e))?;
+        for &(program, path) in programs {
+            fs::copy(path, launcher.program(program))
+                .map_err(|e| io_error("copy the program", e))?;
+        }
         fs::write(
             &launcher.sentinel,
-            b"The page process must not open this file.",
+            b"No locked-down process may open this file.",
         )
-        .map_err(|e| io_error("write the file the page process must not open", e))?;
+        .map_err(|e| io_error("write the file no process may open", e))?;
         if lockdown == Lockdown::Lpac {
             // A standard AppContainer could read this file, so only LPAC refuses it.
             let mut sid = ptr::null_mut();
@@ -303,33 +311,33 @@ impl Launcher {
         self.memory_check.reading()
     }
 
-    /// The file every page process must be refused. Only for tests that open
+    /// The file every process must be refused. Only for tests that open
     /// a hole in the lockdown on purpose, to see it caught.
     pub fn sentinel(&self) -> &Path {
         &self.sentinel
     }
 
-    fn program(&self) -> PathBuf {
-        self.stage.join(PAGE_PROGRAM)
+    fn program(&self, program: Program) -> PathBuf {
+        self.stage.join(program.file_name())
     }
 
-    /// The copy of the page program page processes run. Only for tests that
-    /// remove it, so that a page process cannot be started.
+    /// The copy of a program that its processes run. Only for tests that
+    /// remove it, so that none can be started.
     #[cfg(feature = "misbehave")]
-    pub fn staged_program(&self) -> PathBuf {
-        self.program()
+    pub fn staged_program(&self, program: Program) -> PathBuf {
+        self.program(program)
     }
 
-    /// Asks every page process started from now on to misbehave as `how`
-    /// (see the page program's `Misbehaviour`). A page program built without
-    /// its misbehaving mode refuses the command line and ends.
+    /// Asks every process started from now on to misbehave as `how` (see each
+    /// program's `Misbehaviour`). A program built without its misbehaving mode
+    /// refuses the command line and ends.
     #[cfg(feature = "misbehave")]
     pub fn misbehave(&mut self, how: &'static str) {
         self.misbehaviour = Some(how);
     }
 
-    /// Gives the memory check a limit of its own for the page processes started
-    /// from now on; their jobs keep [`MEMORY_LIMIT`].
+    /// Gives the memory check a limit of its own for the processes started from
+    /// now on; their jobs keep [`Program::memory_limit`].
     #[cfg(feature = "misbehave")]
     pub fn check_memory_at(&mut self, limit: u64) {
         self.check_limit = Some(limit);
@@ -355,13 +363,13 @@ impl Launcher {
         self.memory_check.cost()
     }
 
-    /// Makes `hole` in the containers of the page processes started from now on.
+    /// Makes `hole` in the containers of the processes started from now on.
     #[cfg(feature = "misbehave")]
     pub fn make_hole(&self, hole: Option<Hole>) {
         *self.hole.lock().unwrap_or_else(PoisonError::into_inner) = hole;
     }
 
-    /// The container made for the last page process, even if that never started.
+    /// The container made for the last process, even if that never started.
     #[cfg(feature = "misbehave")]
     pub fn last_container_for_tests(&self) -> Option<ContainerDetails> {
         let last = self.last.lock().unwrap_or_else(PoisonError::into_inner);
@@ -378,34 +386,52 @@ impl Launcher {
         *self.hole.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Starts a page process numbered `process` in a new container of its own.
-    /// It runs only once every restriction has been read back from it and its
+    /// Starts a process of `program`, numbered `process`, in a new container of its
+    /// own. It runs only once every restriction has been read back from it and its
     /// container is deleted.
-    pub fn start(&self, process: u32) -> Result<Started, LockdownError> {
+    pub fn start(&self, program: Program, process: u32) -> Result<Started, LockdownError> {
         let _turn = self.starting.lock().unwrap_or_else(PoisonError::into_inner);
         if self.left_behind.load(Ordering::Relaxed) {
             let left_behind = !container::delete_abandoned();
             self.left_behind.store(left_behind, Ordering::Relaxed);
         }
-        let started = self.start_in_new_container(process, MEMORY_LIMIT);
+        let started = self.start_in_new_container(program, process);
         if started.is_err() {
             self.left_behind.store(true, Ordering::Relaxed);
         }
         started
     }
 
-    /// The container for one page process.
-    fn new_container(&self) -> Result<Container, LockdownError> {
+    /// The container for one process.
+    fn new_container(&self, program: Program) -> Result<Container, LockdownError> {
         #[cfg(feature = "misbehave")]
         if self.hole() == Some(Hole::NameUsed) {
-            let used = Container::new()?;
+            let used = Container::new(program)?;
             self.remember(&used);
-            return Container::named(&used.details().name);
+            return Container::named(program, &used.details().name);
         }
-        Container::new()
+        Container::new(program)
     }
 
-    /// Deletes the container of a page process that is still paused, and checks
+    /// What the process may do beyond what every container may.
+    fn permissions(&self, program: Program) -> Vec<Permission> {
+        #[allow(unused_mut)]
+        let mut permissions = program.permissions().to_vec();
+        #[cfg(feature = "misbehave")]
+        match self.hole() {
+            Some(Hole::PermissionMissing(index)) => {
+                permissions.remove(index);
+            }
+            Some(Hole::PermissionAdded) => permissions.push(Permission {
+                name: "privateNetworkClientServer",
+                sid: "S-1-15-3-3",
+            }),
+            _ => {}
+        }
+        permissions
+    }
+
+    /// Deletes the container of a process that is still paused, and checks
     /// that it is gone.
     fn delete(&self, container: &mut Container) -> Result<(), LockdownError> {
         #[cfg(feature = "misbehave")]
@@ -432,20 +458,21 @@ impl Launcher {
         container.confirm_deleted()
     }
 
-    /// `memory_limit` is the process's hard limit, for its job and the memory check.
     fn start_in_new_container(
         &self,
+        program: Program,
         process: u32,
-        memory_limit: u64,
     ) -> Result<Started, LockdownError> {
-        let mut container = self.new_container()?;
+        // For its job and the memory check.
+        let memory_limit = program.memory_limit();
+        let mut container = self.new_container(program)?;
         #[cfg(feature = "misbehave")]
         self.remember(&container);
         let job = Job::new(memory_limit)?;
-        let (page_read, to_page) = pipe()?;
-        let (from_page, page_write) = pipe()?;
-        // Only the page's own ends are inherited, and only by the handle list.
-        for end in [&to_page, &from_page] {
+        let (its_read, to_process) = pipe()?;
+        let (from_process, its_write) = pipe()?;
+        // Only the process's own ends are inherited, and only by the handle list.
+        for end in [&to_process, &from_process] {
             // SAFETY: `end` is an open pipe handle this function owns.
             let ok =
                 unsafe { SetHandleInformation(end.as_raw_handle(), HANDLE_FLAG_INHERIT, 0) } != 0;
@@ -456,21 +483,27 @@ impl Launcher {
         let started_in = container.sid();
         #[cfg(feature = "misbehave")]
         let other = (self.hole() == Some(Hole::OtherContainer))
-            .then(Container::new)
+            .then(|| Container::new(program))
             .transpose()?;
         #[cfg(feature = "misbehave")]
         let started_in = other.as_ref().map_or(started_in, Container::sid);
+        let permissions = sids_of(&self.permissions(program))?;
+        let mut granted: Vec<SID_AND_ATTRIBUTES> = permissions.iter().map(enabled).collect();
         let capabilities = SECURITY_CAPABILITIES {
             AppContainerSid: started_in,
-            Capabilities: ptr::null_mut(),
-            CapabilityCount: 0,
+            Capabilities: if granted.is_empty() {
+                ptr::null_mut()
+            } else {
+                granted.as_mut_ptr()
+            },
+            CapabilityCount: granted.len() as u32,
             Reserved: 0,
         };
         let lpac = LEAVE_OUT_ALL_APPLICATION_PACKAGES;
         let no_children = NO_CHILD_PROCESSES;
         let no_win32k = WIN32K_DISABLED;
         let job_handle = job.0.as_raw_handle();
-        let inherited = [page_read.as_raw_handle(), page_write.as_raw_handle()];
+        let inherited = [its_read.as_raw_handle(), its_write.as_raw_handle()];
         let mut attributes: Vec<(u32, *const c_void, usize)> = vec![
             (
                 PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES,
@@ -507,12 +540,12 @@ impl Launcher {
         }
         let mut list = AttributeList::new(&attributes)?;
 
-        let program = self.program();
+        let file = self.program(program);
         let mut command = wide(&format!(
             "\"{}\" {} {} {process} \"{}\"",
-            program.display(),
-            page_read.as_raw_handle() as usize,
-            page_write.as_raw_handle() as usize,
+            file.display(),
+            its_read.as_raw_handle() as usize,
+            its_write.as_raw_handle() as usize,
             self.sentinel.display(),
         ));
         #[cfg(feature = "misbehave")]
@@ -520,7 +553,9 @@ impl Launcher {
             command.pop();
             command.extend(wide(&format!(" {MISBEHAVE}{how}")));
         }
-        // Windows finds the container's profile through LOCALAPPDATA.
+        // Windows finds the container's profile through LOCALAPPDATA. Nothing else of
+        // the browser's own reaches the process, such as a proxy or a list of trusted
+        // certificates to use in place of the system's.
         let variable = |name| std::env::var(name).map_err(|_| refuse("the environment"));
         let (local, system_root) = (variable("LOCALAPPDATA")?, variable("SystemRoot")?);
         let environment = wide(&format!("LOCALAPPDATA={local}\0SystemRoot={system_root}\0"));
@@ -533,13 +568,13 @@ impl Launcher {
         startup.lpAttributeList = list.pointer();
         // SAFETY: plain data, filled by CreateProcessAsUserW.
         let mut info: PROCESS_INFORMATION = unsafe { zeroed() };
-        let program_name = wide_path(&program);
-        // The page process may not even look into the copy's folder.
+        let file_name = wide_path(&file);
+        // The process may not even look into the copy's folder.
         let folder = wide_path(Path::new(&system_root));
         // Only the new container may run the copy, and only until it is started.
         // A copy that is missing or cannot be changed is one that cannot start.
-        change_access(&program, container.sid(), GRANT_ACCESS).map_err(|error| LockdownError {
-            step: "start the page process",
+        change_access(&file, container.sid(), GRANT_ACCESS).map_err(|error| LockdownError {
+            step: "start the process",
             ..error
         })?;
         // SAFETY: every pointer is to a live, NUL-terminated or correctly sized
@@ -548,7 +583,7 @@ impl Launcher {
         let made = unsafe {
             CreateProcessAsUserW(
                 token.as_raw_handle(),
-                program_name.as_ptr(),
+                file_name.as_ptr(),
                 command.as_mut_ptr(),
                 ptr::null(),
                 ptr::null(),
@@ -564,8 +599,8 @@ impl Launcher {
             )
         };
         // Read before the next call can change the error.
-        let made = check(made != 0, "start the page process");
-        let revoked = change_access(&program, container.sid(), REVOKE_ACCESS);
+        let made = check(made != 0, "start the process");
+        let revoked = change_access(&file, container.sid(), REVOKE_ACCESS);
         made?;
         // SAFETY: both handles were just returned open by CreateProcessAsUserW
         // and are owned from here on.
@@ -579,24 +614,33 @@ impl Launcher {
         #[cfg(feature = "misbehave")]
         let memory_limit = self.check_limit.unwrap_or(memory_limit);
         let child = Child {
-            process: Arc::new(Process::new(process_handle, job, memory_limit)),
+            process: Arc::new(Process::new(
+                process_handle,
+                job,
+                memory_limit,
+                program.makes_room(),
+            )),
             #[cfg(feature = "misbehave")]
             container: container.details(),
         };
         // Until it is resumed it has run nothing; a failure from here on ends it
         // with `child`.
         revoked?;
-        verify(&child.process.handle, container.sid())?;
+        verify(
+            &child.process.handle,
+            container.sid(),
+            program.permissions(),
+        )?;
         self.delete(&mut container)?;
         self.memory_check.watch(&child.process)?;
         // SAFETY: `thread` is the suspended main thread, owned above.
         if unsafe { ResumeThread(thread.as_raw_handle()) } == u32::MAX {
-            return Err(failed("resume the page process"));
+            return Err(failed("resume the process"));
         }
         Ok(Started {
             child,
-            to_page: fs::File::from(to_page),
-            from_page: fs::File::from(from_page),
+            to_process: fs::File::from(to_process),
+            from_process: fs::File::from(from_process),
         })
     }
 }
@@ -640,15 +684,36 @@ fn hold_open(folder: &Path, time: std::time::Duration) {
     });
 }
 
-/// A new folder of this browser's own for the page program's copy. Its name is
+/// A new folder of this browser's own for the copies of its programs. Its name is
 /// random: one with the process's number can be there already, left by a browser
 /// that crashed, because Windows uses the numbers again.
 fn new_stage() -> Result<PathBuf, LockdownError> {
     let name = format!("rust-browser-page-{}", container::random_digits()?);
     let stage = std::env::temp_dir().join(name);
     // Fails if it exists.
-    fs::create_dir(&stage).map_err(|e| io_error("make the page program's folder", e))?;
+    fs::create_dir(&stage).map_err(|e| io_error("make the programs' folder", e))?;
     Ok(stage)
+}
+
+/// The SIDs of `permissions`, as Windows takes them.
+fn sids_of(permissions: &[Permission]) -> Result<Vec<Sid>, LockdownError> {
+    let sids = permissions.iter().map(|permission| {
+        let text = wide(permission.sid);
+        let mut sid = ptr::null_mut();
+        // SAFETY: `text` is a NUL-terminated SID string; Windows writes a new
+        // SID to `sid`, which `Sid` frees with LocalFree.
+        let ok = unsafe { ConvertStringSidToSidW(text.as_ptr(), &mut sid) } != 0;
+        check(ok, "name the process's permissions")?;
+        Ok(Sid { sid, local: true })
+    });
+    sids.collect()
+}
+
+fn enabled(permission: &Sid) -> SID_AND_ATTRIBUTES {
+    SID_AND_ATTRIBUTES {
+        Sid: permission.sid,
+        Attributes: SE_GROUP_ENABLED as u32,
+    }
 }
 
 /// Lets `sid` read and run `path`, which this browser made (`GRANT_ACCESS`), or
@@ -794,7 +859,7 @@ fn filtered_token() -> Result<OwnedHandle, LockdownError> {
     Ok(unsafe { OwnedHandle::from_raw_handle(filtered) })
 }
 
-/// A job that holds one page process and ends it with its last handle.
+/// A job that holds one process and ends it with its last handle.
 struct Job(OwnedHandle);
 
 impl Job {
@@ -802,7 +867,7 @@ impl Job {
     fn new(memory_limit: u64) -> Result<Job, LockdownError> {
         // SAFETY: an unnamed job with default security.
         let job = unsafe { CreateJobObjectW(ptr::null(), ptr::null()) };
-        check(!job.is_null(), "make the page process's job")?;
+        check(!job.is_null(), "make the process's job")?;
         // SAFETY: just made, owned from here on.
         let job = Job(unsafe { OwnedHandle::from_raw_handle(job) });
         // SAFETY: plain data; zero means no limit.
@@ -824,7 +889,7 @@ impl Job {
                 size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
             )
         } != 0;
-        check(ok, "limit the page process's job")?;
+        check(ok, "limit the process's job")?;
         Ok(job)
     }
 }
@@ -907,16 +972,20 @@ fn token_value(
             &mut length,
         )
     } != 0;
-    check(ok, "read the page process's token")?;
+    check(ok, "read the process's token")?;
     Ok(value)
 }
 
-/// Reads every restriction back from the suspended page process.
-fn verify(process: &OwnedHandle, container: PSID) -> Result<(), LockdownError> {
+/// Reads every restriction back from the suspended process.
+fn verify(
+    process: &OwnedHandle,
+    container: PSID,
+    permissions: &[Permission],
+) -> Result<(), LockdownError> {
     let mut token = ptr::null_mut();
     // SAFETY: `process` is open; Windows writes a new handle.
     let ok = unsafe { OpenProcessToken(process.as_raw_handle(), TOKEN_QUERY, &mut token) } != 0;
-    check(ok, "open the page process's token")?;
+    check(ok, "open the process's token")?;
     // SAFETY: just opened, owned from here on.
     let token = unsafe { OwnedHandle::from_raw_handle(token) };
 
@@ -934,11 +1003,7 @@ fn verify(process: &OwnedHandle, container: PSID) -> Result<(), LockdownError> {
     if !same {
         return Err(refuse("in another AppContainer"));
     }
-    let capabilities = token_value(&token, TokenCapabilities)?;
-    // SAFETY: the buffer holds a TOKEN_GROUPS.
-    if unsafe { (*capabilities.as_ptr().cast::<TOKEN_GROUPS>()).GroupCount } != 0 {
-        return Err(refuse("has capabilities"));
-    }
+    verify_permissions(&token, permissions)?;
     if token_value(&token, TokenElevation)?[0] as u32 != 0 {
         return Err(refuse("elevated"));
     }
@@ -967,6 +1032,41 @@ fn verify(process: &OwnedHandle, container: PSID) -> Result<(), LockdownError> {
     Ok(())
 }
 
+/// Checks that the token has exactly these permissions: each of them, switched on,
+/// and no other. A missing one can go unnoticed for good, because Windows then only
+/// stops asking whether certificates were withdrawn.
+fn verify_permissions(
+    token: &OwnedHandle,
+    permissions: &[Permission],
+) -> Result<(), LockdownError> {
+    let expected = sids_of(permissions)?;
+    let value = token_value(token, TokenCapabilities)?;
+    let groups = value.as_ptr().cast::<TOKEN_GROUPS>();
+    // SAFETY: the buffer holds a TOKEN_GROUPS: a count and that many entries, whose
+    // SIDs point into the same buffer. It lives as long as `value`.
+    let granted = unsafe {
+        std::slice::from_raw_parts(
+            (&raw const (*groups).Groups).cast::<SID_AND_ATTRIBUTES>(),
+            (*groups).GroupCount as usize,
+        )
+    };
+    let has = |permission: &Sid| {
+        granted.iter().any(|group| {
+            // SAFETY: both are valid SIDs, one owned here and one in the buffer.
+            let same = unsafe { EqualSid(group.Sid, permission.sid) } != 0;
+            same && group.Attributes & SE_GROUP_ENABLED as u32 != 0
+        })
+    };
+    if !expected.iter().all(has) {
+        return Err(refuse("a permission is missing"));
+    }
+    // Every one of them is there, so with as many there is no other.
+    if granted.len() != expected.len() {
+        return Err(refuse("has a permission too many"));
+    }
+    Ok(())
+}
+
 fn mitigation(
     process: &OwnedHandle,
     policy: PROCESS_MITIGATION_POLICY,
@@ -976,18 +1076,18 @@ fn mitigation(
     let ok = unsafe {
         GetProcessMitigationPolicy(process.as_raw_handle(), policy, (&raw mut flags).cast(), 4)
     } != 0;
-    check(ok, "read the page process's policies")?;
+    check(ok, "read the process's policies")?;
     Ok(flags)
 }
 
-/// A page process that was started, with the browser's ends of its pipes.
+/// A process that was started, with the browser's ends of its pipes.
 pub struct Started {
     pub child: Child,
-    pub to_page: fs::File,
-    pub from_page: fs::File,
+    pub to_process: fs::File,
+    pub from_process: fs::File,
 }
 
-/// A running page process. Dropping it ends the process.
+/// A running locked-down process. Dropping it ends the process.
 pub struct Child {
     /// The memory check holds it too, until the process has ended.
     process: Arc<Process>,
@@ -1227,11 +1327,11 @@ impl Drop for SharedMemory {
     }
 }
 
-/// The page program's allocator: the system's, except that a page process
+/// The programs' allocator: the system's, except that a process
 /// that cannot get memory ends at once with [`OUT_OF_MEMORY`], so the browser
 /// can tell running out of memory from a crash. Its job refuses it memory past
-/// [`MEMORY_LIMIT`].
-pub struct PageAllocator;
+/// [`Program::memory_limit`].
+pub struct Allocator;
 
 fn out_of_memory() -> ! {
     // SAFETY: ends this process; nothing is allocated on the way.
@@ -1241,7 +1341,7 @@ fn out_of_memory() -> ! {
 
 // SAFETY: every call is passed unchanged to the system allocator, which keeps
 // `GlobalAlloc`'s rules; a null result never returns.
-unsafe impl std::alloc::GlobalAlloc for PageAllocator {
+unsafe impl std::alloc::GlobalAlloc for Allocator {
     unsafe fn alloc(&self, layout: std::alloc::Layout) -> *mut u8 {
         // SAFETY: the caller keeps `alloc`'s rules, as `System` needs.
         let block = unsafe { std::alloc::System.alloc(layout) };
@@ -1296,12 +1396,12 @@ pub fn grow_shared_memory(bytes: usize) -> bool {
     true
 }
 
-/// How a test launcher's command line asks the page program to misbehave.
+/// How a test launcher's command line asks a program to misbehave.
 #[cfg(feature = "misbehave")]
 pub const MISBEHAVE: &str = "--misbehave=";
 
-/// The page program's side: what the browser put on its command line.
-pub struct PageEnds {
+/// The programs' side: what the browser put on their command line.
+pub struct Ends {
     pub from_browser: fs::File,
     pub to_browser: fs::File,
     pub process: u32,
@@ -1312,10 +1412,20 @@ pub struct PageEnds {
     pub misbehaviour: Option<String>,
 }
 
-impl PageEnds {
+impl Ends {
+    /// Whether this process was refused the file it must not open: the Windows error,
+    /// or 0 if it could open it. The browser checks the answer before it sends
+    /// anything.
+    pub fn refused(&self) -> u32 {
+        match fs::File::open(&self.sentinel) {
+            Ok(_) => 0,
+            Err(error) => error.raw_os_error().map_or(u32::MAX, |code| code as u32),
+        }
+    }
+
     /// Reads the command line the browser's [`Launcher`] wrote. `None` for any
-    /// other: the page program is not meant to be started by hand.
-    pub fn from_args(args: &[String]) -> Option<PageEnds> {
+    /// other: the programs are not meant to be started by hand.
+    pub fn from_args(args: &[String]) -> Option<Ends> {
         #[cfg(feature = "misbehave")]
         let (args, misbehaviour) = match args {
             [rest @ .., last] if last.starts_with(MISBEHAVE) => {
@@ -1337,7 +1447,7 @@ impl PageEnds {
                 fs::File::from_raw_handle(write as HANDLE),
             )
         };
-        Some(PageEnds {
+        Some(Ends {
             from_browser,
             to_browser,
             process,
@@ -1434,7 +1544,7 @@ mod tests {
     }
 
     #[test]
-    fn every_page_program_folder_is_new() {
+    fn every_folder_for_the_programs_is_new() {
         let stages = [new_stage().unwrap(), new_stage().unwrap()];
         let id = std::process::id();
         for stage in &stages {
@@ -1447,7 +1557,7 @@ mod tests {
     }
 
     #[test]
-    fn the_page_program_refuses_any_other_command_line() {
+    fn a_program_refuses_any_other_command_line() {
         for args in [
             vec![],
             vec!["page".to_owned()],
@@ -1464,19 +1574,54 @@ mod tests {
                 .map(String::from)
                 .collect(),
         ] {
-            assert!(PageEnds::from_args(&args).is_none(), "{args:?}");
+            assert!(Ends::from_args(&args).is_none(), "{args:?}");
+        }
+    }
+
+    #[test]
+    fn each_permission_has_the_sid_windows_makes_of_its_name() {
+        use windows_sys::Win32::Security::DeriveCapabilitySidsFromName;
+        let permissions = Program::Network.permissions();
+        let names: Vec<&str> = permissions.iter().map(|p| p.name).collect();
+        assert_eq!(
+            names,
+            [
+                "internetClient",
+                "registryRead",
+                "lpacIdentityServices",
+                "lpacEnterprisePolicyChangeNotifications",
+            ]
+        );
+        assert!(Program::Page.permissions().is_empty());
+        for (permission, sid) in permissions.iter().zip(sids_of(permissions).unwrap()) {
+            let name = wide(permission.name);
+            let (mut groups, mut group_count) = (ptr::null_mut(), 0);
+            let (mut made, mut made_count) = (ptr::null_mut(), 0);
+            // SAFETY: a NUL-terminated name. Windows writes two lists of SIDs, which
+            // this test does not free.
+            unsafe {
+                let ok = DeriveCapabilitySidsFromName(
+                    name.as_ptr(),
+                    &mut groups,
+                    &mut group_count,
+                    &mut made,
+                    &mut made_count,
+                );
+                assert!(ok != 0 && made_count == 1, "{permission:?}");
+                assert_ne!(EqualSid(*made, sid.sid), 0, "{permission:?}");
+            }
         }
     }
 
     #[test]
     fn a_lockdown_error_names_its_step() {
         let error = LockdownError {
-            step: "start the page process",
+            step: "start the process",
             code: 5,
         };
         assert_eq!(
             error.to_string(),
-            "The page process could not be locked down (start the page process, Windows error 5)"
+            "A locked-down process could not be started (start the process, Windows error 5)"
         );
     }
 }

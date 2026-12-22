@@ -8,7 +8,7 @@
 /// so the browser shows "over 1 GiB" rather than "crashed".
 #[cfg(windows)]
 #[global_allocator]
-static ALLOCATOR: page_bridge::windows::PageAllocator = page_bridge::windows::PageAllocator;
+static ALLOCATOR: page_bridge::windows::Allocator = page_bridge::windows::Allocator;
 
 fn main() {
     std::process::exit(run());
@@ -17,7 +17,7 @@ fn main() {
 #[cfg(windows)]
 fn run() -> i32 {
     use page_bridge::message::FONT_FILES;
-    use page_bridge::windows::{GivenMemory, PageEnds};
+    use page_bridge::windows::{Ends, GivenMemory};
     use page_program::{Memory, PictureMemory, serve};
 
     struct Shared;
@@ -63,15 +63,12 @@ fn run() -> i32 {
     #[cfg(feature = "misbehave")]
     std::hint::black_box(page_program::TEST_ONLY_MODES);
     let args: Vec<String> = std::env::args().collect();
-    let Some(mut ends) = PageEnds::from_args(&args) else {
+    let Some(mut ends) = Ends::from_args(&args) else {
         return 2;
     };
     // The lockdown's effect: this open must be refused. The browser checks the
     // answer before it sends anything.
-    let refused = match std::fs::File::open(&ends.sentinel) {
-        Ok(_) => 0,
-        Err(error) => error.raw_os_error().map_or(u32::MAX, |code| code as u32),
-    };
+    let refused = ends.refused();
     #[cfg(feature = "misbehave")]
     if let Some(name) = ends.misbehaviour.take() {
         let Some(how) = page_program::Misbehaviour::from_name(&name) else {
@@ -117,9 +114,8 @@ fn misbehave_after(exit: &page_program::Exit) {
             }
         }
         Exit::Then(Misbehaviour::GrowSharedMemory) => {
-            page_bridge::windows::grow_shared_memory(
-                page_bridge::windows::MEMORY_LIMIT as usize + (256 << 20),
-            );
+            let limit = page_bridge::windows::Program::Page.memory_limit();
+            page_bridge::windows::grow_shared_memory(limit as usize + (256 << 20));
             rest()
         }
         _ => {}

@@ -12,9 +12,12 @@
 //!   ones here and in the page program with `unsafe`; every block says why it
 //!   is sound.
 
+mod frame;
 pub mod message;
 pub mod session;
 
+#[cfg(windows)]
+mod conversation;
 #[cfg(windows)]
 pub mod host;
 #[cfg(windows)]

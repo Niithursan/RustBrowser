@@ -1,29 +1,14 @@
-//! The messages between the browser and a page process.
-//!
-//! Each message is a 20-byte header followed by its contents, all numbers
-//! little-endian:
-//!
-//! | Bytes | Field |
-//! | --- | --- |
-//! | 4 | [`MAGIC`] |
-//! | 2 | [`VERSION`] |
-//! | 2 | kind |
-//! | 4 | process number, chosen by the browser for each page process |
-//! | 4 | message number, 1 for each side's first message, then one more each time |
-//! | 4 | length of the contents |
-//!
-//! There is a fixed list of kinds, each with its direction and a largest
-//! length, checked before the contents are read. A message that fails any
-//! check is [`Refused`]; the browser ends a page process that sends one.
+//! The messages between the browser and a page process, in the format that all
+//! locked-down processes share (`frame.rs`), with its checks.
 //!
 //! Nothing a page process sends carries a handle, a file name or a memory size
 //! for the browser to use: pictures go into memory the browser made, at the
 //! size the browser chose.
 
-use std::io::{self, Read, Write};
+use crate::frame::{Fields, MessageKind, Numbered, put_bytes, put_text};
+pub use crate::frame::{HEADER, ReadError, Refused, VERSION, send};
+use std::io::Read;
 
-pub const MAGIC: u32 = u32::from_le_bytes(*b"RBpg");
-pub const VERSION: u16 = 1;
 /// The fonts a page process gets, by file name, in the order they are sent.
 pub const FONT_FILES: [&str; 12] = [
     "LiberationSerif-Regular.ttf",
@@ -39,7 +24,6 @@ pub const FONT_FILES: [&str; 12] = [
     "LiberationMono-Bold.ttf",
     "LiberationMono-BoldItalic.ttf",
 ];
-pub const HEADER: usize = 20;
 
 /// The most content (page, style sheets, pictures and addresses together) one
 /// page can have.
@@ -112,16 +96,23 @@ impl Kind {
         Kind::PageOpened,
         Kind::LinkFollowed,
     ];
+}
+
+impl MessageKind for Kind {
+    const MAGIC: u32 = u32::from_le_bytes(*b"RBpg");
+
+    fn number(self) -> u16 {
+        self as u16
+    }
 
     fn from_number(number: u16) -> Option<Kind> {
         Kind::ALL.into_iter().find(|&kind| kind as u16 == number)
     }
 
-    fn to_page(self) -> bool {
+    fn is_from_browser(self) -> bool {
         (self as u16) < 100
     }
 
-    /// The longest contents this kind may have.
     fn limit(self) -> usize {
         match self {
             Kind::Fonts => 8 + 4 * FONT_FILES.len(),
@@ -147,40 +138,6 @@ impl Kind {
             Kind::PageOpened => 4,
             Kind::LinkFollowed => 4 + LINK_ADDRESS,
         }
-    }
-}
-
-/// Why a message was refused. A correct page process never sends one of these.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Refused {
-    Magic,
-    Version,
-    UnknownKind,
-    WrongDirection,
-    TooLong,
-    WrongProcess,
-    OutOfOrder,
-    /// Shorter or longer than its kind's contents.
-    Malformed,
-    /// Text that is not UTF-8, or longer than allowed.
-    BadText,
-    /// A value outside what its field may hold.
-    BadValue,
-}
-
-/// Why a message could not be read.
-#[derive(Debug)]
-pub enum ReadError {
-    /// The other side closed its end between two messages.
-    Closed,
-    /// The other side closed its end in the middle of a message, or reading failed.
-    Io(io::Error),
-    Refused(Refused),
-}
-
-impl From<Refused> for ReadError {
-    fn from(refused: Refused) -> Self {
-        ReadError::Refused(refused)
     }
 }
 
@@ -398,14 +355,11 @@ pub enum ToBrowser {
 
 /// Writes messages from one side, numbering them.
 #[derive(Debug)]
-pub struct Writer {
-    process: u32,
-    next: u32,
-}
+pub struct Writer(Numbered<Kind>);
 
 impl Writer {
     pub fn new(process: u32) -> Writer {
-        Writer { process, next: 1 }
+        Writer(Numbered::new(process))
     }
 
     /// The bytes of the next message to the page process. Text past
@@ -491,7 +445,7 @@ impl Writer {
             ToPage::Hidden => Kind::Hidden,
             ToPage::Close => Kind::Close,
         };
-        self.frame(kind, out)
+        self.0.write(kind, &out)
     }
 
     /// The bytes of the next message to the browser. A title past
@@ -540,20 +494,7 @@ impl Writer {
                 Kind::LinkFollowed
             }
         };
-        self.frame(kind, out)
-    }
-
-    fn frame(&mut self, kind: Kind, contents: Vec<u8>) -> Vec<u8> {
-        let mut out = Vec::with_capacity(HEADER + contents.len());
-        out.extend(MAGIC.to_le_bytes());
-        out.extend(VERSION.to_le_bytes());
-        out.extend((kind as u16).to_le_bytes());
-        out.extend(self.process.to_le_bytes());
-        out.extend(self.next.to_le_bytes());
-        out.extend((contents.len() as u32).to_le_bytes());
-        out.extend(contents);
-        self.next = self.next.wrapping_add(1);
-        out
+        self.0.write(kind, &out)
     }
 }
 
@@ -565,105 +506,35 @@ impl Writer {
     pub fn title_not_utf8(&mut self) -> Vec<u8> {
         let mut out = Vec::new();
         put_bytes(&mut out, &[b'T', 0xFF, 0xFE]);
-        self.frame(Kind::Title, out)
+        self.0.write(Kind::Title, &out)
     }
 
     /// Skips a message number, so the next message arrives out of order.
     pub fn skip(&mut self) {
-        self.next = self.next.wrapping_add(1);
+        self.0.skip();
     }
 }
 
 /// Reads and checks the messages from the other side, in order.
 #[derive(Debug)]
-pub struct Reader {
-    process: u32,
-    next: u32,
-}
+pub struct Reader(Numbered<Kind>);
 
 impl Reader {
     pub fn new(process: u32) -> Reader {
-        Reader { process, next: 1 }
+        Reader(Numbered::new(process))
     }
 
     /// Reads the next message from the browser.
     pub fn from_browser(&mut self, input: &mut impl Read) -> Result<ToPage, ReadError> {
-        let (kind, contents) = self.frame(input, true)?;
+        let (kind, contents) = self.0.read(input, true)?;
         Ok(read_to_page(kind, &contents)?)
     }
 
     /// Reads the next message from the page process.
     pub fn from_page(&mut self, input: &mut impl Read) -> Result<ToBrowser, ReadError> {
-        let (kind, contents) = self.frame(input, false)?;
+        let (kind, contents) = self.0.read(input, false)?;
         Ok(read_to_browser(kind, &contents)?)
     }
-
-    fn frame(
-        &mut self,
-        input: &mut impl Read,
-        to_page: bool,
-    ) -> Result<(Kind, Vec<u8>), ReadError> {
-        let mut header = [0; HEADER];
-        let first = loop {
-            match input.read(&mut header) {
-                Ok(0) => return Err(ReadError::Closed),
-                Ok(n) => break n,
-                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
-                Err(error) => return Err(closed_or(error)),
-            }
-        };
-        input
-            .read_exact(&mut header[first..])
-            .map_err(ReadError::Io)?;
-        let word = |at: usize| {
-            u32::from_le_bytes([header[at], header[at + 1], header[at + 2], header[at + 3]])
-        };
-        let half = |at: usize| u16::from_le_bytes([header[at], header[at + 1]]);
-        if word(0) != MAGIC {
-            return Err(Refused::Magic.into());
-        }
-        if half(4) != VERSION {
-            return Err(Refused::Version.into());
-        }
-        let kind = Kind::from_number(half(6)).ok_or(Refused::UnknownKind)?;
-        if kind.to_page() != to_page {
-            return Err(Refused::WrongDirection.into());
-        }
-        if word(8) != self.process {
-            return Err(Refused::WrongProcess.into());
-        }
-        if word(12) != self.next {
-            return Err(Refused::OutOfOrder.into());
-        }
-        let length = word(16) as usize;
-        if length > kind.limit() {
-            return Err(Refused::TooLong.into());
-        }
-        let mut contents = vec![0; length];
-        input.read_exact(&mut contents).map_err(ReadError::Io)?;
-        self.next = self.next.wrapping_add(1);
-        Ok((kind, contents))
-    }
-}
-
-/// A broken pipe at a message boundary is the other side closing its end.
-fn closed_or(error: io::Error) -> ReadError {
-    if error.kind() == io::ErrorKind::BrokenPipe {
-        ReadError::Closed
-    } else {
-        ReadError::Io(error)
-    }
-}
-
-/// Writes a whole message.
-pub fn send(output: &mut impl Write, bytes: &[u8]) -> io::Result<()> {
-    output.write_all(bytes)?;
-    output.flush()
-}
-
-fn put_bytes(out: &mut Vec<u8>, bytes: &[u8]) {
-    out.extend((bytes.len() as u32).to_le_bytes());
-    out.extend(bytes);
 }
 
 /// The start of `text` that fits in `limit` bytes, whole characters only.
@@ -675,42 +546,8 @@ fn shortened(text: &str, limit: usize) -> &str {
     &text[..end]
 }
 
-fn put_text(out: &mut Vec<u8>, text: &str) {
-    put_bytes(out, text.as_bytes());
-}
-
-/// Reads the fields of one message's contents, front to back.
-struct Fields<'a> {
-    rest: &'a [u8],
-}
-
-impl<'a> Fields<'a> {
-    fn take(&mut self, n: usize) -> Result<&'a [u8], Refused> {
-        if self.rest.len() < n {
-            return Err(Refused::Malformed);
-        }
-        let (taken, rest) = self.rest.split_at(n);
-        self.rest = rest;
-        Ok(taken)
-    }
-
-    fn byte(&mut self) -> Result<u8, Refused> {
-        Ok(self.take(1)?[0])
-    }
-
-    fn word(&mut self) -> Result<u32, Refused> {
-        let b = self.take(4)?;
-        Ok(u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
-    }
-
-    fn flag(&mut self) -> Result<bool, Refused> {
-        match self.byte()? {
-            0 => Ok(false),
-            1 => Ok(true),
-            _ => Err(Refused::BadValue),
-        }
-    }
-
+/// Fields that only messages of a page have.
+impl Fields<'_> {
     /// A position or distance: never infinite or not a number.
     fn length(&mut self) -> Result<f32, Refused> {
         let value = f32::from_bits(self.word()?);
@@ -721,25 +558,6 @@ impl<'a> Fields<'a> {
     fn scroll(&mut self) -> Result<f32, Refused> {
         self.length()
             .and_then(|y| (y >= 0.0).then_some(y).ok_or(Refused::BadValue))
-    }
-
-    fn long(&mut self) -> Result<u64, Refused> {
-        Ok(u64::from(self.word()?) | u64::from(self.word()?) << 32)
-    }
-
-    fn bytes(&mut self) -> Result<&'a [u8], Refused> {
-        let length = self.word()? as usize;
-        self.take(length)
-    }
-
-    fn text(&mut self, limit: usize) -> Result<String, Refused> {
-        let bytes = self.bytes()?;
-        if bytes.len() > limit {
-            return Err(Refused::BadText);
-        }
-        std::str::from_utf8(bytes)
-            .map(str::to_owned)
-            .map_err(|_| Refused::BadText)
     }
 
     /// At most `limit` files with their addresses.
@@ -757,18 +575,10 @@ impl<'a> Fields<'a> {
         }
         Ok(files)
     }
-
-    fn end(self) -> Result<(), Refused> {
-        if self.rest.is_empty() {
-            Ok(())
-        } else {
-            Err(Refused::Malformed)
-        }
-    }
 }
 
 fn read_to_page(kind: Kind, contents: &[u8]) -> Result<ToPage, Refused> {
-    let mut fields = Fields { rest: contents };
+    let mut fields = Fields::new(contents);
     let message = match kind {
         Kind::Fonts => ToPage::Fonts {
             memory: fields.long()?,
@@ -851,7 +661,7 @@ fn read_to_page(kind: Kind, contents: &[u8]) -> Result<ToPage, Refused> {
 }
 
 fn read_to_browser(kind: Kind, contents: &[u8]) -> Result<ToBrowser, Refused> {
-    let mut fields = Fields { rest: contents };
+    let mut fields = Fields::new(contents);
     let message = match kind {
         Kind::Started => ToBrowser::Started {
             refused: fields.word()?,

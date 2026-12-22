@@ -11,8 +11,8 @@
 //!
 //! When Windows reports that the computer's memory is running low, the check
 //! ends the process that uses the most, a hidden one before the shown one, and
-//! goes on with the next as long as that does not help. The network process
-//! (#212) will need a way to be left out of that choice.
+//! goes on with the next as long as that does not help. The network process is left
+//! out of that choice ([`Program::makes_room`](super::Program::makes_room)).
 //!
 //! The thread keeps each process's handles open until the process has ended, so
 //! a handle or process number that Windows uses again can never make it read or
@@ -100,6 +100,8 @@ pub(super) struct Process {
     pub(super) handle: OwnedHandle,
     job: Job,
     memory_limit: u64,
+    /// It may be ended because the computer's memory runs low.
+    makes_room: bool,
     /// Whether the person sees its page.
     shown: AtomicBool,
     /// Somebody is ending it.
@@ -110,11 +112,17 @@ pub(super) struct Process {
 
 impl Process {
     /// `memory_limit` is the most memory it may use, its own and shared.
-    pub(super) fn new(handle: OwnedHandle, job: Job, memory_limit: u64) -> Process {
+    pub(super) fn new(
+        handle: OwnedHandle,
+        job: Job,
+        memory_limit: u64,
+        makes_room: bool,
+    ) -> Process {
         Process {
             handle,
             job,
             memory_limit,
+            makes_room,
             shown: AtomicBool::new(false),
             leaving: AtomicBool::new(false),
             ended: OnceLock::new(),
@@ -357,7 +365,7 @@ impl MemoryCheck {
         };
         self.processes
             .send(watched)
-            .map_err(|_| super::refuse("watch the page process's memory"))
+            .map_err(|_| super::refuse("watch the process's memory"))
     }
 
     /// Whether the check sees all the memory Windows counts. Tries it each time,
@@ -479,7 +487,9 @@ impl Watcher {
     fn first_to_go(&self) -> Option<&Process> {
         self.watched
             .iter()
-            .filter(|watched| !watched.process.leaving.load(Ordering::Relaxed))
+            .filter(|watched| {
+                watched.process.makes_room && !watched.process.leaving.load(Ordering::Relaxed)
+            })
             .max_by_key(|watched| (!watched.process.shown.load(Ordering::Relaxed), watched.used))
             .map(|watched| &*watched.process)
     }
@@ -523,6 +533,10 @@ mod tests {
 
     /// A process that never runs, in a job, with this `limit`.
     fn paused(limit: u64) -> Arc<Process> {
+        paused_program(limit, true)
+    }
+
+    fn paused_program(limit: u64, makes_room: bool) -> Arc<Process> {
         let child = Command::new("cmd.exe")
             .creation_flags(CREATE_SUSPENDED)
             .spawn()
@@ -531,7 +545,7 @@ mod tests {
         // SAFETY: both handles are open.
         let ok = unsafe { AssignProcessToJobObject(job.0.as_raw_handle(), handle.as_raw_handle()) };
         assert_ne!(ok, 0);
-        Arc::new(Process::new(handle, job, limit))
+        Arc::new(Process::new(handle, job, limit, makes_room))
     }
 
     fn until(what: &str, done: impl Fn() -> bool) {
@@ -618,6 +632,9 @@ mod tests {
         let check = MemoryCheck::start_with(read, &path).unwrap();
         let process = paused(1 << 30);
         check.watch(&process).unwrap();
+        // The network process, which goes for no page's sake.
+        let spared = paused_program(1 << 30, false);
+        check.watch(&spared).unwrap();
         thread::sleep(10 * INTERVAL);
         assert_eq!(process.ended_by_check(), None);
 
@@ -626,6 +643,11 @@ mod tests {
         assert!(LowMemory::open(&path).unwrap().reported());
         until("it has ended", || process.has_ended());
         assert_eq!(process.ended_by_check(), Some(Ending::LowMemory));
+        // Memory is still low and it is the only one left.
+        thread::sleep(SETTLE + 10 * INTERVAL);
+        assert!(!spared.has_ended());
+        assert_eq!(spared.ended_by_check(), None);
+        spared.kill();
     }
 
     #[test]
