@@ -11,10 +11,12 @@ use rustls::pki_types::ServerName;
 use rustls::version::{TLS12, TLS13};
 use rustls::{CertificateError, ClientConfig, ClientConnection, StreamOwned};
 use rustls_platform_verifier::Verifier;
+use std::cell::Cell;
 use std::fmt;
 use std::io::{self, Read, Write};
 use std::net::{IpAddr, SocketAddr, ToSocketAddrs};
 use std::sync::Arc;
+use std::time::Instant;
 use ureq::Error;
 use ureq::config::Config;
 use ureq::http::Uri;
@@ -43,6 +45,33 @@ fn stop(failure: Failure) -> Error {
     Error::Other(Box::new(Stopped(failure)))
 }
 
+thread_local! {
+    /// Until when the answer that this thread waits for has to have started. The parts
+    /// below learn of it here because `ureq` tells them nothing about a request but its
+    /// address, and because no limit of its own ends where the contents begin.
+    static DEADLINE: Cell<Option<Instant>> = const { Cell::new(None) };
+}
+
+/// Sets the time for the one answer that this thread waits for. Once it has passed,
+/// the thread contacts and sends nothing more.
+pub fn answer_by(deadline: Instant) {
+    DEADLINE.set(Some(deadline));
+}
+
+/// The time to wait now: until the deadline, or once there is an answer until the
+/// server has been silent for too long, which `ureq` passes along.
+fn in_time(timeout: NextTimeout) -> NextTimeout {
+    let Some(deadline) = DEADLINE.get() else {
+        return timeout;
+    };
+    let left = deadline.saturating_duration_since(Instant::now()).into();
+    NextTimeout {
+        after: timeout.after.min(left),
+        per_read: None,
+        ..timeout
+    }
+}
+
 /// Looks a server's name up once and gives only addresses on the public internet.
 /// `ureq` connects to one of these and looks nothing up itself, so the address that
 /// was judged is the one connected to.
@@ -57,13 +86,17 @@ impl Resolver for Names {
         &self,
         address: &Uri,
         _: &Config,
-        _: NextTimeout,
+        timeout: NextTimeout,
     ) -> Result<ResolvedSocketAddrs, Error> {
         let host = address.host().ok_or_else(|| stop(Failure::Request))?;
         let found = match without_brackets(host).parse::<IpAddr>() {
             Ok(number) => vec![number],
             Err(_) => self.look_up(host).unwrap_or_default(),
         };
+        // Nothing can end a lookup early, but nobody waits for this one any more.
+        if in_time(timeout).after.is_zero() {
+            return Err(Error::Timeout(timeout.reason));
+        }
         if found.is_empty() {
             return Err(stop(Failure::NameNotFound));
         }
@@ -116,13 +149,30 @@ impl Connector<()> for Dial {
         details: &ConnectionDetails<'_>,
         _: Option<()>,
     ) -> Result<Option<Self::Out>, Error> {
+        let addrs = details.addrs.clone();
         #[cfg(feature = "test-server")]
-        let instead = self.test.as_ref().map(|test| test.instead_of(details));
-        #[cfg(feature = "test-server")]
-        let details = instead.as_ref().unwrap_or(details);
+        let addrs = match &self.test {
+            Some(test) => test.instead_of(details),
+            None => addrs,
+        };
+        let details = ConnectionDetails {
+            uri: details.uri,
+            addrs,
+            config: details.config,
+            request_level: details.request_level,
+            resolver: details.resolver,
+            now: (details.current_time)(),
+            timeout: in_time(details.timeout),
+            current_time: details.current_time.clone(),
+            run_connector: details.run_connector.clone(),
+            register_shutdown: details.register_shutdown.clone(),
+        };
         self.tcp
-            .connect(details, None)
-            .map_err(|_| stop(Failure::NoConnection))
+            .connect(&details, None)
+            .map_err(|error| match error {
+                Error::Timeout(_) => error,
+                _ => stop(Failure::NoConnection),
+            })
     }
 }
 
@@ -173,9 +223,13 @@ impl<In: Transport> Connector<In> for Tls {
         let mut tls = ClientConnection::new(self.config.clone(), server)
             .map_err(|_| stop(Failure::Encryption))?;
         let mut socket = TransportAdapter::new(connection, details.current_time.clone());
-        socket.set_timeout(details.timeout);
+        socket.set_timeout(in_time(details.timeout));
         tls.complete_io(&mut socket)
-            .map_err(|error| stop(encryption_failure(&error)))?;
+            .map_err(|error| match error.into() {
+                Error::Io(error) => stop(encryption_failure(&error)),
+                error @ Error::Timeout(_) => error,
+                _ => stop(Failure::Encryption),
+            })?;
         let sizes = (
             details.config.input_buffer_size(),
             details.config.output_buffer_size(),
@@ -183,6 +237,8 @@ impl<In: Transport> Connector<In> for Tls {
         Ok(Some(Encrypted {
             buffers: LazyBuffers::new(sizes.0, sizes.1),
             stream: StreamOwned::new(tls, socket),
+            kept: false,
+            answered: false,
         }))
     }
 }
@@ -213,6 +269,28 @@ pub fn encryption_failure(error: &io::Error) -> Failure {
 pub struct Encrypted<In: Transport> {
     buffers: LazyBuffers,
     stream: StreamOwned<ClientConnection, TransportAdapter<In>>,
+    /// An earlier request was answered over it.
+    kept: bool,
+    /// Something has arrived since the last request was sent.
+    answered: bool,
+}
+
+impl<In: Transport> Encrypted<In> {
+    /// `ureq` takes a connection that breaks for the end of contents without a stated
+    /// length. TLS says when a server has finished, so here it is never one.
+    fn broke_off(&self, error: io::Error) -> Error {
+        match error.into() {
+            Error::Io(_) if self.ended_unanswered() => stop(Failure::KeptConnectionEnded),
+            Error::Io(_) => stop(Failure::BrokeOff),
+            // Its own, such as a limit on time.
+            error => error,
+        }
+    }
+
+    /// Whether an end now would be that of a kept connection before any answer.
+    fn ended_unanswered(&self) -> bool {
+        self.kept && !self.answered
+    }
 }
 
 impl<In: Transport> Transport for Encrypted<In> {
@@ -221,38 +299,37 @@ impl<In: Transport> Transport for Encrypted<In> {
     }
 
     fn transmit_output(&mut self, amount: usize, timeout: NextTimeout) -> Result<(), Error> {
-        self.stream.sock.set_timeout(timeout);
+        self.kept |= self.answered;
+        self.answered = false;
+        self.stream.sock.set_timeout(in_time(timeout));
         self.stream
             .write_all(&self.buffers.output()[..amount])
-            .map_err(broke_off)
+            .map_err(|error| self.broke_off(error))
     }
 
     fn await_input(&mut self, timeout: NextTimeout) -> Result<bool, Error> {
-        self.stream.sock.set_timeout(timeout);
+        self.stream.sock.set_timeout(in_time(timeout));
         let amount = self
             .stream
             .read(self.buffers.input_append_buf())
-            .map_err(broke_off)?;
+            .map_err(|error| self.broke_off(error))?;
+        if amount == 0 && self.ended_unanswered() {
+            return Err(stop(Failure::KeptConnectionEnded));
+        }
+        self.answered |= amount > 0;
         self.buffers.input_appended(amount);
         Ok(amount > 0)
     }
 
     fn is_open(&mut self) -> bool {
-        self.stream.sock.get_mut().is_open()
+        // A server says over TLS that it has finished a moment before the connection
+        // itself ends.
+        let tls = self.stream.conn.process_new_packets();
+        tls.is_ok_and(|state| !state.peer_has_closed()) && self.stream.sock.get_mut().is_open()
     }
 
     fn is_tls(&self) -> bool {
         true
-    }
-}
-
-/// `ureq` takes a connection that breaks for the end of contents without a stated
-/// length. TLS says when a server has finished, so here it is never one.
-fn broke_off(error: io::Error) -> Error {
-    match error.into() {
-        Error::Io(_) => stop(Failure::BrokeOff),
-        // Its own, such as a limit on time.
-        error => error,
     }
 }
 

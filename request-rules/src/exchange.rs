@@ -43,14 +43,24 @@ pub enum Failure {
     NotPublic,
     /// The server could not be reached.
     NoConnection,
+    /// No answer had started in time. That counts from the first moment, so from looking
+    /// up the name and connecting too.
+    NoAnswer,
     /// The server could not show that it is the one asked for.
     Certificate(CertificateProblem),
     /// No encrypted connection came about for another reason.
     Encryption,
     /// The answer breaks the rules of HTTP.
     BadAnswer,
+    /// The answer starts with more headers than are read.
+    LongHeaders,
+    /// A connection kept from an earlier request ended before any of the answer had
+    /// arrived. Servers close those when they like, so asking again may well help.
+    KeptConnectionEnded,
     /// The connection ended before all of the answer had arrived.
     BrokeOff,
+    /// Contents were still missing, and nothing had arrived for too long.
+    FellSilent,
 }
 
 /// What is wrong with a certificate.

@@ -2,7 +2,7 @@
 //! server sent.
 
 use crate::connect::{Dial, Names, Tls};
-use crate::{Contents, Fetcher};
+use crate::{Contents, Fetcher, Patience, ask};
 use request_rules::{Answer, Failure, HTTPS_PORT, Request};
 use rustls::pki_types::CertificateDer;
 use rustls_platform_verifier::Verifier;
@@ -39,26 +39,15 @@ impl fmt::Debug for TestServer {
 }
 
 impl TestServer {
-    /// The connection to make in place of this one.
-    pub(crate) fn instead_of<'a>(&self, details: &ConnectionDetails<'a>) -> ConnectionDetails<'a> {
+    /// The addresses to connect to in place of these.
+    pub(crate) fn instead_of(&self, details: &ConnectionDetails<'_>) -> ResolvedSocketAddrs {
         let mut addrs = details.resolver.empty();
         for address in &details.addrs {
             if let Some(address) = (self.connect_to)(*address) {
                 addrs.push(address);
             }
         }
-        ConnectionDetails {
-            uri: details.uri,
-            addrs,
-            config: details.config,
-            request_level: details.request_level,
-            resolver: details.resolver,
-            now: details.now,
-            timeout: details.timeout,
-            current_time: details.current_time.clone(),
-            run_connector: details.run_connector.clone(),
-            register_shutdown: details.register_shutdown.clone(),
-        }
+        addrs
     }
 }
 
@@ -75,6 +64,11 @@ impl Fetcher {
             Names { test: Some(server) },
         ))
     }
+
+    /// Waits this long from now on, so that a test need not wait as long as people do.
+    pub fn be_patient(&mut self, patience: Patience) {
+        self.patience = patience;
+    }
 }
 
 /// Reads bytes as a server's answer, given to the reader in pieces of this size.
@@ -88,7 +82,9 @@ pub fn made_up_answer(bytes: &[u8], piece: usize) -> Result<(Answer, Contents), 
         target: "/".to_owned(),
         headers: Vec::new(),
     };
-    Fetcher::with(made_up, Nowhere).fetch(&request)
+    let fetcher = Fetcher::with(made_up, Nowhere);
+    // Here nothing has to be waited for, so this does without a thread of its own.
+    ask(&fetcher.agent, fetcher.written(&request)?)
 }
 
 /// A server that has sent everything already and does not listen.

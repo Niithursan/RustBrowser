@@ -9,8 +9,9 @@
 //! any other, and contents stay packed as they were sent. The two sides share
 //! nothing but those values, because this library will run in a process of its own.
 //!
-//! No limit on time is set yet, and none on how much a server sends; that comes with
-//! the handling of slow and broken servers (issue #210).
+//! It also sets the limits that only it can: how long a server may take ([`Patience`])
+//! and how long the headers of an answer may be. How much of the contents is wanted is
+//! up to the browser, which stops asking for more.
 
 mod connect;
 #[cfg(feature = "test-server")]
@@ -23,6 +24,10 @@ use connect::{Dial, Names, Stopped, Tls};
 use request_rules::{Answer, Failure, Request};
 use std::fmt;
 use std::io::Read;
+use std::panic::resume_unwind;
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::thread;
+use std::time::{Duration, Instant};
 use ureq::http::header::TRANSFER_ENCODING;
 use ureq::http::{self, StatusCode, Uri, Version};
 use ureq::unversioned::resolver::Resolver;
@@ -38,8 +43,35 @@ const MOST_HEADERS: usize = 64 * 1024;
 /// The most contents handed on at once, in bytes.
 const PIECE: usize = 64 * 1024;
 
-/// Fetches, one connection for each request: neither connections nor what TLS
-/// remembers of them are used again.
+/// The most unused connections kept, in all and to one server.
+const MOST_KEPT: usize = 8;
+const MOST_KEPT_PER_SERVER: usize = 2;
+/// How long a connection may have been unused and still be used again.
+const LONGEST_KEPT: Duration = Duration::from_secs(15);
+
+/// How long a server may take. There is no limit on the whole of an answer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Patience {
+    /// Until an answer starts, from before its server's name is looked up.
+    pub answer: Duration,
+    /// Without anything arriving, once an answer has started.
+    pub silence: Duration,
+}
+
+impl Default for Patience {
+    fn default() -> Patience {
+        let limit = Duration::from_secs(30);
+        Patience {
+            answer: limit,
+            silence: limit,
+        }
+    }
+}
+
+/// Fetches for one tab while it shows one site (decision record 0009). A server can
+/// tell that requests over one connection come from the same person, and connections
+/// are kept for later requests, so another tab or site needs a `Fetcher` of its own.
+/// What TLS remembers of a connection is never used again.
 ///
 /// Only test builds have the way to our own test server.
 #[cfg_attr(
@@ -49,6 +81,7 @@ const PIECE: usize = 64 * 1024;
 #[derive(Debug)]
 pub struct Fetcher {
     agent: ureq::Agent,
+    patience: Patience,
 }
 
 impl Fetcher {
@@ -70,50 +103,83 @@ impl Fetcher {
             .accept("")
             .accept_encoding("")
             .max_response_header_size(MOST_HEADERS)
-            .max_idle_connections(0)
-            .max_idle_connections_per_host(0)
+            .max_idle_connections(MOST_KEPT)
+            .max_idle_connections_per_host(MOST_KEPT_PER_SERVER)
+            .max_idle_age(LONGEST_KEPT)
             .build();
         Fetcher {
             agent: ureq::Agent::with_parts(config, connector, names),
+            patience: Patience::default(),
         }
     }
 
-    /// Sends the request and waits until the headers of the answer have arrived.
+    /// Sends the request and waits until the headers of the answer have arrived, but no
+    /// longer than [`Patience::answer`].
     pub fn fetch(&self, request: &Request) -> Result<(Answer, Contents), Failure> {
-        let mut sent = http::Request::get(address(request).ok_or(Failure::Request)?);
-        for (name, value) in &request.headers {
-            sent = sent.header(name, value);
-        }
-        let sent = sent.body(()).map_err(|_| Failure::Request)?;
-        let (head, body) = self.agent.run(sent).map_err(failure)?.into_parts();
-        // The server would now speak something other than HTTP.
-        if head.status == StatusCode::SWITCHING_PROTOCOLS {
-            return Err(Failure::BadAnswer);
-        }
-        // There are no chunks before HTTP/1.1, and `ureq` would leave their sizes in
-        // the contents (RFC 9112, section 6.1).
-        if head.version == Version::HTTP_10 && head.headers.contains_key(TRANSFER_ENCODING) {
-            return Err(Failure::BadAnswer);
-        }
-        let headers = head.headers.iter();
-        let answer = Answer {
-            status: head.status.as_u16(),
-            headers: headers
-                .map(|(name, value)| (name.as_str().to_owned(), value.as_bytes().to_vec()))
-                .collect(),
-        };
-        let reader = body.into_reader();
-        let piece = vec![0; PIECE];
-        let failed = None;
-        Ok((
-            answer,
-            Contents {
-                reader,
-                piece,
-                failed,
+        let (agent, sent) = (self.agent.clone(), self.written(request)?);
+        let deadline = Instant::now() + self.patience.answer;
+        let (answered, answer) = mpsc::sync_channel(1);
+        // A thread of its own, because nothing can end a name lookup or this computer's
+        // check of a certificate. It ends by itself when those do.
+        let asking = thread::Builder::new()
+            .name("fetching".to_owned())
+            .spawn(move || {
+                connect::answer_by(deadline);
+                // Whoever asked may have given up.
+                let _ = answered.send(ask(&agent, sent));
+            })
+            .map_err(|_| Failure::NoConnection)?;
+        match answer.recv_timeout(self.patience.answer) {
+            Ok(answer) => answer,
+            Err(RecvTimeoutError::Timeout) => Err(Failure::NoAnswer),
+            // It never leaves without an answer but by a panic, which is not hidden.
+            Err(RecvTimeoutError::Disconnected) => match asking.join() {
+                Ok(()) => Err(Failure::NoAnswer),
+                Err(panic) => resume_unwind(panic),
             },
-        ))
+        }
     }
+
+    /// The request for `ureq`, with the silence allowed in the contents of its answer.
+    fn written(&self, request: &Request) -> Result<http::Request<()>, Failure> {
+        let mut written = http::Request::get(address(request).ok_or(Failure::Request)?);
+        for (name, value) in &request.headers {
+            written = written.header(name, value);
+        }
+        let written = written.body(()).map_err(|_| Failure::Request)?;
+        let config = self.agent.configure_request(written);
+        Ok(config.timeout_per_read(Some(self.patience.silence)).build())
+    }
+}
+
+/// Sends the request and waits until the headers of the answer have arrived.
+fn ask(agent: &ureq::Agent, request: http::Request<()>) -> Result<(Answer, Contents), Failure> {
+    let answer = agent.run(request);
+    let (head, body) = answer
+        .map_err(|error| failure(error, Failure::NoAnswer))?
+        .into_parts();
+    // The server would now speak something other than HTTP.
+    if head.status == StatusCode::SWITCHING_PROTOCOLS {
+        return Err(Failure::BadAnswer);
+    }
+    // There are no chunks before HTTP/1.1, and `ureq` would leave their sizes in
+    // the contents (RFC 9112, section 6.1).
+    if head.version == Version::HTTP_10 && head.headers.contains_key(TRANSFER_ENCODING) {
+        return Err(Failure::BadAnswer);
+    }
+    let headers = head.headers.iter();
+    let answer = Answer {
+        status: head.status.as_u16(),
+        headers: headers
+            .map(|(name, value)| (name.as_str().to_owned(), value.as_bytes().to_vec()))
+            .collect(),
+    };
+    let contents = Contents {
+        reader: body.into_reader(),
+        piece: vec![0; PIECE],
+        failed: None,
+    };
+    Ok((answer, contents))
 }
 
 /// The contents of an answer, as they arrive.
@@ -138,7 +204,7 @@ impl Contents {
             return Err(failed);
         }
         let length = self.reader.read(&mut self.piece).map_err(|error| {
-            let failed = failure(error.into());
+            let failed = failure(error.into(), Failure::FellSilent);
             self.failed = Some(failed);
             failed
         })?;
@@ -162,8 +228,9 @@ fn address(request: &Request) -> Option<Uri> {
 }
 
 /// What went wrong, without the words of the library or the server.
-fn failure(error: ureq::Error) -> Failure {
+fn failure(error: ureq::Error, too_late: Failure) -> Failure {
     match error {
+        ureq::Error::Timeout(_) => too_late,
         // Ours, given to `ureq` while it was connecting or reading.
         ureq::Error::Other(error) => match error.downcast::<Stopped>() {
             Ok(stopped) => stopped.0,
@@ -172,6 +239,7 @@ fn failure(error: ureq::Error) -> Failure {
         // By then there was a connection.
         ureq::Error::Io(_) => Failure::BrokeOff,
         ureq::Error::Http(_) | ureq::Error::BadUri(_) => Failure::Request,
+        ureq::Error::LargeResponseHeader(..) => Failure::LongHeaders,
         _ => Failure::BadAnswer,
     }
 }
