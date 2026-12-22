@@ -1,10 +1,12 @@
 //! Finds the tests in a checkout by the rules of web-platform-tests' own
 //! manifest tool (tools/manifest/sourcefile.py), for the kinds run here: picture
-//! tests, which link to reference pages, and crash tests.
+//! tests, which link to reference pages, crash tests, and the size and position
+//! checks that need no script to run them ([`crate::checks`]).
 
 use crate::checkout::Checkout;
+use crate::checks;
 use crate::compare::Fuzz;
-use crate::features::{self, Features, Files};
+use crate::features::{self, Features, Files, Milestone};
 use crate::markup::{Piece, pieces};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -26,9 +28,22 @@ pub struct Reference {
 pub enum Kind {
     Layout,
     Crash,
+    /// Sizes and positions stated in attributes.
+    Check,
 }
 
-/// A test that runs no script.
+/// Where the size and position checks count, as #187 chose: flexbox, grid,
+/// alignment, tables and sizing. Elsewhere such pages are only drawn.
+const CHECKED: [&str; 5] = [
+    "css/css-align/",
+    "css/css-flexbox/",
+    "css/css-grid/",
+    "css/css-sizing/",
+    "css/css-tables/",
+];
+
+/// A test that runs no script, or whose only script is the size and position
+/// checker, which the runner stands in for.
 #[derive(Clone, Debug)]
 pub struct Test {
     pub kind: Kind,
@@ -37,8 +52,23 @@ pub struct Test {
     pub name: String,
     pub path: String,
     pub references: Vec<Reference>,
-    /// The features it or its references use that milestone 1 does not support.
+    /// What a [`Kind::Check`] page has checked.
+    pub selectors: Vec<String>,
+    /// The features it or its references use that milestone 2 does not support.
     pub unsupported: BTreeSet<String>,
+    /// Milestone 1 supports all it uses.
+    pub in_milestone_1: bool,
+}
+
+impl Test {
+    /// Whether it is judged, and not only drawn.
+    pub fn counts(&self) -> bool {
+        match self.kind {
+            Kind::Layout => self.unsupported.is_empty(),
+            Kind::Check => CHECKED.iter().any(|folder| self.path.starts_with(folder)),
+            Kind::Crash => false,
+        }
+    }
 }
 
 /// The tests of a checkout, sorted by name.
@@ -120,7 +150,8 @@ impl Reader<'_> {
         let bytes = self.checkout.bytes(path)?;
         let wide = matches!(bytes.get(..2), Some([0xFF, 0xFE] | [0xFE, 0xFF]));
         // Most pages are not tests of these kinds.
-        if kind == Kind::Layout && !wide && !bytes.windows(5).any(|w| w == b"match") {
+        let says = |word: &[u8]| bytes.windows(word.len()).any(|w| w == word);
+        if kind == Kind::Layout && !wide && !says(b"match") && !says(b"checkLayout") {
             return None;
         }
         let text = crate::checkout::text_of(&bytes);
@@ -128,8 +159,13 @@ impl Reader<'_> {
         if let Ok(mut pages) = self.pages.lock() {
             pages.insert(path.to_owned(), Some(Arc::new(features)));
         }
+        if kind == Kind::Layout
+            && let Some(selectors) = checks::selectors(&pieces)
+        {
+            return self.check(path, selectors);
+        }
         let (references, variants) = match kind {
-            Kind::Crash => (Vec::new(), vec![String::new()]),
+            Kind::Crash | Kind::Check => (Vec::new(), vec![String::new()]),
             Kind::Layout => {
                 if is_other_test(path, &pieces) {
                     return None;
@@ -146,16 +182,38 @@ impl Reader<'_> {
         if script {
             return Some((kind, variants.len(), Vec::new()));
         }
-        let unsupported = used.into_iter().filter(|f| !features::is_supported(f));
-        let unsupported: BTreeSet<String> = unsupported.collect();
+        let (in_milestone_1, unsupported) = supported(used);
         let tests = variants.iter().map(|variant| Test {
             kind,
             name: format!("{path}{variant}"),
             path: path.to_owned(),
             references: references.clone(),
+            selectors: Vec::new(),
             unsupported: unsupported.clone(),
+            in_milestone_1,
         });
         Some((kind, variants.len(), tests.collect()))
+    }
+
+    /// A size and position check, unless a page embedded in it runs a script.
+    fn check(&self, path: &str, selectors: Vec<String>) -> Option<(Kind, usize, Vec<Test>)> {
+        let page = self.features(path)?;
+        let (script, mut used) = self.together(page.embeds.iter().cloned());
+        if script {
+            return None;
+        }
+        used.extend(page.used.iter().cloned());
+        let (in_milestone_1, unsupported) = supported(used);
+        let test = Test {
+            kind: Kind::Check,
+            name: path.to_owned(),
+            path: path.to_owned(),
+            references: Vec::new(),
+            selectors,
+            unsupported,
+            in_milestone_1,
+        };
+        Some((Kind::Check, 1, vec![test]))
     }
 
     /// The pages linked with `rel=match`, then those with `rel=mismatch`.
@@ -190,6 +248,14 @@ impl Reader<'_> {
             })
             .collect()
     }
+}
+
+/// Whether milestone 1 supports all of `used`, and what milestone 2 does not.
+fn supported(used: BTreeSet<String>) -> (bool, BTreeSet<String>) {
+    let by = |feature: &String, milestone| features::is_supported(feature, milestone);
+    let first = used.iter().all(|f| by(f, Milestone::One));
+    let lacking = used.into_iter().filter(|f| !by(f, Milestone::Two));
+    (first, lacking.collect())
 }
 
 /// The kind of test a file can be by its name alone.
@@ -293,6 +359,8 @@ pub fn tests(checkout: &Checkout, jobs: usize) -> Found {
                         match kind {
                             Kind::Layout => found.layout_tests += count,
                             Kind::Crash => found.crash_tests += count,
+                            // Those that run other scripts are not known.
+                            Kind::Check => {}
                         }
                         found.tests.extend(tests);
                     }

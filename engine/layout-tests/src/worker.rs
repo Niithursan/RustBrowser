@@ -3,8 +3,9 @@
 //! [`crate::pool`] in lines of JSON.
 
 use crate::checkout::Checkout;
+use crate::checks::{self, Judged};
 use crate::compare::{Difference, difference, is_blank};
-use crate::discover::{Reference, Test};
+use crate::discover::{Kind, Reference, Test};
 use crate::xhtml;
 use own_engine::{Event, Fonts, Notice, Page, PageFile, Picture, Resources, Viewport};
 use serde::{Deserialize, Serialize};
@@ -33,16 +34,20 @@ pub struct Request {
     pub references: Vec<Reference>,
     /// Judge the pictures. Without it the pages are only drawn.
     pub compare: bool,
+    /// Judge the sizes and positions of what these select instead.
+    pub measure: Option<Vec<String>>,
     /// Write the pictures here, under this name with an ending of their own.
     pub pictures: Option<PathBuf>,
 }
 
 impl Request {
-    pub fn new(test: &Test, compare: bool) -> Request {
+    pub fn new(test: &Test) -> Request {
+        let counts = |kind| test.kind == kind && test.counts();
         Request {
             path: test.path.clone(),
             references: test.references.clone(),
-            compare,
+            compare: counts(Kind::Layout),
+            measure: counts(Kind::Check).then(|| test.selectors.clone()),
             pictures: None,
         }
     }
@@ -51,7 +56,7 @@ impl Request {
 /// How a test ended.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Outcome {
-    /// It looks as its references say.
+    /// It looks as its references say, or measures what its attributes say.
     Passed,
     /// It was only to be drawn, and was.
     Drawn,
@@ -62,6 +67,15 @@ pub enum Outcome {
     Differs(Difference),
     /// It looks the same as a page it must look different from.
     LooksTheSame,
+    /// So many of its sizes and positions are wrong, with the first of them.
+    Mismeasured {
+        wrong: usize,
+        checks: usize,
+        first: String,
+    },
+    /// None of its sizes and positions could be checked, and why: an engine that
+    /// finds nothing to check must not pass.
+    Unchecked(String),
     /// The test's page cannot be read.
     NoPage,
     /// The engine failed, with what it said.
@@ -136,15 +150,15 @@ fn load_fonts(checkout: &Checkout, folder: &Path) -> Result<Fonts, String> {
 
 /// A page, drawn.
 struct Drawn {
+    page: Page,
     picture: Picture,
-    ignored: Vec<String>,
 }
 
 struct Worker {
     checkout: Checkout,
     fonts: Fonts,
     /// The references drawn last.
-    kept: VecDeque<(Option<String>, Arc<Drawn>)>,
+    kept: VecDeque<(Option<String>, Arc<Picture>)>,
 }
 
 impl Worker {
@@ -159,11 +173,14 @@ impl Worker {
     /// Draws a test and its references and compares them: one of the matching
     /// references has to match, and each of the others has to differ.
     fn judge(&mut self, request: &Request, ignored: &mut Vec<String>) -> Result<Outcome, Outcome> {
-        let Some(test) = self.draw(Some(&request.path))? else {
+        let Some(mut test) = self.draw(Some(&request.path))? else {
             return Ok(Outcome::NoPage);
         };
-        ignored.clone_from(&test.ignored);
+        *ignored = test.page.ignored();
         save(request, "test", test.picture.pixels());
+        if let Some(selectors) = &request.measure {
+            return Ok(measured(&mut test.page, selectors));
+        }
         let mut same = None;
         let mut closest: Option<Difference> = None;
         let mut looks_the_same = false;
@@ -172,7 +189,7 @@ impl Worker {
             let Some(drawn) = self.reference(reference.path.as_deref())? else {
                 continue;
             };
-            let apart = difference(&test.picture, &drawn.picture);
+            let apart = difference(&test.picture, &drawn);
             let matches = reference.fuzz.allows(apart);
             if request.pictures.is_some() {
                 let number = if at == 0 {
@@ -180,18 +197,14 @@ impl Worker {
                 } else {
                     format!("{}", at + 1)
                 };
-                save(
-                    request,
-                    &format!("reference{number}"),
-                    drawn.picture.pixels(),
-                );
-                let apart = difference_picture(&test.picture, &drawn.picture);
+                save(request, &format!("reference{number}"), drawn.pixels());
+                let apart = difference_picture(&test.picture, &drawn);
                 save(request, &format!("difference{number}"), &apart);
             }
             if reference.mismatch {
                 looks_the_same |= matches;
                 // Anything looks different from a reference that failed to draw.
-                blank |= is_blank(&drawn.picture);
+                blank |= is_blank(&drawn);
             } else {
                 same = Some(same.unwrap_or(false) || matches);
                 if closest.is_none_or(|c| apart.pixels < c.pixels) {
@@ -213,14 +226,14 @@ impl Worker {
     }
 
     /// A reference's page, drawn now or lately.
-    fn reference(&mut self, path: Option<&str>) -> Result<Option<Arc<Drawn>>, Outcome> {
+    fn reference(&mut self, path: Option<&str>) -> Result<Option<Arc<Picture>>, Outcome> {
         if let Some((_, kept)) = self.kept.iter().find(|(p, _)| p.as_deref() == path) {
             return Ok(Some(kept.clone()));
         }
         let Some(drawn) = self.draw(path)? else {
             return Ok(None);
         };
-        let drawn = Arc::new(drawn);
+        let drawn = Arc::new(drawn.picture);
         self.kept
             .push_back((path.map(str::to_owned), drawn.clone()));
         if self.kept.len() > KEPT {
@@ -255,10 +268,7 @@ impl Worker {
         let mut picture = picture.ok_or_else(|| gave_up("no picture of this size"))?;
         page.draw(&mut picture)
             .ok_or_else(|| gave_up("the page was not drawn"))?;
-        Ok(Some(Drawn {
-            picture,
-            ignored: page.ignored(),
-        }))
+        Ok(Some(Drawn { page, picture }))
     }
 
     /// Loads a page with the style sheets and pictures it asks for.
@@ -319,6 +329,30 @@ impl Worker {
         let path = address.strip_prefix(ROOT)?;
         let path = path.rfind("//").map_or(path, |root| &path[root + 1..]);
         self.checkout.bytes(&self.checkout.local("", path)?)
+    }
+}
+
+/// Checks the sizes and positions that a page states for what `selectors` find.
+fn measured(page: &mut Page, selectors: &[String]) -> Outcome {
+    let mut elements = Vec::new();
+    for selector in selectors {
+        let Some(found) = page.measure(selector) else {
+            return Outcome::Unchecked(format!("the engine cannot read {selector:?}"));
+        };
+        elements.extend(found);
+    }
+    match checks::judge(&elements) {
+        Judged { checks: 0, .. } => Outcome::Unchecked("nothing it selects says a size".to_owned()),
+        Judged {
+            wrong,
+            checks,
+            first: Some(first),
+        } => Outcome::Mismeasured {
+            wrong,
+            checks,
+            first,
+        },
+        Judged { first: None, .. } => Outcome::Passed,
     }
 }
 

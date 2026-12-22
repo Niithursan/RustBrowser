@@ -1,8 +1,10 @@
-//! Runs web-platform-tests' picture and crash tests against the own engine.
+//! Runs web-platform-tests' picture and crash tests, and its size and position
+//! checks, against the own engine.
 //!
 //! How to use it: engine/tests/wpt-layout/README.md.
 
 mod checkout;
+mod checks;
 mod compare;
 mod discover;
 mod features;
@@ -30,7 +32,8 @@ pub const LIMIT: Duration = Duration::from_secs(10);
 const LOST_PICTURES: usize = 40;
 
 const USAGE: &str = "\
-Runs web-platform-tests' picture and crash tests against the own engine.
+Runs web-platform-tests' picture and crash tests, and its size and position checks,
+against the own engine.
 
     cargo run --release -p own-engine-layout-tests -- [OPTIONS] [PATH...]
 
@@ -163,16 +166,21 @@ fn run(options: &Options) -> Result<bool, String> {
     let counts = |kind| {
         let all = found.tests.iter().filter(|t| t.kind == kind);
         let (count, supported) = all.fold((0, 0), |(count, supported), test| {
-            let counts = usize::from(test.unsupported.is_empty());
-            (count + 1, supported + counts)
+            (count + 1, supported + usize::from(test.counts()))
         });
         (count, supported)
     };
     let (free, supported) = counts(Kind::Layout);
+    let first = found.tests.iter();
+    let first = first.filter(|t| t.kind == Kind::Layout && t.in_milestone_1);
+    let (checks, checked) = counts(Kind::Check);
     say!(
-        "Found {} picture tests: {free} run no script, and milestone 1 supports all that \
-         {supported} of them use. Found {} crash tests: {} run no script. ({:.1} s)",
+        "Found {} picture tests: {free} run no script. Milestone 2 supports all that \
+         {supported} of them use, and milestone 1 all that {} use. Found {} crash tests: {} run \
+         no script. Found {checks} size and position checks that need no script: {checked} are \
+         in the chosen areas. ({:.1} s)",
         found.layout_tests,
+        first.count(),
         found.crash_tests,
         counts(Kind::Crash).0,
         start.elapsed().as_secs_f32()
@@ -183,7 +191,7 @@ fn run(options: &Options) -> Result<bool, String> {
 
     let wanted = found.tests.iter().filter(|t| options.wants(&t.name));
     let (chosen, others): (Vec<&Test>, Vec<&Test>) =
-        wanted.partition(|t| options.full || t.kind == Kind::Crash || t.unsupported.is_empty());
+        wanted.partition(|t| options.full || t.kind == Kind::Crash || t.counts());
     if !options.paths.is_empty() {
         say_why_not(&others);
     }
@@ -199,9 +207,7 @@ fn run(options: &Options) -> Result<bool, String> {
         command.arg("--worker").arg(&root);
         command
     };
-    let compared = |test: &Test| test.kind == Kind::Layout && test.unsupported.is_empty();
-    let requests = chosen.iter().map(|t| Request::new(t, compared(t)));
-    let requests: Vec<Request> = requests.collect();
+    let requests: Vec<Request> = chosen.iter().map(|t| Request::new(t)).collect();
     let answers = pool::run(&command, &requests, options.jobs, LIMIT)?;
     let seconds = start.elapsed().as_secs_f32();
 
@@ -259,6 +265,10 @@ fn read_file(path: &Path) -> Result<String, String> {
 fn say_why_not(tests: &[&Test]) {
     const SHOWN: usize = 10;
     for test in tests.iter().take(SHOWN) {
+        if test.kind == Kind::Check {
+            say!("Not run: {} is outside the chosen areas", test.name);
+            continue;
+        }
         let needs: Vec<&str> = test.unsupported.iter().map(String::as_str).collect();
         say!("Not run: {} needs {}", test.name, needs.join(", "));
     }

@@ -1,19 +1,22 @@
-//! Which features a page uses, and whether milestone 1 supports them all.
+//! Which features a page uses, and which milestone supports them all.
 //!
-//! The rules and the groups below are those of the research that counted 4,526
-//! runnable layout tests (docs/research/engine-public-tests.md on the branch
-//! `research/engine-public-tests`), so the counts stay comparable. They read CSS
-//! simply, not as the engine does: a property no standard knows is left out, and
-//! anything unfamiliar makes a test not count. The groups are never widened to
-//! reach a number; supporting more is a decision of its own.
+//! The rules and milestone 1's groups below are those of the research that
+//! counted 4,526 runnable layout tests (docs/research/engine-public-tests.md on
+//! the branch `research/engine-public-tests`), so the counts stay comparable.
+//! They read CSS simply, not as the engine does: a property no standard knows is
+//! left out, and anything unfamiliar makes a test not count. Milestone 2's
+//! groups are what #187 chose for it. The groups are never widened to reach a
+//! number; supporting more is a decision of its own.
 
 use crate::markup::Piece;
 use std::collections::{BTreeSet, HashSet};
 use std::sync::LazyLock;
 
-/// What milestone 1 supports, by the research's groups 1 to 7: each kind of
-/// feature with its names. `-%` stands for each of the four sides.
-const SUPPORTED: &[(&str, &str)] = &[
+/// Each kind of feature with its names. `-%` stands for each of the four sides.
+type Groups = &'static [(&'static str, &'static str)];
+
+/// What milestone 1 supports, by the research's groups 1 to 7.
+const MILESTONE_1: Groups = &[
     // Core.
     (
         "",
@@ -99,9 +102,117 @@ const SUPPORTED: &[(&str, &str)] = &[
     ("list-style-type:", "none square disc circle decimal"),
 ];
 
-static ALLOWED: LazyLock<HashSet<String>> = LazyLock::new(|| {
+/// What milestone 2 adds, from #187 and the tickets made of it. Some of it is
+/// chosen only in part, and then only the part that names tell apart is here:
+/// `position: sticky` (acts as `static`), form controls and `<details>` are
+/// left out, as their tests expect more than was chosen, and so is
+/// `fit-content()`, which is chosen for grid tracks but not for widths.
+const MILESTONE_2: Groups = &[
+    // Tables.
+    (
+        "prop:",
+        "border-collapse border-spacing table-layout caption-side empty-cells",
+    ),
+    (
+        "display:",
+        "table inline-table table-cell table-row table-row-group table-header-group \
+         table-footer-group table-column table-column-group table-caption",
+    ),
+    (
+        "el:",
+        "table tr td th tbody thead tfoot col colgroup caption",
+    ),
+    ("border-collapse:", "collapse separate"),
+    // The old HTML layout attributes, with `<nobr>`.
+    (
+        "attr:",
+        "width height align valign bgcolor border cellspacing cellpadding color size background",
+    ),
+    ("el:", "nobr"),
+    // Flexbox.
+    (
+        "prop:",
+        "flex flex-direction flex-wrap flex-flow flex-grow flex-shrink flex-basis order",
+    ),
+    ("display:", "flex inline-flex"),
+    // Alignment and gaps, for flexbox and grid.
+    (
+        "prop:",
+        "align-items align-self align-content justify-content justify-items justify-self \
+         place-items place-content place-self gap row-gap column-gap grid-gap grid-row-gap \
+         grid-column-gap",
+    ),
+    // Grid.
+    (
+        "prop:",
+        "grid grid-area grid-row grid-column grid-row-start grid-row-end grid-column-start \
+         grid-column-end grid-template grid-template-rows grid-template-columns \
+         grid-template-areas grid-auto-flow grid-auto-rows grid-auto-columns",
+    ),
+    ("display:", "grid inline-grid"),
+    ("fn:", "repeat minmax"),
+    ("unit:", "fr"),
+    // Rules that apply by the window or by what is supported, and viewport units.
+    ("at:", "media supports"),
+    (
+        "unit:",
+        "vw vh vi vb vmin vmax svw svh svi svb svmin svmax lvw lvh lvi lvb lvmin lvmax dvw dvh \
+         dvi dvb dvmin dvmax",
+    ),
+    (
+        "pseudo:",
+        "hover focus active visited target checked disabled",
+    ),
+    // Variables and calculations.
+    ("prop:", "--*"),
+    ("fn:", "var calc min max clamp"),
+    // Logical properties.
+    (
+        "prop:",
+        "inline-size block-size min-inline-size min-block-size max-inline-size max-block-size \
+         inset-inline inset-inline-start inset-inline-end inset-block inset-block-start \
+         inset-block-end margin-inline margin-inline-start margin-inline-end margin-block \
+         margin-block-start margin-block-end padding-inline padding-inline-start \
+         padding-inline-end padding-block padding-block-start padding-block-end",
+    ),
+    (
+        "prop:",
+        "border-inline border-inline-width border-inline-style border-inline-color \
+         border-inline-start border-inline-start-width border-inline-start-style \
+         border-inline-start-color border-inline-end border-inline-end-width \
+         border-inline-end-style border-inline-end-color border-block border-block-width \
+         border-block-style border-block-color border-block-start border-block-start-width \
+         border-block-start-style border-block-start-color border-block-end \
+         border-block-end-width border-block-end-style border-block-end-color",
+    ),
+    // Breaking inside words, and rounded corners.
+    ("prop:", "overflow-wrap word-wrap word-break"),
+    (
+        "prop:",
+        "border-radius border-top-left-radius border-top-right-radius \
+         border-bottom-left-radius border-bottom-right-radius",
+    ),
+    // Boxes that scroll.
+    ("prop:", "overflow-x overflow-y"),
+    ("overflow:", "auto scroll"),
+    ("overflow-x:", "auto scroll hidden visible"),
+    ("overflow-y:", "auto scroll hidden visible"),
+];
+
+/// A milestone of the own engine, whose tests count for its share.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Milestone {
+    One,
+    /// With all of milestone 1.
+    Two,
+}
+
+static FIRST: LazyLock<HashSet<String>> = LazyLock::new(|| names_of(MILESTONE_1));
+static SECOND: LazyLock<HashSet<String>> = LazyLock::new(|| names_of(MILESTONE_2));
+
+fn names_of(groups: Groups) -> HashSet<String> {
     let mut all = HashSet::new();
-    for (kind, names) in SUPPORTED {
+    for (kind, names) in groups {
         for name in names.split_whitespace() {
             if name.contains("-%") {
                 for side in ["top", "right", "bottom", "left"] {
@@ -113,7 +224,7 @@ static ALLOWED: LazyLock<HashSet<String>> = LazyLock::new(|| {
         }
     }
     all
-});
+}
 
 /// The property names of the CSS standards (W3C's list, 2026-12-16), which tell
 /// a property from a misspelt or made-up one.
@@ -164,9 +275,9 @@ const PRESENTATIONAL: &[&str] = &[
     "background",
 ];
 
-/// Whether milestone 1 supports a feature that [`of_page`] found.
-pub fn is_supported(feature: &str) -> bool {
-    ALLOWED.contains(feature)
+/// Whether a milestone supports a feature that [`of_page`] found.
+pub fn is_supported(feature: &str, by: Milestone) -> bool {
+    FIRST.contains(feature) || (by == Milestone::Two && SECOND.contains(feature))
 }
 
 /// What one page uses and leads to.
@@ -755,10 +866,15 @@ mod tests {
         of_page("p.html", &pieces(page), &Sheets)
     }
 
-    fn unsupported(page: &str) -> Vec<String> {
+    fn unsupported_by(by: Milestone, page: &str) -> Vec<String> {
         let page = features(&format!("<!DOCTYPE html>{page}"));
         assert!(!page.script);
-        page.used.into_iter().filter(|f| !is_supported(f)).collect()
+        let used = page.used.into_iter();
+        used.filter(|f| !is_supported(f, by)).collect()
+    }
+
+    fn unsupported(page: &str) -> Vec<String> {
+        unsupported_by(Milestone::One, page)
     }
 
     #[test]
@@ -792,6 +908,36 @@ mod tests {
                 "txt:rtl",
                 "txt:script",
                 "unit:vw",
+            ]
+        );
+    }
+
+    #[test]
+    fn milestone_2_adds_what_was_chosen_and_no_more() {
+        let two = |page| unsupported_by(Milestone::Two, page);
+        assert_eq!(
+            two(
+                "<style>@media (width > 9px) { p:hover { width: min(1px, 2dvw); gap: 1fr; \
+                 display: grid; overflow-x: auto; border-block-end-width: 1px } }</style>\
+                 <table width=3 background=x><td><nobr style='--a: b; margin: var(--a)'>x</table>"
+            ),
+            [""; 0]
+        );
+        assert_eq!(
+            two(
+                "<style>p:first-letter { width: fit-content(1px); height: min-content; \
+                 columns: 2; overflow: clip; position: sticky }</style><input><p dir=rtl>\u{5d0}"
+            ),
+            [
+                "attr:dir",
+                "el:input",
+                "fn:fit-content",
+                "height:min-content",
+                "overflow:clip",
+                "position:sticky",
+                "prop:columns",
+                "pseudo:first-letter",
+                "txt:rtl",
             ]
         );
     }
