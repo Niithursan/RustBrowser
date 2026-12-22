@@ -651,10 +651,11 @@ fn much_memory() -> MutexGuard<'static, ()> {
 fn a_page_process_over_its_limit_is_ended_while_the_browser_is_busy() {
     let _turn = much_memory();
     for how in [Misbehaviour::GrowMemory, Misbehaviour::GrowSharedMemory] {
-        let (_launcher, mut process, _signal) = first_picture_then(how);
+        let (_launcher, mut process, signal) = first_picture_then(how);
         assert!(process.has_ended(WAIT), "{how:?}: it still runs");
         assert_eq!(process.status(), &Status::Running);
-        let changes = process.pump();
+        // One that ended itself is reported a moment after its end.
+        let changes = signal.until(&mut process, |_, changes| !changes.is_empty());
         assert_eq!(changes, [Change::Stopped(Stop::OverMemory)], "{how:?}");
     }
 }
