@@ -3,7 +3,7 @@
 
 #[cfg(feature = "test-server")]
 use crate::testing::TestServer;
-use request_rules::{Certificate, Failure, HTTPS_PORT, is_public};
+use request_rules::{CertificateProblem, Failure, HTTPS_PORT, is_public};
 use rustls::client::Resumption;
 use rustls::client::danger::ServerCertVerifier;
 use rustls::crypto::{CryptoProvider, aws_lc_rs};
@@ -117,13 +117,9 @@ impl Connector<()> for Dial {
         _: Option<()>,
     ) -> Result<Option<Self::Out>, Error> {
         #[cfg(feature = "test-server")]
-        if let Some(test) = &self.test {
-            let details = test.instead_of(details);
-            return self
-                .tcp
-                .connect(&details, None)
-                .map_err(|_| stop(Failure::NoConnection));
-        }
+        let instead = self.test.as_ref().map(|test| test.instead_of(details));
+        #[cfg(feature = "test-server")]
+        let details = instead.as_ref().unwrap_or(details);
         self.tcp
             .connect(details, None)
             .map_err(|_| stop(Failure::NoConnection))
@@ -179,7 +175,7 @@ impl<In: Transport> Connector<In> for Tls {
         let mut socket = TransportAdapter::new(connection, details.current_time.clone());
         socket.set_timeout(details.timeout);
         tls.complete_io(&mut socket)
-            .map_err(|error| stop(unencrypted(&error)))?;
+            .map_err(|error| stop(encryption_failure(&error)))?;
         let sizes = (
             details.config.input_buffer_size(),
             details.config.output_buffer_size(),
@@ -192,7 +188,7 @@ impl<In: Transport> Connector<In> for Tls {
 }
 
 /// Why no encrypted connection came about.
-pub fn unencrypted(error: &io::Error) -> Failure {
+pub fn encryption_failure(error: &io::Error) -> Failure {
     let error = error
         .get_ref()
         .and_then(|error| error.downcast_ref::<rustls::Error>());
@@ -203,13 +199,13 @@ pub fn unencrypted(error: &io::Error) -> Failure {
         CertificateError::Expired
         | CertificateError::ExpiredContext { .. }
         | CertificateError::NotValidYet
-        | CertificateError::NotValidYetContext { .. } => Certificate::Expired,
+        | CertificateError::NotValidYetContext { .. } => CertificateProblem::Expired,
         CertificateError::NotValidForName | CertificateError::NotValidForNameContext { .. } => {
-            Certificate::WrongName
+            CertificateProblem::WrongName
         }
-        CertificateError::UnknownIssuer => Certificate::UnknownIssuer,
-        CertificateError::Revoked => Certificate::Revoked,
-        _ => Certificate::Other,
+        CertificateError::UnknownIssuer => CertificateProblem::UnknownIssuer,
+        CertificateError::Revoked => CertificateProblem::Revoked,
+        _ => CertificateProblem::Other,
     })
 }
 

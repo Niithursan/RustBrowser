@@ -59,17 +59,21 @@ pub fn is_public(address: IpAddr) -> bool {
     }
 }
 
-fn is_public_v4(address: Ipv4Addr) -> bool {
-    let within = |(range, bits): (Ipv4Addr, u32)| {
-        (address.to_bits() ^ range.to_bits()).leading_zeros() >= bits
+/// Whether an address starts with the bits that name a range of the same kind.
+fn is_in<A: Into<IpAddr>>(address: A, (range, bits): (A, u32)) -> bool {
+    let from_the_left = |address: A| match address.into() {
+        IpAddr::V4(address) => u128::from(address.to_bits()) << 96,
+        IpAddr::V6(address) => address.to_bits(),
     };
-    !NOT_PUBLIC_V4.into_iter().any(within)
+    (from_the_left(address) ^ from_the_left(range)).leading_zeros() >= bits
+}
+
+fn is_public_v4(address: Ipv4Addr) -> bool {
+    !NOT_PUBLIC_V4.into_iter().any(|range| is_in(address, range))
 }
 
 fn is_public_v6(address: Ipv6Addr) -> bool {
-    let within = |(range, bits): (Ipv6Addr, u32)| {
-        (address.to_bits() ^ range.to_bits()).leading_zeros() >= bits
-    };
+    let within = |range| is_in(address, range);
     let v4 = |high: u16, low: u16| Ipv4Addr::from_bits(u32::from(high) << 16 | u32::from(low));
     match address.segments() {
         // Compatible, which takes in `::` and `::1`; mapped; and the public form of

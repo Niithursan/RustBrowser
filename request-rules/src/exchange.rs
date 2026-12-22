@@ -44,7 +44,7 @@ pub enum Failure {
     /// The server could not be reached.
     NoConnection,
     /// The server could not show that it is the one asked for.
-    Certificate(Certificate),
+    Certificate(CertificateProblem),
     /// No encrypted connection came about for another reason.
     Encryption,
     /// The answer breaks the rules of HTTP.
@@ -55,7 +55,7 @@ pub enum Failure {
 
 /// What is wrong with a certificate.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Certificate {
+pub enum CertificateProblem {
     /// Today is not within its dates.
     Expired,
     /// It belongs to another server.

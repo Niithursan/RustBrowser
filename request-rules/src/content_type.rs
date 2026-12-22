@@ -1,11 +1,17 @@
 //! Reading `Content-Type`.
 
+/// What the headers say about contents that are HTML.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Html {
+    /// The text encoding, as declared by the last type that names one.
+    pub charset: Option<String>,
+}
+
 /// `None` unless every type these headers name is `text/html`, and at least one is.
-/// Otherwise the text encoding that the last of them to name one declares.
 ///
 /// A server that names several types is not asked which one it meant: that would
 /// leave room for the browser and the page process to understand it differently.
-pub fn html<'a>(values: impl Iterator<Item = &'a [u8]>) -> Option<Option<String>> {
+pub fn html<'a>(values: impl Iterator<Item = &'a [u8]>) -> Option<Html> {
     let mut is_html = false;
     let mut charset = None;
     for value in values {
@@ -18,7 +24,7 @@ pub fn html<'a>(values: impl Iterator<Item = &'a [u8]>) -> Option<Option<String>
             charset = parts.find_map(charset_of).or(charset);
         }
     }
-    is_html.then_some(charset)
+    is_html.then_some(Html { charset })
 }
 
 /// The value of a `charset` parameter. One with anything but visible ASCII letters
@@ -65,8 +71,13 @@ fn split(text: &[u8], separator: u8) -> Vec<&[u8]> {
 mod tests {
     use super::*;
 
-    fn read(values: &[&str]) -> Option<Option<String>> {
+    fn read(values: &[&str]) -> Option<Html> {
         html(values.iter().map(|value| value.as_bytes()))
+    }
+
+    fn declared(charset: Option<&str>) -> Option<Html> {
+        let charset = charset.map(str::to_owned);
+        Some(Html { charset })
     }
 
     #[test]
@@ -82,7 +93,7 @@ mod tests {
             "text/html; charset=\"a b\"",
             "text/html; charset=\u{e9}",
         ] {
-            assert_eq!(read(&[value]), Some(None), "{value:?}");
+            assert_eq!(read(&[value]), declared(None), "{value:?}");
         }
         for value in [
             "",
@@ -104,7 +115,7 @@ mod tests {
             assert_eq!(read(&[value]), None, "{value:?}");
         }
         assert_eq!(read(&[]), None);
-        assert_eq!(read(&["text/html", "text/html"]), Some(None));
+        assert_eq!(read(&["text/html", "text/html"]), declared(None));
         assert_eq!(read(&["text/html", "application/json"]), None);
         assert_eq!(read(&["application/json", "text/html"]), None);
         assert_eq!(html([&b"text/html\xff"[..]].into_iter()), None);
@@ -126,7 +137,7 @@ mod tests {
             ("text/html; charset=a, text/html; charset=b", "b"),
             ("text/html; charset=a, text/html", "a"),
         ] {
-            assert_eq!(read(&[value]), Some(Some(charset.to_owned())), "{value:?}");
+            assert_eq!(read(&[value]), declared(Some(charset)), "{value:?}");
         }
     }
 }

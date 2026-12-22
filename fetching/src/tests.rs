@@ -6,8 +6,8 @@
 mod server;
 
 use crate::Fetcher;
-use crate::connect::{Tls, unencrypted};
-use request_rules::{Certificate, Failure, Request};
+use crate::connect::{Tls, encryption_failure};
+use request_rules::{CertificateProblem, Failure, Request};
 use rustls::ClientConnection;
 use rustls::pki_types::ServerName;
 use rustls::version::{TLS12, TLS13};
@@ -44,7 +44,7 @@ fn the_test_servers_certificate_is_refused() {
     let mut tls = ClientConnection::new(config, name).unwrap();
     let mut connection = TcpStream::connect(server.address).unwrap();
     let error = tls.complete_io(&mut connection).unwrap_err();
-    let expected = Failure::Certificate(Certificate::UnknownIssuer);
-    assert_eq!(unencrypted(&error), expected);
+    let expected = Failure::Certificate(CertificateProblem::UnknownIssuer);
+    assert_eq!(encryption_failure(&error), expected);
     assert!(!server.seen().contains(&Seen::Encrypted(false)));
 }

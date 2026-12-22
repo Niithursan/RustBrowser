@@ -5,7 +5,7 @@
 mod server;
 
 use fetching::{Fetcher, TestServer};
-use request_rules::{Answer, Certificate, Failure, Load, Page, Refusal, Request, Rules};
+use request_rules::{Answer, CertificateProblem, Failure, Load, Page, Refusal, Request, Rules};
 use rustls::version::{TLS12, TLS13};
 use server::{Dates, Issuer, Reply, Seen, Server};
 use std::net::{IpAddr, SocketAddr, TcpListener};
@@ -591,7 +591,7 @@ fn a_server_is_only_believed_with_a_good_certificate() {
     let stranger = Issuer::named("Another issuer");
     // Has the name of the one who is trusted, but not the key.
     let impostor = Issuer::new();
-    let bad = |certificate| Err(No::Failed(Failure::Certificate(certificate)));
+    let bad = |problem| Err(No::Failed(Failure::Certificate(problem)));
     let numbered = "https://93.184.215.14/";
     let open = |what: &str, address: &str, certificate| {
         let server = Server::start(certificate, &[&TLS13, &TLS12], |_| page(""));
@@ -620,31 +620,31 @@ fn a_server_is_only_believed_with_a_good_certificate() {
             "expired",
             "https://page.example/",
             issuer.issue(NAME, Dates::Past),
-            bad(Certificate::Expired),
+            bad(CertificateProblem::Expired),
         ),
         (
             "not valid yet",
             "https://page.example/",
             issuer.issue(NAME, Dates::Future),
-            bad(Certificate::Expired),
+            bad(CertificateProblem::Expired),
         ),
         (
             "for another server",
             "https://page.example/",
             issuer.issue("other.example", Dates::Now),
-            bad(Certificate::WrongName),
+            bad(CertificateProblem::WrongName),
         ),
         (
             "for another number",
             numbered,
             issuer.issue(SILENT, Dates::Now),
-            bad(Certificate::WrongName),
+            bad(CertificateProblem::WrongName),
         ),
         (
             "from an unknown issuer",
             "https://page.example/",
             stranger.issue_with_own(NAME, Dates::Now),
-            bad(Certificate::UnknownIssuer),
+            bad(CertificateProblem::UnknownIssuer),
         ),
     ] {
         assert_eq!(open(what, address, certificate), expected, "{what}");
@@ -658,7 +658,7 @@ fn a_server_is_only_believed_with_a_good_certificate() {
         ("from an impostor", impostor.issue(NAME, Dates::Now)),
     ] {
         let opened = open(what, "https://page.example/", certificate);
-        let refused = [Certificate::UnknownIssuer, Certificate::Other].map(bad);
+        let refused = [CertificateProblem::UnknownIssuer, CertificateProblem::Other].map(bad);
         assert!(refused.contains(&opened), "{what}: {opened:?}");
     }
 }

@@ -11,7 +11,7 @@ mod content_type;
 mod exchange;
 mod public;
 
-pub use exchange::{Answer, Certificate, Failure, HTTPS_PORT, Request};
+pub use exchange::{Answer, CertificateProblem, Failure, HTTPS_PORT, Request};
 pub use public::is_public;
 
 use std::net::IpAddr;
@@ -171,10 +171,10 @@ impl PageRequest {
         if matches!(answer.status, 206 | 304) {
             return Err(Refusal::NotAsked);
         }
-        let charset = content_type::html(answer.values("content-type")).ok_or(Refusal::NotHtml)?;
+        let html = content_type::html(answer.values("content-type")).ok_or(Refusal::NotHtml)?;
         Ok(Page {
             address: self.address.clone(),
-            charset,
+            charset: html.charset,
             gzip: is_gzip(answer)?,
         })
     }
