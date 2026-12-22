@@ -139,9 +139,10 @@ pub fn attack(order: &str) -> Option<u32> {
         "start" => {
             let mut program = Command::new(target);
             program.stdin(Stdio::null()).stdout(Stdio::null());
-            Some(code(program.spawn().and_then(|mut child| {
-                child.kill()?;
-                child.wait().map(drop)
+            // Once it was started that worked, whether or not it can be ended again.
+            Some(code(program.spawn().map(|mut child| {
+                let _ = child.kill();
+                let _ = child.wait();
             })))
         }
         "variable" => Some(match std::env::var_os(target) {

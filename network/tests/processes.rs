@@ -384,12 +384,16 @@ fn it_makes_no_windows_starts_no_programs_and_opens_none_of_the_persons_files() 
     let file = Path::new(&profile).join(format!("rust-browser-test-{}", std::process::id()));
     std::fs::write(&file, "x").unwrap();
     let system = std::env::var("SystemRoot").unwrap();
-    // Its library does not load; no child processes; access denied.
+    // Its library does not load; no child processes, for which Windows Server 2025 has no
+    // code of its own; access denied.
     let results = [
-        ("window x".to_owned(), 1114),
-        (format!("start {system}\\System32\\where.exe"), 367),
-        (format!("read {}", file.display()), 5),
-        (format!("write {}", file.display()), 5),
+        ("window x".to_owned(), &[1114][..]),
+        (
+            format!("start {system}\\System32\\where.exe"),
+            &[367, u32::MAX],
+        ),
+        (format!("read {}", file.display()), &[5]),
+        (format!("write {}", file.display()), &[5]),
     ]
     .map(|(order, expected)| {
         let free = attack::attack(&order);
@@ -398,7 +402,8 @@ fn it_makes_no_windows_starts_no_programs_and_opens_none_of_the_persons_files() 
     std::fs::remove_file(&file).unwrap();
     for (free, error, expected, order) in results {
         assert_eq!(free, Some(0), "{order}: nobody could");
-        assert_eq!(error, expected, "{order}");
+        println!("{order}: {error}");
+        assert!(expected.contains(&error), "{order}: {error}");
     }
 }
 
