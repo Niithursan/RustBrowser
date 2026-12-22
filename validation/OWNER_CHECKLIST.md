@@ -1,4 +1,4 @@
-# Owner checklist (about 180 minutes)
+# Owner checklist (about 183 minutes)
 
 Checks only a person can do. Automated tests cover the rest (see
 [VALIDATION.md](../VALIDATION.md)). Do them on the build under review, note
@@ -671,6 +671,17 @@ and saved a login.
 
 **Pass:** the notice that older passwords cannot be moved appears at the first start
 only, the old password is not filled, and signing in again offers to save it.
+
+## 54. The own engine's stopped page with Narrator (3 minutes, owner build only)
+
+Continue from item 49 with **Own engine (experimental)** on.
+
+1. Open Menu > **Own engine test pages**, then turn Narrator on (Ctrl+Win+Enter).
+2. In Task Manager > Details, end `rust-browser-page.exe`.
+3. Listen, press Tab once, listen again and press Enter. Turn Narrator off.
+
+**Pass:** the tab shows "This test page stopped"; Narrator reads that heading and the
+sentence under it, then "Try again, button"; Enter brings the page back.
 
 ## Reporting
 

@@ -1234,7 +1234,7 @@ Shift+Space, Home and End once it has the keyboard (click it or select its tab);
 browser's shortcuts still come first. Resizing lays the page out again and keeps its
 scroll position; pages do not scroll sideways yet. Zoom commands, Ctrl with the wheel
 included, change nothing and show "Zoom is not available for own engine test pages
-yet". An own-engine tab never sleeps: hidden, it keeps its page process and gives up
+yet" (on a stopped page, that they require a website page). An own-engine tab never sleeps: hidden, it keeps its page process and gives up
 only the memory of its picture, which is drawn again when the tab is shown. A click
 on a link opens that test page in the same tab, with its address and title, and Back and Forward return to where each page was scrolled to. A link to
 anything else opens nowhere, not in the system engine either, and the notice says "The
@@ -1252,10 +1252,10 @@ shared memory included, is ended.
 When its page process crashes, sends something a correct page process never sends,
 cannot be locked down, uses more than 1 GiB, is closed after it stopped responding, or
 the engine stops the page because its structure broke, the
-tab shows a stopped page drawn by the browser (in the theme's colours, nothing from the
-page) with one sentence for the cause, and writes only a code to the local diagnostics
+tab shows a stopped page in the browser's own toolbar page (nothing on it comes from the
+page) with one sentence for the cause and a **Try again** button, and writes only a code to the local diagnostics
 record (`page_process_crashed`, `page_process_bad_message`, `page_structure_broken`,
-`page_lockdown_failed`, `page_process_over_memory`, `page_process_hung`). Reload, and only Reload, starts the page again in a new,
+`page_lockdown_failed`, `page_process_over_memory`, `page_process_hung`). Try again does what Reload does: it starts the page again in a new,
 fully locked-down page process; nothing restarts by itself or falls back to the system
 engine. The page program and the Liberation fonts'
 licence (`LICENSE-LIBERATION-FONTS.txt`) ship in the ZIP and Setup; public releases
