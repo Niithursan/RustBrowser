@@ -8773,6 +8773,114 @@ fn own_engine_stopped_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), S
     Ok(())
 }
 
+/// Seam 3 of low memory, which is only simulated: of two own-engine tabs the
+/// hidden one loses its page process first, although it uses less, then the
+/// shown one. Each has the stopped page with the sentence for this cause, the
+/// hidden one once it is selected, and the diagnostics record has its code.
+fn own_engine_low_memory_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
+    use crate::own_tab::Cause;
+    use rust_browser::diagnostics::Code;
+    let causes = |s: &Session| -> Vec<Option<Cause>> {
+        let own = s.tabs.items.iter().filter_map(|t| t.content.engine.own());
+        own.map(|own| own.stopped()).collect()
+    };
+    let low_memory = |s: &Session| {
+        let own_engine = s.own_engine.as_ref().ok_or("No own engine started")?;
+        own_engine.simulate_low_memory(1);
+        Ok::<(), String>(())
+    };
+    match p.phase {
+        0 | 1 => {
+            if p.phase == 0 {
+                p.command(el, 0, Command::SetOwnEngine(true))?;
+            } else if start_page_shown(p.s()?).is_none() {
+                let state = format!("{:?}", causes(p.s()?));
+                return waiting_for_own_engine(p, state);
+            }
+            p.command(el, 0, Command::OpenTestPages)?;
+            p.next();
+        }
+        2 => {
+            let s = p.s()?;
+            let gave_up = s.tabs.items.iter().any(|t| {
+                t.content
+                    .engine
+                    .own()
+                    .is_some_and(|own| own.with_picture(|p| p.is_none()))
+            });
+            if start_page_shown(s).is_some() && gave_up && causes(s) == [None, None] {
+                low_memory(s)?;
+                p.next();
+            }
+        }
+        3 => {
+            let s = p.s()?;
+            if causes(s) == [Some(Cause::LowMemory), None] {
+                if start_page_shown(s).is_none() || !recorded(s, Code::PageProcessLowMemory) {
+                    return Err("The shown page changed, or no code was recorded".into());
+                }
+                low_memory(s)?;
+                p.next();
+            } else if causes(s) != [None, None] {
+                return Err(format!("Ended in another order: {:?}", causes(s)));
+            }
+        }
+        4 => {
+            let s = p.s()?;
+            if stopped_page_shown(s, Cause::LowMemory).is_some() {
+                let hidden = s
+                    .tabs
+                    .items
+                    .iter()
+                    .find(|t| t.content.engine.own().is_some());
+                let id = hidden.ok_or("No own-engine tab")?.id;
+                if s.tabs.active().is_some_and(|tab| tab.id == id) {
+                    return Err("The first own-engine tab is not the hidden one".into());
+                }
+                p.command(el, 0, Command::SelectTab(id))?;
+                p.next();
+            }
+        }
+        5 => {
+            if stopped_page_shown(p.s()?, Cause::LowMemory).is_some() {
+                p.command(el, 0, Command::Reload)?;
+                p.next();
+            }
+        }
+        6 => {
+            let back = start_page_shown(p.s()?).is_some();
+            if back {
+                p.log
+                    .push("own engine: low memory, hidden first, then shown, Reload".into());
+                p.done = true;
+                el.exit();
+                return Ok(());
+            }
+        }
+        _ => {}
+    }
+    let state = format!("{:?}", causes(p.s()?));
+    waiting_for_own_engine(p, state)
+}
+
+/// Fails once the phase has lasted [`STALLED`], naming `state`.
+fn waiting_for_own_engine(p: &Probe, state: String) -> Result<(), String> {
+    if p.at.elapsed() > STALLED {
+        return Err(format!("Phase {} did not finish: {state}", p.phase));
+    }
+    Ok(())
+}
+
+/// Seam 3 of low memory. Needs the page program built
+/// (`cargo build -p rust-browser-page`); CI machines run it with
+/// `PAGE_LOCKDOWN=appcontainer`.
+#[test]
+#[ignore = "Requires Windows/WebView2 and the page program"]
+fn native_own_engine_low_memory_ends_hidden_pages_first() {
+    let (root, _) = run("own-engine-memory", own_engine_low_memory_steps, |_, _| {});
+    let _ = std::fs::remove_dir_all(root);
+}
+
 /// The selected own-engine tab while its page process does not answer: the
 /// picture dimmed and kept.
 fn hung_page_shown(s: &Session) -> bool {

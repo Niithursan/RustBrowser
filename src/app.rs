@@ -2838,6 +2838,7 @@ impl Session {
                 Cause::BrokenStructure => DiagnosticCode::PageStructureBroken,
                 Cause::Lockdown => DiagnosticCode::PageLockdownFailed,
                 Cause::OverMemory => DiagnosticCode::PageProcessOverMemory,
+                Cause::LowMemory => DiagnosticCode::PageProcessLowMemory,
                 Cause::Hung => DiagnosticCode::PageProcessHung,
             });
         }
