@@ -1,0 +1,67 @@
+//! What the browser and the library that fetches tell each other.
+
+/// The only port that is ever contacted.
+pub const HTTPS_PORT: u16 = 443;
+
+/// One `GET` over HTTPS, completely written by the browser. Nothing may be added
+/// to it but what the connection itself needs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Request {
+    /// The server: a name, or a number, with brackets around one of IPv6. Its
+    /// certificate has to be for this.
+    pub host: String,
+    /// The path and the query.
+    pub target: String,
+    /// All of them, `Host` too.
+    pub headers: Vec<(String, String)>,
+}
+
+/// How a server's answer starts. Its contents come after it, in pieces.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Answer {
+    pub status: u16,
+    /// The names are in lower case; one may appear several times.
+    pub headers: Vec<(String, Vec<u8>)>,
+}
+
+impl Answer {
+    /// Every value of the header with this name, which is in lower case.
+    pub fn values<'a>(&'a self, name: &'a str) -> impl Iterator<Item = &'a [u8]> {
+        let headers = self.headers.iter();
+        headers.filter_map(move |(header, value)| (header == name).then_some(&value[..]))
+    }
+}
+
+/// Why a request got no answer, or its contents ended too early.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Failure {
+    /// Not a request the rules could have written.
+    Request,
+    /// No server has this name, or it could not be looked up.
+    NameNotFound,
+    /// The name leads only to addresses outside the public internet.
+    NotPublic,
+    /// The server could not be reached.
+    NoConnection,
+    /// The server could not show that it is the one asked for.
+    Certificate(CertificateProblem),
+    /// No encrypted connection came about for another reason.
+    Encryption,
+    /// The answer breaks the rules of HTTP.
+    BadAnswer,
+    /// The connection ended before all of the answer had arrived.
+    BrokeOff,
+}
+
+/// What is wrong with a certificate.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CertificateProblem {
+    /// Today is not within its dates.
+    Expired,
+    /// It belongs to another server.
+    WrongName,
+    /// Nobody this computer trusts has issued it.
+    UnknownIssuer,
+    Revoked,
+    Other,
+}

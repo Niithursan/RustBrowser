@@ -48,6 +48,8 @@ pub enum Code {
     PageLockdownFailed,
     /// An own-engine page process used more than 1 GiB and was ended.
     PageProcessOverMemory,
+    /// An own-engine page process was ended because Windows reported low memory.
+    PageProcessLowMemory,
     /// An own-engine page process stopped answering and was closed.
     PageProcessHung,
 }

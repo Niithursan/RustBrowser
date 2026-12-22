@@ -6,7 +6,10 @@ use std::{io::Write, ptr};
 use windows_sys::Win32::{
     Foundation::{CloseHandle, GetLastError, INVALID_HANDLE_VALUE},
     System::{
-        Memory::{CreateFileMappingW, FILE_MAP_WRITE, OpenFileMappingW, PAGE_READWRITE},
+        Memory::{
+            CreateFileMappingW, FILE_MAP_WRITE, MEM_COMMIT, MEM_RESERVE, OpenFileMappingW,
+            PAGE_READWRITE, SEC_COMMIT, VirtualAlloc,
+        },
         Registry::{HKEY_CURRENT_USER, KEY_SET_VALUE, RegCloseKey, RegCreateKeyExW},
         Threading::{
             OpenProcess, PROCESS_CREATE_THREAD, PROCESS_DUP_HANDLE,
@@ -33,6 +36,8 @@ pub const OPEN: [(&str, u32); 7] = [
 ///
 /// - one of [`OPEN`] and a process's number: open that process;
 /// - `make` or `find` and a name: make named memory, or open it for writing;
+/// - `own` or `share` and a number: take that many MiB of memory of its own or
+///   of shared memory in one call, and keep it, unwritten;
 /// - `read` or `write` and a path: open a file to read, or write one;
 /// - `key` and a path under `HKEY_CURRENT_USER`: make or open a registry key
 ///   for writing.
@@ -51,6 +56,26 @@ pub fn attack(order: &str) -> Option<u32> {
                 CloseHandle(handle);
                 0
             }
+        });
+    }
+    if matches!(what, "own" | "share") {
+        let bytes = target.parse::<u32>().ok()? as usize * (1 << 20);
+        // SAFETY: new memory, not touched here; both are kept until this process ends.
+        return Some(unsafe {
+            let taken = if what == "own" {
+                VirtualAlloc(ptr::null(), bytes, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE)
+            } else {
+                // Not even mapped: only its handle holds it.
+                CreateFileMappingW(
+                    INVALID_HANDLE_VALUE,
+                    ptr::null(),
+                    PAGE_READWRITE | SEC_COMMIT,
+                    (bytes as u64 >> 32) as u32,
+                    bytes as u32,
+                    ptr::null(),
+                )
+            };
+            if taken.is_null() { GetLastError() } else { 0 }
         });
     }
     let name = wide(target);
@@ -126,4 +151,21 @@ pub fn delete_key(path: &str) {
     unsafe {
         windows_sys::Win32::System::Registry::RegDeleteKeyW(HKEY_CURRENT_USER, path.as_ptr())
     };
+}
+
+/// How many processor cycles a busy thread is counted in a second, to turn what
+/// a thread used into time.
+pub fn cycles_a_second() -> f64 {
+    use windows_sys::Win32::System::{
+        Threading::GetCurrentThread, WindowsProgramming::QueryThreadCycleTime,
+    };
+    let count = || {
+        let mut cycles = 0;
+        // SAFETY: this thread's own pseudo-handle, and a number to write to.
+        unsafe { QueryThreadCycleTime(GetCurrentThread(), &mut cycles) };
+        cycles
+    };
+    let (first, since) = (count(), std::time::Instant::now());
+    while since.elapsed().as_millis() < 300 {}
+    (count() - first) as f64 / since.elapsed().as_secs_f64()
 }

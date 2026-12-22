@@ -118,6 +118,8 @@ struct Probe {
     /// holds, so a script sent before the toolbar page committed ran in the
     /// initial blank document and was lost (PR #168 run 50330524244).
     toolbar_ready: Option<Duration>,
+    /// Whether a side view's page has loaded and the browser has handled that.
+    side_ready: bool,
     /// Whether the steps have run once (the session and toolbar were ready).
     steps_started: bool,
 }
@@ -208,8 +210,7 @@ impl ApplicationHandler<Event> for Probe {
         self.app.window_event(el, id, event)
     }
     fn user_event(&mut self, el: &ActiveEventLoop, event: Event) {
-        // A fresh fixture profile has no side views, which load the same page,
-        // so the first window's first `Ready` is its toolbar's.
+        // Side views, which load the same page, send `SideReady` instead.
         if self.toolbar_ready.is_none()
             && let Event::WindowCommand(id, Command::Ready) = &event
             && self
@@ -220,7 +221,9 @@ impl ApplicationHandler<Event> for Probe {
         {
             self.toolbar_ready = Some(self.started.elapsed());
         }
-        self.app.user_event(el, event)
+        let side_ready = matches!(event, Event::SideReady(_));
+        self.app.user_event(el, event);
+        self.side_ready |= side_ready;
     }
     fn about_to_wait(&mut self, el: &ActiveEventLoop) {
         self.app.about_to_wait(el);
@@ -331,6 +334,7 @@ fn drive_with(
         steps,
         private,
         toolbar_ready: None,
+        side_ready: false,
         steps_started: false,
     };
     let result = event_loop.run_app(&mut probe);
@@ -8692,6 +8696,7 @@ fn own_engine_stopped_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), S
         (Cause::BadMessage, Stop::BadMessage("from the page".into())),
         (Cause::BrokenStructure, Stop::BrokenStructure),
         (Cause::OverMemory, Stop::OverMemory),
+        (Cause::LowMemory, Stop::LowMemory),
         (Cause::Hung, Stop::Hung),
     ];
     match p.phase {
@@ -8757,7 +8762,7 @@ fn own_engine_stopped_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), S
                 p.next();
             }
         }
-        // Each other cause in turn, the last two in a narrow window with
+        // Each other cause in turn, from the third in a narrow window with
         // vertical tabs.
         6 => {
             let (cause, _) = others[p.marks[0]];
@@ -8902,9 +8907,10 @@ fn own_engine_stopped_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), S
     Ok(())
 }
 
-/// Seam 3: where the keyboard goes when a page stops by itself. In the library
-/// column it stays there; from the hang prompt, which closes, it goes to the
-/// stopped page's heading.
+/// Seam 3: where the keyboard goes when a page stops by itself. Opening the
+/// library column gives it the keyboard, and it stays there while the column's
+/// page loads and when the page beside it stops; from the hang prompt, which
+/// closes, it goes to the stopped page's heading.
 fn own_engine_stop_keyboard_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
     use crate::own_tab::Cause;
     const LIBRARY: &str = "(()=>{const q=document.getElementById('library-query');if(q)q.focus();return JSON.stringify(document.hasFocus()&&document.activeElement===q)})()";
@@ -8917,10 +8923,10 @@ fn own_engine_stop_keyboard_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result
             .evaluate_script_with_callback(LIBRARY, answer)
             .map_err(|_| "Library script failed".to_string())
     };
-    let own = |s: &Session, act: &dyn Fn(&crate::own_tab::OwnTab)| {
+    fn own<T>(s: &Session, act: &dyn Fn(&crate::own_tab::OwnTab) -> T) -> Result<T, String> {
         let tab = s.tabs.active().and_then(|tab| tab.content.engine.own());
-        tab.map(act).ok_or("No own engine")
-    };
+        tab.map(act).ok_or_else(|| "No own engine".into())
+    }
     match p.phase {
         0 => {
             p.command(el, 0, Command::SetOwnEngine(true))?;
@@ -8928,11 +8934,16 @@ fn own_engine_stop_keyboard_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result
             p.next();
         }
         1 => {
-            if start_page_shown(p.s()?).is_some() {
-                p.command(el, 0, Command::ShowPanel(Panel::History))?;
-                let s = p.s()?;
-                let side = s.windows[0].library_view.as_ref().ok_or("No library")?;
-                side.view.focus().map_err(|_| "Library focus failed")?;
+            if p.s()?.windows[0].library_view.is_none() {
+                if start_page_shown(p.s()?).is_some() {
+                    p.command(el, 0, Command::ShowPanel(Panel::History))?;
+                }
+            } else if p.side_ready {
+                // The column's page used to give the keyboard back to the page
+                // beside it as it loaded.
+                if own(p.s()?, &|own| own.area().is_focused())? {
+                    return Err("Loading the library took the keyboard from it".into());
+                }
                 ask_library(p)?;
                 p.next();
             }
@@ -8942,14 +8953,9 @@ fn own_engine_stop_keyboard_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result
                 own(p.s()?, &|own| own.crash_for_tests())?;
                 p.next();
             }
-            // Not focused yet, or its page was still loading.
-            _ if p.result.lock().unwrap().is_some() => {
-                let s = p.s()?;
-                let side = s.windows[0].library_view.as_ref().ok_or("No library")?;
-                side.view.focus().map_err(|_| "Library focus failed")?;
-                ask_library(p)?;
-            }
-            _ => {}
+            // The browser gave it the keyboard; its page learns so a little later.
+            Some(_) => ask_library(p)?,
+            None => {}
         },
         3 => {
             if stopped_page_shown(p.s()?, Cause::Crashed).is_some() {
@@ -8966,11 +8972,26 @@ fn own_engine_stop_keyboard_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result
         }
         5 => match toolbar_answer(p).as_deref() {
             Some("true") => {
+                // A library whose own process stops is rebuilt; the keyboard it had
+                // goes to the page rather than nowhere.
+                let side = p.s()?.windows[0].library_view.as_ref();
+                let source = side.ok_or("No library")?.source;
+                let stopped = crate::native_activity::Failure::Renderer;
+                p.app.user_event(el, Event::ToolbarProcess(source, stopped));
+                if crate::native_window::no_keyboard_focus() {
+                    return Err("A stopped library took the keyboard with it".into());
+                }
                 p.command(el, 0, Command::CloseLibrary)?;
                 p.command(el, 0, Command::Reload)?;
                 p.next();
             }
-            Some(_) => return Err("The stopped page took the keyboard from the library".into()),
+            // With no focus at all, another program's window was in front.
+            Some(_) => {
+                return Err(format!(
+                    "The stopped page took the keyboard from the library (no focus at all: {})",
+                    crate::native_window::no_keyboard_focus()
+                ));
+            }
             None => {}
         },
         6 => {
@@ -9034,6 +9055,148 @@ fn native_own_engine_keyboard_after_a_stop() {
         own_engine_stop_keyboard_steps,
         |_, _| {},
     );
+    let _ = std::fs::remove_dir_all(root);
+}
+
+/// Seam 3 of low memory, which is only simulated: of two own-engine tabs the
+/// hidden one loses its page process first, although it uses less, then the
+/// shown one. Each has the stopped page with the sentence for this cause, the
+/// hidden one once it is selected, and the diagnostics record has its code. A
+/// page started again from its stopped page counts as shown: when memory runs
+/// low once more, the hidden one goes.
+fn own_engine_low_memory_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
+    use crate::own_tab::Cause;
+    use rust_browser::diagnostics::Code;
+    let causes = |s: &Session| -> Vec<Option<Cause>> {
+        let own = s.tabs.items.iter().filter_map(|t| t.content.engine.own());
+        own.map(|own| own.stopped()).collect()
+    };
+    let low_memory = |s: &Session| {
+        let own_engine = s.own_engine.as_ref().ok_or("No own engine started")?;
+        own_engine.simulate_low_memory(1);
+        Ok::<(), String>(())
+    };
+    // The own-engine tab at `place`, which must not be the selected one.
+    let other_tab = |s: &Session, place: usize| {
+        let own = |t: &&rust_browser::tabs::Tab<Page>| t.content.engine.own().is_some();
+        let tab = s.tabs.items.iter().filter(own).nth(place);
+        let id = tab.ok_or("An own-engine tab is missing")?.id;
+        if s.tabs.active().is_some_and(|tab| tab.id == id) {
+            return Err(format!("Own-engine tab {place} is already selected"));
+        }
+        Ok(id)
+    };
+    match p.phase {
+        0 | 1 => {
+            if p.phase == 0 {
+                p.command(el, 0, Command::SetOwnEngine(true))?;
+            } else if start_page_shown(p.s()?).is_none() {
+                let state = format!("{:?}", causes(p.s()?));
+                return waiting_for_own_engine(p, state);
+            }
+            p.command(el, 0, Command::OpenTestPages)?;
+            p.next();
+        }
+        // Both run, the first hidden without its picture: at first, and again
+        // after both were started from their stopped pages.
+        2 | 10 => {
+            let s = p.s()?;
+            let gave_up = s.tabs.items.iter().any(|t| {
+                t.content
+                    .engine
+                    .own()
+                    .is_some_and(|own| own.with_picture(|p| p.is_none()))
+            });
+            if start_page_shown(s).is_some() && gave_up && causes(s) == [None, None] {
+                low_memory(s)?;
+                p.next();
+            }
+        }
+        3 | 11 => {
+            let last = p.phase == 11;
+            let s = p.s()?;
+            if causes(s) == [Some(Cause::LowMemory), None] {
+                if start_page_shown(s).is_none() {
+                    return Err("The shown page changed with the hidden one".into());
+                }
+                if last {
+                    p.log.push(
+                        "own engine: low memory, hidden first, then shown, Try again, hidden first"
+                            .into(),
+                    );
+                    p.done = true;
+                    el.exit();
+                    return Ok(());
+                }
+                // A thread of its own keeps the record, after any write to disk.
+                if recorded(s, Code::PageProcessLowMemory) {
+                    low_memory(s)?;
+                    p.next();
+                }
+            } else if causes(s) != [None, None] {
+                return Err(format!("Ended in another order: {:?}", causes(s)));
+            }
+        }
+        // The shown tab's stopped page, then the hidden one's once selected.
+        4 | 6 => {
+            if stopped_page_shown(p.s()?, Cause::LowMemory).is_some() {
+                ask_toolbar(p, STOPPED_PAGE)?;
+                p.next();
+            }
+        }
+        5 => {
+            if stopped_page_reads(p, Cause::LowMemory, "stopped-title")? {
+                let hidden = other_tab(p.s()?, 0)?;
+                p.command(el, 0, Command::SelectTab(hidden))?;
+                p.next();
+            }
+        }
+        7 => {
+            if stopped_page_reads(p, Cause::LowMemory, "stopped-title")? {
+                ask_toolbar(p, "document.getElementById('try-again').click()")?;
+                p.next();
+            }
+        }
+        8 => {
+            if start_page_shown(p.s()?).is_some() {
+                let second = other_tab(p.s()?, 1)?;
+                p.command(el, 0, Command::SelectTab(second))?;
+                p.next();
+            }
+        }
+        9 => {
+            let stopped = stopped_page_shown(p.s()?, Cause::LowMemory).is_some();
+            if stopped {
+                p.command(el, 0, Command::Reload)?;
+                p.next();
+            }
+        }
+        _ => {}
+    }
+    let s = p.s()?;
+    let state = format!(
+        "{:?}, code recorded: {}",
+        causes(s),
+        recorded(s, Code::PageProcessLowMemory)
+    );
+    waiting_for_own_engine(p, state)
+}
+
+/// Fails once the phase has lasted [`STALLED`], naming `state`.
+fn waiting_for_own_engine(p: &Probe, state: String) -> Result<(), String> {
+    if p.at.elapsed() > STALLED {
+        return Err(format!("Phase {} did not finish: {state}", p.phase));
+    }
+    Ok(())
+}
+
+/// Seam 3 of low memory. Needs the page program built
+/// (`cargo build -p rust-browser-page`); CI machines run it with
+/// `PAGE_LOCKDOWN=appcontainer`.
+#[test]
+#[ignore = "Requires Windows/WebView2 and the page program"]
+fn native_own_engine_low_memory_ends_hidden_pages_first() {
+    let (root, _) = run("own-engine-memory", own_engine_low_memory_steps, |_, _| {});
     let _ = std::fs::remove_dir_all(root);
 }
 

@@ -10,12 +10,12 @@ use own_engine::{Fonts, Input, Page, Picture, Resources, Viewport};
 use page_bridge::{
     host::{Change, HANG, PageProcess, SharedFonts, Status, Stop, TICK},
     message::{Content, FONT_FILES, Key, Modifiers, Notice, PageFile},
-    windows::{Launcher, Lockdown, attack},
+    windows::{Launcher, Lockdown, MEMORY_LIMIT, MissingReading, SETTLE, attack},
 };
 use page_program::Misbehaviour;
 use std::{
     path::{Path, PathBuf},
-    sync::{Arc, Condvar, Mutex},
+    sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError},
     time::{Duration, Instant},
 };
 
@@ -612,6 +612,7 @@ fn a_page_process_that_stops_answering_is_hung_until_closed() {
 
 #[test]
 fn a_page_process_over_its_own_memory_limit_is_stopped_as_over_memory() {
+    let _turn = much_memory();
     let (_launcher, mut process, signal) = first_picture_then(Misbehaviour::GrowMemory);
     signal.until(&mut process, |p, _| {
         matches!(p.status(), Status::Stopped(_))
@@ -622,15 +623,37 @@ fn a_page_process_over_its_own_memory_limit_is_stopped_as_over_memory() {
 
 #[test]
 fn a_page_process_past_the_limit_with_shared_memory_is_ended() {
+    let _turn = much_memory();
     let (_launcher, mut process, signal) = first_picture_then(Misbehaviour::GrowSharedMemory);
     let since = Instant::now();
     signal.until(&mut process, |p, _| {
         matches!(p.status(), Status::Stopped(_))
     });
     assert_eq!(stop_of(&process), Stop::OverMemory);
-    // Read once a second, so ended well before it would count as hung.
+    // Ended well before it would count as hung.
     assert!(since.elapsed() < HANG, "ended after {:?}", since.elapsed());
     assert!(process.has_ended(WAIT));
+}
+
+/// Tests in which a page process takes about 1 GiB take turns, so that together
+/// they never make the computer run low on memory.
+fn much_memory() -> MutexGuard<'static, ()> {
+    static TURN: Mutex<()> = Mutex::new(());
+    TURN.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// A page process that takes too much right after its first picture is ended
+/// while the thread that owns it does nothing at all.
+#[test]
+fn a_page_process_over_its_limit_is_ended_while_the_browser_is_busy() {
+    let _turn = much_memory();
+    for how in [Misbehaviour::GrowMemory, Misbehaviour::GrowSharedMemory] {
+        let (_launcher, mut process, _signal) = first_picture_then(how);
+        assert!(process.has_ended(WAIT), "{how:?}: it still runs");
+        assert_eq!(process.status(), &Status::Running);
+        let changes = process.pump();
+        assert_eq!(changes, [Change::Stopped(Stop::OverMemory)], "{how:?}");
+    }
 }
 
 /// A page process given `html`, and what it sent up to its first picture, however
@@ -862,6 +885,218 @@ fn a_page_process_reaches_no_other_and_writes_nowhere() {
     assert!(worked.is_empty(), "not refused: {worked:#?}");
     assert_eq!(one.0.status(), &Status::Running);
     assert_eq!(other.0.status(), &Status::Running);
+}
+
+const MIB: u64 = 1 << 20;
+
+/// Whole MiB between what the page process uses and `limit`.
+fn room(process: &PageProcess, limit: u64) -> u64 {
+    (limit - process.memory_for_tests().unwrap()) / MIB
+}
+
+#[test]
+fn just_below_the_limit_a_page_process_stays_and_just_above_it_is_ended() {
+    let _turn = much_memory();
+    let fonts = shared_fonts();
+    // The limit as it is, and one the job does not enforce as well.
+    for limit in [MEMORY_LIMIT, 256 * MIB] {
+        let mut launcher = launcher();
+        launcher.misbehave(Misbehaviour::Attack.name());
+        launcher.check_memory_at(limit);
+        for kind in ["own", "share"] {
+            let mut page = attacker(&launcher, &fonts);
+            // Enough shared memory that memory of its own can pass the limit
+            // before the job refuses it.
+            assert_eq!(try_to(&mut page, "share 16"), 0);
+            let room = room(&page.0, limit);
+            assert_eq!(try_to(&mut page, &format!("{kind} {}", room - 2)), 0);
+            let until = Instant::now() + Duration::from_millis(300);
+            page.1.until(&mut page.0, |_, _| Instant::now() >= until);
+            assert_eq!(page.0.status(), &Status::Running, "{kind}, {limit}");
+            let used = page.0.memory_for_tests().unwrap();
+            assert!((limit - 4 * MIB..=limit).contains(&used), "{kind}: {used}");
+            assert!(page.0.is_watched_for_tests());
+
+            // From here on nothing asks after the page process: its owner is busy.
+            page.0.text(format!("{kind} 4"));
+            assert!(page.0.has_ended(WAIT), "{kind}, {limit}: it still runs");
+            // A size sent to it now fails, which must not pass for a crash.
+            page.0.resize(300, 100, 1.0).unwrap();
+            let changes = page.0.pump();
+            let stops = |change: &&Change| matches!(change, Change::Stopped(_));
+            assert_eq!(
+                changes.iter().filter(stops).collect::<Vec<_>>(),
+                [&Change::Stopped(Stop::OverMemory)],
+                "{kind}, {limit}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_page_process_that_goes_on_when_its_job_refuses_it_memory_is_still_watched() {
+    let _turn = much_memory();
+    let mut launcher = launcher();
+    launcher.misbehave(Misbehaviour::Attack.name());
+    let fonts = shared_fonts();
+    let mut page = attacker(&launcher, &fonts);
+    // Windows' "the paging file is too small": the job's answer.
+    assert_eq!(try_to(&mut page, "own 1100"), 1455);
+    assert_eq!(try_to(&mut page, "own 600"), 0);
+    assert_eq!(try_to(&mut page, "own 600"), 1455);
+    assert_eq!(page.0.status(), &Status::Running);
+    page.0.text("share 600".into());
+    assert!(page.0.has_ended(WAIT));
+    let changes = page.0.pump();
+    assert_eq!(changes.last(), Some(&Change::Stopped(Stop::OverMemory)));
+}
+
+#[test]
+fn a_page_process_closed_or_crashed_while_it_is_checked_harms_no_other() {
+    let _turn = much_memory();
+    let mut launcher = launcher();
+    launcher.misbehave(Misbehaviour::Attack.name());
+    let fonts = shared_fonts();
+    let mut other = attacker(&launcher, &fonts);
+    for round in 0..12 {
+        let (mut process, _signal) = attacker(&launcher, &fonts);
+        assert!(process.is_watched_for_tests());
+        // Over the limit, and gone for another reason about when that is seen.
+        process.text("share 1100".into());
+        std::thread::sleep(Duration::from_millis(round));
+        if round % 2 == 0 {
+            process.close();
+            assert_eq!(process.pump(), [Change::Stopped(Stop::Closed)]);
+        } else {
+            process.kill_for_tests();
+        }
+        assert!(process.has_ended(WAIT));
+        // The check lets go of it, and so of its handles.
+        let deadline = Instant::now() + WAIT;
+        while process.is_watched_for_tests() {
+            assert!(Instant::now() < deadline, "still watched");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+    assert_eq!(try_to(&mut other, "own 1"), 0);
+    assert_eq!(other.0.status(), &Status::Running);
+}
+
+#[test]
+fn when_memory_runs_low_the_biggest_hidden_page_process_goes_first_and_the_shown_one_last() {
+    let mut launcher = launcher();
+    launcher.misbehave(Misbehaviour::Attack.name());
+    let fonts = shared_fonts();
+    // Own and shared MiB. Only the sum counts: of the hidden ones, `most_own` uses
+    // the most of its own and `most_shared` the most shared memory, `big` in all.
+    let sizes = [(40, 60), (30, 40), (45, 5), (5, 55)];
+    let [shown, big, most_own, most_shared] = sizes.map(|(own, shared)| {
+        let mut page = attacker(&launcher, &fonts);
+        assert_eq!(try_to(&mut page, &format!("own {own}")), 0);
+        assert_eq!(try_to(&mut page, &format!("share {shared}")), 0);
+        page.0
+    });
+    shown.set_shown(true);
+    big.set_shown(true);
+    big.set_shown(false);
+
+    // Still low each time: the others follow, each once the one before had time
+    // to help. Again nothing pumps them while they are ended.
+    let mut left = vec![big, most_shared, most_own, shown];
+    let since = Instant::now();
+    for ended in 0..4 {
+        launcher.simulate_low_memory(1);
+        let mut next = left.remove(0);
+        assert!(next.has_ended(WAIT), "{ended} ended, not the next");
+        assert!(left.iter().all(|page| !page.has_ended(Duration::ZERO)));
+        assert!(since.elapsed() >= ended * SETTLE, "{:?}", since.elapsed());
+        assert_eq!(next.pump(), [Change::Stopped(Stop::LowMemory)]);
+    }
+}
+
+#[test]
+fn the_memory_of_a_page_process_is_read_at_least_every_20_ms() {
+    let launcher = launcher();
+    let signal = Arc::new(Signal::default());
+    let _page = PageProcess::start(&launcher, &shared_fonts(), signal.wake()).unwrap();
+    // A busy computer may hold the check up for a while, but not every time.
+    let rate = || {
+        let (before, since) = (launcher.memory_check_cost().rounds, Instant::now());
+        std::thread::sleep(Duration::from_millis(500));
+        let rounds = launcher.memory_check_cost().rounds - before;
+        rounds as f64 / since.elapsed().as_secs_f64()
+    };
+    let mut rates = Vec::new();
+    while !rates.last().is_some_and(|rate| *rate >= 50.0) {
+        assert!(rates.len() < 40, "checks a second: {rates:.0?}");
+        rates.push(rate());
+    }
+}
+
+#[test]
+fn without_a_reading_of_shared_memory_the_check_says_so_and_test_pages_still_open() {
+    let launcher = launcher();
+    assert_eq!(launcher.memory_reading(), Ok(()));
+    launcher.simulate_older_windows();
+    assert_eq!(launcher.memory_reading(), Err(MissingReading::LeftOut));
+    let fonts = shared_fonts();
+    let signal = Arc::new(Signal::default());
+    let mut process = PageProcess::start(&launcher, &fonts, signal.wake()).unwrap();
+    process.load(content("start"), 0.0);
+    process.resize(320, 200, 1.0).unwrap();
+    signal.until(&mut process, |p, _| picture_of(p, (320, 200)));
+    assert_eq!(process.status(), &Status::Running);
+    assert_eq!(launcher.memory_reading(), Err(MissingReading::LeftOut));
+}
+
+/// Prints what the memory check costs with several page processes, and how long
+/// one that takes 1.1 GiB at once goes on. Run it alone, in a release build:
+/// `cargo test --release -p rust-browser-page --test page_process -- --ignored --nocapture what_the_memory_check`
+#[test]
+#[ignore = "a measurement, not a check"]
+fn what_the_memory_check_costs_and_how_soon_it_ends_a_page_process() {
+    let mut launcher = launcher();
+    launcher.misbehave(Misbehaviour::Attack.name());
+    let fonts = shared_fonts();
+    // Cycles a second of this processor, by a thread's own count.
+    let per_second = attack::cycles_a_second();
+    let mut pages = Vec::new();
+    for count in [0, 1, 5, 10, 20] {
+        while pages.len() < count {
+            pages.push(attacker(&launcher, &fonts));
+        }
+        std::thread::sleep(Duration::from_millis(200));
+        let before = launcher.memory_check_cost();
+        let since = Instant::now();
+        std::thread::sleep(Duration::from_secs(5));
+        let seconds = since.elapsed().as_secs_f64();
+        let after = launcher.memory_check_cost();
+        let used = (after.cycles - before.cycles) as f64 / per_second;
+        let made = (after.rounds - before.rounds) as f64;
+        println!(
+            "{count} page processes: {:.1} checks a second, at most {:.1?} apart, {:.3}% of one core, {:.1} microseconds a check",
+            made / seconds,
+            after.longest_gap,
+            used / seconds * 100.0,
+            used / made.max(1.0) * 1e6,
+        );
+    }
+    drop(pages);
+    let mut times = Vec::new();
+    for _ in 0..40 {
+        let (mut process, _signal) = attacker(&launcher, &fonts);
+        let since = Instant::now();
+        process.text("share 1100".into());
+        assert!(process.has_ended(WAIT));
+        times.push(since.elapsed());
+    }
+    times.sort();
+    println!(
+        "ended after asked to take 1.1 GiB: median {:.1?}, longest {:.1?} of {}",
+        times[times.len() / 2],
+        times[times.len() - 1],
+        times.len()
+    );
 }
 
 /// Prints how long a page process takes to start and to show the Start page.

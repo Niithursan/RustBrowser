@@ -1,0 +1,15 @@
+[package]
+name = "request-rules"
+version = "0.1.0"
+edition = "2024"
+description = "The browser's rules for real websites in the own engine: which addresses are contacted, what a request says and which answers are passed on"
+license = "MIT"
+publish = false
+
+[dependencies]
+# Addresses by the URL standard. Nothing here touches the network; `fetching`
+# does, and the browser never links that.
+web-address = { path = "../web-address" }
+
+[lints.rust]
+unsafe_code = "forbid"

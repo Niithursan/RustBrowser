@@ -1459,7 +1459,6 @@ const height=Math.min(320,Math.ceil(byId('chrome').getBoundingClientRect().heigh
  byId('find-next').onclick=()=>find(true);byId('find-prev').onclick=()=>find(false);byId('find-close').onclick=()=>closeDropdown(true);
  window.openFind=()=>{openDropdown(byId('more'),panel,query);query.select();if(query.value)find(true)};
  window.findResult=n=>{count.textContent=!query.value?'':n===0?'No matches':n===1?'1 match':n+' matches'}}
-send('ready');
 </script><div id="fullscreen-notice" role="status" aria-live="polite" hidden><span class="what"><span id="fullscreen-host"></span><span>&nbsp;is now full screen</span></span><span class="hint">Press <kbd>Esc</kbd> to exit</span></div><div id="address-menu" role="menu" aria-label="Address field" hidden><button type="button" role="menuitem" data-op="cut">Cut</button><button type="button" role="menuitem" data-op="copy">Copy</button><button type="button" role="menuitem" data-op="paste">Paste</button><button type="button" role="menuitem" data-op="select_all">Select all</button></div><div id="suggest-panel" class="dropdown" role="listbox" aria-label="Suggestions" hidden></div>
 <script>
 // Edit menu for the address field only. WebView2's own toolbar menus stay off; the
@@ -1551,4 +1550,8 @@ input.addEventListener('blur',e=>{if(!document.hasFocus()||(e.relatedTarget&&pan
 panel.addEventListener('pointerdown',e=>{if(e.target.closest('[role=option]'))e.preventDefault()});
 panel.addEventListener('click',e=>{const r=e.target.closest('[role=option]');if(!r)return;const target=r.dataset.target;hide();editing=false;input.blur();send('navigate',target)});
 })();
-</script><dialog id="confirm-dialog" aria-labelledby="confirm-title" aria-describedby="confirm-body"><h2 id="confirm-title"></h2><div id="confirm-body"></div><div class="dropdown-actions"><button type="button" id="confirm-cancel">Cancel</button><button type="button" id="confirm-ok" class="danger">Confirm</button></div></dialog></body></html>
+</script><dialog id="confirm-dialog" aria-labelledby="confirm-title" aria-describedby="confirm-body"><h2 id="confirm-title"></h2><div id="confirm-body"></div><div class="dropdown-actions"><button type="button" id="confirm-cancel">Cancel</button><button type="button" id="confirm-ok" class="danger">Confirm</button></div></dialog>
+<script>
+// Last: the browser answers by rendering, which needs every element above.
+send('ready');
+</script></body></html>

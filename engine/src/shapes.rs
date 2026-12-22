@@ -26,14 +26,15 @@ pub struct Key {
     pub quarter: u8,
 }
 
-/// Hashes keys faster than the standard library, which takes longer than drawing
-/// a small letter. Each page starts from a random number, so that a page cannot
-/// choose sizes that all have the same hash.
+/// Hashes small keys, such as letter shapes and places in a tree, faster than the
+/// standard library, which takes longer than drawing a small letter. Each map
+/// starts from a random number, so that a page cannot choose keys that all have
+/// the same hash.
 #[derive(Clone, Copy, Debug)]
-struct Quick(u64);
+pub struct Quick(u64);
 
 impl Quick {
-    fn new() -> Quick {
+    pub fn new() -> Quick {
         Quick(RandomState::new().hash_one(0))
     }
 }

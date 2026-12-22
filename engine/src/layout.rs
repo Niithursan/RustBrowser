@@ -8,6 +8,17 @@
 //! flow) is laid out on its own first and then put in its place. Boxes out of
 //! the flow come last, once the box that contains them is finished.
 //!
+//! Such a box may be asked for again: a block beside floats can turn out to need
+//! another width, and then everything in it is laid out again. How a box comes out
+//! on its own depends on little ([`Measures`]), so what was made at the same measures
+//! is taken over whole. [`Layout::kept`] has the rules. Otherwise the work would
+//! double with every level such boxes are nested. Where each level has another width
+//! every time, as with text that fills the width there is, less can be taken over:
+//! every level then adds about as much again as the one before it, and the limit
+//! for the whole page ([`AGAIN`]) ends that. A box of the flow tree has one place
+//! in the layout tree however often it is laid out, so taking one over copies
+//! nothing and there is never a second layout in memory.
+//!
 //! The marker beside a list item is a line of that item's box. It waits for the
 //! first line inside the item, whichever box that is in, and stands on the same
 //! baseline. If only boxes without lines are in the item, it stands at the item's
@@ -32,11 +43,12 @@ use crate::font::Fonts;
 use crate::image::ImageId;
 use crate::lines::{self, InlineBlock, Line, Piece, Room, SLACK, Setup};
 use crate::paint::Clip;
+use crate::shapes::Quick;
 use crate::style::{
     BOTTOM, BackgroundImage, Border, BoxSizing, Clear, Color, ComputedStyle, Display, Float, LEFT,
     Position, RIGHT, Size, Styles, TOP, TextAlign,
 };
-use std::collections::HashMap;
+use std::collections::{HashMap, hash_map::Entry};
 
 /// Lengths are in CSS pixels.
 #[derive(Debug)]
@@ -144,6 +156,43 @@ pub struct LayoutCache {
     extremes: Vec<(f32, f32)>,
     /// By [`Paragraph::number`].
     lines: Vec<Option<CachedLines>>,
+    #[cfg(test)]
+    trial: Trial,
+}
+
+/// What tests ask of a layout, and what they learn of it.
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, Default)]
+struct Trial {
+    /// Lay every box out again instead of taking over [`Layout::kept`].
+    keep_nothing: bool,
+    /// Lay out again as often as is asked for, whatever [`AGAIN`] says.
+    no_limit: bool,
+    /// How many boxes and pieces of text the last layout laid out, one that was
+    /// laid out again counting again and one taken over not.
+    laid_out: usize,
+    /// How many the page has.
+    on_page: usize,
+}
+
+#[cfg(test)]
+impl Trial {
+    fn start(&mut self, repeats_left: &mut usize) {
+        self.laid_out = 0;
+        self.on_page = *repeats_left / AGAIN;
+        if self.no_limit {
+            *repeats_left = usize::MAX;
+        }
+    }
+
+    fn count(&mut self, boxes: usize) {
+        self.laid_out += boxes;
+        // Work that doubles with every level would never end without the limit.
+        assert!(
+            self.laid_out <= 1000 * self.on_page,
+            "far too much laid out again"
+        );
+    }
 }
 
 impl LayoutCache {
@@ -152,6 +201,8 @@ impl LayoutCache {
         if self.scale != scale.to_bits() {
             *self = LayoutCache {
                 scale: scale.to_bits(),
+                #[cfg(test)]
+                trial: self.trial,
                 ..LayoutCache::default()
             };
         }
@@ -205,11 +256,113 @@ impl Margins {
 }
 
 /// A box that was laid out on its own.
+#[derive(Clone, Copy, Debug)]
 struct Alone {
     index: usize,
+    /// Of its border box.
+    height: f32,
     /// Where the baselines of its first and its last line are.
     first_baseline: Option<f32>,
     baseline: Option<f32>,
+    cost: Cost,
+}
+
+/// What laying a box out on its own counts as toward the limit for the whole
+/// page ([`AGAIN`]).
+#[derive(Clone, Copy, Debug, Default)]
+struct Cost {
+    /// The boxes and pieces of text laid out for it, itself included, and again
+    /// each time they were laid out again. Those taken over count as if they had
+    /// been laid out, so that what the limit allows does not depend on what was
+    /// kept.
+    boxes: usize,
+    /// How many of them [`Layout::repeats_left`] was charged for.
+    repeats: usize,
+}
+
+impl Cost {
+    /// A sum too large to hold stays the largest number, which no page's limit
+    /// allows to be laid out again.
+    fn add(&mut self, other: Cost) {
+        self.boxes = self.boxes.saturating_add(other.boxes);
+        self.repeats = self.repeats.saturating_add(other.repeats);
+    }
+}
+
+/// All that decides how a box laid out on its own comes out, besides the page, the
+/// scale and [`Layout::repeats_left`], bit by bit. Where it goes and its margins
+/// are not among them, nor how far `position: relative` moves it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Measures {
+    /// Of the content box.
+    width: u32,
+    /// Percentages of a width outside the box.
+    padding: [u32; 4],
+    /// They can be percentages of a height outside it.
+    height: Option<u32>,
+    min_height: u32,
+    max_height: u32,
+}
+
+impl Measures {
+    fn new(sizing: &Sizing, width: f32) -> Measures {
+        Measures {
+            width: width.to_bits(),
+            padding: sizing.padding.map(f32::to_bits),
+            height: sizing.height.map(f32::to_bits),
+            min_height: sizing.min_height.to_bits(),
+            max_height: sizing.max_height.to_bits(),
+        }
+    }
+}
+
+/// How a box came out when it was laid out on its own.
+#[derive(Debug)]
+struct Kept {
+    /// The last time, which its boxes in the layout tree are from.
+    last: (Measures, Alone),
+    /// At other measures, the latest first. Only what this says is left of them.
+    others: Vec<(Measures, Alone)>,
+}
+
+impl Kept {
+    fn add(&mut self, at: Measures, alone: Alone) {
+        let before = std::mem::replace(&mut self.last, (at, alone));
+        self.others.retain(|(other, _)| *other != at);
+        if before.0 != at {
+            self.others.truncate(MOST_KEPT - 2);
+            // Most have one, and a page can have very many.
+            self.others.reserve_exact(1);
+            self.others.insert(0, before);
+        }
+    }
+}
+
+/// At how many measures one box is kept. Blocks in each other that try their
+/// largest width first need one more on every level. Past the fourth such level some
+/// are laid out again, and each level adds about a fifth more than the one before.
+const MOST_KEPT: usize = 4;
+
+/// What [`Layout::known`] finds of a box at some measures.
+enum Known {
+    Whole(Whole),
+    /// It was laid out at other measures since. This is how it came out, but its
+    /// boxes in the layout tree are not from then.
+    Size(Alone),
+}
+
+/// A box whose boxes in the layout tree are those of this layout.
+struct Whole(Alone);
+
+/// A box to lay out on its own, and what it is laid out at.
+struct Ask<'a> {
+    flow: usize,
+    sizing: &'a Sizing,
+    /// Of its content box.
+    width: f32,
+    containing: ContainingSize,
+    /// Whether the caller itself may ask for it again.
+    again: bool,
 }
 
 /// One open block container.
@@ -331,6 +484,11 @@ struct LineStart {
 /// Where the walk is in one block formatting context.
 #[derive(Default)]
 struct Flow {
+    /// The box of the flow tree this is for and what it is laid out at, if it may
+    /// be asked for again.
+    asked: Option<(usize, Measures)>,
+    /// Of what was laid out in it so far.
+    cost: Cost,
     /// The bottom of what was placed last.
     cursor: f32,
     /// Margins after it that are not placed yet.
@@ -355,12 +513,11 @@ struct Spot {
     flow: usize,
     x: f32,
     y: f32,
-    /// How many boxes out of the flow came before it.
-    outs: usize,
-    /// Its height as far as that is known. There is room for that much.
-    height: f32,
-    /// [`Layout::work`] before it.
-    work: usize,
+    /// Of its border box.
+    width: f32,
+    /// How tall it came out when it was tried before, if it was. There is room for
+    /// that much.
+    height: Option<f32>,
 }
 
 /// One step of the walk through the flow tree.
@@ -496,10 +653,13 @@ pub fn layout(
         },
         extremes: std::mem::take(&mut cache.extremes),
         cached_lines: &mut cache.lines,
+        kept: HashMap::with_hasher(Quick::new()),
         outs: Vec::new(),
+        out_of: HashMap::with_hasher(Quick::new()),
         inline_areas: HashMap::new(),
-        work: 0,
-        spare: AGAIN * (flow.boxes.len() + chunks),
+        repeats_left: AGAIN * (flow.boxes.len() + chunks),
+        #[cfg(test)]
+        trial: cache.trial,
         tree: flow,
         styles,
         initial: ComputedStyle::initial(),
@@ -508,6 +668,8 @@ pub fn layout(
         propagated: background.map(|(id, _)| id),
         unscrolled,
     };
+    #[cfg(test)]
+    layout.trial.start(&mut layout.repeats_left);
     if flow.has_shrunk_boxes && layout.extremes.is_empty() {
         layout.measure();
     }
@@ -531,6 +693,10 @@ pub fn layout(
     });
     let layers = layers.collect();
     cache.extremes = std::mem::take(&mut layout.extremes);
+    #[cfg(test)]
+    {
+        cache.trial = layout.trial;
+    }
     let is_root = |block: &BlockBox| Some(block.node) == root && block.pseudo.is_none();
     let background = background.map_or(&layout.initial, |(_, style)| style);
     let canvas = Canvas {
@@ -736,6 +902,9 @@ impl Sizing {
 
 /// The walk's state.
 struct Layout<'a> {
+    /// Each box of the flow tree gets its place when it is first laid out and keeps
+    /// it when it is laid out again. As every time goes through the same boxes,
+    /// they are in the same order as if each was laid out once.
     boxes: Vec<BlockBox>,
     /// For each box, whether it is laid out on its own: positions in it are from
     /// its corner.
@@ -758,16 +927,37 @@ struct Layout<'a> {
     extremes: Vec<(f32, f32)>,
     /// [`LayoutCache::lines`].
     cached_lines: &'a mut [Option<CachedLines>],
+    /// How boxes laid out on their own came out, by their place in the flow tree.
+    ///
+    /// - A box is kept if it may be asked for again: its caller says so
+    ///   ([`Ask::again`]), or a box around it may be
+    ///   ([`Layout::may_be_asked_for_again`]). One with nothing in it is not, as it
+    ///   is as quickly laid out again.
+    /// - What is kept is right for the same [`Measures`], and only while
+    ///   [`Layout::repeats_left`] covers what it took.
+    /// - The boxes in the layout tree are from the last time a box was laid out.
+    ///   Of the times before only the size is kept ([`Known`]). So a caller that
+    ///   tries several measures has to ask for the one it settles on last.
+    /// - Whoever may ask for a box again drops all that is kept once it has settled
+    ///   on where the box goes and nothing around it may be asked for again
+    ///   ([`Layout::drop_kept`]). Nothing is kept from one layout of the page to
+    ///   the next.
+    ///
+    /// Boxed, as growing means copying.
+    kept: HashMap<usize, Box<Kept>, Quick>,
     /// Boxes out of the flow found so far.
     outs: Vec<Out>,
+    /// Those that may be found again in `outs`, by their place in the flow tree.
+    /// Kept and dropped as `kept` is.
+    out_of: HashMap<usize, usize, Quick>,
     /// The padding box of each positioned inline element, by its layer: the
     /// box it is in, and its left, top, right and bottom edges there.
     inline_areas: HashMap<usize, (usize, [f32; 4])>,
-    /// How many boxes and pieces of text were laid out so far.
-    work: usize,
-    /// How many more of them may be laid out again. Nested blocks beside floats
-    /// could otherwise take twice as long at every level.
-    spare: usize,
+    /// How many boxes and pieces of text may still be laid out again. Nested blocks
+    /// beside floats could otherwise take twice as long at every level.
+    repeats_left: usize,
+    #[cfg(test)]
+    trial: Trial,
     tree: &'a FlowTree,
     styles: &'a Styles,
     initial: ComputedStyle,
@@ -833,7 +1023,11 @@ impl Layout<'_> {
                 Walk::Open(flow) => self.open_block(flow, &mut walk),
                 Walk::Close => self.close_block(),
                 Walk::OpenAlone(spot) => self.open_beside(spot, &mut walk),
-                Walk::CloseAlone(spot) => self.close_beside(spot, &mut walk),
+                Walk::CloseAlone(spot) => {
+                    if let Some(alone) = self.close_alone() {
+                        self.end_beside(spot, alone, &mut walk);
+                    }
+                }
                 Walk::Paragraph(flow, at) => {
                     walk.push(Walk::Lines(flow, at));
                     let tokens = paragraph(self.tree, flow, at).map_or(&[][..], |p| &p.tokens);
@@ -849,12 +1043,12 @@ impl Layout<'_> {
                         self.add_lines(paragraph);
                     }
                 }
-                Walk::OpenShrunk(flow) => {
-                    self.open_shrunk(flow);
-                    walk.push(Walk::CloseShrunk(flow));
-                    push_contents(&mut walk, self.tree, flow);
+                Walk::OpenShrunk(flow) => self.open_shrunk(flow, &mut walk),
+                Walk::CloseShrunk(flow) => {
+                    if let Some(alone) = self.close_alone() {
+                        self.end_shrunk(flow, alone);
+                    }
                 }
-                Walk::CloseShrunk(flow) => self.close_shrunk(flow),
                 Walk::Float(flow) => {
                     if let Some(frame) = self.frames.last() {
                         self.wait(Waiting::Float {
@@ -867,6 +1061,13 @@ impl Layout<'_> {
                 Walk::Out(flow) => self.add_out(flow),
             }
         }
+    }
+
+    /// Counts boxes and pieces of text that are laid out.
+    fn count(&mut self, boxes: usize) {
+        self.flow.cost.add(Cost { boxes, repeats: 0 });
+        #[cfg(test)]
+        self.trial.count(boxes);
     }
 
     fn style(&self, flow: usize) -> &ComputedStyle {
@@ -1004,7 +1205,7 @@ impl Layout<'_> {
     /// Adds a paragraph's lines to the innermost box. Lines settle the margins
     /// above them.
     fn add_lines(&mut self, paragraph: &Paragraph) {
-        self.work += paragraph.chunks.len();
+        self.count(paragraph.chunks.len());
         let top = self.settle();
         let Some(frame) = self.frames.last() else {
             return;
@@ -1053,7 +1254,7 @@ impl Layout<'_> {
         }
         for anchor in anchors {
             let shift = self.inline_shift(anchor.flow, containing);
-            self.outs.push(Out {
+            self.note_out(Out {
                 flow: anchor.flow,
                 parent,
                 x: left + anchor.x + shift.0,
@@ -1087,10 +1288,7 @@ impl Layout<'_> {
         (left, top): (f32, f32),
         (width, height): ContainingSize,
     ) -> Option<MadeFrom> {
-        let floats = self.flow.floats.bottom(Clear {
-            left: true,
-            right: true,
-        });
+        let floats = self.flow.floats.bottom(Clear::BOTH);
         // All floats end above it.
         if floats > top || top.is_nan() {
             return None;
@@ -1255,7 +1453,7 @@ impl Layout<'_> {
                         let (from, to) = floats.between(line.left, line.right, y, 0.0);
                         from + (to - from) * line.share
                     });
-                    self.outs.push(Out {
+                    self.note_out(Out {
                         x: out.x + x,
                         y: out.y + y,
                         ..out
@@ -1290,6 +1488,21 @@ impl Layout<'_> {
             left: made.left,
             top: made.top,
         })
+    }
+
+    /// Notes where a box out of the flow would stand, instead of where it would
+    /// have stood when what it is in was laid out before.
+    fn note_out(&mut self, out: Out) {
+        let next = self.outs.len();
+        let at = if self.may_be_asked_for_again() {
+            *self.out_of.entry(out.flow).or_insert(next)
+        } else {
+            next
+        };
+        match self.outs.get_mut(at) {
+            Some(before) => *before = out,
+            None => self.outs.push(out),
+        }
     }
 
     /// Notes a box out of the flow that stands between blocks.
@@ -1342,8 +1555,8 @@ impl Layout<'_> {
         width: f32,
         containing: ContainingSize,
     ) -> usize {
-        self.work += 1;
-        let index = self.boxes.len();
+        self.count(1);
+        let index = self.box_of[flow].unwrap_or(self.boxes.len());
         let holder = &self.tree.boxes[flow];
         let source = holder.source;
         let style = self.style(flow);
@@ -1361,8 +1574,7 @@ impl Layout<'_> {
             right: sizing.edge(LEFT) + width,
             bottom: sizing.edge(TOP) + sizing.height.unwrap_or(0.0),
         });
-        let own = relative_offset(style, containing.0, containing.1);
-        let around = self.inline_shift(flow, containing);
+        let shift = self.shift(flow, style, containing);
         let frame = Frame {
             box_index: index,
             flow,
@@ -1401,27 +1613,119 @@ impl Layout<'_> {
             lines: Vec::new(),
         };
         self.frames.push(frame);
-        self.boxes.push(made);
-        self.alone.push(top.is_some());
-        self.shifts.push((own.0 + around.0, own.1 + around.1));
-        if let Some(slot) = self.box_of.get_mut(flow) {
-            *slot = Some(index);
+        if let Some(before) = self.boxes.get_mut(index) {
+            // Whether it is laid out on its own is the same every time.
+            *before = made;
+            self.shifts[index] = shift;
+        } else {
+            self.boxes.push(made);
+            self.alone.push(top.is_some());
+            self.shifts.push(shift);
+            self.box_of[flow] = Some(index);
         }
         index
     }
 
-    /// Starts laying a box out on its own, its border box's corner at 0.
-    fn open_alone(
+    /// How far `position: relative` moves a box of the flow tree, with the inline
+    /// elements around it.
+    fn shift(&self, flow: usize, style: &ComputedStyle, containing: ContainingSize) -> (f32, f32) {
+        let own = relative_offset(style, containing.0, containing.1);
+        let around = self.inline_shift(flow, containing);
+        (own.0 + around.0, own.1 + around.1)
+    }
+
+    /// Whether the innermost box that is laid out on its own may be asked for again,
+    /// and so all that is in it.
+    fn may_be_asked_for_again(&self) -> bool {
+        self.flow.asked.is_some()
+    }
+
+    /// Drops all that is kept.
+    fn drop_kept(&mut self) {
+        // Most often there is nothing.
+        if !(self.kept.is_empty() && self.out_of.is_empty()) {
+            self.kept = HashMap::with_hasher(*self.kept.hasher());
+            self.out_of = HashMap::with_hasher(*self.out_of.hasher());
+        }
+    }
+
+    /// How a box that is laid out on its own comes out at these measures, if that
+    /// is kept.
+    fn known(&self, flow: usize, at: &Measures) -> Option<Known> {
+        #[cfg(test)]
+        if self.trial.keep_nothing {
+            return None;
+        }
+        let kept = self.kept.get(&flow)?;
+        let known = if kept.last.0 == *at {
+            Known::Whole(Whole(kept.last.1))
+        } else {
+            Known::Size(kept.others.iter().find(|(other, _)| other == at)?.1)
+        };
+        let (Known::Whole(Whole(alone)) | Known::Size(alone)) = &known;
+        // With fewer repeats left than it took, it would come out differently.
+        (alone.cost.repeats <= self.repeats_left).then_some(known)
+    }
+
+    /// Counts what is known of a box as if it had been laid out.
+    fn charge(&mut self, cost: Cost) {
+        self.repeats_left -= cost.repeats;
+        self.flow.cost.add(cost);
+    }
+
+    /// Takes over what is `known` of a box that is laid out on its own, if its
+    /// boxes are still there. Otherwise it starts laying it out, and `close` is the
+    /// step of the walk that ends it.
+    fn take_over_or_open(
         &mut self,
-        flow: usize,
-        sizing: &Sizing,
-        width: f32,
-        containing: ContainingSize,
-    ) -> usize {
+        known: Option<Known>,
+        ask: &Ask,
+        close: Walk,
+        walk: &mut Vec<Walk>,
+    ) -> Option<Alone> {
+        if let Some(Known::Whole(whole)) = known {
+            return Some(self.take_over(whole, ask));
+        }
+        self.open_alone(ask);
+        walk.push(close);
+        push_contents(walk, self.tree, ask.flow);
+        None
+    }
+
+    fn take_over(&mut self, Whole(alone): Whole, ask: &Ask) -> Alone {
+        self.charge(alone.cost);
+        self.shifts[alone.index] = self.shift(ask.flow, self.style(ask.flow), ask.containing);
+        alone
+    }
+
+    /// Starts laying a box out on its own, its border box's corner at 0.
+    ///
+    /// A caller that may ask for the same box more than once has to say so the
+    /// first time already ([`Ask::again`]) and to follow the rules of
+    /// [`Layout::kept`]. It also has to see to the limit for the whole page
+    /// ([`AGAIN`]):
+    ///
+    /// - Each time counts in full in the [`Cost`] of the box around it, taken over
+    ///   or not. If every level of nested boxes asks twice for what is in it, that
+    ///   cost doubles with every level, and a block beside floats around them is
+    ///   soon refused another try, although little was laid out. Such a caller
+    ///   should count each box once, however often it asks.
+    /// - It has to charge [`Layout::repeats_left`] for what may really be laid out
+    ///   again, and to have a way to go on when that is not enough, as blocks beside
+    ///   floats do ([`Layout::may_repeat`], [`Layout::go_again`]).
+    /// - What it counts and charges must not depend on whether a box was taken over,
+    ///   or that would show on the page.
+    ///
+    /// Blocks beside floats count every time in full. How a page past the limit
+    /// looks depends on that.
+    fn open_alone(&mut self, ask: &Ask) -> usize {
+        let again = ask.again || self.may_be_asked_for_again();
         self.outer.push(std::mem::take(&mut self.flow));
-        self.flow.cursor = sizing.edge(TOP);
-        let index = self.open_box(flow, sizing, (0.0, Some(0.0)), width, containing);
-        self.open_marker(flow, index);
+        self.flow.asked = again.then(|| (ask.flow, Measures::new(ask.sizing, ask.width)));
+        self.flow.cursor = ask.sizing.edge(TOP);
+        let corner = (0.0, Some(0.0));
+        let index = self.open_box(ask.flow, ask.sizing, corner, ask.width, ask.containing);
+        self.open_marker(ask.flow, index);
         index
     }
 
@@ -1430,25 +1734,40 @@ impl Layout<'_> {
     fn close_alone(&mut self) -> Option<Alone> {
         let marker = self.waiting_marker();
         let frame = self.frames.pop()?;
-        let floats = self.flow.floats.bottom(Clear {
-            left: true,
-            right: true,
-        });
+        let floats = self.flow.floats.bottom(Clear::BOTH);
         let bottom = (self.flow.cursor + self.flow.pending.total()).max(floats);
         let used = frame.clamp(frame.height.unwrap_or(bottom - frame.above));
-        if let Some(block) = self.boxes.get_mut(frame.box_index) {
-            block.height = frame.above + used.max(0.0) + frame.below;
-            if let Some(marker) = marker {
-                block.height = block.height.max(marker.height);
-                block.lines.push(marker);
-            }
+        let block = self.boxes.get_mut(frame.box_index)?;
+        block.height = frame.above + used.max(0.0) + frame.below;
+        if let Some(marker) = marker {
+            block.height = block.height.max(marker.height);
+            block.lines.push(marker);
         }
+        let height = block.height;
         let inner = std::mem::replace(&mut self.flow, self.outer.pop().unwrap_or_default());
-        Some(Alone {
+        let alone = Alone {
             index: frame.box_index,
+            height,
             first_baseline: inner.first_baseline,
             baseline: inner.baseline,
-        })
+            cost: inner.cost,
+        };
+        self.flow.cost.add(alone.cost);
+        if let Some((flow, at)) = inner.asked
+            && let Some(holder) = self.tree.boxes.get(flow)
+            && !holder.contents.is_empty()
+        {
+            match self.kept.entry(flow) {
+                Entry::Occupied(mut kept) => kept.get_mut().add(at, alone),
+                Entry::Vacant(place) => {
+                    place.insert(Box::new(Kept {
+                        last: (at, alone),
+                        others: Vec::new(),
+                    }));
+                }
+            }
+        }
+        Some(alone)
     }
 
     /// Starts a block box below what its parent box holds so far.
@@ -1474,9 +1793,8 @@ impl Layout<'_> {
                 flow,
                 x: 0.0,
                 y: self.flow.cursor,
-                outs: self.outs.len(),
-                height: 0.0,
-                work: self.work,
+                width: 0.0,
+                height: None,
             };
             walk.push(Walk::OpenAlone(spot));
             return;
@@ -1565,20 +1883,40 @@ impl Layout<'_> {
         let Some(parent) = self.frames.last() else {
             return;
         };
-        let parent_index = parent.box_index;
         let containing = parent.containing();
         let sizing = self.sizing(spot.flow, Some(containing.0), containing.1);
+        let height = spot.height.unwrap_or(0.0);
         let (x, width) = loop {
-            match self.beside(&self.flow.floats, spot.flow, &sizing, spot.y, spot.height) {
+            match self.beside(&self.flow.floats, spot.flow, &sizing, spot.y, height) {
                 Fit::Here { x, width } => break (x, width),
                 Fit::Lower(next) => spot.y = next,
             }
         };
-        spot.x = x;
-        let index = self.open_alone(spot.flow, &sizing, width, containing);
-        self.boxes[parent_index].children.push(index);
-        walk.push(Walk::CloseAlone(spot));
-        push_contents(walk, self.tree, spot.flow);
+        (spot.x, spot.width) = (x, width + sizing.horizontal);
+        let known = self.known(spot.flow, &Measures::new(&sizing, width));
+        // Its size alone can tell that it does not stay here.
+        if let Some(Known::Size(alone)) = known
+            && self.has_to_move(&spot, &alone)
+            && self.may_repeat(alone.cost.boxes.saturating_add(alone.cost.repeats))
+        {
+            self.charge(alone.cost);
+            self.go_again(spot, &alone, walk);
+            return;
+        }
+        // It has to move only if a float reaches further down than its top. When it
+        // did move, it is laid out again, and what is in it was noted before
+        // ([`Layout::out_of`]), whatever is beside it now.
+        let again = spot.height.is_some() || self.flow.floats.bottom(Clear::BOTH) > spot.y;
+        let ask = Ask {
+            flow: spot.flow,
+            sizing: &sizing,
+            width,
+            containing,
+            again,
+        };
+        if let Some(alone) = self.take_over_or_open(known, &ask, Walk::CloseAlone(spot), walk) {
+            self.end_beside(spot, alone, walk);
+        }
     }
 
     /// Where a block that holds its own floats goes beside `floats` at `y`, as
@@ -1620,38 +1958,52 @@ impl Layout<'_> {
         }
     }
 
-    /// Ends such a block. One that turned out to reach down to floats it does
-    /// not fit beside is laid out again, now that more of its height is known.
-    fn close_beside(&mut self, mut spot: Spot, walk: &mut Vec<Walk>) {
-        let Some(Alone {
-            index,
-            first_baseline,
-            baseline,
-        }) = self.close_alone()
-        else {
-            return;
-        };
-        let (Some(block), Some(parent)) = (self.boxes.get_mut(index), self.frames.last()) else {
-            return;
-        };
-        let (right, height) = (spot.x + block.width, block.height);
-        let room = self.flow.floats.between(spot.x, right, spot.y, height);
-        let again = self.work - spot.work;
-        if room != (spot.x, right) && height > spot.height && again <= self.spare {
-            self.spare -= again;
-            self.boxes.truncate(index);
-            self.alone.truncate(index);
-            self.shifts.truncate(index);
-            self.outs.truncate(spot.outs);
-            self.boxes[parent.box_index].children.pop();
-            walk.push(Walk::OpenAlone(Spot {
-                height,
-                work: self.work,
-                ..spot
-            }));
+    /// Whether a block at `spot` turned out to reach down to floats it does not fit
+    /// beside.
+    fn has_to_move(&self, spot: &Spot, alone: &Alone) -> bool {
+        let edges = (spot.x, spot.x + spot.width);
+        let floats = &self.flow.floats;
+        floats.between(edges.0, edges.1, spot.y, alone.height) != edges
+            && alone.height > spot.height.unwrap_or(0.0)
+    }
+
+    /// Whether so many boxes and pieces of text may be laid out again.
+    fn may_repeat(&self, boxes: usize) -> bool {
+        boxes <= self.repeats_left
+    }
+
+    /// Tries such a block again, now that more of its height is known.
+    fn go_again(&mut self, spot: Spot, alone: &Alone, walk: &mut Vec<Walk>) {
+        let repeats = alone.cost.boxes;
+        self.repeats_left -= repeats;
+        self.flow.cost.add(Cost { boxes: 0, repeats });
+        walk.push(Walk::OpenAlone(Spot {
+            height: Some(alone.height),
+            ..spot
+        }));
+    }
+
+    /// Ends such a block, unless it has to move and may.
+    fn end_beside(&mut self, mut spot: Spot, alone: Alone, walk: &mut Vec<Walk>) {
+        if self.has_to_move(&spot, &alone) && self.may_repeat(alone.cost.boxes) {
+            self.go_again(spot, &alone, walk);
             return;
         }
+        let Alone {
+            index,
+            height,
+            first_baseline,
+            baseline,
+            ..
+        } = alone;
+        let (Some(block), Some(parent)) = (self.boxes.get(index), self.frames.last()) else {
+            return;
+        };
         let (clips, containing) = (block.clips, parent.content_width);
+        self.boxes[parent.box_index].children.push(index);
+        if !self.may_be_asked_for_again() {
+            self.drop_kept();
+        }
         if let Some(first) = first_baseline {
             // One that cuts its lines has no baseline below its bottom.
             let first = if clips { first.min(height) } else { first };
@@ -1672,7 +2024,7 @@ impl Layout<'_> {
 
     /// Starts laying out an inline block or a float, as wide as its contents
     /// unless its width is set (CSS 2 sections 10.3.5 and 10.3.9).
-    fn open_shrunk(&mut self, flow: usize) {
+    fn open_shrunk(&mut self, flow: usize, walk: &mut Vec<Walk>) {
         let Some(parent) = self.frames.last() else {
             return;
         };
@@ -1684,17 +2036,25 @@ impl Layout<'_> {
             let around = margin(LEFT) + margin(RIGHT) + sizing.horizontal;
             self.shrink(flow, containing.0 - around)
         });
-        self.open_alone(flow, &sizing, sizing.clamp_width(width), containing);
+        let width = sizing.clamp_width(width);
+        let known = self.known(flow, &Measures::new(&sizing, width));
+        let ask = Ask {
+            flow,
+            sizing: &sizing,
+            width,
+            containing,
+            again: false,
+        };
+        if let Some(alone) = self.take_over_or_open(known, &ask, Walk::CloseShrunk(flow), walk) {
+            self.end_shrunk(flow, alone);
+        }
     }
 
     /// Ends one: it is ready to be put on its line, or beside it.
-    fn close_shrunk(&mut self, flow: usize) {
-        let Some(Alone {
+    fn end_shrunk(&mut self, flow: usize, alone: Alone) {
+        let Alone {
             index, baseline, ..
-        }) = self.close_alone()
-        else {
-            return;
-        };
+        } = alone;
         let (Some(parent), Some(block)) = (self.frames.last(), self.boxes.get(index)) else {
             return;
         };
@@ -1892,7 +2252,13 @@ impl Layout<'_> {
             sizing.height = Some(down.free().max(0.0));
         }
         let used = sizing.clamp_width(wanted);
-        let index = self.open_alone(out.flow, &sizing, used, (width, Some(height)));
+        let index = self.open_alone(&Ask {
+            flow: out.flow,
+            sizing: &sizing,
+            width: used,
+            containing: (width, Some(height)),
+            again: false,
+        });
         self.walk(out.flow);
         self.close_alone();
         let block = self.boxes.get(index)?;
@@ -2094,6 +2460,15 @@ mod tests {
     use super::*;
     use crate::image::tests::opaque;
     use crate::{Page, PageFile, Resources, Viewport};
+    use std::sync::LazyLock;
+
+    fn resources() -> Resources {
+        static FONTS: LazyLock<Fonts> = LazyLock::new(crate::font::shipped);
+        Resources {
+            fonts: FONTS.clone(),
+            ..Resources::default()
+        }
+    }
 
     /// Each element box with an `id`: its border box on the page. `wide.png` is
     /// a picture of 40 by 20 pixels.
@@ -2104,7 +2479,7 @@ mod tests {
         };
         let resources = Resources {
             images: vec![wide],
-            ..Resources::default()
+            ..resources()
         };
         let mut page = Page::load(page.as_bytes(), "rust-browser:test/t", resources);
         let [width, height] = [800.0, 600.0].map(|side: f32| (side * scale) as u32);
@@ -2134,6 +2509,8 @@ mod tests {
         for (id, rect) in expected {
             let got = found.iter().find(|(name, _)| name == id);
             assert_eq!(got.map(|(_, rect)| rect), Some(rect), "#{id} in {page}");
+            let times = found.iter().filter(|(name, _)| name == id).count();
+            assert_eq!(times, 1, "#{id} in {page}");
         }
     }
 
@@ -2476,6 +2853,32 @@ mod tests {
     }
 
     #[test]
+    fn a_box_out_of_the_flow_stands_where_the_last_layout_of_what_it_is_in_has_it() {
+        // The block first goes beside the narrow float, where all seven fit on a
+        // line, and then beside the wide one, where the seventh does not.
+        assert_rects(
+            "<div class='l s'></div><div class=l style='clear: left; width: 200px; height: 50px'></div>\
+             <div id=b style='overflow: hidden; line-height: 10px; font-size: 1px'>\
+             <div style='height: 30px'></div><i></i><i></i><i></i><i></i><i></i><i></i><i></i>\
+             <b id=o class='a t'></b></div>",
+            &[
+                ("b", [200.0, 0.0, 600.0, 50.0]),
+                ("o", [300.0, 40.0, 10.0, 10.0]),
+            ],
+        );
+        // One that ends below all floats, wider than before.
+        assert_rects(
+            "<div class='l s'></div><div class=l style='clear: left; width: 200px; height: 50px'></div>\
+             <div id=b style='overflow: hidden; min-width: 650px; text-align: right'>\
+             <div style='height: 30px'></div><b id=o class='a t'></b></div>",
+            &[
+                ("b", [0.0, 70.0, 800.0, 30.0]),
+                ("o", [800.0, 100.0, 10.0, 10.0]),
+            ],
+        );
+    }
+
+    #[test]
     fn a_float_waits_for_the_margins_that_place_the_box_it_is_in() {
         assert_rects(
             "<div id=a style='margin-top: 30px'><div id=f class='l t'></div>\
@@ -2682,6 +3085,294 @@ mod tests {
                 "{took:?}, {painted} painted: {}",
                 &page[..90]
             );
+        }
+    }
+
+    /// A block that first goes beside a narrow float and, once it is as tall as its
+    /// contents, has to make room for a wider one. Narrow enough for the page to
+    /// have room for as many levels as it may have.
+    const BESIDE: &str = "<div class=l style='width: 1px; height: 10px'></div><div class=l \
+        style='clear: left; width: 2px; height: 9px'></div><div style='display: flow-root'>a";
+    /// One that then has to go below the second float, as wide as before.
+    const BELOW: &str = "<div class=l style='width: 1px; height: 10px'></div><div class=l \
+        style='clear: left; width: 50px; height: 9px'></div>\
+        <div style='overflow: hidden; width: 90px'>a";
+
+    /// How many kinds of nested boxes there are.
+    const NESTED: usize = 5;
+
+    /// Boxes laid out on their own, each in the one before, with blocks between them
+    /// that are tried twice, until `depth` elements are open. All that as often as
+    /// `copies`.
+    fn nested(kind: usize, depth: usize, copies: usize) -> String {
+        let inline_block = "style='display: inline-block'";
+        let set = "style='display: inline-block; width: 100px'";
+        let kinds: [&[(&str, &str)]; NESTED] = [
+            &[(inline_block, BESIDE)],
+            &[("class=l", BESIDE)],
+            &[("class=r", BESIDE)],
+            &[(set, BELOW)],
+            &[
+                (inline_block, BESIDE),
+                ("class=l", "a"),
+                (set, BELOW),
+                ("class=r", BESIDE),
+            ],
+        ];
+        let (mut one, mut open) = (String::new(), 0);
+        for (outer, inner) in kinds[kind].iter().cycle() {
+            if open >= depth {
+                break;
+            }
+            let level = format!("<div {outer}>{inner}");
+            open += level.matches("<div").count() - level.matches("</div").count();
+            one += &level;
+        }
+        let one = format!("<div class=root>{one}{}</div>", "</div>".repeat(open));
+        format!(
+            "{BARE}<style>.root {{ display: flow-root }}</style>{}",
+            one.repeat(copies)
+        )
+    }
+
+    /// How often each box and piece of text of a page is laid out, on average.
+    fn times_made(html: &str, trial: Trial) -> f32 {
+        let trial = lay_out(html, trial, (800, 1.0)).1;
+        trial.laid_out as f32 / trial.on_page as f32
+    }
+
+    const NO_LIMIT: Trial = Trial {
+        keep_nothing: false,
+        no_limit: true,
+        laid_out: 0,
+        on_page: 0,
+    };
+
+    const NOTHING_KEPT: Trial = Trial {
+        keep_nothing: true,
+        ..NO_LIMIT
+    };
+
+    #[test]
+    fn nested_boxes_are_not_laid_out_more_often_the_deeper_they_are() {
+        for kind in 0..NESTED {
+            // It is not the limit for the whole page that keeps the work down.
+            for trial in [NO_LIMIT, Trial::default()] {
+                // About as many boxes on every page, so that only the depth differs.
+                // With those around them the deepest are at the limit of 512 levels.
+                let made = [2, 4, 8, 16, 32, 128, 508]
+                    .map(|depth| times_made(&nested(kind, depth, 1016 / depth), trial));
+                // A block beside floats is laid out twice itself, but not all that is
+                // in it.
+                assert!(
+                    made.iter().all(|&times| times < 1.5),
+                    "{kind}, {trial:?}: {made:?} times"
+                );
+            }
+            // These pages do ask for boxes again and again.
+            let made = times_made(&nested(kind, 16, 4), NOTHING_KEPT);
+            assert!(made > 20.0, "{kind}: {made} times");
+        }
+    }
+
+    /// Boxes as wide as their contents, which fill the width there is, so that each
+    /// is another width whenever the one around it is.
+    fn wrapping(levels: usize) -> String {
+        let text = "some words that wrap ".repeat(12);
+        let level = format!("<div style='display: inline-block'>{BESIDE} {text}");
+        BARE.to_owned() + &level.repeat(levels)
+    }
+
+    /// Blocks beside floats in each other. Each is tried at its largest width first,
+    /// whatever the width of the one around it, and then a little less wide than
+    /// that one.
+    fn limited(levels: usize) -> String {
+        let level = |at: usize| {
+            format!(
+                "<div class='l t'></div><div class=l style='clear: left; width: 20px; height: 9px'>\
+                 </div><div style='display: flow-root; max-width: {}px'><p style='margin: 0'>a</p>",
+                800 - 19 * (at + 1)
+            )
+        };
+        BARE.to_owned() + &(0..levels).map(level).collect::<String>()
+    }
+
+    #[test]
+    fn boxes_at_another_width_on_every_level_do_not_double_the_work() {
+        // Every width is a new one once, so each level adds something, but no more
+        // than the first. The limited ones only as far as all their widths are kept.
+        let check = |name: &str, page: fn(usize) -> String, most: usize| {
+            let made: Vec<f32> = (1..=most)
+                .map(|levels| times_made(&page(levels), NO_LIMIT))
+                .collect();
+            let added: Vec<f32> = made.windows(2).map(|two| two[1] - two[0]).collect();
+            assert!(
+                added.iter().all(|&more| more < 1.1 * added[0]),
+                "{name}: {made:?} times"
+            );
+            let doubled = times_made(&page(10), NOTHING_KEPT);
+            assert!(doubled > 50.0, "{name}: {doubled} times");
+        };
+        check("wrapping", wrapping, 24);
+        check("limited", limited, 4);
+    }
+
+    #[test]
+    fn a_cost_too_large_to_hold_stays_the_largest_number() {
+        let mut cost = Cost::default();
+        for _ in 0..100 {
+            // As if every level asked twice for the one in it.
+            cost.add(cost);
+            cost.add(Cost {
+                boxes: 3,
+                repeats: 3,
+            });
+        }
+        assert_eq!((cost.boxes, cost.repeats), (usize::MAX, usize::MAX));
+    }
+
+    /// No page can ask for the same box at two heights in one layout yet.
+    #[test]
+    fn a_box_at_another_height_is_not_the_same() {
+        let mut style = ComputedStyle::initial();
+        style.height = Size::Percent(0.5);
+        style.min_height = Size::Percent(0.25);
+        style.max_height = Size::Percent(0.75);
+        let at = |height: Option<f32>| Measures::new(&Sizing::of(&style, None, height, 1.0), 10.0);
+        let (one, other) = (at(Some(100.0)), at(Some(200.0)));
+        assert_eq!(one, at(Some(100.0)));
+        assert_ne!(one.height, other.height);
+        assert_ne!(one.min_height, other.min_height);
+        assert_ne!(one.max_height, other.max_height);
+        assert_ne!(one, at(None));
+    }
+
+    /// Lays a page out with the shipped fonts.
+    fn lay_out(html: &str, trial: Trial, (width, scale): (u32, f32)) -> (LayoutTree, Trial) {
+        let mut page = Page::load(html.as_bytes(), "rust-browser:test/t", resources());
+        page.layout_cache.trial = trial;
+        assert!(page.set_viewport(Viewport {
+            width,
+            height: 300,
+            scale
+        }));
+        page.lay_out();
+        (page.drawing.take().unwrap().tree, page.layout_cache.trial)
+    }
+
+    /// Whether a page is laid out as if nothing had been taken over, and whether
+    /// something was.
+    fn taken_over(html: &str, area: (u32, f32)) -> (bool, bool) {
+        let [(kept, few), (again, many)] = [false, true].map(|keep_nothing| {
+            let trial = Trial {
+                keep_nothing,
+                ..Trial::default()
+            };
+            let (tree, trial) = lay_out(html, trial, area);
+            (format!("{tree:?}"), trial.laid_out)
+        });
+        (kept == again, few < many)
+    }
+
+    /// Everything that can decide how a box comes out where it is laid out more
+    /// than once.
+    fn page_of_nested_boxes(seed: u32) -> String {
+        const STYLES: [&str; 25] = [
+            "display: inline-block",
+            "display: flow-root",
+            "overflow: hidden",
+            "float: left",
+            "float: right; clear: right",
+            "position: absolute",
+            "position: relative; left: 5%; top: 10%",
+            "width: 60%",
+            "width: 90px",
+            "max-width: 150px",
+            "padding: 0 3%",
+            "padding-top: 4%",
+            "border: 2px solid; margin: 3px 0 5px",
+            "margin-left: 7%",
+            "height: 40%",
+            "height: 60px",
+            "min-height: 30%",
+            "max-height: 25%",
+            "box-sizing: border-box; padding: 5px",
+            "display: list-item; margin-left: 20px",
+            "text-align: right",
+            "text-align: center; line-height: 1.5",
+            "text-align: justify; text-indent: 10%",
+            "font-size: 11px; vertical-align: middle",
+            "",
+        ];
+        let mut state = seed.wrapping_mul(2_654_435_761) | 1;
+        let mut below = |limit: usize| {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            state as usize % limit
+        };
+        let mut page = String::from(BARE);
+        let mut open = 0;
+        for _ in 0..60 {
+            match below(8) {
+                0..3 => {
+                    let [one, other] = [(); 2].map(|()| STYLES[below(STYLES.len())]);
+                    page += &format!("<div style='{one}; {other}'>");
+                    open += 1;
+                }
+                3 if open > 0 => {
+                    page += "</div>";
+                    open -= 1;
+                }
+                4 | 5 => {
+                    let side = ["left", "right"][below(2)];
+                    let (width, height) = (below(60) + 1, below(40) + 1);
+                    page += &format!(
+                        "<p style='float: {side}; clear: {side}; margin: 0; width: {width}px; \
+                         height: {height}px'></p>"
+                    );
+                }
+                _ => {
+                    page += [
+                        "a ",
+                        "some words that wrap where the width asks for it ",
+                        "<i></i>",
+                        "<i style='width: 30px'></i><i style='width: 45px'></i>",
+                    ][below(4)]
+                }
+            }
+        }
+        page
+    }
+
+    /// How many generated pages are tried: without optimisation, fewer.
+    const PAGES: u32 = if cfg!(debug_assertions) { 300 } else { 3000 };
+
+    #[test]
+    fn boxes_taken_over_are_as_if_they_were_laid_out_again() {
+        let mut some = 0;
+        for seed in 0..PAGES {
+            let html = page_of_nested_boxes(seed);
+            let area = (200 + seed % 7 * 50, [1.0, 1.25][seed as usize / 7 % 2]);
+            let (same, taken) = taken_over(&html, area);
+            assert!(same, "page {seed}: {html}");
+            some += u32::from(taken);
+        }
+        assert!(some > PAGES / 10, "{some}");
+        // Also around the point where nothing more may be laid out again.
+        for levels in (1..=12).chain([40]) {
+            for page in [limited(levels), wrapping(levels)] {
+                let (same, _) = taken_over(&page, (800, 1.0));
+                assert!(same, "{levels} levels: {page}");
+            }
+        }
+        for kind in 0..NESTED {
+            for depth in [2, 4, 5, 6, 8, 10, 12, 20, 80] {
+                for copies in [1, 3] {
+                    let (same, _) = taken_over(&nested(kind, depth, copies), (800, 1.0));
+                    assert!(same, "{depth} deep, {kind}, {copies} times");
+                }
+            }
         }
     }
 
