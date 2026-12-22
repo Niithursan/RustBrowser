@@ -8,6 +8,8 @@ Web pages are untrusted, so a page that breaks the own engine must not reach the
 
 Amended on 2026-12-21, before real sites open: each page process also gets a Windows container (AppContainer) of its own. Until then all of them shared one, so a page process that was taken over could open another one, share memory with it and leave files behind. The measurements are in `experiments/own-engine/page-process-isolation/README.md` on the branch `prototype/page-process-isolation`.
 
+Amended on 2026-12-22, before real sites open: a thread of the browser that does nothing else now checks the memory of every page process every 10 ms and ends one over 1 GiB itself. Until then the browser's main thread did so once a second, which left a hostile page a second or more to take the computer's memory. Decision record 0011 has the reasons and the risk that is left.
+
 ## Considered Options
 
 - **Run inside the browser first, and move out later**: rejected. The first page would come sooner, but the engine could come to depend on things the sandbox forbids. There is no such mode in the product; only the engine's tests run it without the page process.
@@ -26,5 +28,5 @@ Amended on 2026-12-21, before real sites open: each page process also gets a Win
 - If the container cannot be made, confirmed or deleted, the lockdown has failed and the page does not open, test pages included.
 - The engine stays a library without `unsafe` that knows nothing about processes. The `unsafe` code for processes and shared memory lives in one small Windows package used by both sides.
 - The browser treats every message as hostile. One that a correct page process could not send ends that process. A followed link is only a request.
-- A page process may use 1 GiB, a first estimate. Windows enforces it for ordinary memory only, so the browser also checks the total, shared memory included, once a second. A hostile page could still take much memory within that second and disturb the whole computer. This is accepted for our own test pages and must be looked at again before real sites open.
+- A page process may use 1 GiB, a first estimate. Windows enforces it for ordinary memory only, so the browser also checks the total, shared memory included, every 10 ms. A hostile page can still take much memory before it is ended and disturb the whole computer. Decision record 0011 accepts this for real sites too and has what was measured; `SECURITY.md` also has what the check cannot see.
 - If drawing moves to the GPU, it needs another process, because Direct3D 11 does not work in this one.

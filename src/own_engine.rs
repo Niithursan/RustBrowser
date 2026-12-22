@@ -195,6 +195,12 @@ impl OwnEngine {
         self.starter.launcher.make_hole(hole);
     }
 
+    /// Ends the next `times` page processes as if Windows reported low memory.
+    #[cfg(test)]
+    pub fn simulate_low_memory(&self, times: u32) {
+        self.starter.launcher.simulate_low_memory(times);
+    }
+
     /// Opens test page `name` in a new page process, drawn into a page area in
     /// `parent`. `listener` hears of shortcuts, focus and when to pump the tab.
     pub fn open(

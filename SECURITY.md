@@ -1,5 +1,57 @@
 # Security
 
+## Own engine requests (in progress, not used by the browser yet)
+
+What will fetch real sites for the own engine is two packages. `request-rules/` is the
+browser's side and decides; `fetching/` does what it is told, with `ureq` and `rustls`
+(`docs/library-records.md`), and will run in a process of its own. They share only plain
+values. So far this fetches one page; no tab uses it, and no build people get contains it.
+
+- **What is asked for.** Only `https`, on port 443; `http` is tried as `https`. Refused
+  before anything is looked up: a username or password in the address, `localhost` and
+  names under it, `.local`, names without a dot, and numbers outside the public internet.
+- **What `fetching/` contacts.** It looks a name up once and connects to one of the
+  addresses that came back, without a second lookup. Only addresses on the public internet
+  are used, even when a name has others too (`request-rules/src/public.rs`). Refused are
+  private, loopback, link-local, shared, multicast, documentation, benchmarking and other
+  reserved ranges, and IPv6 addresses that contain such an IPv4 one (mapped, compatible,
+  NAT64, 6to4, Teredo). Not recognised: a network's own prefix for NAT64, and ISATAP.
+- **What Windows contacts by itself.** These rules do not cover Windows' certificate
+  check, which runs before the server is trusted. A certificate can name addresses for its
+  issuer's certificate and for whether it was withdrawn, and Windows asks there: over plain
+  HTTP, at any host and port, private addresses and this computer included. Any server can
+  make it ask for an issuer; the other addresses are asked only when a trusted issuer
+  signed the certificate. So a server that a page is asked from can choose an address, path
+  and query on the local network that this computer sends a `GET` to. It does not get the
+  answer, though the time the check takes may tell it something. The library has no switch
+  for this. The process of its own (issue #212) has to stop the private part, and a test
+  there has to show it. On Linux the check contacts nobody.
+- **What is said.** The rules write the whole request to the server: `Host`, `User-Agent`
+  (`RustBrowser/<major>.<minor>`), `Accept`, `Accept-Language`, `Accept-Encoding`,
+  `Sec-GPC`, and `Cache-Control` for Reload. No cookies and no referrer. The test server
+  checks that nothing else arrives. Each request has a connection of its own, and TLS keeps
+  nothing from one to the next. A proxy in the environment is not used.
+- **Certificates.** This computer's own check decides, and neither a page nor a setting
+  gets past it. On Linux, whoever starts the browser can replace the system's list of
+  trusted issuers with the variables `SSL_CERT_FILE` and `SSL_CERT_DIR`; issue #212 should
+  clear both for the process that fetches. Windows also asks whether the certificate was
+  withdrawn; when nobody answers, it counts as good.
+- **What is accepted.** Only `text/html` as a page, packed with gzip or not at all, and no
+  part of one (206). A page process is told the address, the declared encoding and whether
+  the contents are packed; the status and all other headers stay with the browser.
+  Contents stay packed: neither side unpacks them. A redirect is reported and not followed
+  yet.
+- **The test server.** Tests use a server of ours on the same computer, with certificates
+  made for each run and trusted by nobody else. The way to it is the feature `test-server`
+  of `fetching/`. Without the feature it is not compiled, a release build with it fails,
+  and a test fails when any package turns it on for a build. CI also runs the tests that an
+  ordinary build refuses the server in a release build. Even with it every rule holds:
+  the tests give a public address, which leads to the server.
+- **Not yet.** Limits on time and on the size of contents (issue #210): until then a server
+  could keep a request waiting for ever. What `ureq`'s own limits leave out is in its record
+  (`docs/library-records.md`).
+- **`unsafe`.** Both packages forbid it. The libraries' records say where they have it.
+
 ## Own engine page process (in progress, Windows, development builds only)
 
 The own engine (`engine/`) draws pages only inside a page process: the page
@@ -86,17 +138,47 @@ makes the saved session invalid, and with the switch off they are dropped at sta
   also waits) and Close page, which ends it and shows the stopped page for a hang.
 - **Memory.** The page process's job refuses it more than 1 GiB of its own memory;
   its allocator then ends it with an exit code of its own, which only picks the
-  "over 1 GiB" sentence instead of "crashed". Once a second the browser also reads
-  its own memory plus the shared memory it has mapped (`SharedCommitUsage`, which
-  the job does not count) and ends a process over 1 GiB.
+  "over 1 GiB" sentence instead of "crashed". The job does not count shared memory
+  the process makes itself, so a thread of the browser that does nothing else
+  (`page-bridge/src/windows/memory.rs`) reads the process's own and shared memory
+  (`SharedCommitUsage`) every 10 ms and ends one over 1 GiB itself, however busy the
+  rest of the browser is. A process is watched from before its first instruction until
+  it has ended, by a handle that stays open meanwhile. If the thread cannot run ahead
+  of other threads, no page process starts; should it fail, every page process it was
+  given ends.
+- **What the memory check cannot do.** It takes time. A page process told to take
+  1.1 GiB of shared memory at once, without writing to it, was gone after 4 to 10 ms
+  (medians of three runs of 40) and after 74 ms at the longest, on a busy Windows 11 PC;
+  ending one that has written 1 GiB takes longer. Until then a page that has taken over
+  its page process can take the computer's free memory. Decision record 0011 accepts
+  that, with these figures. And the check ends processes over the limit of *counted*
+  memory only. Windows counts shared memory for a process while the process has a
+  handle or a view of it. A page
+  that runs its own machine code can close both and keep the memory alive with a thread
+  that waits for it: such a process held 280 MiB at a reading of 6 MiB, and its job did
+  not stop it either. It cannot use that memory again, but the computer gets it back
+  only when the process ends. Kernel objects such as events are not counted either.
+- **Low memory.** The same thread asks Windows' event for low commit
+  (`HighCommitCondition`). While it is set, the thread ends the page process that uses
+  the most, hidden ones before shown ones, one a second at most. The tab shows the
+  stopped page with a sentence for this cause. The order comes from the same reading,
+  so a page process that holds memory it is not counted for can outlast innocent pages,
+  which are ended before it.
+- **Missing memory readings.** Windows versions from before September 2023 leave
+  shared memory out of the reading without saying so, and a reading can fail.
+  `Launcher::memory_reading` tries one on shared memory of the browser's own each time
+  it is asked, looks whether every page process could be read in the last round, and
+  tells the two cases apart. With either, test pages still open; real sites, once they
+  exist, must not.
 - **Pages that are too large.** The engine stops reading at 2 million nodes, stops making
   boxes and text at about 850 MiB of estimated memory, and stops a picture at 1 million
   drawing steps. The page then shows what it has and the browser's own notice bar says
   which limit it was, in the browser's words; the page process sends only a code.
 - **Misbehaving mode (tests only).** The page program can crash, send text that is
   not UTF-8, a picture for a size never set or a message out of order, report a
-  broken structure, stop answering, or take more than 1 GiB of its own or of shared
-  memory, so tests can check each case. Native tests make a page process stop
+  broken structure, stop answering, or take as much memory of its own or shared memory
+  as a test asks for, so tests can check each case. Tests can also report low memory or
+  an older Windows to the memory check without either being true. Native tests make a page process stop
   answering by suspending its threads, also only in test builds. It can also try
   attacks a test names on other page processes, files and the registry, and tests can
   make each step of the container fail. It is behind the `misbehave`

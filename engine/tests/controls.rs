@@ -665,3 +665,20 @@ fn a_text_area_that_does_not_wrap_stays_on_one_line() {
     let black = |colour: [u8; 3]| colour == [0; 3];
     assert!(edges(&picture, black).unwrap()[3] < 18);
 }
+
+#[test]
+fn what_is_in_a_button_stays_in_its_middle_when_it_is_laid_out_again() {
+    let red = |contents: &str| {
+        let i = "<i style='position: absolute; width: 5px; height: 5px; background: red'></i>";
+        let button = format!("<button style='height: 61px'>{i}Send</button>");
+        let picture = drawn(&contents.replace("BUTTON", &button));
+        edges(&picture, |colour| colour == [255, 0, 0]).unwrap()
+    };
+    // The block first goes beside the narrow float. As tall as the button, it
+    // reaches down to the wide one and has to make room for it.
+    let floats = "<div style='float: left; width: 1px; height: 10px'></div>\
+        <div style='float: left; clear: left; width: 50px; height: 90px'></div>";
+    let block = "<div style='overflow: hidden'>BUTTON<b style='position: absolute'></b></div>";
+    let (once, twice) = (red(block), red(&format!("{floats}{block}")));
+    assert_eq!(twice, [once[0] + 50, once[1], once[2] + 50, once[3]]);
+}

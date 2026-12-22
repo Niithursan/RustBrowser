@@ -163,6 +163,11 @@ fn random_page(seed: u64) -> String {
                     "<br>",
                     "<img src=pictures-house.png width=40>",
                     "<img src=pictures-balloon.png style='width: 10%; float: left'>",
+                    "<button style='height: 40px'>a <b>word</b></button>",
+                    "<input value=word style='width: 30%'>",
+                    "<select style='display: block'><option>One<option>Two</select>",
+                    "<textarea cols=9>some words in it</textarea>",
+                    "<iframe src=x width='40%' height=50></iframe>",
                 ]);
             }
             _ => {
@@ -185,4 +190,55 @@ fn a_resized_page_is_the_same_as_a_fresh_one_whatever_is_on_it() {
         let html = random_page(seed);
         resized_is_fresh(&format!("page {seed}"), html.as_bytes(), &resources);
     }
+}
+
+/// Boxes as wide as their contents in each other, `levels` deep, with blocks between
+/// them that are laid out again once they are as tall as their contents, because
+/// they then reach down to wider floats.
+fn nested_page(seed: u64, levels: usize) -> String {
+    let mut random = Random(seed * 104_729 + 1);
+    let mut html = "<!DOCTYPE html><style>div { background: #0044ff11 } \
+        b { float: left; clear: left; background: #8cf }</style>"
+        .to_owned();
+    for _ in 0..levels {
+        let around = random.one_of(&[
+            "display: inline-block",
+            "display: inline-block; max-width: 90%",
+            "display: inline-block; position: relative; left: 1%",
+            "float: left",
+            "float: right; padding: 0 1%",
+            "position: absolute",
+        ]);
+        html += &format!("<div style='{around}'>");
+        for _ in 0..random.below(4) {
+            let (width, height) = (random.below(30) + 1, random.below(30) + 1);
+            html += &format!("<b style='width: {width}px; height: {height}px'></b>");
+        }
+        let beside = random.one_of(&[
+            "display: flow-root",
+            "display: flow-root; width: 95%",
+            "display: flow-root; max-width: 300px",
+            "overflow: hidden; margin-top: 4px",
+            "overflow: hidden; min-width: 70%",
+        ]);
+        let text = random.one_of(&[
+            "a",
+            "words that wrap in here ",
+            "<img src=pictures-ring.png>",
+            "<button style='height: 40px'>a<i style='position: absolute'>b</i></button>",
+        ]);
+        html += &format!("<div style='{beside}'>{text}");
+    }
+    html
+}
+
+#[test]
+fn a_resized_page_of_nested_boxes_is_the_same_as_a_fresh_one() {
+    let resources = resources();
+    for seed in 0..PAGES / 3 {
+        let html = nested_page(seed, 1 + seed as usize % 12);
+        resized_is_fresh(&format!("nested {seed}"), html.as_bytes(), &resources);
+    }
+    // As deep as a page can be: two elements for each level.
+    resized_is_fresh("deepest", nested_page(1, 254).as_bytes(), &resources);
 }

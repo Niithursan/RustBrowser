@@ -31,6 +31,10 @@ updates:
         versions: ['>=0.42']
       - dependency-name: windows-sys
         versions: ['>=0.62']
+      # Pinned to one release (fetching/Cargo.toml): what we use of it may change in
+      # any minor one. Raise it by hand, with its record in docs/library-records.md.
+      - dependency-name: ureq
+        versions: ['>=3.7']
     commit-message:
       prefix: 'chore(deps)'
   - package-ecosystem: github-actions

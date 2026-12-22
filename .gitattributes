@@ -5,3 +5,4 @@
 *.ttf binary
 # Files that once crashed the engine, byte for byte.
 engine/tests/crashes/*/** -text
+fetching/tests/crashes/*/** -text

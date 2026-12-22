@@ -241,6 +241,11 @@ pub struct Clear {
 }
 
 impl Clear {
+    pub const BOTH: Clear = Clear {
+        left: true,
+        right: true,
+    };
+
     pub fn any(self) -> bool {
         self.left || self.right
     }

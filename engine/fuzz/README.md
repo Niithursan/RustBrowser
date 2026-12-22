@@ -1,12 +1,15 @@
 # Fuzzing
 
 [cargo-fuzz](https://github.com/rust-fuzz/cargo-fuzz) feeds the own engine's HTML, CSS
-and PNG readers and the reader of web addresses (`web-address/`) millions of made-up
-inputs, looking for one that crashes it or takes longer than 10 seconds. The nightly workflow
+and PNG readers, the reader of web addresses (`web-address/`) and the reader of servers'
+answers (`fetching/`) millions of made-up inputs, looking for one that crashes it or
+takes longer than 10 seconds. The nightly workflow
 (`.github/workflows/engine-nightly.yml`) does this for 5 minutes for each reader.
 
 An input for the address reader is an address and one written on the page there; what is
-read must mean the same when it is read again. Every other input becomes a small page
+read must mean the same when it is read again. One for the answer reader is what a server
+sends: it is read at once and byte by byte, which must say the same
+(`fetching/tests/crashes/reader.rs`). Every other input becomes a small page
 that is loaded, laid out, drawn and scrolled
 (`engine/tests/crashes/readers.rs`), so fuzzing also reaches what comes after the
 readers. The crash tests use the same code.
@@ -32,7 +35,7 @@ On Linux (a container will do, best with the repository on its own disk):
 cd engine/fuzz
 rustup toolchain install          # the pinned nightly Rust
 cargo install cargo-fuzz --locked --version 0.13.2
-sh run.sh html                    # or css, png or address; a number of seconds may follow
+sh run.sh html                    # or css, png, address or answer; a number of seconds may follow
 ```
 
 `JOBS=4` before the command limits it to 4 processors.
@@ -45,8 +48,10 @@ sh run.sh html                    # or css, png or address; a number of seconds 
 2. Make it smaller, in this folder:
    `cargo fuzz tmin --fuzz-dir . <reader> artifacts/<reader>/<file>`.
 3. Put it into `engine/tests/crashes/<reader>/`, named after what goes wrong and without
-   a file extension. `cargo test -p own-engine --test crashes` now fails. This test runs
-   for every pull request that changes the engine, on Windows and Linux.
+   a file extension. `cargo test -p own-engine --test crashes` now fails. An answer goes
+   into `fetching/tests/crashes/answer/`, and its test is
+   `cargo test -p fetching --features test-server --test crashes`. Both run for every pull
+   request that changes the engine, on Windows and Linux.
 4. Fix the engine. The test passes, and fuzzing starts from that file from now on.
 
 A panic inside the `png` crate stops fuzzing although the engine survives it (the
