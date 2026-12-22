@@ -12,7 +12,10 @@ WORKFLOWS = REPO / '.github' / 'workflows'
 NIGHTLY = (WORKFLOWS / 'engine-nightly.yml').read_text(encoding='utf-8')
 CI = (WORKFLOWS / 'ci.yml').read_text(encoding='utf-8')
 FUZZ = REPO / 'engine' / 'fuzz'
-READERS = {'html', 'css', 'png', 'address'}
+READERS = {'html', 'css', 'png', 'address', 'answer'}
+CRASHES = REPO / 'engine' / 'tests' / 'crashes'
+# Those of the library that fetches are with it.
+CRASHES_ELSEWHERE = {'answer': REPO / 'fetching' / 'tests' / 'crashes' / 'answer'}
 
 
 def job(name):
@@ -46,6 +49,12 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn('runs-on: ubuntu-24.04', full)
         self.assertIn('cargo run --release --locked -p own-engine-layout-tests -- --fetch --full', full)
 
+    def test_both_builds_that_fetch_meet_the_test_server_on_both_systems(self):
+        requests = job('requests')
+        self.assertIn('os: [windows-latest, ubuntu-24.04]', requests)
+        self.assertIn('run: cargo test -p request-rules -p fetching --locked\n', requests)
+        self.assertIn('run: cargo test -p fetching --features test-server --locked\n', requests)
+
 
 class FuzzTests(unittest.TestCase):
     def test_the_nightly_job_fuzzes_every_reader(self):
@@ -66,7 +75,8 @@ class FuzzTests(unittest.TestCase):
     def test_every_reader_has_a_dictionary_and_crash_tests(self):
         for reader in READERS:
             self.assertTrue((FUZZ / 'dictionaries' / f'{reader}.txt').is_file(), reader)
-            self.assertTrue(any((REPO / 'engine' / 'tests' / 'crashes' / reader).iterdir()), reader)
+            crashes = CRASHES_ELSEWHERE.get(reader, CRASHES / reader)
+            self.assertTrue(any(crashes.iterdir()), reader)
 
     def test_only_fuzzing_uses_nightly_rust(self):
         self.assertRegex((FUZZ / 'rust-toolchain.toml').read_text(encoding='utf-8'),
