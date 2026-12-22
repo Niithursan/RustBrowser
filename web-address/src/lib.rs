@@ -1,0 +1,298 @@
+//! Web addresses, read and resolved by the URL standard, and the site each
+//! belongs to. Whoever handles addresses of the own engine's pages uses this one
+//! reader, so that they never disagree about where an address leads.
+//!
+//! It only reads text. Which addresses may be opened or contacted is decided
+//! elsewhere.
+
+use url::{Host, ParseError, Url};
+
+/// The longest address, in bytes, both as it is written and once it is read.
+pub const MAX_ADDRESS: usize = 8192;
+
+/// The scheme of the pages the browser itself ships. Their addresses, such as
+/// `rust-browser:test/start`, have no slash after the colon, and the standard
+/// resolves nothing but a fragment against those.
+const OWN_SCHEME: &str = "rust-browser";
+
+/// Why text is not an address.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Refused {
+    /// The standard finds no address in it.
+    Unreadable,
+    /// It is longer than [`MAX_ADDRESS`].
+    TooLong,
+}
+
+/// An absolute address of any scheme, written the standard's way: addresses that
+/// mean the same by the standard are equal.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct WebAddress(Url);
+
+impl WebAddress {
+    /// Reads an absolute address.
+    pub fn parse(text: &str) -> Result<WebAddress, Refused> {
+        within_limit(text)?;
+        WebAddress::checked(Url::parse(text).map_err(|_| Refused::Unreadable)?)
+    }
+
+    /// Reads what a page or style sheet at this address wrote, absolute or
+    /// relative.
+    pub fn resolve(&self, written: &str) -> Result<WebAddress, Refused> {
+        within_limit(written)?;
+        let read = match self.0.join(written) {
+            // More than two slashes before a host, which the library refuses and
+            // the standard passes over. With the scheme before them both do.
+            Err(ParseError::EmptyHost) if self.0.is_special() && starts_with_slashes(written) => {
+                Url::parse(&format!("{}:{}", self.0.scheme(), trimmed(written)))
+            }
+            // Tried only now, so that an absolute address is never changed.
+            Err(ParseError::RelativeUrlWithCannotBeABaseBase) if self.0.scheme() == OWN_SCHEME => {
+                self.resolve_own(written)
+            }
+            read => read,
+        };
+        WebAddress::checked(read.map_err(|_| Refused::Unreadable)?)
+    }
+
+    /// As if there were a slash after the colon, which is then taken out again.
+    fn resolve_own(&self, written: &str) -> Result<Url, ParseError> {
+        let rest = &self.0.as_str()[OWN_SCHEME.len() + 1..];
+        let read = Url::parse(&format!("{OWN_SCHEME}:/{rest}"))?.join(written)?;
+        match read.as_str()[OWN_SCHEME.len() + 1..].strip_prefix('/') {
+            // `//` is followed by a host, which such an address cannot have.
+            Some(rest) if !rest.starts_with('/') => Url::parse(&format!("{OWN_SCHEME}:{rest}")),
+            _ => Ok(read),
+        }
+    }
+
+    fn checked(url: Url) -> Result<WebAddress, Refused> {
+        within_limit(url.as_str())?;
+        Ok(WebAddress(url))
+    }
+
+    pub fn as_str(&self) -> &str {
+        self.0.as_str()
+    }
+
+    /// In lower case, without the colon.
+    pub fn scheme(&self) -> &str {
+        self.0.scheme()
+    }
+
+    /// The address of the file itself, without the part of it that is meant.
+    #[must_use]
+    pub fn without_fragment(mut self) -> WebAddress {
+        self.0.set_fragment(None);
+        self
+    }
+
+    /// The site it belongs to; only `https` addresses have one.
+    pub fn site(&self) -> Option<Site> {
+        if self.0.scheme() != "https" {
+            return None;
+        }
+        Some(Site {
+            host: self.0.host()?.to_owned(),
+            port: self.0.port_or_known_default()?,
+        })
+    }
+}
+
+/// One exact origin (decision record 0010): `https`, the full host name and the
+/// port. Two addresses are of the same site only if their sites are equal.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Site {
+    host: Host,
+    port: u16,
+}
+
+/// Without what the standard leaves out before it reads an address.
+fn trimmed(written: &str) -> &str {
+    written.trim_start_matches(|c: char| c <= ' ')
+}
+
+fn starts_with_slashes(written: &str) -> bool {
+    let mut letters = trimmed(written)
+        .chars()
+        .filter(|c| !matches!(c, '\t' | '\n' | '\r'));
+    (0..2).all(|_| matches!(letters.next(), Some('/' | '\\')))
+}
+
+fn within_limit(text: &str) -> Result<(), Refused> {
+    if text.len() > MAX_ADDRESS {
+        return Err(Refused::TooLong);
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn read(address: &str) -> WebAddress {
+        WebAddress::parse(address).unwrap()
+    }
+
+    #[test]
+    fn an_address_over_the_limit_is_refused() {
+        let start = "https://a.example/";
+        let long = |length: usize| format!("{start}{}", "x".repeat(length - start.len()));
+        assert_eq!(read(&long(MAX_ADDRESS)).as_str(), long(MAX_ADDRESS));
+        assert_eq!(
+            WebAddress::parse(&long(MAX_ADDRESS + 1)),
+            Err(Refused::TooLong)
+        );
+
+        let base = read(start);
+        let part = |length: usize| "x".repeat(length - start.len());
+        let read = base.resolve(&part(MAX_ADDRESS)).unwrap();
+        assert_eq!(read.as_str().len(), MAX_ADDRESS);
+        assert_eq!(base.resolve(&part(MAX_ADDRESS + 1)), Err(Refused::TooLong));
+        assert_eq!(
+            base.resolve(&"x".repeat(MAX_ADDRESS + 1)),
+            Err(Refused::TooLong)
+        );
+        // Short as written, but each of these letters is read as six bytes.
+        let letters = (MAX_ADDRESS - start.len()) / 6;
+        assert!(base.resolve(&"é".repeat(letters)).is_ok());
+        assert_eq!(
+            base.resolve(&"é".repeat(letters + 1)),
+            Err(Refused::TooLong)
+        );
+    }
+
+    #[test]
+    fn text_without_an_address_is_refused() {
+        for text in [
+            "",
+            "a.css",
+            "//a.example/",
+            "https://",
+            "https://a b/",
+            "https://[1/",
+        ] {
+            assert_eq!(WebAddress::parse(text), Err(Refused::Unreadable), "{text}");
+        }
+        let base = read("https://a.example/");
+        assert_eq!(base.resolve("https://a b/"), Err(Refused::Unreadable));
+        assert_eq!(read("mailto:x").resolve("y"), Err(Refused::Unreadable));
+    }
+
+    #[test]
+    fn an_address_without_a_scheme_takes_the_pages() {
+        let base = read("https://a.example/x/y?q");
+        for (written, address) in [
+            ("//b.example/c", "https://b.example/c"),
+            (" //b.example/c", "https://b.example/c"),
+            // The standard passes over more slashes, and tabs and line ends anywhere.
+            ("////b.example/c", "https://b.example/c"),
+            ("\n/\t\\/b.example/c", "https://b.example/c"),
+            ("/b.example/c", "https://a.example/b.example/c"),
+        ] {
+            let read = base.resolve(written).unwrap();
+            assert_eq!(read.as_str(), address, "{written:?}");
+        }
+        for nowhere in ["//", "///", "//?a"] {
+            assert_eq!(base.resolve(nowhere), Err(Refused::Unreadable));
+        }
+    }
+
+    #[test]
+    fn a_site_is_the_same_only_with_the_same_scheme_host_and_port() {
+        let same = |a: &str, b: &str| {
+            let (a, b) = (read(a).site(), read(b).site());
+            assert!(a.is_some() && b.is_some());
+            a == b
+        };
+        let page = "https://www.example.com/a?b#c";
+        for address in [
+            "https://www.example.com",
+            "HTTPS://WWW.Example.COM/other",
+            "https://www.example.com:443/",
+            "https://www.example.com:0443/",
+            "https://name:word@www.example.com/",
+            "https://www%2Eexample.com/",
+            "https://ｗｗｗ.example.com/",
+        ] {
+            assert!(same(page, address), "{address}");
+        }
+        for address in [
+            "https://example.com/",
+            "https://a.www.example.com/",
+            "https://www.example.com.evil.example/",
+            "https://www.example.com:444/",
+            "https://www.example.com:80/",
+            // The dot makes it another name, as in browsers.
+            "https://www.example.com./",
+            "https://www.example.com@evil.example/",
+            // A Cyrillic letter that looks like the Latin one.
+            "https://www.ex\u{430}mple.com/",
+        ] {
+            assert!(!same(page, address), "{address}");
+        }
+        assert!(same("https://example.com./", "https://EXAMPLE.com.:443/"));
+        assert!(same("https://bücher.example/", "https://BÜCHER.example/"));
+        assert!(same(
+            "https://bücher.example/",
+            "https://xn--bcher-kva.example/"
+        ));
+        assert!(!same("https://bücher.example/", "https://bucher.example/"));
+        assert!(same("https://1.1.1.1/", "https://0x1010101/"));
+        assert!(same(
+            "https://[2606:4700::1]/",
+            "https://[2606:4700:0:0::0001]/"
+        ));
+        assert!(!same("https://1.1.1.1/", "https://[::ffff:1.1.1.1]/"));
+    }
+
+    #[test]
+    fn only_https_addresses_have_a_site() {
+        for address in [
+            "http://example.com/",
+            "http://example.com:443/",
+            "wss://example.com/",
+            "ftp://example.com/",
+            "file:///C:/a.html",
+            "data:text/html,x",
+            "blob:https://example.com/1",
+            "about:blank",
+            "rust-browser:test/start",
+        ] {
+            assert_eq!(read(address).site(), None, "{address}");
+        }
+    }
+
+    #[test]
+    fn a_shipped_page_names_the_files_beside_it() {
+        let base = read("rust-browser:test/rules?q#f");
+        for (written, address) in [
+            ("rules.css", "rust-browser:test/rules.css"),
+            ("./a.css", "rust-browser:test/a.css"),
+            ("x/../../a.css", "rust-browser:a.css"),
+            ("/a.css", "rust-browser:a.css"),
+            (" b.css\n", "rust-browser:test/b.css"),
+            ("", "rust-browser:test/rules?q"),
+            ("?a", "rust-browser:test/rules?a"),
+            ("#a", "rust-browser:test/rules?q#a"),
+            // An absolute address stays as it is.
+            ("rust-browser:/test/a", "rust-browser:/test/a"),
+            ("rust-browser:other", "rust-browser:other"),
+            ("https://a.example/b", "https://a.example/b"),
+            ("//a.example/b", "rust-browser://a.example/b"),
+        ] {
+            let read = base.resolve(written).unwrap();
+            assert_eq!(read.as_str(), address, "{written:?}");
+        }
+    }
+
+    #[test]
+    fn a_file_is_the_same_whatever_part_of_it_is_meant() {
+        let file = |address: &str| read(address).without_fragment();
+        assert_eq!(
+            file("https://a.example/b?c#d"),
+            read("https://a.example/b?c")
+        );
+        assert_eq!(file("https://a.example/b"), read("https://a.example/b"));
+    }
+}
