@@ -1,6 +1,6 @@
 name: Engine nightly
 # The own engine's slow checks: every public page that runs no script, and
-# fuzzing. No other workflow waits for this one and it is not a required check,
+# fuzzing. Also its requests to our own test server once more. No other workflow waits for this one and it is not a required check,
 # so a failure blocks nothing and opens no issue: it shows in the Actions tab.
 # For a pull request, choose Run workflow and its branch there, or
 # `gh workflow run engine-nightly.yml --ref BRANCH`.
@@ -44,6 +44,27 @@ jobs:
           path: target/layout-tests/
           if-no-files-found: ignore
 
+  requests:
+    name: Requests to our own test server (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Rust
+        run: rustup toolchain install 1.99.1 --profile minimal
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      # An ordinary build, which refuses the server, one that may use it, and a
+      # release build, which refuses it too.
+      - run: cargo test -p request-rules -p fetching --locked
+      - run: cargo test -p fetching --features test-server --locked
+      - run: cargo test -p fetching --release --locked
+
   fuzz:
     name: Fuzzing (${{ matrix.reader }})
     runs-on: ubuntu-24.04
@@ -52,7 +73,7 @@ jobs:
       # A crash in one reader must not stop the others.
       fail-fast: false
       matrix:
-        reader: [html, css, png, address]
+        reader: [html, css, png, address, answer]
     env:
       READER: ${{ matrix.reader }}
       CARGO_FUZZ_VERSION: 0.13.2

@@ -1,14 +1,15 @@
 #!/bin/sh
-# Fuzzes one reader: run.sh html|css|png|address [SECONDS], 5 minutes by default, on
+# Fuzzes one reader: run.sh html|css|png|address|answer [SECONDS], 5 minutes by default, on
 # JOBS processors (all of them by default). New inputs go to corpus/ and a crash
 # or hang to artifacts/, which makes it fail. See README.md.
 set -eu
 
-reader=${1:?usage: run.sh html|css|png|address [SECONDS]}
+reader=${1:?usage: run.sh html|css|png|address|answer [SECONDS]}
 seconds=${2:-300}
 jobs=${JOBS:-$(nproc)}
 cd "$(dirname "$0")"
 
+crashes="../tests/crashes/$reader"
 # Long inputs mostly repeat themselves and make each try slower. Our own code
 # may not use `unsafe`, so the HTML and CSS readers can only panic or hang, and
 # run several times faster without the address sanitizer. The PNG decoder is
@@ -19,6 +20,11 @@ case $reader in
   png) longest=4096 sanitizer=address seeds='../pages' ;;
   # Other people's code too. Its seeds are the crash tests.
   address) longest=512 sanitizer=address seeds= ;;
+  # And here: "ureq" and what it reads HTTP with.
+  answer)
+    longest=4096 sanitizer=address seeds=
+    crashes=../../fetching/tests/crashes/answer
+    ;;
   *) echo "run.sh: no reader called $reader" >&2; exit 2 ;;
 esac
 
@@ -27,7 +33,7 @@ mkdir -p "corpus/$reader"
 # libFuzzer would go on after a hang or running out of memory.
 # shellcheck disable=SC2086 # the seeds are several folders
 cargo fuzz run --fuzz-dir . --sanitizer "$sanitizer" --jobs "$jobs" "$reader" \
-  "corpus/$reader" "../tests/crashes/$reader" $seeds -- \
+  "corpus/$reader" "$crashes" $seeds -- \
   -max_total_time="$seconds" -timeout=10 -ignore_timeouts=0 -ignore_ooms=0 -max_len="$longest" \
   -dict="dictionaries/$reader.txt"
 # What breaks the engine already among the seeds or the corpus is left in

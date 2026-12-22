@@ -6,9 +6,10 @@
 //! in `page_bridge::host`; this is the tab's side of [`ContentEngine`].
 //!
 //! When the page process crashes, sends something no correct page process
-//! could send, cannot be locked down, uses more than 1 GiB, or its engine stops
-//! the page, the browser shows its own stopped page for that [`Cause`] in the
-//! toolbar page, in place of the page area.
+//! could send, cannot be locked down, uses more than 1 GiB, has to go because
+//! the computer runs low on memory, or its engine stops the page, the browser
+//! shows its own stopped page for that [`Cause`] in the toolbar page, in place
+//! of the page area.
 //! While it does not answer, its last picture is dimmed and the browser asks
 //! whether to wait for it or close it ([`OwnTab::hung`]). Only Reload, or going
 //! to another page of the tab's list, starts a page again, always in a fresh
@@ -118,6 +119,8 @@ pub enum Cause {
     Lockdown,
     /// It used more than 1 GiB, shared memory included.
     OverMemory,
+    /// Windows reported low memory, and it was the first to go.
+    LowMemory,
     /// It stopped answering and was closed.
     Hung,
 }
@@ -131,6 +134,7 @@ impl Cause {
             Stop::BrokenStructure => Some(Cause::BrokenStructure),
             Stop::Lockdown(_) => Some(Cause::Lockdown),
             Stop::OverMemory => Some(Cause::OverMemory),
+            Stop::LowMemory => Some(Cause::LowMemory),
             Stop::Hung => Some(Cause::Hung),
             Stop::Closed => None,
         }
@@ -152,6 +156,9 @@ impl Cause {
             }
             Cause::OverMemory => {
                 "Its page process used more than 1 GiB of memory, so it was ended."
+            }
+            Cause::LowMemory => {
+                "The computer was running low on memory, so its page process was ended."
             }
             Cause::Hung => "It stopped responding and was closed.",
         }
@@ -180,11 +187,20 @@ pub struct OwnTab {
     scale: Cell<f64>,
     /// The page size (screen pixels) and scale last sent to the page process.
     sent: Cell<Option<(u32, u32, f64)>>,
-    /// The browser hid the page area. A new one is not shown yet either, but
-    /// its page may already draw.
-    hidden: Cell<bool>,
+    showing: Cell<Showing>,
     /// The picture was given up while hidden, so showing asks for a new one.
     gave_up: Cell<bool>,
+}
+
+/// Whether the browser shows a tab's page area. When memory runs low, page
+/// processes of tabs that are not shown are ended first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Showing {
+    /// A new tab: not shown so far, but its page may already draw.
+    NotYet,
+    Shown,
+    /// The browser hid it, so its page gives up its picture.
+    Hidden,
 }
 
 impl OwnTab {
@@ -216,7 +232,7 @@ impl OwnTab {
             area,
             scale: Cell::new(1.0),
             sent: Cell::new(None),
-            hidden: Cell::new(false),
+            showing: Cell::new(Showing::NotYet),
             gave_up: Cell::new(false),
         };
         tab.start_process()?;
@@ -240,6 +256,7 @@ impl OwnTab {
             Arc::clone(&self.wake),
         ) {
             Ok(mut process) => {
+                process.set_shown(self.showing.get() == Showing::Shown);
                 process.load(content, scroll);
                 process.set_focused(self.area.is_focused());
                 let _ = self.send_size(&mut process);
@@ -402,7 +419,11 @@ impl OwnTab {
     /// Gives up the picture of a hidden tab. A page still loading first opens,
     /// and one that does not answer keeps its last picture to show dimmed.
     fn give_up_picture(&self) {
-        if !self.hidden.get() || self.gave_up.get() || self.loading.get() || self.hung() {
+        if self.showing.get() != Showing::Hidden
+            || self.gave_up.get()
+            || self.loading.get()
+            || self.hung()
+        {
             return;
         }
         if let Some(process) = self.process.borrow_mut().as_mut() {
@@ -414,7 +435,7 @@ impl OwnTab {
 
     /// Whether the tab is shown but its page has yet to draw what to show.
     pub fn awaits_picture(&self) -> bool {
-        !self.hidden.get()
+        self.showing.get() != Showing::Hidden
             && self.process.borrow().is_some()
             && self.stopped.get().is_none()
             && !self.hung()
@@ -596,7 +617,14 @@ impl ContentEngine for OwnTab {
 
     fn set_visible(&self, visible: bool) -> EngineResult<()> {
         self.area.set_visible(visible);
-        self.hidden.set(!visible);
+        self.showing.set(if visible {
+            Showing::Shown
+        } else {
+            Showing::Hidden
+        });
+        if let Some(process) = self.process.borrow().as_ref() {
+            process.set_shown(visible);
+        }
         if !visible {
             self.give_up_picture();
         } else if self.gave_up.replace(false)

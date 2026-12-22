@@ -269,6 +269,7 @@ jobs:
           cargo test --locked --bin rust-browser native_own_engine_stopped_page_and_reload -- --ignored --test-threads=1
           cargo test --locked --bin rust-browser native_own_engine_keyboard_after_a_stop -- --ignored --test-threads=1
           cargo test --locked --bin rust-browser native_own_engine_hang_prompt_wait_and_close -- --ignored --test-threads=1
+          cargo test --locked --bin rust-browser native_own_engine_low_memory_ends_hidden_pages_first -- --ignored --test-threads=1
           cargo test --locked --bin rust-browser native_own_engine_scrolls_and_resizes -- --ignored --test-threads=1
           cargo test --locked --bin rust-browser native_own_engine_links_and_history -- --ignored --test-threads=1
           cargo test --locked --bin rust-browser native_own_engine_shows_the_pictures_page -- --ignored --test-threads=1
@@ -364,8 +365,9 @@ jobs:
   # succeeds only if the scope check passed and every job it required passed; a
   # documentation-only change reports success with both Windows jobs skipped.
   # The own engine's package (engine/), the page program (page/) and what it
-  # shares with the browser (page-bridge/), and the reader of web addresses
-  # (web-address/), on their own: they need no WebKitGTK or WebView2. The engine's
+  # shares with the browser (page-bridge/), the reader of web addresses
+  # (web-address/), the rules for requests (request-rules/) and the library that
+  # fetches (fetching/), on their own: they need no WebKitGTK or WebView2. The engine's
   # picture tests compare exact pixels, the same on both systems; on Windows the
   # page program also runs locked down.
   engine-linux:
@@ -381,9 +383,16 @@ jobs:
       - name: Install Rust tools
         run: rustup toolchain install 1.99.1 --profile minimal --component rustfmt --component clippy
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - run: cargo fmt -p own-engine -p own-engine-layout-tests -p page-bridge -p rust-browser-page -p web-address -- --check
-      - run: cargo clippy -p own-engine -p own-engine-layout-tests -p page-bridge -p rust-browser-page -p web-address --locked --all-targets -- -D warnings
-      - run: cargo test -p own-engine -p own-engine-layout-tests -p page-bridge -p rust-browser-page -p web-address --locked
+      - run: cargo fmt -p own-engine -p own-engine-layout-tests -p page-bridge -p rust-browser-page -p web-address -p request-rules -p fetching -- --check
+      - run: cargo clippy -p own-engine -p own-engine-layout-tests -p page-bridge -p rust-browser-page -p web-address -p request-rules -p fetching --locked --all-targets -- -D warnings
+      - run: cargo test -p own-engine -p own-engine-layout-tests -p page-bridge -p rust-browser-page -p web-address -p request-rules -p fetching --locked
+      # Another build of the library that fetches, and the only kind that may talk to
+      # our own test server on this machine; the one above shows that it may not.
+      - run: cargo clippy -p fetching --features test-server --locked --all-targets -- -D warnings
+      - run: cargo test -p fetching --features test-server --locked
+      # A release build, as people get it: it refuses the server, and there is none
+      # with the way to it.
+      - run: cargo test -p fetching --release --locked
       # The fuzzing package (engine/fuzz/) is a workspace of its own that only the
       # scheduled fuzzing builds. Checked here as an ordinary package with this
       # Rust: from the repository's folder, so rustup takes this Rust and not the
@@ -427,13 +436,20 @@ jobs:
       - name: Install Rust tools
         run: rustup toolchain install 1.99.1 --profile minimal --component rustfmt --component clippy
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - run: cargo fmt -p own-engine -p own-engine-layout-tests -p page-bridge -p rust-browser-page -p web-address -- --check
-      - run: cargo clippy -p own-engine -p own-engine-layout-tests -p page-bridge -p rust-browser-page -p web-address --locked --all-targets -- -D warnings
+      - run: cargo fmt -p own-engine -p own-engine-layout-tests -p page-bridge -p rust-browser-page -p web-address -p request-rules -p fetching -- --check
+      - run: cargo clippy -p own-engine -p own-engine-layout-tests -p page-bridge -p rust-browser-page -p web-address -p request-rules -p fetching --locked --all-targets -- -D warnings
       # Page processes start under a standard AppContainer here; LPAC is checked
       # on a real machine before each release (owner checklist).
-      - run: cargo test -p own-engine -p own-engine-layout-tests -p page-bridge -p rust-browser-page -p web-address --locked
+      - run: cargo test -p own-engine -p own-engine-layout-tests -p page-bridge -p rust-browser-page -p web-address -p request-rules -p fetching --locked
         env:
           PAGE_LOCKDOWN: appcontainer
+      # Another build of the library that fetches, and the only kind that may talk to
+      # our own test server on this machine; the one above shows that it may not.
+      - run: cargo clippy -p fetching --features test-server --locked --all-targets -- -D warnings
+      - run: cargo test -p fetching --features test-server --locked
+      # A release build, as people get it: it refuses the server, and there is none
+      # with the way to it.
+      - run: cargo test -p fetching --release --locked
       # The public picture and crash tests (engine/tests/wpt-layout/README.md), with
       # the release build their time limit is meant for. This cache comes after the
       # one above, so that it is saved before that one empties unknown folders.
