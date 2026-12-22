@@ -17,7 +17,7 @@ The own engine draws pages inside the page process (see `GLOSSARY.md`), where Di
 ## Consequences
 
 - The page process scrolls and redraws everything visible, on one core. A hung page does not scroll. Drawing lists use page positions and the scroll position is kept apart, so another part could scroll later.
-- The target is that 95 of 100 scroll steps take under 7 ms at 1920x1080 and under 16.7 ms at 4K, on the owner's PC with our test pages. If it is missed, redrawing only what changed comes first and using more cores second. The GPU is considered only if real pages still miss it.
+- The target is that 95 of 100 scroll steps take under 7 ms at 1920x1080 and under 16.7 ms at 4K, on the owner's PC with our test pages. From milestone 2 on, the 7 ms also hold for every saved page (issue #195). If it is missed, redrawing only what changed comes first and using more cores second. The GPU is considered only if real pages still miss it.
 - The same page, fonts, size and display scale give identical pixels on Windows and Linux. Drawing code therefore never uses a shortcut whose result depends on the processor or the system. If a GPU version is ever added, the CPU version stays as the reference for tests.
 - Pages are drawn at the real display scale, not stretched. Letters sit on quarter pixels sideways and whole pixels up and down.
 - Drawing has limits, as first estimates: 8 MiB of stored letter shapes per page, and 1 million steps per picture. Past the second limit the rest is not drawn and the tab shows a notice. Shapes are cut to the visible area before they are filled.
