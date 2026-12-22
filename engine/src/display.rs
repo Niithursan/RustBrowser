@@ -15,8 +15,8 @@ use crate::layout::{Canvas, LayoutTree};
 use crate::lines::{Bullet, TextPiece};
 use crate::paint::{Clip, Paint, Painted, Part};
 use crate::style::{
-    BOTTOM, BackgroundImage, Border, BorderStyle, BulletShape, Color, LEFT, RIGHT, Repeat, Size,
-    TOP,
+    BOTTOM, BackgroundImage, Border, BorderStyle, BulletShape, CONTROL_LINE, Color, LEFT, RIGHT,
+    Repeat, Size, TOP,
 };
 use crate::text::Glyph;
 use skrifa::GlyphId;
@@ -526,26 +526,13 @@ fn ring(centre: (f32, f32), outside: f32, inside: f32) -> Vec<(f32, f32)> {
     points
 }
 
-/// The colours of a box to tick, on and off, as in Edge.
+/// The colour of a box to tick that is on, as in Edge.
 const TICKED: Color = Color {
     r: 0,
     g: 117,
     b: 255,
     a: 255,
 };
-const UNTICKED: Color = Color {
-    r: 118,
-    g: 118,
-    b: 118,
-    a: 255,
-};
-const WHITE: Color = Color {
-    r: 255,
-    g: 255,
-    b: 255,
-    a: 255,
-};
-
 /// Draws what a form control shows besides its text, in its border box.
 fn draw_mark(steps: &mut Vec<Step>, mark: Mark, outer: Edges, color: Color, scale: f32) {
     let (width, height) = (outer.right - outer.left, outer.bottom - outer.top);
@@ -562,7 +549,7 @@ fn draw_mark(steps: &mut Vec<Step>, mark: Mark, outer: Edges, color: Color, scal
     let line = scale.round().max(1.0);
     match mark {
         Mark::Check { on } => {
-            let color = if on { TICKED } else { UNTICKED };
+            let color = if on { TICKED } else { CONTROL_LINE };
             fill_box(steps, outer, color);
             if on {
                 let tick = [
@@ -574,17 +561,17 @@ fn draw_mark(steps: &mut Vec<Step>, mark: Mark, outer: Edges, color: Color, scal
                     (-1.0, 4.2),
                 ];
                 let points = shape(&tick, centre, unit);
-                let color = WHITE;
+                let color = Color::WHITE;
                 steps.push(Step::Polygon { points, color });
             } else {
-                fill_box(steps, outer.inset([line; 4]), WHITE);
+                fill_box(steps, outer.inset([line; 4]), Color::WHITE);
             }
         }
         Mark::Radio { on } => {
-            let color = if on { TICKED } else { UNTICKED };
+            let color = if on { TICKED } else { CONTROL_LINE };
             let radius = 6.5 * unit;
             let mut disc = |points, color| steps.push(Step::Polygon { points, color });
-            disc(circle_at(centre, radius), WHITE);
+            disc(circle_at(centre, radius), Color::WHITE);
             disc(ring(centre, radius, (radius - line).max(0.0)), color);
             if on {
                 disc(circle_at(centre, 3.5 * unit), color);

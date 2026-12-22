@@ -519,7 +519,7 @@ const LINK: Color = Color {
 
 /// The line around a control, a button, and the words that say what to type, in
 /// Edge's colours.
-const CONTROL_LINE: Color = Color {
+pub const CONTROL_LINE: Color = Color {
     r: 118,
     g: 118,
     b: 118,
@@ -659,19 +659,27 @@ impl Styles {
         style.display = on_its_own(style.display);
         if plain {
             for side in [TOP, RIGHT, BOTTOM, LEFT] {
-                if let (2.0, Size::Px(room)) = (style.border[side].width, style.padding[side]) {
-                    style.border[side] = Border {
-                        width: 1.0,
-                        style: BorderStyle::Solid,
-                        color: CONTROL_LINE,
-                    };
+                if style.border[side].width != 2.0 {
+                    continue;
+                }
+                style.border[side] = Border {
+                    width: 1.0,
+                    style: BorderStyle::Solid,
+                    color: CONTROL_LINE,
+                };
+                if let Size::Px(room) = style.padding[side] {
                     style.padding[side] = Size::Px(room + 1.0);
                 }
             }
         }
         style.clips |= control.cuts();
-        if let (Control::List, Size::Px(room)) = (control, style.padding[RIGHT]) {
-            style.padding[RIGHT] = Size::Px(room + controls::SCROLLBAR);
+        if control == Control::List {
+            if let Size::Px(room) = style.padding[RIGHT] {
+                style.padding[RIGHT] = Size::Px(room + controls::SCROLLBAR);
+            }
+            if style.vertical_align == VerticalAlign::Keyword(AlignKeyword::Baseline) {
+                style.vertical_align = VerticalAlign::Keyword(AlignKeyword::TextBottom);
+            }
         }
         let Some(label) = label else {
             return;
@@ -736,7 +744,9 @@ impl Styles {
                 ..DecorationLines::default()
             },
             decoration_color: LINK,
-            margin: [Size::Px(4.0); 4],
+            background: Color::WHITE,
+            margin: [Size::Px(2.0); 4],
+            padding: [Size::Px(2.0); 4],
             visible: style.visible,
             ..ComputedStyle::initial()
         };
@@ -908,6 +918,7 @@ pub fn compute(
                     let plain = !cascade.page_draws_box();
                     let label = control.label(document, id, element);
                     styles.dress_control(id, &mut style, (control, label), plain);
+                    hidden[id.index()] |= !control.shows_contents();
                     if control == Control::Blank {
                         let kind = element.attribute("type").unwrap_or_default();
                         ignored.note(format!("element input type={}", kind.to_lowercase()));

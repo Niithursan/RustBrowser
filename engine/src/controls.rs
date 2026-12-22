@@ -84,6 +84,10 @@ pub const OPTION_ROOM: [f32; 2] = [4.0, 16.0];
 /// and a list's options.
 pub const SCROLLBAR: f32 = 15.0;
 
+/// How many letters of an option count for how wide a list is. More take memory
+/// to measure and never fit in a page area.
+const MOST_MEASURED: usize = 5000;
+
 /// An option's padding below its line, and its least height without that, as a
 /// part of its font size: as in the default style sheet.
 const OPTION_BELOW: f32 = 1.0;
@@ -160,27 +164,18 @@ impl Control {
         node: NodeId,
         element: &'a Element,
     ) -> Option<Label<'a>> {
-        // The standard takes the line feeds out of what a field says.
-        let line = |text: &str| text.replace(['\n', '\r'], "");
         let value = element.attribute("value");
-        let typed = value.map(line).unwrap_or_default();
-        let hint = |line: bool| {
-            let hint = element.attribute("placeholder").unwrap_or_default();
-            Label {
-                text: if line {
-                    hint.replace(['\n', '\r'], "").into()
-                } else {
-                    hint.into()
-                },
-                placeholder: true,
-            }
-        };
+        let typed = one_line(value.unwrap_or_default());
+        let hint = element.attribute("placeholder").unwrap_or_default();
         let says = |text: Cow<'a, str>| Label {
             text,
             placeholder: false,
         };
         match self {
-            Control::Field | Control::Password if typed.is_empty() => Some(hint(true)),
+            Control::Field | Control::Password if typed.is_empty() => Some(Label {
+                text: one_line(hint).into(),
+                placeholder: true,
+            }),
             Control::Field => Some(says(typed.into())),
             Control::Password => Some(says("\u{2022}".repeat(typed.chars().count()).into())),
             Control::Push => {
@@ -206,9 +201,10 @@ impl Control {
                     chosen.map(|option| option.text).unwrap_or_default().into(),
                 ))
             }
-            Control::TextArea if document.nodes.children(node).next().is_none() => {
-                Some(hint(false))
-            }
+            Control::TextArea if document.nodes.children(node).next().is_none() => Some(Label {
+                text: hint.into(),
+                placeholder: true,
+            }),
             Control::TextArea
             | Control::Button
             | Control::Check
@@ -246,7 +242,8 @@ impl Control {
                     .map(|option| {
                         // Those in a group are set in by four spaces.
                         let inset = if option.grouped { "    " } else { "" };
-                        measure(&format!("{inset}{}", option.text))
+                        let text = option.text.chars().take(MOST_MEASURED);
+                        measure(&inset.chars().chain(text).collect::<String>())
                     })
                     .fold(0.0, f32::max);
                 own.width = Some(widest.ceil() + OPTION_ROOM[0] + OPTION_ROOM[1]);
@@ -256,6 +253,11 @@ impl Control {
         }
         own
     }
+}
+
+/// The standard takes the line feeds out of what a field says.
+fn one_line(text: &str) -> String {
+    text.replace(['\n', '\r'], "")
 }
 
 /// What an `<option>` shows instead of what is in it.

@@ -630,7 +630,6 @@ fn limit(size: Size, of: Option<f32>) -> Option<f32> {
 }
 
 /// A box's edges, and the sizes asked for its content box.
-#[derive(Clone)]
 struct Sizing {
     border: [Border; 4],
     padding: [f32; 4],
@@ -1496,6 +1495,13 @@ impl Layout<'_> {
             for &child in &block.children {
                 if let Some(shift) = self.shifts.get_mut(child) {
                     shift.1 += down;
+                }
+            }
+            // Boxes in it come later in the list than it does.
+            let within = |out: &&mut Out| out.parent >= frame.box_index;
+            for out in self.outs.iter_mut().rev().take_while(within) {
+                if out.parent == frame.box_index {
+                    out.y += down;
                 }
             }
             if let Some(marker) = marker {

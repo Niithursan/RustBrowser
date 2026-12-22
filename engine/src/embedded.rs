@@ -11,7 +11,8 @@ use web_address::WebAddress;
 pub struct Embedded<'a> {
     /// Its address as the page wrote it, if a link can lead there.
     pub address: Option<&'a str>,
-    /// What the link says. `None` for a box that would show nothing anyway.
+    /// What the link says, or the box without one. `None` for a frame that has
+    /// nothing to show.
     pub words: Option<String>,
 }
 
@@ -30,31 +31,40 @@ impl<'a> Embedded<'a> {
         if element.namespace != Namespace::Html {
             return None;
         }
+        let (name, frame) = match element.name.as_str() {
+            "iframe" if element.attribute("srcdoc").is_some() => {
+                return Some(Embedded::unlinked(true));
+            }
+            "iframe" => ("src", true),
+            "embed" => ("src", false),
+            "object" => ("data", false),
+            _ => return None,
+        };
+        let nothing = Embedded {
+            address: None,
+            words: None,
+        };
+        let written = element.attribute(name).unwrap_or_default();
         let kind = element.attribute("type").unwrap_or_default();
-        match element.name.as_str() {
-            "iframe" if element.attribute("srcdoc").is_some() => Some(Embedded {
-                address: None,
-                words: Some("Embedded page".to_owned()),
-            }),
-            "iframe" => Some(link(element, "src", base).map_or(
-                Embedded {
-                    address: None,
-                    words: None,
-                },
-                |(address, leads)| Embedded::new(element, address, &leads, true),
-            )),
-            "embed" => {
-                let (address, leads) = link(element, "src", base)?;
-                let page = is_page(kind, &leads);
-                Some(Embedded::new(element, address, &leads, page))
-            }
-            "object" => {
-                let (address, leads) = link(element, "data", base)?;
-                let page = is_page(kind, &leads);
-                (page || !has_contents(document, node))
-                    .then(|| Embedded::new(element, address, &leads, page))
-            }
-            _ => None,
+        let (embedded, page) = if let Some(kind) = data_type(written) {
+            let page = frame || is_page_type(kind);
+            (Embedded::unlinked(page), page)
+        } else if let Some(leads) = opens(written, base) {
+            let page = frame || is_page(kind, &leads);
+            (Embedded::new(element, written, &leads, page), page)
+        } else {
+            return frame.then_some(nothing);
+        };
+        let instead = element.name == "object" && !page && has_contents(document, node);
+        (!instead).then_some(embedded)
+    }
+
+    /// For what is written into the page itself, which no link can lead to.
+    fn unlinked(page: bool) -> Embedded<'a> {
+        let what = if page { "page" } else { "content" };
+        Embedded {
+            address: None,
+            words: Some(format!("Embedded {what}")),
         }
     }
 
@@ -76,27 +86,45 @@ impl<'a> Embedded<'a> {
     }
 }
 
-/// The address in an attribute, as written and as read, if it is one that a
-/// link could open.
-fn link<'a>(element: &'a Element, name: &str, base: &Base) -> Option<(&'a str, WebAddress)> {
-    let written = element.attribute(name).filter(|a| !a.trim().is_empty())?;
+/// The address written in an attribute, if it is one that a link could open.
+fn opens(written: &str, base: &Base) -> Option<WebAddress> {
+    if written.trim().is_empty() {
+        return None;
+    }
     let leads = base.resolve(written).ok()?;
-    let opens = matches!(leads.scheme(), "https" | "http" | "rust-browser");
-    opens.then_some((written, leads))
+    matches!(leads.scheme(), "https" | "http" | "rust-browser").then_some(leads)
+}
+
+/// The type of what a `data:` address holds.
+fn data_type(written: &str) -> Option<&str> {
+    let written = written.trim_start();
+    let scheme = written.get(..5)?;
+    let rest = written.get(5..)?;
+    let end = rest.find([',', ';']).unwrap_or(rest.len());
+    scheme.eq_ignore_ascii_case("data:").then(|| &rest[..end])
+}
+
+fn is_page_type(kind: &str) -> bool {
+    let page = ["text/html", "application/xhtml+xml"];
+    page.iter().any(|page| kind.eq_ignore_ascii_case(page))
 }
 
 /// Whether a type, or without one the name of the file, says that it is a page.
+/// So does a name that tells nothing.
 fn is_page(kind: &str, address: &WebAddress) -> bool {
     let kind = kind.split(';').next().unwrap_or_default().trim();
     if !kind.is_empty() {
-        let page = ["text/html", "application/xhtml+xml"];
-        return page.iter().any(|page| kind.eq_ignore_ascii_case(page));
+        return is_page_type(kind);
     }
     let path = address.as_str().split(['?', '#']).next();
-    let path = path.unwrap_or_default().to_ascii_lowercase();
-    [".html", ".htm", ".xhtml"]
-        .iter()
-        .any(|end| path.ends_with(end))
+    let path = path.unwrap_or_default();
+    let host_and_path = path.split_once("//").map_or(path, |(_, rest)| rest);
+    let Some((_, file)) = host_and_path.rsplit_once('/') else {
+        return true;
+    };
+    let pages = ["html", "htm", "xhtml", "php", "asp", "aspx", "jsp", "cgi"];
+    file.rsplit_once('.')
+        .is_none_or(|(_, end)| pages.iter().any(|page| end.eq_ignore_ascii_case(page)))
 }
 
 /// Whether an `<object>` holds something to show in its stead.
@@ -104,6 +132,7 @@ fn has_contents(document: &Document, node: NodeId) -> bool {
     document.nodes.children(node).any(|child| {
         let words = document.text(child).is_some_and(|t| !t.trim().is_empty());
         let name = document.element(child).map(|e| e.name.as_str());
-        words || name.is_some_and(|name| name != "param")
+        let never_shows = ["param", "script", "style", "template"];
+        words || name.is_some_and(|name| !never_shows.contains(&name))
     })
 }

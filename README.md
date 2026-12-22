@@ -1217,7 +1217,8 @@ Pages run no scripts: what `<noscript>` holds shows, in the head as well as the 
 label, value or chosen option, and do nothing; a password shows as dots, hidden fields do
 not show, and a range or colour field is an empty box. A page in an `<iframe>`,
 `<object>` or `<embed>` is never loaded: its box stays in its place and holds a link to
-it, "Embedded page:" with its title or address. An `<object>` that is not a page shows
+it, "Embedded page:" with its title or address (only the words when it is written into the
+page itself). An `<object>` that is not a page shows
 what stands in for it, as `<video>` and `<audio>` do.
 Tables and other elements with a drawing of their own show only what is in them,
 SVG, MathML and templates are read but not drawn yet, and each such element on a page is

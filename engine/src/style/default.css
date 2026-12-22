@@ -318,15 +318,13 @@ textarea {
   background: white;
   white-space: pre-wrap;
 }
+textarea[wrap=off i] {
+  white-space: pre;
+}
 select {
   box-sizing: border-box;
   border: 1px solid #767676;
   background: white;
-  white-space: pre;
-}
-/* Those that show several options. */
-select[multiple], select[size]:not([size="0"]):not([size="1"]) {
-  vertical-align: text-bottom;
   white-space: nowrap;
 }
 optgroup, option {
@@ -371,14 +369,14 @@ input[type=image i] {
 }
 
 /* Embedded pages */
+embed[hidden] {
+  display: inline;
+  width: 0;
+  height: 0;
+}
 iframe {
   border: 2px inset #EEEEEE;
 }
 iframe[frameborder="0"], iframe[frameborder=no i] {
   border: none;
-}
-
-/* Media that is not drawn */
-audio:not([controls]) {
-  display: none;
 }

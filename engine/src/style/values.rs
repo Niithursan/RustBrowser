@@ -262,7 +262,6 @@ impl Color {
         b: 0,
         a: 255,
     };
-    #[cfg_attr(not(test), expect(dead_code, reason = "used by tests"))]
     pub const WHITE: Color = Color {
         r: 255,
         g: 255,
@@ -401,9 +400,10 @@ impl Property {
     /// A border or background property, which takes a form control's usual look
     /// from it in other browsers.
     pub fn draws_box(self) -> bool {
-        let border = [BORDER_WIDTHS, BORDER_STYLES, BORDER_COLORS].concat();
         matches!(self, Property::BackgroundColor | Property::BackgroundImage)
-            || border.contains(&self)
+            || BORDER_WIDTHS.contains(&self)
+            || BORDER_STYLES.contains(&self)
+            || BORDER_COLORS.contains(&self)
     }
 
     pub fn inherited(self) -> bool {

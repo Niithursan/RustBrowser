@@ -484,6 +484,7 @@ fn what_stands_in_for_an_object_or_media_shows() {
         "<p>instead",
     );
     same("<audio controls src=song.mp3>instead</audio>", "instead");
+    same("<audio src=song.mp3>instead</audio>", "instead");
     let mut page = load("<object data=film.swf><embed src=film.swf></object>");
     assert_eq!(links(&mut page).len(), 1);
     // A picture that would stand in for what shows is not asked for.
@@ -544,6 +545,8 @@ fn absurd_sizes_and_nesting_do_no_harm() {
         format!("<select>{}</select>", "<option>One".repeat(20_000)),
         format!("<select>{}</select>", deep("option")),
         format!("<select size=4>{}</select>", deep("optgroup label=G")),
+        format!("{}<option>One", "<select><object data=a.swf>".repeat(200))
+            + &"<option>x".repeat(100_000),
         deep("object data=a.swf"),
         deep("button"),
         deep("details"),
@@ -551,4 +554,114 @@ fn absurd_sizes_and_nesting_do_no_harm() {
         let start: String = contents.chars().take(60).collect();
         assert!(shown(&contents).is_some(), "{start}");
     }
+}
+
+#[test]
+fn a_button_shows_what_the_style_sheet_adds() {
+    let sheet = "<style>.a::before { content: 'Se' } .a::after { content: 'nd' }</style>";
+    assert!(drawn(&format!("{sheet}<button class=a></button>")) == drawn("<button>Send</button>"));
+    // Only a button: a field would give away what is in it.
+    let sheet = "<style>input::after { content: attr(value) }</style>";
+    let field = "<input type=password value=secret>";
+    assert!(drawn(&format!("{sheet}{field}")) == drawn(field));
+}
+
+#[test]
+fn what_a_closed_list_never_shows_is_not_asked_for() {
+    let page = load("<select><option style='background: url(a.png)'>One<img src=b.png></select>");
+    assert_eq!(page.missing_files(), [""; 0]);
+}
+
+#[test]
+fn a_list_is_as_wide_as_its_options_are_drawn() {
+    let list = |style: &str, text: &str| {
+        drawn(&format!(
+            "<select style='text-transform: {style}'><option>{text}</select>"
+        ))
+    };
+    assert!(list("uppercase", "information desk") == list("none", "INFORMATION DESK"));
+    assert!(list("lowercase", "INFORMATION DESK") == list("none", "information desk"));
+    assert!(list("capitalize", "information desk") == list("none", "Information Desk"));
+}
+
+#[test]
+fn a_size_that_is_no_number_makes_a_closed_list() {
+    let closed = drawn("x<select><option>One</select>");
+    for size in ["''", "abc", "01", "-4", "0"] {
+        assert!(
+            drawn(&format!("x<select size={size}><option>One</select>")) == closed,
+            "{size}"
+        );
+    }
+}
+
+#[test]
+fn a_field_with_padding_in_percent_has_one_kind_of_border() {
+    let picture = drawn("<input style='padding: 1px 5%'>");
+    let grey = |x, y| pixel(&picture, x, y) == [118; 3];
+    assert!(grey(100, 0) && grey(0, 10));
+}
+
+#[test]
+fn boxes_out_of_the_flow_go_with_the_middle_of_a_button() {
+    let button = |height: &str| {
+        let red = "<i style='position: absolute; width: 5px; height: 5px; background: red'></i>";
+        let picture = drawn(&format!("<button style='{height}'>{red}Send</button>"));
+        edges(&picture, |colour| colour == [255, 0, 0]).unwrap()[1]
+    };
+    assert_eq!(button("height: 61px"), button("") + 20);
+}
+
+#[test]
+fn an_embedded_page_says_so_even_without_a_link() {
+    let empty = drawn("<iframe></iframe>");
+    for contents in [
+        "<iframe src='data:text/html,text'></iframe>",
+        "<iframe src=' DATA:text/html,text'></iframe>",
+    ] {
+        assert!(drawn(contents) != empty, "{contents}");
+        assert_eq!(links(&mut load(contents)), [], "{contents}");
+    }
+    for contents in [
+        "<embed src='data:text/html,text'>",
+        "<object data='data:text/html,text'></object>",
+        "<object data='data:text/html,text'>instead</object>",
+    ] {
+        assert!(shown(contents).is_some(), "{contents}");
+        assert!(drawn(contents) != drawn("instead"), "{contents}");
+        assert_eq!(links(&mut load(contents)), [], "{contents}");
+    }
+    assert_eq!(shown("<embed hidden src=music.mid>"), None);
+}
+
+#[test]
+fn an_object_whose_address_has_no_file_type_is_a_page() {
+    for address in [
+        "https://v.example/embed/abc",
+        "https://v.example/",
+        "page.php?a=b.swf",
+    ] {
+        let page = format!("<object data='{address}'>Your browser is too old</object>");
+        assert_eq!(links(&mut load(&page)).len(), 1, "{address}");
+    }
+    // Nothing in it could stand in for it.
+    let page = "<object data=film.swf><script>play()</script><style>p {}</style></object>";
+    assert_eq!(links(&mut load(page)).len(), 1);
+}
+
+#[test]
+fn the_link_to_an_embedded_page_is_readable_on_any_background() {
+    let page = drawn("<iframe src=other style='background: black'></iframe>");
+    let [left, top, right, bottom] = edges(&page, |colour| colour == [0, 0, 238]).unwrap();
+    for (x, y) in [(left - 1, top - 1), (right, bottom)] {
+        assert_eq!(pixel(&page, x, y), WHITE);
+    }
+}
+
+#[test]
+fn a_text_area_that_does_not_wrap_stays_on_one_line() {
+    let long = "word ".repeat(20);
+    let picture = drawn(&format!("<textarea wrap=off>{long}</textarea>"));
+    let black = |colour: [u8; 3]| colour == [0; 3];
+    assert!(edges(&picture, black).unwrap()[3] < 18);
 }

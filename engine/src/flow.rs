@@ -39,6 +39,7 @@ use crate::style::{
 };
 use crate::text::{self, Glyph, Hyphen, Letter, Shaper};
 use icu_segmenter::{LineSegmenter, LineSegmenterBorrowed, options::LineBreakOptions};
+use std::borrow::Cow;
 use std::ops::Range;
 
 /// An element, or what its `::before`, `::after` or marker generates.
@@ -504,6 +505,12 @@ pub fn build(
     };
     let mut counters = Counters::new(document, styles);
     let element = |node| Source { node, pseudo: None };
+    let generated = |source: Source, pseudo| {
+        Walk::Open(Source {
+            pseudo: Some(pseudo),
+            ..source
+        })
+    };
     let push_children = |walk: &mut Vec<Walk>, id: NodeId| {
         let from = walk.len();
         let children = document.nodes.children(id);
@@ -584,10 +591,11 @@ pub fn build(
                     reading.open(source, style);
                     reading.stands_for(own, control.mark(e), !control.cuts());
                     if control == Control::File {
-                        reading.part(source, PseudoElement::FileButton, "Choose File");
+                        let text = reading.fits(&mut room, "Choose File");
+                        reading.part(source, PseudoElement::FileButton, text);
                     }
                     if let Some(label) = control.label(document, source.node, e) {
-                        let text = room.take(&label.text).unwrap_or_default();
+                        let text = reading.fits(&mut room, &label.text);
                         reading.part(source, PseudoElement::Label, text);
                     }
                     if !control.shows_contents() {
@@ -596,21 +604,25 @@ pub fn build(
                     }
                     counters.enter(Some(e));
                     walk.push(Walk::Close(source));
+                    // Only a button has them, as in other browsers.
+                    let adds = control == Control::Button;
+                    walk.extend(adds.then(|| generated(source, PseudoElement::After)));
                     push_children(&mut walk, source.node);
+                    walk.extend(adds.then(|| generated(source, PseudoElement::Before)));
                     continue;
                 }
                 if let Some(embedded) = Embedded::of(document, source.node, base) {
                     reading.open(source, style);
                     reading.stands_for(embedded::OWN_SIZE, None, false);
                     if let Some(words) = &embedded.words {
-                        let words = room.take(words).unwrap_or_default();
+                        let words = reading.fits(&mut room, words);
                         reading.part(source, PseudoElement::Label, words);
                     }
                     reading.close_box();
                     continue;
                 }
                 if let Some(label) = controls::option_label(e) {
-                    let text = room.take(label).unwrap_or_default();
+                    let text = reading.fits(&mut room, label);
                     reading.open(source, style);
                     reading.words(source, PseudoElement::Label, text);
                     reading.close(style);
@@ -620,15 +632,9 @@ pub fn build(
                 reading.marker(source, style, &mut counters);
                 counters.enter(Some(e));
                 walk.push(Walk::Close(source));
-                let generated = |pseudo| {
-                    Walk::Open(Source {
-                        node: source.node,
-                        pseudo: Some(pseudo),
-                    })
-                };
-                walk.push(generated(PseudoElement::After));
+                walk.push(generated(source, PseudoElement::After));
                 push_children(&mut walk, source.node);
-                walk.push(generated(PseudoElement::Before));
+                walk.push(generated(source, PseudoElement::Before));
             }
             NodeData::Document { .. }
             | NodeData::Doctype { .. }
@@ -641,6 +647,28 @@ pub fn build(
         reading.close_box();
     }
     reading.tree
+}
+
+/// A text in the case it is drawn in, near enough to measure it.
+fn in_case(text: &str, transform: TextTransform) -> Cow<'_, str> {
+    match transform {
+        TextTransform::None => text.into(),
+        TextTransform::Uppercase => text.to_uppercase().into(),
+        TextTransform::Lowercase => text.to_lowercase().into(),
+        TextTransform::Capitalize => {
+            let mut word = false;
+            let mut out = String::with_capacity(text.len());
+            for c in text.chars() {
+                if !word && c.is_alphabetic() {
+                    out.extend(c.to_uppercase());
+                } else {
+                    out.push(c);
+                }
+                word = text::continues_word(c, word);
+            }
+            out.into()
+        }
+    }
 }
 
 struct Reading<'a> {
@@ -747,6 +775,13 @@ impl Reading<'_> {
         self.close_box();
     }
 
+    /// As much of a text that the engine adds as there is room for.
+    fn fits<'t>(&mut self, room: &mut Room, text: &'t str) -> &'t str {
+        let fits = room.take(text);
+        self.tree.too_large |= fits.is_none_or(|fits| fits.len() < text.len());
+        fits.unwrap_or_default()
+    }
+
     /// Makes the box that was opened last one that stands for a control.
     fn stands_for(&mut self, own: OwnSize, mark: Option<Mark>, keeps_baseline: bool) {
         self.tree.has_shrunk_boxes = true;
@@ -793,6 +828,7 @@ impl Reading<'_> {
     /// How wide a text is on one line.
     fn width(&mut self, text: &str, style: &ComputedStyle) -> f32 {
         let (mut letters, mut glyphs) = (Vec::new(), Vec::new());
+        let text = &*in_case(text, style.text_transform);
         let script = text.chars().find_map(text::script);
         self.shaper
             .shape(text, 0, script, style, &mut letters, &mut glyphs);
