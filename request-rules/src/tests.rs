@@ -254,3 +254,29 @@ fn where_a_page_has_moved_to() {
     };
     assert_eq!(request.request().target, "/%FC");
 }
+
+#[test]
+fn only_a_kept_connection_that_ended_is_replaced_and_only_once() {
+    let page = ask("https://a.example/b").unwrap();
+    for failure in [
+        Failure::NameNotFound,
+        Failure::NotPublic,
+        Failure::NoConnection,
+        Failure::NoAnswer,
+        Failure::Certificate(CertificateProblem::Expired),
+        Failure::BadAnswer,
+        Failure::BrokeOff,
+    ] {
+        assert_eq!(page.after(failure).err(), Some(failure));
+    }
+    let ended = Failure::KeptConnectionEnded;
+    let again = page.after(ended).unwrap();
+    assert_eq!(again.request(), page.request());
+    assert_eq!(again.after(ended).err(), Some(ended));
+    // Nor once the page has moved.
+    let moved = again.judge(&answer(302, &[("location", "/c")]));
+    let Ok(Next::Ask { request, .. }) = moved else {
+        panic!("not followed")
+    };
+    assert_eq!(request.after(ended).err(), Some(ended));
+}

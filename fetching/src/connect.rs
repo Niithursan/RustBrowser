@@ -322,10 +322,7 @@ impl<In: Transport> Transport for Encrypted<In> {
     }
 
     fn is_open(&mut self) -> bool {
-        // A server says over TLS that it has finished a moment before the connection
-        // itself ends.
-        let tls = self.stream.conn.process_new_packets();
-        tls.is_ok_and(|state| !state.peer_has_closed()) && self.stream.sock.get_mut().is_open()
+        self.stream.sock.get_mut().is_open()
     }
 
     fn is_tls(&self) -> bool {

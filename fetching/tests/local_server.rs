@@ -1140,6 +1140,21 @@ fn a_page_that_falls_silent_is_handed_on_as_far_as_it_came() {
     assert_eq!(nothing, Err(No::Failed(Failure::FellSilent)));
 }
 
+/// The limit on silence is for contents; before them only the one on the answer holds.
+#[test]
+fn a_server_may_think_before_it_answers() {
+    let sent = "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 1\r\n\r\nx";
+    let mut internet = Internet::answering(&[SERVER], move |_| {
+        Reply::Drip(Vec::new(), sent.into(), 2 * SHORT, 1)
+    });
+    internet.fetcher.be_patient(Patience {
+        silence: SHORT,
+        ..Patience::default()
+    });
+    let (_, contents) = internet.open("https://page.example/", Load::Open).unwrap();
+    assert_eq!(contents, b"x");
+}
+
 #[test]
 fn a_slow_page_may_take_as_long_as_it_likes() {
     // Longer in all than either limit, but never silent for nearly as long.
