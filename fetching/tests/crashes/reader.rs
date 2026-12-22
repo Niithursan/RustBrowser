@@ -27,8 +27,8 @@ pub fn answer(bytes: &[u8]) {
         assert!(!name.is_empty() && !name.contains(char::is_uppercase));
         assert!(!value.contains(&b'\n') && !value.contains(&0));
     }
-    if let Ok(page) = page_request().judge(&answer) {
-        assert_eq!(page.status, answer.status);
+    if page_request().judge(&answer).is_ok() {
+        assert!(![206, 304].contains(&answer.status));
         assert!(answer.values("content-type").next().is_some());
     }
 }

@@ -153,7 +153,6 @@ fn a_page_arrives_and_its_request_says_only_what_the_spec_lists() {
     let internet = Internet::answering(&[SERVER], |_| page("<p>Grüße"));
     let expected = Page {
         address: WebAddress::parse("https://page.example/a?b=c#d").unwrap(),
-        status: 200,
         charset: Some("utf-8".to_owned()),
         gzip: false,
     };
@@ -246,8 +245,26 @@ fn a_page_that_says_something_went_wrong_is_a_page() {
             "HTTP/1.1 {status} No\r\nContent-Type: text/html\r\nContent-Length: 4\r\n\r\ngone"
         );
         let internet = Internet::answering(&[SERVER], move |_| Reply::Send(gone.clone().into()));
-        let (page, contents) = internet.open("https://page.example/", Load::Open).unwrap();
-        assert_eq!((page.status, &contents[..]), (status, &b"gone"[..]));
+        let (_, contents) = internet.open("https://page.example/", Load::Open).unwrap();
+        assert_eq!(contents, b"gone");
+        // For the browser alone.
+        assert_eq!(internet.fetch(NAME).unwrap().status, status);
+    }
+}
+
+#[test]
+fn a_part_of_a_page_is_not_a_page() {
+    for (status, contents) in [
+        ("206 Partial Content\r\nContent-Range: bytes 0-2/900", "<p>"),
+        ("304 Not Modified", ""),
+    ] {
+        let sent = format!(
+            "HTTP/1.1 {status}\r\nContent-Type: text/html\r\nContent-Length: {}\r\n\r\n{contents}",
+            contents.len()
+        );
+        let internet = Internet::answering(&[SERVER], move |_| Reply::Send(sent.clone().into()));
+        let opened = internet.open("https://page.example/", Load::Open);
+        assert_eq!(opened, Err(No::Refused(Refusal::NotAsked)), "{status}");
     }
 }
 

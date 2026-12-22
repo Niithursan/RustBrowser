@@ -26,12 +26,17 @@ pub enum Refusal {
     Login,
     /// A port other than 443.
     Port,
+    /// Over the longest address, `web_address::MAX_ADDRESS`, once it is `https`.
+    TooLong,
     /// A name of this computer or the local network.
     LocalName,
     /// A number outside the public internet.
     NotPublic,
     /// The page is somewhere else. Following it is not built yet.
     Moved,
+    /// An answer to a question we did not ask: a part of a page, or that a page has
+    /// not changed.
+    NotAsked,
     /// Anything but an HTML page.
     NotHtml,
     /// Packed in a way we did not offer.
@@ -69,7 +74,10 @@ impl Rules {
     /// The request for the page at this address, if it may be contacted at all. An
     /// `http` address is asked for over HTTPS.
     pub fn ask_for_page(&self, address: &WebAddress, load: Load) -> Result<PageRequest, Refusal> {
-        let address = address.clone().over_https().ok_or(Refusal::Scheme)?;
+        if !matches!(address.scheme(), "https" | "http") {
+            return Err(Refusal::Scheme);
+        }
+        let address = address.clone().over_https().ok_or(Refusal::TooLong)?;
         let host = contactable(&address)?;
         let mut headers = vec![
             ("Host", host.clone()),
@@ -133,12 +141,11 @@ pub struct PageRequest {
     request: Request,
 }
 
-/// What a page process is told about a page besides its contents.
+/// What a page process is told about a page besides its contents. Decision record
+/// 0010 lists all of it: the status and the other headers stay with the browser.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Page {
     pub address: WebAddress,
-    /// A page that says something went wrong, such as 404, is shown like any other.
-    pub status: u16,
     /// The text encoding the server declared, as it wrote it.
     pub charset: Option<String>,
     /// The contents are packed with gzip.
@@ -155,15 +162,18 @@ impl PageRequest {
         &self.request
     }
 
-    /// Whether the contents of this answer may go to a page process.
+    /// Whether the contents of this answer may go to a page process. A page that says
+    /// something went wrong, such as 404, is shown like any other.
     pub fn judge(&self, answer: &Answer) -> Result<Page, Refusal> {
         if matches!(answer.status, 301 | 302 | 303 | 307 | 308) {
             return Err(Refusal::Moved);
         }
+        if matches!(answer.status, 206 | 304) {
+            return Err(Refusal::NotAsked);
+        }
         let charset = content_type::html(answer.values("content-type")).ok_or(Refusal::NotHtml)?;
         Ok(Page {
             address: self.address.clone(),
-            status: answer.status,
             charset,
             gzip: is_gzip(answer)?,
         })
@@ -174,10 +184,9 @@ impl PageRequest {
 /// what is packed for the transfer alone, which we never ask for.
 fn is_gzip(answer: &Answer) -> Result<bool, Refusal> {
     let is = |value: &[u8], word: &str| value.trim_ascii().eq_ignore_ascii_case(word.as_bytes());
-    if !answer
-        .values("transfer-encoding")
-        .all(|value| is(value, "chunked"))
-    {
+    let mut transfers = answer.values("transfer-encoding");
+    let in_chunks = transfers.next().is_none_or(|value| is(value, "chunked"));
+    if !in_chunks || transfers.next().is_some() {
         return Err(Refusal::Packing);
     }
     let mut packings = answer.values("content-encoding");

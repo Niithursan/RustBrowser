@@ -1,4 +1,5 @@
 use super::*;
+use web_address::MAX_ADDRESS;
 
 const VERSION: &str = "0.24.1";
 
@@ -61,6 +62,17 @@ fn addresses_that_are_refused_as_they_are_written() {
 }
 
 #[test]
+fn an_address_that_https_makes_too_long() {
+    let longest = |scheme: &str| {
+        let start = format!("{scheme}://a.example/");
+        format!("{start}{}", "x".repeat(MAX_ADDRESS - start.len()))
+    };
+    assert_eq!(ask(&longest("http")).err(), Some(Refusal::TooLong));
+    assert!(ask(&longest("https")).is_ok());
+    assert_eq!(ask(&longest("ftp")).err(), Some(Refusal::Scheme));
+}
+
+#[test]
 fn addresses_that_may_be_contacted() {
     for (address, host, target) in [
         ("https://a.example/", "a.example", "/"),
@@ -111,18 +123,19 @@ fn only_an_html_page_is_passed_on() {
         200,
         &[("content-type", "text/html; charset=utf-8")],
     ));
+    // Written out in full, as a page process is told nothing else (decision record
+    // 0010), such as the status.
     assert_eq!(
         judged,
         Ok(Page {
             address: WebAddress::parse("https://a.example/b?c#d").unwrap(),
-            status: 200,
             charset: Some("utf-8".to_owned()),
             gzip: false,
         })
     );
     // What a server says went wrong is a page too.
     let missing = page.judge(&answer(404, &[("content-type", "text/html")]));
-    assert_eq!(missing.map(|page| page.status), Ok(404));
+    assert!(missing.is_ok());
 
     for headers in [
         &[][..],
@@ -142,6 +155,15 @@ fn only_an_html_page_is_passed_on() {
     for status in [301, 302, 303, 307, 308] {
         let moved = answer(status, &[("content-type", "text/html"), ("location", "/x")]);
         assert_eq!(page.judge(&moved), Err(Refusal::Moved));
+    }
+    // We ask for no part of a page, and never whether it has changed.
+    for status in [206, 304] {
+        let headers = [
+            ("content-type", "text/html"),
+            ("content-range", "bytes 0-2/900"),
+        ];
+        let judged = page.judge(&answer(status, &headers));
+        assert_eq!(judged, Err(Refusal::NotAsked), "{status}");
     }
 }
 
@@ -164,6 +186,11 @@ fn only_gzip_may_pack_a_page() {
         &[("content-encoding", "gzip, gzip")],
         &[("content-encoding", "gzip"), ("content-encoding", "br")],
         &[("transfer-encoding", "gzip, chunked")],
+        &[("transfer-encoding", "chunked, chunked")],
+        &[
+            ("transfer-encoding", "chunked"),
+            ("transfer-encoding", "chunked"),
+        ],
         &[
             ("transfer-encoding", "gzip"),
             ("transfer-encoding", "chunked"),
