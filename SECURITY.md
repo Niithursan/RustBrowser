@@ -5,12 +5,20 @@
 What will fetch real sites for the own engine is two packages. `request-rules/` is the
 browser's side and decides; `fetching/` does what it is told, with `ureq` and `rustls`
 (`docs/library-records.md`), and will run in a process of its own. They share only plain
-values. So far this fetches pages without their style sheets and pictures; no tab uses it,
-and no build people get contains it.
+values. Together they load a page with its style sheets and pictures; no tab uses this yet,
+and no build people get contains it. The rules touch no network: `request_rules::Loader`
+says for one tab what to ask for and what to pass on, and whoever drives it does that.
 
 - **What is asked for.** Only `https`, on port 443; `http` is tried as `https`. Refused
   before anything is looked up: a username or password in the address, `localhost` and
   names under it, `.local`, names without a dot, and numbers outside the public internet.
+  A page process names a style sheet or picture only by its address and which of the two it
+  is, and the same rules judge that; a refused one is missing. Nothing else a page or an
+  answer names is asked for: icons, `preconnect`, `dns-prefetch`, `preload`, `prefetch`,
+  `ping`, `Link` and `Refresh` headers, frames, scripts, fonts and media (tested with the
+  engine reading such a page). An address that no page process of ours would ask for, such as
+  one with another scheme or before its page is there, is reported as `Impossible`; whoever
+  runs the page process should end it (issue #212 or later).
 - **What `fetching/` contacts.** It looks a name up once and connects to one of the
   addresses that came back, without a second lookup. Only addresses on the public internet
   are used, even when a name has others too (`request-rules/src/public.rs`). Refused are
@@ -31,39 +39,59 @@ and no build people get contains it.
   (`RustBrowser/<major>.<minor>`), `Accept`, `Accept-Language`, `Accept-Encoding`,
   `Sec-GPC`, and `Cache-Control` for Reload. No cookies and no referrer. The test server
   checks that nothing else arrives. A proxy in the environment is not used.
-- **What a server can connect.** A `Fetcher` keeps its connections for later requests, and a
-  server can tell that requests over one connection come from the same person. So each tab,
-  and each site shown in it, needs a `Fetcher` of its own; whoever makes them has to see to
-  that (issues #211 and #212). TLS keeps nothing from one connection to the next.
+- **What a server can connect.** A `Fetcher` keeps its connections for later requests and what
+  TLS remembers of them, and by either a server can tell that requests come from the same
+  person. So each tab, and each site shown in it, has a `Fetcher` of its own: the rules give
+  every request the number of the connections it belongs to (`Connections`), a new one as soon
+  as the tab's page is on another site, also through a redirect, and back again. Whoever
+  drives them has to keep to that (issue #212); the tests do, and check at the server that
+  tabs and sites share neither. A server of pictures that two sites use sees two strangers.
+  Both are dropped once unused for 15 seconds, without waiting for another request, and when
+  the `Fetcher` goes (`fetching/src/kept.rs`). Not hidden: the internet address, which every
+  tab shares, and the same few headers.
 - **Certificates.** This computer's own check decides, and neither a page nor a setting
   gets past it. On Linux, whoever starts the browser can replace the system's list of
   trusted issuers with the variables `SSL_CERT_FILE` and `SSL_CERT_DIR`; issue #212 should
   clear both for the process that fetches. Windows also asks whether the certificate was
   withdrawn; when nobody answers, it counts as good.
-- **What is accepted.** Only `text/html` as a page, packed with gzip or not at all, and no
-  part of one (206). A page process is told the address, the declared encoding and whether
+- **What is accepted.** Only `text/html` as a page and `text/css` as a style sheet, packed
+  with gzip or not at all, and no part of one (206). A picture is known by its first bytes
+  alone (PNG, JPEG or GIF), whatever type is declared, and may not be packed; until they are
+  known nothing of it is passed on, and the check is fuzzed every night. A style sheet with
+  an error status is missing, while a picture sent with one is shown, as in other browsers. A
+  file whose `Cross-Origin-Resource-Policy` keeps it to its own site is missing on any other,
+  also when only a redirect to it says so; `same-site` counts as `same-origin`. A page process is told the address, the declared encoding and whether
   the contents are packed; the status and all other headers stay with the browser.
   Contents stay packed: neither side unpacks them.
 - **Redirects and retries.** `fetching/` follows none and repeats nothing: it reports, and
-  the rules decide. The new address of a page is judged like a typed one, and its name is
-  looked up and judged again. At most 20 are followed, one to `http` as `https`. By itself a
-  request is repeated at most twice for one page: once when a busy server (429 or 503) names
+  the rules decide. The new address of a page or file is judged like the first one, and its
+  name is looked up and judged again. At most 20 are followed, one to `http` as `https`. By
+  itself a request is repeated at most twice for one page or file: once when a busy server (429 or 503) names
   a wait of up to 10 seconds, and once when a kept connection ended before any answer.
 - **Limits.** An answer has to start within 30 seconds, counted from before the name is
   looked up, and then never be silent for 30 seconds; the whole may take as long as it likes.
   After those first 30 seconds nothing more is contacted or sent for that request, though its
   thread lives on until a name lookup or certificate check under way ends. The headers of an
-  answer may have 64 KiB, an address 8,192 bytes. Of a page 16 MiB are passed on as they were
-  sent. The rest is not fetched.
+  answer may have 64 KiB, an address 8,192 bytes. As they were sent, a page may have 16 MiB, of
+  which the beginning is shown, a style sheet 4 MiB and a picture 16 MiB, or it is missing. All
+  of a page together may have 64 MiB, its pictures 56 MiB of them, counted with what arrived of
+  files that turned out missing. A page makes at most 1,000 requests, 900 of them for pictures,
+  with redirects and repetitions counted, and has at most 256 style sheets. At most 2 requests
+  run at once to one server and 8 for one tab. What is over a limit is missing.
+- **Leaving a page.** As soon as another page is asked for, or the tab goes, the requests of
+  the page before end, those that waited are never sent, and nothing said about them reaches
+  the new page or counts for it. Ending one closes its connection
+  (`fetching/src/cancel.rs`), and whoever waits for it is told at once. Its own thread may
+  live on for up to about 30 seconds after the last sign of life: a name lookup, a
+  certificate check and, on Windows, a read from a silent server that ignores the closing end
+  only by themselves. Nothing more is contacted, sent or handed on for it.
 - **The test server.** Tests use a server of ours on the same computer, with certificates
   made for each run and trusted by nobody else. The way to it is the feature `test-server`
   of `fetching/`. Without the feature it is not compiled, a release build with it fails,
   and a test fails when any package turns it on for a build. CI also runs the tests that an
   ordinary build refuses the server in a release build. Even with it every rule holds:
   the tests give a public address, which leads to the server.
-- **Not yet.** Style sheets and pictures, how many requests run at once, and closing kept
-  connections that are not used (issue #211: until then one unused for 15 seconds is not used
-  again, but stays open until the next request).
+- **Not yet.** The network process (issue #212), and any use of this in a tab.
 - **`unsafe`.** Both packages forbid it. The libraries' records say where they have it.
 
 ## Own engine page process (in progress, Windows, development builds only)

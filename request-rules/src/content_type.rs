@@ -1,30 +1,30 @@
 //! Reading `Content-Type`.
 
-/// What the headers say about contents that are HTML.
+/// What the headers say about contents of the type that was asked for.
 #[derive(Debug, PartialEq, Eq)]
-pub struct Html {
+pub struct Declared {
     /// The text encoding, as declared by the last type that names one.
     pub charset: Option<String>,
 }
 
-/// `None` unless every type these headers name is `text/html`, and at least one is.
+/// `None` unless every type these headers name is this one, and at least one is.
 ///
 /// A server that names several types is not asked which one it meant: that would
 /// leave room for the browser and the page process to understand it differently.
-pub fn html<'a>(values: impl Iterator<Item = &'a [u8]>) -> Option<Html> {
-    let mut is_html = false;
+pub fn only<'a>(name: &str, values: impl Iterator<Item = &'a [u8]>) -> Option<Declared> {
+    let mut is_named = false;
     let mut charset = None;
     for value in values {
         for declared in split(value, b',') {
             let mut parts = split(declared, b';').into_iter();
-            if !parts.next()?.eq_ignore_ascii_case(b"text/html") {
+            if !parts.next()?.eq_ignore_ascii_case(name.as_bytes()) {
                 return None;
             }
-            is_html = true;
+            is_named = true;
             charset = parts.find_map(charset_of).or(charset);
         }
     }
-    is_html.then_some(Html { charset })
+    is_named.then_some(Declared { charset })
 }
 
 /// The value of a `charset` parameter. One with anything but visible ASCII letters
@@ -71,13 +71,13 @@ fn split(text: &[u8], separator: u8) -> Vec<&[u8]> {
 mod tests {
     use super::*;
 
-    fn read(values: &[&str]) -> Option<Html> {
-        html(values.iter().map(|value| value.as_bytes()))
+    fn read(values: &[&str]) -> Option<Declared> {
+        only("text/html", values.iter().map(|value| value.as_bytes()))
     }
 
-    fn declared(charset: Option<&str>) -> Option<Html> {
+    fn declared(charset: Option<&str>) -> Option<Declared> {
         let charset = charset.map(str::to_owned);
-        Some(Html { charset })
+        Some(Declared { charset })
     }
 
     #[test]
@@ -118,7 +118,7 @@ mod tests {
         assert_eq!(read(&["text/html", "text/html"]), declared(None));
         assert_eq!(read(&["text/html", "application/json"]), None);
         assert_eq!(read(&["application/json", "text/html"]), None);
-        assert_eq!(html([&b"text/html\xff"[..]].into_iter()), None);
+        assert_eq!(only("text/html", [&b"text/html\xff"[..]].into_iter()), None);
     }
 
     #[test]

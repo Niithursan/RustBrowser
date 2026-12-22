@@ -12,10 +12,13 @@ WORKFLOWS = REPO / '.github' / 'workflows'
 NIGHTLY = (WORKFLOWS / 'engine-nightly.yml').read_text(encoding='utf-8')
 CI = (WORKFLOWS / 'ci.yml').read_text(encoding='utf-8')
 FUZZ = REPO / 'engine' / 'fuzz'
-READERS = {'html', 'css', 'png', 'address', 'answer'}
+READERS = {'html', 'css', 'png', 'address', 'answer', 'picture'}
 CRASHES = REPO / 'engine' / 'tests' / 'crashes'
-# Those of the library that fetches are with it.
-CRASHES_ELSEWHERE = {'answer': REPO / 'fetching' / 'tests' / 'crashes' / 'answer'}
+# Those of the library that fetches and of the request rules are with them.
+CRASHES_ELSEWHERE = {
+    'answer': REPO / 'fetching' / 'tests' / 'crashes' / 'answer',
+    'picture': REPO / 'request-rules' / 'tests' / 'crashes' / 'picture',
+}
 
 
 def job(name):

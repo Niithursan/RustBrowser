@@ -51,18 +51,29 @@ impl Issuer {
 
     /// A certificate for the server with this name or number.
     pub fn issue(&self, name: &str, dates: Dates) -> Arc<CertifiedKey> {
-        Arc::new(self.certified(name, dates))
+        self.issue_for(&[name], dates)
+    }
+
+    /// One for a server with several names.
+    pub fn issue_for(&self, names: &[&str], dates: Dates) -> Arc<CertifiedKey> {
+        Arc::new(self.certified(names, dates))
     }
 
     /// The same, sent together with the issuer's own.
     pub fn issue_with_own(&self, name: &str, dates: Dates) -> Arc<CertifiedKey> {
-        let mut certified = self.certified(name, dates);
+        let mut certified = self.certified(&[name], dates);
         certified.cert.push(self.0.der().clone());
         Arc::new(certified)
     }
 
-    fn certified(&self, name: &str, dates: Dates) -> CertifiedKey {
-        let mut params = CertificateParams::new([name.to_owned()]).unwrap();
+    fn certified(&self, names: &[&str], dates: Dates) -> CertifiedKey {
+        let mut params = CertificateParams::new(
+            names
+                .iter()
+                .map(|&name| name.to_owned())
+                .collect::<Vec<_>>(),
+        )
+        .unwrap();
         params.use_authority_key_identifier_extension = true;
         params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
         (params.not_before, params.not_after) = match dates {
@@ -93,6 +104,8 @@ pub enum Seen {
     Encrypted(bool),
     /// Everything that was sent before the empty line at the end of the headers.
     Request(String),
+    /// A connection has ended, whoever ended it.
+    Over,
 }
 
 /// What the server does once it has a request.
@@ -115,6 +128,8 @@ pub enum Reply {
         wait: Duration,
         times: usize,
     },
+    /// Sends these one after the other, and waits for the next request.
+    Slowly(Vec<Vec<u8>>),
     /// Sends these at once, but encrypts each on its own, and waits for the next request.
     Together(Vec<Vec<u8>>),
 }
@@ -155,7 +170,10 @@ impl Server {
                 for_thread.lock().unwrap().push(Seen::Connection);
                 let (config, seen, reply) = (config.clone(), for_thread.clone(), reply.clone());
                 // A visitor who leaves early is no error of the server.
-                thread::spawn(move || serve(connection, config, &seen, &*reply));
+                thread::spawn(move || {
+                    let _ = serve(connection, config, &seen, &*reply);
+                    seen.lock().unwrap().push(Seen::Over);
+                });
             }
         });
         Server { address, seen }
@@ -239,6 +257,14 @@ fn serve(
                 // The visitor says nothing more, so this ends when they leave.
                 stream.read_to_end(&mut Vec::new())?;
                 return Ok(());
+            }
+            Reply::Slowly(pieces) => {
+                stream.sock.set_nodelay(true)?;
+                for piece in pieces {
+                    stream.write_all(&piece)?;
+                    stream.flush()?;
+                    thread::sleep(Duration::from_millis(1));
+                }
             }
             Reply::Together(records) => {
                 // Otherwise it takes no more than 64 KiB before they are sent.

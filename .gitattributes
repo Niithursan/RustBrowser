@@ -6,3 +6,4 @@
 # Files that once crashed the engine, byte for byte.
 engine/tests/crashes/*/** -text
 fetching/tests/crashes/*/** -text
+request-rules/tests/crashes/*/** -text

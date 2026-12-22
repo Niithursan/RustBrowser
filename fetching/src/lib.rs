@@ -13,20 +13,25 @@
 //! and how long the headers of an answer may be. How much of the contents is wanted is
 //! up to the browser, which stops asking for more.
 
+mod cancel;
 mod connect;
+mod kept;
 #[cfg(feature = "test-server")]
 mod testing;
 
+pub use cancel::Cancel;
 #[cfg(feature = "test-server")]
 pub use testing::{TestServer, made_up_answer};
 
 use connect::{Dial, Names, Stopped, Tls};
+use kept::Kept;
 use request_rules::{Answer, Failure, Request};
 use std::fmt;
 use std::io::Read;
 use std::panic::resume_unwind;
-use std::sync::mpsc::{self, RecvTimeoutError};
-use std::thread;
+use std::sync::Arc;
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender};
+use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 use ureq::http::header::TRANSFER_ENCODING;
 use ureq::http::{self, StatusCode, Uri, Version};
@@ -46,8 +51,10 @@ const PIECE: usize = 64 * 1024;
 /// The most unused connections kept, in all and to one server.
 const MOST_KEPT: usize = 8;
 const MOST_KEPT_PER_SERVER: usize = 2;
-/// How long a connection may have been unused and still be used again.
+/// How long a connection may be unused before it is closed.
 const LONGEST_KEPT: Duration = Duration::from_secs(15);
+
+type Answered = Result<(Answer, Contents), Failure>;
 
 /// How long a server may take. There is no limit on the whole of an answer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -56,6 +63,9 @@ pub struct Patience {
     pub answer: Duration,
     /// Without anything arriving, once an answer has started.
     pub silence: Duration,
+    /// Until a connection that no request uses is closed, and what TLS remembers of one
+    /// is forgotten.
+    pub unused: Duration,
 }
 
 impl Default for Patience {
@@ -64,14 +74,17 @@ impl Default for Patience {
         Patience {
             answer: limit,
             silence: limit,
+            unused: LONGEST_KEPT,
         }
     }
 }
 
-/// Fetches for one tab while it shows one site (issue #184). A server can
-/// tell that requests over one connection come from the same person, and connections
-/// are kept for later requests, so another tab or site needs a `Fetcher` of its own.
-/// What TLS remembers of a connection is never used again.
+/// Fetches for one tab while it shows one site (issue #184): for each
+/// `request_rules::Connections`. A server can tell that requests over one connection
+/// come from the same person, and so it can when TLS remembers an earlier connection.
+/// Both are kept for later requests, so another tab or site needs a `Fetcher` of its
+/// own. End its requests before it goes: dropping it closes all its connections, but on
+/// Windows a request that waits for a silent server does not notice.
 ///
 /// Only test builds have the way to our own test server.
 #[cfg_attr(
@@ -81,17 +94,20 @@ impl Default for Patience {
 #[derive(Debug)]
 pub struct Fetcher {
     agent: ureq::Agent,
+    kept: Arc<Kept>,
     patience: Patience,
 }
 
 impl Fetcher {
     /// Fails if this computer's list of trusted certificates cannot be read.
     pub fn new() -> Result<Fetcher, Failure> {
-        let connector = ().chain(Dial::default()).chain(Tls::new()?);
-        Ok(Fetcher::with(connector, Names::default()))
+        let tls = Tls::new()?;
+        let kept = tls.kept.clone();
+        let connector = ().chain(Dial::default()).chain(tls);
+        Ok(Fetcher::with(connector, Names::default(), kept))
     }
 
-    fn with(connector: impl Connector, names: impl Resolver) -> Fetcher {
+    fn with(connector: impl Connector, names: impl Resolver, kept: Arc<Kept>) -> Fetcher {
         let config = ureq::config::Config::builder()
             .https_only(true)
             .max_redirects(0)
@@ -109,34 +125,46 @@ impl Fetcher {
             .build();
         Fetcher {
             agent: ureq::Agent::with_parts(config, connector, names),
+            kept,
             patience: Patience::default(),
         }
     }
 
     /// Sends the request and waits until the headers of the answer have arrived, but no
-    /// longer than [`Patience::answer`].
-    pub fn fetch(&self, request: &Request) -> Result<(Answer, Contents), Failure> {
+    /// longer than [`Patience::answer`]. `cancel` is for this request alone.
+    pub fn fetch(&self, request: &Request, cancel: &Cancel) -> Answered {
         let (agent, sent) = (self.agent.clone(), self.written(request)?);
         let deadline = Instant::now() + self.patience.answer;
-        let (answered, answer) = mpsc::sync_channel(1);
+        // Room for one, so that ending a request can always be said to whoever waits.
+        let (say, arrivals) = mpsc::sync_channel(1);
+        let say = Arc::new(say);
+        cancel.waiting(Arc::downgrade(&say))?;
+        let asking = cancel.clone();
         // A thread of its own, because nothing can end a name lookup or this computer's
-        // check of a certificate. It ends by itself when those do.
-        let asking = thread::Builder::new()
+        // check of a certificate, nor on Windows a read that has begun. It ends by itself
+        // when those do.
+        let thread = thread::Builder::new()
             .name("fetching".to_owned())
             .spawn(move || {
-                connect::answer_by(deadline);
-                // Whoever asked may have given up.
-                let _ = answered.send(ask(&agent, sent));
+                connect::asking(deadline, asking);
+                let answered = ask(&agent, sent);
+                connect::answered();
+                pass_on(answered, &say);
             })
             .map_err(|_| Failure::NoConnection)?;
-        match answer.recv_timeout(self.patience.answer) {
-            Ok(answer) => answer,
+        let mut contents = Contents {
+            arrivals,
+            thread: Some(thread),
+            piece: Vec::new(),
+            cancel: cancel.clone(),
+            over: None,
+        };
+        match contents.arrivals.recv_timeout(self.patience.answer) {
+            Ok(Ok(Part::Answer(answer))) => Ok((answer, contents)),
+            Ok(Err(failure)) => Err(failure),
             Err(RecvTimeoutError::Timeout) => Err(Failure::NoAnswer),
-            // It never leaves without an answer but by a panic, which is not hidden.
-            Err(RecvTimeoutError::Disconnected) => match asking.join() {
-                Ok(()) => Err(Failure::NoAnswer),
-                Err(panic) => resume_unwind(panic),
-            },
+            // Nothing else comes first.
+            Ok(Ok(_)) | Err(RecvTimeoutError::Disconnected) => Err(contents.thread_ended()),
         }
     }
 
@@ -150,17 +178,63 @@ impl Fetcher {
         let written = written.body(()).map_err(|_| Failure::Request)?;
         let config = self.agent.configure_request(written);
         let config = config.timeout_per_read(Some(self.patience.silence));
-        let config = if request.new_connection {
-            config.max_idle_age(Duration::ZERO)
+        let config = config.max_idle_age(if request.new_connection {
+            Duration::ZERO
         } else {
-            config
-        };
+            self.patience.unused
+        });
         Ok(config.build())
     }
 }
 
+impl Drop for Fetcher {
+    fn drop(&mut self) {
+        self.agent.clone().shutdown();
+        self.kept.end();
+    }
+}
+
+/// What a request's thread says of its answer, in this order.
+enum Part {
+    Answer(Answer),
+    /// Of the contents, and never empty.
+    Piece(Vec<u8>),
+    Whole,
+}
+
+/// Says all of an answer, until it is over or nobody listens any more. It is at most two
+/// pieces ahead of whoever listens, one said and one in hand.
+fn pass_on(
+    answered: Result<(Answer, ureq::BodyReader<'static>), Failure>,
+    say: &SyncSender<Result<Part, Failure>>,
+) {
+    let (answer, mut contents) = match answered {
+        Ok(answered) => answered,
+        Err(failure) => {
+            let _ = say.send(Err(failure));
+            return;
+        }
+    };
+    let mut piece = vec![0; PIECE];
+    let mut part = Ok(Part::Answer(answer));
+    loop {
+        let goes_on = matches!(part, Ok(Part::Answer(_) | Part::Piece(_)));
+        if say.send(part).is_err() || !goes_on {
+            return;
+        }
+        part = match contents.read(&mut piece) {
+            Ok(0) => Ok(Part::Whole),
+            Ok(length) => Ok(Part::Piece(piece[..length].to_vec())),
+            Err(error) => Err(failure(error.into(), Failure::FellSilent)),
+        };
+    }
+}
+
 /// Sends the request and waits until the headers of the answer have arrived.
-fn ask(agent: &ureq::Agent, request: http::Request<()>) -> Result<(Answer, Contents), Failure> {
+fn ask(
+    agent: &ureq::Agent,
+    request: http::Request<()>,
+) -> Result<(Answer, ureq::BodyReader<'static>), Failure> {
     let answer = agent.run(request);
     let (head, body) = answer
         .map_err(|error| failure(error, Failure::NoAnswer))?
@@ -181,19 +255,18 @@ fn ask(agent: &ureq::Agent, request: http::Request<()>) -> Result<(Answer, Conte
             .map(|(name, value)| (name.as_str().to_owned(), value.as_bytes().to_vec()))
             .collect(),
     };
-    let contents = Contents {
-        reader: body.into_reader(),
-        piece: vec![0; PIECE],
-        failed: None,
-    };
-    Ok((answer, contents))
+    Ok((answer, body.into_reader()))
 }
 
-/// The contents of an answer, as they arrive.
+/// The contents of an answer, as they arrive. Dropping them ends the request.
 pub struct Contents {
-    reader: ureq::BodyReader<'static>,
+    arrivals: Receiver<Result<Part, Failure>>,
+    /// The one that says them, until it was seen to have ended.
+    thread: Option<JoinHandle<()>>,
     piece: Vec<u8>,
-    failed: Option<Failure>,
+    cancel: Cancel,
+    /// How they ended.
+    over: Option<Result<(), Failure>>,
 }
 
 impl fmt::Debug for Contents {
@@ -206,16 +279,38 @@ impl Contents {
     /// Waits for the next piece, which is never empty. `None` once everything has
     /// arrived. After a failure there is nothing but that failure.
     pub fn next_piece(&mut self) -> Result<Option<&[u8]>, Failure> {
-        // `ureq` would now say that everything has arrived.
-        if let Some(failed) = self.failed {
-            return Err(failed);
+        if self.over.is_none() {
+            let arrived = match self.arrivals.recv() {
+                Ok(arrived) => arrived,
+                Err(_) => Err(self.thread_ended()),
+            };
+            self.over = match arrived {
+                _ if self.cancel.is_cancelled() => Some(Err(Failure::Ended)),
+                Ok(Part::Piece(piece)) => {
+                    self.piece = piece;
+                    return Ok(Some(&self.piece));
+                }
+                Ok(Part::Whole) => Some(Ok(())),
+                // There is one answer, and it was the first.
+                Ok(Part::Answer(_)) => Some(Err(Failure::BadAnswer)),
+                Err(failure) => Some(Err(failure)),
+            };
         }
-        let length = self.reader.read(&mut self.piece).map_err(|error| {
-            let failed = failure(error.into(), Failure::FellSilent);
-            self.failed = Some(failed);
-            failed
-        })?;
-        Ok(self.piece.get(..length).filter(|piece| !piece.is_empty()))
+        self.over.unwrap_or(Ok(())).map(|()| None)
+    }
+
+    /// The thread never ends without saying how but by a panic, which is not hidden.
+    fn thread_ended(&mut self) -> Failure {
+        if let Some(Err(panic)) = self.thread.take().map(JoinHandle::join) {
+            resume_unwind(panic);
+        }
+        Failure::BadAnswer
+    }
+}
+
+impl Drop for Contents {
+    fn drop(&mut self) {
+        self.cancel.cancel();
     }
 }
 

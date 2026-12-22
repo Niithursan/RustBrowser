@@ -2,8 +2,9 @@
 //! server sent.
 
 use crate::connect::{Dial, Names, Tls};
-use crate::{Contents, Fetcher, Patience, ask};
-use request_rules::{Answer, Failure, HTTPS_PORT, Request};
+use crate::kept::Kept;
+use crate::{Answered, Cancel, Fetcher, LONGEST_KEPT, Patience};
+use request_rules::{Failure, HTTPS_PORT, Request};
 use rustls::pki_types::CertificateDer;
 use rustls_platform_verifier::Verifier;
 use std::fmt;
@@ -59,20 +60,23 @@ impl Fetcher {
         let server = Arc::new(server);
         let mut dial = Dial::default();
         dial.test = Some(server.clone());
+        let kept = tls.kept.clone();
         Ok(Fetcher::with(
             ().chain(dial).chain(tls),
             Names { test: Some(server) },
+            kept,
         ))
     }
 
     /// Waits this long from now on, so that a test need not wait as long as people do.
     pub fn be_patient(&mut self, patience: Patience) {
+        self.kept.keep_for(patience.unused);
         self.patience = patience;
     }
 }
 
 /// Reads bytes as a server's answer, given to the reader in pieces of this size.
-pub fn made_up_answer(bytes: &[u8], piece: usize) -> Result<(Answer, Contents), Failure> {
+pub fn made_up_answer(bytes: &[u8], piece: usize) -> Answered {
     let made_up = MadeUp {
         bytes: bytes.to_vec(),
         piece: piece.max(1),
@@ -83,9 +87,8 @@ pub fn made_up_answer(bytes: &[u8], piece: usize) -> Result<(Answer, Contents), 
         headers: Vec::new(),
         new_connection: false,
     };
-    let fetcher = Fetcher::with(made_up, Nowhere);
-    // Here nothing has to be waited for, so this does without a thread of its own.
-    ask(&fetcher.agent, fetcher.written(&request)?)
+    let fetcher = Fetcher::with(made_up, Nowhere, Kept::new(LONGEST_KEPT));
+    fetcher.fetch(&request, &Cancel::default())
 }
 
 /// A server that has sent everything already and does not listen.

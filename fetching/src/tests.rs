@@ -6,8 +6,8 @@
 #[expect(dead_code, reason = "the tests of the seam use the rest")]
 mod server;
 
-use crate::Fetcher;
 use crate::connect::{Tls, encryption_failure};
+use crate::{Cancel, Fetcher};
 use request_rules::{CertificateProblem, Failure, Request};
 use rustls::ClientConnection;
 use rustls::pki_types::ServerName;
@@ -25,12 +25,13 @@ fn this_computer_is_never_contacted() {
     let fetcher = Fetcher::new().unwrap();
     // `localhost` is looked up by this computer's own list of names.
     for host in ["localhost", "127.0.0.1", "[::1]", "[::ffff:127.0.0.1]"] {
-        let answer = fetcher.fetch(&Request {
+        let request = Request {
             host: host.to_owned(),
             target: "/".to_owned(),
             headers: Vec::new(),
             new_connection: false,
-        });
+        };
+        let answer = fetcher.fetch(&request, &Cancel::default());
         // Judged before a connection is tried, which would be `NoConnection`.
         assert_eq!(answer.err(), Some(Failure::NotPublic), "{host}");
     }
