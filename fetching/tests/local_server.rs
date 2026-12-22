@@ -536,6 +536,21 @@ fn an_answer_that_stops_too_early_or_is_none() {
     }
 }
 
+/// A server that finishes properly, but before what it said it would send.
+#[test]
+fn an_answer_shorter_than_it_says() {
+    for rest in [
+        "Content-Length: 9\r\n\r\n<p>x",
+        "Transfer-Encoding: chunked\r\n\r\n9\r\n<p>x",
+        "Transfer-Encoding: chunked\r\n\r\n4\r\n<p>x\r\n",
+    ] {
+        let sent = format!("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n{rest}");
+        let internet = Internet::answering(&[SERVER], move |_| Reply::Finish(sent.clone().into()));
+        let opened = internet.open("https://page.example/", Load::Open);
+        assert_eq!(opened, Err(No::Failed(Failure::BrokeOff)), "{rest:?}");
+    }
+}
+
 #[test]
 fn a_server_is_only_believed_with_a_good_certificate() {
     let issuer = Issuer::new();

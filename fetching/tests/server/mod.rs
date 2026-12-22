@@ -96,8 +96,11 @@ pub enum Seen {
 
 /// What the server does once it has a request.
 pub enum Reply {
-    /// Sends these bytes and says that it has finished.
+    /// Sends these bytes. If they do not say how long they are, it says that it has
+    /// finished; otherwise it waits for the next request.
     Send(Vec<u8>),
+    /// Sends these bytes and says that it has finished.
+    Finish(Vec<u8>),
     /// Sends these bytes, and then the connection breaks.
     BreakOff(Vec<u8>),
 }
@@ -192,6 +195,11 @@ fn serve(
                     return stream.flush();
                 }
                 stream.flush()?;
+            }
+            Reply::Finish(bytes) => {
+                stream.write_all(&bytes)?;
+                stream.conn.send_close_notify();
+                return stream.flush();
             }
             Reply::BreakOff(bytes) => {
                 stream.write_all(&bytes)?;

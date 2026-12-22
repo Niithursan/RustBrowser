@@ -97,7 +97,15 @@ impl Fetcher {
         };
         let reader = body.into_reader();
         let piece = vec![0; PIECE];
-        Ok((answer, Contents { reader, piece }))
+        let failed = None;
+        Ok((
+            answer,
+            Contents {
+                reader,
+                piece,
+                failed,
+            },
+        ))
     }
 }
 
@@ -105,6 +113,7 @@ impl Fetcher {
 pub struct Contents {
     reader: ureq::BodyReader<'static>,
     piece: Vec<u8>,
+    failed: Option<Failure>,
 }
 
 impl fmt::Debug for Contents {
@@ -115,10 +124,17 @@ impl fmt::Debug for Contents {
 
 impl Contents {
     /// Waits for the next piece, which is never empty. `None` once everything has
-    /// arrived.
+    /// arrived. After a failure there is nothing but that failure.
     pub fn next_piece(&mut self) -> Result<Option<&[u8]>, Failure> {
-        let length = self.reader.read(&mut self.piece);
-        let length = length.map_err(|error| failure(error.into()))?;
+        // `ureq` would now say that everything has arrived.
+        if let Some(failed) = self.failed {
+            return Err(failed);
+        }
+        let length = self.reader.read(&mut self.piece).map_err(|error| {
+            let failed = failure(error.into());
+            self.failed = Some(failed);
+            failed
+        })?;
         Ok(self.piece.get(..length).filter(|piece| !piece.is_empty()))
     }
 }

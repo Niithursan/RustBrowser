@@ -43,7 +43,11 @@ fn read(bytes: &[u8], piece: usize) -> Read {
                 contents.extend(piece);
             }
             Ok(None) => break Ok(()),
-            Err(failure) => break Err(failure),
+            Err(failure) => {
+                // Asking again must not make it look complete.
+                assert_eq!(rest.next_piece(), Err(failure));
+                break Err(failure);
+            }
         }
     };
     Ok((answer, contents, end))
