@@ -264,13 +264,15 @@ makes the saved session invalid, and with the switch off they are dropped at sta
 - **Floods.** A page process that sends without end harms only itself
   (`page-bridge/src/conversation.rs`). At most 256 of its messages wait in the browser, about
   2 MiB of the longest ones; then its pipe fills up and it has to wait. One look handles 64
-  messages and copies one picture. However much arrives, only one event waits in the
-  browser, and after a look the browser first does everything else that waits, such as
+  messages and copies one picture. However much arrives, it puts one event in
+  the browser's queue until the browser looks, beside one a second from a clock, and after
+  a look the browser first does everything else that waits, such as
   mouse, keyboard and timers, which Windows would otherwise hold back for as long as the
   flood lasts. The message that gives picture memory back waits only once, so a page
   process that sends pictures and reads nothing fills no memory either. The hang check, the
   memory limit, closing the tab and other tabs go on working, which tests show with the real
-  page program. The network process has the same limits on messages. What the browser sends a
+  page program. The network process has the same limits in numbers of
+  messages; its longest ones are 64 KiB, so about 16 MiB of them can wait. What the browser sends a
   page process is limited by what a page may ask for, not here: a page's contents and files
   wait in the browser until the page process reads them.
 - **Memory.** The page process's job refuses it more than 1 GiB of its own memory;

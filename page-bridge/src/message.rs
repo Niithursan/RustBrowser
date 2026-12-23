@@ -125,6 +125,13 @@ impl Kind {
         Kind::Ready,
         Kind::Complete,
     ];
+
+    /// The longest contents of any message to the browser.
+    #[cfg(all(test, windows))]
+    pub(crate) fn longest_to_browser() -> usize {
+        let to_browser = Kind::ALL.into_iter().filter(|kind| !kind.is_from_browser());
+        to_browser.map(Kind::limit).max().unwrap_or(0)
+    }
 }
 
 impl MessageKind for Kind {

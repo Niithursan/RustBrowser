@@ -4,7 +4,7 @@
 //!
 //! The thread that calls [`PageProcess`] never waits for the page process
 //! (`conversation.rs`). Received messages wait until [`PageProcess::pump`], and `wake`
-//! is called so the caller knows to pump. At most [`MOST_WAITING`] wait: a page process
+//! is called so the caller knows to pump. At most 256 wait: a page process
 //! that sends more has to wait itself. One pump handles a part of them, and one
 //! picture at most, because copying it takes long.
 //!
@@ -17,7 +17,8 @@
 //! process that has not started, answered or sent a picture it was asked for
 //! within [`HANG`] is hung ([`Change::Hung`]) until it does,
 //! [`PageProcess::wait`] gives it another [`HANG`], or
-//! [`PageProcess::close_hung`] ends it. Time in which nobody pumped does not count.
+//! [`PageProcess::close_hung`] ends it. Of a time in which nobody pumped at most
+//! one [`TICK`] counts.
 //!
 //! Its memory is not watched here but by the [`Launcher`]'s memory check, on a
 //! thread of its own that ends a page process itself; this side then only reads
@@ -50,11 +51,6 @@ pub use crate::session::{FileId, Wanted};
 pub const MAX_SIDE: u32 = 16_384;
 /// The most memory one picture may take.
 pub const MAX_PICTURE_BYTES: usize = 256 << 20;
-
-/// The most messages of a page process that wait to be looked at. It has to wait when
-/// there are more, so that it cannot fill the browser's memory while the browser is busy
-/// with something else. With the longest messages this is about 2 MiB.
-const MOST_WAITING: usize = 256;
 
 /// The fonts of [`FONT_FILES`], in memory each page process can read but not change.
 pub struct SharedFonts {
@@ -210,7 +206,7 @@ impl PageProcess {
             })?;
         let mut reader = Reader::new(number);
         let read = move |from: &mut std::fs::File| reader.from_page(from);
-        let (child, conversation) = Conversation::start(started, wake, MOST_WAITING, read)?;
+        let (child, conversation) = Conversation::start(started, wake, read)?;
 
         Ok(PageProcess {
             number,
@@ -677,10 +673,9 @@ impl PageProcess {
 
     /// Lets the page process draw into its memory again.
     fn give_back(&mut self, size: u32) {
-        if !self.conversation.is_giving_back(size) {
-            let message = self.writer.to_page(&ToPage::BufferBack { size });
-            self.conversation.give_back(size, message);
-        }
+        let writer = &mut self.writer;
+        self.conversation
+            .give_back(size, || writer.to_page(&ToPage::BufferBack { size }));
     }
 
     fn send(&mut self, message: &ToPage) {
@@ -716,5 +711,16 @@ impl Drop for PageProcess {
     fn drop(&mut self) {
         // The reader thread holds the process too; ending it ends that thread.
         self.child.kill();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{conversation::MOST_WAITING, frame::HEADER, message::Kind};
+
+    #[test]
+    fn what_waits_from_one_page_process_is_about_2_mib_of_the_longest_messages() {
+        let longest = Kind::longest_to_browser() + HEADER;
+        assert!(MOST_WAITING * longest < 2200 << 10, "{longest}");
     }
 }

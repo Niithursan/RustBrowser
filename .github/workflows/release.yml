@@ -84,8 +84,10 @@ jobs:
           # Last, because its page program has the test-only modes.
           cargo build --locked -p rust-browser-page --features misbehave
           if ($LASTEXITCODE -ne 0) { throw 'Page program build with test-only modes failed' }
-          cargo test --locked --bin rust-browser native_own_engine_flood_holds_nothing_up -- --ignored --test-threads=1
-          if ($LASTEXITCODE -ne 0) { throw 'Native regression failed: native_own_engine_flood_holds_nothing_up' }
+          foreach ($test in @('native_own_engine_flood_holds_nothing_up')) {
+            cargo test --locked --bin rust-browser $test -- --ignored --test-threads=1
+            if ($LASTEXITCODE -ne 0) { throw "Native regression failed: $test" }
+          }
           Remove-Item Env:PAGE_LOCKDOWN
           foreach ($attempt in 1..3) {
             .\validation\windows-daily.ps1 -OutputRoot (Join-Path $env:RUNNER_TEMP "release-daily-validation-$attempt")

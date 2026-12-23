@@ -471,7 +471,8 @@ impl<W: Write, M: Memory> Loop<'_, W, M> {
             #[cfg(feature = "misbehave")]
             ToPage::Text(order) if self.attacks => {
                 let went = match order.strip_prefix("flood ") {
-                    Some(flood) => format!("{order}: {}", self.flood(flood)?),
+                    Some(flood) if self.flood(flood)? => format!("{order}: 0"),
+                    Some(_) => format!("{order}: not an order"),
                     None => self.memory.attack(&order),
                 };
                 if !self.send(&ToBrowser::Title(went)) {
@@ -552,11 +553,12 @@ impl<W: Write, M: Memory> Loop<'_, W, M> {
     }
 
     /// Sends as many messages as `order` says, reading none meanwhile: titles, all
-    /// different and as long as may be, scroll positions, which are among the shortest messages, or pictures for the
-    /// latest size, whether or not the browser gave their memory back. `titles-and-grow`
-    /// also takes a little more memory with each title. Gives 0, or 1 if that was no order.
+    /// different and as long as may be, scroll positions, which are among the shortest
+    /// messages, or pictures for the latest size, whether or not the browser gave their
+    /// memory back. `titles-and-grow` also takes a little more memory with each title.
+    /// False if that was no order.
     #[cfg(feature = "misbehave")]
-    fn flood(&mut self, order: &str) -> Result<u32, Exit> {
+    fn flood(&mut self, order: &str) -> Result<bool, Exit> {
         let (what, count) = order.split_once(' ').unwrap_or_default();
         let mut message = match (what, &self.area) {
             ("titles" | "titles-and-grow", _) => ToBrowser::Title("x".repeat(message::MAX_TITLE)),
@@ -566,10 +568,10 @@ impl<W: Write, M: Memory> Loop<'_, W, M> {
                 complete: true,
                 background: [0; 3],
             },
-            _ => return Ok(1),
+            _ => return Ok(false),
         };
         let Ok(count) = count.parse::<u32>() else {
-            return Ok(1);
+            return Ok(false);
         };
         let mut kept = Vec::new();
         for number in 0..count {
@@ -583,7 +585,7 @@ impl<W: Write, M: Memory> Loop<'_, W, M> {
                 kept.push(std::hint::black_box(vec![1_u8; 64 << 10]));
             }
         }
-        Ok(0)
+        Ok(true)
     }
 
     /// Does `how` in place of sending `picture`.

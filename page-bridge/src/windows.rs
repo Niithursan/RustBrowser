@@ -25,7 +25,7 @@ mod retrieval;
 
 use container::Container;
 #[cfg(feature = "misbehave")]
-pub use memory::Cost;
+pub use memory::{Cost, own_memory};
 pub use memory::{Ending, INTERVAL, MissingReading, SETTLE};
 use memory::{MemoryCheck, Process};
 use program::Permission;

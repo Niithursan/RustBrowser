@@ -35,11 +35,6 @@ use std::{
 
 pub use crate::conversation::{HANG, TICK};
 
-/// The most messages of the network process that wait to be looked at. It has to wait
-/// when there are more, so that it cannot fill the browser's memory while the browser is
-/// busy with something else.
-const MOST_WAITING: usize = 256;
-
 /// A request that was made. No two in one browser are the same.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Asked(u64);
@@ -297,7 +292,7 @@ impl Running {
         let started = launcher.start(Program::Network, number)?;
         let mut reader = Reader::new(number);
         let read = move |from: &mut std::fs::File| reader.from_network(from);
-        let (child, conversation) = Conversation::start(started, wake, MOST_WAITING, read)?;
+        let (child, conversation) = Conversation::start(started, wake, read)?;
         let now = Instant::now();
         Ok(Running {
             child,

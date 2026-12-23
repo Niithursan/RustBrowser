@@ -33,6 +33,10 @@ pub const TICK: Duration = Duration::from_secs(1);
 
 /// How long the browser gets on with other things when it puts off a look.
 const A_MOMENT: Duration = Duration::from_millis(10);
+/// The most messages of a process that wait to be looked at. It has to wait when there are
+/// more, so that it cannot fill the browser's memory while the browser is busy with
+/// something else.
+pub(crate) const MOST_WAITING: usize = 256;
 /// The most messages handled in one look, so that the browser gets on with other things.
 const MOST_AT_ONCE: usize = 64;
 /// How long a process that closed its pipe is given to end.
@@ -42,12 +46,12 @@ pub(crate) type Wake = Arc<dyn Fn() + Send + Sync>;
 
 /// Has the browser look, but only once until it does: each `wake` may be an event that
 /// waits in the browser.
-struct Caller {
+struct Waker {
     wake: Wake,
     called: AtomicBool,
 }
 
-impl Caller {
+impl Waker {
     fn call(&self) {
         if !self.called.swap(true, Ordering::SeqCst) {
             (self.wake)();
@@ -66,7 +70,7 @@ pub(crate) enum Incoming<M> {
 /// What was received and not looked at yet.
 struct Received<M> {
     queue: Receiver<Incoming<M>>,
-    caller: Arc<Caller>,
+    waker: Arc<Waker>,
     /// How many more messages this look may handle.
     left: usize,
 }
@@ -81,17 +85,16 @@ pub(crate) struct Conversation<M> {
     giving_back: Arc<AtomicU32>,
     /// Dropped to end the thread that reads, which may wait for room in the queue.
     incoming: Option<Received<M>>,
-    /// Asks the thread that wakes the caller to do so in [`A_MOMENT`]. Dropped to end it.
+    /// Asks the thread that calls `wake` to do so in [`A_MOMENT`]. Dropped to end it.
     clock: Option<Sender<()>>,
 }
 
 impl<M: Send + 'static> Conversation<M> {
     /// Starts talking with a process that was just started. `read` reads and checks its
-    /// next message. No more is read while `most_waiting` messages wait to be looked at.
+    /// next message. No more is read while [`MOST_WAITING`] messages wait to be looked at.
     pub(crate) fn start(
         started: Started,
         wake: Wake,
-        most_waiting: usize,
         read: impl FnMut(&mut File) -> Result<M, ReadError> + Send + 'static,
     ) -> Result<(Arc<Child>, Conversation<M>), LockdownError> {
         let child = Arc::new(started.child);
@@ -112,15 +115,15 @@ impl<M: Send + 'static> Conversation<M> {
             }
         };
         spawn("clock", "start the process's clock", clock_thread)?;
-        let (queue, received) = mpsc::sync_channel(most_waiting);
-        let caller = Arc::new(Caller {
+        let (queue, received) = mpsc::sync_channel(MOST_WAITING);
+        let waker = Arc::new(Waker {
             wake,
             called: AtomicBool::new(false),
         });
-        let reader_caller = Arc::clone(&caller);
+        let reader_waker = Arc::clone(&waker);
         let (reader_child, from_process) = (Arc::clone(&child), started.from_process);
         spawn("reader", "start reading from the process", move || {
-            read_messages(from_process, &reader_child, &queue, &reader_caller, read);
+            read_messages(from_process, &reader_child, &queue, &reader_waker, read);
         })?;
         let (outgoing, to_send) = mpsc::channel();
         let to_process = started.to_process;
@@ -134,7 +137,7 @@ impl<M: Send + 'static> Conversation<M> {
             giving_back,
             incoming: Some(Received {
                 queue: received,
-                caller,
+                waker,
                 left: 0,
             }),
             clock: Some(clock),
@@ -146,16 +149,13 @@ impl<M: Send + 'static> Conversation<M> {
         self.queue((message, None));
     }
 
-    /// Whether the message that gives this size's picture memory back still waits to be
-    /// sent. The process cannot have read it then, so it may not send another picture,
-    /// and one that does so all the same gets no second message: they would add up.
-    pub(crate) fn is_giving_back(&self, size: u32) -> bool {
-        self.giving_back.load(Ordering::SeqCst) == size
-    }
-
-    pub(crate) fn give_back(&self, size: u32, message: Vec<u8>) {
-        self.giving_back.store(size, Ordering::SeqCst);
-        self.queue((message, Some(size)));
+    /// Gives this size's picture memory back with `message`, unless one that does so still
+    /// waits to be sent. The process cannot have read that, so it may not have sent another
+    /// picture, and answers to one that does so all the same would add up.
+    pub(crate) fn give_back(&self, size: u32, message: impl FnOnce() -> Vec<u8>) {
+        if self.giving_back.swap(size, Ordering::SeqCst) != size {
+            self.queue((message(), Some(size)));
+        }
     }
 
     fn queue(&self, message: Outgoing) {
@@ -170,7 +170,7 @@ impl<M: Send + 'static> Conversation<M> {
         if let Some(incoming) = &mut self.incoming {
             incoming.left = MOST_AT_ONCE;
             // Before anything is taken: whatever arrives from here on calls again.
-            incoming.caller.called.store(false, Ordering::SeqCst);
+            incoming.waker.called.store(false, Ordering::SeqCst);
         }
     }
 
@@ -182,11 +182,11 @@ impl<M: Send + 'static> Conversation<M> {
     }
 
     /// What was received and not looked at yet. After as much as one look handles there is
-    /// nothing, and `wake` is called for the rest.
+    /// nothing, and `wake` is called for the rest, whether or not there is one.
     pub(crate) fn next(&mut self) -> Option<Incoming<M>> {
         let incoming = self.incoming.as_mut()?;
         if incoming.left == 0 {
-            incoming.caller.call();
+            incoming.waker.call();
             return None;
         }
         incoming.left -= 1;
@@ -226,7 +226,7 @@ fn read_messages<M>(
     mut from_process: File,
     child: &Child,
     queue: &SyncSender<Incoming<M>>,
-    caller: &Caller,
+    waker: &Waker,
     mut read: impl FnMut(&mut File) -> Result<M, ReadError>,
 ) {
     loop {
@@ -248,7 +248,7 @@ fn read_messages<M>(
         if queue.send(incoming).is_err() {
             return;
         }
-        caller.call();
+        waker.call();
         if last {
             return;
         }

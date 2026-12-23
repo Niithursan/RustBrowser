@@ -7,7 +7,7 @@
 use page_bridge::{
     host::{Change, HANG, PageProcess, SharedFonts, Status, Stop, TICK},
     message::{FONT_FILES, Opening},
-    windows::{Launcher, Lockdown, Program, attack::own_memory},
+    windows::{Launcher, Lockdown, Program, own_memory},
 };
 use page_program::Misbehaviour;
 use std::{
