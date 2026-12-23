@@ -250,7 +250,7 @@ fn refused(refusal: rules::Refusal, forwarded: bool) -> Refusal {
 /// none.
 fn failed(failure: Failure, named_http: bool) -> Refusal {
     match failure {
-        Failure::NoConnection | Failure::NoAnswer if named_http => Refusal::NoHttps,
+        Failure::NoConnection if named_http => Refusal::NoHttps,
         Failure::Encryption => Refusal::NoHttps,
         Failure::NameNotFound => Refusal::NameNotFound,
         Failure::NotPublic => Refusal::NotPublic,
@@ -630,17 +630,16 @@ mod tests {
     }
 
     #[test]
-    fn a_site_named_with_http_that_does_not_answer_has_no_secure_connection() {
-        for failure in [
-            Failure::NoConnection,
-            Failure::NoAnswer,
-            Failure::Encryption,
-        ] {
+    fn a_site_named_with_http_that_takes_no_connection_has_no_secure_one() {
+        for failure in [Failure::NoConnection, Failure::Encryption] {
             let refusal = why("http://a.example/", Reason::Failed(failure));
             assert_eq!(refusal, Refusal::NoHttps, "{failure:?}");
         }
         let refusal = why("http://a.example/", Reason::Failed(Failure::NameNotFound));
         assert_eq!(refusal, Refusal::NameNotFound);
+        // It may well be connected, and just say nothing.
+        let refusal = why("http://a.example/", Reason::Failed(Failure::NoAnswer));
+        assert_eq!(refusal, Refusal::NoAnswer);
         // Also one that a site forwards to.
         let (from, to) = (read(SITE), read("http://b.example/"));
         let none = NoPage::of(Reason::Failed(Failure::NoConnection), &from, &to, None);

@@ -306,8 +306,14 @@ pub fn encryption_failure(error: &io::Error) -> Failure {
     let error = error
         .get_ref()
         .and_then(|error| error.downcast_ref::<rustls::Error>());
-    let Some(rustls::Error::InvalidCertificate(error)) = error else {
-        return Failure::Encryption;
+    let error = match error {
+        Some(rustls::Error::InvalidCertificate(error)) => error,
+        // What the verifier says when the system could not check the certificate at all.
+        // Little else has no error of its own, and none of it speaks for the server.
+        Some(rustls::Error::General(_)) => {
+            return Failure::Certificate(CertificateProblem::Other);
+        }
+        _ => return Failure::Encryption,
     };
     Failure::Certificate(match error {
         CertificateError::Expired
