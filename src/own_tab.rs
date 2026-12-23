@@ -117,6 +117,14 @@ impl Partial {
     }
 }
 
+/// What an own-engine tab says in the notice bar beside its page.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Warning {
+    pub text: Cow<'static, str>,
+    /// Something went wrong with the page; otherwise it is only information.
+    pub is_problem: bool,
+}
+
 #[cfg(test)]
 use page_bridge::host::{Picture, Status};
 
@@ -380,15 +388,25 @@ impl OwnTab {
 
     /// What to warn of as long as the tab shows this page: that some of it is
     /// missing, or else that websites soon open no more in this build.
-    pub fn warning(&self) -> Option<Cow<'static, str>> {
+    pub fn warning(&self) -> Option<Warning> {
         if self.stopped.get().is_some() || self.refused.get().is_some() {
             return None;
         }
-        let partial = self.partial.get().warning().map(Cow::from);
-        partial.or_else(|| {
-            let notice = || self.place().expiry_notice(self.starter.sites.get(), now());
-            let dismissed = self.starter.expiry_dismissed.get();
-            (!dismissed).then(notice).flatten().map(Cow::from)
+        if let Some(text) = self.partial.get().warning() {
+            return Some(Warning {
+                text: text.into(),
+                is_problem: true,
+            });
+        }
+        if self.starter.expiry_dismissed.get() {
+            return None;
+        }
+        let notice = self
+            .place()
+            .expiry_notice(self.starter.sites.get(), now())?;
+        Some(Warning {
+            text: notice.into(),
+            is_problem: false,
         })
     }
 

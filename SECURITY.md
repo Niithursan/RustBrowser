@@ -201,9 +201,12 @@ each time an address is opened, before anything is looked up:
   have no own engine and no such time.
 - **Windows version.** No website opens before Windows 11 (build 22000), or when Windows
   does not tell its version, also in builds from source. The attack tests passed there and
-  on nothing older. Windows Server 2025 passes this rule too.
+  on nothing older. Later versions, Windows Server 2025 among them, pass this rule without a
+  test of their own, because the lockdown is confirmed at every start.
 
-- **Lockdown.** `page-bridge/src/windows.rs` starts it in an AppContainer of its
+How each page process is kept apart and held to its limits:
+
+- **Lockdown.** `page-bridge/src/windows.rs` starts the page program in an AppContainer of its
   own (see below) with no capabilities and, in the browser, as LPAC
   (without the "all application packages" group); low integrity; a filtered token
   without administrator rights or privileges; Win32k system calls disabled; no

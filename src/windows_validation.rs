@@ -8993,18 +8993,17 @@ fn refusal_page_reads(
     connections: usize,
 ) -> Result<bool, String> {
     let page = refusal.page();
-    let button = match refusal {
-        Refusal::GateShut | Refusal::OldWindows | Refusal::Expired | Refusal::ClockBeforeBuild => {
-            "Open in system engine"
-        }
-        Refusal::NotAnAddress => "Search in system engine",
-        Refusal::NotLoaded => "Try again",
+    let buttons: &[&str] = match refusal {
+        Refusal::GateShut | Refusal::OldWindows | Refusal::Expired => &["Open in system engine"],
+        Refusal::ClockBeforeBuild => &["Try again", "Open in system engine"],
+        Refusal::NotAnAddress => &["Search in system engine"],
+        Refusal::NotLoaded => &["Try again"],
     };
     let expected = serde_json::json!({
         "title": page.title,
         "reason": page.reason,
         "address": address,
-        "buttons": [button],
+        "buttons": buttons,
         "focus": focus,
         "fits": true,
     });

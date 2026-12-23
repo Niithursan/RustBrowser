@@ -496,18 +496,25 @@ fn expiry_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
         }
         2 => {
             if loaded(p.s()?, "Second") && notice_bar_shows(p, NOTICE)? {
+                ask_toolbar(p, "document.getElementById('notice-row').dataset.kind")?;
+                p.next();
+            }
+        }
+        3 => {
+            if let Some(kind) = toolbar_answer(p) {
+                expect("The notice looks like a problem", kind == "info")?;
                 go(p, &start)?;
                 p.next();
             }
         }
         // Test pages have no end.
-        3 => {
+        4 => {
             if start_page_shown(p.s()?).is_some() && notice_bar_shows(p, "")? {
                 p.command(el, 0, Command::Back)?;
                 p.next();
             }
         }
-        4 => {
+        5 => {
             if loaded(p.s()?, "Second") && notice_bar_shows(p, NOTICE)? {
                 p.command(el, 0, Command::DismissNotice)?;
                 go(p, PAGE)?;
@@ -515,14 +522,14 @@ fn expiry_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
             }
         }
         // Put away once, it stays away also from the next page and tab.
-        5 => {
+        6 => {
             if loaded(p.s()?, "Marmalade") && notice_bar_shows(p, "")? {
                 p.command(el, 0, Command::NewOwnEngineTab)?;
                 go(p, SECOND)?;
                 p.next();
             }
         }
-        6 => {
+        7 => {
             if loaded(p.s()?, "Second") && notice_bar_shows(p, "")? {
                 p.command(el, 0, Command::CloseActive)?;
                 built_days_ago(p.s()?, 60)?;
@@ -530,7 +537,7 @@ fn expiry_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
             }
         }
         // The page that is open stays; opening it again does not work any more.
-        7 => {
+        8 => {
             if loaded(p.s()?, "Marmalade") {
                 p.marks = vec![site.server.requests().len()];
                 p.command(el, 0, Command::Reload)?;
@@ -538,15 +545,27 @@ fn expiry_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
                 p.next();
             }
         }
-        8 => {
+        9 => {
             // The address field had the keyboard, and Reload leaves it there.
             if refusal_page_reads(p, Refusal::Expired, PAGE, "address", 0)? {
                 expect("It runs for no site", network(p.s()?).is_none())?;
+                // The same with a clock that is a day behind the build.
+                let own_engine = p.s()?.own_engine.as_ref().ok_or("No own engine")?;
+                own_engine.change_sites(|sites| {
+                    sites.built = sites.built.map(|built| built + 61 * 24 * 60 * 60);
+                });
+                p.command(el, 0, Command::Reload)?;
+                ask_toolbar(p, INSTEAD_PAGE)?;
+                p.next();
+            }
+        }
+        10 => {
+            if refusal_page_reads(p, Refusal::ClockBeforeBuild, PAGE, "address", 0)? {
                 go(p, &start)?;
                 p.next();
             }
         }
-        9 => {
+        11 => {
             if start_page_shown(p.s()?).is_some() {
                 let own_engine = p.s()?.own_engine.as_ref().ok_or("No own engine")?;
                 own_engine.change_sites(|sites| {
@@ -556,8 +575,8 @@ fn expiry_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
                 p.next();
             }
         }
-        10 | 11 => typed_and_entered(p, 10, SECOND)?,
-        12 => {
+        12 | 13 => typed_and_entered(p, 12, SECOND)?,
+        14 => {
             if refusal_page_reads(p, Refusal::OldWindows, SECOND, "instead-title", 0)? {
                 expect("It runs for no site", network(p.s()?).is_none())?;
                 let requests = site.server.requests().len();
@@ -566,7 +585,7 @@ fn expiry_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
                 p.next();
             }
         }
-        13 => {
+        15 => {
             let is_back = start_page_shown(p.s()?).is_some();
             if is_back {
                 p.log.push("own engine: a public build's end".into());

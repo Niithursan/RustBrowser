@@ -51,7 +51,7 @@ everything but does not publish.
      upgrade from the published v0.23.0. The time of this build goes into the browser:
      60 days later that version opens no more websites in the own engine (once a public
      release has it), so the next release has to follow before then. The run that publishes
-     builds again, with its own time.
+     builds again, with its own time; running only its failed jobs again keeps the time.
    - **linux** (limit 40 minutes) runs Clippy and the tests, builds the `.deb`,
      installs it in a clean Ubuntu 24.04 container and checks it.
    - **arch** (limit 45 minutes) builds the Arch package with its tests in an Arch

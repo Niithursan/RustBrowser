@@ -80,11 +80,18 @@ impl Sites {
         {
             return Some(Refusal::OldWindows);
         }
-        match now.checked_sub(self.built?) {
+        self.time_left(now)?.err()
+    }
+
+    /// How long this public build still opens websites, never zero; `None` without an end.
+    fn time_left(self, now: u64) -> Option<Result<u64, Refusal>> {
+        let built = self.built?;
+        Some(match now.checked_sub(built) {
             // The clock is wrong, so nobody knows how old this build is.
-            None => Some(Refusal::ClockBeforeBuild),
-            Some(age) => (age >= OPENS_FOR).then_some(Refusal::Expired),
-        }
+            None => Err(Refusal::ClockBeforeBuild),
+            Some(age) if age < OPENS_FOR => Ok(OPENS_FOR - age),
+            Some(_) => Err(Refusal::Expired),
+        })
     }
 }
 
@@ -153,7 +160,7 @@ impl Place {
         if !matches!(self, Place::Address(_)) || sites.refusal(now).is_some() {
             return None;
         }
-        let left = OPENS_FOR.checked_sub(now.checked_sub(sites.built?)?)?;
+        let left = sites.time_left(now)?.ok()?;
         let days = left.div_ceil(DAY);
         let unit = if days == 1 { "day" } else { "days" };
         (left <= NOTICE_FOR).then(|| {
@@ -208,20 +215,20 @@ impl Refusal {
             Refusal::OldWindows => InsteadPage {
                 title: "The own engine does not open websites on this Windows",
                 reason: "It needs Windows 11 or later, where its protection against harmful pages was tested.",
-                hint: "Nothing was sent to this site.",
+                hint: "This time nothing was sent to this site.",
                 ways: &[WayOn::OpenInSystemEngine],
             },
             Refusal::Expired => InsteadPage {
                 title: "This version is too old to open websites",
                 reason: "A newer version of Rust Browser is needed. For your safety, each version opens websites in the own engine for 60 days only.",
-                hint: "Nothing was sent to this site.",
+                hint: "This time nothing was sent to this site.",
                 ways: &[WayOn::OpenInSystemEngine],
             },
             Refusal::ClockBeforeBuild => InsteadPage {
                 title: "The clock of this PC is wrong",
                 reason: "It is set to a time before this version was made, so the own engine cannot tell whether a newer version is needed.",
-                hint: "Nothing was sent to this site. Set the date and time, then reload.",
-                ways: &[WayOn::OpenInSystemEngine],
+                hint: "This time nothing was sent to this site. Set the date and time, then try again.",
+                ways: &[WayOn::TryAgain, WayOn::OpenInSystemEngine],
             },
             Refusal::NotAnAddress => InsteadPage {
                 title: "That is not a web address",
@@ -465,9 +472,12 @@ mod tests {
             assert_eq!(website.refusal(OPEN, now), None);
             assert_eq!(website.expiry_notice(OPEN, now), None);
         }
-        for refusal in [Refusal::Expired, Refusal::ClockBeforeBuild] {
-            assert_eq!(refusal.page().ways, [WayOn::OpenInSystemEngine]);
-        }
+        assert_eq!(Refusal::Expired.page().ways, [WayOn::OpenInSystemEngine]);
+        // Once the clock is set, trying again works.
+        assert_eq!(
+            Refusal::ClockBeforeBuild.page().ways,
+            [WayOn::TryAgain, WayOn::OpenInSystemEngine]
+        );
         assert!(Refusal::Expired.page().reason.contains("newer version"));
     }
 
