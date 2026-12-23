@@ -226,6 +226,18 @@ mod tests {
     }
 
     #[test]
+    fn text_in_a_flex_container_belongs_to_its_node() {
+        let mut page = plain(
+            "<style>div::before { content: 'xy' }</style>\
+             <div style='display: flex; gap: 6px'> ab <b>cd</b> ef</div>",
+        );
+        assert_eq!(describe(&mut page, 1.0, 5.0), ("div".into(), None));
+        assert_eq!(describe(&mut page, 19.0, 5.0), (" ab ".into(), Some(1)));
+        assert_eq!(describe(&mut page, 37.0, 5.0), ("cd".into(), Some(0)));
+        assert_eq!(describe(&mut page, 55.0, 5.0), (" ef".into(), Some(1)));
+    }
+
+    #[test]
     fn the_box_painted_last_is_on_top_and_text_is_over_boxes() {
         let mut page = plain(
             "<div style='height: 40px'>text</div><section style='margin-top: -40px; height: 40px'></section>",

@@ -1,6 +1,6 @@
 article: 0
 boxes: 0
-broken: 29
+broken: 26
     @media features
     @nonsense
     @supports
@@ -17,9 +17,7 @@ broken: 29
     property box-shadow
     property colour
     property custom properties
-    property gap
     property grid-template-columns
-    property justify-content
     property transform
     selector :hover
     value background: linear-gradient(90deg, #b00020, #1f4f82)
@@ -27,9 +25,9 @@ broken: 29
     value color:
     value color: #b00020 color: #b00020
     value color: var(--accent)
-    value display: flex
     value display: grid
     value width: calc(50% - 20px)
+flexbox: 0
 forms: 2
     element audio
     element video

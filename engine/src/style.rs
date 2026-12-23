@@ -27,13 +27,13 @@ use std::collections::{BTreeSet, HashMap};
 use std::hash::{Hash, Hasher};
 use std::sync::{Arc, OnceLock};
 pub use values::{
-    AlignKeyword, BorderStyle, BoxSizing, BulletShape, Clear, ContentPart, CounterList,
-    DecorationLines, Float, ListStyle, Position, Quotes, Repeat, TextAlign, TextTransform,
-    WhiteSpace,
+    Align, AlignKeyword, Alignment, BorderStyle, BoxSizing, BulletShape, Clear, ContentPart,
+    CounterList, DecorationLines, FlexDirection, FlexWrap, Float, ListStyle, Position, Quotes,
+    Repeat, TextAlign, TextTransform, WhiteSpace,
 };
 use values::{
-    Content, Declared, FontSize, FontWeight, Length, LengthOrAuto, LineHeightValue, Property,
-    SizeValue, VerticalAlignValue,
+    Content, Declared, FlexBasisValue, FontSize, FontWeight, Length, LengthOrAuto, LineHeightValue,
+    Property, SizeValue, VerticalAlignValue,
 };
 
 /// The sides of a box, in the order CSS lists them.
@@ -137,6 +137,75 @@ pub enum VerticalAlign {
     Raised(Size),
 }
 
+/// What a style says about flexbox. As a container, how its items go; as an item,
+/// how it shares the room.
+#[derive(Clone, Copy, Debug)]
+pub struct FlexStyle {
+    pub direction: FlexDirection,
+    pub wrap: FlexWrap,
+    pub justify_content: Alignment,
+    pub align_content: Alignment,
+    /// Never [`Align::Auto`].
+    pub align_items: Alignment,
+    /// Between lines of text or items above each other, and between items side by
+    /// side; never `Auto`.
+    pub row_gap: Size,
+    pub column_gap: Size,
+    pub grow: f32,
+    pub shrink: f32,
+    /// `None` is `content`.
+    pub basis: Option<Size>,
+    pub order: i32,
+    pub align_self: Alignment,
+}
+
+impl FlexStyle {
+    const INITIAL: FlexStyle = FlexStyle {
+        direction: FlexDirection {
+            column: false,
+            reverse: false,
+        },
+        wrap: FlexWrap {
+            wraps: false,
+            reverse: false,
+        },
+        justify_content: Alignment::NORMAL,
+        align_content: Alignment::NORMAL,
+        align_items: Alignment::NORMAL,
+        row_gap: Size::Px(0.0),
+        column_gap: Size::Px(0.0),
+        grow: 0.0,
+        shrink: 1.0,
+        basis: Some(Size::Auto),
+        order: 0,
+        align_self: Alignment::AUTO,
+    };
+
+    /// All of it, with lengths by their bits.
+    fn key(&self) -> [u32; 11] {
+        let align = |alignment: Alignment| alignment.at as u32 | u32::from(alignment.safe) << 4;
+        let [row, row_gap] = self.row_gap.bits();
+        let [column, column_gap] = self.column_gap.bits();
+        let [basis, basis_size] = self.basis.map_or([3, 0], Size::bits);
+        [
+            u32::from(self.direction.column)
+                | u32::from(self.direction.reverse) << 1
+                | u32::from(self.wrap.wraps) << 2
+                | u32::from(self.wrap.reverse) << 3,
+            align(self.justify_content) | align(self.align_content) << 8,
+            align(self.align_items) | align(self.align_self) << 8,
+            row | column << 2,
+            row_gap,
+            column_gap,
+            bits(self.grow),
+            bits(self.shrink),
+            basis,
+            basis_size,
+            self.order.cast_unsigned(),
+        ]
+    }
+}
+
 /// Lengths are in CSS pixels.
 #[derive(Clone, Debug)]
 pub struct ComputedStyle {
@@ -215,6 +284,7 @@ pub struct ComputedStyle {
     pub quotes: Quotes,
     pub counter_reset: CounterList,
     pub counter_increment: CounterList,
+    pub flex: FlexStyle,
 }
 
 impl PartialEq for ComputedStyle {
@@ -233,7 +303,7 @@ impl Hash for ComputedStyle {
 }
 
 /// How many numbers [`ComputedStyle::key`] gives.
-const KEY_LENGTH: usize = 100;
+const KEY_LENGTH: usize = 111;
 
 /// A length's bits, with a negative zero made positive.
 fn bits(value: f32) -> u32 {
@@ -302,6 +372,7 @@ impl ComputedStyle {
             quotes: Quotes::Auto,
             counter_reset: None,
             counter_increment: None,
+            flex: FlexStyle::INITIAL,
         }
     }
 
@@ -420,6 +491,9 @@ impl ComputedStyle {
         put(u32::from(self.from_line));
         put(self.list_style as u32);
         put(u32::from(self.marker_inside));
+        for value in self.flex.key() {
+            put(value);
+        }
         key
     }
 
@@ -495,6 +569,16 @@ fn on_its_own(display: Display) -> Display {
     match display {
         Display::Inline => Display::InlineBlock,
         Display::Block | Display::ListItem => Display::FlowRoot,
+        display => display,
+    }
+}
+
+/// The same for a control or a picture whose parts are the engine's own: they are
+/// not laid out as flex items.
+fn on_its_own_without_flex(display: Display) -> Display {
+    match on_its_own(display) {
+        Display::Flex => Display::FlowRoot,
+        Display::InlineFlex => Display::InlineBlock,
         display => display,
     }
 }
@@ -582,6 +666,23 @@ impl Styles {
         }
     }
 
+    /// Keeps the style of the flex items that text right inside `container` makes,
+    /// if that is a flex container: an element or its `::before` or `::after`.
+    fn add_text_item(
+        &mut self,
+        node: NodeId,
+        container: Option<PseudoElement>,
+        style: &ComputedStyle,
+    ) {
+        if style.display.is_flex() {
+            let item = ComputedStyle {
+                display: Display::Block,
+                ..ComputedStyle::inherited_from(style)
+            };
+            self.add_pseudo(node, PseudoElement::text_item_of(container), item);
+        }
+    }
+
     /// Keeps the styles of what stands for the picture of the `<img>` at `node`,
     /// whose own is `style`: an icon and the words it has. Without an `alt`, one
     /// with both its sizes set is a frame of that size around them. Any other is
@@ -605,7 +706,7 @@ impl Styles {
             ..ComputedStyle::inherited_from(style)
         };
         let in_text = style.display == Display::Inline;
-        style.display = on_its_own(style.display);
+        style.display = on_its_own_without_flex(style.display);
         let mut add = |pseudo, style| self.add_pseudo(node, pseudo, style);
         if framed {
             let small = |size: Size| matches!(size, Size::Px(px) if px <= ICON);
@@ -657,7 +758,11 @@ impl Styles {
         (control, label): (Control, Option<controls::Label<'_>>),
         plain: bool,
     ) {
-        style.display = on_its_own(style.display);
+        style.display = if control == Control::Button {
+            on_its_own(style.display)
+        } else {
+            on_its_own_without_flex(style.display)
+        };
         if plain {
             for side in [TOP, RIGHT, BOTTOM, LEFT] {
                 if style.border[side].width != 2.0 {
@@ -726,7 +831,7 @@ impl Styles {
     /// the style of the link in it. That is always readable: pages hide the text
     /// around such boxes with a font size of 0.
     fn dress_embedded(&mut self, node: NodeId, style: &mut ComputedStyle, embedded: &Embedded) {
-        style.display = on_its_own(style.display);
+        style.display = on_its_own_without_flex(style.display);
         style.clips = true;
         if embedded.words.is_none() {
             return;
@@ -917,8 +1022,12 @@ impl Computing {
             let mut style = style.clone();
             if images.of_element(id).is_none() {
                 styles.break_picture(id, &mut style, element, named);
-            } else if style.display == Display::Inline {
-                style.display = Display::InlineBlock;
+            } else {
+                style.display = match style.display {
+                    Display::Inline | Display::InlineFlex => Display::InlineBlock,
+                    Display::Flex => Display::Block,
+                    display => display,
+                };
             }
             styles.by_node[id.index()] = styles.intern(style);
         }
@@ -1003,6 +1112,7 @@ impl Computing {
                         images.want(image);
                     }
                     styles.add_marker(id, Some(pseudo), &generated);
+                    styles.add_text_item(id, Some(pseudo), &generated);
                     if let Some(at) = styles.intern(generated) {
                         styles.pseudo.insert((id, pseudo), at);
                     }
@@ -1027,6 +1137,7 @@ impl Computing {
                     styles.add_pseudo(id, PseudoElement::Label, label);
                 }
                 styles.add_marker(id, None, &style);
+                styles.add_text_item(id, None, &style);
                 if picture && shown {
                     let source = element
                         .attribute("src")
@@ -1614,11 +1725,16 @@ fn compute_style(
     if style.position.out_of_flow() {
         style.float = Float::None;
     }
-    if (style.position.out_of_flow() || style.float != Float::None)
-        && matches!(style.display, Display::Inline | Display::InlineBlock)
-    {
-        style.display = Display::Block;
-        style.from_line = true;
+    // Nothing floats among flex items, and none stands on a line.
+    let item = parent.display.is_flex();
+    if item {
+        style.float = Float::None;
+        style.clear = Clear::default();
+    }
+    if item || style.position.out_of_flow() || style.float != Float::None {
+        let block = style.display.as_block();
+        style.from_line = !item && block != style.display;
+        style.display = block;
     }
     // An element's own `content` is always `normal` (CSS 2 section 12.2), so
     // `inherit` finds nothing else.
@@ -1646,9 +1762,81 @@ fn compute_style(
         Source::Parent => parent.clone(),
         _ => None,
     };
+    style.flex = flex_style(&get, &parent.flex, &length);
     style.counter_reset = counters(Property::CounterReset, &parent.counter_reset);
     style.counter_increment = counters(Property::CounterIncrement, &parent.counter_increment);
     style
+}
+
+/// What the winning declarations say about flexbox. Nothing of it is inherited unless
+/// the page asks for that.
+fn flex_style<'d>(
+    get: &impl Fn(Property) -> Source<'d>,
+    parent: &FlexStyle,
+    length: &impl Fn(Length) -> Size,
+) -> FlexStyle {
+    let initial = FlexStyle::INITIAL;
+    let align = |property, parent: Alignment, initial: Alignment| match get(property) {
+        Source::Own(Declared::Align(alignment)) => *alignment,
+        Source::Parent => parent,
+        _ => initial,
+    };
+    let gap = |property, parent: Size| match get(property) {
+        Source::Own(Declared::Length(gap)) => length(*gap),
+        Source::Parent => parent,
+        _ => Size::Px(0.0),
+    };
+    let factor = |property, parent: f32, initial: f32| match get(property) {
+        Source::Own(Declared::Factor(factor)) => *factor,
+        Source::Parent => parent,
+        _ => initial,
+    };
+    FlexStyle {
+        direction: match get(Property::FlexDirection) {
+            Source::Own(Declared::FlexDirection(direction)) => *direction,
+            Source::Parent => parent.direction,
+            _ => initial.direction,
+        },
+        wrap: match get(Property::FlexWrap) {
+            Source::Own(Declared::FlexWrap(wrap)) => *wrap,
+            Source::Parent => parent.wrap,
+            _ => initial.wrap,
+        },
+        justify_content: align(
+            Property::JustifyContent,
+            parent.justify_content,
+            initial.justify_content,
+        ),
+        align_content: align(
+            Property::AlignContent,
+            parent.align_content,
+            initial.align_content,
+        ),
+        align_items: align(
+            Property::AlignItems,
+            parent.align_items,
+            initial.align_items,
+        ),
+        row_gap: gap(Property::RowGap, parent.row_gap),
+        column_gap: gap(Property::ColumnGap, parent.column_gap),
+        grow: factor(Property::FlexGrow, parent.grow, initial.grow),
+        shrink: factor(Property::FlexShrink, parent.shrink, initial.shrink),
+        basis: match get(Property::FlexBasis) {
+            Source::Own(Declared::FlexBasis(FlexBasisValue::Content)) => None,
+            Source::Own(Declared::FlexBasis(FlexBasisValue::Size(size))) => Some(match size {
+                LengthOrAuto::Auto => Size::Auto,
+                LengthOrAuto::Length(l) => length(*l),
+            }),
+            Source::Parent => parent.basis,
+            _ => initial.basis,
+        },
+        order: match get(Property::Order) {
+            Source::Own(Declared::Order(order)) => *order,
+            Source::Parent => parent.order,
+            _ => initial.order,
+        },
+        align_self: align(Property::AlignSelf, parent.align_self, initial.align_self),
+    }
 }
 
 /// A colour as computed: `currentcolor` is `current`.

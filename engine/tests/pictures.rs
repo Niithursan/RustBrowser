@@ -266,6 +266,19 @@ fn broken_page_at_scale_2() {
     check_sized("broken", 2, BROKEN_HEIGHT);
 }
 
+/// And the Flexbox page.
+const FLEXBOX_HEIGHT: u32 = 1160;
+
+#[test]
+fn flexbox_page_at_scale_1() {
+    check_sized("flexbox", 1, FLEXBOX_HEIGHT);
+}
+
+#[test]
+fn flexbox_page_at_scale_2() {
+    check_sized("flexbox", 2, FLEXBOX_HEIGHT);
+}
+
 /// And the Forms page.
 const FORMS_HEIGHT: u32 = 1140;
 
