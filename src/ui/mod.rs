@@ -487,6 +487,8 @@ pub struct ToolbarState<'a> {
     /// What the selected own-engine tab's stopped page or refusal page says, if it
     /// shows one.
     pub instead_page: Option<rust_browser::own_place::InsteadPage>,
+    /// Where the address on that page forwarded to, if that is what was refused.
+    pub instead_forwarded_to: Option<String>,
 }
 
 /// One shortcut map for WebView2 controllers and the parent window's focus fallback.

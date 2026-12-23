@@ -5,12 +5,14 @@
 //! Nothing here looks a name up or asks a server for anything.
 
 use crate::{
+    diagnostics::Code,
     engine_api::WebLocation,
-    navigation::{self, Typed},
+    navigation::{self, MAX_ADDRESS, Typed},
     settings::SearchEngine,
     test_pages,
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
+use url::Url;
 
 /// The opening gate (decision record 0014). While this is false every build, the
 /// owner's included, refuses real addresses before anything is looked up or
@@ -47,6 +49,17 @@ const NOTICE_FOR: u64 = 14 * DAY;
 /// confirmed at every start.
 const OLDEST_WINDOWS: u32 = 22_000;
 
+/// The proxy that Windows is set to use for websites.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Proxy {
+    /// None, or only that networks may announce one, which is not looked for.
+    None,
+    /// A proxy, or a script that names one.
+    Set,
+    /// Windows did not say.
+    Unknown,
+}
+
 /// What decides whether this copy of the browser opens websites in the own engine at
 /// all, whatever the address.
 #[derive(Clone, Copy, Debug)]
@@ -57,14 +70,22 @@ pub struct Sites {
     pub built: Option<u64>,
     /// The build number of the Windows it runs on, if Windows told it.
     pub windows_build: Option<u32>,
+    /// Looked up again for each page.
+    pub proxy: Proxy,
+    /// Whether the memory of a page process can be read, shared memory included. Looked
+    /// up again for each page.
+    pub reads_memory: bool,
 }
 
 impl Sites {
+    /// None open before the proxy and the memory were looked up.
     pub fn of_this_build(windows_build: Option<u32>) -> Sites {
         Sites {
             gate_passed: OPENING_GATE_PASSED,
             built: BUILT,
             windows_build,
+            proxy: Proxy::Unknown,
+            reads_memory: false,
         }
     }
 
@@ -80,7 +101,15 @@ impl Sites {
         {
             return Some(Refusal::OldWindows);
         }
-        self.time_left(now)?.err()
+        if let Some(Err(refusal)) = self.time_left(now) {
+            return Some(refusal);
+        }
+        match self.proxy {
+            // What the person relies on a proxy for would not hold.
+            Proxy::Set => Some(Refusal::Proxy),
+            Proxy::Unknown => Some(Refusal::ProxyUnknown),
+            Proxy::None => (!self.reads_memory).then_some(Refusal::MemoryUnread),
+        }
     }
 
     /// How long this public build still opens websites, never zero; `None` without an end.
@@ -101,23 +130,53 @@ pub enum Place {
     /// A shipped test page, by name.
     TestPage(&'static str),
     Address(WebLocation),
+    /// The address of a website that had a username or password in it, without them.
+    WithLogin(WebLocation),
+    /// The address of a website that no engine opens, because it is too long. Without a
+    /// username and password too.
+    TooLong(String),
     /// What was typed when it is not an address.
     Words(String),
 }
 
 impl Place {
-    /// What was typed into the address field. An address the browser opens in no
-    /// engine, such as `file:` or one with a password in it, is an error.
+    /// What was typed into the address field. Anything that is neither a website's
+    /// address nor words, such as `file:`, is an error.
     pub fn typed(input: &str) -> Result<Place, String> {
         if let Some(name) = test_pages::name(input.trim()) {
             return Ok(Place::TestPage(name));
         }
-        Ok(match navigation::typed(input)? {
-            Typed::Address(address) => {
-                Place::Address(WebLocation::parse(&address).map_err(|e| e.to_string())?)
-            }
-            Typed::Words(words) => Place::Words(words),
-        })
+        let input = input.trim();
+        let (address, wrong) = match navigation::typed(input) {
+            Ok(Typed::Words(words)) => return Ok(Place::Words(words)),
+            Ok(Typed::Address(address)) => (address, None),
+            // Only one with its scheme is taken for an address whatever its length.
+            Err(wrong) if input.len() > MAX_ADDRESS => (input.to_owned(), Some(wrong)),
+            Err(wrong) => (navigation::with_scheme(input), Some(wrong)),
+        };
+        Place::website(&address)
+            .ok_or_else(|| wrong.unwrap_or_else(|| "That website address is invalid.".into()))
+    }
+
+    /// The website at an address that is written out with its scheme, also if it cannot
+    /// be opened there.
+    fn website(address: &str) -> Option<Place> {
+        if let Ok(address) = WebLocation::parse(address) {
+            return Some(Place::Address(address));
+        }
+        let scheme = address.split_once("://")?.0;
+        if !["http", "https"]
+            .iter()
+            .any(|web| scheme.eq_ignore_ascii_case(web))
+        {
+            return None;
+        }
+        let read = without_login(address)?;
+        // A link's address may have been cut, so what is left of it is not to be opened.
+        if address.len() > MAX_ADDRESS || read.len() > MAX_ADDRESS {
+            return Some(Place::TooLong(read));
+        }
+        WebLocation::parse(&read).ok().map(Place::WithLogin)
     }
 
     /// Where a link to `address` leads from here, or what to say when it is not followed.
@@ -132,9 +191,7 @@ impl Place {
         let test_page = test_pages::name(address).filter(|_| matches!(self, Place::TestPage(_)));
         match test_page {
             Some(name) => Ok(Place::TestPage(name)),
-            None => WebLocation::parse(address)
-                .map(Place::Address)
-                .map_err(|_| NO_SUCH_LINKS),
+            None => Place::website(address).ok_or(NO_SUCH_LINKS),
         }
     }
 
@@ -142,8 +199,8 @@ impl Place {
     pub fn text(&self) -> String {
         match self {
             Place::TestPage(name) => test_pages::address(name),
-            Place::Address(address) => address.as_str().into(),
-            Place::Words(words) => words.clone(),
+            Place::Address(address) | Place::WithLogin(address) => address.as_str().into(),
+            Place::TooLong(text) | Place::Words(text) => text.clone(),
         }
     }
 
@@ -159,7 +216,7 @@ impl Place {
     /// The tab's title while the place is refused.
     pub fn title(&self) -> String {
         match self {
-            Place::Address(address) => address.host().into(),
+            Place::Address(address) | Place::WithLogin(address) => address.host().into(),
             _ => "Not opened".into(),
         }
     }
@@ -169,6 +226,8 @@ impl Place {
         match self {
             Place::TestPage(_) => None,
             Place::Address(_) => sites.refusal(now),
+            Place::WithLogin(_) => Some(Refusal::Login),
+            Place::TooLong(_) => Some(Refusal::TooLong),
             Place::Words(_) => Some(Refusal::NotAnAddress),
         }
     }
@@ -202,71 +261,337 @@ impl Place {
 /// never a website address.
 const WORDS: &str = "rust-browser:words";
 
+/// The same address without a username and password; `None` for what is no address.
+pub fn without_login(address: &str) -> Option<String> {
+    let mut address = Url::parse(address).ok()?;
+    // Both fail only for an address without a server, which has neither.
+    let _ = address.set_username("");
+    let _ = address.set_password(None);
+    Some(address.into())
+}
+
 /// What the browser says of a link to another part of the page it is on (issue #228).
 pub const NO_PARTS: &str = "The own engine cannot jump to a part of a page yet";
 /// What it says of a link to anything but a page the own engine may open from there.
 pub const NO_SUCH_LINKS: &str = "The own engine cannot open this link";
 
 /// Why an address was not opened. The browser decided it, and no site or page
-/// process has any say in the refusal page.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// process has any say in the refusal page. The local diagnostics count each by the name
+/// written here, without the address.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub enum Refusal {
     /// The opening gate is shut.
+    #[serde(rename = "refused_gate_shut")]
     GateShut,
     /// The attack tests did not pass on this version of Windows.
+    #[serde(rename = "refused_old_windows")]
     OldWindows,
     /// This public build is too old.
+    #[serde(rename = "refused_expired")]
     Expired,
     /// The clock says that this public build has not been made yet.
+    #[serde(rename = "refused_clock_before_build")]
     ClockBeforeBuild,
+    /// Windows is set to use a proxy, or a script that names one.
+    #[serde(rename = "refused_proxy")]
+    Proxy,
+    /// Windows did not say whether it is set to use a proxy.
+    #[serde(rename = "refused_proxy_unknown")]
+    ProxyUnknown,
+    /// This computer cannot hold a page process to its memory limit.
+    #[serde(rename = "refused_memory_unread")]
+    MemoryUnread,
     /// Words were typed.
+    #[serde(rename = "refused_not_an_address")]
     NotAnAddress,
-    /// The rules forbid it, no page came, or this computer cannot hold a page process to
-    /// its memory limit. Which of these it was is not said yet (issue #218).
-    NotLoaded,
+    /// The address is longer than any engine takes.
+    #[serde(rename = "refused_too_long")]
+    TooLong,
+    /// A username or password is in the address.
+    #[serde(rename = "refused_login")]
+    Login,
+    /// A port other than 443.
+    #[serde(rename = "refused_port")]
+    Port,
+    /// It belongs to this computer, the local network or another part of the internet that is not public.
+    #[serde(rename = "refused_not_public")]
+    NotPublic,
+    /// The site forwards to something that is no website.
+    #[serde(rename = "refused_not_a_website")]
+    NotAWebsite,
+    /// No encrypted connection came about, or the site was named without one and did not answer to one.
+    #[serde(rename = "refused_no_https")]
+    NoHttps,
+    /// No server has this name, or it could not be looked up.
+    #[serde(rename = "refused_name_not_found")]
+    NameNotFound,
+    /// The server could not be reached.
+    #[serde(rename = "refused_no_connection")]
+    NoConnection,
+    /// Nothing came of the page for 30 seconds.
+    #[serde(rename = "refused_no_answer")]
+    NoAnswer,
+    /// The connection ended before anything of the page had arrived.
+    #[serde(rename = "refused_broke_off")]
+    BrokeOff,
+    /// It forwarded more than 20 times.
+    #[serde(rename = "refused_too_many_redirects")]
+    TooManyRedirects,
+    /// It forwards, but not to one address that can be used.
+    #[serde(rename = "refused_no_new_address")]
+    NoNewAddress,
+    /// The site sent a document, a picture or another file.
+    #[serde(rename = "refused_file")]
+    File,
+    /// The site sent text that is not HTML.
+    #[serde(rename = "refused_other_text")]
+    OtherText,
+    /// The site did not say that it sent a page, or not clearly.
+    #[serde(rename = "refused_unclear_kind")]
+    UnclearKind,
+    /// It is packed in a way we did not offer.
+    #[serde(rename = "refused_packing")]
+    Packing,
+    /// The answer breaks the rules of the web, or answers another question.
+    #[serde(rename = "refused_unreadable_answer")]
+    UnreadableAnswer,
+    /// Today is not within the dates of its certificate.
+    #[serde(rename = "refused_certificate_expired")]
+    CertificateExpired,
+    /// Its certificate belongs to another server.
+    #[serde(rename = "refused_certificate_wrong_name")]
+    CertificateWrongName,
+    /// Nobody this computer trusts has issued its certificate.
+    #[serde(rename = "refused_certificate_unknown_issuer")]
+    CertificateUnknownIssuer,
+    /// Its certificate was revoked.
+    #[serde(rename = "refused_certificate_revoked")]
+    CertificateRevoked,
+    /// Something else is wrong with its certificate.
+    #[serde(rename = "refused_certificate_other")]
+    CertificateOther,
+    /// The network process ended while it was asked for the page.
+    #[serde(rename = "refused_network_stopped")]
+    NetworkStopped,
+    /// The network process could not be locked down.
+    #[serde(rename = "refused_network_not_locked_down")]
+    NetworkNotLockedDown,
 }
 
+/// A second line of protection stands in the way of some VPNs (decision record 0008), and
+/// is never lowered to get past one.
+const VPN: &str = "If you use a VPN, it may not work with the own engine.";
+const BAD_CERTIFICATE: &str = "The own engine never opens a site with a bad certificate.";
+const BAD_CERTIFICATE_DATE: &str = "The own engine never opens a site with a bad certificate. If the date or time of this PC is wrong, set it, then try again.";
+
 impl Refusal {
+    pub fn code(self) -> Code {
+        Code::Refused(self)
+    }
+
     pub fn page(self) -> InsteadPage {
-        match self {
-            Refusal::GateShut => InsteadPage {
-                title: "The own engine does not open websites yet",
-                reason: "This build opens only the test pages that come with it.",
-                hint: "Nothing was sent to this site.",
-                ways: &[WayOn::OpenInSystemEngine],
-            },
-            Refusal::OldWindows => InsteadPage {
-                title: "The own engine does not open websites on this Windows",
-                reason: "It needs Windows 11 or later, where its protection against harmful pages was tested.",
-                hint: "This time nothing was sent to this site.",
-                ways: &[WayOn::OpenInSystemEngine],
-            },
-            Refusal::Expired => InsteadPage {
-                title: "This version is too old to open websites",
-                reason: "A newer version of Rust Browser is needed. For your safety, each version opens websites in the own engine for 60 days only.",
-                hint: "This time nothing was sent to this site.",
-                ways: &[WayOn::OpenInSystemEngine],
-            },
-            Refusal::ClockBeforeBuild => InsteadPage {
-                title: "The clock of this PC is wrong",
-                reason: "It is set to a time before this version was made, so the own engine cannot tell whether a newer version is needed.",
-                hint: "This time nothing was sent to this site. Set the date and time, then try again.",
-                ways: &[WayOn::TryAgain, WayOn::OpenInSystemEngine],
-            },
-            Refusal::NotAnAddress => InsteadPage {
-                title: "That is not a web address",
-                reason: "The own engine cannot search, because search pages need forms.",
-                hint: "",
-                ways: &[WayOn::SearchInSystemEngine],
-            },
-            // Not the way to the system engine: the reason may be a bad certificate, and
-            // there a person could go on past the warning.
-            Refusal::NotLoaded => InsteadPage {
-                title: "This page could not be opened",
-                reason: "The own engine could not load a page from this address.",
-                hint: "",
-                ways: &[WayOn::TryAgain],
-            },
+        use WayOn::{OpenInSystemEngine, SearchInSystemEngine, TryAgain};
+        let (title, reason, hint, ways): (_, _, _, &[WayOn]) = match self {
+            Refusal::GateShut => (
+                "The own engine does not open websites yet",
+                "This build opens only the test pages that come with it.",
+                "Nothing was sent to this site.",
+                &[OpenInSystemEngine],
+            ),
+            Refusal::OldWindows => (
+                "The own engine does not open websites on this Windows",
+                "It needs Windows 11 or later, where its protection against harmful pages was tested.",
+                "This time nothing was sent to this site.",
+                &[OpenInSystemEngine],
+            ),
+            Refusal::Expired => (
+                "This version is too old to open websites",
+                "A newer version of Rust Browser is needed. For your safety, each version opens websites in the own engine for 60 days only.",
+                "This time nothing was sent to this site.",
+                &[OpenInSystemEngine],
+            ),
+            Refusal::ClockBeforeBuild => (
+                "The clock of this PC is wrong",
+                "It is set to a time before this version was made, so the own engine cannot tell whether a newer version is needed.",
+                "This time nothing was sent to this site. Set the date and time, then try again.",
+                &[TryAgain, OpenInSystemEngine],
+            ),
+            Refusal::Proxy => (
+                "The own engine cannot use your proxy yet",
+                "Windows is set to use a proxy, and connecting around it could bypass something you rely on. While it is, no website opens in the own engine.",
+                "This time nothing was sent to this site.",
+                &[OpenInSystemEngine],
+            ),
+            Refusal::ProxyUnknown => (
+                "The own engine could not start safely",
+                "Windows did not say whether it is set to use a proxy, and connecting around one could bypass something you rely on.",
+                "This time nothing was sent to this site.",
+                &[TryAgain, OpenInSystemEngine],
+            ),
+            Refusal::MemoryUnread => (
+                "The own engine could not start safely",
+                "Windows did not say how much memory a page uses, so the own engine could not limit it.",
+                "This time nothing was sent to this site. Installing updates for Windows may help.",
+                &[TryAgain, OpenInSystemEngine],
+            ),
+            Refusal::NotAnAddress => (
+                "That is not a web address",
+                "The own engine cannot search, because search pages need forms.",
+                "",
+                &[SearchInSystemEngine],
+            ),
+            Refusal::TooLong => (
+                "This address is too long",
+                "Rust Browser opens addresses of up to 8,192 bytes.",
+                "Nothing was sent to this site.",
+                &[],
+            ),
+            Refusal::Login => (
+                "The own engine cannot open this address",
+                "It contains a username or password. The own engine does not send sign-in details.",
+                "They are left out of the address shown here.",
+                &[OpenInSystemEngine],
+            ),
+            Refusal::Port => (
+                "The own engine cannot open this address",
+                "It names a port of its own. The own engine connects only to the standard port, 443.",
+                "",
+                &[OpenInSystemEngine],
+            ),
+            Refusal::NotPublic => (
+                "The own engine opens only public sites",
+                "This address belongs to this computer, your own network or another one that is not public.",
+                "",
+                &[OpenInSystemEngine],
+            ),
+            Refusal::NotAWebsite => (
+                "The own engine cannot open this address",
+                "The site forwarded to an address that is not a website.",
+                "",
+                &[OpenInSystemEngine],
+            ),
+            Refusal::NoHttps => (
+                "This site has no secure connection",
+                "Rust Browser tried HTTPS, and no encrypted connection came about. The own engine opens only encrypted pages.",
+                VPN,
+                &[OpenInSystemEngine, TryAgain],
+            ),
+            Refusal::NameNotFound => (
+                "This site could not be found",
+                "No site answers to this name. Check the address for typing mistakes, or your internet connection.",
+                VPN,
+                &[TryAgain, OpenInSystemEngine],
+            ),
+            Refusal::NoConnection => (
+                "This site could not be reached",
+                "No connection to its server came about.",
+                VPN,
+                &[TryAgain, OpenInSystemEngine],
+            ),
+            Refusal::NoAnswer => (
+                "This site is not answering",
+                "Nothing came back within 30 seconds.",
+                VPN,
+                &[TryAgain, OpenInSystemEngine],
+            ),
+            Refusal::BrokeOff => (
+                "This page did not arrive",
+                "The connection ended before anything of the page was there.",
+                "",
+                &[TryAgain, OpenInSystemEngine],
+            ),
+            Refusal::TooManyRedirects => (
+                "This page keeps forwarding",
+                "It forwarded more than 20 times without arriving anywhere.",
+                "",
+                &[TryAgain, OpenInSystemEngine],
+            ),
+            Refusal::NoNewAddress => (
+                "This page has moved, but not to a usable address",
+                "The site forwarded without naming one address that the own engine can read.",
+                "",
+                &[TryAgain, OpenInSystemEngine],
+            ),
+            Refusal::File => (
+                "This is a file, not a page",
+                "The site sent something that is not a page, such as a document or a picture. The own engine cannot show or download files.",
+                "",
+                &[OpenInSystemEngine],
+            ),
+            Refusal::OtherText => (
+                "The own engine cannot show this kind of page",
+                "The site sent plain text or another kind of text. The own engine opens only HTML pages for now.",
+                "",
+                &[OpenInSystemEngine],
+            ),
+            Refusal::UnclearKind => (
+                "The own engine cannot show this kind of page",
+                "The site did not say clearly what it sent. The own engine opens only what is said to be an HTML page.",
+                "",
+                &[OpenInSystemEngine],
+            ),
+            Refusal::Packing => (
+                "This page could not be read",
+                "The site packed it in a way the own engine did not ask for.",
+                "",
+                &[OpenInSystemEngine],
+            ),
+            Refusal::UnreadableAnswer => (
+                "This page could not be read",
+                "The site sent an answer that the own engine does not understand.",
+                "",
+                &[TryAgain, OpenInSystemEngine],
+            ),
+            // A bad certificate never offers the system engine: there a person could go on
+            // past the warning.
+            Refusal::CertificateExpired => (
+                "This site’s certificate is not valid",
+                "It has expired or is not valid yet, so nobody can tell whether this is really the site.",
+                BAD_CERTIFICATE_DATE,
+                &[TryAgain],
+            ),
+            Refusal::CertificateWrongName => (
+                "This site’s certificate is not valid",
+                "It belongs to another site, so somebody may be pretending to be this one.",
+                BAD_CERTIFICATE,
+                &[TryAgain],
+            ),
+            Refusal::CertificateUnknownIssuer => (
+                "This site’s certificate is not valid",
+                "It was not issued by anyone this computer trusts, so nobody can tell whether this is really the site.",
+                BAD_CERTIFICATE,
+                &[TryAgain],
+            ),
+            Refusal::CertificateRevoked => (
+                "This site’s certificate was withdrawn",
+                "The company that issued it has revoked it. Someone else may hold its key.",
+                BAD_CERTIFICATE,
+                &[TryAgain],
+            ),
+            Refusal::CertificateOther => (
+                "This site’s certificate is not valid",
+                "Windows does not accept it, so nobody can tell whether this is really the site.",
+                BAD_CERTIFICATE,
+                &[TryAgain],
+            ),
+            Refusal::NetworkStopped => (
+                "Loading was interrupted",
+                "The program that fetches websites stopped unexpectedly. Trying again starts it anew.",
+                "",
+                &[TryAgain, OpenInSystemEngine],
+            ),
+            Refusal::NetworkNotLockedDown => (
+                "The own engine could not start safely",
+                "The program that fetches websites could not be locked down, so nothing was fetched.",
+                "Restarting Rust Browser may help.",
+                &[TryAgain, OpenInSystemEngine],
+            ),
+        };
+        InsteadPage {
+            title,
+            reason,
+            hint,
+            ways,
         }
     }
 }
@@ -394,6 +719,8 @@ mod tests {
         gate_passed: true,
         built: None,
         windows_build: Some(WINDOWS_11),
+        proxy: Proxy::None,
+        reads_memory: true,
     };
 
     fn at(name: &'static str, scroll: f32) -> Entry {
@@ -649,7 +976,7 @@ mod tests {
             "file:///C:/test",
             "about:blank",
             "ftp://a.example/",
-            "https://name:word@a.example/",
+            "https://name:word@/",
             "two words",
             "a.example",
             "",
@@ -702,13 +1029,185 @@ mod tests {
             "  ",
             "javascript:alert(1)",
             "file:///C:/test",
-            "https://user:secret@example.com/",
+            "mailto:someone@example.com",
+            "https://user:secret@/",
             "rust-browser:test/first",
             "rust-browser:new-tab",
             "rust-browser:words",
         ] {
             assert!(Place::typed(input).is_err(), "{input}");
         }
+    }
+
+    /// The spec's table of buttons, each the main one first.
+    #[test]
+    fn each_situation_has_its_buttons() {
+        use Refusal::*;
+        const SYSTEM: WayOn = WayOn::OpenInSystemEngine;
+        const AGAIN: WayOn = WayOn::TryAgain;
+        let table: [(&[WayOn], &[Refusal]); 6] = [
+            (&[SYSTEM, AGAIN], &[NoHttps]),
+            (
+                &[SYSTEM],
+                &[
+                    File,
+                    OtherText,
+                    UnclearKind,
+                    Packing,
+                    NotPublic,
+                    Port,
+                    Login,
+                    Proxy,
+                    GateShut,
+                    Expired,
+                    OldWindows,
+                ],
+            ),
+            (
+                &[AGAIN, SYSTEM],
+                &[
+                    NameNotFound,
+                    NoAnswer,
+                    TooManyRedirects,
+                    NetworkStopped,
+                    NetworkNotLockedDown,
+                    // Not in the spec's table: another try may well help.
+                    NoConnection,
+                    BrokeOff,
+                    NoNewAddress,
+                    UnreadableAnswer,
+                    ProxyUnknown,
+                    MemoryUnread,
+                    ClockBeforeBuild,
+                ],
+            ),
+            (
+                &[AGAIN],
+                &[
+                    CertificateExpired,
+                    CertificateWrongName,
+                    CertificateUnknownIssuer,
+                    CertificateRevoked,
+                    CertificateOther,
+                ],
+            ),
+            (&[WayOn::SearchInSystemEngine], &[NotAnAddress]),
+            // No engine opens it.
+            (&[], &[TooLong]),
+        ];
+        let mut listed = Vec::new();
+        for (ways, refusals) in table {
+            for refusal in refusals {
+                let page = refusal.page();
+                assert_eq!(page.ways, ways, "{refusal:?}");
+                assert!(!page.title.is_empty() && page.reason.ends_with('.'));
+                listed.push(refusal.code());
+            }
+        }
+        // Each is counted on its own, by a code that says no more than this.
+        for (at, code) in listed.iter().enumerate() {
+            assert!(!listed[..at].contains(code), "{code:?}");
+            let written = serde_json::to_string(code).unwrap();
+            assert!(written.starts_with("\"refused_"), "{written}");
+            assert_eq!(serde_json::from_str::<Code>(&written).unwrap(), *code);
+        }
+    }
+
+    #[test]
+    fn a_site_that_a_vpn_may_keep_away_says_so() {
+        for refusal in [
+            Refusal::NameNotFound,
+            Refusal::NoConnection,
+            Refusal::NoAnswer,
+            Refusal::NoHttps,
+        ] {
+            assert!(refusal.page().hint.contains("VPN"), "{refusal:?}");
+        }
+    }
+
+    #[test]
+    fn no_website_opens_past_a_proxy_or_without_a_memory_limit() {
+        let website = typed("example.com");
+        for (proxy, reads_memory, refusal) in [
+            (Proxy::None, true, None),
+            (Proxy::Set, true, Some(Refusal::Proxy)),
+            (Proxy::Unknown, true, Some(Refusal::ProxyUnknown)),
+            (Proxy::None, false, Some(Refusal::MemoryUnread)),
+        ] {
+            let sites = Sites {
+                proxy,
+                reads_memory,
+                ..OPEN
+            };
+            assert_eq!(website.refusal(sites, NOW), refusal);
+            assert_eq!(Place::TestPage("boxes").refusal(sites, NOW), None);
+        }
+        // Until somebody has looked, none does.
+        let not_looked = Sites {
+            gate_passed: true,
+            ..Sites::of_this_build(Some(WINDOWS_11))
+        };
+        assert!(website.refusal(not_looked, NOW).is_some());
+    }
+
+    #[test]
+    fn a_username_or_password_is_refused_and_not_kept() {
+        for (input, address) in [
+            (
+                "https://user:secret@example.com/a?b#c",
+                "https://example.com/a?b#c",
+            ),
+            ("http://user@example.com:8080", "http://example.com:8080/"),
+            ("user:secret@example.com", "https://example.com/"),
+            ("https://:secret@example.com/", "https://example.com/"),
+        ] {
+            let place = typed(input);
+            assert_eq!(place.text(), address);
+            assert_eq!(place.address(), address);
+            assert!(!format!("{place:?}").contains("secret"));
+            // Also while the gate is shut: that is what is wrong with it.
+            for sites in [OPEN, Sites::of_this_build(None)] {
+                assert_eq!(place.refusal(sites, NOW), Some(Refusal::Login));
+            }
+            let opened = place.in_system_engine(SearchEngine::Google);
+            assert_eq!(opened.as_deref(), Ok(address));
+        }
+        let link = typed("https://a.example/").linked("https://name:word@b.example/");
+        let refused = link.unwrap().refusal(OPEN, NOW);
+        assert_eq!(refused, Some(Refusal::Login));
+    }
+
+    #[test]
+    fn an_address_too_long_for_any_engine_is_refused() {
+        let start = "https://a.example/";
+        let long = |length: usize| format!("{start}{}", "x".repeat(length - start.len()));
+        assert_eq!(typed(&long(8192)).refusal(OPEN, NOW), None);
+        // Short as typed, but each of these letters is written with six bytes.
+        let grows = format!("{start}{}", "\u{e9}".repeat(2000));
+        for address in [long(8193), grows] {
+            let place = typed(&address);
+            assert_eq!(place.refusal(OPEN, NOW), Some(Refusal::TooLong));
+            assert!(place.text().len() > 8192);
+            assert!(place.in_system_engine(SearchEngine::Google).is_err());
+            let link = Place::TestPage("start").linked(&address);
+            assert!(matches!(link, Ok(Place::TooLong(_))));
+        }
+        // Neither is the password of one kept, wherever its length comes from.
+        let long_login = format!("https://name:{}@a.example/", "secret".repeat(1500));
+        let long_path = long(9000).replace("//", "//name:secret@");
+        let grows = format!("https://name:secret@a.example/{}", "\u{e9}".repeat(2000));
+        for address in [long_login, long_path, grows] {
+            for place in [
+                typed(&address),
+                Place::TestPage("start").linked(&address).unwrap(),
+            ] {
+                assert!(!format!("{place:?}").contains("secret"));
+                assert!(place.text().starts_with("https://a.example/"));
+                assert!(place.refusal(OPEN, NOW).is_some());
+            }
+        }
+        // Not everything long is an address.
+        assert!(Place::typed(&"x".repeat(9000)).is_err());
     }
 
     #[test]

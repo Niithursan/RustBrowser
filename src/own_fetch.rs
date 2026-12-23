@@ -7,7 +7,8 @@
 //!
 //! The rules (`request_rules::Loader`) decide everything here, and the network process
 //! only does what they say. What it says about a request goes back to them, and a page
-//! process gets what they pass on ([`ForPage`]), never why a file is missing.
+//! process gets what they pass on ([`ForPage`]), never why a file is missing. Why there is
+//! no page becomes a [`Refusal`], which the browser shows on its own page.
 //!
 //! The rules also keep some files in memory for the tab's next pages on the same site, which
 //! then cause no request.
@@ -21,9 +22,10 @@ use page_bridge::{
     windows::Launcher,
 };
 use request_rules::{
-    self as rules, Answer, Connections, Failure, Impossible, Load, Loader, Part, Request,
-    RequestId, Rules, Step, Text,
+    self as rules, Answer, CertificateProblem, Connections, Failure, Impossible, Load, Loader,
+    OtherKind, Part, Reason, Request, RequestId, Rules, Step, Text,
 };
+use rust_browser::own_place::{self, Refusal};
 use std::{
     cell::RefCell,
     collections::HashMap,
@@ -60,8 +62,8 @@ struct Listening {
     heard: Vec<(RequestId, Heard)>,
     /// Whether the tab's page has asked the network process that runs for anything.
     has_asked: bool,
-    /// Whether that one has ended since. It comes after everything in `heard`.
-    has_ended: bool,
+    /// Why that one has ended since, if it has. It comes after everything in `heard`.
+    ended: Option<Refusal>,
 }
 
 /// What a tab hears of a request.
@@ -145,24 +147,26 @@ impl Shared {
             }
         }
         let tabs = self.tabs.values();
-        for tab in tabs.filter(|tab| tab.has_ended || !tab.heard.is_empty()) {
+        for tab in tabs.filter(|tab| tab.ended.is_some() || !tab.heard.is_empty()) {
             (tab.wake)();
         }
     }
 
     /// The network process has ended, and every request under way was heard to fail. A
     /// page that never asked it for anything can still ask the next one.
-    #[cfg_attr(
-        not(test),
-        expect(unused_variables, reason = "issue #218 will say why")
-    )]
     fn ended(&mut self, stop: Stop) {
+        let why = match stop {
+            Stop::Lockdown(_) => Refusal::NetworkNotLockedDown,
+            _ => Refusal::NetworkStopped,
+        };
         #[cfg(test)]
         {
             self.stopped = Some(stop);
         }
         for tab in self.tabs.values_mut() {
-            tab.has_ended |= std::mem::take(&mut tab.has_asked);
+            if std::mem::take(&mut tab.has_asked) {
+                tab.ended = Some(why);
+            }
         }
     }
 }
@@ -187,8 +191,82 @@ pub enum ForPage {
     /// The page's contents end here, whether or not that was all of them.
     End,
     /// There is no page to show.
-    Nothing,
+    Nothing(NoPage),
     File(FileId, FilePart),
+}
+
+/// Why there is no page.
+#[derive(Debug, PartialEq, Eq)]
+pub struct NoPage {
+    pub why: Refusal,
+    /// Where the site forwarded to, if it is not the address that was asked for.
+    pub forwarded_to: Option<String>,
+}
+
+impl NoPage {
+    /// `asked` is the address that was opened, `at` the one that gave no page and
+    /// `network` why the network process ended, if it did.
+    fn of(reason: Reason, asked: &WebAddress, at: &WebAddress, network: Option<Refusal>) -> NoPage {
+        let forwarded = asked != at;
+        let why = match reason {
+            Reason::Refused(refusal) => refused(refusal, forwarded),
+            Reason::Failed(Failure::ProcessEnded) => network.unwrap_or(Refusal::NetworkStopped),
+            Reason::Failed(failure) => failed(failure, at.scheme() == "http"),
+            // Only files are.
+            Reason::TooLarge | Reason::TooMuch => Refusal::UnreadableAnswer,
+        };
+        NoPage {
+            why,
+            forwarded_to: own_place::without_login(at.as_str()).filter(|_| forwarded),
+        }
+    }
+}
+
+fn refused(refusal: rules::Refusal, forwarded: bool) -> Refusal {
+    match refusal {
+        rules::Refusal::Scheme => Refusal::NotAWebsite,
+        rules::Refusal::Login => Refusal::Login,
+        rules::Refusal::Port => Refusal::Port,
+        // The address asked for may be one that can be opened.
+        rules::Refusal::TooLong if forwarded => Refusal::NoNewAddress,
+        rules::Refusal::TooLong => Refusal::TooLong,
+        rules::Refusal::LocalName | rules::Refusal::NotPublic => Refusal::NotPublic,
+        rules::Refusal::NoNewAddress => Refusal::NoNewAddress,
+        rules::Refusal::TooManyRedirects => Refusal::TooManyRedirects,
+        rules::Refusal::NotHtml(OtherKind::Unclear) => Refusal::UnclearKind,
+        rules::Refusal::NotHtml(OtherKind::Text) => Refusal::OtherText,
+        rules::Refusal::NotHtml(OtherKind::File) => Refusal::File,
+        rules::Refusal::Packing => Refusal::Packing,
+        rules::Refusal::NotAsked
+        // Only files are refused for these.
+        | rules::Refusal::NotCss
+        | rules::Refusal::NotFound
+        | rules::Refusal::NotPicture
+        | rules::Refusal::KeptBack => Refusal::UnreadableAnswer,
+    }
+}
+
+/// `named_http`: the address was named without encryption, so that its site may have
+/// none.
+fn failed(failure: Failure, named_http: bool) -> Refusal {
+    match failure {
+        Failure::NoConnection if named_http => Refusal::NoHttps,
+        Failure::Encryption => Refusal::NoHttps,
+        Failure::NameNotFound => Refusal::NameNotFound,
+        Failure::NotPublic => Refusal::NotPublic,
+        Failure::NoConnection => Refusal::NoConnection,
+        Failure::NoAnswer | Failure::FellSilent => Refusal::NoAnswer,
+        Failure::Certificate(problem) => match problem {
+            CertificateProblem::Expired => Refusal::CertificateExpired,
+            CertificateProblem::WrongName => Refusal::CertificateWrongName,
+            CertificateProblem::UnknownIssuer => Refusal::CertificateUnknownIssuer,
+            CertificateProblem::Revoked => Refusal::CertificateRevoked,
+            CertificateProblem::Other => Refusal::CertificateOther,
+        },
+        Failure::BadAnswer | Failure::LongHeaders | Failure::Request => Refusal::UnreadableAnswer,
+        Failure::BrokeOff | Failure::KeptConnectionEnded | Failure::Ended => Refusal::BrokeOff,
+        Failure::ProcessEnded => Refusal::NetworkStopped,
+    }
 }
 
 /// What one tab loads while it shows real sites. Its requests, its connections and what is
@@ -204,8 +282,12 @@ pub struct SiteLoads {
     /// To be asked for once a busy server's wait is over.
     waiting: Vec<Waiting>,
     files: HashMap<rules::FileId, FileId>,
-    /// Whether the page asked for last is there.
+    /// The page asked for last.
+    asked: Option<WebAddress>,
+    /// Whether it is there.
     has_page: bool,
+    /// Why the network process ended that it was asked of.
+    ended: Option<Refusal>,
     /// Files of a page before it, which are not loaded any more.
     too_late: Vec<FileId>,
 }
@@ -228,7 +310,7 @@ impl SiteLoads {
             wake: Arc::clone(&wake),
             heard: Vec::new(),
             has_asked: false,
-            has_ended: false,
+            ended: None,
         };
         inner.tabs.insert(tab, listening);
         drop(inner);
@@ -241,7 +323,9 @@ impl SiteLoads {
             under_way: HashMap::new(),
             waiting: Vec::new(),
             files: HashMap::new(),
+            asked: None,
             has_page: false,
+            ended: None,
             too_late: Vec::new(),
         }
     }
@@ -249,6 +333,7 @@ impl SiteLoads {
     /// Asks for a page in place of the one before, whose requests end.
     pub fn open(&mut self, address: &WebAddress, load: Load) {
         self.forget_page();
+        self.asked = Some(address.clone());
         self.loader.open(address, load, Instant::now());
     }
 
@@ -267,6 +352,7 @@ impl SiteLoads {
         let files = self.files.drain().map(|(_, file)| file);
         self.too_late.extend(files);
         self.has_page = false;
+        self.ended = None;
     }
 
     /// Loads nothing more for the page; what has arrived stays.
@@ -293,8 +379,9 @@ impl SiteLoads {
     /// Tells the rules what the network process said, has it do what they say next, and
     /// gives what the page process gets.
     pub fn go_on(&mut self, launcher: &Launcher) -> Vec<ForPage> {
-        let (heard, has_ended) = self.hear();
-        let mut cut_off = has_ended;
+        let (heard, ended) = self.hear();
+        let mut cut_off = ended.is_some();
+        self.ended = self.ended.or(ended);
         for (id, heard) in heard {
             let told = match heard {
                 Heard::Answered(answer) => {
@@ -341,14 +428,15 @@ impl SiteLoads {
         wake_after(&self.wake, PUT_OFF);
     }
 
-    /// What the tab has not heard yet, and whether the network process has ended after it.
-    fn hear(&mut self) -> (Vec<(RequestId, Heard)>, bool) {
+    /// What the tab has not heard yet, and why the network process has ended after it, if
+    /// it has.
+    fn hear(&mut self) -> (Vec<(RequestId, Heard)>, Option<Refusal>) {
         let tabs = &mut self.shared.0.borrow_mut().tabs;
         let Some(tab) = tabs.get_mut(&self.tab) else {
-            return (Vec::new(), false);
+            return (Vec::new(), None);
         };
-        let has_ended = std::mem::take(&mut tab.has_ended);
-        (std::mem::take(&mut tab.heard), has_ended)
+        let ended = tab.ended.take();
+        (std::mem::take(&mut tab.heard), ended)
     }
 
     fn take(&mut self, step: Step, launcher: &Launcher) -> Option<ForPage> {
@@ -389,7 +477,11 @@ impl SiteLoads {
             }
             Step::PageContents(piece) => Some(ForPage::Contents(piece)),
             Step::PageEnd(_) => Some(ForPage::End),
-            Step::NoPage(_) => Some(ForPage::Nothing),
+            Step::NoPage { reason, at } => {
+                let asked = self.asked.as_ref().unwrap_or(&at);
+                let no_page = NoPage::of(reason, asked, &at, self.ended);
+                Some(ForPage::Nothing(no_page))
+            }
             Step::File(file, part) => self.file(file, part),
         }
     }
@@ -427,7 +519,7 @@ impl SiteLoads {
             shared.hand_out();
         }
         match shared.tabs.get_mut(&self.tab) {
-            Some(tab) if !tab.has_ended => tab.has_asked = true,
+            Some(tab) if tab.ended.is_none() => tab.has_asked = true,
             // This page was loading from it, and is about to be cut off.
             _ => return,
         }
@@ -472,4 +564,126 @@ fn opening(text: Text) -> (WebAddress, Sent) {
         gzip: text.gzip,
     };
     (text.address, sent)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn read(address: &str) -> WebAddress {
+        WebAddress::parse(address).unwrap()
+    }
+
+    /// Why this address shows no page, when it did not forward anywhere.
+    fn why(address: &str, reason: Reason) -> Refusal {
+        let address = read(address);
+        let none = NoPage::of(reason, &address, &address, None);
+        assert_eq!(none.forwarded_to, None);
+        none.why
+    }
+
+    const SITE: &str = "https://a.example/";
+
+    #[test]
+    fn a_failure_says_what_happened() {
+        use rust_browser::own_place::Refusal::*;
+        for (failure, refusal) in [
+            (Failure::NameNotFound, NameNotFound),
+            (Failure::NotPublic, NotPublic),
+            (Failure::NoConnection, NoConnection),
+            (Failure::NoAnswer, NoAnswer),
+            (Failure::FellSilent, NoAnswer),
+            (Failure::Encryption, NoHttps),
+            (Failure::BadAnswer, UnreadableAnswer),
+            (Failure::LongHeaders, UnreadableAnswer),
+            (Failure::BrokeOff, BrokeOff),
+            (Failure::KeptConnectionEnded, BrokeOff),
+        ] {
+            assert_eq!(why(SITE, Reason::Failed(failure)), refusal, "{failure:?}");
+        }
+        for (refused, refusal) in [
+            (rules::Refusal::LocalName, NotPublic),
+            (rules::Refusal::NotPublic, NotPublic),
+            (rules::Refusal::Port, Port),
+            (rules::Refusal::TooManyRedirects, TooManyRedirects),
+            (rules::Refusal::Packing, Packing),
+            (rules::Refusal::NotHtml(OtherKind::File), File),
+            (rules::Refusal::NotHtml(OtherKind::Text), OtherText),
+            (rules::Refusal::NotHtml(OtherKind::Unclear), UnclearKind),
+            (rules::Refusal::NotAsked, UnreadableAnswer),
+        ] {
+            assert_eq!(why(SITE, Reason::Refused(refused)), refusal, "{refused:?}");
+        }
+    }
+
+    /// Whatever it was named with, no engine may help a person past it.
+    #[test]
+    fn a_bad_certificate_only_offers_another_try() {
+        use CertificateProblem::{Expired, Other, Revoked, UnknownIssuer, WrongName};
+        for address in [SITE, "http://a.example/"] {
+            for problem in [Expired, WrongName, UnknownIssuer, Revoked, Other] {
+                let refusal = why(address, Reason::Failed(Failure::Certificate(problem)));
+                let ways = refusal.page().ways;
+                assert_eq!(ways, [own_place::WayOn::TryAgain], "{problem:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_site_named_with_http_that_takes_no_connection_has_no_secure_one() {
+        for failure in [Failure::NoConnection, Failure::Encryption] {
+            let refusal = why("http://a.example/", Reason::Failed(failure));
+            assert_eq!(refusal, Refusal::NoHttps, "{failure:?}");
+        }
+        let refusal = why("http://a.example/", Reason::Failed(Failure::NameNotFound));
+        assert_eq!(refusal, Refusal::NameNotFound);
+        // It may well be connected, and just say nothing.
+        let refusal = why("http://a.example/", Reason::Failed(Failure::NoAnswer));
+        assert_eq!(refusal, Refusal::NoAnswer);
+        // Also one that a site forwards to.
+        let (from, to) = (read(SITE), read("http://b.example/"));
+        let none = NoPage::of(Reason::Failed(Failure::NoConnection), &from, &to, None);
+        assert_eq!(none.why, Refusal::NoHttps);
+        assert_eq!(none.forwarded_to.as_deref(), Some("http://b.example/"));
+    }
+
+    #[test]
+    fn where_a_site_forwarded_to_is_told_without_a_password() {
+        let from = read(SITE);
+        for (to, refused, why, told) in [
+            (
+                "https://name:secret@b.example/x",
+                rules::Refusal::Login,
+                Refusal::Login,
+                "https://b.example/x",
+            ),
+            (
+                "mailto:a@b.example",
+                rules::Refusal::Scheme,
+                Refusal::NotAWebsite,
+                "mailto:a@b.example",
+            ),
+            (
+                "http://b.example/",
+                rules::Refusal::TooLong,
+                Refusal::NoNewAddress,
+                "http://b.example/",
+            ),
+        ] {
+            let none = NoPage::of(Reason::Refused(refused), &from, &read(to), None);
+            assert_eq!(none.why, why);
+            assert_eq!(none.forwarded_to.as_deref(), Some(told));
+        }
+    }
+
+    #[test]
+    fn a_network_process_that_ended_says_how() {
+        let ended = Reason::Failed(Failure::ProcessEnded);
+        let site = read(SITE);
+        for network in [Refusal::NetworkNotLockedDown, Refusal::NetworkStopped] {
+            let none = NoPage::of(ended, &site, &site, Some(network));
+            assert_eq!(none.why, network);
+        }
+        assert_eq!(why(SITE, ended), Refusal::NetworkStopped);
+    }
 }

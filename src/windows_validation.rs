@@ -3,7 +3,7 @@
 //! the password saving and autofill switches across windows and restarts.
 use super::*;
 use rust_browser::handoff::{Request, Status};
-use rust_browser::own_place::{self, Refusal};
+use rust_browser::own_place::{self, InsteadPage, Refusal, WayOn};
 use std::path::Path;
 
 /// Per window: tab IDs, addresses, pins and the selected index.
@@ -8649,7 +8649,42 @@ fn stopped_page_shown(
 /// What the toolbar page shows of a stopped or refusal page: its texts, every button a
 /// person can reach on it, what has the keyboard, and whether all of it is
 /// inside the window.
-const INSTEAD_PAGE: &str = "(()=>{const text=id=>{const e=document.getElementById(id);return e&&e.offsetParent?e.textContent:null},m=document.getElementById('manager'),buttons=[...m.querySelectorAll('button,a,input,select')].filter(b=>b.offsetParent),inside=e=>{const r=e.getBoundingClientRect();return r.width>0&&r.left>=0&&r.top>=0&&r.right<=innerWidth&&r.bottom<=innerHeight};return JSON.stringify({title:text('instead-title'),reason:text('instead-reason'),address:text('instead-address'),buttons:buttons.map(b=>b.textContent),focus:document.activeElement?.id,fits:m.scrollWidth<=m.clientWidth&&buttons.every(inside)})})()";
+const INSTEAD_PAGE: &str = "(()=>{const text=id=>{const e=document.getElementById(id);return e&&e.offsetParent?e.textContent:null},m=document.getElementById('manager'),buttons=[...m.querySelectorAll('button,a,input,select')].filter(b=>b.offsetParent),inside=e=>{const r=e.getBoundingClientRect();return r.width>0&&r.left>=0&&r.top>=0&&r.right<=innerWidth&&r.bottom<=innerHeight};return JSON.stringify({title:text('instead-title'),reason:text('instead-reason'),hint:text('instead-hint'),address:text('instead-address'),buttons:buttons.map(b=>b.textContent),focus:document.activeElement?.id,fits:m.scrollWidth<=m.clientWidth&&buttons.every(inside)})})()";
+
+/// Whether the toolbar page shows this stopped or refusal page for `address` with
+/// the keyboard on `focus`; asks again until it does.
+fn instead_page_reads(
+    p: &mut Probe,
+    page: &InsteadPage,
+    address: &str,
+    focus: &str,
+) -> Result<bool, String> {
+    let label = |way: &WayOn| match way {
+        WayOn::TryAgain => "Try again",
+        WayOn::OpenInSystemEngine => "Open in system engine",
+        WayOn::SearchInSystemEngine => "Search in system engine",
+    };
+    let expected = serde_json::json!({
+        "title": page.title,
+        "reason": page.reason,
+        "hint": Some(page.hint).filter(|hint| !hint.is_empty()),
+        "address": address,
+        "buttons": page.ways.iter().map(label).collect::<Vec<_>>(),
+        "focus": focus,
+        "fits": true,
+    });
+    let Some(answer) = toolbar_answer(p) else {
+        return Ok(false);
+    };
+    if serde_json::from_str::<serde_json::Value>(&answer).ok() == Some(expected) {
+        return Ok(true);
+    }
+    if p.at.elapsed() > STALLED {
+        return Err(format!("{:?} for {address} reads {answer}", page.title));
+    }
+    ask_toolbar(p, INSTEAD_PAGE)?;
+    Ok(false)
+}
 
 /// Whether the toolbar page shows the stopped page for `cause` with the
 /// keyboard on `focus`; asks again until it does. Its only button is "Try
@@ -8659,24 +8694,13 @@ fn stopped_page_reads(
     cause: crate::own_tab::Cause,
     focus: &str,
 ) -> Result<bool, String> {
-    let expected = serde_json::json!({
-        "title": "This test page stopped",
-        "reason": cause.sentence(),
-        "address": test_pages::address(test_pages::START),
-        "buttons": ["Try again"],
-        "focus": focus,
-        "fits": true,
-    });
-    if let Some(answer) = toolbar_answer(p) {
-        if serde_json::from_str::<serde_json::Value>(&answer).ok() == Some(expected) {
-            return Ok(true);
-        }
-        if p.at.elapsed() > STALLED {
-            return Err(format!("The stopped page for {cause:?} reads {answer}"));
-        }
-        ask_toolbar(p, INSTEAD_PAGE)?;
-    }
-    Ok(false)
+    let page = InsteadPage {
+        title: "This test page stopped",
+        reason: cause.sentence(),
+        hint: "Try again starts it in a new page process.",
+        ways: &[WayOn::TryAgain],
+    };
+    instead_page_reads(p, &page, &test_pages::address(test_pages::START), focus)
 }
 
 /// Seam 3: a page process that crashes leaves the stopped page and its code
@@ -8992,29 +9016,7 @@ fn refusal_page_reads(
     focus: &str,
     connections: usize,
 ) -> Result<bool, String> {
-    let page = refusal.page();
-    let buttons: &[&str] = match refusal {
-        Refusal::GateShut | Refusal::OldWindows | Refusal::Expired => &["Open in system engine"],
-        Refusal::ClockBeforeBuild => &["Try again", "Open in system engine"],
-        Refusal::NotAnAddress => &["Search in system engine"],
-        Refusal::NotLoaded => &["Try again"],
-    };
-    let expected = serde_json::json!({
-        "title": page.title,
-        "reason": page.reason,
-        "address": address,
-        "buttons": buttons,
-        "focus": focus,
-        "fits": true,
-    });
-    let Some(answer) = toolbar_answer(p) else {
-        return Ok(false);
-    };
-    if serde_json::from_str::<serde_json::Value>(&answer).ok() != Some(expected) {
-        if p.at.elapsed() > STALLED {
-            return Err(format!("The refusal page for {address} reads {answer}"));
-        }
-        ask_toolbar(p, INSTEAD_PAGE)?;
+    if !instead_page_reads(p, &refusal.page(), address, focus)? {
         return Ok(false);
     }
     let s = p.s()?;

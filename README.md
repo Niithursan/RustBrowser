@@ -1276,7 +1276,10 @@ Start test page in a locked-down page process (`rust-browser-page.exe`, beside
 before the process runs. The own engine does not open websites yet: an address typed
 there, or chosen from the suggestions, shows a refusal page with the address and **Open
 in system engine**, which opens it in a new tab. Nothing is looked up or sent before
-that. Typed words show a refusal page with **Search in system engine**. A refusal page
+that. Anything that is not a website's address or words, such as `file:`, is an error as in
+other tabs. A website's address with a username or password in it is refused for that, and is shown and
+opened without them; one that is over 8,192 bytes long is refused without a button,
+because the system engine does not open it either. Typed words show a refusal page with **Search in system engine**. A refusal page
 has its place in the tab's Back list, and Reload checks the address again. A test
 page's address, such as `rust-browser:test/boxes`, opens that page. Bookmarks, history
 entries and Home open a new tab with the system engine. The page scrolls with the wheel, the arrow keys, Page Up, Page Down, Space,
@@ -1314,7 +1317,8 @@ tab shows a stopped page in the browser's own toolbar page (nothing on it comes 
 page) with one sentence for the cause and a **Try again** button, and writes only a code to the local diagnostics
 record (`page_process_crashed`, `page_process_bad_message`, `page_structure_broken`,
 `page_lockdown_failed`, `page_process_over_memory`, `page_process_low_memory`,
-`page_process_hung`). Try again does what Reload does: it starts the page again in a new,
+`page_process_hung`). Each refusal page is counted there too, as a code for its reason
+without the address (such as `refused_gate_shut` or `refused_login`). Try again does what Reload does: it starts the page again in a new,
 fully locked-down page process; nothing restarts by itself or falls back to the system
 engine. The page program and the Liberation fonts'
 licence (`LICENSE-LIBERATION-FONTS.txt`) ship in the ZIP and Setup; public releases
@@ -1323,7 +1327,11 @@ are built with `RUST_BROWSER_PUBLIC_RELEASE` set to the time of the build (secon
 build opens them for 60 days after that time, by the PC's clock, because nothing updates
 Rust Browser by itself: during the last 14 days a notice on websites says so, and after them,
 or while the clock is set to before the build, a refusal page does, with **Open in system
-engine**. Builds from source have no such end. In every build websites will need Windows 11
+engine**. Builds from source have no such end. Websites will also stay closed in the own engine while
+Windows is set to use a proxy or a proxy script (**Automatically detect settings** alone does
+not count), and each reason why one does not open has a refusal page of its own: the site has
+no secure connection, a certificate that is not valid (that page offers only **Try again**),
+no answer, a file instead of a page, and so on. In every build websites will need Windows 11
 or later, where the lockdown was tested against attacks. Test pages and everything else are
 not affected. From source, build the page program next to the browser first:
 
@@ -1355,13 +1363,15 @@ Microsoft about an issuer of certificates it does not know, which a few tests sh
 `fetching/` runs in the network program (`network/`, `rust-browser-network.exe`), which the
 browser starts locked down for the first real site in an own-engine tab. It is packaged
 already, but no build opens real sites yet. On Windows its tests start it for real. In the
-browser itself three tests do, which open pages from the test server in a window. This one
-follows links within a site and to another, goes back and forward and reloads:
+browser itself four tests do, which open pages from the test server in a window. The first
+of these two follows links within a site and to another, goes back and forward and reloads;
+the second goes through refusal pages with each set of buttons:
 
 ```powershell
 cargo build -p rust-browser-page
 cargo build -p rust-browser-network --features test-server
 cargo test --bin rust-browser native_own_engine_follows_links_across_sites -- --ignored
+cargo test --bin rust-browser native_own_engine_says_why_a_website_does_not_open -- --ignored
 ```
 
 One more, which visits

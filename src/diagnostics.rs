@@ -1,5 +1,6 @@
 //! Local application events only. This API deliberately accepts no free-form text.
 //! The application profile lock must be held while a persistent recorder is alive.
+use crate::own_place::Refusal;
 use serde::{Deserialize, Serialize};
 use std::{
     fs::{self, File, OpenOptions},
@@ -52,6 +53,9 @@ pub enum Code {
     PageProcessLowMemory,
     /// An own-engine page process stopped answering and was closed.
     PageProcessHung,
+    /// An own-engine tab did not open an address. Each reason has a name of its own.
+    #[serde(untagged)]
+    Refused(Refusal),
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]

@@ -20,6 +20,8 @@ pub struct Question {
     rules: Rules,
     purpose: Purpose,
     load: Load,
+    /// As it was typed, or as the server that sent us here named it.
+    named: WebAddress,
     address: WebAddress,
     request: Request,
     tried: Tried,
@@ -41,7 +43,10 @@ pub enum Next {
     /// Its contents go to a page process, with this unless it is a picture.
     PassOn(Option<Text>),
     /// It is dropped, and this is asked in its place, after a wait.
-    Ask { question: Question, wait: Duration },
+    Ask {
+        question: Box<Question>,
+        wait: Duration,
+    },
 }
 
 impl Question {
@@ -56,6 +61,7 @@ impl Question {
         if !matches!(address.scheme(), "https" | "http") {
             return Err(Refusal::Scheme);
         }
+        let named = address.clone();
         let address = address.clone().over_https().ok_or(Refusal::TooLong)?;
         let host = contactable(&address)?;
         let (accept, packing) = match &purpose {
@@ -87,6 +93,7 @@ impl Question {
             rules: rules.clone(),
             purpose,
             load,
+            named,
             address,
             request,
             tried: Tried::default(),
@@ -96,6 +103,16 @@ impl Question {
     /// The address asked at, over HTTPS, with its fragment.
     pub fn address(&self) -> &WebAddress {
         &self.address
+    }
+
+    /// The address as it was named, which may be with `http`.
+    pub fn named(&self) -> &WebAddress {
+        &self.named
+    }
+
+    /// Where this answer sends its visitor, whether or not we follow.
+    pub fn leads_to(&self, answer: &Answer) -> Option<WebAddress> {
+        redirect::new_address(&self.address, answer).ok().flatten()
     }
 
     /// Whether a server sent us here from another address.
@@ -123,20 +140,24 @@ impl Question {
         }
         if let Some(address) = redirect::new_address(&self.address, answer)? {
             return Ok(Next::Ask {
-                question: self.follow(&address)?,
+                question: Box::new(self.follow(&address)?),
                 wait: Duration::ZERO,
             });
         }
         if let Some(wait) = retry::short_wait(answer).filter(|_| !self.tried.waited) {
-            let mut question = self.clone();
+            let mut question = Box::new(self.clone());
             question.tried.waited = true;
             return Ok(Next::Ask { question, wait });
         }
         if matches!(answer.status, 206 | 304) {
             return Err(Refusal::NotAsked);
         }
+        let types = || answer.values("content-type");
         let (name, other) = match &self.purpose {
-            Purpose::Page => ("text/html", Refusal::NotHtml),
+            Purpose::Page => {
+                let kind = content_type::other_kind(types());
+                ("text/html", Refusal::NotHtml(kind))
+            }
             Purpose::File(FileKind::StyleSheet, _) if !(200..300).contains(&answer.status) => {
                 return Err(Refusal::NotFound);
             }
@@ -149,7 +170,7 @@ impl Question {
                     .ok_or(Refusal::Packing);
             }
         };
-        let declared = content_type::only(name, answer.values("content-type")).ok_or(other)?;
+        let declared = content_type::only(name, types()).ok_or(other)?;
         Ok(Next::PassOn(Some(Text {
             address: self.address.clone(),
             charset: declared.charset,

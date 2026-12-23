@@ -20,7 +20,7 @@ use rust_browser::{
     },
     library::{Action, Data, Filter},
     navigation,
-    own_place::Place,
+    own_place::{Place, WayOn},
     privacy::{self, ClearRequest, PrivateLease},
     security::{self, Decision},
     settings::{Settings, Theme},
@@ -2887,6 +2887,10 @@ impl Session {
         let warning = own.warning();
         let changes = own.pump();
         let moved = own.take_moved();
+        // Counted without the address.
+        for refusal in own.take_refusals() {
+            self.diagnostics.record(refusal.code());
+        }
         // The page process's clock wakes this once a second with nothing new,
         // and scrolling changes only what the page area shows.
         let state = &tab.content.state;
@@ -2976,6 +2980,12 @@ impl Session {
             };
             if shown.is_err() {
                 self.diagnostics.record(DiagnosticCode::CommandFailed);
+            }
+            // The address field may be what had the keyboard in the toolbar before, and
+            // takes it back with the toolbar, although nobody types there.
+            if had_keyboard && self.effective_panel() == Some(Panel::Instead) {
+                self.render();
+                let _ = self.toolbar.evaluate_script("window.startInstead()");
             }
         }
         // The title is saved with the session.
@@ -4141,6 +4151,11 @@ impl Session {
                 .engine
                 .own()
                 .and_then(crate::own_tab::OwnTab::instead),
+            instead_forwarded_to: active
+                .content
+                .engine
+                .own()
+                .and_then(crate::own_tab::OwnTab::forwarded_to),
             menu_open: self.windows[self.current].menu_open,
             library_panel: self.windows[self.current].library_panel,
             vertical_tabs: layout.tabs.is_some(),
@@ -5191,7 +5206,15 @@ impl Session {
             }
             Command::OpenInSystemEngine => {
                 let own = self.tabs.active().and_then(|tab| tab.content.engine.own());
-                let Some(own) = own.filter(|own| own.refused().is_some()) else {
+                // Only where the page shown offers it, so that nothing leads past a bad
+                // certificate.
+                let offers = |own: &&crate::own_tab::OwnTab| {
+                    own.instead().is_some_and(|page| {
+                        let ways = [WayOn::OpenInSystemEngine, WayOn::SearchInSystemEngine];
+                        ways.iter().any(|way| page.ways.contains(way))
+                    })
+                };
+                let Some(own) = own.filter(offers) else {
                     return Ok(());
                 };
                 let url = own.place().in_system_engine(self.settings.search_engine)?;

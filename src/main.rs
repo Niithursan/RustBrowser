@@ -52,6 +52,8 @@ mod native_picker;
 #[cfg(windows)]
 mod native_popup;
 #[cfg(windows)]
+mod native_proxy;
+#[cfg(windows)]
 mod native_security;
 #[cfg(windows)]
 mod native_shield;

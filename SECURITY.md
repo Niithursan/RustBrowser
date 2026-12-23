@@ -199,8 +199,8 @@ new tab with the system engine; the toolbar page sends no address with it, becau
 browser knows the one it refused. The toolbar page cannot ask for a refusal page. Saved own-engine tabs must name a shipped page; anything else
 makes the saved session invalid, and with the switch off they are dropped at start.
 
-Two more rules in `src/own_place.rs` are in place for when the gate opens. They are asked
-each time an address is opened, before anything is looked up:
+More rules in `src/own_place.rs` are in place for when the gate opens. They are asked
+each time an address is opened, Try again included, before anything is looked up:
 
 - **Expiry.** `RUST_BROWSER_PUBLIC_RELEASE` holds the time of the build, so a public build
   cannot lack one; anything but a time in seconds fails the build. From 60 days after it, by
@@ -212,6 +212,21 @@ each time an address is opened, before anything is looked up:
   does not tell its version, also in builds from source. The attack tests passed there and
   on nothing older. Later versions, Windows Server 2025 among them, pass this rule without a
   test of their own, because the lockdown is confirmed at every start.
+- **Proxy.** No website opens while Windows is set to use a proxy or a proxy script
+  (`src/native_proxy.rs`, read again for each page), because the own engine connects
+  directly and could bypass what the person relies on; nor when Windows does not say. With
+  only "Automatically detect settings" on, it connects directly. A proxy set while a page
+  loads counts from the next page on.
+- **Memory reading.** No website opens where Windows does not tell all the memory a page
+  process uses, because the hard limit would not hold there.
+
+Every website address that is not opened gives a refusal page with a reason of its own
+(`Refusal` in `src/own_place.rs`, which also lists the buttons of each). The browser writes
+all of it; a site decides only which reason it is and, if it forwarded, the address shown as
+text, without a username or password. "Open in system engine" works only where the page shown
+offers it, so nothing leads past a bad certificate. A site that cannot be reached, also
+because of a VPN, is never asked again with less protection. The diagnostics count reasons,
+never addresses.
 
 How each page process is kept apart and held to its limits:
 

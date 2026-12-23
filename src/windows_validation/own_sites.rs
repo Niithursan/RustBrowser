@@ -121,6 +121,8 @@ fn start_site() -> Site {
             "/list" => page("List", "/kept.css", &list()),
             "/story" => page("Story", "/kept.css", ""),
             "/essay" => page("Essay", "green.css", ""),
+            "/words" => answer("text/plain", b"Only words"),
+            "/with-login" => moved("https://name:secret@other.example/new"),
             "/away" => moved("https://other.example/back"),
             "/back" => moved("https://page.example/story"),
             "/kept.css" => {
@@ -425,9 +427,9 @@ fn steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
                 p.next();
             }
         }
-        // An address without a page gives the browser's own, with only a new try.
+        // An address without a page gives the browser's own.
         22 => {
-            if own(p.s()?, |own| own.refused())? == Some(Refusal::NotLoaded) {
+            if own(p.s()?, |own| own.refused())? == Some(Refusal::NameNotFound) {
                 let s = p.s()?;
                 expect(
                     "No refusal page",
@@ -718,7 +720,7 @@ fn link_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
             }
         }
         18 | 20 => {
-            if own(p.s()?, |own| own.refused())? == Some(Refusal::NotLoaded) {
+            if own(p.s()?, |own| own.refused())? == Some(Refusal::NotPublic) {
                 let s = p.s()?;
                 expect(
                     "No refusal page",
@@ -934,6 +936,174 @@ fn expiry_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
     Ok(())
 }
 
+/// A server without encryption, to which every address leads.
+fn without_encryption() -> Result<TestServer, String> {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").map_err(|e| e.to_string())?;
+    let address = listener.local_addr().map_err(|e| e.to_string())?;
+    std::thread::spawn(move || {
+        for mut visitor in listener.incoming().flatten() {
+            let _ = visitor.read(&mut [0; 1024]);
+            let _ = visitor.write_all(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n");
+        }
+    });
+    Ok(TestServer {
+        tunnel: tunnel::dig(address).map_err(|e| e.to_string())?,
+        issuer: SITE.get().ok_or("No server")?.way.issuer.clone(),
+    })
+}
+
+/// One refusal page of each set of buttons, and a site's stopped page. The marks: how
+/// many requests the server had, and how many tabs there were.
+fn refusal_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
+    const WORDS: &str = "https://page.example/words";
+    const NOWHERE: &str = "https://nowhere.test/";
+    const UNNAMED: &str = "https://unnamed.example/";
+    const PLAIN: &str = "http://plain.example/";
+    const FORWARDS: &str = "https://page.example/with-login";
+    const SECOND: &str = "https://page.example/second";
+    let site = SITE.get().ok_or("No server")?;
+    let go = |p: &mut Probe, to: &str| {
+        p.command(el, 0, Command::Navigate(to.into()))?;
+        ask_toolbar(p, INSTEAD_PAGE)
+    };
+    let refused = |p: &mut Probe, why: Refusal, address: &str| {
+        Ok::<_, String>(
+            refusal_page_reads(p, why, address, "instead-title", 0)?
+                && recorded(p.s()?, why.code()),
+        )
+    };
+    let long = format!("https://page.example/{}", "long".repeat(1500));
+    let phase = p.phase;
+    match phase {
+        0 => {
+            p.command(el, 0, Command::SetOwnEngine(true))?;
+            let mut own_engine = OwnEngine::new(p.s()?.network_wake())?;
+            own_engine.use_test_server(site.way.clone());
+            p.s()?.own_engine = Some(own_engine);
+            p.command(el, 0, Command::NewOwnEngineTab)?;
+            go(p, WORDS)?;
+            p.next();
+        }
+        1 => {
+            if refused(p, Refusal::OtherText, WORDS)? {
+                go(p, NOWHERE)?;
+                p.next();
+            }
+        }
+        2 => {
+            if refused(p, Refusal::NameNotFound, NOWHERE)? {
+                go(p, UNNAMED)?;
+                p.next();
+            }
+        }
+        // Nothing leads past a bad certificate, not even the command of the button that
+        // is not there.
+        3 => {
+            if refused(p, Refusal::CertificateWrongName, UNNAMED)? {
+                let tabs = p.s()?.tabs.items.len();
+                p.command(el, 0, Command::OpenInSystemEngine)?;
+                expect(
+                    "The system engine opened it",
+                    p.s()?.tabs.items.len() == tabs,
+                )?;
+                go(p, FORWARDS)?;
+                p.next();
+            }
+        }
+        // What the site forwarded to is told, without the password.
+        4 => {
+            if refused(p, Refusal::Login, FORWARDS)? {
+                ask_toolbar(p, "document.getElementById('instead-forwarded').innerText")?;
+                p.next();
+            }
+        }
+        5 => {
+            if let Some(text) = toolbar_answer(p) {
+                if text != "It forwarded to https://other.example/new" {
+                    return Err(format!("The page says {text:?}"));
+                }
+                // A proxy that was set since the last page keeps the next from opening.
+                p.marks = vec![site.server.requests().len()];
+                let own_engine = p.s()?.own_engine.as_ref().ok_or("No own engine")?;
+                own_engine.use_proxy(|| own_place::Proxy::Set);
+                go(p, SECOND)?;
+                p.next();
+            }
+        }
+        6 => {
+            if refused(p, Refusal::Proxy, SECOND)? {
+                let requests = site.server.requests().len();
+                expect("The site was asked past the proxy", requests == p.marks[0])?;
+                expect("It runs for no site", network(p.s()?).is_none())?;
+                let own_engine = p.s()?.own_engine.as_ref().ok_or("No own engine")?;
+                own_engine.use_proxy(|| own_place::Proxy::None);
+                p.command(el, 0, Command::Reload)?;
+                p.next();
+            }
+        }
+        // Tried again without one, it opens. Then its page process crashes.
+        7 => {
+            if shown(p.s()?).is_some_and(|page| page.1 == "Second") {
+                own(p.s()?, |own| own.crash_for_tests())?;
+                ask_toolbar(p, INSTEAD_PAGE)?;
+                p.next();
+            }
+        }
+        8 => {
+            let page = own_place::InsteadPage {
+                title: "This page stopped",
+                reason: crate::own_tab::Cause::Crashed.sentence(),
+                hint: "Try again starts it in a new page process.",
+                ways: &[
+                    own_place::WayOn::TryAgain,
+                    own_place::WayOn::OpenInSystemEngine,
+                ],
+            };
+            if instead_page_reads(p, &page, SECOND, "instead-title")? {
+                // From here every address leads to a server without encryption.
+                let mut own_engine = OwnEngine::new(p.s()?.network_wake())?;
+                own_engine.use_test_server(without_encryption()?);
+                p.s()?.own_engine = Some(own_engine);
+                p.command(el, 0, Command::NewOwnEngineTab)?;
+                go(p, PLAIN)?;
+                p.next();
+            }
+        }
+        9 => {
+            if refused(p, Refusal::NoHttps, PLAIN)? {
+                // Without a memory limit that holds, no website opens at all.
+                let own_engine = p.s()?.own_engine.as_ref().ok_or("No own engine")?;
+                own_engine.simulate_older_windows();
+                go(p, SECOND)?;
+                p.next();
+            }
+        }
+        10 if refused(p, Refusal::MemoryUnread, SECOND)? => {
+            expect("It runs for no site", network(p.s()?).is_none())?;
+            go(p, &long.replace("//", "//name:secret@"))?;
+            p.next();
+        }
+        // However long the address is, the button is in view.
+        11 if refused(p, Refusal::Login, &long)? => {
+            p.log.push("own engine: refusal pages".into());
+            p.done = true;
+            el.exit();
+        }
+        _ => {}
+    }
+    if p.phase > 0 && p.at.elapsed() > STALLED {
+        let (phase, answer) = (p.phase, toolbar_answer(p));
+        let s = p.s()?;
+        return Err(format!(
+            "Phase {phase} did not finish: {:?}, refused {:?}, {answer:?}",
+            shown(s),
+            own(s, |own| own.refused()),
+        ));
+    }
+    Ok(())
+}
+
 /// The files under `folder` that have the page's own text in them.
 fn with_mark(folder: &Path, found: &mut Vec<PathBuf>) {
     for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
@@ -958,6 +1128,14 @@ fn native_own_engine_stops_opening_websites_when_a_public_build_is_old() {
     SITE.get_or_init(start_site);
     hold_back(false);
     let (root, _) = run("own-engine-expiry", expiry_steps, |_, _| {});
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+#[ignore = "Requires Windows/WebView2, the page program and the network program with test-server"]
+fn native_own_engine_says_why_a_website_does_not_open() {
+    SITE.get_or_init(start_site);
+    let (root, _) = run("own-engine-refusals", refusal_steps, |_, _| {});
     let _ = std::fs::remove_dir_all(root);
 }
 

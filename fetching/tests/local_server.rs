@@ -7,8 +7,8 @@ mod server;
 use fetching::{Cancel, Contents, Fetcher, Patience, TestServer};
 use own_engine::{Fonts, Page, PageFile, Resources};
 use request_rules::{
-    Answer, CertificateProblem, Connections, End, Failure, FileId, FileKind, Load, Loader, Part,
-    Reason, Refusal, Request, RequestId, Rules, Step, Text,
+    Answer, CertificateProblem, Connections, End, Failure, FileId, FileKind, Load, Loader,
+    OtherKind, Part, Reason, Refusal, Request, RequestId, Rules, Step, Text,
 };
 use rustls::SupportedProtocolVersion;
 use rustls::version::{TLS12, TLS13};
@@ -250,7 +250,7 @@ impl Internet {
                         loaded.as_mut().unwrap().contents.extend(piece);
                     }
                     Step::PageEnd(end) => loaded.as_mut().unwrap().end = end,
-                    Step::NoPage(reason) => loaded = Err(reason),
+                    Step::NoPage { reason, .. } => loaded = Err(reason),
                     Step::File(id, part) => take(&mut arriving, &mut files, id, part),
                 }
             }
@@ -703,15 +703,19 @@ fn a_server_that_is_not_there() {
 
 #[test]
 fn only_html_is_accepted_as_a_page() {
+    let not_html = Refusal::NotHtml;
     for (headers, refusal) in [
-        ("Content-Type: text/plain\r\n", Refusal::NotHtml),
-        ("Content-Type: application/xhtml+xml\r\n", Refusal::NotHtml),
-        ("Content-Type: image/png\r\n", Refusal::NotHtml),
+        ("Content-Type: text/plain\r\n", not_html(OtherKind::Text)),
+        (
+            "Content-Type: application/xhtml+xml\r\n",
+            not_html(OtherKind::Text),
+        ),
+        ("Content-Type: image/png\r\n", not_html(OtherKind::File)),
         (
             "Content-Type: text/html\r\nContent-Type: text/plain\r\n",
-            Refusal::NotHtml,
+            not_html(OtherKind::Unclear),
         ),
-        ("", Refusal::NotHtml),
+        ("", not_html(OtherKind::Unclear)),
         (
             "Content-Type: text/html\r\nContent-Encoding: br\r\n",
             Refusal::Packing,

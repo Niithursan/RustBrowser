@@ -37,7 +37,7 @@
 //! memory of its picture, there and here. Shown again, it asks for a new one.
 use crate::{
     own_engine,
-    own_fetch::{Fetching, ForPage, SiteLoads},
+    own_fetch::{Fetching, ForPage, NoPage, SiteLoads},
     page_area::{Input, Listener, PageAreaWindow},
 };
 use page_bridge::{
@@ -50,7 +50,7 @@ use rust_browser::engine_api::{
     ContentEngine, EngineResult, HostIntegration, InputRouting, LoadTarget, NavigationCommand,
     PageArea, Presentation, WebLocation,
 };
-use rust_browser::own_place::{History, InsteadPage, Place, Refusal, Sites, WayOn};
+use rust_browser::own_place::{History, InsteadPage, Place, Proxy, Refusal, Sites, WayOn};
 use std::{
     borrow::Cow,
     cell::{Cell, RefCell},
@@ -130,8 +130,10 @@ pub struct Starter {
     pub launcher: Launcher,
     pub fonts: SharedFonts,
     pub fetching: Fetching,
-    /// Whether real addresses are opened. Only tests change it.
+    /// Whether real addresses are opened, as it was when one was last asked for.
     pub sites: Cell<Sites>,
+    /// What tells the proxy that Windows is set to use. Only tests change it.
+    pub proxy: Cell<fn() -> Proxy>,
     /// The notice that this build soon opens none was put away, for this run of the browser.
     pub expiry_dismissed: Cell<bool>,
 }
@@ -192,13 +194,19 @@ impl Cause {
         }
     }
 
-    /// The stopped page for this cause.
-    fn page(self) -> InsteadPage {
+    /// The stopped page for this cause. No other engine can open a test page.
+    fn page(self, is_test_page: bool) -> InsteadPage {
+        let (title, ways): (_, &[WayOn]) = if is_test_page {
+            ("This test page stopped", &[WayOn::TryAgain])
+        } else {
+            let ways = &[WayOn::TryAgain, WayOn::OpenInSystemEngine];
+            ("This page stopped", ways)
+        };
         InsteadPage {
-            title: "This test page stopped",
+            title,
             reason: self.sentence(),
             hint: "Try again starts it in a new page process.",
-            ways: &[WayOn::TryAgain],
+            ways,
         }
     }
 }
@@ -230,6 +238,10 @@ pub struct OwnTab {
     stopped: Cell<Option<Cause>>,
     /// Why the refusal page is shown, if it is.
     refused: Cell<Option<Refusal>>,
+    /// Where the site forwarded to that was refused, if it did.
+    forwarded_to: RefCell<Option<String>>,
+    /// Not yet handed out by [`OwnTab::take_refusals`].
+    refusals: RefCell<Vec<Refusal>>,
     /// What is missing from the page shown, for its warning.
     partial: Cell<Partial>,
     /// Changes not from a page process (a start that failed), handed out by
@@ -308,6 +320,8 @@ impl OwnTab {
             titled: Cell::new(false),
             stopped: Cell::new(None),
             refused: Cell::new(None),
+            forwarded_to: RefCell::new(None),
+            refusals: RefCell::new(Vec::new()),
             partial: Cell::new(Partial::default()),
             pending: RefCell::new(Vec::new()),
             area,
@@ -433,19 +447,24 @@ impl OwnTab {
     /// tab has just been made.
     fn open_current(&self, before: Option<History>, load: Load) -> Result<(), String> {
         let place = self.place();
-        let refusal = place.refusal(self.starter.sites.get(), now());
-        self.refused.set(refusal);
+        if matches!(place, Place::Address(_)) {
+            self.refresh_sites();
+        }
+        self.refused.set(None);
+        self.forwarded_to.take();
+        if let Some(why) = place.refusal(self.starter.sites.get(), now()) {
+            self.refuse(why, None);
+            return Ok(());
+        }
         let name = match place {
-            _ if refusal.is_some() => {
-                self.show_nothing();
-                return Ok(());
-            }
             Place::Address(address) => {
                 self.ask_for(&address, before, load);
                 return Ok(());
             }
             Place::TestPage(name) => name,
-            Place::Words(_) => return Err("Words are no page.".into()),
+            Place::WithLogin(_) | Place::TooLong(_) | Place::Words(_) => {
+                return Err("This is no page.".into());
+            }
         };
         let html = own_engine::page(name).ok_or("There is no such test page.")?;
         self.forget_loads();
@@ -460,15 +479,24 @@ impl OwnTab {
         Ok(())
     }
 
+    /// Looks up what may keep every real site shut on this computer, and may have changed
+    /// since the last one was asked for.
+    fn refresh_sites(&self) {
+        let sites = Sites {
+            proxy: (self.starter.proxy.get())(),
+            // The hard limit on memory has to hold before a stranger's page runs.
+            reads_memory: self.starter.launcher.memory_reading().is_ok(),
+            ..self.starter.sites.get()
+        };
+        self.starter.sites.set(sites);
+    }
+
     /// Asks a real site for a page. Until it answers the tab keeps the page before, if
     /// that has shown and still works.
     fn ask_for(&self, address: &WebLocation, before: Option<History>, load: Load) {
-        // The hard limit on memory has to hold before a stranger's page runs.
-        let is_safe = self.starter.launcher.memory_reading().is_ok();
-        let address = WebAddress::parse(address.as_str()).ok();
-        let Some(address) = address.filter(|_| is_safe) else {
-            self.not_loaded();
-            return;
+        // Both kinds of address follow the same standard, and only the length has a limit.
+        let Ok(address) = WebAddress::parse(address.as_str()) else {
+            return self.refuse(Refusal::TooLong, None);
         };
         let (list, keeps_page) = match self.asking.take() {
             // It still shows that one.
@@ -500,10 +528,13 @@ impl OwnTab {
         *self.loads.borrow_mut() = None;
     }
 
-    /// Shows the refusal page of a real site that gave no page.
-    fn not_loaded(&self) {
+    /// Shows the refusal page. The next look at the tab hands the reason out.
+    fn refuse(&self, why: Refusal, forwarded_to: Option<String>) {
         self.show_nothing();
-        self.refused.set(Some(Refusal::NotLoaded));
+        self.refused.set(Some(why));
+        *self.forwarded_to.borrow_mut() = forwarded_to;
+        self.refusals.borrow_mut().push(why);
+        (self.wake)();
     }
 
     /// The tab was closed: nothing loads any more and no page process runs.
@@ -589,10 +620,23 @@ impl OwnTab {
         self.refused.get()
     }
 
+    /// Every refusal since the last call, for counting them.
+    pub fn take_refusals(&self) -> Vec<Refusal> {
+        self.refusals.take()
+    }
+
     /// The refusal page or stopped page the browser shows instead of a page.
     pub fn instead(&self) -> Option<InsteadPage> {
-        let refused = self.refused.get().map(Refusal::page);
-        refused.or_else(|| self.stopped.get().map(Cause::page))
+        if let Some(refusal) = self.refused.get() {
+            return Some(refusal.page());
+        }
+        let is_test_page = matches!(self.place(), Place::TestPage(_));
+        Some(self.stopped.get()?.page(is_test_page))
+    }
+
+    /// Where the refused address forwarded to, which is where it went wrong.
+    pub fn forwarded_to(&self) -> Option<String> {
+        self.forwarded_to.borrow().clone()
     }
 
     /// A page whose load ended without a title goes by its address, not by the
@@ -718,8 +762,8 @@ impl OwnTab {
         for step in steps {
             match step {
                 ForPage::Open(address, sent) => self.answered(&address, sent),
-                ForPage::Nothing => {
-                    self.not_loaded();
+                ForPage::Nothing(NoPage { why, forwarded_to }) => {
+                    self.refuse(why, forwarded_to);
                     self.moved.set(true);
                 }
                 ForPage::Contents(piece) => self.tell(|process| process.add(&piece)),
@@ -745,7 +789,7 @@ impl OwnTab {
         self.moved.set(true);
         let location = WebLocation::parse(address.as_str());
         let (Ok(location), Some(site)) = (location, address.site()) else {
-            return self.not_loaded();
+            return self.refuse(Refusal::UnreadableAnswer, None);
         };
         self.history.borrow_mut().moved(location);
         // If its size cannot be sent, the next `set_area` tries again.
@@ -1170,6 +1214,7 @@ mod tests {
             fonts,
             fetching: Fetching::new(Arc::new(|| {})),
             sites: Cell::new(Sites::of_this_build(None)),
+            proxy: Cell::new(crate::native_proxy::read),
             expiry_dismissed: Cell::new(false),
         });
         let signal = Arc::new((Mutex::new(false), Condvar::new()));

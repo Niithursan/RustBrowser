@@ -57,6 +57,19 @@ fn the_test_servers_certificate_is_refused() {
     assert!(!server.seen().contains(&Seen::Encrypted(false)));
 }
 
+/// Windows could not say anything about it, so it may be a bad one.
+#[test]
+fn a_certificate_that_could_not_be_checked_is_not_accepted_as_good() {
+    let failed = rustls::Error::General("failed to call native verifier".to_owned());
+    let expected = Failure::Certificate(CertificateProblem::Other);
+    let error = std::io::Error::new(std::io::ErrorKind::InvalidData, failed);
+    assert_eq!(encryption_failure(&error), expected);
+    // Nothing about a certificate is wrong here.
+    let error = rustls::Error::HandshakeNotComplete;
+    let error = std::io::Error::new(std::io::ErrorKind::InvalidData, error);
+    assert_eq!(encryption_failure(&error), Failure::Encryption);
+}
+
 /// Such as one whose certificate was checked for too long.
 #[test]
 fn nothing_is_sent_or_read_once_the_time_is_up() {
