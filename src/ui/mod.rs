@@ -15,6 +15,10 @@ pub enum Panel {
     #[cfg(windows)]
     #[serde(skip_deserializing)]
     Stopped,
+    /// The refusal page of an own-engine tab. Only the browser shows it.
+    #[cfg(windows)]
+    #[serde(skip_deserializing)]
+    Refused,
 }
 
 /// The toolbar's starting height on Windows (Linux starts from `DEFAULT_CHROME`).
@@ -91,8 +95,13 @@ pub enum Command {
     /// Settings > System: turn "Own engine (experimental)" on or off (Windows,
     /// builds other than public releases).
     SetOwnEngine(bool),
-    /// Menu > "Own engine test pages": the Start test page in a new tab.
-    OpenTestPages,
+    /// Menu > "New own engine tab": the Start test page in a new tab, with the
+    /// address field ready for typing.
+    NewOwnEngineTab,
+    /// "Open in system engine" or "Search in system engine" on the selected
+    /// own-engine tab's refusal page: a new tab of the system engine. The browser
+    /// knows the address; the toolbar does not say one.
+    OpenInSystemEngine,
     /// "This page isn't responding" > Wait, or closing that prompt: give the
     /// selected own-engine tab's page process another five seconds.
     WaitForPage,
@@ -472,14 +481,15 @@ pub struct ToolbarState<'a> {
     /// Whether this build offers the own engine (Windows, never a public
     /// release): Settings > System shows its switch.
     pub own_engine_available: bool,
-    /// The selected tab is an own-engine tab: its address field is read-only.
+    /// The selected tab is an own-engine tab: its address field takes addresses
+    /// only, no search.
     pub own_page: bool,
     /// The selected own-engine tab's page process is not answering: the
     /// toolbar asks whether to wait or close the page.
     pub own_page_hung: bool,
-    /// Why the selected own-engine tab's page stopped, if it did, in the
-    /// browser's own words: the sentence on its stopped page.
-    pub stopped_reason: Option<&'static str>,
+    /// What the selected own-engine tab's stopped page or refusal page says, if it
+    /// shows one.
+    pub instead_page: Option<rust_browser::own_place::InsteadPage>,
 }
 
 /// One shortcut map for WebView2 controllers and the parent window's focus fallback.
@@ -985,14 +995,13 @@ mod tests {
         assert_eq!(notice_kind("Extension removed.", ""), "error");
     }
 
-    /// The browser alone decides that a tab shows its stopped page.
+    /// The browser alone decides that a tab shows its stopped or refusal page.
     #[cfg(windows)]
     #[test]
-    fn the_toolbar_page_cannot_ask_for_the_stopped_page() {
-        assert_eq!(
-            serde_json::to_string(&Panel::Stopped).unwrap(),
-            r#""stopped""#
-        );
+    fn the_toolbar_page_cannot_ask_for_the_stopped_or_refusal_page() {
+        let name = |panel| serde_json::to_string(&panel).unwrap();
+        assert_eq!(name(Panel::Stopped), r#""stopped""#);
+        assert_eq!(name(Panel::Refused), r#""refused""#);
         let ask = |panel: &str| {
             serde_json::from_str::<Command>(&format!(
                 r#"{{"action":"show_panel","value":"{panel}"}}"#
@@ -1000,6 +1009,7 @@ mod tests {
         };
         assert!(ask("settings").is_ok());
         assert!(ask("stopped").is_err());
+        assert!(ask("refused").is_err());
     }
 
     /// The tab right-click menu and Menu's new rows send these messages; each must
@@ -1052,8 +1062,12 @@ mod tests {
             Command::SetOwnEngine(true)
         ));
         assert!(matches!(
-            parse(r#"{"action":"open_test_pages"}"#),
-            Command::OpenTestPages
+            parse(r#"{"action":"new_own_engine_tab"}"#),
+            Command::NewOwnEngineTab
+        ));
+        assert!(matches!(
+            parse(r#"{"action":"open_in_system_engine"}"#),
+            Command::OpenInSystemEngine
         ));
         assert!(matches!(
             parse(r#"{"action":"wait_for_page"}"#),
@@ -1076,7 +1090,8 @@ mod tests {
             "open_saved_window",
             "open_saved_private",
             "set_own_engine",
-            "open_test_pages",
+            "new_own_engine_tab",
+            "open_in_system_engine",
             "wait_for_page",
             "close_page",
         ] {

@@ -16,8 +16,12 @@
 //! page process under the full lockdown: nothing restarts by itself and nothing
 //! falls back to the system engine.
 //!
+//! What was typed is a [`Place`]. One the browser refuses is never opened: no page
+//! process runs for it, nothing is looked up or requested, and the browser shows
+//! its own refusal page, which has the place's entry in the tab's list.
+//!
 //! The tab keeps its own back/forward list ([`History`]): a followed link is
-//! only a request the browser checks before it calls [`OwnTab::follow`], and
+//! only a request the browser checks before it calls [`OwnTab::open`], and
 //! going back or forward sends the page process that page and where it was
 //! scrolled to. All test pages are one site, so they share the page process.
 //!
@@ -39,7 +43,7 @@ use rust_browser::engine_api::{
     ContentEngine, EngineResult, HostIntegration, InputRouting, LoadTarget, NavigationCommand,
     PageArea, Presentation,
 };
-use rust_browser::test_pages::{self, History};
+use rust_browser::own_place::{History, InsteadPage, Place, Refusal, WayOn};
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
@@ -47,7 +51,7 @@ use std::{
 };
 use windows::Win32::Foundation::HWND;
 
-/// What an own-engine tab says when asked to open anything but a test page.
+/// What an own-engine tab says when a page's link leads to anything but a test page.
 pub const ONLY_TEST_PAGES: &str = "The own engine opens only test pages for now";
 /// What zoom commands say in an own-engine tab.
 pub const NO_ZOOM: &str = "Zoom is not available for own engine test pages yet";
@@ -166,6 +170,16 @@ impl Cause {
             Cause::Hung => "It stopped responding and was closed.",
         }
     }
+
+    /// The stopped page for this cause.
+    fn page(self) -> InsteadPage {
+        InsteadPage {
+            title: "This test page stopped",
+            reason: self.sentence(),
+            hint: "Try again starts it in a new page process.",
+            ways: &[WayOn::TryAgain],
+        }
+    }
 }
 
 pub struct OwnTab {
@@ -180,6 +194,8 @@ pub struct OwnTab {
     titled: Cell<bool>,
     /// Why the stopped page is shown, if it is.
     stopped: Cell<Option<Cause>>,
+    /// Why the refusal page is shown, if it is.
+    refused: Cell<Option<Refusal>>,
     /// What is missing from the page shown, for its warning.
     partial: Cell<Partial>,
     /// Changes not from a page process (a start that failed), handed out by
@@ -207,7 +223,7 @@ enum Showing {
 }
 
 impl OwnTab {
-    /// Starts a page process for the test page `name`, shown in a new page area in
+    /// Opens `place` as [`OwnTab::open`] does, shown in a new page area in
     /// `parent` (hidden until shown). `listener.wake` is called, also from
     /// another thread, whenever the page process sent something or input is
     /// waiting; then call [`OwnTab::pump`].
@@ -215,7 +231,7 @@ impl OwnTab {
     /// the stopped page; only a page area that cannot be made fails.
     pub fn start(
         starter: Rc<Starter>,
-        name: &'static str,
+        place: Place,
         parent: Option<HWND>,
         listener: Listener,
     ) -> Result<OwnTab, String> {
@@ -224,12 +240,13 @@ impl OwnTab {
             .map_err(|e| format!("The page area could not be made ({e})."))?;
         let tab = OwnTab {
             starter,
-            history: RefCell::new(History::new(name)),
+            history: RefCell::new(History::new(place)),
             wake,
             process: RefCell::new(None),
             loading: Cell::new(false),
             titled: Cell::new(false),
             stopped: Cell::new(None),
+            refused: Cell::new(None),
             partial: Cell::new(Partial::default()),
             pending: RefCell::new(Vec::new()),
             area,
@@ -238,7 +255,7 @@ impl OwnTab {
             showing: Cell::new(Showing::NotYet),
             gave_up: Cell::new(false),
         };
-        tab.start_process()?;
+        tab.open_current()?;
         Ok(tab)
     }
 
@@ -246,9 +263,7 @@ impl OwnTab {
     /// full lockdown, sent the page where it was scrolled to and the last size.
     fn start_process(&self) -> Result<(), String> {
         let (opening, html) = self.current_page()?;
-        if let Some(mut old) = self.process.borrow_mut().take() {
-            old.close();
-        }
+        self.end_process();
         self.stopped.set(None);
         self.gave_up.set(false);
         self.begin_loading();
@@ -275,12 +290,22 @@ impl OwnTab {
         Ok(())
     }
 
+    fn end_process(&self) {
+        if let Some(mut process) = self.process.borrow_mut().take() {
+            process.close();
+        }
+    }
+
     /// The list's current page and how far down it was scrolled.
     fn current_page(&self) -> Result<(Opening, &'static [u8]), String> {
-        let entry = self.history.borrow().current();
-        let html = own_engine::page(entry.name).ok_or("There is no such test page.")?;
+        let history = self.history.borrow();
+        let entry = history.current();
+        let Place::TestPage(name) = entry.place else {
+            return Err("This build cannot fetch websites.".into());
+        };
+        let html = own_engine::page(name).ok_or("There is no such test page.")?;
         let opening = Opening {
-            address: test_pages::address(entry.name),
+            address: entry.place.address(),
             encoding: None,
             scroll: entry.scroll,
         };
@@ -316,7 +341,14 @@ impl OwnTab {
 
     /// Opens the list's current page where it was scrolled to: in the page
     /// process that runs, or in a fresh one when that stopped or does not answer.
+    /// Whether the place is refused is decided each time.
     fn open_current(&self) -> Result<(), String> {
+        let refusal = self.history.borrow().current().place.refusal();
+        self.refused.set(refusal);
+        if refusal.is_some() {
+            self.show_nothing();
+            return Ok(());
+        }
         if self.stopped.get().is_none()
             && !self.hung()
             && let Some(process) = self.process.borrow_mut().as_mut()
@@ -333,6 +365,18 @@ impl OwnTab {
         self.start_process()
     }
 
+    /// Leaves the page before for a refusal page, which needs no page process.
+    fn show_nothing(&self) {
+        self.end_process();
+        // Nothing about the page before is left to tell.
+        self.pending.borrow_mut().clear();
+        self.stopped.set(None);
+        self.gave_up.set(false);
+        self.loading.set(false);
+        self.partial.set(Partial::default());
+        self.area.clear();
+    }
+
     /// Sends the last size, if there was one, for a new picture. If that fails,
     /// the next `set_area` asks again.
     fn send_size(&self, process: &mut PageProcess) -> Result<(), String> {
@@ -347,10 +391,27 @@ impl OwnTab {
             })
     }
 
-    /// Opens the test page `name`, which a link led to and the browser allowed.
-    pub fn follow(&self, name: &'static str) -> Result<(), String> {
-        self.history.borrow_mut().follow(name);
+    /// Goes to `place`, which was typed, or which a link led to and the browser
+    /// allowed: opens it, or shows the refusal page if it is refused.
+    pub fn open(&self, place: Place) -> Result<(), String> {
+        self.history.borrow_mut().follow(place);
         self.open_current()
+    }
+
+    /// Where the tab is: what it shows, opens or was refused.
+    pub fn place(&self) -> Place {
+        self.history.borrow().current().place.clone()
+    }
+
+    /// Why the tab shows the refusal page, if it does.
+    pub fn refused(&self) -> Option<Refusal> {
+        self.refused.get()
+    }
+
+    /// The refusal page or stopped page the browser shows instead of a page.
+    pub fn instead(&self) -> Option<InsteadPage> {
+        let refused = self.refused.get().map(Refusal::page);
+        refused.or_else(|| self.stopped.get().map(Cause::page))
     }
 
     /// A page whose load ended without a title goes by its address, not by the
@@ -359,9 +420,9 @@ impl OwnTab {
         (!self.titled.replace(true)).then(|| Change::Title(self.address()))
     }
 
-    /// The address of the page shown or being opened.
+    /// The address of the page shown, being opened or refused.
     pub fn address(&self) -> String {
-        test_pages::address(self.history.borrow().current().name)
+        self.history.borrow().current().place.address()
     }
 
     /// Whether a page was asked for and its first picture has not arrived.
@@ -624,28 +685,32 @@ impl ContentEngine for OwnTab {
         }
     }
 
-    /// Web addresses and the blank page are never opened here: they belong to
-    /// the system engine, and the own engine opens only test pages.
-    fn load(&self, _target: &LoadTarget) -> EngineResult<()> {
-        Err(ONLY_TEST_PAGES.into())
+    /// A web address goes through the same check as one that was typed. The blank
+    /// page belongs to the system engine.
+    fn load(&self, target: &LoadTarget) -> EngineResult<()> {
+        match target {
+            LoadTarget::Web(address) => Ok(self.open(Place::Address(address.clone()))?),
+            LoadTarget::Blank => Err(ONLY_TEST_PAGES.into()),
+        }
     }
 
     /// Reload always starts a fresh page process, whether or not the page
-    /// stopped. Stop ends a load that has shown nothing yet, and its page
+    /// stopped, and checks a refused place again. Stop ends a load that has shown nothing yet, and its page
     /// process with it; the page area is then empty until Reload or a move.
     fn navigate(&self, command: NavigationCommand) -> EngineResult<()> {
         match command {
             NavigationCommand::Stop => {
                 if self.loading.replace(false) {
-                    if let Some(mut process) = self.process.borrow_mut().take() {
-                        process.close();
-                    }
+                    self.end_process();
                     *self.pending.borrow_mut() = self.missing_title().into_iter().collect();
                     self.area.clear();
                     (self.wake)();
                 }
             }
-            NavigationCommand::Reload => self.start_process()?,
+            NavigationCommand::Reload => {
+                self.end_process();
+                self.open_current()?;
+            }
             NavigationCommand::Back => {
                 if self.history.borrow_mut().back() {
                     self.open_current()?;
@@ -816,14 +881,12 @@ mod tests {
             focused: Box::new(|| {}),
             wake,
         };
-        let tab = OwnTab::start(starter, "rules", None, listener).unwrap();
+        let tab = OwnTab::start(starter, Place::TestPage("rules"), None, listener).unwrap();
         tab.set_scale(1.5);
 
         let integration = tab.integration();
         assert_eq!(integration.presentation, Presentation::HostPresented);
         assert_eq!(integration.input, InputRouting::Forwarded);
-        let refused = tab.load(&LoadTarget::web("https://example.com/").unwrap());
-        assert_eq!(refused.unwrap_err().to_string(), ONLY_TEST_PAGES);
         assert!(tab.load(&LoadTarget::Blank).is_err());
 
         let title = RefCell::new(None);
@@ -891,7 +954,7 @@ mod tests {
         assert!(!tab.loading());
         tab.navigate(NavigationCommand::Stop).unwrap();
         assert_eq!(tab.status(), Some(Status::Running));
-        tab.follow("start").unwrap();
+        tab.open(Place::TestPage("start")).unwrap();
         assert!(tab.loading());
         assert_eq!(tab.address(), "rust-browser:test/start");
         assert_eq!(tab.history(), (true, false));

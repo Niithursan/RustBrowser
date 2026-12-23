@@ -1245,19 +1245,24 @@ shown only once everything has arrived. A few things are still done in one go an
 longer: one paragraph or style rule of megabytes, one large picture, the list of up to
 1 million drawing steps, and each walk over all of a large page.
 
-Own engine test pages (Windows, development builds only): Settings > System >
-**Own engine (experimental)**, off by default, adds **Own engine test pages** to the
-Menu's New group in normal windows. It opens a tab in which the own engine draws the
+Own-engine tabs (Windows, development builds only): Settings > System >
+**Own engine (experimental)**, off by default, adds **New own engine tab** to the
+Menu's New group in normal windows. It opens a tab, its address field ready for typing,
+in which the own engine draws the
 Start test page in a locked-down page process (`rust-browser-page.exe`, beside
 `rust-browser.exe`), which runs in a Windows container of its own that is deleted
-before the process runs. Its address, `rust-browser:test/start`, cannot be edited (an
-address sent to it anyway opens in a new tab with the system engine), and Home opens
-a new tab. The page scrolls with the wheel, the arrow keys, Page Up, Page Down, Space,
+before the process runs. The own engine does not open websites yet: an address typed
+there, or chosen from the suggestions, shows a refusal page with the address and **Open
+in system engine**, which opens it in a new tab. Nothing is looked up or sent before
+that. Typed words show a refusal page with **Search in system engine**. A refusal page
+has its place in the tab's Back list, and Reload checks the address again. A test
+page's address, such as `rust-browser:test/boxes`, opens that page. Bookmarks, history
+entries and Home open a new tab with the system engine. The page scrolls with the wheel, the arrow keys, Page Up, Page Down, Space,
 Shift+Space, Home and End once it has the keyboard (click it or select its tab); the
 browser's shortcuts still come first. Resizing lays the page out again and keeps its
 scroll position; pages do not scroll sideways yet. Zoom commands, Ctrl with the wheel
 included, change nothing and show "Zoom is not available for own engine test pages
-yet" (on a stopped page, that they require a website page). An own-engine tab never sleeps: hidden, it keeps its page process and gives up
+yet" (on a stopped or refusal page, that they require a website page). An own-engine tab never sleeps: hidden, it keeps its page process and gives up
 only the memory of its picture, which is drawn again when the tab is shown. A click
 on a link opens that test page in the same tab, with its address and title, and Back and Forward return to where each page was scrolled to. A link to
 anything else opens nowhere, not in the system engine either, and the notice says "The
@@ -1267,6 +1272,8 @@ the keyboard or opened in a new tab yet, and the list of pages is not saved with
 session. A tab keeps its engine for its whole life. Own-engine tabs are saved with the
 session and come back while the switch is on; turned off, they are left out at the
 next start (a version without own-engine tabs opens a new-tab page in their place).
+A tab on a refusal page is saved as the Start page, and Reopen closed tab does not bring
+own-engine tabs back yet.
 When its page process does not answer for 5 seconds (it is asked once a second), or takes
 longer than that for a picture once its page is ready to be shown, the
 picture is dimmed and the toolbar asks "This page isn't responding" with **Wait**
