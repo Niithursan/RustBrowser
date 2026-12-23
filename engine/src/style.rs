@@ -20,7 +20,7 @@ use crate::dom::{Document, Element, Namespace, NodeData, NodeId};
 use crate::embedded::Embedded;
 use crate::flow::table::{self, Kind};
 use crate::font::{self, Face, Family, Fonts};
-use crate::image::{ImageId, Images};
+use crate::image::{ImageId, Images, Missing, Seen};
 use crate::pace::{Pace, Progress};
 use matching::{Context, Positions};
 use sheets::{Block, Declarations, RuleSet};
@@ -689,7 +689,7 @@ const PLACEHOLDER: Color = Color {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct StyleId(u32);
 
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct Styles {
     shared: Vec<ComputedStyle>,
     interned: HashMap<ComputedStyle, StyleId>,
@@ -779,6 +779,63 @@ impl Styles {
         }
     }
 
+    /// Makes the style of a picture that shows, once the headers of all were read: one
+    /// that is not there has what stands for it instead, unless it `stands_empty`. A
+    /// picture that is lost after that can be given here again.
+    pub fn set_picture(
+        &mut self,
+        picture: &ShownPicture,
+        document: &Document,
+        images: &Images,
+        stands_empty: bool,
+    ) {
+        let id = picture.node;
+        let (Some(style), Some(element)) = (self.of(id), document.element(id)) else {
+            return;
+        };
+        let mut style = style.clone();
+        style.display = picture.display;
+        match images.of_element(id) {
+            Seen::Picture(..) => style.display = on_its_own_without_flex(style.display),
+            _ if stands_empty => style.display = on_its_own_without_flex(style.display),
+            Seen::Missing(Missing::Space(_)) => self.keep_space(id, &mut style, element),
+            Seen::Missing(Missing::Broken) => {
+                self.break_picture(id, &mut style, element, picture.named);
+            }
+        }
+        self.by_node[id.index()] = self.intern(style);
+    }
+
+    /// The same as [`Styles::break_picture`] for a picture that keeps the space it would
+    /// have: nothing stands in it but the words that the page has for it, with an icon.
+    fn keep_space(&mut self, node: NodeId, style: &mut ComputedStyle, element: &Element) {
+        style.display = on_its_own_without_flex(style.display);
+        if picture_text(element).is_some_and(|text| !text.is_empty()) {
+            style.clips |= style.width != Size::Auto
+                || style.height != Size::Auto
+                || stated_size(element).is_some();
+            self.add_icon_and_words(node, style, true);
+        }
+    }
+
+    /// Keeps the styles of the icon and the words that stand for a missing picture.
+    fn add_icon_and_words(&mut self, node: NodeId, style: &ComputedStyle, words: bool) {
+        let inner = ComputedStyle {
+            display: Display::Block,
+            ..ComputedStyle::inherited_from(style)
+        };
+        let icon = ComputedStyle {
+            float: Float::Left,
+            width: Size::Px(ICON),
+            height: Size::Px(ICON),
+            ..inner.clone()
+        };
+        self.add_pseudo(node, PseudoElement::PictureIcon, icon);
+        if words {
+            self.add_pseudo(node, PseudoElement::PictureText, inner);
+        }
+    }
+
     /// Keeps the styles of what stands for the picture of the `<img>` at `node`,
     /// whose own is `style`: an icon and the words it has. Without an `alt`, one
     /// with both its sizes set is a frame of that size around them. Any other is
@@ -797,13 +854,8 @@ impl Styles {
         let described = element.attribute("alt").is_some_and(|alt| !alt.is_empty());
         let (width, height) = (style.width != Size::Auto, style.height != Size::Auto);
         let framed = width && height && !described;
-        let inner = ComputedStyle {
-            display: Display::Block,
-            ..ComputedStyle::inherited_from(style)
-        };
         let in_text = style.display == Display::Inline;
         style.display = on_its_own_without_flex(style.display);
-        let mut add = |pseudo, style| self.add_pseudo(node, pseudo, style);
         if framed {
             let small = |size: Size| matches!(size, Size::Px(px) if px <= ICON);
             if small(style.width) || small(style.height) {
@@ -815,31 +867,23 @@ impl Styles {
                 color: FRAME,
             };
             let frame = ComputedStyle {
+                display: Display::Block,
                 width: Size::Percent(100.0),
                 height: Size::Percent(100.0),
                 box_sizing: BoxSizing::BorderBox,
                 border: [line; 4],
                 padding: [Size::Px(1.0); 4],
                 clips: true,
-                ..inner.clone()
+                ..ComputedStyle::inherited_from(style)
             };
-            add(PseudoElement::PictureFrame, frame);
+            self.add_pseudo(node, PseudoElement::PictureFrame, frame);
         } else if in_text {
             (style.width, style.height) = (Size::Auto, Size::Auto);
         } else {
             style.clips |= width || height;
         }
         if has_words || (named && (framed || text != Some(""))) {
-            let icon = ComputedStyle {
-                float: Float::Left,
-                width: Size::Px(ICON),
-                height: Size::Px(ICON),
-                ..inner.clone()
-            };
-            add(PseudoElement::PictureIcon, icon);
-        }
-        if has_words {
-            add(PseudoElement::PictureText, inner);
+            self.add_icon_and_words(node, style, has_words);
         }
     }
 
@@ -1062,6 +1106,16 @@ pub struct Computing {
     pictures: Vec<(NodeId, bool)>,
 }
 
+/// An `<img>` that is not hidden.
+#[derive(Clone, Copy, Debug)]
+pub struct ShownPicture {
+    pub node: NodeId,
+    /// It has an address.
+    named: bool,
+    /// What the page asks for.
+    display: Display,
+}
+
 /// What styles are computed from.
 #[derive(Clone, Copy)]
 pub struct Sources<'a> {
@@ -1108,29 +1162,20 @@ impl Computing {
         Progress::Done
     }
 
-    /// The styles, once the pictures are decoded: one that is not there has what
-    /// stands for it instead.
-    pub fn finish(self, document: &Document, images: &Images) -> Styles {
-        let mut styles = self.styles;
-        for (id, named) in self.pictures {
-            let (Some(style), Some(element)) = (styles.of(id), document.element(id)) else {
-                continue;
-            };
-            let mut style = style.clone();
-            if images.of_element(id).is_none() {
-                styles.break_picture(id, &mut style, element, named);
-            } else {
-                style.display = match style.display {
-                    Display::Inline | Display::InlineFlex | Display::InlineTable => {
-                        Display::InlineBlock
-                    }
-                    Display::Flex | Display::Table => Display::Block,
-                    display => display,
-                };
-            }
-            styles.by_node[id.index()] = styles.intern(style);
-        }
-        styles
+    /// The styles, but for those of the pictures that show, which
+    /// [`Styles::set_picture`] makes.
+    pub fn finish(self) -> (Styles, Vec<ShownPicture>) {
+        let display = |id| self.styles.of(id).map(|style| style.display);
+        let pictures = self.pictures.iter().filter_map(|&(node, named)| {
+            let display = display(node)?;
+            Some(ShownPicture {
+                node,
+                named,
+                display,
+            })
+        });
+        let pictures = pictures.collect();
+        (self.styles, pictures)
     }
 
     fn add(
@@ -1320,7 +1365,11 @@ pub fn compute(
     let mut computing = Computing::new(document);
     let done = computing.compute(sources, images, ignored, &mut Pace::unlimited());
     assert_eq!(done, Progress::Done);
-    computing.finish(document, images)
+    let (mut styles, pictures) = computing.finish();
+    for picture in &pictures {
+        styles.set_picture(picture, document, images, false);
+    }
+    styles
 }
 
 /// An element that shows a picture: an `<img>`, or a button that is one.
@@ -1347,6 +1396,15 @@ fn size_hints(element: &Element) -> Declarations {
         Some((property, Declared::Size(SizeValue::Length(length))))
     };
     sides.into_iter().filter_map(read).collect()
+}
+
+/// The width and height of a picture in pixels, if its attributes say both.
+pub fn stated_size(element: &Element) -> Option<(f32, f32)> {
+    let side = |name| match dimension(element.attribute(name)?)? {
+        Length::Px(px) if px > 0.0 => Some(px),
+        _ => None,
+    };
+    Some((side("width")?, side("height")?))
 }
 
 /// A number of pixels, or a percentage, by the HTML standard's rules for such

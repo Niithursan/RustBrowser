@@ -2,7 +2,7 @@
 name = "own-engine-fuzz"
 version = "0.0.0"
 edition = "2024"
-description = "Fuzzing of the own engine's HTML, CSS, PNG, gzip, text encoding and web address readers, of how it reads servers' answers, of how it knows a picture and of what the browser hears from its network process and its page processes"
+description = "Fuzzing of the own engine's HTML, CSS, PNG, JPEG, GIF, data: address, gzip, text encoding and web address readers, of how it reads servers' answers, of how it knows a picture and of what the browser hears from its network process and its page processes"
 license = "MIT"
 publish = false
 
@@ -48,6 +48,27 @@ bench = false
 [[bin]]
 name = "png"
 path = "targets/png.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "jpeg"
+path = "targets/jpeg.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "gif"
+path = "targets/gif.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "data"
+path = "targets/data.rs"
 test = false
 doc = false
 bench = false

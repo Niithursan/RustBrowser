@@ -66,7 +66,11 @@ const STYLE_SHEETS: [(&str, &[u8]); 5] = [
 
 /// Every picture beside the test pages, by file name. A page gets them as the files they
 /// are: only its page process decodes them.
-const IMAGES: [(&str, &[u8]); 9] = [
+const IMAGES: [(&str, &[u8]); 15] = [
+    (
+        "pictures-balloon.gif",
+        include_bytes!("../engine/pages/pictures-balloon.gif"),
+    ),
     (
         "pictures-balloon.png",
         include_bytes!("../engine/pages/pictures-balloon.png"),
@@ -80,6 +84,10 @@ const IMAGES: [(&str, &[u8]); 9] = [
         include_bytes!("../engine/pages/pictures-deep.png"),
     ),
     (
+        "pictures-grey.jpg",
+        include_bytes!("../engine/pages/pictures-grey.jpg"),
+    ),
+    (
         "pictures-grey.png",
         include_bytes!("../engine/pages/pictures-grey.png"),
     ),
@@ -88,12 +96,24 @@ const IMAGES: [(&str, &[u8]); 9] = [
         include_bytes!("../engine/pages/pictures-house.png"),
     ),
     (
+        "pictures-interlaced.gif",
+        include_bytes!("../engine/pages/pictures-interlaced.gif"),
+    ),
+    (
         "pictures-leaves.png",
         include_bytes!("../engine/pages/pictures-leaves.png"),
     ),
     (
+        "pictures-progressive.jpg",
+        include_bytes!("../engine/pages/pictures-progressive.jpg"),
+    ),
+    (
         "pictures-ring.png",
         include_bytes!("../engine/pages/pictures-ring.png"),
+    ),
+    (
+        "pictures-scene.jpg",
+        include_bytes!("../engine/pages/pictures-scene.jpg"),
     ),
     (
         "pictures-scene.png",
@@ -102,6 +122,10 @@ const IMAGES: [(&str, &[u8]); 9] = [
     (
         "pictures-strip.png",
         include_bytes!("../engine/pages/pictures-strip.png"),
+    ),
+    (
+        "pictures-turned.jpg",
+        include_bytes!("../engine/pages/pictures-turned.jpg"),
     ),
 ];
 

@@ -210,7 +210,7 @@ fn every_test_page_ends_the_same_in_pieces() {
     let files = Resources {
         fonts: fonts(),
         style_sheets: shipped::files("css"),
-        images: shipped::files("png"),
+        images: shipped::pictures(),
     };
     for page in shipped::files("html") {
         let name = shipped::name(&page);

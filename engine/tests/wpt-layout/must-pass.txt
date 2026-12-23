@@ -4683,6 +4683,7 @@ css/css-borders/border-radius-009.xht
 css/css-borders/border-radius-010.xht
 css/css-borders/border-radius-011.xht
 css/css-borders/border-radius-012.html
+css/css-borders/border-radius-013.html
 css/css-borders/border-radius-horizontal-value-is-zero.html
 css/css-borders/border-radius-shorthand-002.html
 css/css-borders/border-right-width-medium.html
@@ -5625,6 +5626,9 @@ css/css-grid/subgrid/subgrid-no-items-on-edges-001.html
 css/css-grid/subgrid/subgrid-scroller-auto-height-padding.html
 css/css-images/image-orientation/image-orientation-background-position.html
 css/css-images/image-orientation/image-orientation-default.html
+css/css-images/image-orientation/image-orientation-exif-png-2.html
+css/css-images/image-orientation/image-orientation-exif-png-3.html
+css/css-images/svg-images-are-ignored.html
 css/css-inline/br-font-size.html
 css/css-inline/br-line-height-shrink.html
 css/css-inline/br-line-height-zero.html
@@ -5740,6 +5744,7 @@ css/css-sizing/aspect-ratio/intrinsic-size-009.html
 css/css-sizing/aspect-ratio/replaced-element-041.html
 css/css-sizing/auto-scrollbar-inside-stf-abspos.html
 css/css-sizing/available-height-for-replaced-content-001.html
+css/css-sizing/block-image-percentage-max-height-inside-inline.html
 css/css-sizing/box-sizing-border-box-001.xht
 css/css-sizing/box-sizing-border-box-002.xht
 css/css-sizing/box-sizing-border-box-003.xht
@@ -5765,6 +5770,7 @@ css/css-sizing/fit-content-contribution-001.html
 css/css-sizing/fit-content-negative-margin-inline.html
 css/css-sizing/grid-item-image-percentage-min-height-computes-as-0.html
 css/css-sizing/image-max-width-and-height-behaves-as-auto.html
+css/css-sizing/image-percentage-max-height-in-anonymous-block.html
 css/css-sizing/intrinsic-percent-replaced-028.html
 css/css-sizing/margin-collapse-with-indefinite-block-size-001.html
 css/css-sizing/min-max-width-contribution-box-sizing.html
@@ -5966,6 +5972,10 @@ css/css-text/line-breaking/line-breaking-atomic-018.html
 css/css-text/line-breaking/line-breaking-atomic-019.html
 css/css-text/line-breaking/line-breaking-atomic-020.html
 css/css-text/line-breaking/line-breaking-atomic-021.html
+css/css-text/line-breaking/line-breaking-replaced-002.html
+css/css-text/line-breaking/line-breaking-replaced-003.html
+css/css-text/line-breaking/line-breaking-replaced-004.html
+css/css-text/line-breaking/line-breaking-replaced-005.html
 css/css-text/line-breaking/line-breaking-text-001.html
 css/css-text/line-breaking/segment-break-transformation-rules-004.html
 css/css-text/line-breaking/segment-break-transformation-rules-005.html
@@ -6197,8 +6207,6 @@ css/mediaqueries/mq-invalid-media-type-002.html
 css/mediaqueries/mq-invalid-media-type-003.html
 css/mediaqueries/mq-invalid-media-type-004.html
 css/mediaqueries/mq-invalid-media-type-layer-001.html
-css/mediaqueries/prefers-color-scheme-svg-image-normal-with-meta-dark.html
-css/mediaqueries/prefers-color-scheme-svg-image-normal-with-meta-light.html
 css/mediaqueries/scripting-print-noscript.html
 css/reference/pass_if_filler_text_match_bold.xht
 css/reference/pass_if_filler_text_underlined.html

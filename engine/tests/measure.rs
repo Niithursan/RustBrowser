@@ -70,7 +70,7 @@ fn measured_page() {
     let resources = Resources {
         fonts: Fonts::new(Fonts::NAMES.map(|name| std::fs::read(fonts.join(name)).unwrap())),
         style_sheets: shipped::files("css"),
-        images: shipped::files("png"),
+        images: shipped::pictures(),
     };
     let start = Instant::now();
     let mut page = Page::load(&html, &format!("rust-browser:test/{name}"), resources);

@@ -1,5 +1,5 @@
-//! One page for each reader that takes a page's bytes: HTML, CSS, PNG, text in any
-//! encoding and gzip, and the reader of web addresses. Used
+//! One page for each reader that takes a page's bytes: HTML, CSS, PNG, JPEG, GIF, `data:`
+//! addresses, text in any encoding and gzip, and the reader of web addresses. Used
 //! by the crash tests (engine/tests/crashes.rs) and the fuzzing (engine/fuzz/),
 //! so that a file fuzzing found does the same thing as a crash test.
 
@@ -18,24 +18,36 @@ use web_address::WebAddress;
 type Show = fn(&[u8]);
 
 /// The folders of crash tests, which are also the names of the fuzz targets.
-pub const READERS: [(&str, Show); 6] = [
+pub const READERS: [(&str, Show); 9] = [
     ("html", html),
     ("css", css),
     ("png", png),
+    ("jpeg", jpeg),
+    ("gif", gif),
+    ("data", data),
     ("address", address),
     ("encoding", encoding),
     ("gzip", gzip),
 ];
 
-/// Whether the PNG decoder panicked, which is other people's code and does so on
+/// Whether a picture decoder panicked, which is other people's code and does so on
 /// some broken files. The engine catches that and shows a missing picture, so it
 /// is no crash; any other panic is one, also if it was caught.
-pub fn in_png_decoder(panic: &std::panic::PanicHookInfo<'_>) -> bool {
-    const CRATES: [&str; 4] = ["png", "fdeflate", "miniz_oxide", "flate2"];
+pub fn in_picture_decoder(panic: &std::panic::PanicHookInfo<'_>) -> bool {
+    const CRATES: [&str; 8] = [
+        "png",
+        "fdeflate",
+        "miniz_oxide",
+        "flate2",
+        "zune-jpeg",
+        "zune-core",
+        "gif",
+        "weezl",
+    ];
     let file = panic.location().map_or("", |at| at.file());
     // Such as `.../index.crates.io-1949cf8c6b5b557f/png-0.18.1/src/decoder/mod.rs`.
     file.split(['/', '\\']).any(|folder| {
-        let versioned = folder.split_once('-');
+        let versioned = folder.rsplit_once('-');
         versioned.is_some_and(|(name, version)| {
             CRATES.contains(&name) && version.starts_with(|c: char| c.is_ascii_digit())
         })
@@ -69,17 +81,69 @@ pub fn css(bytes: &[u8]) {
     show(&page, Some(("test:/a.css", bytes)), None);
 }
 
-/// Reads these bytes as a picture that is shown in its own size, smaller,
-/// larger and as a background. The file's checksums are made right first:
+/// Reads these bytes as a picture. The file's checksums are made right first:
 /// fuzzing hardly ever hits them, and a wrong one ends the reading.
 pub fn png(bytes: &[u8]) {
+    picture(&with_checksums(bytes));
+}
+
+/// The most pixels of a file that is tried: more take long and find nothing else.
+const MOST_PIXELS: u32 = 1 << 20;
+
+/// Reads these bytes as a picture, unless anything in them could make it a large one.
+pub fn jpeg(bytes: &[u8]) {
+    let large = bytes.windows(9).any(|part| match *part {
+        // The start of a frame: the length, the depth, the height and the width.
+        [0xff, 0xc0..=0xcf, _, _, _, a, b, c, d] => {
+            let side = |high, low| u32::from(u16::from_be_bytes([high, low]));
+            side(a, b) * side(c, d) > MOST_PIXELS
+        }
+        _ => false,
+    });
+    if !large {
+        picture(bytes);
+    }
+}
+
+/// The same for a GIF file.
+pub fn gif(bytes: &[u8]) {
+    let side = |bytes: &[u8]| u32::from(u16::from_le_bytes([bytes[0], bytes[1]]));
+    let screen = bytes.get(6..10).unwrap_or(&[0; 4]);
+    let large = bytes.windows(9).any(|part| {
+        // The start of a picture: its left and top edge, its width and its height.
+        part[0] == b',' && {
+            let width = side(&part[1..]) + side(&part[5..]);
+            let height = side(&part[3..]) + side(&part[7..]);
+            width
+                .max(side(screen))
+                .saturating_mul(height.max(side(&screen[2..])))
+                > MOST_PIXELS
+        }
+    });
+    if !large {
+        picture(bytes);
+    }
+}
+
+/// Reads these bytes as what comes after `data:` in the address of a picture, a
+/// background, a style sheet and a link.
+pub fn data(bytes: &[u8]) {
+    let text = String::from_utf8_lossy(bytes);
+    let quoted = text.replace('&', "&amp;").replace('"', "&quot;");
+    let page = format!(
+        "<!DOCTYPE html><link rel=stylesheet href=\"data:{quoted}\">\
+         <img src=\"data:{quoted}\"><img src=\"data:{quoted}\" width=30 height=20 alt=words>\
+         <p style=\"background: url('data:{quoted}')\">\
+         <a href=\"data:{quoted}\">a link</a>"
+    );
+    show(page.as_bytes(), None, None);
+}
+
+/// Shows a file as a picture in its own size, smaller, larger and as a background.
+fn picture(file: &[u8]) {
     const PAGE: &str = "<!DOCTYPE html><style>body { background: url(a.png) 30% 3px }</style>\
         <img src=a.png><img src=a.png width=13 height=5><img src=a.png width=150 height=90>";
-    show(
-        PAGE.as_bytes(),
-        None,
-        Some(("test:/a.png", &with_checksums(bytes))),
-    );
+    show(PAGE.as_bytes(), None, Some(("test:/a.png", file)));
 }
 
 /// Reads the first line as an address and the second as one written on the page

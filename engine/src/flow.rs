@@ -39,7 +39,7 @@ use crate::css::selector::{MissingPart, PseudoElement};
 use crate::dom::{Document, Namespace, NodeData, NodeId};
 use crate::embedded::{self, Embedded};
 use crate::font::Fonts;
-use crate::image::{Bitmap, ImageId, Images};
+use crate::image::{ImageId, Images, Missing, Seen};
 use crate::pace::{Pace, Progress};
 use crate::style::{
     self, BOTTOM, ComputedStyle, Display, Float, LEFT, Position, RIGHT, Size, Styles, TOP,
@@ -91,12 +91,14 @@ pub struct FlowTree {
     pub grids: Vec<Grid>,
     /// What is left of [`MOST_BORDER_PLACES`].
     border_places: usize,
+    /// What is left of [`MOST_MEMORY`], for the page's pictures: its text comes first.
+    pub memory_left: usize,
 }
 
 /// About the most memory a page's nodes, boxes and text may take, so that one
 /// past it shows its start instead of being ended at the page process's 1 GiB.
 /// Only pages of hundreds of thousands of elements, or of several megabytes of
-/// text, come near it.
+/// text, come near it. The page's decoded pictures take what is left of it.
 const MOST_MEMORY: usize = 850 << 20;
 /// About what a node takes, with its style.
 const NODE_MEMORY: usize = 300;
@@ -196,20 +198,21 @@ pub struct FlowBox {
     pub height_matters: bool,
 }
 
-/// A picture in the page, and its own size in CSS pixels.
+/// A picture in the page, and its own size in CSS pixels. Without an `image` it is missing
+/// and keeps its space, in which there can be words.
 #[derive(Clone, Copy, Debug)]
 pub struct Picture {
-    pub image: ImageId,
+    pub image: Option<ImageId>,
     pub width: f32,
     pub height: f32,
 }
 
 impl Picture {
-    fn new(image: ImageId, bitmap: &Bitmap) -> Picture {
+    fn new(image: Option<ImageId>, (width, height): (u32, u32)) -> Picture {
         Picture {
             image,
-            width: bitmap.width() as f32,
-            height: bitmap.height() as f32,
+            width: width as f32,
+            height: height as f32,
         }
     }
 }
@@ -538,6 +541,13 @@ pub struct Building {
     room: Room,
 }
 
+/// About the most that what stands for a missing picture takes: an icon, a frame and the
+/// words for it.
+pub fn stand_in_memory(picture: &crate::dom::Element) -> usize {
+    let words = style::picture_text(picture).unwrap_or_default();
+    3 * SHOWN_MEMORY + words.len() * BYTE_MEMORY
+}
+
 /// What the flow tree is built from.
 #[derive(Clone, Copy)]
 pub struct Sources<'a> {
@@ -568,6 +578,7 @@ impl Building {
         Building {
             tree: FlowTree {
                 border_places: MOST_BORDER_PLACES,
+                memory_left: 0,
                 boxes: vec![FlowBox {
                     source: root,
                     contents: Vec::new(),
@@ -640,7 +651,8 @@ impl Building {
         progress
     }
 
-    pub fn finish(self) -> FlowTree {
+    pub fn finish(mut self) -> FlowTree {
+        self.tree.memory_left = self.room.0;
         self.tree
     }
 
@@ -737,10 +749,25 @@ impl Building {
                     }
                     if style::is_picture(e) {
                         match images.of_element(source.node) {
-                            Some((image, bitmap)) => {
-                                reading.picture(source, style, Picture::new(image, bitmap));
+                            Seen::Picture(image, size) => {
+                                let picture = Picture::new(Some(image), size);
+                                reading.picture(source, style, picture);
                             }
-                            None => reading.broken_picture(source, style, style::picture_text(e)),
+                            Seen::Missing(missing) => {
+                                let space = match missing {
+                                    Missing::Broken => None,
+                                    Missing::Space(Some(size)) => Some(Picture::new(None, size)),
+                                    Missing::Space(None) => {
+                                        style::stated_size(e).map(|(width, height)| Picture {
+                                            image: None,
+                                            width,
+                                            height,
+                                        })
+                                    }
+                                };
+                                let words = style::picture_text(e);
+                                reading.missing_picture(source, style, words, space);
+                            }
                         }
                         continue;
                     }
@@ -938,8 +965,15 @@ impl Reading<'_> {
     }
 
     /// Adds the box of an `<img>` whose picture is not there, with what stands
-    /// for that: those parts of it that have a style.
-    fn broken_picture(&mut self, source: Source, style: &ComputedStyle, text: Option<&str>) {
+    /// for that: those parts of it that have a style. `space` is what it keeps the space
+    /// of.
+    fn missing_picture(
+        &mut self,
+        source: Source,
+        style: &ComputedStyle,
+        text: Option<&str>,
+        space: Option<Picture>,
+    ) {
         let part = |pseudo| {
             let part = Source {
                 node: source.node,
@@ -952,20 +986,23 @@ impl Reading<'_> {
         let words = part(PseudoElement::PictureText);
         self.open(source, style);
         if let Some(made) = self.tree.boxes.last_mut() {
-            made.keeps_baseline = true;
+            made.picture = space;
+            // In the space of a picture the words are not on the line around it.
+            made.keeps_baseline = space.is_none();
         }
         if let Some((part, style)) = frame {
             self.open(part, style);
         }
         if let Some((part, style)) = icon {
             let broken = Picture {
-                image: ImageId::BROKEN,
+                image: Some(ImageId::BROKEN),
                 width: 0.0,
                 height: 0.0,
             };
             self.picture(part, style, broken);
         }
         if let (Some((part, style)), Some(text)) = (words, text) {
+            let text = self.fits(text);
             self.text(part, text, style);
         }
         if frame.is_some() {

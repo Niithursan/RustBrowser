@@ -7,7 +7,7 @@
 //! page's style sheets and `style` attributes), text shaped in the shipped
 //! fonts and broken into lines, lists and the text style sheets generate, block
 //! layout with the CSS 2 box model, floats and positioned boxes, painting in CSS
-//! 2's order with clipping and opacity, backgrounds and borders, PNG pictures,
+//! 2's order with clipping and opacity, backgrounds and borders, pictures,
 //! letters filled by our own code, scrolling, and links found by looking up what
 //! is at a point.
 
@@ -248,7 +248,7 @@ pub struct Resources {
     pub fonts: Fonts,
     /// The style sheets the page links to or imports, by their addresses.
     pub style_sheets: Vec<PageFile>,
-    /// The pictures it can show, all PNG files, by their addresses.
+    /// The pictures it can show, PNG, JPEG and GIF files, by their addresses.
     pub images: Vec<PageFile>,
 }
 
