@@ -1243,8 +1243,8 @@ fn remembered_restart_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), S
         // A closed own-engine tab stays for later and is not in the way of the one before.
         let own = KeptTab::Own(Place::typed(REMEMBERED)?);
         let page = "http://127.0.0.1:9/";
-        p.s()?.closed.push(KeptTab::System(page.into()));
-        p.s()?.closed.push(own.clone());
+        p.s()?.windows[0].closed.push(KeptTab::System(page.into()));
+        p.s()?.windows[0].closed.push(own.clone());
         let window = p.s()?.windows[0].window.id();
         p.command(el, 0, Command::ReopenClosedTab)?;
         let s = p.s()?;
