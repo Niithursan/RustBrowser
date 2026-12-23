@@ -31,6 +31,33 @@ fn launcher() -> Launcher {
     Launcher::new(lockdown, &[(Program::Page, program)]).unwrap()
 }
 
+/// Whatever Windows left out of the lockdown without saying so.
+#[test]
+fn a_lockdown_of_which_any_part_is_missing_keeps_the_page_closed() {
+    let _turn = turn();
+    let launcher = launcher();
+    let mut holes = vec![
+        (Hole::NoJob, "not in its job"),
+        (Hole::NoLimits, "its job limits something else"),
+        (Hole::Privileges, "has privileges"),
+        (Hole::ChildProcesses, "child processes allowed"),
+        (Hole::Windows, "Win32k not disabled"),
+    ];
+    // CI machines start pages without that part.
+    if std::env::var("PAGE_LOCKDOWN").as_deref() != Ok("appcontainer") {
+        holes.push((Hole::NotLpac, "not an LPAC"));
+    }
+    let mut opened = Vec::new();
+    for (hole, step) in holes {
+        launcher.make_hole(Some(hole));
+        match launcher.start(Program::Page, 1) {
+            Ok(_) => opened.push(hole),
+            Err(error) => assert_eq!(error.step, step, "{hole:?}"),
+        }
+    }
+    assert!(opened.is_empty(), "started with {opened:?}");
+}
+
 #[test]
 fn a_container_that_is_not_new_confirmed_and_deleted_keeps_the_page_closed() {
     let _turn = turn();

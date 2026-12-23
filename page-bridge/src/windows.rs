@@ -52,28 +52,30 @@ use windows_sys::Win32::{
         INVALID_HANDLE_VALUE, LocalFree, SetHandleInformation, WAIT_OBJECT_0,
     },
     Security::{
+        AccessCheck,
         Authorization::{
-            ACCESS_MODE, ConvertStringSidToSidW, EXPLICIT_ACCESS_W, GRANT_ACCESS,
-            GetNamedSecurityInfoW, NO_MULTIPLE_TRUSTEE, REVOKE_ACCESS, SE_FILE_OBJECT,
-            SetEntriesInAclW, SetNamedSecurityInfoW, TRUSTEE_IS_SID, TRUSTEE_IS_WELL_KNOWN_GROUP,
-            TRUSTEE_W,
+            ACCESS_MODE, ConvertStringSecurityDescriptorToSecurityDescriptorW,
+            ConvertStringSidToSidW, EXPLICIT_ACCESS_W, GRANT_ACCESS, GetNamedSecurityInfoW,
+            NO_MULTIPLE_TRUSTEE, REVOKE_ACCESS, SDDL_REVISION_1, SE_FILE_OBJECT, SetEntriesInAclW,
+            SetNamedSecurityInfoW, TRUSTEE_IS_SID, TRUSTEE_IS_WELL_KNOWN_GROUP, TRUSTEE_W,
         },
-        CreateRestrictedToken, CreateWellKnownSid, DACL_SECURITY_INFORMATION,
-        DISABLE_MAX_PRIVILEGE, EqualSid, FreeSid, GetSidSubAuthority, GetSidSubAuthorityCount,
-        GetTokenInformation, LUA_TOKEN, NO_INHERITANCE, PSID, SECURITY_ATTRIBUTES,
-        SECURITY_CAPABILITIES, SID_AND_ATTRIBUTES, TOKEN_ACCESS_MASK,
+        CREATE_RESTRICTED_TOKEN_FLAGS, CreateRestrictedToken, CreateWellKnownSid,
+        DACL_SECURITY_INFORMATION, DISABLE_MAX_PRIVILEGE, DuplicateTokenEx, EqualSid, FreeSid,
+        GENERIC_MAPPING, GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation,
+        LUA_TOKEN, LUID_AND_ATTRIBUTES, NO_INHERITANCE, PRIVILEGE_SET, PSID, SECURITY_ATTRIBUTES,
+        SECURITY_CAPABILITIES, SID_AND_ATTRIBUTES, SecurityIdentification, TOKEN_ACCESS_MASK,
         TOKEN_APPCONTAINER_INFORMATION, TOKEN_ASSIGN_PRIMARY, TOKEN_DUPLICATE, TOKEN_GROUPS,
-        TOKEN_INFORMATION_CLASS, TOKEN_MANDATORY_LABEL, TOKEN_QUERY, TokenAppContainerSid,
-        TokenCapabilities, TokenElevation, TokenIntegrityLevel, TokenIsAppContainer,
-        WinBuiltinAdministratorsSid,
+        TOKEN_INFORMATION_CLASS, TOKEN_MANDATORY_LABEL, TOKEN_PRIVILEGES, TOKEN_QUERY,
+        TokenAppContainerSid, TokenCapabilities, TokenElevation, TokenImpersonation,
+        TokenIntegrityLevel, TokenIsAppContainer, TokenPrivileges, WinBuiltinAdministratorsSid,
     },
     Storage::FileSystem::{FILE_GENERIC_EXECUTE, FILE_GENERIC_READ},
     System::{
         JobObjects::{
-            CreateJobObjectW, JOB_OBJECT_LIMIT_ACTIVE_PROCESS,
+            CreateJobObjectW, IsProcessInJob, JOB_OBJECT_LIMIT, JOB_OBJECT_LIMIT_ACTIVE_PROCESS,
             JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION, JOB_OBJECT_LIMIT_JOB_MEMORY,
             JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
-            JobObjectExtendedLimitInformation, SetInformationJobObject,
+            JobObjectExtendedLimitInformation, QueryInformationJobObject, SetInformationJobObject,
         },
         Memory::{
             CreateFileMappingW, FILE_MAP_READ, FILE_MAP_WRITE, MEMORY_MAPPED_VIEW_ADDRESS,
@@ -104,6 +106,8 @@ const LEAVE_OUT_ALL_APPLICATION_PACKAGES: u32 = 1;
 const NO_CHILD_PROCESSES: u32 = 1;
 /// `PROCESS_CREATION_MITIGATION_POLICY_WIN32K_SYSTEM_CALL_DISABLE_ALWAYS_ON`.
 const WIN32K_DISABLED: u64 = 1 << 28;
+/// `SE_CHANGE_NOTIFY_PRIVILEGE`, not in windows-sys as a number.
+const CHANGE_NOTIFY_PRIVILEGE: u32 = 23;
 /// The "all application packages" group, which LPAC leaves out.
 const ALL_APPLICATION_PACKAGES: &str = "S-1-15-2-1";
 /// The exit code of a process that could not get memory, because its job refused
@@ -235,6 +239,18 @@ pub enum Hole {
     /// The process gets a permission its program must not have: to reach the local
     /// network.
     PermissionAdded,
+    /// The process is in no job.
+    NoJob,
+    /// Its job limits nothing.
+    NoLimits,
+    /// Files open to every container are open to it.
+    NotLpac,
+    /// It has the browser's own privileges.
+    Privileges,
+    /// It may start other programs.
+    ChildProcesses,
+    /// It may make windows.
+    Windows,
     /// Another program has the container's folder open for this long.
     FolderHeld(std::time::Duration),
     /// The container is not deleted, and nobody says so.
@@ -482,10 +498,15 @@ impl Launcher {
     ) -> Result<Started, LockdownError> {
         // For its job and the memory check.
         let memory_limit = program.memory_limit();
+        let job_limit = memory_limit;
         let mut container = self.new_container(program)?;
         #[cfg(feature = "misbehave")]
         self.remember(&container);
         let job = Job::new(memory_limit)?;
+        #[cfg(feature = "misbehave")]
+        if self.hole() == Some(Hole::NoLimits) {
+            job.limit(0, 0)?;
+        }
         let (its_read, to_process) = pipe()?;
         let (from_process, its_write) = pipe()?;
         // Only the process's own ends are inherited, and only by the handle list.
@@ -495,7 +516,13 @@ impl Launcher {
                 unsafe { SetHandleInformation(end.as_raw_handle(), HANDLE_FLAG_INHERIT, 0) } != 0;
             check(ok, "keep the browser's pipe ends")?;
         }
-        let token = filtered_token()?;
+        let token = filtered_token(DISABLE_MAX_PRIVILEGE | LUA_TOKEN)?;
+        #[cfg(feature = "misbehave")]
+        let token = if self.hole() == Some(Hole::Privileges) {
+            filtered_token(0)?
+        } else {
+            token
+        };
 
         let started_in = container.sid();
         #[cfg(feature = "misbehave")]
@@ -554,6 +581,17 @@ impl Launcher {
                 (&raw const lpac).cast(),
                 size_of::<u32>(),
             ));
+        }
+        #[cfg(feature = "misbehave")]
+        {
+            let left_out = match self.hole() {
+                Some(Hole::NoJob) => Some(PROC_THREAD_ATTRIBUTE_JOB_LIST),
+                Some(Hole::NotLpac) => Some(ALL_APPLICATION_PACKAGES_POLICY),
+                Some(Hole::ChildProcesses) => Some(CHILD_PROCESS_POLICY),
+                Some(Hole::Windows) => Some(PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY),
+                _ => None,
+            };
+            attributes.retain(|(attribute, ..)| Some(*attribute) != left_out);
         }
         let mut list = AttributeList::new(&attributes)?;
 
@@ -653,6 +691,8 @@ impl Launcher {
             container.sid(),
             program.permissions(),
         )?;
+        verify_token(&child.process.handle, self.lockdown)?;
+        child.process.job.verify(&child.process.handle, job_limit)?;
         self.delete(&mut container)?;
         self.memory_check.watch(&child.process)?;
         // SAFETY: `thread` is the suspended main thread, owned above.
@@ -836,7 +876,7 @@ fn pipe() -> Result<(OwnedHandle, OwnedHandle), LockdownError> {
 }
 
 /// The browser's token without administrator rights or privileges.
-fn filtered_token() -> Result<OwnedHandle, LockdownError> {
+fn filtered_token(flags: CREATE_RESTRICTED_TOKEN_FLAGS) -> Result<OwnedHandle, LockdownError> {
     let mut own = ptr::null_mut();
     let access: TOKEN_ACCESS_MASK = TOKEN_QUERY | TOKEN_DUPLICATE | TOKEN_ASSIGN_PRIMARY;
     // SAFETY: the current process's pseudo-handle; Windows writes a new handle.
@@ -866,7 +906,7 @@ fn filtered_token() -> Result<OwnedHandle, LockdownError> {
     let ok = unsafe {
         CreateRestrictedToken(
             own.as_raw_handle(),
-            DISABLE_MAX_PRIVILEGE | LUA_TOKEN,
+            flags,
             1,
             &deny,
             0,
@@ -892,12 +932,19 @@ impl Job {
         check(!job.is_null(), "make the process's job")?;
         // SAFETY: just made, owned from here on.
         let job = Job(unsafe { OwnedHandle::from_raw_handle(job) });
+        job.limit(Job::LIMITS, memory_limit)?;
+        Ok(job)
+    }
+
+    const LIMITS: JOB_OBJECT_LIMIT = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+        | JOB_OBJECT_LIMIT_ACTIVE_PROCESS
+        | JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION
+        | JOB_OBJECT_LIMIT_JOB_MEMORY;
+
+    fn limit(&self, which: JOB_OBJECT_LIMIT, memory_limit: u64) -> Result<(), LockdownError> {
         // SAFETY: plain data; zero means no limit.
         let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { zeroed() };
-        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
-            | JOB_OBJECT_LIMIT_ACTIVE_PROCESS
-            | JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION
-            | JOB_OBJECT_LIMIT_JOB_MEMORY;
+        limits.BasicLimitInformation.LimitFlags = which;
         limits.BasicLimitInformation.ActiveProcessLimit = 1;
         // The job counts only the process's own memory; the memory check also
         // reads the shared memory.
@@ -905,14 +952,50 @@ impl Job {
         // SAFETY: the job is open and `limits` is the structure the class names.
         let ok = unsafe {
             SetInformationJobObject(
-                job.0.as_raw_handle(),
+                self.0.as_raw_handle(),
                 JobObjectExtendedLimitInformation,
                 (&raw const limits).cast(),
                 size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
             )
         } != 0;
-        check(ok, "limit the process's job")?;
-        Ok(job)
+        check(ok, "limit the process's job")
+    }
+
+    /// Reads back that `process` is in it, alone and with this limit.
+    fn verify(&self, process: &OwnedHandle, memory_limit: u64) -> Result<(), LockdownError> {
+        let mut is_in = 0;
+        // SAFETY: both handles are open, and `is_in` can be written to.
+        let ok =
+            unsafe { IsProcessInJob(process.as_raw_handle(), self.0.as_raw_handle(), &mut is_in) }
+                != 0;
+        check(ok, "read the process's job")?;
+        if is_in == 0 {
+            // Ending the job, as is done otherwise, would leave it there.
+            // SAFETY: the process is open, and this program started it.
+            unsafe { TerminateProcess(process.as_raw_handle(), 1) };
+            return Err(refuse("not in its job"));
+        }
+        // SAFETY: plain data, filled by the call below.
+        let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { zeroed() };
+        // SAFETY: the job is open and `limits` is the structure the class names.
+        let ok = unsafe {
+            QueryInformationJobObject(
+                self.0.as_raw_handle(),
+                JobObjectExtendedLimitInformation,
+                (&raw mut limits).cast(),
+                size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+                ptr::null_mut(),
+            )
+        } != 0;
+        check(ok, "read the job's limits")?;
+        let basic = limits.BasicLimitInformation;
+        let as_set = basic.LimitFlags == Job::LIMITS
+            && basic.ActiveProcessLimit == 1
+            && limits.JobMemoryLimit as u64 == memory_limit;
+        if !as_set {
+            return Err(refuse("its job limits something else"));
+        }
+        Ok(())
     }
 }
 
@@ -998,18 +1081,113 @@ fn token_value(
     Ok(value)
 }
 
-/// Reads every restriction back from the suspended process.
+fn token_of(
+    process: &OwnedHandle,
+    access: TOKEN_ACCESS_MASK,
+) -> Result<OwnedHandle, LockdownError> {
+    let mut token = ptr::null_mut();
+    // SAFETY: `process` is open; Windows writes a new handle.
+    let ok = unsafe { OpenProcessToken(process.as_raw_handle(), access, &mut token) } != 0;
+    check(ok, "open the process's token")?;
+    // SAFETY: just opened, owned from here on.
+    Ok(unsafe { OwnedHandle::from_raw_handle(token) })
+}
+
+/// Whether this token may read something that is open to everybody and to all application
+/// packages, which an LPAC may not. Asked like this because Windows answers no question
+/// about the LPAC itself for such a token (`ERROR_INVALID_PARAMETER`, measured).
+fn opens_what_every_container_may(token: &OwnedHandle) -> Result<bool, LockdownError> {
+    const READ: u32 = 1;
+    let step = "ask what the process may open";
+    let mut asking = ptr::null_mut();
+    // SAFETY: `token` is open; Windows writes a new handle.
+    let ok = unsafe {
+        DuplicateTokenEx(
+            token.as_raw_handle(),
+            TOKEN_QUERY,
+            ptr::null(),
+            SecurityIdentification,
+            TokenImpersonation,
+            &mut asking,
+        )
+    } != 0;
+    check(ok, step)?;
+    // SAFETY: just made, owned from here on.
+    let asking = unsafe { OwnedHandle::from_raw_handle(asking) };
+    let open_to_all = wide("O:SYG:SYD:(A;;0x1;;;WD)(A;;0x1;;;AC)");
+    let mut descriptor = ptr::null_mut();
+    // SAFETY: a NUL-terminated text; Windows writes a pointer to memory of its own.
+    let ok = unsafe {
+        ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            open_to_all.as_ptr(),
+            SDDL_REVISION_1,
+            &mut descriptor,
+            ptr::null_mut(),
+        )
+    } != 0;
+    check(ok, step)?;
+    let mapping = GENERIC_MAPPING {
+        GenericRead: READ,
+        ..Default::default()
+    };
+    // SAFETY: plain data, written by the call below. It has room for one privilege, and
+    // none is asked for.
+    let mut used: PRIVILEGE_SET = unsafe { zeroed() };
+    let mut length = size_of::<PRIVILEGE_SET>() as u32;
+    let (mut granted, mut may) = (0, 0);
+    // SAFETY: the descriptor was just made, the token is open, and the rest is live and of
+    // the size that is said. The descriptor is freed once, and not used after it.
+    let ok = unsafe {
+        let ok = AccessCheck(
+            descriptor,
+            asking.as_raw_handle(),
+            READ,
+            &mapping,
+            &mut used,
+            &mut length,
+            &mut granted,
+            &mut may,
+        ) != 0;
+        let checked = check(ok, step);
+        LocalFree(descriptor);
+        checked
+    };
+    ok.map(|()| may != 0)
+}
+
+/// Reads back from the suspended process that it has no privilege but the one every
+/// program has, to pass through folders, and that it is an LPAC if it should be.
+fn verify_token(process: &OwnedHandle, lockdown: Lockdown) -> Result<(), LockdownError> {
+    let token = token_of(process, TOKEN_QUERY | TOKEN_DUPLICATE)?;
+    let value = token_value(&token, TokenPrivileges)?;
+    let privileges = value.as_ptr().cast::<TOKEN_PRIVILEGES>();
+    // SAFETY: the buffer holds a TOKEN_PRIVILEGES: a count and that many entries. It
+    // lives as long as `value`.
+    let privileges = unsafe {
+        std::slice::from_raw_parts(
+            (&raw const (*privileges).Privileges).cast::<LUID_AND_ATTRIBUTES>(),
+            (*privileges).PrivilegeCount as usize,
+        )
+    };
+    let is_common = |held: &LUID_AND_ATTRIBUTES| {
+        (held.Luid.HighPart, held.Luid.LowPart) == (0, CHANGE_NOTIFY_PRIVILEGE)
+    };
+    if !privileges.iter().all(is_common) {
+        return Err(refuse("has privileges"));
+    }
+    if lockdown == Lockdown::Lpac && opens_what_every_container_may(&token)? {
+        return Err(refuse("not an LPAC"));
+    }
+    Ok(())
+}
+
+/// Reads back from the suspended process which container it is in and what it may do.
 fn verify(
     process: &OwnedHandle,
     container: PSID,
     permissions: &[Permission],
 ) -> Result<(), LockdownError> {
-    let mut token = ptr::null_mut();
-    // SAFETY: `process` is open; Windows writes a new handle.
-    let ok = unsafe { OpenProcessToken(process.as_raw_handle(), TOKEN_QUERY, &mut token) } != 0;
-    check(ok, "open the process's token")?;
-    // SAFETY: just opened, owned from here on.
-    let token = unsafe { OwnedHandle::from_raw_handle(token) };
+    let token = token_of(process, TOKEN_QUERY)?;
 
     if token_value(&token, TokenIsAppContainer)?[0] as u32 != 1 {
         return Err(refuse("not in an AppContainer"));

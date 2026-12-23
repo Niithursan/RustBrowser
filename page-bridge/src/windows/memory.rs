@@ -98,7 +98,7 @@ impl std::error::Error for MissingReading {}
 /// memory check.
 pub(super) struct Process {
     pub(super) handle: OwnedHandle,
-    job: Job,
+    pub(super) job: Job,
     memory_limit: u64,
     /// It may be ended because the computer's memory runs low.
     makes_room: bool,
