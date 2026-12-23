@@ -8996,6 +8996,7 @@ fn refusal_page_reads(
     let button = match refusal {
         Refusal::GateShut => "Open in system engine",
         Refusal::NotAnAddress => "Search in system engine",
+        Refusal::NotLoaded => "Try again",
     };
     let expected = serde_json::json!({
         "title": page.title,
@@ -9822,7 +9823,8 @@ fn own_engine_flood_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), Str
     match p.phase {
         0 => {
             p.command(el, 0, Command::SetOwnEngine(true))?;
-            let mut own_engine = crate::own_engine::OwnEngine::new()?;
+            let wake = p.s()?.network_wake();
+            let mut own_engine = crate::own_engine::OwnEngine::new(wake)?;
             own_engine.misbehave("attack");
             p.s()?.own_engine = Some(own_engine);
             p.command(el, 0, Command::NewOwnEngineTab)?;
@@ -10955,3 +10957,6 @@ fn own_engine_restart_child() {
     );
     run_in(root, own_engine_restart_steps);
 }
+
+#[path = "windows_validation/own_sites.rs"]
+mod own_sites;

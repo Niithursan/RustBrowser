@@ -1,0 +1,498 @@
+//! Pages of a real site in an own-engine tab, from our own test server in place of the
+//! internet: the address typed, the browser's rules, the network process, a page process
+//! and the picture in the window.
+//!
+//! Needs the page program, and the network program with its way to the test server:
+//! `cargo build -p rust-browser-page` and
+//! `cargo build -p rust-browser-network --features test-server`. CI machines run it with
+//! `PAGE_LOCKDOWN=appcontainer`.
+use super::*;
+use crate::own_engine::OwnEngine;
+use page_bridge::windows::{TestServer, tunnel};
+use rustls::version::TLS13;
+use server::{Dates, Issuer, Reply, Server};
+use std::sync::{Condvar, OnceLock};
+
+#[allow(dead_code, reason = "it can do more than this test needs")]
+#[path = "../../fetching/tests/server/mod.rs"]
+mod server;
+
+/// In the page's and its style sheet's own text and nowhere else, so that a copy kept on disk shows.
+const MARK: &str = "marmalade-7f3e19";
+const BLUE: [u8; 3] = [0x20, 0x60, 0xA0];
+const GREEN: [u8; 3] = [0x20, 0x80, 0x40];
+const RED: [u8; 3] = [0xC0, 0x30, 0x20];
+/// One pixel in that red.
+const PICTURE: &[u8] = b"\x89\x50\x4e\x47\x0d\x0a\x1a\x0a\x00\x00\x00\x0d\x49\x48\x44\x52\x00\x00\x00\x01\x00\x00\x00\x01\x08\x02\x00\x00\x00\x90\x77\x53\xde\x00\x00\x00\x0c\x49\x44\x41\x54\x78\xda\x63\x38\x60\xa0\x00\x00\x02\xc4\x01\x11\xf2\x77\xe8\xf2\x00\x00\x00\x00\x49\x45\x4e\x44\xae\x42\x60\x82";
+
+const PAGE: &str = "https://page.example/";
+
+struct Site {
+    server: Server,
+    way: TestServer,
+}
+
+/// Steps capture nothing.
+static SITE: OnceLock<Site> = OnceLock::new();
+/// Whether the server answers what it holds back.
+static OPEN: (Mutex<bool>, Condvar) = (Mutex::new(false), Condvar::new());
+
+fn hold_back(hold: bool) {
+    *OPEN.0.lock().unwrap() = !hold;
+    OPEN.1.notify_all();
+}
+
+/// Whether the server was asked for this, and how often.
+fn asked(line: &str) -> usize {
+    let requests = SITE.get().map(|site| site.server.requests());
+    let requests = requests.unwrap_or_default().into_iter();
+    requests.filter(|request| request.starts_with(line)).count()
+}
+
+fn answer(kind: &str, contents: &[u8]) -> Reply {
+    let head = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\nContent-Length: {}\r\n\r\n",
+        contents.len()
+    );
+    Reply::Send([head.as_bytes(), contents].concat())
+}
+
+fn page(title: &str, sheet: &str, body: &str) -> Reply {
+    let html = format!(
+        "<!DOCTYPE html><title>{title}</title><link rel=stylesheet href={sheet}><body>{body}<p>{MARK}"
+    );
+    answer("text/html; charset=utf-8", html.as_bytes())
+}
+
+fn start_site() -> Site {
+    let issuer = Issuer::new();
+    let certificate = issuer.issue_for(&["page.example", "other.example"], Dates::Now);
+    let server = Server::start(certificate, &[&TLS13], |request| {
+        let target = request.split(' ').nth(1).unwrap_or_default();
+        if target.contains("held") {
+            let open = OPEN.0.lock().unwrap();
+            drop(OPEN.1.wait_timeout_while(open, STALLED, |open| !*open));
+        }
+        match target {
+            "/" => page(
+                "Marmalade",
+                "/blue.css",
+                "<img src=/held.png><img style=left:500px src=http://127.0.0.1/no.png>",
+            ),
+            "/second" => page("Second", "/blue.css", ""),
+            "/held-page" => page("Late", "/blue.css", ""),
+            "/broken-off" => page("Broken off", "/blue.css", "<img src=/held-too.png>"),
+            "/moved" => Reply::Send(
+                b"HTTP/1.1 302 Found\r\nLocation: https://other.example/new\r\nContent-Length: 0\r\n\r\n"
+                    .to_vec(),
+            ),
+            "/new" => page("Elsewhere", "green.css", ""),
+            "/blue.css" => answer(
+                "text/css",
+                b"/*marmalade-7f3e19*/html{background:#2060a0}img{position:absolute;top:0;left:0;width:99px;height:99px}",
+            ),
+            "/green.css" => answer("text/css", b"html{background:#208040}"),
+            _ => answer("image/png", PICTURE),
+        }
+    });
+    let way = TestServer {
+        tunnel: tunnel::dig(server.address).unwrap(),
+        issuer: issuer.certificate(),
+    };
+    Site { server, way }
+}
+
+/// The selected tab's address, title and the colours at its left and right top, once it
+/// has loaded.
+fn shown(s: &Session) -> Option<(&str, &str, [u8; 3], [u8; 3])> {
+    let tab = s.tabs.active()?;
+    let own = tab.content.engine.own()?;
+    if own.loading() || tab.content.state.loading || !own.area().is_visible() {
+        return None;
+    }
+    let (left, right) = (
+        own.area().shown_pixel(4, 4)?,
+        own.area().shown_pixel(300, 4)?,
+    );
+    Some((&tab.url, &tab.title, left, right))
+}
+
+fn own<T>(s: &Session, act: impl Fn(&crate::own_tab::OwnTab) -> T) -> Result<T, String> {
+    let tab = s.tabs.active().and_then(|tab| tab.content.engine.own());
+    tab.map(act).ok_or_else(|| "No own-engine tab".into())
+}
+
+fn page_process(s: &Session) -> Result<usize, String> {
+    let number = own(s, |own| own.process_number())?;
+    number.map(|n| n as usize).ok_or("No page process".into())
+}
+
+/// The number of the network process in Windows, if one runs.
+fn network(s: &Session) -> Option<usize> {
+    let own_engine = s.own_engine.as_ref()?;
+    let id = own_engine.fetching().with_network(|network| {
+        let runs = network.is_running();
+        runs.then(|| network.id_for_tests())
+    });
+    id.map(|id| id as usize)
+}
+
+/// What the toolbar page says of the selected tab.
+const TAB: &str = "(()=>{const t=document.querySelector('.tab.active');return JSON.stringify([!!t.querySelector('.favicon .icon-favicon'),!!t.querySelector('.icon-loading'),document.getElementById('load-progress').getAttribute('aria-hidden')==='false',document.getElementById('address').value])})()";
+
+/// Whether the toolbar shows the globe, this loading state and this address; asks again
+/// until it does.
+fn toolbar_shows(p: &mut Probe, loading: bool, address: &str) -> Result<bool, String> {
+    let expected = serde_json::json!([true, loading, loading, address]);
+    let Some(answer) = toolbar_answer(p) else {
+        return Ok(false);
+    };
+    if serde_json::from_str::<serde_json::Value>(&answer).ok() == Some(expected) {
+        return Ok(true);
+    }
+    ask_toolbar(p, TAB)?;
+    Ok(false)
+}
+
+fn expect(what: &str, is: bool) -> Result<(), String> {
+    is.then_some(()).ok_or_else(|| what.to_owned())
+}
+
+/// Marks: the page process and the network process seen last.
+fn steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
+    let site = SITE.get().ok_or("No server")?;
+    let go = |p: &mut Probe, to: &str| p.command(el, 0, Command::Navigate(to.into()));
+    match p.phase {
+        0 => {
+            p.command(el, 0, Command::SetOwnEngine(true))?;
+            let mut own_engine = OwnEngine::new(p.s()?.network_wake())?;
+            own_engine.use_test_server(site.way.clone());
+            p.s()?.own_engine = Some(own_engine);
+            p.command(el, 0, Command::NewOwnEngineTab)?;
+            p.next();
+        }
+        1 => {
+            if start_page_shown(p.s()?).is_some() {
+                expect(
+                    "A test page started the network process",
+                    network(p.s()?).is_none(),
+                )?;
+                p.marks = vec![page_process(p.s()?)?, 0];
+                p.next();
+            }
+        }
+        2 | 3 => typed_and_entered(p, 2, PAGE)?,
+        // Its picture is held back: everything else is there, and it is still loading.
+        4 => {
+            if asked("GET /held.png ") == 1 && asked("GET /blue.css ") == 1 {
+                ask_toolbar(p, TAB)?;
+                p.next();
+            }
+        }
+        5 => {
+            if toolbar_shows(p, true, PAGE)? {
+                expect(
+                    "It loaded without its picture",
+                    own(p.s()?, |own| own.loading())?,
+                )?;
+                hold_back(false);
+                p.next();
+            }
+        }
+        6 => {
+            if let Some(page) = shown(p.s()?) {
+                if page != (PAGE, "Marmalade", RED, BLUE) {
+                    return Err(format!("The page shows {page:?}"));
+                }
+                let marks = vec![page_process(p.s()?)?, network(p.s()?).ok_or("No network")?];
+                expect("A test page's process has a site", marks[0] != p.marks[0])?;
+                p.marks = marks;
+                ask_toolbar(p, TAB)?;
+                p.next();
+            }
+        }
+        // The same site keeps its page process.
+        7 => {
+            if toolbar_shows(p, false, PAGE)? {
+                go(p, "https://page.example/second")?;
+                p.next();
+            }
+        }
+        8 => {
+            if shown(p.s()?).is_some_and(|page| page.1 == "Second") {
+                let same = page_process(p.s()?)? == p.marks[0];
+                expect("The same site got another page process", same)?;
+                p.command(el, 0, Command::Reload)?;
+                p.next();
+            }
+        }
+        9 => {
+            if shown(p.s()?).is_some_and(|page| page.1 == "Second") {
+                let process = page_process(p.s()?)?;
+                expect("Reload kept the page process", process != p.marks[0])?;
+                expect("Reload asked for nothing", asked("GET /second ") == 2)?;
+                p.marks[0] = process;
+                go(p, "https://page.example/moved")?;
+                p.next();
+            }
+        }
+        // Another site, reached through a redirect, has one of its own.
+        10 => {
+            if let Some(page) = shown(p.s()?).filter(|page| page.1 != "Second") {
+                if page != ("https://other.example/new", "Elsewhere", GREEN, GREEN) {
+                    return Err(format!("The other site shows {page:?}"));
+                }
+                let process = page_process(p.s()?)?;
+                expect("Two sites had one page process", process != p.marks[0])?;
+                expect(
+                    "The network process changed",
+                    network(p.s()?) == Some(p.marks[1]),
+                )?;
+                p.marks[0] = process;
+                hold_back(true);
+                // Replaced before it answers, so it leaves nothing in the list.
+                go(p, "https://page.example/held-first")?;
+                go(p, "https://page.example/held-page")?;
+                p.next();
+            }
+        }
+        // Stopped before the site answers, the page before stays in its place.
+        11 => {
+            if asked("GET /held-page ") == 1 {
+                p.command(el, 0, Command::Stop)?;
+                let page = shown(p.s()?).ok_or("Stop left nothing")?;
+                if page != ("https://other.example/new", "Elsewhere", GREEN, GREEN) {
+                    return Err(format!("Stop went back to {page:?}"));
+                }
+                expect(
+                    "Stop ended the page before",
+                    page_process(p.s()?)? == p.marks[0],
+                )?;
+                let state = &p.s()?.tabs.active().ok_or("No tab")?.content.state;
+                expect(
+                    "Stop left an entry",
+                    (state.back, state.forward) == (true, false),
+                )?;
+                let before = own(p.s()?, |own| own.list_for_tests())?;
+                let expected = [
+                    "rust-browser:test/start",
+                    PAGE,
+                    "https://page.example/second",
+                    "https://other.example/new",
+                ];
+                if before != expected {
+                    return Err(format!("The list is {before:?}"));
+                }
+                go(p, "https://page.example/broken-off")?;
+                p.next();
+            }
+        }
+        // Stopped after that, the page shows what has arrived.
+        12 => {
+            if asked("GET /held-too.png ") == 1 {
+                // A second press takes nothing away.
+                p.command(el, 0, Command::Stop)?;
+                p.command(el, 0, Command::Stop)?;
+                p.next();
+            }
+        }
+        13 => {
+            if let Some(page) = shown(p.s()?) {
+                if (page.1, page.3) != ("Broken off", BLUE) || page.2 == RED {
+                    return Err(format!("Stopped while it loaded, it shows {page:?}"));
+                }
+                expect(
+                    "Stop ended the network process",
+                    network(p.s()?) == Some(p.marks[1]),
+                )?;
+                p.command(el, 0, Command::Reload)?;
+                p.next();
+            }
+        }
+        // The network process ends while a picture is still to come: the page shows what
+        // there is, and nothing starts another by itself.
+        14 => {
+            if asked("GET /held-too.png ") == 2 {
+                let own_engine = p.s()?.own_engine.as_ref().ok_or("No own engine")?;
+                own_engine
+                    .fetching()
+                    .with_network(|network| network.kill_for_tests());
+                p.next();
+            }
+        }
+        15 => {
+            if let Some(page) = shown(p.s()?) {
+                if (page.1, page.3) != ("Broken off", BLUE) || page.2 == RED {
+                    return Err(format!("Without the network process it shows {page:?}"));
+                }
+                expect("It started again by itself", network(p.s()?).is_none())?;
+                hold_back(false);
+                p.command(el, 0, Command::Reload)?;
+                p.next();
+            }
+        }
+        16 => {
+            if let Some(page) = shown(p.s()?).filter(|page| page.2 == RED) {
+                expect("Reload shows another page", page.1 == "Broken off")?;
+                let network = network(p.s()?).ok_or("No network process after Reload")?;
+                expect("The same network process", network != p.marks[1])?;
+                p.marks[1] = network;
+                // A second tab on a site shares it, and closing one leaves it to the other.
+                p.command(el, 0, Command::NewOwnEngineTab)?;
+                go(p, "https://other.example/new")?;
+                p.next();
+            }
+        }
+        17 => {
+            if shown(p.s()?).is_some_and(|page| page.1 == "Elsewhere") {
+                expect("A second one runs", network(p.s()?) == Some(p.marks[1]))?;
+                p.command(el, 0, Command::CloseActive)?;
+                expect("It ended too early", network(p.s()?) == Some(p.marks[1]))?;
+                p.next();
+            }
+        }
+        // Its network process ends without a load under way: both tabs keep their pages.
+        18 => {
+            if shown(p.s()?).is_some_and(|page| page.1 == "Broken off") {
+                p.command(el, 0, Command::NewOwnEngineTab)?;
+                go(p, "https://other.example/new")?;
+                p.next();
+            }
+        }
+        19 => {
+            if shown(p.s()?).is_some_and(|page| page.1 == "Elsewhere") {
+                let own_engine = p.s()?.own_engine.as_ref().ok_or("No own engine")?;
+                own_engine
+                    .fetching()
+                    .with_network(|network| network.kill_for_tests());
+                p.next();
+            }
+        }
+        20 => {
+            if network(p.s()?).is_none() {
+                let page = shown(p.s()?).ok_or("The page went with the network process")?;
+                expect(
+                    "It shows another page",
+                    page.1 == "Elsewhere" && page.2 == GREEN,
+                )?;
+                p.command(el, 0, Command::CloseActive)?;
+                p.next();
+            }
+        }
+        // Hidden, it had given up its picture.
+        21 => {
+            if shown(p.s()?).is_some_and(|page| page.1 == "Broken off" && page.2 == RED) {
+                expect("It started again by itself", network(p.s()?).is_none())?;
+                go(p, "https://nowhere.test/")?;
+                p.next();
+            }
+        }
+        // An address without a page gives the browser's own, with only a new try.
+        22 => {
+            if own(p.s()?, |own| own.refused())? == Some(Refusal::NotLoaded) {
+                let s = p.s()?;
+                expect(
+                    "No refusal page",
+                    s.effective_panel() == Some(Panel::Instead),
+                )?;
+                expect("A page process stayed", page_process(s).is_err())?;
+                expect("It runs for no site", network(s).is_none())?;
+                p.command(el, 0, Command::Back)?;
+                p.next();
+            }
+        }
+        23 => {
+            if shown(p.s()?).is_some_and(|page| page.1 == "Broken off") {
+                p.marks[0] = page_process(p.s()?)?;
+                expect("Back needs it again", network(p.s()?).is_some())?;
+                go(p, &test_pages::address(test_pages::START))?;
+                p.next();
+            }
+        }
+        24 => {
+            let process = page_process(p.s()?);
+            if start_page_shown(p.s()?).is_some() {
+                let process = process?;
+                expect("A test page is in a site's process", process != p.marks[0])?;
+                expect("It outlived the last site", network(p.s()?).is_none())?;
+                expect("The computer itself was asked", asked("GET /no.png ") == 0)?;
+                go(p, PAGE)?;
+                p.next();
+            }
+        }
+        // Closing the last tab with a site ends it at once.
+        25 => {
+            let runs = network(p.s()?).is_some();
+            if shown(p.s()?).is_some_and(|page| page.1 == "Marmalade") {
+                expect("A site without the network process", runs)?;
+                p.command(el, 0, Command::CloseActive)?;
+                expect("It outlived the last tab", network(p.s()?).is_none())?;
+                p.log.push("own engine: pages from the test server".into());
+                p.done = true;
+                el.exit();
+            }
+        }
+        _ => {}
+    }
+    if p.phase > 0 && p.at.elapsed() > STALLED {
+        let answer = toolbar_answer(p);
+        let requests = site.server.requests();
+        let lines: Vec<_> = requests.iter().filter_map(|r| r.lines().next()).collect();
+        let phase = p.phase;
+        let s = p.s()?;
+        let network = s
+            .own_engine
+            .as_ref()
+            .and_then(|own| own.fetching().stopped());
+        return Err(format!(
+            "Phase {} did not finish: {:?}, refused {:?}, stopped {:?}, network {network:?}, {answer:?}, asked {lines:?}",
+            phase,
+            shown(s),
+            own(s, |own| own.refused()),
+            own(s, |own| own.stopped()),
+        ));
+    }
+    Ok(())
+}
+
+/// The files under `folder` that have the page's own text in them.
+fn with_mark(folder: &Path, found: &mut Vec<PathBuf>) {
+    for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            with_mark(&path, found);
+        } else if path.extension().is_some_and(|kind| kind == "exe") {
+            // A copy of one of our programs, which is large.
+        } else if let Ok(bytes) = std::fs::read(&path) {
+            let has = |mark: &[u8]| bytes.windows(mark.len()).any(|part| part == mark);
+            let wide: Vec<u8> = MARK.encode_utf16().flat_map(u16::to_le_bytes).collect();
+            if has(MARK.as_bytes()) || has(&wide) {
+                found.push(path);
+            }
+        }
+    }
+}
+
+#[test]
+#[ignore = "Requires Windows/WebView2, the page program and the network program with test-server"]
+fn native_own_engine_opens_a_page_from_the_test_server() {
+    SITE.get_or_init(start_site);
+    let (root, _) = run("own-engine-sites", steps, |_, _| {});
+    // The profile, and where the two processes run from and would have a folder.
+    let mut found = Vec::new();
+    with_mark(&root, &mut found);
+    let packages = std::env::var_os("LOCALAPPDATA").map(|data| Path::new(&data).join("Packages"));
+    for (folder, start) in [
+        (std::env::temp_dir(), "rust-browser-page-"),
+        (std::env::temp_dir(), "rust-browser-network-"),
+        (packages.unwrap(), "RustBrowser."),
+    ] {
+        for entry in std::fs::read_dir(folder).unwrap().flatten() {
+            if entry.file_name().to_string_lossy().starts_with(start) {
+                with_mark(&entry.path(), &mut found);
+            }
+        }
+    }
+    assert_eq!(found, [] as [PathBuf; 0], "the page was kept on disk");
+    let _ = std::fs::remove_dir_all(root);
+}

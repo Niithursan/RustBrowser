@@ -22,6 +22,8 @@ mod container;
 mod memory;
 mod program;
 mod retrieval;
+#[cfg(feature = "misbehave")]
+pub mod tunnel;
 
 use container::Container;
 #[cfg(feature = "misbehave")]
@@ -205,6 +207,9 @@ pub struct Launcher {
     /// How the programs are asked to misbehave, for tests.
     #[cfg(feature = "misbehave")]
     misbehaviour: Option<&'static str>,
+    /// What the network program is told of the test server.
+    #[cfg(feature = "misbehave")]
+    test_server: Option<TestServer>,
     /// What goes wrong with the next containers, for tests.
     #[cfg(feature = "misbehave")]
     hole: Mutex<Option<Hole>>,
@@ -272,6 +277,8 @@ impl Launcher {
             #[cfg(feature = "misbehave")]
             misbehaviour: None,
             #[cfg(feature = "misbehave")]
+            test_server: None,
+            #[cfg(feature = "misbehave")]
             hole: Mutex::new(None),
             #[cfg(feature = "misbehave")]
             last: Mutex::new(None),
@@ -336,6 +343,14 @@ impl Launcher {
     #[cfg(feature = "misbehave")]
     pub fn misbehave(&mut self, how: &'static str) {
         self.misbehaviour = Some(how);
+    }
+
+    /// Tells the network processes started from now on to use this server in place of the
+    /// internet. A network program built without its way there refuses the command line
+    /// and ends.
+    #[cfg(feature = "misbehave")]
+    pub fn use_test_server(&mut self, server: TestServer) {
+        self.test_server = Some(server);
     }
 
     /// Gives the memory check a limit of its own for the processes started from
@@ -554,6 +569,11 @@ impl Launcher {
         if let Some(how) = self.misbehaviour {
             command.pop();
             command.extend(wide(&format!(" {MISBEHAVE}{how}")));
+        }
+        #[cfg(feature = "misbehave")]
+        if let (Program::Network, Some(server)) = (program, &self.test_server) {
+            command.pop();
+            command.extend(wide(&format!(" {TEST_SERVER}{}", server.written())));
         }
         // Windows finds the container's profile through LOCALAPPDATA. Nothing else of
         // the browser's own reaches the process, such as a proxy or a list of trusted
@@ -1402,6 +1422,39 @@ pub fn grow_shared_memory(bytes: usize) -> bool {
 #[cfg(feature = "misbehave")]
 pub const MISBEHAVE: &str = "--misbehave=";
 
+/// How a test launcher's command line names the test server.
+#[cfg(feature = "misbehave")]
+const TEST_SERVER: &str = "--test-server=";
+
+/// The way to our own test server for a network program in its lockdown.
+/// Test builds only.
+#[cfg(feature = "misbehave")]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TestServer {
+    /// The name of the [`tunnel`] to it.
+    pub tunnel: String,
+    /// The certificate of whoever issued the server's.
+    pub issuer: Vec<u8>,
+}
+
+#[cfg(feature = "misbehave")]
+impl TestServer {
+    fn written(&self) -> String {
+        let issuer = self.issuer.iter().map(|byte| format!("{byte:02x}"));
+        format!("{},{}", self.tunnel, issuer.collect::<String>())
+    }
+
+    fn read(text: &str) -> Option<TestServer> {
+        let (tunnel, issuer) = text.split_once(',')?;
+        let digits = issuer.as_bytes().chunks(2);
+        let byte = |two: &[u8]| u8::from_str_radix(std::str::from_utf8(two).ok()?, 16).ok();
+        Some(TestServer {
+            tunnel: tunnel.to_owned(),
+            issuer: digits.map(byte).collect::<Option<_>>()?,
+        })
+    }
+}
+
 /// The programs' side: what the browser put on their command line.
 pub struct Ends {
     pub from_browser: fs::File,
@@ -1412,6 +1465,9 @@ pub struct Ends {
     /// How a test asked it to misbehave.
     #[cfg(feature = "misbehave")]
     pub misbehaviour: Option<String>,
+    /// The server a test gave it in place of the internet.
+    #[cfg(feature = "misbehave")]
+    pub test_server: Option<TestServer>,
 }
 
 impl Ends {
@@ -1428,6 +1484,13 @@ impl Ends {
     /// Reads the command line the browser's [`Launcher`] wrote. `None` for any
     /// other: the programs are not meant to be started by hand.
     pub fn from_args(args: &[String]) -> Option<Ends> {
+        #[cfg(feature = "misbehave")]
+        let (args, test_server) = match args {
+            [rest @ .., last] if last.starts_with(TEST_SERVER) => {
+                (rest, Some(TestServer::read(&last[TEST_SERVER.len()..])?))
+            }
+            _ => (args, None),
+        };
         #[cfg(feature = "misbehave")]
         let (args, misbehaviour) = match args {
             [rest @ .., last] if last.starts_with(MISBEHAVE) => {
@@ -1456,6 +1519,8 @@ impl Ends {
             sentinel: PathBuf::from(sentinel),
             #[cfg(feature = "misbehave")]
             misbehaviour,
+            #[cfg(feature = "misbehave")]
+            test_server,
         })
     }
 }

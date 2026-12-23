@@ -146,6 +146,8 @@ struct PageLoad {
     /// In the order in which they are asked for.
     waiting: BTreeMap<(FileKind, FileId), Question>,
     spent: Spent,
+    /// Why nothing more is loaded for it.
+    cut_off: Option<Failure>,
 }
 
 /// What was done for a page so far.
@@ -167,6 +169,7 @@ impl PageLoad {
             running: BTreeMap::new(),
             waiting: BTreeMap::new(),
             spent: Spent::default(),
+            cut_off: None,
         }
     }
 
@@ -293,20 +296,52 @@ impl Loader {
 
     /// Ends all requests of the page. Nothing more is loaded for it.
     pub fn leave(&mut self) {
-        // Nobody has heard of these yet, so they do not have to end either.
+        let unsent = self.take_back_unsent();
+        self.steps.retain(|step| matches!(step, Step::End(_)));
+        if let Some(page) = self.page.take() {
+            let running = page.running.into_keys();
+            let running = running.filter(|id| !unsent.contains(id));
+            self.steps.extend(running.map(Step::End));
+        }
+    }
+
+    /// Loads nothing more for the page, because the process that fetches has ended or the
+    /// person stopped it. What has arrived stays; everything else fails for this reason,
+    /// also what the page wants from now on.
+    pub fn cut_off(&mut self, why: Failure) {
+        let unsent = self.take_back_unsent();
+        let Some(page) = &mut self.page else {
+            return;
+        };
+        page.cut_off = Some(why);
+        let running = std::mem::take(&mut page.running);
+        let waiting = std::mem::take(&mut page.waiting);
+        for (id, running) in running {
+            if !unsent.contains(&id) {
+                self.steps.push_back(Step::End(id));
+            }
+            self.failed(running.whose, running.arriving.as_ref(), why);
+        }
+        for (_, file) in waiting.into_keys() {
+            self.missing(file, Reason::Failed(why));
+        }
+    }
+
+    /// Takes the requests out of the steps that nobody has heard of yet, so that they do
+    /// not have to end either.
+    fn take_back_unsent(&mut self) -> Vec<RequestId> {
         let mut unsent = Vec::new();
         for step in &self.steps {
             if let Step::Ask { id, .. } = step {
                 unsent.push(*id);
             }
         }
-        let was_sent = |id: &RequestId| !unsent.contains(id);
-        self.steps
-            .retain(|step| matches!(step, Step::End(id) if was_sent(id)));
-        if let Some(page) = self.page.take() {
-            let running = page.running.into_keys().filter(was_sent);
-            self.steps.extend(running.map(Step::End));
-        }
+        self.steps.retain(|step| match step {
+            Step::Ask { .. } => false,
+            Step::End(id) => !unsent.contains(id),
+            _ => true,
+        });
+        unsent
     }
 
     /// A page process wants this file for the page that is shown. Only for the process
@@ -320,6 +355,10 @@ impl Loader {
         self.files += 1;
         let file = FileId(self.files);
         let purpose = Purpose::File(kind, page.site.clone());
+        if let Some(why) = page.cut_off {
+            self.missing(file, Reason::Failed(why));
+            return Ok(file);
+        }
         match Question::new(&self.rules, address, purpose, page.load) {
             Err(refusal) => self.missing(file, Reason::Refused(refusal)),
             Ok(_) if !page.has_room_for(kind) => self.missing(file, Reason::TooMuch),
@@ -482,7 +521,14 @@ impl Loader {
         let Some((whose, arriving)) = self.arrival(id) else {
             return;
         };
-        if whose == Whose::Page && arriving.received > 0 {
+        self.failed(whose, Some(&arriving), failure);
+    }
+
+    /// Nothing more comes of the page or file a request was for: a file is missing, and a
+    /// page ends with what there is of it, or was never there.
+    fn failed(&mut self, whose: Whose, arriving: Option<&Arriving>, failure: Failure) {
+        let some = arriving.is_some_and(|arriving| arriving.received > 0);
+        if whose == Whose::Page && some {
             let end = End::Incomplete(failure);
             self.steps.push_back(Step::PageEnd(end));
         } else {

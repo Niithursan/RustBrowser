@@ -1164,9 +1164,10 @@ are in `engine/tests/html5lib/`) and packed with gzip, up to 16 MiB for a page. 
 addresses by the URL standard, `<base>` included (`web-address/`, on the `url` library;
 its record is in `docs/library-records.md`), and pass its public tests
 (`web-address/tests/wpt-url/`). Each README lists the exceptions. Fetching pages with
-their style sheets and pictures from real servers has begun in two packages that nothing
-uses yet: the rules for what is asked for and accepted (`request-rules/`), and the library
-that connects (`fetching/`); see `SECURITY.md`. Pages are styled
+their style sheets and pictures from real servers has begun, though no build opens a real
+site yet: the browser holds the rules for what is asked for and accepted
+(`request-rules/`), and the library that connects (`fetching/`) runs in a process of its
+own; see `SECURITY.md`. Pages are styled
 by the cascade: the browser's default style sheet (`engine/src/style/default.css`,
 from the HTML standard's rendering section), the page's `<style>` and
 `<link rel=stylesheet>` sheets with `@import` and `@media` for `screen`, `print`
@@ -1321,7 +1322,7 @@ cargo test -p own-engine -p own-engine-layout-tests -p web-address -p request-ru
 cargo clippy -p fetching --features test-server --locked --all-targets -- -D warnings
 cargo test -p fetching --features test-server --locked
 cargo clippy -p rust-browser-network --features test-server --locked --all-targets -- -D warnings
-cargo test -p rust-browser-network --features test-server --test loop --test certificates --locked
+cargo test -p rust-browser-network --features test-server --test loop --test certificates --test test_server --locked
 cargo test -p fetching --release --locked
 cargo run --release -p own-engine-layout-tests -- --fetch
 ```
@@ -1332,8 +1333,17 @@ command after them shows, and the tests contact no other server. (Windows itself
 Microsoft about an issuer of certificates it does not know, which a few tests show it.)
 
 `fetching/` runs in the network program (`network/`, `rust-browser-network.exe`), which the
-browser will start locked down once own-engine tabs open real sites; it is packaged already
-and nothing starts it yet. On Windows its tests start it for real. One more, which visits
+browser starts locked down for the first real site in an own-engine tab. It is packaged
+already, but no build opens real sites yet. On Windows its tests start it for real. In the
+browser itself one test does, which opens pages from the test server in a window:
+
+```powershell
+cargo build -p rust-browser-page
+cargo build -p rust-browser-network --features test-server
+cargo test --bin rust-browser native_own_engine_opens_a_page_from_the_test_server -- --ignored
+```
+
+One more, which visits
 servers with withdrawn certificates and runs every night, has to be asked for:
 
 ```powershell
