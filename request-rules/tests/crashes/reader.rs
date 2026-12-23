@@ -2,6 +2,7 @@
 //! (request-rules/tests/crashes.rs) and fuzzing (engine/fuzz/) share this.
 
 use request_rules::{Answer, FileKind, Load, Loader, Part, Reason, Refusal, Rules, Step};
+use std::time::Instant;
 use web_address::WebAddress;
 
 /// However its bytes arrive, a picture is passed on whole and unchanged, or not a
@@ -25,7 +26,7 @@ fn starts_like_a_picture(bytes: &[u8]) -> bool {
 fn passed_on(bytes: &[u8], piece: usize) -> Option<Vec<u8>> {
     let mut loader = Loader::new(Rules::new("0.0.0"));
     let address = WebAddress::parse("https://a.example/").unwrap();
-    loader.open(&address, Load::Open);
+    loader.open(&address, Load::Open, Instant::now());
     let html = ("content-type".to_owned(), b"text/html".to_vec());
     let page = asked(&mut loader);
     let answer = |headers| Answer {

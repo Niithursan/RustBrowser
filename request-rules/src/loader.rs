@@ -1,11 +1,12 @@
 //! What one tab loads: its page, and the style sheets and pictures of that page.
 
 use crate::first_bytes::is_picture;
+use crate::kept::{KeptFile, KeptFiles};
 use crate::question::{Next, Purpose, Question};
 use crate::{Answer, Failure, FileKind, Load, Refusal, Request, Rules, Text};
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use web_address::{Site, WebAddress};
 
 /// The most requests at once, in all and to one server.
@@ -130,6 +131,8 @@ pub struct Loader {
     /// The site whose connections these are.
     site: Option<Site>,
     connections: Connections,
+    /// Files that pages of this site have loaded.
+    kept: KeptFiles,
     requests: u64,
     files: u64,
     page: Option<PageLoad>,
@@ -140,6 +143,8 @@ pub struct Loader {
 #[derive(Debug)]
 struct PageLoad {
     load: Load,
+    /// When it was asked for.
+    opened: Instant,
     /// Its site, once it is there and may want files.
     site: Option<Site>,
     running: BTreeMap<RequestId, Running>,
@@ -162,9 +167,10 @@ struct Spent {
 }
 
 impl PageLoad {
-    fn new(load: Load) -> PageLoad {
+    fn new(load: Load, opened: Instant) -> PageLoad {
         PageLoad {
             load,
+            opened,
             site: None,
             running: BTreeMap::new(),
             waiting: BTreeMap::new(),
@@ -233,6 +239,14 @@ impl PageLoad {
 }
 
 impl Spent {
+    /// So much of a page, or of a file of this kind, has arrived.
+    fn received(&mut self, kind: Option<FileKind>, bytes: usize) {
+        self.bytes += bytes;
+        if kind == Some(FileKind::Picture) {
+            self.picture_bytes += bytes;
+        }
+    }
+
     fn leaves_bytes_for(&self, kind: FileKind) -> bool {
         self.bytes <= MOST_BYTES
             && (kind == FileKind::StyleSheet || self.picture_bytes <= MOST_PICTURE_BYTES)
@@ -267,6 +281,8 @@ struct Arriving {
     /// The start of a picture until there is enough to know it by. `None` once it is
     /// known, and for anything else.
     unknown: Option<Vec<u8>>,
+    /// What was passed on of a file that may be kept.
+    keep: Option<KeptFile>,
 }
 
 impl Loader {
@@ -275,6 +291,7 @@ impl Loader {
             rules,
             site: None,
             connections: Connections::new(),
+            kept: KeptFiles::default(),
             requests: 0,
             files: 0,
             page: None,
@@ -282,12 +299,17 @@ impl Loader {
         }
     }
 
-    /// Opens a page in place of the one before, whose requests end now.
-    pub fn open(&mut self, address: &WebAddress, load: Load) {
+    /// Opens a page in place of the one before, whose requests end now. `now` is what the
+    /// time is, by which files of the pages before are still good enough for it. Reload
+    /// uses none of them.
+    pub fn open(&mut self, address: &WebAddress, load: Load, now: Instant) {
         self.leave();
+        if load == Load::Reload {
+            self.kept = KeptFiles::default();
+        }
         match Question::new(&self.rules, address, Purpose::Page, load) {
             Ok(question) => {
-                self.page = Some(PageLoad::new(load));
+                self.page = Some(PageLoad::new(load, now));
                 self.ask(Whose::Page, question, Duration::ZERO);
             }
             Err(refusal) => self.steps.push_back(Step::NoPage(Reason::Refused(refusal))),
@@ -364,11 +386,31 @@ impl Loader {
             Ok(_) if !page.has_room_for(kind) => self.missing(file, Reason::TooMuch),
             Ok(question) => {
                 page.spent.style_sheets += usize::from(kind == FileKind::StyleSheet);
-                page.waiting.insert((kind, file), question);
+                match self.kept.get(kind, question.address(), page.opened) {
+                    Some(kept) => {
+                        page.spent.received(Some(kind), kept.contents.len());
+                        let fits = page.spent.leaves_bytes_for(kind);
+                        let kept = fits.then(|| kept.clone());
+                        self.pass_on_kept(file, kept);
+                    }
+                    None => drop(page.waiting.insert((kind, file), question)),
+                }
                 self.fill();
             }
         }
         Ok(file)
+    }
+
+    /// Passes on a file without a request; `None` is one the page has no room for.
+    fn pass_on_kept(&mut self, file: FileId, kept: Option<KeptFile>) {
+        let Some(kept) = kept else {
+            return self.missing(file, Reason::TooMuch);
+        };
+        let text = kept.text.map(Part::StyleSheet);
+        let contents = Some(kept.contents).filter(|contents| !contents.is_empty());
+        let parts = [text, contents.map(Part::Contents), Some(Part::Whole)];
+        let parts = parts.into_iter().flatten();
+        self.steps.extend(parts.map(|part| Step::File(file, part)));
     }
 
     /// A request was answered, or was not. Of one that is over this may just be late.
@@ -377,7 +419,10 @@ impl Loader {
         id: RequestId,
         answer: Result<&Answer, Failure>,
     ) -> Result<(), Impossible> {
-        let Some(running) = self.running(id) else {
+        let Some(page) = &mut self.page else {
+            return Ok(());
+        };
+        let Some(running) = page.running.get_mut(&id) else {
             return Ok(());
         };
         if running.arriving.is_some() {
@@ -394,7 +439,16 @@ impl Loader {
             }
         };
         if let Ok(Next::PassOn(text)) = next {
+            let keep = match (running.whose, answer) {
+                // One that has moved may move elsewhere the next time.
+                (Whose::File(kind, _), Ok(answer)) if !running.question.has_moved() => {
+                    let address = running.question.address();
+                    KeptFile::begin(kind, address, text.clone(), answer, page.opened)
+                }
+                _ => None,
+            };
             running.arriving = Some(Arriving {
+                keep,
                 unknown: text.is_none().then(Vec::new),
                 text,
                 received: 0,
@@ -460,10 +514,11 @@ impl Loader {
         let left = MOST_BYTES.saturating_sub(page.spent.bytes);
         let left = left.min(MOST_PAGE.saturating_sub(arriving.received));
         arriving.received += piece.len();
-        page.spent.bytes += piece.len();
-        if matches!(whose, Whose::File(FileKind::Picture, _)) {
-            page.spent.picture_bytes += piece.len();
-        }
+        let kind = match whose {
+            Whose::Page => None,
+            Whose::File(kind, _) => Some(kind),
+        };
+        page.spent.received(kind, piece.len());
         let (kind, file) = match whose {
             Whose::Page => {
                 let text = arriving.text.take();
@@ -496,6 +551,7 @@ impl Loader {
                 }
             }
         };
+        arriving.keep.take_if(|keep| !keep.add(&piece));
         let text = arriving.text.take();
         self.begin(whose, text);
         self.steps
@@ -509,6 +565,9 @@ impl Loader {
         // It ended before it could be known.
         if arriving.unknown.is_some() {
             return self.nothing(whose, Reason::Refused(Refusal::NotPicture));
+        }
+        if let Some(whole) = arriving.keep {
+            self.kept.keep(whole);
         }
         self.begin(whose, arriving.text);
         self.steps.push_back(match whose {
@@ -565,6 +624,7 @@ impl Loader {
         if whose == Whose::Page && self.site != question.address().site() {
             self.site = question.address().site();
             self.connections = Connections::new();
+            self.kept = KeptFiles::default();
         }
         page.spent.requests += 1;
         if matches!(whose, Whose::File(FileKind::Picture, _)) {

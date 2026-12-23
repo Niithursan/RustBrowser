@@ -1288,10 +1288,10 @@ the top of the window stays in place, and the zoom belongs to the tab: it stays 
 links, Back and Reload, and is 100% again after a restart. Find and print are not
 available yet (on a stopped or refusal page, all three require a website page). An own-engine tab never sleeps: hidden, it keeps its page process and gives up
 only the memory of its picture, which is drawn again when the tab is shown. A click
-on a link opens that test page in the same tab, with its address and title, and Back and Forward return to where each page was scrolled to. A link to
-anything else opens nowhere, not in the system engine either, and the notice says "The
-own engine opens only test pages for now"; that includes a link to a part of a page
-(`#part`). Stop ends a load that has shown nothing yet. Links cannot be reached with
+on a link opens that test page in the same tab, with its address and title, and Back and Forward return to where each page was scrolled to. A link to a
+website is treated like a typed address, so for now it shows the refusal page. A link to
+anything else, such as a mail address, opens nowhere, and a notice says so; that includes a
+link to another part of the same page (`#part`). Stop ends a load that has shown nothing yet. Links cannot be reached with
 the keyboard or opened in a new tab yet, and the list of pages is not saved with the
 session. A tab keeps its engine for its whole life. Own-engine tabs are saved with the
 session and come back while the switch is on; turned off, they are left out at the
@@ -1355,12 +1355,13 @@ Microsoft about an issuer of certificates it does not know, which a few tests sh
 `fetching/` runs in the network program (`network/`, `rust-browser-network.exe`), which the
 browser starts locked down for the first real site in an own-engine tab. It is packaged
 already, but no build opens real sites yet. On Windows its tests start it for real. In the
-browser itself one test does, which opens pages from the test server in a window:
+browser itself three tests do, which open pages from the test server in a window. This one
+follows links within a site and to another, goes back and forward and reloads:
 
 ```powershell
 cargo build -p rust-browser-page
 cargo build -p rust-browser-network --features test-server
-cargo test --bin rust-browser native_own_engine_opens_a_page_from_the_test_server -- --ignored
+cargo test --bin rust-browser native_own_engine_follows_links_across_sites -- --ignored
 ```
 
 One more, which visits

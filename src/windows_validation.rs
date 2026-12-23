@@ -3,7 +3,7 @@
 //! the password saving and autofill switches across windows and restarts.
 use super::*;
 use rust_browser::handoff::{Request, Status};
-use rust_browser::own_place::Refusal;
+use rust_browser::own_place::{self, Refusal};
 use std::path::Path;
 
 /// Per window: tab IDs, addresses, pins and the selected index.
@@ -10194,8 +10194,9 @@ fn click_down_the_column(own: &crate::own_tab::OwnTab, scale: f64) {
 
 /// Seam 3 of links and history: a clicked link opens another test page in the
 /// same tab and page process, with its address and title; back returns to where
-/// the first page was scrolled to and forward to the second; a link to anything
-/// but a shipped test page opens nothing anywhere and leaves a notice.
+/// the first page was scrolled to and forward to the second; a link to a
+/// website gives a refusal page while the opening gate is shut, and one to anything else
+/// opens nothing anywhere and leaves a notice.
 fn own_engine_link_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
     let start = test_pages::address(test_pages::START);
     let boxes = test_pages::address("boxes");
@@ -10307,7 +10308,7 @@ fn own_engine_link_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), Stri
                     return Err(format!("After going forward: {at:?}"));
                 }
                 own.load_for_tests(
-                    b"<!DOCTYPE html><title>Elsewhere</title><style>body { margin: 0 } a { font-size: 80px }</style><a href='https://example.com/'>elsewhere</a>",
+                    b"<!DOCTYPE html><title>Elsewhere</title><style>body { margin: 0 } a { font-size: 80px }</style><a href='mailto:someone@example.com'>elsewhere</a>",
                 );
                 p.next();
             }
@@ -10329,7 +10330,7 @@ fn own_engine_link_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), Stri
         7 => {
             let (tabs, windows) = (p.marks[0], p.marks[1]);
             let s = p.s()?;
-            if s.notice == "The own engine opens only test pages for now" {
+            if s.notice == own_place::NO_SUCH_LINKS {
                 let at = place(s);
                 if s.tabs.items.len() != tabs || s.windows.len() != windows {
                     return Err("A refused link opened somewhere else".into());
@@ -10337,8 +10338,53 @@ fn own_engine_link_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), Stri
                 if at != Some((boxes, "Elsewhere".into(), true, false)) {
                     return Err(format!("After a refused link: {at:?}"));
                 }
+                let own = s.tabs.active().and_then(|tab| tab.content.engine.own());
+                own.ok_or("No own engine")?.load_for_tests(
+                    b"<!DOCTYPE html><title>Website</title><style>body { margin: 0 } a { font-size: 80px }</style><a href='https://example.com/'>website</a>",
+                );
+                p.next();
+            }
+        }
+        8 => {
+            let s = p.s()?;
+            let scale = s.window.scale_factor();
+            if place(s).is_some_and(|(_, title, ..)| title == "Website")
+                && let Some((own, ..)) = own_page_rows(s)
+                && !own.loading()
+            {
+                click_down_the_column(own, scale);
+                p.next();
+            }
+        }
+        // A website is refused as if its address had been typed.
+        9 => {
+            let (tabs, windows) = (p.marks[0], p.marks[1]);
+            let s = p.s()?;
+            let own = s.tabs.active().and_then(|tab| tab.content.engine.own());
+            if own.is_some_and(|own| own.refused() == Some(Refusal::GateShut)) {
+                let at = place(s);
+                if s.tabs.items.len() != tabs || s.windows.len() != windows {
+                    return Err("A link to a website opened somewhere else".into());
+                }
+                let host = "example.com";
+                if at != Some((format!("https://{host}/"), host.into(), true, false))
+                    || s.effective_panel() != Some(Panel::Instead)
+                {
+                    return Err(format!("After a link to a website: {at:?}"));
+                }
+                p.command(el, 0, Command::Back)?;
+                p.next();
+            }
+        }
+        10 => {
+            let s = p.s()?;
+            let at = place(s);
+            if own_page_rows(s).is_some() {
+                if at != Some((boxes, "Boxes".into(), true, true)) {
+                    return Err(format!("Back from the refusal page: {at:?}"));
+                }
                 p.log
-                    .push("own engine: link, back, forward and a refused link".into());
+                    .push("own engine: link, back, forward and refused links".into());
                 p.done = true;
                 el.exit();
             }

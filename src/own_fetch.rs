@@ -9,6 +9,9 @@
 //! only does what they say. What it says about a request goes back to them, and a page
 //! process gets what they pass on ([`ForPage`]), never why a file is missing.
 //!
+//! The rules also keep some files in memory for the tab's next pages on the same site, which
+//! then cause no request.
+//!
 //! When the network process ends, whatever is still loading fails, and nothing more is
 //! asked for by the pages that were loading: only another page starts a new process.
 use page_bridge::{
@@ -246,7 +249,7 @@ impl SiteLoads {
     /// Asks for a page in place of the one before, whose requests end.
     pub fn open(&mut self, address: &WebAddress, load: Load) {
         self.forget_page();
-        self.loader.open(address, load);
+        self.loader.open(address, load, Instant::now());
     }
 
     /// Asks for no page any more; the requests of the last one end.

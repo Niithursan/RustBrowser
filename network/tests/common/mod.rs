@@ -39,7 +39,7 @@ pub fn launcher_that(how: Misbehaviour) -> Launcher {
 pub fn connections() -> Connections {
     let mut loader = Loader::new(Rules::new("0.0.0"));
     let address = WebAddress::parse("https://a.example/").unwrap();
-    loader.open(&address, Load::Open);
+    loader.open(&address, Load::Open, std::time::Instant::now());
     match loader.next_step() {
         Some(Step::Ask { connections, .. }) => connections,
         other => panic!("{other:?}"),

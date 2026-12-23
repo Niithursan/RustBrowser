@@ -67,6 +67,30 @@ fn page(title: &str, sheet: &str, body: &str) -> Reply {
     answer("text/html; charset=utf-8", html.as_bytes())
 }
 
+fn moved(to: &str) -> Reply {
+    let head = format!("HTTP/1.1 302 Found\r\nLocation: {to}\r\nContent-Length: 0\r\n\r\n");
+    Reply::Send(head.into_bytes())
+}
+
+/// The links of the page `/list`, each 60 CSS pixels high. The first is at the top once
+/// the page is scrolled as far as this test does.
+const LINKS: [&str; 7] = [
+    "/story",
+    "https://other.example/essay",
+    // To the other site and from there back to the story.
+    "/away",
+    "rust-browser:test/start",
+    "mailto:someone@page.example",
+    "#part",
+    "https://localhost/",
+];
+
+fn list() -> String {
+    let links = LINKS.map(|link| format!("<a href='{link}'>{link}</a>"));
+    let above = format!("<div style=height:{SCROLLED}px></div>");
+    above + &links.concat() + "<div style=height:4000px></div>"
+}
+
 fn start_site() -> Site {
     let issuer = Issuer::new();
     let certificate = issuer.issue_for(&["page.example", "other.example"], Dates::Now);
@@ -85,16 +109,22 @@ fn start_site() -> Site {
             "/second" => page("Second", "/blue.css", ""),
             "/held-page" => page("Late", "/blue.css", ""),
             "/broken-off" => page("Broken off", "/blue.css", "<img src=/held-too.png>"),
-            "/moved" => Reply::Send(
-                b"HTTP/1.1 302 Found\r\nLocation: https://other.example/new\r\nContent-Length: 0\r\n\r\n"
-                    .to_vec(),
-            ),
+            "/moved" => moved("https://other.example/new"),
             "/new" => page("Elsewhere", "green.css", ""),
             "/blue.css" => answer(
                 "text/css",
                 b"/*marmalade-7f3e19*/html{background:#2060a0}img{position:absolute;top:0;left:0;width:99px;height:99px}",
             ),
             "/green.css" => answer("text/css", b"html{background:#208040}"),
+            "/list" => page("List", "/kept.css", &list()),
+            "/story" => page("Story", "/kept.css", ""),
+            "/essay" => page("Essay", "green.css", ""),
+            "/away" => moved("https://other.example/back"),
+            "/back" => moved("https://page.example/story"),
+            "/kept.css" => Reply::Send(
+                b"HTTP/1.1 200 OK\r\nContent-Type: text/css\r\nCache-Control: max-age=600\r\nContent-Length: 63\r\n\r\nbody{margin:0}a{display:block;height:60px;font-size:30px;}/**/ "
+                    .to_vec(),
+            ),
             _ => answer("image/png", PICTURE),
         }
     });
@@ -458,6 +488,262 @@ fn steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
     Ok(())
 }
 
+const LIST: &str = "https://page.example/list";
+/// How far the list is scrolled in this test: one press of the Down key.
+const SCROLLED: f32 = 40.0;
+
+/// Presses and releases the main button on this link of the scrolled list.
+fn click_link(s: &Session, link: &str) -> Result<(), String> {
+    let number = LINKS.iter().position(|other| *other == link);
+    let number = number.ok_or("No such link")?;
+    let scale = s.window.scale_factor();
+    let y = (number as f64 * 60.0 + 30.0) * scale;
+    let point = LPARAM((y as isize) << 16 | (20.0 * scale) as isize);
+    own(s, |own| {
+        for (message, held) in [(WM_LBUTTONDOWN, 1), (WM_LBUTTONUP, 0)] {
+            // SAFETY: sends a message to this thread's own window.
+            unsafe { SendMessageW(own.area().hwnd(), message, Some(WPARAM(held)), Some(point)) };
+        }
+    })
+}
+
+/// Whether the list is shown again, exactly as it was when it was left. The marks: the
+/// page process seen last, then what the page looked like.
+fn list_is_back(p: &mut Probe) -> Result<bool, String> {
+    let before = p.marks[1..].to_vec();
+    let s = p.s()?;
+    if shown(s).is_none_or(|page| page.1 != "List") {
+        return Ok(false);
+    }
+    let Some((_, scroll, rows)) = own_page_rows(s) else {
+        return Ok(false);
+    };
+    if scroll != SCROLLED || rows != before {
+        return Err(format!(
+            "The list came back at {scroll}, or looks different"
+        ));
+    }
+    Ok(true)
+}
+
+/// Links within a site, to another and through one, Back, Forward and Reload, each with
+/// the page process it needs, and links that a website may not have.
+fn link_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
+    let site = SITE.get().ok_or("No server")?;
+    let has_loaded = |s: &Session, title: &str| shown(s).is_some_and(|page| page.1 == title);
+    let ways = |s: &Session| {
+        let tab = s.tabs.active();
+        tab.map(|tab| (tab.content.state.back, tab.content.state.forward))
+    };
+    let phase = p.phase;
+    match phase {
+        0 => {
+            p.command(el, 0, Command::SetOwnEngine(true))?;
+            let mut own_engine = OwnEngine::new(p.s()?.network_wake())?;
+            own_engine.use_test_server(site.way.clone());
+            p.s()?.own_engine = Some(own_engine);
+            p.command(el, 0, Command::NewOwnEngineTab)?;
+            p.next();
+        }
+        1 => {
+            if start_page_shown(p.s()?).is_some() {
+                p.command(el, 0, Command::Navigate(LIST.into()))?;
+                p.next();
+            }
+        }
+        2 => {
+            let s = p.s()?;
+            if has_loaded(s, "List")
+                && let Some((own, _, rows)) = own_page_rows(s)
+            {
+                // SAFETY: sends a message to this thread's own window.
+                unsafe {
+                    SendMessageW(
+                        own.area().hwnd(),
+                        WM_KEYDOWN,
+                        Some(WPARAM(0x28)),
+                        Some(LPARAM(0)),
+                    )
+                };
+                p.marks = rows;
+                p.next();
+            }
+        }
+        3 => {
+            let top = p.marks.clone();
+            let s = p.s()?;
+            let scrolled = own_page_rows(s).filter(|(_, scroll, _)| *scroll == SCROLLED);
+            if let Some((_, _, rows)) = scrolled.filter(|(.., rows)| *rows != top) {
+                let mut marks = vec![page_process(s)?];
+                marks.extend(rows);
+                click_link(s, "/story")?;
+                p.marks = marks;
+                p.next();
+            }
+        }
+        // Within the site: the same page process, and the style sheet is still there.
+        4 => {
+            if has_loaded(p.s()?, "Story") {
+                let process = page_process(p.s()?)?;
+                expect("A link changed the page process", process == p.marks[0])?;
+                expect(
+                    "The story is not at its top",
+                    own(p.s()?, |own| own.scroll())? == 0.0,
+                )?;
+                expect("The ways are wrong", ways(p.s()?) == Some((true, false)))?;
+                expect(
+                    "Its style sheet was asked for",
+                    asked("GET /kept.css ") == 1,
+                )?;
+                p.command(el, 0, Command::Back)?;
+                p.next();
+            }
+        }
+        5 => {
+            if list_is_back(p)? {
+                let process = page_process(p.s()?)?;
+                expect("Back changed the page process", process == p.marks[0])?;
+                expect("Back did not ask again", asked("GET /list ") == 2)?;
+                expect("The ways are wrong", ways(p.s()?) == Some((true, true)))?;
+                click_link(p.s()?, "https://other.example/essay")?;
+                p.next();
+            }
+        }
+        6 => {
+            if has_loaded(p.s()?, "Essay") {
+                let process = page_process(p.s()?)?;
+                expect("Two sites had one page process", process != p.marks[0])?;
+                p.marks[0] = process;
+                p.command(el, 0, Command::Back)?;
+                p.next();
+            }
+        }
+        7 => {
+            if list_is_back(p)? {
+                let process = page_process(p.s()?)?;
+                expect("Back left it in the other site's", process != p.marks[0])?;
+                expect("Files outlived the site", asked("GET /kept.css ") == 2)?;
+                p.marks[0] = process;
+                click_link(p.s()?, "/away")?;
+                p.next();
+            }
+        }
+        // Only where it ends decides.
+        8 => {
+            if has_loaded(p.s()?, "Story") {
+                let process = page_process(p.s()?)?;
+                expect("Its own site got another process", process == p.marks[0])?;
+                expect("It did not go through the other", asked("GET /back ") == 1)?;
+                let url = p.s()?.tabs.active().map(|tab| tab.url.clone());
+                expect(
+                    "It has the address of the link",
+                    url.as_deref() == Some("https://page.example/story"),
+                )?;
+                expect("Something was reloaded", reloads(site) == 0)?;
+                p.command(el, 0, Command::Reload)?;
+                p.next();
+            }
+        }
+        9 => {
+            if has_loaded(p.s()?, "Story") {
+                let process = page_process(p.s()?)?;
+                expect("Reload kept the page process", process != p.marks[0])?;
+                expect("Reload is not one to the site", reloads(site) == 2)?;
+                p.marks[0] = process;
+                p.command(el, 0, Command::Back)?;
+                p.next();
+            }
+        }
+        // None of these leads anywhere, and a notice says so.
+        10 => {
+            if list_is_back(p)? {
+                let process = page_process(p.s()?)?;
+                expect("Back changed the page process", process == p.marks[0])?;
+                click_link(p.s()?, "rust-browser:test/start")?;
+                p.next();
+            }
+        }
+        11..=13 => {
+            let (refused, next) = [
+                (own_place::NO_SUCH_LINKS, "mailto:someone@page.example"),
+                (own_place::NO_SUCH_LINKS, "#part"),
+                (own_place::NO_PARTS, "https://localhost/"),
+            ][phase as usize - 11];
+            if p.s()?.notice == refused {
+                expect("It led somewhere", list_is_back(p)?)?;
+                p.command(el, 0, Command::DismissNotice)?;
+                click_link(p.s()?, next)?;
+                p.next();
+            }
+        }
+        14 | 16 => {
+            if own(p.s()?, |own| own.refused())? == Some(Refusal::NotLoaded) {
+                let s = p.s()?;
+                expect(
+                    "No refusal page",
+                    s.effective_panel() == Some(Panel::Instead),
+                )?;
+                expect("A page process stayed", page_process(s).is_err())?;
+                expect("The ways are wrong", ways(s) == Some((true, false)))?;
+                let list = own(s, |own| own.list_for_tests())?;
+                if list != ["rust-browser:test/start", LIST, "https://localhost/"] {
+                    return Err(format!("The list is {list:?}"));
+                }
+                p.command(el, 0, Command::Back)?;
+                p.next();
+            }
+        }
+        15 => {
+            if list_is_back(p)? {
+                p.command(el, 0, Command::Forward)?;
+                p.next();
+            }
+        }
+        // Test pages are in the same list.
+        17 => {
+            if list_is_back(p)? {
+                p.marks[0] = page_process(p.s()?)?;
+                p.command(el, 0, Command::Back)?;
+                p.next();
+            }
+        }
+        18 => {
+            if start_page_shown(p.s()?).is_some() {
+                let process = page_process(p.s()?)?;
+                expect("A test page is in a site's process", process != p.marks[0])?;
+                p.command(el, 0, Command::Forward)?;
+                p.next();
+            }
+        }
+        19 if list_is_back(p)? => {
+            expect("Something else was reloaded", reloads(site) == 2)?;
+            expect("Another tab opened", p.s()?.tabs.items.len() == 2)?;
+            p.log.push("own engine: links across sites".into());
+            p.done = true;
+            el.exit();
+        }
+        _ => {}
+    }
+    if p.phase > 0 && p.at.elapsed() > STALLED {
+        let s = p.s()?;
+        return Err(format!(
+            "Phase {phase} did not finish: {:?}, at {:?}, refused {:?}, notice {:?}",
+            shown(s),
+            own(s, |own| own.scroll()),
+            own(s, |own| own.refused()),
+            s.notice,
+        ));
+    }
+    Ok(())
+}
+
+/// How many requests came from Reload.
+fn reloads(site: &Site) -> usize {
+    let requests = site.server.requests().into_iter();
+    let is_reload = |request: &String| request.to_lowercase().contains("cache-control: no-cache");
+    requests.filter(is_reload).count()
+}
+
 /// Has the browser take itself for a public build made this many days ago.
 fn built_days_ago(s: &Session, days: u64) -> Result<(), String> {
     let now = UNIX_EPOCH.elapsed().map_err(|e| e.to_string())?.as_secs();
@@ -631,6 +917,14 @@ fn native_own_engine_stops_opening_websites_when_a_public_build_is_old() {
     SITE.get_or_init(start_site);
     hold_back(false);
     let (root, _) = run("own-engine-expiry", expiry_steps, |_, _| {});
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+#[ignore = "Requires Windows/WebView2, the page program and the network program with test-server"]
+fn native_own_engine_follows_links_across_sites() {
+    SITE.get_or_init(start_site);
+    let (root, _) = run("own-engine-site-links", link_steps, |_, _| {});
     let _ = std::fs::remove_dir_all(root);
 }
 

@@ -199,7 +199,8 @@ impl Internet {
     ) -> Result<Loaded, Reason> {
         let mut tab = self.tab.lock().unwrap();
         let mut left = false;
-        tab.loader.open(&WebAddress::parse(address).unwrap(), load);
+        let address = WebAddress::parse(address).unwrap();
+        tab.loader.open(&address, load, Instant::now());
         let mut loaded = Err(Reason::Failed(Failure::Ended));
         let (mut files, mut arriving) = (BTreeMap::new(), BTreeMap::new());
         let (say, hear) = mpsc::channel();
@@ -261,7 +262,7 @@ impl Internet {
                 wanted = &[];
                 (files, arriving) = Default::default();
                 let address = WebAddress::parse(address).unwrap();
-                tab.loader.open(&address, load);
+                tab.loader.open(&address, load, Instant::now());
                 continue;
             }
             let Ok((id, said)) = hear.recv_timeout(Duration::from_millis(20)) else {
@@ -805,6 +806,7 @@ fn a_redirect_is_judged_like_any_other_address() {
         ("//[::1]/", Refusal::NotPublic),
         ("ftp://page.example/", Refusal::Scheme),
         ("data:text/html,x", Refusal::Scheme),
+        ("rust-browser:test/start", Refusal::Scheme),
         ("https://a b/", Refusal::NoNewAddress),
         (&long(8193), Refusal::TooLong),
     ] {
@@ -1604,6 +1606,40 @@ fn files_arrive_and_their_requests_say_only_what_the_spec_lists() {
         );
         assert_eq!(last["/c.png"], picture);
     }
+}
+
+#[test]
+fn files_are_asked_for_once_by_one_tab_and_again_by_reload_or_another() {
+    let kept = "Cache-Control: max-age=600\r\n";
+    let internet = Internet::answering(&[SERVER], move |request| match target(request) {
+        "/s" => answer(&format!("Content-Type: text/css\r\n{kept}"), b"a{}"),
+        "/p" => answer(kept, PNG),
+        _ => page("x"),
+    });
+    let load = |path: &str, load| {
+        let address = format!("https://page.example/{path}");
+        let wanted = [("/s", FileKind::StyleSheet), ("/p", FileKind::Picture)];
+        let files = internet.load_with(&address, load, &wanted).unwrap().files;
+        let contents = files
+            .iter()
+            .map(|file| &file.as_ref().unwrap().contents[..]);
+        assert_eq!(contents.collect::<Vec<_>>(), [b"a{}", PNG]);
+        let mut asked: Vec<_> = internet.server.requests();
+        let before = asked.len();
+        asked.retain(|request| target(request) == "/s");
+        (before, asked.len())
+    };
+    // All requests so far, and those for the style sheet.
+    assert_eq!(load("1", Load::Open), (3, 1));
+    assert_eq!(load("2", Load::Open), (4, 1));
+    assert_eq!(load("2", Load::Reload), (7, 2));
+    assert_eq!(load("1", Load::Open), (8, 2));
+    internet.new_tab();
+    assert_eq!(load("1", Load::Open), (11, 3));
+    let is_reload = |request: &String| parts(request).1.contains(&"cache-control: no-cache");
+    let reloads: Vec<_> = internet.server.requests().iter().map(is_reload).collect();
+    let of_reload = |number| (4..7).contains(&number);
+    assert_eq!(reloads, (0..11).map(of_reload).collect::<Vec<_>>());
 }
 
 /// A server of a page that names one file, `/file`, answered like this.

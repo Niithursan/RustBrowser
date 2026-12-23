@@ -12,6 +12,7 @@ use page_bridge::{
 };
 use request_rules::{Failure, FileKind, Impossible, Load, Loader, RequestId, Rules, Step};
 use std::collections::BTreeMap;
+use std::time::Instant;
 use web_address::WebAddress;
 
 /// Reads the bytes twice: as they are, and as short messages whose headers are right.
@@ -32,7 +33,7 @@ struct Browser {
 impl Browser {
     fn new() -> Browser {
         let mut loader = Loader::new(Rules::new("0.0.0"));
-        loader.open(&address("https://a.example/"), Load::Open);
+        loader.open(&address("https://a.example/"), Load::Open, Instant::now());
         let mut browser = Browser {
             session: Session::new(),
             loader,
