@@ -7,7 +7,7 @@ use request_rules::{
     Answer, Connections, End, Failure, FileId, FileKind, Impossible, Load, Loader, Part, Reason,
     Refusal, Request, RequestId, Rules, Step,
 };
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use web_address::WebAddress;
 
 const MIB: usize = 1024 * 1024;
@@ -40,6 +40,7 @@ struct Tab {
     said: Vec<Step>,
     /// How many bytes of contents it got.
     passed_on: usize,
+    now: Instant,
 }
 
 impl Tab {
@@ -58,14 +59,25 @@ impl Tab {
             sent: 0,
             said: Vec::new(),
             passed_on: 0,
+            now: Instant::now(),
         };
         tab.open(address);
         tab
     }
 
     fn open(&mut self, address: &str) {
-        self.loader.open(&read(address), Load::Open);
+        self.load(address, Load::Open);
+    }
+
+    fn load(&mut self, address: &str, load: Load) {
+        self.loader.open(&read(address), load, self.now);
         self.go();
+    }
+
+    /// Opens a page of `https://a.example/`, which is empty and has ended.
+    fn move_on(&mut self, load: Load) {
+        self.load("https://a.example/next", load);
+        self.finish("a.example/next", b"");
     }
 
     /// Takes all steps.
@@ -548,7 +560,8 @@ fn what_was_still_to_be_done_for_a_page_that_was_left_is_not_done() {
     let file = tab.loader.want(&read("https://a.example/x"), Picture);
     assert!(file.is_ok());
     // Before any step was taken.
-    tab.loader.open(&read("https://a.example/next"), Load::Open);
+    tab.loader
+        .open(&read("https://a.example/next"), Load::Open, tab.now);
     // Nor does the request end that nobody ever heard of: it would not be under way.
     tab.go();
     assert_eq!(tab.now(), ["a.example/next"]);
@@ -699,4 +712,256 @@ fn what_nobody_who_fetches_could_say_is_reported() {
     assert!(tab.said.contains(&Step::PageEnd(End::Whole)));
     assert_eq!(tab.loader.answered(page, Ok(&ok)), Ok(()));
     assert_eq!(tab.loader.arrived(page, Ok(None)), Ok(()));
+}
+
+const FOR_AN_HOUR: (&str, &str) = ("cache-control", "public, Max-Age=3600");
+const SHEET: &str = "https://a.example/s";
+
+/// Whether a file with these headers is still used by a page opened so much later,
+/// without a request.
+fn is_kept(kind: FileKind, contents: &[u8], headers: &[(&str, &str)], later: u64) -> bool {
+    let mut tab = Tab::new();
+    load_with(&mut tab, SHEET, kind, contents, headers);
+    tab.now += Duration::from_secs(later);
+    tab.move_on(Load::Open);
+    let (sent, passed_on) = (tab.sent, tab.passed_on);
+    let file = tab.want(SHEET, kind);
+    let is_kept = tab.sent == sent;
+    if is_kept {
+        assert_eq!(tab.result(file), WHOLE);
+        assert_eq!(tab.passed_on - passed_on, contents.len());
+    }
+    is_kept
+}
+
+/// Loads a file that is answered with these headers.
+fn load_with(
+    tab: &mut Tab,
+    address: &str,
+    kind: FileKind,
+    contents: &[u8],
+    headers: &[(&str, &str)],
+) {
+    tab.want(address, kind);
+    let address = address.strip_prefix("https://").unwrap();
+    let id = tab.sent_to(address).id;
+    let all = [&[("content-type", "text/css; charset=x")], headers].concat();
+    tab.answer(address, 200, &all);
+    for piece in contents.chunks(PIECE) {
+        tab.piece(id, piece);
+    }
+    tab.end(id);
+}
+
+#[test]
+fn a_file_is_used_again_for_as_long_as_its_server_allows() {
+    assert!(is_kept(StyleSheet, b"abc", &[FOR_AN_HOUR], 0));
+    assert!(is_kept(StyleSheet, b"", &[FOR_AN_HOUR], 0));
+    assert!(is_kept(Picture, PNG, &[FOR_AN_HOUR], 3599));
+    assert!(!is_kept(Picture, PNG, &[FOR_AN_HOUR], 3600));
+    // It was in a cache on the way for this long.
+    let age = ("age", "3000");
+    assert!(is_kept(Picture, PNG, &[FOR_AN_HOUR, age], 599));
+    assert!(!is_kept(Picture, PNG, &[FOR_AN_HOUR, age], 600));
+    assert!(!is_kept(Picture, PNG, &[FOR_AN_HOUR, ("age", "x")], 0));
+    for (cache_control, is) in [
+        ("max-age=60", true),
+        ("private, max-age=60, immutable", true),
+        ("max-age=99999999999", true),
+        ("max-age=\"60\"", false),
+        ("max-age=0", false),
+        ("max-age=-1", false),
+        ("max-age=+60", false),
+        ("max-age", false),
+        ("s-maxage=60", false),
+        ("public", false),
+        ("", false),
+        ("max-age=60, max-age=60", false),
+        ("max-age=60, no-store", false),
+        ("No-Cache, max-age=60", false),
+        ("no-cache=\"x\", max-age=60", false),
+    ] {
+        let headers = [("cache-control", cache_control)];
+        assert_eq!(
+            is_kept(StyleSheet, b"abc", &headers, 0),
+            is,
+            "{cache_control}"
+        );
+    }
+    let no_store = ("cache-control", "no-store");
+    assert!(!is_kept(StyleSheet, b"abc", &[FOR_AN_HOUR, no_store], 0));
+    assert!(!is_kept(StyleSheet, b"abc", &[], 0));
+    // It could be another one the next time.
+    let varies = |by| [FOR_AN_HOUR, ("vary", by)];
+    assert!(is_kept(StyleSheet, b"abc", &varies("Accept-Encoding"), 0));
+    assert!(!is_kept(StyleSheet, b"abc", &varies("Accept, *"), 0));
+}
+
+#[test]
+fn a_style_sheet_used_again_is_told_as_it_was_the_first_time() {
+    let mut tab = Tab::new();
+    let headers = [FOR_AN_HOUR, ("content-encoding", "gzip")];
+    load_with(&mut tab, SHEET, StyleSheet, b"abc", &headers);
+    let said = |tab: &Tab| {
+        let told = tab.said.iter().rev().find_map(|step| match step {
+            Step::File(_, Part::StyleSheet(text)) => Some(text.clone()),
+            _ => None,
+        });
+        told.unwrap()
+    };
+    let first = said(&tab);
+    assert_eq!((first.charset.as_deref(), first.gzip), (Some("x"), true));
+    tab.said.clear();
+    tab.move_on(Load::Open);
+    tab.want(SHEET, StyleSheet);
+    assert_eq!(said(&tab), first);
+    // As a picture it is another file.
+    tab.want(SHEET, Picture);
+    assert_eq!(tab.now(), ["a.example/s"]);
+}
+
+#[test]
+fn reload_asks_for_every_file_again() {
+    let mut tab = Tab::new();
+    load_with(&mut tab, SHEET, StyleSheet, b"old", &[FOR_AN_HOUR]);
+    tab.move_on(Load::Reload);
+    tab.want(SHEET, StyleSheet);
+    assert_eq!(tab.now(), ["a.example/s"]);
+    // Nor is the old one used by the page after it.
+    tab.move_on(Load::Open);
+    tab.want(SHEET, StyleSheet);
+    assert_eq!(tab.now(), ["a.example/s"]);
+}
+
+#[test]
+fn files_are_kept_only_while_the_tab_stays_on_the_site() {
+    let mut tab = Tab::new();
+    let elsewhere = "https://b.example/x";
+    load_with(&mut tab, elsewhere, Picture, PNG, &[FOR_AN_HOUR]);
+    tab.move_on(Load::Open);
+    let sent = tab.sent;
+    tab.want(elsewhere, Picture);
+    assert_eq!(tab.sent, sent);
+    // Another site could tell from the time it takes that this was seen before.
+    tab.open("https://c.example/");
+    tab.finish("c.example/", b"");
+    tab.want(elsewhere, Picture);
+    assert_eq!(tab.now(), ["b.example/x"]);
+    tab.move_on(Load::Open);
+    tab.want(elsewhere, Picture);
+    assert_eq!(tab.now(), ["b.example/x"]);
+    // Another tab knows nothing of it.
+    let mut other = Tab::new();
+    other.want(elsewhere, Picture);
+    assert_eq!(other.now(), ["b.example/x"]);
+}
+
+#[test]
+fn only_a_whole_file_from_where_it_was_asked_for_is_kept() {
+    let again = |tab: &mut Tab| {
+        tab.move_on(Load::Open);
+        tab.want(SHEET, Picture);
+        tab.now() == ["a.example/s"]
+    };
+    // It broke off.
+    let mut tab = Tab::new();
+    tab.want(SHEET, Picture);
+    let id = tab.sent_to("a.example/s").id;
+    tab.answer("a.example/s", 200, &[FOR_AN_HOUR]);
+    tab.piece(id, PNG);
+    tab.over(id);
+    tab.loader.arrived(id, Err(Failure::BrokeOff)).unwrap();
+    tab.go();
+    assert!(again(&mut tab));
+    // It is a picture that says something went wrong.
+    let mut tab = Tab::new();
+    tab.want(SHEET, Picture);
+    let id = tab.sent_to("a.example/s").id;
+    tab.answer("a.example/s", 404, &[FOR_AN_HOUR]);
+    tab.piece(id, PNG);
+    tab.end(id);
+    assert!(again(&mut tab));
+    // It has moved, and may move elsewhere the next time.
+    let mut tab = Tab::new();
+    tab.want(SHEET, Picture);
+    tab.answer("a.example/s", 302, &[("location", "/t"), FOR_AN_HOUR]);
+    let id = tab.sent_to("a.example/t").id;
+    tab.answer("a.example/t", 200, &[FOR_AN_HOUR]);
+    tab.piece(id, PNG);
+    tab.end(id);
+    assert!(again(&mut tab));
+}
+
+#[test]
+fn a_tab_keeps_files_of_1_mib_and_8_mib_in_all() {
+    assert!(is_kept(Picture, &picture(MIB), &[FOR_AN_HOUR], 0));
+    assert!(!is_kept(Picture, &picture(MIB + 1), &[FOR_AN_HOUR], 0));
+
+    // Nine do not fit; the one that was not used for the longest time goes.
+    let address = |number| format!("https://a.example/{number}");
+    let mut tab = Tab::new();
+    let most = picture(MIB - 2048);
+    for number in 0..8 {
+        load_with(&mut tab, &address(number), Picture, &most, &[FOR_AN_HOUR]);
+    }
+    tab.move_on(Load::Open);
+    let sent = tab.sent;
+    tab.want(&address(0), Picture);
+    assert_eq!(tab.sent, sent);
+    load_with(&mut tab, &address(8), Picture, &most, &[FOR_AN_HOUR]);
+    tab.move_on(Load::Open);
+    for number in 0..9 {
+        tab.want(&address(number), Picture);
+    }
+    assert_eq!(tab.now(), ["a.example/1"]);
+}
+
+#[test]
+fn everything_that_is_kept_of_a_file_counts() {
+    // Empty, but what its server says about it is as long as headers may be.
+    let long = format!("text/css; charset={}", "x".repeat(60_000));
+    let mut tab = Tab::new();
+    let address = |number| format!("https://a.example/{number}");
+    for number in 0..200 {
+        tab.want(&address(number), StyleSheet);
+        let there = format!("a.example/{number}");
+        let id = tab.sent_to(&there).id;
+        tab.answer(&there, 200, &[("content-type", &long), FOR_AN_HOUR]);
+        tab.end(id);
+    }
+    tab.move_on(Load::Open);
+    let sent = tab.sent;
+    for number in (0..200).rev() {
+        tab.want(&address(number), StyleSheet);
+        tab.finish_all();
+    }
+    // 8 MiB hold 137 of them.
+    let again = tab.sent - sent;
+    assert!((60..70).contains(&again), "{again}");
+}
+
+#[test]
+fn files_used_again_count_by_size_and_style_sheets_by_number_too() {
+    let mut tab = Tab::new();
+    let most = picture(MIB);
+    load_with(&mut tab, SHEET, Picture, &most, &[FOR_AN_HOUR]);
+    tab.move_on(Load::Open);
+    let files: Vec<_> = (0..57).map(|_| tab.want(SHEET, Picture)).collect();
+    assert!(tab.all_are(&files[..56], WHOLE));
+    assert_eq!(tab.result(files[56]), TOO_MUCH);
+
+    let mut tab = Tab::new();
+    load_with(&mut tab, SHEET, StyleSheet, b"", &[FOR_AN_HOUR]);
+    tab.move_on(Load::Open);
+    let files: Vec<_> = (0..257).map(|_| tab.want(SHEET, StyleSheet)).collect();
+    assert!(tab.all_are(&files[..256], WHOLE));
+    assert_eq!(tab.result(files[256]), TOO_MUCH);
+
+    // Stop also ends these.
+    let mut tab = Tab::new();
+    load_with(&mut tab, SHEET, StyleSheet, b"", &[FOR_AN_HOUR]);
+    tab.move_on(Load::Open);
+    tab.loader.cut_off(Failure::Ended);
+    let file = tab.want(SHEET, StyleSheet);
+    assert_eq!(tab.result(file), Some(Err(Reason::Failed(Failure::Ended))));
 }

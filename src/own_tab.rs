@@ -21,10 +21,10 @@
 //! its own refusal page, which has the place's entry in the tab's list.
 //!
 //! The tab keeps its own back/forward list ([`History`]): a followed link is
-//! only a request the browser checks before it calls [`OwnTab::open`], and
-//! going back or forward sends the page process that page and where it was
-//! scrolled to. A page process holds one site only, and all test pages are one, so they
-//! share theirs. Reload always starts a new one.
+//! only a request the browser checks ([`Place::linked`]) before it calls
+//! [`OwnTab::open`], and going back or forward sends the page process that page
+//! and where it was scrolled to. A page process holds one site only, and all test
+//! pages are one, so they share theirs. Reload always starts a new one.
 //!
 //! A page is sent in pieces, and asks for its style sheets and pictures. For test pages
 //! the browser answers from the files built into it ([`own_engine::file`]). A real site
@@ -61,10 +61,6 @@ use std::{
 use web_address::{Site, WebAddress};
 use windows::Win32::Foundation::HWND;
 
-/// What an own-engine tab says when a page's link leads to anything but a test page.
-pub const ONLY_TEST_PAGES: &str = "The own engine opens only test pages for now";
-/// What it says of any link on a website, also one to a test page.
-pub const NO_SITE_LINKS: &str = "The own engine does not follow links on websites yet";
 /// What the find and print commands say in an own-engine tab.
 pub const NO_FIND_OR_PRINT: &str = "The own engine cannot find in a page or print yet";
 
@@ -1015,7 +1011,7 @@ impl ContentEngine for OwnTab {
     /// What the system engine is told to load is never opened here:
     /// [`OwnTab::open`] is the only way to go to a place.
     fn load(&self, _target: &LoadTarget) -> EngineResult<()> {
-        Err(ONLY_TEST_PAGES.into())
+        Err("The own engine cannot be told to load this.".into())
     }
 
     /// Reload always starts a fresh page process, whether or not the page
@@ -1206,8 +1202,10 @@ mod tests {
         let integration = tab.integration();
         assert_eq!(integration.presentation, Presentation::HostPresented);
         assert_eq!(integration.input, InputRouting::Forwarded);
-        let refused = tab.load(&LoadTarget::web("https://example.com/").unwrap());
-        assert_eq!(refused.unwrap_err().to_string(), ONLY_TEST_PAGES);
+        assert!(
+            tab.load(&LoadTarget::web("https://example.com/").unwrap())
+                .is_err()
+        );
         assert!(tab.load(&LoadTarget::Blank).is_err());
 
         let title = RefCell::new(None);

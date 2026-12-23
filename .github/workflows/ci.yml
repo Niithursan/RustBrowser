@@ -271,6 +271,7 @@ jobs:
           cargo build --locked -p rust-browser-network --features test-server
           cargo test --locked --bin rust-browser native_own_engine_opens_a_page_from_the_test_server -- --ignored --test-threads=1
           cargo test --locked --bin rust-browser native_own_engine_stops_opening_websites_when_a_public_build_is_old -- --ignored --test-threads=1
+          cargo test --locked --bin rust-browser native_own_engine_follows_links_across_sites -- --ignored --test-threads=1
           cargo test --locked --bin rust-browser native_own_engine_stopped_page_and_reload -- --ignored --test-threads=1
           cargo test --locked --bin rust-browser native_own_engine_keyboard_after_a_stop -- --ignored --test-threads=1
           cargo test --locked --bin rust-browser native_own_engine_hang_prompt_wait_and_close -- --ignored --test-threads=1

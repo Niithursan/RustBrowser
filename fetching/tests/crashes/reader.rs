@@ -3,7 +3,7 @@
 
 use fetching::made_up_answer;
 use request_rules::{Answer, Failure, FileKind, Load, Loader, RequestId, Rules, Step};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use web_address::WebAddress;
 
 /// An answer, all contents that arrived, and whether they ended as they should.
@@ -36,7 +36,7 @@ pub fn answer(bytes: &[u8]) {
 fn judge(answer: &Answer) {
     let address = WebAddress::parse("https://a.example/").unwrap();
     let mut loader = Loader::new(Rules::new("0.0.0"));
-    loader.open(&address, Load::Open);
+    loader.open(&address, Load::Open, Instant::now());
     let page = asked(&mut loader);
     loader.answered(page, Ok(answer)).unwrap();
     loader.arrived(page, Ok(None)).unwrap();
@@ -45,7 +45,7 @@ fn judge(answer: &Answer) {
         assert!(answer.values("content-type").next().is_some());
     }
 
-    loader.open(&address, Load::Open);
+    loader.open(&address, Load::Open, Instant::now());
     let page = asked(&mut loader);
     let html = ("content-type".to_owned(), b"text/html".to_vec());
     let html = Answer {

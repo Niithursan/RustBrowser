@@ -2900,8 +2900,9 @@ impl Session {
         if !moved && changes.iter().all(only_page) {
             return;
         }
-        // Decides where its links may lead.
-        let on_test_page = matches!(own.place(), Place::TestPage(_));
+        // Decides where its links may lead. While another page is asked for, the page
+        // before has none (`OwnTab::pump`).
+        let place = own.place();
         for change in changes {
             match change {
                 Change::Picture if own.stopped().is_none() => {
@@ -2919,10 +2920,7 @@ impl Session {
                         .take(120)
                         .collect();
                 }
-                // A website never opens one of the browser's own pages.
-                Change::LinkFollowed(address) => {
-                    links.push(test_pages::name(&address).filter(|_| on_test_page));
-                }
+                Change::LinkFollowed(address) => links.push(place.linked(&address)),
                 // The tab warns of it as long as it shows the page.
                 Change::Notice(_) => {}
                 // The page area dims itself; the toolbar asks whether to wait.
@@ -2938,24 +2936,19 @@ impl Session {
                 }
             }
         }
-        // A link is only a request: exactly the shipped test pages open, and
-        // nothing a page asks for ever goes to the system engine. The first
-        // one allowed wins; clicks after it were on a page on its way out.
-        match links.iter().flatten().next() {
-            Some(name) if own.stopped().is_none() => {
+        // A link is only a request, and nothing a page asks for ever goes to the system
+        // engine. The first one allowed wins; clicks after it were on a page on its way
+        // out.
+        let refused = links.iter().find_map(|link| link.as_ref().err().copied());
+        match links.into_iter().find_map(Result::ok) {
+            Some(place) if own.stopped().is_none() => {
                 window.notice.clear();
-                if let Err(message) = own.open(Place::TestPage(name)) {
+                if let Err(message) = own.open(place) {
                     window.notice = message;
                 }
                 follow_own_page(tab);
             }
-            None if !links.is_empty() => {
-                window.notice = if on_test_page {
-                    crate::own_tab::ONLY_TEST_PAGES.into()
-                } else {
-                    crate::own_tab::NO_SITE_LINKS.into()
-                };
-            }
+            None if let Some(refused) = refused => window.notice = refused.into(),
             _ => {}
         }
         // The site answered, maybe from another address, or did not.

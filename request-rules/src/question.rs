@@ -98,6 +98,11 @@ impl Question {
         &self.address
     }
 
+    /// Whether a server sent us here from another address.
+    pub fn has_moved(&self) -> bool {
+        self.tried.redirects > 0
+    }
+
     pub fn request(&self) -> &Request {
         &self.request
     }

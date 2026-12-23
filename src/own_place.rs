@@ -120,6 +120,24 @@ impl Place {
         })
     }
 
+    /// Where a link to `address` leads from here, or what to say when it is not followed.
+    /// Only a test page leads to test pages: a website opens none of the browser's own
+    /// pages. A website it leads to is still asked for under every rule, like a typed one.
+    pub fn linked(&self, address: &str) -> Result<Place, &'static str> {
+        let same_page = self.address();
+        let same_page = same_page.split('#').next();
+        if matches!(address.split_once('#'), Some((page, _)) if Some(page) == same_page) {
+            return Err(NO_PARTS);
+        }
+        let test_page = test_pages::name(address).filter(|_| matches!(self, Place::TestPage(_)));
+        match test_page {
+            Some(name) => Ok(Place::TestPage(name)),
+            None => WebLocation::parse(address)
+                .map(Place::Address)
+                .map_err(|_| NO_SUCH_LINKS),
+        }
+    }
+
     /// What the address field shows for it.
     pub fn text(&self) -> String {
         match self {
@@ -183,6 +201,11 @@ impl Place {
 /// The internal identity of words that were typed, like the new-tab page's:
 /// never a website address.
 const WORDS: &str = "rust-browser:words";
+
+/// What the browser says of a link to another part of the page it is on (issue #228).
+pub const NO_PARTS: &str = "The own engine cannot jump to a part of a page yet";
+/// What it says of a link to anything but a page the own engine may open from there.
+pub const NO_SUCH_LINKS: &str = "The own engine cannot open this link";
 
 /// Why an address was not opened. The browser decided it, and no site or page
 /// process has any say in the refusal page.
@@ -597,6 +620,79 @@ mod tests {
         }
         assert_eq!(place.address(), "rust-browser:test/boxes");
         assert!(place.in_system_engine(SearchEngine::Google).is_err());
+    }
+
+    #[test]
+    fn a_link_on_a_website_leads_to_websites_only() {
+        let site = typed("https://a.example/page?x#here");
+        for address in [
+            "https://a.example/next",
+            "https://b.example/",
+            "http://b.example/",
+            // The same page without a part of it is opened again.
+            "https://a.example/page?x",
+            "https://a.example/page?y#here",
+            // Refused later, with a page that says so.
+            "https://localhost/",
+            "https://a.example:8443/",
+        ] {
+            assert_eq!(site.linked(address), Ok(typed(address)), "{address}");
+        }
+        for address in [
+            "rust-browser:test/start",
+            "RUST-BROWSER:test/start",
+            "rust-browser:new-tab",
+            "rust-browser:words",
+            "mailto:someone@a.example",
+            "javascript:alert(1)",
+            "data:text/html,x",
+            "file:///C:/test",
+            "about:blank",
+            "ftp://a.example/",
+            "https://name:word@a.example/",
+            "two words",
+            "a.example",
+            "",
+        ] {
+            assert_eq!(site.linked(address), Err(NO_SUCH_LINKS), "{address}");
+        }
+        for address in [
+            "https://a.example/page?x#",
+            "https://a.example/page?x#there",
+        ] {
+            assert_eq!(site.linked(address), Err(NO_PARTS), "{address}");
+        }
+    }
+
+    #[test]
+    fn a_link_on_a_test_page_leads_to_test_pages_too() {
+        let start = Place::TestPage("start");
+        let boxes = start.linked("rust-browser:test/boxes");
+        assert_eq!(boxes, Ok(Place::TestPage("boxes")));
+        let website = start.linked("https://a.example/");
+        assert_eq!(website, Ok(typed("https://a.example/")));
+        assert_eq!(start.linked("rust-browser:test/start#x"), Err(NO_PARTS));
+        for address in [
+            "rust-browser:test/first",
+            "rust-browser:test/boxes#x",
+            "rust-browser:new-tab",
+            "mailto:someone@a.example",
+        ] {
+            assert_eq!(start.linked(address), Err(NO_SUCH_LINKS), "{address}");
+        }
+    }
+
+    #[test]
+    fn the_list_holds_websites_and_test_pages_together() {
+        let mut history = History::new(Place::TestPage("start"));
+        for number in 0..30 {
+            history.follow(typed(&format!("https://a.example/{number}")));
+            history.follow(Place::TestPage("boxes"));
+        }
+        let addresses = history.addresses();
+        assert_eq!(addresses.len(), 50);
+        assert_eq!(addresses[0], "https://a.example/5");
+        assert_eq!(addresses[49], "rust-browser:test/boxes");
     }
 
     #[test]
