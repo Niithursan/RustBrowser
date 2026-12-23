@@ -133,7 +133,8 @@ and ended by the same code as a page process, described below. What differs:
   address is refused either. So for those
   addresses it is our own checks that hold, on every connection we make and on what
   certificates name (above). They hold as long as the process does what we wrote. One that was
-  taken over by a server could reach such addresses, besides anything on the internet.
+  taken over by a server could reach such addresses, besides anything on the internet. The
+  owner accepted this risk on 2026-12-23 (decision record 0008).
 - **Messages.** Requests go to it and answers come back in checked messages with a direction
   and a largest length for each kind (`page-bridge/src/network/`), contents in pieces of at
   most 64 KiB. It may have sent 16 pieces that the browser has not used yet and no more, so a
