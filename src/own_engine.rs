@@ -18,10 +18,10 @@ use page_bridge::{
     windows::{Launcher, Lockdown, Program},
 };
 use rust_browser::{
-    own_place::{OPENING_GATE_PASSED, Place},
+    own_place::{Place, Sites},
     test_pages,
 };
-use std::{path::PathBuf, rc::Rc, sync::Arc};
+use std::{cell::Cell, path::PathBuf, rc::Rc, sync::Arc};
 
 /// A test page's file, by its name in `test_pages::NAMES`.
 fn page_html(name: &str) -> Option<&'static [u8]> {
@@ -171,6 +171,23 @@ fn lockdown() -> Lockdown {
     Lockdown::Lpac
 }
 
+/// The build number of the Windows this runs on; `None` if it does not say. Unlike
+/// other ways to ask, this one does not go by what the program's manifest names.
+fn windows_build() -> Option<u32> {
+    use windows::{
+        Wdk::System::SystemServices::RtlGetVersion,
+        Win32::System::SystemInformation::OSVERSIONINFOW,
+    };
+    let mut version = OSVERSIONINFOW {
+        dwOSVersionInfoSize: size_of::<OSVERSIONINFOW>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: `version` is a valid structure of the size it states, and lives until
+    // the call returns.
+    let told = unsafe { RtlGetVersion(&mut version) };
+    told.is_ok().then_some(version.dwBuildNumber)
+}
+
 /// Started the first time an own-engine tab opens, and kept for the browser's run.
 pub struct OwnEngine {
     starter: Rc<Starter>,
@@ -193,7 +210,8 @@ impl OwnEngine {
                 launcher,
                 fonts,
                 fetching: Fetching::new(wake),
-                opens_sites: OPENING_GATE_PASSED,
+                sites: Cell::new(Sites::of_this_build(windows_build())),
+                expiry_dismissed: Cell::new(false),
             }),
         })
     }
@@ -210,7 +228,15 @@ impl OwnEngine {
     pub fn use_test_server(&mut self, server: page_bridge::windows::TestServer) {
         let starter = Rc::get_mut(&mut self.starter).expect("a tab is open");
         starter.launcher.use_test_server(server);
-        starter.opens_sites = true;
+        self.change_sites(|sites| sites.gate_passed = true);
+    }
+
+    /// Changes what decides whether addresses open from now on.
+    #[cfg(test)]
+    pub fn change_sites(&self, change: impl FnOnce(&mut Sites)) {
+        let mut sites = self.starter.sites.get();
+        change(&mut sites);
+        self.starter.sites.set(sites);
     }
 
     /// Asks every page process started from now on to misbehave as `how`. Only a page
@@ -262,6 +288,13 @@ impl OwnEngine {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every machine that runs these tests has a Windows that is accepted.
+    #[test]
+    fn windows_tells_its_build_number() {
+        let build = windows_build().unwrap();
+        assert!((22_000..100_000).contains(&build), "{build}");
+    }
 
     #[test]
     fn every_test_page_ships_with_its_style_sheets_and_pictures() {

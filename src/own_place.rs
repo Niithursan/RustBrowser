@@ -18,6 +18,76 @@ use serde::Serialize;
 /// gate's conditions and the owner's approval, may turn it on.
 pub const OPENING_GATE_PASSED: bool = false;
 
+/// When this public build was made, in seconds since 1970 (UTC); `None` in a build
+/// from source. The release workflow gives it as `RUST_BROWSER_PUBLIC_RELEASE`, which
+/// is also what makes a build public, so none is without its time.
+pub const BUILT: Option<u64> = match option_env!("RUST_BROWSER_PUBLIC_RELEASE") {
+    Some(seconds) => Some(build_time(seconds)),
+    None => None,
+};
+
+/// Fails the build on anything but a time in seconds after this was written
+/// (2026-12-23); milliseconds and a bare `1` are none.
+const fn build_time(seconds: &str) -> u64 {
+    match u64::from_str_radix(seconds, 10) {
+        Ok(time) if time >= 1_797_984_000 && time < 10_000_000_000 => time,
+        _ => panic!("RUST_BROWSER_PUBLIC_RELEASE has to be the time of the build in seconds"),
+    }
+}
+
+const DAY: u64 = 24 * 60 * 60;
+/// How long a public build opens websites. There is no updater, so whoever does not
+/// update would otherwise read strangers' pages with known flaws for years.
+const OPENS_FOR: u64 = 60 * DAY;
+/// The last part of [`OPENS_FOR`], in which a notice says that it ends.
+const NOTICE_FOR: u64 = 14 * DAY;
+
+/// The build number of the first Windows 11. The attack tests passed on Windows 11
+/// and on nothing before it. Later versions need no new test, because the lockdown is
+/// confirmed at every start.
+const OLDEST_WINDOWS: u32 = 22_000;
+
+/// What decides whether this copy of the browser opens websites in the own engine at
+/// all, whatever the address.
+#[derive(Clone, Copy, Debug)]
+pub struct Sites {
+    /// [`OPENING_GATE_PASSED`] in every build but a test with a server of its own.
+    pub gate_passed: bool,
+    /// [`BUILT`] everywhere but in tests.
+    pub built: Option<u64>,
+    /// The build number of the Windows it runs on, if Windows told it.
+    pub windows_build: Option<u32>,
+}
+
+impl Sites {
+    pub fn of_this_build(windows_build: Option<u32>) -> Sites {
+        Sites {
+            gate_passed: OPENING_GATE_PASSED,
+            built: BUILT,
+            windows_build,
+        }
+    }
+
+    /// Why no website opens at `now` (seconds since 1970, by the PC's clock).
+    fn refusal(self, now: u64) -> Option<Refusal> {
+        if !self.gate_passed {
+            return Some(Refusal::GateShut);
+        }
+        // Before the build's age, because a newer version would not help here.
+        if self
+            .windows_build
+            .is_none_or(|build| build < OLDEST_WINDOWS)
+        {
+            return Some(Refusal::OldWindows);
+        }
+        match now.checked_sub(self.built?) {
+            // The clock is wrong, so nobody knows how old this build is.
+            None => Some(Refusal::ClockBeforeBuild),
+            Some(age) => (age >= OPENS_FOR).then_some(Refusal::Expired),
+        }
+    }
+}
+
 /// Where an own-engine tab was asked to go.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Place {
@@ -69,14 +139,28 @@ impl Place {
         }
     }
 
-    /// Why the own engine does not open it, if it does not. `opens_sites` is
-    /// [`OPENING_GATE_PASSED`] in every build but a test with a server of its own.
-    pub fn refusal(&self, opens_sites: bool) -> Option<Refusal> {
+    /// Why the own engine does not open it at `now` (seconds since 1970), if it does not.
+    pub fn refusal(&self, sites: Sites, now: u64) -> Option<Refusal> {
         match self {
             Place::TestPage(_) => None,
-            Place::Address(_) => (!opens_sites).then_some(Refusal::GateShut),
+            Place::Address(_) => sites.refusal(now),
             Place::Words(_) => Some(Refusal::NotAnAddress),
         }
+    }
+
+    /// What to say beside a website during the last days in which this build opens any.
+    pub fn expiry_notice(&self, sites: Sites, now: u64) -> Option<String> {
+        if !matches!(self, Place::Address(_)) || sites.refusal(now).is_some() {
+            return None;
+        }
+        let left = OPENS_FOR.checked_sub(now.checked_sub(sites.built?)?)?;
+        let days = left.div_ceil(DAY);
+        let unit = if days == 1 { "day" } else { "days" };
+        (left <= NOTICE_FOR).then(|| {
+            format!(
+                "This version stops opening websites in the own engine in {days} {unit}. Install a newer version of Rust Browser."
+            )
+        })
     }
 
     /// The address the system engine opens for it: a search for words. A test page
@@ -99,6 +183,12 @@ const WORDS: &str = "rust-browser:words";
 pub enum Refusal {
     /// The opening gate is shut.
     GateShut,
+    /// The attack tests did not pass on this version of Windows.
+    OldWindows,
+    /// This public build is too old.
+    Expired,
+    /// The clock says that this public build has not been made yet.
+    ClockBeforeBuild,
     /// Words were typed.
     NotAnAddress,
     /// The rules forbid it, no page came, or this computer cannot hold a page process to
@@ -113,6 +203,24 @@ impl Refusal {
                 title: "The own engine does not open websites yet",
                 reason: "This build opens only the test pages that come with it.",
                 hint: "Nothing was sent to this site.",
+                ways: &[WayOn::OpenInSystemEngine],
+            },
+            Refusal::OldWindows => InsteadPage {
+                title: "The own engine does not open websites on this Windows",
+                reason: "It needs Windows 11 or later, where its protection against harmful pages was tested.",
+                hint: "Nothing was sent to this site.",
+                ways: &[WayOn::OpenInSystemEngine],
+            },
+            Refusal::Expired => InsteadPage {
+                title: "This version is too old to open websites",
+                reason: "A newer version of Rust Browser is needed. For your safety, each version opens websites in the own engine for 60 days only.",
+                hint: "Nothing was sent to this site.",
+                ways: &[WayOn::OpenInSystemEngine],
+            },
+            Refusal::ClockBeforeBuild => InsteadPage {
+                title: "The clock of this PC is wrong",
+                reason: "It is set to a time before this version was made, so the own engine cannot tell whether a newer version is needed.",
+                hint: "Nothing was sent to this site. Set the date and time, then reload.",
                 ways: &[WayOn::OpenInSystemEngine],
             },
             Refusal::NotAnAddress => InsteadPage {
@@ -248,6 +356,16 @@ mod tests {
         Place::typed(input).unwrap()
     }
 
+    /// 2027-01-15, 08:00 UTC.
+    const NOW: u64 = 1_800_000_000;
+    const WINDOWS_11: u32 = 22_000;
+    /// A build from source with the gate open, on Windows 11.
+    const OPEN: Sites = Sites {
+        gate_passed: true,
+        built: None,
+        windows_build: Some(WINDOWS_11),
+    };
+
     fn at(name: &'static str, scroll: f32) -> Entry {
         let place = Place::TestPage(name);
         Entry { place, scroll }
@@ -271,7 +389,7 @@ mod tests {
         ] {
             let place = typed(input);
             assert_eq!(
-                place.refusal(OPENING_GATE_PASSED),
+                place.refusal(Sites::of_this_build(Some(WINDOWS_11)), NOW),
                 Some(Refusal::GateShut),
                 "{input}"
             );
@@ -285,7 +403,7 @@ mod tests {
         }
         // Where the gate is open it is asked for, and becomes what it turns out to be.
         let place = typed("http://a.example/old");
-        assert_eq!(place.refusal(true), None);
+        assert_eq!(place.refusal(OPEN, NOW), None);
         let mut history = History::new(place);
         history.scrolled(30.0);
         history.moved(WebLocation::parse("https://b.example/new").unwrap());
@@ -299,6 +417,134 @@ mod tests {
     }
 
     #[test]
+    fn only_a_time_in_seconds_makes_a_public_build() {
+        assert_eq!(build_time("1800000000"), NOW);
+        for wrong in ["", "1", "yes", "2027-01-15", "1800000000000", "-1800000000"] {
+            assert!(
+                std::panic::catch_unwind(|| build_time(wrong)).is_err(),
+                "{wrong}"
+            );
+        }
+    }
+
+    /// The release workflow and CI run this with `RUST_BROWSER_PUBLIC_RELEASE` set as for
+    /// the public build itself.
+    #[test]
+    #[ignore = "Requires RUST_BROWSER_PUBLIC_RELEASE"]
+    fn a_public_build_has_its_time_and_no_switch() {
+        let built = BUILT.expect("not a public build");
+        let now = std::time::UNIX_EPOCH.elapsed().unwrap().as_secs();
+        assert!(now.abs_diff(built) < DAY, "built at {built}, now {now}");
+        assert_eq!(Sites::of_this_build(None).built, Some(built));
+        let has_switch = test_pages::AVAILABLE;
+        assert!(!has_switch);
+    }
+
+    #[test]
+    fn a_public_build_stops_opening_websites_after_60_days() {
+        let website = typed("example.com");
+        let public = Sites {
+            built: Some(NOW),
+            ..OPEN
+        };
+        let ends = NOW + 60 * DAY;
+        for (now, refusal) in [
+            (0, Some(Refusal::ClockBeforeBuild)),
+            (NOW - 1, Some(Refusal::ClockBeforeBuild)),
+            (NOW, None),
+            (ends - DAY, None),
+            (ends - 1, None),
+            (ends, Some(Refusal::Expired)),
+            (ends + DAY, Some(Refusal::Expired)),
+            (u64::MAX, Some(Refusal::Expired)),
+        ] {
+            assert_eq!(website.refusal(public, now), refusal, "at {now}");
+        }
+        // A build from source never does.
+        for now in [0, ends, u64::MAX] {
+            assert_eq!(website.refusal(OPEN, now), None);
+            assert_eq!(website.expiry_notice(OPEN, now), None);
+        }
+        for refusal in [Refusal::Expired, Refusal::ClockBeforeBuild] {
+            assert_eq!(refusal.page().ways, [WayOn::OpenInSystemEngine]);
+        }
+        assert!(Refusal::Expired.page().reason.contains("newer version"));
+    }
+
+    #[test]
+    fn a_notice_counts_down_the_last_14_days() {
+        let website = typed("example.com");
+        let public = Sites {
+            built: Some(NOW),
+            ..OPEN
+        };
+        let ends = NOW + 60 * DAY;
+        for (now, left) in [
+            (NOW - 1, None),
+            (NOW, None),
+            (ends - 14 * DAY - 1, None),
+            (ends - 14 * DAY, Some("in 14 days")),
+            (ends - 13 * DAY - 1, Some("in 14 days")),
+            (ends - 13 * DAY, Some("in 13 days")),
+            (ends - DAY - 1, Some("in 2 days")),
+            (ends - DAY, Some("in 1 day.")),
+            (ends - 1, Some("in 1 day.")),
+            (ends, None),
+        ] {
+            let notice = website.expiry_notice(public, now);
+            assert_eq!(notice.is_some(), left.is_some(), "at {now}: {notice:?}");
+            let has_days = left.is_none_or(|left| notice.as_ref().unwrap().contains(left));
+            assert!(has_days, "at {now}: {notice:?}");
+        }
+        // Not where websites do not open anyway, and not for words.
+        let last_day = ends - 1;
+        for shut in [
+            Sites {
+                gate_passed: false,
+                ..public
+            },
+            Sites {
+                windows_build: None,
+                ..public
+            },
+        ] {
+            assert_eq!(website.expiry_notice(shut, last_day), None);
+        }
+        assert_eq!(typed("two words").expiry_notice(public, last_day), None);
+    }
+
+    #[test]
+    fn websites_open_only_on_windows_11_and_later() {
+        let website = typed("example.com");
+        for (build, opens) in [
+            (None, false),
+            // The last Windows 10 and Windows Server 2022.
+            (Some(19_045), false),
+            (Some(20_348), false),
+            (Some(21_999), false),
+            (Some(22_000), true),
+            (Some(26_300), true),
+        ] {
+            let sites = Sites {
+                windows_build: build,
+                ..OPEN
+            };
+            let refusal = (!opens).then_some(Refusal::OldWindows);
+            assert_eq!(website.refusal(sites, NOW), refusal, "{build:?}");
+        }
+        // A newer version would not help there.
+        let expired_too = Sites {
+            built: Some(NOW - 61 * DAY),
+            windows_build: Some(19_045),
+            ..OPEN
+        };
+        assert_eq!(website.refusal(expired_too, NOW), Some(Refusal::OldWindows));
+        let page = Refusal::OldWindows.page();
+        assert_eq!(page.ways, [WayOn::OpenInSystemEngine]);
+        assert!(page.reason.contains("Windows 11"));
+    }
+
+    #[test]
     fn typed_words_offer_a_search_in_the_system_engine() {
         for (input, search) in [
             (
@@ -309,7 +555,7 @@ mod tests {
         ] {
             let place = typed(input);
             assert_eq!(place, Place::Words(input.trim().into()));
-            assert_eq!(place.refusal(true), Some(Refusal::NotAnAddress));
+            assert_eq!(place.refusal(OPEN, NOW), Some(Refusal::NotAnAddress));
             assert_eq!(place.text(), input.trim());
             assert_eq!(
                 place.in_system_engine(SearchEngine::DuckDuckGo).as_deref(),
@@ -327,7 +573,18 @@ mod tests {
     fn a_typed_test_page_opens() {
         let place = typed(" rust-browser:test/boxes ");
         assert_eq!(place, Place::TestPage("boxes"));
-        assert_eq!(place.refusal(false), None);
+        // Whatever keeps websites shut.
+        for sites in [
+            Sites::of_this_build(None),
+            Sites {
+                built: Some(NOW - 1000 * DAY),
+                windows_build: Some(19_045),
+                ..OPEN
+            },
+        ] {
+            assert_eq!(place.refusal(sites, NOW), None);
+            assert_eq!(place.expiry_notice(sites, NOW), None);
+        }
         assert_eq!(place.address(), "rust-browser:test/boxes");
         assert!(place.in_system_engine(SearchEngine::Google).is_err());
     }

@@ -1315,8 +1315,14 @@ record (`page_process_crashed`, `page_process_bad_message`, `page_structure_brok
 fully locked-down page process; nothing restarts by itself or falls back to the system
 engine. The page program and the Liberation fonts'
 licence (`LICENSE-LIBERATION-FONTS.txt`) ship in the ZIP and Setup; public releases
-are built with `RUST_BROWSER_PUBLIC_RELEASE=1`, which removes the switch. From
-source, build the page program next to the browser first:
+are built with `RUST_BROWSER_PUBLIC_RELEASE` set to the time of the build (seconds since
+1970, UTC), which removes the switch. Once websites open in the own engine, a public
+build opens them for 60 days after that time, by the PC's clock, because nothing updates
+Rust Browser by itself: during the last 14 days a notice on websites says so, and after them,
+or while the clock is set to before the build, a refusal page does, with **Open in system
+engine**. Builds from source have no such end. In every build websites will need Windows 11
+or later, where the lockdown was tested against attacks. Test pages and everything else are
+not affected. From source, build the page program next to the browser first:
 
 ```powershell
 cargo build -p rust-browser-page

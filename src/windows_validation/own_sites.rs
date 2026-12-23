@@ -11,7 +11,10 @@ use crate::own_engine::OwnEngine;
 use page_bridge::windows::{TestServer, tunnel};
 use rustls::version::TLS13;
 use server::{Dates, Issuer, Reply, Server};
-use std::sync::{Condvar, OnceLock};
+use std::{
+    sync::{Condvar, OnceLock},
+    time::UNIX_EPOCH,
+};
 
 #[allow(dead_code, reason = "it can do more than this test needs")]
 #[path = "../../fetching/tests/server/mod.rs"]
@@ -455,6 +458,136 @@ fn steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
     Ok(())
 }
 
+/// Has the browser take itself for a public build made this many days ago.
+fn built_days_ago(s: &Session, days: u64) -> Result<(), String> {
+    let now = UNIX_EPOCH.elapsed().map_err(|e| e.to_string())?.as_secs();
+    let own_engine = s.own_engine.as_ref().ok_or("No own engine")?;
+    own_engine.change_sites(|sites| sites.built = Some(now - days * 24 * 60 * 60));
+    Ok(())
+}
+
+/// A public build's last days, its end, and a Windows on which no website opens. The
+/// mark is how many requests the server had before.
+fn expiry_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
+    const NOTICE: &str = "This version stops opening websites in the own engine in 10 days. Install a newer version of Rust Browser.";
+    const SECOND: &str = "https://page.example/second";
+    let site = SITE.get().ok_or("No server")?;
+    let go = |p: &mut Probe, to: &str| p.command(el, 0, Command::Navigate(to.into()));
+    let loaded = |s: &Session, title: &str| shown(s).is_some_and(|page| page.1 == title);
+    let start = test_pages::address(test_pages::START);
+    match p.phase {
+        0 => {
+            p.command(el, 0, Command::SetOwnEngine(true))?;
+            let mut own_engine = OwnEngine::new(p.s()?.network_wake())?;
+            own_engine.use_test_server(site.way.clone());
+            p.s()?.own_engine = Some(own_engine);
+            built_days_ago(p.s()?, 45)?;
+            p.command(el, 0, Command::NewOwnEngineTab)?;
+            go(p, PAGE)?;
+            p.next();
+        }
+        // Two weeks and a day before the end there is nothing to say.
+        1 => {
+            if loaded(p.s()?, "Marmalade") && notice_bar_shows(p, "")? {
+                built_days_ago(p.s()?, 50)?;
+                go(p, SECOND)?;
+                p.next();
+            }
+        }
+        2 => {
+            if loaded(p.s()?, "Second") && notice_bar_shows(p, NOTICE)? {
+                go(p, &start)?;
+                p.next();
+            }
+        }
+        // Test pages have no end.
+        3 => {
+            if start_page_shown(p.s()?).is_some() && notice_bar_shows(p, "")? {
+                p.command(el, 0, Command::Back)?;
+                p.next();
+            }
+        }
+        4 => {
+            if loaded(p.s()?, "Second") && notice_bar_shows(p, NOTICE)? {
+                p.command(el, 0, Command::DismissNotice)?;
+                go(p, PAGE)?;
+                p.next();
+            }
+        }
+        // Put away once, it stays away also from the next page and tab.
+        5 => {
+            if loaded(p.s()?, "Marmalade") && notice_bar_shows(p, "")? {
+                p.command(el, 0, Command::NewOwnEngineTab)?;
+                go(p, SECOND)?;
+                p.next();
+            }
+        }
+        6 => {
+            if loaded(p.s()?, "Second") && notice_bar_shows(p, "")? {
+                p.command(el, 0, Command::CloseActive)?;
+                built_days_ago(p.s()?, 60)?;
+                p.next();
+            }
+        }
+        // The page that is open stays; opening it again does not work any more.
+        7 => {
+            if loaded(p.s()?, "Marmalade") {
+                p.marks = vec![site.server.requests().len()];
+                p.command(el, 0, Command::Reload)?;
+                ask_toolbar(p, INSTEAD_PAGE)?;
+                p.next();
+            }
+        }
+        8 => {
+            // The address field had the keyboard, and Reload leaves it there.
+            if refusal_page_reads(p, Refusal::Expired, PAGE, "address", 0)? {
+                expect("It runs for no site", network(p.s()?).is_none())?;
+                go(p, &start)?;
+                p.next();
+            }
+        }
+        9 => {
+            if start_page_shown(p.s()?).is_some() {
+                let own_engine = p.s()?.own_engine.as_ref().ok_or("No own engine")?;
+                own_engine.change_sites(|sites| {
+                    sites.built = None;
+                    sites.windows_build = Some(19_045);
+                });
+                p.next();
+            }
+        }
+        10 | 11 => typed_and_entered(p, 10, SECOND)?,
+        12 => {
+            if refusal_page_reads(p, Refusal::OldWindows, SECOND, "instead-title", 0)? {
+                expect("It runs for no site", network(p.s()?).is_none())?;
+                let requests = site.server.requests().len();
+                expect("The site was asked", requests == p.marks[0])?;
+                p.command(el, 0, Command::Back)?;
+                p.next();
+            }
+        }
+        13 => {
+            let is_back = start_page_shown(p.s()?).is_some();
+            if is_back {
+                p.log.push("own engine: a public build's end".into());
+                p.done = true;
+                el.exit();
+            }
+        }
+        _ => {}
+    }
+    if p.phase > 0 && p.at.elapsed() > STALLED {
+        let (phase, answer) = (p.phase, toolbar_answer(p));
+        let s = p.s()?;
+        return Err(format!(
+            "Phase {phase} did not finish: {:?}, refused {:?}, {answer:?}",
+            shown(s),
+            own(s, |own| own.refused()),
+        ));
+    }
+    Ok(())
+}
+
 /// The files under `folder` that have the page's own text in them.
 fn with_mark(folder: &Path, found: &mut Vec<PathBuf>) {
     for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
@@ -471,6 +604,15 @@ fn with_mark(folder: &Path, found: &mut Vec<PathBuf>) {
             }
         }
     }
+}
+
+#[test]
+#[ignore = "Requires Windows/WebView2, the page program and the network program with test-server"]
+fn native_own_engine_stops_opening_websites_when_a_public_build_is_old() {
+    SITE.get_or_init(start_site);
+    hold_back(false);
+    let (root, _) = run("own-engine-expiry", expiry_steps, |_, _| {});
+    let _ = std::fs::remove_dir_all(root);
 }
 
 #[test]

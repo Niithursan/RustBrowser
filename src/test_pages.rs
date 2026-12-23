@@ -7,10 +7,9 @@
 //! the system engine.
 
 /// Whether this build offers the own engine: only on Windows, and never in a
-/// public release. The release workflow builds public releases with
-/// `RUST_BROWSER_PUBLIC_RELEASE` set, which leaves out the switch, the Menu
+/// public release ([`crate::own_place::BUILT`]), which leaves out the switch, the Menu
 /// item and own-engine tabs.
-pub const AVAILABLE: bool = cfg!(windows) && option_env!("RUST_BROWSER_PUBLIC_RELEASE").is_none();
+pub const AVAILABLE: bool = cfg!(windows) && crate::own_place::BUILT.is_none();
 
 /// The start of every test page's address.
 pub const PREFIX: &str = "rust-browser:test/";

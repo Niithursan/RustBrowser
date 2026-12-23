@@ -8983,7 +8983,7 @@ fn typed_and_entered(p: &mut Probe, at: u32, text: &str) -> Result<(), String> {
 }
 
 /// Whether the toolbar page shows `refusal` for `address` with the keyboard on
-/// `focus`, no page process runs for the tab and nothing contacted the server;
+/// `focus`, no page process runs for the tab and nothing contacted the counting server;
 /// asks again until it does.
 fn refusal_page_reads(
     p: &mut Probe,
@@ -8994,7 +8994,9 @@ fn refusal_page_reads(
 ) -> Result<bool, String> {
     let page = refusal.page();
     let button = match refusal {
-        Refusal::GateShut => "Open in system engine",
+        Refusal::GateShut | Refusal::OldWindows | Refusal::Expired | Refusal::ClockBeforeBuild => {
+            "Open in system engine"
+        }
         Refusal::NotAnAddress => "Search in system engine",
         Refusal::NotLoaded => "Try again",
     };
@@ -9027,7 +9029,7 @@ fn refusal_page_reads(
     {
         return Err("The refused tab still has its page".into());
     }
-    let made = COUNTED.get().ok_or("No server")?.connections();
+    let made = COUNTED.get().map_or(0, |server| server.connections());
     if made != connections {
         return Err(format!(
             "{made} connections instead of {connections} after {address} was refused"

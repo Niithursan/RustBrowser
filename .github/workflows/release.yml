@@ -80,7 +80,7 @@ jobs:
           cargo build --locked -p rust-browser-network --features test-server
           if ($LASTEXITCODE -ne 0) { throw 'Network program build with the test server failed' }
           $env:PAGE_LOCKDOWN = 'appcontainer'
-          foreach ($test in @('native_own_tab','native_own_engine_test_pages_open_restore_and_drop','native_own_engine_refuses_typed_addresses','native_own_engine_opens_a_page_from_the_test_server','native_own_engine_stopped_page_and_reload','native_own_engine_keyboard_after_a_stop','native_own_engine_hang_prompt_wait_and_close','native_own_engine_low_memory_ends_hidden_pages_first','native_own_engine_scrolls_and_resizes','native_own_engine_links_and_history','native_own_engine_shows_the_pictures_page','native_own_engine_warns_of_partial_results','native_own_engine_zoom_hiding_dropdown_and_fullscreen')) {
+          foreach ($test in @('native_own_tab','native_own_engine_test_pages_open_restore_and_drop','native_own_engine_refuses_typed_addresses','native_own_engine_opens_a_page_from_the_test_server','native_own_engine_stops_opening_websites_when_a_public_build_is_old','native_own_engine_stopped_page_and_reload','native_own_engine_keyboard_after_a_stop','native_own_engine_hang_prompt_wait_and_close','native_own_engine_low_memory_ends_hidden_pages_first','native_own_engine_scrolls_and_resizes','native_own_engine_links_and_history','native_own_engine_shows_the_pictures_page','native_own_engine_warns_of_partial_results','native_own_engine_zoom_hiding_dropdown_and_fullscreen')) {
             cargo test --locked --bin rust-browser $test -- --ignored --test-threads=1
             if ($LASTEXITCODE -ne 0) { throw "Native regression failed: $test" }
           }
@@ -110,10 +110,17 @@ jobs:
           $actual = cargo audit --version
           if ($LASTEXITCODE -ne 0 -or ($actual -split ' ')[-1] -cne '0.22.2') { throw 'Unexpected cargo-audit version' }
       - run: cargo audit --deny warnings
-      # A public release leaves out the own engine's test pages (src/test_pages.rs).
-      - run: cargo build --locked --release
-        env:
-          RUST_BROWSER_PUBLIC_RELEASE: '1'
+      # The time of the build makes it a public one: without the own engine's switch, and
+      # opening websites in the own engine for 60 days only (src/own_place.rs).
+      - name: Build the public release
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $env:RUST_BROWSER_PUBLIC_RELEASE = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+          cargo test --locked --lib own_place::tests::a_public_build_has_its_time_and_no_switch -- --ignored --exact
+          if ($LASTEXITCODE -ne 0) { throw 'The public build has no time or has the switch' }
+          cargo build --locked --release
+          if ($LASTEXITCODE -ne 0) { throw 'Public release build failed' }
       - run: cargo build --locked --release -p rust-browser-page
       # Everything in it is built from source: without the assembler, or with this set
       # to anything else, its cryptography would come ready-made (decision record 0009).
