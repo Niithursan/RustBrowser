@@ -2,7 +2,7 @@
 name = "own-engine-fuzz"
 version = "0.0.0"
 edition = "2024"
-description = "Fuzzing of the own engine's HTML, CSS, PNG and web address readers, of how it reads servers' answers, of how it knows a picture and of what the browser hears from its network process"
+description = "Fuzzing of the own engine's HTML, CSS, PNG and web address readers, of how it reads servers' answers, of how it knows a picture and of what the browser hears from its network process and its page processes"
 license = "MIT"
 publish = false
 
@@ -74,6 +74,13 @@ bench = false
 [[bin]]
 name = "network"
 path = "targets/network.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "page"
+path = "targets/page.rs"
 test = false
 doc = false
 bench = false

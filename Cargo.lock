@@ -2607,6 +2607,7 @@ dependencies = [
  "own-engine",
  "page-bridge",
  "rust-browser-page",
+ "web-address",
 ]
 
 [[package]]

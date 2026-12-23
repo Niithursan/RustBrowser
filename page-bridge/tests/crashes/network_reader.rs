@@ -2,6 +2,7 @@
 //! the format's checks, what may come when, and then the rules for what is fetched. The
 //! crash tests (page-bridge/tests/crashes.rs) and fuzzing (engine/fuzz/) share this.
 
+use crate::messages::{PROCESS, with_headers};
 use page_bridge::{
     network::{
         message::{FromNetwork, HEADER, MOST_PIECE, ReadError, Reader},
@@ -13,29 +14,10 @@ use request_rules::{Failure, FileKind, Impossible, Load, Loader, RequestId, Rule
 use std::collections::BTreeMap;
 use web_address::WebAddress;
 
-const PROCESS: u32 = 7;
-
-/// Reads the bytes twice: as they are, and as short messages whose headers are right,
-/// since next to nothing that is made up gets past those. Each of these is its kind (one
-/// byte), its length (two) and its contents, or what is left of them.
+/// Reads the bytes twice: as they are, and as short messages whose headers are right.
 pub fn network(bytes: &[u8]) {
     Browser::new().hear(bytes);
-    let (mut rest, mut said) = (bytes, Vec::new());
-    let mut number = 0_u32;
-    while let [kind, low, high, more @ ..] = rest {
-        let length = usize::from(u16::from_le_bytes([*low, *high])).min(more.len());
-        let (contents, after) = more.split_at(length);
-        number += 1;
-        said.extend(b"RBnw");
-        said.extend(1_u16.to_le_bytes());
-        said.extend(u16::from(*kind).to_le_bytes());
-        said.extend(PROCESS.to_le_bytes());
-        said.extend(number.to_le_bytes());
-        said.extend((length as u32).to_le_bytes());
-        said.extend(contents);
-        rest = after;
-    }
-    Browser::new().hear(&said);
+    Browser::new().hear(&with_headers(*b"RBnw", bytes));
 }
 
 /// A browser with one tab, which has asked for a page.

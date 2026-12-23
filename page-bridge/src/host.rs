@@ -6,6 +6,10 @@
 //! (`conversation.rs`). Received messages wait until [`PageProcess::pump`]; `wake`
 //! is called after each one so the caller knows to pump.
 //!
+//! A page is sent in pieces, as it arrives, and says which files it needs
+//! ([`Change::Wanted`]). Loading takes as long as it takes: only a page that says it can
+//! be shown owes a picture, and one that waits for the network is not hung.
+//!
 //! `wake` is also called once a second. Each pump then asks the page
 //! process "are you still there?" (once the last question was answered). A page
 //! process that has not started, answered or sent a picture it was asked for
@@ -22,11 +26,13 @@ use crate::windows::ContainerDetails;
 use crate::{
     conversation::{Conversation, Incoming, Wake},
     message::{
-        Content, FONT_FILES, Key, Modifiers, Notice, Reader, Size, ToBrowser, ToPage, Writer,
+        FONT_FILES, FilePart, Key, MAX_PIECE, Modifiers, Notice, Opening, Reader, Size, ToBrowser,
+        ToPage, Writer,
     },
     session::{Fault, Outcome, Session},
     windows::{Child, Ending, Launcher, LockdownError, OUT_OF_MEMORY, Program, SharedMemory},
 };
+
 use std::{
     sync::{
         Arc,
@@ -36,6 +42,7 @@ use std::{
 };
 
 pub use crate::conversation::{HANG, TICK};
+pub use crate::session::{FileId, Wanted};
 
 /// The largest page area side, in screen pixels.
 pub const MAX_SIDE: u32 = 16_384;
@@ -121,6 +128,14 @@ pub enum Change {
     /// A link to this address was clicked. Only a request: whoever shows the
     /// page checks the address and decides what opens.
     LinkFollowed(String),
+    /// The page needs this file: [`PageProcess::tell`] it what comes of it. Only a
+    /// request, too; all that is checked is that the address is `https`, or belongs to
+    /// the browser and is asked for by a page of the browser.
+    Wanted(Wanted),
+    /// The page can be shown; its first picture follows if it has a page area.
+    Ready,
+    /// The page has all its contents and files, but for those that are missing.
+    Complete,
     /// A page too large to read whole ([`Notice::TooLarge`]); a broken
     /// structure stops the page process instead.
     Notice(Notice),
@@ -145,8 +160,8 @@ pub struct PageProcess {
     session: Session,
     status: Status,
     fonts: Option<(u64, [u32; FONT_FILES.len()])>,
-    /// Waiting for the lockdown to be confirmed.
-    pending_page: Option<(Content, f32)>,
+    /// Pages and their contents, waiting for the lockdown to be confirmed, as is the area.
+    pending: Vec<ToPage>,
     pending_area: bool,
     area: Option<Area>,
     picture: Option<Picture>,
@@ -159,7 +174,7 @@ pub struct PageProcess {
     /// When the next "are you still there?" is due.
     next_tick: Instant,
     /// Since when each thing the page process owes the browser is awaited:
-    /// its start, an answer, the picture for the latest size or page.
+    /// its start, an answer, the picture for the latest size of a page that is ready.
     since_start: Option<Instant>,
     since_question: Option<Instant>,
     since_picture: Option<Instant>,
@@ -196,7 +211,7 @@ impl PageProcess {
             session: Session::new(),
             status: Status::Starting,
             fonts: Some((font_handle, fonts.lengths)),
-            pending_page: None,
+            pending: Vec::new(),
             pending_area: false,
             area: None,
             picture: None,
@@ -304,28 +319,61 @@ impl PageProcess {
         self.scroll
     }
 
-    /// Opens `content` in place of the page before, `scroll` CSS pixels down,
-    /// now or once the lockdown is confirmed. The last picture stays until the
-    /// new page's first; nothing else of the page before is reported any more.
-    pub fn load(&mut self, content: Content, scroll: f32) {
-        if self.session.confirmed() {
-            self.send_page(content, scroll);
-        } else {
-            self.pending_page = Some((content, scroll));
+    /// Opens a page in place of the page before; [`PageProcess::add`] its contents. The
+    /// last picture stays until the new page's first; nothing else of the page before is
+    /// reported any more.
+    pub fn open(&mut self, opening: Opening) {
+        self.scroll = opening.scroll;
+        self.since_picture = None;
+        let number = self.session.next_page(&opening.address);
+        // Every page is opened, in order, but nothing more of an earlier one is of use.
+        self.pending
+            .retain(|kept| !matches!(kept, ToPage::Contents(_) | ToPage::End));
+        self.send_or_keep(ToPage::Open { number, opening });
+    }
+
+    /// Adds the next contents of the page, however many. After their end none are sent.
+    pub fn add(&mut self, contents: &[u8]) {
+        if self.session.takes_contents() {
+            for piece in contents.chunks(MAX_PIECE) {
+                self.send_or_keep(ToPage::Contents(piece.to_vec()));
+            }
         }
     }
 
-    fn send_page(&mut self, content: Content, scroll: f32) {
-        self.scroll = scroll;
-        if self.area.is_some() {
-            self.since_picture = Some(Instant::now());
+    /// Says that the page's contents are all there, or that no more will come.
+    pub fn end(&mut self) {
+        if self.session.end() {
+            self.send_or_keep(ToPage::End);
         }
-        let number = self.session.next_page();
-        self.send(&ToPage::Content {
-            number,
-            scroll,
-            content,
-        });
+    }
+
+    /// Tells the page what came of a file it asked for, in the order of [`FilePart`];
+    /// contents may be of any length. Nothing is sent about a file of a page before this
+    /// one, or after the file's end.
+    pub fn tell(&mut self, file: FileId, part: FilePart) {
+        if !self.session.may_tell(file, &part) {
+            return;
+        }
+        let number = file.number();
+        let mut send = |part| self.send_or_keep(ToPage::File { number, part });
+        match part {
+            FilePart::Contents(contents) => {
+                for piece in contents.chunks(MAX_PIECE) {
+                    send(FilePart::Contents(piece.to_vec()));
+                }
+            }
+            part => send(part),
+        }
+    }
+
+    /// Sends it now, or once the lockdown is confirmed.
+    fn send_or_keep(&mut self, message: ToPage) {
+        if self.session.confirmed() {
+            self.send(&message);
+        } else if !matches!(self.status, Status::Stopped(_)) {
+            self.pending.push(message);
+        }
     }
 
     /// Sets the page area's size in screen pixels and its scale. The page
@@ -514,8 +562,8 @@ impl PageProcess {
                 if std::mem::take(&mut self.pending_area) {
                     self.send_area();
                 }
-                if let Some((content, scroll)) = self.pending_page.take() {
-                    self.send_page(content, scroll);
+                for message in std::mem::take(&mut self.pending) {
+                    self.send(&message);
                 }
                 if self.focused {
                     self.send(&ToPage::Focus { gained: true });
@@ -551,6 +599,12 @@ impl PageProcess {
                 self.changes.push(Change::Picture);
             }
             Outcome::Late | Outcome::Opened => {}
+            Outcome::Ready => {
+                self.since_picture = self.area.is_some().then(Instant::now);
+                self.changes.push(Change::Ready);
+            }
+            Outcome::Complete => self.changes.push(Change::Complete),
+            Outcome::Wanted(wanted) => self.changes.push(Change::Wanted(wanted)),
             Outcome::GiveBack { size } => self.send(&ToPage::BufferBack { size }),
             Outcome::LinkFollowed(address) => self.changes.push(Change::LinkFollowed(address)),
             Outcome::StillHere => self.since_question = None,
@@ -582,7 +636,9 @@ impl PageProcess {
                     buffer,
                     ..area.size
                 };
-                self.since_picture.get_or_insert_with(Instant::now);
+                if self.session.ready() {
+                    self.since_picture.get_or_insert_with(Instant::now);
+                }
                 self.send(&ToPage::Size(size));
             }
             // Mostly because the page process is gone.
@@ -599,6 +655,7 @@ impl PageProcess {
         self.conversation.end();
         self.hung = false;
         self.area = None;
+        self.pending = Vec::new();
         self.status = Status::Stopped(stop.clone());
         self.changes.push(Change::Stopped(stop));
     }

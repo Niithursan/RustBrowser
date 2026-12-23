@@ -2809,7 +2809,7 @@ impl Session {
         let same_warning = own.warning() == warning;
         let only_page = |change: &Change| match change {
             Change::Picture => settled && same_warning,
-            Change::Scrolled(_) => true,
+            Change::Scrolled(_) | Change::Ready | Change::Complete => true,
             _ => false,
         };
         if changes.iter().all(only_page) {
@@ -2823,6 +2823,8 @@ impl Session {
                     tab.content.state.message.clear();
                 }
                 Change::Picture | Change::Scrolled(_) => {}
+                // A page counts as loaded once it is seen; its tab gives it its files.
+                Change::Ready | Change::Complete | Change::Wanted(_) => {}
                 Change::Title(title) => {
                     tab.title = title
                         .chars()

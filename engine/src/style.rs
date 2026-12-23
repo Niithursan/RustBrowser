@@ -20,6 +20,7 @@ use crate::dom::{Document, Element, Namespace, NodeData, NodeId, QuirksMode};
 use crate::embedded::Embedded;
 use crate::font::{self, Face, Family, Fonts};
 use crate::image::{ImageId, Images};
+use crate::pace::{Pace, Progress};
 use matching::{Context, Positions};
 use sheets::{Block, Declarations, RuleSet};
 use std::collections::{BTreeSet, HashMap};
@@ -789,6 +790,15 @@ impl Ignored {
         }
     }
 
+    /// Notes a declared encoding that is not read; everything is read as UTF-8.
+    pub fn note_encoding(&mut self, encoding: Option<&str>) {
+        if let Some(encoding) = encoding
+            && !["utf-8", "utf8"].contains(&&*encoding.to_ascii_lowercase())
+        {
+            self.note(format!("encoding {encoding}"));
+        }
+    }
+
     pub fn is_empty(&self) -> bool {
         self.kinds.is_empty() && !self.more
     }
@@ -828,46 +838,129 @@ enum Tier {
 /// The `style` attribute wins over every selector.
 const STYLE_ATTRIBUTE: u32 = u32::MAX;
 
-/// Computes every node's style from its parent's, in document order, and loads
+/// Computes every node's style from its parent's, in document order, and asks for
 /// the pictures that show.
-pub fn compute(
-    document: &Document,
-    page_rules: &RuleSet,
-    base: &Base,
-    fonts: &Fonts,
-    images: &mut Images,
-    ignored: &mut Ignored,
-) -> Styles {
-    let mut styles = Styles {
-        by_node: vec![None; document.nodes.len()],
-        ..Styles::default()
-    };
-    let positions = Positions::build(document);
-    let quirks = matches!(
-        document.nodes.get(document.root).map(|n| &n.data),
-        Some(NodeData::Document {
-            quirks: QuirksMode::Quirks
-        })
-    );
-    let context = Context {
-        document,
-        positions: &positions,
-        quirks,
-    };
-    let initial = ComputedStyle::initial();
-    let mut root_font_size = ComputedStyle::INITIAL_FONT_SIZE;
-    let mut ancestors = Ancestors::default();
-    // What `display: none` hides, with everything inside it.
-    let mut hidden = vec![false; document.nodes.len()];
-    for (id, depth) in document.in_order() {
+pub struct Computing {
+    styles: Styles,
+    positions: Positions,
+    quirks: bool,
+    order: Vec<(NodeId, usize)>,
+    at: usize,
+    initial: ComputedStyle,
+    root_font_size: f32,
+    ancestors: Ancestors,
+    /// What `display: none` hides, with everything inside it.
+    hidden: Vec<bool>,
+    /// The pictures that show, and whether each has an address.
+    pictures: Vec<(NodeId, bool)>,
+}
+
+/// What styles are computed from.
+#[derive(Clone, Copy)]
+pub struct Sources<'a> {
+    pub document: &'a Document,
+    pub page_rules: &'a RuleSet,
+    pub base: &'a Base,
+    pub fonts: &'a Fonts,
+}
+
+impl Computing {
+    pub fn new(document: &Document) -> Computing {
+        Computing {
+            styles: Styles {
+                by_node: vec![None; document.nodes.len()],
+                ..Styles::default()
+            },
+            positions: Positions::build(document),
+            quirks: matches!(
+                document.nodes.get(document.root).map(|n| &n.data),
+                Some(NodeData::Document {
+                    quirks: QuirksMode::Quirks
+                })
+            ),
+            order: document.in_order(),
+            at: 0,
+            initial: ComputedStyle::initial(),
+            root_font_size: ComputedStyle::INITIAL_FONT_SIZE,
+            ancestors: Ancestors::default(),
+            hidden: vec![false; document.nodes.len()],
+            pictures: Vec::new(),
+        }
+    }
+
+    /// Computes as far as the pace allows.
+    pub fn compute(
+        &mut self,
+        sources: Sources<'_>,
+        images: &mut Images,
+        ignored: &mut Ignored,
+        pace: &mut Pace,
+    ) -> Progress {
+        while let Some(&(id, depth)) = self.order.get(self.at) {
+            if pace.ends_before_long_step() {
+                return Progress::More;
+            }
+            self.at += 1;
+            self.add(id, depth, sources, images, ignored);
+        }
+        Progress::Done
+    }
+
+    /// The styles, once the pictures are decoded: one that is not there has what
+    /// stands for it instead.
+    pub fn finish(self, document: &Document, images: &Images) -> Styles {
+        let mut styles = self.styles;
+        for (id, named) in self.pictures {
+            let (Some(style), Some(element)) = (styles.of(id), document.element(id)) else {
+                continue;
+            };
+            let mut style = style.clone();
+            if images.of_element(id).is_none() {
+                styles.break_picture(id, &mut style, element, named);
+            } else if style.display == Display::Inline {
+                style.display = Display::InlineBlock;
+            }
+            styles.by_node[id.index()] = styles.intern(style);
+        }
+        styles
+    }
+
+    fn add(
+        &mut self,
+        id: NodeId,
+        depth: usize,
+        sources: Sources<'_>,
+        images: &mut Images,
+        ignored: &mut Ignored,
+    ) {
+        let Sources {
+            document,
+            page_rules,
+            base,
+            fonts,
+        } = sources;
+        let Computing {
+            styles,
+            positions,
+            initial,
+            root_font_size,
+            ancestors,
+            hidden,
+            ..
+        } = self;
+        let context = Context {
+            document,
+            positions,
+            quirks: self.quirks,
+        };
         ancestors.leave_to(depth);
         let Some(node) = document.nodes.get(id) else {
-            continue;
+            return;
         };
         let parent = node
             .parent
             .and_then(|p| styles.of(p))
-            .unwrap_or(&initial)
+            .unwrap_or(initial)
             .clone();
         hidden[id.index()] = node.parent.is_some_and(|parent| hidden[parent.index()]);
         let style = match &node.data {
@@ -877,7 +970,7 @@ pub fn compute(
                     .and_then(|p| document.nodes.get(p))
                     .is_some_and(|p| matches!(p.data, NodeData::Document { .. }));
                 let picture = is_picture(element);
-                let mut cascade = Cascade::new(&context, &ancestors, page_rules, id);
+                let mut cascade = Cascade::new(&context, ancestors, page_rules, id);
                 if picture || matches!(element.name.as_str(), "iframe" | "embed" | "object") {
                     cascade.hints = size_hints(element);
                 }
@@ -887,11 +980,11 @@ pub fn compute(
                 let rem = if parent_is_document {
                     ComputedStyle::INITIAL_FONT_SIZE
                 } else {
-                    root_font_size
+                    *root_font_size
                 };
                 let mut style = cascade.computed(None, &parent, rem, fonts);
                 if parent_is_document {
-                    root_font_size = style.font_size;
+                    *root_font_size = style.font_size;
                 }
                 hidden[id.index()] |= style.display == Display::None;
                 let shown = !hidden[id.index()];
@@ -899,7 +992,7 @@ pub fn compute(
                     ignored.note(format!("element {}", element.name));
                 }
                 if let Some(image) = style.background_image.image.filter(|_| shown) {
-                    images.load(image);
+                    images.want(image);
                 }
                 for pseudo in [PseudoElement::Before, PseudoElement::After] {
                     let generated = cascade.computed(Some(pseudo), &style, rem, fonts);
@@ -907,7 +1000,7 @@ pub fn compute(
                         continue;
                     }
                     if let Some(image) = generated.background_image.image.filter(|_| shown) {
-                        images.load(image);
+                        images.want(image);
                     }
                     styles.add_marker(id, Some(pseudo), &generated);
                     if let Some(at) = styles.intern(generated) {
@@ -938,12 +1031,10 @@ pub fn compute(
                     let source = element
                         .attribute("src")
                         .filter(|src| !src.trim().is_empty());
-                    let shows = source.is_some_and(|src| images.load_element(id, base, src));
-                    if !shows {
-                        styles.break_picture(id, &mut style, element, source.is_some());
-                    } else if style.display == Display::Inline {
-                        style.display = Display::InlineBlock;
+                    if let Some(source) = source {
+                        images.want_for(id, base, source);
                     }
+                    self.pictures.push((id, source.is_some()));
                 }
                 style
             }
@@ -964,14 +1055,35 @@ pub fn compute(
             | NodeData::Doctype { .. }
             | NodeData::Comment(_)
             | NodeData::ProcessingInstruction { .. }
-            | NodeData::DocumentFragment => continue,
+            | NodeData::DocumentFragment => return,
         };
         styles.by_node[id.index()] = styles.intern(style);
         if let Some(element) = document.element(id) {
             ancestors.enter(depth, element);
         }
     }
-    styles
+}
+
+/// All styles at once, with every picture missing.
+#[cfg(test)]
+pub fn compute(
+    document: &Document,
+    page_rules: &RuleSet,
+    base: &Base,
+    fonts: &Fonts,
+    images: &mut Images,
+    ignored: &mut Ignored,
+) -> Styles {
+    let sources = Sources {
+        document,
+        page_rules,
+        base,
+        fonts,
+    };
+    let mut computing = Computing::new(document);
+    let done = computing.compute(sources, images, ignored, &mut Pace::unlimited());
+    assert_eq!(done, Progress::Done);
+    computing.finish(document, images)
 }
 
 /// An element that shows a picture: an `<img>`, or a button that is one.
@@ -1587,13 +1699,7 @@ mod tests {
         let mut ignored = Ignored::default();
         let mut images = Images::default();
         let base = Base::at("rust-browser:test/t");
-        let rules = sheets::page_rules(
-            &document,
-            &base,
-            &mut sheets::Files::default(),
-            &mut images,
-            &mut ignored,
-        );
+        let rules = sheets::page_rules(&document, &base, &[], &mut images, &mut ignored);
         let fonts = Fonts::default();
         let styles = compute(&document, &rules, &base, &fonts, &mut images, &mut ignored);
         (document, styles, ignored)

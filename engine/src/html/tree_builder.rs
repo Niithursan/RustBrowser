@@ -21,6 +21,7 @@ use crate::dom::{
 use std::collections::HashMap;
 
 use super::tokenizer::{Doctype, Start, Tag, Token, Tokenizer};
+use crate::pace::{Pace, Progress};
 
 pub const MAX_DEPTH: usize = 512;
 pub const MAX_NODES: usize = 2_000_000;
@@ -48,27 +49,67 @@ pub struct Parsed {
     pub too_large: bool,
 }
 
-/// Builds the tree for text that has been through [`tokenizer::preprocess`].
-pub fn parse(text: &str) -> Parsed {
-    parse_with(text, Limits::default())
+/// Reads text into a tree as it arrives, which it does after going through
+/// [`super::tokenizer::LineEnds`].
+#[derive(Debug)]
+pub struct Reader {
+    tokenizer: Tokenizer,
+    builder: TreeBuilder,
 }
 
-pub(crate) fn parse_with(text: &str, limits: Limits) -> Parsed {
-    let mut tokenizer = Tokenizer::new(text);
-    let mut builder = TreeBuilder::new(limits);
-    loop {
-        tokenizer.set_cdata_allowed(builder.cdata_allowed());
-        let token = tokenizer.next_token();
-        let end = token == Token::EndOfFile;
-        builder.process(token);
-        if let Some(state) = builder.tokenizer_state.take() {
-            tokenizer.set_state(state);
-        }
-        if end || builder.too_large {
-            break;
+impl Reader {
+    pub(crate) fn new(limits: Limits) -> Reader {
+        Reader {
+            tokenizer: Tokenizer::new(),
+            builder: TreeBuilder::new(limits),
         }
     }
-    builder.finish()
+
+    pub fn add(&mut self, text: &str) {
+        if !self.builder.too_large {
+            self.tokenizer.add(text);
+        }
+    }
+
+    pub fn end(&mut self) {
+        self.tokenizer.end();
+    }
+
+    /// Reads what there is, as far as the pace allows.
+    pub fn read(&mut self, pace: &mut Pace) -> Progress {
+        // Past the limit everything else is passed over.
+        while !self.builder.too_large {
+            if pace.ends_before_step() {
+                return Progress::More;
+            }
+            self.tokenizer
+                .set_cdata_allowed(self.builder.cdata_allowed());
+            let Some(token) = self.tokenizer.next_token() else {
+                return Progress::Waiting;
+            };
+            let end = token == Token::EndOfFile;
+            self.builder.process(token);
+            if let Some(state) = self.builder.tokenizer_state.take() {
+                self.tokenizer.set_state(state);
+            }
+            if end {
+                break;
+            }
+        }
+        Progress::Done
+    }
+
+    /// Goes through the `<base>` and `<link>` elements read since this was last
+    /// called, in order, without those in templates.
+    pub fn found(&mut self, each: impl FnMut(&Element)) {
+        let found = std::mem::take(&mut self.builder.found);
+        let element = |id| self.builder.element(id);
+        found.into_iter().filter_map(element).for_each(each);
+    }
+
+    pub fn finish(self) -> Parsed {
+        self.builder.finish()
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -163,6 +204,7 @@ struct FormattingTag {
     attributes: Vec<Attribute>,
 }
 
+#[derive(Debug)]
 struct TreeBuilder {
     nodes: NodeTable,
     root: NodeId,
@@ -189,6 +231,8 @@ struct TreeBuilder {
     /// select.
     selects: HashMap<NodeId, SelectState>,
     tokenizer_state: Option<Start>,
+    /// See [`Reader::found`].
+    found: Vec<NodeId>,
 }
 
 #[derive(Debug, Default)]
@@ -228,6 +272,7 @@ impl TreeBuilder {
             has_selected_content: false,
             selects: HashMap::new(),
             tokenizer_state: None,
+            found: Vec::new(),
         }
     }
 
@@ -553,6 +598,9 @@ impl TreeBuilder {
         let id = self.element_from_tag(tag, Namespace::Html)?;
         let place = self.insertion_place(None);
         self.insert_at(place, id);
+        if matches!(tag.name.as_str(), "base" | "link") && !self.has_template_on_stack() {
+            self.found.push(id);
+        }
         Some(id)
     }
 

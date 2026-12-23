@@ -43,6 +43,7 @@ use crate::flow::{Containing, Content, FlowTree, Paragraph, Picture, Source, Tok
 use crate::font::Fonts;
 use crate::image::ImageId;
 use crate::lines::{self, InlineBlock, Line, Piece, Room, SLACK, Setup};
+use crate::pace::{Pace, Progress};
 use crate::paint::Clip;
 use crate::shapes::Quick;
 use crate::style::{
@@ -50,6 +51,7 @@ use crate::style::{
     Position, RIGHT, Size, Styles, TOP, TextAlign,
 };
 use std::collections::{HashMap, hash_map::Entry};
+use std::sync::Arc;
 
 /// Lengths are in CSS pixels.
 #[derive(Debug)]
@@ -180,11 +182,14 @@ struct Trial {
 
 #[cfg(test)]
 impl Trial {
-    fn start(&mut self, repeats_left: &mut usize) {
+    /// Starts to count, and gives how many may be laid out again.
+    fn start(&mut self, repeats_left: usize) -> usize {
         self.laid_out = 0;
-        self.on_page = *repeats_left / AGAIN;
+        self.on_page = repeats_left / AGAIN;
         if self.no_limit {
-            *repeats_left = usize::MAX;
+            usize::MAX
+        } else {
+            repeats_left
         }
     }
 
@@ -562,164 +567,248 @@ pub fn root_and_body(document: &Document) -> (Option<NodeId>, Option<NodeId>) {
 }
 
 /// Lays the page out in `area`. `flow` is the page's boxes and text in order,
-/// as [`crate::flow::build`] read them, and `cache` is what the last layout of the
+/// as [`crate::flow::Building`] made them, and `cache` is what the last layout of the
 /// same page left.
 pub fn layout(
     document: &Document,
-    styles: &Styles,
-    flow: &FlowTree,
+    styles: &Arc<Styles>,
+    flow: &Arc<FlowTree>,
     fonts: &Fonts,
     area: Area,
     cache: &mut LayoutCache,
 ) -> LayoutTree {
-    cache.start(flow, area.scale);
-    let no_border = Border {
-        width: 0.0,
-        style: crate::style::BorderStyle::None,
-        color: Color::BLACK,
-    };
-    // The canvas takes the root's background, or the body's: the element it
-    // came from then paints none of its own. The page area takes `overflow` the
-    // same way.
-    let (root, body) = root_and_body(document);
-    let html = root.is_some_and(|r| {
-        document
-            .element(r)
-            .is_some_and(|e| e.is(Namespace::Html, "html"))
-    });
-    let first_with = |has: &dyn Fn(&ComputedStyle) -> bool| {
-        [root, body.filter(|_| html)]
-            .into_iter()
-            .flatten()
-            .filter_map(|id| Some((id, styles.of(id)?)))
-            .find(|(_, style)| style.display != Display::None && has(style))
-    };
-    let background =
-        first_with(&|style| style.background.a != 0 || style.background_image.image.is_some());
-    let unscrolled = first_with(&|style| style.clips).map(|(id, _)| id);
-    let contents = flow.boxes.iter().flat_map(|holder| &holder.contents);
-    let chunks = contents.map(|content| match content {
-        Content::Lines(paragraph) => paragraph.chunks.len(),
-        Content::Block(_) | Content::Float(_) | Content::Out(_) => 0,
-    });
-    let chunks: usize = chunks.sum();
-    // Growing means copying, and every box of the page has one here.
-    let mut boxes = Vec::with_capacity(flow.boxes.len());
-    boxes.push(BlockBox {
-        node: document.root,
-        pseudo: None,
-        parent: 0,
-        x: 0.0,
-        y: 0.0,
-        width: area.width,
-        height: 0.0,
-        border: [no_border; 4],
-        background: Color::TRANSPARENT,
-        background_image: BackgroundImage::NONE,
-        picture: None,
-        mark: None,
-        visible: true,
-        clips: false,
-        fixed: false,
-        floats: false,
-        layer: Some(0),
-        inside: None,
-        children: Vec::new(),
-        lines: Vec::new(),
-    });
-    let mut layout = Layout {
-        boxes,
-        alone: vec![true],
-        shifts: vec![(0.0, 0.0)],
-        frames: vec![Frame {
-            box_index: 0,
-            flow: 0,
-            top: Some(0.0),
-            cleared: None,
-            content_left: 0.0,
-            content_width: area.width,
-            definite_height: Some(area.height),
-            above: 0.0,
-            below: 0.0,
-            height: None,
-            min_height: 0.0,
-            max_height: f32::INFINITY,
-            margin_bottom: 0.0,
-            pushed: 0.0,
-        }],
-        flow: Flow::default(),
-        outer: Vec::new(),
-        box_of: vec![None; flow.boxes.len()],
-        shrunk: if flow.has_shrunk_boxes {
-            vec![None; flow.boxes.len()]
-        } else {
-            Vec::new()
-        },
-        extremes: std::mem::take(&mut cache.extremes),
-        cached_lines: &mut cache.lines,
-        kept: HashMap::with_hasher(Quick::new()),
-        outs: Vec::new(),
-        out_of: HashMap::with_hasher(Quick::new()),
-        centred: HashMap::with_hasher(Quick::new()),
-        inline_areas: HashMap::new(),
-        repeats_left: AGAIN * (flow.boxes.len() + chunks),
-        #[cfg(test)]
-        trial: cache.trial,
-        tree: flow,
-        styles,
-        initial: ComputedStyle::initial(),
-        fonts,
-        area,
-        propagated: background.map(|(id, _)| id),
-        unscrolled,
-    };
-    #[cfg(test)]
-    layout.trial.start(&mut layout.repeats_left);
-    if flow.has_shrunk_boxes && layout.extremes.is_empty() {
-        layout.measure();
-    }
-    layout.walk(0);
-    layout.close_alone();
-    layout.finish(0, 0);
-    layout.boxes_out_of_the_flow();
-    let box_of = |flow: usize| layout.box_of.get(flow).copied().flatten();
-    let layers = flow.layers.iter().enumerate().map(|(index, layer)| {
-        PaintLayer {
-            // The page's own layer is the page's root box.
-            root: if index == 0 {
-                Some(0)
-            } else {
-                layer.flow.and_then(box_of)
-            },
-            context: layer.context,
-            z: layer.z,
-            opacity: layer.opacity,
-        }
-    });
-    let layers = layers.collect();
-    cache.extremes = std::mem::take(&mut layout.extremes);
-    #[cfg(test)]
-    {
-        cache.trial = layout.trial;
-    }
-    let is_root = |block: &BlockBox| Some(block.node) == root && block.pseudo.is_none();
-    let background = background.map_or(&layout.initial, |(_, style)| style);
-    let canvas = Canvas {
-        color: background.background,
-        image: background.background_image,
-        root: layout.boxes.iter().position(is_root).unwrap_or(0),
-    };
-    let mut tree = LayoutTree {
-        layers,
-        boxes: layout.boxes,
-        canvas,
-        area: (area.width, area.height),
-        height: 0.0,
-    };
-    if unscrolled.is_none() {
-        tree.height = reach(&tree);
-    }
+    let (styles, flow) = (Arc::clone(styles), Arc::clone(flow));
+    let mut layout = Layout::new(document, styles, flow, fonts, area, std::mem::take(cache));
+    let done = layout.run(&mut Pace::unlimited());
+    debug_assert_eq!(done, Progress::Done);
+    let (tree, left) = layout.into_tree();
+    *cache = left;
     tree
+}
+
+/// A layout of a page that is under way.
+impl Layout {
+    /// `cache` is what the last layout of the page left.
+    pub fn new(
+        document: &Document,
+        styles: Arc<Styles>,
+        flow: Arc<FlowTree>,
+        fonts: &Fonts,
+        area: Area,
+        mut cache: LayoutCache,
+    ) -> Layout {
+        cache.start(&flow, area.scale);
+        let no_border = Border {
+            width: 0.0,
+            style: crate::style::BorderStyle::None,
+            color: Color::BLACK,
+        };
+        // The canvas takes the root's background, or the body's: the element it
+        // came from then paints none of its own. The page area takes `overflow` the
+        // same way.
+        let (root, body) = root_and_body(document);
+        let html = root.is_some_and(|r| {
+            document
+                .element(r)
+                .is_some_and(|e| e.is(Namespace::Html, "html"))
+        });
+        let first_with = |has: &dyn Fn(&ComputedStyle) -> bool| {
+            [root, body.filter(|_| html)]
+                .into_iter()
+                .flatten()
+                .filter_map(|id| Some((id, styles.of(id)?)))
+                .find(|(_, style)| style.display != Display::None && has(style))
+                .map(|(id, _)| id)
+        };
+        let background =
+            first_with(&|style| style.background.a != 0 || style.background_image.image.is_some());
+        let unscrolled = first_with(&|style| style.clips);
+        let contents = flow.boxes.iter().flat_map(|holder| &holder.contents);
+        let chunks = contents.map(|content| match content {
+            Content::Lines(paragraph) => paragraph.chunks.len(),
+            Content::Block(_) | Content::Float(_) | Content::Out(_) => 0,
+        });
+        let chunks: usize = chunks.sum();
+        // Growing means copying, and every box of the page has one here.
+        let mut boxes = Vec::with_capacity(flow.boxes.len());
+        boxes.push(BlockBox {
+            node: document.root,
+            pseudo: None,
+            parent: 0,
+            x: 0.0,
+            y: 0.0,
+            width: area.width,
+            height: 0.0,
+            border: [no_border; 4],
+            background: Color::TRANSPARENT,
+            background_image: BackgroundImage::NONE,
+            picture: None,
+            mark: None,
+            visible: true,
+            clips: false,
+            fixed: false,
+            floats: false,
+            layer: Some(0),
+            inside: None,
+            children: Vec::new(),
+            lines: Vec::new(),
+        });
+        let repeats_left = AGAIN * (flow.boxes.len() + chunks);
+        #[cfg(test)]
+        let repeats_left = cache.trial.start(repeats_left);
+        // Nothing needs its widths measured first, or the last layout did that.
+        let measured = !flow.has_shrunk_boxes || !cache.extremes.is_empty();
+        let mut steps = Vec::new();
+        push_contents(&mut steps, &flow, 0);
+        Layout {
+            stage: if measured {
+                Stage::Flow
+            } else {
+                Stage::Measure(flow.boxes.len())
+            },
+            steps,
+            boxes,
+            alone: vec![true],
+            shifts: vec![(0.0, 0.0)],
+            frames: vec![Frame {
+                box_index: 0,
+                flow: 0,
+                top: Some(0.0),
+                cleared: None,
+                content_left: 0.0,
+                content_width: area.width,
+                definite_height: Some(area.height),
+                above: 0.0,
+                below: 0.0,
+                height: None,
+                min_height: 0.0,
+                max_height: f32::INFINITY,
+                margin_bottom: 0.0,
+                pushed: 0.0,
+            }],
+            flow: Flow::default(),
+            outer: Vec::new(),
+            box_of: vec![None; flow.boxes.len()],
+            shrunk: if flow.has_shrunk_boxes {
+                vec![None; flow.boxes.len()]
+            } else {
+                Vec::new()
+            },
+            extremes: if measured {
+                cache.extremes
+            } else {
+                vec![(0.0, 0.0); flow.boxes.len()]
+            },
+            cached_lines: cache.lines,
+            kept: HashMap::with_hasher(Quick::new()),
+            outs: Vec::new(),
+            out_of: HashMap::with_hasher(Quick::new()),
+            centred: HashMap::with_hasher(Quick::new()),
+            inline_areas: HashMap::new(),
+            repeats_left,
+            #[cfg(test)]
+            trial: cache.trial,
+            tree: flow,
+            styles,
+            initial: ComputedStyle::initial(),
+            fonts: fonts.clone(),
+            area,
+            root,
+            propagated: background,
+            unscrolled,
+        }
+    }
+
+    /// Lays out as far as the pace allows. A paragraph is laid out in one go.
+    pub fn run(&mut self, pace: &mut Pace) -> Progress {
+        loop {
+            match self.stage {
+                Stage::Measure(left) => {
+                    let Some(flow) = left.checked_sub(1) else {
+                        self.stage = Stage::Flow;
+                        continue;
+                    };
+                    if pace.ends_before_long_step() {
+                        return Progress::More;
+                    }
+                    self.measure(flow);
+                    self.stage = Stage::Measure(flow);
+                }
+                Stage::Flow => {
+                    if self.walk(pace) == Progress::More {
+                        return Progress::More;
+                    }
+                    self.close_alone();
+                    self.finish(0, 0);
+                    self.stage = Stage::NextOut(0);
+                }
+                Stage::NextOut(at) => {
+                    let Some(&out) = self.outs.get(at) else {
+                        return Progress::Done;
+                    };
+                    if pace.ends_before_long_step() {
+                        return Progress::More;
+                    }
+                    self.stage = match self.open_out_of_the_flow(out) {
+                        Some(open) => Stage::Out(at, open),
+                        None => Stage::NextOut(at + 1),
+                    };
+                }
+                Stage::Out(at, open) => {
+                    if self.walk(pace) == Progress::More {
+                        return Progress::More;
+                    }
+                    self.close_out_of_the_flow(&open);
+                    self.stage = Stage::NextOut(at + 1);
+                }
+            }
+        }
+    }
+
+    /// The layout once it is done, and what it leaves for the next.
+    pub fn into_tree(self) -> (LayoutTree, LayoutCache) {
+        let box_of = |flow: usize| self.box_of.get(flow).copied().flatten();
+        let layers = self.tree.layers.iter().enumerate().map(|(index, layer)| {
+            PaintLayer {
+                // The page's own layer is the page's root box.
+                root: if index == 0 {
+                    Some(0)
+                } else {
+                    layer.flow.and_then(box_of)
+                },
+                context: layer.context,
+                z: layer.z,
+                opacity: layer.opacity,
+            }
+        });
+        let layers = layers.collect();
+        let is_root = |block: &BlockBox| Some(block.node) == self.root && block.pseudo.is_none();
+        let background = self.propagated.and_then(|id| self.styles.of(id));
+        let background = background.unwrap_or(&self.initial);
+        let canvas = Canvas {
+            color: background.background,
+            image: background.background_image,
+            root: self.boxes.iter().position(is_root).unwrap_or(0),
+        };
+        let mut tree = LayoutTree {
+            layers,
+            boxes: self.boxes,
+            canvas,
+            area: (self.area.width, self.area.height),
+            height: 0.0,
+        };
+        if self.unscrolled.is_none() {
+            tree.height = reach(&tree);
+        }
+        let cache = LayoutCache {
+            scale: self.area.scale.to_bits(),
+            extremes: self.extremes,
+            lines: self.cached_lines,
+            #[cfg(test)]
+            trial: self.trial,
+        };
+        (tree, cache)
+    }
 }
 
 /// The lowest edge of any box or line that scrolls with the page, as far as
@@ -905,8 +994,40 @@ impl Sizing {
     }
 }
 
-/// The walk's state.
-struct Layout<'a> {
+/// How far a layout is.
+#[derive(Clone, Copy)]
+enum Stage {
+    /// So many boxes are not measured yet: the first ones, as those in a box come
+    /// after it.
+    Measure(usize),
+    /// Laying out what is in the flow.
+    Flow,
+    /// The next box out of the flow, by its place in [`Layout::outs`].
+    NextOut(usize),
+    /// What is in it.
+    Out(usize, OpenOut),
+}
+
+/// A box out of the flow that is being laid out.
+#[derive(Clone, Copy)]
+struct OpenOut {
+    /// In [`Layout::boxes`].
+    index: usize,
+    /// The box it goes in, and the corner there of the area it is sized by.
+    parent: usize,
+    corner: (f32, f32),
+    across: Along,
+    down: Along,
+    /// The first box and the first box out of the flow that are laid out with it.
+    first: usize,
+    outs: usize,
+}
+
+/// The state of a layout of a page.
+pub struct Layout {
+    stage: Stage,
+    /// What is still to do of the walk through the box being laid out on its own.
+    steps: Vec<Walk>,
     /// Each box of the flow tree gets its place when it is first laid out and keeps
     /// it when it is laid out again. As every time goes through the same boxes,
     /// they are in the same order as if each was laid out once.
@@ -931,7 +1052,7 @@ struct Layout<'a> {
     /// boxes that are as wide as their contents.
     extremes: Vec<(f32, f32)>,
     /// [`LayoutCache::lines`].
-    cached_lines: &'a mut [Option<CachedLines>],
+    cached_lines: Vec<Option<CachedLines>>,
     /// How boxes laid out on their own came out, by their place in the flow tree.
     ///
     /// - A box is kept if it may be asked for again: its caller says so
@@ -966,11 +1087,12 @@ struct Layout<'a> {
     repeats_left: usize,
     #[cfg(test)]
     trial: Trial,
-    tree: &'a FlowTree,
-    styles: &'a Styles,
+    tree: Arc<FlowTree>,
+    styles: Arc<Styles>,
     initial: ComputedStyle,
-    fonts: &'a Fonts,
+    fonts: Fonts,
     area: Area,
+    root: Option<NodeId>,
     /// The element whose background the canvas took.
     propagated: Option<NodeId>,
     /// The element whose `overflow: hidden` the page area took.
@@ -1021,12 +1143,20 @@ impl Room for Beside<'_> {
     }
 }
 
-impl Layout<'_> {
-    /// Lays out what is in a box of the flow tree that is open.
-    fn walk(&mut self, flow: usize) {
-        let mut walk = Vec::new();
-        push_contents(&mut walk, self.tree, flow);
-        while let Some(step) = walk.pop() {
+impl Layout {
+    /// Goes on laying out what is in the box that is open, as far as the pace
+    /// allows.
+    fn walk(&mut self, pace: &mut Pace) -> Progress {
+        let mut walk = std::mem::take(&mut self.steps);
+        let tree = Arc::clone(&self.tree);
+        while !walk.is_empty() {
+            if pace.ends_before_long_step() {
+                self.steps = walk;
+                return Progress::More;
+            }
+            let Some(step) = walk.pop() else {
+                break;
+            };
             match step {
                 Walk::Open(flow) => self.open_block(flow, &mut walk),
                 Walk::Close => self.close_block(),
@@ -1038,7 +1168,7 @@ impl Layout<'_> {
                 }
                 Walk::Paragraph(flow, at) => {
                     walk.push(Walk::Lines(flow, at));
-                    let tokens = paragraph(self.tree, flow, at).map_or(&[][..], |p| &p.tokens);
+                    let tokens = paragraph(&tree, flow, at).map_or(&[][..], |p| &p.tokens);
                     walk.extend(tokens.iter().rev().filter_map(|token| match token {
                         Token::InlineBlock { flow, .. } | Token::Float(flow) => {
                             Some(Walk::OpenShrunk(*flow))
@@ -1047,7 +1177,7 @@ impl Layout<'_> {
                     }));
                 }
                 Walk::Lines(flow, at) => {
-                    if let Some(paragraph) = paragraph(self.tree, flow, at) {
+                    if let Some(paragraph) = paragraph(&tree, flow, at) {
                         self.add_lines(paragraph);
                     }
                 }
@@ -1069,6 +1199,7 @@ impl Layout<'_> {
                 Walk::Out(flow) => self.add_out(flow),
             }
         }
+        Progress::Done
     }
 
     /// Counts boxes and pieces of text that are laid out.
@@ -1082,7 +1213,7 @@ impl Layout<'_> {
         self.tree
             .boxes
             .get(flow)
-            .and_then(|holder| holder.source.style(self.styles))
+            .and_then(|holder| holder.source.style(&self.styles))
             .unwrap_or(&self.initial)
     }
 
@@ -1113,7 +1244,7 @@ impl Layout<'_> {
             sizing.width = sizing.width.or(own.width);
             let resolve = |height: OwnHeight| {
                 let style = self.style(flow);
-                let line = lines::one_line(self.fonts, style, self.area.scale);
+                let line = lines::one_line(&self.fonts, style, self.area.scale);
                 height.resolve(line, style.font_size)
             };
             sizing.height = sizing.height.or(own.height.map(resolve));
@@ -1147,10 +1278,10 @@ impl Layout<'_> {
             || self.picture(flow).is_some()
     }
 
-    /// Works out [`Layout::extremes`], inner boxes first.
-    fn measure(&mut self) {
-        self.extremes = vec![(0.0, 0.0); self.tree.boxes.len()];
-        for (flow, holder) in self.tree.boxes.iter().enumerate().rev() {
+    /// Works out [`Layout::extremes`] of a box, for which those of the boxes in it
+    /// have to be known.
+    fn measure(&mut self, flow: usize) {
+        if let Some(holder) = self.tree.boxes.get(flow) {
             let (mut narrowest, mut widest) = (0.0f32, 0.0f32);
             // The floats beside what comes next.
             let mut beside = Row::default();
@@ -1237,10 +1368,10 @@ impl Layout<'_> {
         inline_blocks: &'s dyn Fn(usize) -> Option<InlineBlock>,
     ) -> Setup<'s> {
         Setup {
-            tree: self.tree,
+            tree: &self.tree,
             paragraph,
-            styles: self.styles,
-            fonts: self.fonts,
+            styles: &self.styles,
+            fonts: &self.fonts,
             style: self.style(flow),
             width,
             height,
@@ -1378,7 +1509,7 @@ impl Layout<'_> {
         let holder = self.tree.boxes.get(marker.flow)?;
         let paragraph = holder.marker.as_ref()?;
         let setup = Setup {
-            style: paragraph.runs.first()?.source.style(self.styles)?,
+            style: paragraph.runs.first()?.source.style(&self.styles)?,
             ..self.setup(marker.flow, paragraph, (0.0, None), &|_| None)
         };
         let mut room = Beside {
@@ -1583,7 +1714,7 @@ impl Layout<'_> {
         let mut shift = (0.0, 0.0);
         let mut next = self.tree.boxes.get(flow).and_then(|holder| holder.inside);
         while let Some(layer) = next.and_then(|at| self.tree.layers.get(at)) {
-            let style = layer.source.style(self.styles).unwrap_or(&self.initial);
+            let style = layer.source.style(&self.styles).unwrap_or(&self.initial);
             let by = relative_offset(style, width, height);
             shift = (shift.0 + by.0, shift.1 + by.1);
             next = layer.outer;
@@ -1736,7 +1867,7 @@ impl Layout<'_> {
         }
         self.open_alone(ask);
         walk.push(close);
-        push_contents(walk, self.tree, ask.flow);
+        push_contents(walk, &self.tree, ask.flow);
         None
     }
 
@@ -1877,7 +2008,7 @@ impl Layout<'_> {
         }
         self.open_marker(flow, index);
         walk.push(Walk::Close);
-        push_contents(walk, self.tree, flow);
+        push_contents(walk, &self.tree, flow);
     }
 
     /// Whether a block that holds its own floats, with `margin_top`, would not
@@ -2224,23 +2355,6 @@ impl Layout<'_> {
         self.flow.pending.add(frame.margin_bottom);
     }
 
-    /// Lays out the boxes out of the flow, those in them included.
-    fn boxes_out_of_the_flow(&mut self) {
-        let mut next = 0;
-        while let Some(&out) = self.outs.get(next) {
-            next += 1;
-            let (first, outs) = (self.boxes.len(), self.outs.len());
-            let Some((parent, corner)) = self.box_out_of_the_flow(out) else {
-                continue;
-            };
-            self.finish(first, outs);
-            if let Some(block) = self.boxes.get_mut(first) {
-                block.parent = parent;
-                (block.x, block.y) = corner;
-            }
-        }
-    }
-
     /// The box that a box out of the flow is placed in, and the left, top, right
     /// and bottom edges there of the area it is sized by.
     fn area_of(&self, out: Out) -> Option<(usize, [f32; 4])> {
@@ -2260,9 +2374,10 @@ impl Layout<'_> {
         Some(area.unwrap_or((out.parent, [out.x, out.y, out.x, out.y])))
     }
 
-    /// Lays out a box out of the flow. Returns the box it is placed in and where
-    /// its corner goes there.
-    fn box_out_of_the_flow(&mut self, out: Out) -> Option<(usize, (f32, f32))> {
+    /// Starts to lay out a box out of the flow. Those in it are added to the ones
+    /// that are still to do.
+    fn open_out_of_the_flow(&mut self, out: Out) -> Option<OpenOut> {
+        let (first, outs) = (self.boxes.len(), self.outs.len());
         let (parent, [left, top, right, bottom]) = self.area_of(out)?;
         let (width, height) = ((right - left).max(0.0), (bottom - top).max(0.0));
         // Where it would stand, from that area.
@@ -2315,14 +2430,37 @@ impl Layout<'_> {
             containing: (width, Some(height)),
             again: false,
         });
-        self.walk(out.flow);
+        let mut steps = std::mem::take(&mut self.steps);
+        push_contents(&mut steps, &self.tree, out.flow);
+        self.steps = steps;
+        Some(OpenOut {
+            index,
+            parent,
+            corner: (left, top),
+            across,
+            down,
+            first,
+            outs,
+        })
+    }
+
+    /// Places a box out of the flow once what is in it is laid out.
+    fn close_out_of_the_flow(&mut self, open: &OpenOut) {
         self.close_alone();
-        let block = self.boxes.get(index)?;
-        let corner = (
-            left + across.start(block.width),
-            top + down.start(block.height),
-        );
-        Some((parent, corner))
+        let corner = self.boxes.get(open.index).map(|block| {
+            let (left, top) = open.corner;
+            (
+                left + open.across.start(block.width),
+                top + open.down.start(block.height),
+            )
+        });
+        self.finish(open.first, open.outs);
+        if let Some(block) = self.boxes.get_mut(open.first)
+            && let Some(corner) = corner
+        {
+            block.parent = open.parent;
+            (block.x, block.y) = corner;
+        }
     }
 
     /// Finishes the boxes from `first` on, which were laid out together: every
@@ -2432,6 +2570,7 @@ fn block_width(style: &ComputedStyle, sizing: &Sizing, containing: f32) -> (f32,
 
 /// What decides where a box out of the flow goes along one direction (CSS 2
 /// sections 10.3.7 and 10.6.4). Places are from the start of its area.
+#[derive(Clone, Copy)]
 struct Along {
     /// `left` and `right`, or `top` and `bottom`.
     before: Option<f32>,

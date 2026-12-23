@@ -377,6 +377,15 @@ pub struct Document {
     pub root: NodeId,
 }
 
+/// A document with nothing in it.
+impl Default for Document {
+    fn default() -> Self {
+        let quirks = QuirksMode::NoQuirks;
+        let (nodes, root) = NodeTable::with_root(NodeData::Document { quirks });
+        Document { nodes, root }
+    }
+}
+
 impl Document {
     pub fn element(&self, id: NodeId) -> Option<&Element> {
         self.nodes.get(id)?.element()

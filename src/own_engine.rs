@@ -12,7 +12,7 @@ use crate::{
 };
 use page_bridge::{
     host::SharedFonts,
-    message::{Content, FONT_FILES, PageFile},
+    message::{FONT_FILES, FileKind},
     windows::{Launcher, Lockdown, Program},
 };
 use rust_browser::test_pages;
@@ -35,8 +35,7 @@ fn page_html(name: &str) -> Option<&'static [u8]> {
     })
 }
 
-/// Every style sheet beside the test pages, by file name. Each page gets them
-/// all; it uses the ones it links to.
+/// Every style sheet beside the test pages, by file name.
 const STYLE_SHEETS: [(&str, &[u8]); 5] = [
     (
         "rules-alternate.css",
@@ -57,8 +56,8 @@ const STYLE_SHEETS: [(&str, &[u8]); 5] = [
     ("rules.css", include_bytes!("../engine/pages/rules.css")),
 ];
 
-/// Every picture beside the test pages, by file name. Each page gets them all,
-/// as the files they are: only its page process decodes the ones it shows.
+/// Every picture beside the test pages, by file name. A page gets them as the files they
+/// are: only its page process decodes them.
 const IMAGES: [(&str, &[u8]); 9] = [
     (
         "pictures-balloon.png",
@@ -114,24 +113,21 @@ const FONTS: [&[u8]; FONT_FILES.len()] = [
     include_bytes!("../engine/fonts/LiberationMono-BoldItalic.ttf"),
 ];
 
-/// Files beside the test pages with the addresses the pages use.
-fn page_files(files: &[(&str, &[u8])]) -> Vec<PageFile> {
-    let file = |(name, bytes): &(&str, &[u8])| PageFile {
-        address: test_pages::address(name),
-        bytes: bytes.to_vec(),
-    };
-    files.iter().map(file).collect()
+/// The contents of the test page `name`.
+pub fn page(name: &str) -> Option<&'static [u8]> {
+    page_html(test_pages::name(&test_pages::address(name))?)
 }
 
-/// The test page `name` as the page process receives it.
-pub fn content(name: &str) -> Option<Content> {
-    let html = page_html(test_pages::name(&test_pages::address(name))?)?;
-    Some(Content {
-        address: test_pages::address(name),
-        html: html.to_vec(),
-        style_sheets: page_files(&STYLE_SHEETS),
-        images: page_files(&IMAGES),
-    })
+/// The style sheet or picture that a test page asks for by this address. There is
+/// nothing else: test pages load nothing from the network.
+pub fn file(kind: FileKind, address: &str) -> Option<&'static [u8]> {
+    let files: &[(&str, &[u8])] = match kind {
+        FileKind::StyleSheet => &STYLE_SHEETS,
+        FileKind::Picture => &IMAGES,
+    };
+    let mut files = files.iter();
+    let (_, bytes) = files.find(|(name, _)| test_pages::address(name) == address)?;
+    Some(bytes)
 }
 
 /// The page program beside the browser. A test binary sits one folder below
@@ -229,14 +225,26 @@ mod tests {
     #[test]
     fn every_test_page_ships_with_its_style_sheets_and_pictures() {
         for name in test_pages::NAMES {
-            let page = content(name).unwrap();
-            assert_eq!(page.address, test_pages::address(name));
-            assert!(page.html.starts_with(b"<!DOCTYPE html>"), "{name}");
-            assert_eq!(page.style_sheets.len(), STYLE_SHEETS.len());
-            assert_eq!(page.images.len(), IMAGES.len());
+            assert!(
+                page(name).unwrap().starts_with(b"<!DOCTYPE html>"),
+                "{name}"
+            );
         }
-        assert!(content("first").is_none());
-        assert!(content("../start").is_none());
+        assert!(page("first").is_none());
+        assert!(page("../start").is_none());
+        for (kind, files) in [
+            (FileKind::StyleSheet, &STYLE_SHEETS[..]),
+            (FileKind::Picture, &IMAGES[..]),
+        ] {
+            for (name, bytes) in files {
+                assert_eq!(file(kind, &test_pages::address(name)), Some(*bytes));
+            }
+        }
+        let sheet = test_pages::address("rules.css");
+        assert!(file(FileKind::StyleSheet, &sheet).is_some());
+        assert!(file(FileKind::Picture, &sheet).is_none());
+        assert!(file(FileKind::StyleSheet, "rules.css").is_none());
+        assert!(file(FileKind::StyleSheet, "https://a.example/rules.css").is_none());
         // Every file beside the pages is built in.
         let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("engine/pages");
         let mut files: Vec<String> = std::fs::read_dir(folder)

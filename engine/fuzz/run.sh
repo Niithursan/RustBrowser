@@ -1,10 +1,10 @@
 #!/bin/sh
-# Fuzzes one reader: run.sh html|css|png|address|answer|picture|network [SECONDS], 5 minutes by
-# default, on JOBS processors (all of them by default). New inputs go to corpus/ and a
+# Fuzzes one reader: run.sh html|css|png|address|answer|picture|network|page [SECONDS], 5
+# minutes by default, on JOBS processors (all of them by default). New inputs go to corpus/ and a
 # crash or hang to artifacts/, which makes it fail. See README.md.
 set -eu
 
-reader=${1:?usage: run.sh html|css|png|address|answer|picture|network [SECONDS]}
+reader=${1:?usage: run.sh html|css|png|address|answer|picture|network|page [SECONDS]}
 seconds=${2:-300}
 jobs=${JOBS:-$(nproc)}
 cd "$(dirname "$0")"
@@ -34,6 +34,11 @@ case $reader in
   network)
     longest=2048 sanitizer=none seeds=
     crashes=../../page-bridge/tests/crashes/network
+    ;;
+  # And what it hears from its page processes.
+  page)
+    longest=2048 sanitizer=none seeds=
+    crashes=../../page-bridge/tests/crashes/page
     ;;
   *) echo "run.sh: no reader called $reader" >&2; exit 2 ;;
 esac

@@ -1234,7 +1234,17 @@ nested `opacity`, each thing fades on its own instead of as a group. Style sheet
 at most 1 MiB of text to a page with `content`, and a `counter-reset` or
 `counter-increment` with more than 100 counters is ignored. A picture has at most 16,384
 pixels on a side, the decoded pictures of a page take at most 256 MiB and its scaled
-copies at most 64 MiB; the browser gives a page at most 256 pictures.
+copies at most 64 MiB; a page uses at most 1,024 style sheets and
+2,816 pictures.
+
+A page arrives in pieces of any size and always ends the same as when it is loaded at once
+(`Page::open`, `add`, `end`, `work`). The engine asks for each style sheet and picture
+through its events and is told what came of it, says when the page can be shown for the
+first time and when it is complete, and does its work in short pieces. So far a page can be
+shown only once everything has arrived. A few things are still done in one go and can take
+longer: one paragraph or style rule of megabytes, one large picture, the list of up to
+1 million drawing steps, and each walk over all of a large page.
+
 Own engine test pages (Windows, development builds only): Settings > System >
 **Own engine (experimental)**, off by default, adds **Own engine test pages** to the
 Menu's New group in normal windows. It opens a tab in which the own engine draws the
@@ -1258,7 +1268,7 @@ session. A tab keeps its engine for its whole life. Own-engine tabs are saved wi
 session and come back while the switch is on; turned off, they are left out at the
 next start (a version without own-engine tabs opens a new-tab page in their place).
 When its page process does not answer for 5 seconds (it is asked once a second), or takes
-longer than that for a picture, the
+longer than that for a picture once its page is ready to be shown, the
 picture is dimmed and the toolbar asks "This page isn't responding" with **Wait**
 (another 5 seconds) and **Close page**. The browser reads the memory of every page
 process about every 10 ms, on a thread of its own, and ends one that uses more than
@@ -1333,7 +1343,7 @@ result, is recorded in `docs/engine-milestones.md`.
 Every night a workflow on `main` also draws the other 14,982 public pages that run no
 script, and fuzzes the HTML, CSS, PNG and web address readers, the reader of servers'
 answers, the check that knows a picture by its first bytes and what the browser hears from
-its network process for 5 minutes each with
+its network process and its page processes for 5 minutes each with
 [cargo-fuzz](https://github.com/rust-fuzz/cargo-fuzz), the only thing that uses nightly
 Rust. An input that crashes one becomes a crash test in `engine/tests/crashes/`,
 `fetching/tests/crashes/`, `request-rules/tests/crashes/` or `page-bridge/tests/crashes/`;

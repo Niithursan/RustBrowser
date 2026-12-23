@@ -9,6 +9,8 @@ publish = false
 [dependencies]
 # What the browser and the network process tell each other: requests, answers and failures.
 request-rules = { path = "../request-rules" }
+# Checks the addresses of files that a page process asks for.
+web-address = { path = "../web-address" }
 
 [target.'cfg(windows)'.dependencies]
 # Already in the lock file. Only kernel32, ntdll, advapi32, bcrypt, userenv and combase
@@ -36,10 +38,6 @@ windows-sys = { version = "0.61", features = [
     "Win32_System_Threading",
     "Win32_System_WindowsProgramming",
 ] }
-
-[dev-dependencies]
-# For the crash tests, which fetch a page by the rules.
-web-address = { path = "../web-address" }
 
 [features]
 # Test builds only: lets a launcher ask a program to misbehave, writes messages no

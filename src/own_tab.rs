@@ -21,6 +21,9 @@
 //! going back or forward sends the page process that page and where it was
 //! scrolled to. All test pages are one site, so they share the page process.
 //!
+//! A page is sent in pieces, and asks for its style sheets and pictures, which the
+//! browser answers from the files built into it ([`own_engine::file`]).
+//!
 //! A hidden tab never sleeps: it keeps its page process and gives up only the
 //! memory of its picture, there and here. Shown again, it asks for a new one.
 use crate::{
@@ -28,8 +31,8 @@ use crate::{
     page_area::{Input, Listener, PageAreaWindow},
 };
 use page_bridge::{
-    host::{Change, PageProcess, SharedFonts, Stop},
-    message::{Content, Notice},
+    host::{Change, PageProcess, SharedFonts, Stop, Wanted},
+    message::{FileKind, FilePart, Notice, Opening},
     windows::Launcher,
 };
 use rust_browser::engine_api::{
@@ -242,7 +245,7 @@ impl OwnTab {
     /// Ends the page process, if one runs, and starts a fresh one under the
     /// full lockdown, sent the page where it was scrolled to and the last size.
     fn start_process(&self) -> Result<(), String> {
-        let (content, scroll) = self.current_page()?;
+        let (opening, html) = self.current_page()?;
         if let Some(mut old) = self.process.borrow_mut().take() {
             old.close();
         }
@@ -257,7 +260,7 @@ impl OwnTab {
         ) {
             Ok(mut process) => {
                 process.set_shown(self.showing.get() == Showing::Shown);
-                process.load(content, scroll);
+                open(&mut process, opening, html);
                 process.set_focused(self.area.is_focused());
                 let _ = self.send_size(&mut process);
                 *self.process.borrow_mut() = Some(process);
@@ -273,10 +276,15 @@ impl OwnTab {
     }
 
     /// The list's current page and how far down it was scrolled.
-    fn current_page(&self) -> Result<(Content, f32), String> {
+    fn current_page(&self) -> Result<(Opening, &'static [u8]), String> {
         let entry = self.history.borrow().current();
-        let content = own_engine::content(entry.name).ok_or("There is no such test page.")?;
-        Ok((content, entry.scroll))
+        let html = own_engine::page(entry.name).ok_or("There is no such test page.")?;
+        let opening = Opening {
+            address: test_pages::address(entry.name),
+            encoding: None,
+            scroll: entry.scroll,
+        };
+        Ok((opening, html))
     }
 
     fn begin_loading(&self) {
@@ -313,9 +321,9 @@ impl OwnTab {
             && !self.hung()
             && let Some(process) = self.process.borrow_mut().as_mut()
         {
-            let (content, scroll) = self.current_page()?;
+            let (opening, html) = self.current_page()?;
             self.begin_loading();
-            process.load(content, scroll);
+            open(process, opening, html);
             // Opened while hidden, it draws once, which ends its load.
             if self.gave_up.replace(false) {
                 self.send_size(process)?;
@@ -382,7 +390,12 @@ impl OwnTab {
                     Input::PointerButton { x, y, pressed } => process.pointer_button(x, y, pressed),
                 }
             }
-            changes.extend(process.pump());
+            for change in process.pump() {
+                match change {
+                    Change::Wanted(wanted) => answer(process, &wanted),
+                    change => changes.push(change),
+                }
+            }
         }
         for change in &changes {
             match change {
@@ -486,13 +499,12 @@ impl OwnTab {
     pub fn load_for_tests(&self, html: &[u8]) {
         self.begin_loading();
         if let Some(process) = self.process.borrow_mut().as_mut() {
-            let content = Content {
+            let opening = Opening {
                 address: self.address(),
-                html: html.to_vec(),
-                style_sheets: Vec::new(),
-                images: Vec::new(),
+                encoding: None,
+                scroll: 0.0,
             };
-            process.load(content, 0.0);
+            open(process, opening, html);
         }
     }
 
@@ -557,6 +569,28 @@ impl OwnTab {
     pub fn area(&self) -> &PageAreaWindow {
         &self.area
     }
+}
+
+/// Opens a page that is all there already.
+fn open(process: &mut PageProcess, opening: Opening, html: &[u8]) {
+    process.open(opening);
+    process.add(html);
+    process.end();
+}
+
+/// Gives a page the file it asked for, if it is one of those built into the browser.
+fn answer(process: &mut PageProcess, wanted: &Wanted) {
+    let (file, address) = (wanted.file, wanted.address.as_str());
+    let Some(bytes) = own_engine::file(wanted.kind, address) else {
+        return process.tell(file, FilePart::Missing);
+    };
+    if wanted.kind == FileKind::StyleSheet {
+        let address = address.to_owned();
+        let encoding = None;
+        process.tell(file, FilePart::StyleSheet { address, encoding });
+    }
+    process.tell(file, FilePart::Contents(bytes.to_vec()));
+    process.tell(file, FilePart::Whole);
 }
 
 impl Drop for OwnTab {

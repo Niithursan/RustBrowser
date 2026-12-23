@@ -23,12 +23,17 @@ impl Base {
             let is_base = element.is(Namespace::Html, "base");
             element.attribute("href").filter(|_| is_base)
         });
-        match written.map(|written| page.resolve(written)) {
+        written.map_or(page.clone(), |written| page.with(written))
+    }
+
+    /// The base of this page when its first `<base>` leads to `written`.
+    pub fn with(&self, written: &str) -> Base {
+        match self.resolve(written) {
             // Nothing beside a file on the computer ever opens, and the library
             // panics in debug builds on some relative addresses there.
-            Some(Ok(base)) if base.scheme() == "file" => Base::default(),
-            Some(Ok(base)) if !matches!(base.scheme(), "data" | "javascript") => Base(Some(base)),
-            _ => page,
+            Ok(base) if base.scheme() == "file" => Base::default(),
+            Ok(base) if !matches!(base.scheme(), "data" | "javascript") => Base(Some(base)),
+            _ => self.clone(),
         }
     }
 

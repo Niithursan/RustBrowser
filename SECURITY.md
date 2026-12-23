@@ -17,9 +17,9 @@ says for one tab what to ask for and what to pass on, and whoever drives it does
   answer names is asked for: icons, `preconnect`, `dns-prefetch`, `preload`, `prefetch`,
   `ping`, `Link` and `Refresh` headers, frames, scripts, fonts and media (tested with the
   engine reading such a page). What no page process of ours will ask for is reported as
-  `Impossible`, and whoever runs the page process should end it (issue #213): any scheme but
-  `https`, or a file before its page is there. That includes `http`, which the page process
-  has to change to `https` before it asks (issue #185); the engine does not do so yet. The
+  `Impossible`: any scheme but `https`, or a file before its page is there. That includes
+  `http`, which the page process changes to `https` before it asks. The browser's side of a
+  page process already ends it for that (see "Messages" below). The
   same is said of a network process that answers a request twice or has contents of an
   answer it never gave, and that one is ended.
 - **What `fetching/` contacts.** It looks a name up once and connects to one of the
@@ -205,23 +205,36 @@ makes the saved session invalid, and with the switch off they are dropped at sta
   files itself.
 - **Nothing from disk or the network.** The page program runs from a copy in a
   folder of the browser's own in the temporary folder. A page process's container may
-  read that copy only while the process is started, not once it runs. It receives the page, its style sheets and its picture files in
-  messages and the fonts as memory it can read but not change.
+  read that copy only while the process is started, not once it runs. It receives the
+  page and the style sheets and picture files it asks for in messages, in pieces of at
+  most 64 KiB, and the fonts as memory it can read but not change.
 - **Messages.** Our own format (`page-bridge/src/message.rs`): a fixed list of
   kinds, each with a direction and a largest length checked before anything is
   read, a process number, numbered in order, UTF-8 text checked. Nothing the page
   process sends carries a handle, a file name or a memory size: pictures go into
   memory the browser made, at the size it chose. A message that fails any check,
   or that no correct page process could send at that point
-  (`page-bridge/src/session.rs`), ends the process at once.
+  (`page-bridge/src/session.rs`), ends the process at once. What a page process says is
+  fuzzed every night.
+- **Files a page asks for.** A request is a number, one of two purposes (style sheet or
+  picture) and an address. A page process is ended when the number is not the next one,
+  before it was sent any page, when the page is already complete, after 4,096 files, or when
+  the address is anything but a normal `https` one without a fragment; only the browser's own test pages may
+  also name files of the browser (`rust-browser:`). Whether an address may be contacted is
+  decided by the rules above, once real sites open; until then only the files built into the
+  browser are handed over, and everything else is missing. A page process is not told why a
+  file is missing. It is also ended when it calls a page complete that is not, or sends a
+  picture or a followed link of a page it has not called ready. Until it says that the
+  latest page is open, whatever it asks for belongs to the page before and is
+  ignored.
 - **Pictures.** Each size has a number; a picture for an earlier size is ignored.
   The browser copies each picture out of the shared memory and paints only its
   copy, so the page process cannot change pixels while they are shown. A page
   process that keeps writing after handing a picture over can only spoil its own
   picture. When its tab is hidden, the browser frees its copy and the shared memory
   and tells the page process to do the same; a picture that still arrives is ignored.
-- **Picture files.** The browser hands over the bytes of at most 256 PNG files a
-  page and never reads them itself: only the page process decodes them, behind its
+- **Picture files.** The browser hands over the bytes of the PNG files a page asks
+  for and never reads them itself: only the page process decodes them, behind its
   lockdown. It checks the size a file claims before it makes room for the pixels
   (16,384 a side, 256 MiB for all of a page's pictures) and skips compressed text
   and colour profiles. A file the `png` crate refuses, or panics on, shows as
@@ -241,9 +254,12 @@ makes the saved session invalid, and with the switch off they are dropped at sta
   written on threads of their own. Once a second the browser asks it "are you
   still there?" (at most one question unanswered; an answer to any other question
   ends it as a bad message). If it has not started, answered or sent a picture it
-  was asked for within 5 seconds, its last picture is dimmed and the toolbar asks
+  owes within 5 seconds, its last picture is dimmed and the toolbar asks
   "This page isn't responding" with Wait (another 5 seconds; closing the prompt
-  also waits) and Close page, which ends it and shows the stopped page for a hang.
+  also waits) and Close page, which ends it and shows the stopped page for a hang. A page
+  owes a picture only once it says it can be shown: loading is cut into short pieces of
+  work, between which the page process answers, so a large page or one that waits for a file
+  is not taken for a hang.
 - **Memory.** The page process's job refuses it more than 1 GiB of its own memory;
   its allocator then ends it with an exit code of its own, which only picks the
   "over 1 GiB" sentence instead of "crashed". The job does not count shared memory
@@ -283,7 +299,8 @@ makes the saved session invalid, and with the switch off they are dropped at sta
   drawing steps. The page then shows what it has and the browser's own notice bar says
   which limit it was, in the browser's words; the page process sends only a code.
 - **Misbehaving mode (tests only).** The page program can crash, send text that is
-  not UTF-8, a picture for a size never set or a message out of order, report a
+  not UTF-8, a picture for a size never set or a message out of order, ask for a file on the
+  computer, report a
   broken structure, stop answering, or take as much memory of its own or shared memory
   as a test asks for, so tests can check each case. Tests can also report low memory or
   an older Windows to the memory check without either being true. Native tests make a page process stop

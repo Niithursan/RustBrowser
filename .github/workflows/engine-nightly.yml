@@ -107,7 +107,7 @@ jobs:
       # A crash in one reader must not stop the others.
       fail-fast: false
       matrix:
-        reader: [html, css, png, address, answer, picture, network]
+        reader: [html, css, png, address, answer, picture, network, page]
     env:
       READER: ${{ matrix.reader }}
       CARGO_FUZZ_VERSION: 0.13.2

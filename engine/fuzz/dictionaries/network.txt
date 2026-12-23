@@ -1,4 +1,4 @@
-# Parts of what the network process says (page-bridge/tests/crashes/reader.rs).
+# Parts of what the network process says (page-bridge/tests/crashes/network_reader.rs).
 "e\x04\x00\x05\x00\x00\x00"
 "f\x04\x00\x01\x00\x00\x00"
 "g"
