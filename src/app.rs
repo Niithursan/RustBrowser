@@ -2155,7 +2155,7 @@ impl WindowState {
 
     /// The selected own-engine tab whose warning is the notice shown, with that
     /// warning: it shows only while the window has no notice of its own.
-    fn own_warning(&self) -> Option<(&crate::own_tab::OwnTab, &'static str)> {
+    fn own_warning(&self) -> Option<(&crate::own_tab::OwnTab, crate::own_tab::Warning)> {
         if !self.notice.is_empty() {
             return None;
         }
@@ -4093,6 +4093,7 @@ impl Session {
             .and_then(|_| rust_browser::logins::origin(&active.url))
             .and_then(|_| url::Url::parse(&active.url).ok())
             .and_then(|url| url.host_str().map(str::to_string));
+        let own_warning = self.own_warning().map(|(_, warning)| warning);
         let state = ToolbarState {
             zoom_percent: active
                 .content
@@ -4115,10 +4116,13 @@ impl Session {
             page: &active.content.state,
             active_id: active.id,
             search_engine: self.settings.search_engine,
-            notice: self
-                .own_warning()
-                .map_or(self.notice.as_str(), |(_, warning)| warning),
-            notice_kind: ui::notice_kind(&self.notice, &self.info_notice),
+            notice: own_warning
+                .as_ref()
+                .map_or(self.notice.as_str(), |warning| &warning.text),
+            notice_kind: match &own_warning {
+                Some(warning) if !warning.is_problem => "info",
+                _ => ui::notice_kind(&self.notice, &self.info_notice),
+            },
             panel: self.effective_panel(),
             library: &self.library_data,
             library_folder: self.filter.folder,

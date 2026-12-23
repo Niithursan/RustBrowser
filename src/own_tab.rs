@@ -50,11 +50,13 @@ use rust_browser::engine_api::{
     ContentEngine, EngineResult, HostIntegration, InputRouting, LoadTarget, NavigationCommand,
     PageArea, Presentation, WebLocation,
 };
-use rust_browser::own_place::{History, InsteadPage, Place, Refusal, WayOn};
+use rust_browser::own_place::{History, InsteadPage, Place, Refusal, Sites, WayOn};
 use std::{
+    borrow::Cow,
     cell::{Cell, RefCell},
     rc::Rc,
     sync::Arc,
+    time::UNIX_EPOCH,
 };
 use web_address::{Site, WebAddress};
 use windows::Win32::Foundation::HWND;
@@ -115,6 +117,14 @@ impl Partial {
     }
 }
 
+/// What an own-engine tab says in the notice bar beside its page.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Warning {
+    pub text: Cow<'static, str>,
+    /// Something went wrong with the page; otherwise it is only information.
+    pub is_problem: bool,
+}
+
 #[cfg(test)]
 use page_bridge::host::{Picture, Status};
 
@@ -124,8 +134,10 @@ pub struct Starter {
     pub launcher: Launcher,
     pub fonts: SharedFonts,
     pub fetching: Fetching,
-    /// Whether real addresses are opened: the opening gate, or a test's own server.
-    pub opens_sites: bool,
+    /// Whether real addresses are opened. Only tests change it.
+    pub sites: Cell<Sites>,
+    /// The notice that this build soon opens none was put away, for this run of the browser.
+    pub expiry_dismissed: Cell<bool>,
 }
 
 /// Why an own-engine tab shows the stopped page.
@@ -193,6 +205,11 @@ impl Cause {
             ways: &[WayOn::TryAgain],
         }
     }
+}
+
+/// The PC's clock in seconds since 1970; a clock before that reads as 1970.
+fn now() -> u64 {
+    UNIX_EPOCH.elapsed().map_or(0, |time| time.as_secs())
 }
 
 pub struct OwnTab {
@@ -370,18 +387,37 @@ impl OwnTab {
     }
 
     /// What to warn of as long as the tab shows this page: that some of it is
-    /// missing.
-    pub fn warning(&self) -> Option<&'static str> {
-        if self.stopped.get().is_some() {
-            None
-        } else {
-            self.partial.get().warning()
+    /// missing, or else that websites soon open no more in this build.
+    pub fn warning(&self) -> Option<Warning> {
+        if self.stopped.get().is_some() || self.refused.get().is_some() {
+            return None;
         }
+        if let Some(text) = self.partial.get().warning() {
+            return Some(Warning {
+                text: text.into(),
+                is_problem: true,
+            });
+        }
+        if self.starter.expiry_dismissed.get() {
+            return None;
+        }
+        let notice = self
+            .place()
+            .expiry_notice(self.starter.sites.get(), now())?;
+        Some(Warning {
+            text: notice.into(),
+            is_problem: false,
+        })
     }
 
-    /// The person put the warning away; it stays away until the next page.
+    /// The person put the warning away. One about the page stays away until the next
+    /// page, the one about this build in every tab until the browser starts again.
     pub fn dismiss_warning(&self) {
-        self.update_partial(Partial::dismiss);
+        if self.partial.get().warning().is_some() {
+            self.update_partial(Partial::dismiss);
+        } else {
+            self.starter.expiry_dismissed.set(true);
+        }
     }
 
     fn update_partial(&self, change: impl FnOnce(&mut Partial)) {
@@ -395,7 +431,7 @@ impl OwnTab {
     /// tab has just been made.
     fn open_current(&self, before: Option<History>, load: Load) -> Result<(), String> {
         let place = self.place();
-        let refusal = place.refusal(self.starter.opens_sites);
+        let refusal = place.refusal(self.starter.sites.get(), now());
         self.refused.set(refusal);
         let name = match place {
             _ if refusal.is_some() => {
@@ -1103,7 +1139,8 @@ mod tests {
             launcher,
             fonts,
             fetching: Fetching::new(Arc::new(|| {})),
-            opens_sites: false,
+            sites: Cell::new(Sites::of_this_build(None)),
+            expiry_dismissed: Cell::new(false),
         });
         let signal = Arc::new((Mutex::new(false), Condvar::new()));
         let wake = {

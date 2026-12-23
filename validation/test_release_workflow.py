@@ -74,6 +74,38 @@ class TestServerTests(unittest.TestCase):
             self.assertNotIn(b'test-server', path.read_bytes(), path)
 
 
+class PublicBuildTests(unittest.TestCase):
+    """A public build knows when it was built and has no own engine switch (issue #229)."""
+
+    TEST = 'own_place::tests::a_public_build_has_its_time_and_no_switch'
+    RUN = f'cargo test --locked --lib {TEST} -- --ignored --exact'
+
+    def test_the_release_puts_the_time_of_the_build_into_what_it_packages(self):
+        # In one step, so that what is tested and what is packaged have the same time.
+        step = re.search(r'      - name: Build the public release\n(.*?)(?=^      (?:-|#) )', RELEASE, re.M | re.S)
+        self.assertIsNotNone(step, 'release.yml does not build a public release')
+        lines = [line.strip() for line in step.group(1).splitlines()]
+        time = '$env:RUST_BROWSER_PUBLIC_RELEASE = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()'
+        build = 'cargo build --locked --release'
+        order = [lines.index(line) for line in [time, self.RUN, build]]
+        self.assertEqual(order, sorted(order))
+        for command in order[1:]:
+            self.assertIn('if ($LASTEXITCODE -ne 0) { throw', lines[command + 1])
+        self.assertEqual(RELEASE.count('RUST_BROWSER_PUBLIC_RELEASE'), 1)
+        self.assertLess(step.end(), RELEASE.index('windows_package.ps1'))
+        # Nothing builds the Windows browser again without it.
+        package_job = RELEASE[:RELEASE.index('\n  linux:\n')]
+        self.assertEqual(len(re.findall(r'cargo build --locked --release$', package_job, re.M)), 1)
+
+    def test_pull_requests_check_a_public_build_too(self):
+        self.assertIn(f'run: RUST_BROWSER_PUBLIC_RELEASE=$(date +%s) {self.RUN}\n', CI)
+
+    def test_the_test_they_run_exists(self):
+        # A name that matches nothing would pass.
+        source = (REPO / 'src' / 'own_place.rs').read_text(encoding='utf-8')
+        self.assertIn(f"fn {self.TEST.rsplit('::', 1)[1]}()", source)
+
+
 class NetworkProgramTests(unittest.TestCase):
     def test_its_cryptography_is_assembled_from_source(self):
         # Without the assembler this setting makes the build fail (decision record 0009).

@@ -177,7 +177,7 @@ The own engine (`engine/`) draws pages only inside a page process: the page
 program `rust-browser-page.exe` (`page/`), one per tab. The only way to open one is
 Menu > New own engine tab, shown once Settings > System > Own engine
 (experimental) is on. That switch is off by default, never offered in private
-windows, and compiled out of public releases (`RUST_BROWSER_PUBLIC_RELEASE=1` in
+windows, and compiled out of public releases (`RUST_BROWSER_PUBLIC_RELEASE` in
 the release workflow; `src/test_pages.rs`). An own-engine tab opens only the test
 pages built into the browser (`engine/pages/`, addresses `rust-browser:test/<name>`):
 one constant, `OPENING_GATE_PASSED` in `src/own_place.rs`, keeps the opening gate
@@ -190,7 +190,23 @@ new tab with the system engine; the toolbar page sends no address with it, becau
 browser knows the one it refused. The toolbar page cannot ask for a refusal page. Saved own-engine tabs must name a shipped page; anything else
 makes the saved session invalid, and with the switch off they are dropped at start.
 
-- **Lockdown.** `page-bridge/src/windows.rs` starts it in an AppContainer of its
+Two more rules in `src/own_place.rs` are in place for when the gate opens. They are asked
+each time an address is opened, before anything is looked up:
+
+- **Expiry.** `RUST_BROWSER_PUBLIC_RELEASE` holds the time of the build, so a public build
+  cannot lack one; anything but a time in seconds fails the build. From 60 days after it, by
+  the PC's clock, no website opens in the own engine, and none while the clock is set to
+  before the build. Somebody who keeps setting the clock back can get around it, on their
+  own PC only. A page already open stays, with its files still loading. The Linux packages
+  have no own engine and no such time.
+- **Windows version.** No website opens before Windows 11 (build 22000), or when Windows
+  does not tell its version, also in builds from source. The attack tests passed there and
+  on nothing older. Later versions, Windows Server 2025 among them, pass this rule without a
+  test of their own, because the lockdown is confirmed at every start.
+
+How each page process is kept apart and held to its limits:
+
+- **Lockdown.** `page-bridge/src/windows.rs` starts the page program in an AppContainer of its
   own (see below) with no capabilities and, in the browser, as LPAC
   (without the "all application packages" group); low integrity; a filtered token
   without administrator rights or privileges; Win32k system calls disabled; no
