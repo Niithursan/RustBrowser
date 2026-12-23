@@ -28,7 +28,7 @@ use crate::flow::table::{Cell, ColumnBox, Grid};
 use crate::flow::{Content, FlowTree};
 use crate::style::{
     AlignKeyword, BOTTOM, BackgroundImage, Border, BorderStyle, BoxSizing, Color, ComputedStyle,
-    Size, TOP, VerticalAlign,
+    Size, TOP, TextAlign, VerticalAlign,
 };
 use borders::{Line, SharedBorders};
 use columns::{Columns, Span, Wish};
@@ -685,7 +685,7 @@ impl Layout {
         let (flow, containing) = (caption.flow, (block.width, None));
         let sizing = self.block_sizing(flow, containing);
         let style = self.style(flow);
-        let (width, x) = block_width(style, &sizing, containing.0);
+        let (width, x) = block_width(style, &sizing, containing.0, TextAlign::Start);
         let margins = [TOP, BOTTOM].map(|side| style.margin[side].resolve(containing.0));
         if let Some(caption) = self.tables.last_mut().and_then(|t| t.captions.get_mut(at)) {
             (caption.x, caption.margins) = (x, margins);
@@ -1177,6 +1177,85 @@ fn across(places: &[Place], columns: &Range<usize>) -> Range<f64> {
 #[cfg(test)]
 mod tests {
     use crate::layout::tests::{assert_quirks_rects, assert_rects, rect};
+
+    #[test]
+    fn old_attributes_size_a_table_and_its_cells() {
+        for (attributes, table, cell) in [
+            ("border", [0.0, 0.0, 18.0, 28.0], [3.0, 3.0, 12.0, 22.0]),
+            ("border=2", [0.0, 0.0, 20.0, 30.0], [4.0, 4.0, 12.0, 22.0]),
+            ("border=0", [0.0, 0.0, 14.0, 24.0], [2.0, 2.0, 10.0, 20.0]),
+            (
+                "cellpadding=5",
+                [0.0, 0.0, 22.0, 32.0],
+                [2.0, 2.0, 18.0, 28.0],
+            ),
+            (
+                "cellpadding=0 cellspacing=7",
+                [0.0, 0.0, 22.0, 32.0],
+                [7.0, 7.0, 8.0, 18.0],
+            ),
+            ("rules=all", [0.0, 0.0, 10.0, 20.0], [0.0, 0.0, 10.0, 20.0]),
+            (
+                "border=1 rules=all",
+                [0.0, 0.0, 12.0, 22.0],
+                [0.5, 0.5, 11.0, 21.0],
+            ),
+            (
+                "frame=void border=1",
+                [0.0, 0.0, 16.0, 26.0],
+                [2.0, 2.0, 12.0, 22.0],
+            ),
+            (
+                "width=50%",
+                [0.0, 0.0, 400.0, 24.0],
+                [2.0, 2.0, 396.0, 20.0],
+            ),
+            (
+                "width=200px height=100",
+                [0.0, 0.0, 200.0, 100.0],
+                [2.0, 2.0, 196.0, 96.0],
+            ),
+            (
+                "align=center width=100",
+                [350.0, 0.0, 100.0, 24.0],
+                [352.0, 2.0, 96.0, 20.0],
+            ),
+            (
+                "align=right",
+                [786.0, 0.0, 14.0, 24.0],
+                [788.0, 2.0, 10.0, 20.0],
+            ),
+        ] {
+            let page = format!("<table id=t {attributes}><tr><td id=d>x</table>");
+            assert_rects(&page, &[("t", table), ("d", cell)]);
+        }
+    }
+
+    #[test]
+    fn a_group_of_columns_with_a_width_gives_it_to_each() {
+        assert_rects(
+            "<table cellspacing=0 cellpadding=0><col width=100><col width=50>\
+             <colgroup width=70></colgroup><tr><td id=a>x<td id=b>x<td id=c>x</table>",
+            &[
+                ("a", [0.0, 0.0, 100.0, 18.0]),
+                ("b", [100.0, 0.0, 50.0, 18.0]),
+                ("c", [150.0, 0.0, 70.0, 18.0]),
+            ],
+        );
+    }
+
+    #[test]
+    fn a_form_between_the_parts_of_a_table_takes_no_room() {
+        assert_rects(
+            "<table id=t cellspacing=0 cellpadding=0><form><tr><form><td id=d>x</table>",
+            &[("t", [0.0, 0.0, 8.0, 18.0]), ("d", [0.0, 0.0, 8.0, 18.0])],
+        );
+        // Elsewhere quirks mode leaves room below one.
+        assert_quirks_rects(
+            "<form>x</form><div id=x class=t>",
+            &[("x", [0.0, 34.0, 10.0, 10.0])],
+        );
+    }
 
     #[test]
     fn columns_are_as_wide_as_their_widest_cell_and_rows_as_tall_as_their_tallest() {

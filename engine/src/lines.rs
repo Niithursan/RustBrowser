@@ -14,7 +14,7 @@ use crate::floats::Row;
 use crate::flow::{Chunk, FlowTree, Paragraph, Run, Source, TextToken, Token};
 use crate::font::{self, Face, Fonts, LineMetrics};
 use crate::style::{
-    AlignKeyword, BOTTOM, BackgroundImage, Border, BulletShape, Color, ComputedStyle, LEFT,
+    AlignKeyword, BOTTOM, BackgroundImage, Border, BulletShape, Clear, Color, ComputedStyle, LEFT,
     LineHeight, RIGHT, Styles, TOP, TextAlign, VerticalAlign,
 };
 use crate::text::Glyph;
@@ -201,6 +201,8 @@ pub trait Room {
     fn closed(&self, y: f32, height: f32) -> bool;
     /// Where the first float below `y` ends.
     fn next(&self, y: f32) -> Option<f32>;
+    /// Where the floats at the sides that `clear` names end; far above if there are none.
+    fn below(&self, clear: Clear) -> f32;
     /// Whether a float may start as high as `y`, for the floats before it.
     fn starts(&self, flow: usize, y: f32) -> bool;
     /// Puts a float, by its place in the flow tree, at `y` or below.
@@ -324,9 +326,17 @@ struct Span {
 /// again in the room there is.
 const MAX_TRIES: usize = 4;
 
-/// Breaks the paragraph into lines, the first at `y` 0, and places the floats
-/// in it.
-pub fn lines(setup: &Setup<'_>, room: &mut dyn Room) -> (Vec<Line>, Vec<Anchor>) {
+/// The lines of a paragraph, the first at `y` 0.
+pub struct Lines {
+    pub lines: Vec<Line>,
+    /// Where what comes after it starts: lower than the last line if that ends by
+    /// clearing floats.
+    pub end: f32,
+    pub anchors: Vec<Anchor>,
+}
+
+/// Breaks the paragraph into lines and places the floats in it.
+pub fn lines(setup: &Setup<'_>, room: &mut dyn Room) -> Lines {
     let initial = ComputedStyle::initial();
     let mut inlines: Vec<Inline<'_>> = Vec::with_capacity(setup.paragraph.inlines.len());
     for inline in &setup.paragraph.inlines {
@@ -483,7 +493,7 @@ impl<'a> Setup<'a> {
         match token {
             Token::Open(inline) => measured.width += edge(*inline, LEFT),
             Token::Close(inline) => measured.width += edge(*inline, RIGHT),
-            Token::Break | Token::Float(_) | Token::Out(_) => {}
+            Token::Break(_) | Token::Float(_) | Token::Out(_) => {}
             Token::Text(text) => {
                 measured.width += text.width;
                 measured.spaces = if text.spaces == text.letters.len() {
@@ -516,6 +526,9 @@ struct Floats {
     next: usize,
     /// Those that did not fit beside the line: they go below it.
     below: Vec<usize>,
+    /// Those after the line break that ends the line: they go below the floats it
+    /// clears, too.
+    after_break: Vec<usize>,
 }
 
 struct Maker<'a> {
@@ -561,7 +574,7 @@ struct Place {
 
 impl Maker<'_> {
     /// Puts as many chunks on each line as fit beside the floats.
-    fn lines(&self, room: &mut dyn Room) -> (Vec<Line>, Vec<Anchor>) {
+    fn lines(&self, room: &mut dyn Room) -> Lines {
         let chunks = &self.setup.paragraph.chunks;
         let (mut lines, mut anchors) = (Vec::new(), Vec::new());
         // The inline boxes open where the line starts.
@@ -572,6 +585,7 @@ impl Maker<'_> {
         while at < chunks.len() {
             let mut height = self.root.above + self.root.below;
             let mut tries = 0;
+            let mut clear = Clear::default();
             let (line, end, mut outs) = loop {
                 let (mut span, end) = self.fill(at, &mut y, height, &mut floats, room);
                 span.open.clone_from(&open);
@@ -598,6 +612,7 @@ impl Maker<'_> {
                     Token::Close(_) => {
                         open.pop();
                     }
+                    Token::Break(floats) => clear = *floats,
                     _ => {}
                 }
             }
@@ -606,11 +621,21 @@ impl Maker<'_> {
             for flow in floats.below.drain(..) {
                 room.float(flow, y);
             }
+            if clear.any() {
+                y = y.max(room.below(clear));
+            }
+            for flow in floats.after_break.drain(..) {
+                room.float(flow, y);
+            }
             lines.push(line);
             anchors.append(&mut outs);
         }
         self.join_backgrounds(&mut lines);
-        (lines, anchors)
+        Lines {
+            lines,
+            end: y,
+            anchors,
+        }
     }
 
     /// Works out [`InlineBox::background_area`] for the elements with a
@@ -698,7 +723,7 @@ impl Maker<'_> {
                         self.setup.measure_one(&mut before, token, x, &edges);
                         inside |= token.is_content();
                         opened |= matches!(token, Token::Open(_));
-                        broken |= matches!(token, Token::Break);
+                        broken |= matches!(token, Token::Break(_));
                     }
                     looked = at;
                     let on = if inside {
@@ -707,7 +732,9 @@ impl Maker<'_> {
                         used
                     };
                     let free = on.map(|on| sides.1 - sides.0 - taken - on);
-                    if !broken && floats.below.is_empty() && self.fits(flow, *y, free, room) {
+                    if broken {
+                        floats.after_break.push(flow);
+                    } else if floats.below.is_empty() && self.fits(flow, *y, free, room) {
                         if (inside || opened) && used.is_some() {
                             beside.push((at, flow));
                             taken += self.float_width(flow).max(0.0);
@@ -807,15 +834,12 @@ impl Maker<'_> {
         // A line too long for its box starts at the left and sticks out right.
         let mut start = span.indent;
         let mut widen = 0.0;
-        match self.setup.style.text_align {
-            TextAlign::Start | TextAlign::Left => {}
-            TextAlign::Center => start += (free / 2.0).max(0.0),
-            TextAlign::Right => start += free.max(0.0),
-            TextAlign::Justify => {
-                let spaces = self.spaces(tokens, &shown);
-                if !span.last && free > 0.0 && spaces > 0 {
-                    widen = free / spaces as f32;
-                }
+        let align = self.setup.style.text_align;
+        start += (free * align.share_of_line()).max(0.0);
+        if align == TextAlign::Justify {
+            let spaces = self.spaces(tokens, &shown);
+            if !span.last && free > 0.0 && spaces > 0 {
+                widen = free / spaces as f32;
             }
         }
         let mut stood = Vec::new();
@@ -881,7 +905,7 @@ impl Maker<'_> {
             x += match token {
                 Token::Open(inline) => self.edge(*inline, LEFT),
                 Token::Close(inline) => self.edge(*inline, RIGHT),
-                Token::Break | Token::Float(_) | Token::Out(_) => 0.0,
+                Token::Break(_) | Token::Float(_) | Token::Out(_) => 0.0,
                 Token::Text(text) if shown < text.letters.len() => {
                     let letters = &self.setup.paragraph.letters;
                     let hidden = letters.get(text.letters.start + shown..text.letters.end);
@@ -984,7 +1008,7 @@ impl Maker<'_> {
                     }
                     x += edges.margin[1];
                 }
-                Token::Break => broken = true,
+                Token::Break(_) => broken = true,
                 Token::Float(_) => {}
                 Token::Out(flow) => {
                     let empty = first.is_none_or(|first| at < first);
@@ -1354,6 +1378,7 @@ impl Maker<'_> {
                 AlignKeyword::Sub => outer_size / 5.0 + pixel,
                 AlignKeyword::Super => -(outer_size / 3.0 + pixel),
                 AlignKeyword::Middle => (above - below) / 2.0 - outer.x_height / 2.0,
+                AlignKeyword::MiddleOnBaseline => (above - below) / 2.0,
                 AlignKeyword::TextTop => above - outer.ascent,
                 AlignKeyword::TextBottom => outer.descent - below,
                 AlignKeyword::Top | AlignKeyword::Bottom => {
@@ -1449,7 +1474,11 @@ fn trim(tokens: &[Token]) -> Vec<usize> {
         .collect();
     for (token, shown) in tokens.iter().zip(&mut shown).rev() {
         match token {
-            Token::Open(_) | Token::Close(_) | Token::Break | Token::Float(_) | Token::Out(_) => {}
+            Token::Open(_)
+            | Token::Close(_)
+            | Token::Break(_)
+            | Token::Float(_)
+            | Token::Out(_) => {}
             Token::Text(text) => {
                 *shown -= text.spaces.min(*shown);
                 if *shown > 0 {
