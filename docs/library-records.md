@@ -1,7 +1,39 @@
 # Records of libraries
 
-What we know about a library that the own engine or its programs added, written when it
-was added. A record is a reason to trust, not a claim that every line was read.
+What we know about the libraries in the own engine's programs, the page program and the
+network program, and about what only builds them. A record is a reason to trust, not a claim
+that every line was read. The browser's other libraries have none.
+
+`cargo vet` checks in CI (`security.yml`) that each of these libraries, in exactly the
+version we use, has either a review that somebody else published or a record here. Its files
+are in `supply-chain/`:
+
+- `config.toml` names the nine published lists we use, among them Mozilla's and Google's.
+  What they call safe to deploy counts as `known`. `cargo vet explain-audit NAME VERSION known`
+  says who reviewed a library. The programs have to be `known` throughout. For everything
+  else, such as the browser's window and web view libraries, tests and the layout test
+  runner, `listed` is enough: a new version fails until somebody lists it, but nobody
+  reviewed it.
+- `audits.toml` has our records. `.github/scripts/library_records.py` checks that each has a
+  row in a table below, with its version, in a section with all four parts: who makes it, why
+  we trust it, its `unsafe` and C, and its past flaws.
+- The exemptions with `known` in `config.toml` are libraries that Cargo's lock file connects
+  with the programs, though they are in neither, on Windows or Linux. The same script checks
+  that.
+
+**When the check fails** after a library was added or raised, first run `cargo vet` without
+`--locked`: a new review may have been published. Otherwise:
+
+1. For the programs, add or change the record here, then
+   `cargo vet certify NAME VERSION --criteria known --who "Rust Browser" --notes "docs/library-records.md"`,
+   and take the entry of the version before out of `audits.toml`.
+2. For anything else, `cargo vet add-exemption NAME VERSION --criteria listed`, and
+   `cargo vet prune` for the versions no longer used.
+
+The fuzzing package (`engine/fuzz/`) has a lock file of its own and is not checked: it never
+leaves the computer that runs it.
+
+Counts of `unsafe` blocks are ours, made by searching, and differ by a few with how one counts.
 
 ## `url` 2.5.9, for web addresses
 
@@ -273,8 +305,7 @@ stranger's. `engine/src/encoding.rs` decides which encoding it is.
 crates.io only one account can publish it, which is that author's.
 
 **Why we trust it.** Firefox reads every page with it. It had about 206 million downloads in
-the last 90 days, and no entry in the RustSec database on 2026-12-22, like all the libraries
-below. We checked its result for 360,386 characters of five encodings with the public tests
+the last 90 days, and Mozilla publishes its review. We checked its result for 360,386 characters of five encodings with the public tests
 (`engine/tests/html5lib/README.md`), and it is fuzzed every night (`engine/fuzz/README.md`).
 
 **What comes with it.** `cfg-if` was there already.
@@ -288,11 +319,13 @@ below. We checked its result for 360,386 characters of five encodings with the p
 | `multiversion_no_op` | 1.0.0 | Nothing, on purpose; runs only while building | 0 |
 | `rustversion` | 1.0.23 | Which Rust this is; runs only while building | 0 |
 
-No C. Its licence has a part that the others do not: BSD-3-Clause, for the tables taken from
-the standard.
+Its licence has a part that the others do not: BSD-3-Clause, for the tables taken from the
+standard.
 
-**`unsafe`.** It is there for speed, in the loops over bytes. A fault there would be one in
+**`unsafe` and C.** No C. `unsafe` is there for speed, in the loops over bytes. A fault there would be one in
 the page process, which is locked down, and not in the browser.
+
+**Past flaws.** None of the libraries above had an entry in the RustSec database on 2026-12-22.
 
 **Limits we add.** A page comes to it in pieces of at most 16 KiB and a style sheet whole, at
 most 4 MiB. A page and its style sheets have at most 32 MiB together before they are decoded.
@@ -312,11 +345,199 @@ Geldreich's C library (<https://github.com/Frommi/miniz_oxide>); Rust's own stan
 information with it. `crc32fast` is by Sam Rijs and Alex Crichton
 (<https://github.com/srijs/rust-crc32fast>).
 
+**Why we trust them.** Rust programs unpack with `miniz_oxide` wherever no C library is
+wanted. Google and Mozilla published reviews of earlier versions of both, which do not reach
+these.
+
+| Library | Version | For | `unsafe` blocks |
+| --- | --- | --- | ---: |
+| `miniz_oxide` | 0.9.1 | Unpacking | 0, forbidden |
+| `crc32fast` | 1.5.6 | Checksums | 4 |
+| `cfg-if` | 1.0.5 | Choosing code for a system; by the Rust project | 0 |
+
 **`unsafe` and C.** `miniz_oxide` forbids `unsafe`. `crc32fast` has 4 blocks, to use the
-processor's instructions for it. No C. Neither had an entry in the RustSec database on
-2026-12-22.
+processor's instructions for it. No C.
+
+**Past flaws.** None of the three had an entry in the RustSec database on 2026-12-23.
 
 **Limits we add.** `miniz_oxide` has none on how large a file becomes, which can be a thousand
 times its size. We give it 64 KiB at a time to fill and stop at 16 MiB for a page, 4 MiB for
 a style sheet and 32 MiB for both together. A style sheet stays packed until the page uses
 it. The gzip reader is fuzzed every night.
+
+## `harfrust` 0.16.2, for shaping text
+
+In the page program since the own engine's first milestone (issue #130). Recorded on
+2026-12-23.
+
+**What it does here.** It chooses and places the letters of a font for a piece of text. The
+text is a stranger's. The fonts are the twelve we ship, never a site's.
+
+**Who makes it.** The HarfBuzz project (<https://github.com/harfbuzz/harfrust>). On crates.io
+four people can publish it, among them HarfBuzz's author, Behdad Esfahbod. `bytemuck` is by
+the GitHub user Lokathor (<https://github.com/Lokathor/bytemuck>), and `bitflags` by the
+project of that name (<https://github.com/bitflags/bitflags>).
+
+**Why we trust it.** It is HarfBuzz, which shapes text in Chrome and Firefox, rewritten in Rust
+without `unsafe`, and it reads fonts with `read-fonts`, which Google and Mozilla review.
+Nobody has published a review of `harfrust` itself. Google reviewed `bytemuck` up to 1.22.0,
+and the Bytecode Alliance `bitflags` up to 2.11.1.
+
+**What comes with it.** `skrifa`, `read-fonts` and `font-types`, which read the fonts, are
+covered by published reviews.
+
+| Library | Version | For | `unsafe` blocks |
+| --- | --- | --- | ---: |
+| `harfrust` | 0.16.2 | Shaping | 0, forbidden |
+| `bytemuck` | 1.25.2 | Reading a font's bytes as numbers | 102 |
+| `bytemuck_derive` | 1.12.1 | Writes code for `bytemuck`; runs only while building | 5 |
+| `bitflags` | 2.13.2 | Sets of switches; also for `png` | 0, forbidden |
+
+**`unsafe` and C.** No C. `bytemuck` exists to keep in one place the `unsafe` that treats
+bytes as other types: its blocks check sizes and positions first.
+
+**Past flaws.** None of the four had an entry in the RustSec database on 2026-12-23.
+
+**Limits we add.** Text reaches it in pieces of one paragraph, one font and one script at
+most. It is fuzzed every night as part of a whole page (`engine/fuzz/README.md`).
+
+## `png` 0.18.1, for pictures
+
+In the page program since the own engine's first milestone (issue #133). Recorded on
+2026-12-23.
+
+**What it does here.** It reads PNG files, which are a stranger's, into pixels.
+
+**Who makes it.** The image-rs project (<https://github.com/image-rs/image-png>). `flate2` is
+by the Rust project (<https://github.com/rust-lang/flate2-rs>), and `simd-adler32` by Marvin
+Countryman (<https://github.com/mcountryman/simd-adler32>).
+
+**Why we trust it.** It forbids `unsafe`. Google reviewed it up to the release candidate of
+0.18.0, `flate2` up to 1.1.0 and `simd-adler32` up to 0.3.7. Zcash reviewed `flate2` up to
+1.1.5.
+
+**What comes with it.** `fdeflate`, `adler2` and the older `miniz_oxide` 0.8.9 are covered by
+published reviews. `crc32fast` and `bitflags` have their rows above.
+
+| Library | Version | For | `unsafe` blocks |
+| --- | --- | --- | ---: |
+| `png` | 0.18.1 | Reading PNG files | 0, forbidden |
+| `flate2` | 1.1.11 | Unpacking, with `miniz_oxide` | 26 |
+| `simd-adler32` | 0.3.10 | Checksums | 8 |
+
+**`unsafe` and C.** No C. Most blocks in `flate2` are for C libraries that could take the place
+of `miniz_oxide`, which we do not use. Those in `simd-adler32` use the processor's instructions
+for many bytes at a time.
+
+**Past flaws.** None of the three had an entry in the RustSec database on 2026-12-23.
+
+**Limits we add.** The size a file claims is checked before room is made for its pixels:
+16,384 a side and 256 MiB for all of a page's pictures. Compressed text and colour profiles
+are skipped. If it panics, only that picture is missing (`engine/src/image.rs`). It is fuzzed
+every night.
+
+## The rest of ICU4X 2.4.0, for line breaks and addresses
+
+In the page program since the own engine's first milestone (issue #130), and all but the
+libraries for line breaks also in the network program and the browser, for addresses.
+Recorded on 2026-12-23. `icu_normalizer`, `icu_properties` and their tables are in the record
+of `url`.
+
+**What they do here.** `icu_segmenter` says where a line of text may end and what belongs to
+one letter. The text is a stranger's. The others hold its tables in a form that needs no
+unpacking.
+
+**Who makes them.** The Unicode Consortium's ICU4X project
+(<https://github.com/unicode-org/icu4x>). `smallvec` is by the Servo project
+(<https://github.com/servo/rust-smallvec>), and `stable_deref_trait` by Robert Grosse
+(<https://github.com/storyyeller/stable_deref_trait>).
+
+**Why we trust them.** The makers of the standard wrote them. Mozilla reviewed `icu_segmenter`
+up to 2.1.2, `icu_collections`, `icu_locale_core` and `icu_provider` up to 2.1.1, `zerovec` up
+to 0.11.4 and `smallvec` up to 1.15.2, and Google earlier versions of the same. No review of
+`icu_locale_fallback` and its tables is published in the lists we use.
+
+| Library | Version | For | `unsafe` blocks |
+| --- | --- | --- | ---: |
+| `icu_segmenter` | 2.4.0 | Line breaks and graphemes | 2 |
+| `icu_segmenter_data` | 2.4.0 | Its tables | 125, generated |
+| `icu_collections` | 2.4.0 | Sets and tables of characters | 9 |
+| `icu_locale_core` | 2.4.0 | Names of languages | 4 |
+| `icu_locale_fallback` | 2.4.0 | Which language stands in for another | 1 |
+| `icu_locale_fallback_data` | 2.4.0 | Its tables | 12, generated |
+| `icu_provider` | 2.4.0 | Finding tables | 13 |
+| `litemap` | 0.8.3 | Small sorted maps | 0 |
+| `potential_utf` | 0.1.6 | Text that may not be valid | 5 |
+| `tinystr` | 0.8.5 | Short text | 17 |
+| `writeable` | 0.6.4 | Writing text | 3 |
+| `yoke` | 0.8.4 | Data together with what it borrows from | 44 |
+| `zerofrom` | 0.1.8 | Borrowing from data | 0 |
+| `zerotrie` | 0.2.5 | Finding text in a table | 5 |
+| `zerovec` | 0.11.9 | Lists read where they lie | 115 |
+| `smallvec` | 1.16.5 | Short lists without a heap; also for `harfrust` | 55 |
+| `stable_deref_trait` | 1.2.1 | A promise about where data lies | 0 |
+
+**`unsafe` and C.** No C. `zerovec` and `yoke` are where to look: the first reads numbers and
+text straight out of bytes, after checking them once, and the second keeps borrowed data
+beside its owner, which Rust cannot check. Here both work on tables and fonts that we
+ship, not on what a page sends. `smallvec` holds what comes from pages and manages its memory by
+hand.
+
+**Past flaws**, from the RustSec database on 2026-12-23. All are fixed in the versions used.
+
+- `smallvec` had five, all errors in memory:
+  [RUSTSEC-2018-0003](https://rustsec.org/advisories/RUSTSEC-2018-0003.html),
+  [2018-0018](https://rustsec.org/advisories/RUSTSEC-2018-0018.html),
+  [2019-0009](https://rustsec.org/advisories/RUSTSEC-2019-0009.html),
+  [2019-0012](https://rustsec.org/advisories/RUSTSEC-2019-0012.html) and
+  [2021-0003](https://rustsec.org/advisories/RUSTSEC-2021-0003.html), the last fixed in 1.6.1.
+  No other Rust library in the programs had as many of that kind.
+- `zerovec` had one before 0.10.4
+  ([RUSTSEC-2024-0347](https://rustsec.org/advisories/RUSTSEC-2024-0347.html)): it relied on an
+  order of fields that Rust does not promise.
+- The others have none.
+
+## What runs only while the programs are built
+
+These write or compile code while the programs are built, and are in neither. They still
+matter: one that was tampered with could change a program, or the computer that builds it.
+Recorded on 2026-12-23.
+
+**What they do here.** `syn`, `proc-macro2` and `unicode-ident` read Rust code for the others
+that write some. `cc`, `cmake`, `find-msvc-tools` and `jobserver` build the C library of
+`aws-lc-rs`, and `getrandom` gives `jobserver` a name nobody else has.
+
+**Who makes them.** `syn`, `proc-macro2` and `unicode-ident` are by David Tolnay, who also
+makes `serde`. `cc`, `cmake`, `find-msvc-tools` and `jobserver` are by the Rust project
+(<https://github.com/rust-lang>), and `getrandom` by the Rust Random project
+(<https://github.com/rust-random/getrandom>). `displaydoc` is by Jane Losare-Lusby and Manish
+Goregaokar, `synstructure` by Nika Layzell, and the three `-derive` libraries by ICU4X.
+
+**Why we trust them.** Nearly every larger Rust program is built with `syn`, `proc-macro2`,
+`unicode-ident` and `cc`. Mozilla
+reviewed `proc-macro2` up to 1.0.106, `cc` up to 1.4.5, `jobserver` up to 0.1.33 and
+`synstructure` up to 0.13.2. For `syn` only versions before 3 are reviewed, and for `cmake`
+Google's review of 0.1.50 covers running it, not what it builds.
+
+| Library | Version | For | `unsafe` blocks |
+| --- | --- | --- | ---: |
+| `syn` | 3.0.9 | Reading Rust code | 32 |
+| `proc-macro2` | 1.0.107 | Pieces of Rust code | 3 |
+| `unicode-ident` | 1.0.27 | Which letters a name may have | 2 |
+| `displaydoc` | 0.2.7 | Error texts from comments | 0 |
+| `synstructure` | 0.14.0 | Going through the fields of a type | 0 |
+| `yoke-derive` | 0.8.4 | Writes code for `yoke` | 5 |
+| `zerofrom-derive` | 0.1.8 | Writes code for `zerofrom` | 0 |
+| `zerovec-derive` | 0.11.7 | Writes code for `zerovec` | 4 |
+| `cc` | 1.11.1 | Runs the C compiler | 30 |
+| `cmake` | 0.1.58 | Runs CMake, if `aws-lc-sys` asks for it | 1 |
+| `find-msvc-tools` | 0.1.15 | Finds Microsoft's compiler | 40 |
+| `jobserver` | 0.1.35 | Limits how much runs at once | 19 |
+| `getrandom` | 0.4.3 | Random numbers from the system | 87 |
+
+**`unsafe` and C.** `cc` has two C files of a few lines, with which it asks a compiler what it
+is. The blocks in the last five call the system.
+
+**Past flaws**, from the RustSec database on 2026-12-23: `zerovec-derive` had one before
+0.10.3 ([RUSTSEC-2024-0346](https://rustsec.org/advisories/RUSTSEC-2024-0346.html), the same as
+in `zerovec`). The others have none.

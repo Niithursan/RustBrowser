@@ -1,0 +1,1238 @@
+
+# cargo-vet config file
+
+[cargo-vet]
+version = "0.10"
+
+[imports.actix]
+url = "https://raw.githubusercontent.com/actix/supply-chain/main/audits.toml"
+
+[imports.actix.criteria-map]
+safe-to-deploy = "known"
+safe-to-run = "listed"
+
+[imports.ariel-os]
+url = "https://raw.githubusercontent.com/ariel-os/ariel-os/main/supply-chain/audits.toml"
+
+[imports.ariel-os.criteria-map]
+safe-to-deploy = "known"
+safe-to-run = "listed"
+
+[imports.bytecode-alliance]
+url = "https://raw.githubusercontent.com/bytecodealliance/wasmtime/main/supply-chain/audits.toml"
+
+[imports.bytecode-alliance.criteria-map]
+safe-to-deploy = "known"
+safe-to-run = "listed"
+
+[imports.embark-studios]
+url = "https://raw.githubusercontent.com/EmbarkStudios/rust-ecosystem/main/audits.toml"
+
+[imports.embark-studios.criteria-map]
+safe-to-deploy = "known"
+safe-to-run = "listed"
+
+[imports.fermyon]
+url = "https://raw.githubusercontent.com/fermyon/spin/main/supply-chain/audits.toml"
+
+[imports.fermyon.criteria-map]
+safe-to-deploy = "known"
+safe-to-run = "listed"
+
+[imports.google]
+url = "https://raw.githubusercontent.com/google/supply-chain/main/audits.toml"
+
+[imports.google.criteria-map]
+safe-to-deploy = "known"
+safe-to-run = "listed"
+
+[imports.isrg]
+url = "https://raw.githubusercontent.com/divviup/libprio-rs/main/supply-chain/audits.toml"
+
+[imports.isrg.criteria-map]
+safe-to-deploy = "known"
+safe-to-run = "listed"
+
+[imports.mozilla]
+url = "https://raw.githubusercontent.com/mozilla/supply-chain/main/audits.toml"
+
+[imports.mozilla.criteria-map]
+safe-to-deploy = "known"
+safe-to-run = "listed"
+
+[imports.zcash]
+url = "https://raw.githubusercontent.com/zcash/rust-ecosystem/main/supply-chain/audits.toml"
+
+[imports.zcash.criteria-map]
+safe-to-deploy = "known"
+safe-to-run = "listed"
+
+[policy.fetching]
+criteria = "known"
+dev-criteria = "listed"
+
+[policy.own-engine]
+criteria = "known"
+dev-criteria = "listed"
+
+[policy.own-engine-layout-tests]
+criteria = "listed"
+dev-criteria = "listed"
+
+[policy.page-bridge]
+criteria = "known"
+dev-criteria = "listed"
+
+[policy.request-rules]
+criteria = "known"
+dev-criteria = "listed"
+
+[policy.rust-browser]
+criteria = "listed"
+dev-criteria = "listed"
+
+[policy.rust-browser-network]
+criteria = "known"
+dev-criteria = "listed"
+
+[policy.rust-browser-page]
+criteria = "known"
+dev-criteria = "listed"
+
+[policy.web-address]
+criteria = "known"
+dev-criteria = "listed"
+
+[[exemptions.ab_glyph]]
+version = "0.2.33"
+criteria = "listed"
+
+[[exemptions.ab_glyph_rasterizer]]
+version = "0.1.10"
+criteria = "listed"
+
+[[exemptions.ahash]]
+version = "0.8.12"
+criteria = "listed"
+
+[[exemptions.android-activity]]
+version = "0.6.1"
+criteria = "listed"
+
+[[exemptions.android-properties]]
+version = "0.2.2"
+criteria = "listed"
+
+[[exemptions.arrayvec]]
+version = "0.7.8"
+criteria = "listed"
+
+[[exemptions.as-raw-xcb-connection]]
+version = "1.0.1"
+criteria = "listed"
+
+[[exemptions.asn1-rs]]
+version = "0.7.2"
+criteria = "listed"
+
+[[exemptions.asn1-rs-derive]]
+version = "0.6.0"
+criteria = "listed"
+
+[[exemptions.asn1-rs-impl]]
+version = "0.2.0"
+criteria = "listed"
+
+[[exemptions.atk]]
+version = "0.18.2"
+criteria = "listed"
+
+[[exemptions.atk-sys]]
+version = "0.18.2"
+criteria = "listed"
+
+[[exemptions.autocfg]]
+version = "1.5.1"
+criteria = "listed"
+
+[[exemptions.bit-vec]]
+version = "0.10.2"
+criteria = "listed"
+
+[[exemptions.block2]]
+version = "0.5.1"
+criteria = "listed"
+
+[[exemptions.cairo-rs]]
+version = "0.18.5"
+criteria = "listed"
+
+[[exemptions.cairo-sys-rs]]
+version = "0.18.2"
+criteria = "listed"
+
+[[exemptions.calloop]]
+version = "0.13.0"
+criteria = "listed"
+
+[[exemptions.calloop-wayland-source]]
+version = "0.3.0"
+criteria = "listed"
+
+[[exemptions.cesu8]]
+version = "1.1.0"
+criteria = "listed"
+
+[[exemptions.combine]]
+version = "4.6.9"
+criteria = "known"
+notes = "Not in the own engine's programs on Windows or Linux."
+
+[[exemptions.concurrent-queue]]
+version = "2.5.0"
+criteria = "listed"
+
+[[exemptions.cookie]]
+version = "0.18.3"
+criteria = "listed"
+
+[[exemptions.core-foundation]]
+version = "0.10.1"
+criteria = "known"
+notes = "Not in the own engine's programs on Windows or Linux."
+
+[[exemptions.core-graphics]]
+version = "0.23.2"
+criteria = "listed"
+
+[[exemptions.crossbeam-utils]]
+version = "0.8.23"
+criteria = "listed"
+
+[[exemptions.crypto-common]]
+version = "0.1.7"
+criteria = "listed"
+
+[[exemptions.cursor-icon]]
+version = "1.2.0"
+criteria = "listed"
+
+[[exemptions.data-encoding]]
+version = "2.11.1"
+criteria = "listed"
+
+[[exemptions.der-parser]]
+version = "10.0.0"
+criteria = "listed"
+
+[[exemptions.deranged]]
+version = "0.5.9"
+criteria = "listed"
+
+[[exemptions.derive_more]]
+version = "2.1.1"
+criteria = "listed"
+
+[[exemptions.derive_more-impl]]
+version = "2.1.1"
+criteria = "listed"
+
+[[exemptions.digest]]
+version = "0.9.0"
+criteria = "listed"
+
+[[exemptions.dirs]]
+version = "7.0.0"
+criteria = "listed"
+
+[[exemptions.dirs-sys]]
+version = "0.3.7"
+criteria = "listed"
+
+[[exemptions.dispatch]]
+version = "0.2.0"
+criteria = "listed"
+
+[[exemptions.dispatch2]]
+version = "0.3.1"
+criteria = "listed"
+
+[[exemptions.dlib]]
+version = "0.5.3"
+criteria = "listed"
+
+[[exemptions.dom_query]]
+version = "0.30.1"
+criteria = "listed"
+
+[[exemptions.downcast-rs]]
+version = "1.2.1"
+criteria = "listed"
+
+[[exemptions.dpi]]
+version = "0.1.2"
+criteria = "listed"
+
+[[exemptions.dtoa]]
+version = "1.0.11"
+criteria = "listed"
+
+[[exemptions.dtoa-short]]
+version = "0.3.5"
+criteria = "listed"
+
+[[exemptions.equivalent]]
+version = "1.0.3"
+criteria = "listed"
+
+[[exemptions.fastrand]]
+version = "2.5.0"
+criteria = "listed"
+
+[[exemptions.field-offset]]
+version = "0.3.6"
+criteria = "listed"
+
+[[exemptions.foreign-types-macros]]
+version = "0.2.4"
+criteria = "listed"
+
+[[exemptions.gdk]]
+version = "0.18.2"
+criteria = "listed"
+
+[[exemptions.gdk-pixbuf]]
+version = "0.18.5"
+criteria = "listed"
+
+[[exemptions.gdk-pixbuf-sys]]
+version = "0.18.0"
+criteria = "listed"
+
+[[exemptions.gdk-sys]]
+version = "0.18.2"
+criteria = "listed"
+
+[[exemptions.gdkx11]]
+version = "0.18.2"
+criteria = "listed"
+
+[[exemptions.gdkx11-sys]]
+version = "0.18.2"
+criteria = "listed"
+
+[[exemptions.gethostname]]
+version = "1.1.0"
+criteria = "listed"
+
+[[exemptions.getrandom]]
+version = "0.2.17"
+criteria = "known"
+notes = "Not in the own engine's programs on Windows or Linux."
+
+[[exemptions.gio]]
+version = "0.18.4"
+criteria = "listed"
+
+[[exemptions.gio-sys]]
+version = "0.18.1"
+criteria = "listed"
+
+[[exemptions.glib]]
+version = "0.18.5"
+criteria = "listed"
+
+[[exemptions.glib-macros]]
+version = "0.18.5"
+criteria = "listed"
+
+[[exemptions.glib-sys]]
+version = "0.18.1"
+criteria = "listed"
+
+[[exemptions.gobject-sys]]
+version = "0.18.0"
+criteria = "listed"
+
+[[exemptions.gtk]]
+version = "0.18.2"
+criteria = "listed"
+
+[[exemptions.gtk-sys]]
+version = "0.18.2"
+criteria = "listed"
+
+[[exemptions.gtk3-macros]]
+version = "0.18.2"
+criteria = "listed"
+
+[[exemptions.hashbrown]]
+version = "0.14.2"
+criteria = "listed"
+
+[[exemptions.hashlink]]
+version = "0.12.2"
+criteria = "listed"
+
+[[exemptions.hermit-abi]]
+version = "0.5.3"
+criteria = "listed"
+
+[[exemptions.html5ever]]
+version = "0.40.1"
+criteria = "listed"
+
+[[exemptions.indexmap]]
+version = "2.14.2"
+criteria = "listed"
+
+[[exemptions.javascriptcore-rs]]
+version = "1.1.2"
+criteria = "listed"
+
+[[exemptions.javascriptcore-rs-sys]]
+version = "1.1.1"
+criteria = "listed"
+
+[[exemptions.jni]]
+version = "0.22.4"
+criteria = "known"
+notes = "Not in the own engine's programs on Windows or Linux."
+
+[[exemptions.jni-macros]]
+version = "0.22.4"
+criteria = "known"
+notes = "Not in the own engine's programs on Windows or Linux."
+
+[[exemptions.jni-sys]]
+version = "0.3.1"
+criteria = "listed"
+
+[[exemptions.jni-sys]]
+version = "0.4.1"
+criteria = "known"
+notes = "Not in the own engine's programs on Windows or Linux."
+
+[[exemptions.jni-sys-macros]]
+version = "0.4.1"
+criteria = "known"
+notes = "Not in the own engine's programs on Windows or Linux."
+
+[[exemptions.js-sys]]
+version = "0.3.107"
+criteria = "listed"
+
+[[exemptions.lazy_static]]
+version = "1.5.1"
+criteria = "listed"
+
+[[exemptions.libc]]
+version = "0.2.191"
+criteria = "known"
+notes = "Not in the own engine's programs on Windows or Linux."
+
+[[exemptions.libloading]]
+version = "0.8.9"
+criteria = "listed"
+
+[[exemptions.libredox]]
+version = "0.1.25"
+criteria = "listed"
+
+[[exemptions.libsecret]]
+version = "0.4.0"
+criteria = "listed"
+
+[[exemptions.libsecret-sys]]
+version = "0.4.0"
+criteria = "listed"
+
+[[exemptions.libsqlite3-sys]]
+version = "0.41.0"
+criteria = "listed"
+
+[[exemptions.linux-raw-sys]]
+version = "0.4.15"
+criteria = "listed"
+
+[[exemptions.linux-raw-sys]]
+version = "0.12.1"
+criteria = "listed"
+
+[[exemptions.lock_api]]
+version = "0.4.14"
+criteria = "listed"
+
+[[exemptions.markup5ever]]
+version = "0.40.0"
+criteria = "listed"
+
+[[exemptions.memchr]]
+version = "2.8.3"
+criteria = "known"
+notes = "Not in the own engine's programs on Windows or Linux."
+
+[[exemptions.memmap2]]
+version = "0.9.12"
+criteria = "listed"
+
+[[exemptions.memoffset]]
+version = "0.9.1"
+criteria = "listed"
+
+[[exemptions.ndk]]
+version = "0.9.0"
+criteria = "listed"
+
+[[exemptions.ndk-sys]]
+version = "0.6.0+11769913"
+criteria = "listed"
+
+[[exemptions.new_debug_unreachable]]
+version = "1.0.6"
+criteria = "listed"
+
+[[exemptions.num-bigint]]
+version = "0.4.8"
+criteria = "listed"
+
+[[exemptions.num-integer]]
+version = "0.1.47"
+criteria = "listed"
+
+[[exemptions.num_enum]]
+version = "0.7.6"
+criteria = "listed"
+
+[[exemptions.num_enum_derive]]
+version = "0.7.6"
+criteria = "listed"
+
+[[exemptions.objc-sys]]
+version = "0.3.5"
+criteria = "listed"
+
+[[exemptions.objc2]]
+version = "0.5.3"
+criteria = "listed"
+
+[[exemptions.objc2-app-kit]]
+version = "0.2.2"
+criteria = "listed"
+
+[[exemptions.objc2-app-kit]]
+version = "0.3.2"
+criteria = "listed"
+
+[[exemptions.objc2-cloud-kit]]
+version = "0.2.2"
+criteria = "listed"
+
+[[exemptions.objc2-contacts]]
+version = "0.2.2"
+criteria = "listed"
+
+[[exemptions.objc2-core-data]]
+version = "0.2.2"
+criteria = "listed"
+
+[[exemptions.objc2-core-image]]
+version = "0.2.2"
+criteria = "listed"
+
+[[exemptions.objc2-core-location]]
+version = "0.2.2"
+criteria = "listed"
+
+[[exemptions.objc2-exception-helper]]
+version = "0.1.1"
+criteria = "listed"
+
+[[exemptions.objc2-foundation]]
+version = "0.2.2"
+criteria = "listed"
+
+[[exemptions.objc2-link-presentation]]
+version = "0.2.2"
+criteria = "listed"
+
+[[exemptions.objc2-metal]]
+version = "0.2.2"
+criteria = "listed"
+
+[[exemptions.objc2-quartz-core]]
+version = "0.2.2"
+criteria = "listed"
+
+[[exemptions.objc2-symbols]]
+version = "0.2.2"
+criteria = "listed"
+
+[[exemptions.objc2-ui-kit]]
+version = "0.2.2"
+criteria = "listed"
+
+[[exemptions.objc2-ui-kit]]
+version = "0.3.2"
+criteria = "listed"
+
+[[exemptions.objc2-uniform-type-identifiers]]
+version = "0.2.2"
+criteria = "listed"
+
+[[exemptions.objc2-user-notifications]]
+version = "0.2.2"
+criteria = "listed"
+
+[[exemptions.objc2-web-kit]]
+version = "0.3.2"
+criteria = "listed"
+
+[[exemptions.oid-registry]]
+version = "0.8.1"
+criteria = "listed"
+
+[[exemptions.orbclient]]
+version = "0.3.55"
+criteria = "listed"
+
+[[exemptions.owned_ttf_parser]]
+version = "0.25.3"
+criteria = "listed"
+
+[[exemptions.pango]]
+version = "0.18.3"
+criteria = "listed"
+
+[[exemptions.pango-sys]]
+version = "0.18.0"
+criteria = "listed"
+
+[[exemptions.parking_lot]]
+version = "0.12.5"
+criteria = "listed"
+
+[[exemptions.parking_lot_core]]
+version = "0.9.12"
+criteria = "listed"
+
+[[exemptions.phf]]
+version = "0.14.0"
+criteria = "listed"
+
+[[exemptions.phf_codegen]]
+version = "0.14.0"
+criteria = "listed"
+
+[[exemptions.phf_generator]]
+version = "0.14.0"
+criteria = "listed"
+
+[[exemptions.phf_macros]]
+version = "0.14.0"
+criteria = "listed"
+
+[[exemptions.phf_shared]]
+version = "0.14.0"
+criteria = "listed"
+
+[[exemptions.pin-project]]
+version = "1.1.13"
+criteria = "listed"
+
+[[exemptions.pin-project-internal]]
+version = "1.1.13"
+criteria = "listed"
+
+[[exemptions.pin-project-lite]]
+version = "0.2.19"
+criteria = "listed"
+
+[[exemptions.plain]]
+version = "0.2.3"
+criteria = "listed"
+
+[[exemptions.polling]]
+version = "3.0.0"
+criteria = "listed"
+
+[[exemptions.powerfmt]]
+version = "0.2.1"
+criteria = "listed"
+
+[[exemptions.proc-macro-crate]]
+version = "2.0.2"
+criteria = "listed"
+
+[[exemptions.proc-macro-crate]]
+version = "3.5.0"
+criteria = "listed"
+
+[[exemptions.r-efi]]
+version = "5.2.0"
+criteria = "listed"
+
+[[exemptions.r-efi]]
+version = "6.0.0"
+criteria = "known"
+notes = "Not in the own engine's programs on Windows or Linux."
+
+[[exemptions.rcgen]]
+version = "0.14.12"
+criteria = "listed"
+
+[[exemptions.redox_syscall]]
+version = "0.4.1"
+criteria = "listed"
+
+[[exemptions.redox_syscall]]
+version = "0.5.18"
+criteria = "listed"
+
+[[exemptions.redox_syscall]]
+version = "0.9.5"
+criteria = "listed"
+
+[[exemptions.redox_users]]
+version = "0.5.3"
+criteria = "listed"
+
+[[exemptions.ring]]
+version = "0.17.14"
+criteria = "known"
+notes = "Not in the own engine's programs on Windows or Linux."
+
+[[exemptions.rsqlite-vfs]]
+version = "0.2.0"
+criteria = "listed"
+
+[[exemptions.rusqlite]]
+version = "0.44.0"
+criteria = "listed"
+
+[[exemptions.rustc-hash]]
+version = "2.1.3"
+criteria = "listed"
+
+[[exemptions.rusticata-macros]]
+version = "4.1.0"
+criteria = "listed"
+
+[[exemptions.rustix]]
+version = "0.38.44"
+criteria = "listed"
+
+[[exemptions.rustix]]
+version = "1.1.6"
+criteria = "listed"
+
+[[exemptions.rustls-platform-verifier-android]]
+version = "0.2.0"
+criteria = "known"
+notes = "Not in the own engine's programs on Windows or Linux."
+
+[[exemptions.same-file]]
+version = "1.0.6"
+criteria = "known"
+notes = "Not in the own engine's programs on Windows or Linux."
+
+[[exemptions.schannel]]
+version = "0.1.31"
+criteria = "known"
+notes = "Not in the own engine's programs on Windows or Linux."
+
+[[exemptions.sctk-adwaita]]
+version = "0.10.1"
+criteria = "listed"
+
+[[exemptions.security-framework]]
+version = "3.7.0"
+criteria = "known"
+notes = "Not in the own engine's programs on Windows or Linux."
+
+[[exemptions.security-framework-sys]]
+version = "2.17.0"
+criteria = "known"
+notes = "Not in the own engine's programs on Windows or Linux."
+
+[[exemptions.selectors]]
+version = "0.41.0"
+criteria = "listed"
+
+[[exemptions.serde]]
+version = "1.0.230"
+criteria = "known"
+notes = "Not in the own engine's programs on Windows or Linux."
+
+[[exemptions.serde_core]]
+version = "1.0.230"
+criteria = "known"
+notes = "Not in the own engine's programs on Windows or Linux."
+
+[[exemptions.serde_derive]]
+version = "1.0.230"
+criteria = "known"
+notes = "Not in the own engine's programs on Windows or Linux."
+
+[[exemptions.serde_json]]
+version = "1.0.149"
+criteria = "listed"
+
+[[exemptions.serde_spanned]]
+version = "0.6.8"
+criteria = "listed"
+
+[[exemptions.servo_arc]]
+version = "0.5.0"
+criteria = "listed"
+
+[[exemptions.simd_cesu8]]
+version = "1.2.0"
+criteria = "known"
+notes = "Not in the own engine's programs on Windows or Linux."
+
+[[exemptions.siphasher]]
+version = "1.0.4"
+criteria = "listed"
+
+[[exemptions.slab]]
+version = "0.4.12"
+criteria = "listed"
+
+[[exemptions.smithay-client-toolkit]]
+version = "0.19.2"
+criteria = "listed"
+
+[[exemptions.smol_str]]
+version = "0.2.2"
+criteria = "listed"
+
+[[exemptions.soup3]]
+version = "0.5.0"
+criteria = "listed"
+
+[[exemptions.soup3-sys]]
+version = "0.5.0"
+criteria = "listed"
+
+[[exemptions.sqlite-wasm-rs]]
+version = "0.7.1"
+criteria = "listed"
+
+[[exemptions.strict-num]]
+version = "0.1.1"
+criteria = "listed"
+
+[[exemptions.string_cache]]
+version = "0.11.0"
+criteria = "listed"
+
+[[exemptions.string_cache_codegen]]
+version = "0.11.2"
+criteria = "listed"
+
+[[exemptions.syn]]
+version = "2.0.119"
+criteria = "known"
+notes = "Not in the own engine's programs on Windows or Linux."
+
+[[exemptions.system-deps]]
+version = "6.2.2"
+criteria = "listed"
+
+[[exemptions.tao-macros]]
+version = "0.1.4"
+criteria = "listed"
+
+[[exemptions.target-lexicon]]
+version = "0.12.16"
+criteria = "listed"
+
+[[exemptions.tendril]]
+version = "0.5.1"
+criteria = "listed"
+
+[[exemptions.thiserror]]
+version = "2.0.21"
+criteria = "known"
+notes = "Not in the own engine's programs on Windows or Linux."
+
+[[exemptions.thiserror-impl]]
+version = "2.0.21"
+criteria = "known"
+notes = "Not in the own engine's programs on Windows or Linux."
+
+[[exemptions.time]]
+version = "0.3.55"
+criteria = "listed"
+
+[[exemptions.time-macros]]
+version = "0.2.32"
+criteria = "listed"
+
+[[exemptions.tiny-skia]]
+version = "0.11.4"
+criteria = "listed"
+
+[[exemptions.tiny-skia-path]]
+version = "0.11.4"
+criteria = "listed"
+
+[[exemptions.tokio]]
+version = "1.54.1"
+criteria = "listed"
+
+[[exemptions.toml]]
+version = "0.8.2"
+criteria = "listed"
+
+[[exemptions.toml_datetime]]
+version = "1.1.3+spec-1.1.0"
+criteria = "listed"
+
+[[exemptions.toml_edit]]
+version = "0.19.15"
+criteria = "listed"
+
+[[exemptions.toml_edit]]
+version = "0.25.19+spec-1.1.0"
+criteria = "listed"
+
+[[exemptions.toml_parser]]
+version = "1.1.5+spec-1.1.0"
+criteria = "listed"
+
+[[exemptions.tracing]]
+version = "0.1.44"
+criteria = "listed"
+
+[[exemptions.ttf-parser]]
+version = "0.25.1"
+criteria = "listed"
+
+[[exemptions.typenum]]
+version = "1.15.0"
+criteria = "listed"
+
+[[exemptions.version-compare]]
+version = "0.2.1"
+criteria = "listed"
+
+[[exemptions.version_check]]
+version = "0.9.5"
+criteria = "listed"
+
+[[exemptions.walkdir]]
+version = "2.5.0"
+criteria = "known"
+notes = "Not in the own engine's programs on Windows or Linux."
+
+[[exemptions.wasi]]
+version = "0.11.1+wasi-snapshot-preview1"
+criteria = "known"
+notes = "Not in the own engine's programs on Windows or Linux."
+
+[[exemptions.wasm-bindgen]]
+version = "0.2.130"
+criteria = "listed"
+
+[[exemptions.wasm-bindgen-futures]]
+version = "0.4.80"
+criteria = "listed"
+
+[[exemptions.wasm-bindgen-macro]]
+version = "0.2.130"
+criteria = "listed"
+
+[[exemptions.wasm-bindgen-macro-support]]
+version = "0.2.130"
+criteria = "listed"
+
+[[exemptions.wasm-bindgen-shared]]
+version = "0.2.130"
+criteria = "listed"
+
+[[exemptions.wayland-backend]]
+version = "0.3.17"
+criteria = "listed"
+
+[[exemptions.wayland-client]]
+version = "0.31.15"
+criteria = "listed"
+
+[[exemptions.wayland-csd-frame]]
+version = "0.3.0"
+criteria = "listed"
+
+[[exemptions.wayland-cursor]]
+version = "0.31.14"
+criteria = "listed"
+
+[[exemptions.wayland-protocols]]
+version = "0.32.13"
+criteria = "listed"
+
+[[exemptions.wayland-protocols-plasma]]
+version = "0.3.12"
+criteria = "listed"
+
+[[exemptions.wayland-protocols-wlr]]
+version = "0.3.12"
+criteria = "listed"
+
+[[exemptions.wayland-scanner]]
+version = "0.31.11"
+criteria = "listed"
+
+[[exemptions.wayland-sys]]
+version = "0.31.11"
+criteria = "listed"
+
+[[exemptions.web-sys]]
+version = "0.3.107"
+criteria = "listed"
+
+[[exemptions.web_atoms]]
+version = "0.3.0"
+criteria = "listed"
+
+[[exemptions.webkit2gtk]]
+version = "2.0.2"
+criteria = "listed"
+
+[[exemptions.webkit2gtk-sys]]
+version = "2.0.2"
+criteria = "listed"
+
+[[exemptions.webpki-root-certs]]
+version = "1.0.12"
+criteria = "known"
+notes = "Not in the own engine's programs on Windows or Linux."
+
+[[exemptions.webview2-com]]
+version = "0.39.1"
+criteria = "listed"
+
+[[exemptions.webview2-com-macros]]
+version = "0.8.1"
+criteria = "listed"
+
+[[exemptions.webview2-com-sys]]
+version = "0.39.1"
+criteria = "listed"
+
+[[exemptions.winapi-i686-pc-windows-gnu]]
+version = "0.4.0"
+criteria = "listed"
+
+[[exemptions.winapi-util]]
+version = "0.1.11"
+criteria = "known"
+notes = "Not in the own engine's programs on Windows or Linux."
+
+[[exemptions.winapi-x86_64-pc-windows-gnu]]
+version = "0.4.0"
+criteria = "listed"
+
+[[exemptions.windows]]
+version = "0.62.2"
+criteria = "listed"
+
+[[exemptions.windows-collections]]
+version = "0.3.2"
+criteria = "listed"
+
+[[exemptions.windows-core]]
+version = "0.62.2"
+criteria = "listed"
+
+[[exemptions.windows-future]]
+version = "0.3.2"
+criteria = "listed"
+
+[[exemptions.windows-implement]]
+version = "0.60.2"
+criteria = "listed"
+
+[[exemptions.windows-interface]]
+version = "0.59.3"
+criteria = "listed"
+
+[[exemptions.windows-numerics]]
+version = "0.3.1"
+criteria = "listed"
+
+[[exemptions.windows-result]]
+version = "0.4.1"
+criteria = "listed"
+
+[[exemptions.windows-strings]]
+version = "0.5.1"
+criteria = "listed"
+
+[[exemptions.windows-sys]]
+version = "0.45.0"
+criteria = "listed"
+
+[[exemptions.windows-sys]]
+version = "0.52.0"
+criteria = "known"
+notes = "Not in the own engine's programs on Windows or Linux."
+
+[[exemptions.windows-sys]]
+version = "0.59.0"
+criteria = "listed"
+
+[[exemptions.windows-targets]]
+version = "0.42.2"
+criteria = "listed"
+
+[[exemptions.windows-targets]]
+version = "0.52.6"
+criteria = "known"
+notes = "Not in the own engine's programs on Windows or Linux."
+
+[[exemptions.windows-threading]]
+version = "0.2.1"
+criteria = "listed"
+
+[[exemptions.windows-version]]
+version = "0.1.7"
+criteria = "listed"
+
+[[exemptions.windows_aarch64_gnullvm]]
+version = "0.42.2"
+criteria = "listed"
+
+[[exemptions.windows_aarch64_gnullvm]]
+version = "0.52.6"
+criteria = "known"
+notes = "Not in the own engine's programs on Windows or Linux."
+
+[[exemptions.windows_aarch64_msvc]]
+version = "0.42.2"
+criteria = "listed"
+
+[[exemptions.windows_aarch64_msvc]]
+version = "0.52.6"
+criteria = "known"
+notes = "Not in the own engine's programs on Windows or Linux."
+
+[[exemptions.windows_i686_gnu]]
+version = "0.42.2"
+criteria = "listed"
+
+[[exemptions.windows_i686_gnu]]
+version = "0.52.6"
+criteria = "known"
+notes = "Not in the own engine's programs on Windows or Linux."
+
+[[exemptions.windows_i686_gnullvm]]
+version = "0.52.6"
+criteria = "known"
+notes = "Not in the own engine's programs on Windows or Linux."
+
+[[exemptions.windows_i686_msvc]]
+version = "0.42.2"
+criteria = "listed"
+
+[[exemptions.windows_i686_msvc]]
+version = "0.52.6"
+criteria = "known"
+notes = "Not in the own engine's programs on Windows or Linux."
+
+[[exemptions.windows_x86_64_gnu]]
+version = "0.42.2"
+criteria = "listed"
+
+[[exemptions.windows_x86_64_gnu]]
+version = "0.52.6"
+criteria = "known"
+notes = "Not in the own engine's programs on Windows or Linux."
+
+[[exemptions.windows_x86_64_gnullvm]]
+version = "0.42.2"
+criteria = "listed"
+
+[[exemptions.windows_x86_64_gnullvm]]
+version = "0.52.6"
+criteria = "known"
+notes = "Not in the own engine's programs on Windows or Linux."
+
+[[exemptions.windows_x86_64_msvc]]
+version = "0.42.2"
+criteria = "listed"
+
+[[exemptions.windows_x86_64_msvc]]
+version = "0.52.6"
+criteria = "known"
+notes = "Not in the own engine's programs on Windows or Linux."
+
+[[exemptions.winit]]
+version = "0.30.13"
+criteria = "listed"
+
+[[exemptions.winnow]]
+version = "0.5.40"
+criteria = "listed"
+
+[[exemptions.winnow]]
+version = "1.0.5"
+criteria = "listed"
+
+[[exemptions.wry]]
+version = "0.57.4"
+criteria = "listed"
+
+[[exemptions.x11]]
+version = "2.21.0"
+criteria = "listed"
+
+[[exemptions.x11-dl]]
+version = "2.21.0"
+criteria = "listed"
+
+[[exemptions.x11rb]]
+version = "0.13.2"
+criteria = "listed"
+
+[[exemptions.x11rb-protocol]]
+version = "0.13.2"
+criteria = "listed"
+
+[[exemptions.x509-parser]]
+version = "0.18.1"
+criteria = "listed"
+
+[[exemptions.xcursor]]
+version = "0.3.11"
+criteria = "listed"
+
+[[exemptions.xkbcommon-dl]]
+version = "0.4.2"
+criteria = "listed"
+
+[[exemptions.xkeysym]]
+version = "0.2.1"
+criteria = "listed"
+
+[[exemptions.yasna]]
+version = "0.6.0"
+criteria = "listed"
+
+[[exemptions.zerocopy]]
+version = "0.8.63"
+criteria = "listed"
+
+[[exemptions.zerocopy-derive]]
+version = "0.8.63"
+criteria = "listed"
+
+[[exemptions.zlib-rs]]
+version = "0.6.9"
+criteria = "known"
+notes = "Not in the own engine's programs on Windows or Linux."
+
+[[exemptions.zmij]]
+version = "1.0.23"
+criteria = "listed"

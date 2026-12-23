@@ -55,14 +55,18 @@ ENGINE_JOB_DIRS = (
     "network/",
 )
 _ENGINE_PATH_DEPENDENCY = re.compile(r"""path\s*=\s*["'](?:\./)?engine/?["']""")
-# Files that change which crates Cargo resolves or how they are audited.
+# Files that change which crates Cargo resolves, how they are audited, or what we say
+# about them (docs/library-records.md).
 DEPENDENCY_FILES = frozenset({"Cargo.toml", "Cargo.lock"})
-DEPENDENCY_PREFIXES = (".cargo/", "rust-toolchain")
+DEPENDENCY_PREFIXES = (".cargo/", "rust-toolchain", "supply-chain/")
 ENGINE_SETUP = frozenset(
     {"Cargo.toml", "Cargo.lock", "rust-toolchain.toml", ".github/workflows/ci.yml",
      ".github/scripts/ci_scope.py"}
 )
-AUDIT_SETUP = frozenset({".github/workflows/security.yml", ".github/scripts/ci_scope.py"})
+AUDIT_SETUP = frozenset(
+    {".github/workflows/security.yml", ".github/scripts/ci_scope.py",
+     ".github/scripts/library_records.py", "docs/library-records.md"}
+)
 
 
 def is_docs_only(paths):
