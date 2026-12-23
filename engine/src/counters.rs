@@ -63,7 +63,7 @@ fn is_reversed(element: &Element) -> bool {
 
 /// A whole number as HTML reads it from an attribute: what follows it does
 /// not matter.
-fn integer(text: &str) -> Option<i32> {
+pub fn integer(text: &str) -> Option<i32> {
     let text = text.trim_start_matches(['\t', '\n', '\x0C', '\r', ' ']);
     let digits = text.strip_prefix(['-', '+']).unwrap_or(text);
     let end = digits

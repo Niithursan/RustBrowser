@@ -31,6 +31,7 @@ fn page_html(name: &str) -> Option<&'static [u8]> {
         "article" => include_bytes!("../engine/pages/article.html"),
         "boxes" => include_bytes!("../engine/pages/boxes.html"),
         "broken" => include_bytes!("../engine/pages/broken.html"),
+        "discussion" => include_bytes!("../engine/pages/discussion.html"),
         "flexbox" => include_bytes!("../engine/pages/flexbox.html"),
         "forms" => include_bytes!("../engine/pages/forms.html"),
         "lists" => include_bytes!("../engine/pages/lists.html"),
@@ -353,10 +354,9 @@ mod tests {
     #[test]
     fn every_test_page_ships_with_its_style_sheets_and_pictures() {
         for name in test_pages::NAMES {
-            assert!(
-                page(name).unwrap().starts_with(b"<!DOCTYPE html>"),
-                "{name}"
-            );
+            // Only Discussion is in quirks mode, like the old pages it stands for.
+            let standard = page(name).unwrap().starts_with(b"<!DOCTYPE html>");
+            assert_eq!(standard, name != "discussion", "{name}");
         }
         assert!(page("first").is_none());
         assert!(page("../start").is_none());

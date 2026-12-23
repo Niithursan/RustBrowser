@@ -26,6 +26,7 @@ broken: 25
     value color: var(--accent)
     value display: grid
     value width: calc(50% - 20px)
+discussion: 0
 flexbox: 0
 forms: 2
     element audio
