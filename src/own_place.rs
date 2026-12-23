@@ -69,11 +69,12 @@ impl Place {
         }
     }
 
-    /// Why the own engine does not open it, if it does not.
-    pub fn refusal(&self) -> Option<Refusal> {
+    /// Why the own engine does not open it, if it does not. `opens_sites` is
+    /// [`OPENING_GATE_PASSED`] in every build but a test with a server of its own.
+    pub fn refusal(&self, opens_sites: bool) -> Option<Refusal> {
         match self {
             Place::TestPage(_) => None,
-            Place::Address(_) => (!OPENING_GATE_PASSED).then_some(Refusal::GateShut),
+            Place::Address(_) => (!opens_sites).then_some(Refusal::GateShut),
             Place::Words(_) => Some(Refusal::NotAnAddress),
         }
     }
@@ -100,6 +101,9 @@ pub enum Refusal {
     GateShut,
     /// Words were typed.
     NotAnAddress,
+    /// The rules forbid it, no page came, or this computer cannot hold a page process to
+    /// its memory limit. Which of these it was is not said yet (issue #218).
+    NotLoaded,
 }
 
 impl Refusal {
@@ -116,6 +120,14 @@ impl Refusal {
                 reason: "The own engine cannot search, because search pages need forms.",
                 hint: "",
                 ways: &[WayOn::SearchInSystemEngine],
+            },
+            // Not the way to the system engine: the reason may be a bad certificate, and
+            // there a person could go on past the warning.
+            Refusal::NotLoaded => InsteadPage {
+                title: "This page could not be opened",
+                reason: "The own engine could not load a page from this address.",
+                hint: "",
+                ways: &[WayOn::TryAgain],
             },
         }
     }
@@ -177,9 +189,20 @@ impl History {
         &self.entries[self.at]
     }
 
+    /// Every address in it, the oldest first.
+    pub fn addresses(&self) -> Vec<String> {
+        let entries = self.entries.iter();
+        entries.map(|entry| entry.place.address()).collect()
+    }
+
     /// The current page reported how far down it is scrolled.
     pub fn scrolled(&mut self, y: f32) {
         self.entries[self.at].scroll = y;
+    }
+
+    /// The current page turned out to be at this address.
+    pub fn moved(&mut self, address: WebLocation) {
+        self.entries[self.at].place = Place::Address(address);
     }
 
     /// Goes to `place` at its top. The entries forward of this one are
@@ -247,7 +270,11 @@ mod tests {
             ("localhost:8080", "https://localhost:8080/", "localhost"),
         ] {
             let place = typed(input);
-            assert_eq!(place.refusal(), Some(Refusal::GateShut), "{input}");
+            assert_eq!(
+                place.refusal(OPENING_GATE_PASSED),
+                Some(Refusal::GateShut),
+                "{input}"
+            );
             assert_eq!(place.text(), address);
             assert_eq!(place.address(), address);
             assert_eq!(place.title(), host);
@@ -256,6 +283,17 @@ mod tests {
                 Ok(address)
             );
         }
+        // Where the gate is open it is asked for, and becomes what it turns out to be.
+        let place = typed("http://a.example/old");
+        assert_eq!(place.refusal(true), None);
+        let mut history = History::new(place);
+        history.scrolled(30.0);
+        history.moved(WebLocation::parse("https://b.example/new").unwrap());
+        assert_eq!(history.current().place, typed("https://b.example/new"));
+        assert_eq!(
+            (history.current().scroll, history.ways()),
+            (30.0, (false, false))
+        );
         let ways = Refusal::GateShut.page().ways;
         assert_eq!(ways, [WayOn::OpenInSystemEngine]);
     }
@@ -271,7 +309,7 @@ mod tests {
         ] {
             let place = typed(input);
             assert_eq!(place, Place::Words(input.trim().into()));
-            assert_eq!(place.refusal(), Some(Refusal::NotAnAddress));
+            assert_eq!(place.refusal(true), Some(Refusal::NotAnAddress));
             assert_eq!(place.text(), input.trim());
             assert_eq!(
                 place.in_system_engine(SearchEngine::DuckDuckGo).as_deref(),
@@ -289,7 +327,7 @@ mod tests {
     fn a_typed_test_page_opens() {
         let place = typed(" rust-browser:test/boxes ");
         assert_eq!(place, Place::TestPage("boxes"));
-        assert_eq!(place.refusal(), None);
+        assert_eq!(place.refusal(false), None);
         assert_eq!(place.address(), "rust-browser:test/boxes");
         assert!(place.in_system_engine(SearchEngine::Google).is_err());
     }

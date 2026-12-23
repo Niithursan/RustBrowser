@@ -1,12 +1,14 @@
 //! What own-engine tabs share in one browser process: the test pages and fonts
-//! that ship inside the browser, and the launcher that starts page processes.
+//! that ship inside the browser, the launcher that starts page processes, and the
+//! network process that fetches real sites ([`crate::own_fetch`]).
 //!
 //! The test pages are `engine/pages/` and the fonts `engine/fonts/`, built into
 //! the browser so they cannot be changed beside it. The page program
 //! (`rust-browser-page.exe`) ships beside the browser; the launcher copies it
 //! into a folder of its own and lets each page process run it only while it
-//! starts.
+//! starts. The network program (`rust-browser-network.exe`) is handled the same way.
 use crate::{
+    own_fetch::Fetching,
     own_tab::{OwnTab, Starter},
     page_area::Listener,
 };
@@ -15,8 +17,11 @@ use page_bridge::{
     message::{FONT_FILES, FileKind},
     windows::{Launcher, Lockdown, Program},
 };
-use rust_browser::{own_place::Place, test_pages};
-use std::{path::PathBuf, rc::Rc};
+use rust_browser::{
+    own_place::{OPENING_GATE_PASSED, Place},
+    test_pages,
+};
+use std::{path::PathBuf, rc::Rc, sync::Arc};
 
 /// A test page's file, by its name in `test_pages::NAMES`.
 fn page_html(name: &str) -> Option<&'static [u8]> {
@@ -132,12 +137,12 @@ pub fn file(kind: FileKind, address: &str) -> Option<&'static [u8]> {
     Some(bytes)
 }
 
-/// The page program beside the browser. A test binary sits one folder below
+/// The program beside the browser. A test binary sits one folder below
 /// it (`target/debug/deps`), so tests also look one folder up.
-fn page_program() -> Result<PathBuf, String> {
+fn beside_browser(program: Program) -> Result<PathBuf, String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let folder = exe.parent().ok_or("The browser's folder is unknown.")?;
-    let name = Program::Page.file_name();
+    let name = program.file_name();
     let beside = folder.join(name);
     #[cfg(test)]
     if !beside.exists()
@@ -150,7 +155,7 @@ fn page_program() -> Result<PathBuf, String> {
         Ok(beside)
     } else {
         Err(format!(
-            "The own engine's page program ({name}) is missing beside Rust Browser."
+            "The own engine's program {name} is missing beside Rust Browser."
         ))
     }
 }
@@ -172,14 +177,40 @@ pub struct OwnEngine {
 }
 
 impl OwnEngine {
-    pub fn new() -> Result<OwnEngine, String> {
-        let programs = [(Program::Page, &*page_program()?)];
+    /// `wake` is called, also from other threads, whenever [`OwnEngine::fetching`] has
+    /// something to do.
+    pub fn new(wake: Arc<dyn Fn() + Send + Sync>) -> Result<OwnEngine, String> {
+        let page = beside_browser(Program::Page)?;
+        // Without it real sites fail to load, and test pages open as ever.
+        let network = beside_browser(Program::Network).ok();
+        let mut programs = vec![(Program::Page, page.as_path())];
+        programs.extend(network.as_deref().map(|path| (Program::Network, path)));
         let launcher = Launcher::new(lockdown(), &programs).map_err(|e| e.to_string())?;
         let fonts = SharedFonts::new(FONTS)
             .map_err(|e| format!("The own engine's fonts could not be shared ({e})."))?;
         Ok(OwnEngine {
-            starter: Rc::new(Starter { launcher, fonts }),
+            starter: Rc::new(Starter {
+                launcher,
+                fonts,
+                fetching: Fetching::new(wake),
+                opens_sites: OPENING_GATE_PASSED,
+            }),
         })
+    }
+
+    /// The one network process, if a tab shows a real site.
+    pub fn fetching(&self) -> &Fetching {
+        &self.starter.fetching
+    }
+
+    /// Opens addresses although the gate is shut, but only from this server of a test:
+    /// the network program needs its feature `test-server` for that, and reaches nothing
+    /// else then.
+    #[cfg(test)]
+    pub fn use_test_server(&mut self, server: page_bridge::windows::TestServer) {
+        let starter = Rc::get_mut(&mut self.starter).expect("a tab is open");
+        starter.launcher.use_test_server(server);
+        starter.opens_sites = true;
     }
 
     /// Asks every page process started from now on to misbehave as `how`. Only a page
@@ -209,7 +240,7 @@ impl OwnEngine {
         self.starter.launcher.simulate_low_memory(times);
     }
 
-    /// Opens `place`: a test page in a new page process, drawn into a page area in
+    /// Opens `place`: a page in a new page process, drawn into a page area in
     /// `parent`, or the refusal page. `listener` hears of shortcuts, focus and when to pump the tab.
     pub fn open(
         &self,

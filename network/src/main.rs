@@ -38,13 +38,30 @@ fn run() -> i32 {
     if let Some(name) = ends.misbehaviour.take() {
         return misbehave::run(ends, refused, &name);
     }
+    #[cfg(feature = "misbehave")]
+    let test_server = ends.test_server.take();
     let Ends {
         mut from_browser,
         to_browser,
         process,
         ..
     } = ends;
-    let new_fetcher = Box::new(fetching::Fetcher::new);
+    #[cfg_attr(not(feature = "test-server"), expect(unused_mut))]
+    let mut new_fetcher: network_program::NewFetcher = Box::new(fetching::Fetcher::new);
+    #[cfg(feature = "misbehave")]
+    if let Some(server) = test_server {
+        #[cfg(feature = "test-server")]
+        match test_server::fetcher(server) {
+            Ok(fetcher) => new_fetcher = fetcher,
+            Err(_) => return 2,
+        }
+        #[cfg(not(feature = "test-server"))]
+        {
+            // This build has no way there.
+            drop(server);
+            return 2;
+        }
+    }
     network_program::serve(process, refused, &mut from_browser, to_browser, new_fetcher).code()
 }
 
@@ -52,6 +69,33 @@ fn run() -> i32 {
 fn run() -> i32 {
     // Network processes exist only on Windows so far; the loop is tested everywhere.
     2
+}
+
+/// The way to our own test server, in place of the internet. Test builds only.
+#[cfg(all(windows, feature = "test-server"))]
+mod test_server {
+    use fetching::Fetcher;
+    use network_program::NewFetcher;
+    use page_bridge::windows::{TestServer, tunnel};
+    use std::{io, net::SocketAddr};
+
+    /// The one public address in the internet of a test.
+    const SERVER: [u8; 4] = [93, 184, 215, 14];
+
+    /// Every name under `.example` leads to the server, and no other name anywhere.
+    pub fn fetcher(server: TestServer) -> io::Result<NewFetcher> {
+        let here: SocketAddr = tunnel::enter(&server.tunnel)?;
+        Ok(Box::new(move || {
+            Fetcher::for_test_server(fetching::TestServer {
+                look_up: Box::new(|name| {
+                    let known = name.ends_with(".example").then(|| SERVER.into());
+                    known.into_iter().collect()
+                }),
+                connect_to: Box::new(move |_| Some(here)),
+                issuer: server.issuer.clone(),
+            })
+        }))
+    }
 }
 
 /// What the misbehaving mode does with Windows. Test builds only.

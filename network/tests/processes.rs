@@ -442,3 +442,24 @@ fn a_stopped_request_is_not_heard_of_again() {
     let refused = Event::Answered(other, Err(Failure::NotPublic));
     assert_eq!(heard, [refused]);
 }
+
+/// Nor could a build for people: only the misbehaving mode's reads that command line at all.
+#[cfg(not(feature = "test-server"))]
+#[test]
+fn without_the_way_to_the_test_server_it_ends_when_told_of_one() {
+    let mut launcher = launcher();
+    launcher.use_test_server(page_bridge::windows::TestServer {
+        tunnel: "none".to_owned(),
+        issuer: vec![1, 2],
+    });
+    let mut browser = Browser::new(launcher);
+    browser.ask("page.example", "/");
+    let events = browser.until_ended();
+    let [
+        Event::Answered(_, Err(Failure::ProcessEnded)),
+        Event::Ended(Stop::Crashed { code: Some(2) }),
+    ] = &events[..]
+    else {
+        panic!("{events:?}")
+    };
+}

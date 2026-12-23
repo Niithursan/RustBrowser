@@ -564,6 +564,73 @@ fn an_address_that_is_refused_leaves_the_page_too() {
     assert_eq!(tab.now(), [""; 0]);
 }
 
+const ENDED: Option<Result<(), Reason>> = Some(Err(Reason::Failed(Failure::ProcessEnded)));
+
+#[test]
+fn a_page_that_is_cut_off_keeps_what_arrived_and_loads_nothing_more() {
+    let mut tab = Tab::new();
+    let here = tab.want("https://a.example/here", Picture);
+    tab.finish("a.example/here", PNG);
+    let files: Vec<_> = (1..=4)
+        .map(|n| tab.want(&format!("https://a.example/{n}"), Picture))
+        .collect();
+    // Two are under way, one of them partly here, and two wait.
+    let partly = tab.start("a.example/1");
+    tab.piece(partly, PNG);
+    assert_eq!(tab.now().len(), 2);
+    tab.loader.cut_off(Failure::ProcessEnded);
+    tab.go();
+    assert_eq!(tab.now(), [""; 0]);
+    assert_eq!(tab.result(here), WHOLE);
+    assert!(tab.all_are(&files, ENDED));
+    // A page that is still being read may want more.
+    let sent = tab.sent;
+    let late = tab.want("https://a.example/late", StyleSheet);
+    assert_eq!(tab.result(late), ENDED);
+    assert_eq!(tab.sent, sent);
+    // Only that page is.
+    tab.open("https://a.example/next");
+    tab.finish("a.example/next", b"");
+    let next = tab.want("https://a.example/5", Picture);
+    tab.finish("a.example/5", PNG);
+    assert_eq!(tab.result(next), WHOLE);
+}
+
+#[test]
+fn a_page_cut_off_while_it_arrives_ends_there_and_one_without_an_answer_never_was() {
+    let mut tab = Tab::on("https://a.example/");
+    let page = tab.start("a.example/");
+    tab.piece(page, b"ab");
+    tab.loader.cut_off(Failure::Ended);
+    tab.go();
+    let end = Step::PageEnd(End::Incomplete(Failure::Ended));
+    assert_eq!(tab.said.last(), Some(&end));
+    assert_eq!((tab.passed_on, tab.now().len()), (2, 0));
+
+    for answered in [false, true] {
+        let mut tab = Tab::on("https://a.example/");
+        if answered {
+            tab.start("a.example/");
+        }
+        tab.loader.cut_off(Failure::ProcessEnded);
+        tab.go();
+        let nothing = Step::NoPage(Reason::Failed(Failure::ProcessEnded));
+        assert_eq!((tab.said, tab.under_way.len()), (vec![nothing], 0));
+    }
+}
+
+#[test]
+fn what_was_still_to_be_asked_when_a_page_is_cut_off_is_not_asked() {
+    let mut tab = Tab::new();
+    let file = tab.loader.want(&read("https://a.example/1"), Picture);
+    // The request fails with the process, and the next one would be sent to a new one.
+    tab.loader.cut_off(Failure::ProcessEnded);
+    let sent = tab.sent;
+    tab.go();
+    assert_eq!(tab.sent, sent);
+    assert_eq!(tab.result(file.unwrap()), ENDED);
+}
+
 #[test]
 fn connections_are_for_the_one_site_that_the_tab_shows() {
     let mut tab = Tab::on("https://a.example/");
