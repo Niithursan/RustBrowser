@@ -284,6 +284,19 @@ struct Asking {
     keeps_page: bool,
     /// The page needs a new page process even on the same site.
     reload: bool,
+    who: Who,
+    /// The number of the size that the page before last drew a picture for.
+    drawn: u32,
+}
+
+/// Who had the tab go somewhere.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Who {
+    Person,
+    /// The page shown, by a link. Until the site it leads to has answered, the tab goes by
+    /// the address of the page it still shows: that page chose the other one, and may
+    /// look like the site there.
+    Page,
 }
 
 /// Whether the browser shows a tab's page area. When memory runs low, page
@@ -340,7 +353,7 @@ impl OwnTab {
             showing: Cell::new(Showing::NotYet),
             gave_up: Cell::new(false),
         };
-        tab.open_current(None, Load::Open)?;
+        tab.open_current(None, Load::Open, Who::Person)?;
         Ok(tab)
     }
 
@@ -454,7 +467,7 @@ impl OwnTab {
     /// Opens the list's current page where it was scrolled to. Whether the place is
     /// refused is decided each time. `before` is the list as it was until now, unless the
     /// tab has just been made.
-    fn open_current(&self, before: Option<History>, load: Load) -> Result<(), String> {
+    fn open_current(&self, before: Option<History>, load: Load, who: Who) -> Result<(), String> {
         let place = self.place();
         if matches!(place, Place::Address(_)) {
             self.refresh_sites();
@@ -467,7 +480,7 @@ impl OwnTab {
         }
         let name = match place {
             Place::Address(address) => {
-                self.ask_for(&address, before, load);
+                self.ask_for(&address, before, load, who);
                 return Ok(());
             }
             Place::TestPage(name) => name,
@@ -502,18 +515,22 @@ impl OwnTab {
 
     /// Asks a real site for a page. Until it answers the tab keeps the page before, if
     /// that has shown and still works.
-    fn ask_for(&self, address: &WebLocation, before: Option<History>, load: Load) {
+    fn ask_for(&self, address: &WebLocation, before: Option<History>, load: Load, who: Who) {
         // Both kinds of address follow the same standard, and only the length has a limit.
         let Ok(address) = WebAddress::parse(address.as_str()) else {
             return self.refuse(Refusal::TooLong, None);
         };
-        let (list, keeps_page) = match self.asking.take() {
+        let (list, keeps_page, drawn) = match self.asking.take() {
             // It still shows that one.
-            Some(asking) => (asking.list, asking.keeps_page),
+            Some(asking) => (asking.list, asking.keeps_page, asking.drawn),
             None => {
-                let runs = self.process.borrow().is_some();
+                let process = self.process.borrow();
+                let runs = process.is_some();
+                let drawn = process.as_ref().and_then(|process| process.picture());
+                let drawn = drawn.map_or(0, |picture| picture.size);
+                drop(process);
                 let has_shown = runs && !self.loading.get() && self.stopped.get().is_none();
-                (before, has_shown && !self.hung())
+                (before, has_shown && !self.hung(), drawn)
             }
         };
         if !keeps_page {
@@ -524,6 +541,8 @@ impl OwnTab {
             list,
             keeps_page,
             reload: load == Load::Reload,
+            who,
+            drawn,
         });
         let mut loads = self.loads.borrow_mut();
         let new = || SiteLoads::new(&self.starter.fetching, Arc::clone(&self.wake));
@@ -582,16 +601,25 @@ impl OwnTab {
             })
     }
 
-    /// Goes to `place`, which was typed, or which a link led to and the browser
-    /// allowed: opens it, or shows the refusal page if it is refused.
+    /// Goes to `place`, which was typed: opens it, or shows the refusal page if it is
+    /// refused.
     pub fn open(&self, place: Place) -> Result<(), String> {
+        self.open_for(Who::Person, place)
+    }
+
+    /// The same for a place that a link of the page shown led to and the browser allowed.
+    pub fn follow(&self, place: Place) -> Result<(), String> {
+        self.open_for(Who::Page, place)
+    }
+
+    fn open_for(&self, who: Who, place: Place) -> Result<(), String> {
         // An address that has not answered yet is replaced.
         let asking = self
             .asking
             .borrow()
             .as_ref()
             .map(|asking| asking.list.clone());
-        self.go(Load::Open, |history| {
+        self.go(Load::Open, who, |history| {
             match asking {
                 Some(None) => *history = History::new(place),
                 Some(Some(list)) => {
@@ -605,10 +633,15 @@ impl OwnTab {
     }
 
     /// Opens where the list is after this step, if there is such a step.
-    fn go(&self, load: Load, step: impl FnOnce(&mut History) -> bool) -> Result<(), String> {
+    fn go(
+        &self,
+        load: Load,
+        who: Who,
+        step: impl FnOnce(&mut History) -> bool,
+    ) -> Result<(), String> {
         let before = self.history.borrow().clone();
         if step(&mut self.history.borrow_mut()) {
-            self.open_current(Some(before), load)?;
+            self.open_current(Some(before), load, who)?;
         }
         Ok(())
     }
@@ -629,6 +662,20 @@ impl OwnTab {
     /// Where the tab is: what it shows, opens or was refused.
     pub fn place(&self) -> Place {
         self.history.borrow().current().place.clone()
+    }
+
+    /// What the tab goes by for the person: where it is, or the page it still shows while
+    /// that page's link is waited for.
+    pub fn place_shown(&self) -> Place {
+        let asking = self.asking.borrow();
+        let still_shown = asking
+            .as_ref()
+            .filter(|asking| asking.who == Who::Page && asking.keeps_page)
+            .and_then(|asking| asking.list.as_ref());
+        match still_shown {
+            Some(list) => list.current().place.clone(),
+            None => self.place(),
+        }
     }
 
     /// Why the tab shows the refusal page, if it does.
@@ -756,7 +803,8 @@ impl OwnTab {
     }
 
     /// What the page before still says counts for nothing while its tab waits for
-    /// another; only its picture stays, at the size of the page area.
+    /// another; only its picture stays, drawn again when the page area has another size,
+    /// and for nothing else, as the tab may go by the other address already.
     fn keep_page_before(&self, changes: &mut Vec<Change>) {
         let has_stopped = |change: &Change| matches!(change, Change::Stopped(_));
         if changes.iter().any(has_stopped) {
@@ -767,6 +815,8 @@ impl OwnTab {
             }
         } else if changes.contains(&Change::Picture)
             && let Some(picture) = self.process.borrow().as_ref().and_then(|p| p.picture())
+            && let Some(asking) = self.asking.borrow_mut().as_mut()
+            && std::mem::replace(&mut asking.drawn, picture.size) != picture.size
         {
             self.area.show(picture);
         }
@@ -1107,9 +1157,9 @@ impl ContentEngine for OwnTab {
                     (self.wake)();
                 }
             }
-            NavigationCommand::Reload => self.go(Load::Reload, |_| true)?,
-            NavigationCommand::Back => self.go(Load::Open, History::back)?,
-            NavigationCommand::Forward => self.go(Load::Open, History::forward)?,
+            NavigationCommand::Reload => self.go(Load::Reload, Who::Person, |_| true)?,
+            NavigationCommand::Back => self.go(Load::Open, Who::Person, History::back)?,
+            NavigationCommand::Forward => self.go(Load::Open, Who::Person, History::forward)?,
         }
         Ok(())
     }

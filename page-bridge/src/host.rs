@@ -499,6 +499,7 @@ impl PageProcess {
         self.picture = None;
         self.pending_area = false;
         self.since_picture = None;
+        self.session.hidden();
         if self.area.take().is_some() && self.session.confirmed() {
             self.send(ToPage::Hidden);
         }
@@ -547,7 +548,7 @@ impl PageProcess {
     pub fn pointer_button(&mut self, x: f32, y: f32, pressed: bool) {
         if self.takes_input() {
             if !pressed {
-                self.session.clicked();
+                self.session.clicked(Instant::now());
             }
             self.send_in_order(ToPage::PointerButton { x, y, pressed });
         }
@@ -707,7 +708,11 @@ impl PageProcess {
             Outcome::Complete => self.changes.push(Change::Complete),
             Outcome::Wanted(wanted) => self.changes.push(Change::Wanted(wanted)),
             Outcome::GiveBack { size } => self.give_back(size),
-            Outcome::LinkFollowed(address) => self.changes.push(Change::LinkFollowed(address)),
+            Outcome::LinkFollowed(address) => {
+                if self.session.just_clicked(Instant::now()) {
+                    self.changes.push(Change::LinkFollowed(address));
+                }
+            }
             Outcome::StillHere => self.since_question = None,
             Outcome::Scrolled(y) => {
                 self.scroll = y;

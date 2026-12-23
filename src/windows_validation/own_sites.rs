@@ -45,6 +45,10 @@ fn hold_back(hold: bool) {
     OPEN.1.notify_all();
 }
 
+fn is_held_back() -> bool {
+    !*OPEN.0.lock().unwrap()
+}
+
 /// Whether the server was asked for this, and how often.
 fn asked(line: &str) -> usize {
     let requests = SITE.get().map(|site| site.server.requests());
@@ -78,7 +82,7 @@ const LINK_HEIGHT: f64 = 60.0;
 /// the page is scrolled as far as this test does.
 const LINKS: [&str; 7] = [
     "/story",
-    "https://other.example/essay",
+    "https://other.example/held-essay",
     // To the other site and from there back to the story.
     "/away",
     "rust-browser:test/start",
@@ -120,7 +124,7 @@ fn start_site() -> Site {
             "/green.css" => answer("text/css", b"html{background:#208040}"),
             "/list" => page("List", "/kept.css", &list()),
             "/story" => page("Story", "/kept.css", ""),
-            "/essay" => page("Essay", "green.css", ""),
+            "/held-essay" => page("Essay", "green.css", ""),
             "/words" => answer("text/plain", b"Only words"),
             "/to-quince" => moved(REMEMBERED),
             "/quince-4c81d2" => page("Quince 4c81d2", "/blue.css", ""),
@@ -634,8 +638,22 @@ fn link_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
         }
         7 => {
             if list_is_back(p)? {
-                click_link(p.s()?, "https://other.example/essay")?;
+                click_link(p.s()?, "https://other.example/held-essay")?;
+                ask_toolbar(p, TAB)?;
                 p.next();
+            }
+        }
+        // Until the other site answers, the page that led there goes by its own address.
+        8 if is_held_back() => {
+            if asked("GET /held-essay ") == 1 && p.at.elapsed() > Duration::from_millis(500) {
+                expect("Nothing loads", own(p.s()?, |own| own.loading())?)?;
+                let url = p.s()?.tabs.active().map(|tab| tab.url.clone());
+                if url.as_deref() != Some(LIST) {
+                    return Err(format!("The page before goes by {url:?}"));
+                }
+                if toolbar_shows(p, true, LIST)? {
+                    hold_back(false);
+                }
             }
         }
         8 => {

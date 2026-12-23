@@ -184,7 +184,7 @@ fn follow_own_page(tab: &mut rust_browser::tabs::Tab<Page>) {
         return;
     };
     let state = &mut tab.content.state;
-    let place = own.place();
+    let place = own.place_shown();
     tab.url = place.address();
     state.url = place.text();
     (state.back, state.forward) = own.history();
@@ -496,7 +496,7 @@ fn new_native_window(
 /// What brings `tab` back, in the engine it is in or, for a new-tab page in the place of
 /// an own-engine tab, was in.
 fn kept_tab(tab: &Tab<Page>) -> KeptTab {
-    let own = tab.content.engine.own().map(|own| own.place());
+    let own = tab.content.engine.own().map(|own| own.place_shown());
     match own.or_else(|| tab.content.stands_for.clone()) {
         Some(place) => KeptTab::Own(place),
         None => KeptTab::System(tab.url.clone()),
@@ -2931,7 +2931,7 @@ impl Session {
         match links.into_iter().find_map(Result::ok) {
             Some(place) if own.stopped().is_none() => {
                 window.notice.clear();
-                if let Err(message) = own.open(place) {
+                if let Err(message) = own.follow(place) {
                     window.notice = message;
                 }
                 follow_own_page(tab);
