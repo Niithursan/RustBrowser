@@ -1,9 +1,9 @@
-//! PNG pictures and background pictures through the engine's public calls:
+//! Pictures and background pictures through the engine's public calls:
 //! where they are drawn, and what a page gets that brings broken or huge ones.
 
-use own_engine::{Drawn, Event, Fonts, Input, Page, PageFile, Picture, Resources, Viewport};
+use own_engine::{Drawn, Event, Fonts, Input, Page, PageFile, Picture, Resources, Sent, Viewport};
 use std::path::Path;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 const WHITE: [u8; 3] = [255; 3];
 const RED: [u8; 3] = [255, 0, 0];
@@ -51,20 +51,26 @@ fn images() -> Vec<PageFile> {
     .into()
 }
 
-fn load_with(contents: &str, images: Vec<PageFile>) -> Page {
+const AREA: Viewport = Viewport {
+    width: 200,
+    height: 100,
+    scale: 1.0,
+};
+
+fn fonts() -> Fonts {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("fonts");
+    Fonts::new(Fonts::NAMES.map(|name| std::fs::read(dir.join(name)).unwrap()))
+}
+
+fn load_with(contents: &str, images: Vec<PageFile>) -> Page {
     let resources = Resources {
-        fonts: Fonts::new(Fonts::NAMES.map(|name| std::fs::read(dir.join(name)).unwrap())),
+        fonts: fonts(),
         style_sheets: vec![],
         images,
     };
     let html = format!("{STYLE}{contents}");
     let mut page = Page::load(html.as_bytes(), "rust-browser:test/x", resources);
-    assert!(page.set_viewport(Viewport {
-        width: 200,
-        height: 100,
-        scale: 1.0
-    }));
+    assert!(page.set_viewport(AREA));
     page
 }
 
@@ -674,7 +680,7 @@ fn a_bad_picture_is_missing_and_the_page_goes_on() {
         solid[..solid.len() / 2].to_vec(),
         claiming(solid.clone(), 0, 12),
         claiming(solid.clone(), u32::MAX, u32::MAX),
-        claiming(solid.clone(), 16_384, 16_384),
+        claiming(solid.clone(), 40, 24),
     ] {
         let mut files = images();
         files.push(PageFile {
@@ -738,4 +744,155 @@ fn many_and_huge_pictures_draw_what_shows_in_reasonable_time() {
     }
     let took = start.elapsed();
     assert!(took.as_secs() < 30, "{took:?}");
+}
+
+/// What stands after a picture of this markup: where `solid.png` is, and how many pixels
+/// there are that are neither white nor green.
+fn after(img: &str, files: Vec<PageFile>) -> ([usize; 4], usize) {
+    let picture = draw(&mut load_with(&format!("{img}<img src=solid.png>"), files));
+    let (place, green) = found(&picture, GREEN).unwrap();
+    let white = found(&picture, WHITE).unwrap().1;
+    (place, 200 * 100 - white - green)
+}
+
+#[test]
+fn a_picture_of_another_kind_keeps_its_space_and_shows_only_its_words() {
+    let webp = "data:image/webp;base64,UklGRg==";
+    for source in ["a.webp", "a/b.SVG?c=d.png#e", webp] {
+        let after = |rest: &str| after(&format!("<img src='{source}' {rest}>"), images());
+        assert_eq!(after("width=40 height=30"), ([40, 18, 60, 30], 0));
+        assert_eq!(after("width=40 height=30 alt=''"), ([40, 18, 60, 30], 0));
+        // The shape that its attributes give it, as one that is there has its own.
+        assert_eq!(
+            after("width=40 height=30 style='width: 20px; height: auto'"),
+            ([20, 3, 40, 15], 0)
+        );
+        assert_eq!(after("style='width: 20px; height: 20px'").0[..2], [20, 8]);
+        assert_eq!(after(""), ([0, 0, 20, 12], 0));
+        // Words are cut to the space.
+        let (place, words) = after("width=40 height=30 alt='some words that go on and on'");
+        assert_eq!(place, [40, 18, 60, 30]);
+        assert!((50..40 * 30).contains(&words), "{words}");
+        // Without a size they stand in the text like those of any missing picture.
+        let missing = self::after("<img src=a.png alt=words>", images());
+        assert_eq!(
+            self::after(&format!("<img src='{source}' alt=words>"), images()),
+            missing
+        );
+    }
+}
+
+#[test]
+fn a_picture_past_the_limits_keeps_its_space() {
+    let small = png(1, 1, |_, _| opaque(RED));
+    let gif = |width: u16, height: u16| {
+        let mut file = b"GIF89a".to_vec();
+        file.extend(width.to_le_bytes());
+        file.extend(height.to_le_bytes());
+        // Two colours, and one pixel in the first of them.
+        file.extend([0x80, 0, 0, 255, 0, 0, 0, 0, 255]);
+        file.extend(b"\x2c\0\0\0\0\x01\0\x01\0\0\x02\x02\x44\x01\0;");
+        file
+    };
+    let jpeg = |width: u16, height: u16| {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/edge-pictures/one-pixel.jpg");
+        let mut file = std::fs::read(path).unwrap();
+        let size = file.windows(2).position(|two| two == [0xff, 0xc0]).unwrap() + 5;
+        file[size..size + 2].copy_from_slice(&height.to_be_bytes());
+        file[size + 2..size + 4].copy_from_slice(&width.to_be_bytes());
+        file
+    };
+    let after = |file: Vec<u8>, rest: &str| {
+        let mut files = images();
+        files.push(PageFile {
+            address: "rust-browser:test/large.png".into(),
+            bytes: file,
+        });
+        after(&format!("<img src=large.png {rest}>"), files)
+    };
+    let png = |width, height| claiming(small.clone(), width, height);
+    // Those within the limits show, not the words for them. A JPEG file without most of
+    // its pixels is grey there, and a GIF one clear.
+    let words = "width=40 height=30 alt=words";
+    assert_eq!(after(jpeg(16_384, 8), words).1, 40 * 30);
+    assert_eq!(after(jpeg(8, 16_384), words).1, 40 * 30);
+    assert_eq!(after(gif(16_384, 4095), words).1, 0);
+    assert_ne!(after(gif(16_384, 4097), words).1, 0);
+    for file in [
+        png(16_385, 1),
+        png(1, 16_385),
+        png(8192, 8193),
+        gif(16_385, 1),
+        gif(8192, 8193),
+        jpeg(16_385, 1),
+        jpeg(1, 16_385),
+        jpeg(8192, 8193),
+    ] {
+        assert_eq!(after(file, "width=40 height=30"), ([40, 18, 60, 30], 0));
+    }
+    // What the page leaves open follows from the shape the file says it has.
+    assert_eq!(after(png(20_000, 10_000), "width=40"), ([40, 8, 60, 20], 0));
+    assert_eq!(after(gif(20_000, 10_000), "width=40"), ([40, 8, 60, 20], 0));
+    assert_eq!(
+        after(jpeg(20_000, 10_000), "width=40"),
+        ([40, 8, 60, 20], 0)
+    );
+}
+
+fn base64(bytes: &[u8]) -> String {
+    const DIGITS: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let groups = bytes.chunks(3).flat_map(|group| {
+        let bits = group
+            .iter()
+            .fold(0u32, |bits, &byte| bits << 8 | u32::from(byte));
+        let bits = bits << (8 * (3 - group.len()));
+        (0..4).map(move |at| match at <= group.len() {
+            true => char::from(DIGITS[(bits >> (18 - 6 * at) & 63) as usize]),
+            false => '=',
+        })
+    });
+    groups.collect()
+}
+
+#[test]
+fn data_addresses_show_as_pictures_and_as_nothing_else() {
+    let red = png(20, 12, |_, _| opaque(RED));
+    let data = format!("data:image/png;base64,{}", base64(&red));
+    let percent: String = red.iter().map(|byte| format!("%{byte:02x}")).collect();
+    let whole = Some(([0, 0, 20, 12], 240));
+    for contents in [
+        format!("<img src='{data}'>"),
+        format!("<img src=' {}'>", data.replace(',', ",\n")),
+        // What it is counts, not what it says it is.
+        format!("<img src='data:text/html,{percent}'>"),
+        format!("<img src='DATA:image/gif,{percent}#part'>"),
+        format!("<div style='width: 20px; height: 12px; background: url({data})'></div>"),
+    ] {
+        let mut page = load_with(&contents, vec![]);
+        assert_eq!(found(&draw(&mut page), RED), whole, "{contents}");
+    }
+    // One with nothing usable in it is broken.
+    for bad in ["data:", "data:image/png;base64,/", "data:image/png,none"] {
+        let picture = draw(&mut load_with(
+            &format!("<img src='{bad}' width=40 height=30>"),
+            vec![],
+        ));
+        assert_eq!(found(&picture, FRAME), Some(([0, 0, 40, 30], 136)), "{bad}");
+    }
+
+    // None of them is asked for, and a style sheet and a link in one lead nowhere.
+    let contents = format!(
+        "{STYLE}<style>@import 'data:text/css,p {{ color: red }}';</style>\
+         <link rel=stylesheet href='data:text/css,p {{ color: red }}'>\
+         <p>text</p><a href='data:text/html,page'>a link</a><img src='{data}'>"
+    );
+    let mut page = Page::open("rust-browser:test/x", Sent::default(), fonts());
+    page.add(contents.as_bytes());
+    page.end();
+    page.set_viewport(AREA);
+    while page.work(Duration::from_secs(1)) {}
+    let events: Vec<Event> = std::iter::from_fn(|| page.next_event()).collect();
+    assert_eq!(events, [Event::Ready, Event::Complete]);
+    let text = found(&draw(&mut page), [255, 0, 0]).unwrap();
+    assert_eq!(text.1, 240, "only the picture is red");
 }

@@ -17,6 +17,11 @@ harfrust = "0.16"
 # languages whose words are not separated (and no floating-point code).
 icu_segmenter = { version = "2.4", default-features = false, features = ["compiled_data"] }
 png = "0.18"
+# JPEG and GIF, without "zune-jpeg"'s processor-specific code: that is where its only
+# "unsafe" is, and pictures have to come out the same everywhere. Its releases are weeks
+# old at most, so a newer one is chosen by hand (docs/library-records.md).
+zune-jpeg = { version = "=0.5.17", default-features = false, features = ["std"] }
+gif = { version = "0.14.2", default-features = false, features = ["std"] }
 # Every text encoding of the web, decoded as the Encoding standard says.
 encoding_rs = "0.8"
 # Unpacks gzip; "png" uses both libraries already.

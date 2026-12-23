@@ -45,14 +45,18 @@ impl Base {
         }
     }
 
-    /// The address of a style sheet or picture. `None` if there can be no such
-    /// file, which then counts as missing.
+    /// The address of a style sheet or picture to ask for. `None` if there can be no such
+    /// file, which then counts as missing. Only pictures may be in a `data:` address, and
+    /// those never come here.
     pub fn file(&self, written: &str) -> Option<String> {
         // It would be the page or style sheet itself.
         if written.is_empty() {
             return None;
         }
         let address = self.resolve(written).ok()?.without_fragment();
+        if address.scheme() == "data" {
+            return None;
+        }
         Some(address.as_str().to_owned())
     }
 }

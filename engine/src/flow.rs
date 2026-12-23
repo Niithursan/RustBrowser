@@ -39,7 +39,7 @@ use crate::css::selector::{MissingPart, PseudoElement};
 use crate::dom::{Document, Namespace, NodeData, NodeId};
 use crate::embedded::{self, Embedded};
 use crate::font::Fonts;
-use crate::image::{Bitmap, ImageId, Images};
+use crate::image::{ImageId, Images, Missing, Seen};
 use crate::pace::{Pace, Progress};
 use crate::style::{
     self, BOTTOM, ComputedStyle, Display, Float, LEFT, Position, RIGHT, Size, Styles, TOP,
@@ -91,12 +91,14 @@ pub struct FlowTree {
     pub grids: Vec<Grid>,
     /// What is left of [`MOST_BORDER_PLACES`].
     border_places: usize,
+    /// What is left of [`MOST_MEMORY`], for the page's pictures: its text comes first.
+    pub memory_left: usize,
 }
 
 /// About the most memory a page's nodes, boxes and text may take, so that one
 /// past it shows its start instead of being ended at the page process's 1 GiB.
 /// Only pages of hundreds of thousands of elements, or of several megabytes of
-/// text, come near it.
+/// text, come near it. The page's decoded pictures take what is left of it.
 const MOST_MEMORY: usize = 850 << 20;
 /// About what a node takes, with its style.
 const NODE_MEMORY: usize = 300;
@@ -196,7 +198,8 @@ pub struct FlowBox {
     pub height_matters: bool,
 }
 
-/// A picture in the page, and its own size in CSS pixels.
+/// A picture in the page, and its own size in CSS pixels. [`ImageId::NONE`] is one that
+/// is missing and keeps its space, in which there can be words.
 #[derive(Clone, Copy, Debug)]
 pub struct Picture {
     pub image: ImageId,
@@ -205,12 +208,17 @@ pub struct Picture {
 }
 
 impl Picture {
-    fn new(image: ImageId, bitmap: &Bitmap) -> Picture {
+    fn new(image: ImageId, (width, height): (u32, u32)) -> Picture {
         Picture {
             image,
-            width: bitmap.width() as f32,
-            height: bitmap.height() as f32,
+            width: width as f32,
+            height: height as f32,
         }
+    }
+
+    /// Whether it is there.
+    pub fn shows(&self) -> bool {
+        self.image != ImageId::NONE
     }
 }
 
@@ -536,6 +544,8 @@ pub struct Building {
     counters: Counters,
     walk: Vec<Walk>,
     room: Room,
+    /// What the page would take on top of that if none of its pictures could be decoded.
+    if_lost: usize,
 }
 
 /// What the flow tree is built from.
@@ -568,6 +578,7 @@ impl Building {
         Building {
             tree: FlowTree {
                 border_places: MOST_BORDER_PLACES,
+                memory_left: 0,
                 boxes: vec![FlowBox {
                     source: root,
                     contents: Vec::new(),
@@ -619,6 +630,7 @@ impl Building {
             counters: Counters::new(document, styles),
             walk,
             room: Room(MOST_MEMORY.saturating_sub(nodes)),
+            if_lost: 0,
         }
     }
 
@@ -632,15 +644,18 @@ impl Building {
             containers: std::mem::take(&mut self.containers),
             breaks: LineSegmenter::new_for_non_complex_scripts(LineBreakOptions::default()),
             room: std::mem::replace(&mut self.room, Room(0)),
+            if_lost: self.if_lost,
         };
         let progress = self.read(sources, &mut reading, pace);
         self.tree = reading.tree;
         self.containers = reading.containers;
         self.room = reading.room;
+        self.if_lost = reading.if_lost;
         progress
     }
 
-    pub fn finish(self) -> FlowTree {
+    pub fn finish(mut self) -> FlowTree {
+        self.tree.memory_left = self.room.0.saturating_sub(self.if_lost);
         self.tree
     }
 
@@ -737,10 +752,29 @@ impl Building {
                     }
                     if style::is_picture(e) {
                         match images.of_element(source.node) {
-                            Some((image, bitmap)) => {
-                                reading.picture(source, style, Picture::new(image, bitmap));
+                            Seen::Picture(image, size) => {
+                                reading.picture(source, style, Picture::new(image, size));
+                                // An icon, a frame and words, should it get lost.
+                                let words = style::picture_text(e).unwrap_or_default();
+                                reading.if_lost += 3 * SHOWN_MEMORY + words.len() * BYTE_MEMORY;
                             }
-                            None => reading.broken_picture(source, style, style::picture_text(e)),
+                            Seen::Missing(missing) => {
+                                let space = match missing {
+                                    Missing::Broken => None,
+                                    Missing::Space(Some(size)) => {
+                                        Some(Picture::new(ImageId::NONE, size))
+                                    }
+                                    Missing::Space(None) => {
+                                        style::stated_size(e).map(|(width, height)| Picture {
+                                            image: ImageId::NONE,
+                                            width,
+                                            height,
+                                        })
+                                    }
+                                };
+                                let words = style::picture_text(e);
+                                reading.missing_picture(source, style, words, space);
+                            }
                         }
                         continue;
                     }
@@ -854,6 +888,8 @@ struct Reading<'a> {
     containers: Vec<Container>,
     breaks: LineSegmenterBorrowed<'static>,
     room: Room,
+    /// As in [`Building`].
+    if_lost: usize,
 }
 
 impl Reading<'_> {
@@ -938,8 +974,15 @@ impl Reading<'_> {
     }
 
     /// Adds the box of an `<img>` whose picture is not there, with what stands
-    /// for that: those parts of it that have a style.
-    fn broken_picture(&mut self, source: Source, style: &ComputedStyle, text: Option<&str>) {
+    /// for that: those parts of it that have a style. `space` is what it keeps the space
+    /// of.
+    fn missing_picture(
+        &mut self,
+        source: Source,
+        style: &ComputedStyle,
+        text: Option<&str>,
+        space: Option<Picture>,
+    ) {
         let part = |pseudo| {
             let part = Source {
                 node: source.node,
@@ -952,7 +995,9 @@ impl Reading<'_> {
         let words = part(PseudoElement::PictureText);
         self.open(source, style);
         if let Some(made) = self.tree.boxes.last_mut() {
-            made.keeps_baseline = true;
+            made.picture = space;
+            // In the space of a picture the words are not on the line around it.
+            made.keeps_baseline = space.is_none();
         }
         if let Some((part, style)) = frame {
             self.open(part, style);
@@ -966,6 +1011,7 @@ impl Reading<'_> {
             self.picture(part, style, broken);
         }
         if let (Some((part, style)), Some(text)) = (words, text) {
+            let text = self.fits(text);
             self.text(part, text, style);
         }
         if frame.is_some() {

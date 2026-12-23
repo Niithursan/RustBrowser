@@ -1446,7 +1446,8 @@ impl Layout {
         let source = self.tree.boxes.get(flow).map(|holder| holder.source);
         let taken = |s: Source| s.pseudo.is_none() && self.unscrolled == Some(s.node);
         // There is nothing in a picture to cut.
-        self.style(flow).clips && self.picture(flow).is_none() && !source.is_some_and(taken)
+        let shows = self.picture(flow).is_some_and(Picture::shows);
+        self.style(flow).clips && !shows && !source.is_some_and(taken)
     }
 
     /// Whether a box leaves out the [`crate::style::QuirkyMargins`] at its top and bottom:

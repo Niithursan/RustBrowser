@@ -436,9 +436,79 @@ for many bytes at a time.
 **Past flaws.** None of the three had an entry in the RustSec database on 2026-12-23.
 
 **Limits we add.** The size a file claims is checked before room is made for its pixels:
-16,384 a side and 256 MiB for all of a page's pictures. Compressed text and colour profiles
-are skipped. If it panics, only that picture is missing (`engine/src/image.rs`). It is fuzzed
+16,384 a side, 64 megapixels, and 256 MiB for all of a page's pictures. Compressed text and
+colour profiles are skipped. If it panics, only that picture is missing (`engine/src/image.rs`). It is fuzzed
 every night.
+
+## `zune-jpeg` 0.5.17, for JPEG pictures
+
+Added on 2026-12-23 to the engine, so to the page program (issue #216).
+
+**What it does here.** It reads JPEG files, which are a stranger's, into pixels.
+
+**Who makes it.** Caleb Etemesi (<https://github.com/etemesi254/zune-image>). On crates.io only
+that account can publish it, and `zune-core`, which holds what the author's libraries share.
+
+**Why we trust it.** The `image` crate reads JPEG files with it, and it had about 101 million
+downloads in the last 90 days. Built as we build it, the compiler refuses any `unsafe` in it.
+Nobody has published a review of this version. In our tests its pixels are exactly those of
+Edge for baseline, progressive, grey and CMYK files and the usual ways to store colour at a
+lower resolution, though not for every file that is cut off
+(`engine/tests/edge-pictures/README.md`).
+
+We also looked at `jpeg-decoder` 0.3.2: it is only maintained, has `unsafe` of its own and
+takes more memory. A library in C was out of the question.
+
+| Library | Version | For | `unsafe` blocks |
+| --- | --- | --- | ---: |
+| `zune-jpeg` | 0.5.17 | Reading JPEG files | 0 as built here, forbidden |
+| `zune-core` | 0.5.5 | Its settings, and reading bytes | 0 |
+
+**`unsafe` and C.** No C. All its `unsafe` is for the processor's instructions for many numbers
+at a time, in the features `x86` and `neon`. We leave both out (`engine/Cargo.toml`), and then
+it forbids `unsafe`. That also gives the same pixels on every computer. It costs time: 64
+megapixels take 0.3 seconds, or 0.7 when progressive. `zune-core` has a setting called
+`use_unsafe`, which changes nothing without those features.
+
+**Past flaws.** Neither had an entry in the RustSec database on 2026-12-23. Google's published
+review of `zune-jpeg` 0.4.19 rates it `ub-risk-3`, "mild unsoundness". That is about the
+`unsafe` code for the processor's instructions, which we leave out. An earlier fault of that
+kind, a function that made room for numbers, was taken out in 0.1.1. Version 0.5.15 got some
+colours wrong by up to 17 of 255, which 0.5.17 does not. The versions 0.5.18 and 0.5.19, and
+`zune-core` 0.5.6, came out on the day of this record; we wait with them.
+
+**Limits we add.** The size a file claims is checked before anything is decoded, as for `png`,
+and so is the memory that decoding takes, which `engine/src/image/jpeg.rs` works out from the
+header: for 64 megapixels up to 640 MiB when progressive with three colours, and 768 with four.
+The picture is missing if that does not fit beside the page. A file has at most 100 scans. If
+it panics, only that picture is missing. It is fuzzed every night.
+
+## `gif` 0.14.2, for GIF pictures
+
+Added on 2026-12-23 to the engine, so to the page program (issue #216).
+
+**What it does here.** It reads the first frame of GIF files, which are a stranger's. Where the
+frame goes and what is transparent is worked out by us (`engine/src/image/gif.rs`).
+
+**Who makes it.** The image-rs project, as for `png` (<https://github.com/image-rs/image-gif>
+and <https://github.com/image-rs/weezl>).
+
+**Why we trust it.** The compiler refuses any `unsafe` in either. Each had over 80 million
+downloads in the last 90 days, as the `image` crate reads GIF files with them. Google reviewed
+`gif` 0.12.1, which does not reach this version.
+
+| Library | Version | For | `unsafe` blocks |
+| --- | --- | --- | ---: |
+| `gif` | 0.14.2 | Reading GIF files | 0, forbidden |
+| `weezl` | 0.1.12 | Unpacking them (LZW) | 0, forbidden |
+
+**`unsafe` and C.** None of either.
+
+**Past flaws.** Neither had an entry in the RustSec database on 2026-12-23.
+
+**Limits we add.** The size is checked first, as for the other two. The library may take 1 MiB
+for itself, and hands over one row at a time. If it panics, only that picture is missing. It is
+fuzzed every night.
 
 ## The rest of ICU4X 2.4.0, for line breaks and addresses
 

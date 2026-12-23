@@ -1,32 +1,43 @@
-//! Pictures on a page: PNG files decoded into pixels, kept once each, and scaled
-//! to the size they are shown at.
+//! Pictures on a page: PNG, JPEG and GIF files decoded into pixels, kept once each, and
+//! scaled to the size they are shown at.
 //!
-//! A page's pictures are files someone else made. A file's own idea of its size
-//! is checked before there is room made for it, what it says besides its pixels
-//! (text, colour profiles) is not read, and a decoder that fails or panics loses
-//! only that picture, which then shows as broken.
+//! A page's pictures are files someone else made. What a file says of itself is read
+//! first ([`Header`]), and its pixels only if that fits the limits and the memory that is
+//! left; what it says besides (text, colour profiles) is not used. A decoder that fails
+//! or panics loses only that picture, which then shows as broken.
 //!
-//! Scaling uses only `+ - * /` and `floor`, which IEEE 754 defines exactly, so
-//! the same picture gives the same pixels on every system.
+//! Scaling uses only `+ - * /` and `floor`, which IEEE 754 defines exactly, and the
+//! decoders only whole numbers, so the same picture gives the same pixels on every system.
+
+mod data;
+mod gif;
+mod jpeg;
+mod png;
 
 use crate::address::Base;
 use crate::dom::NodeId;
-use std::collections::{HashMap, VecDeque};
-use std::io::Cursor;
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::Arc;
 
 /// The longest side of a picture in a file, in its own pixels.
 pub const MAX_SIDE: u32 = 16_384;
-/// What the pixels of one page's pictures may take together, in bytes. Those
-/// that come after show as broken.
+/// The most pixels of a picture in a file.
+pub const MAX_PIXELS: u32 = 64 * 1024 * 1024;
+/// What the pixels of one page's pictures may take together, in bytes. Those that do not
+/// fit are missing.
 pub const MAX_DECODED: usize = 256 * 1024 * 1024;
 /// What the addresses of one page's pictures may take together, in bytes: a page
-/// can name very many, each as long as an address may be.
+/// can name very many, each as long as an address may be. `data:` addresses do not count:
+/// they are part of the page or style sheet, which has a limit of its own.
 const MAX_ADDRESSES: usize = 32 * 1024 * 1024;
-/// What the decoder may take besides the pixels it gives, in bytes.
-const DECODER_ROOM: usize = 8 * 1024 * 1024;
 
 /// What stands for a picture that is not there.
 const BROKEN: &[u8] = include_bytes!("broken.png");
+
+/// How the address of a picture of a kind that we do not support can end.
+const OTHER_KINDS: [&str; 11] = [
+    "svg", "svgz", "webp", "avif", "jxl", "bmp", "ico", "cur", "tif", "tiff", "heic",
+];
 
 /// Which picture, in the page's [`Images`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -42,11 +53,131 @@ impl ImageId {
     }
 
     /// A picture that cannot be had whatever is handed in, and shows as broken.
-    const NONE: ImageId = ImageId(1);
+    pub const NONE: ImageId = ImageId(1);
 
     /// A number for keys of styles.
     pub fn number(self) -> u32 {
         self.0
+    }
+}
+
+/// The most bytes that the pixels of a picture of this size take. `None` for a size no
+/// picture of ours can have.
+fn pixels_of(width: u32, height: u32) -> Option<usize> {
+    // As large as the sizes of JPEG and GIF files can be.
+    let side = u32::from(u16::MAX);
+    (width <= side && height <= side).then(|| width as usize * height as usize * 4)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Kind {
+    Png,
+    Jpeg,
+    Gif,
+}
+
+/// What a picture's file says of itself, read before there is any room made for it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Header {
+    kind: Kind,
+    /// Of the pixels in the file. Neither is 0.
+    width: u32,
+    height: u32,
+    orientation: Orientation,
+    /// The most memory that decoding it takes at once, in bytes, its pixels included.
+    working: usize,
+}
+
+impl Header {
+    /// `None` for a file of another kind, or without a header that can be read.
+    fn read(file: &[u8]) -> Option<Header> {
+        let starts = |start: &[u8]| file.starts_with(start);
+        let header = if starts(png::START) {
+            png::header(file)
+        } else if starts(jpeg::START) {
+            jpeg::header(file)
+        } else if gif::STARTS.into_iter().any(starts) {
+            gif::header(file)
+        } else {
+            None
+        };
+        header.filter(|header| header.width > 0 && header.height > 0)
+    }
+
+    /// Width and height of the picture as it shows.
+    fn size(&self) -> (u32, u32) {
+        if self.orientation.swaps_sides() {
+            (self.height, self.width)
+        } else {
+            (self.width, self.height)
+        }
+    }
+
+    fn pixels(&self) -> usize {
+        self.width as usize * self.height as usize * 4
+    }
+
+    fn within_limits(&self) -> bool {
+        self.width.max(self.height) <= MAX_SIDE && self.pixels() <= MAX_PIXELS as usize * 4
+    }
+}
+
+/// How the pixels of a file have to be turned and mirrored to show upright: the number
+/// that Exif data has for it, from 1 to 8.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Orientation(u8);
+
+impl Default for Orientation {
+    fn default() -> Self {
+        Orientation(1)
+    }
+}
+
+impl Orientation {
+    fn swaps_sides(self) -> bool {
+        self.0 >= 5
+    }
+}
+
+/// The orientation in Exif data, which is laid out as a TIFF file: in its first list of
+/// entries, each of 12 bytes, the one with the number 0x112. It counts only as one whole
+/// number of two bytes, as in other browsers.
+fn orientation_in_exif(exif: &[u8]) -> Orientation {
+    let read = || {
+        let little = match exif.get(..4)? {
+            b"II*\0" => true,
+            b"MM\0*" => false,
+            _ => return None,
+        };
+        let short = |at: usize| {
+            let bytes = *exif.get(at..)?.first_chunk::<2>()?;
+            Some(if little {
+                u16::from_le_bytes(bytes)
+            } else {
+                u16::from_be_bytes(bytes)
+            })
+        };
+        let long = |at: usize| {
+            let bytes = *exif.get(at..)?.first_chunk::<4>()?;
+            Some(if little {
+                u32::from_le_bytes(bytes)
+            } else {
+                u32::from_be_bytes(bytes)
+            })
+        };
+        let list = usize::try_from(long(4)?).ok()?;
+        for entry in 0..usize::from(short(list)?) {
+            let at = list + 2 + entry * 12;
+            if short(at)? == 0x112 {
+                let whole = short(at + 2)? == 3 && long(at + 4)? == 1;
+                return short(at + 8).filter(|_| whole);
+            }
+        }
+        None
+    };
+    match read() {
+        Some(value @ 1..=8) => Orientation(value as u8),
+        _ => Orientation::default(),
     }
 }
 
@@ -78,95 +209,129 @@ impl Bitmap {
         let from = y * length;
         self.pixels.get(from..from + length).unwrap_or_default()
     }
+
+    /// The picture upright.
+    fn turned(mut self, orientation: Orientation) -> Bitmap {
+        let (width, height) = (self.width as usize, self.height as usize);
+        let (pixels, _) = self.pixels.as_chunks_mut::<4>();
+        match orientation.0 {
+            2 => pixels.chunks_mut(width).for_each(<[_]>::reverse),
+            3 => pixels.reverse(),
+            4 => {
+                for y in 0..height / 2 {
+                    let (above, below) = pixels.split_at_mut((height - 1 - y) * width);
+                    above[y * width..][..width].swap_with_slice(&mut below[..width]);
+                }
+            }
+            5..=8 => {
+                // The first row shows as the first column, or as the last one, and is
+                // read from its start, or from its end.
+                let last_first = matches!(orientation.0, 6 | 7);
+                let from_end = matches!(orientation.0, 7 | 8);
+                let mut turned = vec![0; self.pixels.len()];
+                let (upright, _) = turned.as_chunks_mut::<4>();
+                let (pixels, _) = self.pixels.as_chunks::<4>();
+                // In squares, because going down a column of a large picture is slow.
+                const SQUARE: usize = 64;
+                for top in (0..height).step_by(SQUARE) {
+                    for left in (0..width).step_by(SQUARE) {
+                        for y in top..(top + SQUARE).min(height) {
+                            let column = if last_first { height - 1 - y } else { y };
+                            for x in left..(left + SQUARE).min(width) {
+                                let row = if from_end { width - 1 - x } else { x };
+                                upright[row * height + column] = pixels[y * width + x];
+                            }
+                        }
+                    }
+                }
+                return Bitmap {
+                    width: self.height,
+                    height: self.width,
+                    pixels: turned,
+                };
+            }
+            _ => {}
+        }
+        self
+    }
 }
 
-/// Decodes a PNG file whose pixels take at most `room` bytes. `None` for a file
-/// that is something else, larger or damaged.
-fn decode(file: &[u8], room: usize) -> Option<Bitmap> {
-    guarded(|| decode_png(file, room))
+/// Decodes a file whose header was read.
+fn decode(file: &[u8], header: &Header) -> Option<Bitmap> {
+    let bitmap = guarded(|| match header.kind {
+        Kind::Png => png::decode(file, header),
+        Kind::Jpeg => jpeg::decode(file, header),
+        Kind::Gif => gif::decode(file, header),
+    })?;
+    Some(bitmap.turned(header.orientation))
 }
 
 /// Runs a decoder that may panic on a file made to break it.
-fn guarded(decode: impl FnOnce() -> Option<Bitmap> + std::panic::UnwindSafe) -> Option<Bitmap> {
+fn guarded<T>(decode: impl FnOnce() -> Option<T> + std::panic::UnwindSafe) -> Option<T> {
     std::panic::catch_unwind(decode).ok().flatten()
-}
-
-fn decode_png(file: &[u8], room: usize) -> Option<Bitmap> {
-    let limits = png::Limits {
-        bytes: DECODER_ROOM,
-    };
-    let mut decoder = png::Decoder::new_with_limits(Cursor::new(file), limits);
-    // Compressed text in the file could grow without a limit.
-    decoder.set_ignore_text_chunk(true);
-    decoder.set_ignore_iccp_chunk(true);
-    decoder.set_transformations(
-        png::Transformations::normalize_to_color8() | png::Transformations::ALPHA,
-    );
-    let header = decoder.read_header_info().ok()?;
-    let (width, height) = (header.width, header.height);
-    // Before anything is worked out from them: a file can say any size.
-    if !(1..=MAX_SIDE).contains(&width) || !(1..=MAX_SIDE).contains(&height) {
-        return None;
-    }
-    let size = width as usize * height as usize * 4;
-    if size > room {
-        return None;
-    }
-    let mut reader = decoder.read_info().ok()?;
-    let needed = reader.output_buffer_size()?;
-    if needed > size {
-        return None;
-    }
-    let mut pixels = vec![0; needed];
-    // An animation's first picture.
-    let shown = reader.next_frame(&mut pixels).ok()?;
-    if (shown.width, shown.height) != (width, height) {
-        return None;
-    }
-    match shown.color_type {
-        png::ColorType::Rgba if needed == size => {}
-        png::ColorType::GrayscaleAlpha if needed * 2 == size => {
-            let (grey, _) = pixels.as_chunks();
-            let colours = grey.iter().flat_map(|&[g, alpha]| [g, g, g, alpha]);
-            pixels = colours.collect();
-        }
-        _ => return None,
-    }
-    Some(Bitmap {
-        width,
-        height,
-        pixels,
-    })
 }
 
 #[derive(Debug)]
 enum Image {
     /// At this address. Nothing that shows needed it yet.
-    Named(String),
+    Named(Arc<str>),
     /// Asked for.
-    Wanted,
-    /// Here, and not decoded yet.
-    File(Vec<u8>),
+    Wanted {
+        other_kind: bool,
+    },
+    /// Here, and its header not read yet.
+    File {
+        file: Vec<u8>,
+        other_kind: bool,
+    },
+    /// Its header is read, and its pixels not decoded yet.
+    Sized(Vec<u8>, Header),
     Shown(Bitmap),
+    Missing(Missing),
+}
+
+/// How a picture that is not there shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Missing {
+    /// As broken: it could not be had, or is damaged.
     Broken,
+    /// It keeps the space it would have, of this size if that is known: we do not support
+    /// its kind, it is too large, or there is no memory left for it.
+    Space(Option<(u32, u32)>),
+}
+
+/// What an `<img>` shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Seen {
+    /// A picture of this width and height, decoded or about to be.
+    Picture(ImageId, (u32, u32)),
+    Missing(Missing),
 }
 
 /// A page's pictures, by the addresses the page names them with.
 #[derive(Debug)]
 pub struct Images {
-    ids: HashMap<String, ImageId>,
+    ids: HashMap<Arc<str>, ImageId>,
     images: Vec<Image>,
     /// What each `<img>` names.
     elements: HashMap<NodeId, ImageId>,
     /// The bytes that decoded pictures may still take.
     room: usize,
+    /// The bytes that decoded pictures take.
+    decoded: usize,
+    /// The bytes that the files of those take that are not decoded yet.
+    held: usize,
     /// The bytes that further addresses may still take.
     address_room: usize,
     /// Those asked for since [`Images::take_wanted`] was last called.
     wanted: Vec<(ImageId, String)>,
-    /// All that were asked for and are not decoded yet, in the order that the page
-    /// shows them.
+    /// All that were asked for and whose headers are not read yet, in the order that the
+    /// page shows them.
+    to_read: VecDeque<ImageId>,
+    /// The same for those that are not decoded yet.
     to_decode: VecDeque<ImageId>,
+    /// Those whose header was good and that turned out to be missing after all.
+    lost: Vec<ImageId>,
 }
 
 impl Default for Images {
@@ -177,52 +342,82 @@ impl Default for Images {
 
 impl Images {
     fn with_room(room: usize) -> Images {
-        let broken = decode(BROKEN, MAX_DECODED).map_or(Image::Broken, Image::Shown);
+        let broken = Header::read(BROKEN).and_then(|header| decode(BROKEN, &header));
+        let missing = || Image::Missing(Missing::Broken);
         Images {
             ids: HashMap::new(),
-            images: vec![broken, Image::Broken],
+            images: vec![broken.map_or_else(missing, Image::Shown), missing()],
             elements: HashMap::new(),
             room,
+            decoded: 0,
+            held: 0,
             address_room: MAX_ADDRESSES,
             wanted: Vec::new(),
+            to_read: VecDeque::new(),
             to_decode: VecDeque::new(),
+            lost: Vec::new(),
         }
     }
 
     /// The picture a page or style sheet names, which is not decoded yet.
     pub fn written(&mut self, base: &Base, written: &str) -> ImageId {
+        if data::of(written).is_some() {
+            return self.add(written, written.len());
+        }
         match base.file(written) {
-            Some(address) => self.at(address),
+            Some(address) => self.at(&address),
             None => ImageId::NONE,
         }
     }
 
-    fn at(&mut self, address: String) -> ImageId {
-        if let Some(&id) = self.ids.get(&address) {
+    fn at(&mut self, address: &str) -> ImageId {
+        self.add(address, 0)
+    }
+
+    /// The picture at an address of which so many bytes do not count toward the limit.
+    fn add(&mut self, address: &str, free: usize) -> ImageId {
+        if let Some(&id) = self.ids.get(address) {
             return id;
         }
         let (Ok(number), Some(room)) = (
             u32::try_from(self.images.len()),
-            self.address_room.checked_sub(address.len()),
+            self.address_room.checked_sub(address.len() - free),
         ) else {
             return ImageId::NONE;
         };
         self.address_room = room;
         let id = ImageId(number);
-        self.images.push(Image::Named(address.clone()));
+        let address: Arc<str> = address.into();
+        self.images.push(Image::Named(Arc::clone(&address)));
         self.ids.insert(address, id);
         id
     }
 
-    /// Asks for a picture that will show, unless that is done already.
+    /// Asks for a picture that will show, unless that is done already. One in a `data:`
+    /// address is there at once.
     pub fn want(&mut self, id: ImageId) {
-        if let Some(image) = self.images.get_mut(id.0 as usize)
-            && let Image::Named(address) = image
-        {
-            self.wanted.push((id, std::mem::take(address)));
-            self.to_decode.push_back(id);
-            *image = Image::Wanted;
-        }
+        let Some(image) = self.images.get_mut(id.0 as usize) else {
+            return;
+        };
+        let Image::Named(address) = image else {
+            return;
+        };
+        *image = match data::of(address) {
+            Some(data) => match data::contents(data) {
+                Some(file) => {
+                    self.held += file.len();
+                    let other_kind = is_other_type(&data::kind(data));
+                    Image::File { file, other_kind }
+                }
+                None => Image::Missing(Missing::Broken),
+            },
+            None => {
+                self.wanted.push((id, address.as_ref().to_owned()));
+                let other_kind = has_other_ending(address);
+                Image::Wanted { other_kind }
+            }
+        };
+        self.to_read.push_back(id);
     }
 
     /// Asks for the picture that an `<img>` names.
@@ -240,46 +435,133 @@ impl Images {
     /// Takes the file of a picture that was asked for, `None` if it cannot be had.
     pub fn deliver(&mut self, id: ImageId, file: Option<Vec<u8>>) {
         if let Some(image) = self.images.get_mut(id.0 as usize)
-            && matches!(image, Image::Wanted)
+            && let Image::Wanted { other_kind } = *image
         {
-            *image = file.map_or(Image::Broken, Image::File);
+            *image = match file {
+                Some(file) => {
+                    self.held += file.len();
+                    Image::File { file, other_kind }
+                }
+                None => Image::Missing(Missing::unread(other_kind)),
+            };
         }
     }
 
-    /// Decodes the next picture that the page shows. Every one asked for has to be
-    /// here, or known to be missing, as how much room there is for one depends on
-    /// those before it. Returns false when there is none left.
-    pub fn decode_next(&mut self) -> bool {
-        let Some(id) = self.to_decode.pop_front() else {
+    /// Reads the header of the next picture that the page shows. Every one asked for has
+    /// to be here, or known to be missing. Returns false when there is none left.
+    pub fn read_next(&mut self) -> bool {
+        let Some(id) = self.to_read.pop_front() else {
             return false;
         };
         if let Some(image) = self.images.get_mut(id.0 as usize)
-            && let Image::File(file) = image
+            && let Image::File { file, other_kind } = image
         {
-            *image = match decode(file, self.room) {
-                Some(bitmap) => {
-                    self.room -= bitmap.pixels.len();
-                    Image::Shown(bitmap)
+            let header = guarded(|| Header::read(file));
+            *image = match header {
+                Some(header) if header.within_limits() => {
+                    self.to_decode.push_back(id);
+                    Image::Sized(std::mem::take(file), header)
                 }
-                None => Image::Broken,
+                header => {
+                    self.held -= file.len();
+                    let too_large = header.map(|header| Missing::Space(Some(header.size())));
+                    Image::Missing(too_large.unwrap_or(Missing::unread(*other_kind)))
+                }
             };
         }
         true
     }
 
-    /// A picture that is decoded; `None` for a broken one.
+    /// Decodes the next picture that the page shows, after all headers were read, as how
+    /// much room there is for one depends on those before it. `memory` is what all
+    /// pictures may take together, with what decoding takes. Returns false when there is
+    /// none left.
+    pub fn decode_next(&mut self, memory: usize) -> bool {
+        let Some(id) = self.to_decode.pop_front() else {
+            return false;
+        };
+        if let Some(image) = self.images.get_mut(id.0 as usize)
+            && let Image::Sized(file, header) = image
+        {
+            let left = memory.saturating_sub(self.decoded + self.held);
+            let fits = header.pixels() <= self.room && header.working <= left;
+            let bitmap = fits.then(|| decode(file, header));
+            self.held -= file.len();
+            *image = match bitmap {
+                Some(Some(bitmap)) => {
+                    self.room -= bitmap.pixels.len();
+                    self.decoded += bitmap.pixels.len();
+                    Image::Shown(bitmap)
+                }
+                lost => {
+                    self.lost.push(id);
+                    Image::Missing(match lost {
+                        Some(_) => Missing::Broken,
+                        None => Missing::Space(Some(header.size())),
+                    })
+                }
+            };
+        }
+        true
+    }
+
+    /// The `<img>`s whose picture was lost since its header was read.
+    pub fn take_lost(&mut self) -> HashSet<NodeId> {
+        let lost: HashSet<ImageId> = self.lost.drain(..).collect();
+        let elements = self.elements.iter();
+        let elements = elements.filter(|(_, id)| lost.contains(id));
+        elements.map(|(&node, _)| node).collect()
+    }
+
+    /// A picture that is decoded; `None` for a missing one.
     pub fn get(&self, id: ImageId) -> Option<&Bitmap> {
         match self.images.get(id.0 as usize)? {
             Image::Shown(bitmap) => Some(bitmap),
-            Image::Named(_) | Image::Wanted | Image::File(_) | Image::Broken => None,
+            _ => None,
         }
     }
 
-    /// The picture an `<img>` shows, if that is not broken.
-    pub fn of_element(&self, node: NodeId) -> Option<(ImageId, &Bitmap)> {
-        let id = *self.elements.get(&node)?;
-        Some((id, self.get(id)?))
+    /// What an `<img>` shows, once the headers were read.
+    pub fn of_element(&self, node: NodeId) -> Seen {
+        let id = self.elements.get(&node).copied().unwrap_or(ImageId::NONE);
+        match self.images.get(id.0 as usize) {
+            Some(Image::Sized(_, header)) => Seen::Picture(id, header.size()),
+            Some(Image::Shown(bitmap)) => Seen::Picture(id, (bitmap.width, bitmap.height)),
+            Some(Image::Missing(missing)) => Seen::Missing(*missing),
+            _ => Seen::Missing(Missing::Broken),
+        }
     }
+}
+
+impl Missing {
+    /// How one shows that did not come or whose header cannot be read.
+    fn unread(other_kind: bool) -> Missing {
+        if other_kind {
+            Missing::Space(None)
+        } else {
+            Missing::Broken
+        }
+    }
+}
+
+/// Whether the file at this address is a picture of a kind we do not support, by how its
+/// name ends. The browser only says that such a file is missing, never why.
+fn has_other_ending(address: &str) -> bool {
+    let path = address.split(['?', '#']).next().unwrap_or_default();
+    let ending = path
+        .rsplit('/')
+        .next()
+        .and_then(|name| name.rsplit_once('.'));
+    ending.is_some_and(|(_, ending)| {
+        let is = |kind: &str| ending.eq_ignore_ascii_case(kind);
+        OTHER_KINDS.into_iter().any(is)
+    })
+}
+
+/// The same for a file that says itself which type it is.
+fn is_other_type(kind: &str) -> bool {
+    let picture = kind.strip_prefix("image/");
+    picture.is_some_and(|kind| !matches!(kind, "png" | "jpeg" | "jpg" | "gif" | "apng"))
 }
 
 /// How a picture is scaled along one side.
@@ -531,21 +813,28 @@ fn distinct(places: Vec<u32>) -> (Vec<u32>, Vec<u32>) {
 #[cfg(test)]
 pub mod tests {
     use super::*;
+    use crate::dom::{NodeData, NodeTable};
+    use std::path::Path;
 
     /// A PNG file of this size, all in one opaque colour.
     pub fn opaque(width: u32, height: u32) -> Vec<u8> {
         let pixels = vec![200; (width * height * 3) as usize];
         let size = (width, height);
-        png(size, png::ColorType::Rgb, png::BitDepth::Eight, &pixels)
+        png_file(size, ::png::ColorType::Rgb, ::png::BitDepth::Eight, &pixels)
     }
 
     /// A PNG file of `pixels`, whose colour type and depth are given.
-    fn png(size: (u32, u32), color: png::ColorType, depth: png::BitDepth, data: &[u8]) -> Vec<u8> {
+    fn png_file(
+        size: (u32, u32),
+        color: ::png::ColorType,
+        depth: ::png::BitDepth,
+        data: &[u8],
+    ) -> Vec<u8> {
         let mut file = Vec::new();
-        let mut encoder = png::Encoder::new(&mut file, size.0, size.1);
+        let mut encoder = ::png::Encoder::new(&mut file, size.0, size.1);
         encoder.set_color(color);
         encoder.set_depth(depth);
-        if color == png::ColorType::Indexed {
+        if color == ::png::ColorType::Indexed {
             encoder.set_palette(vec![255, 0, 0, 0, 0, 255]);
             encoder.set_trns(vec![255, 128]);
         }
@@ -553,6 +842,13 @@ pub mod tests {
         writer.write_image_data(data).unwrap();
         writer.finish().unwrap();
         file
+    }
+
+    /// Decodes a file whose pixels take at most `room` bytes.
+    fn decode(file: &[u8], room: usize) -> Option<Bitmap> {
+        let header = Header::read(file)?;
+        let fits = header.within_limits() && header.pixels() <= room;
+        fits.then(|| super::decode(file, &header)).flatten()
     }
 
     fn rgba(width: u32, height: u32, pixels: &[[u8; 4]]) -> Bitmap {
@@ -584,9 +880,9 @@ pub mod tests {
 
     #[test]
     fn every_colour_type_becomes_red_green_blue_and_opacity() {
-        use png::{BitDepth, ColorType};
+        use ::png::{BitDepth, ColorType};
         let decoded = |size, color, depth, data: &[u8]| {
-            decode(&png(size, color, depth, data), MAX_DECODED).unwrap()
+            decode(&png_file(size, color, depth, data), MAX_DECODED).unwrap()
         };
         let two = |a: [u8; 4], b: [u8; 4]| rgba(2, 1, &[a, b]);
         let eight = BitDepth::Eight;
@@ -625,17 +921,38 @@ pub mod tests {
     fn a_size_is_checked_before_there_is_room_made_for_it() {
         // Files that are nothing but a header: only its size can refuse them
         // before the missing pixels do, so each is also tried with room.
-        assert!(decode_png(&header(MAX_SIDE + 1, 1), usize::MAX).is_none());
-        assert!(decode_png(&header(u32::MAX >> 1, u32::MAX >> 1), usize::MAX).is_none());
-        let small = png((2, 2), png::ColorType::Rgba, png::BitDepth::Eight, &[7; 16]);
+        assert_eq!(Header::read(&header(u32::MAX >> 1, u32::MAX >> 1)), None);
+        let small = png_file(
+            (2, 2),
+            ::png::ColorType::Rgba,
+            ::png::BitDepth::Eight,
+            &[7; 16],
+        );
         assert!(decode(&small, 16).is_some());
         assert!(decode(&small, 15).is_none());
     }
 
     #[test]
+    fn a_picture_is_within_the_limits_up_to_their_edge() {
+        let within = |width, height| {
+            let file = [header(width, height), chunk(b"IDAT", b"")].concat();
+            Header::read(&file).unwrap().within_limits()
+        };
+        assert!(within(16_384, 4096) && within(4096, 16_384) && within(8192, 8192));
+        assert!(!within(16_384, 4097) && !within(8193, 8192));
+        assert!(within(16_384, 1) && within(1, 16_384));
+        assert!(!within(16_385, 1) && !within(1, 16_385));
+    }
+
+    #[test]
     fn a_damaged_file_is_broken_and_never_more_than_that() {
         let pixels: Vec<u8> = (0..64u8).collect();
-        let whole = png((4, 4), png::ColorType::Rgba, png::BitDepth::Eight, &pixels);
+        let whole = png_file(
+            (4, 4),
+            ::png::ColorType::Rgba,
+            ::png::BitDepth::Eight,
+            &pixels,
+        );
         assert!(decode(&whole, MAX_DECODED).is_some());
         assert!(decode(b"", MAX_DECODED).is_none());
         assert!(decode(b"GIF89a", MAX_DECODED).is_none());
@@ -652,7 +969,7 @@ pub mod tests {
 
     #[test]
     fn a_decoder_that_panics_loses_only_its_picture() {
-        assert_eq!(guarded(|| panic!("a decoder's own mistake")), None);
+        assert_eq!(guarded::<()>(|| panic!("a decoder's own mistake")), None);
         let bitmap = rgba(1, 1, &[[1, 2, 3, 4]]);
         let same = bitmap.clone();
         assert_eq!(guarded(move || Some(same)), Some(bitmap));
@@ -664,10 +981,10 @@ pub mod tests {
         // Compressed text that is not even that would be an error if read.
         file.extend(chunk(b"zTXt", b"name\0\0nonsense"));
         file.extend(chunk(b"iCCP", b"name\0\0nonsense"));
-        let plain = png(
+        let plain = png_file(
             (1, 1),
-            png::ColorType::Rgba,
-            png::BitDepth::Eight,
+            ::png::ColorType::Rgba,
+            ::png::BitDepth::Eight,
             &[1, 2, 3, 4],
         );
         file.extend(&plain[header(1, 1).len()..]);
@@ -680,16 +997,16 @@ pub mod tests {
     #[test]
     fn pictures_are_decoded_once_and_within_one_limit() {
         let file = |side: u32| {
-            png(
+            png_file(
                 (side, side),
-                png::ColorType::Rgba,
-                png::BitDepth::Eight,
+                ::png::ColorType::Rgba,
+                ::png::BitDepth::Eight,
                 &vec![9; (side * side * 4) as usize],
             )
         };
         let mut images = Images::with_room(40);
-        let [a, b, c, gone] = ["a", "b", "c", "gone"].map(|name| images.at(name.into()));
-        assert_eq!(images.at("a".into()), a);
+        let [a, b, c, gone] = ["a", "b", "c", "gone"].map(|name| images.at(name));
+        assert_eq!(images.at("a"), a);
         assert!(images.get(a).is_none(), "nothing showed it yet");
         for id in [a, a, b, c, gone] {
             images.want(id);
@@ -702,11 +1019,68 @@ pub mod tests {
         }
         images.deliver(a, Some(file(2)));
         images.deliver(a, Some(Vec::new()));
-        while images.decode_next() {}
+        while images.read_next() {}
+        while images.decode_next(usize::MAX) {}
         // 16 bytes, then 36 that do not fit, then 16 that do.
         let shown = [a, b, c, gone].map(|id| images.get(id).is_some());
         assert_eq!(shown, [true, false, true, false]);
         assert!(images.get(ImageId::BROKEN).is_some());
+    }
+
+    #[test]
+    fn a_picture_is_decoded_only_into_memory_that_is_left() {
+        let edge = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/edge-pictures");
+        let file = |name: &str| std::fs::read(edge.join(name)).unwrap();
+        let (progressive, plain) = (file("o6prog.jpg"), file("plain.jpg"));
+        let need = |file: &[u8]| Header::read(file).unwrap().working;
+        // 24 by 16 pixels, and for each coefficient of three colours two bytes more.
+        assert!(need(&progressive) >= need(&plain) + 24 * 16 * 3 * 2);
+        // One turned on its side is there twice for a moment.
+        let turned = file("o6.jpg");
+        assert_eq!(
+            need(&turned) - turned.len(),
+            need(&plain) - plain.len() + 24 * 16 * 4
+        );
+
+        let mut nodes = NodeTable::default();
+        let mut node = || nodes.add(NodeData::Comment(String::new())).unwrap();
+        let nodes = [node(), node()];
+        // The files that are not decoded yet, and the pixels that are, take their part.
+        let shown = |memory: usize| {
+            let mut images = Images::default();
+            let ids = ["a", "b"].map(|name| images.at(name));
+            for (id, file) in ids.into_iter().zip([&plain, &progressive]) {
+                images.want(id);
+                images.deliver(id, Some(file.clone()));
+            }
+            while images.read_next() {}
+            images.elements = nodes.into_iter().zip(ids).collect();
+            let sizes = nodes.map(|node| images.of_element(node));
+            assert_eq!(
+                sizes,
+                [
+                    Seen::Picture(ids[0], (24, 16)),
+                    Seen::Picture(ids[1], (16, 24))
+                ]
+            );
+            while images.decode_next(memory) {}
+            assert_eq!(images.held, 0);
+            let lost = images.take_lost().len();
+            let seen = nodes.map(|node| images.of_element(node));
+            let missing = seen.iter().filter(|seen| matches!(seen, Seen::Missing(_)));
+            assert_eq!(missing.count(), lost);
+            seen.map(|seen| matches!(seen, Seen::Picture(..)))
+        };
+        let pixels = 24 * 16 * 4;
+        let first = plain.len() + progressive.len() + need(&plain);
+        let second = pixels + progressive.len() + need(&progressive);
+        assert_eq!(shown(first.max(second)), [true, true]);
+        assert_eq!(shown(second - 1), [first < second, false]);
+        assert_eq!(
+            shown(first - 1),
+            [false, first > progressive.len() + need(&progressive)]
+        );
+        assert_eq!(shown(0), [false, false]);
     }
 
     #[test]
