@@ -1209,11 +1209,16 @@ past that stand beside each other. Where countless cells span countless rows, a 
 only its last row taller. The old attributes for tables, such as `width` and `border`, do
 nothing yet. Lines go around
 floats, and everything is painted in the order of CSS 2 appendix E. Shapes are cut to
-what shows before they are filled. `<img>` and background pictures are PNG files of
-every colour type, interlaced ones too; text and colour profiles inside the files are
-not read. The browser hands over a picture's bytes and only the page process decodes
-them. One that is missing, damaged or too large, or that makes the decoder fail, shows as
-missing like in Edge: an icon with its `alt` text, or a frame of its size. List items are numbered by the counter `list-item`,
+what shows before they are filled. `<img>` and background pictures are PNG and JPEG files
+of every colour type, progressive and interlaced ones too, and the first frame of GIF
+files. They are turned as the camera noted in them (Exif); text and colour profiles inside
+the files are not read. Pictures may also be written into the page as `data:` addresses,
+which work for nothing else. The browser hands over a picture's bytes and only the page
+process decodes them. One that is missing or damaged, or that makes the decoder fail, shows
+as missing like in Edge: an icon with its `alt` text, or a frame of its size. One that is too
+large or of a kind that is not supported, such as SVG, WebP and AVIF, keeps its space
+without a frame, and shows its `alt` text there if it has any. The kind is known by how the
+address ends, so a WebP file whose address does not end in `.webp` shows as missing. List items are numbered by the counter `list-item`,
 with HTML's `start`, `reversed`, `value` and `type`; quote marks are English ones unless
 the page sets others, whatever its language. Text is split into
 runs by node, font and script, shaped by `harfrust` (kerning and ligatures included)
@@ -1230,8 +1235,9 @@ and overlapping boxes, opacity and a header that stays in place, Flexbox (`flexb
 columns that share their room, wrap and line up, Tables (`tables.html`) shows column widths,
 cells over several rows and columns, captions and shared borders, Lists
 (`lists.html`) shows nested lists, numbers and bullets, counters, quotes and text that
-only the style sheet adds, Pictures (`pictures.html`) shows PNG pictures and
-backgrounds with their sizes, transparency, repeating and positions, and missing ones,
+only the style sheet adds, Pictures (`pictures.html`) shows PNG, JPEG and GIF
+pictures and backgrounds with their sizes, transparency, repeating and positions, and
+missing ones,
 Forms (`forms.html`) shows form controls, `<details>`, embedded pages and what is there
 for browsers without scripts,
 Broken (`broken.html`) has damaged HTML and style sheets, features the engine does not
@@ -1256,9 +1262,10 @@ moves to another page. Past 256 MiB of copies for
 nested `opacity`, each thing fades on its own instead of as a group. Style sheets add
 at most 1 MiB of text to a page with `content`, and a `counter-reset` or
 `counter-increment` with more than 100 counters is ignored. A picture has at most 16,384
-pixels on a side, the decoded pictures of a page take at most 256 MiB and its scaled
-copies at most 64 MiB; a page uses at most 1,024 style sheets and
-2,816 pictures.
+pixels on a side and 64 megapixels, the decoded pictures of a page take at most 256 MiB and
+its scaled copies at most 64 MiB, and one is only decoded if the memory for that fits beside
+the page's text; a page uses at most 1,024 style sheets and
+asks for at most 2,816 pictures.
 
 A page arrives in pieces of any size and always ends the same as when it is loaded at once
 (`Page::open`, `add`, `end`, `work`). The engine asks for each style sheet and picture
@@ -1400,7 +1407,7 @@ the pictures of a failing test and add tests to the list is in
 result, is recorded in `docs/engine-milestones.md`.
 
 Every night a workflow on `main` also draws the other 14,982 public pages that run no
-script, and fuzzes the HTML, CSS, PNG and web address readers, the reader of servers'
+script, and fuzzes the HTML, CSS, PNG, JPEG, GIF, `data:` and web address readers, the reader of servers'
 answers, the check that knows a picture by its first bytes and what the browser hears from
 its network process and its page processes for 5 minutes each with
 [cargo-fuzz](https://github.com/rust-fuzz/cargo-fuzz), the only thing that uses nightly

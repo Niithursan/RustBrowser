@@ -148,7 +148,8 @@ pub struct Behind {
 #[derive(Clone, Copy, Debug)]
 pub struct PlacedPicture {
     pub node: NodeId,
-    pub image: ImageId,
+    /// `None` for one that is missing and keeps its space.
+    pub image: Option<ImageId>,
     pub left: f32,
     pub top: f32,
     pub right: f32,
@@ -1446,7 +1447,10 @@ impl Layout {
         let source = self.tree.boxes.get(flow).map(|holder| holder.source);
         let taken = |s: Source| s.pseudo.is_none() && self.unscrolled == Some(s.node);
         // There is nothing in a picture to cut.
-        self.style(flow).clips && self.picture(flow).is_none() && !source.is_some_and(taken)
+        let shows = self
+            .picture(flow)
+            .is_some_and(|picture| picture.image.is_some());
+        self.style(flow).clips && !shows && !source.is_some_and(taken)
     }
 
     /// Whether a box leaves out the [`crate::style::QuirkyMargins`] at its top and bottom:

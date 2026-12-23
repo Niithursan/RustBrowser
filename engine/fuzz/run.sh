@@ -1,11 +1,11 @@
 #!/bin/sh
-# Fuzzes one reader: run.sh READER [SECONDS], where READER is html, css, png, address,
-# encoding, gzip, answer, picture, network or page, for 5 minutes by default, on JOBS
-# processors (all of them by default). New inputs go to corpus/ and a crash or hang to
+# Fuzzes one reader: run.sh READER [SECONDS], where READER is html, css, png, jpeg, gif,
+# data, address, encoding, gzip, answer, picture, network or page, for 5 minutes by default,
+# on JOBS processors (all of them by default). New inputs go to corpus/ and a crash or hang to
 # artifacts/, which makes it fail. See README.md.
 set -eu
 
-reader=${1:?usage: run.sh html|css|png|address|encoding|gzip|answer|picture|network|page [SECONDS]}
+reader=${1:?usage: run.sh html|css|png|jpeg|gif|data|address|encoding|gzip|answer|picture|network|page [SECONDS]}
 seconds=${2:-300}
 jobs=${JOBS:-$(nproc)}
 cd "$(dirname "$0")"
@@ -19,6 +19,12 @@ case $reader in
   html) longest=2048 sanitizer=none seeds='../pages ../tests/wpt-tree' ;;
   css) longest=1024 sanitizer=none seeds='../pages ../tests/css-parsing' ;;
   png) longest=4096 sanitizer=address seeds='../pages' ;;
+  # Both decoders refuse `unsafe`. The sanitizer still costs little here, as most of the
+  # time goes into the picture, and would show a mistake in how they are built.
+  jpeg) longest=4096 sanitizer=address seeds='../pages ../tests/edge-pictures' ;;
+  gif) longest=2048 sanitizer=address seeds='../pages ../tests/edge-pictures' ;;
+  # What comes after "data:" in an address: our own code.
+  data) longest=1024 sanitizer=none seeds= ;;
   # Other people's code too. Its seeds are the crash tests.
   address) longest=512 sanitizer=address seeds= ;;
   # Text in any encoding goes through "encoding_rs", other people's code as well. What a

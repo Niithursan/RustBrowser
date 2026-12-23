@@ -1,7 +1,7 @@
 # Fuzzing
 
-[cargo-fuzz](https://github.com/rust-fuzz/cargo-fuzz) feeds the own engine's HTML, CSS
-and PNG readers, its readers of text in any encoding and of gzip, the reader of web
+[cargo-fuzz](https://github.com/rust-fuzz/cargo-fuzz) feeds the own engine's HTML, CSS,
+PNG, JPEG and GIF readers, its reader of pictures in `data:` addresses, its readers of text in any encoding and of gzip, the reader of web
 addresses (`web-address/`), the reader of servers' answers (`fetching/`), the check that
 knows a picture by its first bytes (`request-rules/`) and what the browser hears from its
 network process and its page processes (`page-bridge/`)
@@ -12,6 +12,10 @@ seconds. The nightly workflow
 An input for the encoding reader is the encoding a server names, a new line, and a page or
 style sheet; one for the gzip reader is a packed file. Each is shown as a page at once and
 byte by byte, which must look and report the same, and as a style sheet.
+
+An input for the JPEG and GIF readers is a file; those that say they are larger than about a
+million pixels are left out, because each would take a second, and the engine's own tests
+have them. One for the `data` reader is what comes after `data:` in the address of a picture.
 
 An input for the address reader is an address and one written on the page there; what is
 read must mean the same when it is read again. One for the answer reader is what a server
@@ -48,7 +52,7 @@ On Linux (a container will do, best with the repository on its own disk):
 cd engine/fuzz
 rustup toolchain install          # the pinned nightly Rust
 cargo install cargo-fuzz --locked --version 0.13.2
-sh run.sh html                    # or css, png, address, encoding, gzip, answer, picture, network or page; a number of seconds may follow
+sh run.sh html                    # or css, png, jpeg, gif, data, address, encoding, gzip, answer, picture, network or page; a number of seconds may follow
 ```
 
 `JOBS=4` before the command limits it to 4 processors.
@@ -72,8 +76,7 @@ sh run.sh html                    # or css, png, address, encoding, gzip, answer
    the engine, on Windows and Linux.
 4. Fix the engine. The test passes, and fuzzing starts from that file from now on.
 
-A panic inside the `png` crate stops fuzzing although the engine survives it (the
-picture shows as missing): update the crate or report it there, and keep the file as a
-crash test all the same.
+A panic inside the crates that decode pictures is no find: the engine survives it, and the
+picture shows as missing.
 
 CI only reads the repository, so it cannot add the crash test itself.

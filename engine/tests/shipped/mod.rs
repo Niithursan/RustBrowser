@@ -24,6 +24,12 @@ pub fn files(extension: &str) -> Vec<PageFile> {
     files
 }
 
+/// Every shipped picture, whatever its kind.
+#[allow(dead_code, reason = "each test program compiles this file for itself")]
+pub fn pictures() -> Vec<PageFile> {
+    ["png", "jpg", "gif"].into_iter().flat_map(files).collect()
+}
+
 /// A shipped page's name, such as `start`: its address without the folder and
 /// the `.html`.
 pub fn name(page: &PageFile) -> &str {

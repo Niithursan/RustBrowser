@@ -358,9 +358,12 @@ pub fn build(tree: &LayoutTree, images: &Images, scale: f32) -> DrawingList {
                     },
                     scale,
                 );
-                if tile.right > tile.left && tile.bottom > tile.top {
+                if let Some(image) = picture.image
+                    && tile.right > tile.left
+                    && tile.bottom > tile.top
+                {
                     steps.push(Step::Picture {
-                        image: picture.image,
+                        image,
                         area: tile,
                         tile,
                         repeat: Repeat {

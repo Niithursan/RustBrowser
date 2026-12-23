@@ -102,6 +102,12 @@ criteria = "known"
 version = "0.4.3"
 notes = "docs/library-records.md"
 
+[[audits.gif]]
+who = "Rust Browser"
+criteria = "known"
+version = "0.14.2"
+notes = "docs/library-records.md"
+
 [[audits.harfrust]]
 who = "Rust Browser"
 criteria = "known"
@@ -366,6 +372,12 @@ criteria = "known"
 version = "0.8.1"
 notes = "docs/library-records.md"
 
+[[audits.weezl]]
+who = "Rust Browser"
+criteria = "known"
+version = "0.1.12"
+notes = "docs/library-records.md"
+
 [[audits.windows-sys]]
 who = "Rust Browser"
 criteria = "known"
@@ -424,4 +436,16 @@ notes = "docs/library-records.md"
 who = "Rust Browser"
 criteria = "known"
 version = "0.11.7"
+notes = "docs/library-records.md"
+
+[[audits.zune-core]]
+who = "Rust Browser"
+criteria = "known"
+version = "0.5.5"
+notes = "docs/library-records.md"
+
+[[audits.zune-jpeg]]
+who = "Rust Browser"
+criteria = "known"
+version = "0.5.17"
 notes = "docs/library-records.md"

@@ -12,7 +12,8 @@ WORKFLOWS = REPO / '.github' / 'workflows'
 NIGHTLY = (WORKFLOWS / 'engine-nightly.yml').read_text(encoding='utf-8')
 CI = (WORKFLOWS / 'ci.yml').read_text(encoding='utf-8')
 FUZZ = REPO / 'engine' / 'fuzz'
-READERS = {'html', 'css', 'png', 'address', 'encoding', 'gzip', 'answer', 'picture', 'network', 'page'}
+READERS = {'html', 'css', 'png', 'jpeg', 'gif', 'data', 'address', 'encoding', 'gzip',
+           'answer', 'picture', 'network', 'page'}
 CRASHES = REPO / 'engine' / 'tests' / 'crashes'
 # Those of the other packages are with them.
 CRASHES_ELSEWHERE = {

@@ -2,8 +2,9 @@
 //! the work is cut into pieces of limited time ([`Page::work`]).
 //!
 //! A page goes through these stages, one after the other: its contents are read into a
-//! tree, the rules of its style sheets are collected, its styles computed, its pictures
-//! decoded, its text shaped, and it is laid out. What a stage makes depends only on
+//! tree, the rules of its style sheets are collected, its styles computed, the headers of
+//! its pictures read, its text shaped, its pictures decoded as far as there is memory left
+//! for them, and it is laid out. What a stage makes depends only on
 //! what the page and its files say, never on when they arrived or how the work was
 //! cut, so that a page ends the same however it was loaded.
 
@@ -15,7 +16,7 @@ use crate::image::ImageId;
 use crate::layout::{Layout, LayoutCache};
 use crate::pace::{Pace, Progress};
 use crate::style::sheets::{Arrived, Collector, MOST_WANTED, RuleSet, Sheets};
-use crate::style::{self, Computing};
+use crate::style::{self, Computing, ShownPicture};
 use crate::{Event, Notice, Page, Resources, Sent, Viewport};
 use std::sync::Arc;
 use std::time::Duration;
@@ -142,9 +143,11 @@ enum Stage {
     /// The rules are there, and no style is computed yet.
     Unstyled(Box<RuleSet>),
     Styles(Box<RuleSet>, Box<Computing>),
-    /// Waiting for the pictures, then decoding them.
+    /// Waiting for the pictures, then reading their headers.
     Pictures(Box<Computing>),
     Flow(Box<flow::Building>),
+    /// Decoding the pictures.
+    Decoding,
     /// Laying out for this viewport, once that has started.
     Layout(Option<Box<(Viewport, Layout)>>),
     Done,
@@ -164,6 +167,8 @@ pub struct Loading {
     stage: Stage,
     sheets: Sheets,
     files: Files,
+    /// The pictures that are not hidden, once the styles are there.
+    pictures: Vec<ShownPicture>,
 }
 
 impl std::fmt::Debug for Loading {
@@ -196,6 +201,7 @@ impl Loading {
             stage,
             sheets: Sheets::default(),
             files: Files::default(),
+            pictures: Vec::new(),
         }
     }
 
@@ -296,13 +302,17 @@ impl Loading {
                     if pace.ends_before_long_step() {
                         return (Stage::Pictures(computing), Progress::More);
                     }
-                    if !page.images.decode_next() {
+                    if !page.images.read_next() {
                         break;
                     }
                 }
-                page.styles = Arc::new(computing.finish(&page.document, &page.images));
-                let building = flow::Building::new(&page.document, &page.styles);
-                (Stage::Flow(Box::new(building)), Progress::Done)
+                let (mut styles, pictures) = computing.finish();
+                for picture in &pictures {
+                    styles.set_picture(picture, &page.document, &page.images, false);
+                }
+                self.pictures = pictures;
+                page.styles = Arc::new(styles);
+                (start_flow(page), Progress::Done)
             }
             Stage::Flow(mut building) => {
                 let sources = flow::Sources {
@@ -320,7 +330,35 @@ impl Loading {
                 if page.flow.too_large {
                     page.too_large();
                 }
-                (Stage::Layout(None), Progress::Done)
+                (Stage::Decoding, Progress::Done)
+            }
+            Stage::Decoding => {
+                loop {
+                    if pace.ends_before_long_step() {
+                        return (Stage::Decoding, Progress::More);
+                    }
+                    if !page.images.decode_next(page.flow.memory_left) {
+                        break;
+                    }
+                }
+                let lost = page.images.take_lost();
+                if lost.is_empty() {
+                    return (Stage::Layout(None), Progress::Done);
+                }
+                // What stands for those is not in the flow yet. This happens once: there
+                // is nothing left to decode after it. The page's own text is there already,
+                // so an icon and words only get what it and the pictures leave.
+                let mut left = page.flow.memory_left.saturating_sub(page.images.decoded());
+                let styles = Arc::make_mut(&mut page.styles);
+                for picture in self.pictures.iter().filter(|p| lost.contains(&p.node)) {
+                    let element = page.document.element(picture.node);
+                    let after = left.checked_sub(element.map_or(0, flow::stand_in_memory));
+                    left = after.unwrap_or(left);
+                    let stands_empty = after.is_none();
+                    styles.set_picture(picture, &page.document, &page.images, stands_empty);
+                }
+                page.flow = Arc::default();
+                (start_flow(page), Progress::Done)
             }
             Stage::Layout(under_way) => {
                 // Without a page area there is nothing to lay it out in yet.
@@ -514,6 +552,12 @@ impl Resources {
             FileKind::Picture => Delivery::Picture(file.bytes.clone()),
         }
     }
+}
+
+/// The stage in which the page's boxes are made.
+fn start_flow(page: &Page) -> Stage {
+    let building = flow::Building::new(&page.document, &page.styles);
+    Stage::Flow(Box::new(building))
 }
 
 /// Takes the tree of a page that was read.

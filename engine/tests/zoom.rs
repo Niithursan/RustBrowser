@@ -19,7 +19,7 @@ fn load(html: &[u8]) -> Page {
     let resources = Resources {
         fonts: Fonts::new(Fonts::NAMES.map(font)),
         style_sheets: shipped::files("css"),
-        images: shipped::files("png"),
+        images: shipped::pictures(),
     };
     Page::load(html, "rust-browser:test/x", resources)
 }
