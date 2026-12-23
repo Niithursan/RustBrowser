@@ -608,22 +608,25 @@ page process, files and the registry refused, and
 `just_below_the_limit_a_page_process_stays_and_just_above_it_is_ended` shows the hard
 limit of 1 GiB. The tests take up to about 1.5 GiB of memory at a time.
 
-## 49. Own engine test pages (3 minutes, owner build only)
+## 49. Own-engine tabs (4 minutes, owner build only)
 
 Public releases leave this out; use the owner build or a source build with
 `cargo build -p rust-browser-page` first.
 
-1. Settings > System: turn on **Own engine (experimental)**. Open Menu > **Own
-   engine test pages**.
+1. Settings > System: turn on **Own engine (experimental)**. Open Menu > **New
+   own engine tab**.
 2. Compare the tab with Edge showing `engine/pages/start.html`: a warm off-white
    page with a heading and a card for each of the other test pages. Resize the
    window and switch to another tab and back.
-3. Click the address: it shows `rust-browser:test/start` and typing changes nothing.
+3. Type `example.com` in the address field and press Enter, then press **Open in
+   system engine**. Go back to the first tab and press Back.
 4. Exit and start the browser: the test page tab returns. Turn the switch off,
    exit and start again: the tab is gone and the other tabs are kept.
 
 **Pass:** the page appears within a second, follows the window size without
-flicker, the address stays read-only, and the tab returns and leaves as described.
+flicker, the typed address shows "The own engine does not open websites yet" and its
+button opens the site in a new tab, Back shows the test page again, and the tab returns
+and leaves as described.
 The menu item and switch are absent from private windows.
 
 ## 50. Import passwords (5 minutes)
@@ -674,16 +677,19 @@ and saved a login.
 **Pass:** the notice that older passwords cannot be moved appears at the first start
 only, the old password is not filled, and signing in again offers to save it.
 
-## 54. The own engine's stopped page with Narrator (3 minutes, owner build only)
+## 54. The own engine's stopped and refusal pages with Narrator (4 minutes, owner build only)
 
 Continue from item 49 with **Own engine (experimental)** on.
 
-1. Open Menu > **Own engine test pages**, then turn Narrator on (Ctrl+Win+Enter).
+1. Open Menu > **New own engine tab**, then turn Narrator on (Ctrl+Win+Enter).
 2. In Task Manager > Details, end `rust-browser-page.exe`.
-3. Listen, press Tab once, listen again and press Enter. Turn Narrator off.
+3. Listen, press Tab once, listen again and press Enter.
+4. Press Ctrl+L, type `two words`, press Enter, listen, press Tab once and listen again.
+   Turn Narrator off.
 
 **Pass:** the tab shows "This test page stopped"; Narrator reads that heading and the
-sentence under it, then "Try again, button"; Enter brings the page back.
+sentence under it, then "Try again, button"; Enter brings the page back. After step 4 it
+reads "That is not a web address" and then "Search in system engine, button".
 
 ## 55. The own engine's network process under LPAC (3 minutes, from a source checkout)
 

@@ -78,7 +78,7 @@ pub struct Settings {
     /// not added again.
     pub built_in_blocker: bool,
     /// Settings > System > "Own engine (experimental)" (v0.24): the Menu offers
-    /// "Own engine test pages", and own-engine tabs are restored. Off when
+    /// "New own engine tab", and own-engine tabs are restored. Off when
     /// missing, and never in effect in a build without the own engine
     /// (`test_pages::AVAILABLE`). Written only when on.
     #[serde(skip_serializing_if = "std::ops::Not::not")]

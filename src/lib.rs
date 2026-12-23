@@ -18,6 +18,7 @@ pub mod library;
 pub mod login_store;
 pub mod logins;
 pub mod navigation;
+pub mod own_place;
 pub mod password_import;
 pub mod privacy;
 pub mod profiles;

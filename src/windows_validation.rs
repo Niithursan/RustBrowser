@@ -3,6 +3,7 @@
 //! the password saving and autofill switches across windows and restarts.
 use super::*;
 use rust_browser::handoff::{Request, Status};
+use rust_browser::own_place::Refusal;
 use std::path::Path;
 
 /// Per window: tab IDs, addresses, pins and the selected index.
@@ -8321,9 +8322,9 @@ fn start_page_shown(s: &Session) -> Option<&rust_browser::tabs::Tab<Page>> {
 }
 
 /// Seam 3, first start: the switch and the Menu item, an own-engine tab on the
-/// Start test page with its picture in the page area and a read-only address,
-/// an address typed there opening in a new system-engine tab, and the tab-switch
-/// handover back to the own-engine tab.
+/// Start test page with its picture in the page area and an empty address field
+/// ready for typing, a bookmark chosen there opening in a new system-engine tab, and
+/// the tab-switch handover back to the own-engine tab.
 fn own_engine_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
     let url = p.url.clone();
     let start = test_pages::address(test_pages::START);
@@ -8332,7 +8333,7 @@ fn own_engine_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
             if p.s()?.settings.own_engine {
                 return Err("A new profile has the own engine on".into());
             }
-            p.command(el, 0, Command::OpenTestPages)?;
+            p.command(el, 0, Command::NewOwnEngineTab)?;
             let s = p.s()?;
             if s.tabs
                 .items
@@ -8348,14 +8349,14 @@ fn own_engine_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
             p.command(el, 0, Command::SetOwnEngine(true))?;
             ask_toolbar(
                 p,
-                "JSON.stringify([!document.getElementById('own-engine-setting').hidden,document.getElementById('own-engine').checked,!document.getElementById('own-engine-pages').hidden])",
+                "JSON.stringify([!document.getElementById('own-engine-setting').hidden,document.getElementById('own-engine').checked,!document.getElementById('new-own-engine-tab').hidden])",
             )?;
             p.next();
         }
         1 => match toolbar_answer(p) {
             Some(answer) if answer == "[true,true,true]" => {
                 // As a press on the Menu item does: the toolbar sends the command.
-                ask_toolbar(p, "document.getElementById('own-engine-pages').click()")?;
+                ask_toolbar(p, "document.getElementById('new-own-engine-tab').click()")?;
                 p.next();
             }
             Some(answer) => return Err(format!("Switch or Menu item not shown: {answer}")),
@@ -8384,7 +8385,7 @@ fn own_engine_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
                 p.marks = vec![id as usize];
                 ask_toolbar(
                     p,
-                    "JSON.stringify([document.getElementById('address').value,document.getElementById('address').readOnly])",
+                    "JSON.stringify([document.getElementById('address').value,document.getElementById('address').readOnly,document.activeElement.id])",
                 )?;
                 p.next();
             } else if p.at.elapsed() > STALLED {
@@ -8403,22 +8404,26 @@ fn own_engine_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
             }
         }
         3 => match toolbar_answer(p) {
-            Some(answer) if answer == format!("[\"{start}\",true]") => {
-                p.command(el, 0, Command::Navigate(format!("{url}?typed")))?;
+            Some(answer) if answer == "[\"\",false,\"address\"]" => {
+                let saved = Command::OpenSaved {
+                    url: format!("{url}?saved"),
+                    new_tab: false,
+                };
+                p.command(el, 0, saved)?;
                 let mark = p.marks[0];
                 let s = p.s()?;
                 let own = s.tabs.items.iter().find(|t| t.id as usize == mark);
                 if !own.is_some_and(|t| t.content.engine.own().is_some() && t.url == start) {
                     return Err("The own-engine tab did not keep its engine and page".into());
                 }
-                let typed = s.tabs.active().ok_or("No selected tab")?;
-                if typed.content.engine.system().is_none()
-                    || typed.url != format!("{url}?typed")
+                let opened = s.tabs.active().ok_or("No selected tab")?;
+                if opened.content.engine.system().is_none()
+                    || opened.url != format!("{url}?saved")
                     || s.tabs.items.len() != 3
                 {
                     return Err(format!(
-                        "A typed address did not open in a new system-engine tab: {}",
-                        typed.url
+                        "A bookmark did not open in a new system-engine tab: {}",
+                        opened.url
                     ));
                 }
                 p.next();
@@ -8552,7 +8557,7 @@ fn own_engine_restart_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), S
             }
             ask_toolbar(
                 p,
-                "JSON.stringify([document.getElementById('own-engine').checked,document.getElementById('own-engine-pages').hidden])",
+                "JSON.stringify([document.getElementById('own-engine').checked,document.getElementById('new-own-engine-tab').hidden])",
             )?;
             p.next();
         }
@@ -8632,7 +8637,7 @@ fn stopped_page_shown(
     let tab = s.tabs.active()?;
     let own = tab.content.engine.own()?;
     (own.stopped() == Some(cause)
-        && s.effective_panel() == Some(Panel::Stopped)
+        && s.effective_panel() == Some(Panel::Instead)
         && !own.area().is_visible()
         && own.area().shown_pixel(4, 4).is_none()
         && tab.content.state.failed
@@ -8641,10 +8646,10 @@ fn stopped_page_shown(
     .then_some(tab)
 }
 
-/// What the toolbar page shows of a stopped page: its texts, every button a
+/// What the toolbar page shows of a stopped or refusal page: its texts, every button a
 /// person can reach on it, what has the keyboard, and whether all of it is
 /// inside the window.
-const STOPPED_PAGE: &str = "(()=>{const text=id=>{const e=document.getElementById(id);return e&&e.offsetParent?e.textContent:null},m=document.getElementById('manager'),buttons=[...m.querySelectorAll('button,a,input,select')].filter(b=>b.offsetParent),inside=e=>{const r=e.getBoundingClientRect();return r.width>0&&r.left>=0&&r.top>=0&&r.right<=innerWidth&&r.bottom<=innerHeight};return JSON.stringify({title:text('stopped-title'),reason:text('stopped-reason'),address:text('stopped-address'),buttons:buttons.map(b=>b.textContent),focus:document.activeElement?.id,fits:m.scrollWidth<=m.clientWidth&&buttons.every(inside)})})()";
+const INSTEAD_PAGE: &str = "(()=>{const text=id=>{const e=document.getElementById(id);return e&&e.offsetParent?e.textContent:null},m=document.getElementById('manager'),buttons=[...m.querySelectorAll('button,a,input,select')].filter(b=>b.offsetParent),inside=e=>{const r=e.getBoundingClientRect();return r.width>0&&r.left>=0&&r.top>=0&&r.right<=innerWidth&&r.bottom<=innerHeight};return JSON.stringify({title:text('instead-title'),reason:text('instead-reason'),address:text('instead-address'),buttons:buttons.map(b=>b.textContent),focus:document.activeElement?.id,fits:m.scrollWidth<=m.clientWidth&&buttons.every(inside)})})()";
 
 /// Whether the toolbar page shows the stopped page for `cause` with the
 /// keyboard on `focus`; asks again until it does. Its only button is "Try
@@ -8669,7 +8674,7 @@ fn stopped_page_reads(
         if p.at.elapsed() > STALLED {
             return Err(format!("The stopped page for {cause:?} reads {answer}"));
         }
-        ask_toolbar(p, STOPPED_PAGE)?;
+        ask_toolbar(p, INSTEAD_PAGE)?;
     }
     Ok(false)
 }
@@ -8702,7 +8707,7 @@ fn own_engine_stopped_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), S
     match p.phase {
         0 => {
             p.command(el, 0, Command::SetOwnEngine(true))?;
-            p.command(el, 0, Command::OpenTestPages)?;
+            p.command(el, 0, Command::NewOwnEngineTab)?;
             p.next();
         }
         1 => {
@@ -8720,14 +8725,14 @@ fn own_engine_stopped_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), S
             if stopped_page_shown(s, Cause::Crashed).is_some()
                 && recorded(s, Code::PageProcessCrashed)
             {
-                ask_toolbar(p, STOPPED_PAGE)?;
+                ask_toolbar(p, INSTEAD_PAGE)?;
                 p.next();
             }
         }
         // The keyboard is on the heading; Tab goes to the button and Enter
         // presses it. Find and zoom have nothing to act on.
         3 => {
-            if stopped_page_reads(p, Cause::Crashed, "stopped-title")? {
+            if stopped_page_reads(p, Cause::Crashed, "instead-title")? {
                 for command in [Command::FindInPage, Command::ZoomIn, Command::ResetZoom] {
                     p.command(el, 0, command)?;
                     let notice = &p.s()?.notice;
@@ -8736,7 +8741,7 @@ fn own_engine_stopped_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), S
                     }
                 }
                 press_toolbar_key(p.s()?, "Tab", 9, "")?;
-                ask_toolbar(p, STOPPED_PAGE)?;
+                ask_toolbar(p, INSTEAD_PAGE)?;
                 p.next();
             }
         }
@@ -8767,13 +8772,13 @@ fn own_engine_stopped_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), S
         6 => {
             let (cause, _) = others[p.marks[0]];
             if stopped_page_shown(p.s()?, cause).is_some() {
-                ask_toolbar(p, STOPPED_PAGE)?;
+                ask_toolbar(p, INSTEAD_PAGE)?;
                 p.next();
             }
         }
         7 => {
             let (cause, _) = others[p.marks[0]];
-            if stopped_page_reads(p, cause, "stopped-title")? {
+            if stopped_page_reads(p, cause, "instead-title")? {
                 p.marks[0] += 1;
                 if p.marks[0] == 2 {
                     p.command(el, 0, Command::SetVerticalTabs(true))?;
@@ -8802,7 +8807,7 @@ fn own_engine_stopped_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), S
                     // F7 goes to the page: here, to its button, also from Settings.
                     p.command(el, 0, Command::ShowPanel(Panel::Settings))?;
                     p.command(el, 0, Command::FocusPage)?;
-                    ask_toolbar(p, STOPPED_PAGE)?;
+                    ask_toolbar(p, INSTEAD_PAGE)?;
                     p.next();
                 }
             }
@@ -8846,12 +8851,12 @@ fn own_engine_stopped_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), S
                 if tab.content.engine.system().is_some() {
                     return Err("The tab fell back to the system engine".into());
                 }
-                ask_toolbar(p, STOPPED_PAGE)?;
+                ask_toolbar(p, INSTEAD_PAGE)?;
                 p.next();
             }
         }
         11 => {
-            if stopped_page_reads(p, Cause::Lockdown, "stopped-title")? {
+            if stopped_page_reads(p, Cause::Lockdown, "instead-title")? {
                 let s = p.s()?;
                 let own_engine = s.own_engine.as_ref().ok_or("No own engine started")?;
                 own_engine.make_hole(None);
@@ -8907,6 +8912,389 @@ fn own_engine_stopped_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), S
     Ok(())
 }
 
+/// A server that counts every connection to it, for the address the test types.
+/// It is reached by name, so a connection also follows a lookup.
+struct CountedServer {
+    page: String,
+    connections: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl CountedServer {
+    fn start() -> CountedServer {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let connections = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let count = connections.clone();
+        // Ends with the test process.
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                std::thread::spawn(move || {
+                    let Ok(mut stream) = stream else { return };
+                    let _ = stream.read(&mut [0; 4096]);
+                    let page = "<!doctype html><title>Counted page</title><p>Counted";
+                    let _ = write!(
+                        stream,
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{page}",
+                        page.len()
+                    );
+                });
+            }
+        });
+        CountedServer {
+            page: format!("http://localhost:{port}/counted"),
+            connections,
+        }
+    }
+
+    fn connections(&self) -> usize {
+        self.connections.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+/// The server the refusal test types the address of; steps capture nothing.
+static COUNTED: std::sync::OnceLock<CountedServer> = std::sync::OnceLock::new();
+
+/// Types `text` into the address field as a person would, then presses Enter once
+/// the field holds it. The phases `at` and `at + 1` are the caller's.
+fn typed_and_entered(p: &mut Probe, at: u32, text: &str) -> Result<(), String> {
+    if p.phase == at {
+        let text = serde_json::to_string(text).map_err(|e| e.to_string())?;
+        ask_toolbar(
+            p,
+            &format!(
+                "(()=>{{window.focusAddress();const a=document.getElementById('address');a.value={text};return JSON.stringify(document.activeElement===a&&!a.readOnly)}})()"
+            ),
+        )?;
+        p.next();
+        return Ok(());
+    }
+    match toolbar_answer(p).as_deref() {
+        Some("true") => {
+            press_toolbar_key(p.s()?, "Enter", 13, "\r")?;
+            ask_toolbar(p, INSTEAD_PAGE)?;
+            p.next();
+            Ok(())
+        }
+        Some(_) => Err("The address field of an own-engine tab takes no text".into()),
+        None => Ok(()),
+    }
+}
+
+/// Whether the toolbar page shows `refusal` for `address` with the keyboard on
+/// `focus`, no page process runs for the tab and nothing contacted the server;
+/// asks again until it does.
+fn refusal_page_reads(
+    p: &mut Probe,
+    refusal: Refusal,
+    address: &str,
+    focus: &str,
+    connections: usize,
+) -> Result<bool, String> {
+    let page = refusal.page();
+    let button = match refusal {
+        Refusal::GateShut => "Open in system engine",
+        Refusal::NotAnAddress => "Search in system engine",
+    };
+    let expected = serde_json::json!({
+        "title": page.title,
+        "reason": page.reason,
+        "address": address,
+        "buttons": [button],
+        "focus": focus,
+        "fits": true,
+    });
+    let Some(answer) = toolbar_answer(p) else {
+        return Ok(false);
+    };
+    if serde_json::from_str::<serde_json::Value>(&answer).ok() != Some(expected) {
+        if p.at.elapsed() > STALLED {
+            return Err(format!("The refusal page for {address} reads {answer}"));
+        }
+        ask_toolbar(p, INSTEAD_PAGE)?;
+        return Ok(false);
+    }
+    let s = p.s()?;
+    let tab = s.tabs.active().ok_or("No selected tab")?;
+    let own = tab.content.engine.own().ok_or("The tab changed engine")?;
+    if s.effective_panel() != Some(Panel::Instead)
+        || own.refused() != Some(refusal)
+        || own.process_number().is_some()
+        || own.area().is_visible()
+        || tab.content.state.loading
+    {
+        return Err("The refused tab still has its page".into());
+    }
+    let made = COUNTED.get().ok_or("No server")?.connections();
+    if made != connections {
+        return Err(format!(
+            "{made} connections instead of {connections} after {address} was refused"
+        ));
+    }
+    Ok(true)
+}
+
+/// Seam 4 of the shut opening gate: an address typed into an own-engine tab gives
+/// the refusal page and contacts nothing; its button, pressed with the keyboard,
+/// opens the address in a new system-engine tab, whose connection the same server
+/// does count. The refusal page is an entry of the tab's list. Typed words offer a
+/// search, an address suggestion opens in the same tab, and bookmarks, history
+/// entries and Home open a system-engine tab.
+fn own_engine_typed_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
+    use rust_browser::own_place::Refusal::{GateShut, NotAnAddress};
+    const WORDS: &str = "rust web browser";
+    let server = COUNTED.get().ok_or("No server")?;
+    let page = server.page.as_str();
+    let own_id = p.marks.first().map(|id| *id as TabId);
+    match p.phase {
+        0 => {
+            p.command(el, 0, Command::SetOwnEngine(true))?;
+            p.command(el, 0, Command::NewOwnEngineTab)?;
+            p.next();
+        }
+        1 => {
+            if let Some(tab) = start_page_shown(p.s()?) {
+                p.marks = vec![tab.id as usize];
+                p.next();
+            }
+        }
+        2 | 3 => typed_and_entered(p, 2, page)?,
+        4 => {
+            if refusal_page_reads(p, GateShut, page, "instead-title", 0)? {
+                let s = p.s()?;
+                let tab = s.tabs.active().ok_or("No selected tab")?;
+                let state = &tab.content.state;
+                if (state.back, state.forward) != (true, false) || tab.title != "localhost" {
+                    return Err(format!("Refused tab {:?} without a way back", tab.title));
+                }
+                // A copy stays in the own engine, and closing it leaves nothing
+                // that would reopen in the system engine.
+                let id = tab.id;
+                p.command(el, 0, Command::DuplicateTab(id))?;
+                let s = p.s()?;
+                let copy = s.tabs.active().ok_or("No copy")?;
+                let refused = copy.content.engine.own().and_then(|own| own.refused());
+                if copy.id == id || refused != Some(GateShut) {
+                    return Err("Duplicate did not copy the refused tab".into());
+                }
+                p.command(el, 0, Command::CloseActive)?;
+                p.command(el, 0, Command::ReopenClosedTab)?;
+                if p.s()?.tabs.items.len() != 2 {
+                    return Err("A closed own-engine tab was reopened".into());
+                }
+                p.command(el, 0, Command::SelectTab(id))?;
+                // Find and zoom have nothing to act on.
+                p.command(el, 0, Command::FindInPage)?;
+                let notice = &p.s()?.notice;
+                if notice != "Error: Find, zoom and print require a website page." {
+                    return Err(format!("Find on a refusal page said {notice:?}"));
+                }
+                ask_toolbar(p, INSTEAD_PAGE)?;
+                p.next();
+            }
+        }
+        // The copy's tab was another one, so the heading has the keyboard again.
+        5 => {
+            if refusal_page_reads(p, GateShut, page, "instead-title", 0)? {
+                press_toolbar_key(p.s()?, "Tab", 9, "")?;
+                ask_toolbar(p, INSTEAD_PAGE)?;
+                p.next();
+            }
+        }
+        6 => {
+            if refusal_page_reads(p, GateShut, page, "open-in-system-engine", 0)? {
+                press_toolbar_key(p.s()?, "Enter", 13, "\r")?;
+                p.next();
+            }
+        }
+        // The same server sees the system engine come.
+        7 => {
+            let s = p.s()?;
+            let tab = s.tabs.active().ok_or("No selected tab")?;
+            if tab.content.engine.system().is_some() && tab.title == "Counted page" {
+                if tab.url != page || s.tabs.items.len() != 3 || server.connections() == 0 {
+                    return Err(format!("Opened {} in the system engine", tab.url));
+                }
+                p.marks.truncate(1);
+                p.command(el, 0, Command::SelectTab(own_id.ok_or("No tab")?))?;
+                p.command(el, 0, Command::Back)?;
+                p.next();
+            }
+        }
+        // Back returns to the page before, in a page process again, and Forward
+        // to the refusal page.
+        8 => {
+            if let Some(tab) = start_page_shown(p.s()?) {
+                let state = &tab.content.state;
+                if (state.back, state.forward, state.failed) != (false, true, false) {
+                    return Err("Back left the list or the refusal behind".into());
+                }
+                p.marks.push(server.connections());
+                p.command(el, 0, Command::Forward)?;
+                ask_toolbar(p, INSTEAD_PAGE)?;
+                p.next();
+            }
+        }
+        9 => {
+            if refusal_page_reads(p, GateShut, page, "instead-title", p.marks[1])? {
+                p.command(el, 0, Command::SetVerticalTabs(true))?;
+                let _ = p.s()?.windows[0]
+                    .window
+                    .request_inner_size(winit::dpi::LogicalSize::new(560.0, 420.0));
+                p.next();
+            }
+        }
+        // From one refusal page to another, in a narrow window with a tab column.
+        10 | 11 => typed_and_entered(p, 10, WORDS)?,
+        12 => {
+            if refusal_page_reads(p, NotAnAddress, WORDS, "instead-title", p.marks[1])? {
+                let s = p.s()?;
+                let scale = s.windows[0].window.scale_factor();
+                let size = s.windows[0].window.inner_size().to_logical::<f64>(scale);
+                if s.current_layout().tabs.is_none() || size.width > 600.0 {
+                    return Err(format!("No narrow window with a tab column: {size:?}"));
+                }
+                // F7 goes to the page: here, to its button.
+                p.command(el, 0, Command::FocusPage)?;
+                ask_toolbar(p, INSTEAD_PAGE)?;
+                p.next();
+            }
+        }
+        13 => {
+            let button = "search-in-system-engine";
+            if refusal_page_reads(p, NotAnAddress, WORDS, button, p.marks[1])? {
+                // What its button sends; the tab closes before its view loads.
+                p.command(el, 0, Command::OpenInSystemEngine)?;
+                let s = p.s()?;
+                let tab = s.tabs.active().ok_or("No selected tab")?;
+                let search = "https://www.google.com/search?q=rust+web+browser";
+                if tab.content.engine.system().is_none() || tab.url != search {
+                    return Err(format!("The search opened {}", tab.url));
+                }
+                p.command(el, 0, Command::CloseActive)?;
+                p.command(el, 0, Command::SelectTab(own_id.ok_or("No tab")?))?;
+                // The system engine's visit is in the history: typing finds it.
+                ask_toolbar(
+                    p,
+                    "(()=>{window.focusAddress();const a=document.getElementById('address');a.value='localhost';a.dispatchEvent(new InputEvent('input',{bubbles:true,inputType:'insertText'}));return ''})()",
+                )?;
+                p.next();
+            }
+        }
+        14 => {
+            if toolbar_answer(p).is_some_and(|answer| answer == "picked") {
+                ask_toolbar(p, INSTEAD_PAGE)?;
+                p.next();
+            } else if toolbar_answer(p).is_some() {
+                let row = serde_json::to_string(page).map_err(|e| e.to_string())?;
+                ask_toolbar(
+                    p,
+                    &format!(
+                        "(()=>{{const row=[...document.querySelectorAll('#suggest-panel [role=option]')].find(r=>r.dataset.target==={row}&&/Counted page/.test(r.textContent));row?.click();return row?'picked':''}})()"
+                    ),
+                )?;
+            }
+        }
+        15 => {
+            if refusal_page_reads(p, GateShut, page, "instead-title", p.marks[1])? {
+                p.next();
+            }
+        }
+        // The same address again changes nothing on the page, but the keyboard still
+        // goes from the field to its heading.
+        16 | 17 => typed_and_entered(p, 16, page)?,
+        18 => {
+            let read = refusal_page_reads(p, GateShut, page, "instead-title", p.marks[1])?;
+            if !read {
+                return Ok(());
+            }
+            let before = p.s()?.tabs.items.len();
+            let saved = Command::OpenSaved {
+                url: page.into(),
+                new_tab: false,
+            };
+            p.command(el, 0, saved)?;
+            p.command(el, 0, Command::SelectTab(own_id.ok_or("No tab")?))?;
+            p.command(el, 0, Command::Home)?;
+            let s = p.s()?;
+            let opened: Vec<_> = s.tabs.items[before..]
+                .iter()
+                .map(|t| (t.url.as_str(), t.content.engine.system().is_some()))
+                .collect();
+            if opened != [(page, true), (navigation::HOME, true)] {
+                return Err(format!("A saved page and Home opened {opened:?}"));
+            }
+            // The same in a window of its own, which is then closed and reopened.
+            p.command(el, 0, Command::NewWindow)?;
+            p.next();
+        }
+        19 => {
+            let s = p.s()?;
+            if s.windows.len() != 2 || !s.windows.iter().all(loaded) {
+                return Ok(());
+            }
+            for text in [page, WORDS] {
+                p.command(el, 1, Command::NewOwnEngineTab)?;
+                p.command(el, 1, Command::Navigate(text.into()))?;
+            }
+            let refused = p.s()?.windows[1].tabs.items.iter().filter(|tab| {
+                let own = tab.content.engine.own();
+                own.is_some_and(|own| own.refused().is_some())
+            });
+            if refused.count() != 2 {
+                return Err("The second window did not refuse both".into());
+            }
+            p.command(el, 1, Command::CloseWindow)?;
+            p.command(el, 0, Command::ReopenClosedWindow)?;
+            // Its tabs come back in the own engine. In the system engine, the refused
+            // address would load without anyone asking for it.
+            let s = p.s()?;
+            let reopened = urls(s.windows.last().ok_or("No window")?);
+            let start = test_pages::address(test_pages::START);
+            let expected = [navigation::HOME, start.as_str(), start.as_str()];
+            if s.windows.len() != 2 || reopened != expected {
+                return Err(format!("The reopened window has {reopened:?}"));
+            }
+            p.log
+                .push("own engine: typed addresses and words refused, ways out, Back".into());
+            p.done = true;
+            el.exit();
+        }
+        _ => {}
+    }
+    if p.phase > 0 && p.at.elapsed() > STALLED {
+        let answer = toolbar_answer(p);
+        // What each tab was asked for, which for words is not its address.
+        let tabs = p.s()?.windows[0].tabs.items.iter();
+        let tabs: Vec<_> = tabs.map(|tab| tab.content.state.url.clone()).collect();
+        return Err(format!(
+            "Phase {} did not finish: {tabs:?}, {answer:?}",
+            p.phase
+        ));
+    }
+    Ok(())
+}
+
+/// Seam 4: what is typed into an own-engine tab while the opening gate is shut.
+/// Needs the page program built (`cargo build -p rust-browser-page`); CI machines
+/// run it with `PAGE_LOCKDOWN=appcontainer`.
+#[test]
+#[ignore = "Requires Windows/WebView2 and the page program"]
+fn native_own_engine_refuses_typed_addresses() {
+    COUNTED.get_or_init(CountedServer::start);
+    let (root, _) = run("own-engine-typed", own_engine_typed_steps, |_, _| {});
+    // The refused address is not saved: it would open in the system engine.
+    let saved = storage::load(&root.join("session.json")).unwrap();
+    let start = Some(test_pages::START.to_string());
+    // The window reopened last has the focus, so the first one is among the others.
+    let first = &saved.other_windows[0];
+    assert_eq!(first.test_pages[1], start);
+    assert_eq!(first.tabs[1], navigation::HOME);
+    assert_eq!(first.titles[1], OWN_ENGINE_TAB);
+    let _ = std::fs::remove_dir_all(root);
+}
+
 /// Seam 3: where the keyboard goes when a page stops by itself. Opening the
 /// library column gives it the keyboard, and it stays there while the column's
 /// page loads and when the page beside it stops; from the hang prompt, which
@@ -8930,7 +9318,7 @@ fn own_engine_stop_keyboard_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result
     match p.phase {
         0 => {
             p.command(el, 0, Command::SetOwnEngine(true))?;
-            p.command(el, 0, Command::OpenTestPages)?;
+            p.command(el, 0, Command::NewOwnEngineTab)?;
             p.next();
         }
         1 => {
@@ -8959,13 +9347,13 @@ fn own_engine_stop_keyboard_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result
         },
         3 => {
             if stopped_page_shown(p.s()?, Cause::Crashed).is_some() {
-                ask_toolbar(p, STOPPED_PAGE)?;
+                ask_toolbar(p, INSTEAD_PAGE)?;
                 p.next();
             }
         }
         // The toolbar page shows it, so anything that moves focus has run.
         4 => {
-            if stopped_page_reads(p, Cause::Crashed, "stopped-title")? {
+            if stopped_page_reads(p, Cause::Crashed, "instead-title")? {
                 ask_library(p)?;
                 p.next();
             }
@@ -9016,12 +9404,12 @@ fn own_engine_stop_keyboard_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result
         },
         9 => {
             if stopped_page_shown(p.s()?, Cause::Crashed).is_some() {
-                ask_toolbar(p, STOPPED_PAGE)?;
+                ask_toolbar(p, INSTEAD_PAGE)?;
                 p.next();
             }
         }
         10 => {
-            let reads = stopped_page_reads(p, Cause::Crashed, "stopped-title")?;
+            let reads = stopped_page_reads(p, Cause::Crashed, "instead-title")?;
             if !reads && p.at.elapsed() > STALLED {
                 return Err("The toolbar never described the stopped page".into());
             }
@@ -9094,7 +9482,7 @@ fn own_engine_low_memory_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<()
                 let state = format!("{:?}", causes(p.s()?));
                 return waiting_for_own_engine(p, state);
             }
-            p.command(el, 0, Command::OpenTestPages)?;
+            p.command(el, 0, Command::NewOwnEngineTab)?;
             p.next();
         }
         // Both run, the first hidden without its picture: at first, and again
@@ -9140,19 +9528,19 @@ fn own_engine_low_memory_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<()
         // The shown tab's stopped page, then the hidden one's once selected.
         4 | 6 => {
             if stopped_page_shown(p.s()?, Cause::LowMemory).is_some() {
-                ask_toolbar(p, STOPPED_PAGE)?;
+                ask_toolbar(p, INSTEAD_PAGE)?;
                 p.next();
             }
         }
         5 => {
-            if stopped_page_reads(p, Cause::LowMemory, "stopped-title")? {
+            if stopped_page_reads(p, Cause::LowMemory, "instead-title")? {
                 let hidden = other_tab(p.s()?, 0)?;
                 p.command(el, 0, Command::SelectTab(hidden))?;
                 p.next();
             }
         }
         7 => {
-            if stopped_page_reads(p, Cause::LowMemory, "stopped-title")? {
+            if stopped_page_reads(p, Cause::LowMemory, "instead-title")? {
                 ask_toolbar(p, "document.getElementById('try-again').click()")?;
                 p.next();
             }
@@ -9231,7 +9619,7 @@ fn own_engine_hang_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), Stri
     match p.phase {
         0 => {
             p.command(el, 0, Command::SetOwnEngine(true))?;
-            p.command(el, 0, Command::OpenTestPages)?;
+            p.command(el, 0, Command::NewOwnEngineTab)?;
             p.next();
         }
         1 => {
@@ -9437,7 +9825,7 @@ fn own_engine_flood_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), Str
             let mut own_engine = crate::own_engine::OwnEngine::new()?;
             own_engine.misbehave("attack");
             p.s()?.own_engine = Some(own_engine);
-            p.command(el, 0, Command::OpenTestPages)?;
+            p.command(el, 0, Command::NewOwnEngineTab)?;
             p.next();
         }
         1 => {
@@ -9629,7 +10017,8 @@ fn own_engine_scroll_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), St
         0 => {
             p.command(el, 0, Command::SetOwnEngine(true))?;
             let s = p.s()?;
-            s.open_test_page("boxes").map_err(|e| e.to_string())?;
+            s.open_own_tab(Place::TestPage("boxes"))
+                .map_err(|e| e.to_string())?;
             s.activate().map_err(|e| e.to_string())?;
             p.next();
         }
@@ -9823,7 +10212,7 @@ fn own_engine_link_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), Stri
     match p.phase {
         0 => {
             p.command(el, 0, Command::SetOwnEngine(true))?;
-            p.command(el, 0, Command::OpenTestPages)?;
+            p.command(el, 0, Command::NewOwnEngineTab)?;
             let s = p.s()?;
             // Low enough for the Start page to scroll.
             let _ = s
@@ -9984,7 +10373,8 @@ fn own_engine_pictures_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), 
         0 => {
             p.command(el, 0, Command::SetOwnEngine(true))?;
             let s = p.s()?;
-            s.open_test_page("pictures").map_err(|e| e.to_string())?;
+            s.open_own_tab(Place::TestPage("pictures"))
+                .map_err(|e| e.to_string())?;
             s.activate().map_err(|e| e.to_string())?;
             p.next();
         }
@@ -10082,7 +10472,7 @@ fn own_engine_limits_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), St
     match p.phase {
         0 => {
             p.command(el, 0, Command::SetOwnEngine(true))?;
-            p.command(el, 0, Command::OpenTestPages)?;
+            p.command(el, 0, Command::NewOwnEngineTab)?;
             p.next();
         }
         1 => {
@@ -10257,7 +10647,8 @@ fn own_engine_life_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), Stri
         0 => {
             p.command(el, 0, Command::SetOwnEngine(true))?;
             let s = p.s()?;
-            s.open_test_page("boxes").map_err(|e| e.to_string())?;
+            s.open_own_tab(Place::TestPage("boxes"))
+                .map_err(|e| e.to_string())?;
             s.activate().map_err(|e| e.to_string())?;
             p.next();
         }
@@ -10463,7 +10854,8 @@ fn own_engine_life_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), Stri
                     p.next();
                 } else {
                     // Another own-engine tab, then the website again.
-                    s.open_test_page("start").map_err(|e| e.to_string())?;
+                    s.open_own_tab(Place::TestPage("start"))
+                        .map_err(|e| e.to_string())?;
                     s.activate().map_err(|e| e.to_string())?;
                     p.next();
                 }
