@@ -117,8 +117,8 @@ pub enum Misbehaviour {
     /// limit, which its job does not count.
     GrowSharedMemory,
     /// Sends its first picture, then goes on answering but takes each typed
-    /// text as an order to attack something ([`Memory::attack`]). How that went
-    /// comes back as a title.
+    /// text as an order to attack something ([`Memory::attack`]), or to flood the
+    /// browser with messages. How that went comes back as a title.
     Attack,
 }
 
@@ -470,7 +470,11 @@ impl<W: Write, M: Memory> Loop<'_, W, M> {
             })?,
             #[cfg(feature = "misbehave")]
             ToPage::Text(order) if self.attacks => {
-                let went = self.memory.attack(&order);
+                let went = match order.strip_prefix("flood ") {
+                    Some(flood) if self.flood(flood)? => format!("{order}: 0"),
+                    Some(_) => format!("{order}: not an order"),
+                    None => self.memory.attack(&order),
+                };
                 if !self.send(&ToBrowser::Title(went)) {
                     return Err(Exit::Broken);
                 }
@@ -546,6 +550,42 @@ impl<W: Write, M: Memory> Loop<'_, W, M> {
         } else {
             Err(Exit::Broken)
         }
+    }
+
+    /// Sends as many messages as `order` says, reading none meanwhile: titles, all
+    /// different and as long as may be, scroll positions, which are among the shortest
+    /// messages, or pictures for the latest size, whether or not the browser gave their
+    /// memory back. `titles-and-grow` also takes a little more memory with each title.
+    /// False if that was no order.
+    #[cfg(feature = "misbehave")]
+    fn flood(&mut self, order: &str) -> Result<bool, Exit> {
+        let (what, count) = order.split_once(' ').unwrap_or_default();
+        let mut message = match (what, &self.area) {
+            ("titles" | "titles-and-grow", _) => ToBrowser::Title("x".repeat(message::MAX_TITLE)),
+            ("scrolls", _) => ToBrowser::Scrolled { y: 1.0 },
+            ("pictures", Some(area)) => ToBrowser::Picture {
+                size: area.size.number,
+                complete: true,
+                background: [0; 3],
+            },
+            _ => return Ok(false),
+        };
+        let Ok(count) = count.parse::<u32>() else {
+            return Ok(false);
+        };
+        let mut kept = Vec::new();
+        for number in 0..count {
+            if let ToBrowser::Title(title) = &mut message {
+                title.replace_range(..10, &format!("{number:010}"));
+            }
+            if !self.send(&message) {
+                return Err(Exit::Broken);
+            }
+            if what == "titles-and-grow" {
+                kept.push(std::hint::black_box(vec![1_u8; 64 << 10]));
+            }
+        }
+        Ok(true)
     }
 
     /// Does `how` in place of sending `picture`.

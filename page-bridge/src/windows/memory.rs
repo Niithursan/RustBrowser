@@ -190,6 +190,15 @@ fn read_as_older_windows(process: HANDLE) -> Option<Memory> {
     read_into(process, true)
 }
 
+/// The memory this process has of its own, in bytes: for tests of what a page process can
+/// make the browser keep. Test builds only.
+#[cfg(feature = "misbehave")]
+pub fn own_memory() -> u64 {
+    // SAFETY: gives this process's own pseudo-handle, which is always valid.
+    let memory = read(unsafe { GetCurrentProcess() });
+    memory.expect("this process can read its own memory").own
+}
+
 fn read_into(process: HANDLE, older: bool) -> Option<Memory> {
     let size = if older {
         size_of::<PROCESS_MEMORY_COUNTERS_EX>()

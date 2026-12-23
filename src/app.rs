@@ -4,6 +4,7 @@ use crate::{
     native_background, native_downloads, native_extension_popup, native_extensions, native_popup,
     native_security, native_shield, native_window,
     own_engine::OwnEngine,
+    own_looks::OwnLooks,
     page_area::Listener,
     tab_engine::{self, TabEngine},
     ui::{self, Command, Panel, State, TabState, ToolbarState},
@@ -714,6 +715,7 @@ struct Session {
     engine_lost: bool,
     /// What own-engine tabs share, made when the first one opens.
     own_engine: Option<OwnEngine>,
+    own_looks: OwnLooks,
     engine_restarts: Vec<Instant>,
     /// Receives links from later launches (normal windows only).
     handoff: Option<crate::native_handoff::Server>,
@@ -2598,6 +2600,7 @@ impl Session {
             popups: Rc::new(RefCell::new(native_popup::Manager::default())),
             engine_lost: false,
             own_engine: None,
+            own_looks: OwnLooks::default(),
             engine_restarts: Vec::new(),
             handoff: None,
             unrecorded_failures: Vec::new(),
@@ -2780,6 +2783,29 @@ impl Session {
         };
         self.tabs.push(url, page)?;
         Ok(())
+    }
+
+    /// An own-engine tab's page process sent something: looks at the tab if it is its turn.
+    /// Otherwise the tab's own clock asks again in a moment. False if the look was put off.
+    fn own_page_sent(&mut self, id: TabId) -> bool {
+        let looks = self.own_looks.may_look(id);
+        if looks {
+            self.own_page(id);
+        } else if let Some(own) = self.tabs.get_mut(id).and_then(|t| t.content.engine.own()) {
+            own.wake_later();
+        }
+        looks
+    }
+
+    /// Nothing else waits: looks at the own-engine tabs that were put off.
+    fn look_at_own_pages(&mut self) {
+        let current = self.current;
+        for id in self.own_looks.nothing_else_waits() {
+            if self.select_tab(id) {
+                self.own_page(id);
+            }
+        }
+        self.current = current.min(self.windows.len() - 1);
     }
 
     /// An own-engine tab's page process sent something: show its picture,
@@ -6523,7 +6549,11 @@ impl ApplicationHandler<Event> for App {
             }
             Event::Page(id, event) => session.page_event(id, event),
             Event::Forms(id, heard) => session.forms_heard(id, heard),
-            Event::OwnPage(id) => session.own_page(id),
+            Event::OwnPage(id) => {
+                if !session.own_page_sent(id) {
+                    return;
+                }
+            }
             // The page was pressed while a dropdown was open over it: close it, as
             // a press anywhere else in the toolbar would.
             Event::PageFocused(id) => {
@@ -6565,6 +6595,7 @@ impl ApplicationHandler<Event> for App {
             return;
         }
         if let Some(session) = &mut self.session {
+            session.look_at_own_pages();
             let current = session.current;
             for index in 0..session.windows.len() {
                 session.current = index;

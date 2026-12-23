@@ -3,8 +3,10 @@
 //! of each picture.
 //!
 //! The thread that calls [`PageProcess`] never waits for the page process
-//! (`conversation.rs`). Received messages wait until [`PageProcess::pump`]; `wake`
-//! is called after each one so the caller knows to pump.
+//! (`conversation.rs`). Received messages wait until [`PageProcess::pump`], and `wake`
+//! is called so the caller knows to pump. At most 256 wait: a page process
+//! that sends more has to wait itself. One pump handles a part of them, and one
+//! picture at most, because copying it takes long.
 //!
 //! A page is sent in pieces, as it arrives, and says which files it needs
 //! ([`Change::Wanted`]). Loading takes as long as it takes: only a page that says it can
@@ -15,7 +17,8 @@
 //! process that has not started, answered or sent a picture it was asked for
 //! within [`HANG`] is hung ([`Change::Hung`]) until it does,
 //! [`PageProcess::wait`] gives it another [`HANG`], or
-//! [`PageProcess::close_hung`] ends it.
+//! [`PageProcess::close_hung`] ends it. Of a time in which nobody pumped at most
+//! one [`TICK`] counts.
 //!
 //! Its memory is not watched here but by the [`Launcher`]'s memory check, on a
 //! thread of its own that ends a page process itself; this side then only reads
@@ -173,6 +176,8 @@ pub struct PageProcess {
     changes: Vec<Change>,
     /// When the next "are you still there?" is due.
     next_tick: Instant,
+    /// When [`PageProcess::pump`] last looked.
+    last_look: Instant,
     /// Since when each thing the page process owes the browser is awaited:
     /// its start, an answer, the picture for the latest size of a page that is ready.
     since_start: Option<Instant>,
@@ -201,7 +206,7 @@ impl PageProcess {
             })?;
         let mut reader = Reader::new(number);
         let read = move |from: &mut std::fs::File| reader.from_page(from);
-        let (child, conversation) = Conversation::start(started, wake, None, read)?;
+        let (child, conversation) = Conversation::start(started, wake, read)?;
 
         Ok(PageProcess {
             number,
@@ -219,6 +224,7 @@ impl PageProcess {
             scroll: 0.0,
             changes: Vec::new(),
             next_tick: Instant::now() + TICK,
+            last_look: Instant::now(),
             since_start: Some(Instant::now()),
             since_question: None,
             since_picture: None,
@@ -288,18 +294,21 @@ impl PageProcess {
     /// Gives a hung page process another [`HANG`] to answer.
     pub fn wait(&mut self) {
         let now = Instant::now();
-        for since in [
-            &mut self.since_start,
-            &mut self.since_question,
-            &mut self.since_picture,
-        ] {
-            if since.is_some() {
-                *since = Some(now);
-            }
+        for since in self.awaited().into_iter().flatten() {
+            *since = now;
         }
         if std::mem::take(&mut self.hung) {
             self.changes.push(Change::Responding);
         }
+    }
+
+    /// Since when each thing it owes the browser is awaited.
+    fn awaited(&mut self) -> [Option<&mut Instant>; 3] {
+        [
+            self.since_start.as_mut(),
+            self.since_question.as_mut(),
+            self.since_picture.as_mut(),
+        ]
     }
 
     /// Ends a hung page process.
@@ -489,8 +498,10 @@ impl PageProcess {
         }
     }
 
-    /// Handles everything the page process sent since the last call.
+    /// Handles what the page process sent since the last call. If that is more than one
+    /// call handles, `wake` is called for the rest.
     pub fn pump(&mut self) -> Vec<Change> {
+        self.conversation.look();
         while !matches!(self.status, Status::Stopped(_)) {
             let Some(incoming) = self.conversation.next() else {
                 break;
@@ -503,6 +514,11 @@ impl PageProcess {
         }
         self.check(Instant::now());
         std::mem::take(&mut self.changes)
+    }
+
+    /// Puts [`PageProcess::pump`] off: `wake` is called again in a moment.
+    pub fn wake_later(&self) {
+        self.conversation.wake_later();
     }
 
     /// Why a page process that is gone, or going, ended.
@@ -535,6 +551,14 @@ impl PageProcess {
                 self.send(&ToPage::Ping { number });
                 self.since_question = Some(now);
             }
+        }
+        // Time in which the browser did not look is not held against it: its answer may
+        // wait, or it may have to wait itself until the browser takes its messages.
+        let not_looked = now.saturating_duration_since(self.last_look);
+        let not_looked = not_looked.saturating_sub(TICK);
+        self.last_look = now;
+        for since in self.awaited().into_iter().flatten() {
+            *since = (*since + not_looked).min(now);
         }
         let hung = [self.since_start, self.since_question, self.since_picture]
             .into_iter()
@@ -595,8 +619,9 @@ impl PageProcess {
                 picture.complete = complete;
                 picture.background = background;
                 self.since_picture = None;
-                self.send(&ToPage::BufferBack { size });
+                self.give_back(size);
                 self.changes.push(Change::Picture);
+                self.conversation.leave_the_rest();
             }
             Outcome::Late | Outcome::Opened => {}
             Outcome::Ready => {
@@ -605,7 +630,7 @@ impl PageProcess {
             }
             Outcome::Complete => self.changes.push(Change::Complete),
             Outcome::Wanted(wanted) => self.changes.push(Change::Wanted(wanted)),
-            Outcome::GiveBack { size } => self.send(&ToPage::BufferBack { size }),
+            Outcome::GiveBack { size } => self.give_back(size),
             Outcome::LinkFollowed(address) => self.changes.push(Change::LinkFollowed(address)),
             Outcome::StillHere => self.since_question = None,
             Outcome::Scrolled(y) => {
@@ -646,6 +671,13 @@ impl PageProcess {
         }
     }
 
+    /// Lets the page process draw into its memory again.
+    fn give_back(&mut self, size: u32) {
+        let writer = &mut self.writer;
+        self.conversation
+            .give_back(size, || writer.to_page(&ToPage::BufferBack { size }));
+    }
+
     fn send(&mut self, message: &ToPage) {
         self.conversation.send(self.writer.to_page(message));
     }
@@ -679,5 +711,16 @@ impl Drop for PageProcess {
     fn drop(&mut self) {
         // The reader thread holds the process too; ending it ends that thread.
         self.child.kill();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{conversation::MOST_WAITING, frame::HEADER, message::Kind};
+
+    #[test]
+    fn what_waits_from_one_page_process_is_about_2_mib_of_the_longest_messages() {
+        let longest = Kind::longest_to_browser() + HEADER;
+        assert!(MOST_WAITING * longest < 2200 << 10, "{longest}");
     }
 }

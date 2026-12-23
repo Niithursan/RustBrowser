@@ -9346,14 +9346,197 @@ fn native_own_engine_hang_prompt_wait_and_close() {
     let _ = std::fs::remove_dir_all(root);
 }
 
+/// Notes when Windows gave the browser's thread a timer message, which it does only when
+/// nothing else waits: not even the mouse and keyboard come later.
+struct IdleTimer(usize);
+
+static IDLE_AT: Mutex<Vec<Instant>> = Mutex::new(Vec::new());
+/// A window being sized, and until when.
+static SIZED_UNTIL: Mutex<Option<(isize, Instant)>> = Mutex::new(None);
+/// How many timer messages came while Windows ran its loop for sizing a window.
+static SIZING: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+impl IdleTimer {
+    const PERIOD: Duration = Duration::from_millis(50);
+
+    fn start() -> IdleTimer {
+        unsafe extern "system" fn tick(_: HWND, _: u32, _: usize, _: u32) {
+            let now = Instant::now();
+            IDLE_AT.lock().unwrap().push(now);
+            let mut thread = GUITHREADINFO {
+                cbSize: size_of::<GUITHREADINFO>() as u32,
+                ..Default::default()
+            };
+            // SAFETY: reads this thread's state into a structure whose size it is told.
+            let read = unsafe { GetGUIThreadInfo(GetCurrentThreadId(), &mut thread) };
+            if read.is_ok() && thread.flags.contains(GUI_INMOVESIZE) {
+                SIZING.fetch_add(1, Relaxed);
+            }
+            let mut sized = SIZED_UNTIL.lock().unwrap();
+            if let Some((window, _)) = sized.take_if(|(_, until)| now > *until) {
+                // SAFETY: ends the loop that `size_for` started, on its own thread.
+                unsafe { SendMessageW(HWND(window as _), WM_CANCELMODE, None, None) };
+            }
+        }
+        IDLE_AT.lock().unwrap().clear();
+        SIZING.store(0, Relaxed);
+        // SAFETY: a timer of this thread, whose function outlives it.
+        IdleTimer(unsafe { SetTimer(None, 0, Self::PERIOD.as_millis() as u32, Some(tick)) })
+    }
+
+    /// Has Windows size this window with the keyboard for this long, in the loop of its
+    /// own that it also runs while somebody drags an edge.
+    fn size_for(window: HWND, long: Duration) {
+        *SIZED_UNTIL.lock().unwrap() = Some((window.0 as isize, Instant::now() + long));
+        // SAFETY: a message to this thread's own window.
+        unsafe {
+            PostMessageW(
+                Some(window),
+                WM_SYSCOMMAND,
+                WPARAM(SC_SIZE as usize),
+                LPARAM(0),
+            )
+        }
+        .unwrap();
+    }
+
+    /// The longest time without one between `since` and now.
+    fn longest_wait(since: Instant) -> Duration {
+        let ticks = IDLE_AT.lock().unwrap();
+        let during = ticks.iter().copied().filter(|at| *at > since);
+        let times: Vec<Instant> = std::iter::once(since)
+            .chain(during)
+            .chain([Instant::now()])
+            .collect();
+        times.windows(2).map(|t| t[1] - t[0]).max().unwrap()
+    }
+}
+
+impl Drop for IdleTimer {
+    fn drop(&mut self) {
+        // SAFETY: the timer started above, on the same thread.
+        let _ = unsafe { KillTimer(None, self.0) };
+    }
+}
+
+/// Seam 3 of a page process that sends titles without end: the browser goes on taking
+/// input, and its toolbar still closes the tab.
+fn own_engine_flood_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
+    /// How long the browser is watched under the flood.
+    const WATCHED: Duration = Duration::from_secs(2);
+    /// Without its turn a timer waits for as long as the flood lasts.
+    const TOO_LONG: Duration = Duration::from_secs(2);
+    // The number in the last title handled.
+    let flooding = |s: &Session| -> Option<usize> {
+        let title = &s.tabs.active()?.title;
+        title.get(..10)?.parse().ok()
+    };
+    match p.phase {
+        0 => {
+            p.command(el, 0, Command::SetOwnEngine(true))?;
+            let mut own_engine = crate::own_engine::OwnEngine::new()?;
+            own_engine.misbehave("attack");
+            p.s()?.own_engine = Some(own_engine);
+            p.command(el, 0, Command::OpenTestPages)?;
+            p.next();
+        }
+        1 => {
+            if let Some(tab) = start_page_shown(p.s()?) {
+                let own = tab.content.engine.own().ok_or("No own engine")?;
+                // More than are handled in `STALLED`, but not without end, so that a browser
+                // that does nothing else meanwhile fails this test and does not stop it.
+                own.order_for_tests("flood titles 4000000");
+                p.next();
+            }
+        }
+        2 => {
+            if flooding(p.s()?).is_some() && p.at.elapsed() > WATCHED {
+                let waited = IdleTimer::longest_wait(p.at);
+                p.log.push(format!("longest wait of a timer: {waited:?}"));
+                if waited > TOO_LONG {
+                    return Err(format!("Nothing else was handled for {waited:?}"));
+                }
+                let at = flooding(p.s()?).ok_or("No flood")?;
+                p.marks = vec![at];
+                let area = p.s()?.tabs.active().and_then(|t| t.content.engine.own());
+                let area = area.ok_or("No own engine")?.area().hwnd();
+                // SAFETY: the page area's window, which is this thread's own.
+                let window = unsafe { GetParent(area) }.map_err(|e| e.to_string())?;
+                IdleTimer::size_for(window, WATCHED / 2);
+                p.next();
+            }
+        }
+        // The loop that sizes the window calls no steps, so this comes after it.
+        3 => {
+            if p.at.elapsed() < WATCHED / 2 {
+                return Ok(());
+            }
+            let handled = flooding(p.s()?).ok_or("No flood")? - p.marks[0];
+            let waited = IdleTimer::longest_wait(p.at);
+            p.log.push(format!(
+                "while the window was sized: {handled} messages, a timer waited {waited:?}"
+            ));
+            if SIZING.load(Relaxed) < 5 {
+                return Err("Windows did not size the window".into());
+            }
+            if handled < 1000 || waited > TOO_LONG {
+                return Err(format!(
+                    "{handled} messages handled, a timer waited {waited:?}"
+                ));
+            }
+            let close = "document.querySelector('.tab.active .close').click()";
+            ask_toolbar(p, close)?;
+            p.next();
+        }
+        4 => {
+            let s = p.s()?;
+            let last = flooding(s);
+            if s.tabs
+                .items
+                .iter()
+                .all(|t| t.content.engine.own().is_none())
+            {
+                p.log
+                    .push(format!("closed the tab after {:?}", p.at.elapsed()));
+                p.done = true;
+                el.exit();
+            } else if last.is_none() {
+                return Err("The flood ended before the tab was closed".into());
+            }
+        }
+        _ => {}
+    }
+    let waited = IdleTimer::longest_wait(p.at);
+    let s = p.s()?;
+    let title = s.tabs.active().map(|tab| tab.title.clone());
+    let own = s.tabs.active().and_then(|tab| tab.content.engine.own());
+    let status = own.and_then(|own| own.status());
+    let state = format!("{title:?}, {status:?}, a timer waited {waited:?}");
+    waiting_for_own_engine(p, state)
+}
+
+/// Seam 3 of a page process that sends without end. Needs the page program built with its
+/// test-only modes (`cargo build -p rust-browser-page --features misbehave`); CI machines
+/// run it with `PAGE_LOCKDOWN=appcontainer`.
+#[test]
+#[ignore = "Requires Windows/WebView2 and the page program with test-only modes"]
+fn native_own_engine_flood_holds_nothing_up() {
+    let _timer = IdleTimer::start();
+    let (root, _) = run("own-engine-flood", own_engine_flood_steps, |_, _| {});
+    let _ = std::fs::remove_dir_all(root);
+}
+
+use std::sync::atomic::Ordering::Relaxed;
 use windows::Win32::{
-    Foundation::{LPARAM, RECT, WPARAM},
+    Foundation::{HWND, LPARAM, RECT, WPARAM},
+    System::Threading::GetCurrentThreadId,
     UI::{
         Input::KeyboardAndMouse::SetFocus,
         WindowsAndMessaging::{
-            CreateWindowExW, DestroyWindow, GetClientRect, GetParent, SendMessageW,
-            WINDOW_EX_STYLE, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEWHEEL, WS_POPUP,
-            WS_VISIBLE,
+            CreateWindowExW, DestroyWindow, GUI_INMOVESIZE, GUITHREADINFO, GetClientRect,
+            GetGUIThreadInfo, GetParent, KillTimer, PostMessageW, SC_SIZE, SendMessageW, SetTimer,
+            WINDOW_EX_STYLE, WM_CANCELMODE, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP,
+            WM_MOUSEWHEEL, WM_SYSCOMMAND, WS_POPUP, WS_VISIBLE,
         },
     },
 };

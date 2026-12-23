@@ -429,6 +429,13 @@ impl OwnTab {
         changes
     }
 
+    /// Puts [`OwnTab::pump`] off: the listener's `wake` is called again in a moment.
+    pub fn wake_later(&self) {
+        if let Some(process) = self.process.borrow().as_ref() {
+            process.wake_later();
+        }
+    }
+
     /// Gives up the picture of a hidden tab. A page still loading first opens,
     /// and one that does not answer keeps its last picture to show dimmed.
     fn give_up_picture(&self) {
@@ -490,6 +497,14 @@ impl OwnTab {
     pub fn suspend_for_tests(&self, suspend: bool) {
         if let Some(process) = self.process.borrow().as_ref() {
             process.suspend_for_tests(suspend).unwrap();
+        }
+    }
+
+    /// Gives a page process that attacks what it is told to an order, for tests.
+    #[cfg(test)]
+    pub fn order_for_tests(&self, order: &str) {
+        if let Some(process) = self.process.borrow_mut().as_mut() {
+            process.text(order.into());
         }
     }
 

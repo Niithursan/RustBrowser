@@ -275,6 +275,9 @@ jobs:
           cargo test --locked --bin rust-browser native_own_engine_shows_the_pictures_page -- --ignored --test-threads=1
           cargo test --locked --bin rust-browser native_own_engine_warns_of_partial_results -- --ignored --test-threads=1
           cargo test --locked --bin rust-browser native_own_engine_zoom_hiding_dropdown_and_fullscreen -- --ignored --test-threads=1
+          # Last, because its page program has the test-only modes.
+          cargo build --locked -p rust-browser-page --features misbehave
+          cargo test --locked --bin rust-browser native_own_engine_flood_holds_nothing_up -- --ignored --test-threads=1
         env:
           PAGE_LOCKDOWN: appcontainer
       - name: Native single-instance hand-off between two browser processes
