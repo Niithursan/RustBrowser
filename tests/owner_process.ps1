@@ -49,12 +49,27 @@ try{
  $wrongRejected=$false
  try{Assert-OwnerProcessImage $p ($exe+'.wrong') $clock}catch{$wrongRejected=$true}
  if(-not $wrongRejected){throw 'Image verification accepted a wrong nonempty path'}
+ # While a process loads, Windows can name ntdll.dll as its program.
+ $loader=Join-Path ([Environment]::SystemDirectory) 'ntdll.dll'
+ $reads=@{left=2}
+ $loading=Get-Process -Id $pi.pid
+ try{
+  $path={if($reads.left-- -gt 0){$loader}else{$exe}}.GetNewClosure()
+  Update-TypeData -TypeName 'OwnerLoadingProcess' -MemberType ScriptProperty -MemberName Path -Value $path -Force
+  $loading.PSObject.TypeNames.Insert(0,'OwnerLoadingProcess')
+  Assert-OwnerProcessImage $loading $exe ([Diagnostics.Stopwatch]::StartNew())
+  if($reads.left -ne -1){throw 'Image verification did not wait for the loader'}
+  $reads.left=[int]::MaxValue
+  $loaderRejected=$false
+  try{Assert-OwnerProcessImage $loading $exe ([Diagnostics.Stopwatch]::StartNew()) 1}catch{$loaderRejected=$true}
+  if(-not $loaderRejected){throw 'Image verification accepted the loader as the program'}
+ }finally{$loading.Dispose()}
  do{$p.Refresh();if($p.MainWindowHandle -ne 0 -and (Test-Path -LiteralPath (Join-Path $profile 'session.json'))){break};Start-Sleep -Milliseconds 100}while($clock.Elapsed.TotalSeconds -lt 20)
  if(-not $p.CloseMainWindow() -or -not $p.WaitForExit(20000)){throw 'Cold-start fixture did not close normally'}
  $exitRejected=$false
  try{Assert-OwnerProcessImage $p $exe $clock}catch{$exitRejected=$true}
  if(-not $exitRejected){throw 'Image verification accepted an exited process'}
- "Owner cold startup: pre-loader path missing=$missingBeforeResume; resolved identity, wrong-path/exit refusal and normal shutdown passed."
+ "Owner cold startup: pre-loader path missing=$missingBeforeResume; resolved identity, wait for the loader, wrong-path/exit refusal and normal shutdown passed."
 }finally{
  try{if($resume){$resume.Wait()}}finally{
   if(-not $p.HasExited){$null=[OwnerColdStartupFixture]::TerminateProcess($pi.process,1)}
