@@ -1623,7 +1623,11 @@ impl Layout {
             };
             let inline_blocks = |flow: usize| self.shrunk.get(flow).copied().flatten();
             let setup = self.setup(frame.flow, paragraph, containing, &inline_blocks);
-            let (lines, end, anchors) = lines::lines(&setup, &mut room);
+            let lines::Lines {
+                lines,
+                end,
+                anchors,
+            } = lines::lines(&setup, &mut room);
             let Beside { floats, placed, .. } = room;
             self.flow.floats = floats;
             if let Some(slot) = self.cached_lines.get_mut(paragraph.number) {
@@ -1734,8 +1738,7 @@ impl Layout {
             top: 0.0,
             placed: Vec::new(),
         };
-        let (lines, ..) = lines::lines(&setup, &mut room);
-        let mut line = lines.into_iter().next()?;
+        let mut line = lines::lines(&setup, &mut room).lines.into_iter().next()?;
         let width = |piece: &Piece| match piece {
             // A bullet keeps a distance of its own.
             Piece::Text(text) => text
@@ -2429,7 +2432,7 @@ impl Layout {
                     (true, true) => start + spare / 2.0,
                     (true, false) => start + spare,
                     (false, true) => start,
-                    (false, false) => start + spare * align.share_of_blocks().unwrap_or(0.0),
+                    (false, false) => start + spare * align.share_of_blocks(),
                 };
                 Fit::Here { x, width }
             }
@@ -2881,7 +2884,7 @@ fn block_width(
         // Over-constrained: the right margin gives way.
         (false, true) => left,
         (false, false) => {
-            let share = align.share_of_blocks().unwrap_or(0.0);
+            let share = align.share_of_blocks();
             left + (rest - left - right).max(0.0) * share
         }
     };
@@ -3200,6 +3203,48 @@ mod tests {
              x<br clear=left><i id=x></i>",
             &[("x", [0.0, 30.0, 100.0, 10.0])],
         );
+    }
+
+    #[test]
+    fn a_float_after_a_line_break_that_clears_starts_below_the_others() {
+        let float = |id: &str, side: &str| {
+            format!("<div id={id} class={side} style='width: 60px; height: 100px'></div>")
+        };
+        let (first, left, right) = (float("a", "l"), float("x", "l"), float("x", "r"));
+        // Edge's numbers.
+        for (page, x, p) in [
+            (format!("{first}A<br clear=all>{left}"), [0.0, 100.0], 100.0),
+            (
+                format!("<div>{first}A<br clear=all>{right}</div>"),
+                [740.0, 100.0],
+                100.0,
+            ),
+            (format!("{first}A<br>{left}"), [60.0, 18.0], 18.0),
+        ] {
+            assert_rects(
+                &format!("{page}<p id=p style='margin: 0'>B</p>"),
+                &[
+                    ("a", [0.0, 0.0, 60.0, 100.0]),
+                    ("x", [x[0], x[1], 60.0, 100.0]),
+                    ("p", [0.0, p, 800.0, 18.0]),
+                ],
+            );
+        }
+    }
+
+    #[test]
+    fn a_horizontal_rule_stands_beside_floats() {
+        // Edge's numbers.
+        for (rule, x) in [
+            ("<hr id=x>", [60.0, 740.0]),
+            ("<hr id=x width=50%>", [229.0, 402.0]),
+            ("<hr id=x align=right width=100>", [698.0, 102.0]),
+        ] {
+            assert_rects(
+                &format!("<div class=l style='width: 60px; height: 100px'></div>t{rule}"),
+                &[("x", [x[0], 26.0, x[1], 2.0])],
+            );
+        }
     }
 
     #[test]

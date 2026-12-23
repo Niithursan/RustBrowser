@@ -3,15 +3,17 @@
 //! rendering section. Every rule of the page wins over them, and they win over the
 //! browser's default style sheet.
 
-use super::values::{self, Declared, FontSize, LengthOrAuto, Property, SizeValue};
-use super::values::{AlignKeyword, BorderStyle, Clear, Float, Length, TextAlign, WhiteSpace};
-use super::values::{BorderStyle::Hidden, VerticalAlignValue};
+use super::values::{
+    self, AlignKeyword, BorderStyle, Clear, Declared, Float, FontSize, Length, LengthOrAuto,
+    Property, SizeValue, TextAlign, VerticalAlignValue, WhiteSpace,
+};
 use super::{BOTTOM, LEFT, RIGHT, TOP, sheets::Declarations};
 use crate::address::Base;
 use crate::counters::integer;
 use crate::css::color::{self, Color};
 use crate::dom::{Document, Element, Namespace, NodeId};
 use crate::image::Images;
+use std::collections::HashMap;
 
 /// Every side of a box, and those on the left and right or above and below.
 const ALL: [usize; 4] = [TOP, RIGHT, BOTTOM, LEFT];
@@ -29,26 +31,38 @@ enum Rules {
 }
 
 /// What the page around an element says about its attributes.
-pub struct Page<'a> {
+pub struct Surroundings<'a> {
     pub document: &'a Document,
     pub quirks: bool,
-    pub body: Body,
+    pub body: BodyColors,
+    pub tables: &'a mut Tables,
+}
+
+/// What each table with a row or column in it says about them and its cells: read once,
+/// as its attributes can be long and its cells many.
+pub type Tables = HashMap<NodeId, TableParts>;
+
+#[derive(Clone, Copy)]
+pub struct TableParts {
+    padding: Option<f32>,
+    border: bool,
+    rules: Option<Rules>,
 }
 
 /// The colours of a page's body, which count elsewhere too.
 #[derive(Clone, Copy, Default)]
-pub struct Body {
+pub struct BodyColors {
     /// Of links, if it names one.
     link: Option<Color>,
     text: Option<Color>,
 }
 
-impl Body {
+impl BodyColors {
     /// Of a body whose own text has this colour.
-    pub fn new(element: &Element, text: super::Color) -> Body {
+    pub fn new(element: &Element, text: super::Color) -> BodyColors {
         let super::Color { r, g, b, a } = text;
         let alpha = f32::from(a) / 255.0;
-        Body {
+        BodyColors {
             link: element.attribute("link").and_then(legacy_color),
             text: Some(Color::Rgba { r, g, b, alpha }),
         }
@@ -58,13 +72,12 @@ impl Body {
 /// What the attributes on the element at `node` ask for, and those on the table around
 /// a part of one. Later declarations win over earlier ones.
 pub fn hints(
-    page: &Page<'_>,
+    page: &mut Surroundings<'_>,
     node: NodeId,
     element: &Element,
     base: &Base,
     images: &mut Images,
 ) -> Declarations {
-    let document = page.document;
     let mut hints = Hints {
         element,
         list: Vec::new(),
@@ -99,7 +112,7 @@ pub fn hints(
             }
         }
         "br" => hints.clear(),
-        "hr" => hints.rule(),
+        "hr" => hints.horizontal_rule(),
         "img" | "input" | "iframe" | "embed" | "object" => hints.embedded(page.quirks),
         "table" => {
             // In quirks mode a table takes no colour from what is around it (the Quirks
@@ -119,12 +132,12 @@ pub fn hints(
         "colgroup" | "col" => {
             // The standard names only `<col>`, but other browsers take both.
             hints.size("width", Property::Width);
-            hints.line_columns(document, node);
+            hints.line_columns(page, node);
         }
         "thead" | "tbody" | "tfoot" | "tr" => {
             hints.size("height", Property::Height);
             hints.align_part();
-            hints.line_rows(document, node);
+            hints.line_rows(page, node);
             hints.background(base, images);
         }
         "td" | "th" => {
@@ -133,7 +146,7 @@ pub fn hints(
             }
             hints.align_part();
             hints.keep_on_a_line(page.quirks);
-            hints.cell(document, node);
+            hints.cell(page, node);
             hints.background(base, images);
         }
         _ => {}
@@ -192,23 +205,27 @@ impl Hints<'_> {
         }
     }
 
+    /// Moves only the text in an element.
     fn align_text(&mut self) {
-        let align = match self.lower("align").as_deref() {
-            Some("left") => TextAlign::Left,
-            Some("right") => TextAlign::Right,
-            Some("center") => TextAlign::Center,
-            Some("justify") => TextAlign::Justify,
-            _ => return,
-        };
-        self.set(Property::TextAlign, Declared::TextAlign(align));
+        if !self.is("align", "middle") {
+            self.align([TextAlign::Left, TextAlign::Center, TextAlign::Right]);
+        }
     }
 
     /// Moves the text in an element and also the blocks.
     fn align_blocks(&mut self) {
+        self.align([
+            TextAlign::BlocksLeft,
+            TextAlign::BlocksCenter,
+            TextAlign::BlocksRight,
+        ]);
+    }
+
+    fn align(&mut self, [left, center, right]: [TextAlign; 3]) {
         let align = match self.lower("align").as_deref() {
-            Some("left") => TextAlign::BlocksLeft,
-            Some("right") => TextAlign::BlocksRight,
-            Some("center" | "middle") => TextAlign::BlocksCenter,
+            Some("left") => left,
+            Some("center" | "middle") => center,
+            Some("right") => right,
             Some("justify") => TextAlign::Justify,
             _ => return,
         };
@@ -218,7 +235,6 @@ impl Hints<'_> {
     /// Where what is in a cell goes, by the cell, its row or its group.
     fn align_part(&mut self) {
         self.align_blocks();
-        // Not in the standard, but in other browsers.
         if self.is("align", "absmiddle") {
             self.set(Property::TextAlign, Declared::TextAlign(TextAlign::Center));
         }
@@ -267,7 +283,7 @@ impl Hints<'_> {
     }
 
     /// `<hr>`.
-    fn rule(&mut self) {
+    fn horizontal_rule(&mut self) {
         let zero = LengthOrAuto::Length(Length::Px(0.0));
         let margins = match self.lower("align").as_deref() {
             Some("left") => Some([zero, LengthOrAuto::Auto]),
@@ -281,9 +297,9 @@ impl Hints<'_> {
         }
         self.size("width", Property::Width);
         self.color("color", Property::Color);
-        let plain = ["color", "noshade"];
-        let plain = plain.map(|name| self.element.attribute(name).is_some());
-        let plain = plain.contains(&true);
+        let plain = ["color", "noshade"]
+            .iter()
+            .any(|name| self.element.attribute(name).is_some());
         if plain {
             let solid = Declared::BorderStyle(BorderStyle::Solid);
             self.set_sides(values::BORDER_STYLES, &ALL, &solid);
@@ -293,7 +309,12 @@ impl Hints<'_> {
         };
         let px = |size: f32| Declared::Length(Length::Px(size));
         if plain {
-            self.set_sides(values::BORDER_WIDTHS, &ALL, &px(size / 2.0));
+            // Half of it at each side, but whole pixels above and below, or an odd
+            // size would not be the height that comes out.
+            let half = size / 2.0;
+            self.set_sides(values::BORDER_WIDTHS, &ACROSS, &px(half));
+            self.set_sides(values::BORDER_WIDTHS, &[TOP], &px(half.ceil()));
+            self.set_sides(values::BORDER_WIDTHS, &[BOTTOM], &px(half.floor()));
         } else if size == 1.0 {
             self.set_sides(values::BORDER_WIDTHS, &[BOTTOM], &px(0.0));
         } else if size > 1.0 {
@@ -317,7 +338,8 @@ impl Hints<'_> {
             Some("top") => self.vertical(AlignKeyword::Top),
             Some("texttop") => self.vertical(AlignKeyword::TextTop),
             Some("baseline") => self.vertical(AlignKeyword::Baseline),
-            Some("bottom") => self.vertical(AlignKeyword::Bottom),
+            // `absbottom` is not in the standard, but in other browsers.
+            Some("bottom" | "absbottom") => self.vertical(AlignKeyword::Bottom),
             Some("absmiddle" | "abscenter") => self.vertical(AlignKeyword::Middle),
             Some("middle" | "center") => self.vertical(AlignKeyword::MiddleOnBaseline),
             _ => {}
@@ -353,14 +375,16 @@ impl Hints<'_> {
     }
 
     fn size(&mut self, name: &str, property: Property) {
-        if let Some(length) = self.element.attribute(name).and_then(dimension) {
-            self.set(property, Declared::Size(SizeValue::Length(length)));
-        }
+        self.size_if(name, property, |_| true);
     }
 
     fn size_unless_zero(&mut self, name: &str, property: Property) {
+        self.size_if(name, property, |length| !is_zero(length));
+    }
+
+    fn size_if(&mut self, name: &str, property: Property, counts: fn(Length) -> bool) {
         let length = self.element.attribute(name).and_then(dimension);
-        if let Some(length) = length.filter(|length| !is_zero(*length)) {
+        if let Some(length) = length.filter(|length| counts(*length)) {
             self.set(property, Declared::Size(SizeValue::Length(length)));
         }
     }
@@ -383,7 +407,7 @@ impl Hints<'_> {
 
     /// Lines of one pixel, or of the width there is, at these sides and none at the
     /// others.
-    fn lines(&mut self, style: BorderStyle, sides: &[usize]) {
+    fn only_lines(&mut self, style: BorderStyle, sides: &[usize]) {
         let none = Declared::BorderStyle(BorderStyle::None);
         let line = Declared::Length(Length::Px(1.0));
         self.set_sides(values::BORDER_WIDTHS, &ALL, &line);
@@ -413,7 +437,7 @@ impl Hints<'_> {
         }
         let rules = rules(self.element);
         if rules.is_some() {
-            let hidden = Declared::BorderStyle(Hidden);
+            let hidden = Declared::BorderStyle(BorderStyle::Hidden);
             self.set_sides(values::BORDER_STYLES, &ALL, &hidden);
             self.set(Property::BorderCollapse, Declared::BorderCollapse(true));
         }
@@ -427,7 +451,7 @@ impl Hints<'_> {
         }
         let frame = frame(self.element);
         if let Some(sides) = frame {
-            let hidden = Declared::BorderStyle(Hidden);
+            let hidden = Declared::BorderStyle(BorderStyle::Hidden);
             self.set_sides(values::BORDER_STYLES, &ALL, &hidden);
             self.set_sides(values::BORDER_STYLES, sides, &outset);
         }
@@ -440,54 +464,55 @@ impl Hints<'_> {
     }
 
     /// What the table around it says about a cell.
-    fn cell(&mut self, document: &Document, cell: NodeId) {
-        let row = parent(document, cell, &["tr"]);
-        let Some(table) = row.and_then(|(row, _)| table_of(document, row)) else {
+    fn cell(&mut self, page: &mut Surroundings<'_>, cell: NodeId) {
+        let row = parent(page.document, cell, &["tr"]);
+        let Some(table) = row.and_then(|(row, _)| page.table_of(row)) else {
             return;
         };
-        if let Some(padding) = table.attribute("cellpadding").and_then(non_negative) {
+        if let Some(padding) = table.padding {
             let padding = Declared::Length(Length::Px(padding));
             self.set_sides(values::PADDINGS, &ALL, &padding);
         }
-        if has_border(table) {
+        if table.border {
             let line = Declared::Length(Length::Px(1.0));
             self.set_sides(values::BORDER_WIDTHS, &ALL, &line);
             let inset = Declared::BorderStyle(BorderStyle::Inset);
             self.set_sides(values::BORDER_STYLES, &ALL, &inset);
         }
-        match rules(table) {
+        match table.rules {
             None => {}
-            Some(Rules::None | Rules::Groups | Rules::Rows) => self.lines(BorderStyle::None, &[]),
-            Some(Rules::Columns) => self.lines(BorderStyle::Solid, &ACROSS),
-            Some(Rules::All) => self.lines(BorderStyle::Solid, &ALL),
+            Some(Rules::None | Rules::Groups | Rules::Rows) => {
+                self.only_lines(BorderStyle::None, &[])
+            }
+            Some(Rules::Columns) => self.only_lines(BorderStyle::Solid, &ACROSS),
+            Some(Rules::All) => self.only_lines(BorderStyle::Solid, &ALL),
         }
     }
 
     /// Lines beside a group of columns.
-    fn line_columns(&mut self, document: &Document, node: NodeId) {
-        let table = parent(document, node, &["table"]);
-        let groups = table.is_some_and(|(_, table)| rules(table) == Some(Rules::Groups));
-        if groups && self.element.name == "colgroup" {
-            self.line(&ACROSS);
+    fn line_columns(&mut self, page: &mut Surroundings<'_>, node: NodeId) {
+        let rules = page.table_around(node).and_then(|table| table.rules);
+        if rules == Some(Rules::Groups) && self.element.name == "colgroup" {
+            self.add_lines(&ACROSS);
         }
     }
 
     /// Lines above and below a row or a group of rows.
-    fn line_rows(&mut self, document: &Document, node: NodeId) {
+    fn line_rows(&mut self, page: &mut Surroundings<'_>, node: NodeId) {
         let row = self.element.name == "tr";
         let table = if row {
-            table_of(document, node)
+            page.table_of(node)
         } else {
-            parent(document, node, &["table"]).map(|(_, table)| table)
+            page.table_around(node)
         };
-        match table.and_then(rules) {
-            Some(Rules::Rows) if row => self.line(&DOWN),
-            Some(Rules::Groups) if !row => self.line(&DOWN),
+        match table.and_then(|table| table.rules) {
+            Some(Rules::Rows) if row => self.add_lines(&DOWN),
+            Some(Rules::Groups) if !row => self.add_lines(&DOWN),
             _ => {}
         }
     }
 
-    fn line(&mut self, sides: &[usize]) {
+    fn add_lines(&mut self, sides: &[usize]) {
         let width = Declared::Length(Length::Px(1.0));
         self.set_sides(values::BORDER_WIDTHS, sides, &width);
         let solid = Declared::BorderStyle(BorderStyle::Solid);
@@ -507,13 +532,23 @@ fn parent<'a>(
     fits.then_some((id, parent))
 }
 
-/// The table that a row is in, by itself or in a group.
-fn table_of(document: &Document, row: NodeId) -> Option<&Element> {
-    let (id, around) = parent(document, row, &["table", "thead", "tbody", "tfoot"])?;
-    if around.name == "table" {
-        return Some(around);
+impl Surroundings<'_> {
+    /// Of the table that a row is in, by itself or in a group.
+    fn table_of(&mut self, row: NodeId) -> Option<TableParts> {
+        let group = parent(self.document, row, &["thead", "tbody", "tfoot"]);
+        self.table_around(group.map_or(row, |(group, _)| group))
     }
-    parent(document, id, &["table"]).map(|(_, table)| table)
+
+    /// Of the table whose child `node` is.
+    fn table_around(&mut self, node: NodeId) -> Option<TableParts> {
+        let (id, table) = parent(self.document, node, &["table"])?;
+        let read = || TableParts {
+            padding: table.attribute("cellpadding").and_then(non_negative),
+            border: has_border(table),
+            rules: rules(table),
+        };
+        Some(*self.tables.entry(id).or_insert_with(read))
+    }
 }
 
 /// How wide the border of a table is that has the attribute.
@@ -557,8 +592,17 @@ fn frame(table: &Element) -> Option<&'static [usize]> {
 
 /// A whole number that is not negative; whatever comes after it does not count.
 fn non_negative(text: &str) -> Option<f32> {
-    let number = integer(text).filter(|number| *number >= 0)?;
-    values::finite(number)
+    let text = text.trim_start_matches(|c: char| c.is_ascii_whitespace());
+    let digits = text.strip_prefix(['+', '-']).unwrap_or(text);
+    let end = digits.bytes().take_while(u8::is_ascii_digit).count();
+    let number = pixels(&digits[..end])?;
+    (number == 0.0 || !text.starts_with('-')).then_some(number)
+}
+
+/// A number, or the largest there is in its place.
+fn pixels(number: &str) -> Option<f32> {
+    let number: f64 = number.parse().ok()?;
+    values::finite(number.min(values::LARGEST))
 }
 
 fn is_zero(length: Length) -> bool {
@@ -578,7 +622,7 @@ pub fn dimension(text: &str) -> Option<Length> {
         .strip_prefix('.')
         .map_or(0, |rest| 1 + digits(rest));
     let (number, rest) = text.split_at(whole + fraction);
-    let number = values::finite(number.parse::<f64>().ok()?)?;
+    let number = pixels(number)?;
     Some(if rest.starts_with('%') {
         Length::Percent(number)
     } else {
@@ -1006,6 +1050,30 @@ mod tests {
         assert_eq!(link(page), rgb(0xFF0000));
     }
 
+    /// Read again for every cell, this attribute took minutes.
+    #[test]
+    fn a_long_attribute_on_a_table_with_many_cells_is_read_once() {
+        let padding = "0".repeat(1_000_000);
+        let cells = "<td>".repeat(5_000);
+        let start = std::time::Instant::now();
+        let cell = x(&format!(
+            "<table cellpadding={padding}7><tr>{cells}<td id=x></table>"
+        ));
+        assert_eq!(cell.padding[TOP], Size::Px(7.0));
+        let took = start.elapsed();
+        assert!(took.as_secs() < 10, "{took:?}");
+    }
+
+    #[test]
+    fn numbers_past_the_largest_count_as_the_largest() {
+        let table = x("<table id=x width=99999999 cellspacing=99999999999999999999>");
+        assert_eq!(table.width, Size::Px(1.0e7));
+        assert_eq!(table.table.spacing, [1.0e7; 2]);
+        let table = x("<table id=x width=99999999% border=-3>");
+        assert_eq!(table.width, Size::Percent(1.0e7));
+        assert_eq!(table.border[TOP].width, 1.0);
+    }
+
     #[test]
     fn rules_across_the_page_have_a_size_and_a_side() {
         let box_of = |attributes: &str| {
@@ -1021,6 +1089,9 @@ mod tests {
         assert_eq!(box_of("size=0"), (auto, [1.0; 3], inset));
         assert_eq!(box_of("noshade"), (auto, [1.0; 3], solid));
         assert_eq!(box_of("size=10 color=red"), (auto, [5.0; 3], solid));
+        // As high as it says, like in Edge.
+        assert_eq!(box_of("size=5 noshade").1[..2], [3.0, 2.0]);
+        assert_eq!(box_of("size=1 noshade").1[..2], [1.0, 0.0]);
         assert_eq!(x("<hr id=x color=red>").border[TOP].color, rgb(0xFF0000));
         let hr = x("<hr id=x align=right width=50%>");
         assert_eq!(hr.width, Size::Percent(50.0));

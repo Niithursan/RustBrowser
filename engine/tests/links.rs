@@ -54,12 +54,12 @@ fn the_start_pages_links_lead_to_every_other_test_page() {
     let mut page = load(&start.unwrap().bytes, "rust-browser:test/start");
     assert!(page.set_viewport(Viewport {
         width: 1200,
-        height: 1100,
+        height: 1200,
         scale: 1.0
     }));
     // Every point of one column through the links' first letters.
     let mut found = Vec::new();
-    for y in 0..1100 {
+    for y in 0..1200 {
         let at = (75.0, y as f32);
         for event in click(&mut page, at, at) {
             let Event::LinkFollowed(address) = event else {
@@ -78,7 +78,7 @@ fn the_start_pages_links_lead_to_every_other_test_page() {
         .map(|name| format!("rust-browser:test/{name}"))
         .collect();
     others.sort();
-    assert_eq!(others.len(), 11);
+    assert_eq!(others.len(), 12);
     assert_eq!(found, others);
 }
 

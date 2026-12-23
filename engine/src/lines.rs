@@ -326,10 +326,17 @@ struct Span {
 /// again in the room there is.
 const MAX_TRIES: usize = 4;
 
-/// Breaks the paragraph into lines, the first at `y` 0, and places the floats
-/// in it. Says also where what comes after it starts, which is lower than the last line
-/// if that ends by clearing floats.
-pub fn lines(setup: &Setup<'_>, room: &mut dyn Room) -> (Vec<Line>, f32, Vec<Anchor>) {
+/// The lines of a paragraph, the first at `y` 0.
+pub struct Lines {
+    pub lines: Vec<Line>,
+    /// Where what comes after it starts: lower than the last line if that ends by
+    /// clearing floats.
+    pub end: f32,
+    pub anchors: Vec<Anchor>,
+}
+
+/// Breaks the paragraph into lines and places the floats in it.
+pub fn lines(setup: &Setup<'_>, room: &mut dyn Room) -> Lines {
     let initial = ComputedStyle::initial();
     let mut inlines: Vec<Inline<'_>> = Vec::with_capacity(setup.paragraph.inlines.len());
     for inline in &setup.paragraph.inlines {
@@ -519,6 +526,9 @@ struct Floats {
     next: usize,
     /// Those that did not fit beside the line: they go below it.
     below: Vec<usize>,
+    /// Those after the line break that ends the line: they go below the floats it
+    /// clears, too.
+    after_break: Vec<usize>,
 }
 
 struct Maker<'a> {
@@ -564,7 +574,7 @@ struct Place {
 
 impl Maker<'_> {
     /// Puts as many chunks on each line as fit beside the floats.
-    fn lines(&self, room: &mut dyn Room) -> (Vec<Line>, f32, Vec<Anchor>) {
+    fn lines(&self, room: &mut dyn Room) -> Lines {
         let chunks = &self.setup.paragraph.chunks;
         let (mut lines, mut anchors) = (Vec::new(), Vec::new());
         // The inline boxes open where the line starts.
@@ -614,11 +624,18 @@ impl Maker<'_> {
             if clear.any() {
                 y = y.max(room.below(clear));
             }
+            for flow in floats.after_break.drain(..) {
+                room.float(flow, y);
+            }
             lines.push(line);
             anchors.append(&mut outs);
         }
         self.join_backgrounds(&mut lines);
-        (lines, y, anchors)
+        Lines {
+            lines,
+            end: y,
+            anchors,
+        }
     }
 
     /// Works out [`InlineBox::background_area`] for the elements with a
@@ -715,7 +732,9 @@ impl Maker<'_> {
                         used
                     };
                     let free = on.map(|on| sides.1 - sides.0 - taken - on);
-                    if !broken && floats.below.is_empty() && self.fits(flow, *y, free, room) {
+                    if broken {
+                        floats.after_break.push(flow);
+                    } else if floats.below.is_empty() && self.fits(flow, *y, free, room) {
                         if (inside || opened) && used.is_some() {
                             beside.push((at, flow));
                             taken += self.float_width(flow).max(0.0);

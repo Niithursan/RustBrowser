@@ -1184,7 +1184,7 @@ tables and their parts), tables (`table-layout`, `border-collapse`, `border-spac
 (`flex` and `flex-flow` with their parts, `order`, `gap`, `justify-content`, `align-items`,
 `align-self`, `align-content`, `place-content`, `place-items`, `place-self` and the old
 `-webkit-` names), `color`, text (`font` and its family, size, weight,
-style and line height, `text-align` with `justify`, `text-indent`, `letter-spacing`,
+style and line height, `text-align` with `justify` and the `-webkit-` values that also move blocks, `text-indent`, `letter-spacing`,
 `word-spacing`, `text-transform`, `text-decoration` with its line and colour,
 `white-space`, `vertical-align`), the box model (`width`,
 `height`, their minimums and maximums, margins, padding, borders in every style,
@@ -1211,7 +1211,8 @@ sheets count as the HTML standard's rendering section says, and every rule of th
 wins over them: `width`, `height`, `align`, `valign`, `bgcolor`, `background`, `border`,
 `bordercolor`, `cellpadding`, `cellspacing`, `frame`, `rules`, `nowrap`, `hspace`,
 `vspace`, `frameborder`, `clear`, `size`, `noshade`, and those of `<font>` and `<body>`
-(only `vlink` and `alink` do nothing, as no link counts as visited or pressed). `<center>`
+(but not `vlink` and `alink`, as no link counts as visited or pressed). Those of
+`<marquee>`, which stands still, do nothing. `<center>`
 and `align` also move the blocks and tables in an element, as in other browsers. Lines go around
 floats, and everything is painted in the order of CSS 2 appendix E. Shapes are cut to
 what shows before they are filled. `<img>` and background pictures are PNG and JPEG files
@@ -1239,7 +1240,7 @@ white space and inline blocks, Magazine (`magazine.html`) shows floats, position
 and overlapping boxes, opacity and a header that stays in place, Flexbox (`flexbox.html`) shows rows and
 columns that share their room, wrap and line up, Tables (`tables.html`) shows column widths,
 cells over several rows and columns, captions and shared borders, Discussion
-(`discussion.html`) shows replies in nested tables that only old attributes lay out, Lists
+(`discussion.html`) shows replies in nested tables, laid out by old attributes, Lists
 (`lists.html`) shows nested lists, numbers and bullets, counters, quotes and text that
 only the style sheet adds, Pictures (`pictures.html`) shows PNG, JPEG and GIF
 pictures and backgrounds with their sizes, transparency, repeating and positions, and

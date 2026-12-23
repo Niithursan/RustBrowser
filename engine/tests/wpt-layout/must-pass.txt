@@ -493,6 +493,7 @@ css/CSS2/borders/border-conflict-style-103.xht
 css/CSS2/borders/border-conflict-style-104.xht
 css/CSS2/borders/border-conflict-style-105.xht
 css/CSS2/borders/border-conflict-style-106.xht
+css/CSS2/borders/border-conflict-style-107.html
 css/CSS2/borders/border-left-001.xht
 css/CSS2/borders/border-left-003.xht
 css/CSS2/borders/border-left-005.xht

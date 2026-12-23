@@ -8,7 +8,7 @@
 //! `list-item`, `inline`, `inline-block`, `flex`, `inline-flex`, `none`), `color`, the font
 //! (`font-family`,
 //! `font-size`, `font-weight`, `font-style`, `line-height` and `font`), text
-//! (`text-align`, `text-indent`, `letter-spacing`, `word-spacing`,
+//! (`text-align` with the `-webkit-` values that also move blocks, `text-indent`, `letter-spacing`, `word-spacing`,
 //! `text-transform`, solid `text-decoration` lines, `white-space`,
 //! `vertical-align`), the box model (`width`, `height` and their minimums and
 //! maximums, margins, padding, borders, `box-sizing`), positioning (`position`
@@ -134,20 +134,18 @@ pub enum TextAlign {
 
 impl TextAlign {
     pub fn moves_blocks(self) -> bool {
-        self.share_of_blocks().is_some()
+        matches!(
+            self,
+            TextAlign::BlocksLeft | TextAlign::BlocksRight | TextAlign::BlocksCenter
+        )
     }
 
-    /// How much of the room that a block leaves is on its left, if this moves blocks.
-    pub fn share_of_blocks(self) -> Option<f32> {
+    /// How much of the room that a block leaves is on its left.
+    pub fn share_of_blocks(self) -> f32 {
         match self {
-            TextAlign::BlocksLeft => Some(0.0),
-            TextAlign::BlocksCenter => Some(0.5),
-            TextAlign::BlocksRight => Some(1.0),
-            TextAlign::Start
-            | TextAlign::Left
-            | TextAlign::Right
-            | TextAlign::Center
-            | TextAlign::Justify => None,
+            TextAlign::BlocksCenter => 0.5,
+            TextAlign::BlocksRight => 1.0,
+            _ => 0.0,
         }
     }
 
@@ -157,7 +155,7 @@ impl TextAlign {
             TextAlign::Center => 0.5,
             TextAlign::Right => 1.0,
             TextAlign::Start | TextAlign::Left | TextAlign::Justify => 0.0,
-            blocks => blocks.share_of_blocks().unwrap_or(0.0),
+            blocks => blocks.share_of_blocks(),
         }
     }
 }
@@ -2153,7 +2151,7 @@ pub fn length(value: &Value) -> Option<Length> {
 
 /// Values beyond this many pixels are refused, so that sums of them stay
 /// finite and exact enough.
-const LARGEST: f64 = 1.0e7;
+pub const LARGEST: f64 = 1.0e7;
 
 pub fn finite(value: impl Into<f64>) -> Option<f32> {
     let value = value.into();

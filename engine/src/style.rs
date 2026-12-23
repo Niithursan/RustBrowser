@@ -1100,7 +1100,9 @@ pub struct Computing {
     at: usize,
     initial: ComputedStyle,
     root_font_size: f32,
-    body: attributes::Body,
+    body: attributes::BodyColors,
+    /// What the attributes of tables say about their cells.
+    tables: attributes::Tables,
     ancestors: Ancestors,
     /// What `display: none` hides, with everything inside it.
     hidden: Vec<bool>,
@@ -1140,7 +1142,8 @@ impl Computing {
             at: 0,
             initial: ComputedStyle::initial(),
             root_font_size: ComputedStyle::INITIAL_FONT_SIZE,
-            body: attributes::Body::default(),
+            body: attributes::BodyColors::default(),
+            tables: attributes::Tables::default(),
             ancestors: Ancestors::default(),
             hidden: vec![false; document.nodes.len()],
             pictures: Vec::new(),
@@ -1204,6 +1207,7 @@ impl Computing {
             hidden,
             quirks,
             body,
+            tables,
             ..
         } = self;
         let context = Context {
@@ -1235,12 +1239,13 @@ impl Computing {
                     let centred = Declared::TextAlign(TextAlign::Center);
                     cascade.hints.push((Property::TextAlign, centred));
                 }
-                let page = attributes::Page {
+                let mut page = attributes::Surroundings {
                     document,
                     quirks: *quirks,
                     body: *body,
+                    tables,
                 };
-                let written = attributes::hints(&page, id, element, base, images);
+                let written = attributes::hints(&mut page, id, element, base, images);
                 cascade.hints.extend(written);
                 if let Some(text) = element.attribute("style") {
                     cascade.attribute = sheets::read_style_attribute(text, base, images, ignored);
@@ -1259,7 +1264,7 @@ impl Computing {
                     style.quirky = cascade.quirky_margins(&element.name);
                 }
                 if element.name == "body" {
-                    *body = attributes::Body::new(element, style.color);
+                    *body = attributes::BodyColors::new(element, style.color);
                 }
                 if parent_is_document {
                     *root_font_size = style.font_size;
@@ -2114,11 +2119,11 @@ fn resolve(
 }
 
 #[cfg(test)]
-pub(crate) mod tests {
+mod tests {
     use super::*;
     use crate::html;
 
-    pub fn styled(page: &str) -> (Document, Styles, Ignored) {
+    pub(super) fn styled(page: &str) -> (Document, Styles, Ignored) {
         let document = html::read(page.as_bytes()).document;
         let mut ignored = Ignored::default();
         let mut images = Images::default();
@@ -2129,7 +2134,7 @@ pub(crate) mod tests {
         (document, styles, ignored)
     }
 
-    pub fn style_of<'s>(
+    pub(super) fn style_of<'s>(
         document: &Document,
         styles: &'s Styles,
         id_attr: &str,
