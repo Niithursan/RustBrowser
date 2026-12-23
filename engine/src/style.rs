@@ -780,9 +780,15 @@ impl Styles {
     }
 
     /// Makes the style of a picture that shows, once the headers of all were read: one
-    /// that is not there has what stands for it instead. A picture that is lost after that
-    /// can be given here again.
-    pub fn set_picture(&mut self, picture: &ShownPicture, document: &Document, images: &Images) {
+    /// that is not there has what stands for it instead, unless it `stands_empty`. A
+    /// picture that is lost after that can be given here again.
+    pub fn set_picture(
+        &mut self,
+        picture: &ShownPicture,
+        document: &Document,
+        images: &Images,
+        stands_empty: bool,
+    ) {
         let id = picture.node;
         let (Some(style), Some(element)) = (self.of(id), document.element(id)) else {
             return;
@@ -791,6 +797,7 @@ impl Styles {
         style.display = picture.display;
         match images.of_element(id) {
             Seen::Picture(..) => style.display = on_its_own_without_flex(style.display),
+            _ if stands_empty => style.display = on_its_own_without_flex(style.display),
             Seen::Missing(Missing::Space(_)) => self.keep_space(id, &mut style, element),
             Seen::Missing(Missing::Broken) => {
                 self.break_picture(id, &mut style, element, picture.named);
@@ -1360,7 +1367,7 @@ pub fn compute(
     assert_eq!(done, Progress::Done);
     let (mut styles, pictures) = computing.finish();
     for picture in &pictures {
-        styles.set_picture(picture, document, images);
+        styles.set_picture(picture, document, images, false);
     }
     styles
 }

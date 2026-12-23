@@ -1,6 +1,7 @@
 //! PNG files: their headers, and their pixels through the `png` crate.
 
-use super::{Bitmap, Header, Kind, Orientation, orientation_in_exif, pixels_of};
+use super::orientation::{self, Orientation};
+use super::{Bitmap, Header, Kind, bytes_of};
 use std::io::Cursor;
 
 /// How every PNG file starts.
@@ -9,8 +10,7 @@ pub const START: &[u8] = b"\x89PNG\r\n\x1a\n";
 /// What the decoder may take besides the pixels it gives, in bytes.
 const DECODER_ROOM: usize = 8 * 1024 * 1024;
 
-/// A decoder that is at the pixels.
-fn reader(file: &[u8]) -> Option<png::Reader<Cursor<&[u8]>>> {
+fn decoder(file: &[u8]) -> png::Decoder<Cursor<&[u8]>> {
     let limits = png::Limits {
         bytes: DECODER_ROOM,
     };
@@ -21,40 +21,49 @@ fn reader(file: &[u8]) -> Option<png::Reader<Cursor<&[u8]>>> {
     decoder.set_transformations(
         png::Transformations::normalize_to_color8() | png::Transformations::ALPHA,
     );
-    let header = decoder.read_header_info().ok()?;
-    // Before anything is worked out from them: a file can say any size.
-    pixels_of(header.width, header.height)?;
-    decoder.read_info().ok()
+    decoder
 }
 
 pub fn header(file: &[u8]) -> Option<Header> {
-    let reader = reader(file)?;
-    let info = reader.info();
+    let mut decoder = decoder(file);
+    let info = decoder.read_header_info().ok()?;
     let (width, height) = (info.width, info.height);
-    let pixels = pixels_of(width, height)?;
+    // The standard ends there.
+    if width.max(height) > i32::MAX as u32 {
+        return None;
+    }
+    let mut header = Header {
+        kind: Kind::Png,
+        width,
+        height,
+        orientation: Orientation::default(),
+        working: usize::MAX,
+    };
+    if width.max(height) > u32::from(u16::MAX) {
+        // Far past the limits. The decoder is not made to work anything out from that.
+        return Some(header);
+    }
+    let reader = decoder.read_info().ok()?;
+    let info = reader.info();
+    let pixels = header.bytes();
     // The decoder gives grey pixels in two bytes, from which those of four are made.
     let mut second = match reader.output_color_type().0 {
         png::ColorType::GrayscaleAlpha => pixels / 2,
         _ => 0,
     };
     let exif = info.exif_metadata.as_deref();
-    let orientation = exif.map_or(Orientation::default(), orientation_in_exif);
-    if orientation.swaps_sides() {
+    header.orientation = exif.map_or(Orientation::default(), orientation::in_exif);
+    if header.orientation.swaps_sides() {
         second = pixels;
     }
-    Some(Header {
-        kind: Kind::Png,
-        width,
-        height,
-        orientation,
-        working: pixels.checked_add(second)?.checked_add(DECODER_ROOM)?,
-    })
+    header.working = pixels.checked_add(second)?.checked_add(DECODER_ROOM)?;
+    Some(header)
 }
 
 pub fn decode(file: &[u8], header: &Header) -> Option<Bitmap> {
-    let mut reader = reader(file)?;
+    let mut reader = decoder(file).read_info().ok()?;
     let (width, height) = (header.width, header.height);
-    let size = pixels_of(width, height)?;
+    let size = bytes_of(width, height);
     let needed = reader.output_buffer_size()?;
     if needed > size {
         return None;

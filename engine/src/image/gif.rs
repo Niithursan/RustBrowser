@@ -1,7 +1,8 @@
 //! GIF files: their headers, and the pixels of their first picture through the `gif`
 //! crate. An animation stands still on that.
 
-use super::{Bitmap, Header, Kind, Orientation, pixels_of};
+use super::orientation::Orientation;
+use super::{Bitmap, Header, Kind, bytes_of};
 use gif::{DecodeOptions, Decoder};
 
 /// How GIF files start.
@@ -44,15 +45,12 @@ pub fn header(file: &[u8]) -> Option<Header> {
     // The area grows to hold the first picture, as in other browsers.
     let width = u32::from(decoder.width()).max(frame.left + frame.width);
     let height = u32::from(decoder.height()).max(frame.top + frame.height);
-    if width == 0 || height == 0 {
-        return None;
-    }
     Some(Header {
         kind: Kind::Gif,
         width,
         height,
         orientation: Orientation::default(),
-        working: pixels_of(width, height)?.checked_add(2 * TABLES)?,
+        working: bytes_of(width, height).saturating_add(2 * TABLES),
     })
 }
 
@@ -75,7 +73,7 @@ pub fn decode(file: &[u8], header: &Header) -> Option<Bitmap> {
     };
     let colours: Vec<[u8; 4]> = (0..=255).map(colour).collect();
 
-    let mut pixels = vec![0; pixels_of(header.width, header.height)?];
+    let mut pixels = vec![0; header.bytes()];
     let stride = header.width as usize * 4;
     let (left, top) = (frame.left as usize * 4, frame.top as usize);
     let (width, height) = (frame.width as usize, frame.height as usize);

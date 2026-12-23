@@ -198,27 +198,22 @@ pub struct FlowBox {
     pub height_matters: bool,
 }
 
-/// A picture in the page, and its own size in CSS pixels. [`ImageId::NONE`] is one that
-/// is missing and keeps its space, in which there can be words.
+/// A picture in the page, and its own size in CSS pixels. Without an `image` it is missing
+/// and keeps its space, in which there can be words.
 #[derive(Clone, Copy, Debug)]
 pub struct Picture {
-    pub image: ImageId,
+    pub image: Option<ImageId>,
     pub width: f32,
     pub height: f32,
 }
 
 impl Picture {
-    fn new(image: ImageId, (width, height): (u32, u32)) -> Picture {
+    fn new(image: Option<ImageId>, (width, height): (u32, u32)) -> Picture {
         Picture {
             image,
             width: width as f32,
             height: height as f32,
         }
-    }
-
-    /// Whether it is there.
-    pub fn shows(&self) -> bool {
-        self.image != ImageId::NONE
     }
 }
 
@@ -544,8 +539,13 @@ pub struct Building {
     counters: Counters,
     walk: Vec<Walk>,
     room: Room,
-    /// What the page would take on top of that if none of its pictures could be decoded.
-    if_lost: usize,
+}
+
+/// About the most that what stands for a missing picture takes: an icon, a frame and the
+/// words for it.
+pub fn stand_in_memory(picture: &crate::dom::Element) -> usize {
+    let words = style::picture_text(picture).unwrap_or_default();
+    3 * SHOWN_MEMORY + words.len() * BYTE_MEMORY
 }
 
 /// What the flow tree is built from.
@@ -630,7 +630,6 @@ impl Building {
             counters: Counters::new(document, styles),
             walk,
             room: Room(MOST_MEMORY.saturating_sub(nodes)),
-            if_lost: 0,
         }
     }
 
@@ -644,18 +643,16 @@ impl Building {
             containers: std::mem::take(&mut self.containers),
             breaks: LineSegmenter::new_for_non_complex_scripts(LineBreakOptions::default()),
             room: std::mem::replace(&mut self.room, Room(0)),
-            if_lost: self.if_lost,
         };
         let progress = self.read(sources, &mut reading, pace);
         self.tree = reading.tree;
         self.containers = reading.containers;
         self.room = reading.room;
-        self.if_lost = reading.if_lost;
         progress
     }
 
     pub fn finish(mut self) -> FlowTree {
-        self.tree.memory_left = self.room.0.saturating_sub(self.if_lost);
+        self.tree.memory_left = self.room.0;
         self.tree
     }
 
@@ -753,20 +750,16 @@ impl Building {
                     if style::is_picture(e) {
                         match images.of_element(source.node) {
                             Seen::Picture(image, size) => {
-                                reading.picture(source, style, Picture::new(image, size));
-                                // An icon, a frame and words, should it get lost.
-                                let words = style::picture_text(e).unwrap_or_default();
-                                reading.if_lost += 3 * SHOWN_MEMORY + words.len() * BYTE_MEMORY;
+                                let picture = Picture::new(Some(image), size);
+                                reading.picture(source, style, picture);
                             }
                             Seen::Missing(missing) => {
                                 let space = match missing {
                                     Missing::Broken => None,
-                                    Missing::Space(Some(size)) => {
-                                        Some(Picture::new(ImageId::NONE, size))
-                                    }
+                                    Missing::Space(Some(size)) => Some(Picture::new(None, size)),
                                     Missing::Space(None) => {
                                         style::stated_size(e).map(|(width, height)| Picture {
-                                            image: ImageId::NONE,
+                                            image: None,
                                             width,
                                             height,
                                         })
@@ -888,8 +881,6 @@ struct Reading<'a> {
     containers: Vec<Container>,
     breaks: LineSegmenterBorrowed<'static>,
     room: Room,
-    /// As in [`Building`].
-    if_lost: usize,
 }
 
 impl Reading<'_> {
@@ -1004,7 +995,7 @@ impl Reading<'_> {
         }
         if let Some((part, style)) = icon {
             let broken = Picture {
-                image: ImageId::BROKEN,
+                image: Some(ImageId::BROKEN),
                 width: 0.0,
                 height: 0.0,
             };

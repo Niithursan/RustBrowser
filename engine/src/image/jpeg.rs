@@ -1,6 +1,7 @@
 //! JPEG files: their headers, and their pixels through the `zune-jpeg` crate.
 
-use super::{Bitmap, Header, Kind, Orientation, orientation_in_exif, pixels_of};
+use super::orientation::{self, Orientation};
+use super::{Bitmap, Header, Kind, MAX_PIXELS, bytes_of};
 use zune_jpeg::JpegDecoder;
 use zune_jpeg::zune_core::bytestream::ZCursor;
 use zune_jpeg::zune_core::colorspace::ColorSpace;
@@ -15,6 +16,13 @@ const EXIF: &[u8] = b"Exif\0\0";
 const TABLES: usize = 2 << 20;
 
 type Decoder<'a> = JpegDecoder<ZCursor<&'a [u8]>>;
+
+/// The most scans of a picture of this size. Each goes through all of it: 20 are far more
+/// than programs write, and take the largest about two seconds. One with more is broken.
+fn most_scans(width: u32, height: u32) -> usize {
+    let largest = bytes_of(width, height).max(1);
+    (20 * (MAX_PIXELS as usize * 4) / largest).clamp(20, 100)
+}
 
 /// A decoder that has read the headers, up to the start of the first scan.
 fn decoder(file: &[u8]) -> Option<Decoder<'_>> {
@@ -41,14 +49,15 @@ pub fn header(file: &[u8]) -> Option<Header> {
     if !matches!(components, 1 | 3 | 4) || width == 0 || height == 0 {
         return None;
     }
-    let pixels = pixels_of(width, height)?;
+    let pixels = bytes_of(width, height);
     let mut working = pixels;
     if !(info.sof.is_sequential_dct() && in_one_scan(&mut decoder, file, components)) {
-        // Every scan adds to the coefficients, two bytes each, so all of them are kept
-        // until the last one. They come in groups of blocks, up to 32 samples a side.
+        // Every scan adds to the coefficients, so all of them are kept until the last one.
+        // They come in groups of blocks, up to 32 samples a side.
+        let each = if info.sof.is_sequential_dct() { 4 } else { 2 };
         for plane in decoder.raw_output().layout()?.iter().take(components) {
             let samples = (plane.stride + 32) * (plane.allocated_height + 32);
-            working = working.checked_add(samples.checked_mul(2)?)?;
+            working = working.checked_add(samples.checked_mul(each)?)?;
         }
     }
     let orientation = orientation(file);
@@ -92,7 +101,7 @@ fn orientation(file: &[u8]) -> Orientation {
         let segment = file.get(at + 4..at + 2 + length).unwrap_or_default();
         match (marker, segment.strip_prefix(EXIF)) {
             (0xda, _) => break,
-            (0xe1, Some(exif)) => return orientation_in_exif(exif),
+            (0xe1, Some(exif)) => return orientation::in_exif(exif),
             _ => at += 2 + length,
         }
     }
@@ -106,7 +115,9 @@ pub fn decode(file: &[u8], header: &Header) -> Option<Bitmap> {
     if (u32::from(info.width), u32::from(info.height)) != (width, height) {
         return None;
     }
-    let mut pixels = vec![0; pixels_of(width, height)?];
+    let mut pixels = vec![0; bytes_of(width, height)];
+    let options = decoder.options();
+    decoder.set_options(options.jpeg_set_max_scans(most_scans(width, height)));
     let needed = decoder.output_buffer_size()?;
     decoder.decode_into(pixels.get_mut(..needed)?).ok()?;
     if decoder.output_colorspace()? == ColorSpace::RGB {
@@ -126,5 +137,17 @@ fn add_opacity(pixels: &mut [u8]) {
         let (from, to) = (pixel * 3, pixel * 4);
         pixels.copy_within(from..from + 3, to);
         pixels[to + 3] = 255;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::most_scans;
+
+    #[test]
+    fn a_large_picture_may_have_fewer_scans() {
+        assert_eq!(most_scans(1000, 1000), 100);
+        assert_eq!(most_scans(4096, 4096), 80);
+        assert_eq!(most_scans(8192, 8192), 20);
     }
 }

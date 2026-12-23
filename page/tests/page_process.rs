@@ -973,6 +973,27 @@ fn the_largest_progressive_jpeg_takes_the_memory_that_its_header_says() {
     }
 }
 
+/// A file of the same size that is not progressive, but does not have all colours at once,
+/// takes 768 MiB besides its pixels. That is more than a page may take.
+#[test]
+fn a_jpeg_that_takes_too_much_memory_is_missing_and_the_page_goes_on() {
+    let _turn = much_memory();
+    let mut file = largest_jpeg();
+    let marker = |file: &PageFile, kind| {
+        let mut places = file.bytes.windows(2);
+        places.position(|two| two == [0xff, kind]).unwrap()
+    };
+    let (frame, scan) = (marker(&file, 0xc2), marker(&file, 0xda));
+    file.bytes[frame + 1] = 0xc0;
+    let length = usize::from(file.bytes[scan + 3]);
+    let component = file.bytes[scan + 5];
+    let first = [0xff, 0xda, 0, 8, 1, component, 0, 0, 63, 0];
+    file.bytes.splice(scan..scan + 2 + length, first);
+    let (_launcher, process, _) = opened_with(launcher(), LARGEST.to_owned(), vec![file]);
+    assert_eq!(process.status(), &Status::Running);
+    assert_eq!(process.picture().unwrap().pixels[..4], [0, 0, 255, 255]);
+}
+
 /// The page's text takes most of what a page may take, so that there is no memory for
 /// the picture, only for the small one after it.
 #[test]

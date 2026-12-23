@@ -694,6 +694,28 @@ fn a_bad_picture_is_missing_and_the_page_goes_on() {
     }
 }
 
+/// The page's text and the words for the picture do not fit in memory together. They have
+/// to only if the picture is missing, and then the page's own text comes first.
+#[test]
+fn the_words_for_a_picture_never_cut_the_text_of_the_page() {
+    let words = "a b ".repeat(1_000_000);
+    let text = "<p>text".repeat(150_000);
+    let solid = png(20, 12, |_, _| opaque(GREEN));
+    for (file, shown) in [(solid.clone(), 240), (claiming(solid, 40, 24), 0)] {
+        let file = PageFile {
+            address: "rust-browser:test/large.png".into(),
+            bytes: file,
+        };
+        let contents = format!("<img src=large.png alt='{words}'>{text}");
+        let mut page = load_with(&contents, vec![file]);
+        while let Some(event) = page.next_event() {
+            assert!(!matches!(event, Event::Notice(_)), "{event:?}");
+        }
+        let green = found(&draw(&mut page), GREEN);
+        assert_eq!(green.map_or(0, |(_, pixels)| pixels), shown);
+    }
+}
+
 #[test]
 fn pictures_in_hidden_elements_leave_the_room_to_the_others() {
     // Each takes all the room there is for a page's decoded pictures.
@@ -811,6 +833,9 @@ fn a_picture_past_the_limits_keeps_its_space() {
         after(&format!("<img src=large.png {rest}>"), files)
     };
     let png = |width, height| claiming(small.clone(), width, height);
+    // One whose picture is as far to the right on its area as it is wide.
+    let mut beside = gif(1, 1);
+    beside[20..28].copy_from_slice(&[255, 255, 0, 0, 255, 255, 1, 0]);
     // Those within the limits show, not the words for them. A JPEG file without most of
     // its pixels is grey there, and a GIF one clear.
     let words = "width=40 height=30 alt=words";
@@ -827,6 +852,10 @@ fn a_picture_past_the_limits_keeps_its_space() {
         jpeg(16_385, 1),
         jpeg(1, 16_385),
         jpeg(8192, 8193),
+        png(65_536, 1),
+        png(1, 1 << 30),
+        png(u32::MAX >> 1, u32::MAX >> 1),
+        beside,
     ] {
         assert_eq!(after(file, "width=40 height=30"), ([40, 18, 60, 30], 0));
     }

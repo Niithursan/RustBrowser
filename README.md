@@ -1217,7 +1217,8 @@ which work for nothing else. The browser hands over a picture's bytes and only t
 process decodes them. One that is missing or damaged, or that makes the decoder fail, shows
 as missing like in Edge: an icon with its `alt` text, or a frame of its size. One that is too
 large or of a kind that is not supported, such as SVG, WebP and AVIF, keeps its space
-without a frame, and shows its `alt` text there if it has any. List items are numbered by the counter `list-item`,
+without a frame, and shows its `alt` text there if it has any. The kind is known by how the
+address ends, so a WebP file whose address does not end in `.webp` shows as missing. List items are numbered by the counter `list-item`,
 with HTML's `start`, `reversed`, `value` and `type`; quote marks are English ones unless
 the page sets others, whatever its language. Text is split into
 runs by node, font and script, shaped by `harfrust` (kerning and ligatures included)
@@ -1264,7 +1265,7 @@ at most 1 MiB of text to a page with `content`, and a `counter-reset` or
 pixels on a side and 64 megapixels, the decoded pictures of a page take at most 256 MiB and
 its scaled copies at most 64 MiB, and one is only decoded if the memory for that fits beside
 the page's text; a page uses at most 1,024 style sheets and
-2,816 pictures.
+asks for at most 2,816 pictures.
 
 A page arrives in pieces of any size and always ends the same as when it is loaded at once
 (`Page::open`, `add`, `end`, `work`). The engine asks for each style sheet and picture

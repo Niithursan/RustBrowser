@@ -308,7 +308,7 @@ impl Loading {
                 }
                 let (mut styles, pictures) = computing.finish();
                 for picture in &pictures {
-                    styles.set_picture(picture, &page.document, &page.images);
+                    styles.set_picture(picture, &page.document, &page.images, false);
                 }
                 self.pictures = pictures;
                 page.styles = Arc::new(styles);
@@ -346,10 +346,16 @@ impl Loading {
                     return (Stage::Layout(None), Progress::Done);
                 }
                 // What stands for those is not in the flow yet. This happens once: there
-                // is nothing left to decode after it.
+                // is nothing left to decode after it. The page's own text is there already,
+                // so an icon and words only get what it and the pictures leave.
+                let mut left = page.flow.memory_left.saturating_sub(page.images.decoded());
                 let styles = Arc::make_mut(&mut page.styles);
                 for picture in self.pictures.iter().filter(|p| lost.contains(&p.node)) {
-                    styles.set_picture(picture, &page.document, &page.images);
+                    let element = page.document.element(picture.node);
+                    let after = left.checked_sub(element.map_or(0, flow::stand_in_memory));
+                    left = after.unwrap_or(left);
+                    let stands_empty = after.is_none();
+                    styles.set_picture(picture, &page.document, &page.images, stands_empty);
                 }
                 page.flow = Arc::default();
                 (start_flow(page), Progress::Done)

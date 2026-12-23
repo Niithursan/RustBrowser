@@ -479,8 +479,10 @@ colours wrong by up to 17 of 255, which 0.5.17 does not. The versions 0.5.18 and
 
 **Limits we add.** The size a file claims is checked before anything is decoded, as for `png`,
 and so is the memory that decoding takes, which `engine/src/image/jpeg.rs` works out from the
-header: for 64 megapixels up to 640 MiB when progressive with three colours, and 768 with four.
-The picture is missing if that does not fit beside the page. A file has at most 100 scans. If
+header: for 64 megapixels 640 MiB when progressive with three colours and 768 with four, and
+over 1 GiB when it is not progressive but has its colours one after another. The picture is
+missing if that does not fit beside the page. A file has at most 100 scans, and one of 64
+megapixels 20, because each scan goes through the whole picture. If
 it panics, only that picture is missing. It is fuzzed every night.
 
 ## `gif` 0.14.2, for GIF pictures

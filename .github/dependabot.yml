@@ -37,6 +37,9 @@ updates:
       # any minor one. Raise it by hand, with its record in docs/library-records.md.
       - dependency-name: ureq
         versions: ['>=3.7']
+      # Pinned too (engine/Cargo.toml): a new one may bring `unsafe` or other pixels.
+      - dependency-name: zune-jpeg
+      - dependency-name: zune-core
     commit-message:
       prefix: 'chore(deps)'
   - package-ecosystem: github-actions

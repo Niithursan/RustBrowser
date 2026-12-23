@@ -382,13 +382,15 @@ How each page process is kept apart and held to its limits:
   (16,384 a side, 64 megapixels, 256 MiB for all of a page's pictures). Large ones are
   decoded one at a time, and only if the memory worked out from the header fits beside
   the page's boxes and text, which come first: a picture never ends the page or cuts its
-  text. Compressed text and colour profiles are skipped. A file that a decoder refuses, or
+  text, and neither do the words that stand for one. Damaged pictures count too, up to 512
+  MiB of pixels for all that are tried, and a large JPEG file has at most 20 scans, so that
+  no picture keeps the page process from answering for long. Compressed text and colour profiles are skipped. A file that a decoder refuses, or
   panics on, shows as missing; the panic is caught there and the page goes on.
 - **Pictures written into an address (`data:`).** The page process reads these itself, and
   the browser never sees them. They are pictures only: a `data:` style sheet is missing and
   a `data:` link leads nowhere. What they hold is judged by its first bytes, like a file,
-  and counts toward the same limits. There is no limit for the address alone, as the page
-  or style sheet it is in has one.
+  and counts toward the same limits. There is no limit for the address alone, or for
+  how many there are, as the page or style sheet they are in has one.
 - **Text.** The page process also unpacks gzip and decodes all text, whatever the encoding,
   for pages and style sheets; the browser hands over the bytes as the server sent them, with
   the encoding it named. A small packed file can become a thousand times as large, so
