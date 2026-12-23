@@ -45,7 +45,7 @@ impl Default for Limits {
 #[derive(Debug)]
 pub struct Parsed {
     pub document: Document,
-    /// Reading stopped at the node limit; the tree holds what came before.
+    /// Reading stopped at a limit; the tree holds what came before.
     pub too_large: bool,
 }
 
@@ -97,6 +97,11 @@ impl Reader {
             }
         }
         Progress::Done
+    }
+
+    /// Whether the page went past the node limit.
+    pub fn is_too_large(&self) -> bool {
+        self.builder.too_large
     }
 
     /// Goes through the `<base>` and `<link>` elements read since this was last

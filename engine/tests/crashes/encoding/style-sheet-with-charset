@@ -1,0 +1,2 @@
+
+@charset "windows-1252"; .a::before { content: "é" }

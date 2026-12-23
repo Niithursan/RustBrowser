@@ -9,6 +9,7 @@ use serde_json::{Value as Json, json};
 use super::color;
 use super::parser::{self, Declaration, Failure, Item, Value, siblings};
 use super::tokenizer::{Number, Token};
+use crate::encoding;
 
 fn cases(file: &str) -> Vec<(Json, Json)> {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -253,12 +254,7 @@ fn css_syntax_tests_pass() {
                 .collect::<Vec<_>>()
         ))
     });
-    let mut other_encodings = 0;
-    ran += run("stylesheet_bytes.json", |c, expected| {
-        if expected[1] != "utf-8" {
-            other_encodings += 1;
-            return None;
-        }
+    ran += run("stylesheet_bytes.json", |c, _| {
         // The bytes are written as one character per byte.
         let bytes: Vec<u8> = c["css_bytes"]
             .as_str()
@@ -266,24 +262,21 @@ fn css_syntax_tests_pass() {
             .chars()
             .map(|ch| u8::try_from(u32::from(ch)).unwrap_or(0))
             .collect();
-        let rules: Vec<Json> = parser::stylesheet(&super::decode(&bytes))
-            .iter()
-            .map(item)
-            .collect();
-        Some(json!([rules, "utf-8"]))
+        let declared = c["protocol_encoding"].as_str();
+        let fallback = c["environment_encoding"].as_str().and_then(encoding::named);
+        // The standard's last resort; the engine also tries windows-1252 there.
+        let fallback = fallback.or(Some(encoding_rs::UTF_8));
+        let (text, encoding) = encoding::style_sheet(&bytes, declared, fallback);
+        let encoding = encoding.unwrap_or(encoding_rs::UTF_8);
+        let rules: Vec<Json> = parser::stylesheet(&text).iter().map(item).collect();
+        Some(json!([rules, encoding.name().to_ascii_lowercase()]))
     });
     ran += run("An+B.json", |c, _| {
         let values = parser::component_values(input(c));
         Some(parser::an_plus_b(&values).map_or(Json::Null, |(a, b)| json!([a, b])))
     });
-    assert_eq!(other_encodings, OTHER_ENCODING_CASES);
-    assert_eq!(ran, 305 - OTHER_ENCODING_CASES);
+    assert_eq!(ran, 305);
 }
-
-/// Cases of `stylesheet_bytes.json` that expect another encoding than UTF-8
-/// (from a UTF-16 byte order mark, `@charset`, or the HTTP or page
-/// encoding): the engine reads only UTF-8, like its HTML reader.
-const OTHER_ENCODING_CASES: usize = 13;
 
 #[test]
 fn supported_colour_tests_pass() {

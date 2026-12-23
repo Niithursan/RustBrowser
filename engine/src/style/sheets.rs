@@ -11,16 +11,19 @@
 
 use super::Ignored;
 use super::values::{self, Declared, Dropped, Property};
+use crate::Sent;
 use crate::address::Base;
 use crate::css::parser::{self, BlockKind, Item, Next, Value, siblings, to_text};
 use crate::css::selector::{self, Combinator, Selector, Simple, Unsupported};
 use crate::css::tokenizer::Token;
 use crate::dom::{Document, Element, Namespace, NodeData, NodeId};
+use crate::encoding;
+use crate::gzip;
 use crate::image::Images;
 use crate::pace::{Pace, Progress};
+use encoding_rs::Encoding;
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
-use std::sync::Arc;
 
 /// A file handed to the page, by its address as `Page::missing_files` gives it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -30,22 +33,37 @@ pub struct PageFile {
 }
 
 /// The style sheets a page names, by their addresses there.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct Sheets {
     files: HashMap<String, SheetFile>,
     /// Those named since [`Sheets::take_wanted`] was last called.
     wanted: Vec<String>,
     /// Those that the page uses, in the order in which it does.
     used: Vec<String>,
+    /// The page's encoding, which counts for sheets that nothing else says one for.
+    pub page_encoding: Option<&'static Encoding>,
+    /// How many more bytes of style sheets the page may read, unpacked.
+    left: usize,
+}
+
+impl Default for Sheets {
+    fn default() -> Sheets {
+        Sheets {
+            files: HashMap::new(),
+            wanted: Vec::new(),
+            used: Vec::new(),
+            page_encoding: None,
+            left: MOST_UNPACKED,
+        }
+    }
 }
 
 /// A style sheet that arrived.
-pub struct Arrived<'a> {
+pub struct Arrived {
     /// The address it came from in the end.
-    pub address: &'a str,
-    /// The encoding its server declared.
-    pub encoding: Option<String>,
-    pub bytes: &'a [u8],
+    pub address: String,
+    pub sent: Sent,
+    pub bytes: Vec<u8>,
 }
 
 #[derive(Debug)]
@@ -61,13 +79,81 @@ struct SheetFile {
 enum Contents {
     /// Not here yet.
     Wanted,
-    Here {
-        text: Arc<str>,
-        /// What addresses in it are resolved against.
-        base: Base,
-        encoding: Option<String>,
-    },
+    Here(Here),
     Missing,
+}
+
+/// A style sheet that is here, as its server sent it: its text depends on what uses it.
+#[derive(Debug)]
+struct Here {
+    /// Still packed, if it was, until the page uses it: which style sheets fit within
+    /// the page's limits must not depend on which arrived first, and unpacking all of
+    /// them to find out could take any amount of memory.
+    bytes: Vec<u8>,
+    /// Whether that was done, also for one that was not packed.
+    is_unpacked: bool,
+    /// What addresses in it are resolved against.
+    base: Base,
+    sent: Sent,
+}
+
+/// Its text for one use.
+struct Text {
+    text: String,
+    base: Base,
+    encoding: Option<&'static Encoding>,
+}
+
+impl Here {
+    /// Makes it ready for one more use, which takes its size from what is `left` for the
+    /// page. False if it is damaged or over a limit; once the page's limit is reached,
+    /// nothing fits any more. Every use counts, as each reads all of it again.
+    fn prepare(&mut self, left: &mut usize) -> bool {
+        if !std::mem::replace(&mut self.is_unpacked, true) && self.sent.gzip {
+            match gzip::whole(&self.bytes, LARGEST) {
+                Some(bytes) => self.bytes = bytes,
+                None => return false,
+            }
+        }
+        if self.bytes.len() > LARGEST {
+            return false;
+        }
+        let rest = left.checked_sub(self.bytes.len());
+        *left = rest.unwrap_or(0);
+        rest.is_some()
+    }
+
+    /// `fallback` is the encoding that what uses it gives it.
+    fn read(&self, fallback: Option<&'static Encoding>, ignored: &mut Ignored) -> Text {
+        let declared = self.sent.encoding.as_deref();
+        ignored.note_encoding(declared);
+        let (text, encoding) = encoding::style_sheet(&self.bytes, declared, fallback);
+        Text {
+            text,
+            base: self.base.clone(),
+            encoding,
+        }
+    }
+
+    /// Its first text, for a look ahead before it is unpacked.
+    fn start(&self, fallback: Option<&'static Encoding>) -> String {
+        let unpacked;
+        let all = if self.sent.gzip {
+            unpacked = gzip::start(&self.bytes, LOOKED_AHEAD);
+            &unpacked
+        } else {
+            &self.bytes
+        };
+        let start = all.get(..LOOKED_AHEAD);
+        let declared = self.sent.encoding.as_deref();
+        let bytes = start.unwrap_or(all);
+        let (mut text, _) = encoding::style_sheet(bytes, declared, fallback);
+        if start.is_some() {
+            // Not half an address.
+            text.truncate(text.rfind(';').map_or(0, |at| at + 1));
+        }
+        text
+    }
 }
 
 impl SheetFile {
@@ -81,6 +167,11 @@ impl SheetFile {
 }
 
 impl Sheets {
+    /// Counts the page itself, unpacked, toward what it and its style sheets may have.
+    pub fn count_page(&mut self, size: usize) {
+        self.left = self.left.saturating_sub(size);
+    }
+
     /// How many more are asked for before it is known whether the page uses them.
     fn room_for_early(&self) -> usize {
         MOST_EARLY.saturating_sub(self.files.len())
@@ -99,7 +190,8 @@ impl Sheets {
     }
 
     /// Names a style sheet that the page uses, and gives what there is of it. Past
-    /// [`MOST_USED`] it is missing, even if it was asked for early.
+    /// [`MOST_USED`] it is missing, even if it was asked for early. Asked once for each
+    /// use, and again when it is here.
     fn using(&mut self, address: &str, depth: usize) -> &Contents {
         let may = self.used.len() < MOST_USED;
         let file = match self.files.entry(address.to_owned()) {
@@ -116,6 +208,11 @@ impl Sheets {
             if !may {
                 file.contents = Contents::Missing;
             }
+        }
+        if let Contents::Here(here) = &mut file.contents
+            && !here.prepare(&mut self.left)
+        {
+            file.contents = Contents::Missing;
         }
         &file.contents
     }
@@ -139,7 +236,7 @@ impl Sheets {
 
     /// Takes a wanted style sheet, `None` for one that cannot be had. What it imports
     /// is wanted at once.
-    pub fn deliver(&mut self, address: &str, file: Option<Arrived<'_>>) {
+    pub fn deliver(&mut self, address: &str, file: Option<Arrived>) {
         let Some(sheet) = self.files.get_mut(address) else {
             return;
         };
@@ -151,14 +248,16 @@ impl Sheets {
             sheet.contents = Contents::Missing;
             return;
         };
-        let (text, base) = (crate::css::decode(file.bytes), Base::at(file.address));
-        let depth = sheet.depth;
-        sheet.contents = Contents::Here {
-            text: (&*text).into(),
-            base: base.clone(),
-            encoding: file.encoding,
+        let here = Here {
+            bytes: file.bytes,
+            is_unpacked: false,
+            base: Base::at(&file.address),
+            sent: file.sent,
         };
-        self.want_imports(&text, &base, depth);
+        let (start, base) = (here.start(self.page_encoding), here.base.clone());
+        let depth = sheet.depth;
+        sheet.contents = Contents::Here(here);
+        self.want_imports(&start, &base, depth);
     }
 
     /// Names what a style sheet imports, before it is read. Reading it decides what
@@ -183,7 +282,7 @@ impl Sheets {
         for (id, _) in document.in_order() {
             match source(document, id, &mut Ignored::default()) {
                 Some(Source::Text(text)) => self.want_imports(&text, base, 0),
-                Some(Source::File(href)) => self.want_link(href, base),
+                Some(Source::File { href, .. }) => self.want_link(href, base),
                 None => {}
             }
         }
@@ -203,6 +302,14 @@ impl Sheets {
     }
 }
 
+/// The largest style sheet, unpacked, in bytes. Larger ones are missing.
+const LARGEST: usize = 4 << 20;
+/// What a page and the style sheets it uses may have together, unpacked, with each as
+/// often as it is used. The first that goes over it is missing, and all after it.
+const MOST_UNPACKED: usize = 32 << 20;
+/// How much of a style sheet is looked at for what it imports before it is read, in
+/// bytes.
+const LOOKED_AHEAD: usize = 64 * 1024;
 /// Imports nest at most this deep; deeper ones are ignored.
 const MAX_IMPORT_DEPTH: usize = 16;
 /// An element reads at most this many style sheets, imports included.
@@ -442,7 +549,7 @@ pub fn default_rules() -> RuleSet {
     let mut ignored = Ignored::default();
     let mut collector = Collector::default();
     let sheet = parser::Sheet::new(include_str!("default.css"));
-    collector.open(sheet, Base::default(), None);
+    collector.open(sheet, Base::default(), None, None);
     let read = collector.read_sheet(
         &mut Sheets::default(),
         &mut Images::default(),
@@ -456,15 +563,20 @@ pub fn default_rules() -> RuleSet {
 /// Where an element's style sheet is.
 enum Source<'a> {
     Text(String),
-    /// At this address, as it is written.
-    File(&'a str),
+    /// At this address, as it is written, and in this encoding if nothing else says one.
+    File {
+        href: &'a str,
+        encoding: Option<&'static Encoding>,
+    },
 }
 
 /// The style sheet of a `<style>` or `<link>` element, if it counts.
 fn source<'a>(document: &'a Document, id: NodeId, ignored: &mut Ignored) -> Option<Source<'a>> {
     let element = document.element(id)?;
     if !element.is(Namespace::Html, "style") {
-        return linked(element, ignored).map(Source::File);
+        let encoding = element.attribute("charset").and_then(encoding::named);
+        let source = |href| Source::File { href, encoding };
+        return linked(element, ignored).map(source);
     }
     let matches = media_matches(element, ignored);
     let css = element
@@ -509,6 +621,8 @@ struct Reading {
     items: Items,
     /// What addresses in it are resolved against.
     base: Base,
+    /// Its encoding, which counts for what it imports.
+    encoding: Option<&'static Encoding>,
     /// Imports between this sheet and the page.
     depth: usize,
     /// `@media` rules around these items.
@@ -568,25 +682,29 @@ impl Collector {
             let Some(&(id, _)) = self.order.get(self.at) else {
                 return Progress::Done;
             };
-            if pace.ends_before_step() {
+            let source = source(document, id, ignored);
+            // Unpacking and decoding one takes much longer than a look at the clock.
+            let ends = match source {
+                Some(Source::File { .. }) => pace.ends_before_long_step(),
+                _ => pace.ends_before_step(),
+            };
+            if ends {
                 return Progress::More;
             }
-            match source(document, id, ignored) {
+            match source {
                 Some(Source::Text(text)) => {
-                    self.open(parser::Sheet::new(&text), base.clone(), None);
+                    let sheet = parser::Sheet::new(&text);
+                    self.open(sheet, base.clone(), sheets.page_encoding, None);
                 }
-                Some(Source::File(href)) => {
+                Some(Source::File { href, encoding }) => {
+                    let fallback = encoding.or(sheets.page_encoding);
                     if let Some(address) = base.file(href) {
                         match sheets.using(&address, 0) {
                             Contents::Wanted => return Progress::Waiting,
-                            Contents::Here {
-                                text,
-                                base,
-                                encoding,
-                            } => {
-                                ignored.note_encoding(encoding.as_deref());
-                                let sheet = parser::Sheet::new(text);
-                                self.open(sheet, base.clone(), Some(address));
+                            Contents::Here(here) => {
+                                let text = here.read(fallback, ignored);
+                                let sheet = parser::Sheet::new(&text.text);
+                                self.open(sheet, text.base, text.encoding, Some(address));
                             }
                             Contents::Missing => {}
                         }
@@ -599,11 +717,18 @@ impl Collector {
     }
 
     /// Starts an element's sheet. `file` is its address, if it is a file.
-    fn open(&mut self, sheet: parser::Sheet, base: Base, file: Option<String>) {
+    fn open(
+        &mut self,
+        sheet: parser::Sheet,
+        base: Base,
+        encoding: Option<&'static Encoding>,
+        file: Option<String>,
+    ) {
         self.sheets_read = 1;
         self.stack.push(Reading {
             items: Items::Sheet(Box::new(sheet)),
             base,
+            encoding,
             depth: 0,
             media_depth: 0,
             imports_allowed: true,
@@ -622,6 +747,9 @@ impl Collector {
         pace: &mut Pace,
     ) -> Progress {
         while let Some(reading) = self.stack.last_mut() {
+            if reading.import.is_some() && pace.ends_before_long_step() {
+                return Progress::More;
+            }
             if let Some(target) = reading.import.take() {
                 let depth = reading.depth + 1;
                 match sheets.using(&target, depth) {
@@ -629,16 +757,13 @@ impl Collector {
                         reading.import = Some(target);
                         return Progress::Waiting;
                     }
-                    Contents::Here {
-                        text,
-                        base,
-                        encoding,
-                    } => {
-                        ignored.note_encoding(encoding.as_deref());
+                    Contents::Here(here) => {
+                        let text = here.read(reading.encoding, ignored);
                         self.sheets_read += 1;
                         self.stack.push(Reading {
-                            items: Items::Sheet(Box::new(parser::Sheet::new(text))),
-                            base: base.clone(),
+                            items: Items::Sheet(Box::new(parser::Sheet::new(&text.text))),
+                            base: text.base,
+                            encoding: text.encoding,
                             depth,
                             media_depth: 0,
                             imports_allowed: true,
@@ -716,10 +841,11 @@ impl Collector {
                         return;
                     }
                     if media_list_matches(&prelude, ignored) {
-                        let base = reading.base.clone();
+                        let (base, encoding) = (reading.base.clone(), reading.encoding);
                         self.stack.push(Reading {
                             items: Items::Block(parser::Rules::new(block)),
                             base,
+                            encoding,
                             depth,
                             media_depth,
                             imports_allowed: false,
@@ -757,9 +883,9 @@ pub fn page_rules(
         for address in sheets.take_wanted() {
             let file = files.iter().find(|file| file.address == address);
             let file = file.map(|file| Arrived {
-                address: &file.address,
-                encoding: None,
-                bytes: &file.bytes,
+                address: file.address.clone(),
+                sent: Sent::default(),
+                bytes: file.bytes.clone(),
             });
             sheets.deliver(&address, file);
         }

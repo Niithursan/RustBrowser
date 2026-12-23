@@ -12,15 +12,18 @@
 //! is at a point.
 
 mod address;
+mod contents;
 mod controls;
 mod counters;
 mod css;
 mod display;
 mod dom;
 mod embedded;
+mod encoding;
 mod floats;
 mod flow;
 mod font;
+mod gzip;
 mod html;
 mod image;
 mod layout;
@@ -168,8 +171,8 @@ pub enum Event {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Notice {
-    /// The page has more nodes than the engine keeps, or more boxes and text
-    /// than fit in memory; it stopped loading and shows what came before.
+    /// The page has more bytes or nodes than the engine reads, or more boxes and
+    /// text than fit in memory; it stopped loading and shows what came before.
     TooLarge,
     /// A number inside the page's own structure was out of date; the page is
     /// stopped and draws nothing more.
@@ -225,6 +228,15 @@ impl Picture {
     pub fn pixels(&self) -> &[u8] {
         &self.pixels
     }
+}
+
+/// What a server declared of the text it sent, for a page or a style sheet.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Sent {
+    /// The name of its encoding, as the server wrote it.
+    pub encoding: Option<String>,
+    /// It is packed with gzip.
+    pub gzip: bool,
 }
 
 /// What a page that is loaded whole is handed besides its bytes.
@@ -286,19 +298,17 @@ pub struct Page {
 impl Page {
     /// Opens a page that arrives in pieces. Links, style sheets and pictures are
     /// resolved against its address, which is the one it came from in the end, or its
-    /// `<base>`, by the URL standard. `encoding` is the one its server declared; so far
-    /// every page is read as UTF-8, and another encoding is only named by
-    /// [`Page::ignored`].
+    /// `<base>`, by the URL standard. `sent` is what its server said of its contents.
     ///
     /// [`Page::add`] its contents and [`Page::end`] them, call [`Page::work`] while
     /// there is something to do, and see what the page reports with
     /// [`Page::next_event`]: the files it needs, that it is ready to be shown, and that
     /// it is complete. Until it is ready it draws nothing and takes no input. Set the
     /// viewport before that, so that it is also laid out.
-    pub fn open(address: &str, encoding: Option<&str>, fonts: Fonts) -> Page {
+    pub fn open(address: &str, sent: Sent, fonts: Fonts) -> Page {
         let mut page = Page::empty(fonts);
-        page.ignored.note_encoding(encoding);
-        page.loading = Some(Box::new(loading::Loading::new(address)));
+        page.ignored.note_encoding(sent.encoding.as_deref());
+        page.loading = Some(Box::new(loading::Loading::new(address, &sent)));
         page
     }
 
@@ -330,7 +340,7 @@ impl Page {
     /// Loads a page from all its bytes and files at once. Files it needs but was not
     /// handed count as missing.
     pub fn load(bytes: &[u8], address: &str, resources: Resources) -> Page {
-        let mut page = Page::open(address, None, resources.fonts.clone());
+        let mut page = Page::open(address, Sent::default(), resources.fonts.clone());
         page.add(bytes);
         page.end();
         page.finish_with(&resources);

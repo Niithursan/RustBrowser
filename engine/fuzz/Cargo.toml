@@ -2,7 +2,7 @@
 name = "own-engine-fuzz"
 version = "0.0.0"
 edition = "2024"
-description = "Fuzzing of the own engine's HTML, CSS, PNG and web address readers, of how it reads servers' answers, of how it knows a picture and of what the browser hears from its network process and its page processes"
+description = "Fuzzing of the own engine's HTML, CSS, PNG, gzip, text encoding and web address readers, of how it reads servers' answers, of how it knows a picture and of what the browser hears from its network process and its page processes"
 license = "MIT"
 publish = false
 
@@ -16,6 +16,8 @@ cargo-fuzz = true
 [dependencies]
 libfuzzer-sys = "0.4"
 fetching = { path = "../../fetching", features = ["test-server"] }
+# Makes the end of gzip files right, as the engine's crash tests do.
+miniz_oxide = "0.9"
 own-engine = { path = ".." }
 page-bridge = { path = "../../page-bridge" }
 request-rules = { path = "../../request-rules" }
@@ -81,6 +83,20 @@ bench = false
 [[bin]]
 name = "page"
 path = "targets/page.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "encoding"
+path = "targets/encoding.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "gzip"
+path = "targets/gzip.rs"
 test = false
 doc = false
 bench = false

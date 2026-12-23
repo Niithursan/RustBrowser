@@ -9,7 +9,7 @@
 use own_engine::{Fonts, Input, Page, PageFile, Picture, Resources, Viewport};
 use page_bridge::{
     host::{Change, HANG, PageProcess, SharedFonts, Status, Stop, TICK, Wanted},
-    message::{FONT_FILES, FileKind, FilePart, Key, Modifiers, Notice, Opening},
+    message::{FONT_FILES, FileKind, FilePart, Key, Modifiers, Notice, Opening, Sent},
     windows::{Launcher, Lockdown, MissingReading, Program, SETTLE, attack},
 };
 use page_program::Misbehaviour;
@@ -147,7 +147,7 @@ impl Signal {
     fn load(&self, process: &mut PageProcess, page: Content, scroll: f32) {
         process.open(Opening {
             address: page.address.clone(),
-            encoding: None,
+            sent: Sent::default(),
             scroll,
         });
         process.add(&page.html);
@@ -177,8 +177,8 @@ impl Signal {
                 continue;
             };
             if *kind == FileKind::StyleSheet {
-                let encoding = None;
-                process.tell(*file, FilePart::StyleSheet { address, encoding });
+                let sent = Sent::default();
+                process.tell(*file, FilePart::StyleSheet { address, sent });
             }
             process.tell(*file, FilePart::Contents(found.bytes.clone()));
             process.tell(*file, FilePart::Whole);
@@ -658,7 +658,10 @@ fn a_page_that_waits_for_a_file_is_not_hung_and_shows_nothing_yet() {
     process.resize(100, 50, 1.0).unwrap();
     process.open(Opening {
         address: "https://a.example/page".into(),
-        encoding: Some("utf-8".into()),
+        sent: Sent {
+            encoding: Some("utf-8".into()),
+            gzip: false,
+        },
         scroll: 0.0,
     });
     process.add(b"<!DOCTYPE html><link rel=stylesheet href='http://b.example/a.css'>");
@@ -690,13 +693,74 @@ fn a_page_that_waits_for_a_file_is_not_hung_and_shows_nothing_yet() {
         file,
         FilePart::StyleSheet {
             address: "https://b.example/a.css".into(),
-            encoding: None,
+            sent: Sent::default(),
         },
     );
     process.tell(
         file,
         FilePart::Contents(b"html { background: blue }".to_vec()),
     );
+    process.tell(file, FilePart::Whole);
+    let changes = signal.until(&mut process, |p, _| picture_of(p, (100, 50)));
+    assert_eq!(changes, [Change::Ready, Change::Complete, Change::Picture]);
+    assert_eq!(process.picture().unwrap().background, [0, 0, 255]);
+    assert_eq!(process.status(), &Status::Running);
+}
+
+/// What a server sends goes to the page process as it is: only that unpacks and decodes.
+#[test]
+fn a_packed_page_and_style_sheet_in_other_encodings_show_as_they_should() {
+    fn pack(bytes: &[u8]) -> Vec<u8> {
+        let mut packed = b"\x1f\x8b\x08\0\0\0\0\0\0\xff".to_vec();
+        packed.extend(miniz_oxide::deflate::compress_to_vec(bytes, 6));
+        packed.extend(crc32fast::hash(bytes).to_le_bytes());
+        packed.extend((bytes.len() as u32).to_le_bytes());
+        packed
+    }
+    let launcher = launcher();
+    let fonts = shared_fonts();
+    let signal = Arc::new(Signal::default());
+    let mut process = PageProcess::start(&launcher, &fonts, signal.wake()).unwrap();
+    process.resize(100, 50, 1.0).unwrap();
+    process.open(Opening {
+        address: "https://a.example/page".into(),
+        sent: Sent {
+            encoding: Some("windows-1251".into()),
+            gzip: true,
+        },
+        scroll: 0.0,
+    });
+    // "Да", and a class of the same name.
+    let html = b"<title>\xc4\xe0</title><html class=\xc4\xe0><link rel=stylesheet href=a.css>";
+    for piece in pack(html).chunks(7) {
+        process.add(piece);
+    }
+    process.end();
+    let started = Instant::now();
+    let (mut asked, mut title) = (None, None);
+    while asked.is_none() || title.is_none() {
+        assert!(started.elapsed() < WAIT, "{asked:?}, {title:?}");
+        for change in process.pump() {
+            match change {
+                Change::Wanted(wanted) => asked = Some(wanted.file),
+                Change::Title(text) => title = Some(text),
+                other => panic!("{other:?}"),
+            }
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(title.as_deref(), Some("Да"));
+    let file = asked.unwrap();
+    let sheet = FilePart::StyleSheet {
+        address: "https://a.example/a.css".into(),
+        sent: Sent {
+            encoding: Some("koi8-r".into()),
+            gzip: true,
+        },
+    };
+    process.tell(file, sheet);
+    let css = pack(b".\xe4\xc1 { background: blue }");
+    process.tell(file, FilePart::Contents(css));
     process.tell(file, FilePart::Whole);
     let changes = signal.until(&mut process, |p, _| picture_of(p, (100, 50)));
     assert_eq!(changes, [Change::Ready, Change::Complete, Change::Picture]);

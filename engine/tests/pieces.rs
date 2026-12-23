@@ -5,7 +5,7 @@ mod shipped;
 
 use own_engine::{
     Delivery, Drawn, Event, FileId, FileKind, Fonts, Hit, Input, Notice, Page, PageFile, Picture,
-    Resources, Viewport, Wanted,
+    Resources, Sent, Viewport, Wanted,
 };
 use std::path::Path;
 use std::sync::OnceLock;
@@ -97,7 +97,7 @@ fn answer(wanted: &Wanted, files: &Resources) -> Delivery {
     match wanted.kind {
         FileKind::StyleSheet => Delivery::StyleSheet {
             address: file.address.clone(),
-            encoding: None,
+            sent: Sent::default(),
             bytes: file.bytes.clone(),
         },
         FileKind::Picture => Delivery::Picture(file.bytes.clone()),
@@ -107,7 +107,7 @@ fn answer(wanted: &Wanted, files: &Resources) -> Delivery {
 /// Opens a page in pieces and says what is seen of it at its end.
 fn in_pieces(html: &[u8], address: &str, files: &Resources, way: Way) -> Seen {
     let mut random = Random(0x9E37_79B9_7F4A_7C15 ^ html.len() as u64);
-    let mut page = Page::open(address, None, files.fonts.clone());
+    let mut page = Page::open(address, Sent::default(), files.fonts.clone());
     assert!(page.set_viewport(SCREEN));
     let mut rest = html;
     let mut ended = false;
@@ -352,14 +352,15 @@ fn wanted(number: u32, kind: FileKind, address: &str) -> Event {
 fn style_sheet(address: &str, text: &str) -> Delivery {
     Delivery::StyleSheet {
         address: address.into(),
-        encoding: None,
+        sent: Sent::default(),
         bytes: text.into(),
     }
 }
 
 #[test]
 fn a_page_asks_for_a_style_sheet_before_it_has_all_arrived() {
-    let mut page = Page::open("https://a.example/x/y", None, Fonts::default());
+    let sent = encoded(Some("utf-8"));
+    let mut page = Page::open("https://a.example/x/y", sent, Fonts::default());
     page.add(b"<link rel=stylesheet href=a.css><p>text that goes on and on, longer than any look ahead of a reader");
     let sheet = wanted(1, FileKind::StyleSheet, "https://a.example/x/a.css");
     assert_eq!(idle(&mut page), [sheet]);
@@ -384,7 +385,7 @@ fn a_page_asks_for_a_style_sheet_before_it_has_all_arrived() {
 
 #[test]
 fn a_file_nobody_asked_for_or_of_the_other_kind_changes_nothing() {
-    let mut page = Page::open("https://a.example/", None, Fonts::default());
+    let mut page = Page::open("https://a.example/", Sent::default(), Fonts::default());
     page.add(b"<img src=a.png>");
     page.end();
     let picture = wanted(1, FileKind::Picture, "https://a.example/a.png");
@@ -399,7 +400,7 @@ fn a_file_nobody_asked_for_or_of_the_other_kind_changes_nothing() {
 
 #[test]
 fn contents_after_the_end_are_not_read() {
-    let mut page = Page::open("https://a.example/", None, Fonts::default());
+    let mut page = Page::open("https://a.example/", Sent::default(), Fonts::default());
     page.add(b"<title>one</title>");
     page.end();
     page.add(b"<link rel=stylesheet href=a.css>");
@@ -409,7 +410,7 @@ fn contents_after_the_end_are_not_read() {
 
 #[test]
 fn a_page_that_is_too_large_still_ends() {
-    let mut page = Page::open("https://a.example/", None, Fonts::default());
+    let mut page = Page::open("https://a.example/", Sent::default(), Fonts::default());
     page.add("<p>x".repeat(1_000_001).as_bytes());
     assert_eq!(idle_quickly(&mut page), []);
     page.end();
@@ -426,7 +427,7 @@ fn a_page_that_is_too_large_still_ends() {
 /// Its two reasons are found in different stages, with other work in between.
 #[test]
 fn a_page_that_is_too_large_twice_over_says_so_once() {
-    let mut page = Page::open("https://a.example/", None, fonts());
+    let mut page = Page::open("https://a.example/", Sent::default(), fonts());
     page.add("<p>x".repeat(1_000_001).as_bytes());
     page.end();
     let mut events = Vec::new();
@@ -490,15 +491,24 @@ fn idle_quickly(page: &mut Page) -> Vec<Event> {
     std::iter::from_fn(|| page.next_event()).collect()
 }
 
+/// What a server declares that says only this encoding.
+fn encoded(encoding: Option<&str>) -> Sent {
+    Sent {
+        encoding: encoding.map(str::to_owned),
+        gzip: false,
+    }
+}
+
 #[test]
 fn an_encoding_that_is_not_read_is_named() {
     for (encoding, ignored) in [
         (None, &[][..]),
         (Some("UTF-8"), &[]),
         (Some("utf8"), &[]),
-        (Some("windows-1252"), &["encoding windows-1252".to_owned()]),
+        (Some("windows-1252"), &[]),
+        (Some("windows"), &["encoding windows".to_owned()]),
     ] {
-        let mut page = Page::open("https://a.example/", encoding, Fonts::default());
+        let mut page = Page::open("https://a.example/", encoded(encoding), Fonts::default());
         page.end();
         idle(&mut page);
         assert_eq!(page.ignored(), ignored);
@@ -509,7 +519,7 @@ fn an_encoding_that_is_not_read_is_named() {
 #[test]
 fn encodings_of_style_sheets_are_named_in_the_order_of_the_page() {
     let ignored = |last_first: bool| {
-        let mut page = Page::open("https://a.example/", None, Fonts::default());
+        let mut page = Page::open("https://a.example/", Sent::default(), Fonts::default());
         let link = |n| format!("<link rel=stylesheet href={n}.css>");
         page.add((0..250).map(link).collect::<String>().as_bytes());
         page.end();
@@ -527,7 +537,7 @@ fn encodings_of_style_sheets_are_named_in_the_order_of_the_page() {
             let encoding = file.address.replace(['/', ':'], "");
             let sheet = Delivery::StyleSheet {
                 address: file.address,
-                encoding: Some(encoding),
+                sent: encoded(Some(&encoding)),
                 bytes: Vec::new(),
             };
             assert!(page.deliver(file.file, sheet));
@@ -538,7 +548,7 @@ fn encodings_of_style_sheets_are_named_in_the_order_of_the_page() {
 
 /// How many of the smallest pieces of work a page takes that has all its contents.
 fn pieces(html: &str) -> usize {
-    let mut page = Page::open("https://a.example/", None, fonts());
+    let mut page = Page::open("https://a.example/", Sent::default(), fonts());
     assert!(page.set_viewport(SCREEN));
     page.add(html.as_bytes());
     page.end();
@@ -554,6 +564,17 @@ fn pieces(html: &str) -> usize {
 /// A page process answers between two pieces, so none may grow with the page: twice the
 /// page takes about twice the pieces, in every stage. The numbers are what each kind of
 /// page takes at least; one falls when a stage does its work in one go.
+/// The encoding of such a page is known only at its end, and then all of it is there. It
+/// is gone through twice, and neither time in one go.
+#[test]
+fn a_page_whose_encoding_is_found_late_is_read_in_pieces_too() {
+    let comment = format!("<body><!--{}-->", "a".repeat(1 << 20));
+    // 16 KiB at a time.
+    let each_time = (1 << 20) / (16 * 1024);
+    let pieces = pieces(&comment);
+    assert!(pieces >= 2 * each_time, "{pieces}");
+}
+
 #[test]
 fn every_stage_of_loading_is_cut_into_pieces() {
     const MANY: usize = 1000;

@@ -28,6 +28,9 @@ misbehave = ["page-bridge/misbehave"]
 
 [dev-dependencies]
 rust-browser-page = { path = ".", features = ["misbehave"] }
+# Pack what the tests send as a server does.
+crc32fast = "1.5"
+miniz_oxide = "0.9"
 
 # Every `unsafe` the page program needs is in page-bridge's Windows module.
 [lints.rust]

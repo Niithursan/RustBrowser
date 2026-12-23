@@ -260,3 +260,63 @@ Windows so far.
 
 **Only in tests.** `rcgen` 0.14.12 makes the certificates of our test server while a test
 runs. No program contains it.
+
+## `encoding_rs` 0.8.44, for text encodings
+
+Added on 2026-12-22 to the engine, so to the page program (issue #215).
+
+**What it does here.** It turns the bytes of a page or style sheet into text, from any of
+the encodings of the web's encoding standard, and knows their names. The bytes are a
+stranger's. `engine/src/encoding.rs` decides which encoding it is.
+
+**Who makes it.** Henri Sivonen of Mozilla (<https://github.com/hsivonen/encoding_rs>). On
+crates.io only one account can publish it, which is that author's.
+
+**Why we trust it.** Firefox reads every page with it. It had about 206 million downloads in
+the last 90 days, and no entry in the RustSec database on 2026-12-22, like all the libraries
+below. We checked its result for 360,386 characters of five encodings with the public tests
+(`engine/tests/html5lib/README.md`), and it is fuzzed every night (`engine/fuzz/README.md`).
+
+**What comes with it.** `cfg-if` was there already.
+
+| Library | Version | For | `unsafe` blocks |
+| --- | --- | --- | ---: |
+| `encoding_rs` | 0.8.44 | Decoding | 172 |
+| `simdutf8` | 0.1.5 | Checking UTF-8 many bytes at a time | 5, and most functions are `unsafe` |
+| `core_detect` | 1.0.0 | What the processor can do | 7 |
+| `scopeguard` | 1.2.0 | Tidying up when a function ends | 3 |
+| `multiversion_no_op` | 1.0.0 | Nothing, on purpose; runs only while building | 0 |
+| `rustversion` | 1.0.23 | Which Rust this is; runs only while building | 0 |
+
+No C. Its licence has a part that the others do not: BSD-3-Clause, for the tables taken from
+the standard.
+
+**`unsafe`.** It is there for speed, in the loops over bytes. A fault there would be one in
+the page process, which is locked down, and not in the browser.
+
+**Limits we add.** A page comes to it in pieces of at most 16 KiB and a style sheet whole, at
+most 4 MiB. A page and its style sheets have at most 32 MiB together before they are decoded.
+
+## `miniz_oxide` 0.9.1 and `crc32fast` 1.5.6, for gzip
+
+Both were in the page program already, for PNG files (`png`). Since 2026-12-22 the engine
+uses them itself for packed pages and style sheets (issue #215), and brings no new library
+for it.
+
+**What they do here.** `miniz_oxide` unpacks, and `crc32fast` works out the sum that tells
+whether a file is whole. The header and the end of a gzip file are read by us
+(`engine/src/gzip.rs`).
+
+**Who makes them.** `miniz_oxide` is by the GitHub users Frommi and oyvindln, after Rich
+Geldreich's C library (<https://github.com/Frommi/miniz_oxide>); Rust's own standard library unpacks debugging
+information with it. `crc32fast` is by Sam Rijs and Alex Crichton
+(<https://github.com/srijs/rust-crc32fast>).
+
+**`unsafe` and C.** `miniz_oxide` forbids `unsafe`. `crc32fast` has 4 blocks, to use the
+processor's instructions for it. No C. Neither had an entry in the RustSec database on
+2026-12-22.
+
+**Limits we add.** `miniz_oxide` has none on how large a file becomes, which can be a thousand
+times its size. We give it 64 KiB at a time to fill and stop at 16 MiB for a page, 4 MiB for
+a style sheet and 32 MiB for both together. A style sheet stays packed until the page uses
+it. The gzip reader is fuzzed every night.

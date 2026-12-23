@@ -17,6 +17,11 @@ harfrust = "0.16"
 # languages whose words are not separated (and no floating-point code).
 icu_segmenter = { version = "2.4", default-features = false, features = ["compiled_data"] }
 png = "0.18"
+# Every text encoding of the web, decoded as the Encoding standard says.
+encoding_rs = "0.8"
+# Unpacks gzip; "png" uses both libraries already.
+crc32fast = "1.5"
+miniz_oxide = "0.9"
 skrifa = "0.50"
 web-address = { path = "../web-address" }
 
