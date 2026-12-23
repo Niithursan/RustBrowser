@@ -18,9 +18,20 @@ pub const PREFIX: &str = "rust-browser:test/";
 pub const START: &str = "start";
 
 /// Every test page that ships, by name.
-pub const NAMES: [&str; 12] = [
-    START, "article", "boxes", "broken", "flexbox", "forms", "lists", "long", "magazine",
-    "pictures", "rules", "tables",
+pub const NAMES: [&str; 13] = [
+    START,
+    "article",
+    "boxes",
+    "broken",
+    "discussion",
+    "flexbox",
+    "forms",
+    "lists",
+    "long",
+    "magazine",
+    "pictures",
+    "rules",
+    "tables",
 ];
 
 /// The address of the test page `name`.

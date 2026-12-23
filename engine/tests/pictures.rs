@@ -292,6 +292,19 @@ fn tables_page_at_scale_2() {
     check_sized("tables", 2, TABLES_HEIGHT);
 }
 
+/// And the Discussion page.
+const DISCUSSION_HEIGHT: u32 = 1160;
+
+#[test]
+fn discussion_page_at_scale_1() {
+    check_sized("discussion", 1, DISCUSSION_HEIGHT);
+}
+
+#[test]
+fn discussion_page_at_scale_2() {
+    check_sized("discussion", 2, DISCUSSION_HEIGHT);
+}
+
 /// And the Forms page.
 const FORMS_HEIGHT: u32 = 1140;
 

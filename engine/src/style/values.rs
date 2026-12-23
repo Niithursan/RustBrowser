@@ -22,7 +22,7 @@
 //! made of strings, counters, quotes and attributes.
 
 use crate::css::color;
-use crate::css::parser::{Declaration, Value, siblings, to_text};
+use crate::css::parser::{Declaration, Value, component_values, siblings, to_text};
 use crate::css::tokenizer::Token;
 use crate::font::Family;
 use crate::image::ImageId;
@@ -125,6 +125,41 @@ pub enum TextAlign {
     Right,
     Center,
     Justify,
+    /// As `<center>` and old `align` attributes have it: blocks that are narrower than
+    /// their room go to that side too, and not only the lines of text.
+    BlocksLeft,
+    BlocksRight,
+    BlocksCenter,
+}
+
+impl TextAlign {
+    pub fn moves_blocks(self) -> bool {
+        self.share_of_blocks().is_some()
+    }
+
+    /// How much of the room that a block leaves is on its left, if this moves blocks.
+    pub fn share_of_blocks(self) -> Option<f32> {
+        match self {
+            TextAlign::BlocksLeft => Some(0.0),
+            TextAlign::BlocksCenter => Some(0.5),
+            TextAlign::BlocksRight => Some(1.0),
+            TextAlign::Start
+            | TextAlign::Left
+            | TextAlign::Right
+            | TextAlign::Center
+            | TextAlign::Justify => None,
+        }
+    }
+
+    /// How much of the room that a line leaves is on its left.
+    pub fn share_of_line(self) -> f32 {
+        match self {
+            TextAlign::Center => 0.5,
+            TextAlign::Right => 1.0,
+            TextAlign::Start | TextAlign::Left | TextAlign::Justify => 0.0,
+            blocks => blocks.share_of_blocks().unwrap_or(0.0),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -183,6 +218,9 @@ pub enum AlignKeyword {
     Top,
     TextTop,
     Middle,
+    /// The middle of the box is on the baseline, as `align=middle` has it. No style
+    /// sheet can say so.
+    MiddleOnBaseline,
     Bottom,
     TextBottom,
 }
@@ -1110,6 +1148,10 @@ fn text_align(value: &Value) -> Option<Declared> {
         "right" | "end" => TextAlign::Right,
         "center" => TextAlign::Center,
         "justify" => TextAlign::Justify,
+        // Other browsers have these too, and pages use them.
+        "-webkit-left" => TextAlign::BlocksLeft,
+        "-webkit-right" => TextAlign::BlocksRight,
+        "-webkit-center" => TextAlign::BlocksCenter,
         _ => return None,
     }))
 }
@@ -2125,25 +2167,33 @@ fn length_or_auto(value: &Value) -> Option<LengthOrAuto> {
     length(value).map(LengthOrAuto::Length)
 }
 
+/// `xx-small` to `xxx-large`.
+pub fn font_size_keyword(word: &str) -> Option<FontSize> {
+    let factor = match word {
+        "xx-small" => 3.0 / 5.0,
+        "x-small" => 3.0 / 4.0,
+        "small" => 8.0 / 9.0,
+        "medium" => 1.0,
+        "large" => 6.0 / 5.0,
+        "x-large" => 3.0 / 2.0,
+        "xx-large" => 2.0,
+        "xxx-large" => 3.0,
+        _ => return None,
+    };
+    Some(FontSize::Keyword(factor))
+}
+
 fn font_size(values: &[(&Value, &[Value])]) -> Option<Declared> {
     let [only] = values else {
         return None;
     };
     if let Some(word) = ident(only.0) {
-        let factor = match word.to_ascii_lowercase().as_str() {
-            "xx-small" => 3.0 / 5.0,
-            "x-small" => 3.0 / 4.0,
-            "small" => 8.0 / 9.0,
-            "medium" => 1.0,
-            "large" => 6.0 / 5.0,
-            "x-large" => 3.0 / 2.0,
-            "xx-large" => 2.0,
-            "xxx-large" => 3.0,
-            "smaller" => return Some(Declared::FontSize(FontSize::Relative(1.0 / 1.2))),
-            "larger" => return Some(Declared::FontSize(FontSize::Relative(1.2))),
-            _ => return None,
+        let size = match word.to_ascii_lowercase().as_str() {
+            "smaller" => FontSize::Relative(1.0 / 1.2),
+            "larger" => FontSize::Relative(1.2),
+            word => font_size_keyword(word)?,
         };
-        return Some(Declared::FontSize(FontSize::Keyword(factor)));
+        return Some(Declared::FontSize(size));
     }
     let size = match length(only.0)? {
         Length::Em(n) => FontSize::Relative(n),
@@ -2175,6 +2225,15 @@ fn family_named(name: &str) -> Option<Family> {
         "ahem" => Some(Family::Ahem),
         _ => None,
     }
+}
+
+/// The `font-family` that a list outside a style sheet asks for.
+pub fn families(text: &str) -> Option<Declared> {
+    let values = component_values(text);
+    let values: Vec<(&Value, &[Value])> = siblings(&values)
+        .filter(|(value, _)| !value.is_whitespace())
+        .collect();
+    font_family(&values)
 }
 
 fn font_family(values: &[(&Value, &[Value])]) -> Option<Declared> {

@@ -31,6 +31,7 @@ fn page_html(name: &str) -> Option<&'static [u8]> {
         "article" => include_bytes!("../engine/pages/article.html"),
         "boxes" => include_bytes!("../engine/pages/boxes.html"),
         "broken" => include_bytes!("../engine/pages/broken.html"),
+        "discussion" => include_bytes!("../engine/pages/discussion.html"),
         "flexbox" => include_bytes!("../engine/pages/flexbox.html"),
         "forms" => include_bytes!("../engine/pages/forms.html"),
         "lists" => include_bytes!("../engine/pages/lists.html"),

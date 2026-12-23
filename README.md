@@ -1206,8 +1206,13 @@ quirks mode get the cell heights and margins that Edge gives them. A cell spans 
 1,000 columns and 65,534 rows. The cells of one page share borders in at most about a
 million places (a table of ordinary cells takes two for each cell); the borders of a table
 past that stand beside each other. Where countless cells span countless rows, a cell makes
-only its last row taller. The old attributes for tables, such as `width` and `border`, do
-nothing yet. Lines go around
+only its last row taller. Attributes from before style
+sheets count as the HTML standard's rendering section says, and every rule of the page
+wins over them: `width`, `height`, `align`, `valign`, `bgcolor`, `background`, `border`,
+`bordercolor`, `cellpadding`, `cellspacing`, `frame`, `rules`, `nowrap`, `hspace`,
+`vspace`, `frameborder`, `clear`, `size`, `noshade`, and those of `<font>` and `<body>`
+(only `vlink` and `alink` do nothing, as no link counts as visited or pressed). `<center>`
+and `align` also move the blocks and tables in an element, as in other browsers. Lines go around
 floats, and everything is painted in the order of CSS 2 appendix E. Shapes are cut to
 what shows before they are filled. `<img>` and background pictures are PNG and JPEG files
 of every colour type, progressive and interlaced ones too, and the first frame of GIF
@@ -1233,7 +1238,8 @@ colours, Article (`article.html`) shows text: lines, alignment, styles, spacing,
 white space and inline blocks, Magazine (`magazine.html`) shows floats, positioned
 and overlapping boxes, opacity and a header that stays in place, Flexbox (`flexbox.html`) shows rows and
 columns that share their room, wrap and line up, Tables (`tables.html`) shows column widths,
-cells over several rows and columns, captions and shared borders, Lists
+cells over several rows and columns, captions and shared borders, Discussion
+(`discussion.html`) shows replies in nested tables that only old attributes lay out, Lists
 (`lists.html`) shows nested lists, numbers and bullets, counters, quotes and text that
 only the style sheet adds, Pictures (`pictures.html`) shows PNG, JPEG and GIF
 pictures and backgrounds with their sizes, transparency, repeating and positions, and

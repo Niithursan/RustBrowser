@@ -7,3 +7,6 @@ table {
   white-space: initial;
   text-align: initial;
 }
+form {
+  margin-bottom: 1em;
+}

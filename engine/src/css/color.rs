@@ -18,7 +18,7 @@ pub enum Color {
 }
 
 impl Color {
-    const fn opaque(r: u8, g: u8, b: u8) -> Self {
+    pub const fn opaque(r: u8, g: u8, b: u8) -> Self {
         Color::Rgba {
             r,
             g,
@@ -84,6 +84,12 @@ fn keyword(name: &str) -> Option<Color> {
         }
         _ => {}
     }
+    named(&lower)
+}
+
+/// The colour of a name, in any case.
+pub fn named(name: &str) -> Option<Color> {
+    let lower = name.to_ascii_lowercase();
     let at = NAMED
         .binary_search_by(|(name, _)| name.cmp(&lower.as_str()))
         .ok()?;

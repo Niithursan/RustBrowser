@@ -1289,6 +1289,10 @@ impl Room for Beside<'_> {
         float.is_none_or(|float| self.floats.highest(float.clear) <= self.top + y)
     }
 
+    fn below(&self, clear: Clear) -> f32 {
+        self.floats.bottom(clear) - self.top
+    }
+
     fn float(&mut self, flow: usize, y: f32) {
         if let Some(float) = (self.float_box)(flow) {
             let y = self.top + y;
@@ -1604,8 +1608,10 @@ impl Layout {
             slot.take_if(|cached| made_from.as_ref() != Some(&cached.made_from))
                 .map_or(slot.as_ref(), |_| None)
         });
-        let (mut lines, anchors, placed) = if let Some(cached) = cached {
-            (cached.lines.to_vec(), Vec::new(), Vec::new())
+        let (mut lines, end, anchors, placed) = if let Some(cached) = cached {
+            // No floats are beside them, so they end where the last one does.
+            let end = cached.lines.last().map_or(0.0, |last| last.y + last.height);
+            (cached.lines.to_vec(), end, Vec::new(), Vec::new())
         } else {
             let mut room = Beside {
                 floats: std::mem::take(&mut self.flow.floats),
@@ -1617,7 +1623,7 @@ impl Layout {
             };
             let inline_blocks = |flow: usize| self.shrunk.get(flow).copied().flatten();
             let setup = self.setup(frame.flow, paragraph, containing, &inline_blocks);
-            let (lines, anchors) = lines::lines(&setup, &mut room);
+            let (lines, end, anchors) = lines::lines(&setup, &mut room);
             let Beside { floats, placed, .. } = room;
             self.flow.floats = floats;
             if let Some(slot) = self.cached_lines.get_mut(paragraph.number) {
@@ -1626,7 +1632,7 @@ impl Layout {
                     lines: lines.as_slice().into(),
                 });
             }
-            (lines, anchors, placed)
+            (lines, end, anchors, placed)
         };
         if let Some(line) = lines.first() {
             let y = top + line.y;
@@ -1656,7 +1662,7 @@ impl Layout {
             line.y += top;
         }
         if let Some(last) = lines.last() {
-            self.flow.cursor = last.y + last.height;
+            self.flow.cursor = top + end;
             self.flow.baseline = Some(last.y + last.baseline);
         }
         if block.lines.is_empty() {
@@ -1728,7 +1734,7 @@ impl Layout {
             top: 0.0,
             placed: Vec::new(),
         };
-        let (lines, _) = lines::lines(&setup, &mut room);
+        let (lines, ..) = lines::lines(&setup, &mut room);
         let mut line = lines.into_iter().next()?;
         let width = |piece: &Piece| match piece {
             // A bullet keeps a distance of its own.
@@ -1900,11 +1906,7 @@ impl Layout {
         let line = self.style(flow).from_line.then_some(LineStart {
             left,
             right: left + frame.content_width,
-            share: match self.style(frame.flow).text_align {
-                TextAlign::Start | TextAlign::Left | TextAlign::Justify => 0.0,
-                TextAlign::Center => 0.5,
-                TextAlign::Right => 1.0,
-            },
+            share: self.style(frame.flow).text_align.share_of_line(),
         });
         let shift = self.inline_shift(flow, frame.containing());
         let out = Out {
@@ -2224,6 +2226,7 @@ impl Layout {
             return;
         };
         let (parent_index, parent_left) = (parent.box_index, parent.content_left);
+        let align = self.style(parent.flow).text_align;
         let containing = parent.containing();
         let style = self.style(flow);
         let margin_top = Margin {
@@ -2253,7 +2256,7 @@ impl Layout {
         }
         let style = self.style(flow);
         let sizing = self.sizing(flow, Some(containing.0), containing.1);
-        let (width, margin_left) = block_width(style, &sizing, containing.0);
+        let (width, margin_left) = block_width(style, &sizing, containing.0, align);
         let x = parent_left + margin_left;
         let index = self.open_box(flow, &sizing, (x, None), width, containing);
         self.boxes[parent_index].children.push(index);
@@ -2390,6 +2393,7 @@ impl Layout {
         let (left, containing) = (parent.content_left, parent.containing());
         let right = left + containing.0;
         let style = self.style(flow);
+        let align = self.style(parent.flow).text_align;
         let margin = |side: usize| style.margin[side].resolve(containing.0);
         let (from, to) = floats.between(left, right, y, height);
         // A table is only as wide as it needs to be.
@@ -2399,7 +2403,7 @@ impl Layout {
             if table {
                 sizing.width = Some(self.shrink_in(flow, &sizing, containing.0));
             }
-            let (width, margin_left) = block_width(style, &sizing, containing.0);
+            let (width, margin_left) = block_width(style, &sizing, containing.0, align);
             return Fit::Here {
                 x: left + margin_left,
                 width,
@@ -2424,7 +2428,8 @@ impl Layout {
                 let x = match (auto(LEFT), auto(RIGHT)) {
                     (true, true) => start + spare / 2.0,
                     (true, false) => start + spare,
-                    (false, _) => start,
+                    (false, true) => start,
+                    (false, false) => start + spare * align.share_of_blocks().unwrap_or(0.0),
                 };
                 Fit::Here { x, width }
             }
@@ -2852,8 +2857,13 @@ impl Layout {
 
 /// How wide a block's content box is and how far its border box is from the
 /// left, in a content box `containing` wide (CSS 2 section 10.3.3, left to
-/// right).
-fn block_width(style: &ComputedStyle, sizing: &Sizing, containing: f32) -> (f32, f32) {
+/// right). `align` is that of the box around it, which may move blocks.
+fn block_width(
+    style: &ComputedStyle,
+    sizing: &Sizing,
+    containing: f32,
+    align: TextAlign,
+) -> (f32, f32) {
     let margin = |side: usize| style.margin[side].resolve(containing);
     let (left, right) = (margin(LEFT), margin(RIGHT));
     let auto = |side: usize| style.margin[side] == Size::Auto;
@@ -2869,7 +2879,11 @@ fn block_width(style: &ComputedStyle, sizing: &Sizing, containing: f32) -> (f32,
         (true, true) => rest / 2.0,
         (true, false) => rest - right,
         // Over-constrained: the right margin gives way.
-        (false, _) => left,
+        (false, true) => left,
+        (false, false) => {
+            let share = align.share_of_blocks().unwrap_or(0.0);
+            left + (rest - left - right).max(0.0) * share
+        }
     };
     (width, left)
 }
@@ -3046,6 +3060,189 @@ mod tests {
             let times = found.iter().filter(|(name, _)| name == id).count();
             assert_eq!(times, 1, "#{id} in {page}");
         }
+    }
+
+    #[test]
+    fn centred_elements_move_the_blocks_in_them() {
+        for (page, rect) in [
+            (
+                "<center><div id=x class=t style='width: 100px'>",
+                [350.0, 0.0, 100.0, 10.0],
+            ),
+            (
+                "<center><div id=x class=t style='margin-left: 50px; width: 100px'>",
+                [375.0, 0.0, 100.0, 10.0],
+            ),
+            (
+                "<center><div id=x class=t style='margin: 0 50px 0 10px; width: 100px'>",
+                [330.0, 0.0, 100.0, 10.0],
+            ),
+            (
+                "<center><div id=x class=t style='margin-left: auto; width: 100px'>",
+                [700.0, 0.0, 100.0, 10.0],
+            ),
+            (
+                "<div align=right><div id=x class=t style='margin-right: 20px; width: 100px'>",
+                [680.0, 0.0, 100.0, 10.0],
+            ),
+            (
+                "<div align=right><div><div id=x class=t style='width: 100px'>",
+                [700.0, 0.0, 100.0, 10.0],
+            ),
+            (
+                "<div align=right><div align=left><div id=x class=t>",
+                [0.0, 0.0, 10.0, 10.0],
+            ),
+            (
+                "<div align=right><div align=justify><div id=x class=t>",
+                [0.0, 0.0, 10.0, 10.0],
+            ),
+            // The CSS property moves only text.
+            (
+                "<center><div style='text-align: left'><div id=x class=t>",
+                [0.0, 0.0, 10.0, 10.0],
+            ),
+            (
+                "<div style='text-align: center'><div id=x class=t>",
+                [0.0, 0.0, 10.0, 10.0],
+            ),
+            (
+                "<center><div id=x class=t style='width: 1000px'>",
+                [0.0, 0.0, 1000.0, 10.0],
+            ),
+            (
+                "<center><div id=x class=t style='width: auto; max-width: 100px; margin: 0 7px'>",
+                [350.0, 0.0, 100.0, 10.0],
+            ),
+            // Beside a float, in what is left of the room.
+            (
+                "<center><div class='l s'></div>\
+                 <div id=x class=t style='overflow: hidden; width: 100px'>",
+                [380.0, 0.0, 100.0, 10.0],
+            ),
+            (
+                "<center><div style='display: flex'><div id=x class=t>",
+                [0.0, 0.0, 10.0, 10.0],
+            ),
+            // What is out of the flow starts where a line would.
+            ("<center><span id=x class='a s'>", [400.0, 0.0, 60.0, 20.0]),
+            (
+                "<div align=right><span id=x class='a s'>",
+                [800.0, 0.0, 60.0, 20.0],
+            ),
+            ("<center><div id=x class='a s'>", [0.0, 0.0, 60.0, 20.0]),
+        ] {
+            assert_rects(page, &[("x", rect)]);
+        }
+    }
+
+    #[test]
+    fn tables_and_their_cells_align_what_is_in_them() {
+        // A centred table does not centre what is in its cells.
+        assert_rects(
+            "<center><table id=t width=200 cellspacing=0 cellpadding=0>\
+             <tr><td><div id=d class=t></div></table>",
+            &[
+                ("t", [300.0, 0.0, 200.0, 10.0]),
+                ("d", [300.0, 0.0, 10.0, 10.0]),
+            ],
+        );
+        assert_rects(
+            "<div align=right><table id=x align=center width=100 cellspacing=0 cellpadding=0>\
+             <tr><td><div class=t></div></table>",
+            &[("x", [350.0, 0.0, 100.0, 10.0])],
+        );
+        assert_rects(
+            "<table width=400 cellspacing=0 cellpadding=0><caption>\
+             <div id=c class=t style='width: 50px'></div></caption>\
+             <tr align=right><td><div id=d class=t style='width: 50px'></div></table>",
+            &[
+                ("c", [175.0, 0.0, 50.0, 10.0]),
+                ("d", [350.0, 10.0, 50.0, 10.0]),
+            ],
+        );
+        assert_rects(
+            "<center><table id=x width=85%><tr><td><div class=t></div></table>",
+            &[("x", [60.0, 0.0, 680.0, 16.0])],
+        );
+    }
+
+    #[test]
+    fn a_line_break_goes_below_the_floats_it_clears() {
+        let float = "<div class='l s' style='height: 50px'></div>";
+        for (page, height) in [
+            (format!("<div id=x>{float}x<br clear=all></div>"), 50.0),
+            (
+                format!("<div id=x>{float}x<br style='clear: both'></div>"),
+                50.0,
+            ),
+            (format!("<div id=x>{float}<br clear=all></div>"), 50.0),
+            (format!("<div id=x>{float}x<br clear=right></div>"), 18.0),
+            ("<div id=x>x<br clear=all></div>".to_owned(), 18.0),
+            (format!("<div id=x>{float}x<br clear=all>y</div>"), 68.0),
+            (
+                format!("<div id=x>{float}<span>x<br clear=left></span></div>"),
+                50.0,
+            ),
+        ] {
+            let page = format!("{page}<p id=p style='margin: 5px 0'>x");
+            assert_rects(
+                &page,
+                &[
+                    ("x", [0.0, 0.0, 800.0, height]),
+                    ("p", [0.0, height + 5.0, 800.0, 18.0]),
+                ],
+            );
+        }
+        // Only the floats at the side it names.
+        assert_rects(
+            "<div class=r style='height: 50px'>r</div><div class=l style='height: 30px'>l</div>\
+             x<br clear=left><i id=x></i>",
+            &[("x", [0.0, 30.0, 100.0, 10.0])],
+        );
+    }
+
+    #[test]
+    fn replies_of_a_discussion_are_indented_by_their_level() {
+        let page = include_str!("../pages/discussion.html");
+        let (_, found) = laid_out(page, 1.0);
+        let rects = |prefix: &str| -> Vec<[f32; 4]> {
+            let named = found.iter().filter(|(id, _)| id.starts_with(prefix));
+            named.map(|(_, rect)| *rect).collect()
+        };
+        let replies = rects("reply-");
+        let level = |rect: &[f32; 4]| (rect[0] - replies[0][0]) / 40.0;
+        let levels: Vec<f32> = replies.iter().map(level).collect();
+        assert_eq!(levels, [0.0, 1.0, 2.0, 3.0, 1.0, 0.0, 1.0]);
+        // One below the other.
+        for pair in replies.windows(2) {
+            assert!(pair[0][1] + pair[0][3] < pair[1][1], "{pair:?}");
+        }
+        // As wide as it says, and in the middle.
+        let [x, _, width, _] = rects("page")[0];
+        assert!((width - 784.0 * 0.85).abs() < 0.01, "{width}");
+        assert!((x + width / 2.0 - 400.0).abs() < 0.01, "{x}");
+    }
+
+    #[test]
+    fn pictures_stand_where_their_attributes_say() {
+        for (attributes, rect) in [
+            ("align=middle", [8.0, 4.0, 40.0, 20.0]),
+            ("align=center", [8.0, 4.0, 40.0, 20.0]),
+            ("align=top", [8.0, 0.0, 40.0, 20.0]),
+            ("align=left", [0.0, 0.0, 40.0, 20.0]),
+            ("align=right", [760.0, 0.0, 40.0, 20.0]),
+            ("hspace=5 vspace=3", [13.0, 3.0, 40.0, 20.0]),
+            ("hspace=10%", [88.0, 0.0, 40.0, 20.0]),
+            ("border=2", [8.0, 0.0, 44.0, 24.0]),
+        ] {
+            let page = format!("x<img id=x src=wide.png width=40 height=20 {attributes}>");
+            assert_rects(&page, &[("x", rect)]);
+        }
+        // In quirks mode text keeps three pixels away from a picture at its left.
+        let page = "<img src=wide.png width=60 height=20 align=left><i id=x></i>";
+        assert_rects(page, &[("x", [60.0, 0.0, 100.0, 10.0])]);
+        assert_quirks_rects(page, &[("x", [63.0, 0.0, 100.0, 10.0])]);
     }
 
     fn page_height(page: &str) -> f32 {

@@ -6,6 +6,7 @@
 //! structure, the style sheets and the parent's computed style, in document
 //! order.
 
+mod attributes;
 pub(crate) mod matching;
 pub mod sheets;
 pub mod values;
@@ -1099,6 +1100,7 @@ pub struct Computing {
     at: usize,
     initial: ComputedStyle,
     root_font_size: f32,
+    body: attributes::Body,
     ancestors: Ancestors,
     /// What `display: none` hides, with everything inside it.
     hidden: Vec<bool>,
@@ -1138,6 +1140,7 @@ impl Computing {
             at: 0,
             initial: ComputedStyle::initial(),
             root_font_size: ComputedStyle::INITIAL_FONT_SIZE,
+            body: attributes::Body::default(),
             ancestors: Ancestors::default(),
             hidden: vec![false; document.nodes.len()],
             pictures: Vec::new(),
@@ -1199,12 +1202,14 @@ impl Computing {
             root_font_size,
             ancestors,
             hidden,
+            quirks,
+            body,
             ..
         } = self;
         let context = Context {
             document,
             positions,
-            quirks: self.quirks,
+            quirks: *quirks,
         };
         ancestors.leave_to(depth);
         let Some(node) = document.nodes.get(id) else {
@@ -1224,15 +1229,19 @@ impl Computing {
                     .is_some_and(|p| matches!(p.data, NodeData::Document { .. }));
                 let picture = is_picture(element);
                 let mut cascade = Cascade::new(&context, ancestors, page_rules, id);
-                if picture || matches!(element.name.as_str(), "iframe" | "embed" | "object") {
-                    cascade.hints = size_hints(element);
-                }
                 // The words in a header cell are in the middle unless something around
                 // it says where text goes.
                 if element.name == "th" && parent.text_align == TextAlign::Start {
                     let centred = Declared::TextAlign(TextAlign::Center);
                     cascade.hints.push((Property::TextAlign, centred));
                 }
+                let page = attributes::Page {
+                    document,
+                    quirks: *quirks,
+                    body: *body,
+                };
+                let written = attributes::hints(&page, id, element, base, images);
+                cascade.hints.extend(written);
                 if let Some(text) = element.attribute("style") {
                     cascade.attribute = sheets::read_style_attribute(text, base, images, ignored);
                 }
@@ -1242,8 +1251,15 @@ impl Computing {
                     *root_font_size
                 };
                 let mut style = cascade.computed(None, &parent, rem, fonts);
-                if self.quirks {
+                // A table stands where such an alignment says, but does not pass it on.
+                if element.name == "table" && style.text_align.moves_blocks() {
+                    style.text_align = TextAlign::Start;
+                }
+                if *quirks {
                     style.quirky = cascade.quirky_margins(&element.name);
+                }
+                if element.name == "body" {
+                    *body = attributes::Body::new(element, style.color);
                 }
                 if parent_is_document {
                     *root_font_size = style.font_size;
@@ -1387,45 +1403,13 @@ pub fn picture_text(element: &Element) -> Option<&str> {
     text.or_else(|| element.attribute("title"))
 }
 
-/// The sizes the `width` and `height` attributes of a picture or an embedded page
-/// ask for.
-fn size_hints(element: &Element) -> Declarations {
-    let sides = [("width", Property::Width), ("height", Property::Height)];
-    let read = |(name, property): (&str, Property)| {
-        let length = dimension(element.attribute(name)?)?;
-        Some((property, Declared::Size(SizeValue::Length(length))))
-    };
-    sides.into_iter().filter_map(read).collect()
-}
-
 /// The width and height of a picture in pixels, if its attributes say both.
 pub fn stated_size(element: &Element) -> Option<(f32, f32)> {
-    let side = |name| match dimension(element.attribute(name)?)? {
+    let side = |name| match attributes::dimension(element.attribute(name)?)? {
         Length::Px(px) if px > 0.0 => Some(px),
         _ => None,
     };
     Some((side("width")?, side("height")?))
-}
-
-/// A number of pixels, or a percentage, by the HTML standard's rules for such
-/// attributes: whatever comes after it does not count.
-fn dimension(text: &str) -> Option<Length> {
-    let text = text.trim_start_matches(|c: char| c.is_ascii_whitespace());
-    let digits = |text: &str| text.bytes().take_while(u8::is_ascii_digit).count();
-    let whole = digits(text);
-    if whole == 0 {
-        return None;
-    }
-    let fraction = text[whole..]
-        .strip_prefix('.')
-        .map_or(0, |rest| 1 + digits(rest));
-    let (number, rest) = text.split_at(whole + fraction);
-    let number = values::finite(number.parse::<f64>().ok()?)?;
-    Some(if rest.starts_with('%') {
-        Length::Percent(number)
-    } else {
-        Length::Px(number)
-    })
 }
 
 /// The IDs, classes and types of the elements around the one being styled,
@@ -2130,11 +2114,11 @@ fn resolve(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::html;
 
-    fn styled(page: &str) -> (Document, Styles, Ignored) {
+    pub fn styled(page: &str) -> (Document, Styles, Ignored) {
         let document = html::read(page.as_bytes()).document;
         let mut ignored = Ignored::default();
         let mut images = Images::default();
@@ -2145,7 +2129,11 @@ mod tests {
         (document, styles, ignored)
     }
 
-    fn style_of<'s>(document: &Document, styles: &'s Styles, id_attr: &str) -> &'s ComputedStyle {
+    pub fn style_of<'s>(
+        document: &Document,
+        styles: &'s Styles,
+        id_attr: &str,
+    ) -> &'s ComputedStyle {
         let (id, _) = document
             .in_order()
             .into_iter()
