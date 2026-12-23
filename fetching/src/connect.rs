@@ -6,7 +6,7 @@ use crate::tcp::Tcp;
 #[cfg(feature = "test-server")]
 use crate::testing::TestServer;
 use crate::{Cancel, LONGEST_KEPT};
-use request_rules::{CertificateProblem, Failure, is_public};
+use request_rules::{CertificateProblem, Failure, is_beside, is_public};
 use rustls::client::Resumption;
 use rustls::client::danger::ServerCertVerifier;
 use rustls::crypto::{CryptoProvider, aws_lc_rs};
@@ -93,7 +93,8 @@ fn in_time(timeout: NextTimeout) -> NextTimeout {
     })
 }
 
-/// Looks a server's name up once and gives only addresses on the public internet.
+/// Looks a server's name up once and gives only addresses on the public internet that are
+/// not in a network of this computer.
 /// `ureq` connects to one of these and looks nothing up itself, so the address that
 /// was judged is the one connected to.
 #[derive(Debug)]
@@ -122,12 +123,15 @@ impl Resolver for Names {
         if found.is_empty() {
             return Err(stop(Failure::NameNotFound));
         }
+        // Each time, as the computer may have joined another network. Without them nothing
+        // can be told apart, so nothing is contacted.
+        let own = self
+            .own_addresses()
+            .map_err(|_| stop(Failure::NoConnection))?;
+        let is_elsewhere =
+            |number: &IpAddr| is_public(*number) && !own.iter().any(|own| is_beside(*number, *own));
         let mut public: ArrayVec<SocketAddr, MOST_ADDRESSES> = self.empty();
-        for number in found
-            .into_iter()
-            .filter(|number| is_public(*number))
-            .take(MOST_ADDRESSES)
-        {
+        for number in found.into_iter().filter(is_elsewhere).take(MOST_ADDRESSES) {
             public.push(SocketAddr::new(number, self.port));
         }
         if public.is_empty() {
@@ -147,6 +151,14 @@ impl Names {
         }
     }
 
+    fn own_addresses(&self) -> io::Result<Vec<IpAddr>> {
+        #[cfg(feature = "test-server")]
+        if let Some(test) = &self.test {
+            return Ok(test.own_addresses.clone());
+        }
+        own_addresses()
+    }
+
     fn look_up(&self, name: &str) -> io::Result<Vec<IpAddr>> {
         #[cfg(feature = "test-server")]
         if let Some(test) = &self.test {
@@ -155,6 +167,18 @@ impl Names {
         let found = (name, self.port).to_socket_addrs()?;
         Ok(found.map(|address| address.ip()).collect())
     }
+}
+
+/// Every address that this computer has itself. An error if it knows of none.
+pub fn own_addresses() -> io::Result<Vec<IpAddr>> {
+    let found: Vec<IpAddr> = ("..localmachine", 0)
+        .to_socket_addrs()?
+        .map(|address| address.ip())
+        .collect();
+    if found.is_empty() {
+        return Err(io::ErrorKind::NotFound.into());
+    }
+    Ok(found)
 }
 
 fn without_brackets(host: &str) -> &str {

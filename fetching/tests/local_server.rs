@@ -86,6 +86,9 @@ enum Said {
     Arrived(Result<Option<Vec<u8>>, Failure>),
 }
 
+/// This computer's own addresses, at a home where everything has a public one.
+const OWN: [&str; 2] = ["192.168.1.5", "2a02:810:1:2::5"];
+
 impl Internet {
     /// `addresses` are those of every name, at each lookup.
     fn new(
@@ -141,6 +144,7 @@ impl Internet {
                     .map(|address| address.parse().unwrap())
                     .collect()
             }),
+            own_addresses: OWN.map(|own| own.parse().unwrap()).into(),
             connect_to: Box::new(move |address| {
                 contacts.lock().unwrap().push(address);
                 let is_server = [SERVER, SERVER_V6].contains(&&*address.ip().to_string());
@@ -636,6 +640,9 @@ fn a_name_that_leads_outside_the_public_internet_is_not_contacted() {
         "64:ff9b::192.168.1.1",
         "2002:7f00:1::",
         "2001:0:808:808::80ff:fffe",
+        // This computer's own, and one next to it
+        "2a02:810:1:2::5",
+        "2a02:810:1:2::1",
     ] {
         let issuer = Issuer::new();
         let server = Server::start(issuer.issue(NAME, Dates::Now), &[&TLS13], |_| page(""));
@@ -2042,6 +2049,7 @@ fn no_other_address_is_contacted_once_a_request_was_ended() {
                     .map(|ip| ip.parse().unwrap())
                     .into()
             }),
+            own_addresses: Vec::new(),
             connect_to: Box::new(move |address| {
                 contacted.lock().unwrap().push(address);
                 if ends {

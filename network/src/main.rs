@@ -91,6 +91,7 @@ mod test_server {
                     let known = name.ends_with(".example").then(|| SERVER.into());
                     known.into_iter().collect()
                 }),
+                own_addresses: Vec::new(),
                 connect_to: Box::new(move |_| Some(here)),
                 issuer: server.issuer.clone(),
             })

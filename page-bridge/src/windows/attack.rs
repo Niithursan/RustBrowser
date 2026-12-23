@@ -4,7 +4,7 @@
 use super::wide;
 use std::{
     io::{self, Write},
-    net::TcpStream,
+    net::{TcpStream, ToSocketAddrs},
     process::{Command, Stdio},
     ptr,
     time::Duration,
@@ -50,6 +50,7 @@ pub const OPEN: [(&str, u32); 7] = [
 /// - `key` and a path under `HKEY_CURRENT_USER`: make or open a registry key
 ///   for writing;
 /// - `connect` and an address with a port: connect to it, for at most two seconds;
+/// - `own-addresses` and how many of them there are at least: look up this computer's own;
 /// - `window` and a title: make a window that is not shown;
 /// - `start` and a path: start that program, and end it again;
 /// - `variable` and a name: look for that environment variable.
@@ -133,6 +134,16 @@ pub fn attack(order: &str) -> Option<u32> {
             Some(match connected {
                 Err(error) if error.kind() == io::ErrorKind::TimedOut => WSAETIMEDOUT as u32,
                 other => code(other.map(drop)),
+            })
+        }
+        "own-addresses" => {
+            let least = target.parse::<usize>().ok()?;
+            let found = ("..localmachine", 0).to_socket_addrs();
+            let count = found.map(|found| found.filter(|own| !own.ip().is_loopback()).count());
+            Some(match count {
+                Ok(count) if count >= least => 0,
+                Ok(_) => u32::MAX,
+                Err(error) => code(Err(error)),
             })
         }
         "window" => Some(make_window(&name)),

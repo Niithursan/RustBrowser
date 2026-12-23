@@ -48,6 +48,7 @@ impl Browser {
         let new_fetcher = move || {
             Fetcher::for_test_server(TestServer {
                 look_up: Box::new(move |_| vec![address.parse().unwrap()]),
+                own_addresses: Vec::new(),
                 connect_to: Box::new(move |_| Some(here)),
                 issuer: issuer.clone(),
             })

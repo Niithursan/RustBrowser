@@ -137,6 +137,7 @@ fn from_a_silent_server(address: &str, most: usize, wait: Duration) -> Option<Ve
     let here = listener.local_addr().unwrap();
     let server = fetching::TestServer {
         look_up: Box::new(|_| vec![[93, 184, 215, 14].into()]),
+        own_addresses: Vec::new(),
         connect_to: Box::new(move |_| Some(here)),
         issuer: Vec::new(),
     };
