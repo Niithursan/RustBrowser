@@ -12,7 +12,9 @@ use std::{
     io::{self, Read, Write},
     net::{Shutdown, SocketAddr, TcpListener, TcpStream},
     os::windows::io::{AsRawHandle, FromRawHandle},
-    ptr, thread,
+    ptr,
+    sync::Arc,
+    thread,
     time::{Duration, Instant},
 };
 use windows_sys::Win32::{
@@ -124,14 +126,16 @@ fn open(name: &str, options: &OpenOptions) -> io::Result<File> {
 /// on threads of their own, until either ends.
 fn carry(mut from: File, mut to: File, connection: TcpStream) -> io::Result<()> {
     connection.set_nodelay(true)?;
-    let mut other = connection.try_clone()?;
+    // Shared, not cloned: cloning a socket fails in a locked-down process that was started
+    // from PowerShell as an administrator, as on GitHub's runners (WSAEINVAL).
+    let connection = Arc::new(connection);
+    let other = Arc::clone(&connection);
     thread::spawn(move || {
-        let mut connection = &connection;
-        let _ = io::copy(&mut from, &mut connection);
+        let _ = io::copy(&mut from, &mut &*connection);
         let _ = connection.shutdown(Shutdown::Write);
     });
     thread::spawn(move || {
-        let _ = io::copy(&mut other, &mut to);
+        let _ = io::copy(&mut &*other, &mut to);
     });
     Ok(())
 }
