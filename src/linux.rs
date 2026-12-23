@@ -945,7 +945,7 @@ fn window_snapshot(tabs: &Tabs<Page>) -> WindowSnapshot {
             })
             .collect(),
         keep_awake: tabs.items.iter().map(|tab| tab.keep_awake).collect(),
-        test_pages: Vec::new(),
+        ..WindowSnapshot::default()
     }
 }
 
@@ -1056,7 +1056,7 @@ impl Browser {
                 })?;
                 // Own-engine tabs exist only on Windows: a Linux start leaves out
                 // any a profile holds.
-                snapshot.restore_test_pages(false);
+                snapshot.drop_own_tabs();
                 (Some(store), snapshot)
             }
         };
@@ -1146,14 +1146,7 @@ impl Browser {
             contact_saved: None,
         };
         let restore = !private && browser.settings.restore_session;
-        let main = restore.then(|| WindowSnapshot {
-            tabs: snapshot.tabs.clone(),
-            active: snapshot.active,
-            pinned: snapshot.pinned.clone(),
-            titles: snapshot.titles.clone(),
-            keep_awake: snapshot.keep_awake.clone(),
-            test_pages: Vec::new(),
-        });
+        let main = restore.then(|| snapshot.main_window());
         // The other saved windows open first, behind; the main one, last focused,
         // opens last so it is in front and gets the keyboard.
         let mut failed = None;
@@ -3216,21 +3209,12 @@ impl Browser {
             .into_iter()
             .skip(1)
             .collect();
-        let mut snapshot = Snapshot {
-            version: 1,
-            tabs: first.tabs,
-            active: first.active,
-            settings: self.settings.clone(),
-            pinned: first.pinned,
-            titles: first.titles,
-            keep_awake: first.keep_awake,
-            other_windows: others
-                .iter()
-                .take(MAX_WINDOWS - 1)
-                .map(|index| window_snapshot(&self.windows[*index].tabs))
-                .collect(),
-            test_pages: Vec::new(),
-        };
+        let other_windows = others
+            .iter()
+            .take(MAX_WINDOWS - 1)
+            .map(|index| window_snapshot(&self.windows[*index].tabs))
+            .collect();
+        let mut snapshot = Snapshot::new(self.settings.clone(), first, other_windows);
         // Least recently focused windows are left out first; say once which.
         let dropped = storage::trim_to_fit(&mut snapshot);
         let kept = snapshot.other_windows.len();

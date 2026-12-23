@@ -234,6 +234,12 @@ pub struct OwnTab {
     loading: Cell<bool>,
     /// Whether the page gave a title since it was opened.
     titled: Cell<bool>,
+    /// The site said that the page it answered with last is an error page.
+    is_error: Cell<bool>,
+    /// How many websites' pages it has shown.
+    visits: Cell<u64>,
+    /// The last of them is not yet handed out by [`OwnTab::take_visit`].
+    visited: Cell<bool>,
     /// Why the stopped page is shown, if it is.
     stopped: Cell<Option<Cause>>,
     /// Why the refusal page is shown, if it is.
@@ -318,6 +324,9 @@ impl OwnTab {
             moved: Cell::new(false),
             loading: Cell::new(false),
             titled: Cell::new(false),
+            is_error: Cell::new(false),
+            visits: Cell::new(0),
+            visited: Cell::new(false),
             stopped: Cell::new(None),
             refused: Cell::new(None),
             forwarded_to: RefCell::new(None),
@@ -610,6 +619,13 @@ impl OwnTab {
         self.moved.take()
     }
 
+    /// The number of the visit to the website the tab shows, once its page is seen: the
+    /// first in this tab is 1. Given once. A refusal page, a stopped page and a site's
+    /// error page are no visits.
+    pub fn take_visit(&self) -> Option<u64> {
+        self.visited.take().then(|| self.visits.get())
+    }
+
     /// Where the tab is: what it shows, opens or was refused.
     pub fn place(&self) -> Place {
         self.history.borrow().current().place.clone()
@@ -726,7 +742,11 @@ impl OwnTab {
         {
             self.area.show(picture);
             self.update_partial(|partial| partial.drawn(picture.complete));
-            self.loading.set(false);
+            let is_first = self.loading.replace(false);
+            if is_first && !self.is_error.get() && matches!(self.place(), Place::Address(_)) {
+                self.visits.set(self.visits.get() + 1);
+                self.visited.set(true);
+            }
         }
         if was_loading && !self.loading.get() {
             changes.extend(self.missing_title());
@@ -761,7 +781,14 @@ impl OwnTab {
         };
         for step in steps {
             match step {
-                ForPage::Open(address, sent) => self.answered(&address, sent),
+                ForPage::Open {
+                    address,
+                    sent,
+                    is_error,
+                } => {
+                    self.is_error.set(is_error);
+                    self.answered(&address, sent);
+                }
                 ForPage::Nothing(NoPage { why, forwarded_to }) => {
                     self.refuse(why, forwarded_to);
                     self.moved.set(true);

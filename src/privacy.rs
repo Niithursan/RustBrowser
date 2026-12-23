@@ -48,13 +48,10 @@ pub fn persistent_snapshot(
         return None;
     }
     if !snapshot.settings.restore_session {
-        snapshot.tabs = vec![crate::navigation::HOME.into()];
-        snapshot.active = 0;
-        snapshot.pinned.clear();
-        snapshot.titles.clear();
-        snapshot.keep_awake.clear();
-        snapshot.test_pages.clear();
-        snapshot.other_windows.clear();
+        snapshot = crate::storage::Snapshot {
+            settings: snapshot.settings,
+            ..Default::default()
+        };
     }
     Some(snapshot)
 }

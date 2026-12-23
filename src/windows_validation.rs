@@ -538,7 +538,7 @@ fn routing_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
             if !s
                 .closed_windows
                 .first()
-                .is_some_and(|tabs| tabs.iter().any(|(u, _)| u.ends_with("?w1")))
+                .is_some_and(|w| w.tabs.iter().any(|u| u.ends_with("?w1")))
             {
                 return Err("The closed window's tabs were not kept for reopening".into());
             }
@@ -8579,12 +8579,17 @@ fn own_engine_restart_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), S
 }
 
 /// Restart the browser on `root` in a new test process (an event loop runs once
-/// per process), as `own_engine_restart_child` at `stage`.
-fn restart_own_engine(root: &Path, stage: &str) {
-    let status = std::process::Command::new(std::env::current_exe().unwrap())
+/// per process), as the ignored test `child` at `stage`.
+fn restart_own_engine(root: &Path, child: &str, stage: &str) {
+    start_child(&std::env::current_exe().unwrap(), root, child, stage);
+}
+
+/// The same with `program`, a copy of this test program.
+fn start_child(program: &Path, root: &Path, child: &str, stage: &str) {
+    let status = std::process::Command::new(program)
         .args([
             "--exact",
-            "app::windows_validation::own_engine_restart_child",
+            &format!("app::windows_validation::{child}"),
             "--ignored",
             "--test-threads=1",
             "--nocapture",
@@ -8608,11 +8613,11 @@ fn native_own_engine_test_pages_open_restore_and_drop() {
     assert!(saved.settings.own_engine);
     assert_eq!(saved.test_pages, [None, start.clone(), None]);
     assert_eq!(saved.tabs[1], navigation::HOME);
-    restart_own_engine(&root, "kept");
+    restart_own_engine(&root, "own_engine_restart_child", "kept");
     let saved = storage::load(&root.join("session.json")).unwrap();
     assert!(!saved.settings.own_engine);
     assert_eq!(saved.test_pages, [None, start, None]);
-    restart_own_engine(&root, "dropped");
+    restart_own_engine(&root, "own_engine_restart_child", "dropped");
     let saved = storage::load(&root.join("session.json")).unwrap();
     assert!(saved.test_pages.is_empty());
     assert_eq!(saved.tabs.len(), 2);
@@ -9072,8 +9077,7 @@ fn own_engine_typed_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), Str
                 if (state.back, state.forward) != (true, false) || tab.title != "localhost" {
                     return Err(format!("Refused tab {:?} without a way back", tab.title));
                 }
-                // A copy stays in the own engine, and closing it leaves nothing
-                // that would reopen in the system engine.
+                // A copy stays in the own engine, also when it is closed and reopened.
                 let id = tab.id;
                 p.command(el, 0, Command::DuplicateTab(id))?;
                 let s = p.s()?;
@@ -9084,8 +9088,15 @@ fn own_engine_typed_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), Str
                 }
                 p.command(el, 0, Command::CloseActive)?;
                 p.command(el, 0, Command::ReopenClosedTab)?;
-                if p.s()?.tabs.items.len() != 2 {
-                    return Err("A closed own-engine tab was reopened".into());
+                let s = p.s()?;
+                let copy = s.tabs.active().ok_or("No copy")?;
+                let refused = copy.content.engine.own().and_then(|own| own.refused());
+                if s.tabs.items.len() != 3 || copy.url != page || refused != Some(GateShut) {
+                    return Err("The closed copy did not come back in the own engine".into());
+                }
+                p.command(el, 0, Command::CloseActive)?;
+                if server.connections() != 0 {
+                    return Err("Copying or reopening the tab contacted the server".into());
                 }
                 p.command(el, 0, Command::SelectTab(id))?;
                 // Find and zoom have nothing to act on.
@@ -9251,14 +9262,18 @@ fn own_engine_typed_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), Str
             }
             p.command(el, 1, Command::CloseWindow)?;
             p.command(el, 0, Command::ReopenClosedWindow)?;
-            // Its tabs come back in the own engine. In the system engine, the refused
-            // address would load without anyone asking for it.
+            // Its tabs come back in the own engine, the refused address too. In the system
+            // engine it would load without anyone asking for it.
             let s = p.s()?;
             let reopened = urls(s.windows.last().ok_or("No window")?);
             let start = test_pages::address(test_pages::START);
-            let expected = [navigation::HOME, start.as_str(), start.as_str()];
+            let expected = [navigation::HOME, page, start.as_str()];
             if s.windows.len() != 2 || reopened != expected {
                 return Err(format!("The reopened window has {reopened:?}"));
+            }
+            let refused = s.windows[1].tabs.items[1].content.engine.own();
+            if refused.and_then(|own| own.refused()) != Some(GateShut) {
+                return Err("The reopened address was not refused again".into());
             }
             p.log
                 .push("own engine: typed addresses and words refused, ways out, Back".into());
@@ -9288,14 +9303,17 @@ fn own_engine_typed_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), Str
 fn native_own_engine_refuses_typed_addresses() {
     COUNTED.get_or_init(CountedServer::start);
     let (root, _) = run("own-engine-typed", own_engine_typed_steps, |_, _| {});
-    // The refused address is not saved: it would open in the system engine.
+    // The refused address is saved for the own engine only.
     let saved = storage::load(&root.join("session.json")).unwrap();
-    let start = Some(test_pages::START.to_string());
     // The window reopened last has the focus, so the first one is among the others.
     let first = &saved.other_windows[0];
-    assert_eq!(first.test_pages[1], start);
+    let page = COUNTED.get().unwrap().page.clone();
+    assert_eq!(first.own_addresses[1], Some(page));
     assert_eq!(first.tabs[1], navigation::HOME);
-    assert_eq!(first.titles[1], OWN_ENGINE_TAB);
+    assert_eq!(first.titles[1], "localhost");
+    // Words are not written down.
+    let start = Some(test_pages::START.to_string());
+    assert_eq!(saved.test_pages, [None, None, start]);
     let _ = std::fs::remove_dir_all(root);
 }
 

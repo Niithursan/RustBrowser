@@ -194,6 +194,12 @@ pub struct OwnEngine {
     starter: Rc<Starter>,
 }
 
+/// Where every own engine of a test process is led from its start, for tabs that are
+/// restored before a test can call [`OwnEngine::use_test_server`].
+#[cfg(test)]
+pub static TEST_SERVER: std::sync::OnceLock<page_bridge::windows::TestServer> =
+    std::sync::OnceLock::new();
+
 impl OwnEngine {
     /// `wake` is called, also from other threads, whenever [`OwnEngine::fetching`] has
     /// something to do.
@@ -206,7 +212,7 @@ impl OwnEngine {
         let launcher = Launcher::new(lockdown(), &programs).map_err(|e| e.to_string())?;
         let fonts = SharedFonts::new(FONTS)
             .map_err(|e| format!("The own engine's fonts could not be shared ({e})."))?;
-        Ok(OwnEngine {
+        let own_engine = OwnEngine {
             starter: Rc::new(Starter {
                 launcher,
                 fonts,
@@ -215,7 +221,14 @@ impl OwnEngine {
                 proxy: Cell::new(native_proxy::read),
                 expiry_dismissed: Cell::new(false),
             }),
-        })
+        };
+        #[cfg(test)]
+        if let Some(server) = TEST_SERVER.get() {
+            let mut own_engine = own_engine;
+            own_engine.use_test_server(server.clone());
+            return Ok(own_engine);
+        }
+        Ok(own_engine)
     }
 
     /// The one network process, if a tab shows a real site.

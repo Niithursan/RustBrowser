@@ -24,7 +24,7 @@ use rust_browser::{
     privacy::{self, ClearRequest, PrivateLease},
     security::{self, Decision},
     settings::{Settings, Theme},
-    storage::{self, Snapshot, Store},
+    storage::{self, KeptTab, Snapshot, Store},
     tabs::{ClosedTabs, MAX_TABS, Tab, TabId, Tabs},
     test_pages,
 };
@@ -160,7 +160,7 @@ fn adopted_address(view_url: Option<&str>, leaving_for_home: &mut bool) -> Optio
 /// drawn by it.
 const NO_SYSTEM_TAB: &str = "This needs a tab showing a website.";
 
-/// The saved title of an own-engine tab that shows a refusal page.
+/// The saved title of an own-engine tab that comes back on another page than it shows.
 const OWN_ENGINE_TAB: &str = "Own engine";
 
 /// What find, zoom and print say where there is no website page to act on.
@@ -493,15 +493,12 @@ fn new_native_window(
     Ok(window)
 }
 
-/// The address `tab` may be saved or reopened with. Whatever opens it again uses the
-/// system engine for a website, so an own-engine tab that is not on a test page is
-/// kept as the Start page: a refused address must not come back in the system
-/// engine, which nobody asked for.
-fn kept_address(tab: &Tab<Page>) -> String {
-    if tab.content.engine.own().is_some() && test_pages::name(&tab.url).is_none() {
-        return test_pages::address(test_pages::START);
+/// What brings `tab` back, in the engine it is in.
+fn kept_tab(tab: &Tab<Page>) -> KeptTab {
+    match tab.content.engine.own() {
+        Some(own) => KeptTab::Own(own.place()),
+        None => KeptTab::System(tab.url.clone()),
     }
-    tab.url.clone()
 }
 
 /// How a window is named in notices: its selected tab's title or address.
@@ -632,7 +629,7 @@ struct WindowState {
     tabs: Tabs<Page>,
     /// Hidden views of closed tabs awaiting destruction, oldest first.
     retired: Vec<(Instant, Page)>,
-    closed: ClosedTabs,
+    closed: ClosedTabs<KeptTab>,
     toolbar: WebView,
     toolbar_source: u64,
     toolbar_alert_shown: bool,
@@ -714,7 +711,7 @@ struct Session {
     closing_windows: Vec<(Instant, WindowState)>,
     /// Tabs (address, pinned) of windows closed this session, newest first, for
     /// "Reopen closed window". In memory only, like closed tabs.
-    closed_windows: Vec<Vec<(String, bool)>>,
+    closed_windows: Vec<storage::WindowSnapshot>,
     /// Other windows of the restored session, opened once the first one exists.
     pending_restore: Vec<storage::WindowSnapshot>,
     content_context: WebContext,
@@ -1971,16 +1968,9 @@ impl Session {
             ..Default::default()
         });
         let mut opened = 0;
-        for (index, url) in restore.tabs.iter().enumerate() {
-            if self.open_tab(url.clone()).is_ok() {
+        for index in 0..restore.tabs.len() {
+            if self.restore_tab(&restore, index).is_ok() {
                 opened += 1;
-                if let Some(tab) = self.tabs.active_mut() {
-                    tab.pinned = restore.pinned.get(index).copied().unwrap_or(false);
-                    tab.keep_awake = restore.keep_awake.get(index).copied().unwrap_or(false);
-                    if let Some(title) = restore.titles.get(index) {
-                        tab.title = title.clone();
-                    }
-                }
             }
         }
         if opened == 0 {
@@ -2013,12 +2003,13 @@ impl Session {
         let window = self.windows.remove(index);
         let id = window.window.id();
         if remember {
-            let tabs: Vec<(String, bool)> = window
-                .tabs
-                .items
-                .iter()
-                .map(|t| (kept_address(t), t.pinned))
-                .collect();
+            // It opens on its first tab, and its pages give their own titles.
+            let tabs = storage::WindowSnapshot {
+                active: 0,
+                titles: Vec::new(),
+                keep_awake: Vec::new(),
+                ..Self::window_snapshot(&window)
+            };
             self.closed_windows.insert(0, tabs);
             self.closed_windows.truncate(storage::MAX_WINDOWS);
         }
@@ -2066,13 +2057,8 @@ impl Session {
 
     /// Reopen the most recently closed window of this session.
     fn reopen_window(&mut self, event_loop: &ActiveEventLoop) -> Result<(), String> {
-        let Some(tabs) = self.closed_windows.first().cloned() else {
+        let Some(restore) = self.closed_windows.first().cloned() else {
             return Err("No window was closed in this session.".into());
-        };
-        let restore = storage::WindowSnapshot {
-            pinned: tabs.iter().map(|(_, pinned)| *pinned).collect(),
-            tabs: tabs.into_iter().map(|(url, _)| url).collect(),
-            ..Default::default()
         };
         self.open_window(event_loop, Some(restore), true)?;
         self.closed_windows.remove(0);
@@ -2512,8 +2498,9 @@ impl Session {
         // Own-engine tabs come back only while the switch is on; otherwise they
         // are left out of this start (and so of the next save).
         let mut snapshot = snapshot;
-        snapshot
-            .restore_test_pages(test_pages::AVAILABLE && snapshot.settings.own_engine && !private);
+        if !test_pages::AVAILABLE || !snapshot.settings.own_engine || private {
+            snapshot.drop_own_tabs();
+        }
         let diagnostic_proxy = proxy.clone();
         let diagnostics =
             diagnostics::Recorder::start((!private).then_some(profile.as_path()), move |report| {
@@ -2533,6 +2520,7 @@ impl Session {
                 }
             },
         )?;
+        let main = snapshot.main_window();
         let window = new_native_window(event_loop, true)?;
         let content_context = WebContext::new(Some(profile.join("content")));
         let mut toolbar_context = WebContext::new(Some(profile.join("toolbar")));
@@ -2664,19 +2652,22 @@ impl Session {
             toolbar_autofill_clears: Vec::new(),
             _private_lease: private_lease,
         };
-        let restored = if !session.settings.restore_session {
-            vec![navigation::HOME.into()]
+        let restored = if session.settings.restore_session {
+            main
         } else {
-            snapshot.tabs
+            storage::WindowSnapshot {
+                tabs: vec![navigation::HOME.into()],
+                ..Default::default()
+            }
         };
-        for (index, url) in restored.into_iter().enumerate() {
-            session.open_tab(url)?;
-            if let Some(tab) = session.tabs.active_mut() {
-                tab.pinned = snapshot.pinned.get(index).copied().unwrap_or(false);
-                tab.keep_awake = snapshot.keep_awake.get(index).copied().unwrap_or(false);
-                if let Some(title) = snapshot.titles.get(index) {
-                    tab.title = title.clone();
+        for index in 0..restored.tabs.len() {
+            if let Err(error) = session.restore_tab(&restored, index) {
+                if !matches!(restored.tab(index), Some(KeptTab::Own(_))) {
+                    return Err(error);
                 }
+                // Browsing goes on without the own engine.
+                session.notice = error.to_string();
+                session.open_tab(navigation::HOME.into())?;
             }
         }
         // WebView2 is prepared through a website view: a session restored with
@@ -2689,7 +2680,7 @@ impl Session {
         {
             session.open_tab(navigation::HOME.into())?;
         }
-        if let Some(tab) = session.tabs.items.get(snapshot.active) {
+        if let Some(tab) = session.tabs.items.get(restored.active) {
             let id = tab.id;
             session.tabs.select(id);
         }
@@ -2887,6 +2878,7 @@ impl Session {
         let warning = own.warning();
         let changes = own.pump();
         let moved = own.take_moved();
+        let visit = own.take_visit();
         // Counted without the address.
         for refusal in own.take_refusals() {
             self.diagnostics.record(refusal.code());
@@ -2901,7 +2893,7 @@ impl Session {
             Change::Scrolled(_) | Change::Ready | Change::Complete => true,
             _ => false,
         };
-        if !moved && changes.iter().all(only_page) {
+        if !moved && visit.is_none() && changes.iter().all(only_page) {
             return;
         }
         // Decides where its links may lead. While another page is asked for, the page
@@ -2940,6 +2932,8 @@ impl Session {
                 }
             }
         }
+        // Before a link that was followed at once changes both.
+        let visit = visit.map(|number| (number, place.address(), tab.title.clone()));
         // A link is only a request, and nothing a page asks for ever goes to the system
         // engine. The first one allowed wins; clicks after it were on a page on its way
         // out.
@@ -2958,6 +2952,11 @@ impl Session {
         // The site answered, maybe from another address, or did not.
         if moved {
             follow_own_page(tab);
+        }
+        if let Some((number, url, title)) = visit
+            && let Err(message) = self.record_visit(id, number, url, title)
+        {
+            self.notice = message.into();
         }
         for cause in causes {
             self.diagnostics.record(match cause {
@@ -2993,11 +2992,36 @@ impl Session {
         self.render();
     }
 
-    fn open_tab(&mut self, url: String) -> Result<(), Box<dyn std::error::Error>> {
-        // A test page opens only in the own engine, never in the system engine.
-        if let Some(name) = test_pages::name(&url) {
-            return self.open_own_tab(Place::TestPage(name));
+    /// Opens the tab at `index` of a saved or closed window again.
+    fn restore_tab(
+        &mut self,
+        window: &storage::WindowSnapshot,
+        index: usize,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        self.open_kept(window.tab(index).ok_or("There is no such tab.")?)?;
+        if let Some(tab) = self.tabs.active_mut() {
+            tab.pinned = window.pinned.get(index).copied().unwrap_or(false);
+            tab.keep_awake = window.keep_awake.get(index).copied().unwrap_or(false);
+            // A refusal page has a title of its own.
+            let own = tab.content.engine.own();
+            let is_refused = own.is_some_and(|own| own.refused().is_some());
+            if let Some(title) = window.titles.get(index).filter(|_| !is_refused) {
+                tab.title.clone_from(title);
+            }
         }
+        Ok(())
+    }
+
+    /// Opens a tab in the engine it was in. An address of the own engine goes through
+    /// every check again, and never to the system engine, which nobody asked for.
+    fn open_kept(&mut self, tab: KeptTab) -> Result<(), Box<dyn std::error::Error>> {
+        match tab {
+            KeptTab::System(url) => self.open_tab(url),
+            KeptTab::Own(place) => self.open_own_tab(place),
+        }
+    }
+
+    fn open_tab(&mut self, url: String) -> Result<(), Box<dyn std::error::Error>> {
         let url = if url == "about:blank" || url == navigation::HOME {
             url
         } else {
@@ -3954,42 +3978,27 @@ impl Session {
 
     /// A window's tabs as saved: local pages and valid addresses only.
     fn window_snapshot(window: &WindowState) -> storage::WindowSnapshot {
-        let tabs = &window.tabs;
-        storage::WindowSnapshot {
-            tabs: tabs
-                .items
-                .iter()
-                .map(|tab| {
-                    let address = kept_address(tab);
-                    if address == navigation::HOME
-                        || navigation::address(&address).is_ok()
-                        || test_pages::name(&address).is_some()
-                    {
-                        address
-                    } else {
-                        navigation::HOME.into()
-                    }
-                })
-                .collect(),
-            active: tabs.active_index(),
-            pinned: tabs.items.iter().map(|tab| tab.pinned).collect(),
-            titles: tabs
-                .items
-                .iter()
-                .map(|tab| {
-                    if kept_address(tab) != tab.url {
-                        return OWN_ENGINE_TAB.into();
-                    }
-                    tab.title
-                        .chars()
-                        .filter(|c| !c.is_control())
-                        .take(120)
-                        .collect()
-                })
-                .collect(),
-            keep_awake: tabs.items.iter().map(|tab| tab.keep_awake).collect(),
-            test_pages: Vec::new(),
+        let tabs = &window.tabs.items;
+        let title = |tab: &Tab<Page>| -> String {
+            if let KeptTab::Own(place) = kept_tab(tab)
+                && place.saved() != place
+            {
+                return OWN_ENGINE_TAB.into();
+            }
+            let title = tab.title.chars().filter(|c| !c.is_control());
+            title.take(120).collect()
+        };
+        let mut snapshot = storage::WindowSnapshot {
+            active: window.tabs.active_index(),
+            pinned: tabs.iter().map(|tab| tab.pinned).collect(),
+            titles: tabs.iter().map(title).collect(),
+            keep_awake: tabs.iter().map(|tab| tab.keep_awake).collect(),
+            ..Default::default()
+        };
+        for tab in tabs {
+            snapshot.push(&kept_tab(tab));
         }
+        snapshot
     }
 
     /// Save every normal window: the most recently focused one in the format 1
@@ -4013,23 +4022,12 @@ impl Session {
                 others.push(index);
             }
         }
-        let mut snapshot = Snapshot {
-            version: 1,
-            tabs: first.tabs,
-            active: first.active,
-            settings: self.settings.clone(),
-            pinned: first.pinned,
-            titles: first.titles,
-            keep_awake: first.keep_awake,
-            other_windows: others
-                .iter()
-                .take(storage::MAX_WINDOWS - 1)
-                .map(|index| Self::window_snapshot(&self.windows[*index]))
-                .collect(),
-            test_pages: Vec::new(),
-        };
-        // Own-engine tabs are written so that earlier versions open new-tab pages.
-        snapshot.store_test_pages();
+        let other_windows = others
+            .iter()
+            .take(storage::MAX_WINDOWS - 1)
+            .map(|index| Self::window_snapshot(&self.windows[*index]))
+            .collect();
+        let mut snapshot = Snapshot::new(self.settings.clone(), first, other_windows);
         // Least recently focused windows are left out first; say once which.
         let dropped = storage::trim_to_fit(&mut snapshot);
         let kept = snapshot.other_windows.len();
@@ -4286,9 +4284,14 @@ impl Session {
             self.open_tab(navigation::HOME.into())?;
         }
         if let Some(tab) = self.tabs.close(id) {
-            let address = kept_address(&tab);
-            if address != navigation::HOME && navigation::address(&address).is_ok() {
-                self.closed.push(address);
+            let kept = kept_tab(&tab);
+            // The page an engine starts on is no loss.
+            let is_worth_reopening = match &kept {
+                KeptTab::System(url) => url != navigation::HOME && navigation::address(url).is_ok(),
+                KeptTab::Own(place) => *place != Place::TestPage(test_pages::START),
+            };
+            if is_worth_reopening {
+                self.closed.push(kept);
             }
             self.retire(tab.content);
         }
@@ -4491,14 +4494,9 @@ impl Session {
                 let Some(index) = self.tabs.items.iter().position(|t| t.id == id) else {
                     return Ok(());
                 };
-                let tab = &self.tabs.items[index];
-                let own_place = tab.content.engine.own().map(|own| own.place());
-                let url = tab.url.clone();
+                let copied = kept_tab(&self.tabs.items[index]);
                 self.panel = None;
-                match own_place {
-                    Some(place) => self.open_own_tab(place)?,
-                    None => self.open_tab(url)?,
-                }
+                self.open_kept(copied)?;
                 // `open_tab` appends and selects the copy; put it right after its source.
                 if let Some(copy) = self.tabs.active().map(|t| t.id) {
                     self.tabs.move_to(copy, index + 1);
@@ -5167,13 +5165,13 @@ impl Session {
                 }
             }
             Command::ReopenClosedTab => {
-                let Some(url) = self.closed.pop() else {
+                let Some(tab) = self.closed.pop() else {
                     self.inform("No recently closed tab to reopen in this window.".into());
                     return Ok(());
                 };
                 self.panel = None;
-                if let Err(error) = self.open_tab(url.clone()) {
-                    self.closed.push(url);
+                if let Err(error) = self.open_kept(tab.clone()) {
+                    self.closed.push(tab);
                     return Err(error);
                 }
                 self.activate()?;
@@ -5399,6 +5397,30 @@ impl Session {
         Ok(())
     }
 
+    /// Adds a page that tab `id` has shown to the browser history, if that is kept.
+    /// `number` tells the visits of one tab apart.
+    fn record_visit(
+        &self,
+        id: TabId,
+        number: u64,
+        url: String,
+        title: String,
+    ) -> Result<(), &'static str> {
+        if !self.settings.history_enabled || self.private || self.clearing.is_some() {
+            return Ok(());
+        }
+        self.library.submit(library_worker::Job {
+            revision: 0,
+            action: Action::Record {
+                key: format!("{}-{id}-{number}", self.run_id),
+                url,
+                title,
+                timestamp: rust_browser::library::now(),
+            },
+            filter: Filter::default(),
+        })
+    }
+
     fn page_event(&mut self, id: TabId, event: PageEvent) {
         let completed = matches!(&event, PageEvent::Completed { error: None, .. });
         let was_local = self
@@ -5406,7 +5428,7 @@ impl Session {
             .active()
             .is_some_and(|tab| tab.url == navigation::HOME);
         let current = self.current;
-        let mut library_notice = None;
+        let mut visit = None;
         let mut icon_seen = None;
         let Some(tab) = self.windows[current].tabs.get_mut(id) else {
             return;
@@ -5463,25 +5485,8 @@ impl Session {
                     self.unrecorded_failures
                         .push((Instant::now() + FAILURE_RECORD_DELAY, id));
                 }
-                if error.is_none()
-                    && http_status.is_none()
-                    && self.settings.history_enabled
-                    && !self.private
-                    && self.clearing.is_none()
-                {
-                    let action = Action::Record {
-                        key: format!("{}-{id}-{navigation_id}", self.run_id),
-                        url,
-                        title,
-                        timestamp: rust_browser::library::now(),
-                    };
-                    if let Err(message) = self.library.submit(library_worker::Job {
-                        revision: 0,
-                        action,
-                        filter: Filter::default(),
-                    }) {
-                        library_notice = Some(message);
-                    }
+                if error.is_none() && http_status.is_none() {
+                    visit = Some((navigation_id, url, title));
                 }
                 tab.content.state.loading = false;
                 tab.content.state.failed = error.is_some();
@@ -5518,7 +5523,9 @@ impl Session {
             tab.title = "New tab".into();
             tab.content.state.favicon.clear();
         }
-        if let Some(message) = library_notice {
+        if let Some((number, url, title)) = visit
+            && let Err(message) = self.record_visit(id, number, url, title)
+        {
             self.notice = message.into();
         }
         let is_local = self

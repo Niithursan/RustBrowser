@@ -147,19 +147,24 @@ impl<T> Tabs<T> {
     }
 }
 
-/// Addresses of recently closed tabs for "reopen closed tab". Kept in memory only:
-/// never written to the session file, and gone when the window closes.
-#[derive(Default)]
-pub struct ClosedTabs(Vec<String>);
-impl ClosedTabs {
+/// Recently closed tabs for "reopen closed tab", as addresses or what else brings one
+/// back. Kept in memory only: never written to the session file, and gone when the
+/// window closes.
+pub struct ClosedTabs<T = String>(Vec<T>);
+impl<T> Default for ClosedTabs<T> {
+    fn default() -> Self {
+        Self(Vec::new())
+    }
+}
+impl<T> ClosedTabs<T> {
     pub const LIMIT: usize = 16;
-    pub fn push(&mut self, url: String) {
+    pub fn push(&mut self, tab: T) {
         if self.0.len() == Self::LIMIT {
             self.0.remove(0);
         }
-        self.0.push(url);
+        self.0.push(tab);
     }
-    pub fn pop(&mut self) -> Option<String> {
+    pub fn pop(&mut self) -> Option<T> {
         self.0.pop()
     }
     pub fn clear(&mut self) {
@@ -186,7 +191,7 @@ mod tests {
     fn closed_tabs_reopen_most_recent_first_and_are_bounded() {
         let mut closed = ClosedTabs::default();
         assert!(closed.pop().is_none());
-        for n in 0..ClosedTabs::LIMIT + 3 {
+        for n in 0..ClosedTabs::<String>::LIMIT + 3 {
             closed.push(format!("https://example.test/{n}"));
         }
         assert_eq!(
@@ -198,7 +203,7 @@ mod tests {
         while closed.pop().is_some() {
             remaining += 1;
         }
-        assert_eq!(remaining, ClosedTabs::LIMIT);
+        assert_eq!(remaining, ClosedTabs::<String>::LIMIT);
         closed.push("https://example.test/x".into());
         closed.clear();
         assert!(closed.pop().is_none());
