@@ -257,3 +257,22 @@ pub fn cycles_a_second() -> f64 {
     while since.elapsed().as_millis() < 300 {}
     (count() - first) as f64 / since.elapsed().as_secs_f64()
 }
+
+/// The memory this process has of its own, in bytes: for tests of what a page process can
+/// make the browser keep.
+pub fn own_memory() -> u64 {
+    use windows_sys::Win32::System::{
+        ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS_EX},
+        Threading::GetCurrentProcess,
+    };
+    let mut counters = PROCESS_MEMORY_COUNTERS_EX {
+        cb: size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: this process's own pseudo-handle, and counters whose size it is told.
+    let read = unsafe {
+        K32GetProcessMemoryInfo(GetCurrentProcess(), (&raw mut counters).cast(), counters.cb)
+    };
+    assert!(read != 0, "this process's memory cannot be read");
+    counters.PrivateUsage as u64
+}

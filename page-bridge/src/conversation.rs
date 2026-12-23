@@ -1,9 +1,13 @@
 //! The browser's end of the pipes with one locked-down process.
 //!
 //! They are read and written on two threads of their own, so that the thread that
-//! runs the browser never waits for what the process says. What was received waits in a queue;
-//! `wake` is called after each message so that somebody looks. A third thread calls
-//! `wake` once a [`TICK`], for as long as the process runs.
+//! runs the browser never waits for what the process says. What was received waits in a
+//! queue, and `wake` is called so that somebody looks: once, however much arrives before
+//! somebody does. A third thread calls `wake` once a [`TICK`], for as long as the process
+//! runs.
+//!
+//! A process that sends without end harms only itself: the queue has a limit, past which
+//! the process has to wait, and one look handles at most [`MOST_AT_ONCE`] messages.
 
 use crate::{
     frame::{ReadError, Refused, send},
@@ -14,7 +18,8 @@ use std::{
     io,
     sync::{
         Arc,
-        mpsc::{self, Receiver, RecvTimeoutError, Sender},
+        atomic::{AtomicBool, AtomicU32, Ordering},
+        mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender},
     },
     thread,
     time::Duration,
@@ -26,10 +31,29 @@ pub const HANG: Duration = Duration::from_secs(5);
 /// How often the browser asks "are you still there?".
 pub const TICK: Duration = Duration::from_secs(1);
 
+/// How long the browser gets on with other things when it puts off a look.
+const A_MOMENT: Duration = Duration::from_millis(10);
+/// The most messages handled in one look, so that the browser gets on with other things.
+const MOST_AT_ONCE: usize = 64;
 /// How long a process that closed its pipe is given to end.
 const LAST_WORDS_MS: u32 = 1000;
 
 pub(crate) type Wake = Arc<dyn Fn() + Send + Sync>;
+
+/// Has the browser look, but only once until it does: each `wake` may be an event that
+/// waits in the browser.
+struct Caller {
+    wake: Wake,
+    called: AtomicBool,
+}
+
+impl Caller {
+    fn call(&self) {
+        if !self.called.swap(true, Ordering::SeqCst) {
+            (self.wake)();
+        }
+    }
+}
 
 pub(crate) enum Incoming<M> {
     Message(M),
@@ -39,77 +63,148 @@ pub(crate) enum Incoming<M> {
     Ended,
 }
 
-/// Passes on what was received. `false` once nobody listens any more.
-type Queue<M> = Box<dyn Fn(Incoming<M>) -> bool + Send>;
+/// What was received and not looked at yet.
+struct Received<M> {
+    queue: Receiver<Incoming<M>>,
+    caller: Arc<Caller>,
+    /// How many more messages this look may handle.
+    left: usize,
+}
+
+/// A message to the process and, if it gives picture memory back, for which size.
+type Outgoing = (Vec<u8>, Option<u32>);
 
 pub(crate) struct Conversation<M> {
-    outgoing: Option<Sender<Vec<u8>>>,
-    incoming: Receiver<Incoming<M>>,
-    /// Dropped to end the thread that wakes the caller.
+    outgoing: Option<Sender<Outgoing>>,
+    /// The size whose picture memory is given back by a message that still waits to be
+    /// sent, or 0.
+    giving_back: Arc<AtomicU32>,
+    /// Dropped to end the thread that reads, which may wait for room in the queue.
+    incoming: Option<Received<M>>,
+    /// Asks the thread that wakes the caller to do so in [`A_MOMENT`]. Dropped to end it.
     clock: Option<Sender<()>>,
 }
 
 impl<M: Send + 'static> Conversation<M> {
     /// Starts talking with a process that was just started. `read` reads and checks its
-    /// next message. With `most_waiting`, no more is read while that many messages wait
-    /// to be looked at.
+    /// next message. No more is read while `most_waiting` messages wait to be looked at.
     pub(crate) fn start(
         started: Started,
         wake: Wake,
-        most_waiting: Option<usize>,
+        most_waiting: usize,
         read: impl FnMut(&mut File) -> Result<M, ReadError> + Send + 'static,
     ) -> Result<(Arc<Child>, Conversation<M>), LockdownError> {
         let child = Arc::new(started.child);
         let (clock, ticks) = mpsc::channel::<()>();
         let clock_wake = Arc::clone(&wake);
         let clock_thread = move || {
-            while let Err(RecvTimeoutError::Timeout) = ticks.recv_timeout(TICK) {
+            loop {
+                match ticks.recv_timeout(TICK) {
+                    Err(RecvTimeoutError::Timeout) => {}
+                    Ok(()) => {
+                        thread::sleep(A_MOMENT);
+                        // Asked for several times by now, it is still one.
+                        while ticks.try_recv().is_ok() {}
+                    }
+                    Err(RecvTimeoutError::Disconnected) => return,
+                }
                 clock_wake();
             }
         };
         spawn("clock", "start the process's clock", clock_thread)?;
-        let (queue, incoming): (Queue<M>, _) = match most_waiting {
-            Some(most) => {
-                let (queue, incoming) = mpsc::sync_channel(most);
-                (Box::new(move |next| queue.send(next).is_ok()), incoming)
-            }
-            None => {
-                let (queue, incoming) = mpsc::channel();
-                (Box::new(move |next| queue.send(next).is_ok()), incoming)
-            }
-        };
+        let (queue, received) = mpsc::sync_channel(most_waiting);
+        let caller = Arc::new(Caller {
+            wake,
+            called: AtomicBool::new(false),
+        });
+        let reader_caller = Arc::clone(&caller);
         let (reader_child, from_process) = (Arc::clone(&child), started.from_process);
         spawn("reader", "start reading from the process", move || {
-            read_messages(from_process, &reader_child, &queue, &*wake, read);
+            read_messages(from_process, &reader_child, &queue, &reader_caller, read);
         })?;
         let (outgoing, to_send) = mpsc::channel();
         let to_process = started.to_process;
+        let giving_back = Arc::new(AtomicU32::new(0));
+        let given_back = Arc::clone(&giving_back);
         spawn("writer", "start writing to the process", move || {
-            write_messages(to_process, &to_send);
+            write_messages(to_process, &to_send, &given_back);
         })?;
         let conversation = Conversation {
             outgoing: Some(outgoing),
-            incoming,
+            giving_back,
+            incoming: Some(Received {
+                queue: received,
+                caller,
+                left: 0,
+            }),
             clock: Some(clock),
         };
         Ok((child, conversation))
     }
 
     pub(crate) fn send(&self, message: Vec<u8>) {
+        self.queue((message, None));
+    }
+
+    /// Whether the message that gives this size's picture memory back still waits to be
+    /// sent. The process cannot have read it then, so it may not send another picture,
+    /// and one that does so all the same gets no second message: they would add up.
+    pub(crate) fn is_giving_back(&self, size: u32) -> bool {
+        self.giving_back.load(Ordering::SeqCst) == size
+    }
+
+    pub(crate) fn give_back(&self, size: u32, message: Vec<u8>) {
+        self.giving_back.store(size, Ordering::SeqCst);
+        self.queue((message, Some(size)));
+    }
+
+    fn queue(&self, message: Outgoing) {
         if let Some(outgoing) = &self.outgoing {
             // A closed writer means the process is gone; reading notices.
             let _ = outgoing.send(message);
         }
     }
 
-    /// What was received and not looked at yet.
-    pub(crate) fn next(&self) -> Option<Incoming<M>> {
-        self.incoming.try_recv().ok()
+    /// Starts a look at what was received; [`Conversation::next`] gives it.
+    pub(crate) fn look(&mut self) {
+        if let Some(incoming) = &mut self.incoming {
+            incoming.left = MOST_AT_ONCE;
+            // Before anything is taken: whatever arrives from here on calls again.
+            incoming.caller.called.store(false, Ordering::SeqCst);
+        }
     }
 
-    /// Sends what waits, then closes the browser's end.
+    /// Leaves the rest for the next look, because what was just handled took long.
+    pub(crate) fn leave_the_rest(&mut self) {
+        if let Some(incoming) = &mut self.incoming {
+            incoming.left = 0;
+        }
+    }
+
+    /// What was received and not looked at yet. After as much as one look handles there is
+    /// nothing, and `wake` is called for the rest.
+    pub(crate) fn next(&mut self) -> Option<Incoming<M>> {
+        let incoming = self.incoming.as_mut()?;
+        if incoming.left == 0 {
+            incoming.caller.call();
+            return None;
+        }
+        incoming.left -= 1;
+        incoming.queue.try_recv().ok()
+    }
+
+    /// Calls `wake` in a moment, for a look that is put off until then.
+    pub(crate) fn wake_later(&self) {
+        if let Some(clock) = &self.clock {
+            // Without a clock the process is gone.
+            let _ = clock.send(());
+        }
+    }
+
+    /// Sends what waits, then closes the browser's end. Nothing more is received.
     pub(crate) fn end(&mut self) {
         self.outgoing = None;
+        self.incoming = None;
         self.clock = None;
     }
 }
@@ -130,8 +225,8 @@ fn spawn(
 fn read_messages<M>(
     mut from_process: File,
     child: &Child,
-    queue: &Queue<M>,
-    wake: &(dyn Fn() + Send + Sync),
+    queue: &SyncSender<Incoming<M>>,
+    caller: &Caller,
     mut read: impl FnMut(&mut File) -> Result<M, ReadError>,
 ) {
     loop {
@@ -150,18 +245,23 @@ fn read_messages<M>(
             }
         };
         let last = !matches!(incoming, Incoming::Message(_));
-        if !queue(incoming) {
+        if queue.send(incoming).is_err() {
             return;
         }
-        wake();
+        caller.call();
         if last {
             return;
         }
     }
 }
 
-fn write_messages(mut to_process: File, queue: &Receiver<Vec<u8>>) {
-    while let Ok(bytes) = queue.recv() {
+fn write_messages(mut to_process: File, queue: &Receiver<Outgoing>, giving_back: &AtomicU32) {
+    while let Ok((bytes, gives_back)) = queue.recv() {
+        if let Some(size) = gives_back {
+            // Before it is written, so before the process can answer it. Another size's
+            // may wait by now.
+            let _ = giving_back.compare_exchange(size, 0, Ordering::SeqCst, Ordering::SeqCst);
+        }
         if send(&mut to_process, &bytes).is_err() {
             return;
         }

@@ -7,7 +7,7 @@
 //!
 //! The thread that calls it waits only for a process to start, not for what one says or
 //! for its end (`conversation.rs`). What the process said waits
-//! until [`Network::pump`], and `wake` is called after each message and once a second,
+//! until [`Network::pump`], and `wake` is called for it and once a second,
 //! so that somebody pumps. Each second it is asked "are you still there?"; one that
 //! does not answer for [`HANG`] is ended. A server that does not answer is no reason,
 //! because each request there has a thread of its own.
@@ -185,8 +185,12 @@ impl Network {
         self.running.is_some()
     }
 
-    /// Handles everything the network process said since the last call.
+    /// Handles what the network process said since the last call. If that is more than one
+    /// call handles, `wake` is called for the rest.
     pub fn pump(&mut self) -> Vec<Event> {
+        if let Some(running) = &mut self.running {
+            running.conversation.look();
+        }
         while let Some(running) = &mut self.running {
             let Some(incoming) = running.conversation.next() else {
                 break;
@@ -293,7 +297,7 @@ impl Running {
         let started = launcher.start(Program::Network, number)?;
         let mut reader = Reader::new(number);
         let read = move |from: &mut std::fs::File| reader.from_network(from);
-        let (child, conversation) = Conversation::start(started, wake, Some(MOST_WAITING), read)?;
+        let (child, conversation) = Conversation::start(started, wake, MOST_WAITING, read)?;
         let now = Instant::now();
         Ok(Running {
             child,
