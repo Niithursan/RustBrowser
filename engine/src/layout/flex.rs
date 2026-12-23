@@ -19,8 +19,8 @@
 //! - An item laid out again takes over what is in it where that comes out the same
 //!   ([`Layout::kept`]).
 //! - Everything laid out again counts toward the limit for the whole page
-//!   ([`super::AGAIN`]). Past it an item only gets its new height. What is taken over
-//!   costs nothing, or that limit would end pages that take no time.
+//!   ([`super::AGAIN`]). Past it an item only gets its new size, and what is in it
+//!   stays as it was laid out before. What is taken over costs nothing, or that limit would end pages that take no time.
 //!
 //! "Main" is the direction the items go in and "cross" the other one. The start of
 //! each is a side of the container that `row-reverse` and `wrap-reverse` can turn
@@ -31,9 +31,10 @@ use super::{
     push_contents,
 };
 use crate::controls::Mark;
+use crate::controls::Shrinks;
 use crate::flow::Content;
 use crate::lines::SLACK;
-use crate::style::{Align, Alignment, BOTTOM, BoxSizing, LEFT, RIGHT, Size, TOP};
+use crate::style::{Align, Alignment, BOTTOM, BoxSizing, ComputedStyle, LEFT, RIGHT, Size, TOP};
 use std::ops::Range;
 
 /// How often the room along one line is shared out again because some item was at its
@@ -56,6 +57,31 @@ pub(super) enum Step {
     /// it keeps.
     Open(usize, bool),
     Close(usize),
+}
+
+/// The size of its own that an item has, as a picture or a control does.
+#[derive(Clone, Copy)]
+struct Own {
+    picture: Option<Picture>,
+    /// How wide a picture is for its height.
+    ratio: Option<f32>,
+    /// Of a control.
+    width: Option<f32>,
+    height: Option<f32>,
+}
+
+/// The size of the content box that `flex-basis` gives, if that does not depend on the
+/// contents. Percentages are `of` that length, `size` is what `width` or `height` says,
+/// and `edges` are the padding and border on both sides.
+fn wanted(style: &ComputedStyle, of: Option<f32>, size: Option<f32>, edges: f32) -> Option<f32> {
+    let less = match style.box_sizing {
+        BoxSizing::ContentBox => 0.0,
+        BoxSizing::BorderBox => edges,
+    };
+    match style.flex.basis? {
+        Size::Auto => size,
+        basis => basis.definite(of).map(|basis| (basis - less).max(0.0)),
+    }
 }
 
 /// Where items go along the main axis. The left and the right are sides of a row only.
@@ -254,6 +280,7 @@ fn spread(alignment: Alignment, free: f32, count: usize, reversed: bool) -> (f32
     let count = count as f32;
     let start = match alignment.at {
         Align::Auto | Align::Normal | Align::Stretch | Align::Baseline | Align::FlexStart => 0.0,
+        // Edge stretches the lines for `last baseline`; the standard says this.
         Align::FlexEnd | Align::LastBaseline => free,
         Align::Start | Align::Left => top_left,
         Align::End | Align::Right => bottom_right,
@@ -445,35 +472,53 @@ impl Layout {
         width.is_finite().then_some(width)
     }
 
+    /// The least and the most width that the contents of an item take. What a control
+    /// says is not broken.
+    fn contents_width(&self, flow: usize) -> (f32, f32) {
+        let (least, most) = self.extremes.get(flow).copied().unwrap_or_default();
+        match self.own(flow).map(|own| own.shrinks) {
+            None | Some(Shrinks::AsAnyBox) => (least, most),
+            Some(Shrinks::Never | Shrinks::WithPercentage) => (most, most),
+        }
+    }
+
+    /// Whether an item has no smallest size of its own accord along the main axis.
+    fn can_vanish(&self, flow: usize, column: bool) -> bool {
+        let style = self.style(flow);
+        match self.own(flow).map(|own| own.shrinks) {
+            None | Some(Shrinks::AsAnyBox) => style.clips,
+            Some(Shrinks::Never) => false,
+            Some(Shrinks::WithPercentage) => !column && matches!(style.width, Size::Percent(_)),
+        }
+    }
+
+    /// The least an item in a row is wide, when its contents have to be `least`.
+    fn smallest_width(&self, flow: usize, sizing: &Sizing, least: f32) -> f32 {
+        if self.style(flow).min_width != Size::Auto {
+            return sizing.min_width;
+        }
+        if self.can_vanish(flow, false) {
+            return 0.0;
+        }
+        let asked = sizing.width.unwrap_or(f32::INFINITY);
+        least.min(asked).min(sizing.max_width)
+    }
+
     /// The width of the margin box of the item in a row that it starts from before the
     /// room is shared out, and the same within its limits, when the container has no
     /// width yet. None when its contents say where it starts.
     fn starting_width(&self, flow: usize) -> Option<(f32, f32)> {
         let style = self.style(flow);
         let sizing = Sizing::of(style, None, None, self.area.scale);
-        let (least, _) = self.extremes.get(flow).copied().unwrap_or_default();
+        let (least, _) = self.contents_width(flow);
         let margin = |side: usize| style.margin[side].resolve(0.0);
         let around = sizing.horizontal + margin(LEFT) + margin(RIGHT);
         let asked = match style.flex.basis {
-            Some(Size::Auto) => sizing.width,
-            Some(basis) => {
-                let less = match style.box_sizing {
-                    BoxSizing::ContentBox => 0.0,
-                    BoxSizing::BorderBox => sizing.horizontal,
-                };
-                let basis = basis.definite(None).map(|basis| (basis - less).max(0.0));
-                basis.or(sizing.width)
-            }
             None => None,
+            _ => wanted(style, None, sizing.width, sizing.horizontal).or(sizing.width),
         };
         let base = asked?;
-        let min = if style.min_width == Size::Auto && !style.clips {
-            least
-                .min(sizing.width.unwrap_or(f32::INFINITY))
-                .min(sizing.max_width)
-        } else {
-            sizing.min_width
-        };
+        let min = self.smallest_width(flow, &sizing, least);
         Some((
             base + around,
             within(base, (min, sizing.max_width)) + around,
@@ -619,83 +664,64 @@ impl Layout {
                 holder.flex || holder.height_matters || holder.picture.is_some()
             }) || self.own(flow).is_some(),
             clips: self.clips(flow),
-            can_vanish: style.clips,
+            can_vanish: self.can_vanish(flow, flex.column),
             made: None,
         };
-        // The size `flex-basis` gives, if that does not depend on the contents.
-        let wanted = |size: Option<f32>, of: Option<f32>, edges: f32| {
-            let less = match style.box_sizing {
-                BoxSizing::ContentBox => 0.0,
-                BoxSizing::BorderBox => edges,
-            };
-            match style.flex.basis {
-                Some(Size::Auto) => size,
-                Some(basis) => basis.definite(of).map(|basis| (basis - less).max(0.0)),
-                None => None,
-            }
-        };
         let own_height = self.sizing(flow, None, None).height;
-        let own_height = own_height.filter(|_| self.own(flow).is_some());
+        let own = Own {
+            picture,
+            ratio,
+            width: self.own(flow).and_then(|own| own.width),
+            height: own_height.filter(|_| self.own(flow).is_some()),
+        };
         if flex.column {
-            self.column_item(
-                flex,
-                &mut item,
-                &sizing,
-                (picture, ratio, own_height),
-                wanted,
-            );
-            return item;
+            self.column_item(flex, &mut item, &sizing, own);
+        } else {
+            self.row_item(flex, &mut item, &sizing, own);
         }
+        item
+    }
 
+    /// Gives an item in a row its size and limits along the row, and its height as far
+    /// as that is known.
+    fn row_item(&self, flex: &Flex, item: &mut Item, sizing: &Sizing, own: Own) {
+        let style = self.style(item.flow);
+        let down = item.cross_limits;
         let stretched = flex
             .height
-            .filter(|_| stretches && !flex.wraps)
+            .filter(|_| item.stretches && !flex.wraps)
             .map(|height| within(height - item.around(true), down));
         item.height = sizing
             .height
             .map(|height| within(height, down))
             .or(stretched);
-        let (least, most) = match (picture, self.own(flow).and_then(|own| own.width)) {
+        let (least, most) = match (own.picture, own.width) {
             (Some(picture), _) => {
-                let ratio = ratio.unwrap_or(0.0);
-                let width = picture_width(&picture, &sizing, item.height, ratio);
+                let ratio = own.ratio.unwrap_or(0.0);
+                let width = picture_width(&picture, sizing, item.height, ratio);
                 (width, width)
             }
             (None, Some(width)) => (width, width),
-            (None, None) => self.extremes.get(flow).copied().unwrap_or_default(),
+            (None, None) => self.contents_width(item.flow),
         };
-        item.base = wanted(sizing.width, Some(flex.width), edges.0).unwrap_or(most);
-        if style.min_width == Size::Auto {
-            let least = least.min(sizing.width.unwrap_or(f32::INFINITY));
-            item.min = if item.can_vanish {
-                0.0
-            } else {
-                least.min(item.max)
-            };
-        }
+        let wanted = wanted(style, Some(flex.width), sizing.width, item.edges.0);
+        item.base = wanted.unwrap_or(most);
+        item.min = self.smallest_width(item.flow, sizing, least);
         if item.height.is_none() {
-            item.ratio = ratio;
-            item.height = own_height.map(|height| within(height, down));
+            item.ratio = own.ratio;
+            item.height = own.height.map(|height| within(height, down));
         }
-        item
     }
 
     /// The same in a column.
-    fn column_item(
-        &self,
-        flex: &Flex,
-        item: &mut Item,
-        sizing: &Sizing,
-        (picture, ratio, own_height): (Option<Picture>, Option<f32>, Option<f32>),
-        wanted: impl Fn(Option<f32>, Option<f32>, f32) -> Option<f32>,
-    ) {
+    fn column_item(&self, flex: &Flex, item: &mut Item, sizing: &Sizing, own: Own) {
         let flow = item.flow;
         let style = self.style(flow);
         let free = flex.width - item.around(false);
         let width = match sizing.width {
             Some(width) => width,
             None if item.stretches && !flex.wraps => free,
-            None => match (picture, self.own(flow).and_then(|own| own.width)) {
+            None => match (own.picture, own.width) {
                 // What `height` says comes in as its size along the column.
                 (Some(picture), _) => {
                     let limits = Sizing {
@@ -711,14 +737,14 @@ impl Layout {
         };
         item.width = within(width, item.cross_limits);
         if sizing.width.is_none() && (flex.wraps || !item.stretches) {
-            item.ratio = ratio;
+            item.ratio = own.ratio;
         }
         // How tall it is by what it shows, if it is not laid out to know that.
-        let shown = match picture {
-            Some(picture) => Some(ratio.map_or(picture.height, |ratio| item.width / ratio)),
-            None => own_height,
+        let shown = match own.picture {
+            Some(picture) => Some(own.ratio.map_or(picture.height, |ratio| item.width / ratio)),
+            None => own.height,
         };
-        let base = wanted(sizing.height, flex.percent_height, item.edges.1);
+        let base = wanted(style, flex.percent_height, sizing.height, item.edges.1);
         // One that starts from a known height counts as having one.
         item.definite = flex.percent_height.is_some() || base.is_some();
         match base.or(shown) {
@@ -1024,19 +1050,14 @@ impl Layout {
             line_at += line.cross + flex.line_gap + between;
         }
         for &flow in &flex.outs {
-            let (main, cross) = self.out_shares(flex, flow);
+            let (main, cross) = self.out_room(flex, flow, (flex.main, cross));
             let (across, down) = if column { (cross, main) } else { (main, cross) };
-            let room = |length: f32, (share, safe): (f32, bool)| Space {
-                length,
-                share,
-                safe,
-            };
             self.note_out(Out {
                 flow,
                 parent,
                 x: left,
                 y: top,
-                room: [room(width, across), room(height, down)],
+                room: [across, down],
             });
         }
         self.flow.first_baseline = flex.baseline(false, &tops);
@@ -1050,10 +1071,9 @@ impl Layout {
         self.drop_kept();
     }
 
-    /// How much of the room around a box out of the flow is before it, along the main
-    /// and the cross axis, where it would stand: as if it were the only item (section
-    /// 4.1). And whether that is to be `safe`.
-    fn out_shares(&self, flex: &Flex, flow: usize) -> ((f32, bool), (f32, bool)) {
+    /// The room along the main and the cross axis, of these lengths, that a box out of
+    /// the flow would stand in: as if it were the only item (section 4.1).
+    fn out_room(&self, flex: &Flex, flow: usize, (main, cross): (f32, f32)) -> (Space, Space) {
         let own = self.style(flow).flex.align_self;
         let align = if own == Alignment::AUTO {
             let around = self.frames.last().map(|frame| self.style(frame.flow));
@@ -1073,11 +1093,18 @@ impl Layout {
             let share = spread(alignment, 1.0, 1, reversed).0;
             if reversed { 1.0 - share } else { share }
         };
-        // Edge has no `safe` along the main axis here.
-        (
-            (share(flex.justify, flex.reverse), false),
-            (share(align, flex.wrap_reverse), align.safe),
-        )
+        let along = Space {
+            length: main,
+            share: share(flex.justify, flex.reverse),
+            // As in Edge, whatever `justify-content` says.
+            safe: false,
+        };
+        let across = Space {
+            length: cross,
+            share: share(align, flex.wrap_reverse),
+            safe: align.safe,
+        };
+        (along, across)
     }
 }
 
@@ -1894,5 +1921,68 @@ mod tests {
                 ("c", [0.0, 10.0, 60.0, 10.0]),
             ],
         );
+    }
+
+    #[test]
+    fn controls_and_embedded_pages_keep_their_width_unless_it_is_a_percentage() {
+        let row = |item: &str| {
+            format!(
+                "<div style='display: flex; align-items: flex-start; width: 200px'>{item}\
+                 <div id=b style='flex: none; width: 80px; height: 10px'></div></div>"
+            )
+        };
+        let plain = "margin: 0; padding: 0; border: 0; height: 20px";
+        // What shrinks below its own size is a control with a part of the room.
+        let field = row(&format!("<input id=a style='{plain}; width: 100%'>"));
+        assert_rects(
+            &field,
+            &[
+                ("a", [0.0, 0.0, 120.0, 20.0]),
+                ("b", [120.0, 0.0, 80.0, 10.0]),
+            ],
+        );
+        let list = row(&format!(
+            "<select id=a style='{plain}; width: 100%'><option>One</select>"
+        ));
+        assert_rects(
+            &list,
+            &[
+                ("a", [0.0, 0.0, 120.0, 20.0]),
+                ("b", [120.0, 0.0, 80.0, 10.0]),
+            ],
+        );
+        for (style, width) in [("flex: 1", 300.0), ("width: 100%", 200.0), ("", 300.0)] {
+            let page = row(&format!("<iframe id=a style='{plain}; {style}'></iframe>"));
+            assert_rects(
+                &page,
+                &[
+                    ("a", [0.0, 0.0, width, 20.0]),
+                    ("b", [width, 0.0, 80.0, 10.0]),
+                ],
+            );
+        }
+        // In a column too.
+        assert_rects(
+            "<div style='display: flex; flex-direction: column; height: 12px'>\
+             <iframe id=a style='border: 0; width: 300px'></iframe></div>",
+            &[("a", [0.0, 0.0, 300.0, 150.0])],
+        );
+    }
+
+    #[test]
+    fn place_items_and_place_self_align_items_down() {
+        for (container, item, top) in [
+            ("place-items: center", "", 25.0),
+            ("place-items: end start", "", 50.0),
+            ("place-items: center", "place-self: end", 50.0),
+        ] {
+            assert_rects(
+                &format!(
+                    "<div style='display: flex; width: 300px; height: 60px; {container}'>\
+                     <div id=b style='width: 20px; height: 10px; {item}'></div></div>"
+                ),
+                &[("b", [0.0, top, 20.0, 10.0])],
+            );
+        }
     }
 }

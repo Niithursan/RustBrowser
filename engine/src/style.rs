@@ -147,7 +147,7 @@ pub struct FlexStyle {
     pub align_content: Alignment,
     /// Never [`Align::Auto`].
     pub align_items: Alignment,
-    /// Between lines of text or items above each other, and between items side by
+    /// Between items, or lines of them, above each other, and between those side by
     /// side; never `Auto`.
     pub row_gap: Size,
     pub column_gap: Size,

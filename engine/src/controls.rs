@@ -44,6 +44,19 @@ pub struct OwnSize {
     pub height: Option<OwnHeight>,
     /// Its contents are in the middle when it is taller than they are.
     pub centred: bool,
+    pub shrinks: Shrinks,
+}
+
+/// How far a flex container shrinks it by itself.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Shrinks {
+    /// As any other box.
+    #[default]
+    AsAnyBox,
+    /// Not below its own size, also when it cuts what is in it.
+    Never,
+    /// The same, unless its width is a percentage.
+    WithPercentage,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -225,6 +238,10 @@ impl Control {
     ) -> OwnSize {
         let mut own = OwnSize {
             centred: !self.cuts(),
+            shrinks: match self {
+                Control::TextArea | Control::List | Control::Button => Shrinks::AsAnyBox,
+                _ => Shrinks::WithPercentage,
+            },
             ..OwnSize::default()
         };
         match self {

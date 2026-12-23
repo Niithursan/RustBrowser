@@ -72,8 +72,8 @@ pub struct FlowTree {
     pub layers: Vec<Layer>,
     /// Some `order` put boxes in another order than the page's.
     reordered: bool,
-    /// Some box is as wide as its contents: an inline block, a float or a
-    /// box taken out of the flow.
+    /// Some box can be as wide as its contents: an inline block, a float, a box
+    /// taken out of the flow or a flex item.
     pub has_shrunk_boxes: bool,
     /// The page has more than fits in [`MOST_MEMORY`]; the end is left out.
     pub too_large: bool,
@@ -91,6 +91,9 @@ const NODE_MEMORY: usize = 300;
 /// About what an element or a piece of text that shows takes besides: here, in
 /// the layout and in the drawing list.
 const SHOWN_MEMORY: usize = 1000;
+/// About the most a flex item takes on top of that: it is laid out on its own, up to
+/// twice, and text gets a box.
+const FLEX_ITEM_MEMORY: usize = 2000;
 /// About the most each byte of text takes in all of them, lists that grow
 /// included.
 const BYTE_MEMORY: usize = 130;
@@ -99,6 +102,13 @@ const BYTE_MEMORY: usize = 130;
 struct Room(usize);
 
 impl Room {
+    /// Whether there was room for what a flex item takes besides.
+    fn take_flex_item(&mut self) -> bool {
+        let left = self.0.checked_sub(FLEX_ITEM_MEMORY);
+        self.0 = left.unwrap_or(0);
+        left.is_some()
+    }
+
     /// Takes room for an element, or for as much of `text` as there is room
     /// for. Returns that part; `None` if there is no room at all.
     fn take<'a>(&mut self, text: &'a str) -> Option<&'a str> {
@@ -143,7 +153,8 @@ pub struct FlowBox {
     pub flex: bool,
     /// It is a flex item, which paints as a whole.
     pub item: bool,
-    /// Something in it goes by how tall it is, if that is known: a percentage.
+    /// Something in it goes by how tall it is, if that is known: a percentage, or a
+    /// picture that a flex container makes as tall as itself.
     pub height_matters: bool,
 }
 
@@ -619,6 +630,14 @@ impl Building {
                 counters.leave();
                 continue;
             }
+            let blank = |text: &str| text.chars().all(is_white_space);
+            if reading.in_flex_container()
+                && !document.text(source.node).is_some_and(blank)
+                && !room.take_flex_item()
+            {
+                reading.tree.too_large = true;
+                continue;
+            }
             if source.pseudo.is_some() {
                 let Some(parts) = style.generates() else {
                     continue;
@@ -1004,6 +1023,15 @@ impl Reading<'_> {
         flow
     }
 
+    /// Whether what comes next is right inside a flex container.
+    fn in_flex_container(&self) -> bool {
+        let holder = |container: &Container| self.tree.boxes.get(container.flow);
+        self.containers
+            .last()
+            .and_then(holder)
+            .is_some_and(|b| b.flex)
+    }
+
     /// Opens a box for text if what comes next is right inside a flex container.
     fn open_text_item(&mut self) {
         let holder = |container: &Container| self.tree.boxes.get(container.flow);
@@ -1379,6 +1407,12 @@ impl FlowTree {
                 Next::Layer(layer) => give(Some(layer)),
                 Next::Box(flow) => {
                     if let Some(holder) = self.boxes.get(flow) {
+                        // The inline elements around it, outermost first: one that
+                        // holds no line is not found in any.
+                        let outer = |at: &usize| self.layers.get(*at)?.outer;
+                        let around = std::iter::successors(holder.inside, outer);
+                        let around: Vec<usize> = around.collect();
+                        around.into_iter().rev().for_each(|layer| give(Some(layer)));
                         give(holder.layer);
                         let contents = (0..holder.contents.len()).rev();
                         left.extend(contents.map(|at| Next::Content(flow, at)));
@@ -1410,7 +1444,7 @@ impl FlowTree {
             }
         }
         for (layer, rank) in self.layers.iter_mut().zip(ranks) {
-            // One without a rank has nothing that shows.
+            // One without a rank holds neither a line nor a box.
             layer.rank = rank.unwrap_or(usize::MAX);
         }
     }

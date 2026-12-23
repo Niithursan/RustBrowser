@@ -2,7 +2,7 @@
 //! fetches them. Their box keeps its place and holds a link to them.
 
 use crate::address::Base;
-use crate::controls::{OwnHeight, OwnSize};
+use crate::controls::{OwnHeight, OwnSize, Shrinks};
 use crate::dom::{Document, Element, Namespace, NodeId};
 use web_address::WebAddress;
 
@@ -21,6 +21,7 @@ pub const OWN_SIZE: OwnSize = OwnSize {
     width: Some(300.0),
     height: Some(OwnHeight::Px(150.0)),
     centred: false,
+    shrinks: Shrinks::Never,
 };
 
 impl<'a> Embedded<'a> {

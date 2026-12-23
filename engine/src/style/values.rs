@@ -709,6 +709,15 @@ pub fn read(
     image: ImageAt<'_>,
 ) -> Result<Vec<(Property, Declared)>, Dropped> {
     let name = declaration.name.to_ascii_lowercase();
+    // The names flexbox had at first.
+    let name = match name.strip_prefix("-webkit-") {
+        Some(
+            plain @ ("flex" | "flex-basis" | "flex-direction" | "flex-flow" | "flex-grow"
+            | "flex-shrink" | "flex-wrap" | "order" | "justify-content" | "align-content"
+            | "align-items" | "align-self"),
+        ) => plain.to_owned(),
+        _ => name,
+    };
     let values: Vec<(&Value, &[Value])> = siblings(&declaration.value)
         .filter(|(v, _)| !v.is_whitespace())
         .collect();
@@ -807,7 +816,7 @@ pub fn read(
         "list-style" | "font" | "text-decoration" | "margin" | "padding" | "border-width"
         | "border-style" | "border-color" | "border" | "border-top" | "border-right"
         | "border-bottom" | "border-left" | "background" | "flex" | "flex-flow" | "gap"
-        | "grid-gap" | "place-content" => {
+        | "grid-gap" | "place-content" | "place-items" | "place-self" => {
             return shorthand(&name, &declaration.value, image).ok_or_else(dropped);
         }
         _ if name.starts_with("--") => {
@@ -1160,11 +1169,12 @@ fn flex(values: &[(&Value, &[Value])]) -> Option<Vec<(Property, Declared)>> {
     let values: Vec<&Value> = values.iter().map(|(value, _)| *value).collect();
     let (factors, basis) = match values.as_slice() {
         [] => return None,
-        // A number is a factor, also a zero that could be a length.
+        // A number is a factor, also a zero that could be a length, unless two
+        // factors come before it.
+        [first, rest @ ..] if factor(first).is_none() => (rest, Some(flex_basis(first)?)),
         [rest @ .., last] if rest.len() == 2 || factor(last).is_none() => {
             (rest, Some(flex_basis(last)?))
         }
-        [first, rest @ ..] if factor(first).is_none() => (rest, Some(flex_basis(first)?)),
         factors => (factors, None),
     };
     let factors: Vec<f32> = factors.iter().map(|v| factor(v)).collect::<Option<_>>()?;
@@ -1264,6 +1274,26 @@ fn place_content(values: &[(&Value, &[Value])]) -> Option<Vec<(Property, Declare
     (1..values.len()).find_map(|at| {
         let (first, second) = values.split_at(at);
         both(alignment(align, first)?, alignment(justify, second)?)
+    })
+}
+
+/// `place-items` and `place-self`: the alignment down, and then the one across, which is
+/// only read.
+fn place_item(
+    property: Property,
+    values: &[(&Value, &[Value])],
+) -> Option<Vec<(Property, Declared)>> {
+    let set = |down: Alignment| Some(vec![(property, Declared::Align(down))]);
+    if let Some(both) = alignment(property, values) {
+        return set(both);
+    }
+    let across = |values: &[(&Value, &[Value])]| {
+        let side = |value| matches!(keyword(value).as_str(), "left" | "right" | "legacy");
+        single(values).is_some_and(side) || alignment(property, values).is_some()
+    };
+    (1..values.len()).find_map(|at| {
+        let (first, second) = values.split_at(at);
+        across(second).then(|| set(alignment(property, first)?))?
     })
 }
 
@@ -1824,6 +1854,10 @@ fn shorthand(
         "flex-flow" => FLEX_FLOW.to_vec(),
         "gap" | "grid-gap" => GAPS.to_vec(),
         "place-content" => vec![Property::AlignContent, Property::JustifyContent],
+        // What they say about `justify-items` and `justify-self` changes nothing in a
+        // flex container.
+        "place-items" => vec![Property::AlignItems],
+        "place-self" => vec![Property::AlignSelf],
         _ => return None,
     };
     let whole: Vec<(&Value, &[Value])> = siblings(values)
@@ -1872,6 +1906,8 @@ fn shorthand(
             )
         }
         "place-content" => place_content(&whole),
+        "place-items" => place_item(Property::AlignItems, &whole),
+        "place-self" => place_item(Property::AlignSelf, &whole),
         _ => {
             let read = border_side(values)?;
             Some(
@@ -1905,7 +1941,13 @@ fn global_keyword(values: &[(&Value, &[Value])]) -> Option<Declared> {
 
 fn display(values: &[(&Value, &[Value])]) -> Option<Declared> {
     let [only] = values else {
-        return None;
+        let words: Vec<String> = values.iter().map(|(value, _)| keyword(value)).collect();
+        let words: Vec<&str> = words.iter().map(String::as_str).collect();
+        return Some(Declared::Display(match words.as_slice() {
+            ["block", "flex"] | ["flex", "block"] => Display::Flex,
+            ["inline", "flex"] | ["flex", "inline"] => Display::InlineFlex,
+            _ => return None,
+        }));
     };
     Some(Declared::Display(
         match ident(only.0)?.to_ascii_lowercase().as_str() {
@@ -1914,8 +1956,8 @@ fn display(values: &[(&Value, &[Value])]) -> Option<Declared> {
             "list-item" => Display::ListItem,
             "inline" => Display::Inline,
             "inline-block" => Display::InlineBlock,
-            "flex" => Display::Flex,
-            "inline-flex" => Display::InlineFlex,
+            "flex" | "-webkit-flex" => Display::Flex,
+            "inline-flex" | "-webkit-inline-flex" => Display::InlineFlex,
             "none" => Display::None,
             _ => return None,
         },
@@ -2622,6 +2664,7 @@ mod tests {
             ("flex: 30px", "1 1 30px"),
             ("flex: 2 30%", "2 1 30%"),
             ("flex: 30px 2 0", "2 0 30px"),
+            ("flex: 2 3 0", "2 3 0"),
             ("flex: content", "1 1 content"),
         ] {
             let mut parts = long.splitn(3, ' ');
@@ -2693,6 +2736,10 @@ mod tests {
             "align-items: left",
             "align-items: auto",
             "align-self: center safe",
+            "place-items: center nonsense",
+            "place-items: auto",
+            "display: flex flex",
+            "-webkit-gap: 1px",
         ] {
             assert!(parse(dropped).is_err(), "{dropped}");
         }

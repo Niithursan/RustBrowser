@@ -1174,7 +1174,8 @@ and `all`, and `style` attributes, with `!important`, `inherit`, `initial` and
 `::before` and `::after`. Properties so far: `display` (`block`, `flow-root`,
 `list-item`, `inline`, `inline-block`, `flex`, `inline-flex`, `none`), flexbox
 (`flex` and `flex-flow` with their parts, `order`, `gap`, `justify-content`, `align-items`,
-`align-self`, `align-content`, `place-content`), `color`, text (`font` and its family, size, weight,
+`align-self`, `align-content`, `place-content`, `place-items`, `place-self` and the old
+`-webkit-` names), `color`, text (`font` and its family, size, weight,
 style and line height, `text-align` with `justify`, `text-indent`, `letter-spacing`,
 `word-spacing`, `text-transform`, `text-decoration` with its line and colour,
 `white-space`, `vertical-align`), the box model (`width`,
@@ -1247,7 +1248,8 @@ A page arrives in pieces of any size and always ends the same as when it is load
 through its events and is told what came of it, says when the page can be shown for the
 first time and when it is complete, and does its work in short pieces. So far a page can be
 shown only once everything has arrived. A few things are still done in one go and can take
-longer: one paragraph or style rule of megabytes, one large picture, the list of up to
+longer: one paragraph or style rule of megabytes, one large picture, sharing out the room
+in one flex container of very many items, the list of up to
 1 million drawing steps, and each walk over all of a large page.
 
 Own-engine tabs (Windows, development builds only): Settings > System >
