@@ -118,6 +118,9 @@ release gets a new version number and a new tag; never move an existing tag.
 - Download `rust-browser-v0.24.0-windows-x64-setup.exe` and
   `rust-browser-v0.24.0-linux-amd64.deb` from the release page and compare their
   SHA-256 with the `.sha256` files shown there.
+- Run **Dependency security** by hand (Actions, Run workflow). Its job **Newest published
+  version** now examines this version. If it is red, see "How soon a serious flaw is fixed"
+  in `SECURITY.md`.
 - Record the release run IDs and the tag commit in `validation/RELEASE_READINESS.md`
   on the next development branch.
 

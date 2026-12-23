@@ -1,5 +1,79 @@
 # Security
 
+## Own engine: threat list (in progress, no build opens a real site yet)
+
+What the own engine defends against once it opens real websites, what stops each threat,
+and which tests show it. The three sections after this one have the details. Nobody outside
+the project has reviewed any of it.
+
+**Who attacks.** Any website, the servers its pages take files from, and anyone on the
+network in between. **What is protected:** the person's files, accounts and other programs,
+the computers in their network, what they read on other sites, and the browser itself.
+**Not defended against:** a program that already runs as the same person, or a Windows that
+was taken over.
+
+| Threat | What stops it | Tests |
+| --- | --- | --- |
+| A page takes over its page process through a fault in a reader of HTML, CSS, text or pictures | The engine and the page program have no `unsafe` of their own, and every reader of a page's bytes that exists so far is fuzzed every night. The page process has no network, files, windows or child processes, and a container of its own. If any part of that cannot be confirmed, the page does not open | `a_page_process_reaches_no_other_and_writes_nowhere`, `a_hole_in_the_lockdown_is_caught_and_nothing_is_sent`, `page/tests/containers.rs`; the full lockdown is owner checklist item 48 |
+| It attacks the browser with what it sends | A fixed list of messages, each with a direction and a largest length, checked before use; any that a correct page process could not send ends it. The browser makes the picture memory and copies from it | `a_message_out_of_order_stops_the_page_as_a_bad_message` and those beside it, `page/tests/flood.rs`, `page-bridge/tests/crashes.rs`; fuzzed every night |
+| A server takes over the network process through a fault in HTTP or TLS | `ureq` and `rustls` forbid `unsafe`; C code is only in the cryptography. A container of its own with exactly four permissions, confirmed at each start. The browser decides about every request and checks every message | `with_a_permission_missing_or_one_too_many_nothing_opens`, `it_makes_no_windows_starts_no_programs_and_opens_none_of_the_persons_files`, `a_message_that_no_correct_network_process_sends_ends_it`; the full lockdown is owner checklist item 55 |
+| Someone in between, or with a withdrawn certificate, poses as a website | Only `https`, checked by Windows; no way to go on after a bad certificate, and no second try with less protection | `a_server_is_only_believed_with_a_good_certificate`, `real_revoked_certificates_are_refused_and_a_normal_site_is_accepted` |
+| A page makes the browser contact the home network or this computer | Only public addresses on port 443. A name is looked up once and exactly the address that was judged is contacted; every redirect is judged again, and so is what a certificate has Windows ask for | `a_name_that_leads_outside_the_public_internet_is_not_contacted`, `a_redirect_is_judged_like_any_other_address`, `the_address_judged_is_the_one_contacted`, `a_certificate_has_nothing_asked_of_a_private_address` |
+| A page contacts servers in ways the person does not expect | Only style sheets and pictures are ever asked for; icons, `preload`, `preconnect` and `ping` cause no request | `a_page_causes_no_request_but_for_its_style_sheets_and_pictures` |
+| Sites recognise the person or learn what else they read | No cookies, no referring page, the same few headers for everyone. Connections and files kept for later belong to one tab and one site | `a_page_arrives_and_its_request_says_only_what_the_spec_lists`, `tabs_and_sites_share_no_connection`, `files_are_kept_only_while_the_tab_stays_on_the_site` |
+| One site reads another's pages or files | A page process holds one exact site; another gets a new one. A file whose server keeps it to its own site is missing elsewhere | `native_own_engine_follows_links_across_sites`, `a_file_that_another_site_keeps_to_itself_is_missing` |
+| A page uses up memory or time, or never answers | Limits on every size and number; 1 GiB for a page process and 256 MiB for the network process, checked every 10 ms; a page that does not answer for 5 seconds can be closed, and the browser never waits for one | `just_below_the_limit_a_page_process_stays_and_just_above_it_is_ended`, `past_256_mib_it_is_ended_whichever_memory_it_is`, `engine/tests/limits.rs`, `request-rules/tests/loader.rs`, `native_own_engine_flood_holds_nothing_up` |
+| A page poses as the browser, or leads around a refusal | Refusal and stopped pages are the browser's own, with nothing from the page process on them. A link is only a request, judged like a typed address; a real site cannot open the browser's own pages or anything in the system engine | `native_own_engine_says_why_a_website_does_not_open`, `native_own_engine_stopped_page_and_reload`, `native_own_engine_follows_links_across_sites` |
+| What only tests may do reaches people | The way to our test server is left out when a build is compiled, and a release build with it fails. Packaging refuses programs with the test-only modes | `fetching/tests/shipped.rs`, `the_page_program_with_test_only_modes_says_so_to_the_packaging`, `the_network_program_with_test_only_modes_says_so_to_the_packaging` |
+| A library has a flaw or was tampered with | Exact versions with checksums in `Cargo.lock`; each library in the programs has a published review or a record of ours (`docs/library-records.md`), checked by `cargo vet`; known flaws are looked for every day, also in the newest published version | `security.yml`, `validation/test_library_records.py`, `validation/test_published_audit.py` |
+| People go on using a version with a known flaw | A public build opens no website in the own engine from 60 days after it was built | `native_own_engine_stops_opening_websites_when_a_public_build_is_old` |
+
+### Risks we accept
+
+The owner agreed to these. The decision records are in `docs/adr/`.
+
+- **A network process that was taken over** sees and can change what every own-engine tab of
+  that profile loads. It learns the Windows account name, can read most machine-wide registry
+  settings and can send messages to LSASS, Windows' sign-in service. It can also reach private
+  addresses that Windows counts as the internet (0008).
+- **A server that crashes the network process** interrupts what other own-engine tabs load
+  (0008).
+- **When nobody says whether a certificate was withdrawn,** it counts as good. Someone with a
+  stolen certificate who also blocks that question goes unnoticed (0008).
+- **A page process that was taken over** can send out what it holds, by putting it in the
+  address of a picture. It holds one site's page and files, without cookies or sign-ins, but
+  some pages can be read only from where the person is (0010).
+- **A hostile page can take much memory** for the few milliseconds until it is ended, and
+  disturb the whole computer (0011).
+- **C and assembly code** does the cryptography (0009).
+- **Libraries are not read line by line** by us, and no outside person has to review the own
+  engine while it runs no scripts and is off by default (0014).
+- **Once text can be selected and searched** in the own engine, which it cannot yet: a page
+  process that was taken over could hand over other text than what is highlighted, and tell
+  its own site the words searched for on its page (issue #198).
+
+**Not decided yet:** the memory check cannot see shared memory that a page process keeps
+without a handle or a view (see "What the memory check cannot do" below). The owner accepts
+this, or not, before the opening gate is passed (issue #221).
+
+### How soon a serious flaw is fixed
+
+A flaw is **serious** when it could break one of the promises that the opening gate rests on
+(decision record 0014), such as the lockdown, the checks of messages, certificates and
+addresses, or one site for each page process, or when it lets someone read or change what is
+sent over a secure connection. For a flaw in a library, our code must really use the affected
+part.
+
+- We aim to release a fix within **7 days** of its being there.
+- If there is none after **30 days**, we aim to release a version without the own engine's
+  switch.
+- Everything else waits for the next ordinary release.
+
+These are aims, not guarantees. No public version has the switch yet. A daily check looks for
+known flaws in the libraries of the newest published version, not only in those of `main`
+(`.github/scripts/published_audit.py`). It stays red until a version without the flaw is out,
+unless `.github/published-advisories.toml` says why the flaw does not affect that version.
+
 ## Own engine requests (in progress, no build opens a real site yet)
 
 What will fetch real sites for the own engine is two packages. `request-rules/` is the
@@ -1204,6 +1278,6 @@ a downloaded file; the download manager can only open a validated directory in E
 Download records are not persisted. A same-user local attacker or a compromised OS is
 outside this application's filesystem threat boundary. This is not a malware scanner.
 
-Dependency security runs on pushes to main, pull requests and a weekly schedule. Dependabot proposes Cargo and GitHub Actions updates; they still require review and passing checks. The release executable is unsigned. This project has not undergone an independent security review.
+Dependency security runs on pushes to main, pull requests that change dependencies and a daily schedule, which also examines the newest published version. Dependabot proposes Cargo and GitHub Actions updates; they still require review and passing checks. The release executable is unsigned. This project has not undergone an independent security review.
 
-`.cargo/audit.toml` records three advisory exceptions for crates absent from the supported Windows dependency graph: proc-macro-error, ttf-parser and glib. They remain in Cargo.lock because Cargo resolves other platforms too. Reassess these exceptions before adding non-Windows support or changing the desktop dependencies. All other audit warnings remain build failures.
+`.cargo/audit.toml` records three advisory exceptions, all for crates that only the Linux build uses: proc-macro-error and ttf-parser are no longer maintained, and glib has a faulty iterator that neither the browser nor any of its libraries uses. They come with GTK 3 and winit, so reassess them when wry or winit moves on. All other audit warnings remain build failures.

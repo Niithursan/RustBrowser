@@ -1143,7 +1143,9 @@ GitHub Actions runs formatting, Clippy with warnings treated as errors, all regu
 and native WebView2 tests, and a parallel optimized Windows build on pull requests and
 `main` (open a draft pull request to get CI for a feature branch). Dependency security
 runs `cargo audit --deny warnings` on main, daily, and on pull requests that change
-dependencies. Caching and
+dependencies, and once a day also examines the newest published version. `cargo vet` checks
+that every library in the own engine's programs has a published review or a record in
+[docs/library-records.md](https://github.com/Niithursan/RustBrowser/blob/main/docs/library-records.md). Caching and
 measured timings: [CI.md](https://github.com/Niithursan/RustBrowser/blob/main/CI.md). Dependabot proposes Cargo and Actions updates.
 
 ### The own engine (in development)
