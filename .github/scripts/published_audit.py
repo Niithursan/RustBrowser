@@ -1,6 +1,6 @@
 """Check the newest published version for known flaws in its libraries.
 
-    published_audit.py    # needs git, gh (with GH_TOKEN in CI) and cargo-audit
+    published_audit.py    # needs git, gh, cargo-audit and Python 3.11
 
 `main` may have fixed what people still run, so this audits the Cargo.lock of the newest
 release on GitHub, not the one here. It fails for every advisory, unless

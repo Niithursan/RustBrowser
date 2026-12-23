@@ -3,7 +3,7 @@
 
 [criteria.known]
 description = """
-Somebody else published a review of this version that calls it safe to deploy, or docs/library-records.md has a record of it: who makes it, why we trust it, how much unsafe and C it has, and its past flaws. A record does not claim that anybody read every line.
+Somebody else published a review of this version that calls it safe to deploy, or docs/library-records.md has a record of it: who makes it, why we trust it, how much unsafe and C it has, and its past flaws. A record does not claim that anybody read every line. The exemptions in config.toml with this criterion have neither: Cargo.lock connects them with the own engine's programs, but they are in none, and .github/scripts/library_records.py checks that.
 """
 implies = "listed"
 
@@ -202,6 +202,12 @@ notes = "docs/library-records.md"
 who = "Rust Browser"
 criteria = "known"
 version = "0.1.35"
+notes = "docs/library-records.md"
+
+[[audits.libc]]
+who = "Rust Browser"
+criteria = "known"
+version = "0.2.191"
 notes = "docs/library-records.md"
 
 [[audits.litemap]]

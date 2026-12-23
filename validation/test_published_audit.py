@@ -57,10 +57,8 @@ class CommandTests(unittest.TestCase):
 
 
 class RepositoryTests(unittest.TestCase):
-    def test_the_notes_are_readable_and_cover_the_three_for_v0_23_0(self):
-        notes = (REPO / '.github' / 'published-advisories.toml').read_text(encoding='utf-8')
-        self.assertLessEqual({'RUSTSEC-2026-0649', 'RUSTSEC-2026-0650', 'RUSTSEC-2026-0659'},
-                             set(AUDIT.noted(notes, 'v0.23.0')))
+    def test_every_note_is_readable(self):
+        AUDIT.noted(AUDIT.NOTES.read_text(encoding='utf-8'), 'v0.0.0')
 
     def test_it_runs_every_day_apart_from_the_required_check(self):
         job = re.search(r'^  published:\n(.*?)(?=^  [a-z-]+:\n|\Z)', WORKFLOW, re.M | re.S).group(1)

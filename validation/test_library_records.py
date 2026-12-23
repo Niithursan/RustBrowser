@@ -107,12 +107,46 @@ class ExemptionTests(unittest.TestCase):
         self.assertTrue(self.problems())
 
 
+LOCK = '''
+[[package]]
+name = "own-engine"
+version = "0.1.0"
+
+[[package]]
+name = "png"
+version = "0.18.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+'''
+
+
+class SourceTests(unittest.TestCase):
+    def problems(self, lock):
+        return RECORDS.source_problems(tomllib.loads(lock))
+
+    def test_only_crates_io_and_our_own_packages_are_accepted(self):
+        self.assertEqual(self.problems(LOCK), [])
+        for source in ['git+https://github.com/x/png#abc', 'registry+https://example.org/index']:
+            found = self.problems(LOCK.replace(RECORDS.CRATES_IO, source))
+            self.assertEqual(len(found), 1, source)
+            self.assertIn('png 0.18.1', found[0])
+
+    def test_a_copy_in_a_folder_and_a_package_of_our_name_from_elsewhere_are_refused(self):
+        self.assertIn('png 0.18.1', self.problems(LOCK.replace(f'source = "{RECORDS.CRATES_IO}"', ''))[0])
+        self.assertIn('own-engine', self.problems(LOCK.replace(
+            '"0.1.0"', '"0.1.0"\nsource = "git+https://github.com/x/own-engine#abc"'))[0])
+
+
 class TreeTests(unittest.TestCase):
     def test_packages_of_ours_are_told_from_libraries(self):
         tree = ('rust-browser-page v0.1.0 (C:\\code\\page)\nown-engine v0.1.0 (/code/engine)\n'
                 'png v0.18.1\nyoke-derive v0.8.4 (proc-macro)\npng v0.18.1 (*)\n\n')
         self.assertEqual(RECORDS.packages(tree), (
             {'rust-browser-page', 'own-engine'}, {('png', '0.18.1'), ('yoke-derive', '0.8.4')}))
+
+
+class RepositoryTests(unittest.TestCase):
+    def test_the_repository_passes_on_the_system_that_runs_this(self):
+        self.assertEqual(RECORDS.main(), 0)
 
 
 class WorkflowTests(unittest.TestCase):

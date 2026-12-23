@@ -18,8 +18,12 @@ are in `supply-chain/`:
   row in a table below, with its version, in a section with all four parts: who makes it, why
   we trust it, its `unsafe` and C, and its past flaws.
 - The exemptions with `known` in `config.toml` are libraries that Cargo's lock file connects
-  with the programs, though they are in neither, on Windows or Linux. The same script checks
-  that.
+  with the programs, though they are in neither, on Windows or Linux, and do not build them
+  either. The same script checks that. It needs Python 3.11 or later, and CI runs it on both
+  systems, because what builds a program depends on the computer that builds it.
+
+A library from anywhere but crates.io, such as a Git address or a copy in this repository, is
+refused: `cargo vet` would take it for our own code.
 
 **When the check fails** after a library was added or raised, first run `cargo vet` without
 `--locked`: a new review may have been published. Otherwise:
@@ -505,17 +509,18 @@ Recorded on 2026-12-23.
 
 **What they do here.** `syn`, `proc-macro2` and `unicode-ident` read Rust code for the others
 that write some. `cc`, `cmake`, `find-msvc-tools` and `jobserver` build the C library of
-`aws-lc-rs`, and `getrandom` gives `jobserver` a name nobody else has.
+`aws-lc-rs`, and `getrandom` gives `jobserver` a name nobody else has. `libc` names the
+system's functions for them, on Linux only.
 
 **Who makes them.** `syn`, `proc-macro2` and `unicode-ident` are by David Tolnay, who also
 makes `serde`. `cc`, `cmake`, `find-msvc-tools` and `jobserver` are by the Rust project
-(<https://github.com/rust-lang>), and `getrandom` by the Rust Random project
+(<https://github.com/rust-lang>), as is `libc`, and `getrandom` by the Rust Random project
 (<https://github.com/rust-random/getrandom>). `displaydoc` is by Jane Losare-Lusby and Manish
 Goregaokar, `synstructure` by Nika Layzell, and the three `-derive` libraries by ICU4X.
 
 **Why we trust them.** Nearly every larger Rust program is built with `syn`, `proc-macro2`,
 `unicode-ident` and `cc`. Mozilla
-reviewed `proc-macro2` up to 1.0.106, `cc` up to 1.4.5, `jobserver` up to 0.1.33 and
+reviewed `proc-macro2` up to 1.0.106, `libc` up to 0.2.176, `cc` up to 1.4.5, `jobserver` up to 0.1.33 and
 `synstructure` up to 0.13.2. For `syn` only versions before 3 are reviewed, and for `cmake`
 Google's review of 0.1.50 covers running it, not what it builds.
 
@@ -534,9 +539,10 @@ Google's review of 0.1.50 covers running it, not what it builds.
 | `find-msvc-tools` | 0.1.15 | Finds Microsoft's compiler | 40 |
 | `jobserver` | 0.1.35 | Limits how much runs at once | 19 |
 | `getrandom` | 0.4.3 | Random numbers from the system | 87 |
+| `libc` | 0.2.191 | The system's functions (Linux only) | Declarations |
 
 **`unsafe` and C.** `cc` has two C files of a few lines, with which it asks a compiler what it
-is. The blocks in the last five call the system.
+is. The blocks from `cc` on call the system.
 
 **Past flaws**, from the RustSec database on 2026-12-23: `zerovec-derive` had one before
 0.10.3 ([RUSTSEC-2024-0346](https://rustsec.org/advisories/RUSTSEC-2024-0346.html), the same as

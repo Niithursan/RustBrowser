@@ -5,7 +5,7 @@ The browser's platform jobs are skipped only when every file the change touches 
 Markdown documentation that no build, test or package reads, or lies in the own
 engine's package while the browser does not use that package yet. The dependency
 audit is skipped only for a pull request that changes nothing Cargo resolves or
-audits. Anything else, and any doubt (an unknown event, a missing or all-zero base
+audits, and none of our records of libraries. Anything else, and any doubt (an unknown event, a missing or all-zero base
 commit, an empty or failed diff, an unreadable manifest), runs everything.
 
     ci_scope.py scope    # reads EVENT, BASE, HEAD; writes full= and engine=true|false to GITHUB_OUTPUT

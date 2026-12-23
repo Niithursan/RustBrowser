@@ -1,6 +1,6 @@
 """Check what `cargo vet` cannot see about our own records of libraries.
 
-    library_records.py    # needs cargo; run it after `cargo vet`
+    library_records.py    # needs cargo and Python 3.11; run it after `cargo vet`
 
 `cargo vet` (supply-chain/) fails when a library of the own engine's programs has neither
 a published review nor an entry of ours with the criterion "known". This makes such an
@@ -8,6 +8,12 @@ entry mean something: docs/library-records.md has to have a row for exactly that
 in a section that says who makes the library, why we trust it, how much `unsafe` and C it
 has, and its past flaws. And no library that is in the programs may be there by an
 exemption; `cargo vet regenerate exemptions` would write one without asking.
+
+`cargo vet` takes whatever is not from crates.io for our own code and passes it, so this
+also refuses any package from elsewhere that is not in the list below.
+
+What builds a program depends on the computer that builds it, and Cargo tells only about
+this one. So CI runs this on Linux (security.yml) and on Windows (as a unit test).
 
 Unit tests: validation/test_library_records.py.
 """
@@ -23,6 +29,11 @@ REPO = pathlib.Path(__file__).resolve().parents[2]
 PROGRAMS = ("rust-browser-page", "rust-browser-network", "page-bridge", "request-rules",
             "web-address")
 TARGETS = ("x86_64-pc-windows-msvc", "x86_64-unknown-linux-gnu")
+# All packages of this repository.
+OWN = frozenset({
+    "fetching", "own-engine", "own-engine-layout-tests", "page-bridge", "request-rules",
+    "rust-browser", "rust-browser-network", "rust-browser-page", "web-address"})
+CRATES_IO = "registry+https://github.com/rust-lang/crates.io-index"
 PARTS = ("Who makes", "Why we trust", "`unsafe` and C", "Past flaws")
 _PACKAGE = re.compile(r"^(\S+) v(\S+)(.*)$", re.M)
 
@@ -66,6 +77,15 @@ def exemption_problems(config, own_packages, built):
     return problems
 
 
+def source_problems(lock):
+    """What in Cargo.lock is neither from crates.io nor a package of ours."""
+    return [f"{package['name']} {package['version']} comes from "
+            f"{package.get('source', 'a folder')}: `cargo vet` cannot check that"
+            for package in lock["package"]
+            if package.get("source") != CRATES_IO
+            and ("source" in package or package["name"] not in OWN)]
+
+
 def packages(tree):
     """Our own packages, and the libraries with their versions, in `cargo tree` output."""
     own, libraries = set(), set()
@@ -99,6 +119,7 @@ def main():
     own, built = built_packages()
     problems = record_problems(
         tomllib.loads(read("supply-chain/audits.toml")), read("docs/library-records.md"))
+    problems += source_problems(tomllib.loads(read("Cargo.lock")))
     problems += exemption_problems(tomllib.loads(read("supply-chain/config.toml")), own, built)
     for problem in problems:
         print(problem, file=sys.stderr)

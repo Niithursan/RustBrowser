@@ -20,7 +20,7 @@ was taken over.
 | Someone in between, or with a withdrawn certificate, poses as a website | Only `https`, checked by Windows; no way to go on after a bad certificate, and no second try with less protection | `a_server_is_only_believed_with_a_good_certificate`, `real_revoked_certificates_are_refused_and_a_normal_site_is_accepted` |
 | A page makes the browser contact the home network or this computer | Only public addresses on port 443. A name is looked up once and exactly the address that was judged is contacted; every redirect is judged again, and so is what a certificate has Windows ask for | `a_name_that_leads_outside_the_public_internet_is_not_contacted`, `a_redirect_is_judged_like_any_other_address`, `the_address_judged_is_the_one_contacted`, `a_certificate_has_nothing_asked_of_a_private_address` |
 | A page contacts servers in ways the person does not expect | Only style sheets and pictures are ever asked for; icons, `preload`, `preconnect` and `ping` cause no request | `a_page_causes_no_request_but_for_its_style_sheets_and_pictures` |
-| Sites recognise the person or learn what else they read | No cookies, no referring page, the same few headers for everyone. Connections and files kept for later belong to one tab and one site | `a_page_arrives_and_its_request_says_only_what_the_spec_lists`, `tabs_and_sites_share_no_connection`, `files_are_kept_only_while_the_tab_stays_on_the_site` |
+| Sites recognise the person or learn what else they read | No cookies, no referring page, the same few headers for everyone, though the browser's rare name is among them (see below). Connections and files kept for later belong to one tab and one site | `a_page_arrives_and_its_request_says_only_what_the_spec_lists`, `tabs_and_sites_share_no_connection`, `files_are_kept_only_while_the_tab_stays_on_the_site` |
 | One site reads another's pages or files | A page process holds one exact site; another gets a new one. A file whose server keeps it to its own site is missing elsewhere | `native_own_engine_follows_links_across_sites`, `a_file_that_another_site_keeps_to_itself_is_missing` |
 | A page uses up memory or time, or never answers | Limits on every size and number; 1 GiB for a page process and 256 MiB for the network process, checked every 10 ms; a page that does not answer for 5 seconds can be closed, and the browser never waits for one | `just_below_the_limit_a_page_process_stays_and_just_above_it_is_ended`, `past_256_mib_it_is_ended_whichever_memory_it_is`, `engine/tests/limits.rs`, `request-rules/tests/loader.rs`, `native_own_engine_flood_holds_nothing_up` |
 | A page poses as the browser, or leads around a refusal | Refusal and stopped pages are the browser's own, with nothing from the page process on them. A link is only a request, judged like a typed address; a real site cannot open the browser's own pages or anything in the system engine | `native_own_engine_says_why_a_website_does_not_open`, `native_own_engine_stopped_page_and_reload`, `native_own_engine_follows_links_across_sites` |
@@ -45,9 +45,16 @@ The owner agreed to these. The decision records are in `docs/adr/`.
   some pages can be read only from where the person is (0010).
 - **A hostile page can take much memory** for the few milliseconds until it is ended, and
   disturb the whole computer (0011).
-- **C and assembly code** does the cryptography (0009).
+- **The browser's name almost identifies the person,** because so few people use it. Every
+  request carries it, with the major and minor version. A site also sees the internet address,
+  and a server that several sites use can guess from both what the same person reads (issue
+  #186).
+- **C and assembly code** does the cryptography. A flaw in it could let a hostile server take
+  over the network process (0009).
 - **Libraries are not read line by line** by us, and no outside person has to review the own
-  engine while it runs no scripts and is off by default (0014).
+  engine while it runs no scripts and is off by default. An agent that did not write the code
+  will attack it before the opening gate is passed, which is not an independent review by a
+  person (0014).
 - **Once text can be selected and searched** in the own engine, which it cannot yet: a page
   process that was taken over could hand over other text than what is highlighted, and tell
   its own site the words searched for on its page (issue #198).
