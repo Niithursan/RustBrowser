@@ -99,6 +99,11 @@ impl Reader {
         Progress::Done
     }
 
+    /// Whether the page went past the node limit.
+    pub fn is_too_large(&self) -> bool {
+        self.builder.too_large
+    }
+
     /// Goes through the `<base>` and `<link>` elements read since this was last
     /// called, in order, without those in templates.
     pub fn found(&mut self, each: impl FnMut(&Element)) {

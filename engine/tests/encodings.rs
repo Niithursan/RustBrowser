@@ -99,6 +99,10 @@ fn a_page_can_declare_its_own_encoding() {
         "<meta content='charset=utf-8' charset=windows-1251>",
         "<script>'</title><p>'</script><style></style><meta charset=windows-1251>",
         "<!-- <meta charset=utf-8> --><meta charset=windows-1251>",
+        "<bogus><meta charset=windows-1251></bogus>",
+        "<object><meta charset=windows-1251></object>",
+        "<svg><meta charset=windows-1251></svg>",
+        "<template><meta charset=windows-1251></template>",
     ] {
         let page = with_head(head);
         assert_eq!(title(&Sent::default(), &page), "ж", "{head}");
@@ -316,6 +320,10 @@ fn a_style_sheet_is_read_in_its_encoding_or_else_in_the_pages() {
     check(a, "", "bogus", HIDE, cyrillic, true);
     let sheet = charset("windows-1253", HIDE);
     check(a, "", "windows-1250", &sheet, czech, true);
+
+    // Only a `<meta>` means another encoding by this name.
+    let sheet = charset("x-user-defined", HIDE);
+    check(a, "", "", &sheet, "\u{F7C8}", true);
 
     // UTF-16 there means UTF-8, as whoever can read it as ASCII knows better.
     let sheet = charset("utf-16", FOO.as_bytes());

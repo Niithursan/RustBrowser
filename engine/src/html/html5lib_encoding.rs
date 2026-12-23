@@ -1,7 +1,7 @@
 //! Runs the html5lib encoding tests (engine/tests/html5lib/README.md): each is the start
 //! of a page and the encoding it is in, windows-1252 when it declares none.
 
-use crate::encoding::{PageText, named};
+use crate::encoding::{PageText, Read, named};
 use encoding_rs::{Encoding, WINDOWS_1252};
 use std::path::Path;
 
@@ -12,8 +12,9 @@ const OTHER: [(&str, usize); 3] = [("tests1.dat", 54), ("tests1.dat", 55), ("tes
 
 fn declared(page: &[u8]) -> &'static Encoding {
     let mut text = PageText::new(None);
-    text.add(page, &mut String::new());
-    text.end(&mut String::new());
+    text.add(page);
+    text.end();
+    while text.read(&mut String::new()) != Read::End {}
     text.encoding().unwrap_or(WINDOWS_1252)
 }
 

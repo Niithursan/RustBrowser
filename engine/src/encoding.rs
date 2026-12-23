@@ -3,9 +3,7 @@
 //! page may use.
 
 use crate::html::declaration::{self, Found, Search};
-use encoding_rs::{
-    CoderResult, Decoder, Encoding, UTF_8, UTF_16BE, UTF_16LE, WINDOWS_1252, X_USER_DEFINED,
-};
+use encoding_rs::{CoderResult, Decoder, Encoding, UTF_8, UTF_16BE, UTF_16LE, WINDOWS_1252};
 
 /// The encoding with this name, in any of the ways to write it.
 pub fn named(label: &str) -> Option<&'static Encoding> {
@@ -16,13 +14,8 @@ pub fn named(label: &str) -> Option<&'static Encoding> {
 /// not in UTF-16 whatever it says; the standard has a meaning for that.
 pub fn named_inside(label: &str) -> Option<&'static Encoding> {
     let encoding = named(label)?;
-    Some(if encoding == UTF_16BE || encoding == UTF_16LE {
-        UTF_8
-    } else if encoding == X_USER_DEFINED {
-        WINDOWS_1252
-    } else {
-        encoding
-    })
+    let is_utf_16 = encoding == UTF_16BE || encoding == UTF_16LE;
+    Some(if is_utf_16 { UTF_8 } else { encoding })
 }
 
 /// Adds the text of the next bytes to `out`. A character cut off at their end waits for
@@ -114,134 +107,156 @@ impl Guess {
     }
 }
 
+/// The most bytes of a page that are decoded at once.
+const AT_ONCE: usize = 16 * 1024;
+
 /// Reads a page's text from its bytes, which come in pieces.
 #[derive(Debug)]
 pub struct PageText {
     state: State,
-    declared: Option<&'static Encoding>,
+    /// The page's encoding, once it is known and if anything declared it.
+    encoding: Option<&'static Encoding>,
+    /// What is not read yet, from `at` on: all that came while the encoding is not known.
+    held: Vec<u8>,
+    at: usize,
+    ended: bool,
 }
 
 #[derive(Debug)]
 enum State {
-    /// Finding out its encoding.
     Looking(Box<Looking>),
     Guessing(Guess),
     Reading(Decoder),
     Ended,
 }
 
+/// How reading a page's text went on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Read {
+    /// There can be more to read right away.
+    Some,
+    /// It needs more bytes.
+    Waiting,
+    End,
+}
+
+/// Finds out a page's encoding.
 #[derive(Debug)]
 struct Looking {
     /// What the server said.
     declared: Option<&'static Encoding>,
-    /// All that came so far, and how much of it the search has.
-    held: Vec<u8>,
-    searched: usize,
     search: Search,
-}
-
-/// What there is to know of a page's encoding.
-enum Known {
-    /// And how long its byte order mark is.
-    This(&'static Encoding, usize),
-    Nothing,
+    /// How much the search has.
+    searched: usize,
 }
 
 impl Looking {
-    /// `None` when that takes more bytes.
-    fn look(&mut self, last: bool) -> Option<Known> {
+    /// The encoding, if anything declares one, and how long the byte order mark is.
+    /// `None` when that takes more of the page than this.
+    fn look(&mut self, page: &[u8], is_all: bool) -> Option<(Option<&'static Encoding>, usize)> {
         const LONGEST_MARK: usize = 3;
         const LITTLE: &[u8] = b"<\0?\0x\0";
         const BIG: &[u8] = b"\0<\0?\0x";
-        let there = |length| last || self.held.len() >= length;
+        let there = |length| is_all || page.len() >= length;
         if !there(LONGEST_MARK) {
             return None;
         }
-        if let Some((encoding, length)) = Encoding::for_bom(&self.held) {
-            return Some(Known::This(encoding, length));
+        if let Some((encoding, length)) = Encoding::for_bom(page) {
+            return Some((Some(encoding), length));
         }
-        if let Some(encoding) = self.declared {
-            return Some(Known::This(encoding, 0));
+        if self.declared.is_some() {
+            return Some((self.declared, 0));
         }
         // An XML declaration in UTF-16.
         if !there(LITTLE.len()) {
             return None;
         }
-        if self.held.starts_with(LITTLE) {
-            return Some(Known::This(UTF_16LE, 0));
+        if page.starts_with(LITTLE) {
+            return Some((Some(UTF_16LE), 0));
         }
-        if self.held.starts_with(BIG) {
-            return Some(Known::This(UTF_16BE, 0));
+        if page.starts_with(BIG) {
+            return Some((Some(UTF_16BE), 0));
         }
-        self.search.add(&self.held[self.searched..]);
-        self.searched = self.held.len();
-        if last {
+        self.search
+            .add(page.get(self.searched..).unwrap_or_default());
+        self.searched = page.len();
+        if is_all {
             self.search.end();
         }
-        let encoding = match self.search.go_on() {
-            Found::NotYet => return None,
-            Found::This(encoding) => Some(encoding),
-            Found::Nothing => declaration::in_xml_declaration(&self.held),
-        };
-        Some(encoding.map_or(Known::Nothing, |encoding| Known::This(encoding, 0)))
+        match self.search.go_on() {
+            Found::NotYet => None,
+            Found::This(encoding) => Some((Some(encoding), 0)),
+            Found::Nothing => Some((declaration::in_xml_declaration(page), 0)),
+        }
     }
 }
 
 impl PageText {
     pub fn new(declared: Option<&str>) -> PageText {
-        let looking = Looking {
-            declared: declared.and_then(named),
-            held: Vec::new(),
-            searched: 0,
-            search: Search::new(),
-        };
         PageText {
-            state: State::Looking(Box::new(looking)),
-            declared: None,
+            state: State::Looking(Box::new(Looking {
+                declared: declared.and_then(named),
+                search: Search::new(),
+                searched: 0,
+            })),
+            encoding: None,
+            held: Vec::new(),
+            at: 0,
+            ended: false,
         }
     }
 
     /// The page's encoding, once it is known and if anything declared it.
     pub fn encoding(&self) -> Option<&'static Encoding> {
-        self.declared
+        self.encoding
     }
 
-    pub fn add(&mut self, bytes: &[u8], out: &mut String) {
-        self.read(bytes, false, out);
+    pub fn add(&mut self, bytes: &[u8]) {
+        self.held.extend(bytes);
     }
 
     /// What is left at the end stands for one character that cannot be read.
-    pub fn end(&mut self, out: &mut String) {
-        self.read(b"", true, out);
-        self.state = State::Ended;
+    pub fn end(&mut self) {
+        self.ended = true;
     }
 
-    fn read(&mut self, bytes: &[u8], last: bool, out: &mut String) {
+    /// Adds some of the text to `out`.
+    pub fn read(&mut self, out: &mut String) -> Read {
+        if let State::Looking(looking) = &mut self.state {
+            let Some((encoding, mark)) = looking.look(&self.held, self.ended) else {
+                return Read::Waiting;
+            };
+            self.encoding = encoding;
+            self.at = mark;
+            self.state = match encoding {
+                Some(encoding) => State::Reading(encoding.new_decoder_without_bom_handling()),
+                None => State::Guessing(Guess::default()),
+            };
+        }
+        let rest = self.held.get(self.at..).unwrap_or_default();
+        let bytes = rest.get(..AT_ONCE).unwrap_or(rest);
+        let is_all = bytes.len() == rest.len();
+        if bytes.is_empty() && !self.ended {
+            return Read::Waiting;
+        }
+        let last = is_all && self.ended;
         match &mut self.state {
-            State::Looking(looking) => {
-                looking.held.extend(bytes);
-                let Some(known) = looking.look(last) else {
-                    return;
-                };
-                let held = std::mem::take(&mut looking.held);
-                let (state, mark) = match known {
-                    Known::This(encoding, mark) => {
-                        self.declared = Some(encoding);
-                        let decoder = encoding.new_decoder_without_bom_handling();
-                        (State::Reading(decoder), mark)
-                    }
-                    Known::Nothing => (State::Guessing(Guess::default()), 0),
-                };
-                self.state = state;
-                self.read(&held[mark..], last, out);
-            }
             State::Guessing(guess) => {
                 if let Some(decoder) = guess.add(bytes, last, out) {
                     self.state = State::Reading(decoder);
                 }
             }
             State::Reading(decoder) => decode(decoder, bytes, last, out),
-            State::Ended => {}
+            State::Looking(_) | State::Ended => return Read::End,
         }
+        self.at += bytes.len();
+        if is_all {
+            self.held.clear();
+            self.at = 0;
+        }
+        if last {
+            self.state = State::Ended;
+        }
+        Read::Some
     }
 }

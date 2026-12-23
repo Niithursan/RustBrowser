@@ -583,6 +583,7 @@ version = "0.0.0"
 dependencies = [
  "fetching",
  "libfuzzer-sys",
+ "miniz_oxide 0.9.1",
  "own-engine",
  "page-bridge",
  "request-rules",

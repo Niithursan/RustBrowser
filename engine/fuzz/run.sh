@@ -21,8 +21,9 @@ case $reader in
   png) longest=4096 sanitizer=address seeds='../pages' ;;
   # Other people's code too. Its seeds are the crash tests.
   address) longest=512 sanitizer=address seeds= ;;
-  # Text in any encoding goes through "encoding_rs", other people's code as well.
-  encoding) longest=1024 sanitizer=address seeds= ;;
+  # Text in any encoding goes through "encoding_rs", other people's code as well. What a
+  # page declares counts for longer within its first 1,024 bytes, so inputs are longer.
+  encoding) longest=3072 sanitizer=address seeds= ;;
   # What unpacks gzip has no `unsafe` but for its sums. A longer file could grow so large
   # that each try would take seconds.
   gzip) longest=512 sanitizer=address seeds= ;;

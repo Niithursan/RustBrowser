@@ -1,10 +1,10 @@
 # Fuzzing
 
 [cargo-fuzz](https://github.com/rust-fuzz/cargo-fuzz) feeds the own engine's HTML, CSS
-and PNG readers, its readers of text in any encoding and of gzip, the reader of web addresses (`web-address/`), the reader of servers'
-answers (`fetching/`), the check that knows a picture by its first bytes
-(`request-rules/`) and what the browser hears from its network process and its page
-processes (`page-bridge/`)
+and PNG readers, its readers of text in any encoding and of gzip, the reader of web
+addresses (`web-address/`), the reader of servers' answers (`fetching/`), the check that
+knows a picture by its first bytes (`request-rules/`) and what the browser hears from its
+network process and its page processes (`page-bridge/`)
 millions of made-up inputs, looking for one that crashes it or takes longer than 10
 seconds. The nightly workflow
 (`.github/workflows/engine-nightly.yml`) does this for 5 minutes for each reader.

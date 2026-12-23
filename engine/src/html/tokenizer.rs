@@ -4,7 +4,8 @@
 //!
 //! The tokenizer is a loop over one state at a time; nothing in it recurses, so
 //! a page cannot make it go deeper than it is. Its input has already been
-//! decoded (`encoding.rs`); [`preprocess`] then does what the standard's "preprocessing the input stream" asks.
+//! decoded (`encoding.rs`); [`preprocess`] then does what the standard's
+//! "preprocessing the input stream" asks.
 //!
 //! The tree builder steers it through [`Tokenizer::set_state`] (for `<title>`,
 //! `<script>` and the like) and [`Tokenizer::set_cdata_allowed`] (for SVG and

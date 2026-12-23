@@ -28,7 +28,11 @@ Big5, EUC-JP, EUC-KR, ISO-2022-JP and Shift_JIS (`encoding/legacy-mb-*/*_chars*.
 MB), where a script compares each with its number. On 2026-12-22 all 29 of them were read
 once with the engine's code at WPT `4cbaf9e`: 360,351 of 360,386 characters were the one
 named beside them. The other 35 are three that these encodings only write in place of
-another one (U+00A5, U+203E and U+2212), so they cannot come back.
+another one (U+00A5, U+203E and U+2212), so they cannot come back. On the same
+day the engine found the right encoding for the 29 pages of `html/syntax/charset` that ask
+for a page's own; the layout tests run 12 of them, and `engine/tests/encodings.rs` has cases
+like the others. The rest of WPT's `encoding/` was not run: it needs scripts, and tests the decoders (`encoding_rs`, which has
+tests of its own) rather than what the engine does with them.
 
 To update, copy the `tokenizer/*.test` and `encoding/*.dat` files from a newer commit,
 record that commit here and run `cargo test -p own-engine html5lib`.

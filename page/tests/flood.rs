@@ -6,7 +6,7 @@
 
 use page_bridge::{
     host::{Change, HANG, PageProcess, SharedFonts, Status, Stop, TICK},
-    message::{FONT_FILES, Opening},
+    message::{FONT_FILES, Opening, Sent},
     windows::{Launcher, Lockdown, Program, own_memory},
 };
 use page_program::Misbehaviour;
@@ -73,8 +73,7 @@ impl Flooder {
     fn open(&mut self) {
         self.process.open(Opening {
             address: "https://a.example/".into(),
-            encoding: None,
-            gzip: false,
+            sent: Sent::default(),
             scroll: 0.0,
         });
         self.process

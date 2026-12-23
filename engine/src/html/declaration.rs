@@ -7,7 +7,7 @@
 
 use super::tokenizer::{Start, Tag, Token, Tokenizer};
 use crate::encoding;
-use encoding_rs::Encoding;
+use encoding_rs::{Encoding, WINDOWS_1252, X_USER_DEFINED};
 
 /// How much of a page is looked at even when its head is over, in bytes.
 pub const LOOKED_AT_LEAST: usize = 1024;
@@ -55,7 +55,7 @@ impl Search {
 
     pub fn go_on(&mut self) -> Found {
         loop {
-            let tag = match self.tokenizer.next_token() {
+            let (tag, starts) = match self.tokenizer.next_token() {
                 None if self.is_over(self.tokenizer.text_position()) => return Found::Nothing,
                 None => return Found::NotYet,
                 Some(Token::EndOfFile) => return Found::Nothing,
@@ -66,7 +66,6 @@ impl Search {
             if self.is_over(Some(self.tokenizer.tag_position())) {
                 return Found::Nothing;
             }
-            let (tag, starts) = tag;
             if starts {
                 if tag.name == "meta"
                     && let Some(encoding) = declared_by(&tag)
@@ -110,12 +109,17 @@ fn declared_by(meta: &Tag) -> Option<&'static Encoding> {
         let attribute = meta.attributes.iter().find(|a| a.name == name);
         attribute.map(|attribute| attribute.value.as_str())
     };
-    if let Some(label) = value("charset") {
-        return encoding::named_inside(label);
-    }
-    let is_pragma = value("http-equiv")?.eq_ignore_ascii_case("content-type");
-    let label = in_content(value("content")?).filter(|_| is_pragma)?;
-    encoding::named_inside(label)
+    let in_pragma = || {
+        let is_pragma = value("http-equiv")?.eq_ignore_ascii_case("content-type");
+        in_content(value("content")?).filter(|_| is_pragma)
+    };
+    let encoding = encoding::named_inside(value("charset").or_else(in_pragma)?)?;
+    // The standard's meaning of this name, only here.
+    Some(if encoding == X_USER_DEFINED {
+        WINDOWS_1252
+    } else {
+        encoding
+    })
 }
 
 /// The name of the encoding in a `content` attribute such as `text/html; charset=x`.
@@ -143,10 +147,6 @@ fn in_content(content: &str) -> Option<&str> {
 pub fn in_xml_declaration(page: &[u8]) -> Option<&'static Encoding> {
     const WORD: &[u8] = b"encoding";
     let page = page.get(..LOOKED_AT_LEAST).unwrap_or(page);
-    let after_space = |bytes: &'_ [u8]| -> usize {
-        let first = bytes.iter().position(|&byte| byte > b' ');
-        first.unwrap_or(bytes.len())
-    };
     if !page.starts_with(b"<?xml") {
         return None;
     }
@@ -156,8 +156,8 @@ pub fn in_xml_declaration(page: &[u8]) -> Option<&'static Encoding> {
     }
     let at = declaration.windows(WORD.len()).position(|w| w == WORD)?;
     let rest = declaration.get(at + WORD.len()..)?;
-    let rest = rest.get(after_space(rest)..)?.strip_prefix(b"=")?;
-    let (quote, rest) = rest.get(after_space(rest)..)?.split_first()?;
+    let rest = after_space(rest).strip_prefix(b"=")?;
+    let (quote, rest) = after_space(rest).split_first()?;
     if !matches!(quote, b'"' | b'\'') {
         return None;
     }
@@ -165,4 +165,9 @@ pub fn in_xml_declaration(page: &[u8]) -> Option<&'static Encoding> {
     let label = std::str::from_utf8(rest.get(..end)?).ok()?;
     let is_one_word = label.bytes().all(|byte| byte > b' ');
     encoding::named_inside(label).filter(|_| is_one_word)
+}
+
+fn after_space(bytes: &[u8]) -> &[u8] {
+    let first = bytes.iter().position(|&byte| byte > b' ');
+    first.and_then(|at| bytes.get(at..)).unwrap_or_default()
 }

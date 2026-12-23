@@ -32,7 +32,7 @@ use crate::{
 };
 use page_bridge::{
     host::{Change, PageProcess, SharedFonts, Stop, Wanted},
-    message::{FileKind, FilePart, Notice, Opening},
+    message::{FileKind, FilePart, Notice, Opening, Sent},
     windows::Launcher,
 };
 use rust_browser::engine_api::{
@@ -281,8 +281,7 @@ impl OwnTab {
         let html = own_engine::page(entry.name).ok_or("There is no such test page.")?;
         let opening = Opening {
             address: test_pages::address(entry.name),
-            encoding: None,
-            gzip: false,
+            sent: Sent::default(),
             scroll: entry.scroll,
         };
         Ok((opening, html))
@@ -517,8 +516,7 @@ impl OwnTab {
         if let Some(process) = self.process.borrow_mut().as_mut() {
             let opening = Opening {
                 address: self.address(),
-                encoding: None,
-                gzip: false,
+                sent: Sent::default(),
                 scroll: 0.0,
             };
             open(process, opening, html);
@@ -603,15 +601,8 @@ fn answer(process: &mut PageProcess, wanted: &Wanted) {
     };
     if wanted.kind == FileKind::StyleSheet {
         let address = address.to_owned();
-        let (encoding, gzip) = (None, false);
-        process.tell(
-            file,
-            FilePart::StyleSheet {
-                address,
-                encoding,
-                gzip,
-            },
-        );
+        let sent = Sent::default();
+        process.tell(file, FilePart::StyleSheet { address, sent });
     }
     process.tell(file, FilePart::Contents(bytes.to_vec()));
     process.tell(file, FilePart::Whole);

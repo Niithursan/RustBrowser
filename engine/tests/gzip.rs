@@ -71,6 +71,10 @@ fn a_packed_page_is_unpacked_in_pieces_of_any_size() {
         let events = of_pieces(&sent(true), &page, size);
         assert_eq!(seen(&events).0, "parts", "{size}");
     }
+    // Pieces can be empty.
+    let halves = PACKED.split_at(9);
+    let pieces = [b"", halves.0, b"", b"", halves.1, b""];
+    assert_eq!(events(sent(true), &mut pieces.into_iter()), whole);
     // What follows is no part of the page, as in other browsers.
     let more = [PACKED, PACKED, b"<link rel=stylesheet href=a.css>"].concat();
     assert_eq!(of_pieces(&sent(true), &more, 7), whole);
@@ -161,16 +165,22 @@ fn with_sheets(
     sheets: &[(Vec<u8>, bool)],
     backwards: bool,
 ) -> (Vec<String>, Vec<String>) {
-    let mut page: String = (0..sheets.len())
+    let mut html: String = (0..sheets.len())
         .map(|n| format!("<link rel=stylesheet href={n}>"))
         .collect();
-    page.push_str(&" ".repeat(size - page.len()));
-    let mut page = {
-        let mut opened = Page::open(ADDRESS, sent(false), Fonts::default());
-        opened.add(page.as_bytes());
-        opened.end();
-        opened
-    };
+    html.push_str(&" ".repeat(size - html.len()));
+    with_files(html.as_bytes(), sheets, backwards)
+}
+
+/// The same for a page that links to them itself.
+fn with_files(
+    html: &[u8],
+    sheets: &[(Vec<u8>, bool)],
+    backwards: bool,
+) -> (Vec<String>, Vec<String>) {
+    let mut page = Page::open(ADDRESS, sent(false), Fonts::default());
+    page.add(html);
+    page.end();
     let mut wanted = Vec::new();
     loop {
         while page.work(Duration::from_secs(60)) {}
@@ -204,8 +214,7 @@ fn with_sheets(
 
 #[test]
 fn a_style_sheet_is_missing_when_it_is_damaged_cut_or_over_4_mib() {
-    let sheet = |size, name| sheet_of(size, name);
-    let whole = pack(&sheet(1000, "whole"));
+    let whole = pack(&sheet_of(1000, "whole"));
     let cut = whole[..whole.len() - 1].to_vec();
     let mut wrong_sum = whole.clone();
     *wrong_sum.iter_mut().rev().nth(4).unwrap() ^= 1;
@@ -216,11 +225,11 @@ fn a_style_sheet_is_missing_when_it_is_damaged_cut_or_over_4_mib() {
         (cut, true),
         (wrong_sum, true),
         (wrong_length, true),
-        (sheet(1000, "plain"), true),
-        (pack(&sheet(4 * MIB, "largest")), true),
-        (pack(&sheet(4 * MIB + 1, "larger")), true),
-        (sheet(4 * MIB, "largest-plain"), false),
-        (sheet(4 * MIB + 1, "larger-plain"), false),
+        (sheet_of(1000, "plain"), true),
+        (pack(&sheet_of(4 * MIB, "largest")), true),
+        (pack(&sheet_of(4 * MIB + 1, "larger")), true),
+        (sheet_of(4 * MIB, "largest-plain"), false),
+        (sheet_of(4 * MIB + 1, "larger-plain"), false),
     ];
     let (read, missing) = with_sheets(1000, &sheets, false);
     let expected = [
@@ -256,6 +265,19 @@ fn style_sheets_past_32_mib_with_the_page_are_missing() {
             }
         }
     });
+}
+
+/// Reading one takes as long every time, so every use counts.
+#[test]
+fn a_style_sheet_used_again_and_again_counts_every_time() {
+    let sheet = [(pack(&sheet_of(4 * MIB, "large")), true)];
+    let links = |count| "<link rel=stylesheet href=0>".repeat(count);
+    let (read, missing) = with_files(links(7).as_bytes(), &sheet, false);
+    assert_eq!((read.len(), missing.len()), (1, 0));
+    let started = std::time::Instant::now();
+    let (_, missing) = with_files(links(3000).as_bytes(), &sheet, false);
+    assert_eq!(missing, ["0"]);
+    assert!(started.elapsed() < Duration::from_secs(30));
 }
 
 /// A small file can unpack into a very large one: a thousand to one.

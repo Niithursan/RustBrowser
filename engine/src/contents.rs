@@ -2,16 +2,17 @@
 //! off where a page is too large.
 
 use crate::gzip::Unpacker;
+use crate::pace::Progress;
 use std::collections::VecDeque;
 
 /// The most of a page that is read, unpacked, in bytes.
-const LARGEST: usize = 16 << 20;
+pub const LARGEST: usize = 16 << 20;
 /// The most bytes taken at once, which is as much as is read between two looks at the
 /// clock at the least. Unpacked they can be up to four times as many.
 const AT_ONCE: usize = 16 * 1024;
 
 #[derive(Debug)]
-pub struct Contents {
+pub struct PageContents {
     /// What arrived and is not taken yet.
     pieces: VecDeque<Vec<u8>>,
     /// How much of the first piece is taken.
@@ -33,9 +34,9 @@ pub enum Next {
     End,
 }
 
-impl Contents {
-    pub fn new(gzip: bool) -> Contents {
-        Contents {
+impl PageContents {
+    pub fn new(gzip: bool) -> PageContents {
+        PageContents {
             pieces: VecDeque::new(),
             taken: 0,
             ended: false,
@@ -46,7 +47,7 @@ impl Contents {
     }
 
     pub fn add(&mut self, bytes: &[u8]) {
-        if !self.ended && !self.is_over() {
+        if !bytes.is_empty() && !self.ended && !self.is_over() {
             self.pieces.push_back(bytes.to_vec());
         }
     }
@@ -70,15 +71,24 @@ impl Contents {
         self.is_cut || self.unpacker.as_ref().is_some_and(Unpacker::is_over)
     }
 
-    /// Drops what is there. Nothing in it is needed.
-    pub fn pass_over(&mut self) {
+    /// Drops what is there, for a page that is done with. It still has to end.
+    pub fn pass_over(&mut self) -> Progress {
+        self.drop_pieces();
+        if self.ended {
+            Progress::Done
+        } else {
+            Progress::Waiting
+        }
+    }
+
+    fn drop_pieces(&mut self) {
         self.pieces.clear();
         self.taken = 0;
     }
 
     pub fn next(&mut self) -> Next {
         if self.is_over() {
-            self.pass_over();
+            self.drop_pieces();
         }
         let piece = self.pieces.front().map(Vec::as_slice).unwrap_or_default();
         let piece = piece.get(self.taken..).unwrap_or_default();

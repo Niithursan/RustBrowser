@@ -294,7 +294,7 @@ the standard.
 **`unsafe`.** It is there for speed, in the loops over bytes. A fault there would be one in
 the page process, which is locked down, and not in the browser.
 
-**Limits we add.** A page comes to it in pieces of at most 64 KiB and a style sheet whole, at
+**Limits we add.** A page comes to it in pieces of at most 16 KiB and a style sheet whole, at
 most 4 MiB. A page and its style sheets have at most 32 MiB together before they are decoded.
 
 ## `miniz_oxide` 0.9.1 and `crc32fast` 1.5.6, for gzip

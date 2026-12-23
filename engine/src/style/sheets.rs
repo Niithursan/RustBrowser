@@ -42,7 +42,7 @@ pub struct Sheets {
     used: Vec<String>,
     /// The page's encoding, which counts for sheets that nothing else says one for.
     pub page_encoding: Option<&'static Encoding>,
-    /// How many more bytes the page's style sheets may have, unpacked.
+    /// How many more bytes of style sheets the page may read, unpacked.
     left: usize,
 }
 
@@ -90,7 +90,8 @@ struct Here {
     /// the page's limits must not depend on which arrived first, and unpacking all of
     /// them to find out could take any amount of memory.
     bytes: Vec<u8>,
-    is_counted: bool,
+    /// Whether that was done, also for one that was not packed.
+    is_unpacked: bool,
     /// What addresses in it are resolved against.
     base: Base,
     sent: Sent,
@@ -104,13 +105,11 @@ struct Text {
 }
 
 impl Here {
-    /// Unpacks it and counts it once, when the page first uses it. False if it is
-    /// damaged or over a limit; once the page's limit is reached, all others are too.
-    fn count(&mut self, left: &mut usize) -> bool {
-        if std::mem::replace(&mut self.is_counted, true) {
-            return true;
-        }
-        if self.sent.gzip {
+    /// Makes it ready for one more use, which takes its size from what is `left` for the
+    /// page. False if it is damaged or over a limit; once the page's limit is reached,
+    /// nothing fits any more. Every use counts, as each reads all of it again.
+    fn prepare(&mut self, left: &mut usize) -> bool {
+        if !std::mem::replace(&mut self.is_unpacked, true) && self.sent.gzip {
             match gzip::whole(&self.bytes, LARGEST) {
                 Some(bytes) => self.bytes = bytes,
                 None => return false,
@@ -136,7 +135,7 @@ impl Here {
         }
     }
 
-    /// Its first text, for a look ahead.
+    /// Its first text, for a look ahead before it is unpacked.
     fn start(&self, fallback: Option<&'static Encoding>) -> String {
         let unpacked;
         let all = if self.sent.gzip {
@@ -191,7 +190,8 @@ impl Sheets {
     }
 
     /// Names a style sheet that the page uses, and gives what there is of it. Past
-    /// [`MOST_USED`] it is missing, even if it was asked for early.
+    /// [`MOST_USED`] it is missing, even if it was asked for early. Asked once for each
+    /// use, and again when it is here.
     fn using(&mut self, address: &str, depth: usize) -> &Contents {
         let may = self.used.len() < MOST_USED;
         let file = match self.files.entry(address.to_owned()) {
@@ -210,7 +210,7 @@ impl Sheets {
             }
         }
         if let Contents::Here(here) = &mut file.contents
-            && !here.count(&mut self.left)
+            && !here.prepare(&mut self.left)
         {
             file.contents = Contents::Missing;
         }
@@ -250,7 +250,7 @@ impl Sheets {
         };
         let here = Here {
             bytes: file.bytes,
-            is_counted: false,
+            is_unpacked: false,
             base: Base::at(&file.address),
             sent: file.sent,
         };
@@ -304,8 +304,8 @@ impl Sheets {
 
 /// The largest style sheet, unpacked, in bytes. Larger ones are missing.
 const LARGEST: usize = 4 << 20;
-/// What a page and the style sheets it uses may have together, unpacked. The first that
-/// goes over it is missing, and all after it.
+/// What a page and the style sheets it uses may have together, unpacked, with each as
+/// often as it is used. The first that goes over it is missing, and all after it.
 const MOST_UNPACKED: usize = 32 << 20;
 /// How much of a style sheet is looked at for what it imports before it is read, in
 /// bytes.
@@ -682,10 +682,16 @@ impl Collector {
             let Some(&(id, _)) = self.order.get(self.at) else {
                 return Progress::Done;
             };
-            if pace.ends_before_step() {
+            let source = source(document, id, ignored);
+            // Unpacking and decoding one takes much longer than a look at the clock.
+            let ends = match source {
+                Some(Source::File { .. }) => pace.ends_before_long_step(),
+                _ => pace.ends_before_step(),
+            };
+            if ends {
                 return Progress::More;
             }
-            match source(document, id, ignored) {
+            match source {
                 Some(Source::Text(text)) => {
                     let sheet = parser::Sheet::new(&text);
                     self.open(sheet, base.clone(), sheets.page_encoding, None);
@@ -741,6 +747,9 @@ impl Collector {
         pace: &mut Pace,
     ) -> Progress {
         while let Some(reading) = self.stack.last_mut() {
+            if reading.import.is_some() && pace.ends_before_long_step() {
+                return Progress::More;
+            }
             if let Some(target) = reading.import.take() {
                 let depth = reading.depth + 1;
                 match sheets.using(&target, depth) {

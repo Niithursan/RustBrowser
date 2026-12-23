@@ -9,7 +9,7 @@
 use own_engine::{Fonts, Input, Page, PageFile, Picture, Resources, Viewport};
 use page_bridge::{
     host::{Change, HANG, PageProcess, SharedFonts, Status, Stop, TICK, Wanted},
-    message::{FONT_FILES, FileKind, FilePart, Key, Modifiers, Notice, Opening},
+    message::{FONT_FILES, FileKind, FilePart, Key, Modifiers, Notice, Opening, Sent},
     windows::{Launcher, Lockdown, MissingReading, Program, SETTLE, attack},
 };
 use page_program::Misbehaviour;
@@ -147,8 +147,7 @@ impl Signal {
     fn load(&self, process: &mut PageProcess, page: Content, scroll: f32) {
         process.open(Opening {
             address: page.address.clone(),
-            encoding: None,
-            gzip: false,
+            sent: Sent::default(),
             scroll,
         });
         process.add(&page.html);
@@ -178,15 +177,8 @@ impl Signal {
                 continue;
             };
             if *kind == FileKind::StyleSheet {
-                let (encoding, gzip) = (None, false);
-                process.tell(
-                    *file,
-                    FilePart::StyleSheet {
-                        address,
-                        encoding,
-                        gzip,
-                    },
-                );
+                let sent = Sent::default();
+                process.tell(*file, FilePart::StyleSheet { address, sent });
             }
             process.tell(*file, FilePart::Contents(found.bytes.clone()));
             process.tell(*file, FilePart::Whole);
@@ -666,8 +658,10 @@ fn a_page_that_waits_for_a_file_is_not_hung_and_shows_nothing_yet() {
     process.resize(100, 50, 1.0).unwrap();
     process.open(Opening {
         address: "https://a.example/page".into(),
-        encoding: Some("utf-8".into()),
-        gzip: false,
+        sent: Sent {
+            encoding: Some("utf-8".into()),
+            gzip: false,
+        },
         scroll: 0.0,
     });
     process.add(b"<!DOCTYPE html><link rel=stylesheet href='http://b.example/a.css'>");
@@ -699,8 +693,7 @@ fn a_page_that_waits_for_a_file_is_not_hung_and_shows_nothing_yet() {
         file,
         FilePart::StyleSheet {
             address: "https://b.example/a.css".into(),
-            encoding: None,
-            gzip: false,
+            sent: Sent::default(),
         },
     );
     process.tell(
@@ -731,8 +724,10 @@ fn a_packed_page_and_style_sheet_in_other_encodings_show_as_they_should() {
     process.resize(100, 50, 1.0).unwrap();
     process.open(Opening {
         address: "https://a.example/page".into(),
-        encoding: Some("windows-1251".into()),
-        gzip: true,
+        sent: Sent {
+            encoding: Some("windows-1251".into()),
+            gzip: true,
+        },
         scroll: 0.0,
     });
     // "Да", and a class of the same name.
@@ -758,8 +753,10 @@ fn a_packed_page_and_style_sheet_in_other_encodings_show_as_they_should() {
     let file = asked.unwrap();
     let sheet = FilePart::StyleSheet {
         address: "https://a.example/a.css".into(),
-        encoding: Some("koi8-r".into()),
-        gzip: true,
+        sent: Sent {
+            encoding: Some("koi8-r".into()),
+            gzip: true,
+        },
     };
     process.tell(file, sheet);
     let css = pack(b".\xe4\xc1 { background: blue }");

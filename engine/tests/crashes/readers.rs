@@ -3,6 +3,9 @@
 //! by the crash tests (engine/tests/crashes.rs) and the fuzzing (engine/fuzz/),
 //! so that a file fuzzing found does the same thing as a crash test.
 
+use miniz_oxide::inflate::TINFLStatus;
+use miniz_oxide::inflate::core::inflate_flags::TINFL_FLAG_USING_NON_WRAPPING_OUTPUT_BUF;
+use miniz_oxide::inflate::core::{DecompressorOxide, decompress};
 use own_engine::{
     Delivery, Event, Fonts, Input, Key, Modifiers, Page, PageFile, Picture, Resources, Sent,
     Viewport,
@@ -116,13 +119,42 @@ pub fn encoding(bytes: &[u8]) {
     whole_and_in_pieces(&sent, lines.next().unwrap_or_default());
 }
 
-/// Reads these bytes as a page and as a style sheet that are packed with gzip.
+/// Reads these bytes as a page and as a style sheet that are packed with gzip. The sum and
+/// length at the end are made right first if they are where the simplest file has them:
+/// fuzzing hardly ever hits them, and a style sheet with wrong ones is missing.
 pub fn gzip(bytes: &[u8]) {
     let sent = Sent {
         encoding: None,
         gzip: true,
     };
     whole_and_in_pieces(&sent, bytes);
+    if let Some(right) = with_right_end(bytes) {
+        whole_and_in_pieces(&sent, &right);
+    }
+}
+
+/// The gzip file with a header of ten bytes and the right end, if what is between them can
+/// be unpacked.
+fn with_right_end(file: &[u8]) -> Option<Vec<u8>> {
+    const HEADER: usize = 10;
+    const LARGEST: usize = 1 << 20;
+    let mut contents = vec![0; LARGEST];
+    let (status, read, size) = decompress(
+        &mut DecompressorOxide::new(),
+        file.get(HEADER..)?,
+        &mut contents,
+        0,
+        TINFL_FLAG_USING_NON_WRAPPING_OUTPUT_BUF,
+    );
+    if status != TINFLStatus::Done {
+        return None;
+    }
+    let contents = contents.get(..size)?;
+    let mut right = b"\x1f\x8b\x08\0\0\0\0\0\0\xff".to_vec();
+    right.extend(file.get(HEADER..HEADER + read)?);
+    right.extend(crc32(contents).to_le_bytes());
+    right.extend((size as u32).to_le_bytes());
+    Some(right)
 }
 
 /// Shows a page and a style sheet sent like this. The page has to be the same however
@@ -132,8 +164,17 @@ fn whole_and_in_pieces(sent: &Sent, bytes: &[u8]) {
     assert_eq!(arriving(sent, bytes, 1, None), whole, "byte by byte");
     assert_eq!(arriving(sent, bytes, 5, None), whole, "in pieces");
     let page = b"<!DOCTYPE html><link rel=stylesheet href=a.css><p class=a id=b>Text";
-    let plain = Sent::default();
-    arriving(&plain, page, page.len(), Some((sent, bytes)));
+    arriving(&Sent::default(), page, page.len(), Some((sent, bytes)));
+    // A style sheet that takes its encoding from the page.
+    let of_page = Sent {
+        encoding: None,
+        ..sent.clone()
+    };
+    let page_sent = Sent {
+        gzip: false,
+        ..sent.clone()
+    };
+    arriving(&page_sent, page, page.len(), Some((&of_page, bytes)));
 }
 
 /// What a page reports, and what it looks like, when it arrives in pieces of this size.

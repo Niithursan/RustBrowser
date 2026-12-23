@@ -14,9 +14,10 @@ pub mod tree_builder;
 pub use tree_builder::Parsed;
 
 use crate::Sent;
-use crate::contents::{Contents, Next};
+use crate::contents;
+use crate::contents::{Next, PageContents};
 use crate::dom::Element;
-use crate::encoding::PageText;
+use crate::encoding::{PageText, Read};
 use crate::pace::{Pace, Progress};
 use encoding_rs::Encoding;
 use tokenizer::LineEnds;
@@ -24,7 +25,7 @@ use tokenizer::LineEnds;
 /// Reads a page as its bytes arrive.
 #[derive(Debug)]
 pub struct Reader {
-    contents: Contents,
+    contents: PageContents,
     text: PageText,
     line_ends: LineEnds,
     tree: tree_builder::Reader,
@@ -37,7 +38,7 @@ impl Reader {
 
     fn with(sent: &Sent, limits: tree_builder::Limits) -> Reader {
         Reader {
-            contents: Contents::new(sent.gzip),
+            contents: PageContents::new(sent.gzip),
             text: PageText::new(sent.encoding.as_deref()),
             line_ends: LineEnds::default(),
             tree: tree_builder::Reader::new(limits),
@@ -56,26 +57,22 @@ impl Reader {
     /// ended.
     pub fn read(&mut self, pace: &mut Pace) -> Progress {
         loop {
-            let tree = self.tree.read(pace);
-            match tree {
+            match self.tree.read(pace) {
                 Progress::More => return Progress::More,
                 // A page past the node limit is done before its end.
-                Progress::Done => self.contents.pass_over(),
+                Progress::Done => return self.contents.pass_over(),
                 Progress::Waiting => {}
             }
             let mut text = String::new();
-            match self.contents.next() {
-                Next::Bytes(bytes) => self.text.add(&bytes, &mut text),
-                Next::Waiting => return Progress::Waiting,
-                Next::End if tree == Progress::Done => return Progress::Done,
-                Next::End => {
-                    self.text.end(&mut text);
-                    self.add_text(&text);
-                    self.tree.end();
-                    continue;
-                }
+            match self.text.read(&mut text) {
+                Read::Some => self.add_text(&text),
+                Read::End => self.tree.end(),
+                Read::Waiting => match self.contents.next() {
+                    Next::Bytes(bytes) => self.text.add(&bytes),
+                    Next::Waiting => return Progress::Waiting,
+                    Next::End => self.text.end(),
+                },
             }
-            self.add_text(&text);
         }
     }
 
@@ -90,9 +87,14 @@ impl Reader {
         self.tree.found(each);
     }
 
-    /// How many bytes of the page were read, unpacked.
+    /// How large the page is, unpacked, up to the largest that is read. So is one past
+    /// the node limit, as how much of it was read depends on how it arrived.
     pub fn size(&self) -> usize {
-        self.contents.size()
+        if self.tree.is_too_large() {
+            contents::LARGEST
+        } else {
+            self.contents.size()
+        }
     }
 
     /// The page's encoding, once it is known and if anything declared it.
@@ -357,6 +359,28 @@ mod tests {
         assert_eq!(parsed.document.nodes.verify(), Ok(()));
         let whole = read(page.as_bytes());
         assert!(!whole.too_large);
+    }
+
+    /// It counts toward what a page and its style sheets may have, which must not depend
+    /// on how the page arrived.
+    #[test]
+    fn a_page_past_the_node_limit_has_one_size_whatever_its_pieces() {
+        let page = "<p>x".repeat(20_000);
+        let sizes = [1000, 50_000, page.len()].map(|size| {
+            let limits = tree_builder::Limits {
+                depth: tree_builder::MAX_DEPTH,
+                nodes: 100,
+            };
+            let mut reader = Reader::with(&Sent::default(), limits);
+            for piece in page.as_bytes().chunks(size) {
+                reader.add(piece);
+                reader.read(&mut Pace::unlimited());
+            }
+            reader.end();
+            assert_eq!(reader.read(&mut Pace::unlimited()), Progress::Done);
+            reader.size()
+        });
+        assert_eq!(sizes, [contents::LARGEST; 3]);
     }
 
     #[test]

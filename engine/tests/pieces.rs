@@ -564,6 +564,17 @@ fn pieces(html: &str) -> usize {
 /// A page process answers between two pieces, so none may grow with the page: twice the
 /// page takes about twice the pieces, in every stage. The numbers are what each kind of
 /// page takes at least; one falls when a stage does its work in one go.
+/// The encoding of such a page is known only at its end, and then all of it is there. It
+/// is gone through twice, and neither time in one go.
+#[test]
+fn a_page_whose_encoding_is_found_late_is_read_in_pieces_too() {
+    let comment = format!("<body><!--{}-->", "a".repeat(1 << 20));
+    // 16 KiB at a time.
+    let each_time = (1 << 20) / (16 * 1024);
+    let pieces = pieces(&comment);
+    assert!(pieces >= 2 * each_time, "{pieces}");
+}
+
 #[test]
 fn every_stage_of_loading_is_cut_into_pieces() {
     const MANY: usize = 1000;

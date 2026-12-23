@@ -11,8 +11,7 @@
 //! through [`Memory`], so the loop is tested on every system.
 
 use own_engine::{
-    Delivery, Event, FileId, Fonts, Input, Notice as EngineNotice, Page, Picture, Sent, Viewport,
-    Wanted,
+    Delivery, Event, FileId, Fonts, Input, Notice as EngineNotice, Page, Picture, Viewport, Wanted,
 };
 use page_bridge::message::{
     self, FONT_FILES, FileKind, FilePart, Key, Modifiers, Notice, Opening, ReadError, Reader, Size,
@@ -188,7 +187,7 @@ struct Opened {
 #[derive(Default)]
 struct Arriving {
     /// Of a style sheet: its address in the end, and how its server sent it.
-    sheet: Option<(String, Sent)>,
+    sheet: Option<(String, own_engine::Sent)>,
     bytes: Vec<u8>,
 }
 
@@ -354,11 +353,7 @@ impl<W: Write, M: Memory> Loop<'_, W, M> {
         if !self.send(&ToBrowser::PageOpened { number }) {
             return Err(Exit::Broken);
         }
-        let sent = Sent {
-            encoding: opening.encoding,
-            gzip: opening.gzip,
-        };
-        let mut page = Page::open(&opening.address, sent, fonts);
+        let mut page = Page::open(&opening.address, engine_sent(opening.sent), fonts);
         page.start_at(opening.scroll);
         if let Some(area) = &self.area {
             set_viewport(&mut page, area.size)?;
@@ -699,6 +694,13 @@ fn engine_key(key: Key) -> own_engine::Key {
     }
 }
 
+fn engine_sent(sent: message::Sent) -> own_engine::Sent {
+    own_engine::Sent {
+        encoding: sent.encoding,
+        gzip: sent.gzip,
+    }
+}
+
 fn engine_modifiers(held: Modifiers) -> own_engine::Modifiers {
     own_engine::Modifiers {
         shift: held.shift,
@@ -714,13 +716,9 @@ impl Opened {
         let file = at.and_then(|at| self.files.get(at).copied());
         let file = file.ok_or(Exit::BadMessage("a file never asked for"))?;
         let delivery = match part {
-            FilePart::StyleSheet {
-                address,
-                encoding,
-                gzip,
-            } => {
-                let sent = Sent { encoding, gzip };
-                self.arriving.entry(number).or_default().sheet = Some((address, sent));
+            FilePart::StyleSheet { address, sent } => {
+                let sheet = Some((address, engine_sent(sent)));
+                self.arriving.entry(number).or_default().sheet = sheet;
                 return Ok(());
             }
             FilePart::Contents(piece) => {
@@ -886,8 +884,10 @@ mod tests {
             number,
             opening: Opening {
                 address: address.into(),
-                encoding: Some("utf-8".into()),
-                gzip: false,
+                sent: message::Sent {
+                    encoding: Some("utf-8".into()),
+                    gzip: false,
+                },
                 scroll,
             },
         }
@@ -1527,8 +1527,7 @@ mod tests {
         };
         let sheet = |address: &str| FilePart::StyleSheet {
             address: address.into(),
-            encoding: None,
-            gzip: false,
+            sent: message::Sent::default(),
         };
         let mut memory = memory_with(&[(7, 40 * 30 * 4)]);
         let (exit, sent, _) = converse(&mut memory, None, |browser| {

@@ -1158,7 +1158,9 @@ passes the html5lib tokenizer tests (`engine/tests/html5lib/`), and the tree bui
 (`engine/src/html/tree_builder.rs`) passes the tree construction tests from
 web-platform-tests (`engine/tests/wpt-tree/`). The CSS reader (`engine/src/css/`)
 passes the CSS syntax and supported colour cases of css-parsing-tests
-(`engine/tests/css-parsing/`). Links, style sheets, `@import` and pictures resolve their
+(`engine/tests/css-parsing/`). Pages and style sheets can be in any of the web's standard
+encodings (`engine/src/encoding.rs`, on the `encoding_rs` library; html5lib's encoding tests
+are in `engine/tests/html5lib/`) and packed with gzip, up to 16 MiB for a page. Links, style sheets, `@import` and pictures resolve their
 addresses by the URL standard, `<base>` included (`web-address/`, on the `url` library;
 its record is in `docs/library-records.md`), and pass its public tests
 (`web-address/tests/wpt-url/`). Each README lists the exceptions. Fetching pages with
