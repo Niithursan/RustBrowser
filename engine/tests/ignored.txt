@@ -1,6 +1,6 @@
 article: 0
 boxes: 0
-broken: 26
+broken: 25
     @media features
     @nonsense
     @supports
@@ -11,7 +11,6 @@ broken: 26
     element progress
     element ruby
     element svg
-    element table
     element video
     property border-radius
     property box-shadow
@@ -40,3 +39,4 @@ rules: 3
     selector ::nonsense
     value color: greem
 start: 0
+tables: 0

@@ -279,6 +279,19 @@ fn flexbox_page_at_scale_2() {
     check_sized("flexbox", 2, FLEXBOX_HEIGHT);
 }
 
+/// And the Tables page.
+const TABLES_HEIGHT: u32 = 1160;
+
+#[test]
+fn tables_page_at_scale_1() {
+    check_sized("tables", 1, TABLES_HEIGHT);
+}
+
+#[test]
+fn tables_page_at_scale_2() {
+    check_sized("tables", 2, TABLES_HEIGHT);
+}
+
 /// And the Forms page.
 const FORMS_HEIGHT: u32 = 1140;
 

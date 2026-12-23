@@ -43,6 +43,20 @@ pub enum Display {
     Flex,
     /// The same on a line, like a letter.
     InlineFlex,
+    Table,
+    /// The same on a line, like a letter.
+    InlineTable,
+    RowGroup,
+    /// A row group that comes before all others in its table.
+    HeaderGroup,
+    /// One that comes after all others.
+    FooterGroup,
+    Row,
+    /// Columns only say how the cells in them are.
+    ColumnGroup,
+    Column,
+    Cell,
+    Caption,
     None,
 }
 
@@ -52,12 +66,37 @@ impl Display {
         matches!(self, Display::Flex | Display::InlineFlex)
     }
 
+    pub fn is_table(self) -> bool {
+        matches!(self, Display::Table | Display::InlineTable)
+    }
+
+    /// Belongs in a table.
+    pub fn is_table_part(self) -> bool {
+        matches!(self, Display::Row | Display::Cell | Display::Caption)
+            || self.is_row_group()
+            || self.is_column()
+    }
+
+    pub fn is_row_group(self) -> bool {
+        matches!(
+            self,
+            Display::RowGroup | Display::HeaderGroup | Display::FooterGroup
+        )
+    }
+
+    /// A column, or a group of them.
+    pub fn is_column(self) -> bool {
+        matches!(self, Display::Column | Display::ColumnGroup)
+    }
+
     /// The same box where only a block can stand: a float, a box out of the flow, a
     /// flex item (CSS 2 section 9.7).
     pub fn as_block(self) -> Display {
         match self {
             Display::Inline | Display::InlineBlock => Display::Block,
             Display::InlineFlex => Display::Flex,
+            Display::InlineTable => Display::Table,
+            part if part.is_table_part() => Display::Block,
             display => display,
         }
     }
@@ -79,6 +118,9 @@ pub enum BorderStyle {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum TextAlign {
+    /// The left, as text goes from left to right in every box. A header cell takes
+    /// it as leave to be centred.
+    Start,
     Left,
     Right,
     Center,
@@ -442,6 +484,11 @@ pub enum Property {
     AlignSelf,
     RowGap,
     ColumnGap,
+    BorderCollapse,
+    BorderSpacing,
+    CaptionSide,
+    EmptyCells,
+    TableLayout,
 }
 
 /// `top`, `right`, `bottom` and `left`, by side.
@@ -497,7 +544,7 @@ pub const BORDER_COLORS: [Property; 4] = [
 ];
 
 impl Property {
-    pub const COUNT: usize = 77;
+    pub const COUNT: usize = 82;
 
     pub fn index(self) -> usize {
         self as usize
@@ -531,6 +578,10 @@ impl Property {
                 | Property::ListStyleType
                 | Property::ListStylePosition
                 | Property::Quotes
+                | Property::BorderCollapse
+                | Property::BorderSpacing
+                | Property::CaptionSide
+                | Property::EmptyCells
         )
     }
 }
@@ -669,6 +720,8 @@ pub enum Declared {
     Opacity(f32),
     Visibility {
         visible: bool,
+        /// `collapse`: a row or column takes no room.
+        collapses: bool,
     },
     Overflow {
         hidden: bool,
@@ -685,6 +738,19 @@ pub enum Declared {
     FlexBasis(FlexBasisValue),
     Order(i32),
     Align(Alignment),
+    /// `border-collapse`.
+    BorderCollapse(bool),
+    /// Across and down.
+    BorderSpacing([Length; 2]),
+    CaptionSide {
+        bottom: bool,
+    },
+    EmptyCells {
+        hidden: bool,
+    },
+    TableLayout {
+        fixed: bool,
+    },
 }
 
 /// Why a declaration was dropped, for the developer list.
@@ -805,6 +871,11 @@ pub fn read(
         "align-self" => Property::AlignSelf,
         "row-gap" | "grid-row-gap" => Property::RowGap,
         "column-gap" | "grid-column-gap" => Property::ColumnGap,
+        "border-collapse" => Property::BorderCollapse,
+        "border-spacing" => Property::BorderSpacing,
+        "caption-side" => Property::CaptionSide,
+        "empty-cells" => Property::EmptyCells,
+        "table-layout" => Property::TableLayout,
         // Pictures for markers are not supported, so there is nothing to set.
         "list-style-image"
             if global_keyword(&values).is_some()
@@ -926,6 +997,11 @@ pub fn read(
         | Property::AlignItems
         | Property::AlignSelf => alignment(property, &values).map(Declared::Align),
         Property::RowGap | Property::ColumnGap => single(&values).and_then(gap),
+        Property::BorderSpacing => border_spacing(&values),
+        Property::BorderCollapse
+        | Property::CaptionSide
+        | Property::EmptyCells
+        | Property::TableLayout => single(&values).and_then(|v| of_table(property, &keyword(v))),
     };
     value.map(|v| vec![(property, v)]).ok_or_else(dropped)
 }
@@ -1025,11 +1101,12 @@ fn line_height(value: &Value) -> Option<Declared> {
     }))
 }
 
-/// `start` and `end` are the sides of left-to-right text, the only direction
-/// the engine draws.
+/// `end` is the right side of left-to-right text, the only direction the engine
+/// draws.
 fn text_align(value: &Value) -> Option<Declared> {
     Some(Declared::TextAlign(match keyword(value).as_str() {
-        "left" | "start" => TextAlign::Left,
+        "start" => TextAlign::Start,
+        "left" => TextAlign::Left,
         "right" | "end" => TextAlign::Right,
         "center" => TextAlign::Center,
         "justify" => TextAlign::Justify,
@@ -1326,14 +1403,44 @@ fn opacity(value: &Value) -> Option<Declared> {
     Some(Declared::Opacity(n.clamp(0.0, 1.0)))
 }
 
-/// `collapse` is `hidden` for everything but tables.
+/// `collapse` is `hidden` for everything but the rows and columns of tables.
 fn visibility(value: &Value) -> Option<Declared> {
-    let visible = match keyword(value).as_str() {
-        "visible" => true,
-        "hidden" | "collapse" => false,
+    let (visible, collapses) = match keyword(value).as_str() {
+        "visible" => (true, false),
+        "hidden" => (false, false),
+        "collapse" => (false, true),
         _ => return None,
     };
-    Some(Declared::Visibility { visible })
+    Some(Declared::Visibility { visible, collapses })
+}
+
+/// `border-spacing`: across and down, or one length for both.
+fn border_spacing(values: &[(&Value, &[Value])]) -> Option<Declared> {
+    let read = |value: &Value| {
+        let length = non_negative(length(value)?)?;
+        (!matches!(length, Length::Percent(_))).then_some(length)
+    };
+    let (across, down) = match values {
+        [(both, _)] => (*both, *both),
+        [(across, _), (down, _)] => (*across, *down),
+        _ => return None,
+    };
+    Some(Declared::BorderSpacing([read(across)?, read(down)?]))
+}
+
+/// The other properties of tables, which are a keyword each.
+fn of_table(property: Property, keyword: &str) -> Option<Declared> {
+    Some(match (property, keyword) {
+        (Property::BorderCollapse, "separate") => Declared::BorderCollapse(false),
+        (Property::BorderCollapse, "collapse") => Declared::BorderCollapse(true),
+        (Property::CaptionSide, "top") => Declared::CaptionSide { bottom: false },
+        (Property::CaptionSide, "bottom") => Declared::CaptionSide { bottom: true },
+        (Property::EmptyCells, "show") => Declared::EmptyCells { hidden: false },
+        (Property::EmptyCells, "hide") => Declared::EmptyCells { hidden: true },
+        (Property::TableLayout, "auto") => Declared::TableLayout { fixed: false },
+        (Property::TableLayout, "fixed") => Declared::TableLayout { fixed: true },
+        _ => return None,
+    })
 }
 
 /// Boxes that scroll inside the page are not supported.
@@ -1946,6 +2053,8 @@ fn display(values: &[(&Value, &[Value])]) -> Option<Declared> {
         return Some(Declared::Display(match words.as_slice() {
             ["block", "flex"] | ["flex", "block"] => Display::Flex,
             ["inline", "flex"] | ["flex", "inline"] => Display::InlineFlex,
+            ["block", "table"] | ["table", "block"] => Display::Table,
+            ["inline", "table"] | ["table", "inline"] => Display::InlineTable,
             _ => return None,
         }));
     };
@@ -1958,6 +2067,16 @@ fn display(values: &[(&Value, &[Value])]) -> Option<Declared> {
             "inline-block" => Display::InlineBlock,
             "flex" | "-webkit-flex" => Display::Flex,
             "inline-flex" | "-webkit-inline-flex" => Display::InlineFlex,
+            "table" => Display::Table,
+            "inline-table" => Display::InlineTable,
+            "table-row-group" => Display::RowGroup,
+            "table-header-group" => Display::HeaderGroup,
+            "table-footer-group" => Display::FooterGroup,
+            "table-row" => Display::Row,
+            "table-column-group" => Display::ColumnGroup,
+            "table-column" => Display::Column,
+            "table-cell" => Display::Cell,
+            "table-caption" => Display::Caption,
             "none" => Display::None,
             _ => return None,
         },
@@ -2633,7 +2752,10 @@ mod tests {
         assert_eq!(one("opacity: 7"), Declared::Opacity(1.0));
         assert_eq!(
             one("visibility: collapse"),
-            Declared::Visibility { visible: false }
+            Declared::Visibility {
+                visible: false,
+                collapses: true
+            }
         );
         assert_eq!(one("overflow: hidden"), Declared::Overflow { hidden: true });
         for dropped in [

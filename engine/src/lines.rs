@@ -808,7 +808,7 @@ impl Maker<'_> {
         let mut start = span.indent;
         let mut widen = 0.0;
         match self.setup.style.text_align {
-            TextAlign::Left => {}
+            TextAlign::Start | TextAlign::Left => {}
             TextAlign::Center => start += (free / 2.0).max(0.0),
             TextAlign::Right => start += free.max(0.0),
             TextAlign::Justify => {
@@ -1529,7 +1529,9 @@ mod tests {
                 let (node, width, height) = match p.part {
                     Part::Block(b) => (b.node, b.width, b.height),
                     Part::Inline(b) => (b.source.node, b.width, b.height),
-                    Part::Text(_) | Part::Picture(_) => return None,
+                    Part::Text(_) | Part::Picture(_) | Part::Behind(_) | Part::Shared(_) => {
+                        return None;
+                    }
                 };
                 (page.document.element_name(node) == Some(name))
                     .then_some([p.left, p.top, width, height].map(round))

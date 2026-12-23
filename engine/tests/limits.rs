@@ -94,6 +94,20 @@ fn a_page_that_does_not_fit_in_memory_says_so_and_shows_its_start() {
     assert_eq!(page.next_event(), None);
 }
 
+/// The parts of tables that a page leaves out take memory like those it has.
+#[test]
+fn parts_of_tables_that_do_not_fit_in_memory_say_so() {
+    let page = |tables: usize| {
+        let tables = "<div>a</div>".repeat(tables);
+        load(&format!(
+            "<!DOCTYPE html><style>div {{ display: table }}</style>{tables}"
+        ))
+    };
+    let too_large = Some(Event::Notice(Notice::TooLarge));
+    assert_eq!(page(120_000).next_event(), too_large);
+    assert_eq!(page(60_000).next_event(), None);
+}
+
 /// What a control says takes memory like any other text, and the width of a list
 /// is measured without keeping all of it.
 #[test]

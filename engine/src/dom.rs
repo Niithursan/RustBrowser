@@ -405,6 +405,13 @@ impl Document {
         }
     }
 
+    /// It has no doctype, or an old one, and so follows the rules of old browsers.
+    pub fn in_quirks_mode(&self) -> bool {
+        let root = self.nodes.get(self.root).map(|node| &node.data);
+        let quirks = QuirksMode::Quirks;
+        matches!(root, Some(NodeData::Document { quirks: mode }) if *mode == quirks)
+    }
+
     /// Every node in document order, without recursion. Template contents are
     /// not part of the tree and are left out.
     pub fn in_order(&self) -> Vec<(NodeId, usize)> {

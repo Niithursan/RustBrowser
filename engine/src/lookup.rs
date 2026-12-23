@@ -48,6 +48,8 @@ pub fn at(
             Part::Inline(shape) => {
                 within(shape.width, shape.height).then_some((shape.source.node, None, None))
             }
+            // They are part of the table and its cells.
+            Part::Behind(_) | Part::Shared(_) => None,
             // Its box is there too, but other boxes can be painted in between.
             Part::Picture(picture) => {
                 let across = left + picture.left..left + picture.right;

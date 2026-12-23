@@ -111,7 +111,7 @@ impl Random {
 
 /// What can make lines depend on the size of the page area, on what is beside
 /// them and on what is in them.
-const STYLES: [&str; 31] = [
+const STYLES: [&str; 36] = [
     "width: 200px",
     "width: 50%",
     "width: 33.3%",
@@ -142,6 +142,11 @@ const STYLES: [&str; 31] = [
     "display: flex; flex-direction: column; align-items: center",
     "display: inline-flex; align-items: baseline",
     "flex: 1 1 30%",
+    "display: table; width: 90%; border-spacing: 2px",
+    "display: table; table-layout: fixed; width: 80%; border-collapse: collapse",
+    "display: table-cell; width: 30%; padding: 2%; border: 1px solid",
+    "display: table-cell; vertical-align: baseline; height: 50px",
+    "display: table-row; height: 30px",
     "list-style: square inside",
 ];
 

@@ -463,7 +463,7 @@ impl Layout {
         }
         let holder = self.sizing(container, None, None);
         let height = holder.clamp_height(holder.height?);
-        let sizing = Sizing::of(style, None, None, self.area.scale);
+        let sizing = self.plain_sizing(flow, None, None);
         let margin = |side: usize| style.margin[side].resolve(0.0);
         let height = height - margin(TOP) - margin(BOTTOM) - sizing.edge(TOP) - sizing.edge(BOTTOM);
         let height = within(height, (sizing.min_height, sizing.max_height));
@@ -494,7 +494,8 @@ impl Layout {
 
     /// The least an item in a row is wide, when its contents have to be `least`.
     fn smallest_width(&self, flow: usize, sizing: &Sizing, least: f32) -> f32 {
-        if self.style(flow).min_width != Size::Auto {
+        // A table is never narrower than what is in it, which is part of its limits.
+        if self.style(flow).min_width != Size::Auto || self.is_table(flow) {
             return sizing.min_width;
         }
         if self.can_vanish(flow, false) {
@@ -509,7 +510,7 @@ impl Layout {
     /// width yet. None when its contents say where it starts.
     fn starting_width(&self, flow: usize) -> Option<(f32, f32)> {
         let style = self.style(flow);
-        let sizing = Sizing::of(style, None, None, self.area.scale);
+        let sizing = self.plain_sizing(flow, None, None);
         let (least, _) = self.contents_width(flow);
         let margin = |side: usize| style.margin[side].resolve(0.0);
         let around = sizing.horizontal + margin(LEFT) + margin(RIGHT);
@@ -604,12 +605,7 @@ impl Layout {
     /// An item before anything of it is laid out.
     fn flex_item(&self, flex: &Flex, flow: usize, align_items: Alignment) -> Item {
         let style = self.style(flow);
-        let sizing = Sizing::of(
-            style,
-            Some(flex.width),
-            flex.percent_height,
-            self.area.scale,
-        );
+        let sizing = self.plain_sizing(flow, Some(flex.width), flex.percent_height);
         let edges = (sizing.horizontal, sizing.edge(TOP) + sizing.edge(BOTTOM));
         let auto = style.margin.map(|margin| margin == Size::Auto);
         let align = match style.flex.align_self {
@@ -661,7 +657,8 @@ impl Layout {
             definite: true,
             ratio: None,
             height_matters: holder.is_some_and(|holder| {
-                holder.flex || holder.height_matters || holder.picture.is_some()
+                let shares_out = holder.flex || holder.grid.is_some();
+                shares_out || holder.height_matters || holder.picture.is_some()
             }) || self.own(flow).is_some(),
             clips: self.clips(flow),
             can_vanish: self.can_vanish(flow, flex.column),
@@ -751,7 +748,10 @@ impl Layout {
             Some(base) => item.base = base,
             None => item.waits.base = true,
         }
-        if style.min_height == Size::Auto {
+        if self.is_table(flow) {
+            // It is never shorter than what is in it.
+            item.waits.min = Some(f32::INFINITY);
+        } else if style.min_height == Size::Auto {
             let most = item.max.min(sizing.height.unwrap_or(f32::INFINITY));
             // Nothing makes it shorter than the height it asks for.
             let keeps = sizing.height.is_some()
@@ -769,8 +769,7 @@ impl Layout {
     /// The edges and sizes that an item is laid out at.
     fn item_sizing(&self, flex: &Flex, item: &Item) -> Sizing {
         let width = Some(flex.width);
-        let style = self.style(item.flow);
-        let mut sizing = Sizing::of(style, width, flex.percent_height, self.area.scale);
+        let mut sizing = self.plain_sizing(item.flow, width, flex.percent_height);
         sizing.height = item.height;
         sizing.definite = item.definite;
         if flex.column {
@@ -816,10 +815,14 @@ impl Layout {
     }
 
     fn item_made(&mut self, at: usize, mut alone: Alone, whole: bool) {
+        let item = |flex: &Flex| flex.items.get(at).map(|item| item.flow);
+        let flow = self.flexes.last().and_then(item);
+        let table = flow.is_some_and(|flow| self.is_table(flow));
         let flex = self.flexes.last_mut();
         if let Some(item) = flex.and_then(|flex| flex.items.get_mut(at)) {
-            // One that is given its height has it, also with a taller marker.
-            if let Some(height) = item.height {
+            // One that is given its height has it, also with a taller marker. Only a
+            // table can still be taller.
+            if let Some(height) = item.height.filter(|_| !table) {
                 alone.height = height + item.edges.1;
             }
             item.made = Some(Made {
@@ -854,7 +857,13 @@ impl Layout {
         if changes && (!made.whole || self.may_repeat(made.alone.cost.boxes)) {
             return true;
         }
-        made.alone.height = outer;
+        // A table can be taller than it is told to be.
+        let table = self.is_table(item.flow);
+        made.alone.height = if table {
+            outer.max(made.alone.height)
+        } else {
+            outer
+        };
         made.height = item.height;
         false
     }
@@ -882,7 +891,7 @@ impl Layout {
                 item.base = contents;
             }
             if let Some(most) = item.waits.min {
-                item.min = contents.min(most);
+                item.min = item.min.max(contents.min(most));
             }
         }
 
