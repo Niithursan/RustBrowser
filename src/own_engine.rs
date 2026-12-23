@@ -180,6 +180,14 @@ impl OwnEngine {
         })
     }
 
+    /// Asks every page process started from now on to misbehave as `how`. Only a page
+    /// program built with its feature `misbehave` can.
+    #[cfg(test)]
+    pub fn misbehave(&mut self, how: &'static str) {
+        let starter = Rc::get_mut(&mut self.starter).expect("a tab is open");
+        starter.launcher.misbehave(how);
+    }
+
     /// The staged copy of the page program, which a native test removes so
     /// that no page process can start.
     #[cfg(test)]

@@ -714,6 +714,10 @@ struct Session {
     engine_lost: bool,
     /// What own-engine tabs share, made when the first one opens.
     own_engine: Option<OwnEngine>,
+    /// Own-engine tabs looked at since the browser last had nothing left to do, and
+    /// those whose next look waits until then ([`Session::own_page_sent`]).
+    own_pages_looked_at: Vec<TabId>,
+    own_pages_put_off: Vec<TabId>,
     engine_restarts: Vec<Instant>,
     /// Receives links from later launches (normal windows only).
     handoff: Option<crate::native_handoff::Server>,
@@ -2598,6 +2602,8 @@ impl Session {
             popups: Rc::new(RefCell::new(native_popup::Manager::default())),
             engine_lost: false,
             own_engine: None,
+            own_pages_looked_at: Vec::new(),
+            own_pages_put_off: Vec::new(),
             engine_restarts: Vec::new(),
             handoff: None,
             unrecorded_failures: Vec::new(),
@@ -2780,6 +2786,41 @@ impl Session {
         };
         self.tabs.push(url, page)?;
         Ok(())
+    }
+
+    /// An own-engine tab's page process sent something. Windows hands out events like
+    /// this one before the mouse, the keyboard and timers, so a page process that goes on
+    /// sending would keep those waiting for as long as it likes. So each tab is looked at
+    /// once, and again only when nothing else waits ([`Session::look_at_own_pages`]).
+    /// While a window is moved or sized that never comes, because Windows runs a loop of
+    /// its own; there the tab's own clock ends the wait, after a moment in which
+    /// everything else has its turn. False if the look was put off.
+    fn own_page_sent(&mut self, id: TabId) -> bool {
+        if let Some(at) = self.own_pages_put_off.iter().position(|tab| *tab == id) {
+            self.own_pages_put_off.swap_remove(at);
+        } else if self.own_pages_looked_at.contains(&id) {
+            if let Some(own) = self.tabs.get_mut(id).and_then(|t| t.content.engine.own()) {
+                own.wake_later();
+                self.own_pages_put_off.push(id);
+            }
+            return false;
+        } else {
+            self.own_pages_looked_at.push(id);
+        }
+        self.own_page(id);
+        true
+    }
+
+    /// Nothing else waits: looks at the own-engine tabs that were put off.
+    fn look_at_own_pages(&mut self) {
+        self.own_pages_looked_at.clear();
+        let current = self.current;
+        for id in std::mem::take(&mut self.own_pages_put_off) {
+            if self.select_tab(id) {
+                self.own_page(id);
+            }
+        }
+        self.current = current.min(self.windows.len() - 1);
     }
 
     /// An own-engine tab's page process sent something: show its picture,
@@ -6523,7 +6564,11 @@ impl ApplicationHandler<Event> for App {
             }
             Event::Page(id, event) => session.page_event(id, event),
             Event::Forms(id, heard) => session.forms_heard(id, heard),
-            Event::OwnPage(id) => session.own_page(id),
+            Event::OwnPage(id) => {
+                if !session.own_page_sent(id) {
+                    return;
+                }
+            }
             // The page was pressed while a dropdown was open over it: close it, as
             // a press anywhere else in the toolbar would.
             Event::PageFocused(id) => {
@@ -6565,6 +6610,7 @@ impl ApplicationHandler<Event> for App {
             return;
         }
         if let Some(session) = &mut self.session {
+            session.look_at_own_pages();
             let current = session.current;
             for index in 0..session.windows.len() {
                 session.current = index;
