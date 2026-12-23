@@ -164,13 +164,18 @@ and ended by the same code as a page process, described below. What differs:
 
 The own engine (`engine/`) draws pages only inside a page process: the page
 program `rust-browser-page.exe` (`page/`), one per tab. The only way to open one is
-Menu > Own engine test pages, shown once Settings > System > Own engine
+Menu > New own engine tab, shown once Settings > System > Own engine
 (experimental) is on. That switch is off by default, never offered in private
 windows, and compiled out of public releases (`RUST_BROWSER_PUBLIC_RELEASE=1` in
 the release workflow; `src/test_pages.rs`). An own-engine tab opens only the test
 pages built into the browser (`engine/pages/`, addresses `rust-browser:test/<name>`):
-its address field is read-only, and an address sent to it anyway opens in a new
-tab with the system engine. Saved own-engine tabs must name a shipped page; anything else
+one constant, `OPENING_GATE_PASSED` in `src/own_place.rs`, keeps the opening gate
+(decision record 0014) shut. An address typed there gives a refusal page of the
+browser's own before anything is looked up or requested, and without a page process or
+network process; `native_own_engine_refuses_typed_addresses` checks that a server at
+the typed address gets no connection. Only a press on that page's button opens the address, in a
+new tab with the system engine; the toolbar page sends no address with it, because the
+browser knows the one it refused. The toolbar page cannot ask for a refusal page. Saved own-engine tabs must name a shipped page; anything else
 makes the saved session invalid, and with the switch off they are dropped at start.
 
 - **Lockdown.** `page-bridge/src/windows.rs` starts it in an AppContainer of its

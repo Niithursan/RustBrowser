@@ -3380,7 +3380,7 @@ impl Browser {
             own_engine_available: false,
             own_page: false,
             own_page_hung: false,
-            stopped_reason: None,
+            instead_page: None,
         };
         if let Ok(json) = serde_json::to_string(&state) {
             let sides = [&self.tabs_view, &self.library_view]
@@ -3684,8 +3684,11 @@ impl Browser {
             // Own-engine tabs exist only on Windows; the toolbar offers none of
             // these here. Turning it off is already the case, and there is no
             // own-engine page to wait for or close.
-            Command::SetOwnEngine(false) | Command::WaitForPage | Command::ClosePage => {}
-            Command::SetOwnEngine(true) | Command::OpenTestPages => {
+            Command::SetOwnEngine(false)
+            | Command::WaitForPage
+            | Command::ClosePage
+            | Command::OpenInSystemEngine => {}
+            Command::SetOwnEngine(true) | Command::NewOwnEngineTab => {
                 return Err("The own engine is available only on Windows for now.".into());
             }
             Command::UpdateBuiltInBlocker => {
