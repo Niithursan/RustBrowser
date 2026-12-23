@@ -4,7 +4,7 @@
 
 use crate::Page;
 use crate::css::{parser, selector};
-use crate::dom::{Namespace, NodeData, NodeId, QuirksMode};
+use crate::dom::{Namespace, NodeId};
 use crate::lines::Piece;
 use crate::style::matching::{Context, Positions};
 use crate::style::{BOTTOM, LEFT, Position, RIGHT, TOP};
@@ -72,12 +72,7 @@ impl Page {
         let context = Context {
             document,
             positions: &positions,
-            quirks: matches!(
-                document.nodes.get(document.root).map(|n| &n.data),
-                Some(NodeData::Document {
-                    quirks: QuirksMode::Quirks
-                })
-            ),
+            quirks: document.in_quirks_mode(),
         };
         let order = document.in_order();
         let mut inside = vec![false; order.len()];

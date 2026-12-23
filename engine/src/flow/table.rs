@@ -37,6 +37,18 @@ pub struct Grid {
     /// It is in a cell of another table or in a flex container. How wide those make it
     /// does not depend on the percentages that its columns are of its width.
     pub nested: bool,
+    /// Its cells share their borders, and there is room for those.
+    pub shares: bool,
+}
+
+impl Grid {
+    /// How many places there are to work out shared borders for: once for the grid, and
+    /// for each cell those it covers.
+    pub fn places(&self) -> usize {
+        let of = |cell: &Cell| cell.columns.len().saturating_mul(cell.rows.len());
+        let grid = self.columns.len().saturating_mul(self.rows.len());
+        self.cells.iter().map(of).fold(grid, usize::saturating_add)
+    }
 }
 
 /// Columns side by side that nothing tells apart.
@@ -79,9 +91,8 @@ pub struct Row {
 #[derive(Debug)]
 pub struct Cell {
     pub flow: usize,
-    pub row: usize,
-    /// How many rows it spans, none past its group.
-    pub rows: usize,
+    /// In [`Grid::rows`], none past its group.
+    pub rows: Range<usize>,
     /// In [`Grid::columns`].
     pub columns: Range<usize>,
 }
@@ -146,10 +157,21 @@ pub fn missing(holder: Display, kind: Kind) -> Option<&'static [MissingPart]> {
     })
 }
 
-/// The number an attribute gives, by HTML's rules for integers, within these limits.
-fn span(document: &Document, source: Source, name: &str, least: usize, most: usize) -> usize {
-    let element = document.element(source.node);
-    let element = element.filter(|e| e.namespace == Namespace::Html && source.pseudo.is_none());
+/// The number that an attribute of these elements gives, by HTML's rules for integers,
+/// within these limits.
+fn span(
+    document: &Document,
+    source: Source,
+    (elements, name): ([&str; 2], &str),
+    least: usize,
+    most: usize,
+) -> usize {
+    let element = document.element(source.node).filter(|element| {
+        source.pseudo.is_none()
+            && elements
+                .iter()
+                .any(|name| element.is(Namespace::Html, name))
+    });
     let Some(value) = element.and_then(|e| e.attribute(name)) else {
         return 1;
     };
@@ -286,7 +308,8 @@ impl Taken {
 
 /// A cell whose columns are still counted one by one.
 struct Placed {
-    cell: Cell,
+    flow: usize,
+    rows: Range<usize>,
     start: usize,
     end: usize,
 }
@@ -307,166 +330,201 @@ pub fn grid(
     table: usize,
     nested: bool,
 ) -> Grid {
-    let style = |flow: usize| boxes.get(flow).and_then(|b| b.source.style(styles));
-    let display = |flow: usize| style(flow).map_or(Display::None, |style| style.display);
-    // Whatever is no part of a table is in a cell.
-    let contents = |flow: usize| {
-        let contents = boxes.get(flow).map_or(&[][..], |b| &b.contents);
+    let mut building = Building {
+        boxes,
+        styles,
+        document,
+        grid: Grid {
+            nested,
+            ..Grid::default()
+        },
+        columns: 0,
+        said: Vec::new(),
+        cells: Vec::new(),
+    };
+    let (mut head, mut foot, mut bodies) = (None, None, Vec::new());
+    for flow in building.contents(table) {
+        match building.display(flow) {
+            Display::Caption => building.grid.captions.push(flow),
+            Display::HeaderGroup if head.is_none() => head = Some(flow),
+            Display::FooterGroup if foot.is_none() => foot = Some(flow),
+            display if display.is_row_group() => bodies.push(flow),
+            Display::ColumnGroup => building.column_group(flow),
+            Display::Column => building.column(flow),
+            _ => {}
+        }
+    }
+    for group in head.into_iter().chain(bodies).chain(foot) {
+        let body = Some(group) != head && Some(group) != foot;
+        building.row_group(group, body);
+    }
+    building.finish()
+}
+
+/// A grid whose columns are still counted one by one.
+struct Building<'a> {
+    boxes: &'a [FlowBox],
+    styles: &'a Styles,
+    document: &'a Document,
+    /// Without its columns and cells.
+    grid: Grid,
+    /// How many there are so far.
+    columns: usize,
+    said: Vec<Said>,
+    cells: Vec<Placed>,
+}
+
+impl<'a> Building<'a> {
+    fn display(&self, flow: usize) -> Display {
+        let style = self
+            .boxes
+            .get(flow)
+            .and_then(|b| b.source.style(self.styles));
+        style.map_or(Display::None, |style| style.display)
+    }
+
+    /// The parts of a table in one of them. Whatever is none is in a cell.
+    fn contents(&self, flow: usize) -> impl Iterator<Item = usize> + use<'a> {
+        let contents = self.boxes.get(flow).map_or(&[][..], |b| &b.contents);
         contents.iter().filter_map(|content| match content {
             Content::Block(flow) => Some(*flow),
             Content::Lines(_) | Content::Float(_) | Content::Out(_) => None,
         })
-    };
-    let mut grid = Grid {
-        nested,
-        ..Grid::default()
-    };
-    let (mut head, mut foot, mut bodies) = (None, None, Vec::new());
-    let mut said = Vec::new();
-    let mut columns = 0;
-    for flow in contents(table) {
-        match display(flow) {
-            Display::Caption => grid.captions.push(flow),
-            Display::HeaderGroup if head.is_none() => head = Some(flow),
-            Display::FooterGroup if foot.is_none() => foot = Some(flow),
-            display if display.is_row_group() => bodies.push(flow),
-            Display::ColumnGroup => {
-                let start = columns;
-                let at = said.len();
-                let group = Said {
-                    flow,
-                    start,
-                    end: start,
-                    group: true,
-                };
-                said.push(group);
-                for column in contents(flow) {
-                    let end = columns + column_span(boxes, document, column);
-                    said.push(Said {
-                        flow: column,
-                        start: columns,
-                        end,
-                        group: false,
-                    });
-                    columns = end;
-                }
-                if columns == start {
-                    columns += column_span(boxes, document, flow);
-                }
-                said[at].end = columns;
-            }
-            Display::Column => {
-                let end = columns + column_span(boxes, document, flow);
-                said.push(Said {
-                    flow,
-                    start: columns,
-                    end,
-                    group: false,
-                });
-                columns = end;
-            }
-            _ => {}
-        }
     }
-    let mut cells: Vec<Placed> = Vec::new();
-    for group in head.into_iter().chain(bodies).chain(foot) {
-        let first = grid.rows.len();
-        let rows: Vec<usize> = contents(group).collect();
+
+    fn column_span(&self, flow: usize) -> usize {
+        let source = self.boxes.get(flow).map(|b| b.source);
+        let of = ["col", "colgroup"];
+        source.map_or(1, |source| {
+            span(self.document, source, (of, "span"), 1, MOST_COLUMNS)
+        })
+    }
+
+    fn column(&mut self, flow: usize) {
+        let start = self.columns;
+        self.columns += self.column_span(flow);
+        self.said.push(Said {
+            flow,
+            start,
+            end: self.columns,
+            group: false,
+        });
+    }
+
+    fn column_group(&mut self, flow: usize) {
+        let (start, at) = (self.columns, self.said.len());
+        self.said.push(Said {
+            flow,
+            start,
+            end: start,
+            group: true,
+        });
+        for column in self.contents(flow) {
+            self.column(column);
+        }
+        if self.columns == start {
+            self.columns += self.column_span(flow);
+        }
+        self.said[at].end = self.columns;
+    }
+
+    /// Adds a group with its rows, and gives each of their cells its place.
+    fn row_group(&mut self, flow: usize, body: bool) {
+        let rows: Vec<usize> = self.contents(flow).collect();
+        let first = self.grid.rows.len();
         let last = first + rows.len();
         let mut taken = Taken::default();
-        for flow in rows {
-            let row = grid.rows.len();
-            let from = cells.len();
+        for (row, flow) in (first..last).zip(rows) {
+            let from = self.cells.len();
             taken.go_to(row);
             let mut column = 0;
-            for cell in contents(flow) {
-                let Some(source) = boxes.get(cell).map(|b| b.source) else {
+            for cell in self.contents(flow) {
+                let Some(source) = self.boxes.get(cell).map(|b| b.source) else {
                     continue;
                 };
-                let across = span(document, source, "colspan", 1, MOST_COLUMNS);
+                let of = ["td", "th"];
+                let across = span(self.document, source, (of, "colspan"), 1, MOST_COLUMNS);
                 // None at all means all that are left.
-                let down = match span(document, source, "rowspan", 0, MOST_ROWS) {
+                let down = match span(self.document, source, (of, "rowspan"), 0, MOST_ROWS) {
                     0 => last - row,
                     down => down.min(last - row),
                 };
                 let start = taken.next(column);
                 let end = start + across;
                 taken.take(start, end, row + down);
-                columns = columns.max(end);
+                self.columns = self.columns.max(end);
                 column = end;
-                cells.push(Placed {
-                    cell: Cell {
-                        flow: cell,
-                        row,
-                        rows: down,
-                        columns: 0..0,
-                    },
+                self.cells.push(Placed {
+                    flow: cell,
+                    rows: row..row + down,
                     start,
                     end,
                 });
             }
-            grid.rows.push(Row {
+            self.grid.rows.push(Row {
                 flow,
-                group: grid.groups.len(),
-                cells: from..cells.len(),
+                group: self.grid.groups.len(),
+                cells: from..self.cells.len(),
             });
         }
-        grid.groups.push(Group {
-            flow: group,
+        self.grid.groups.push(Group {
+            flow,
             rows: first..last,
-            body: Some(group) != head && Some(group) != foot,
+            body,
         });
     }
-    // Columns are told apart where something starts or ends.
-    let mut edges: Vec<usize> = Vec::with_capacity(2 * (cells.len() + said.len()) + 2);
-    edges.extend([0, columns]);
-    edges.extend(cells.iter().flat_map(|cell| [cell.start, cell.end]));
-    edges.extend(said.iter().flat_map(|said| [said.start, said.end]));
-    edges.sort_unstable();
-    edges.dedup();
-    let place = |edge: usize| edges.binary_search(&edge).unwrap_or(0);
-    grid.columns = edges
-        .windows(2)
-        .map(|pair| Column {
+
+    /// Tells columns apart only where something starts or ends.
+    fn finish(self) -> Grid {
+        let Building {
+            mut grid,
+            columns,
+            said,
+            cells,
+            ..
+        } = self;
+        let mut edges: Vec<usize> = Vec::with_capacity(2 * (cells.len() + said.len()) + 2);
+        edges.extend([0, columns]);
+        edges.extend(cells.iter().flat_map(|cell| [cell.start, cell.end]));
+        edges.extend(said.iter().flat_map(|said| [said.start, said.end]));
+        edges.sort_unstable();
+        edges.dedup();
+        let place = |edge: usize| edges.binary_search(&edge).unwrap_or(0);
+        let columns = edges.windows(2).map(|pair| Column {
             count: pair[1] - pair[0],
             starts: false,
             element: None,
             group: None,
-        })
-        .collect();
-    for said in &said {
-        let range = place(said.start)..place(said.end);
-        for column in &mut grid.columns[range.clone()] {
-            let by = if said.group {
-                &mut column.group
-            } else {
-                &mut column.element
-            };
-            *by = Some(said.flow);
-        }
-        grid.column_boxes.push(ColumnBox {
-            flow: said.flow,
-            columns: range,
-            group: said.group,
         });
-    }
-    grid.cells = cells
-        .into_iter()
-        .map(|placed| {
+        grid.columns = columns.collect();
+        for said in &said {
+            let range = place(said.start)..place(said.end);
+            for column in &mut grid.columns[range.clone()] {
+                let by = if said.group {
+                    &mut column.group
+                } else {
+                    &mut column.element
+                };
+                *by = Some(said.flow);
+            }
+            grid.column_boxes.push(ColumnBox {
+                flow: said.flow,
+                columns: range,
+                group: said.group,
+            });
+        }
+        let cells = cells.into_iter().map(|placed| {
             let columns = place(placed.start)..place(placed.end);
             if let Some(first) = grid.columns.get_mut(columns.start) {
                 first.starts = true;
             }
             Cell {
+                flow: placed.flow,
+                rows: placed.rows,
                 columns,
-                ..placed.cell
             }
-        })
-        .collect();
-    grid
-}
-
-fn column_span(boxes: &[FlowBox], document: &Document, flow: usize) -> usize {
-    let source = boxes.get(flow).map(|b| b.source);
-    source.map_or(1, |source| span(document, source, "span", 1, MOST_COLUMNS))
+        });
+        grid.cells = cells.collect();
+        grid
+    }
 }

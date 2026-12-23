@@ -1195,10 +1195,15 @@ as if never written and named in the page's list of what it ignored
 units. Block boxes follow the CSS 2 box model, vertical margins collapse where
 CSS 2 says they do, and border widths snap to whole screen pixels. Flexbox follows
 the standard, and Edge where the standard leaves something open; `visibility: collapse`
-only hides an item, and `safe` counts only across the row for a box out of the flow. So do
-tables: a cell spans at most 1,000 columns and 65,534 rows, parts that the page leaves out
-are made up, and a column that is not shown (`visibility: collapse`) takes no room. The old
-attributes for tables, such as `width` and `border`, do nothing yet. Lines go around
+only hides an item, and `safe` counts only across the row for a box out of the flow.
+Tables follow the standard and Edge in the same way: parts that the page leaves out are
+made up, a column that is not shown (`visibility: collapse`) takes no room, and pages in
+quirks mode get the cell heights and margins that Edge gives them. A cell spans at most
+1,000 columns and 65,534 rows. The cells of one page share borders in at most about a
+million places (a table of ordinary cells takes two for each cell); the borders of a table
+past that stand beside each other. Where countless cells span countless rows, a cell makes
+only its last row taller. The old attributes for tables, such as `width` and `border`, do
+nothing yet. Lines go around
 floats, and everything is painted in the order of CSS 2 appendix E. Shapes are cut to
 what shows before they are filled. `<img>` and background pictures are PNG files of
 every colour type, interlaced ones too; text and colour profiles inside the files are

@@ -116,6 +116,37 @@ fn backgrounds_of_a_table_are_behind_each_other_in_the_order_of_its_parts() {
 }
 
 #[test]
+fn what_is_behind_a_cell_is_painted_with_its_row() {
+    // It moves with the cell, but has no part in where that is painted or how opaque
+    // it is.
+    let inside = [(20, 20), (60, 20)];
+    let layered = |style: &str| {
+        let style = format!("tr {{ background: green }} #c {{ {style} }}");
+        colours(&table(&style, "<tr>"), inside)
+    };
+    let under = "position: relative; z-index: -1; background: red";
+    assert_eq!(layered(under), [GREEN, GREEN]);
+    assert_eq!(layered("opacity: 0; background: red"), [GREEN, GREEN]);
+    assert_eq!(layered("position: relative; top: 60px"), [WHITE, GREEN]);
+    assert_eq!(layered("visibility: hidden"), [WHITE, GREEN]);
+}
+
+#[test]
+fn a_table_cuts_its_contents_at_its_borders_unless_it_has_a_caption() {
+    let page = |caption: &str| {
+        format!(
+            "<style>table {{ overflow: hidden; border: 10px solid green; border-spacing: 0 }}\
+             td, caption {{ padding: 0; height: 40px }}\
+             div {{ width: 80px; height: 40px; margin: 0 -20px; background: red }}</style>\
+             <table>{caption}<tr><td><div></div></table>"
+        )
+    };
+    assert_eq!(colours(&page(""), [(5, 30), (15, 30)]), [GREEN, RED]);
+    let around = colours(&page("<caption></caption>"), [(5, 70), (15, 70)]);
+    assert_eq!(around, [RED, RED]);
+}
+
+#[test]
 fn shared_borders_are_over_the_backgrounds_on_both_sides() {
     let style = "table { border-collapse: collapse } td { background: red }\
         #c { border-right: 10px solid green }";

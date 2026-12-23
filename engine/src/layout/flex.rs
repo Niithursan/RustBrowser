@@ -494,7 +494,8 @@ impl Layout {
 
     /// The least an item in a row is wide, when its contents have to be `least`.
     fn smallest_width(&self, flow: usize, sizing: &Sizing, least: f32) -> f32 {
-        if self.style(flow).min_width != Size::Auto {
+        // A table is never narrower than what is in it, which is part of its limits.
+        if self.style(flow).min_width != Size::Auto || self.is_table(flow) {
             return sizing.min_width;
         }
         if self.can_vanish(flow, false) {
@@ -747,7 +748,10 @@ impl Layout {
             Some(base) => item.base = base,
             None => item.waits.base = true,
         }
-        if style.min_height == Size::Auto {
+        if self.is_table(flow) {
+            // It is never shorter than what is in it.
+            item.waits.min = Some(f32::INFINITY);
+        } else if style.min_height == Size::Auto {
             let most = item.max.min(sizing.height.unwrap_or(f32::INFINITY));
             // Nothing makes it shorter than the height it asks for.
             let keeps = sizing.height.is_some()
@@ -853,7 +857,13 @@ impl Layout {
         if changes && (!made.whole || self.may_repeat(made.alone.cost.boxes)) {
             return true;
         }
-        made.alone.height = outer;
+        // A table can be taller than it is told to be.
+        let table = self.is_table(item.flow);
+        made.alone.height = if table {
+            outer.max(made.alone.height)
+        } else {
+            outer
+        };
         made.height = item.height;
         false
     }
@@ -881,7 +891,7 @@ impl Layout {
                 item.base = contents;
             }
             if let Some(most) = item.waits.min {
-                item.min = contents.min(most);
+                item.min = item.min.max(contents.min(most));
             }
         }
 

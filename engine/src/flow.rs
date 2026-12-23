@@ -89,6 +89,8 @@ pub struct FlowTree {
     pub paragraphs: usize,
     /// Of the tables, by [`FlowBox::grid`].
     pub grids: Vec<Grid>,
+    /// What is left of [`MOST_BORDER_PLACES`].
+    border_places: usize,
 }
 
 /// About the most memory a page's nodes, boxes and text may take, so that one
@@ -108,6 +110,12 @@ const FLEX_ITEM_MEMORY: usize = 2000;
 /// on top of any other element: it is laid out on its own and paints what is behind it.
 const MISSING_PART_MEMORY: usize = 3000;
 const CELL_MEMORY: usize = 1300;
+/// The most places ([`Grid::places`]) in all tables of a page together that share their
+/// borders; a table of ordinary cells has two for each. The borders of a table past it, or
+/// of one that they do not fit in memory for, stand beside each other.
+const MOST_BORDER_PLACES: usize = 1 << 20;
+/// About the most each of them takes.
+const PLACE_MEMORY: usize = 250;
 /// About the most each byte of text takes in all of them, lists that grow
 /// included.
 const BYTE_MEMORY: usize = 130;
@@ -126,6 +134,15 @@ impl Room {
     /// Takes room for what was made already. If there is not enough, nothing more fits.
     fn take_made(&mut self, made: usize) {
         self.0 = self.0.saturating_sub(made);
+    }
+
+    /// Whether there was room for the borders that the cells of a table share. Those of
+    /// one simple cell each are part of [`CELL_MEMORY`].
+    fn take_borders(&mut self, grid: &Grid) -> bool {
+        let more = grid.places().saturating_sub(2 * grid.cells.len());
+        let left = self.0.checked_sub(more.saturating_mul(PLACE_MEMORY));
+        self.0 = left.unwrap_or(self.0);
+        left.is_some()
     }
 
     /// Takes room for an element, or for as much of `text` as there is room
@@ -550,6 +567,7 @@ impl Building {
         let nodes = document.nodes.len() * NODE_MEMORY;
         Building {
             tree: FlowTree {
+                border_places: MOST_BORDER_PLACES,
                 boxes: vec![FlowBox {
                     source: root,
                     contents: Vec::new(),
@@ -613,12 +631,12 @@ impl Building {
             tree: std::mem::take(&mut self.tree),
             containers: std::mem::take(&mut self.containers),
             breaks: LineSegmenter::new_for_non_complex_scripts(LineBreakOptions::default()),
-            made: 0,
+            room: std::mem::replace(&mut self.room, Room(0)),
         };
         let progress = self.read(sources, &mut reading, pace);
         self.tree = reading.tree;
         self.containers = reading.containers;
-        self.room.take_made(reading.made);
+        self.room = reading.room;
         progress
     }
 
@@ -639,12 +657,7 @@ impl Building {
             images,
             ..
         } = sources;
-        let Building {
-            counters,
-            walk,
-            room,
-            ..
-        } = self;
+        let Building { counters, walk, .. } = self;
         let generated = |source: Source, pseudo| {
             Walk::Open(Source {
                 pseudo: Some(pseudo),
@@ -679,19 +692,18 @@ impl Building {
             let blank = |text: &str| text.chars().all(is_white_space);
             if reading.in_flex_container()
                 && !document.text(source.node).is_some_and(blank)
-                && !room.take_flex_item()
+                && !reading.room.take_flex_item()
             {
                 reading.tree.too_large = true;
                 continue;
             }
-            room.take_made(std::mem::take(&mut reading.made));
             if source.pseudo.is_some() {
                 let Some(parts) = style.generates() else {
                     continue;
                 };
                 counters.count(None, style);
                 let text = counters.text(parts, &style.quotes, document.element(source.node));
-                let Some(text) = room.take(&text) else {
+                let Some(text) = reading.room.take(&text) else {
                     reading.tree.too_large = true;
                     continue;
                 };
@@ -706,7 +718,7 @@ impl Building {
                 continue;
             };
             let text = document.text(source.node).unwrap_or_default();
-            let Some(fits) = room.take(text) else {
+            let Some(fits) = reading.room.take(text) else {
                 reading.tree.too_large = true;
                 continue;
             };
@@ -739,11 +751,11 @@ impl Building {
                         reading.open(source, style);
                         reading.stands_for(own, control.mark(e), !control.cuts());
                         if control == Control::File {
-                            let text = reading.fits(room, "Choose File");
+                            let text = reading.fits("Choose File");
                             reading.part(source, PseudoElement::FileButton, text);
                         }
                         if let Some(label) = control.label(document, source.node, e) {
-                            let text = reading.fits(room, &label.text);
+                            let text = reading.fits(&label.text);
                             reading.part(source, PseudoElement::Label, text);
                         }
                         if !control.shows_contents() {
@@ -763,14 +775,14 @@ impl Building {
                         reading.open(source, style);
                         reading.stands_for(embedded::OWN_SIZE, None, false);
                         if let Some(words) = &embedded.words {
-                            let words = reading.fits(room, words);
+                            let words = reading.fits(words);
                             reading.part(source, PseudoElement::Label, words);
                         }
                         reading.close_box();
                         continue;
                     }
                     if let Some(label) = controls::option_label(e) {
-                        let text = reading.fits(room, label);
+                        let text = reading.fits(label);
                         reading.open(source, style);
                         reading.words(source, PseudoElement::Label, text);
                         reading.close(style);
@@ -841,22 +853,21 @@ struct Reading<'a> {
     tree: FlowTree,
     containers: Vec<Container>,
     breaks: LineSegmenterBorrowed<'static>,
-    /// What cells and missing parts of tables take that there is no room taken for yet.
-    made: usize,
+    room: Room,
 }
 
 impl Reading<'_> {
     /// Starts an element's box, or its `::before` or `::after`'s.
     fn open(&mut self, source: Source, style: &ComputedStyle) {
         self.end_text_item();
-        self.make_way(kind(style));
+        self.make_way(Kind::of(style.display));
         self.add(source, style);
     }
 
     /// The same where there is nothing in the way.
     fn add(&mut self, source: Source, style: &ComputedStyle) {
         if style.display == Display::Cell {
-            self.made += CELL_MEMORY;
+            self.room.take_made(CELL_MEMORY);
         }
         match style.display {
             Display::None => {}
@@ -964,8 +975,8 @@ impl Reading<'_> {
     }
 
     /// As much of a text that the engine adds as there is room for.
-    fn fits<'t>(&mut self, room: &mut Room, text: &'t str) -> &'t str {
-        let fits = room.take(text);
+    fn fits<'t>(&mut self, text: &'t str) -> &'t str {
+        let fits = self.room.take(text);
         self.tree.too_large |= fits.is_none_or(|fits| fits.len() < text.len());
         fits.unwrap_or_default()
     }
@@ -1136,7 +1147,7 @@ impl Reading<'_> {
     /// group of columns, and nothing in a column.
     fn leaves_out(&self, style: &ComputedStyle) -> bool {
         let holder = self.innermost_display();
-        holder.is_column() && table::missing(holder, kind(style)).is_none()
+        holder.is_column() && table::missing(holder, Kind::of(style.display)).is_none()
     }
 
     fn innermost_display(&self) -> Display {
@@ -1210,7 +1221,7 @@ impl Reading<'_> {
             let Some(style) = source.style(self.styles) else {
                 return;
             };
-            self.made += MISSING_PART_MEMORY;
+            self.room.take_made(MISSING_PART_MEMORY);
             self.add(source, style);
             if let Some(opened) = self.containers.last_mut() {
                 opened.added = Added::Part(part);
@@ -1450,7 +1461,14 @@ impl Reading<'_> {
         if style.is_some_and(|style| style.display.is_table()) {
             let boxes = &self.tree.boxes;
             let nested = self.nested();
-            let grid = table::grid(boxes, self.styles, self.document, closed.flow, nested);
+            let mut grid = table::grid(boxes, self.styles, self.document, closed.flow, nested);
+            if style.is_some_and(|style| style.table.collapses) {
+                let left = self.tree.border_places.checked_sub(grid.places());
+                if let Some(left) = left.filter(|_| self.room.take_borders(&grid)) {
+                    grid.shares = true;
+                    self.tree.border_places = left;
+                }
+            }
             self.tree.boxes[closed.flow].grid = Some(self.tree.grids.len());
             self.tree.grids.push(grid);
         }
@@ -1592,11 +1610,6 @@ impl Reading<'_> {
     }
 }
 
-/// What a box is to the table it is in.
-fn kind(style: &ComputedStyle) -> Kind {
-    Kind::of(style.display)
-}
-
 /// A part of a table that holds other parts, and no lines.
 fn no_lines(display: Display) -> bool {
     display == Display::Row || display.is_row_group() || display.is_column()
@@ -1611,6 +1624,11 @@ fn goes_by_height(style: &ComputedStyle) -> bool {
 }
 
 impl FlowTree {
+    /// The columns, rows and cells of a table. `None` for any other box.
+    pub fn grid(&self, flow: usize) -> Option<&Grid> {
+        self.grids.get(self.boxes.get(flow)?.grid?)
+    }
+
     /// Gives each layer its place among all of them once `order` moved boxes.
     fn rank_layers(&mut self) {
         /// Something still to go through.

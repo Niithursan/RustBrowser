@@ -932,6 +932,27 @@ fn a_table_of_countless_cells_is_cut_short_within_the_memory_limit() {
 }
 
 #[test]
+fn borders_that_countless_cells_share_stay_within_the_memory_limit() {
+    // Hundreds of tables whose rows and columns have other borders than those beside
+    // them, and as much text as fits besides.
+    let table = format!(
+        "<table>{}{}</table>",
+        "<col>".repeat(250),
+        "<tr><td>".to_owned() + &"<td>".repeat(249) + &"<tr>".repeat(249)
+    );
+    let page = "<!DOCTYPE html><style>body { margin: 0 }\
+        table { border-collapse: collapse } tr { border: 2px solid }\
+        tr:nth-child(odd) { border-color: lime } col { border: 1px solid red }\
+        col:nth-child(odd) { border: 3px solid blue }</style>"
+        .to_owned()
+        + &table.repeat(300)
+        + &"<p>a".repeat(200_000);
+    let (_launcher, process, changes) = opened(page);
+    assert_eq!(process.status(), &Status::Running);
+    assert!(changes.contains(&Change::Picture), "{changes:?}");
+}
+
+#[test]
 fn a_picture_that_takes_too_long_is_a_hang_even_if_the_page_process_answers() {
     let mut launcher = launcher();
     launcher.misbehave(Misbehaviour::NoPicture.name());

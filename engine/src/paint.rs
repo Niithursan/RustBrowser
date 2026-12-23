@@ -59,6 +59,9 @@ pub struct Painted<'a> {
 #[derive(Debug)]
 pub enum Part<'a> {
     Block(&'a BlockBox),
+    /// What rows, columns and groups show behind this cell, which is a layer: it is
+    /// painted with them.
+    Behind(&'a BlockBox),
     /// The borders that the cells of this table share.
     Shared(&'a BlockBox),
     Inline(&'a InlineBox),
@@ -87,6 +90,8 @@ enum Found {
     Piece(PieceAt),
     /// The picture that this box shows.
     Picture(usize),
+    /// What is behind this cell of a table.
+    Behind(usize),
     /// The borders that the cells of this table share.
     Shared(usize),
 }
@@ -114,12 +119,10 @@ impl LayoutTree {
             let clip = around.inner_clip;
             let edge = |side: usize| block.border[side].width;
             let inner_clip = if block.clips {
-                // What is outside the border, such as a caption, is not cut there.
-                let outside = block.table.as_ref().map_or([0.0; 4], |part| part.outside);
-                let edge = |side: usize| match outside[side] > 0.0 {
-                    true => 0.0,
-                    false => edge(side),
-                };
+                // As Chromium has it, a table with a caption is cut around both.
+                let inset = block.table.as_ref().map_or([0.0; 4], |part| part.inset);
+                let whole = inset.iter().any(|&inset| inset > 0.0);
+                let edge = |side: usize| if whole { 0.0 } else { edge(side) };
                 let padding_box = Clip {
                     left: left + edge(LEFT),
                     top: top + edge(TOP),
@@ -161,7 +164,7 @@ impl LayoutTree {
 
     /// Gives `find` what is in a box, in the order of the page, each with the
     /// layer of the inline element it is in, if that paints on its own. What is a
-    /// layer itself is left out.
+    /// layer itself is left out, but for what is behind a cell.
     fn contents(&self, index: usize, mut find: impl FnMut(Found, Option<usize>)) {
         let Some(block) = self.boxes.get(index) else {
             return;
@@ -178,9 +181,12 @@ impl LayoutTree {
             }
             if let Some(&child) = block.children.get(at)
                 && let Some(inner) = self.boxes.get(child)
-                && inner.layer.is_none()
             {
-                find(Found::Box(child), inner.inside);
+                if inner.layer.is_none() {
+                    find(Found::Box(child), inner.inside);
+                } else if inner.table.as_ref().is_some_and(|t| !t.behind.is_empty()) {
+                    find(Found::Behind(child), inner.inside);
+                }
             }
         }
     }
@@ -303,7 +309,7 @@ impl LayoutTree {
     /// it.
     fn shared_borders(&self, index: usize, inside: &mut Vec<Found>) {
         let table = self.boxes.get(index).and_then(|b| b.table.as_ref());
-        if table.is_some_and(|table| !table.lines_between.is_empty()) {
+        if table.is_some_and(|table| !table.borders.is_empty()) {
             inside.push(Found::Shared(index));
         }
     }
@@ -334,6 +340,10 @@ impl LayoutTree {
             match found {
                 Found::Piece(at) => work.push(Work::Piece(at)),
                 Found::Picture(index) => work.push(Work::Picture(index)),
+                Found::Behind(index) => {
+                    let part = self.boxes.get(index).map(Part::Behind);
+                    painting.extend(part.and_then(|part| self.of_box(index, part, places)));
+                }
                 Found::Shared(index) => {
                     let part = self.boxes.get(index).map(Part::Shared);
                     painting.extend(part.and_then(|part| self.of_box(index, part, places)));

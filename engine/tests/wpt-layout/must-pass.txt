@@ -5464,12 +5464,17 @@ css/css-flexbox/stretch-requires-computed-auto-size.html
 css/css-flexbox/stretched-child-in-nested-flexbox-001.html
 css/css-flexbox/stretched-child-in-nested-flexbox-002.html
 css/css-flexbox/stretched-child-in-nested-flexbox-003.html
+css/css-flexbox/table-as-item-auto-min-width.html
 css/css-flexbox/table-as-item-cross-size.html
 css/css-flexbox/table-as-item-fixed-min-width-2.html
 css/css-flexbox/table-as-item-fixed-min-width-3.html
 css/css-flexbox/table-as-item-fixed-min-width.html
 css/css-flexbox/table-as-item-inflexible-in-column-1.html
+css/css-flexbox/table-as-item-inflexible-in-column-2.html
 css/css-flexbox/table-as-item-inflexible-in-row-1.html
+css/css-flexbox/table-as-item-inflexible-in-row-2.html
+css/css-flexbox/table-as-item-min-content-height-1.tentative.html
+css/css-flexbox/table-as-item-min-content-height-2.tentative.html
 css/css-flexbox/table-as-item-min-height-1.html
 css/css-flexbox/table-as-item-narrow-content-2.html
 css/css-flexbox/table-as-item-narrow-content.html
@@ -6339,7 +6344,6 @@ quirks/historical/list-item-bullet-size.html
 quirks/historical/vertical-align-in-quirks.html
 quirks/line-height-in-list-item.html
 quirks/line-height-limited-quirks-mode.html
-quirks/line-height-preserved-segment-break.html
 quirks/line-height-quirks-mode.html
 quirks/margin-collapsing-quirks-max-height.html
 quirks/margin-collapsing-quirks-min-height.html

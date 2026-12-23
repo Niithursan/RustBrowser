@@ -375,12 +375,7 @@ mod tests {
     fn select(page: &str, selector: &str) -> Vec<String> {
         let document = html::read(page.as_bytes()).document;
         let positions = Positions::build(&document);
-        let quirks = matches!(
-            document.nodes.get(document.root).map(|n| &n.data),
-            Some(NodeData::Document {
-                quirks: crate::dom::QuirksMode::Quirks
-            })
-        );
+        let quirks = document.in_quirks_mode();
         let context = Context {
             document: &document,
             positions: &positions,

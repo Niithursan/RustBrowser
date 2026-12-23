@@ -55,6 +55,7 @@ use crate::style::{
 };
 use std::collections::{HashMap, hash_map::Entry};
 use std::sync::Arc;
+pub use table::borders::{SharedBorder, SharedBorders};
 
 mod flex;
 mod table;
@@ -103,6 +104,12 @@ pub struct BlockBox {
 }
 
 impl BlockBox {
+    /// Puts a box where it goes, at the size it has there.
+    fn place(&mut self, corner: (f32, f32), width: f64, height: f64) {
+        (self.x, self.y) = corner;
+        (self.width, self.height) = (width as f32, height as f32);
+    }
+
     /// What only tables and their parts have, to set something there.
     fn table_part(&mut self) -> &mut TablePart {
         self.table.get_or_insert_default()
@@ -114,7 +121,7 @@ impl BlockBox {
 pub struct TablePart {
     /// How far inside its edges the border and background are: a table has its captions
     /// outside them, and a cell that is painted by itself the borders it shares.
-    pub outside: [f32; 4],
+    pub inset: [f32; 4],
     /// How far the borders reach into a table or a cell that shares them. A background
     /// picture starts there, as it does inside of borders of its own.
     pub sharing: [f32; 4],
@@ -122,18 +129,8 @@ pub struct TablePart {
     pub shows_nothing: bool,
     /// Those, for a cell, the lowest first.
     pub behind: Box<[Behind]>,
-    /// The collapsed borders of a table.
-    pub lines_between: Box<[SharedBorder]>,
-}
-
-/// A border that cells of a table share, from the table's corner.
-#[derive(Clone, Copy, Debug)]
-pub struct SharedBorder {
-    pub border: Border,
-    /// It goes from left to right, and else down.
-    pub across: bool,
-    pub corner: (f32, f32),
-    pub size: (f32, f32),
+    /// Those that the cells of a table share.
+    pub borders: SharedBorders,
 }
 
 /// The background of a part of a table, behind one of its cells.
@@ -309,16 +306,41 @@ type CachedBlock = (usize, [u32; 5]);
 struct Margins {
     positive: f32,
     negative: f32,
+    /// The largest of the [`crate::style::QuirkyMargins`].
+    quirky: f32,
+    /// They stand at the top of a cell or the body in quirks mode, where those do not
+    /// count.
+    drops_quirky: bool,
+}
+
+/// A vertical margin.
+#[derive(Clone, Copy, Debug, Default)]
+struct Margin {
+    size: f32,
+    quirky: bool,
 }
 
 impl Margins {
-    fn add(&mut self, margin: f32) {
-        self.positive = self.positive.max(margin);
-        self.negative = self.negative.min(margin);
+    fn add(&mut self, margin: Margin) {
+        if !margin.quirky {
+            self.positive = self.positive.max(margin.size);
+            self.negative = self.negative.min(margin.size);
+        } else if !self.drops_quirky {
+            self.quirky = self.quirky.max(margin.size);
+        }
     }
 
     fn total(self) -> f32 {
-        self.positive + self.negative
+        self.positive.max(self.quirky) + self.negative
+    }
+
+    /// The same at the bottom of a box that leaves quirky margins out.
+    fn total_inside(self, drops_quirky: bool) -> f32 {
+        if drops_quirky {
+            self.positive + self.negative
+        } else {
+            self.total()
+        }
     }
 }
 
@@ -462,7 +484,7 @@ struct Frame {
     height: Option<f32>,
     min_height: f32,
     max_height: f32,
-    margin_bottom: f32,
+    margin_bottom: Margin,
     /// How far the marker of the list item it is in moves it down.
     pushed: f32,
 }
@@ -768,7 +790,7 @@ impl Layout {
                 height: None,
                 min_height: 0.0,
                 max_height: f32::INFINITY,
-                margin_bottom: 0.0,
+                margin_bottom: Margin::default(),
                 pushed: 0.0,
             }],
             flow: Flow::default(),
@@ -803,6 +825,8 @@ impl Layout {
             fonts: fonts.clone(),
             area,
             root,
+            body,
+            quirks: document.in_quirks_mode(),
             propagated: background,
             unscrolled,
         }
@@ -856,14 +880,13 @@ impl Layout {
 
     /// The layout once it is done, and what it leaves for the next.
     pub fn into_tree(self) -> (LayoutTree, LayoutCache) {
-        let box_of = |flow: usize| self.box_of.get(flow).copied().flatten();
         let layers = self.tree.layers.iter().enumerate().map(|(index, layer)| {
             PaintLayer {
                 // The page's own layer is the page's root box.
                 root: if index == 0 {
                     Some(0)
                 } else {
-                    layer.flow.and_then(box_of)
+                    layer.flow.and_then(|flow| self.box_at(flow))
                 },
                 context: layer.context,
                 z: layer.z,
@@ -1221,6 +1244,9 @@ pub struct Layout {
     fonts: Fonts,
     area: Area,
     root: Option<NodeId>,
+    body: Option<NodeId>,
+    /// The page is in quirks mode.
+    quirks: bool,
     /// The element whose background the canvas took.
     propagated: Option<NodeId>,
     /// The element whose `overflow: hidden` the page area took.
@@ -1388,7 +1414,14 @@ impl Layout {
     /// The same without what a picture or a control adds to it.
     fn plain_sizing(&self, flow: usize, width: Option<f32>, height: Option<f32>) -> Sizing {
         let shared = self.collapsed.edges.get(&flow);
-        let mut sizing = Sizing::of(self.style(flow), width, height, self.area.scale, shared);
+        let style = self.style(flow);
+        let mut sizing = Sizing::of(style, width, height, self.area.scale, shared);
+        let content = style.box_sizing == BoxSizing::ContentBox;
+        if self.quirks && content && style.display == Display::Cell {
+            // The height of a cell is of its border box in quirks mode.
+            let edges = sizing.edge(TOP) + sizing.edge(BOTTOM);
+            sizing.height = sizing.height.map(|height| (height - edges).max(0.0));
+        }
         if self.is_table(flow) {
             // It is never narrower than what is in it.
             let (least, _) = self.extremes.get(flow).copied().unwrap_or_default();
@@ -1414,6 +1447,22 @@ impl Layout {
         let taken = |s: Source| s.pseudo.is_none() && self.unscrolled == Some(s.node);
         // There is nothing in a picture to cut.
         self.style(flow).clips && self.picture(flow).is_none() && !source.is_some_and(taken)
+    }
+
+    /// Whether a box leaves out the [`crate::style::QuirkyMargins`] at its top and bottom:
+    /// a cell and the body do in quirks mode.
+    fn drops_quirky_margins(&self, flow: usize) -> bool {
+        let source = self.tree.boxes.get(flow).map(|holder| holder.source);
+        let body = |s: Source| s.pseudo.is_none() && self.body == Some(s.node);
+        self.quirks && (self.style(flow).display == Display::Cell || source.is_some_and(body))
+    }
+
+    fn margin_bottom(&self, flow: usize, containing: f32) -> Margin {
+        let style = self.style(flow);
+        Margin {
+            size: style.margin[BOTTOM].resolve(containing),
+            quirky: style.quirky.bottom,
+        }
     }
 
     /// Whether a block box in the flow holds its own floats and margins.
@@ -1907,10 +1956,15 @@ impl Layout {
             height: sizing.height,
             min_height: sizing.min_height,
             max_height: sizing.max_height,
-            margin_bottom: self.style(flow).margin[BOTTOM].resolve(containing.0),
+            margin_bottom: self.margin_bottom(flow, containing.0),
             pushed: 0.0,
         });
         index
+    }
+
+    /// The box in the layout tree of one of the flow tree, once it has any.
+    fn box_at(&self, flow: usize) -> Option<usize> {
+        self.box_of.get(flow).copied().flatten()
     }
 
     /// Adds a box to the layout tree, in the one at `parent` there. `alone` is whether it
@@ -2095,6 +2149,7 @@ impl Layout {
         self.flow.repeats = repeats;
         self.flow.asked = again.then(|| (ask.flow, Measures::new(ask.sizing, ask.width)));
         self.flow.cursor = ask.sizing.edge(TOP);
+        self.flow.pending.drops_quirky = self.drops_quirky_margins(ask.flow);
         let corner = (0.0, Some(0.0));
         let index = self.open_box(ask.flow, ask.sizing, corner, ask.width, ask.containing);
         self.open_marker(ask.flow, index);
@@ -2107,7 +2162,8 @@ impl Layout {
         let marker = self.waiting_marker();
         let frame = self.frames.pop()?;
         let floats = self.flow.floats.bottom(Clear::BOTH);
-        let bottom = (self.flow.cursor + self.flow.pending.total()).max(floats);
+        let quirky = self.drops_quirky_margins(frame.flow);
+        let bottom = (self.flow.cursor + self.flow.pending.total_inside(quirky)).max(floats);
         let used = frame.clamp(frame.height.unwrap_or(bottom - frame.above));
         let own = self.own(frame.flow).copied();
         // A flex container says itself where its items go.
@@ -2166,7 +2222,11 @@ impl Layout {
         let (parent_index, parent_left) = (parent.box_index, parent.content_left);
         let containing = parent.containing();
         let style = self.style(flow);
-        let (clear, margin_top) = (style.clear, style.margin[TOP].resolve(containing.0));
+        let margin_top = Margin {
+            size: style.margin[TOP].resolve(containing.0),
+            quirky: style.quirky.top,
+        };
+        let clear = style.clear;
         let alone = parent_index == 0 || self.stands_alone(flow);
         let cleared = self.clearance(clear, margin_top);
         let separated = alone && cleared.is_none() && self.loses_margin(flow, margin_top);
@@ -2203,6 +2263,7 @@ impl Layout {
                 self.flow.cursor += above;
             }
         }
+        self.flow.pending.drops_quirky |= self.drops_quirky_margins(flow);
         self.open_marker(flow, index);
         walk.push(Walk::Close);
         push_contents(walk, &self.tree, flow);
@@ -2214,8 +2275,8 @@ impl Layout {
     /// alone take them, as with clearance; it goes below them, where it fits,
     /// its own margin left out. That is what Chromium does, and Edge passes the
     /// public tests of it (`css/CSS2/floats/new-fc-separates-from-float*`).
-    fn loses_margin(&self, flow: usize, margin_top: f32) -> bool {
-        if margin_top == 0.0 || !self.flow.waiting_floats.any() {
+    fn loses_margin(&self, flow: usize, margin_top: Margin) -> bool {
+        if margin_top.size == 0.0 || !self.flow.waiting_floats.any() {
             return false;
         }
         let Some(parent) = self.frames.last() else {
@@ -2240,16 +2301,25 @@ impl Layout {
         matches!(self.beside(&floats, flow, &sizing, y, 0.0), Fit::Lower(_))
     }
 
+    /// The same as [`Layout::settle`] for a box whose margin still counts as one at the
+    /// top of the box around it.
+    fn settle_above(&mut self) -> f32 {
+        let drops_quirky = self.flow.pending.drops_quirky;
+        let y = self.settle();
+        self.flow.pending.drops_quirky = drops_quirky;
+        y
+    }
+
     /// How far down a box has to start to be below the floats it clears, if its
     /// margins do not take it there (CSS 2 section 9.5.2).
-    fn clearance(&mut self, clear: Clear, margin_top: f32) -> Option<Cleared> {
+    fn clearance(&mut self, clear: Clear, margin_top: Margin) -> Option<Cleared> {
         if !clear.any() {
             return None;
         }
         let waiting = self.flow.waiting_floats;
         let waits = (clear.left && waiting.left) || (clear.right && waiting.right);
         if waits {
-            let y = self.settle();
+            let y = self.settle_above();
             let bottom = self.flow.floats.bottom(clear);
             return (bottom > y).then_some(Cleared::At(bottom));
         }
@@ -2260,7 +2330,7 @@ impl Layout {
             return None;
         }
         // Its margin does not collapse with those above it.
-        self.settle();
+        self.settle_above();
         Some(Cleared::Below(bottom))
     }
 
@@ -2411,14 +2481,14 @@ impl Layout {
             (block.x, block.y) = (spot.x, spot.y);
         }
         self.flow.cursor = spot.y + height;
-        let margin_bottom = self.style(spot.flow).margin[BOTTOM].resolve(containing);
+        let margin_bottom = self.margin_bottom(spot.flow, containing);
         // Lines that are flex items count with the first of them, and those in a table
         // do not count.
         let flex = self.style(spot.flow).display.is_flex();
         let baseline = first_baseline.filter(|_| flex).or(baseline);
         // One that cuts its lines has its bottom for a baseline.
         let baseline = baseline.filter(|_| !clips);
-        if let Some(baseline) = baseline.or_else(|| clips.then_some(height + margin_bottom)) {
+        if let Some(baseline) = baseline.or_else(|| clips.then_some(height + margin_bottom.size)) {
             self.flow.baseline = Some(spot.y + baseline);
         }
         self.flow.pending.add(margin_bottom);
@@ -2520,7 +2590,8 @@ impl Layout {
         // something holds them apart.
         let mut collapses =
             empty || (frame.below <= 0.0 && frame.height.is_none() && !self.flow.after_clearance);
-        let held = self.flow.cursor + self.flow.pending.total() - content_top;
+        let quirky = self.drops_quirky_margins(frame.flow);
+        let held = self.flow.cursor + self.flow.pending.total_inside(quirky) - content_top;
         let inner = if collapses {
             (self.flow.cursor - content_top).max(0.0)
         } else {
@@ -2570,7 +2641,12 @@ impl Layout {
         if self.frames.last().is_none_or(|around| around.top.is_some()) {
             self.place_waiting(y);
         }
-        self.flow.pending.add(frame.margin_bottom);
+        // Its margins are one, which the upper says more about.
+        let quirky = self.style(frame.flow).quirky.top;
+        self.flow.pending.add(Margin {
+            quirky,
+            ..frame.margin_bottom
+        });
     }
 
     /// The box that a box out of the flow is placed in, and the left, top, right
@@ -2579,7 +2655,7 @@ impl Layout {
         let area = match self.tree.boxes.get(out.flow)?.containing {
             Containing::Page => Some((0, [0.0, 0.0, self.area.width, self.area.height])),
             Containing::Box(flow) => {
-                let index = self.box_of.get(flow).copied().flatten()?;
+                let index = self.box_at(flow)?;
                 let block = self.boxes.get(index)?;
                 let edge = |side: usize| block.border[side].width;
                 let right = block.width - edge(RIGHT);
@@ -2949,7 +3025,17 @@ mod tests {
 
     /// Checks where boxes are, all from one layout. The numbers are Edge's.
     pub(super) fn assert_rects(page: &str, expected: &[(&str, [f32; 4])]) {
-        let (_, found) = laid_out(&format!("{BARE}{page}"), 1.0);
+        assert_rects_of(&format!("{BARE}{page}"), expected);
+    }
+
+    /// The same for a page without a doctype.
+    pub(super) fn assert_quirks_rects(page: &str, expected: &[(&str, [f32; 4])]) {
+        let bare = BARE.trim_start_matches("<!DOCTYPE html>");
+        assert_rects_of(&format!("{bare}{page}"), expected);
+    }
+
+    fn assert_rects_of(page: &str, expected: &[(&str, [f32; 4])]) {
+        let (_, found) = laid_out(page, 1.0);
         for (id, rect) in expected {
             let got = found.iter().find(|(name, _)| name == id);
             assert_eq!(got.map(|(_, rect)| rect), Some(rect), "#{id} in {page}");
@@ -3581,23 +3667,29 @@ mod tests {
 
     #[test]
     fn nested_tables_are_not_laid_out_more_often_the_deeper_they_are() {
+        // At most once as tall as its contents, and once as tall as its row.
         for kind in NESTED_TABLES {
             for trial in [NO_LIMIT, Trial::default()] {
                 let made = [2, 4, 8, 16, 32, 128, 508]
                     .map(|depth| times_made(&nested(kind, depth, 1016 / depth), trial));
                 assert!(
-                    made.iter().all(|&times| times < 1.5),
+                    made.iter().all(|&times| times <= 2.0),
                     "{kind}, {trial:?}: {made:?} times"
                 );
             }
         }
         // Here every level gets another height whenever the one around it does, as in
         // flex containers.
-        let level = "<div style='display: table; width: 100%; height: 100%'>\
-                     <div style='display: table-cell; height: 90px'>a";
-        for levels in [4, 16, 64, 250] {
-            let made = times_made(&(BARE.to_owned() + &level.repeat(levels)), Trial::default());
-            assert!(made < 2.0 + AGAIN as f32, "{levels} levels: {made} times");
+        for cell in ["height: 90px", "width: 50%", "height: 100%"] {
+            let level = format!(
+                "<div style='display: table; width: 100%; height: 100%'>\
+                 <div style='display: table-cell; {cell}'>a"
+            );
+            for levels in [4, 16, 64, 250] {
+                let page = BARE.to_owned() + &level.repeat(levels);
+                let made = times_made(&page, Trial::default());
+                assert!(made < 2.0 + AGAIN as f32, "{levels} levels: {made} times");
+            }
         }
     }
 
@@ -3728,6 +3820,7 @@ mod tests {
         let table = "style='display: table'";
         let cell = "style='display: table-cell'";
         let half = "style='display: table-cell; width: 50%; vertical-align: middle'";
+        let wide = "style='display: table; width: 100%'";
         let filled = "style='display: table; width: 100%; height: 100%'";
         let tall = "style='display: table-cell; height: 100%'";
         let shared = "style='display: table; border-collapse: collapse; border: 1px solid'";
@@ -3761,8 +3854,8 @@ mod tests {
             ],
             &[(table, ""), (cell, "a")],
             &[(cell, "a")],
-            &[(filled, ""), (half, beside)],
-            &[(filled, ""), (tall, "a")],
+            &[(wide, ""), (half, beside)],
+            &[(filled, ""), (tall, "")],
             &[(shared, ""), (bordered, beside)],
             &[(fixed, ""), (cell, beside)],
             &[(row, "a"), (table, ""), (tall, beside)],

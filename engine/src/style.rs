@@ -16,8 +16,9 @@ use crate::address::Base;
 use crate::controls::{self, Control};
 use crate::css::color as css_color;
 use crate::css::selector::{MissingPart, PseudoElement};
-use crate::dom::{Document, Element, Namespace, NodeData, NodeId, QuirksMode};
+use crate::dom::{Document, Element, Namespace, NodeData, NodeId};
 use crate::embedded::Embedded;
+use crate::flow::table::{self, Kind};
 use crate::font::{self, Face, Family, Fonts};
 use crate::image::{ImageId, Images};
 use crate::pace::{Pace, Progress};
@@ -117,6 +118,14 @@ impl BackgroundImage {
         position: [Size::Percent(0.0); 2],
         fixed: false,
     };
+}
+
+/// Which vertical margins of an element are the usual ones of its kind, and are left
+/// out at the edges of a cell or the body in quirks mode, as old browsers did.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct QuirkyMargins {
+    pub top: bool,
+    pub bottom: bool,
 }
 
 /// `line-height` as computed.
@@ -278,6 +287,9 @@ pub struct ComputedStyle {
     pub color: Color,
     /// By side: [`TOP`], [`RIGHT`], [`BOTTOM`], [`LEFT`].
     pub margin: [Size; 4],
+    /// Of the vertical ones, those that a cell or the body does not have at its edges
+    /// in quirks mode.
+    pub quirky: QuirkyMargins,
     /// By side; never `Auto`.
     pub padding: [Size; 4],
     /// As used: no width where the style is `none` or `hidden`.
@@ -384,6 +396,7 @@ impl ComputedStyle {
             vertical_align: VerticalAlign::Keyword(AlignKeyword::Baseline),
             color: Color::BLACK,
             margin: [Size::Px(0.0); 4],
+            quirky: QuirkyMargins::default(),
             padding: [Size::Px(0.0); 4],
             border: [border; 4],
             border_widths: [values::MEDIUM_BORDER; 4],
@@ -500,6 +513,7 @@ impl ComputedStyle {
             put(kind);
             put(value);
         }
+        put(u32::from(self.quirky.top) | u32::from(self.quirky.bottom) << 1);
         for (&width, &current) in self.border_widths.iter().zip(&self.border_current) {
             put(bits(width));
             put(u32::from(current));
@@ -741,15 +755,8 @@ impl Styles {
         style: &ComputedStyle,
         inside: Display,
     ) {
-        let fits = match style.display {
-            display if display.is_table() => {
-                inside.is_row_group() || inside.is_column() || inside == Display::Caption
-            }
-            display if display.is_row_group() => inside == Display::Row,
-            Display::Row => inside == Display::Cell,
-            display if display.is_column() || display.is_flex() => true,
-            _ => !inside.is_table_part(),
-        };
+        let missing = table::missing(style.display, Kind::of(inside));
+        let fits = style.display.is_flex() || missing.is_none_or(<[_]>::is_empty);
         let part = |part| PseudoElement::missing(part, holder);
         if fits
             || inside == Display::None
@@ -1072,12 +1079,7 @@ impl Computing {
                 ..Styles::default()
             },
             positions: Positions::build(document),
-            quirks: matches!(
-                document.nodes.get(document.root).map(|n| &n.data),
-                Some(NodeData::Document {
-                    quirks: QuirksMode::Quirks
-                })
-            ),
+            quirks: document.in_quirks_mode(),
             order: document.in_order(),
             at: 0,
             initial: ComputedStyle::initial(),
@@ -1195,6 +1197,9 @@ impl Computing {
                     *root_font_size
                 };
                 let mut style = cascade.computed(None, &parent, rem, fonts);
+                if self.quirks {
+                    style.quirky = cascade.quirky_margins(&element.name);
+                }
                 if parent_is_document {
                     *root_font_size = style.font_size;
                     if style.display.is_table_part() || style.display.is_table() {
@@ -1230,7 +1235,7 @@ impl Computing {
                     }
                 }
                 if let Some(control) = Control::of(element).filter(|_| shown) {
-                    let plain = !cascade.page_draws_box();
+                    let plain = !cascade.page_sets(Property::draws_box);
                     let label = control.label(document, id, element);
                     styles.dress_control(id, &mut style, (control, label), plain);
                     hidden[id.index()] |= !control.shows_contents();
@@ -1522,8 +1527,8 @@ impl<'a> Cascade<'a> {
         winners
     }
 
-    /// Whether the page sets a border or a background of the element itself.
-    fn page_draws_box(&self) -> bool {
+    /// Whether the page sets such a property of the element itself.
+    fn page_sets(&self, property: impl Fn(Property) -> bool) -> bool {
         let rules = self.found.iter().filter(|found| {
             let page = matches!(found.tier, Tier::PageNormal | Tier::PageImportant);
             page && found.pseudo.is_none()
@@ -1532,7 +1537,32 @@ impl<'a> Cascade<'a> {
         rules
             .flat_map(|found| found.declarations)
             .chain(own.into_iter().flatten())
-            .any(|(property, _)| property.draws_box())
+            .any(|(set, _)| property(*set))
+    }
+
+    /// Chromium's list of the margins that quirks mode leaves out, unless the page
+    /// sets them itself.
+    fn quirky_margins(&self, name: &str) -> QuirkyMargins {
+        let both = matches!(name, "p" | "pre" | "listing" | "xmp" | "plaintext");
+        let top = matches!(
+            name,
+            "h1" | "h2"
+                | "h3"
+                | "h4"
+                | "h5"
+                | "h6"
+                | "ul"
+                | "ol"
+                | "menu"
+                | "dir"
+                | "dl"
+                | "blockquote"
+        );
+        let kept = |property| !self.page_sets(|set| set == property);
+        QuirkyMargins {
+            top: (both || top) && kept(Property::MarginTop),
+            bottom: both && kept(Property::MarginBottom),
+        }
     }
 
     fn computed(

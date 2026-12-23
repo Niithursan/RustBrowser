@@ -6,7 +6,7 @@
 //! what that leaves.
 
 /// The smallest length a table shares out.
-const UNIT: f64 = 1.0 / 64.0;
+pub(super) const UNIT: f64 = 1.0 / 64.0;
 
 /// As wide as a table gets that wants all the room there is.
 pub(super) const WIDEST: f64 = 1.0e6;
@@ -297,7 +297,9 @@ pub(super) fn fixed(columns: &[Columns], edges: &[f64], room: f64) -> Vec<f64> {
         .zip(edges)
         .map(|(column, edges)| {
             let percent = column.wish.percent;
-            percent.map_or(0.0, |percent| whole_units(room * percent / whole) + edges)
+            percent.map_or(0.0, |percent| {
+                (whole_units(room * percent / whole) + edges).max(column.wish.min)
+            })
         })
         .collect();
     let asked: f64 = columns

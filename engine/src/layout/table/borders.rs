@@ -9,17 +9,13 @@ use super::super::snapped_borders;
 use crate::flow::table::Grid;
 use crate::style::{BOTTOM, Border, BorderStyle, ComputedStyle, LEFT, RIGHT, TOP};
 use std::ops::Range;
-
-/// Most edges of a table, for each of its cells and for a small one. The borders of one
-/// with more, whose cells span nearly everything, stand beside each other.
-const MOST_EDGES: usize = 64;
-const SMALL: usize = 65_536;
+use std::sync::Arc;
 
 /// The borders of a table that are painted, and how much room they take in each box: half
 /// of what is on each side.
 #[derive(Debug, Default)]
 pub(super) struct Collapsed {
-    pub lines: Vec<Line>,
+    pub lines: Arc<Vec<Line>>,
     pub table: [f32; 4],
     pub cells: Vec<[f32; 4]>,
 }
@@ -30,12 +26,67 @@ pub(super) struct Line {
     pub border: Border,
     pub across: bool,
     /// Which line of those that go the same way.
-    pub at: usize,
+    pub at: u32,
     /// The lines that cross it where it starts and where it ends, and how far it goes
     /// past them.
-    pub from: usize,
-    pub to: usize,
+    pub from: u32,
+    pub to: u32,
     pub past: [f32; 2],
+}
+
+/// The borders of a table that is laid out: they are given their places when they are
+/// painted, so that a page only holds them once.
+#[derive(Clone, Debug, Default)]
+pub struct SharedBorders {
+    pub(super) lines: Arc<Vec<Line>>,
+    /// Where the lines of the grid are, from the table's corner.
+    pub(super) x: Box<[f32]>,
+    pub(super) y: Box<[f32]>,
+}
+
+/// A border that cells of a table share, from the table's corner.
+#[derive(Clone, Copy, Debug)]
+pub struct SharedBorder {
+    pub border: Border,
+    /// It goes from left to right, and else down.
+    pub across: bool,
+    pub corner: (f32, f32),
+    pub size: (f32, f32),
+}
+
+impl SharedBorders {
+    pub fn is_empty(&self) -> bool {
+        self.lines.is_empty()
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = SharedBorder> {
+        self.lines.iter().filter_map(|line| self.placed(line))
+    }
+
+    fn placed(&self, line: &Line) -> Option<SharedBorder> {
+        let (along, beside) = if line.across {
+            (&self.x, &self.y)
+        } else {
+            (&self.y, &self.x)
+        };
+        let width = line.border.width;
+        let from = along.get(line.from as usize)? - line.past[0];
+        let length = along.get(line.to as usize)? + line.past[1] - from;
+        let beside = beside.get(line.at as usize)? - width / 2.0;
+        let turn = |along: f32, beside: f32| {
+            if line.across {
+                (along, beside)
+            } else {
+                (beside, along)
+            }
+        };
+        Some(SharedBorder {
+            border: line.border,
+            across: line.across,
+            corner: turn(from, beside),
+            size: turn(length, width),
+        })
+    }
 }
 
 /// What an edge is: nothing, a border, or inside a cell.
@@ -55,23 +106,16 @@ struct Edges {
     sides: Vec<[Border; 4]>,
 }
 
-/// Works out the borders of a table, or nothing if that is too much work.
+/// Works out the borders of a table, whose first `columns` have something to put them
+/// around.
 pub(super) fn collapse<'s>(
     grid: &Grid,
     table: &ComputedStyle,
     style: impl Fn(usize) -> &'s ComputedStyle,
     scale: f32,
-) -> Option<Collapsed> {
-    // Behind the last cell there is nothing to put them around.
-    let columns = grid.cells.iter().map(|cell| cell.columns.end).max();
-    let columns = columns.unwrap_or(grid.columns.len());
+    columns: usize,
+) -> Collapsed {
     let rows = grid.rows.len();
-    let places = |cell: &crate::flow::table::Cell| cell.columns.len().saturating_mul(cell.rows);
-    let covered = grid.cells.iter().map(places).fold(0, usize::saturating_add);
-    let most = SMALL.max(MOST_EDGES.saturating_mul(grid.cells.len()));
-    if covered.saturating_add(columns.saturating_mul(rows)) > most {
-        return None;
-    }
     let mut edges = Edges {
         columns,
         rows,
@@ -80,14 +124,13 @@ pub(super) fn collapse<'s>(
         sides: Vec::new(),
     };
     for cell in &grid.cells {
-        edges.cover(&cell.columns, cell.row..cell.row + cell.rows);
+        edges.cover(&cell.columns, cell.rows.clone());
     }
     let mut add = |style: &ComputedStyle, columns: Range<usize>, rows: Range<usize>| {
         edges.add(snapped_borders(style, scale), columns, rows);
     };
     for cell in &grid.cells {
-        let rows = cell.row..cell.row + cell.rows;
-        add(style(cell.flow), cell.columns.clone(), rows);
+        add(style(cell.flow), cell.columns.clone(), cell.rows.clone());
     }
     for (at, row) in grid.rows.iter().enumerate() {
         add(style(row.flow), 0..columns, at..at + 1);
@@ -110,15 +153,13 @@ pub(super) fn collapse<'s>(
     }
     add(table, 0..columns, 0..rows);
     let half = |edge: f32| edge / 2.0;
-    let cells = grid.cells.iter().map(|cell| {
-        let rows = cell.row..cell.row + cell.rows;
-        edges.around(&cell.columns, &rows).map(half)
-    });
-    Some(Collapsed {
+    let cells = grid.cells.iter();
+    let cells = cells.map(|cell| edges.around(&cell.columns, &cell.rows).map(half));
+    Collapsed {
         cells: cells.collect(),
         table: edges.around(&(0..columns), &(0..rows)).map(half),
-        lines: edges.lines(),
-    })
+        lines: Arc::new(edges.lines()),
+    }
 }
 
 impl Edges {
@@ -275,6 +316,7 @@ impl Edges {
                 }
             }
         }
+        lines.shrink_to_fit();
         lines
     }
 
@@ -291,7 +333,7 @@ impl Edges {
         let border = *self.border(edge).filter(|border| border.width > 0.0)?;
         let (before, _) = self.end(edge, across, from);
         let (after, through) = self.end(edge, across, to);
-        let along = |(row, column): (usize, usize)| if across { column } else { row };
+        let along = |(row, column): (usize, usize)| if across { column } else { row } as u32;
         let index = match last {
             Some((same, index)) if same == edge => {
                 let line = lines.get_mut(index)?;
@@ -302,7 +344,7 @@ impl Edges {
                 lines.push(Line {
                     border,
                     across,
-                    at: if across { from.0 } else { from.1 },
+                    at: if across { from.0 } else { from.1 } as u32,
                     from: along(from),
                     to: along(to),
                     past: [before, after],

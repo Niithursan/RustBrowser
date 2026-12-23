@@ -11,7 +11,7 @@ use crate::css::selector::PseudoElement;
 use crate::dom::NodeId;
 use crate::font::Face;
 use crate::image::{ImageId, Images};
-use crate::layout::{Canvas, LayoutTree, SharedBorder};
+use crate::layout::{BlockBox, Canvas, LayoutTree, SharedBorder};
 use crate::lines::{Bullet, TextPiece};
 use crate::paint::{Clip, Paint, Painted, Part};
 use crate::style::{
@@ -141,6 +141,15 @@ struct Backgrounds<'a> {
 }
 
 impl Backgrounds<'_> {
+    /// Draws what the rows, columns and groups that a cell is in show behind it.
+    fn behind(&self, steps: &mut Vec<Step>, cell: &BlockBox, at: (f32, f32), outer: Edges) {
+        for part in cell.table.iter().flat_map(|table| &table.behind) {
+            fill_box(steps, outer, part.color);
+            let corner = (at.0 + part.corner.0, at.1 + part.corner.1);
+            self.draw(steps, &part.image, outer, (corner, part.size));
+        }
+    }
+
     /// Draws a background picture over `area`, placed in the box with this corner
     /// and size in CSS pixels (CSS 2 section 14.2.1).
     fn draw(
@@ -287,22 +296,20 @@ pub fn build(tree: &LayoutTree, images: &Images, scale: f32) -> DrawingList {
             Part::Block(block) if block.table.as_ref().is_some_and(|b| b.shows_nothing) => {}
             Part::Block(block) => {
                 let table = block.table.as_deref();
-                let outside = table.map_or([0.0; 4], |part| part.outside);
+                let inset = table.map_or([0.0; 4], |part| part.inset);
                 let sharing = table.map_or([0.0; 4], |part| part.sharing);
-                let [over, right, under, before] = outside;
+                let [over, right, under, before] = inset;
                 let outer = Edges {
                     left: ((left + before) * scale).round(),
                     top: ((top + over) * scale).round(),
                     right: ((left + block.width - right) * scale).round(),
                     bottom: ((top + block.height - under) * scale).round(),
                 };
-                for part in table.iter().flat_map(|part| &part.behind) {
-                    fill_box(&mut steps, outer, part.color);
-                    let corner = (left + part.corner.0, top + part.corner.1);
-                    backgrounds.draw(&mut steps, &part.image, outer, (corner, part.size));
+                if block.layer.is_none() {
+                    backgrounds.behind(&mut steps, block, (left, top), outer);
                 }
                 fill_box(&mut steps, outer, block.background);
-                let edge = |side: usize| outside[side] + block.border[side].width + sharing[side];
+                let edge = |side: usize| inset[side] + block.border[side].width + sharing[side];
                 let corner = (left + edge(LEFT), top + edge(TOP));
                 let size = (
                     block.width - edge(LEFT) - edge(RIGHT),
@@ -315,8 +322,12 @@ pub fn build(tree: &LayoutTree, images: &Images, scale: f32) -> DrawingList {
                     draw_mark(&mut steps, mark, outer, color, scale);
                 }
             }
+            Part::Behind(cell) => {
+                let outer = outer(cell.width, cell.height);
+                backgrounds.behind(&mut steps, cell, (left, top), outer);
+            }
             Part::Shared(table) => {
-                for shared in table.table.iter().flat_map(|part| &part.lines_between) {
+                for shared in table.table.iter().flat_map(|part| part.borders.iter()) {
                     let (x, y) = (left + shared.corner.0, top + shared.corner.1);
                     let area = Edges {
                         left: (x * scale).round(),
@@ -324,7 +335,7 @@ pub fn build(tree: &LayoutTree, images: &Images, scale: f32) -> DrawingList {
                         right: ((x + shared.size.0) * scale).round(),
                         bottom: ((y + shared.size.1) * scale).round(),
                     };
-                    shared_border(&mut steps, area, shared);
+                    shared_border(&mut steps, area, &shared);
                 }
             }
             Part::Inline(shape) => {

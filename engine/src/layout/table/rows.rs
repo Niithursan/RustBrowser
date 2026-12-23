@@ -86,10 +86,19 @@ fn give_percent<T: Tall>(
     extra - given
 }
 
-/// Makes rows taller until they are `height` together, with `gap` between them. `of` is
-/// what percentages are of, if that is known. `spanned` is whether it is for a cell that
-/// spans them.
-pub(super) fn grow(rows: &mut [Row], height: f64, gap: f64, of: Option<f64>, spanned: bool) {
+/// What rows have to be taller for.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum For {
+    /// A cell that spans them. What their percentages are of is not known then.
+    Cell,
+    /// Their group, which percentages are of.
+    Group,
+}
+
+/// Makes rows taller until they are `height` together, with `gap` between them.
+pub(super) fn grow(rows: &mut [Row], height: f64, gap: f64, whose: For) {
+    let spanned = whose == For::Cell;
+    let of = (!spanned).then_some(height);
     let taken: f64 = rows.iter().map(|row| row.height).sum();
     let gaps = gap * rows.len().saturating_sub(1) as f64;
     let mut extra = height - gaps - taken;
@@ -194,7 +203,7 @@ pub(super) fn grow_under(rows: &mut [Row], cells: &[(Range<usize>, f64)], gap: f
         };
         let before: Vec<f64> = rows[from..range.end].iter().map(|row| row.height).collect();
         if from == range.start {
-            grow(&mut rows[range.clone()], *height, gap, None, true);
+            grow(&mut rows[range.clone()], *height, gap, For::Cell);
         } else {
             rows[from].height += extra;
         }

@@ -1529,7 +1529,9 @@ mod tests {
                 let (node, width, height) = match p.part {
                     Part::Block(b) => (b.node, b.width, b.height),
                     Part::Inline(b) => (b.source.node, b.width, b.height),
-                    Part::Text(_) | Part::Picture(_) | Part::Shared(_) => return None,
+                    Part::Text(_) | Part::Picture(_) | Part::Behind(_) | Part::Shared(_) => {
+                        return None;
+                    }
                 };
                 (page.document.element_name(node) == Some(name))
                     .then_some([p.left, p.top, width, height].map(round))

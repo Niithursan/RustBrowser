@@ -16,34 +16,36 @@
 //! [`super::AGAIN`] is the limit, as for flex items.
 //!
 //! The box of a table holds its captions too, above and below what the page calls the
-//! table: borders and background are only around the rest ([`BlockBox::outside`]).
+//! table: borders and background are only around the rest ([`TablePart::inset`]).
 //! Rows, columns and groups have boxes that show nothing themselves. Each cell paints the
-//! backgrounds of those it is in behind its own ([`BlockBox::behind`]).
+//! backgrounds of those it is in behind its own ([`TablePart::behind`]).
 
 use super::{
-    Alone, Ask, Behind, BlockBox, Cost, Known, Layout, Measures, SharedBorder, Sizing, Walk, Whole,
-    block_width, push_contents,
+    Alone, Ask, Behind, Cost, Known, Layout, Measures, Sizing, Walk, Whole, block_width,
+    push_contents,
 };
-use crate::flow::table::{ColumnBox, Grid};
+use crate::flow::table::{Cell, ColumnBox, Grid};
 use crate::flow::{Content, FlowTree};
 use crate::style::{
     AlignKeyword, BOTTOM, BackgroundImage, Border, BorderStyle, BoxSizing, Color, ComputedStyle,
     Size, TOP, VerticalAlign,
 };
-use borders::Collapsed;
+use borders::{Line, SharedBorders};
 use columns::{Columns, Span, Wish};
-use rows::{Group, Row};
+use rows::{For, Group, Row};
 use std::collections::HashMap;
 use std::ops::Range;
+use std::sync::Arc;
 
-mod borders;
+pub mod borders;
 mod columns;
 mod rows;
 
 /// The tables of a page whose cells share their borders, by their place in the flow tree.
 #[derive(Debug, Default)]
 pub(super) struct AllCollapsed {
-    tables: HashMap<usize, Collapsed>,
+    /// Their borders.
+    tables: HashMap<usize, Arc<Vec<Line>>>,
     /// How much room such borders take on each side of a table or a cell.
     pub edges: HashMap<usize, [f32; 4]>,
 }
@@ -56,12 +58,18 @@ pub(super) enum Step {
     /// A caption to lay out, by its place in [`Grid::captions`].
     Caption(usize),
     CloseCaption(usize),
-    /// The same for a cell, by its place in [`Table::cells`], and whether its height is
-    /// known.
-    Cell(usize, bool),
+    /// The same for a cell, by its place in [`Table::cells`].
+    Cell(usize, Height),
     CloseCell(usize),
     Rows,
     End,
+}
+
+/// Whether it is known how tall the rows are that a cell is laid out in.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Height {
+    Open,
+    Known,
 }
 
 /// A table that is being laid out. Its rows, columns and cells are in the order of its
@@ -101,6 +109,14 @@ struct Place {
     /// are not shown (`visibility: collapse`).
     whole: f64,
     gone: usize,
+}
+
+/// Where the rows and groups of a table start and end, from the top of its content box, and
+/// where that ends.
+struct Stacked {
+    rows: Vec<(f64, f64)>,
+    groups: Vec<(f64, f64)>,
+    end: f64,
 }
 
 struct Caption {
@@ -151,10 +167,13 @@ impl Align {
 impl Laid {
     /// How tall it has to be.
     fn least(&self) -> f64 {
-        let contents = self
-            .first
-            .map_or(0.0, |alone| columns::near_unit(alone.height));
-        contents.max(self.height.unwrap_or(0.0))
+        self.contents().max(self.height.unwrap_or(0.0))
+    }
+
+    /// How tall its contents make it.
+    fn contents(&self) -> f64 {
+        self.first
+            .map_or(0.0, |alone| columns::near_unit(alone.height))
     }
 
     /// Where its baseline is if its contents are at its top: its first line, or the end of
@@ -191,71 +210,53 @@ impl Widths {
 }
 
 impl Layout {
-    /// The grid of a box of the flow tree that is a table.
-    pub(super) fn grid<'t>(&self, tree: &'t FlowTree, flow: usize) -> Option<&'t Grid> {
-        tree.grids.get(tree.boxes.get(flow)?.grid?)
+    /// Whether a box of the flow tree is a table.
+    pub(super) fn is_table(&self, flow: usize) -> bool {
+        self.tree.grid(flow).is_some()
     }
 
-    pub(super) fn is_table(&self, flow: usize) -> bool {
-        self.tree.boxes.get(flow).is_some_and(|b| b.grid.is_some())
+    /// Whether the columns of a table do not go by what is in them.
+    fn is_fixed(&self, flow: usize) -> bool {
+        let style = self.style(flow);
+        style.table.fixed && style.width != Size::Auto
     }
 
     /// Works out the borders of a table if its cells share them.
     pub(super) fn collapse_borders(&mut self, flow: usize) {
-        let tree = std::sync::Arc::clone(&self.tree);
+        let tree = Arc::clone(&self.tree);
         let style = self.style(flow);
-        let Some(grid) = self.grid(&tree, flow).filter(|_| style.table.collapses) else {
+        let Some(grid) = tree.grid(flow).filter(|grid| grid.shares) else {
+            return;
+        };
+        // Behind the last cell only columns with a width have something to put them
+        // around.
+        let fixed = self.is_fixed(flow);
+        let wide = |column: &&ColumnBox| match self.style(column.flow).width {
+            Size::Px(width) | Size::Percent(width) => fixed || width > 0.0,
+            Size::Auto => fixed && !grid.cells.is_empty(),
+        };
+        let cells = grid.cells.iter().map(|cell| cell.columns.end);
+        let beside = grid.column_boxes.iter().filter(wide);
+        let columns = cells.chain(beside.map(|column| column.columns.end)).max();
+        let Some(columns) = columns else {
+            self.collapsed.edges.insert(flow, [0.0; 4]);
             return;
         };
         let style_of = |flow: usize| self.style(flow);
-        // There is nothing to put them around.
-        let set = |column: &ColumnBox| self.style(column.flow).width != Size::Auto;
-        if grid.cells.is_empty() && !grid.column_boxes.iter().any(set) {
-            self.collapsed.edges.insert(flow, [0.0; 4]);
-            return;
-        }
-        let Some(shared) = borders::collapse(grid, style, style_of, self.area.scale) else {
-            return;
-        };
+        let shared = borders::collapse(grid, style, style_of, self.area.scale, columns);
         let cells = grid.cells.iter().map(|cell| cell.flow);
         let edges = &mut self.collapsed.edges;
         edges.extend(cells.zip(shared.cells.iter().copied()));
         edges.insert(flow, shared.table);
-        self.collapsed.tables.insert(flow, shared);
-    }
-
-    /// The borders that cells share, where the lines of the grid are at `x` and `y`.
-    fn shared_borders(&self, flow: usize, x: &[f32], y: &[f32]) -> Box<[SharedBorder]> {
-        let lines = self.collapsed.tables.get(&flow).map(|shared| &shared.lines);
-        let place = |line: &borders::Line| {
-            let (along, beside) = if line.across { (x, y) } else { (y, x) };
-            let width = line.border.width;
-            let from = along.get(line.from)? - line.past[0];
-            let length = along.get(line.to)? + line.past[1] - from;
-            let beside = beside.get(line.at)? - width / 2.0;
-            let turn = |along: f32, beside: f32| {
-                if line.across {
-                    (along, beside)
-                } else {
-                    (beside, along)
-                }
-            };
-            Some(SharedBorder {
-                border: line.border,
-                across: line.across,
-                corner: turn(from, beside),
-                size: turn(length, width),
-            })
-        };
-        lines.into_iter().flatten().filter_map(place).collect()
+        self.collapsed.tables.insert(flow, shared.lines);
     }
 
     /// How wide the contents of a table have to be, and how wide they are when nothing in
     /// them wraps. What percentages add to that is noted in [`Layout::widest`] if only the
     /// table itself goes by it.
     pub(super) fn table_extremes(&mut self, flow: usize) -> (f32, f32) {
-        let tree = std::sync::Arc::clone(&self.tree);
-        let Some(grid) = self.grid(&tree, flow) else {
+        let tree = Arc::clone(&self.tree);
+        let Some(grid) = tree.grid(flow) else {
             return (0.0, 0.0);
         };
         let widths = self.column_wishes(flow, grid);
@@ -288,8 +289,7 @@ impl Layout {
 
     /// What the cells and column elements of a table ask of its columns.
     fn column_wishes(&self, flow: usize, grid: &Grid) -> Widths {
-        let style = self.style(flow);
-        let fixed = style.table.fixed && style.width != Size::Auto;
+        let fixed = self.is_fixed(flow);
         let element = |flow: Option<usize>| flow.and_then(|flow| self.column_wish(flow));
         let mut widths = Widths {
             columns: Vec::with_capacity(grid.columns.len()),
@@ -318,45 +318,68 @@ impl Layout {
             });
             said.push(wish.is_some());
         }
-        let first_row = grid.rows.first().map_or(0..0, |row| row.cells.clone());
-        let cells = if fixed {
-            first_row
-        } else {
-            0..grid.cells.len()
-        };
+        if fixed {
+            self.first_row_wishes(grid, &said, &mut widths);
+        }
         // How many columns there are before each.
         let mut counts = vec![0; grid.columns.len() + 1];
         for (at, column) in grid.columns.iter().enumerate() {
             counts[at + 1] = counts[at] + column.count;
         }
+        if widths.columns.iter().all(|columns| columns.count == 0) {
+            widths.gaps = [0.0; 2];
+        }
+        if !fixed {
+            let mut spans = self.cell_wishes(grid, &counts, &mut widths);
+            columns::add_spans(&mut widths.columns, &mut spans, widths.gaps[0]);
+            columns::limit_percent(&mut widths.columns);
+        }
+        widths
+    }
+
+    /// Adds what the cells of the first row ask of the columns of a fixed table that
+    /// nothing was `said` about.
+    fn first_row_wishes(&self, grid: &Grid, said: &[bool], widths: &mut Widths) {
+        let first_row = grid.rows.first().map_or(0..0, |row| row.cells.clone());
+        for cell in &grid.cells[first_row] {
+            let wish = self.cell_wish(cell.flow, true);
+            if !wish.set && wish.percent.is_none() {
+                continue;
+            }
+            let columns = cell.columns.clone();
+            let count: usize = grid.columns[columns.clone()].iter().map(|c| c.count).sum();
+            let gaps = widths.gaps[0] * (count as f64 - 1.0);
+            let edges = self.sizing(cell.flow, None, None).horizontal;
+            let content = self.style(cell.flow).box_sizing == BoxSizing::ContentBox;
+            for at in columns.filter(|&at| !said[at]) {
+                widths.columns[at].wish = Wish {
+                    min: 0.0,
+                    max: ((wish.max - gaps) / count as f64).max(0.0),
+                    percent: wish.percent.map(|percent| percent / count as f64),
+                    set: wish.set,
+                };
+                if content && count == 1 {
+                    widths.edges[at] = f64::from(edges);
+                }
+            }
+        }
+        // They cannot be any narrower either.
+        for column in &mut widths.columns {
+            if column.wish.percent.is_none() && column.wish.set {
+                column.wish.min = column.wish.max;
+            }
+        }
+    }
+
+    /// Adds what cells in one column ask of it, and returns what those over several do.
+    /// `counts` is how many columns there are before each.
+    fn cell_wishes(&self, grid: &Grid, counts: &[usize], widths: &mut Widths) -> Vec<Span> {
         // Those that ask for the same in the same columns count once.
         let mut spans: Vec<Span> = Vec::new();
         let mut known: HashMap<(usize, usize, bool, bool), usize> = HashMap::new();
-        for cell in &grid.cells[cells] {
-            let wish = self.cell_wish(cell.flow, fixed);
+        for cell in &grid.cells {
+            let wish = self.cell_wish(cell.flow, false);
             let (from, to) = (cell.columns.start, cell.columns.end);
-            if fixed {
-                let columns = cell.columns.clone();
-                let count: usize = grid.columns[columns.clone()].iter().map(|c| c.count).sum();
-                let count = count as f64;
-                let gaps = widths.gaps[0] * (count - 1.0);
-                let edges = self.sizing(cell.flow, None, None).horizontal;
-                for at in columns {
-                    if !said[at] && (wish.set || wish.percent.is_some()) {
-                        widths.columns[at].wish = Wish {
-                            min: 0.0,
-                            max: ((wish.max - gaps) / count).max(0.0),
-                            percent: wish.percent.map(|percent| percent / count),
-                            set: wish.set,
-                        };
-                        let content = self.style(cell.flow).box_sizing == BoxSizing::ContentBox;
-                        if content && count == 1.0 {
-                            widths.edges[at] = f64::from(edges);
-                        }
-                    }
-                }
-                continue;
-            }
             let columns = counts[to] - counts[from];
             if columns == 1 {
                 widths.columns[from].wish.add(wish);
@@ -374,23 +397,7 @@ impl Layout {
                 }),
             }
         }
-        if widths.columns.iter().all(|columns| columns.count == 0) {
-            widths.gaps = [0.0; 2];
-        }
-        columns::add_spans(&mut widths.columns, &mut spans, widths.gaps[0]);
-        if !fixed {
-            columns::limit_percent(&mut widths.columns);
-        } else {
-            // They cannot be any narrower either.
-            for column in &mut widths.columns {
-                column.wish.min = if column.wish.percent.is_none() && column.wish.set {
-                    column.wish.max
-                } else {
-                    0.0
-                };
-            }
-        }
-        widths
+        spans
     }
 
     fn gaps(&self, flow: usize, grid: &Grid) -> [f64; 2] {
@@ -452,10 +459,10 @@ impl Layout {
     }
 
     pub(super) fn table_step(&mut self, step: Step, walk: &mut Vec<Walk>) {
-        let tree = std::sync::Arc::clone(&self.tree);
+        let tree = Arc::clone(&self.tree);
         match step {
             Step::Start(flow) => {
-                if let Some(grid) = self.grid(&tree, flow) {
+                if let Some(grid) = tree.grid(flow) {
                     self.table_start(flow, grid, walk);
                 }
             }
@@ -467,7 +474,7 @@ impl Layout {
                     caption.alone = alone;
                 }
             }
-            Step::Cell(at, known) => self.open_cell(&tree, at, known, walk),
+            Step::Cell(at, height) => self.open_cell(&tree, at, height, walk),
             Step::CloseCell(at) => {
                 if let Some(alone) = self.close_alone() {
                     self.cell_made(at, alone);
@@ -499,10 +506,72 @@ impl Layout {
         let (index, width) = (frame.box_index, frame.content_width);
         let height = frame.height.map(|height| f64::from(frame.clamp(height)));
         let min_height = f64::from(frame.min_height);
-        let set_height = frame.height.is_some();
+        // As Chromium has it, also where the percentage it says is one of nothing.
+        let set_height = self.style(flow).height != Size::Auto;
         let widths = self.column_wishes(flow, grid);
         let gaps = widths.gaps;
-        let room = (f64::from(width) - widths.between()).max(0.0);
+        let (columns, lost) = self.place_columns(grid, &widths, f64::from(width));
+        // It is still as wide as its captions have to be.
+        let edges = self.boxes[index].width - width;
+        let least = self
+            .widest_caption(grid)
+            .max(width - lost.max(0.0) as f32 + edges);
+        self.boxes[index].width = least.min(width + edges);
+        for column in &grid.column_boxes {
+            self.add_part(column.flow, index, width);
+        }
+        for group in &grid.groups {
+            let group_at = self.add_part(group.flow, index, width);
+            for row in &grid.rows[group.rows.clone()] {
+                self.add_part(row.flow, group_at, width);
+            }
+        }
+        let cells = grid.cells.iter();
+        let cells =
+            cells.map(|cell| self.cell_to_lay_out(cell, &columns, (width, gaps[0]), set_height));
+        let cells: Vec<Laid> = cells.collect();
+        let captions = grid.captions.iter().map(|&flow| Caption {
+            flow,
+            below: self.style(flow).table.caption_below,
+            alone: None,
+            x: 0.0,
+            margins: [0.0; 2],
+        });
+        let captions: Vec<Caption> = captions.collect();
+        walk.push(Walk::Table(Step::Rows));
+        walk.extend(
+            (0..cells.len())
+                .rev()
+                .map(|at| Walk::Table(Step::Cell(at, Height::Open))),
+        );
+        walk.extend(
+            (0..captions.len())
+                .rev()
+                .map(|at| Walk::Table(Step::Caption(at))),
+        );
+        let holder = self.tree.boxes.get(flow);
+        self.tables.push(Table {
+            grid: holder.and_then(|holder| holder.grid).unwrap_or(0),
+            index,
+            width,
+            height,
+            min_height,
+            gaps,
+            columns,
+            cells,
+            rows: Vec::new(),
+            groups: Vec::new(),
+            baselines: Vec::new(),
+            captions,
+            cost: self.flow.cost,
+        });
+    }
+
+    /// Finds where the columns of a table are, and how much of its width is lost to those
+    /// that are not shown.
+    fn place_columns(&self, grid: &Grid, widths: &Widths, width: f64) -> (Vec<Place>, f64) {
+        let gaps = widths.gaps;
+        let room = (width - widths.between()).max(0.0);
         let shared = if widths.fixed {
             columns::fixed(&widths.columns, &widths.edges, room)
         } else {
@@ -538,86 +607,45 @@ impl Layout {
         if places.iter().all(|place| place.end <= place.start) {
             lost -= gaps[0];
         }
-        // It is still as wide as its captions have to be.
-        let edges = self.boxes[index].width - width;
-        let least = self
-            .widest_caption(grid)
-            .max(width - lost.max(0.0) as f32 + edges);
-        self.boxes[index].width = least.min(width + edges);
-        for column in &grid.column_boxes {
-            self.add_part(column.flow, index, width);
-        }
-        for group in &grid.groups {
-            let group_at = self.add_part(group.flow, index, width);
-            for row in &grid.rows[group.rows.clone()] {
-                self.add_part(row.flow, group_at, width);
-            }
-        }
-        let cells = grid.cells.iter().map(|cell| {
-            let style = self.style(cell.flow);
-            let mut sizing = self.sizing(cell.flow, Some(width), None);
-            // As Chromium has it, what a cell keeps free beside its contents goes by the
-            // table without the gaps at its sides, and what it keeps free above and below
-            // them by all of it.
-            let inner = (width - 2.0 * gaps[0] as f32).max(0.0);
-            sizing.take_sides(&self.sizing(cell.flow, Some(inner), None));
-            let height = sizing.height.map(|height| {
-                let edges = sizing.edge(TOP) + sizing.edge(BOTTOM);
-                f64::from(height + edges)
-            });
-            sizing.height = None;
-            (sizing.min_height, sizing.max_height) = (0.0, f32::INFINITY);
-            // What is not shown still takes part in how tall the cell is.
-            let [before, last] = around(&places, &cell.columns);
-            let across = (last.whole - before.whole - gaps[0]).max(0.0) as f32;
-            let holder = self.tree.boxes.get(cell.flow);
-            let matters = holder.is_some_and(|holder| holder.height_matters);
-            Laid {
-                width: (across - sizing.horizontal).max(0.0),
-                sizing,
-                align: Align::of(style),
-                height,
-                goes_by_height: matters && (height.is_some() || set_height),
-                first: None,
-                now: None,
-            }
+        (places, lost)
+    }
+
+    /// A cell of a table whose content box is this wide, with such a `gap` between its
+    /// `columns`. `set_height` is whether the page says how tall the table is.
+    fn cell_to_lay_out(
+        &self,
+        cell: &Cell,
+        columns: &[Place],
+        (width, gap): (f32, f64),
+        set_height: bool,
+    ) -> Laid {
+        let style = self.style(cell.flow);
+        let mut sizing = self.sizing(cell.flow, Some(width), None);
+        // As Chromium has it, what a cell keeps free beside its contents goes by the
+        // table without the gaps at its sides, and what it keeps free above and below
+        // them by all of it.
+        let inner = (width - 2.0 * gap as f32).max(0.0);
+        sizing.take_sides(&self.sizing(cell.flow, Some(inner), None));
+        let height = sizing.height.map(|height| {
+            let edges = sizing.edge(TOP) + sizing.edge(BOTTOM);
+            f64::from(height + edges)
         });
-        let cells: Vec<Laid> = cells.collect();
-        let captions = grid.captions.iter().map(|&flow| Caption {
-            flow,
-            below: self.style(flow).table.caption_below,
-            alone: None,
-            x: 0.0,
-            margins: [0.0; 2],
-        });
-        let captions: Vec<Caption> = captions.collect();
-        walk.push(Walk::Table(Step::Rows));
-        walk.extend(
-            (0..cells.len())
-                .rev()
-                .map(|at| Walk::Table(Step::Cell(at, false))),
-        );
-        walk.extend(
-            (0..captions.len())
-                .rev()
-                .map(|at| Walk::Table(Step::Caption(at))),
-        );
-        let holder = self.tree.boxes.get(flow);
-        self.tables.push(Table {
-            grid: holder.and_then(|holder| holder.grid).unwrap_or(0),
-            index,
-            width,
+        sizing.height = None;
+        (sizing.min_height, sizing.max_height) = (0.0, f32::INFINITY);
+        // What is not shown still takes part in how tall the cell is.
+        let [before, last] = around(columns, &cell.columns);
+        let across = (last.whole - before.whole - gap).max(0.0) as f32;
+        let holder = self.tree.boxes.get(cell.flow);
+        let matters = holder.is_some_and(|holder| holder.height_matters);
+        Laid {
+            width: (across - sizing.horizontal).max(0.0),
+            sizing,
+            align: Align::of(style),
             height,
-            min_height,
-            gaps,
-            columns: places,
-            cells,
-            rows: Vec::new(),
-            groups: Vec::new(),
-            baselines: Vec::new(),
-            captions,
-            cost: self.flow.cost,
-        });
+            goes_by_height: matters && (height.is_some() || set_height),
+            first: None,
+            now: None,
+        }
     }
 
     /// Adds the box of a row, a column or a group, which gets its place in the end.
@@ -675,8 +703,9 @@ impl Layout {
     }
 
     /// Lays a cell out at the width of its columns, and at the height of its rows if that is
-    /// `known`, or takes that over.
-    fn open_cell(&mut self, tree: &FlowTree, at: usize, known: bool, walk: &mut Vec<Walk>) {
+    /// known, or takes that over.
+    fn open_cell(&mut self, tree: &FlowTree, at: usize, height: Height, walk: &mut Vec<Walk>) {
+        let known = height == Height::Known;
         let Some(table) = self.tables.last() else {
             return;
         };
@@ -698,8 +727,7 @@ impl Layout {
             repeats: known,
         };
         match self.known(flow, &Measures::new(&sizing, width)) {
-            Some(Known::Whole(whole)) => {
-                let Whole(alone) = whole;
+            Some(Known::Whole(Whole(alone))) => {
                 self.shifts[alone.index] = self.shift(flow, self.style(flow), containing);
                 self.cell_made(at, alone);
             }
@@ -729,12 +757,12 @@ impl Layout {
             table.baselines.push(baseline);
         }
         let mut spanning: Vec<usize> = (0..grid.cells.len())
-            .filter(|&at| grid.cells[at].rows > 1)
+            .filter(|&at| grid.cells[at].rows.len() > 1)
             .collect();
-        spanning.sort_by_key(|&at| grid.cells[at].rows);
+        spanning.sort_by_key(|&at| grid.cells[at].rows.len());
         let spanning = spanning.into_iter().map(|at| {
             let cell = &grid.cells[at];
-            (cell.row..cell.row + cell.rows, table.cells[at].least())
+            (cell.rows.clone(), table.cells[at].least())
         });
         let spanning: Vec<_> = spanning.collect();
         rows::grow_under(&mut table.rows, &spanning, gap);
@@ -751,11 +779,12 @@ impl Layout {
                 Size::Auto => (None, None),
             };
             if let Some(height) = set {
-                rows::grow(rows, height, gap, Some(height), false);
+                rows::grow(rows, height, gap, For::Group);
             }
-            let height = match group.rows.is_empty() {
-                true => set.unwrap_or(0.0),
-                false => rows::height(&table.rows, group.rows.clone(), gap),
+            let height = if group.rows.is_empty() {
+                set.unwrap_or(0.0)
+            } else {
+                rows::height(&table.rows, group.rows.clone(), gap)
             };
             table.groups.push(Group {
                 height,
@@ -776,35 +805,37 @@ impl Layout {
             rows::grow_groups(groups, wanted - gaps);
             for (group, made) in grid.groups.iter().zip(groups) {
                 let rows = &mut table.rows[group.rows.clone()];
-                rows::grow(rows, made.height, gap, Some(made.height), false);
+                rows::grow(rows, made.height, gap, For::Group);
             }
         }
+        walk.push(Walk::Table(Step::End));
+        if !table.cells.iter().any(|cell| cell.goes_by_height) {
+            return;
+        }
+        // How far down each row starts, without the gap above the first one.
+        let mut tops = vec![0.0; table.rows.len() + 1];
+        for (at, row) in table.rows.iter().enumerate() {
+            tops[at + 1] = tops[at] + row.height + gap;
+        }
+        let height = |at: usize| {
+            let rows = &grid.cells[at].rows;
+            tops[rows.end] - tops[rows.start] - gap
+        };
         let goes = |&at: &usize| {
             let cell = &table.cells[at];
             let repeats = cell.first.map_or(0, |first| first.cost.boxes);
-            cell.goes_by_height && self.may_repeat(repeats)
+            // As Chromium has it, what is in a cell only goes by how tall it is if that is
+            // not just as tall as its contents make it.
+            let told = cell.height.is_some() || height(at) > cell.least() + columns::UNIT / 2.0;
+            cell.goes_by_height && told && self.may_repeat(repeats)
         };
         let again: Vec<usize> = (0..table.cells.len()).filter(goes).collect();
-        walk.push(Walk::Table(Step::End));
-        // How far down each row starts, without the gap above the first one.
-        let mut tops = vec![
-            0.0;
-            if again.is_empty() {
-                0
-            } else {
-                table.rows.len() + 1
-            }
-        ];
-        for (at, row) in table.rows.iter().enumerate().filter(|_| !again.is_empty()) {
-            tops[at + 1] = tops[at] + row.height + gap;
-        }
         for &at in again.iter().rev() {
-            let cell = &grid.cells[at];
-            let height = tops[cell.row + cell.rows] - tops[cell.row] - gap;
+            let height = height(at);
             let sizing = &mut table.cells[at].sizing;
             let edges = sizing.edge(TOP) + sizing.edge(BOTTOM);
             sizing.height = Some((height as f32 - edges).max(0.0));
-            walk.push(Walk::Table(Step::Cell(at, true)));
+            walk.push(Walk::Table(Step::Cell(at, Height::Known)));
         }
     }
 
@@ -828,15 +859,12 @@ impl Layout {
             if aligned {
                 above = Some(above.unwrap_or(0.0f64).max(baseline));
             }
-            if cell.rows > 1 {
+            if cell.rows.len() > 1 {
                 row.spans = true;
                 continue;
             }
             if aligned {
-                let contents = laid
-                    .first
-                    .map_or(0.0, |alone| columns::near_unit(alone.height));
-                below = below.max(contents - baseline);
+                below = below.max(laid.contents() - baseline);
             }
             row.height = row.height.max(least);
             row.set |= laid.height.is_some();
@@ -880,7 +908,91 @@ impl Layout {
         let (over, under) = (captions(false), captions(true));
         let top = over + edges.0;
         let gap = table.gaps[1];
-        // Where each row starts and ends, from the top of the content box.
+        let Stacked { rows, groups, end } = self.stack_rows(table, grid);
+        let columns_end = table.columns.iter().map(|c| c.end).fold(0.0, f64::max);
+        let first_column = table.gaps[0].min(columns_end);
+        let at = |x: f64, y: f64| (left + x as f32, top + y as f32);
+        let mut children = Vec::new();
+        let (mut above, mut below) = (0.0, top + end as f32 + edges.1);
+        if grid.rows.is_empty() {
+            let height = table.height.unwrap_or(0.0).max(table.min_height);
+            below = top + height.max(end) as f32 + edges.1;
+        }
+        let grid_bottom = below;
+        for caption in &table.captions {
+            let y = if caption.below {
+                &mut below
+            } else {
+                &mut above
+            };
+            children.extend(self.place_caption(caption, y));
+        }
+        let inner = (end - 2.0 * gap).max(0.0);
+        for column in &grid.column_boxes {
+            let across = across(&table.columns, &column.columns);
+            if let Some(index) = self.box_at(column.flow) {
+                let corner = at(across.start, gap.min(end));
+                self.boxes[index].place(corner, across.end - across.start, inner);
+                children.push(index);
+            }
+        }
+        // The captions may need more than the columns.
+        let width = f64::from(self.boxes[parent].width - beside) - 2.0 * table.gaps[0];
+        for (group, (start, end)) in grid.groups.iter().zip(&groups) {
+            let Some(index) = self.box_at(group.flow) else {
+                continue;
+            };
+            self.boxes[index].place(at(first_column, *start), width, end - start);
+            children.push(index);
+            for (row, (start, end)) in grid.rows[group.rows.clone()]
+                .iter()
+                .zip(&rows[group.rows.clone()])
+            {
+                let Some(row_index) = self.box_at(row.flow) else {
+                    continue;
+                };
+                self.boxes[row_index].place(at(first_column, *start), width, end - start);
+                self.boxes[index].children.push(row_index);
+                self.boxes[row_index].children =
+                    self.place_cells(table, grid, row.cells.clone(), &rows, at);
+            }
+        }
+        self.boxes[parent].children = children;
+        self.boxes[parent].table_part().inset = [over, 0.0, under, 0.0];
+        let shared = self.collapsed.tables.get(&flow).map(Arc::clone);
+        if let Some(lines) = shared.filter(|_| self.boxes[parent].visible) {
+            let columns = table.columns.iter().map(|column| column.end);
+            let x = std::iter::once(0.0).chain(columns).map(|x| at(x, 0.0).0);
+            let rows = rows.iter().map(|row| row.1);
+            let y = std::iter::once(0.0).chain(rows).map(|y| at(0.0, y).1);
+            let (x, y) = (x.collect(), y.collect());
+            self.boxes[parent].table_part().borders = SharedBorders { lines, x, y };
+        }
+        let height = grid_bottom + under - edges.1;
+        if let Some(frame) = self.frames.last_mut() {
+            // It is as tall as this in the end, whatever the page says.
+            (frame.height, frame.min_height, frame.max_height) = (None, 0.0, f32::INFINITY);
+        }
+        let baseline = first_baseline(table, grid, rows.first());
+        self.flow.first_baseline = baseline.map(|baseline| top + baseline as f32);
+        self.flow.cursor = height;
+        // Each cell counts once, however often it was laid out.
+        self.flow.cost = table.cost;
+        let captions = table.captions.iter().filter_map(|caption| caption.alone);
+        for alone in table
+            .cells
+            .iter()
+            .filter_map(|cell| cell.now)
+            .chain(captions)
+        {
+            self.flow.cost.add(alone.cost);
+        }
+        self.drop_kept();
+    }
+
+    /// Finds where the rows and groups of a table are.
+    fn stack_rows(&self, table: &Table, grid: &Grid) -> Stacked {
+        let gap = table.gaps[1];
         let mut rows = Vec::with_capacity(grid.rows.len());
         let mut groups = Vec::with_capacity(grid.groups.len());
         let mut y = 0.0;
@@ -908,122 +1020,19 @@ impl Layout {
             groups.push((start, end));
             y = end;
         }
-        let bare = grid.rows.is_empty();
         let end = if grid.groups.is_empty() { 0.0 } else { y + gap };
-        let columns_end = table.columns.iter().map(|c| c.end).fold(0.0, f64::max);
-        let first_column = table.gaps[0].min(columns_end);
-        let at = |x: f64, y: f64| (left + x as f32, top + y as f32);
-        let place = |block: &mut BlockBox, (x, y): (f32, f32), width: f64, height: f64| {
-            (block.x, block.y) = (x, y);
-            (block.width, block.height) = (width as f32, height as f32);
-        };
-        let box_of = |layout: &Layout, flow: usize| layout.box_of.get(flow).copied().flatten();
-        let mut children = Vec::new();
-        let (mut above, mut below) = (0.0, top + end as f32 + edges.1);
-        if bare {
-            let height = table.height.unwrap_or(0.0).max(table.min_height);
-            below = top + height.max(end) as f32 + edges.1;
+        Stacked { rows, groups, end }
+    }
+
+    /// Puts a caption below `y`, which is then below the caption. Returns its box.
+    fn place_caption(&mut self, caption: &Caption, y: &mut f32) -> Option<usize> {
+        let alone = caption.alone?;
+        *y += caption.margins[0];
+        if let Some(block) = self.boxes.get_mut(alone.index) {
+            (block.x, block.y) = (caption.x, *y);
         }
-        let grid_bottom = below;
-        for caption in &table.captions {
-            let Some(alone) = caption.alone else {
-                continue;
-            };
-            let y = if caption.below {
-                &mut below
-            } else {
-                &mut above
-            };
-            *y += caption.margins[0];
-            if let Some(block) = self.boxes.get_mut(alone.index) {
-                (block.x, block.y) = (caption.x, *y);
-            }
-            *y += alone.height + caption.margins[1];
-            children.push(alone.index);
-        }
-        let inner = (end - 2.0 * gap).max(0.0);
-        for column in &grid.column_boxes {
-            let across = across(&table.columns, &column.columns);
-            if let Some(index) = box_of(self, column.flow) {
-                let corner = at(across.start, gap.min(end));
-                place(
-                    &mut self.boxes[index],
-                    corner,
-                    across.end - across.start,
-                    inner,
-                );
-                children.push(index);
-            }
-        }
-        // The captions may need more than the columns.
-        let width = f64::from(self.boxes[parent].width - beside) - 2.0 * table.gaps[0];
-        for (group, (start, end)) in grid.groups.iter().zip(&groups) {
-            let Some(index) = box_of(self, group.flow) else {
-                continue;
-            };
-            place(
-                &mut self.boxes[index],
-                at(first_column, *start),
-                width,
-                end - start,
-            );
-            children.push(index);
-            for (row, (start, end)) in grid.rows[group.rows.clone()]
-                .iter()
-                .zip(&rows[group.rows.clone()])
-            {
-                let Some(row_index) = box_of(self, row.flow) else {
-                    continue;
-                };
-                place(
-                    &mut self.boxes[row_index],
-                    at(first_column, *start),
-                    width,
-                    end - start,
-                );
-                self.boxes[index].children.push(row_index);
-                self.boxes[row_index].children =
-                    self.place_cells(table, grid, row.cells.clone(), &rows, at);
-            }
-        }
-        self.boxes[parent].children = children;
-        self.boxes[parent].table_part().outside = [over, 0.0, under, 0.0];
-        if self.collapsed.tables.contains_key(&flow) && self.boxes[parent].visible {
-            let first = at(0.0, 0.0);
-            let columns = table.columns.iter().map(|column| at(column.end, 0.0).0);
-            let columns: Vec<f32> = std::iter::once(first.0).chain(columns).collect();
-            let rows = rows.iter().map(|row| at(0.0, row.1).1);
-            let rows: Vec<f32> = std::iter::once(first.1).chain(rows).collect();
-            let shared = self.shared_borders(flow, &columns, &rows);
-            self.boxes[parent].table_part().lines_between = shared;
-        }
-        let height = grid_bottom + under - edges.1;
-        if let Some(frame) = self.frames.last_mut() {
-            // It is as tall as this in the end, whatever the page says.
-            (frame.height, frame.min_height, frame.max_height) = (None, 0.0, f32::INFINITY);
-        }
-        // The table stands on its first row, or on the lowest contents that could be there.
-        self.flow.first_baseline = grid.rows.first().zip(rows.first()).map(|(row, first)| {
-            let edges = table.cells[row.cells.clone()].iter();
-            let edges = edges.map(|cell| f64::from(cell.sizing.edge(BOTTOM)));
-            let height = first.1 - first.0;
-            let lowest = (height - edges.fold(height, f64::min)).max(0.0);
-            let baseline = table.baselines.first().copied().flatten();
-            top + (first.0 + baseline.unwrap_or(lowest)) as f32
-        });
-        self.flow.cursor = height;
-        // Each cell counts once, however often it was laid out.
-        self.flow.cost = table.cost;
-        let captions = table.captions.iter().filter_map(|caption| caption.alone);
-        for alone in table
-            .cells
-            .iter()
-            .filter_map(|cell| cell.now)
-            .chain(captions)
-        {
-            self.flow.cost.add(alone.cost);
-        }
-        self.drop_kept();
+        *y += alone.height + caption.margins[1];
+        Some(alone.index)
     }
 
     /// Puts the cells of a row in their places, and returns their boxes. `rows` is where
@@ -1042,16 +1051,15 @@ impl Layout {
             let Some(now) = laid.now else {
                 continue;
             };
-            let box_of = |flow: usize| self.box_of.get(flow).copied().flatten();
             let column = grid.columns.get(cell.columns.start);
-            let row = &grid.rows[cell.row];
+            let row = &grid.rows[cell.rows.start];
             let behind = [
                 column.and_then(|column| column.group),
                 column.and_then(|column| column.element),
                 grid.groups.get(row.group).map(|group| group.flow),
                 Some(row.flow),
             ];
-            let behind = behind.map(|flow| flow.and_then(box_of));
+            let behind = behind.map(|flow| self.box_at(flow?));
             let parent = behind[3].unwrap_or(table.index);
             // Painted after the borders the table shares out, so not over them.
             let layer = |index: usize| self.boxes.get(index).is_some_and(|b| b.layer.is_some());
@@ -1059,8 +1067,8 @@ impl Layout {
                 .into_iter()
                 .flatten()
                 .any(layer);
-            let start = rows[cell.row].0;
-            let height = (rows[cell.row + cell.rows - 1].1.max(start) - start) as f32;
+            let start = rows[cell.rows.start].0;
+            let height = (rows[cell.rows.end - 1].1.max(start) - start) as f32;
             let height = if self.style(row.flow).table.gone {
                 0.0
             } else {
@@ -1075,7 +1083,7 @@ impl Layout {
                 Align::Bottom => free,
                 Align::Baseline if self.is_empty(cell.flow) => 0.0,
                 Align::Baseline => {
-                    let baseline = table.baselines.get(cell.row).copied().flatten();
+                    let baseline = table.baselines.get(cell.rows.start).copied().flatten();
                     (baseline.unwrap_or(0.0) - laid.baseline()) as f32
                 }
             };
@@ -1087,17 +1095,7 @@ impl Layout {
             let gone = last.gone - before.gone;
             let style = self.style(cell.flow).table;
             let hidden = style.hides_empty && !style.collapses && self.is_empty(cell.flow);
-            let behind = behind.into_iter().filter_map(|part| {
-                let part = self.boxes.get(part?)?;
-                let shows = part.background.a != 0 || part.background_image.image.is_some();
-                shows.then_some(Behind {
-                    color: part.background,
-                    image: part.background_image,
-                    corner: (part.x - corner.0, part.y - corner.1),
-                    size: (part.width, part.height),
-                })
-            });
-            let behind: Box<[Behind]> = behind.collect();
+            let behind = self.behind_cell(behind, corner);
             let shared = self.collapsed.edges.get(&cell.flow).copied();
             let Some(block) = self.boxes.get_mut(now.index) else {
                 continue;
@@ -1108,7 +1106,7 @@ impl Layout {
             block.height = height;
             if let Some(shared) = shared.filter(|_| above) {
                 let part = block.table_part();
-                (part.outside, part.sharing) = (shared, [0.0; 4]);
+                (part.inset, part.sharing) = (shared, [0.0; 4]);
             }
             if !behind.is_empty() {
                 block.table_part().behind = behind;
@@ -1128,12 +1126,39 @@ impl Layout {
         children
     }
 
+    /// What the boxes of rows, columns and groups show behind the cell at this corner.
+    fn behind_cell(&self, parts: [Option<usize>; 4], corner: (f32, f32)) -> Box<[Behind]> {
+        let parts = parts.into_iter().filter_map(|part| {
+            let part = self.boxes.get(part?)?;
+            let shows = part.background.a != 0 || part.background_image.image.is_some();
+            shows.then_some(Behind {
+                color: part.background,
+                image: part.background_image,
+                corner: (part.x - corner.0, part.y - corner.1),
+                size: (part.width, part.height),
+            })
+        });
+        parts.collect()
+    }
+
     /// Whether there is nothing in a cell.
     fn is_empty(&self, flow: usize) -> bool {
         let holder = self.tree.boxes.get(flow);
         let out = |content: &Content| matches!(content, Content::Out(_));
         holder.is_some_and(|holder| holder.contents.iter().all(out))
     }
+}
+
+/// Where the first baseline of a table is, from the top of its content box: of its first
+/// row, or at the end of the lowest contents that could be there.
+fn first_baseline(table: &Table, grid: &Grid, first: Option<&(f64, f64)>) -> Option<f64> {
+    let (row, &(start, end)) = grid.rows.first().zip(first)?;
+    let edges = table.cells[row.cells.clone()].iter();
+    let edges = edges.map(|cell| f64::from(cell.sizing.edge(BOTTOM)));
+    let height = end - start;
+    let lowest = (height - edges.fold(height, f64::min)).max(0.0);
+    let baseline = table.baselines.first().copied().flatten();
+    Some(start + baseline.unwrap_or(lowest))
 }
 
 /// The column before the first of several, and the last of them.
@@ -1151,7 +1176,7 @@ fn across(places: &[Place], columns: &Range<usize>) -> Range<f64> {
 
 #[cfg(test)]
 mod tests {
-    use crate::layout::tests::{assert_rects, rect};
+    use crate::layout::tests::{assert_quirks_rects, assert_rects, rect};
 
     #[test]
     fn columns_are_as_wide_as_their_widest_cell_and_rows_as_tall_as_their_tallest() {
@@ -1700,6 +1725,30 @@ mod tests {
                 ("b", [156.65625, 20.0, 23.34375, 50.0]),
             ],
         );
+        // The table only has to ask for a height, even for a percentage of nothing.
+        assert_rects(
+            "<table id=t style='height: 50%'><tr><td id=a><div class=s></div><td id=b>\
+             <div id=c style='width: 15px; height: 50%'></div></table>",
+            &[
+                ("t", [0.0, 0.0, 85.0, 26.0]),
+                ("a", [2.0, 2.0, 62.0, 22.0]),
+                ("b", [66.0, 2.0, 17.0, 22.0]),
+                ("c", [67.0, 8.0, 15.0, 10.0]),
+            ],
+        );
+        // They are not of a height that only comes from what is in the cell.
+        let page = |cell: &str| {
+            format!(
+                "<table style='height: 100%'><tr><td id=a{cell}>\
+                 <div id=b style='width: 10px; height: 50%'>\
+                 <div style='width: 10px; height: 100px'></div></div></table>"
+            )
+        };
+        let cell = ("a", [2.0, 2.0, 12.0, 102.0]);
+        let whole = ("b", [3.0, 3.0, 10.0, 100.0]);
+        assert_rects(&page(""), &[cell, whole]);
+        let half = ("b", [3.0, 28.0, 10.0, 50.0]);
+        assert_rects(&page(" style='height: 1px'"), &[cell, half]);
     }
 
     #[test]
@@ -2077,23 +2126,207 @@ mod tests {
 
     #[test]
     fn borders_that_are_too_much_work_to_share_stand_beside_each_other() {
-        // One step for each cell and one for each place of the grid, of which there may be
-        // 65,536 in a table of few cells.
+        // The first table takes a step for each of its 1,024 cells and for each place in
+        // its grid. With 1,023 rows that is all that a page has, and with 1,022 there is
+        // enough for the second table.
         let page = |rows: usize| {
             format!(
-                "<style>td {{ border: 4px solid; padding: 0 }}</style>\
-                 <table style='border-collapse: collapse'><tr><td id=a><td id=b>{}{}</table>",
-                "<td>".repeat(254),
+                "<style>td {{ border: 4px solid; padding: 0 }}\
+                 table {{ border-collapse: collapse; position: absolute; top: 0 }}</style>\
+                 <table><tr><td id=a><td>{}{}</table>\
+                 <table><tr><td id=b></table>",
+                "<td>".repeat(1022),
                 "<tr>".repeat(rows - 1)
             )
         };
+        let shared = [2.0, 2.0, 4.0, 4.0];
+        let apart = [0.0, 0.0, 8.0, 8.0];
+        assert_rects(&page(1022), &[("a", shared), ("b", shared)]);
+        assert_rects(&page(1023), &[("a", shared), ("b", apart)]);
+        assert_rects(&page(1024), &[("a", apart), ("b", shared)]);
+    }
+
+    #[test]
+    fn tables_as_flex_items_are_never_smaller_than_their_contents() {
         assert_rects(
-            &page(255),
-            &[("a", [2.0, 2.0, 4.0, 4.0]), ("b", [6.0, 2.0, 4.0, 4.0])],
+            "<div id=c style='display: flex'><table id=t style='width: 20px'><tr><td id=a>\
+             <div style='width: 60px; height: 50px'></div></table><div id=n class=t></div>\
+             </div>",
+            &[
+                ("c", [0.0, 0.0, 800.0, 56.0]),
+                ("t", [0.0, 0.0, 66.0, 56.0]),
+                ("a", [2.0, 2.0, 62.0, 52.0]),
+                ("n", [66.0, 0.0, 10.0, 10.0]),
+            ],
+        );
+        // A maximum changes nothing about that.
+        assert_rects(
+            "<div id=c style='display: flex'>\
+             <table id=t style='max-width: 20px; max-height: 10px'><tr><td id=a>\
+             <div style='width: 60px; height: 50px'></div></table><div id=n class=t></div>\
+             </div>",
+            &[
+                ("c", [0.0, 0.0, 800.0, 56.0]),
+                ("t", [0.0, 0.0, 66.0, 56.0]),
+                ("a", [2.0, 2.0, 62.0, 52.0]),
+                ("n", [66.0, 0.0, 10.0, 10.0]),
+            ],
+        );
+        // Nor does the container go by the width that the page says.
+        assert_rects(
+            "<div id=c style='display: inline-flex'>\
+             <table id=t style='width: 20px'><tr><td id=a>\
+             <div style='width: 60px; height: 50px'></div></table><div id=n class=t></div>\
+             </div>",
+            &[
+                ("c", [0.0, 0.0, 76.0, 56.0]),
+                ("t", [0.0, 0.0, 66.0, 56.0]),
+                ("a", [2.0, 2.0, 62.0, 52.0]),
+                ("n", [66.0, 0.0, 10.0, 10.0]),
+            ],
         );
         assert_rects(
-            &page(256),
-            &[("a", [0.0, 0.0, 8.0, 8.0]), ("b", [8.0, 0.0, 8.0, 8.0])],
+            "<div id=c style='display: flex; flex-direction: column'>\
+             <table id=t style='height: 10px'><tr><td id=a>\
+             <div style='width: 60px; height: 50px'></div></table><div id=n class=t></div>\
+             </div>",
+            &[
+                ("c", [0.0, 0.0, 800.0, 66.0]),
+                ("t", [0.0, 0.0, 800.0, 56.0]),
+                ("a", [2.0, 2.0, 796.0, 52.0]),
+                ("n", [0.0, 56.0, 10.0, 10.0]),
+            ],
+        );
+        assert_rects(
+            "<div id=c style='display: flex; align-items: center; height: 80px'>\
+             <table id=t style='height: 10px'><tr><td id=a>\
+             <div style='width: 60px; height: 50px'></div></table><div id=n class=t></div>\
+             </div>",
+            &[
+                ("c", [0.0, 0.0, 800.0, 80.0]),
+                ("t", [0.0, 12.0, 66.0, 56.0]),
+                ("a", [2.0, 14.0, 62.0, 52.0]),
+                ("n", [66.0, 35.0, 10.0, 10.0]),
+            ],
+        );
+    }
+
+    #[test]
+    fn only_the_elements_that_html_says_span_columns_and_rows() {
+        assert_rects(
+            "<div style='display: table'>\
+             <div style='display: table-column; width: 30px' span=2></div>\
+             <div style='display: table-row'>\
+             <div id=a colspan=2 rowspan=2 style='display: table-cell'><div class=t></div>\
+             </div><div id=b style='display: table-cell'><div class=t></div></div></div>\
+             <div style='display: table-row'><div id=c style='display: table-cell'>\
+             <div class=t></div></div></div></div>",
+            &[
+                ("a", [0.0, 0.0, 30.0, 10.0]),
+                ("b", [30.0, 0.0, 10.0, 10.0]),
+                ("c", [0.0, 10.0, 30.0, 10.0]),
+            ],
+        );
+    }
+
+    #[test]
+    fn fixed_columns_are_as_wide_as_their_minimum() {
+        assert_rects(
+            "<table id=t style='table-layout: fixed; width: 300px'>\
+             <col style='width: 20%; min-width: 80px'><col style='min-width: 240px'><tr>\
+             <td id=a><div class=t></div><td id=b><div class=t></div></table>",
+            &[
+                ("t", [0.0, 0.0, 326.0, 16.0]),
+                ("a", [2.0, 2.0, 80.0, 12.0]),
+                ("b", [84.0, 2.0, 240.0, 12.0]),
+            ],
+        );
+    }
+
+    #[test]
+    fn collapsed_borders_of_columns_past_the_last_cell_need_a_width() {
+        assert_rects(
+            "<table id=t style='border-collapse: collapse'><col>\
+             <col style='width: 50px; border: 5px solid'><tr><td id=a><div class=s></div>\
+             </table>",
+            &[
+                ("t", [0.0, 0.0, 117.0, 27.0]),
+                ("a", [0.0, 2.5, 64.5, 22.0]),
+            ],
+        );
+        assert_rects(
+            "<table id=t style='border-collapse: collapse'><col>\
+             <col style='border: 5px solid'><tr><td id=a><div class=s></div></table>",
+            &[("t", [0.0, 0.0, 62.0, 22.0]), ("a", [0.0, 0.0, 62.0, 22.0])],
+        );
+    }
+
+    #[test]
+    fn the_height_of_a_cell_is_of_its_border_box_in_quirks_mode() {
+        assert_quirks_rects(
+            "<table id=t><tr>\
+             <td id=a style='box-sizing: content-box; padding: 5px; height: 40px'>\
+             <div class=t></div></table>",
+            &[("t", [0.0, 0.0, 24.0, 44.0]), ("a", [2.0, 2.0, 20.0, 40.0])],
+        );
+        // Its width is not.
+        assert_quirks_rects(
+            "<div id=a style='display: table-cell; border: 3px solid; width: 40px; height: 40px'>\
+             <div class=t></div></div>",
+            &[("a", [0.0, 0.0, 46.0, 40.0])],
+        );
+    }
+
+    #[test]
+    fn cells_leave_the_usual_margins_out_at_their_edges_in_quirks_mode() {
+        assert_quirks_rects(
+            "<table><tr><td id=a><p id=b style='height: 10px'></p>\
+             <p id=c style='height: 10px'></p></table>",
+            &[
+                ("a", [2.0, 2.0, 2.0, 38.0]),
+                ("b", [3.0, 3.0, 0.0, 10.0]),
+                ("c", [3.0, 29.0, 0.0, 10.0]),
+            ],
+        );
+        // Those of a list are left out above it, but not below it.
+        assert_quirks_rects(
+            "<table><tr><td id=a><div><ul id=b style='height: 10px'></ul></div></table>",
+            &[("a", [2.0, 2.0, 42.0, 28.0]), ("b", [3.0, 3.0, 40.0, 10.0])],
+        );
+        // Those that the page sets are not left out.
+        assert_quirks_rects(
+            "<table><tr><td id=a><p id=b style='height: 10px; margin-top: 7px'></p></table>",
+            &[("a", [2.0, 2.0, 2.0, 19.0]), ("b", [3.0, 10.0, 0.0, 10.0])],
+        );
+        // One with nothing in it has only one margin.
+        assert_quirks_rects(
+            "<table><tr><td id=a><ul id=b></ul><div class=t></div></table>",
+            &[("a", [2.0, 2.0, 42.0, 12.0]), ("b", [3.0, 3.0, 40.0, 0.0])],
+        );
+        assert_quirks_rects(
+            "<table><tr><td id=a><div class='l t'></div>\
+             <p id=b style='height: 10px; clear: left'></p></table>",
+            &[
+                ("a", [2.0, 2.0, 12.0, 22.0]),
+                ("b", [3.0, 13.0, 10.0, 10.0]),
+            ],
+        );
+    }
+
+    #[test]
+    fn the_body_leaves_the_usual_margins_out_above_it_in_quirks_mode() {
+        assert_quirks_rects(
+            "<p id=a style='height: 10px'></p><p id=b style='height: 10px'></p>",
+            &[
+                ("a", [0.0, 0.0, 800.0, 10.0]),
+                ("b", [0.0, 26.0, 800.0, 10.0]),
+            ],
+        );
+        // Other boxes do not.
+        assert_quirks_rects(
+            "<div id=a style='display: inline-block'><p id=b style='height: 10px'></p>\
+             </div>",
+            &[("a", [0.0, 0.0, 0.0, 42.0]), ("b", [0.0, 16.0, 0.0, 10.0])],
         );
     }
 
