@@ -122,6 +122,14 @@ fn start_site() -> Site {
             "/story" => page("Story", "/kept.css", ""),
             "/essay" => page("Essay", "green.css", ""),
             "/words" => answer("text/plain", b"Only words"),
+            "/to-quince" => moved(REMEMBERED),
+            "/quince-4c81d2" => page("Quince 4c81d2", "/blue.css", ""),
+            "/gone" => {
+                let html = "<!DOCTYPE html><title>Gone</title><style>html{background:#208040}</style>";
+                let length = html.len();
+                let head = format!("HTTP/1.1 404 Not Found\r\nContent-Type: text/html\r\nContent-Length: {length}\r\n\r\n");
+                Reply::Send([head.as_bytes(), html.as_bytes()].concat())
+            }
             "/with-login" => moved("https://name:secret@other.example/new"),
             "/away" => moved("https://other.example/back"),
             "/back" => moved("https://page.example/story"),
@@ -1104,18 +1112,328 @@ fn refusal_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
     Ok(())
 }
 
-/// The files under `folder` that have the page's own text in them.
-fn with_mark(folder: &Path, found: &mut Vec<PathBuf>) {
+/// An address that is remembered. Its last part is in its page's title too.
+const REMEMBERED: &str = "https://page.example/quince-4c81d2";
+const REMEMBERED_MARK: &str = "4c81d2";
+
+/// Whether the selected tab shows this in the own engine and has loaded.
+fn is_shown(s: &Session, address: &str, title: &str) -> bool {
+    shown(s).is_some_and(|page| (page.0, page.1) == (address, title))
+}
+
+/// The titles and addresses in the browser history, the oldest first.
+fn history(s: &Session) -> Vec<(String, String)> {
+    let visits = s.library_data.history.iter().rev();
+    visits
+        .map(|visit| (visit.title.clone(), visit.url.clone()))
+        .collect()
+}
+
+/// Mark: the requests for the remembered page when it was copied.
+fn remembered_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
+    let site = SITE.get().ok_or("No server")?;
+    let go = |p: &mut Probe, to: &str| p.command(el, 0, Command::Navigate(to.into()));
+    let visits = || asked("GET /quince-4c81d2 ");
+    let refused = |s: &Session| own(s, |own| own.refused());
+    match p.phase {
+        0 => {
+            p.command(el, 0, Command::SetOwnEngine(true))?;
+            let mut own_engine = OwnEngine::new(p.s()?.network_wake())?;
+            own_engine.use_test_server(site.way.clone());
+            p.s()?.own_engine = Some(own_engine);
+            p.command(el, 0, Command::NewOwnEngineTab)?;
+            go(p, "https://page.example/second")?;
+            p.next();
+        }
+        1 => {
+            if is_shown(p.s()?, "https://page.example/second", "Second") {
+                go(p, "https://page.example/to-quince")?;
+                p.next();
+            }
+        }
+        2 => {
+            if is_shown(p.s()?, REMEMBERED, "Quince 4c81d2") {
+                go(p, "https://page.example/gone")?;
+                p.next();
+            }
+        }
+        // The site's error page, and then an address that gives a refusal page.
+        3 => {
+            if is_shown(p.s()?, "https://page.example/gone", "Gone") {
+                go(p, "https://page.example/words")?;
+                p.next();
+            }
+        }
+        4 => {
+            if refused(p.s()?)? == Some(Refusal::OtherText) {
+                p.marks = vec![visits()];
+                p.command(el, 0, Command::NewOwnEngineTab)?;
+                go(p, REMEMBERED)?;
+                p.next();
+            }
+        }
+        // A copy, and the same tab closed and reopened, are asked for again.
+        5 => {
+            if is_shown(p.s()?, REMEMBERED, "Quince 4c81d2") {
+                let id = p.s()?.tabs.active().ok_or("No tab")?.id;
+                p.command(el, 0, Command::DuplicateTab(id))?;
+                expect("The copy has no tab", p.s()?.tabs.items.len() == 4)?;
+                p.next();
+            }
+        }
+        6 => {
+            if is_shown(p.s()?, REMEMBERED, "Quince 4c81d2") {
+                expect("The copy was not asked for", visits() == p.marks[0] + 2)?;
+                p.command(el, 0, Command::CloseActive)?;
+                expect("It is still open", p.s()?.tabs.items.len() == 3)?;
+                p.command(el, 0, Command::ReopenClosedTab)?;
+                expect("It did not reopen", p.s()?.tabs.items.len() == 4)?;
+                p.next();
+            }
+        }
+        7 => {
+            if is_shown(p.s()?, REMEMBERED, "Quince 4c81d2") {
+                expect("Reopening asked for nothing", visits() == p.marks[0] + 3)?;
+                p.command(el, 0, Command::CloseActive)?;
+                p.s()?
+                    .library_action(Action::Refresh)
+                    .map_err(|e| e.to_string())?;
+                p.next();
+            }
+        }
+        8 => {
+            let visited = history(p.s()?);
+            if !visited.is_empty() {
+                let expected = [
+                    ("Second".into(), "https://page.example/second".into()),
+                    ("Quince 4c81d2".into(), REMEMBERED.into()),
+                ];
+                // Visits of one address within 30 seconds are one.
+                let mut unique = visited.clone();
+                unique.dedup();
+                if unique != expected {
+                    return Err(format!("The history has {visited:?}"));
+                }
+                p.log
+                    .push("own engine: visits, copy and reopened tab".into());
+                p.done = true;
+                el.exit();
+            }
+        }
+        _ => {}
+    }
+    gave_up(p)
+}
+
+/// The same profile started again. `kept`: both tabs are back in the own engine and asked for
+/// again. `dropped`: the switch is off, so neither is, and everything is cleared.
+/// `alone`: the page program is missing, and the browser starts without the own engine.
+fn remembered_restart_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
+    let stage = std::env::var("RUST_BROWSER_OWN_ENGINE_STAGE").unwrap_or_default();
+    let kept = stage == "kept";
+    if stage == "alone" {
+        let windows = &p.s()?.windows;
+        let tabs: Vec<_> = windows.iter().map(urls).collect();
+        let notices: Vec<_> = windows.iter().map(|w| w.notice.as_str()).collect();
+        let said = notices.iter().all(|notice| notice.contains("is missing"));
+        let selected = windows[0].tabs.active_index();
+        if tabs != [vec![navigation::HOME; 2], vec![navigation::HOME]] || !said || selected != 1 {
+            return Err(format!("{tabs:?}, tab {selected}, says {notices:?}"));
+        }
+        // A closed own-engine tab stays for later and is not in the way of the one before.
+        let own = KeptTab::Own(Place::typed(REMEMBERED)?);
+        let page = "http://127.0.0.1:9/";
+        p.s()?.closed.push(KeptTab::System(page.into()));
+        p.s()?.closed.push(own.clone());
+        let window = p.s()?.windows[0].window.id();
+        p.command(el, 0, Command::ReopenClosedTab)?;
+        let s = p.s()?;
+        expect("Not the main window", s.window.id() == window)?;
+        let url = s.tabs.active().map(|tab| tab.url.as_str());
+        expect("The tab before did not reopen", url == Some(page))?;
+        expect("The own-engine tab was lost", s.closed.pop() == Some(own))?;
+        p.command(el, 0, Command::CloseActive)?;
+        p.log.push("own engine: started without it".into());
+        p.done = true;
+        el.exit();
+        return Ok(());
+    }
+    let own_tabs = |s: &Session| -> Vec<TabId> {
+        let tabs = s.tabs.items.iter();
+        let own = tabs.filter(|tab| tab.content.engine.own().is_some());
+        own.map(|tab| tab.id).collect()
+    };
+    match (p.phase, kept) {
+        (0, true) => {
+            let tabs = own_tabs(p.s()?);
+            expect("Not both tabs came back", tabs.len() == 2)?;
+            p.command(el, 0, Command::SelectTab(tabs[1]))?;
+            p.next();
+        }
+        (1, true) => {
+            if is_shown(p.s()?, REMEMBERED, "Quince 4c81d2") {
+                let tabs = own_tabs(p.s()?);
+                p.command(el, 0, Command::SelectTab(tabs[0]))?;
+                p.next();
+            }
+        }
+        (2, true) => {
+            if own(p.s()?, |own| own.refused())? == Some(Refusal::OtherText) {
+                expect("It was not asked for again", asked("GET /words ") == 1)?;
+                p.command(el, 0, Command::SetOwnEngine(false))?;
+                p.log.push("own engine: addresses restored".into());
+                p.done = true;
+                el.exit();
+            }
+        }
+        (0, false) => {
+            let s = p.s()?;
+            expect("A tab came back", own_tabs(s).is_empty())?;
+            expect("Not only the new tab is left", s.tabs.items.len() == 1)?;
+            expect("The server was asked", asked("") == 0)?;
+            s.library_action(Action::Refresh)
+                .map_err(|e| e.to_string())?;
+            p.next();
+        }
+        (1, false) => {
+            if !history(p.s()?).is_empty() {
+                let request = ClearRequest {
+                    history: true,
+                    session: true,
+                    confirmed: true,
+                    ..ClearRequest::default()
+                };
+                p.command(el, 0, Command::ClearData(request))?;
+                p.next();
+            }
+        }
+        (2, false) if p.s()?.clearing.is_none() => {
+            expect("The history is still there", history(p.s()?).is_empty())?;
+            let line = "own engine: addresses dropped and cleared";
+            p.log.push(line.into());
+            p.done = true;
+            el.exit();
+        }
+        _ => {}
+    }
+    gave_up(p)
+}
+
+fn gave_up(p: &mut Probe) -> Result<(), String> {
+    if p.phase == 0 || p.at.elapsed() <= STALLED {
+        return Ok(());
+    }
+    let phase = p.phase;
+    let s = p.s()?;
+    Err(format!(
+        "Phase {phase} did not finish: {:?}, refused {:?}, history {:?}",
+        shown(s),
+        own(s, |own| own.refused()),
+        history(s),
+    ))
+}
+
+#[test]
+#[ignore = "Started by native_own_engine_remembers_only_history_and_session"]
+fn remembered_restart_child() {
+    let root = std::env::var_os("RUST_BROWSER_OWN_ENGINE_ROOT").expect("run by its test");
+    let site = SITE.get_or_init(start_site);
+    let _ = crate::own_engine::TEST_SERVER.set(site.way.clone());
+    run_in(PathBuf::from(root), remembered_restart_steps);
+}
+
+/// The names of the files in the profile that hold the remembered address or title.
+fn remembering(root: &Path) -> Vec<String> {
+    let mut found = Vec::new();
+    with_mark(root, REMEMBERED_MARK, &mut found);
+    let names = found.iter().map(|path| path.strip_prefix(root).unwrap());
+    let mut names: Vec<_> = names.map(|name| name.display().to_string()).collect();
+    names.sort();
+    names
+}
+
+#[test]
+#[ignore = "Requires Windows/WebView2, the page program and the network program with test-server; starts three more test processes"]
+fn native_own_engine_remembers_only_history_and_session() {
+    SITE.get_or_init(start_site);
+    hold_back(false);
+    let (root, _) = run("own-engine-remembered", remembered_steps, |_, _| {});
+    let saved = storage::load(&root.join("session.json")).unwrap();
+    let refused = "https://page.example/words";
+    assert_eq!(
+        saved.own_addresses,
+        [None, Some(refused.into()), Some(REMEMBERED.into())]
+    );
+    // What earlier versions open in their place.
+    assert_eq!(saved.tabs, [navigation::HOME; 3]);
+    let both = ["library.sqlite", "session.json"];
+    assert_eq!(remembering(&root), both);
+    // Where the page program is missing, each such tab gives way to a new-tab page with its
+    // pin, in every window, and the session is still saved with the addresses.
+    let alone = root.with_extension("alone");
+    let program = alone.join("bin").join("browser-test.exe");
+    std::fs::create_dir_all(program.parent().unwrap()).unwrap();
+    std::fs::copy(std::env::current_exe().unwrap(), &program).unwrap();
+    let own = KeptTab::Own(Place::typed(REMEMBERED).unwrap());
+    let mut main = storage::WindowSnapshot {
+        active: 1,
+        pinned: vec![true, true],
+        ..Default::default()
+    };
+    main.push(&own);
+    main.push(&KeptTab::System(navigation::HOME.into()));
+    let mut other = storage::WindowSnapshot::default();
+    other.push(&own);
+    let session = Snapshot::new(saved.settings.clone(), main, vec![other]);
+    let file = alone.join("session.json");
+    storage::save(&file, &session).unwrap();
+    let child = "own_sites::remembered_restart_child";
+    start_child(&program, &alone, child, "alone");
+    let left = storage::load(&file).unwrap();
+    assert_eq!(left.pinned, [true, true]);
+    let address = Some(REMEMBERED.to_string());
+    assert_eq!(left.own_addresses, [address.clone(), None]);
+    assert_eq!(left.other_windows[0].own_addresses, [address]);
+    let _ = std::fs::remove_dir_all(alone);
+
+    restart_own_engine(&root, child, "kept");
+    assert_eq!(remembering(&root), both);
+    restart_own_engine(&root, child, "dropped");
+    assert_eq!(remembering(&root), [] as [&str; 0]);
+    let mut found = Vec::new();
+    with_mark(&root, MARK, &mut found);
+    assert_eq!(found, [] as [PathBuf; 0], "the page was kept on disk");
+    let _ = std::fs::remove_dir_all(root);
+}
+
+/// Reads a file that WebView2's processes may still hold for a moment after the browser
+/// closed; `None` if they removed it.
+fn read_released(path: &Path) -> Option<Vec<u8>> {
+    let since = Instant::now();
+    loop {
+        match std::fs::read(path) {
+            Ok(bytes) => return Some(bytes),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return None,
+            Err(error) if since.elapsed() > STALLED => {
+                panic!("{} cannot be searched: {error}", path.display())
+            }
+            Err(_) => std::thread::sleep(Duration::from_millis(100)),
+        }
+    }
+}
+
+/// The files under `folder` that have `mark` in them.
+fn with_mark(folder: &Path, mark: &str, found: &mut Vec<PathBuf>) {
     for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
         let path = entry.path();
         if path.is_dir() {
-            with_mark(&path, found);
+            with_mark(&path, mark, found);
         } else if path.extension().is_some_and(|kind| kind == "exe") {
             // A copy of one of our programs, which is large.
-        } else if let Ok(bytes) = std::fs::read(&path) {
+        } else if let Some(bytes) = read_released(&path) {
             let has = |mark: &[u8]| bytes.windows(mark.len()).any(|part| part == mark);
-            let wide: Vec<u8> = MARK.encode_utf16().flat_map(u16::to_le_bytes).collect();
-            if has(MARK.as_bytes()) || has(&wide) {
+            let wide: Vec<u8> = mark.encode_utf16().flat_map(u16::to_le_bytes).collect();
+            if has(mark.as_bytes()) || has(&wide) {
                 found.push(path);
             }
         }
@@ -1154,7 +1472,7 @@ fn native_own_engine_opens_a_page_from_the_test_server() {
     let (root, _) = run("own-engine-sites", steps, |_, _| {});
     // The profile, and where the two processes run from and would have a folder.
     let mut found = Vec::new();
-    with_mark(&root, &mut found);
+    with_mark(&root, MARK, &mut found);
     let packages = std::env::var_os("LOCALAPPDATA").map(|data| Path::new(&data).join("Packages"));
     for (folder, start) in [
         (std::env::temp_dir(), "rust-browser-page-"),
@@ -1163,7 +1481,7 @@ fn native_own_engine_opens_a_page_from_the_test_server() {
     ] {
         for entry in std::fs::read_dir(folder).unwrap().flatten() {
             if entry.file_name().to_string_lossy().starts_with(start) {
-                with_mark(&entry.path(), &mut found);
+                with_mark(&entry.path(), MARK, &mut found);
             }
         }
     }

@@ -233,7 +233,7 @@ impl Internet {
                     Step::End(id) => {
                         under_way.remove(&id).unwrap().cancel();
                     }
-                    Step::Page(page) => {
+                    Step::Page { text: page, .. } => {
                         for (address, kind) in wanted {
                             let address = page.address.resolve(address).unwrap();
                             tab.loader.want(&address, *kind).unwrap();

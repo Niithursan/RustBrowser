@@ -213,6 +213,15 @@ impl Place {
         }
     }
 
+    /// Where a tab comes back to that is saved here. Words, and an address that had a
+    /// username or password or is too long, are not written down.
+    pub fn saved(&self) -> Place {
+        match self {
+            Place::TestPage(_) | Place::Address(_) => self.clone(),
+            _ => Place::TestPage(test_pages::START),
+        }
+    }
+
     /// The tab's title while the place is refused.
     pub fn title(&self) -> String {
         match self {

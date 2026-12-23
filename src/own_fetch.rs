@@ -25,7 +25,10 @@ use request_rules::{
     self as rules, Answer, CertificateProblem, Connections, Failure, Impossible, Load, Loader,
     OtherKind, Part, Reason, Request, RequestId, Rules, Step, Text,
 };
-use rust_browser::own_place::{self, Refusal};
+use rust_browser::{
+    engine_api::is_error_page,
+    own_place::{self, Refusal},
+};
 use std::{
     cell::RefCell,
     collections::HashMap,
@@ -186,7 +189,12 @@ fn wake_after(wake: &Wake, wait: Duration) -> bool {
 #[derive(Debug)]
 pub enum ForPage {
     /// The page is there, from this address in the end.
-    Open(WebAddress, Sent),
+    Open {
+        address: WebAddress,
+        sent: Sent,
+        /// The server says that it is an error page, which the page process is not told.
+        is_error: bool,
+    },
     Contents(Vec<u8>),
     /// The page's contents end here, whether or not that was all of them.
     End,
@@ -470,10 +478,14 @@ impl SiteLoads {
                 }
                 None
             }
-            Step::Page(text) => {
+            Step::Page { text, status } => {
                 self.has_page = true;
                 let (address, sent) = opening(text);
-                Some(ForPage::Open(address, sent))
+                Some(ForPage::Open {
+                    address,
+                    sent,
+                    is_error: is_error_page(status),
+                })
             }
             Step::PageContents(piece) => Some(ForPage::Contents(piece)),
             Step::PageEnd(_) => Some(ForPage::End),

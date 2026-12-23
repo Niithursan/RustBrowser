@@ -128,7 +128,7 @@ impl Browser {
                     self.under_way.remove(&id);
                     assert!(self.session.stop(id));
                 }
-                Step::Page(_) => {
+                Step::Page { .. } => {
                     for (file, kind) in [("s", FileKind::StyleSheet), ("p", FileKind::Picture)] {
                         let file = address(&format!("https://b.example/{file}"));
                         self.loader.want(&file, kind).unwrap();

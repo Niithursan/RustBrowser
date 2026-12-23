@@ -97,6 +97,11 @@ impl LoadTarget {
     }
 }
 
+/// Whether a server says with this status that its page is an error page, in every engine.
+pub fn is_error_page(status: u16) -> bool {
+    (400..=599).contains(&status)
+}
+
 /// Owned adapter events, never COM objects, rendering resources or privileged IPC.
 /// `navigation_id` is an opaque sequence scoped to an individual adapter/view.
 #[derive(Clone, Debug, PartialEq, Eq)]

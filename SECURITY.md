@@ -277,8 +277,14 @@ network process; `native_own_engine_refuses_typed_addresses` checks that a serve
 the typed address gets no connection. In tests a tab opens addresses only once it was given
 the test server, by code that is compiled only into tests. Only a press on that page's button opens the address, in a
 new tab with the system engine; the toolbar page sends no address with it, because the
-browser knows the one it refused. The toolbar page cannot ask for a refusal page. Saved own-engine tabs must name a shipped page; anything else
-makes the saved session invalid, and with the switch off they are dropped at start.
+browser knows the one it refused. The toolbar page cannot ask for a refusal page. A saved own-engine tab must name a
+shipped page or a website's address, without a username or password; anything else makes the
+saved session invalid. With the switch off they are dropped at start, and with it on each goes
+through every check again. They are saved apart from the other tabs' addresses, so that no version
+opens one in the system engine unasked. Of a website the own engine shows, only its address and
+title are written to disk, in the browser history and the session;
+`native_own_engine_remembers_only_history_and_session` looks through the whole profile folder
+for more, and again after Clear browsing data.
 
 More rules in `src/own_place.rs` are in place for when the gate opens. They are asked
 each time an address is opened, Try again included, before anything is looked up:

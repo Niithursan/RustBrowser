@@ -78,7 +78,11 @@ pub enum Step {
     /// nothing.
     End(RequestId),
     /// The page is there: it needs a page process, which may want files from now on.
-    Page(Text),
+    Page {
+        text: Text,
+        /// For the browser alone. An error page of the site is a page too.
+        status: u16,
+    },
     PageContents(Vec<u8>),
     PageEnd(End),
     /// There is nothing to show.
@@ -150,6 +154,8 @@ struct PageLoad {
     load: Load,
     /// When it was asked for.
     opened: Instant,
+    /// The status it was answered with; zero until then, when nobody is told.
+    status: u16,
     /// Its site, once it is there and may want files.
     site: Option<Site>,
     running: BTreeMap<RequestId, Running>,
@@ -176,6 +182,7 @@ impl PageLoad {
         PageLoad {
             load,
             opened,
+            status: 0,
             site: None,
             running: BTreeMap::new(),
             waiting: BTreeMap::new(),
@@ -456,6 +463,9 @@ impl Loader {
             }
         };
         if let Ok(Next::PassOn(text)) = next {
+            if let (Whose::Page, Ok(answer)) = (running.whose, answer) {
+                page.status = answer.status;
+            }
             let keep = match (running.whose, answer) {
                 (Whose::File(kind, _), Ok(answer)) => {
                     let question = &running.question;
@@ -699,10 +709,12 @@ impl Loader {
         };
         self.steps.push_back(match whose {
             Whose::Page => {
-                if let Some(page) = &mut self.page {
-                    page.site = text.address.site();
-                }
-                Step::Page(text)
+                let Some(page) = &mut self.page else {
+                    return;
+                };
+                page.site = text.address.site();
+                let status = page.status;
+                Step::Page { text, status }
             }
             Whose::File(_, file) => Step::File(file, Part::StyleSheet(text)),
         });

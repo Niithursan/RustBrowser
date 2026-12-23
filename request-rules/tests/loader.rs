@@ -1049,3 +1049,21 @@ fn files_used_again_count_by_size_and_style_sheets_by_number_too() {
     let file = tab.want(SHEET, StyleSheet);
     assert_eq!(tab.result(file), Some(Err(Reason::Failed(Failure::Ended))));
 }
+
+/// The page process is not told, but the browser keeps no visit to an error page.
+#[test]
+fn a_page_is_told_with_the_status_of_its_last_answer() {
+    let html = [("content-type", "text/html")];
+    for status in [200, 403, 404, 503] {
+        let mut tab = Tab::on("https://a.example/");
+        tab.answer("a.example/", 302, &[("location", "/there")]);
+        tab.answer("a.example/there", status, &html);
+        let id = tab.sent_to("a.example/there").id;
+        tab.end(id);
+        let told = tab.said.iter().find_map(|step| match step {
+            Step::Page { text, status } => Some((text.address.as_str(), *status)),
+            _ => None,
+        });
+        assert_eq!(told, Some(("https://a.example/there", status)));
+    }
+}

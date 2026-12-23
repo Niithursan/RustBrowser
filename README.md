@@ -1305,11 +1305,17 @@ website is treated like a typed address, so for now it shows the refusal page. A
 anything else, such as a mail address, opens nowhere, and a notice says so; that includes a
 link to another part of the same page (`#part`). Stop ends a load that has shown nothing yet. Links cannot be reached with
 the keyboard or opened in a new tab yet, and the list of pages is not saved with the
-session. A tab keeps its engine for its whole life. Own-engine tabs are saved with the
-session and come back while the switch is on; turned off, they are left out at the
-next start (a version without own-engine tabs opens a new-tab page in their place).
-A tab on a refusal page comes back as the Start page, also with Reopen closed window, and
-Reopen closed tab does not bring own-engine tabs back yet.
+session. A tab keeps its engine for its whole life, and Duplicate tab, Reopen closed tab and Reopen
+closed window keep it too. Own-engine tabs are saved with the
+session, website addresses included, and come back while the switch is on; turned off, they
+are left out at the next start (a version that does not know such a tab opens a new-tab page
+in its place). A tab that comes back goes through every check again, so it may show a refusal
+page. Typed words, and an address that had a username or password in it or is too long, are
+not saved: such a tab comes back as the Start page. Once websites open, those that have
+shown are in the browser history under the same rules as in other tabs (addresses with a query
+and a site's error pages are left out), and refusal pages are not. Apart from the history and
+the session the own engine keeps nothing of a website on disk, and Clear browsing data
+covers both.
 When its page process does not answer for 5 seconds (it is asked once a second), or takes
 longer than that for a picture once its page is ready to be shown, the
 picture is dimmed and the toolbar asks "This page isn't responding" with **Wait**
@@ -1372,7 +1378,7 @@ Microsoft about an issuer of certificates it does not know, which a few tests sh
 `fetching/` runs in the network program (`network/`, `rust-browser-network.exe`), which the
 browser starts locked down for the first real site in an own-engine tab. It is packaged
 already, but no build opens real sites yet. On Windows its tests start it for real. In the
-browser itself four tests do, which open pages from the test server in a window. The first
+browser itself five tests do, which open pages from the test server in a window. The first
 of these two follows links within a site and to another, goes back and forward and reloads;
 the second goes through refusal pages with each set of buttons:
 
