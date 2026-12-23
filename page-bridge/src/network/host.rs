@@ -15,12 +15,12 @@
 #[cfg(feature = "misbehave")]
 use crate::windows::ContainerDetails;
 use crate::{
-    conversation::{Conversation, Incoming, Message, Wake},
+    conversation::{Conversation, Incoming, Wake},
     network::{
         message::{FromNetwork, Reader, ToNetwork, Writer},
         session::{Outcome, Session},
     },
-    outgoing::Waits,
+    outgoing::Message,
     session::Fault,
     windows::{Child, Ending, Launcher, LockdownError, OUT_OF_MEMORY, Program},
 };
@@ -83,7 +83,7 @@ struct Running {
     child: Arc<Child>,
     conversation: Conversation<FromNetwork, ToNetwork>,
     session: Session,
-    /// Waiting for the lockdown to be confirmed.
+    /// Waiting for the lockdown to be confirmed. The rules allow a tab few requests at once.
     not_sent: Vec<ToNetwork>,
     /// How long its start or its answer has been waited for.
     waited: Duration,
@@ -293,7 +293,7 @@ impl Network {
     }
 }
 
-impl Waits for ToNetwork {
+impl Message for ToNetwork {
     fn holds(&self) -> usize {
         match self {
             ToNetwork::Ask { request, .. } => {
@@ -311,8 +311,6 @@ impl Waits for ToNetwork {
         Some(next)
     }
 }
-
-impl Message for ToNetwork {}
 
 impl Running {
     fn start(launcher: &Launcher, wake: Wake) -> Result<Running, LockdownError> {

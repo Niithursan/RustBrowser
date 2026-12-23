@@ -41,7 +41,8 @@ const LONGEST_ADDRESS: usize = 8192;
 /// How long to wait if Windows does not say.
 const WAIT: Duration = Duration::from_secs(10);
 
-/// What Windows gets in place of an issuer's certificate that is not there: an empty
+/// What Windows gets in place of an issuer's certificate that is not there, also when it
+/// asks only for what was kept, as nothing is: an empty
 /// structure, which is no certificate. If it is told that there is nothing, it remembers
 /// the address for some seconds and does not ask again. A site chooses the addresses in
 /// its certificate and could so mark a person whom another site then recognises. It
@@ -92,8 +93,8 @@ struct Found {
 ///
 /// # Safety
 ///
-/// `object` is one of Windows' numbers for a kind of object and never read as a pointer, `address` is NUL-terminated, `auxiliary` is null or points to what it says, and the
-/// other pointers can be written to.
+/// `address` is NUL-terminated, `auxiliary` is null or points to what it says, and `found`,
+/// `free` and `free_context` can be written to.
 unsafe extern "system" fn retrieve_encoded_object(
     address: PCWSTR,
     object: PCSTR,
@@ -124,6 +125,7 @@ unsafe extern "system" fn retrieve_encoded_object(
     // Not for a list of withdrawn certificates: whether one that cannot be had counts as
     // empty is for Windows to say. One that a site chose is never asked for, as nobody
     // trusts its issuer.
+    // `object` is one of Windows' numbers and points to nothing.
     let is_issuer = object == CONTEXT_OID_CERTIFICATE || object == CONTEXT_OID_CAPI2_ANY;
     let file = file.or_else(|| is_issuer.then(|| NO_ISSUER.to_vec()));
     let length = file.as_ref().map(|file| u32::try_from(file.len()));

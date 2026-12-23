@@ -463,7 +463,7 @@ How each page process is kept apart and held to its limits:
 - **A process that does not read.** What the browser sends waits until the process reads it
   (`page-bridge/src/outgoing.rs`). A server decides how small the pieces of a page are, so
   those that wait are joined to up to 64 KiB, and what is left of a page is dropped when
-  another is opened. At most 96 MiB may wait for one process, counted with what each message
+  another is opened. At most about 96 MiB may wait for one process, counted with what each message
   takes beside its contents. The rules pass on at most 64 MiB for a page, so only a process
   that does not read gets there, and it is ended as one that stopped answering, also if it goes on
   answering "are you still there?".
@@ -530,11 +530,11 @@ How each page process is kept apart and held to its limits:
   pages: a real site can open none of the browser's own pages, by a link or a redirect. Anything
   else is refused with a notice, and nothing is ever handed to the system engine. A page
   process may send one link for each click the browser sent it; one more ends it
-  as a bad message. A click counts for 5 seconds and only while its tab is shown; a link after
-  that leads nowhere. Until the site a link leads to has answered, the tab keeps the address
+  as a bad message. Only the latest click counts, for one link, for 5 seconds and while its
+  tab is shown; any other link leads nowhere, also one of a page that was only slow. Until the site a link leads to has answered, the tab keeps the address
   of the page it still shows, in the address field, the session and everywhere else, because
-  that page chose the other one and may look like it. For a typed address, Back and Forward the
-  new address shows at once. The page before draws again only when the page area changes its
+  that page chose the other one and may look like it; Reload, Back and Forward start from it too. For a typed address, Back
+  and Forward the new address shows at once. The page before draws again only when the page area changes its
   size. The browser keeps the tab's back/forward list and numbers each
   page it sends; until the page process says that page is open, whatever it sends
   is about the page before and is ignored.

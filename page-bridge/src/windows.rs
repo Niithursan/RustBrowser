@@ -498,7 +498,6 @@ impl Launcher {
     ) -> Result<Started, LockdownError> {
         // For its job and the memory check.
         let memory_limit = program.memory_limit();
-        let job_limit = memory_limit;
         let mut container = self.new_container(program)?;
         #[cfg(feature = "misbehave")]
         self.remember(&container);
@@ -671,20 +670,26 @@ impl Launcher {
             )
         };
         drop(list);
+        #[cfg(not(feature = "misbehave"))]
+        let check_limit = memory_limit;
         #[cfg(feature = "misbehave")]
-        let memory_limit = self.check_limit.unwrap_or(memory_limit);
+        let check_limit = self.check_limit.unwrap_or(memory_limit);
         let child = Child {
             process: Arc::new(Process::new(
                 process_handle,
                 job,
-                memory_limit,
+                check_limit,
                 program.makes_room(),
             )),
             #[cfg(feature = "misbehave")]
             container: container.details(),
         };
         // Until it is resumed it has run nothing; a failure from here on ends it
-        // with `child`.
+        // with `child`, once it is known to be in the job that ends it.
+        child
+            .process
+            .job
+            .verify(&child.process.handle, memory_limit)?;
         revoked?;
         verify(
             &child.process.handle,
@@ -692,7 +697,6 @@ impl Launcher {
             program.permissions(),
         )?;
         verify_token(&child.process.handle, self.lockdown)?;
-        child.process.job.verify(&child.process.handle, job_limit)?;
         self.delete(&mut container)?;
         self.memory_check.watch(&child.process)?;
         // SAFETY: `thread` is the suspended main thread, owned above.
@@ -968,13 +972,16 @@ impl Job {
         let ok =
             unsafe { IsProcessInJob(process.as_raw_handle(), self.0.as_raw_handle(), &mut is_in) }
                 != 0;
-        check(ok, "read the process's job")?;
-        if is_in == 0 {
+        let is_in = check(ok, "read the process's job").and_then(|()| match is_in {
+            0 => Err(refuse("not in its job")),
+            _ => Ok(()),
+        });
+        if is_in.is_err() {
             // Ending the job, as is done otherwise, would leave it there.
             // SAFETY: the process is open, and this program started it.
             unsafe { TerminateProcess(process.as_raw_handle(), 1) };
-            return Err(refuse("not in its job"));
         }
+        is_in?;
         // SAFETY: plain data, filled by the call below.
         let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { zeroed() };
         // SAFETY: the job is open and `limits` is the structure the class names.

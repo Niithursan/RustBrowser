@@ -12,21 +12,30 @@ use std::{
     sync::{Condvar, Mutex, MutexGuard, PoisonError},
 };
 
-/// The most memory that messages to one process may take while they wait. The rules pass
+/// About the most memory that messages to one process may take while they wait. The rules pass
 /// on at most 64 MiB for one page with its files (`request_rules::Loader`), and what is
 /// left of the page before is dropped, so only a process that does not read gets here.
 pub(crate) const MOST_UNREAD: usize = 96 << 20;
 
-/// What the memory of one more piece costs beside its bytes, at most.
+/// What one more allocation costs beside its bytes, about.
 const PIECE: usize = 32;
 
-/// A message that can wait.
-pub(crate) trait Waits: Sized {
+/// For how many messages an empty queue keeps room.
+const FEW: usize = 64;
+
+/// A message that can be sent to a process, and waits until it reads it.
+pub(crate) trait Message: Sized + Send + 'static {
     /// The memory it holds beside itself, in bytes.
     fn holds(&self) -> usize;
 
-    /// Takes `next`, which comes right after it, into itself, or gives it back.
+    /// Takes `next`, which comes right after it, into itself, or gives it back. Then
+    /// nothing more joins this one, so it keeps no memory for that.
     fn join(&mut self, next: Self) -> Option<Self>;
+
+    /// The size whose picture memory it gives back, if it does.
+    fn gives_back(&self) -> Option<u32> {
+        None
+    }
 }
 
 /// Messages in the order in which they were added, up to [`MOST_UNREAD`].
@@ -37,7 +46,7 @@ pub(crate) struct Waiting<M> {
     too_much: bool,
 }
 
-impl<M: Waits> Waiting<M> {
+impl<M: Message> Waiting<M> {
     pub(crate) fn new() -> Waiting<M> {
         Waiting {
             messages: VecDeque::new(),
@@ -47,7 +56,8 @@ impl<M: Waits> Waiting<M> {
     }
 
     fn cost(message: &M) -> usize {
-        size_of::<M>() + PIECE + message.holds()
+        // Twice, as the queue grows by doubling.
+        2 * size_of::<M>() + PIECE + message.holds()
     }
 
     pub(crate) fn add(&mut self, message: M) {
@@ -78,6 +88,10 @@ impl<M: Waits> Waiting<M> {
     pub(crate) fn next(&mut self) -> Option<M> {
         let message = self.messages.pop_front()?;
         self.memory -= Waiting::cost(&message);
+        if self.messages.is_empty() {
+            // Not what a long queue took.
+            self.messages.shrink_to(FEW);
+        }
         Some(message)
     }
 
@@ -113,7 +127,7 @@ struct Queue<M> {
     closed: bool,
 }
 
-impl<M: Waits> Outgoing<M> {
+impl<M: Message> Outgoing<M> {
     pub(crate) fn new() -> Outgoing<M> {
         Outgoing {
             queue: Mutex::new(Queue {
@@ -140,10 +154,11 @@ impl<M: Waits> Outgoing<M> {
         !queue.waiting.is_too_much()
     }
 
-    /// Adds `message`, which gives this size's picture memory back, unless one that does
-    /// so still waits. The process cannot have read that, so it may not have sent another
+    /// Adds `message`, which gives a size's picture memory back, unless one that does so
+    /// for the same size still waits. The process cannot have read that, so it may not have sent another
     /// picture, and answers to one that does so all the same would add up.
-    pub(crate) fn give_back(&self, size: u32, message: M) {
+    pub(crate) fn give_back(&self, message: M) {
+        let size = message.gives_back().unwrap_or(0);
         let mut queue = self.lock();
         if !queue.closed && mem::replace(&mut queue.giving_back, size) != size {
             queue.waiting.add(message);
@@ -160,14 +175,13 @@ impl<M: Waits> Outgoing<M> {
     }
 
     /// Waits for the next message. `None` once it was closed and nothing waits.
-    /// `gives_back` says whether one gives a size's picture memory back.
-    pub(crate) fn next(&self, gives_back: impl Fn(&M) -> Option<u32>) -> Option<M> {
+    pub(crate) fn next(&self) -> Option<M> {
         let mut queue = self.lock();
         loop {
             if let Some(message) = queue.waiting.next() {
                 // Before it is written, so before the process can answer it. Another
                 // size's may wait by now.
-                if gives_back(&message).is_some_and(|size| size == queue.giving_back) {
+                if message.gives_back() == Some(queue.giving_back) {
                     queue.giving_back = 0;
                 }
                 return Some(message);
@@ -202,7 +216,7 @@ mod tests {
     #[derive(Debug, PartialEq)]
     struct Piece(u32, Vec<u8>);
 
-    impl Waits for Piece {
+    impl Message for Piece {
         fn holds(&self) -> usize {
             self.1.capacity()
         }
@@ -213,6 +227,10 @@ mod tests {
             }
             self.1.extend(next.1);
             None
+        }
+
+        fn gives_back(&self) -> Option<u32> {
+            Some(self.0)
         }
     }
 
@@ -240,7 +258,7 @@ mod tests {
             waiting.add(piece(added % 2, 1));
             added += 1;
         }
-        let each = size_of::<Piece>() + PIECE;
+        let each = 2 * size_of::<Piece>() + PIECE;
         assert!(added as usize <= MOST_UNREAD / each + 1, "{added}");
         assert_eq!(waiting.next(), None);
         waiting.add(piece(1, 1));
@@ -261,18 +279,17 @@ mod tests {
     #[test]
     fn memory_is_given_back_once_until_that_was_sent() {
         let outgoing = Outgoing::new();
-        let gives_back = |piece: &Piece| Some(piece.0);
-        outgoing.give_back(1, piece(1, 0));
-        outgoing.give_back(1, piece(1, 0));
-        outgoing.give_back(2, piece(2, 0));
+        outgoing.give_back(piece(1, 0));
+        outgoing.give_back(piece(1, 0));
+        outgoing.give_back(piece(2, 0));
         // The first is sent, but by now it is about the size before.
-        assert_eq!(outgoing.next(gives_back), Some(piece(1, 0)));
-        outgoing.give_back(2, piece(2, 0));
-        assert_eq!(outgoing.next(gives_back), Some(piece(2, 0)));
-        outgoing.give_back(2, piece(2, 0));
+        assert_eq!(outgoing.next(), Some(piece(1, 0)));
+        outgoing.give_back(piece(2, 0));
+        assert_eq!(outgoing.next(), Some(piece(2, 0)));
+        outgoing.give_back(piece(2, 0));
         outgoing.close();
-        assert_eq!(outgoing.next(gives_back), Some(piece(2, 0)));
-        assert_eq!(outgoing.next(gives_back), None);
+        assert_eq!(outgoing.next(), Some(piece(2, 0)));
+        assert_eq!(outgoing.next(), None);
     }
 
     #[test]
@@ -281,6 +298,6 @@ mod tests {
         assert!(outgoing.add(piece(1, 1)));
         outgoing.drop_all();
         assert!(outgoing.add(piece(1, 1)));
-        assert_eq!(outgoing.next(|_| None), None);
+        assert_eq!(outgoing.next(), None);
     }
 }

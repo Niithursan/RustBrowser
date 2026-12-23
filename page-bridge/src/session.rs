@@ -177,8 +177,9 @@ pub struct Session {
     loading: Loading,
     /// Clicks sent to the latest page that followed no link so far.
     clicks: u32,
-    /// When the last of them was made, unless the page was hidden since.
-    clicked: Option<Instant>,
+    /// When the latest was made, unless a link was followed with it or the page was hidden
+    /// since.
+    fresh_click: Option<Instant>,
 }
 
 /// Pointer moves and wheel turns, which can come far faster than a page is
@@ -208,7 +209,7 @@ impl Session {
             opened: 0,
             loading: Loading::default(),
             clicks: 0,
-            clicked: None,
+            fresh_click: None,
         }
     }
 
@@ -222,7 +223,7 @@ impl Session {
             ..Loading::default()
         };
         self.clicks = 0;
-        self.clicked = None;
+        self.fresh_click = None;
         self.motion.pointer = None;
         self.motion.wheel = None;
         self.page
@@ -261,19 +262,27 @@ impl Session {
     /// The pointer's button came up over the page, which may follow one link.
     pub fn clicked(&mut self, now: Instant) {
         self.clicks = self.clicks.saturating_add(1);
-        self.clicked = Some(now);
+        self.fresh_click = Some(now);
     }
 
-    /// Whether a link followed now can come from a click just made. If not it leads
-    /// nowhere, but the page process may only have been slow.
-    pub fn just_clicked(&self, now: Instant) -> bool {
-        self.clicked
+    /// Whether a link followed now can come from a click just made, which is good for one.
+    /// If not it leads nowhere, but the page process may only have been slow.
+    pub fn take_click(&mut self, now: Instant) -> bool {
+        self.fresh_click
+            .take()
             .is_some_and(|at| now.saturating_duration_since(at) <= LONGEST_CLICK)
+    }
+
+    /// The browser did not look for this long, in which a link may have waited for it.
+    pub fn not_looked(&mut self, time: Duration) {
+        if let Some(at) = &mut self.fresh_click {
+            *at += time;
+        }
     }
 
     /// The page is hidden: nobody clicks there any more.
     pub fn hidden(&mut self) {
-        self.clicked = None;
+        self.fresh_click = None;
     }
 
     /// The pointer moved to this point of the page area.
@@ -876,15 +885,23 @@ mod tests {
         let mut session = ready();
         let clicked = Instant::now();
         let after = |seconds| clicked + Duration::from_secs(seconds);
-        assert!(!session.just_clicked(clicked));
+        assert!(!session.take_click(clicked));
         session.clicked(clicked);
-        assert!(session.just_clicked(after(5)) && !session.just_clicked(after(6)));
+        assert!(!session.take_click(after(6)));
+        // One that was saved is not good again with the next.
+        session.clicked(clicked);
+        session.clicked(clicked);
+        assert!(session.take_click(after(5)) && !session.take_click(after(5)));
+        session.clicked(clicked);
+        session.not_looked(Duration::from_secs(20));
+        assert!(session.take_click(after(25)));
+        session.clicked(clicked);
         session.hidden();
-        assert!(!session.just_clicked(clicked));
+        assert!(!session.take_click(clicked));
         // Nor is it good for a link of the next page.
         session.clicked(clicked);
         session.next_page(PAGE);
-        assert!(!session.just_clicked(clicked));
+        assert!(!session.take_click(clicked));
     }
 
     #[test]

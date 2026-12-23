@@ -29,7 +29,7 @@ person. All eight are fixed except for one, which is for the owner to decide.
 | 5. Four parts of the lockdown are set but never confirmed | Other | Fixed | `a_lockdown_of_which_any_part_is_missing_keeps_the_page_closed` |
 | 6. A page process can save clicks and follow links with them later | Other | Fixed | `a_click_is_good_for_a_link_for_5_seconds_while_the_page_is_shown` |
 | 7. A title can turn the direction of the browser's own text beside it | Other | Fixed | `a_title_cannot_turn_the_text_around_it` |
-| 8. A certificate below a withdrawn issuer's certificate is accepted | Other | Not fixed, open for the owner (#221) | See below |
+| 8. A certificate below a withdrawn issuer's certificate is accepted | Other | Not fixed (#304), open for the owner (#221) | See below |
 
 Ordinary bugs were filed: #296 (titles without end), #297 (loading without a limit), #298
 (slow pictures), #299 (memory of style rules), #300 (slow pages), #301 (certificates and
@@ -46,7 +46,7 @@ To see a fixed one fail, put its test on `c52f21a`. The lockdown is LPAC unless
    there?" by counting, so it never counts as hung. 4 MiB in pieces of one byte took 376 MiB
    in the browser, and eight pages of 16 MiB after each other took 130 MiB, as nothing sent
    for an earlier page was dropped. Now small pieces are joined, what is left of an earlier page is
-   dropped, and a process for which more than 96 MiB wait is ended
+   dropped, and a process for which more than about 96 MiB wait is ended
    (`page-bridge/src/outgoing.rs`). `cargo test -p rust-browser-page --test flood`.
 2. **The visitor's own network.** With IPv6 every device at home has a public address. A
    server learns the first half of it from the visitor and can name `http://` and the
@@ -74,7 +74,7 @@ To see a fixed one fail, put its test on `c52f21a`. The lockdown is LPAC unless
    four are read back now. `cargo test -p rust-browser-page --test containers`.
 6. **Saved clicks.** A page process may follow one link for each click, but nothing said when.
    One that was taken over could use a click much later, also while its tab was hidden. Now a
-   click counts for 5 seconds and only while the page is shown.
+   click counts for 5 seconds, for one link and only while the page is shown.
    `cargo test -p page-bridge --lib session`.
 7. **Titles.** Characters such as U+202E turned the text after a title around. They are
    removed for both engines. `cargo test --lib tabs`.

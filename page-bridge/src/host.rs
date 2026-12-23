@@ -27,12 +27,12 @@
 #[cfg(feature = "misbehave")]
 use crate::windows::ContainerDetails;
 use crate::{
-    conversation::{Conversation, Incoming, Message, Wake},
+    conversation::{Conversation, Incoming, Wake},
     message::{
         FONT_FILES, FilePart, Key, MAX_PIECE, Modifiers, Notice, Opening, Reader, Sent, Size,
         ToBrowser, ToPage, Writer,
     },
-    outgoing::{Waiting, Waits},
+    outgoing::{Message, Waiting},
     session::{Fault, Outcome, Session},
     windows::{Child, Ending, Launcher, LockdownError, OUT_OF_MEMORY, Program, SharedMemory},
 };
@@ -151,7 +151,7 @@ pub enum Change {
     Stopped(Stop),
 }
 
-impl Waits for ToPage {
+impl Message for ToPage {
     fn holds(&self) -> usize {
         let sent = |sent: &Sent| sent.encoding.as_ref().map_or(0, String::capacity);
         match self {
@@ -187,14 +187,13 @@ impl Waits for ToPage {
             _ => return Some(next),
         };
         if bytes.len() + more.len() > MAX_PIECE {
+            bytes.shrink_to_fit();
             return Some(next);
         }
         bytes.extend(more);
         None
     }
-}
 
-impl Message for ToPage {
     fn gives_back(&self) -> Option<u32> {
         match self {
             ToPage::BufferBack { size } => Some(*size),
@@ -637,6 +636,7 @@ impl PageProcess {
         for since in self.awaited().into_iter().flatten() {
             *since = (*since + not_looked).min(now);
         }
+        self.session.not_looked(not_looked);
         let hung = [self.since_start, self.since_question, self.since_picture]
             .into_iter()
             .flatten()
@@ -709,7 +709,7 @@ impl PageProcess {
             Outcome::Wanted(wanted) => self.changes.push(Change::Wanted(wanted)),
             Outcome::GiveBack { size } => self.give_back(size),
             Outcome::LinkFollowed(address) => {
-                if self.session.just_clicked(Instant::now()) {
+                if self.session.take_click(Instant::now()) {
                     self.changes.push(Change::LinkFollowed(address));
                 }
             }
@@ -754,8 +754,7 @@ impl PageProcess {
 
     /// Lets the page process draw into its memory again.
     fn give_back(&mut self, size: u32) {
-        self.conversation
-            .give_back(size, ToPage::BufferBack { size });
+        self.conversation.give_back(ToPage::BufferBack { size });
     }
 
     fn send(&self, message: ToPage) {

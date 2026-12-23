@@ -45,10 +45,6 @@ fn hold_back(hold: bool) {
     OPEN.1.notify_all();
 }
 
-fn is_held_back() -> bool {
-    !*OPEN.0.lock().unwrap()
-}
-
 /// Whether the server was asked for this, and how often.
 fn asked(line: &str) -> usize {
     let requests = SITE.get().map(|site| site.server.requests());
@@ -644,7 +640,7 @@ fn link_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
             }
         }
         // Until the other site answers, the page that led there goes by its own address.
-        8 if is_held_back() => {
+        8 => {
             if asked("GET /held-essay ") == 1 && p.at.elapsed() > Duration::from_millis(500) {
                 expect("Nothing loads", own(p.s()?, |own| own.loading())?)?;
                 let url = p.s()?.tabs.active().map(|tab| tab.url.clone());
@@ -652,11 +648,29 @@ fn link_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
                     return Err(format!("The page before goes by {url:?}"));
                 }
                 if toolbar_shows(p, true, LIST)? {
-                    hold_back(false);
+                    // And moves go from there: after it comes the story.
+                    expect("The ways are wrong", ways(p.s()?) == Some((true, true)))?;
+                    p.command(el, 0, Command::Forward)?;
+                    p.next();
                 }
             }
         }
-        8 => {
+        9 => {
+            if has_loaded(p.s()?, "Story") {
+                p.command(el, 0, Command::Back)?;
+                p.next();
+            }
+        }
+        10 => {
+            if list_is_back(p)? {
+                let process = page_process(p.s()?)?;
+                expect("A link not waited for ended it", process == p.marks[0])?;
+                click_link(p.s()?, "https://other.example/held-essay")?;
+                hold_back(false);
+                p.next();
+            }
+        }
+        11 => {
             if has_loaded(p.s()?, "Essay") {
                 let process = page_process(p.s()?)?;
                 expect("Two sites had one page process", process != p.marks[0])?;
@@ -665,17 +679,18 @@ fn link_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
                 p.next();
             }
         }
-        9 => {
+        12 => {
             if list_is_back(p)? {
                 let process = page_process(p.s()?)?;
                 expect("Back left it in the other site's", process != p.marks[0])?;
-                expect("Files outlived the site", asked("GET /kept.css ") == 2)?;
+                // The story asked again too: files go as soon as another site is asked for.
+                expect("Files outlived the site", asked("GET /kept.css ") == 3)?;
                 p.marks[0] = process;
                 p.command(el, 0, Command::Forward)?;
                 p.next();
             }
         }
-        10 => {
+        13 => {
             if has_loaded(p.s()?, "Essay") {
                 let process = page_process(p.s()?)?;
                 expect("Forward left it in the other site's", process != p.marks[0])?;
@@ -683,7 +698,7 @@ fn link_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
                 p.next();
             }
         }
-        11 => {
+        14 => {
             if list_is_back(p)? {
                 p.marks[0] = page_process(p.s()?)?;
                 click_link(p.s()?, "/away")?;
@@ -691,7 +706,7 @@ fn link_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
             }
         }
         // Only where it ends decides.
-        12 => {
+        15 => {
             if has_loaded(p.s()?, "Story") {
                 let process = page_process(p.s()?)?;
                 expect("Its own site got another process", process == p.marks[0])?;
@@ -706,7 +721,7 @@ fn link_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
                 p.next();
             }
         }
-        13 => {
+        16 => {
             if has_loaded(p.s()?, "Story") {
                 let process = page_process(p.s()?)?;
                 expect("Reload kept the page process", process != p.marks[0])?;
@@ -717,7 +732,7 @@ fn link_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
             }
         }
         // None of these leads anywhere, and a notice says so.
-        14 => {
+        17 => {
             if list_is_back(p)? {
                 let process = page_process(p.s()?)?;
                 expect("Back changed the page process", process == p.marks[0])?;
@@ -725,12 +740,12 @@ fn link_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
                 p.next();
             }
         }
-        15..=17 => {
+        18..=20 => {
             let (refused, next) = [
                 (own_place::NO_SUCH_LINKS, "mailto:someone@page.example"),
                 (own_place::NO_SUCH_LINKS, "#part"),
                 (own_place::NO_PARTS, "https://localhost/"),
-            ][phase as usize - 15];
+            ][phase as usize - 18];
             if p.s()?.notice == refused {
                 // Not what it looks like: the notice's bar is taking room from the page.
                 expect("It led somewhere", has_loaded(p.s()?, "List"))?;
@@ -745,7 +760,7 @@ fn link_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
                 p.next();
             }
         }
-        18 | 20 => {
+        21 | 23 => {
             if own(p.s()?, |own| own.refused())? == Some(Refusal::NotPublic) {
                 let s = p.s()?;
                 expect(
@@ -762,21 +777,21 @@ fn link_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
                 p.next();
             }
         }
-        19 => {
+        22 => {
             if list_is_back(p)? {
                 p.command(el, 0, Command::Forward)?;
                 p.next();
             }
         }
         // Test pages are in the same list.
-        21 => {
+        24 => {
             if list_is_back(p)? {
                 p.marks[0] = page_process(p.s()?)?;
                 p.command(el, 0, Command::Back)?;
                 p.next();
             }
         }
-        22 => {
+        25 => {
             if start_page_shown(p.s()?).is_some() {
                 let process = page_process(p.s()?)?;
                 expect("A test page is in a site's process", process != p.marks[0])?;
@@ -784,7 +799,7 @@ fn link_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
                 p.next();
             }
         }
-        23 if list_is_back(p)? => {
+        26 if list_is_back(p)? => {
             expect("Something else was reloaded", reloads(site) == 2)?;
             expect("Another tab opened", p.s()?.tabs.items.len() == 2)?;
             p.log.push("own engine: links across sites".into());

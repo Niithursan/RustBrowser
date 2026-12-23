@@ -12,7 +12,7 @@
 
 use crate::{
     frame::{ReadError, Refused, send},
-    outgoing::{Outgoing, Waits},
+    outgoing::{Message, Outgoing},
     windows::{Child, LockdownError, Started},
 };
 use std::{
@@ -75,14 +75,6 @@ struct Received<M> {
     waker: Arc<Waker>,
     /// How many more messages this look may handle.
     left: usize,
-}
-
-/// A message that can be sent to a process.
-pub(crate) trait Message: Waits + Send + 'static {
-    /// The size whose picture memory it gives back, if it does.
-    fn gives_back(&self) -> Option<u32> {
-        None
-    }
 }
 
 /// `M` is what the process says and `T` what it is told.
@@ -160,10 +152,10 @@ impl<M: Send + 'static, T: Message> Conversation<M, T> {
         }
     }
 
-    /// Gives this size's picture memory back with `message`, unless one that does so still
+    /// Gives a size's picture memory back with `message`, unless one that does so still
     /// waits to be sent.
-    pub(crate) fn give_back(&self, size: u32, message: T) {
-        self.outgoing.give_back(size, message);
+    pub(crate) fn give_back(&self, message: T) {
+        self.outgoing.give_back(message);
     }
 
     /// Drops what still waits to be sent but is of no use any more.
@@ -278,7 +270,7 @@ fn write_messages<T: Message>(
     outgoing: &Outgoing<T>,
     mut written: impl FnMut(&T) -> Option<Vec<u8>>,
 ) {
-    while let Some(message) = outgoing.next(T::gives_back) {
+    while let Some(message) = outgoing.next() {
         if let Some(bytes) = written(&message)
             && send(&mut to_process, &bytes).is_err()
         {

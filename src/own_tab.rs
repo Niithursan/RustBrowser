@@ -285,7 +285,7 @@ struct Asking {
     /// The page needs a new page process even on the same site.
     reload: bool,
     who: Who,
-    /// The number of the size that the page before last drew a picture for.
+    /// The number of the size for which the latest picture shown of that page was drawn.
     drawn: u32,
 }
 
@@ -639,11 +639,23 @@ impl OwnTab {
         who: Who,
         step: impl FnOnce(&mut History) -> bool,
     ) -> Result<(), String> {
-        let before = self.history.borrow().clone();
-        if step(&mut self.history.borrow_mut()) {
+        let before = self.list_shown();
+        let mut list = before.clone();
+        if step(&mut list) {
+            *self.history.borrow_mut() = list;
             self.open_current(Some(before), load, who)?;
         }
         Ok(())
+    }
+
+    /// The list, or while a link of the page shown is waited for, the list with that page.
+    fn list_shown(&self) -> History {
+        let asking = self.asking.borrow();
+        let still_shown = asking
+            .as_ref()
+            .filter(|asking| asking.who == Who::Page && asking.keeps_page)
+            .and_then(|asking| asking.list.clone());
+        still_shown.unwrap_or_else(|| self.history.borrow().clone())
     }
 
     /// Whether a real site has answered or failed since the last call, so that the tab's
@@ -667,15 +679,7 @@ impl OwnTab {
     /// What the tab goes by for the person: where it is, or the page it still shows while
     /// that page's link is waited for.
     pub fn place_shown(&self) -> Place {
-        let asking = self.asking.borrow();
-        let still_shown = asking
-            .as_ref()
-            .filter(|asking| asking.who == Who::Page && asking.keeps_page)
-            .and_then(|asking| asking.list.as_ref());
-        match still_shown {
-            Some(list) => list.current().place.clone(),
-            None => self.place(),
-        }
+        self.list_shown().current().place.clone()
     }
 
     /// Why the tab shows the refusal page, if it does.
@@ -888,6 +892,10 @@ impl OwnTab {
         // Zooming moved it meanwhile, which nobody was told.
         if let Some(process) = self.process.borrow().as_ref() {
             self.history.borrow_mut().scrolled(process.scroll());
+            // Nor were the pictures it drew meanwhile shown.
+            if let Some(picture) = process.picture() {
+                self.area.show(picture);
+            }
         }
         if *self.holds.borrow() == Holds::TestPages {
             *self.loads.borrow_mut() = None;
@@ -1165,7 +1173,7 @@ impl ContentEngine for OwnTab {
     }
 
     fn history(&self) -> (bool, bool) {
-        self.history.borrow().ways()
+        self.list_shown().ways()
     }
 
     fn set_visible(&self, visible: bool) -> EngineResult<()> {
