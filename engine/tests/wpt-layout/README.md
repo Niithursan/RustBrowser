@@ -121,6 +121,12 @@ and `border-radius`. The list here differs from it in four ways:
 `position: sticky`, form controls, `<details>` and `fit-content()` do not count, because
 only a part of each was chosen and names alone do not tell that part apart.
 
+Twelve tests of text encodings fail because of what the runner does not hand over, not
+because of the engine (`css/CSS2/syntax`). It reads no `.headers` files, with which the
+server names the encoding of a style sheet (`at-charset-002` to `-006` and
+`character-encoding-032` to `-037`), and gives no encoding for a page it reads as XML
+(`at-charset-012`). `engine/tests/encodings.rs` tests both rules.
+
 Some tests pass only because the engine ignores the same feature in the test and in its
 reference. They count and join the must-pass list like any other; a feature that is
 only half built can then make one fail, which has to be fixed or written down.

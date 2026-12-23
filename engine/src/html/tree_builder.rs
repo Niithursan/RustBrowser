@@ -45,7 +45,7 @@ impl Default for Limits {
 #[derive(Debug)]
 pub struct Parsed {
     pub document: Document,
-    /// Reading stopped at the node limit; the tree holds what came before.
+    /// Reading stopped at a limit; the tree holds what came before.
     pub too_large: bool,
 }
 

@@ -790,10 +790,10 @@ impl Ignored {
         }
     }
 
-    /// Notes a declared encoding that is not read; everything is read as UTF-8.
+    /// Notes a declared encoding that does not exist.
     pub fn note_encoding(&mut self, encoding: Option<&str>) {
         if let Some(encoding) = encoding
-            && !["utf-8", "utf8"].contains(&&*encoding.to_ascii_lowercase())
+            && crate::encoding::named(encoding).is_none()
         {
             self.note(format!("encoding {encoding}"));
         }

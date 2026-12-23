@@ -4,8 +4,7 @@
 //!
 //! The tokenizer is a loop over one state at a time; nothing in it recurses, so
 //! a page cannot make it go deeper than it is. Its input has already been
-//! decoded from UTF-8 (the engine reads nothing else); [`preprocess`] then does
-//! what the standard's "preprocessing the input stream" asks.
+//! decoded (`encoding.rs`); [`preprocess`] then does what the standard's "preprocessing the input stream" asks.
 //!
 //! The tree builder steers it through [`Tokenizer::set_state`] (for `<title>`,
 //! `<script>` and the like) and [`Tokenizer::set_cdata_allowed`] (for SVG and
@@ -155,7 +154,7 @@ pub struct ParseError {
 }
 
 /// The standard's "preprocessing the input stream", for text that comes in pieces:
-/// every CR LF pair and every lone CR becomes LF. (A UTF-8 decoder never produces
+/// every CR LF pair and every lone CR becomes LF. (What is decoded has no
 /// surrogates, so the standard's surrogate errors cannot happen.)
 #[derive(Debug, Default)]
 pub struct LineEnds {
@@ -337,6 +336,8 @@ pub struct Tokenizer {
 
     tag_kind: TagKind,
     tag: Tag,
+    /// Where the tag read last starts, counted from the start of the text.
+    tag_at: usize,
     /// The current attribute is a duplicate and is dropped when it ends.
     drop_attribute: bool,
     attribute_names: HashSet<Text>,
@@ -375,6 +376,7 @@ impl Tokenizer {
             cdata_allowed: false,
             tag_kind: TagKind::Start,
             tag: Tag::default(),
+            tag_at: 0,
             drop_attribute: false,
             attribute_names: HashSet::new(),
             last_start_tag: None,
@@ -437,6 +439,16 @@ impl Tokenizer {
     /// while the adjusted current node is not an HTML element.
     pub fn set_cdata_allowed(&mut self, allowed: bool) {
         self.cdata_allowed = allowed;
+    }
+
+    /// Where the tag that was just returned starts, in bytes from the start of the text.
+    pub fn tag_position(&self) -> usize {
+        self.tag_at
+    }
+
+    /// How far the text is read when no tag, comment or the like is being read.
+    pub fn text_position(&self) -> Option<usize> {
+        (self.state == State::Data).then_some(self.dropped + self.pos)
     }
 
     #[cfg(test)]
@@ -592,6 +604,12 @@ impl Tokenizer {
     }
 
     fn new_tag(&mut self, kind: TagKind) {
+        // The current character is the first of its name, after `<` or `</`.
+        let before = match kind {
+            TagKind::Start => 1,
+            TagKind::End => 2,
+        };
+        self.tag_at = (self.dropped + self.current_at).saturating_sub(before);
         self.tag_kind = kind;
         self.tag = Tag::default();
         self.drop_attribute = false;

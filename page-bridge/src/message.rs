@@ -53,7 +53,8 @@ pub const MAX_TEXT: usize = 4096;
 
 /// The most room an address and an encoding take, with their lengths and whether there is
 /// an encoding.
-const ADDRESS_AND_ENCODING: usize = 4 + MAX_ADDRESS + 5 + MAX_ENCODING;
+/// An address, the encoding of what came from it, and whether that is packed.
+const HOW_SENT: usize = 4 + MAX_ADDRESS + 5 + MAX_ENCODING + 1;
 
 /// What kind a message is. The number is what is sent.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -152,8 +153,8 @@ impl MessageKind for Kind {
     fn limit(self) -> usize {
         match self {
             Kind::Fonts => 8 + 4 * FONT_FILES.len(),
-            // A page number, how far down it starts, and its address and encoding.
-            Kind::Open => 8 + ADDRESS_AND_ENCODING,
+            // A page number, how far down it starts, and how it was sent.
+            Kind::Open => 8 + HOW_SENT,
             Kind::Size => 24,
             Kind::BufferBack => 4,
             Kind::Close => 0,
@@ -167,7 +168,7 @@ impl MessageKind for Kind {
             Kind::Hidden => 0,
             Kind::Contents => 4 + MAX_PIECE,
             Kind::End => 0,
-            Kind::SheetStart => 4 + ADDRESS_AND_ENCODING,
+            Kind::SheetStart => 4 + HOW_SENT,
             Kind::FileContents => 8 + MAX_PIECE,
             Kind::FileWhole | Kind::FileMissing => 4,
             Kind::Started => 4,
@@ -193,6 +194,8 @@ pub struct Opening {
     pub address: String,
     /// The encoding its server declared.
     pub encoding: Option<String>,
+    /// Whether its contents are packed with gzip, which only the page process unpacks.
+    pub gzip: bool,
     /// How far down the page starts, in CSS pixels.
     pub scroll: f32,
 }
@@ -201,11 +204,13 @@ pub struct Opening {
 /// as the files they are: only the page process decodes them.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum FilePart {
-    /// Comes first of a style sheet, with the address it came from in the end and the
-    /// encoding its server declared. A picture starts with its contents.
+    /// Comes first of a style sheet, with the address it came from in the end, the
+    /// encoding its server declared and whether it is packed with gzip. A picture starts
+    /// with its contents.
     StyleSheet {
         address: String,
         encoding: Option<String>,
+        gzip: bool,
     },
     /// The next piece of it, at most [`MAX_PIECE`] in one message.
     Contents(Vec<u8>),
@@ -456,6 +461,7 @@ impl Writer {
                 out.extend(opening.scroll.to_le_bytes());
                 put_text(&mut out, &opening.address);
                 put_encoding(&mut out, opening.encoding.as_deref());
+                out.push(u8::from(opening.gzip));
                 Kind::Open
             }
             ToPage::Contents(bytes) => {
@@ -466,9 +472,14 @@ impl Writer {
             ToPage::File { number, part } => {
                 out.extend(number.to_le_bytes());
                 match part {
-                    FilePart::StyleSheet { address, encoding } => {
+                    FilePart::StyleSheet {
+                        address,
+                        encoding,
+                        gzip,
+                    } => {
                         put_text(&mut out, address);
                         put_encoding(&mut out, encoding.as_deref());
+                        out.push(u8::from(*gzip));
                         Kind::SheetStart
                     }
                     FilePart::Contents(bytes) => {
@@ -702,6 +713,7 @@ fn read_to_page(kind: Kind, contents: &[u8]) -> Result<ToPage, Refused> {
             let opening = Opening {
                 address: fields.text(MAX_ADDRESS)?,
                 encoding: fields.encoding()?,
+                gzip: fields.flag()?,
                 scroll,
             };
             ToPage::Open { number, opening }
@@ -715,6 +727,7 @@ fn read_to_page(kind: Kind, contents: &[u8]) -> Result<ToPage, Refused> {
                     Kind::SheetStart => FilePart::StyleSheet {
                         address: fields.text(MAX_ADDRESS)?,
                         encoding: fields.encoding()?,
+                        gzip: fields.flag()?,
                     },
                     Kind::FileContents => FilePart::Contents(fields.piece()?),
                     Kind::FileWhole => FilePart::Whole,
@@ -829,6 +842,7 @@ mod tests {
             opening: Opening {
                 address: "https://a.example/page".into(),
                 encoding: Some("windows-1252".into()),
+                gzip: true,
                 scroll,
             },
         }
@@ -842,6 +856,7 @@ mod tests {
         file(FilePart::StyleSheet {
             address: "https://b.example/ü.css".into(),
             encoding: encoding.map(str::to_owned),
+            gzip: encoding.is_none(),
         })
     }
 
@@ -1243,6 +1258,7 @@ mod tests {
             opening: Opening {
                 address: address.clone(),
                 encoding,
+                gzip: true,
                 scroll: 0.0,
             },
         };
@@ -1252,6 +1268,7 @@ mod tests {
             file(FilePart::StyleSheet {
                 address: address.clone(),
                 encoding,
+                gzip: true,
             })
         };
         assert_eq!(read_input(&sheet(encoding), |_| {}), Ok(sheet(shortened)));
@@ -1261,6 +1278,14 @@ mod tests {
             address,
         };
         assert_eq!(read_changed(&wanted, |_| {}).unwrap(), wanted);
+    }
+
+    #[test]
+    fn a_text_is_packed_or_it_is_not() {
+        for message in [opening(0.0), sheet(None)] {
+            let read = read_input(&message, |b| *b.last_mut().unwrap() = 2);
+            assert_eq!(read, Err(Refused::BadValue));
+        }
     }
 
     #[test]

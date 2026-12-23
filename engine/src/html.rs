@@ -4,57 +4,52 @@
 //! kept, but nested no deeper. At [`tree_builder::MAX_NODES`] nodes reading
 //! stops and the page keeps what it has.
 
+pub mod declaration;
 mod entities;
+#[cfg(test)]
+mod html5lib_encoding;
 pub mod tokenizer;
 pub mod tree_builder;
 
 pub use tree_builder::Parsed;
 
+use crate::Sent;
+use crate::contents::{Contents, Next};
 use crate::dom::Element;
+use crate::encoding::PageText;
 use crate::pace::{Pace, Progress};
-use std::collections::VecDeque;
+use encoding_rs::Encoding;
 use tokenizer::LineEnds;
 
-/// The most bytes decoded at once, which is as much as is read between two looks at
-/// the clock at the least.
-const DECODED_AT_ONCE: usize = 16 * 1024;
-
-/// Reads a page as its bytes arrive. They are taken as UTF-8; anything that is not
-/// becomes U+FFFD.
+/// Reads a page as its bytes arrive.
 #[derive(Debug)]
 pub struct Reader {
-    /// What arrived and is not decoded yet.
-    pieces: VecDeque<Vec<u8>>,
-    /// How much of the first piece is decoded.
-    decoded: usize,
-    ended: bool,
-    decoder: Decoder,
+    contents: Contents,
+    text: PageText,
+    line_ends: LineEnds,
     tree: tree_builder::Reader,
 }
 
 impl Reader {
-    pub fn new() -> Reader {
-        Reader::with(tree_builder::Limits::default())
+    pub fn new(sent: &Sent) -> Reader {
+        Reader::with(sent, tree_builder::Limits::default())
     }
 
-    fn with(limits: tree_builder::Limits) -> Reader {
+    fn with(sent: &Sent, limits: tree_builder::Limits) -> Reader {
         Reader {
-            pieces: VecDeque::new(),
-            decoded: 0,
-            ended: false,
-            decoder: Decoder::default(),
+            contents: Contents::new(sent.gzip),
+            text: PageText::new(sent.encoding.as_deref()),
+            line_ends: LineEnds::default(),
             tree: tree_builder::Reader::new(limits),
         }
     }
 
     pub fn add(&mut self, bytes: &[u8]) {
-        if !self.ended {
-            self.pieces.push_back(bytes.to_vec());
-        }
+        self.contents.add(bytes);
     }
 
     pub fn end(&mut self) {
-        self.ended = true;
+        self.contents.end();
     }
 
     /// Reads what there is, as far as the pace allows. Done is only a page that has
@@ -65,30 +60,29 @@ impl Reader {
             match tree {
                 Progress::More => return Progress::More,
                 // A page past the node limit is done before its end.
-                Progress::Done => self.pieces.clear(),
+                Progress::Done => self.contents.pass_over(),
                 Progress::Waiting => {}
             }
-            if let Some(piece) = self.pieces.front() {
-                let end = (self.decoded + DECODED_AT_ONCE).min(piece.len());
-                let mut text = String::new();
-                self.decoder.add(&piece[self.decoded..end], &mut text);
-                self.tree.add(&text);
-                self.decoded = end;
-                if end == piece.len() {
-                    self.pieces.pop_front();
-                    self.decoded = 0;
+            let mut text = String::new();
+            match self.contents.next() {
+                Next::Bytes(bytes) => self.text.add(&bytes, &mut text),
+                Next::Waiting => return Progress::Waiting,
+                Next::End if tree == Progress::Done => return Progress::Done,
+                Next::End => {
+                    self.text.end(&mut text);
+                    self.add_text(&text);
+                    self.tree.end();
+                    continue;
                 }
-            } else if !self.ended {
-                return Progress::Waiting;
-            } else if tree == Progress::Done {
-                return Progress::Done;
-            } else {
-                let mut text = String::new();
-                self.decoder.end(&mut text);
-                self.tree.add(&text);
-                self.tree.end();
             }
+            self.add_text(&text);
         }
+    }
+
+    fn add_text(&mut self, text: &str) {
+        let mut lines = String::new();
+        self.line_ends.add(text, &mut lines);
+        self.tree.add(&lines);
     }
 
     /// See [`tree_builder::Reader::found`].
@@ -96,61 +90,21 @@ impl Reader {
         self.tree.found(each);
     }
 
+    /// How many bytes of the page were read, unpacked.
+    pub fn size(&self) -> usize {
+        self.contents.size()
+    }
+
+    /// The page's encoding, once it is known and if anything declared it.
+    pub fn encoding(&self) -> Option<&'static Encoding> {
+        self.text.encoding()
+    }
+
     /// The page once it is read, or as far as it is.
     pub fn finish(self) -> Parsed {
-        self.tree.finish()
-    }
-}
-
-/// The standard's UTF-8 decode for bytes that come in pieces: a leading byte order
-/// mark is dropped, invalid bytes become U+FFFD, and line ends become LF.
-#[derive(Debug, Default)]
-struct Decoder {
-    /// Bytes that may be the start of a character, or at the very start of a byte
-    /// order mark, whose rest has not come.
-    rest: Vec<u8>,
-    /// Past where a byte order mark can be.
-    started: bool,
-    line_ends: LineEnds,
-}
-
-impl Decoder {
-    const MARK: &[u8] = b"\xEF\xBB\xBF";
-
-    fn add(&mut self, bytes: &[u8], out: &mut String) {
-        let joined;
-        let mut bytes = bytes;
-        if !self.rest.is_empty() {
-            self.rest.extend_from_slice(bytes);
-            joined = std::mem::take(&mut self.rest);
-            bytes = &joined;
-        }
-        if !self.started {
-            if bytes.len() < Self::MARK.len() && Self::MARK.starts_with(bytes) {
-                self.rest = bytes.to_vec();
-                return;
-            }
-            self.started = true;
-            bytes = bytes.strip_prefix(Self::MARK).unwrap_or(bytes);
-        }
-        while let Err(error) = std::str::from_utf8(bytes) {
-            let (valid, after) = bytes.split_at(error.valid_up_to());
-            self.line_ends.add(&String::from_utf8_lossy(valid), out);
-            let Some(invalid) = error.error_len() else {
-                self.rest = after.to_vec();
-                return;
-            };
-            self.line_ends.add("\u{FFFD}", out);
-            bytes = after.get(invalid..).unwrap_or_default();
-        }
-        self.line_ends.add(&String::from_utf8_lossy(bytes), out);
-    }
-
-    /// What is left at the end stands for one character that cannot be read.
-    fn end(&mut self, out: &mut String) {
-        self.started = true;
-        let rest = std::mem::take(&mut self.rest);
-        self.line_ends.add(&String::from_utf8_lossy(&rest), out);
+        let mut parsed = self.tree.finish();
+        parsed.too_large |= self.contents.is_cut();
+        parsed
     }
 }
 
@@ -179,7 +133,7 @@ pub fn named_reference(name: &str) -> Option<String> {
 
 #[cfg(test)]
 pub(crate) fn read_with(bytes: &[u8], limits: tree_builder::Limits) -> Parsed {
-    let mut reader = Reader::with(limits);
+    let mut reader = Reader::with(&Sent::default(), limits);
     reader.add(bytes);
     reader.end();
     assert_eq!(reader.read(&mut Pace::unlimited()), Progress::Done);

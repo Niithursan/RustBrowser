@@ -74,6 +74,7 @@ impl Flooder {
         self.process.open(Opening {
             address: "https://a.example/".into(),
             encoding: None,
+            gzip: false,
             scroll: 0.0,
         });
         self.process

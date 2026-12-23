@@ -239,6 +239,13 @@ makes the saved session invalid, and with the switch off they are dropped at sta
   (16,384 a side, 256 MiB for all of a page's pictures) and skips compressed text
   and colour profiles. A file the `png` crate refuses, or panics on, shows as
   missing; the panic is caught there and the page goes on.
+- **Text.** The page process also unpacks gzip and decodes all text, whatever the encoding,
+  for pages and style sheets; the browser hands over the bytes as the server sent them, with
+  the encoding it named. A small packed file can become a thousand times as large, so
+  unpacking stops at 16 MiB for a page, which then shows its beginning, at 4 MiB for a style
+  sheet and at 32 MiB for a page and its style sheets together; a style sheet past a limit,
+  damaged or cut off is missing. One stays packed until the page uses it. Both readers are
+  fuzzed every night.
 - **Stopped page.** A page process that ends by itself, sends a message that
   fails a check, cannot be locked down, or whose engine stopped the page (broken
   structure; the browser then ends the process) leaves the tab on a stopped page

@@ -6,7 +6,7 @@
 //! - `xmlViolation.test` expects the changes of "coercing an HTML DOM into an
 //!   infoset", which the engine never makes (it builds no XML infoset).
 //! - Inputs with a lone surrogate (four in `unicodeCharsProblematic.test`): the
-//!   engine reads only UTF-8, which cannot hold one, so such input never
+//!   engine's text is UTF-8, which cannot hold one, so such input never
 //!   reaches the tokenizer.
 
 use std::path::Path;

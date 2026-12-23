@@ -1,21 +1,27 @@
-//! One page for each reader that takes a page's bytes: HTML, CSS and PNG, and
-//! the reader of web addresses. Used
+//! One page for each reader that takes a page's bytes: HTML, CSS, PNG, text in any
+//! encoding and gzip, and the reader of web addresses. Used
 //! by the crash tests (engine/tests/crashes.rs) and the fuzzing (engine/fuzz/),
 //! so that a file fuzzing found does the same thing as a crash test.
 
-use own_engine::{Fonts, Input, Key, Modifiers, Page, PageFile, Picture, Resources, Viewport};
+use own_engine::{
+    Delivery, Event, Fonts, Input, Key, Modifiers, Page, PageFile, Picture, Resources, Sent,
+    Viewport,
+};
 use std::sync::OnceLock;
+use std::time::Duration;
 use web_address::WebAddress;
 
 /// What is done with a file.
 type Show = fn(&[u8]);
 
 /// The folders of crash tests, which are also the names of the fuzz targets.
-pub const READERS: [(&str, Show); 4] = [
+pub const READERS: [(&str, Show); 6] = [
     ("html", html),
     ("css", css),
     ("png", png),
     ("address", address),
+    ("encoding", encoding),
+    ("gzip", gzip),
 ];
 
 /// Whether the PNG decoder panicked, which is other people's code and does so on
@@ -96,6 +102,88 @@ pub fn address(bytes: &[u8]) {
         assert_eq!(again.map(|again| again.site()), Ok(address.site()));
         assert_eq!(address.clone().without_fragment().site(), address.site());
     }
+}
+
+/// Reads the first line as the encoding a server declares, or none, and the rest as the
+/// page and as a style sheet it sent like that.
+pub fn encoding(bytes: &[u8]) {
+    let mut lines = bytes.splitn(2, |&byte| byte == b'\n');
+    let declared = String::from_utf8_lossy(lines.next().unwrap_or_default());
+    let sent = Sent {
+        encoding: (!declared.is_empty()).then(|| declared.into_owned()),
+        gzip: false,
+    };
+    whole_and_in_pieces(&sent, lines.next().unwrap_or_default());
+}
+
+/// Reads these bytes as a page and as a style sheet that are packed with gzip.
+pub fn gzip(bytes: &[u8]) {
+    let sent = Sent {
+        encoding: None,
+        gzip: true,
+    };
+    whole_and_in_pieces(&sent, bytes);
+}
+
+/// Shows a page and a style sheet sent like this. The page has to be the same however
+/// it arrives.
+fn whole_and_in_pieces(sent: &Sent, bytes: &[u8]) {
+    let whole = arriving(sent, bytes, bytes.len().max(1), None);
+    assert_eq!(arriving(sent, bytes, 1, None), whole, "byte by byte");
+    assert_eq!(arriving(sent, bytes, 5, None), whole, "in pieces");
+    let page = b"<!DOCTYPE html><link rel=stylesheet href=a.css><p class=a id=b>Text";
+    let plain = Sent::default();
+    arriving(&plain, page, page.len(), Some((sent, bytes)));
+}
+
+/// What a page reports, and what it looks like, when it arrives in pieces of this size.
+fn arriving(
+    sent: &Sent,
+    bytes: &[u8],
+    size: usize,
+    style_sheet: Option<(&Sent, &[u8])>,
+) -> (Vec<String>, Vec<u8>) {
+    const SIDE: u32 = 60;
+    let mut page = Page::open("test:/page.html", sent.clone(), fonts());
+    let usable = page.set_viewport(Viewport {
+        width: SIDE,
+        height: SIDE,
+        scale: 1.0,
+    });
+    assert!(usable);
+    for piece in bytes.chunks(size) {
+        page.add(piece);
+        while page.work(Duration::from_millis(1)) {}
+    }
+    page.end();
+    let mut seen = Vec::new();
+    loop {
+        while page.work(Duration::from_secs(1)) {}
+        let Some(event) = page.next_event() else {
+            break;
+        };
+        let Event::Wanted(wanted) = event else {
+            seen.push(format!("{event:?}"));
+            continue;
+        };
+        let file = match style_sheet {
+            Some((sent, bytes)) if wanted.address == "test:/a.css" => Delivery::StyleSheet {
+                address: wanted.address.clone(),
+                sent: sent.clone(),
+                bytes: bytes.to_vec(),
+            },
+            _ => Delivery::Missing,
+        };
+        assert!(page.deliver(wanted.file, file), "asked for once");
+        // Files are not always asked for in the same order.
+        seen.push(format!("{:?} {}", wanted.kind, wanted.address));
+    }
+    seen.sort();
+    seen.extend(page.ignored());
+    seen.extend_from_slice(page.missing_files());
+    let mut picture = Picture::new(SIDE, SIDE).expect("a size the engine draws");
+    let _ = page.draw(&mut picture);
+    (seen, picture.pixels().to_vec())
 }
 
 /// The PNG file with the right checksum for each whole chunk: a length, four

@@ -1,10 +1,11 @@
 #!/bin/sh
-# Fuzzes one reader: run.sh html|css|png|address|answer|picture|network|page [SECONDS], 5
-# minutes by default, on JOBS processors (all of them by default). New inputs go to corpus/ and a
-# crash or hang to artifacts/, which makes it fail. See README.md.
+# Fuzzes one reader: run.sh READER [SECONDS], where READER is html, css, png, address,
+# encoding, gzip, answer, picture, network or page, for 5 minutes by default, on JOBS
+# processors (all of them by default). New inputs go to corpus/ and a crash or hang to
+# artifacts/, which makes it fail. See README.md.
 set -eu
 
-reader=${1:?usage: run.sh html|css|png|address|answer|picture|network|page [SECONDS]}
+reader=${1:?usage: run.sh html|css|png|address|encoding|gzip|answer|picture|network|page [SECONDS]}
 seconds=${2:-300}
 jobs=${JOBS:-$(nproc)}
 cd "$(dirname "$0")"
@@ -20,6 +21,11 @@ case $reader in
   png) longest=4096 sanitizer=address seeds='../pages' ;;
   # Other people's code too. Its seeds are the crash tests.
   address) longest=512 sanitizer=address seeds= ;;
+  # Text in any encoding goes through "encoding_rs", other people's code as well.
+  encoding) longest=1024 sanitizer=address seeds= ;;
+  # What unpacks gzip has no `unsafe` but for its sums. A longer file could grow so large
+  # that each try would take seconds.
+  gzip) longest=512 sanitizer=address seeds= ;;
   # And here: "ureq" and what it reads HTTP with.
   answer)
     longest=4096 sanitizer=address seeds=

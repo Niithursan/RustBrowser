@@ -282,6 +282,7 @@ impl OwnTab {
         let opening = Opening {
             address: test_pages::address(entry.name),
             encoding: None,
+            gzip: false,
             scroll: entry.scroll,
         };
         Ok((opening, html))
@@ -517,6 +518,7 @@ impl OwnTab {
             let opening = Opening {
                 address: self.address(),
                 encoding: None,
+                gzip: false,
                 scroll: 0.0,
             };
             open(process, opening, html);
@@ -601,8 +603,15 @@ fn answer(process: &mut PageProcess, wanted: &Wanted) {
     };
     if wanted.kind == FileKind::StyleSheet {
         let address = address.to_owned();
-        let encoding = None;
-        process.tell(file, FilePart::StyleSheet { address, encoding });
+        let (encoding, gzip) = (None, false);
+        process.tell(
+            file,
+            FilePart::StyleSheet {
+                address,
+                encoding,
+                gzip,
+            },
+        );
     }
     process.tell(file, FilePart::Contents(bytes.to_vec()));
     process.tell(file, FilePart::Whole);

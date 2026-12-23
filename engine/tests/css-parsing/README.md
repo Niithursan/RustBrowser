@@ -17,14 +17,9 @@ unit tests cover `rgb()` and `rgba()` with transparency. The other colour files
 (`hsl()`, `hwb()`, `lab()`, `lch()`, `oklab()`, `oklch()`, `color()`) are not
 copied, because the engine does not read those formats yet.
 
-Left out, with its reason:
-
-- The 13 cases of `stylesheet_bytes.json` that expect another encoding than UTF-8
-  (from a UTF-16 byte order mark, `@charset`, or the HTTP or page encoding): the
-  engine reads style sheets only as UTF-8, like its HTML. The 15 UTF-8 cases run,
-  including those where a UTF-8 byte order mark wins over `@charset`.
-
-All 292 other syntax cases and all 566 colour cases pass.
+All 305 syntax cases and all 566 colour cases pass. Where nothing declares an encoding,
+`stylesheet_bytes.json` expects UTF-8 and so does the test; the engine tries UTF-8 first
+and then windows-1252.
 
 To update, copy the same files from a newer commit, record that commit here and run
 `cargo test -p own-engine css`.

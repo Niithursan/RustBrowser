@@ -8,3 +8,5 @@ engine/tests/crashes/*/** -text
 fetching/tests/crashes/*/** -text
 page-bridge/tests/crashes/*/** -text
 request-rules/tests/crashes/*/** -text
+# Tests of text encodings, byte for byte.
+engine/tests/html5lib/encoding/* -text

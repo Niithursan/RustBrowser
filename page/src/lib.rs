@@ -11,7 +11,8 @@
 //! through [`Memory`], so the loop is tested on every system.
 
 use own_engine::{
-    Delivery, Event, FileId, Fonts, Input, Notice as EngineNotice, Page, Picture, Viewport, Wanted,
+    Delivery, Event, FileId, Fonts, Input, Notice as EngineNotice, Page, Picture, Sent, Viewport,
+    Wanted,
 };
 use page_bridge::message::{
     self, FONT_FILES, FileKind, FilePart, Key, Modifiers, Notice, Opening, ReadError, Reader, Size,
@@ -186,8 +187,8 @@ struct Opened {
 
 #[derive(Default)]
 struct Arriving {
-    /// Of a style sheet: its address in the end, and the encoding its server declared.
-    sheet: Option<(String, Option<String>)>,
+    /// Of a style sheet: its address in the end, and how its server sent it.
+    sheet: Option<(String, Sent)>,
     bytes: Vec<u8>,
 }
 
@@ -353,7 +354,11 @@ impl<W: Write, M: Memory> Loop<'_, W, M> {
         if !self.send(&ToBrowser::PageOpened { number }) {
             return Err(Exit::Broken);
         }
-        let mut page = Page::open(&opening.address, opening.encoding.as_deref(), fonts);
+        let sent = Sent {
+            encoding: opening.encoding,
+            gzip: opening.gzip,
+        };
+        let mut page = Page::open(&opening.address, sent, fonts);
         page.start_at(opening.scroll);
         if let Some(area) = &self.area {
             set_viewport(&mut page, area.size)?;
@@ -709,8 +714,13 @@ impl Opened {
         let file = at.and_then(|at| self.files.get(at).copied());
         let file = file.ok_or(Exit::BadMessage("a file never asked for"))?;
         let delivery = match part {
-            FilePart::StyleSheet { address, encoding } => {
-                self.arriving.entry(number).or_default().sheet = Some((address, encoding));
+            FilePart::StyleSheet {
+                address,
+                encoding,
+                gzip,
+            } => {
+                let sent = Sent { encoding, gzip };
+                self.arriving.entry(number).or_default().sheet = Some((address, sent));
                 return Ok(());
             }
             FilePart::Contents(piece) => {
@@ -721,9 +731,9 @@ impl Opened {
             FilePart::Whole => {
                 let Arriving { sheet, bytes } = self.arriving.remove(&number).unwrap_or_default();
                 match sheet {
-                    Some((address, encoding)) => Delivery::StyleSheet {
+                    Some((address, sent)) => Delivery::StyleSheet {
                         address,
-                        encoding,
+                        sent,
                         bytes,
                     },
                     None => Delivery::Picture(bytes),
@@ -876,7 +886,8 @@ mod tests {
             number,
             opening: Opening {
                 address: address.into(),
-                encoding: None,
+                encoding: Some("utf-8".into()),
+                gzip: false,
                 scroll,
             },
         }
@@ -1517,6 +1528,7 @@ mod tests {
         let sheet = |address: &str| FilePart::StyleSheet {
             address: address.into(),
             encoding: None,
+            gzip: false,
         };
         let mut memory = memory_with(&[(7, 40 * 30 * 4)]);
         let (exit, sent, _) = converse(&mut memory, None, |browser| {

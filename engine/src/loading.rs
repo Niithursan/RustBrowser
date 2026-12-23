@@ -16,7 +16,7 @@ use crate::layout::{Layout, LayoutCache};
 use crate::pace::{Pace, Progress};
 use crate::style::sheets::{Arrived, Collector, MOST_WANTED, RuleSet, Sheets};
 use crate::style::{self, Computing};
-use crate::{Event, Notice, Page, Resources, Viewport};
+use crate::{Event, Notice, Page, Resources, Sent, Viewport};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -52,8 +52,7 @@ pub enum Delivery {
     StyleSheet {
         /// The one it came from in the end, which what it names is resolved against.
         address: String,
-        /// The one its server declared, as in [`Page::open`].
-        encoding: Option<String>,
+        sent: Sent,
         bytes: Vec<u8>,
     },
     Picture(Vec<u8>),
@@ -176,9 +175,9 @@ impl std::fmt::Debug for Loading {
 }
 
 impl Loading {
-    pub fn new(address: &str) -> Loading {
+    pub fn new(address: &str, sent: &Sent) -> Loading {
         let reading = Reading {
-            reader: html::Reader::new(),
+            reader: html::Reader::new(sent),
             base: Base::at(address),
             has_base: false,
         };
@@ -233,9 +232,11 @@ impl Loading {
                     }
                     _ => self.sheets.want_linked(element, base),
                 });
+                self.sheets.page_encoding = reading.reader.encoding();
                 if progress != Progress::Done {
                     return (Stage::Reading(reading), progress);
                 }
+                self.sheets.count_page(reading.reader.size());
                 let parsed = Box::new(reading.reader.finish());
                 (Stage::Read(parsed), Progress::Done)
             }
@@ -386,14 +387,14 @@ impl Loading {
                 Purpose::StyleSheet,
                 Delivery::StyleSheet {
                     address,
-                    encoding,
+                    sent,
                     bytes,
                 },
             ) => {
                 let arrived = Arrived {
-                    address: &address,
-                    encoding,
-                    bytes: &bytes,
+                    address,
+                    sent,
+                    bytes,
                 };
                 self.sheets.deliver(&asked.address, Some(arrived));
             }
@@ -444,7 +445,8 @@ impl Page {
     /// do right away; if not, the page is complete or waits for something to arrive.
     ///
     /// A few things are done in one go and can take longer: shaping or laying out one
-    /// paragraph, reading one style rule, decoding one picture, making the list of what
+    /// paragraph, unpacking and decoding one style sheet, reading one style rule, decoding one
+    /// picture, making the list of what
     /// is drawn, and each walk over the whole tree, of which there are several between
     /// two stages. `Duration::ZERO` does the least there is to do at once.
     pub fn work(&mut self, at_most: Duration) -> bool {
@@ -506,7 +508,7 @@ impl Resources {
         match wanted.kind {
             FileKind::StyleSheet => Delivery::StyleSheet {
                 address: file.address.clone(),
-                encoding: None,
+                sent: Sent::default(),
                 bytes: file.bytes.clone(),
             },
             FileKind::Picture => Delivery::Picture(file.bytes.clone()),
