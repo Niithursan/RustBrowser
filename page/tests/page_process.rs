@@ -1183,6 +1183,43 @@ fn try_to((process, signal): &mut (PageProcess, Arc<Signal>), order: &str) -> u3
     changes.iter().find_map(answer).unwrap()
 }
 
+/// A page process of its own for each, as Windows' library for networks may end one that
+/// it does not start in.
+#[test]
+fn a_page_process_has_no_network_no_windows_and_no_child_processes() {
+    let mut launcher = launcher();
+    launcher.misbehave(Misbehaviour::Attack.name());
+    let fonts = shared_fonts();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let system = std::env::var("SystemRoot").unwrap();
+    for order in [
+        format!("connect {}", listener.local_addr().unwrap()),
+        "window x".to_owned(),
+        format!("start {system}\\System32\\where.exe"),
+    ] {
+        assert_eq!(attack::attack(&order), Some(0), "{order}: nobody could");
+        if order.starts_with("connect") {
+            listener.accept().unwrap();
+            listener.set_nonblocking(true).unwrap();
+        }
+        let (mut process, signal) = attacker(&launcher, &fonts);
+        process.text(order.clone());
+        let begins = format!("{order}: ");
+        let error = |change: &Change| match change {
+            Change::Title(title) => title.strip_prefix(&begins).map(str::to_owned),
+            Change::Stopped(stop) => Some(format!("{stop:?}")),
+            _ => None,
+        };
+        let changes = signal.until(&mut process, |_, changes| {
+            changes.iter().any(|change| error(change).is_some())
+        });
+        let error = changes.iter().find_map(error).unwrap();
+        println!("{order}: {error}");
+        assert_ne!(error, "0", "{order}");
+    }
+    assert!(listener.accept().is_err(), "somebody connected");
+}
+
 /// Each attack is also tried by this process, which is not locked down, to
 /// show that it would work.
 #[test]

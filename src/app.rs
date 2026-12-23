@@ -25,7 +25,7 @@ use rust_browser::{
     security::{self, Decision},
     settings::{Settings, Theme},
     storage::{self, KeptTab, Snapshot, Store},
-    tabs::{ClosedTabs, MAX_TABS, Tab, TabId, Tabs},
+    tabs::{ClosedTabs, MAX_TABS, Tab, TabId, Tabs, shown_title},
     test_pages,
 };
 use std::{
@@ -2900,11 +2900,7 @@ impl Session {
                 // A page counts as loaded once it is seen; its tab gives it its files.
                 Change::Ready | Change::Complete | Change::Wanted(_) => {}
                 Change::Title(title) => {
-                    tab.title = title
-                        .chars()
-                        .filter(|c| !c.is_control())
-                        .take(120)
-                        .collect();
+                    tab.title = shown_title(&title, 120);
                 }
                 Change::LinkFollowed(address) => links.push(place.linked(&address)),
                 // The tab warns of it as long as it shows the page.
@@ -4005,8 +4001,7 @@ impl Session {
             {
                 return OWN_ENGINE_TAB.into();
             }
-            let title = tab.title.chars().filter(|c| !c.is_control());
-            title.take(120).collect()
+            shown_title(&tab.title, 120)
         };
         let mut snapshot = storage::WindowSnapshot {
             active: window.tabs.active_index(),
@@ -5509,11 +5504,7 @@ impl Session {
                 tab.title = if tab.url == navigation::HOME {
                     "New tab".into()
                 } else {
-                    title
-                        .chars()
-                        .filter(|c| !c.is_control())
-                        .take(120)
-                        .collect()
+                    shown_title(&title, 120)
                 }
             }
             PageEvent::Completed {
