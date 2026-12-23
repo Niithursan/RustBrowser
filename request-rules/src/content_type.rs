@@ -1,5 +1,7 @@
 //! Reading `Content-Type`.
 
+use crate::OtherKind;
+
 /// What the headers say about contents of the type that was asked for.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Declared {
@@ -25,6 +27,31 @@ pub fn only<'a>(name: &str, values: impl Iterator<Item = &'a [u8]>) -> Option<De
         }
     }
     is_named.then_some(Declared { charset })
+}
+
+/// What contents are that are not HTML, or not only.
+pub fn other_kind<'a>(values: impl Iterator<Item = &'a [u8]>) -> OtherKind {
+    let declared = values.flat_map(|value| split(value, b','));
+    let mut types = declared.filter_map(|declared| {
+        let name = split(declared, b';').into_iter().next()?;
+        Some(name.to_ascii_lowercase())
+    });
+    let Some(name) = types.next() else {
+        return OtherKind::Unclear;
+    };
+    let Some(slash) = name.iter().position(|&byte| byte == b'/') else {
+        return OtherKind::Unclear;
+    };
+    if types.any(|other| other != name) {
+        return OtherKind::Unclear;
+    }
+    let (family, format) = (&name[..slash], &name[slash + 1..]);
+    let is_written = |end: &[u8]| family == b"application" && format.ends_with(end);
+    if family == b"text" || is_written(b"xml") || is_written(b"json") {
+        OtherKind::Text
+    } else {
+        OtherKind::File
+    }
 }
 
 /// The value of a `charset` parameter. One with anything but visible ASCII letters

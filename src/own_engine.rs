@@ -8,6 +8,7 @@
 //! into a folder of its own and lets each page process run it only while it
 //! starts. The network program (`rust-browser-network.exe`) is handled the same way.
 use crate::{
+    native_proxy,
     own_fetch::Fetching,
     own_tab::{OwnTab, Starter},
     page_area::Listener,
@@ -211,6 +212,7 @@ impl OwnEngine {
                 fonts,
                 fetching: Fetching::new(wake),
                 sites: Cell::new(Sites::of_this_build(windows_build())),
+                proxy: Cell::new(native_proxy::read),
                 expiry_dismissed: Cell::new(false),
             }),
         })
@@ -229,6 +231,21 @@ impl OwnEngine {
         let starter = Rc::get_mut(&mut self.starter).expect("a tab is open");
         starter.launcher.use_test_server(server);
         self.change_sites(|sites| sites.gate_passed = true);
+        // It is reached without this computer's network.
+        self.use_proxy(|| rust_browser::own_place::Proxy::None);
+    }
+
+    /// Takes this for the proxy that Windows is set to use from now on.
+    #[cfg(test)]
+    pub fn use_proxy(&self, proxy: fn() -> rust_browser::own_place::Proxy) {
+        self.starter.proxy.set(proxy);
+    }
+
+    /// Has the browser take this Windows for one that leaves shared memory out of what it
+    /// tells of a program's memory.
+    #[cfg(test)]
+    pub fn simulate_older_windows(&self) {
+        self.starter.launcher.simulate_older_windows();
     }
 
     /// Changes what decides whether addresses open from now on.

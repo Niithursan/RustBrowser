@@ -4,8 +4,8 @@
 
 use FileKind::{Picture, StyleSheet};
 use request_rules::{
-    Answer, Connections, End, Failure, FileId, FileKind, Impossible, Load, Loader, Part, Reason,
-    Refusal, Request, RequestId, Rules, Step,
+    Answer, Connections, End, Failure, FileId, FileKind, Impossible, Load, Loader, OtherKind, Part,
+    Reason, Refusal, Request, RequestId, Rules, Step,
 };
 use std::time::{Duration, Instant};
 use web_address::WebAddress;
@@ -572,9 +572,92 @@ fn an_address_that_is_refused_leaves_the_page_too() {
     let mut tab = Tab::new();
     tab.want("https://a.example/x", Picture);
     tab.open("https://localhost/");
-    let refused = Step::NoPage(Reason::Refused(Refusal::LocalName));
+    let refused = no_page(Reason::Refused(Refusal::LocalName), "https://localhost/");
     assert_eq!(tab.said.last(), Some(&refused));
     assert_eq!(tab.now(), [""; 0]);
+}
+
+fn no_page(reason: Reason, at: &str) -> Step {
+    let at = read(at);
+    Step::NoPage { reason, at }
+}
+
+/// The browser says so on its own page, and an `http` address there means that the site
+/// has no secure connection.
+#[test]
+fn where_there_was_no_page_is_told_as_it_was_named() {
+    let failed = Reason::Failed(Failure::NoConnection);
+    let mut tab = Tab::on("http://a.example/x#y");
+    tab.fail("a.example/x", Failure::NoConnection);
+    assert_eq!(tab.said, [no_page(failed, "http://a.example/x#y")]);
+
+    // Each address it moves to takes the place of the one before.
+    let mut tab = Tab::on("http://a.example/");
+    tab.answer("a.example/", 301, &[("location", "https://b.example/1")]);
+    tab.answer("b.example/1", 302, &[("location", "http://c.example/2")]);
+    tab.fail("c.example/2", Failure::NoConnection);
+    assert_eq!(tab.said, [no_page(failed, "http://c.example/2")]);
+
+    // Also one that is refused, and what is wrong with an answer is so where it came from.
+    for (location, reason, at) in [
+        (
+            "https://localhost/a",
+            Refusal::LocalName,
+            "https://localhost/a",
+        ),
+        (
+            "//b.example:8443/",
+            Refusal::Port,
+            "https://b.example:8443/",
+        ),
+        ("mailto:a@b.example", Refusal::Scheme, "mailto:a@b.example"),
+        ("https://[1/", Refusal::NoNewAddress, "https://a.example/"),
+    ] {
+        let mut tab = Tab::on("https://a.example/");
+        tab.answer("a.example/", 301, &[("location", location)]);
+        assert_eq!(
+            tab.said,
+            [no_page(Reason::Refused(reason), at)],
+            "{location}"
+        );
+    }
+    let mut tab = Tab::on("https://a.example/");
+    tab.answer("a.example/", 301, &[("location", "/b")]);
+    tab.answer("a.example/b", 200, &[]);
+    let refused = Reason::Refused(Refusal::NotHtml(OtherKind::Unclear));
+    assert_eq!(tab.said, [no_page(refused, "https://a.example/b")]);
+    // Nothing of its contents had come.
+    let mut tab = Tab::on("https://a.example/c");
+    let page = tab.start("a.example/c");
+    tab.over(page);
+    tab.loader.arrived(page, Err(Failure::BrokeOff)).unwrap();
+    tab.go();
+    let failed = Reason::Failed(Failure::BrokeOff);
+    assert_eq!(tab.said, [no_page(failed, "https://a.example/c")]);
+}
+
+/// A site that cannot be reached is not asked again in another way, such as without
+/// encryption: a VPN that stands in the way does not lower the protection.
+#[test]
+fn a_page_that_failed_is_not_asked_for_again() {
+    use request_rules::CertificateProblem::WrongName;
+    for failure in [
+        Failure::NameNotFound,
+        Failure::NotPublic,
+        Failure::NoConnection,
+        Failure::NoAnswer,
+        Failure::Encryption,
+        Failure::Certificate(WrongName),
+        Failure::BadAnswer,
+        Failure::ProcessEnded,
+    ] {
+        for address in ["https://a.example/", "http://a.example/"] {
+            let mut tab = Tab::on(address);
+            tab.fail("a.example/", failure);
+            assert_eq!(tab.said, [no_page(Reason::Failed(failure), address)]);
+            assert_eq!(tab.now(), [""; 0], "{failure:?}");
+        }
+    }
 }
 
 const ENDED: Option<Result<(), Reason>> = Some(Err(Reason::Failed(Failure::ProcessEnded)));
@@ -627,7 +710,8 @@ fn a_page_cut_off_while_it_arrives_ends_there_and_one_without_an_answer_never_wa
         }
         tab.loader.cut_off(Failure::ProcessEnded);
         tab.go();
-        let nothing = Step::NoPage(Reason::Failed(Failure::ProcessEnded));
+        let failed = Reason::Failed(Failure::ProcessEnded);
+        let nothing = no_page(failed, "https://a.example/");
         assert_eq!((tab.said, tab.under_way.len()), (vec![nothing], 0));
     }
 }

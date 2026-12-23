@@ -82,7 +82,12 @@ pub enum Step {
     PageContents(Vec<u8>),
     PageEnd(End),
     /// There is nothing to show.
-    NoPage(Reason),
+    NoPage {
+        reason: Reason,
+        /// Where it was looked for last, or would have been: as it was typed, or as the
+        /// server that sent us there named it. An `http` address was tried over HTTPS.
+        at: WebAddress,
+    },
     File(FileId, Part),
 }
 
@@ -321,7 +326,10 @@ impl Loader {
                 self.page = Some(PageLoad::new(load, now));
                 self.ask(Whose::Page, question, Duration::ZERO);
             }
-            Err(refusal) => self.steps.push_back(Step::NoPage(Reason::Refused(refusal))),
+            Err(refusal) => self.steps.push_back(Step::NoPage {
+                reason: Reason::Refused(refusal),
+                at: address.clone(),
+            }),
         }
     }
 
@@ -351,7 +359,7 @@ impl Loader {
             if !unsent.contains(&id) {
                 self.steps.push_back(Step::End(id));
             }
-            self.failed(running.whose, running.arriving.as_ref(), why);
+            self.failed(&running, why);
         }
         for (_, file) in waiting.into_keys() {
             self.missing(file, Reason::Failed(why));
@@ -442,7 +450,7 @@ impl Loader {
             Err(failure) => {
                 let question = running.question.after(failure).map_err(Reason::Failed);
                 question.map(|question| Next::Ask {
-                    question,
+                    question: Box::new(question),
                     wait: Duration::ZERO,
                 })
             }
@@ -463,9 +471,10 @@ impl Loader {
             });
             return Ok(());
         }
+        let Some(running) = page.running.remove(&id) else {
+            return Ok(());
+        };
         let whose = running.whose;
-        let server = running.question.server().to_owned();
-        self.finish(id);
         if answer.is_ok() {
             // Nobody wants the contents.
             self.steps.push_back(Step::End(id));
@@ -473,16 +482,25 @@ impl Loader {
         match next {
             Ok(Next::Ask { question, wait }) => match (whose, &mut self.page) {
                 (Whose::File(kind, _), Some(page)) if !page.spent.leaves_request_for(kind) => {
-                    self.nothing(whose, Reason::TooMuch);
+                    self.nothing(whose, running.question.named(), Reason::TooMuch);
                 }
                 // Another server may be busy already. On the same one it keeps its place.
-                (Whose::File(kind, file), Some(page)) if question.server() != server => {
-                    page.waiting.insert((kind, file), question);
+                (Whose::File(kind, file), Some(page))
+                    if question.server() != running.question.server() =>
+                {
+                    page.waiting.insert((kind, file), *question);
                 }
-                _ => self.ask(whose, question, wait),
+                _ => self.ask(whose, *question, wait),
             },
             Ok(Next::PassOn(_)) => {}
-            Err(reason) => self.nothing(whose, reason),
+            Err(reason) => {
+                let led = answer.ok().and_then(|a| running.question.leads_to(a));
+                self.nothing(
+                    whose,
+                    led.as_ref().unwrap_or(running.question.named()),
+                    reason,
+                );
+            }
         }
         self.fill();
         Ok(())
@@ -563,12 +581,20 @@ impl Loader {
     }
 
     fn all_arrived(&mut self, id: RequestId) {
-        let Some((whose, arriving)) = self.arrival(id) else {
+        let Some(running) = self.arrival(id) else {
+            return;
+        };
+        let (whose, question) = (running.whose, running.question);
+        let Some(arriving) = running.arriving else {
             return;
         };
         // It ended before it could be known.
         if arriving.unknown.is_some() {
-            return self.nothing(whose, Reason::Refused(Refusal::NotPicture));
+            return self.nothing(
+                whose,
+                question.named(),
+                Reason::Refused(Refusal::NotPicture),
+            );
         }
         if let Some(whole) = arriving.keep {
             self.kept.keep(whole);
@@ -581,30 +607,30 @@ impl Loader {
     }
 
     fn broke_off(&mut self, id: RequestId, failure: Failure) {
-        let Some((whose, arriving)) = self.arrival(id) else {
-            return;
-        };
-        self.failed(whose, Some(&arriving), failure);
+        if let Some(running) = self.arrival(id) {
+            self.failed(&running, failure);
+        }
     }
 
     /// Nothing more comes of the page or file a request was for: a file is missing, and a
     /// page ends with what there is of it, or was never there.
-    fn failed(&mut self, whose: Whose, arriving: Option<&Arriving>, failure: Failure) {
+    fn failed(&mut self, running: &Running, failure: Failure) {
+        let arriving = running.arriving.as_ref();
         let some = arriving.is_some_and(|arriving| arriving.received > 0);
-        if whose == Whose::Page && some {
+        if running.whose == Whose::Page && some {
             let end = End::Incomplete(failure);
             self.steps.push_back(Step::PageEnd(end));
         } else {
-            self.nothing(whose, Reason::Failed(failure));
+            let at = running.question.named();
+            self.nothing(running.whose, at, Reason::Failed(failure));
         }
     }
 
     /// Takes out a request whose contents have ended.
-    fn arrival(&mut self, id: RequestId) -> Option<(Whose, Arriving)> {
+    fn arrival(&mut self, id: RequestId) -> Option<Running> {
         let page = self.page.as_mut()?;
         page.running.get(&id)?.arriving.as_ref()?;
-        let running = page.running.remove(&id)?;
-        Some((running.whose, running.arriving?))
+        page.running.remove(&id)
     }
 
     pub fn next_step(&mut self) -> Option<Step> {
@@ -703,9 +729,12 @@ impl Loader {
         self.missing(file, reason);
     }
 
-    fn nothing(&mut self, whose: Whose, reason: Reason) {
+    fn nothing(&mut self, whose: Whose, at: &WebAddress, reason: Reason) {
         match whose {
-            Whose::Page => self.steps.push_back(Step::NoPage(reason)),
+            Whose::Page => self.steps.push_back(Step::NoPage {
+                reason,
+                at: at.clone(),
+            }),
             Whose::File(_, file) => self.missing(file, reason),
         }
     }

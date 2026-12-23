@@ -107,6 +107,18 @@ pub fn address(input: &str) -> Result<String, String> {
     if input.chars().any(char::is_whitespace) {
         return Err("Enter a URL without spaces. Search is not implemented yet.".into());
     }
+    let parsed = Url::parse(&with_scheme(input)).map_err(|_| "That website address is invalid.")?;
+    if !allowed(parsed.as_str()) || parsed.host_str().is_none() {
+        return Err("Only http:// and https:// websites are supported.".into());
+    }
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err("Addresses containing usernames or passwords are not supported.".into());
+    }
+    Ok(parsed.into())
+}
+
+/// Text that is meant as an address, with `https://` before it if it names no scheme.
+pub fn with_scheme(input: &str) -> String {
     let lower = input.to_ascii_lowercase();
     let explicit = lower.contains("://")
         || [
@@ -120,19 +132,11 @@ pub fn address(input: &str) -> Result<String, String> {
         ]
         .iter()
         .any(|s| lower.starts_with(s));
-    let candidate = if explicit {
+    if explicit {
         input.to_owned()
     } else {
         format!("https://{input}")
-    };
-    let parsed = Url::parse(&candidate).map_err(|_| "That website address is invalid.")?;
-    if !allowed(parsed.as_str()) || parsed.host_str().is_none() {
-        return Err("Only http:// and https:// websites are supported.".into());
     }
-    if !parsed.username().is_empty() || parsed.password().is_some() {
-        return Err("Addresses containing usernames or passwords are not supported.".into());
-    }
-    Ok(parsed.into())
 }
 
 pub fn allowed(value: &str) -> bool {

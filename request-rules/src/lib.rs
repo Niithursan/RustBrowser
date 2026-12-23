@@ -50,7 +50,7 @@ pub enum Refusal {
     /// not changed.
     NotAsked,
     /// Anything but HTML, where a page was asked for.
-    NotHtml,
+    NotHtml(OtherKind),
     /// Anything but CSS, where a style sheet was asked for.
     NotCss,
     /// The server says that there is no such style sheet, or that something is wrong.
@@ -61,6 +61,17 @@ pub enum Refusal {
     KeptBack,
     /// Packed in a way we did not offer.
     Packing,
+}
+
+/// What a server sent in place of an HTML page, by its own word.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OtherKind {
+    /// It names no type, or several.
+    Unclear,
+    /// Plain text or another kind of text that other browsers show as a page, XHTML too.
+    Text,
+    /// Anything else, such as a document or a picture.
+    File,
 }
 
 /// Why a page is asked for.

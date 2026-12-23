@@ -145,21 +145,29 @@ fn only_an_html_page_is_passed_on() {
     let missing = shown(&page, &answer(404, &[("content-type", "text/html")]));
     assert!(missing.is_ok());
 
-    for headers in [
-        &[][..],
-        &[("content-type", "text/plain")],
-        &[("content-type", "application/xhtml+xml")],
-        &[("content-type", "image/png")],
-        &[("content-type", "application/pdf")],
-        &[
-            ("content-type", "text/html"),
-            ("content-type", "text/plain"),
-        ],
-        &[("x-content-type", "text/html")],
+    for (types, kind) in [
+        (&[][..], OtherKind::Unclear),
+        (&["text/html", "text/plain"], OtherKind::Unclear),
+        (&["text/html, image/png"], OtherKind::Unclear),
+        (&[""], OtherKind::Unclear),
+        (&["html"], OtherKind::Unclear),
+        (&["text/plain"], OtherKind::Text),
+        (&["TEXT/Plain; charset=utf-8"], OtherKind::Text),
+        (&["text/plain", "text/plain"], OtherKind::Text),
+        (&["application/xhtml+xml"], OtherKind::Text),
+        (&["application/xml"], OtherKind::Text),
+        (&["application/json"], OtherKind::Text),
+        (&["image/png"], OtherKind::File),
+        (&["image/svg+xml"], OtherKind::File),
+        (&["application/pdf"], OtherKind::File),
+        (&["application/octet-stream; x=text/html"], OtherKind::File),
     ] {
-        let judged = shown(&page, &answer(200, headers));
-        assert_eq!(judged, Err(Refusal::NotHtml), "{headers:?}");
+        let headers: Vec<_> = types.iter().map(|kind| ("content-type", *kind)).collect();
+        let judged = shown(&page, &answer(200, &headers));
+        assert_eq!(judged, Err(Refusal::NotHtml(kind)), "{types:?}");
     }
+    let judged = shown(&page, &answer(200, &[("x-content-type", "text/html")]));
+    assert_eq!(judged, Err(Refusal::NotHtml(OtherKind::Unclear)));
     // We ask for no part of a page, and never whether it has changed.
     for status in [206, 304] {
         let headers = [
