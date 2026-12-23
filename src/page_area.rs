@@ -101,6 +101,8 @@ struct Shared {
     left_with_focus: Cell<bool>,
     /// The first half of a character Windows sends in two.
     half: Cell<Option<u16>>,
+    /// How far the wheel turned with Ctrl since the last zoom step.
+    zoom_turn: Cell<i32>,
 }
 
 impl Shared {
@@ -117,7 +119,8 @@ impl Shared {
     /// The point a mouse message names, in CSS pixels.
     fn point(&self, lparam: LPARAM) -> (f32, f32) {
         let (x, y) = halves(lparam.0);
-        let scale = self.frame.borrow().scale as f32;
+        let frame = self.frame.borrow();
+        let scale = (frame.scale * frame.zoom) as f32;
         (f32::from(x) / scale, f32::from(y) / scale)
     }
 
@@ -173,6 +176,22 @@ fn key(code: u32) -> Option<Key> {
     })
 }
 
+/// The zoom steps, in if positive, of a wheel that had turned `before` since the last one
+/// and now `turned` more, and what is left of it. A notch is one step; touchpads and fine
+/// wheels send many small parts of one.
+fn zoom_steps(before: i32, turned: i16) -> (i32, i32) {
+    const NOTCH: i32 = 120;
+    let turned = i32::from(turned);
+    // The other way starts again.
+    let before = if before.signum() == -turned.signum() {
+        0
+    } else {
+        before
+    };
+    let turn = before + turned;
+    (turn / NOTCH, turn % NOTCH)
+}
+
 /// How far one notch of the wheel asks to go, in CSS pixels, in an area `height`
 /// CSS pixels tall: Windows' setting in lines (3 unless changed, 100 pixels as
 /// in other browsers), or a screen at a time.
@@ -203,6 +222,8 @@ struct Frame {
     surface: COLORREF,
     /// Screen pixels per logical pixel.
     scale: f64,
+    /// CSS pixels are this much larger than logical pixels: the tab's zoom.
+    zoom: f64,
 }
 
 fn colour([red, green, blue]: [u8; 3]) -> COLORREF {
@@ -265,6 +286,7 @@ impl PageAreaWindow {
             background: BACKGROUND,
             surface: BACKGROUND,
             scale: 1.0,
+            zoom: 1.0,
         });
         let shared = Box::new(Shared {
             frame,
@@ -273,6 +295,7 @@ impl PageAreaWindow {
             focused: Cell::new(false),
             left_with_focus: Cell::new(false),
             half: Cell::new(None),
+            zoom_turn: Cell::new(0),
         });
         let style = match parent {
             Some(_) => WS_CHILD | WS_CLIPSIBLINGS,
@@ -426,6 +449,11 @@ impl PageAreaWindow {
     /// Screen pixels per logical pixel, for input.
     pub fn set_scale(&self, scale: f64) {
         self.shared.frame.borrow_mut().scale = scale;
+    }
+
+    /// How much larger the page is shown than at 100%, for input.
+    pub fn set_zoom(&self, zoom: f64) {
+        self.shared.frame.borrow_mut().zoom = zoom;
     }
 
     fn repaint(&self) {
@@ -694,9 +722,14 @@ unsafe extern "system" fn procedure(
                         control: true,
                         ..Modifiers::default()
                     };
-                    let key = if turned > 0 { PLUS } else { MINUS };
-                    (shared.listener.shortcut)(key, control, false);
+                    let (steps, rest) = zoom_steps(shared.zoom_turn.get(), turned);
+                    shared.zoom_turn.set(rest);
+                    let key = if steps > 0 { PLUS } else { MINUS };
+                    for _ in 0..steps.abs() {
+                        (shared.listener.shortcut)(key, control, false);
+                    }
                 } else if let Some(shared) = shared {
+                    shared.zoom_turn.set(0);
                     let mut lines = 3u32;
                     let _ = SystemParametersInfoW(
                         SPI_GETWHEELSCROLLLINES,
@@ -706,9 +739,14 @@ unsafe extern "system" fn procedure(
                     );
                     let mut client = RECT::default();
                     let _ = GetClientRect(hwnd, &mut client);
-                    let height = client.bottom as f32 / shared.frame.borrow().scale as f32;
+                    let (scale, zoom) = {
+                        let frame = shared.frame.borrow();
+                        (frame.scale as f32, frame.zoom as f32)
+                    };
+                    // As far on the screen at every zoom.
+                    let height = client.bottom as f32 / scale;
                     shared.push(Input::Wheel {
-                        y: f32::from(turned) / -120.0 * notch(lines, height),
+                        y: f32::from(turned) / -120.0 * notch(lines, height) / zoom,
                     });
                 }
                 LRESULT(0)
@@ -732,6 +770,22 @@ mod tests {
         assert_eq!(notch(0, 500.0), 0.0);
         // "One screen at a time".
         assert_eq!(notch(u32::MAX, 800.0), 700.0);
+    }
+
+    #[test]
+    fn small_turns_of_the_wheel_add_up_to_one_zoom_step() {
+        assert_eq!(zoom_steps(0, 120), (1, 0));
+        assert_eq!(zoom_steps(0, -240), (-2, 0));
+        let turned = |turns: &[i16]| {
+            turns.iter().fold((0, 0), |(steps, rest), &turned| {
+                let (more, rest) = zoom_steps(rest, turned);
+                (steps + more, rest)
+            })
+        };
+        assert_eq!(turned(&[40, 40, 0, 30]), (0, 110));
+        assert_eq!(turned(&[40, 40, 0, 30, 15]), (1, 5));
+        // Turned back, it does not have to undo what was left first.
+        assert_eq!(turned(&[100, -60, -60]), (-1, 0));
     }
 
     #[test]

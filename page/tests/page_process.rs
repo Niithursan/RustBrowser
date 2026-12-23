@@ -357,10 +357,51 @@ fn wheel_and_keys_scroll_the_page_and_a_new_size_keeps_the_position() {
     });
     assert_eq!(last, Some(340.0));
 
-    process.resize(700, 300, 1.0).unwrap();
+    process.resize(700, 300, 1.5).unwrap();
     signal.until(&mut process, |p, _| picture_of(p, (700, 300)));
-    let wanted = engine_picture_at(&page, (700, 300), 1.0, 340.0);
+    let wanted = engine_picture_at(&page, (700, 300), 1.5, 340.0);
     assert!(process.picture().unwrap().pixels == wanted);
+    assert_eq!(process.status(), &Status::Running);
+}
+
+/// The browser zooms by changing the scale alone; what the engine then keeps in place is
+/// tested there.
+#[test]
+fn a_zoomed_page_reports_where_it_is_and_comes_back_exactly() {
+    let launcher = launcher();
+    let fonts = shared_fonts();
+    let signal = Arc::new(Signal::default());
+    let mut process = PageProcess::start(&launcher, &fonts, signal.wake()).unwrap();
+    let mut page = content("article");
+    page.html = b"<!DOCTYPE html>".to_vec();
+    for paragraph in 0..20 {
+        let text = format!("Paragraph {paragraph} wraps to the window. ").repeat(12);
+        page.html.extend(format!("<p>{text}").bytes());
+    }
+    signal.load(&mut process, page.clone(), 0.0);
+    process.resize(600, 450, 1.0).unwrap();
+    signal.until(&mut process, |p, _| picture_of(p, (600, 450)));
+    process.wheel(500.0);
+    signal.until(&mut process, |p, _| p.scroll() == 500.0);
+    let before = engine_picture_at(&page, (600, 450), 1.0, 500.0);
+    signal.until(&mut process, |p, _| p.picture().unwrap().pixels == before);
+
+    let zoomed_size = process.picture().unwrap().size + 1;
+    process.resize(600, 450, 1.5).unwrap();
+    signal.until(&mut process, |p, _| {
+        p.picture().unwrap().size == zoomed_size
+    });
+    let y = process.scroll();
+    assert!(y > 500.0, "the text above wraps more often: {y}");
+    let wanted = engine_picture_at(&page, (600, 450), 1.5, y);
+    assert!(process.picture().unwrap().pixels == wanted);
+
+    process.resize(600, 450, 1.0).unwrap();
+    signal.until(&mut process, |p, _| {
+        p.picture().unwrap().size == zoomed_size + 1
+    });
+    assert!((process.scroll() - 500.0).abs() < 0.1);
+    assert!(process.picture().unwrap().pixels == before);
     assert_eq!(process.status(), &Status::Running);
 }
 
