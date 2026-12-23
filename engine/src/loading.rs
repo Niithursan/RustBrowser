@@ -446,9 +446,9 @@ impl Page {
     ///
     /// A few things are done in one go and can take longer: shaping or laying out one
     /// paragraph, unpacking and decoding one style sheet, reading one style rule,
-    /// decoding one picture, making the list of what is drawn, and each walk over the
-    /// whole tree, of which there are several between two stages. `Duration::ZERO` does
-    /// the least there is to do at once.
+    /// decoding one picture, making the list of what is drawn, sharing out the room in
+    /// one flex container, and each walk over the whole tree, of which there are several
+    /// between two stages. `Duration::ZERO` does the least there is to do at once.
     pub fn work(&mut self, at_most: Duration) -> bool {
         self.go_on(&mut Pace::within(at_most)) == Progress::More
     }

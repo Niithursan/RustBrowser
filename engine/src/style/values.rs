@@ -5,7 +5,8 @@
 //! never wrote it, as the CSS standard does with invalid ones; the reader says
 //! which, for the page's list of what it ignored. Properties arrive here only
 //! when layout and drawing honour them: `display` (`block`, `flow-root`,
-//! `list-item`, `inline`, `inline-block`, `none`), `color`, the font (`font-family`,
+//! `list-item`, `inline`, `inline-block`, `flex`, `inline-flex`, `none`), `color`, the font
+//! (`font-family`,
 //! `font-size`, `font-weight`, `font-style`, `line-height` and `font`), text
 //! (`text-align`, `text-indent`, `letter-spacing`, `word-spacing`,
 //! `text-transform`, solid `text-decoration` lines, `white-space`,
@@ -16,7 +17,8 @@
 //! backgrounds with CSS 2's values (a colour and one picture, its repeat,
 //! position and attachment), lists
 //! (`list-style` with CSS 2's types, but no picture), `counter-reset`,
-//! `counter-increment`, `quotes` and, for `::before` and `::after`, `content`
+//! `counter-increment`, `quotes`, flexbox (`flex-direction`, `flex-wrap`, `flex` and its
+//! parts, `order`, `justify-content`, the `align-` properties and `gap`) and, for `::before` and `::after`, `content`
 //! made of strings, counters, quotes and attributes.
 
 use crate::css::color;
@@ -36,7 +38,29 @@ pub enum Display {
     Inline,
     /// A block container that sits on a line like a letter.
     InlineBlock,
+    /// A block whose children are laid out in rows or columns that share out the
+    /// room there is.
+    Flex,
+    /// The same on a line, like a letter.
+    InlineFlex,
     None,
+}
+
+impl Display {
+    /// Lays its children out as flex items.
+    pub fn is_flex(self) -> bool {
+        matches!(self, Display::Flex | Display::InlineFlex)
+    }
+
+    /// The same box where only a block can stand: a float, a box out of the flow, a
+    /// flex item (CSS 2 section 9.7).
+    pub fn as_block(self) -> Display {
+        match self {
+            Display::Inline | Display::InlineBlock => Display::Block,
+            Display::InlineFlex => Display::Flex,
+            display => display,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -233,6 +257,64 @@ impl Repeat {
     };
 }
 
+/// `flex-direction`: which way the items of a flex container go.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct FlexDirection {
+    /// Down the page instead of across it.
+    pub column: bool,
+    /// From the other end.
+    pub reverse: bool,
+}
+
+/// `flex-wrap`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct FlexWrap {
+    /// Items that do not fit go on another line.
+    pub wraps: bool,
+    /// Each line goes before the one before it.
+    pub reverse: bool,
+}
+
+/// Where something goes in the room there is for it, for `justify-content`,
+/// `align-content`, `align-items` and `align-self`. Each allows some of these.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Align {
+    /// What the flex container's `align-items` says.
+    Auto,
+    Normal,
+    Stretch,
+    Baseline,
+    LastBaseline,
+    /// The left or the top, whatever direction items go in.
+    Start,
+    End,
+    /// The side that items start at.
+    FlexStart,
+    FlexEnd,
+    Center,
+    Left,
+    Right,
+    SpaceBetween,
+    SpaceAround,
+    SpaceEvenly,
+}
+
+/// An [`Align`] with `safe`: what is too large for its room starts where that does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Alignment {
+    pub at: Align,
+    pub safe: bool,
+}
+
+impl Alignment {
+    pub const AUTO: Alignment = Alignment::at(Align::Auto);
+    pub const NORMAL: Alignment = Alignment::at(Align::Normal);
+
+    const fn at(at: Align) -> Alignment {
+        Alignment { at, safe: false }
+    }
+}
+
 /// Which floats a box goes below.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Clear {
@@ -348,6 +430,18 @@ pub enum Property {
     Quotes,
     CounterReset,
     CounterIncrement,
+    FlexDirection,
+    FlexWrap,
+    FlexGrow,
+    FlexShrink,
+    FlexBasis,
+    Order,
+    JustifyContent,
+    AlignContent,
+    AlignItems,
+    AlignSelf,
+    RowGap,
+    ColumnGap,
 }
 
 /// `top`, `right`, `bottom` and `left`, by side.
@@ -381,6 +475,13 @@ pub const BORDER_STYLES: [Property; 4] = [
     Property::BorderBottomStyle,
     Property::BorderLeftStyle,
 ];
+const FLEX: [Property; 3] = [
+    Property::FlexGrow,
+    Property::FlexShrink,
+    Property::FlexBasis,
+];
+const FLEX_FLOW: [Property; 2] = [Property::FlexDirection, Property::FlexWrap];
+const GAPS: [Property; 2] = [Property::RowGap, Property::ColumnGap];
 const BACKGROUNDS: [Property; 5] = [
     Property::BackgroundColor,
     Property::BackgroundImage,
@@ -396,7 +497,7 @@ pub const BORDER_COLORS: [Property; 4] = [
 ];
 
 impl Property {
-    pub const COUNT: usize = 65;
+    pub const COUNT: usize = 77;
 
     pub fn index(self) -> usize {
         self as usize
@@ -458,6 +559,15 @@ pub enum SizeValue {
     /// `none`, for the maximums.
     None,
     Length(Length),
+}
+
+/// `flex-basis` as written.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum FlexBasisValue {
+    /// As large as its contents, whatever `width` or `height` says.
+    Content,
+    /// `auto` is what `width` or `height` says.
+    Size(LengthOrAuto),
 }
 
 /// `medium`, the initial border width.
@@ -568,6 +678,13 @@ pub enum Declared {
     MarkerInside(bool),
     Quotes(Quotes),
     Counters(CounterList),
+    FlexDirection(FlexDirection),
+    FlexWrap(FlexWrap),
+    /// `flex-grow` or `flex-shrink`; not negative.
+    Factor(f32),
+    FlexBasis(FlexBasisValue),
+    Order(i32),
+    Align(Alignment),
 }
 
 /// Why a declaration was dropped, for the developer list.
@@ -592,6 +709,15 @@ pub fn read(
     image: ImageAt<'_>,
 ) -> Result<Vec<(Property, Declared)>, Dropped> {
     let name = declaration.name.to_ascii_lowercase();
+    // The names flexbox had at first.
+    let name = match name.strip_prefix("-webkit-") {
+        Some(
+            plain @ ("flex" | "flex-basis" | "flex-direction" | "flex-flow" | "flex-grow"
+            | "flex-shrink" | "flex-wrap" | "order" | "justify-content" | "align-content"
+            | "align-items" | "align-self"),
+        ) => plain.to_owned(),
+        _ => name,
+    };
     let values: Vec<(&Value, &[Value])> = siblings(&declaration.value)
         .filter(|(v, _)| !v.is_whitespace())
         .collect();
@@ -667,6 +793,18 @@ pub fn read(
         "quotes" => Property::Quotes,
         "counter-reset" => Property::CounterReset,
         "counter-increment" => Property::CounterIncrement,
+        "flex-direction" => Property::FlexDirection,
+        "flex-wrap" => Property::FlexWrap,
+        "flex-grow" => Property::FlexGrow,
+        "flex-shrink" => Property::FlexShrink,
+        "flex-basis" => Property::FlexBasis,
+        "order" => Property::Order,
+        "justify-content" => Property::JustifyContent,
+        "align-content" => Property::AlignContent,
+        "align-items" => Property::AlignItems,
+        "align-self" => Property::AlignSelf,
+        "row-gap" | "grid-row-gap" => Property::RowGap,
+        "column-gap" | "grid-column-gap" => Property::ColumnGap,
         // Pictures for markers are not supported, so there is nothing to set.
         "list-style-image"
             if global_keyword(&values).is_some()
@@ -677,7 +815,8 @@ pub fn read(
         "list-style-image" => return Err(dropped()),
         "list-style" | "font" | "text-decoration" | "margin" | "padding" | "border-width"
         | "border-style" | "border-color" | "border" | "border-top" | "border-right"
-        | "border-bottom" | "border-left" | "background" => {
+        | "border-bottom" | "border-left" | "background" | "flex" | "flex-flow" | "gap"
+        | "grid-gap" | "place-content" | "place-items" | "place-self" => {
             return shorthand(&name, &declaration.value, image).ok_or_else(dropped);
         }
         _ if name.starts_with("--") => {
@@ -775,6 +914,18 @@ pub fn read(
         Property::Quotes => quotes(&values),
         Property::CounterReset => counter_list(&values, 0),
         Property::CounterIncrement => counter_list(&values, 1),
+        Property::FlexDirection => single(&values).and_then(flex_direction),
+        Property::FlexWrap => single(&values).and_then(flex_wrap),
+        Property::FlexGrow | Property::FlexShrink => {
+            single(&values).and_then(factor).map(Declared::Factor)
+        }
+        Property::FlexBasis => single(&values).and_then(flex_basis),
+        Property::Order => single(&values).and_then(integer).map(Declared::Order),
+        Property::JustifyContent
+        | Property::AlignContent
+        | Property::AlignItems
+        | Property::AlignSelf => alignment(property, &values).map(Declared::Align),
+        Property::RowGap | Property::ColumnGap => single(&values).and_then(gap),
     };
     value.map(|v| vec![(property, v)]).ok_or_else(dropped)
 }
@@ -954,10 +1105,196 @@ fn z_index(value: &Value) -> Option<Declared> {
     if keyword(value) == "auto" {
         return Some(Declared::ZIndex(None));
     }
+    integer(value).map(|index| Declared::ZIndex(Some(index)))
+}
+
+/// A whole number; one too large to keep is cut to the largest.
+fn integer(value: &Value) -> Option<i32> {
     match value {
-        Value::Token(Token::Number(n)) if n.integer => Some(Declared::ZIndex(Some(n.value as i32))),
+        Value::Token(Token::Number(n)) if n.integer => Some(n.value as i32),
         _ => None,
     }
+}
+
+fn flex_direction(value: &Value) -> Option<Declared> {
+    let (column, reverse) = match keyword(value).as_str() {
+        "row" => (false, false),
+        "row-reverse" => (false, true),
+        "column" => (true, false),
+        "column-reverse" => (true, true),
+        _ => return None,
+    };
+    Some(Declared::FlexDirection(FlexDirection { column, reverse }))
+}
+
+fn flex_wrap(value: &Value) -> Option<Declared> {
+    let (wraps, reverse) = match keyword(value).as_str() {
+        "nowrap" => (false, false),
+        "wrap" => (true, false),
+        "wrap-reverse" => (true, true),
+        _ => return None,
+    };
+    Some(Declared::FlexWrap(FlexWrap { wraps, reverse }))
+}
+
+/// `flex-grow` or `flex-shrink`.
+fn factor(value: &Value) -> Option<f32> {
+    number(value).filter(|n| *n >= 0.0)
+}
+
+fn flex_basis(value: &Value) -> Option<Declared> {
+    Some(Declared::FlexBasis(if keyword(value) == "content" {
+        FlexBasisValue::Content
+    } else {
+        let size = length_or_auto(value)?;
+        if let LengthOrAuto::Length(length) = size {
+            non_negative(length)?;
+        }
+        FlexBasisValue::Size(size)
+    }))
+}
+
+/// `flex`: `none`, or how much an item grows and shrinks and its basis, in either
+/// order, each left out or not.
+fn flex(values: &[(&Value, &[Value])]) -> Option<Vec<(Property, Declared)>> {
+    let auto = FlexBasisValue::Size(LengthOrAuto::Auto);
+    let all = |grow: f32, shrink: f32, basis: Declared| {
+        let factors = [grow, shrink].map(Declared::Factor);
+        let [grow, shrink] = factors;
+        Some(FLEX.into_iter().zip([grow, shrink, basis]).collect())
+    };
+    if single(values).is_some_and(|v| keyword(v) == "none") {
+        return all(0.0, 0.0, Declared::FlexBasis(auto));
+    }
+    let values: Vec<&Value> = values.iter().map(|(value, _)| *value).collect();
+    let (factors, basis) = match values.as_slice() {
+        [] => return None,
+        // A number is a factor, also a zero that could be a length, unless two
+        // factors come before it.
+        [first, rest @ ..] if factor(first).is_none() => (rest, Some(flex_basis(first)?)),
+        [rest @ .., last] if rest.len() == 2 || factor(last).is_none() => {
+            (rest, Some(flex_basis(last)?))
+        }
+        factors => (factors, None),
+    };
+    let factors: Vec<f32> = factors.iter().map(|v| factor(v)).collect::<Option<_>>()?;
+    let zero = FlexBasisValue::Size(LengthOrAuto::Length(Length::Percent(0.0)));
+    match factors.as_slice() {
+        [] => all(1.0, 1.0, basis?),
+        [grow] => all(*grow, 1.0, basis.unwrap_or(Declared::FlexBasis(zero))),
+        [grow, shrink] => all(*grow, *shrink, basis.unwrap_or(Declared::FlexBasis(zero))),
+        _ => None,
+    }
+}
+
+/// `flex-flow`: a direction and whether items wrap, in either order.
+fn flex_flow(values: &[(&Value, &[Value])]) -> Option<Vec<(Property, Declared)>> {
+    let (mut direction, mut wrap) = (None, None);
+    for (value, _) in values {
+        match (flex_direction(value), flex_wrap(value)) {
+            (Some(read), _) if direction.is_none() => direction = Some(read),
+            (_, Some(read)) if wrap.is_none() => wrap = Some(read),
+            _ => return None,
+        }
+    }
+    if values.is_empty() {
+        return None;
+    }
+    let direction = direction.unwrap_or(Declared::FlexDirection(FlexDirection::default()));
+    let wrap = wrap.unwrap_or(Declared::FlexWrap(FlexWrap::default()));
+    Some(FLEX_FLOW.into_iter().zip([direction, wrap]).collect())
+}
+
+/// `normal` is no gap between flex items.
+fn gap(value: &Value) -> Option<Declared> {
+    if keyword(value) == "normal" {
+        return Some(Declared::Length(Length::Px(0.0)));
+    }
+    Some(Declared::Length(non_negative(length(value)?)?))
+}
+
+/// Reads one of the four alignment properties by its own list of keywords.
+fn alignment(property: Property, values: &[(&Value, &[Value])]) -> Option<Alignment> {
+    let words: Vec<String> = values.iter().map(|(value, _)| keyword(value)).collect();
+    let words: Vec<&str> = words.iter().map(String::as_str).collect();
+    let content = matches!(property, Property::JustifyContent | Property::AlignContent);
+    let across = property == Property::JustifyContent;
+    let position = |word: &str| {
+        Some(match word {
+            "center" => Align::Center,
+            "start" => Align::Start,
+            "end" => Align::End,
+            // Text goes from left to right in every box.
+            "self-start" if !content => Align::Start,
+            "self-end" if !content => Align::End,
+            "flex-start" => Align::FlexStart,
+            "flex-end" => Align::FlexEnd,
+            "left" if across => Align::Left,
+            "right" if across => Align::Right,
+            _ => return None,
+        })
+    };
+    let at = match words.as_slice() {
+        ["safe", word] => {
+            return Some(Alignment {
+                at: position(word)?,
+                safe: true,
+            });
+        }
+        ["unsafe", word] => position(word)?,
+        ["baseline"] | ["first", "baseline"] | ["baseline", "first"] if !across => Align::Baseline,
+        ["last", "baseline"] | ["baseline", "last"] if !across => Align::LastBaseline,
+        ["auto"] if property == Property::AlignSelf => Align::Auto,
+        ["normal"] => Align::Normal,
+        ["stretch"] => Align::Stretch,
+        ["space-between"] if content => Align::SpaceBetween,
+        ["space-around"] if content => Align::SpaceAround,
+        ["space-evenly"] if content => Align::SpaceEvenly,
+        [word] => position(word)?,
+        _ => return None,
+    };
+    Some(Alignment::at(at))
+}
+
+/// `place-content`: `align-content` and then `justify-content`, which is the same
+/// when it is left out.
+fn place_content(values: &[(&Value, &[Value])]) -> Option<Vec<(Property, Declared)>> {
+    let (align, justify) = (Property::AlignContent, Property::JustifyContent);
+    let both = |first: Alignment, second: Alignment| {
+        Some(vec![
+            (align, Declared::Align(first)),
+            (justify, Declared::Align(second)),
+        ])
+    };
+    if let Some(first) = alignment(align, values) {
+        let baseline = matches!(first.at, Align::Baseline | Align::LastBaseline);
+        let start = Alignment::at(Align::Start);
+        return both(first, if baseline { start } else { first });
+    }
+    (1..values.len()).find_map(|at| {
+        let (first, second) = values.split_at(at);
+        both(alignment(align, first)?, alignment(justify, second)?)
+    })
+}
+
+/// `place-items` and `place-self`: the alignment down, and then the one across, which is
+/// only read.
+fn place_item(
+    property: Property,
+    values: &[(&Value, &[Value])],
+) -> Option<Vec<(Property, Declared)>> {
+    let set = |down: Alignment| Some(vec![(property, Declared::Align(down))]);
+    if let Some(both) = alignment(property, values) {
+        return set(both);
+    }
+    let across = |values: &[(&Value, &[Value])]| {
+        let side = |value| matches!(keyword(value).as_str(), "left" | "right" | "legacy");
+        single(values).is_some_and(side) || alignment(property, values).is_some()
+    };
+    (1..values.len()).find_map(|at| {
+        let (first, second) = values.split_at(at);
+        across(second).then(|| set(alignment(property, first)?))?
+    })
 }
 
 fn float(value: &Value) -> Option<Declared> {
@@ -1513,6 +1850,14 @@ fn shorthand(
         ],
         "text-decoration" => vec![Property::TextDecorationLine, Property::TextDecorationColor],
         "list-style" => vec![Property::ListStyleType, Property::ListStylePosition],
+        "flex" => FLEX.to_vec(),
+        "flex-flow" => FLEX_FLOW.to_vec(),
+        "gap" | "grid-gap" => GAPS.to_vec(),
+        "place-content" => vec![Property::AlignContent, Property::JustifyContent],
+        // What they say about `justify-items` and `justify-self` changes nothing in a
+        // flex container.
+        "place-items" => vec![Property::AlignItems],
+        "place-self" => vec![Property::AlignSelf],
         _ => return None,
     };
     let whole: Vec<(&Value, &[Value])> = siblings(values)
@@ -1545,6 +1890,24 @@ fn shorthand(
             ])
         }
         "background" => background(values, image),
+        "flex" => flex(&whole),
+        "flex-flow" => flex_flow(&whole),
+        "gap" | "grid-gap" => {
+            let read: Vec<Declared> = whole.iter().map(|(v, _)| gap(v)).collect::<Option<_>>()?;
+            let (row, column) = match read.as_slice() {
+                [both] => (both, both),
+                [row, column] => (row, column),
+                _ => return None,
+            };
+            Some(
+                GAPS.into_iter()
+                    .zip([row.clone(), column.clone()])
+                    .collect(),
+            )
+        }
+        "place-content" => place_content(&whole),
+        "place-items" => place_item(Property::AlignItems, &whole),
+        "place-self" => place_item(Property::AlignSelf, &whole),
         _ => {
             let read = border_side(values)?;
             Some(
@@ -1578,7 +1941,13 @@ fn global_keyword(values: &[(&Value, &[Value])]) -> Option<Declared> {
 
 fn display(values: &[(&Value, &[Value])]) -> Option<Declared> {
     let [only] = values else {
-        return None;
+        let words: Vec<String> = values.iter().map(|(value, _)| keyword(value)).collect();
+        let words: Vec<&str> = words.iter().map(String::as_str).collect();
+        return Some(Declared::Display(match words.as_slice() {
+            ["block", "flex"] | ["flex", "block"] => Display::Flex,
+            ["inline", "flex"] | ["flex", "inline"] => Display::InlineFlex,
+            _ => return None,
+        }));
     };
     Some(Declared::Display(
         match ident(only.0)?.to_ascii_lowercase().as_str() {
@@ -1587,6 +1956,8 @@ fn display(values: &[(&Value, &[Value])]) -> Option<Declared> {
             "list-item" => Display::ListItem,
             "inline" => Display::Inline,
             "inline-block" => Display::InlineBlock,
+            "flex" | "-webkit-flex" => Display::Flex,
+            "inline-flex" | "-webkit-inline-flex" => Display::InlineFlex,
             "none" => Display::None,
             _ => return None,
         },
@@ -2282,6 +2653,99 @@ mod tests {
     }
 
     #[test]
+    fn flex_shorthands_set_what_they_stand_for() {
+        // What each says, written out.
+        for (short, long) in [
+            ("flex: none", "0 0 auto"),
+            ("flex: auto", "1 1 auto"),
+            // Without a basis it is a percentage, as in Edge.
+            ("flex: 2", "2 1 0%"),
+            ("flex: 2 3", "2 3 0%"),
+            ("flex: 30px", "1 1 30px"),
+            ("flex: 2 30%", "2 1 30%"),
+            ("flex: 30px 2 0", "2 0 30px"),
+            ("flex: 2 3 0", "2 3 0"),
+            ("flex: content", "1 1 content"),
+        ] {
+            let mut parts = long.splitn(3, ' ');
+            let mut long = ["flex-grow", "flex-shrink", "flex-basis"]
+                .map(|name| {
+                    parse(&format!("{name}: {}", parts.next().unwrap())).unwrap()[0].clone()
+                })
+                .to_vec();
+            let mut short_read = parse(short).unwrap();
+            let by_name = |one: &(Property, Declared)| one.0 as usize;
+            long.sort_by_key(by_name);
+            short_read.sort_by_key(by_name);
+            assert_eq!(short_read, long, "{short}");
+        }
+        for (short, long) in [
+            (
+                "flex-flow: wrap column",
+                "flex-direction: column; flex-wrap: wrap",
+            ),
+            (
+                "flex-flow: row-reverse",
+                "flex-direction: row-reverse; flex-wrap: nowrap",
+            ),
+            ("gap: 1px 2%", "row-gap: 1px; column-gap: 2%"),
+            ("grid-gap: 3px", "row-gap: 3px; column-gap: 3px"),
+            (
+                "place-content: center",
+                "align-content: center; justify-content: center",
+            ),
+        ] {
+            let mut read = parse(short).unwrap();
+            for one in long.split("; ") {
+                let one = parse(one).unwrap().remove(0);
+                let at = read.iter().position(|read| *read == one);
+                read.remove(at.unwrap_or_else(|| panic!("{short}: {read:?}")));
+            }
+            assert!(read.is_empty(), "{short}: {read:?}");
+        }
+    }
+
+    #[test]
+    fn flex_values_that_do_not_exist_are_dropped() {
+        for kept in [
+            "display: flex",
+            "display: inline-flex",
+            "justify-content: safe center",
+            "align-items: last baseline",
+            "align-self: unsafe end",
+            "order: -2",
+            "row-gap: normal",
+        ] {
+            assert_eq!(parse(kept).map(|read| read.len()), Ok(1), "{kept}");
+        }
+        for dropped in [
+            "flex: 1 2 3",
+            "flex: -1",
+            "flex: 1 30px 2",
+            "flex-grow: -1",
+            "flex-shrink: 1px",
+            "flex-basis: -1px",
+            "flex-flow: row column",
+            "flex-wrap: yes",
+            "order: 1.5",
+            "gap: -1px",
+            "gap: 1px 2px 3px",
+            "gap: auto",
+            "justify-content: baseline",
+            "justify-content: safe space-between",
+            "align-items: left",
+            "align-items: auto",
+            "align-self: center safe",
+            "place-items: center nonsense",
+            "place-items: auto",
+            "display: flex flex",
+            "-webkit-gap: 1px",
+        ] {
+            assert!(parse(dropped).is_err(), "{dropped}");
+        }
+    }
+
+    #[test]
     fn list_styles_are_a_type_and_a_position() {
         let both = |kind, inside| {
             [
@@ -2438,8 +2902,8 @@ mod tests {
             Err(Dropped::Property("custom properties".into()))
         );
         assert_eq!(
-            parse("display: flex"),
-            Err(Dropped::Value("display: flex".into()))
+            parse("display: grid"),
+            Err(Dropped::Value("display: grid".into()))
         );
         assert_eq!(
             parse("margin-top: 10"),
