@@ -61,7 +61,7 @@ impl Place {
         }
     }
 
-    /// The tab's title while the page itself gives none.
+    /// The tab's title while the place is refused.
     pub fn title(&self) -> String {
         match self {
             Place::Address(address) => address.host().into(),

@@ -685,13 +685,10 @@ impl ContentEngine for OwnTab {
         }
     }
 
-    /// A web address goes through the same check as one that was typed. The blank
-    /// page belongs to the system engine.
-    fn load(&self, target: &LoadTarget) -> EngineResult<()> {
-        match target {
-            LoadTarget::Web(address) => Ok(self.open(Place::Address(address.clone()))?),
-            LoadTarget::Blank => Err(ONLY_TEST_PAGES.into()),
-        }
+    /// What the system engine is told to load is never opened here:
+    /// [`OwnTab::open`] is the only way to go to a place.
+    fn load(&self, _target: &LoadTarget) -> EngineResult<()> {
+        Err(ONLY_TEST_PAGES.into())
     }
 
     /// Reload always starts a fresh page process, whether or not the page
@@ -887,6 +884,8 @@ mod tests {
         let integration = tab.integration();
         assert_eq!(integration.presentation, Presentation::HostPresented);
         assert_eq!(integration.input, InputRouting::Forwarded);
+        let refused = tab.load(&LoadTarget::web("https://example.com/").unwrap());
+        assert_eq!(refused.unwrap_err().to_string(), ONLY_TEST_PAGES);
         assert!(tab.load(&LoadTarget::Blank).is_err());
 
         let title = RefCell::new(None);

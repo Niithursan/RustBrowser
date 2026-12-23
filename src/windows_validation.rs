@@ -8637,7 +8637,7 @@ fn stopped_page_shown(
     let tab = s.tabs.active()?;
     let own = tab.content.engine.own()?;
     (own.stopped() == Some(cause)
-        && s.effective_panel() == Some(Panel::Stopped)
+        && s.effective_panel() == Some(Panel::Instead)
         && !own.area().is_visible()
         && own.area().shown_pixel(4, 4).is_none()
         && tab.content.state.failed
@@ -8646,10 +8646,10 @@ fn stopped_page_shown(
     .then_some(tab)
 }
 
-/// What the toolbar page shows of a stopped page: its texts, every button a
+/// What the toolbar page shows of a stopped or refusal page: its texts, every button a
 /// person can reach on it, what has the keyboard, and whether all of it is
 /// inside the window.
-const STOPPED_PAGE: &str = "(()=>{const text=id=>{const e=document.getElementById(id);return e&&e.offsetParent?e.textContent:null},m=document.getElementById('manager'),buttons=[...m.querySelectorAll('button,a,input,select')].filter(b=>b.offsetParent),inside=e=>{const r=e.getBoundingClientRect();return r.width>0&&r.left>=0&&r.top>=0&&r.right<=innerWidth&&r.bottom<=innerHeight};return JSON.stringify({title:text('instead-title'),reason:text('instead-reason'),address:text('instead-address'),buttons:buttons.map(b=>b.textContent),focus:document.activeElement?.id,fits:m.scrollWidth<=m.clientWidth&&buttons.every(inside)})})()";
+const INSTEAD_PAGE: &str = "(()=>{const text=id=>{const e=document.getElementById(id);return e&&e.offsetParent?e.textContent:null},m=document.getElementById('manager'),buttons=[...m.querySelectorAll('button,a,input,select')].filter(b=>b.offsetParent),inside=e=>{const r=e.getBoundingClientRect();return r.width>0&&r.left>=0&&r.top>=0&&r.right<=innerWidth&&r.bottom<=innerHeight};return JSON.stringify({title:text('instead-title'),reason:text('instead-reason'),address:text('instead-address'),buttons:buttons.map(b=>b.textContent),focus:document.activeElement?.id,fits:m.scrollWidth<=m.clientWidth&&buttons.every(inside)})})()";
 
 /// Whether the toolbar page shows the stopped page for `cause` with the
 /// keyboard on `focus`; asks again until it does. Its only button is "Try
@@ -8674,7 +8674,7 @@ fn stopped_page_reads(
         if p.at.elapsed() > STALLED {
             return Err(format!("The stopped page for {cause:?} reads {answer}"));
         }
-        ask_toolbar(p, STOPPED_PAGE)?;
+        ask_toolbar(p, INSTEAD_PAGE)?;
     }
     Ok(false)
 }
@@ -8725,7 +8725,7 @@ fn own_engine_stopped_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), S
             if stopped_page_shown(s, Cause::Crashed).is_some()
                 && recorded(s, Code::PageProcessCrashed)
             {
-                ask_toolbar(p, STOPPED_PAGE)?;
+                ask_toolbar(p, INSTEAD_PAGE)?;
                 p.next();
             }
         }
@@ -8741,7 +8741,7 @@ fn own_engine_stopped_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), S
                     }
                 }
                 press_toolbar_key(p.s()?, "Tab", 9, "")?;
-                ask_toolbar(p, STOPPED_PAGE)?;
+                ask_toolbar(p, INSTEAD_PAGE)?;
                 p.next();
             }
         }
@@ -8772,7 +8772,7 @@ fn own_engine_stopped_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), S
         6 => {
             let (cause, _) = others[p.marks[0]];
             if stopped_page_shown(p.s()?, cause).is_some() {
-                ask_toolbar(p, STOPPED_PAGE)?;
+                ask_toolbar(p, INSTEAD_PAGE)?;
                 p.next();
             }
         }
@@ -8807,7 +8807,7 @@ fn own_engine_stopped_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), S
                     // F7 goes to the page: here, to its button, also from Settings.
                     p.command(el, 0, Command::ShowPanel(Panel::Settings))?;
                     p.command(el, 0, Command::FocusPage)?;
-                    ask_toolbar(p, STOPPED_PAGE)?;
+                    ask_toolbar(p, INSTEAD_PAGE)?;
                     p.next();
                 }
             }
@@ -8851,7 +8851,7 @@ fn own_engine_stopped_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), S
                 if tab.content.engine.system().is_some() {
                     return Err("The tab fell back to the system engine".into());
                 }
-                ask_toolbar(p, STOPPED_PAGE)?;
+                ask_toolbar(p, INSTEAD_PAGE)?;
                 p.next();
             }
         }
@@ -8973,7 +8973,7 @@ fn typed_and_entered(p: &mut Probe, at: u32, text: &str) -> Result<(), String> {
     match toolbar_answer(p).as_deref() {
         Some("true") => {
             press_toolbar_key(p.s()?, "Enter", 13, "\r")?;
-            ask_toolbar(p, STOPPED_PAGE)?;
+            ask_toolbar(p, INSTEAD_PAGE)?;
             p.next();
             Ok(())
         }
@@ -9012,13 +9012,13 @@ fn refusal_page_reads(
         if p.at.elapsed() > STALLED {
             return Err(format!("The refusal page for {address} reads {answer}"));
         }
-        ask_toolbar(p, STOPPED_PAGE)?;
+        ask_toolbar(p, INSTEAD_PAGE)?;
         return Ok(false);
     }
     let s = p.s()?;
     let tab = s.tabs.active().ok_or("No selected tab")?;
     let own = tab.content.engine.own().ok_or("The tab changed engine")?;
-    if s.effective_panel() != Some(Panel::Refused)
+    if s.effective_panel() != Some(Panel::Instead)
         || own.refused() != Some(refusal)
         || own.process_number().is_some()
         || own.area().is_visible()
@@ -9090,7 +9090,7 @@ fn own_engine_typed_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), Str
                 if notice != "Error: Find, zoom and print require a website page." {
                     return Err(format!("Find on a refusal page said {notice:?}"));
                 }
-                ask_toolbar(p, STOPPED_PAGE)?;
+                ask_toolbar(p, INSTEAD_PAGE)?;
                 p.next();
             }
         }
@@ -9098,7 +9098,7 @@ fn own_engine_typed_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), Str
         5 => {
             if refusal_page_reads(p, GateShut, page, "instead-title", 0)? {
                 press_toolbar_key(p.s()?, "Tab", 9, "")?;
-                ask_toolbar(p, STOPPED_PAGE)?;
+                ask_toolbar(p, INSTEAD_PAGE)?;
                 p.next();
             }
         }
@@ -9132,7 +9132,7 @@ fn own_engine_typed_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), Str
                 }
                 p.marks.push(server.connections());
                 p.command(el, 0, Command::Forward)?;
-                ask_toolbar(p, STOPPED_PAGE)?;
+                ask_toolbar(p, INSTEAD_PAGE)?;
                 p.next();
             }
         }
@@ -9157,7 +9157,7 @@ fn own_engine_typed_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), Str
                 }
                 // F7 goes to the page: here, to its button.
                 p.command(el, 0, Command::FocusPage)?;
-                ask_toolbar(p, STOPPED_PAGE)?;
+                ask_toolbar(p, INSTEAD_PAGE)?;
                 p.next();
             }
         }
@@ -9184,7 +9184,7 @@ fn own_engine_typed_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), Str
         }
         14 => {
             if toolbar_answer(p).is_some_and(|answer| answer == "picked") {
-                ask_toolbar(p, STOPPED_PAGE)?;
+                ask_toolbar(p, INSTEAD_PAGE)?;
                 p.next();
             } else if toolbar_answer(p).is_some() {
                 let row = serde_json::to_string(page).map_err(|e| e.to_string())?;
@@ -9197,6 +9197,14 @@ fn own_engine_typed_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), Str
             }
         }
         15 => {
+            if refusal_page_reads(p, GateShut, page, "instead-title", p.marks[1])? {
+                p.next();
+            }
+        }
+        // The same address again changes nothing on the page, but the keyboard still
+        // goes from the field to its heading.
+        16 | 17 => typed_and_entered(p, 16, page)?,
+        18 => {
             let read = refusal_page_reads(p, GateShut, page, "instead-title", p.marks[1])?;
             if !read {
                 return Ok(());
@@ -9217,6 +9225,37 @@ fn own_engine_typed_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), Str
             if opened != [(page, true), (navigation::HOME, true)] {
                 return Err(format!("A saved page and Home opened {opened:?}"));
             }
+            // The same in a window of its own, which is then closed and reopened.
+            p.command(el, 0, Command::NewWindow)?;
+            p.next();
+        }
+        19 => {
+            let s = p.s()?;
+            if s.windows.len() != 2 || !s.windows.iter().all(loaded) {
+                return Ok(());
+            }
+            for text in [page, WORDS] {
+                p.command(el, 1, Command::NewOwnEngineTab)?;
+                p.command(el, 1, Command::Navigate(text.into()))?;
+            }
+            let refused = p.s()?.windows[1].tabs.items.iter().filter(|tab| {
+                let own = tab.content.engine.own();
+                own.is_some_and(|own| own.refused().is_some())
+            });
+            if refused.count() != 2 {
+                return Err("The second window did not refuse both".into());
+            }
+            p.command(el, 1, Command::CloseWindow)?;
+            p.command(el, 0, Command::ReopenClosedWindow)?;
+            // Its tabs come back in the own engine. In the system engine, the refused
+            // address would load without anyone asking for it.
+            let s = p.s()?;
+            let reopened = urls(s.windows.last().ok_or("No window")?);
+            let start = test_pages::address(test_pages::START);
+            let expected = [navigation::HOME, start.as_str(), start.as_str()];
+            if s.windows.len() != 2 || reopened != expected {
+                return Err(format!("The reopened window has {reopened:?}"));
+            }
             p.log
                 .push("own engine: typed addresses and words refused, ways out, Back".into());
             p.done = true;
@@ -9226,7 +9265,9 @@ fn own_engine_typed_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), Str
     }
     if p.phase > 0 && p.at.elapsed() > STALLED {
         let answer = toolbar_answer(p);
-        let tabs = urls(&p.s()?.windows[0]);
+        // What each tab was asked for, which for words is not its address.
+        let tabs = p.s()?.windows[0].tabs.items.iter();
+        let tabs: Vec<_> = tabs.map(|tab| tab.content.state.url.clone()).collect();
         return Err(format!(
             "Phase {} did not finish: {tabs:?}, {answer:?}",
             p.phase
@@ -9246,9 +9287,11 @@ fn native_own_engine_refuses_typed_addresses() {
     // The refused address is not saved: it would open in the system engine.
     let saved = storage::load(&root.join("session.json")).unwrap();
     let start = Some(test_pages::START.to_string());
-    assert_eq!(saved.test_pages[1], start);
-    assert_eq!(saved.tabs[1], navigation::HOME);
-    assert_eq!(saved.titles[1], OWN_ENGINE_TAB);
+    // The window reopened last has the focus, so the first one is among the others.
+    let first = &saved.other_windows[0];
+    assert_eq!(first.test_pages[1], start);
+    assert_eq!(first.tabs[1], navigation::HOME);
+    assert_eq!(first.titles[1], OWN_ENGINE_TAB);
     let _ = std::fs::remove_dir_all(root);
 }
 
@@ -9304,7 +9347,7 @@ fn own_engine_stop_keyboard_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result
         },
         3 => {
             if stopped_page_shown(p.s()?, Cause::Crashed).is_some() {
-                ask_toolbar(p, STOPPED_PAGE)?;
+                ask_toolbar(p, INSTEAD_PAGE)?;
                 p.next();
             }
         }
@@ -9361,7 +9404,7 @@ fn own_engine_stop_keyboard_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result
         },
         9 => {
             if stopped_page_shown(p.s()?, Cause::Crashed).is_some() {
-                ask_toolbar(p, STOPPED_PAGE)?;
+                ask_toolbar(p, INSTEAD_PAGE)?;
                 p.next();
             }
         }
@@ -9485,7 +9528,7 @@ fn own_engine_low_memory_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<()
         // The shown tab's stopped page, then the hidden one's once selected.
         4 | 6 => {
             if stopped_page_shown(p.s()?, Cause::LowMemory).is_some() {
-                ask_toolbar(p, STOPPED_PAGE)?;
+                ask_toolbar(p, INSTEAD_PAGE)?;
                 p.next();
             }
         }

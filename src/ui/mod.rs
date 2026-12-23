@@ -10,15 +10,12 @@ pub enum Panel {
     Downloads,
     Settings,
     NewTab,
-    /// The stopped page of an own-engine tab. Only the browser shows it: the
-    /// toolbar page cannot ask for it.
+    /// The stopped page or refusal page of an own-engine tab, whose words are in
+    /// `ToolbarState::instead_page`. Only the browser shows it: the toolbar page
+    /// cannot ask for it.
     #[cfg(windows)]
     #[serde(skip_deserializing)]
-    Stopped,
-    /// The refusal page of an own-engine tab. Only the browser shows it.
-    #[cfg(windows)]
-    #[serde(skip_deserializing)]
-    Refused,
+    Instead,
 }
 
 /// The toolbar's starting height on Windows (Linux starts from `DEFAULT_CHROME`).
@@ -999,17 +996,24 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn the_toolbar_page_cannot_ask_for_the_stopped_or_refusal_page() {
-        let name = |panel| serde_json::to_string(&panel).unwrap();
-        assert_eq!(name(Panel::Stopped), r#""stopped""#);
-        assert_eq!(name(Panel::Refused), r#""refused""#);
+        assert_eq!(
+            serde_json::to_string(&Panel::Instead).unwrap(),
+            r#""instead""#
+        );
         let ask = |panel: &str| {
             serde_json::from_str::<Command>(&format!(
                 r#"{{"action":"show_panel","value":"{panel}"}}"#
             ))
         };
         assert!(ask("settings").is_ok());
-        assert!(ask("stopped").is_err());
-        assert!(ask("refused").is_err());
+        assert!(ask("instead").is_err());
+    }
+
+    /// The address field is empty on the page a new own-engine tab opens.
+    #[test]
+    fn the_toolbar_knows_the_start_page() {
+        let start = rust_browser::test_pages::address(rust_browser::test_pages::START);
+        assert!(HTML.contains(&format!("'{start}'")));
     }
 
     /// The tab right-click menu and Menu's new rows send these messages; each must

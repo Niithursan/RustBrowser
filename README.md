@@ -1272,8 +1272,8 @@ the keyboard or opened in a new tab yet, and the list of pages is not saved with
 session. A tab keeps its engine for its whole life. Own-engine tabs are saved with the
 session and come back while the switch is on; turned off, they are left out at the
 next start (a version without own-engine tabs opens a new-tab page in their place).
-A tab on a refusal page is saved as the Start page, and Reopen closed tab does not bring
-own-engine tabs back yet.
+A tab on a refusal page comes back as the Start page, also with Reopen closed window, and
+Reopen closed tab does not bring own-engine tabs back yet.
 When its page process does not answer for 5 seconds (it is asked once a second), or takes
 longer than that for a picture once its page is ready to be shown, the
 picture is dimmed and the toolbar asks "This page isn't responding" with **Wait**

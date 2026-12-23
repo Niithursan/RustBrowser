@@ -495,7 +495,7 @@ as pressed. A right-click opens the shield's own details dropdown.
 the added part selected, and a list opens 4px under the location line at exactly its
 width: Graphite Panel, 1px Hairline, 12px radius, 6px padding, the Float shadow. The
 first row says what Enter does now (open that address, or "Search with" the chosen
-engine); up to six pages from history and bookmarks follow. A row is 36px tall with an
+engine; in an own-engine tab, "Not a web address" for words); up to six pages from history and bookmarks follow. A row is 36px tall with an
 8px radius: a 16px Dial Grey icon for its kind (globe, magnifier, clock or star), the
 title in the text colour, then a hyphen and the address in Dial Grey, which shortens long before
 the title does. Matched words are set at 600, never coloured. Hover adds the wash; the
@@ -564,7 +564,7 @@ The page's picture is drawn at its own size from the top-left corner, never stre
 What an own-engine tab shows when its page stopped (development builds, Windows): a page of the browser's own in the toolbar page, where the new-tab page is, on the panel colour with the tab strip and address line as they were and the library beside it if open. One left-aligned column 48px from the left edge (32px under 700px), at most 568px wide, starting `clamp(24px, 12vh, 120px)` down: "This test page stopped" in 22px semibold, the cause sentence in 15px 12px below it, then the address and "Try again starts it in a new page process." in 12px Dial Grey, 8px apart, and 20px below them the Try again button. Try again is the page's main button: filled with the text colour, its label in the surface colour, Dial Grey fill on hover. The keyboard goes to the heading when the page appears, so Narrator starts there, unless it is in the library, the tab column, a dropdown or an address being typed; Tab reaches the button; F7 goes to the button. It offers no "Open in system engine", because no other engine can open a test page. Nothing on it comes from the page.
 
 ### Own-engine refusal page
-What an own-engine tab shows for an address it does not open, or for typed words: the stopped page's layout, colours, main button and keyboard rules, with its own words. For a website, "The own engine does not open websites yet", one sentence, the address, "Nothing was sent to this site." and Open in system engine; for words, "That is not a web address", one sentence, the words and Search in system engine. Its button always opens a new tab. A new refusal takes the keyboard to its heading, also when it replaces another one.
+What an own-engine tab shows for an address it does not open, or for typed words: the stopped page's layout, colours, main button and keyboard rules, with its own words. For a website, "The own engine does not open websites yet", one sentence, the address, "Nothing was sent to this site." and Open in system engine; for words, "That is not a web address", one sentence, the words and Search in system engine. Its button always opens a new tab. The address field of an own-engine tab says "Enter address" while empty, and is empty on the Start page. A new refusal takes the keyboard to its heading, also when it replaces another one.
 
 ### Windows high contrast
 Under `forced-colors`, every colour yields to system colours: icons stroke in ButtonText, focus becomes a 3px Highlight outline, and the active tab gains a Highlight outline and an underlined title so selection never depends on colour.

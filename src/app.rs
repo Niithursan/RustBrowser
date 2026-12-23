@@ -25,7 +25,7 @@ use rust_browser::{
     security::{self, Decision},
     settings::{Settings, Theme},
     storage::{self, Snapshot, Store},
-    tabs::{ClosedTabs, MAX_TABS, TabId, Tabs},
+    tabs::{ClosedTabs, MAX_TABS, Tab, TabId, Tabs},
     test_pages,
 };
 use std::{
@@ -158,9 +158,10 @@ fn adopted_address(view_url: Option<&str>, leaving_for_home: &mut bool) -> Optio
 /// drawn by it.
 const NO_SYSTEM_TAB: &str = "This needs a tab showing a website.";
 
-/// What find, zoom and print say where there is no website page to act on.
 /// The saved title of an own-engine tab that shows a refusal page.
 const OWN_ENGINE_TAB: &str = "Own engine";
+
+/// What find, zoom and print say where there is no website page to act on.
 const NEEDS_WEBSITE_PAGE: &str = "Find, zoom and print require a website page.";
 
 /// The address the page's engine reports for it.
@@ -488,6 +489,17 @@ fn new_native_window(
     // Without it only the top edge (the toolbar's strip) resizes the window.
     crate::native_window::enable_edge_resize(&window);
     Ok(window)
+}
+
+/// The address `tab` may be saved or reopened with. Whatever opens it again uses the
+/// system engine for a website, so an own-engine tab that is not on a test page is
+/// kept as the Start page: a refused address must not come back in the system
+/// engine, which nobody asked for.
+fn kept_address(tab: &Tab<Page>) -> String {
+    if tab.content.engine.own().is_some() && test_pages::name(&tab.url).is_none() {
+        return test_pages::address(test_pages::START);
+    }
+    tab.url.clone()
 }
 
 /// How a window is named in notices: its selected tab's title or address.
@@ -2003,7 +2015,7 @@ impl Session {
                 .tabs
                 .items
                 .iter()
-                .map(|t| (t.url.clone(), t.pinned))
+                .map(|t| (kept_address(t), t.pinned))
                 .collect();
             self.closed_windows.insert(0, tabs);
             self.closed_windows.truncate(storage::MAX_WINDOWS);
@@ -3513,11 +3525,8 @@ impl Session {
             if tab.url == navigation::HOME {
                 Some(Panel::NewTab)
             } else {
-                let own = tab.content.engine.own()?;
-                if own.refused().is_some() {
-                    return Some(Panel::Refused);
-                }
-                own.stopped().map(|_| Panel::Stopped)
+                let instead = tab.content.engine.own()?.instead();
+                instead.map(|_| Panel::Instead)
             }
         })
     }
@@ -3564,7 +3573,7 @@ impl Session {
             Full::Cover
         } else if self.menu_open {
             Full::Dropdown
-        } else if matches!(panel, Some(Panel::NewTab | Panel::Stopped | Panel::Refused)) {
+        } else if matches!(panel, Some(Panel::NewTab | Panel::Instead)) {
             Full::NewTab
         } else if fullscreen {
             Full::Bare
@@ -3883,27 +3892,20 @@ impl Session {
         Ok(())
     }
 
-    /// A window's tabs as saved: local pages and valid addresses only. An
-    /// own-engine tab on a refusal page is saved as the Start page: its address
-    /// must not come back in the system engine, which nobody asked for.
+    /// A window's tabs as saved: local pages and valid addresses only.
     fn window_snapshot(window: &WindowState) -> storage::WindowSnapshot {
         let tabs = &window.tabs;
-        let refused = |tab: &rust_browser::tabs::Tab<Page>| {
-            let own = tab.content.engine.own();
-            own.is_some_and(|own| own.refused().is_some())
-        };
         storage::WindowSnapshot {
             tabs: tabs
                 .items
                 .iter()
                 .map(|tab| {
-                    if refused(tab) {
-                        test_pages::address(test_pages::START)
-                    } else if tab.url == navigation::HOME
-                        || navigation::address(&tab.url).is_ok()
-                        || test_pages::name(&tab.url).is_some()
+                    let address = kept_address(tab);
+                    if address == navigation::HOME
+                        || navigation::address(&address).is_ok()
+                        || test_pages::name(&address).is_some()
                     {
-                        tab.url.clone()
+                        address
                     } else {
                         navigation::HOME.into()
                     }
@@ -3915,7 +3917,7 @@ impl Session {
                 .items
                 .iter()
                 .map(|tab| {
-                    if refused(tab) {
+                    if kept_address(tab) != tab.url {
                         return OWN_ENGINE_TAB.into();
                     }
                     tab.title
@@ -4211,12 +4213,9 @@ impl Session {
             self.open_tab(navigation::HOME.into())?;
         }
         if let Some(tab) = self.tabs.close(id) {
-            // Reopened, an own-engine tab's address would open in the system engine.
-            if tab.content.engine.own().is_none()
-                && tab.url != navigation::HOME
-                && navigation::address(&tab.url).is_ok()
-            {
-                self.closed.push(tab.url);
+            let address = kept_address(&tab);
+            if address != navigation::HOME && navigation::address(&address).is_ok() {
+                self.closed.push(address);
             }
             self.retire(tab.content);
         }
@@ -4265,7 +4264,7 @@ impl Session {
             | Command::ZoomOut
             | Command::ResetZoom => {
                 let panel = self.effective_panel();
-                if matches!(panel, Some(Panel::Stopped | Panel::Refused)) {
+                if panel == Some(Panel::Instead) {
                     return Err(NEEDS_WEBSITE_PAGE.into());
                 }
                 if panel.is_some() {
@@ -5180,6 +5179,13 @@ impl Session {
                     opened?;
                 }
                 self.activate()?;
+                // The field that sent it still has the keyboard, or gets it back with
+                // the toolbar; a refusal page starts at its heading, also when the
+                // same address is refused again.
+                if self.effective_panel() == Some(Panel::Instead) {
+                    self.render();
+                    self.toolbar.evaluate_script("window.startInstead()")?;
+                }
             }
             Command::Home
                 if self
@@ -5262,7 +5268,7 @@ impl Session {
                 self.activate()?;
                 let focus = match self.effective_panel() {
                     Some(Panel::NewTab) => Some("document.getElementById('home-query').focus()"),
-                    Some(Panel::Stopped | Panel::Refused) => Some("window.focusInstead()"),
+                    Some(Panel::Instead) => Some("window.focusInstead()"),
                     _ => None,
                 };
                 if let Some(focus) = focus {

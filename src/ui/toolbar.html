@@ -972,11 +972,8 @@ function send(action,value){window.ipc.postMessage(JSON.stringify({action,value}
 for(const action of ['back','forward','reload','stop','home'])document.getElementById(action).onclick=()=>send(action);
 document.getElementById('new').onclick=()=>send('new_tab');
 document.getElementById('search').onchange=e=>send('set_search_engine',e.target.value);
-document.getElementById('nav').onsubmit=e=>{e.preventDefault();editing=false;submitted=true;const target=window.suggestTarget?suggestTarget():input.value;send('navigate',target)};
-// Whether what the field holds was sent. The browser gives the toolbar the keyboard
-// again for a page of its own, which focuses the field once more without anyone typing.
-let submitted=false;
-input.onfocus=()=>editing=true;input.oninput=()=>{editing=true;submitted=false;updateAddressView()};input.onblur=e=>{if(e.relatedTarget&&byId('address-menu').contains(e.relatedTarget))return;if(!document.hasFocus()&&dropdown&&dropdown.panel===byId('suggest-panel'))return;editing=false;updateAddressView()};
+document.getElementById('nav').onsubmit=e=>{e.preventDefault();editing=false;const target=window.suggestTarget?suggestTarget():input.value;send('navigate',target)};
+input.onfocus=()=>editing=true;input.oninput=()=>{editing=true;updateAddressView()};input.onblur=e=>{if(e.relatedTarget&&byId('address-menu').contains(e.relatedTarget))return;if(!document.hasFocus()&&dropdown&&dropdown.panel===byId('suggest-panel'))return;editing=false;updateAddressView()};
 // Show the host emphasised and the rest muted while the field is not focused. URL.host
 // drops embedded credentials and keeps punycode, so the real host is what is emphasised.
 function splitOrigin(host,hostname){
@@ -1187,7 +1184,7 @@ function renderHome(s){
 // heading, but not from a dropdown or an address being typed.
 let shownInstead='';
 function renderInstead(s,changedPanel){
-    const page=s.instead_page,shown=!!page&&(s.panel==='stopped'||s.panel==='refused');byId('instead-body').hidden=!shown;
+    const page=s.instead_page,shown=!!page&&s.panel==='instead';byId('instead-body').hidden=!shown;
     if(!shown){shownInstead='';return}
     const key=JSON.stringify([page.title,s.url]),otherTab=activeId!==s.active_id,other=changedPanel||otherTab||key!==shownInstead;shownInstead=key;
     byId('instead-title').textContent=page.title;byId('instead-reason').textContent=page.reason;byId('instead-address').textContent=s.url;
@@ -1197,9 +1194,11 @@ function renderInstead(s,changedPanel){
     page.ways.forEach((way,i)=>{const b=byId(way.replaceAll('_','-'));b.hidden=false;b.classList.toggle('primary',i===0);actions.append(b)});
     // There is nothing left to wait for.
     closeHang();
-    byId('manager').scrollTop=0;if(!dropdown&&(otherTab||submitted||!editing)){editing=false;byId('instead-title').focus({preventScroll:true})}
-    submitted=false;
+    byId('manager').scrollTop=0;if(!dropdown&&(otherTab||!editing))byId('instead-title').focus({preventScroll:true});
 }
+// The browser refused what the address field sent: the field is done with, although it
+// may still have the keyboard.
+window.startInstead=()=>{if(dropdown)closeDropdown(false);editing=false;input.value=latestState.url;updateAddressView();byId('instead-title').focus({preventScroll:true})};
 // F7 goes to the main button.
 window.focusInstead=()=>byId('instead-actions').querySelector('button:not([hidden])')?.focus();
 
@@ -1226,7 +1225,7 @@ window.render=incoming=>{
     const word={failed:'Not connected',connecting:'Connecting',encrypted:'Encrypted',plain:'Not encrypted',page:scheme==='local'?'Browser page':'No site'}[state];
     // While Settings (or another full panel) covers the page, the toolbar describes
     // that browser page, not the hidden website.
-    const instead=s.panel==='stopped'||s.panel==='refused',tabPage=s.panel==='new_tab'||instead;
+    const instead=s.panel==='instead',tabPage=s.panel==='new_tab'||instead;
     coveredPanel=ROLE==='toolbar'&&s.panel&&!tabPage?({settings:'Settings',bookmarks:'Bookmarks',history:'History',downloads:'Downloads'}[s.panel]||'Browser page'):'';
     const shownState=coveredPanel?'page':state,shownWord=coveredPanel?'Browser page':word,shownMessage=coveredPanel?coveredPanel+' is part of Rust Browser; nothing on it comes from a website.':s.security.message;
     byId('security').dataset.state=shownState;byId('security-word').textContent=shownWord;byId('security').title=shownMessage;
@@ -1506,7 +1505,7 @@ let typed='',shown=null,pick=-1,deleting=false;
 const open=()=>!!dropdown&&dropdown.panel===panel;
 const rows=()=>[...panel.querySelectorAll('[role=option]')];
 const completed=()=>!!shown?.inline&&input.value===shown.inline.text&&input.value!==typed;
-function looksLikeAddress(text){return!/\s/.test(text)&&(/^[a-z][a-z\d+.-]*:\/\//i.test(text)||/^localhost(:\d+)?([\/?#]|$)/i.test(text)||/^[^\/?#\s]+\.[a-z\d-]{2,}(:\d+)?([\/?#]|$)/i.test(text))}
+function looksLikeAddress(text){return!/\s/.test(text)&&(/^\d+(\.\d+){3}(:\d+)?([\/?#]|$)/.test(text)||/^\[[\da-f:.]+\](:\d+)?([\/?#]|$)/i.test(text)||!!latestState?.own_page&&/^rust-browser:test\/[a-z]+$/.test(text)||/^[a-z][a-z\d+.-]*:\/\//i.test(text)||/^localhost(:\d+)?([\/?#]|$)/i.test(text)||/^[^\/?#\s]+\.[a-z\d-]{2,}(:\d+)?([\/?#]|$)/i.test(text))}
 function shownUrl(url){try{const u=new URL(url);return u.host.replace(/^www\./,'')+(u.pathname==='/'&&!u.search&&!u.hash?'':u.pathname)+u.search+u.hash}catch{return url}}
 // `text` with the typed words in bold, built from text nodes, never markup.
 function marked(text,el){const words=typed.toLowerCase().split(/\s+/).filter(Boolean),low=text.toLowerCase();let at=0;
