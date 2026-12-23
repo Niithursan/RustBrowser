@@ -1011,7 +1011,7 @@ impl ContentEngine for OwnTab {
     /// What the system engine is told to load is never opened here:
     /// [`OwnTab::open`] is the only way to go to a place.
     fn load(&self, _target: &LoadTarget) -> EngineResult<()> {
-        Err("An own-engine tab opens only places.".into())
+        Err("The own engine cannot be told to load this.".into())
     }
 
     /// Reload always starts a fresh page process, whether or not the page

@@ -97,12 +97,14 @@ our own test server.
   with redirects and repetitions counted, and has at most 256 style sheets. At most 2 requests
   run at once to one server and 8 for one tab. What is over a limit is missing.
 - **Files used again.** A tab uses a style sheet or picture again without asking for it,
-  as long as it stays on the site and the server's `max-age` lasts, less its `Age`; never one
+  as long as it stays on the site and the server's `max-age`, less its `Age`, had not run
+  out when the page was opened; never one
   marked `no-store` or `no-cache`, or with `Vary: *` (`request-rules/src/kept.rs`). The browser
-  keeps them in memory only, at most 1 MiB for a file and 8 MiB for a tab. Going to another
+  keeps them in memory only, at most 1 MiB for a file and 8 MiB for a tab with what their
+  servers said about them, and up to 8 MiB more while files arrive. Going to another
   site forgets them, so that none can tell from the time a file takes what was read before,
-  and so does Reload. They count toward the page's limits like files that were sent. No
-  other tab ever has them.
+  and so does Reload. They count toward the page's limits by size, and style sheets also by
+  number, but not as requests. No other tab ever has them.
 - **Leaving a page.** As soon as another page is asked for, or the tab goes, the requests of
   the page before end, those that waited are never sent, and nothing said about them reaches
   the new page or counts for it. Ending one closes its connection
@@ -383,7 +385,8 @@ How each page process is kept apart and held to its limits:
   process never receives that window or any other handle.
 - **Links.** A followed link is only a request: the page process sends an address,
   and the browser alone decides where it leads (`Place::linked` in `src/own_place.rs`).
-  An `https` or `http` address without a username is opened like a typed one, under every rule
+  Another part of the same page is not gone to yet. Any other
+  `https` or `http` address without a username or password is opened like a typed one, under every rule
   above, and gives a refusal page where one forbids it. Only a test page leads to test
   pages: a real site can open none of the browser's own pages, by a link or a redirect. Anything
   else is refused with a notice, and nothing is ever handed to the system engine. A page

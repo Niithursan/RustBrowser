@@ -1,6 +1,7 @@
 //! Style sheets and pictures that a tab uses again without asking for them, in memory
 //! only, as long as it stays on one site and their servers allow it.
 
+use crate::question::Question;
 use crate::{Answer, FileKind, Text};
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
@@ -9,8 +10,8 @@ use web_address::WebAddress;
 /// The most that one tab keeps, and the largest file it does.
 const MOST: usize = 8 * 1024 * 1024;
 const MOST_OF_ONE: usize = 1024 * 1024;
-/// What a file counts beside its contents and its address, so that very many small
-/// ones have an end too.
+/// What a file counts beside everything a server or page decides the length of, so that
+/// very many small ones have an end too.
 const EACH: usize = 1024;
 /// Nothing is good for longer.
 const LONGEST: Duration = Duration::from_secs(365 * 24 * 60 * 60);
@@ -35,21 +36,23 @@ pub struct KeptFile {
 }
 
 impl KeptFile {
-    /// The start of a file that may be kept, by this answer to a question asked for a
-    /// page that was opened at `opened`. It is not said here whether the file had moved.
+    /// The start of a file that may be kept, by this answer to the question for it, which
+    /// was asked for a page that was opened at `opened`.
     pub fn begin(
         kind: FileKind,
-        address: &WebAddress,
+        question: &Question,
         text: Option<Text>,
         answer: &Answer,
         opened: Instant,
     ) -> Option<KeptFile> {
-        if answer.status != 200 || !words(answer, "vary").all(|word| word != "*") {
+        // One that has moved may move elsewhere the next time.
+        let may_differ = question.has_moved() || words(answer, "vary").any(|word| word == "*");
+        if answer.status != 200 || may_differ {
             return None;
         }
         Some(KeptFile {
             kind,
-            address: address.clone(),
+            address: question.address().clone(),
             text,
             contents: Vec::new(),
             until: opened.checked_add(good_for(answer)?)?,
@@ -66,14 +69,19 @@ impl KeptFile {
     }
 
     fn size(&self) -> usize {
-        self.contents.len() + self.address.as_str().len() + EACH
+        let text = self.text.as_ref().map_or(0, |text| {
+            text.address.as_str().len() + text.charset.as_ref().map_or(0, String::len)
+        });
+        self.contents.len() + self.address.as_str().len() + text + EACH
     }
 }
 
 impl KeptFiles {
     /// Keeps a whole file in place of the one before from the same address, and lets go
     /// of those that were not used for the longest time.
-    pub fn keep(&mut self, file: KeptFile) {
+    pub fn keep(&mut self, mut file: KeptFile) {
+        // It has grown piece by piece, with room for more.
+        file.contents.shrink_to_fit();
         self.take(file.kind, &file.address);
         self.size += file.size();
         self.files.push_back(file);
@@ -84,7 +92,8 @@ impl KeptFiles {
         }
     }
 
-    /// The file at this address, for a page that was opened at `opened`.
+    /// The file at this address, if it was still good when the page that wants it was
+    /// opened. One moment decides for all files of a page.
     pub fn get(
         &mut self,
         kind: FileKind,

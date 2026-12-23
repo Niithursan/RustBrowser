@@ -273,6 +273,15 @@ enum Whose {
     File(FileKind, FileId),
 }
 
+impl Whose {
+    fn kind(self) -> Option<FileKind> {
+        match self {
+            Whose::Page => None,
+            Whose::File(kind, _) => Some(kind),
+        }
+    }
+}
+
 #[derive(Debug)]
 struct Arriving {
     /// Not said yet. It is only said together with what comes first.
@@ -440,10 +449,9 @@ impl Loader {
         };
         if let Ok(Next::PassOn(text)) = next {
             let keep = match (running.whose, answer) {
-                // One that has moved may move elsewhere the next time.
-                (Whose::File(kind, _), Ok(answer)) if !running.question.has_moved() => {
-                    let address = running.question.address();
-                    KeptFile::begin(kind, address, text.clone(), answer, page.opened)
+                (Whose::File(kind, _), Ok(answer)) => {
+                    let question = &running.question;
+                    KeptFile::begin(kind, question, text.clone(), answer, page.opened)
                 }
                 _ => None,
             };
@@ -514,11 +522,7 @@ impl Loader {
         let left = MOST_BYTES.saturating_sub(page.spent.bytes);
         let left = left.min(MOST_PAGE.saturating_sub(arriving.received));
         arriving.received += piece.len();
-        let kind = match whose {
-            Whose::Page => None,
-            Whose::File(kind, _) => Some(kind),
-        };
-        page.spent.received(kind, piece.len());
+        page.spent.received(whose.kind(), piece.len());
         let (kind, file) = match whose {
             Whose::Page => {
                 let text = arriving.text.take();

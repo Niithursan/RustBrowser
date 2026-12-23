@@ -205,7 +205,7 @@ const WORDS: &str = "rust-browser:words";
 /// What the browser says of a link to another part of the page it is on (issue #228).
 pub const NO_PARTS: &str = "The own engine cannot jump to a part of a page yet";
 /// What it says of a link to anything but a page the own engine may open from there.
-pub const NO_SUCH_LINKS: &str = "The own engine does not follow this kind of link";
+pub const NO_SUCH_LINKS: &str = "The own engine cannot open this link";
 
 /// Why an address was not opened. The browser decided it, and no site or page
 /// process has any say in the refusal page.

@@ -917,7 +917,31 @@ fn a_tab_keeps_files_of_1_mib_and_8_mib_in_all() {
 }
 
 #[test]
-fn files_used_again_count_like_any_other() {
+fn everything_that_is_kept_of_a_file_counts() {
+    // Empty, but what its server says about it is as long as headers may be.
+    let long = format!("text/css; charset={}", "x".repeat(60_000));
+    let mut tab = Tab::new();
+    let address = |number| format!("https://a.example/{number}");
+    for number in 0..200 {
+        tab.want(&address(number), StyleSheet);
+        let there = format!("a.example/{number}");
+        let id = tab.sent_to(&there).id;
+        tab.answer(&there, 200, &[("content-type", &long), FOR_AN_HOUR]);
+        tab.end(id);
+    }
+    tab.move_on(Load::Open);
+    let sent = tab.sent;
+    for number in (0..200).rev() {
+        tab.want(&address(number), StyleSheet);
+        tab.finish_all();
+    }
+    // 8 MiB hold 137 of them.
+    let again = tab.sent - sent;
+    assert!((60..70).contains(&again), "{again}");
+}
+
+#[test]
+fn files_used_again_count_by_size_and_style_sheets_by_number_too() {
     let mut tab = Tab::new();
     let most = picture(MIB);
     load_with(&mut tab, SHEET, Picture, &most, &[FOR_AN_HOUR]);
