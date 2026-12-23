@@ -45,7 +45,7 @@ use rust_browser::{
     security::{self, Capability, Decision, Rule},
     settings::Settings,
     storage::{self, MAX_WINDOWS, Snapshot, Store, WindowSnapshot},
-    tabs::{ClosedTabs, MAX_TABS, TabId, Tabs},
+    tabs::{ClosedTabs, MAX_TABS, TabId, Tabs, shown_title},
 };
 use std::{
     cell::{Cell, RefCell},
@@ -936,13 +936,7 @@ fn window_snapshot(tabs: &Tabs<Page>) -> WindowSnapshot {
         titles: tabs
             .items
             .iter()
-            .map(|tab| {
-                tab.title
-                    .chars()
-                    .filter(|c| !c.is_control())
-                    .take(120)
-                    .collect()
-            })
+            .map(|tab| shown_title(&tab.title, 120))
             .collect(),
         keep_awake: tabs.items.iter().map(|tab| tab.keep_awake).collect(),
         ..WindowSnapshot::default()
@@ -4174,11 +4168,7 @@ impl Browser {
                 self.persist();
             }
             PageEvent::Title(title) => {
-                tab.title = title
-                    .chars()
-                    .filter(|c| !c.is_control())
-                    .take(512)
-                    .collect();
+                tab.title = shown_title(&title, 512);
                 // A title that comes just after the visit was recorded goes on
                 // that visit (the library merges a visit to the same address
                 // within 30 seconds), so history shows the page's name.

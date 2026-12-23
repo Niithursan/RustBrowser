@@ -20,6 +20,7 @@ use crate::{
         message::{FromNetwork, Reader, ToNetwork, Writer},
         session::{Outcome, Session},
     },
+    outgoing::Message,
     session::Fault,
     windows::{Child, Ending, Launcher, LockdownError, OUT_OF_MEMORY, Program},
 };
@@ -63,7 +64,7 @@ pub enum Stop {
     /// It used more than its hard limit ([`Program::memory_limit`]), shared memory
     /// included, or could not get the memory it asked for.
     OverMemory,
-    /// It stopped answering.
+    /// It stopped answering, or did not read what it was told.
     Hung,
     /// It ended by itself, with this exit code.
     Crashed { code: Option<u32> },
@@ -80,10 +81,9 @@ pub struct Network {
 
 struct Running {
     child: Arc<Child>,
-    writer: Writer,
-    conversation: Conversation<FromNetwork>,
+    conversation: Conversation<FromNetwork, ToNetwork>,
     session: Session,
-    /// Waiting for the lockdown to be confirmed.
+    /// Waiting for the lockdown to be confirmed. The rules allow a tab few requests at once.
     not_sent: Vec<ToNetwork>,
     /// How long its start or its answer has been waited for.
     waited: Duration,
@@ -293,6 +293,25 @@ impl Network {
     }
 }
 
+impl Message for ToNetwork {
+    fn holds(&self) -> usize {
+        match self {
+            ToNetwork::Ask { request, .. } => {
+                let header = |(name, value): &(String, String)| {
+                    size_of::<(String, String)>() + name.capacity() + value.capacity()
+                };
+                let headers: usize = request.headers.iter().map(header).sum();
+                request.host.capacity() + request.target.capacity() + headers
+            }
+            _ => 0,
+        }
+    }
+
+    fn join(&mut self, next: ToNetwork) -> Option<ToNetwork> {
+        Some(next)
+    }
+}
+
 impl Running {
     fn start(launcher: &Launcher, wake: Wake) -> Result<Running, LockdownError> {
         static NEXT: AtomicU32 = AtomicU32::new(1);
@@ -300,11 +319,12 @@ impl Running {
         let started = launcher.start(Program::Network, number)?;
         let mut reader = Reader::new(number);
         let read = move |from: &mut std::fs::File| reader.from_network(from);
-        let (child, conversation) = Conversation::start(started, wake, read)?;
+        let mut writer = Writer::new(number);
+        let written = move |message: &ToNetwork| writer.to_network(message);
+        let (child, conversation) = Conversation::start(started, wake, read, written)?;
         let now = Instant::now();
         Ok(Running {
             child,
-            writer: Writer::new(number),
             conversation,
             session: Session::new(),
             not_sent: Vec::new(),
@@ -318,8 +338,8 @@ impl Running {
     fn tell(&mut self, message: ToNetwork) {
         if !self.session.confirmed() {
             self.not_sent.push(message);
-        } else if let Some(bytes) = self.writer.to_network(&message) {
-            self.conversation.send(bytes);
+        } else {
+            self.conversation.send(message);
         }
     }
 
@@ -347,6 +367,9 @@ impl Running {
 
     /// Why it is gone, or going.
     fn why_it_ended(&self) -> Stop {
+        if self.conversation.reads_too_little() {
+            return Stop::Hung;
+        }
         match self.child.ended_by_check() {
             Some(Ending::OverLimit) => Stop::OverMemory,
             // Never the network process (`Program::makes_room`).

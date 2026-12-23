@@ -1,4 +1,5 @@
-//! Which addresses are on the public internet.
+//! Which addresses are on the public internet, and which of those are next to this
+//! computer all the same.
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
@@ -56,6 +57,19 @@ pub fn is_public(address: IpAddr) -> bool {
     match address {
         IpAddr::V4(address) => is_public_v4(address),
         IpAddr::V6(address) => is_public_v6(address),
+    }
+}
+
+/// Whether `address` is in the same network as `own`, one of this computer's. With IPv6
+/// everything at home has a public address, so [`is_public`] does not tell the visitor's
+/// printer from a server. A network there has 64 bits. With IPv4 it is rare that this
+/// computer has a public address itself; how large its network is then is not known here,
+/// and 24 bits are the usual.
+pub fn is_beside(address: IpAddr, own: IpAddr) -> bool {
+    match (address.to_canonical(), own.to_canonical()) {
+        (IpAddr::V4(address), IpAddr::V4(own)) => is_in(address, (own, 24)),
+        (IpAddr::V6(address), IpAddr::V6(own)) => is_in(address, (own, 64)),
+        _ => false,
     }
 }
 
@@ -235,6 +249,28 @@ mod tests {
             "3fff:1000::1",
         ] {
             assert!(public(address), "{address}");
+        }
+    }
+
+    #[test]
+    fn neighbours_of_this_computer() {
+        for (address, own, beside) in [
+            // Itself, the first and the last of its network, and those around it
+            ("2a02:810:1:2::5", "2a02:810:1:2::5", true),
+            ("2a02:810:1:2::", "2a02:810:1:2::5", true),
+            ("2a02:810:1:2:ffff:ffff:ffff:ffff", "2a02:810:1:2::5", true),
+            ("2a02:810:1:1:ffff:ffff:ffff:ffff", "2a02:810:1:2::5", false),
+            ("2a02:810:1:3::", "2a02:810:1:2::5", false),
+            ("93.184.215.0", "93.184.215.14", true),
+            ("93.184.215.255", "93.184.215.14", true),
+            ("93.184.214.255", "93.184.215.14", false),
+            ("93.184.216.0", "93.184.215.14", false),
+            // The same address in another form
+            ("::ffff:93.184.215.1", "93.184.215.14", true),
+            ("93.184.215.1", "2a02:810:1:2::5", false),
+        ] {
+            let [address, own] = [address, own].map(|address| address.parse().unwrap());
+            assert_eq!(is_beside(address, own), beside, "{address} and {own}");
         }
     }
 

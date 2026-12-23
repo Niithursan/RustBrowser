@@ -12,7 +12,7 @@ Opening real websites means reading bytes from anyone. We decided on two gates (
 - **Let the owner look at real sites before the gate**: rejected. A hostile page is as dangerous on the owner's PC as on any other.
 - **Rely on people to update by hand**: rejected. Someone could read hostile pages with a vulnerable version for years.
 - **Build a signed updater first**: put off. It is a project of its own (`packaging/windows/UPDATE_SECURITY.md`), required before the own engine becomes the default. The expiry needs no server, no signing and no contact with us.
-- **Require a review by an outside person**: rejected for script-free view that is off by default. A fresh agent attacks the code before the opening gate instead. That is not an independent review, and we say so. The milestone that adds scripts must answer this again.
+- **Require a review by an outside person**: rejected for script-free view that is off by default. A fresh agent attacks the code before the opening gate instead. That is not an independent review, and we say so. (Done on 2026-12-23 in #220: `docs/research/engine-attack-review.md`.) The milestone that adds scripts must answer this again.
 - **Read every line of the libraries ourselves**: rejected. We use reviews that others publish, through `cargo vet`, and write a short record for each library or version they do not cover.
 
 ## Consequences

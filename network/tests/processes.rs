@@ -19,7 +19,7 @@ use page_bridge::{
 };
 use request_rules::Failure;
 use std::{
-    net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, UdpSocket},
+    net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, ToSocketAddrs, UdpSocket},
     path::Path,
     process::Command,
     sync::{Mutex, MutexGuard, PoisonError},
@@ -375,6 +375,18 @@ fn it_does_not_reach_the_network_at_home() {
     } else {
         println!("NOT CHECKED: Windows does not call this computer's network private");
     }
+}
+
+/// It refuses their neighbours, so it has to know them in there too.
+#[test]
+fn it_learns_all_of_this_computers_own_addresses() {
+    let mut browser = Browser::new(launcher_that(Misbehaviour::Attack));
+    let own = ("..localmachine", 0).to_socket_addrs().unwrap();
+    let count = own.filter(|own| !own.ip().is_loopback()).count();
+    println!("{count} addresses");
+    assert_ne!(count, 0);
+    assert_eq!(browser.try_to(&format!("own-addresses {count}")), 0);
+    assert_ne!(browser.try_to(&format!("own-addresses {}", count + 1)), 0);
 }
 
 #[test]

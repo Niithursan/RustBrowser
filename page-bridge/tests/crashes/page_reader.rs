@@ -60,7 +60,7 @@ impl Browser {
             ..Page::default()
         };
         self.session.end();
-        self.session.clicked();
+        self.session.clicked(std::time::Instant::now());
     }
 
     fn hear(&mut self, mut said: &[u8]) {

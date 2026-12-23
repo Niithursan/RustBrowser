@@ -6,7 +6,7 @@ use crate::tcp::Tcp;
 #[cfg(feature = "test-server")]
 use crate::testing::TestServer;
 use crate::{Cancel, LONGEST_KEPT};
-use request_rules::{CertificateProblem, Failure, is_public};
+use request_rules::{CertificateProblem, Failure, is_beside, is_public};
 use rustls::client::Resumption;
 use rustls::client::danger::ServerCertVerifier;
 use rustls::crypto::{CryptoProvider, aws_lc_rs};
@@ -93,7 +93,8 @@ fn in_time(timeout: NextTimeout) -> NextTimeout {
     })
 }
 
-/// Looks a server's name up once and gives only addresses on the public internet.
+/// Looks a server's name up once and gives only addresses on the public internet that are
+/// not in a network of this computer.
 /// `ureq` connects to one of these and looks nothing up itself, so the address that
 /// was judged is the one connected to.
 #[derive(Debug)]
@@ -122,12 +123,18 @@ impl Resolver for Names {
         if found.is_empty() {
             return Err(stop(Failure::NameNotFound));
         }
+        let mut found = found;
+        found.retain(|number| is_public(*number));
+        if !found.is_empty() {
+            // Each time, as the computer may have joined another network. Without them
+            // nothing can be told apart, so nothing is contacted.
+            let own = self
+                .own_addresses()
+                .map_err(|_| stop(Failure::NoConnection))?;
+            found.retain(|number| !own.iter().any(|own| is_beside(*number, *own)));
+        }
         let mut public: ArrayVec<SocketAddr, MOST_ADDRESSES> = self.empty();
-        for number in found
-            .into_iter()
-            .filter(|number| is_public(*number))
-            .take(MOST_ADDRESSES)
-        {
+        for number in found.into_iter().take(MOST_ADDRESSES) {
             public.push(SocketAddr::new(number, self.port));
         }
         if public.is_empty() {
@@ -147,6 +154,14 @@ impl Names {
         }
     }
 
+    fn own_addresses(&self) -> io::Result<Vec<IpAddr>> {
+        #[cfg(feature = "test-server")]
+        if let Some(test) = &self.test {
+            return Ok(test.own_addresses.clone());
+        }
+        own_addresses()
+    }
+
     fn look_up(&self, name: &str) -> io::Result<Vec<IpAddr>> {
         #[cfg(feature = "test-server")]
         if let Some(test) = &self.test {
@@ -155,6 +170,47 @@ impl Names {
         let found = (name, self.port).to_socket_addrs()?;
         Ok(found.map(|address| address.ip()).collect())
     }
+}
+
+/// The addresses that this computer has itself. An error if none is found.
+pub fn own_addresses() -> io::Result<Vec<IpAddr>> {
+    let found = look_up_own()?;
+    if found.is_empty() {
+        return Err(io::ErrorKind::NotFound.into());
+    }
+    Ok(found)
+}
+
+/// All of them. Windows answers this name of its own with them and asks nobody. That works
+/// in the network process's lockdown, where it was measured, and needs no `unsafe`.
+#[cfg(windows)]
+fn look_up_own() -> io::Result<Vec<IpAddr>> {
+    let found = ("..localmachine", 0).to_socket_addrs()?;
+    Ok(found.map(|address| address.ip()).collect())
+}
+
+/// The ones with which it would contact the internet, one of each kind. Connecting a UDP
+/// socket only chooses that address and sends nothing. No build fetches anything here yet.
+#[cfg(not(windows))]
+fn look_up_own() -> io::Result<Vec<IpAddr>> {
+    use std::net::{Ipv4Addr, Ipv6Addr, UdpSocket};
+    // Kept for examples, so nobody has them.
+    let elsewhere: [(IpAddr, IpAddr); 2] = [
+        (
+            Ipv4Addr::UNSPECIFIED.into(),
+            Ipv4Addr::new(192, 0, 2, 1).into(),
+        ),
+        (
+            Ipv6Addr::UNSPECIFIED.into(),
+            Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 1).into(),
+        ),
+    ];
+    let own = |(any, there)| {
+        let socket = UdpSocket::bind(SocketAddr::new(any, 0)).ok()?;
+        socket.connect(SocketAddr::new(there, 443)).ok()?;
+        Some(socket.local_addr().ok()?.ip())
+    };
+    Ok(elsewhere.into_iter().filter_map(own).collect())
 }
 
 fn without_brackets(host: &str) -> &str {

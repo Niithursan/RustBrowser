@@ -315,3 +315,73 @@ fn one_that_never_stops_sending_is_still_ended_at_its_memory_limit() {
     flooder.until(|changes| changes.iter().any(|c| matches!(c, Change::Stopped(_))));
     assert_eq!(flooder.process.status(), &Status::Stopped(Stop::OverMemory));
 }
+
+/// A page process that shows a page and from now on reads nothing. The browser cannot
+/// tell one that was suspended from one that was taken over and just stops reading.
+fn one_that_reads_nothing(launcher: &Launcher, fonts: &SharedFonts) -> Flooder {
+    let flooder = Flooder::new(launcher, fonts);
+    flooder.process.suspend_for_tests(true).unwrap();
+    flooder
+}
+
+#[test]
+fn a_page_sent_in_tiny_pieces_fills_little_memory_when_the_page_process_does_not_read() {
+    let _turn = turn();
+    let (launcher, fonts) = (launcher(), shared_fonts());
+    let mut flooder = one_that_reads_nothing(&launcher, &fonts);
+    let before = own_memory();
+    flooder.process.open(Opening {
+        address: "https://a.example/".into(),
+        sent: Sent::default(),
+        scroll: 0.0,
+    });
+    // As a server can send it, one byte in each piece.
+    for _ in 0..4 * MIB {
+        flooder.process.add(b"x");
+    }
+    let more = own_memory().saturating_sub(before);
+    assert!(more < 16 * MIB, "{} MiB for 4 MiB", more / MIB);
+    assert_eq!(flooder.process.status(), &Status::Running);
+}
+
+#[test]
+fn what_a_page_process_did_not_read_of_a_page_is_dropped_with_the_page() {
+    let _turn = turn();
+    let (launcher, fonts) = (launcher(), shared_fonts());
+    let mut flooder = one_that_reads_nothing(&launcher, &fonts);
+    let before = own_memory();
+    for _ in 0..8 {
+        flooder.open();
+        flooder.process.open(Opening {
+            address: "https://a.example/".into(),
+            sent: Sent::default(),
+            scroll: 0.0,
+        });
+        flooder.process.add(&vec![b'x'; 16 << 20]);
+    }
+    let more = own_memory().saturating_sub(before);
+    assert!(more < 40 * MIB, "{} MiB for 16 MiB", more / MIB);
+}
+
+#[test]
+fn a_page_process_for_which_too_much_waits_unread_is_ended() {
+    let _turn = turn();
+    let (launcher, fonts) = (launcher(), shared_fonts());
+    let mut flooder = one_that_reads_nothing(&launcher, &fonts);
+    let before = own_memory();
+    flooder.process.open(Opening {
+        address: "https://a.example/".into(),
+        sent: Sent::default(),
+        scroll: 0.0,
+    });
+    // Far more than the rules let any page have.
+    let piece = vec![b'x'; 1 << 20];
+    let mut most = 0;
+    for _ in 0..256 {
+        flooder.process.add(&piece);
+        most = most.max(own_memory().saturating_sub(before));
+    }
+    assert!(most < 128 * MIB, "{} MiB", most / MIB);
+    flooder.until(|changes| changes.contains(&Change::Stopped(Stop::Hung)));
+    assert!(flooder.process.has_ended(WAIT));
+}

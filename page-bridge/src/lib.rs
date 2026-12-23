@@ -13,7 +13,8 @@
 //!   in it are the only ones here and in the programs with `unsafe`; every block says
 //!   why it is sound.
 //! - `host` (Windows only): the browser's side of one page process. `conversation` is
-//!   what it has in common with the network process's.
+//!   what it has in common with the network process's, and `outgoing` is what waits
+//!   until the process reads it.
 
 mod frame;
 pub mod message;
@@ -24,5 +25,7 @@ pub mod session;
 mod conversation;
 #[cfg(windows)]
 pub mod host;
+#[cfg(windows)]
+mod outgoing;
 #[cfg(windows)]
 pub mod windows;

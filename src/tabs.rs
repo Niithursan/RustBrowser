@@ -172,6 +172,16 @@ impl<T> ClosedTabs<T> {
     }
 }
 
+/// The title a page gave itself, as it may be shown: at most `most` characters, without
+/// control characters and without those that turn the direction of the text after them,
+/// which would have the browser's own words beside it read backwards. Marks that only say
+/// which way a neighbour reads stay, as titles in Hebrew or Arabic need them.
+pub fn shown_title(title: &str, most: usize) -> String {
+    let turns = |c| matches!(c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}');
+    let shown = title.chars().filter(|&c| !c.is_control() && !turns(c));
+    shown.take(most).collect()
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -187,6 +197,14 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn a_title_cannot_turn_the_text_around_it() {
+        let title = "a\u{202E}b\u{2066}c\u{2069}\u{202C}\n\u{200F}d";
+        assert_eq!(shown_title(title, 120), "abc\u{200F}d");
+        assert_eq!(shown_title(title, 2), "ab");
+    }
+
     #[test]
     fn closed_tabs_reopen_most_recent_first_and_are_bounded() {
         let mut closed = ClosedTabs::default();

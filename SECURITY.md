@@ -4,7 +4,8 @@
 
 What the own engine defends against once it opens real websites, what stops each threat,
 and which tests show it. The three sections after this one have the details. Nobody outside
-the project has reviewed any of it.
+the project has reviewed any of it. Agents that had not written it attacked it on 2026-12-23;
+what they tried and found is in `docs/research/engine-attack-review.md`.
 
 **Who attacks.** Any website, the servers its pages take files from, and anyone on the
 network in between. **What is protected:** the person's files, accounts and other programs,
@@ -14,16 +15,16 @@ was taken over.
 
 | Threat | What stops it | Tests |
 | --- | --- | --- |
-| A page takes over its page process through a fault in a reader of HTML, CSS, text or pictures | The engine and the page program have no `unsafe` of their own, and every reader of a page's bytes that exists so far is fuzzed every night. The page process has no network, files, windows or child processes, and a container of its own. If any part of that cannot be confirmed, the page does not open | `a_page_process_reaches_no_other_and_writes_nowhere`, `a_hole_in_the_lockdown_is_caught_and_nothing_is_sent`, `page/tests/containers.rs`; the full lockdown is owner checklist item 48 |
-| It attacks the browser with what it sends | A fixed list of messages, each with a direction and a largest length, checked before use; any that a correct page process could not send ends it. The browser makes the picture memory and copies from it | `a_message_out_of_order_stops_the_page_as_a_bad_message` and those beside it, `page/tests/flood.rs`, `page-bridge/tests/crashes.rs`; fuzzed every night |
+| A page takes over its page process through a fault in a reader of HTML, CSS, text or pictures | The engine and the page program have no `unsafe` of their own, and every reader of a page's bytes that exists so far is fuzzed every night. The page process has no network, files, windows or child processes, and a container of its own. If any part of that cannot be confirmed, the page does not open | `a_page_process_has_no_network_no_windows_and_no_child_processes`, `a_page_process_reaches_no_other_and_writes_nowhere`, `a_lockdown_of_which_any_part_is_missing_keeps_the_page_closed`, `a_hole_in_the_lockdown_is_caught_and_nothing_is_sent`, `page/tests/containers.rs`; the full lockdown is owner checklist item 48 |
+| It attacks the browser with what it sends | A fixed list of messages, each with a direction and a largest length, checked before use; any that a correct page process could not send ends it. The browser makes the picture memory and copies from it. What waits in the browser has a limit in both directions | `a_message_out_of_order_stops_the_page_as_a_bad_message` and those beside it, `page/tests/flood.rs`, `page-bridge/tests/crashes.rs`; fuzzed every night |
 | A server takes over the network process through a fault in HTTP or TLS | `ureq` and `rustls` forbid `unsafe`; C code is only in the cryptography. A container of its own with exactly four permissions, confirmed at each start. The browser decides about every request and checks every message | `with_a_permission_missing_or_one_too_many_nothing_opens`, `it_makes_no_windows_starts_no_programs_and_opens_none_of_the_persons_files`, `a_message_that_no_correct_network_process_sends_ends_it`; the full lockdown is owner checklist item 55 |
 | Someone in between, or with a withdrawn certificate, poses as a website | Only `https`, checked by Windows; no way to go on after a bad certificate, and no second try with less protection | `a_server_is_only_believed_with_a_good_certificate`, `real_revoked_certificates_are_refused_and_a_normal_site_is_accepted` |
-| A page makes the browser contact the home network or this computer | Only public addresses on port 443. A name is looked up once and exactly the address that was judged is contacted; every redirect is judged again, and so is what a certificate has Windows ask for | `a_name_that_leads_outside_the_public_internet_is_not_contacted`, `a_redirect_is_judged_like_any_other_address`, `the_address_judged_is_the_one_contacted`, `a_certificate_has_nothing_asked_of_a_private_address` |
+| A page makes the browser contact the home network or this computer | Only public addresses on port 443, and none in the same network as this computer, where IPv6 gives every device a public one. A name is looked up once and exactly the address that was judged is contacted; every redirect is judged again, and so is what a certificate has Windows ask for | `a_name_that_leads_outside_the_public_internet_is_not_contacted`, `a_redirect_is_judged_like_any_other_address`, `the_address_judged_is_the_one_contacted`, `a_certificate_has_nothing_asked_of_a_private_address`, `a_name_that_leads_to_a_private_address_or_a_neighbour_is_not_contacted`, `it_learns_all_of_this_computers_own_addresses` |
 | A page contacts servers in ways the person does not expect | Only style sheets and pictures are ever asked for; icons, `preload`, `preconnect` and `ping` cause no request | `a_page_causes_no_request_but_for_its_style_sheets_and_pictures` |
-| Sites recognise the person or learn what else they read | No cookies, no referring page, the same few headers for everyone, though the browser's rare name is among them (see below). Connections and files kept for later belong to one tab and one site | `a_page_arrives_and_its_request_says_only_what_the_spec_lists`, `tabs_and_sites_share_no_connection`, `files_are_kept_only_while_the_tab_stays_on_the_site` |
+| Sites recognise the person or learn what else they read | No cookies, no referring page, the same few headers for everyone, though the browser's rare name is among them (see below). Connections and files kept for later belong to one tab and one site, and Windows' check of certificates remembers nothing a site could use as a mark | `a_page_arrives_and_its_request_says_only_what_the_spec_lists`, `tabs_and_sites_share_no_connection`, `files_are_kept_only_while_the_tab_stays_on_the_site`, `whatever_a_tab_found_the_next_one_asks_for_the_same_again` |
 | One site reads another's pages or files | A page process holds one exact site; another gets a new one. A file whose server keeps it to its own site is missing elsewhere | `native_own_engine_follows_links_across_sites`, `a_file_that_another_site_keeps_to_itself_is_missing` |
-| A page uses up memory or time, or never answers | Limits on every size and number; 1 GiB for a page process and 256 MiB for the network process, checked every 10 ms; a page that does not answer for 5 seconds can be closed, and the browser never waits for one | `just_below_the_limit_a_page_process_stays_and_just_above_it_is_ended`, `past_256_mib_it_is_ended_whichever_memory_it_is`, `engine/tests/limits.rs`, `request-rules/tests/loader.rs`, `native_own_engine_flood_holds_nothing_up` |
-| A page poses as the browser, or leads around a refusal | Refusal and stopped pages are the browser's own, with nothing from the page process on them. A link is only a request, judged like a typed address; a real site cannot open the browser's own pages or anything in the system engine | `native_own_engine_says_why_a_website_does_not_open`, `native_own_engine_stopped_page_and_reload`, `native_own_engine_follows_links_across_sites` |
+| A page uses up memory or time, or never answers | Limits on every size and number; 1 GiB for a page process and 256 MiB for the network process, checked every 10 ms; a page that does not answer for 5 seconds can be closed, and the browser never waits for one. Some pages still load for minutes or take one tab down (#297 to #300) | `just_below_the_limit_a_page_process_stays_and_just_above_it_is_ended`, `past_256_mib_it_is_ended_whichever_memory_it_is`, `engine/tests/limits.rs`, `request-rules/tests/loader.rs`, `native_own_engine_flood_holds_nothing_up` |
+| A page poses as the browser, or leads around a refusal | Refusal and stopped pages are the browser's own, with nothing from the page process on them. A link is only a request, judged like a typed address, and the tab goes by the address of the page it shows until the other site answers; a real site cannot open the browser's own pages or anything in the system engine | `native_own_engine_says_why_a_website_does_not_open`, `native_own_engine_stopped_page_and_reload`, `native_own_engine_follows_links_across_sites` |
 | What only tests may do reaches people | The way to our test server is left out when a build is compiled, and a release build with it fails. Packaging refuses programs with the test-only modes | `fetching/tests/shipped.rs`, `the_page_program_with_test_only_modes_says_so_to_the_packaging`, `the_network_program_with_test_only_modes_says_so_to_the_packaging` |
 | A library has a flaw or was tampered with | Exact versions with checksums in `Cargo.lock`; each library in the programs has a published review or a record of ours (`docs/library-records.md`), checked by `cargo vet`; known flaws are looked for every day, also in the newest published version | `security.yml`, `validation/test_library_records.py`, `validation/test_published_audit.py` |
 | People go on using a version with a known flaw | A public build opens no website in the own engine from 60 days after it was built | `native_own_engine_stops_opening_websites_when_a_public_build_is_old` |
@@ -59,9 +60,17 @@ The owner agreed to these. The decision records are in `docs/adr/`.
   process that was taken over could hand over other text than what is highlighted, and tell
   its own site the words searched for on its page (issue #198).
 
-**Not decided yet:** the memory check cannot see shared memory that a page process keeps
-without a handle or a view (see "What the memory check cannot do" below). The owner accepts
-this, or not, before the opening gate is passed (issue #221).
+**Not decided yet.** The owner accepts these, or not, before the opening gate is passed (issue
+#221):
+
+- The memory check cannot see shared memory that a page process keeps without a handle or a
+  view (see "What the memory check cannot do" below).
+- Only the site's own certificate is looked up among those that were withdrawn, not its
+  issuer's. Somebody with the key of an issuer whose certificate was withdrawn goes unnoticed,
+  unless Windows itself no longer trusts that issuer.
+- In the visitor's own network, addresses are refused only as far as this computer can tell:
+  not the router's public IPv4 address, nor devices in another part of a network that is
+  divided into several.
 
 ### How soon a serious flaw is fixed
 
@@ -110,7 +119,12 @@ our own test server.
   are used, even when a name has others too (`request-rules/src/public.rs`). Refused are
   private, loopback, link-local, shared, multicast, documentation, benchmarking and other
   reserved ranges, and IPv6 addresses that contain such an IPv4 one (mapped, compatible,
-  NAT64, 6to4, Teredo). Not recognised: a network's own prefix for NAT64, and ISATAP.
+  NAT64, 6to4, Teredo). Refused too is every address in the same network as one of this
+  computer's own, which are read again for each lookup: with IPv6 a printer at home has a
+  public address like a server's. The first 64 bits are compared, and 24 for IPv4, as how
+  large the network is cannot be told there. If the computer's own addresses cannot be read, nothing
+  is contacted. Not recognised: the router's public IPv4 address, another part of a divided
+  network, a network's own prefix for NAT64, and ISATAP.
 - **What certificates name.** Windows' certificate check runs before the server is trusted
   and wants what the certificate names: its issuer's own certificate, and whether it was
   withdrawn. By itself Windows asks there at any host and port, private addresses and this
@@ -126,7 +140,10 @@ our own test server.
   `https`, or over 4 MiB, counts as good too, where Windows by itself might have got it;
   how often that happens was not measured. A test shows that Windows by itself asks a
   listener on this computer over `http` and `ldap`, and that after this nothing arrives there
-  over these or `https`, `ldaps`, `file`, `ftp` and `gopher`. The function is a documented part of
+  over these or `https`, `ldaps`, `file`, `ftp` and `gopher`. An issuer's certificate that is
+  not there is given to Windows as two bytes that are no certificate: told that there is
+  nothing, it would not ask there again for some seconds, in any tab, and sites could
+  recognise a person by that. The function is a documented part of
   Windows, but few programs use it, so the test runs on every change. On Linux the check
   contacts nobody.
 - **What is said.** The rules write the whole request to the server: `Host`, `User-Agent`
@@ -148,7 +165,8 @@ our own test server.
   gets past it. On Linux, whoever starts the browser can replace the system's list of
   trusted issuers with the variables `SSL_CERT_FILE` and `SSL_CERT_DIR`; the network process,
   which exists only on Windows so far, is started without them (tested). Windows also asks whether the certificate was
-  withdrawn; when nobody answers, it counts as good.
+  withdrawn; when nobody answers, it counts as good. It does not ask that about the issuer's
+  certificate.
 - **What is accepted.** Only `text/html` as a page and `text/css` as a style sheet, packed
   with gzip or not at all, and no part of one (206). A picture is known by its first bytes
   alone (PNG, JPEG or GIF), whatever type is declared, and may not be packed; until they are
@@ -166,7 +184,8 @@ our own test server.
   (429 or 503) names a wait of up to 10 seconds, and once when a kept connection ended
   before any answer.
 - **Limits.** An answer has to start within 30 seconds, counted from before the name is
-  looked up, and then never be silent for 30 seconds; the whole may take as long as it likes.
+  looked up, and then never be silent for 30 seconds; the whole may take as long as it likes,
+  and the browser has no limit of its own (#297).
   After those first 30 seconds the server is contacted no more for that request, though its
   thread lives on until a name lookup or certificate check under way ends. Such a check may
   still ask at further addresses the certificate names, for about 15 seconds in all
@@ -322,8 +341,10 @@ How each page process is kept apart and held to its limits:
   (without the "all application packages" group); low integrity; a filtered token
   without administrator rights or privileges; Win32k system calls disabled; no
   child processes; a job that ends it with the browser's last handle; no standard
-  handles; an environment of only `LOCALAPPDATA` and `SystemRoot`. Every one of
-  these is read back from the suspended process before it runs. It then opens a
+  handles; an environment of only `LOCALAPPDATA` and `SystemRoot`. All but the last two are
+  read back from the suspended process before it runs: container and capabilities, LPAC (by
+  Windows' own answer to whether it may open what every container may), integrity, rights
+  and privileges, Win32k, child processes, and the job with its limits. It then opens a
   file only LPAC refuses (one a standard AppContainer could read), and the browser
   sends it nothing unless that open failed with "access denied". Any step that
   fails means the page does not open; there is no weaker fallback and no setting.
@@ -389,8 +410,8 @@ How each page process is kept apart and held to its limits:
   decoded one at a time, and only if the memory worked out from the header fits beside
   the page's boxes and text, which come first: a picture never ends the page or cuts its
   text, and neither do the words that stand for one. Damaged pictures count too, up to 512
-  MiB of pixels for all that are tried, and a large JPEG file has at most 20 scans, so that
-  no picture keeps the page process from answering for long. Compressed text and colour profiles are skipped. A file that a decoder refuses, or
+  MiB of pixels for all that are tried, and a large JPEG file has at most 20 scans. A picture
+  can still keep the page process from answering for more than 5 seconds (#298). Compressed text and colour profiles are skipped. A file that a decoder refuses, or
   panics on, shows as missing; the panic is caught there and the page goes on.
 - **Pictures written into an address (`data:`).** The page process reads these itself, and
   the browser never sees them. They are pictures only: a `data:` style sheet is missing and
@@ -426,7 +447,8 @@ How each page process is kept apart and held to its limits:
   work, between which the page process answers, so a large page or one that waits for a file
   is not taken for a hang.
   Time in which the browser itself was busy does not count, because the answer may wait.
-- **Floods.** A page process that sends without end harms only itself
+- **Floods.** A page process that sends without end fills no memory of the browser and keeps
+  it from nothing else, though titles without end keep the disk busy (#296)
   (`page-bridge/src/conversation.rs`). At most 256 of its messages wait in the browser, about
   2 MiB of the longest ones; then its pipe fills up and it has to wait. One look handles 64
   messages and copies one picture. However much arrives, it puts one event in
@@ -437,9 +459,14 @@ How each page process is kept apart and held to its limits:
   process that sends pictures and reads nothing fills no memory either. The hang check, the
   memory limit, closing the tab and other tabs go on working, which tests show with the real
   page program. The network process has the same limits in numbers of
-  messages; its longest ones are 64 KiB, so about 16 MiB of them can wait. What the browser sends a
-  page process is limited by what a page may ask for, not here: a page's contents and files
-  wait in the browser until the page process reads them.
+  messages; its longest ones are 64 KiB, so about 16 MiB of them can wait.
+- **A process that does not read.** What the browser sends waits until the process reads it
+  (`page-bridge/src/outgoing.rs`). A server decides how small the pieces of a page are, so
+  those that wait are joined to up to 64 KiB, and what is left of a page is dropped when
+  another is opened. At most about 96 MiB may wait for one process, counted with what each message
+  takes beside its contents. The rules pass on at most 64 MiB for a page, so only a process
+  that does not read gets there, and it is ended as one that stopped answering, also if it goes on
+  answering "are you still there?".
 - **Memory.** The page process's job refuses it more than 1 GiB of its own memory;
   its allocator then ends it with an exit code of its own, which only picks the
   "over 1 GiB" sentence instead of "crashed". The job does not count shared memory
@@ -476,7 +503,8 @@ How each page process is kept apart and held to its limits:
   exist, must not.
 - **Pages that are too large.** The engine stops reading at 2 million nodes, stops making
   boxes and text at about 850 MiB of estimated memory, and stops a picture at 1 million
-  drawing steps. The page then shows what it has and the browser's own notice bar says
+  drawing steps. Style rules are not in that estimate, so a page with very many can still be
+  ended at 1 GiB (#299). The page then shows what it has and the browser's own notice bar says
   which limit it was, in the browser's words; the page process sends only a code.
 - **Misbehaving mode (tests only).** The page program can crash, send text that is
   not UTF-8, a picture for a size never set or a message out of order, ask for a file on the
@@ -502,7 +530,12 @@ How each page process is kept apart and held to its limits:
   pages: a real site can open none of the browser's own pages, by a link or a redirect. Anything
   else is refused with a notice, and nothing is ever handed to the system engine. A page
   process may send one link for each click the browser sent it; one more ends it
-  as a bad message. The browser keeps the tab's back/forward list and numbers each
+  as a bad message. Only the latest click counts, for one link, for 5 seconds and while its
+  tab is shown; any other link leads nowhere, also one of a page that was only slow. Until the site a link leads to has answered, the tab keeps the address
+  of the page it still shows, in the address field, the session and everywhere else, because
+  that page chose the other one and may look like it; Reload, Back and Forward start from it too. For a typed address, Back
+  and Forward the new address shows at once. The page before draws again only when the page area changes its
+  size. The browser keeps the tab's back/forward list and numbers each
   page it sends; until the page process says that page is open, whatever it sends
   is about the page before and is ignored.
 - **Input.** The page area has the keyboard while its tab is in use. Each key is

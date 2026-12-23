@@ -19,7 +19,7 @@ mod retry;
 
 pub use exchange::{Answer, CertificateProblem, Failure, HTTP_PORT, HTTPS_PORT, Request};
 pub use loader::{Connections, End, FileId, Impossible, Loader, Part, Reason, RequestId, Step};
-pub use public::is_public;
+pub use public::{is_beside, is_public};
 
 use std::net::IpAddr;
 use web_address::{Host, WebAddress};

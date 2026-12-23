@@ -6,11 +6,17 @@
 //! could send stops the session for good.
 
 use crate::message::{FileKind, FilePart, MAX_FILES, Notice, ToBrowser, ToPage};
+use std::time::{Duration, Instant};
 use web_address::WebAddress;
 
 /// The Windows error for a refused file open (`ERROR_ACCESS_DENIED`). A locked-down
 /// process must get exactly this opening the file it must not open.
 pub const ACCESS_DENIED: u32 = 5;
+
+/// How long after a click a page may still follow a link for it: as long as a page process
+/// may be busy before it counts as hung. Without an end, one that was taken over could
+/// keep a click and move its tab when nobody looks.
+const LONGEST_CLICK: Duration = Duration::from_secs(5);
 
 /// The browser's "are you still there?". It asks again only once the last one was
 /// answered, so at most one is ever unanswered.
@@ -171,6 +177,9 @@ pub struct Session {
     loading: Loading,
     /// Clicks sent to the latest page that followed no link so far.
     clicks: u32,
+    /// When the latest was made, unless a link was followed with it or the page was hidden
+    /// since.
+    fresh_click: Option<Instant>,
 }
 
 /// Pointer moves and wheel turns, which can come far faster than a page is
@@ -200,6 +209,7 @@ impl Session {
             opened: 0,
             loading: Loading::default(),
             clicks: 0,
+            fresh_click: None,
         }
     }
 
@@ -213,6 +223,7 @@ impl Session {
             ..Loading::default()
         };
         self.clicks = 0;
+        self.fresh_click = None;
         self.motion.pointer = None;
         self.motion.wheel = None;
         self.page
@@ -249,8 +260,29 @@ impl Session {
     }
 
     /// The pointer's button came up over the page, which may follow one link.
-    pub fn clicked(&mut self) {
+    pub fn clicked(&mut self, now: Instant) {
         self.clicks = self.clicks.saturating_add(1);
+        self.fresh_click = Some(now);
+    }
+
+    /// Whether a link followed now can come from a click just made, which is good for one.
+    /// If not it leads nowhere, but the page process may only have been slow.
+    pub fn take_click(&mut self, now: Instant) -> bool {
+        self.fresh_click
+            .take()
+            .is_some_and(|at| now.saturating_duration_since(at) <= LONGEST_CLICK)
+    }
+
+    /// The browser did not look for this long, in which a link may have waited for it.
+    pub fn not_looked(&mut self, time: Duration) {
+        if let Some(at) = &mut self.fresh_click {
+            *at += time;
+        }
+    }
+
+    /// The page is hidden: nobody clicks there any more.
+    pub fn hidden(&mut self) {
+        self.fresh_click = None;
     }
 
     /// The pointer moved to this point of the page area.
@@ -834,10 +866,10 @@ mod tests {
     fn a_link_is_followed_at_most_once_for_each_click() {
         // Nothing can be clicked before the page is shown.
         let mut early = opened(PAGE);
-        early.clicked();
+        early.clicked(Instant::now());
         assert!(stops(&mut early, link()));
         let mut session = ready();
-        session.clicked();
+        session.clicked(Instant::now());
         assert_eq!(
             session.receive(link()),
             Outcome::LinkFollowed("rust-browser:test/boxes".into())
@@ -846,6 +878,30 @@ mod tests {
             session.receive(link()),
             Outcome::Stop(Fault::BadMessage(_))
         ));
+    }
+
+    #[test]
+    fn a_click_is_good_for_a_link_for_5_seconds_while_the_page_is_shown() {
+        let mut session = ready();
+        let clicked = Instant::now();
+        let after = |seconds| clicked + Duration::from_secs(seconds);
+        assert!(!session.take_click(clicked));
+        session.clicked(clicked);
+        assert!(!session.take_click(after(6)));
+        // One that was saved is not good again with the next.
+        session.clicked(clicked);
+        session.clicked(clicked);
+        assert!(session.take_click(after(5)) && !session.take_click(after(5)));
+        session.clicked(clicked);
+        session.not_looked(Duration::from_secs(20));
+        assert!(session.take_click(after(25)));
+        session.clicked(clicked);
+        session.hidden();
+        assert!(!session.take_click(clicked));
+        // Nor is it good for a link of the next page.
+        session.clicked(clicked);
+        session.next_page(PAGE);
+        assert!(!session.take_click(clicked));
     }
 
     #[test]
@@ -862,7 +918,7 @@ mod tests {
             session.receive(ToBrowser::PageOpened { number: first }),
             Outcome::Opened
         );
-        session.clicked();
+        session.clicked(Instant::now());
         let second = session.next_page(PAGE);
         for late in [
             link(),

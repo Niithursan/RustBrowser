@@ -28,6 +28,8 @@ type LookUp = Box<dyn Fn(&str) -> Vec<IpAddr> + Send + Sync>;
 pub struct TestServer {
     /// The addresses a name has.
     pub look_up: LookUp,
+    /// The addresses that this computer has itself, in place of its real ones.
+    pub own_addresses: Vec<IpAddr>,
     /// Where a connection to an address really goes. `None`: nothing answers there.
     pub connect_to: Box<dyn Fn(SocketAddr) -> Option<SocketAddr> + Send + Sync>,
     /// A certificate that is trusted as an issuer beside this computer's own, for

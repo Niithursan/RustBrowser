@@ -8,6 +8,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 const PUBLIC: [u8; 4] = [93, 184, 216, 34];
+/// This computer's own address, at a home where everything has a public one.
+const OWN: [&str; 1] = ["2a02:810:1:2::5"];
 const LONG: Duration = Duration::from_secs(10);
 
 /// What it was asked, and where connections were tried.
@@ -46,6 +48,7 @@ fn ask(
     let (number, addresses) = (number.into(), seen.addresses.clone());
     let server = TestServer {
         look_up: Box::new(move |_| vec![number]),
+        own_addresses: OWN.map(|own| own.parse().unwrap()).into(),
         connect_to: Box::new(move |address| {
             addresses.lock().unwrap().push(address);
             Some(here)
@@ -70,14 +73,17 @@ fn it_is_asked_for_and_nothing_is_said_about_us() {
 }
 
 #[test]
-fn a_name_that_leads_to_a_private_address_is_not_contacted() {
+fn a_name_that_leads_to_a_private_address_or_a_neighbour_is_not_contacted() {
     let answer: &[u8] = b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nlist";
     for number in [
-        [192, 168, 1, 1],
-        [10, 0, 0, 1],
-        [172, 31, 0, 1],
-        [127, 0, 0, 1],
+        "192.168.1.1",
+        "10.0.0.1",
+        "172.31.0.1",
+        "127.0.0.1",
+        // Next to this computer
+        "2a02:810:1:2::1",
     ] {
+        let number: IpAddr = number.parse().unwrap();
         let limits = (100, LONG);
         let (file, seen) = ask(
             "http://crl.example/",

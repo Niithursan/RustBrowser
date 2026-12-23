@@ -6,7 +6,7 @@
 #[expect(dead_code, reason = "the tests of the seam use the rest")]
 mod server;
 
-use crate::connect::{Tls, encryption_failure};
+use crate::connect::{Tls, encryption_failure, own_addresses};
 use crate::tcp::Tcp;
 use crate::{Cancel, Fetcher, certificate_file};
 use request_rules::{CertificateProblem, Failure, Request};
@@ -15,7 +15,7 @@ use rustls::pki_types::ServerName;
 use rustls::version::{TLS12, TLS13};
 use server::{Dates, Issuer, Reply, Seen, Server};
 use std::io::{Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::net::{IpAddr, TcpListener, TcpStream};
 use std::time::Duration;
 use ureq::Error;
 use ureq::config::Config;
@@ -100,6 +100,26 @@ fn nothing_is_sent_or_read_once_the_time_is_up() {
     let mut heard = [0; 4];
     server.read_exact(&mut heard).unwrap();
     assert_eq!(&heard, b"good");
+}
+
+/// Whatever they are, also public ones: nothing listens there that would refuse.
+#[test]
+fn no_address_of_this_computer_is_contacted() {
+    let fetcher = Fetcher::new().unwrap();
+    for own in own_addresses().unwrap() {
+        let host = match own {
+            IpAddr::V4(own) => own.to_string(),
+            IpAddr::V6(own) => format!("[{own}]"),
+        };
+        let request = Request {
+            host: host.clone(),
+            target: "/".to_owned(),
+            headers: Vec::new(),
+            new_connection: false,
+        };
+        let answer = fetcher.fetch(&request, &Cancel::default());
+        assert_eq!(answer.err(), Some(Failure::NotPublic));
+    }
 }
 
 #[test]

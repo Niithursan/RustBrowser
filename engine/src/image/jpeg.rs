@@ -18,7 +18,8 @@ const TABLES: usize = 2 << 20;
 type Decoder<'a> = JpegDecoder<ZCursor<&'a [u8]>>;
 
 /// The most scans of a picture of this size. Each goes through all of it: 20 are far more
-/// than programs write, and take the largest about two seconds. One with more is broken.
+/// than programs write. One with more is broken. It does not bound the time well: the
+/// largest took 6.4 seconds with that many (#298).
 fn most_scans(width: u32, height: u32) -> usize {
     let largest = bytes_of(width, height).max(1);
     (20 * (MAX_PIXELS as usize * 4) / largest).clamp(20, 100)
