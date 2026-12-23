@@ -59,6 +59,8 @@ pub struct Painted<'a> {
 #[derive(Debug)]
 pub enum Part<'a> {
     Block(&'a BlockBox),
+    /// The borders that the cells of this table share.
+    Shared(&'a BlockBox),
     Inline(&'a InlineBox),
     /// From the left edge of its piece and the top of its line.
     Text(&'a TextPiece),
@@ -85,6 +87,8 @@ enum Found {
     Piece(PieceAt),
     /// The picture that this box shows.
     Picture(usize),
+    /// The borders that the cells of this table share.
+    Shared(usize),
 }
 
 enum Work {
@@ -110,6 +114,12 @@ impl LayoutTree {
             let clip = around.inner_clip;
             let edge = |side: usize| block.border[side].width;
             let inner_clip = if block.clips {
+                // What is outside the border, such as a caption, is not cut there.
+                let outside = block.table.as_ref().map_or([0.0; 4], |part| part.outside);
+                let edge = |side: usize| match outside[side] > 0.0 {
+                    true => 0.0,
+                    false => edge(side),
+                };
                 let padding_box = Clip {
                     left: left + edge(LEFT),
                     top: top + edge(TOP),
@@ -263,6 +273,7 @@ impl LayoutTree {
                     work.push(Work::Inside(index));
                 }
                 Work::Inside(index) => {
+                    self.shared_borders(index, &mut inside);
                     self.painted_with(index, &mut inside);
                     self.paint_inside(
                         (&mut inside, &mut floats),
@@ -286,6 +297,15 @@ impl LayoutTree {
             }
         }
         painting
+    }
+
+    /// Adds the borders that the cells of a table share, which are over the backgrounds in
+    /// it.
+    fn shared_borders(&self, index: usize, inside: &mut Vec<Found>) {
+        let table = self.boxes.get(index).and_then(|b| b.table.as_ref());
+        if table.is_some_and(|table| !table.lines_between.is_empty()) {
+            inside.push(Found::Shared(index));
+        }
     }
 
     /// Adds what a box holds that no layer inside it paints, the first one last.
@@ -314,6 +334,10 @@ impl LayoutTree {
             match found {
                 Found::Piece(at) => work.push(Work::Piece(at)),
                 Found::Picture(index) => work.push(Work::Picture(index)),
+                Found::Shared(index) => {
+                    let part = self.boxes.get(index).map(Part::Shared);
+                    painting.extend(part.and_then(|part| self.of_box(index, part, places)));
+                }
                 Found::Box(index) if self.boxes.get(index).is_some_and(|b| b.floats) => {
                     floats.push(Work::Box(index));
                 }
@@ -323,6 +347,7 @@ impl LayoutTree {
                 }
                 Found::Box(index) => {
                     self.paint_box(index, places, painting);
+                    self.shared_borders(index, inside);
                     self.painted_with(index, inside);
                 }
             }

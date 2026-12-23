@@ -1,8 +1,7 @@
 /* The browser's default styles: the HTML standard's rendering section
    (https://html.spec.whatwg.org/multipage/rendering.html), for the
-   properties the engine supports so far. Rules for properties that come
-   later (tables) are added with them, and so are the fieldset's border and
-   padding, which need its legend drawn into the border. A `summary` has no
+   properties the engine supports so far. The fieldset's border and padding
+   are left out, as they need its legend drawn into the border. A `summary` has no
    marker, as `details` is always open. `abbr` has no dotted
    underline while only solid ones are drawn, and `sub` and `sup` keep the line
    height around them, as in Chromium, where the standard sets `normal`. */
@@ -239,6 +238,54 @@ dir, menu, ol, ul {
 }
 dd {
   margin-left: 40px;
+}
+
+/* Tables. A header cell is centred by the style code. */
+table {
+  display: table;
+  box-sizing: border-box;
+  border-spacing: 2px;
+  border-collapse: separate;
+  border-color: gray;
+  text-indent: 0;
+}
+caption {
+  display: table-caption;
+  text-align: center;
+}
+colgroup {
+  display: table-column-group;
+}
+col {
+  display: table-column;
+}
+thead {
+  display: table-header-group;
+}
+tbody {
+  display: table-row-group;
+}
+tfoot {
+  display: table-footer-group;
+}
+tr {
+  display: table-row;
+}
+td, th {
+  display: table-cell;
+  padding: 1px;
+}
+th {
+  font-weight: bold;
+}
+thead, tbody, tfoot, table > tr {
+  vertical-align: middle;
+}
+tr, td, th {
+  vertical-align: inherit;
+}
+thead, tbody, tfoot, tr {
+  border-color: inherit;
 }
 
 /* Form controls, as in Edge. A border of two pixels that the page leaves alone

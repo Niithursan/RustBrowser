@@ -11,7 +11,7 @@ use crate::css::selector::PseudoElement;
 use crate::dom::NodeId;
 use crate::font::Face;
 use crate::image::{ImageId, Images};
-use crate::layout::{Canvas, LayoutTree};
+use crate::layout::{Canvas, LayoutTree, SharedBorder};
 use crate::lines::{Bullet, TextPiece};
 use crate::paint::{Clip, Paint, Painted, Part};
 use crate::style::{
@@ -283,15 +283,48 @@ pub fn build(tree: &LayoutTree, images: &Images, scale: f32) -> DrawingList {
             bottom: ((top + height) * scale).round(),
         };
         match part {
+            // What such a part shows its cells paint.
+            Part::Block(block) if block.table.as_ref().is_some_and(|b| b.shows_nothing) => {}
             Part::Block(block) => {
-                let outer = outer(block.width, block.height);
+                let table = block.table.as_deref();
+                let outside = table.map_or([0.0; 4], |part| part.outside);
+                let sharing = table.map_or([0.0; 4], |part| part.sharing);
+                let [over, right, under, before] = outside;
+                let outer = Edges {
+                    left: ((left + before) * scale).round(),
+                    top: ((top + over) * scale).round(),
+                    right: ((left + block.width - right) * scale).round(),
+                    bottom: ((top + block.height - under) * scale).round(),
+                };
+                for part in table.iter().flat_map(|part| &part.behind) {
+                    fill_box(&mut steps, outer, part.color);
+                    let corner = (left + part.corner.0, top + part.corner.1);
+                    backgrounds.draw(&mut steps, &part.image, outer, (corner, part.size));
+                }
                 fill_box(&mut steps, outer, block.background);
-                let size = (block.width, block.height);
-                let within = padding_box((left, top), size, &block.border);
+                let edge = |side: usize| outside[side] + block.border[side].width + sharing[side];
+                let corner = (left + edge(LEFT), top + edge(TOP));
+                let size = (
+                    block.width - edge(LEFT) - edge(RIGHT),
+                    block.height - edge(TOP) - edge(BOTTOM),
+                );
+                let within = (corner, size);
                 backgrounds.draw(&mut steps, &block.background_image, outer, within);
                 borders(&mut steps, outer, &block.border, scale);
                 if let Some((mark, color)) = block.mark {
                     draw_mark(&mut steps, mark, outer, color, scale);
+                }
+            }
+            Part::Shared(table) => {
+                for shared in table.table.iter().flat_map(|part| &part.lines_between) {
+                    let (x, y) = (left + shared.corner.0, top + shared.corner.1);
+                    let area = Edges {
+                        left: (x * scale).round(),
+                        top: (y * scale).round(),
+                        right: ((x + shared.size.0) * scale).round(),
+                        bottom: ((y + shared.size.1) * scale).round(),
+                    };
+                    shared_border(&mut steps, area, shared);
                 }
             }
             Part::Inline(shape) => {
@@ -941,9 +974,70 @@ fn borders(steps: &mut Vec<Step>, outer: Edges, border: &[Border; 4], scale: f32
             }
             BorderStyle::Dashed | BorderStyle::Dotted => {
                 let shape = band(side, outer, inner, (Corner::Diagonal, Corner::Diagonal));
-                pattern(steps, side, outer, width, border[side].style, shape, color);
+                let style = border[side].style;
+                let drawn = Border {
+                    width,
+                    style,
+                    color,
+                };
+                pattern(steps, side, outer, drawn, shape, false);
             }
         }
+    }
+}
+
+/// Draws a border that cells of a table share. It has no corners.
+fn shared_border(steps: &mut Vec<Step>, area: Edges, shared: &SharedBorder) {
+    let Border { style, color, .. } = shared.border;
+    if color.a == 0 || area.right <= area.left || area.bottom <= area.top {
+        return;
+    }
+    let (across, side) = (shared.across, if shared.across { TOP } else { LEFT });
+    let width = if across {
+        area.bottom - area.top
+    } else {
+        area.right - area.left
+    };
+    // A part of it, by how far that is from its two edges.
+    let part = |near: f32, far: f32| {
+        area.inset(if across {
+            [near, 0.0, far, 0.0]
+        } else {
+            [0.0, far, 0.0, near]
+        })
+    };
+    let halves = |steps: &mut Vec<Step>, near: BorderStyle, far: BorderStyle| {
+        let half = (width / 2.0).ceil();
+        fill_box(steps, part(0.0, width - half), shade(color, side, near));
+        fill_box(steps, part(half, 0.0), shade(color, side, far));
+    };
+    match style {
+        BorderStyle::Double if width >= 3.0 => {
+            let third = ((width + 1.0) / 3.0).floor();
+            fill_box(steps, part(0.0, width - third), color);
+            fill_box(steps, part(width - third, 0.0), color);
+        }
+        BorderStyle::Dashed | BorderStyle::Dotted => {
+            let shape = [
+                (area.left, area.top),
+                (area.right, area.top),
+                (area.right, area.bottom),
+                (area.left, area.bottom),
+            ];
+            let drawn = Border {
+                width,
+                style,
+                color,
+            };
+            pattern(steps, side, area, drawn, shape, true);
+        }
+        BorderStyle::Groove if width >= 2.0 => {
+            halves(steps, BorderStyle::Inset, BorderStyle::Outset);
+        }
+        BorderStyle::Ridge if width >= 2.0 => {
+            halves(steps, BorderStyle::Outset, BorderStyle::Inset);
+        }
+        _ => fill_box(steps, area, color),
     }
 }
 
@@ -964,16 +1058,21 @@ fn best_gap(length: f32, dash: f32, gap: f32) -> f32 {
 /// Most dashes or dots drawn along one side; a longer side is drawn solid.
 const MAX_DASHES: f32 = 2000.0;
 
-/// Draws a dashed or dotted side: dashes or dots along it, cut to its band.
+/// Draws a dashed or dotted side: dashes or dots along it, cut to its band. `border` is
+/// as wide as that is in screen pixels, and `shared` is whether cells of a table share it.
 fn pattern(
     steps: &mut Vec<Step>,
     side: usize,
     outer: Edges,
-    width: f32,
-    style: BorderStyle,
+    border: Border,
     shape: [(f32, f32); 4],
-    color: Color,
+    shared: bool,
 ) {
+    let Border {
+        width,
+        style,
+        color,
+    } = border;
     let horizontal = matches!(side, TOP | BOTTOM);
     let (start, length) = if horizontal {
         (outer.left, outer.right - outer.left)
@@ -987,17 +1086,29 @@ fn pattern(
         LEFT => (outer.left, outer.left + width),
         _ => (outer.right - width, outer.right),
     };
-    let round_dots = style == BorderStyle::Dotted && width >= 3.0;
-    let (dash, gap) = match style {
+    // One that cells share is made of whole pixels, and a dot of three is square then.
+    let round_dots = style == BorderStyle::Dotted && width >= if shared { 4.0 } else { 3.0 };
+    let (mut dash, mut gap) = match style {
         BorderStyle::Dotted => (width, width),
         _ if width >= 3.0 => (2.0 * width, width),
         _ => (3.0 * width, 2.0 * width),
     };
-    if length <= 2.0 * dash + gap || length / (dash + gap) > MAX_DASHES {
+    let solid = match style {
+        BorderStyle::Dotted if shared => length < 2.0 * dash,
+        _ if shared => length <= 2.0 * dash,
+        _ => length <= 2.0 * dash + gap,
+    };
+    if solid || length / (dash + gap) > MAX_DASHES {
         fill(steps, shape, color);
         return;
     }
-    let gap = best_gap(length, dash, gap);
+    if shared && style == BorderStyle::Dashed && length <= 2.0 * dash + gap {
+        // Two, shorter than they are elsewhere.
+        let less = length / (2.0 * dash + gap);
+        (dash, gap) = (dash * less, gap * less);
+    } else {
+        gap = best_gap(length, dash, gap);
+    }
     if !gap.is_finite() || gap < 0.0 {
         fill(steps, shape, color);
         return;
@@ -1005,6 +1116,7 @@ fn pattern(
     let mut pattern = Pattern {
         horizontal,
         round: round_dots,
+        whole: shared,
         start,
         end: start + length - 0.01,
         dash,
@@ -1025,6 +1137,8 @@ pub struct Pattern {
     /// Along the top or bottom, and else down the left or right.
     horizontal: bool,
     round: bool,
+    /// Each starts at a whole pixel.
+    whole: bool,
     /// Along the side: where the first one starts, what none starts past, how
     /// long each one is and how far apart they start.
     start: f32,
@@ -1079,6 +1193,7 @@ impl Pattern {
         };
         let mut dot = Vec::with_capacity(circle.len());
         for at in self.starts() {
+            let at = if self.whole { at.round() } else { at };
             if at + self.dash + 1.0 < along.0 || at - 1.0 > along.1 {
                 continue;
             }

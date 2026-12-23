@@ -546,9 +546,18 @@ fn read_items(items: Vec<Item>, base: &Base, images: &mut Images, ignored: &mut 
 /// The browser's default style sheet, from the HTML standard's rendering
 /// section, for the properties the engine supports.
 pub fn default_rules() -> RuleSet {
+    own_rules(include_str!("default.css"))
+}
+
+/// The part of it that is only for pages in quirks mode.
+pub fn quirks_rules() -> RuleSet {
+    own_rules(include_str!("quirks.css"))
+}
+
+fn own_rules(sheet: &str) -> RuleSet {
     let mut ignored = Ignored::default();
     let mut collector = Collector::default();
-    let sheet = parser::Sheet::new(include_str!("default.css"));
+    let sheet = parser::Sheet::new(sheet);
     collector.open(sheet, Base::default(), None, None);
     let read = collector.read_sheet(
         &mut Sheets::default(),

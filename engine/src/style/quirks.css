@@ -1,0 +1,9 @@
+/* What the HTML standard's rendering section adds for pages in quirks mode. */
+table {
+  font-weight: initial;
+  font-style: initial;
+  font-size: initial;
+  line-height: initial;
+  white-space: initial;
+  text-align: initial;
+}

@@ -287,7 +287,7 @@ fn every_test_page_stays_within_its_memory_limit() {
         .filter(|path| path.extension().is_some_and(|e| e == "html"))
         .map(|path| path.file_stem().unwrap().to_str().unwrap().to_owned())
         .collect();
-    assert_eq!(names.len(), 11);
+    assert_eq!(names.len(), 12);
     let mut over = Vec::new();
     for name in names {
         let signal = Arc::new(Signal::default());
@@ -904,6 +904,24 @@ fn a_flex_container_of_countless_items_is_cut_short_within_the_memory_limit() {
         <div style='display: flex; margin-top: 60px'>"
         .to_owned()
         + &"a<b>b</b>".repeat(190_000);
+    let (_launcher, process, changes) = opened(page);
+    assert_eq!(process.status(), &Status::Running);
+    assert!(
+        changes.contains(&Change::Notice(Notice::TooLarge)),
+        "{changes:?}"
+    );
+    assert_eq!(process.picture().unwrap().pixels[..4], [0, 0, 255, 255]);
+}
+
+#[test]
+fn a_table_of_countless_cells_is_cut_short_within_the_memory_limit() {
+    // About as many as take the most, with a background behind each from every part.
+    let row = "<tr>".to_owned() + &"<td>a".repeat(10);
+    let page = "<!DOCTYPE html><style>body { margin: 0; background: blue }\
+        table { margin-top: 60px } tr, tbody, col, colgroup { background: red }</style>\
+        <table><colgroup><col span=10></colgroup>"
+        .to_owned()
+        + &row.repeat(32_000);
     let (_launcher, process, changes) = opened(page);
     assert_eq!(process.status(), &Status::Running);
     assert!(

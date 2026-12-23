@@ -1174,7 +1174,9 @@ and `all`, and `style` attributes, with `!important`, `inherit`, `initial` and
 `unset`. Selectors: type, class, ID, attribute, the four combinators, `:root`,
 `:empty`, `:link`, `:not()`, the `:first-child` and `:nth-child()` family,
 `::before` and `::after`. Properties so far: `display` (`block`, `flow-root`,
-`list-item`, `inline`, `inline-block`, `flex`, `inline-flex`, `none`), flexbox
+`list-item`, `inline`, `inline-block`, `flex`, `inline-flex`, `none`, and the values for
+tables and their parts), tables (`table-layout`, `border-collapse`, `border-spacing`,
+`caption-side`, `empty-cells`, `vertical-align`, `colspan`, `rowspan` and `span`), flexbox
 (`flex` and `flex-flow` with their parts, `order`, `gap`, `justify-content`, `align-items`,
 `align-self`, `align-content`, `place-content`, `place-items`, `place-self` and the old
 `-webkit-` names), `color`, text (`font` and its family, size, weight,
@@ -1193,7 +1195,10 @@ as if never written and named in the page's list of what it ignored
 units. Block boxes follow the CSS 2 box model, vertical margins collapse where
 CSS 2 says they do, and border widths snap to whole screen pixels. Flexbox follows
 the standard, and Edge where the standard leaves something open; `visibility: collapse`
-only hides an item, and `safe` counts only across the row for a box out of the flow. Lines go around
+only hides an item, and `safe` counts only across the row for a box out of the flow. So do
+tables: a cell spans at most 1,000 columns and 65,534 rows, parts that the page leaves out
+are made up, and a column that is not shown (`visibility: collapse`) takes no room. The old
+attributes for tables, such as `width` and `border`, do nothing yet. Lines go around
 floats, and everything is painted in the order of CSS 2 appendix E. Shapes are cut to
 what shows before they are filled. `<img>` and background pictures are PNG files of
 every colour type, interlaced ones too; text and colour profiles inside the files are
@@ -1213,7 +1218,8 @@ with the browser are in `engine/pages/`: Start (`start.html`) lists the others, 
 colours, Article (`article.html`) shows text: lines, alignment, styles, spacing,
 white space and inline blocks, Magazine (`magazine.html`) shows floats, positioned
 and overlapping boxes, opacity and a header that stays in place, Flexbox (`flexbox.html`) shows rows and
-columns that share their room, wrap and line up, Lists
+columns that share their room, wrap and line up, Tables (`tables.html`) shows column widths,
+cells over several rows and columns, captions and shared borders, Lists
 (`lists.html`) shows nested lists, numbers and bullets, counters, quotes and text that
 only the style sheet adds, Pictures (`pictures.html`) shows PNG pictures and
 backgrounds with their sizes, transparency, repeating and positions, and missing ones,
@@ -1231,7 +1237,7 @@ not show, and a range or colour field is an empty box. A page in an `<iframe>`,
 it, "Embedded page:" with its title or address (only the words when it is written into the
 page itself). An `<object>` that is not a page shows
 what stands in for it, as `<video>` and `<audio>` do.
-Tables and other elements with a drawing of their own show only what is in them,
+Elements with a drawing of their own, such as `<progress>`, show only what is in them,
 SVG, MathML and templates are read but not drawn yet, and each such element on a page is
 named in the same list. Elements nest at most
 512 levels. A page stops loading at 2 million nodes, or earlier when its boxes and text
@@ -1251,7 +1257,7 @@ through its events and is told what came of it, says when the page can be shown 
 first time and when it is complete, and does its work in short pieces. So far a page can be
 shown only once everything has arrived. A few things are still done in one go and can take
 longer: one paragraph or style rule of megabytes, one large picture, sharing out the room
-in one flex container of very many items, the list of up to
+in one flex container or table of very many items, the list of up to
 1 million drawing steps, and each walk over all of a large page.
 
 Own-engine tabs (Windows, development builds only): Settings > System >

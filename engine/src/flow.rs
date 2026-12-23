@@ -21,6 +21,10 @@
 //! What is in a flex container is a box each, in the order `order` gives them. Text
 //! right inside one gets a box of its own.
 //!
+//! A table holds its captions, columns and row groups, those hold rows, and rows hold
+//! cells. Where the page left some out they are made, and the table gets a [`Grid`]
+//! that says where each cell is.
+//!
 //! What paints on its own (positioned and translucent elements) is a layer. Which
 //! stacking context orders a layer depends on the page alone, so it is found
 //! here.
@@ -31,7 +35,7 @@
 use crate::address::Base;
 use crate::controls::{self, Control, Mark, OwnSize};
 use crate::counters::Counters;
-use crate::css::selector::PseudoElement;
+use crate::css::selector::{MissingPart, PseudoElement};
 use crate::dom::{Document, Namespace, NodeData, NodeId};
 use crate::embedded::{self, Embedded};
 use crate::font::Fonts;
@@ -45,6 +49,10 @@ use crate::text::{self, Glyph, Hyphen, Letter, Shaper};
 use icu_segmenter::{LineSegmenter, LineSegmenterBorrowed, options::LineBreakOptions};
 use std::borrow::Cow;
 use std::ops::Range;
+
+pub mod table;
+
+use table::{Grid, Kind};
 
 /// An element, or what its `::before`, `::after` or marker generates.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -73,12 +81,14 @@ pub struct FlowTree {
     /// Some `order` put boxes in another order than the page's.
     reordered: bool,
     /// Some box can be as wide as its contents: an inline block, a float, a box
-    /// taken out of the flow or a flex item.
+    /// taken out of the flow, a flex item or a table.
     pub has_shrunk_boxes: bool,
     /// The page has more than fits in [`MOST_MEMORY`]; the end is left out.
     pub too_large: bool,
     /// How many paragraphs its boxes hold, markers not counted.
     pub paragraphs: usize,
+    /// Of the tables, by [`FlowBox::grid`].
+    pub grids: Vec<Grid>,
 }
 
 /// About the most memory a page's nodes, boxes and text may take, so that one
@@ -94,6 +104,10 @@ const SHOWN_MEMORY: usize = 1000;
 /// About the most a flex item takes on top of that: it is laid out on its own, up to
 /// twice, and text gets a box.
 const FLEX_ITEM_MEMORY: usize = 2000;
+/// About the most a part of a table takes that the page left out, and what a cell takes
+/// on top of any other element: it is laid out on its own and paints what is behind it.
+const MISSING_PART_MEMORY: usize = 3000;
+const CELL_MEMORY: usize = 1300;
 /// About the most each byte of text takes in all of them, lists that grow
 /// included.
 const BYTE_MEMORY: usize = 130;
@@ -107,6 +121,11 @@ impl Room {
         let left = self.0.checked_sub(FLEX_ITEM_MEMORY);
         self.0 = left.unwrap_or(0);
         left.is_some()
+    }
+
+    /// Takes room for what was made already. If there is not enough, nothing more fits.
+    fn take_made(&mut self, made: usize) {
+        self.0 = self.0.saturating_sub(made);
     }
 
     /// Takes room for an element, or for as much of `text` as there is room
@@ -153,6 +172,8 @@ pub struct FlowBox {
     pub flex: bool,
     /// It is a flex item, which paints as a whole.
     pub item: bool,
+    /// It is a table, whose grid is at this place in [`FlowTree::grids`].
+    pub grid: Option<usize>,
     /// Something in it goes by how tall it is, if that is known: a percentage, or a
     /// picture that a flex container makes as tall as itself.
     pub height_matters: bool,
@@ -458,8 +479,23 @@ struct Container {
     paragraph: Option<Builder>,
     decoration: Option<usize>,
     around: Around,
-    /// It is the box around text in a flex container, and ends where the text does.
-    holds_text: bool,
+    added: Added,
+    /// See [`Grid::nested`].
+    nested: bool,
+    /// Text of white space alone that came after parts of a table: it shows only if
+    /// what comes next is not one too.
+    blanks: Vec<Source>,
+}
+
+/// Whether the page made a box, or it is there because its contents need it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Added {
+    No,
+    /// Around text in a flex container. It ends where the text does.
+    TextItem,
+    /// A part of a table that the page left out. It ends where something comes that
+    /// does not go in it.
+    Part(MissingPart),
 }
 
 /// One step of the walk through the tree.
@@ -527,6 +563,7 @@ impl Building {
                     mark: None,
                     flex: false,
                     item: false,
+                    grid: None,
                     height_matters: false,
                 }],
                 decorations: Vec::new(),
@@ -544,6 +581,7 @@ impl Building {
                 has_shrunk_boxes: false,
                 too_large: false,
                 paragraphs: 0,
+                grids: Vec::new(),
             },
             containers: vec![Container {
                 flow: 0,
@@ -556,7 +594,9 @@ impl Building {
                     containing: Containing::Page,
                     layer: None,
                 },
-                holds_text: false,
+                added: Added::No,
+                nested: false,
+                blanks: Vec::new(),
             }],
             counters: Counters::new(document, styles),
             walk,
@@ -568,14 +608,17 @@ impl Building {
     pub fn build(&mut self, sources: Sources<'_>, pace: &mut Pace) -> Progress {
         let mut reading = Reading {
             styles: sources.styles,
+            document: sources.document,
             shaper: Shaper::new(sources.fonts),
             tree: std::mem::take(&mut self.tree),
             containers: std::mem::take(&mut self.containers),
             breaks: LineSegmenter::new_for_non_complex_scripts(LineBreakOptions::default()),
+            made: 0,
         };
         let progress = self.read(sources, &mut reading, pace);
         self.tree = reading.tree;
         self.containers = reading.containers;
+        self.room.take_made(reading.made);
         progress
     }
 
@@ -630,6 +673,9 @@ impl Building {
                 counters.leave();
                 continue;
             }
+            if reading.leaves_out(style) {
+                continue;
+            }
             let blank = |text: &str| text.chars().all(is_white_space);
             if reading.in_flex_container()
                 && !document.text(source.node).is_some_and(blank)
@@ -638,6 +684,7 @@ impl Building {
                 reading.tree.too_large = true;
                 continue;
             }
+            room.take_made(std::mem::take(&mut reading.made));
             if source.pseudo.is_some() {
                 let Some(parts) = style.generates() else {
                     continue;
@@ -789,20 +836,44 @@ fn in_case(text: &str, transform: TextTransform) -> Cow<'_, str> {
 
 struct Reading<'a> {
     styles: &'a Styles,
+    document: &'a Document,
     shaper: Shaper<'a>,
     tree: FlowTree,
     containers: Vec<Container>,
     breaks: LineSegmenterBorrowed<'static>,
+    /// What cells and missing parts of tables take that there is no room taken for yet.
+    made: usize,
 }
 
 impl Reading<'_> {
     /// Starts an element's box, or its `::before` or `::after`'s.
     fn open(&mut self, source: Source, style: &ComputedStyle) {
         self.end_text_item();
+        self.make_way(kind(style));
+        self.add(source, style);
+    }
+
+    /// The same where there is nothing in the way.
+    fn add(&mut self, source: Source, style: &ComputedStyle) {
+        if style.display == Display::Cell {
+            self.made += CELL_MEMORY;
+        }
         match style.display {
             Display::None => {}
             Display::Inline => self.open_inline(source, style),
-            Display::Block | Display::FlowRoot | Display::ListItem | Display::Flex => {
+            Display::Block
+            | Display::FlowRoot
+            | Display::ListItem
+            | Display::Flex
+            | Display::Table
+            | Display::RowGroup
+            | Display::HeaderGroup
+            | Display::FooterGroup
+            | Display::Row
+            | Display::ColumnGroup
+            | Display::Column
+            | Display::Cell
+            | Display::Caption => {
                 let out = style.position.out_of_flow();
                 if out || style.float != Float::None {
                     self.open_aside(source, style, out);
@@ -819,7 +890,7 @@ impl Reading<'_> {
                 let decoration = self.decorated(source, style, parent.decoration);
                 self.enter(flow, style, decoration);
             }
-            Display::InlineBlock | Display::InlineFlex => {
+            Display::InlineBlock | Display::InlineFlex | Display::InlineTable => {
                 let flow = self.add_box(source, style);
                 self.tree.has_shrunk_boxes = true;
                 let Some(container) = self.containers.last_mut() else {
@@ -1001,7 +1072,7 @@ impl Reading<'_> {
             holder.height_matters |= goes_by_height(style) || basis;
         }
         let layer = self.add_layer(source, style, Some(flow), around, item);
-        self.tree.has_shrunk_boxes |= style.display.is_flex();
+        self.tree.has_shrunk_boxes |= style.display.is_flex() || style.display.is_table();
         self.tree.boxes.push(FlowBox {
             source,
             contents: Vec::new(),
@@ -1018,6 +1089,7 @@ impl Reading<'_> {
             mark: None,
             flex: style.display.is_flex(),
             item,
+            grid: None,
             height_matters: matches!(style.flex.row_gap, Size::Percent(_)),
         });
         flow
@@ -1044,9 +1116,9 @@ impl Reading<'_> {
                 ..container.source
             };
             if let Some(style) = source.style(self.styles) {
-                self.open(source, style);
+                self.add(source, style);
                 if let Some(opened) = self.containers.last_mut() {
-                    opened.holds_text = true;
+                    opened.added = Added::TextItem;
                 }
             }
         }
@@ -1054,9 +1126,116 @@ impl Reading<'_> {
 
     /// Closes the box that [`Reading::open_text_item`] opened, if one is open.
     fn end_text_item(&mut self) {
-        if self.containers.last().is_some_and(|open| open.holds_text) {
+        let text_item = |open: &Container| open.added == Added::TextItem;
+        if self.containers.last().is_some_and(text_item) {
             self.end_container();
         }
+    }
+
+    /// Whether the innermost box shows nothing of this in it: only columns show in a
+    /// group of columns, and nothing in a column.
+    fn leaves_out(&self, style: &ComputedStyle) -> bool {
+        let holder = self.innermost_display();
+        holder.is_column() && table::missing(holder, kind(style)).is_none()
+    }
+
+    fn innermost_display(&self) -> Display {
+        let holder = self.containers.last();
+        let holder = holder.and_then(|holder| self.tree.boxes.get(holder.flow));
+        let style = holder.and_then(|holder| holder.source.style(self.styles));
+        style.map_or(Display::None, |style| style.display)
+    }
+
+    /// How many of the innermost containers are parts of a table that the page left
+    /// out, with nothing open in them.
+    fn open_parts(&self) -> usize {
+        let part =
+            |open: &&Container| matches!(open.added, Added::Part(_)) && open.inlines.is_empty();
+        self.containers.iter().rev().take_while(part).count()
+    }
+
+    /// Ends the parts of tables that something of this kind does not go in, and makes
+    /// those it needs around it.
+    fn make_way(&mut self, kind: Kind) {
+        let parts = self.open_parts();
+        let from = self.containers.len() - parts;
+        let Some(holder) = from.checked_sub(1).and_then(|at| self.containers.get(at)) else {
+            return;
+        };
+        let inline = holder.inlines.last().map(|open| open.source);
+        let around = self.tree.boxes.get(holder.flow).map(|b| b.source);
+        let display = match inline {
+            Some(_) => Display::Inline,
+            None => {
+                let style = around.and_then(|around| around.style(self.styles));
+                style.map_or(Display::Block, |style| style.display)
+            }
+        };
+        let wanted = table::missing(display, kind).unwrap_or_default();
+        if parts == 0 && wanted.is_empty() {
+            return;
+        }
+        // In a line the table is one too.
+        let wanted: Vec<MissingPart> = wanted
+            .iter()
+            .map(|&part| match part {
+                MissingPart::Table if inline.is_some() => MissingPart::InlineTable,
+                part => part,
+            })
+            .collect();
+        let open = self.containers[from..].iter().map(|open| open.added);
+        let same = open.zip(&wanted);
+        let same = same.take_while(|(open, part)| *open == Added::Part(**part));
+        let same = same.count();
+        for _ in same..parts {
+            self.end_container();
+        }
+        if same == 0 {
+            self.show_blanks();
+        } else if let Some(holder) = self.containers.get_mut(from - 1) {
+            holder.blanks.clear();
+        }
+        for &part in &wanted[same..] {
+            let holder = self.containers.last().and_then(|holder| {
+                let inline = holder.inlines.last().map(|open| open.source);
+                inline.or(self.tree.boxes.get(holder.flow).map(|b| b.source))
+            });
+            let Some(holder) = holder else {
+                return;
+            };
+            let source = Source {
+                pseudo: Some(PseudoElement::missing(part, holder.pseudo)),
+                ..holder
+            };
+            let Some(style) = source.style(self.styles) else {
+                return;
+            };
+            self.made += MISSING_PART_MEMORY;
+            self.add(source, style);
+            if let Some(opened) = self.containers.last_mut() {
+                opened.added = Added::Part(part);
+            }
+        }
+    }
+
+    /// Adds the white space that came after a table, now that it is over.
+    fn show_blanks(&mut self) {
+        let blanks = self.containers.last_mut().map(|c| &mut c.blanks);
+        for source in blanks.map(std::mem::take).unwrap_or_default() {
+            let style = source.style(self.styles);
+            if let (Some(text), Some(style)) = (self.document.text(source.node), style) {
+                self.text(source, text, style);
+            }
+        }
+    }
+
+    /// Ends the parts of tables that the page left out and that are still open at the
+    /// end of what is around them.
+    fn end_parts(&mut self) {
+        for _ in 0..self.open_parts() {
+            self.end_container();
+        }
+        self.show_blanks();
     }
 
     /// Adds the marker of `item`, whose box was opened last, if it is a list
@@ -1148,8 +1327,14 @@ impl Reading<'_> {
                 layer: None,
                 ..inside
             },
-            holds_text: false,
+            added: Added::No,
+            nested: self.nested() || style.display.is_table() || style.display.is_flex(),
+            blanks: Vec::new(),
         });
+    }
+
+    fn nested(&self) -> bool {
+        self.containers.last().is_some_and(|around| around.nested)
     }
 
     /// What decorates the text inside `source`, where `outer` decorates what
@@ -1205,6 +1390,7 @@ impl Reading<'_> {
     }
 
     fn close_inline(&mut self, style: &ComputedStyle) {
+        self.end_parts();
         let Some(container) = self.containers.last_mut() else {
             return;
         };
@@ -1226,6 +1412,7 @@ impl Reading<'_> {
     /// Ends the innermost block container that an element made.
     fn close_box(&mut self) {
         self.end_text_item();
+        self.end_parts();
         self.end_container();
     }
 
@@ -1257,6 +1444,15 @@ impl Reading<'_> {
         {
             // An item can be as tall as the container.
             around.height_matters = true;
+        }
+        let source = self.tree.boxes.get(closed.flow).map(|b| b.source);
+        let style = source.and_then(|source| source.style(self.styles));
+        if style.is_some_and(|style| style.display.is_table()) {
+            let boxes = &self.tree.boxes;
+            let nested = self.nested();
+            let grid = table::grid(boxes, self.styles, self.document, closed.flow, nested);
+            self.tree.boxes[closed.flow].grid = Some(self.tree.grids.len());
+            self.tree.grids.push(grid);
         }
         if let Some(holder) = self.tree.boxes.get_mut(closed.flow) {
             holder.contents.shrink_to_fit();
@@ -1301,6 +1497,7 @@ impl Reading<'_> {
 
     fn line_break(&mut self) {
         self.open_text_item();
+        self.make_way(Kind::Content);
         if let Some(container) = self.containers.last_mut() {
             container.paragraph().0.line_break(0);
         }
@@ -1324,6 +1521,25 @@ impl Reading<'_> {
         let Some(container) = self.containers.last_mut() else {
             return;
         };
+        let blank = text.chars().all(is_white_space);
+        let parts = matches!(container.added, Added::Part(part) if part != MissingPart::Cell);
+        if blank && parts && container.inlines.is_empty() {
+            let from = self.containers.len() - self.open_parts();
+            if let Some(holder) = from
+                .checked_sub(1)
+                .and_then(|at| self.containers.get_mut(at))
+            {
+                holder.blanks.push(source);
+            }
+            return;
+        }
+        let display = self.innermost_display();
+        if blank && (display.is_table() || no_lines(display)) {
+            return;
+        }
+        let Some(container) = self.containers.last_mut() else {
+            return;
+        };
         let space = style.white_space;
         let shows = |c: char| {
             !is_white_space(c) || !space.collapses() || (c == '\n' && space.keeps_line_feeds())
@@ -1333,10 +1549,11 @@ impl Reading<'_> {
         }
         // White space alone makes no flex item, whatever `white-space` says.
         let flex = self.tree.boxes.get(container.flow).is_some_and(|b| b.flex);
-        if flex && text.chars().all(is_white_space) {
+        if flex && blank {
             return;
         }
         self.open_text_item();
+        self.make_way(Kind::Content);
         let Some(container) = self.containers.last_mut() else {
             return;
         };
@@ -1373,6 +1590,16 @@ impl Reading<'_> {
             holder.contents.push(Content::Lines(paragraph));
         }
     }
+}
+
+/// What a box is to the table it is in.
+fn kind(style: &ComputedStyle) -> Kind {
+    Kind::of(style.display)
+}
+
+/// A part of a table that holds other parts, and no lines.
+fn no_lines(display: Display) -> bool {
+    display == Display::Row || display.is_row_group() || display.is_column()
 }
 
 /// Has a percentage of the height of the box it is in.

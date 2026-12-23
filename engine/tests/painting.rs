@@ -81,6 +81,72 @@ fn flex_items_are_painted_in_their_order_and_by_z_index() {
     assert_eq!(overlap(&positioned), RED);
 }
 
+/// A table of two cells of 40 by 40 pixels without gaps, the first at the corner.
+fn table(style: &str, inside: &str) -> String {
+    format!(
+        "<style>table {{ border-spacing: 0 }} td {{ width: 40px; height: 40px; padding: 0 }}\
+         {style}</style><table>{inside}<td id=c><td></table>"
+    )
+}
+
+#[test]
+fn backgrounds_of_a_table_are_behind_each_other_in_the_order_of_its_parts() {
+    // Behind a cell, from the back: table, column group, column, row group, row.
+    let parts = "<colgroup id=g><col id=o></colgroup><tbody id=b><tr id=r>";
+    let order = ["table", "#g", "#o", "#b", "#r", "#c"];
+    for pair in order.windows(2) {
+        let style = format!(
+            "{} {{ background: red }} {} {{ background: green }}",
+            pair[0], pair[1]
+        );
+        assert_eq!(overlap(&table(&style, parts)), GREEN, "{pair:?}");
+    }
+    // What is behind a column shows only in its cells, a row's in all of them.
+    let inside = [(20, 20), (60, 20)];
+    let column = table("#o { background: green }", parts);
+    assert_eq!(colours(&column, inside), [GREEN, WHITE]);
+    let row = table("#r { background: green }", parts);
+    assert_eq!(colours(&row, inside), [GREEN, GREEN]);
+    // Not in the gaps between them.
+    let apart = table(
+        "table { border-spacing: 20px } #r { background: green }",
+        parts,
+    );
+    assert_eq!(colours(&apart, [(30, 30), (70, 30)]), [GREEN, WHITE]);
+}
+
+#[test]
+fn shared_borders_are_over_the_backgrounds_on_both_sides() {
+    let style = "table { border-collapse: collapse } td { background: red }\
+        #c { border-right: 10px solid green }";
+    let points = [(20, 20), (43, 20), (48, 20), (60, 20)];
+    assert_eq!(
+        colours(&table(style, "<tr>"), points),
+        [RED, GREEN, GREEN, RED]
+    );
+}
+
+#[test]
+fn an_empty_cell_can_leave_its_background_out() {
+    let style = "td { background: red; empty-cells: hide }";
+    assert_eq!(overlap(&table(style, "<tr>")), WHITE);
+    let shared = format!("{style} table {{ border-collapse: collapse }}");
+    assert_eq!(overlap(&table(&shared, "<tr>")), RED);
+}
+
+#[test]
+fn a_click_finds_what_is_in_a_cell() {
+    let mut page = load(
+        "<table style='border-spacing: 0; height: 60px'><tr><td style='padding: 0 0 0 50px'>\
+         <a href='rust-browser:test/y'>link</a></table>",
+    );
+    let at = (55.0, 30.0);
+    page.input(Input::PointerPressed { x: at.0, y: at.1 });
+    let events = page.input(Input::PointerReleased { x: at.0, y: at.1 });
+    let followed = Event::LinkFollowed("rust-browser:test/y".to_owned());
+    assert_eq!(events, [followed]);
+}
+
 #[test]
 fn order_moves_nothing_outside_its_flex_container() {
     // The layer of an inline element that holds only a block.

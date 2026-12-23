@@ -42,6 +42,28 @@ pub enum PseudoElement {
     TextItem,
     TextItemOfBefore,
     TextItemOfAfter,
+    /// A box that a table needs and the page left out, in the element or its
+    /// `::before` or `::after`. No selector names it.
+    Missing(MissingPart, Holder),
+}
+
+/// The boxes of a table that are made where the page has none (CSS 2 section
+/// 17.2.1).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum MissingPart {
+    Table,
+    InlineTable,
+    Group,
+    Row,
+    Cell,
+}
+
+/// What a missing part is in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Holder {
+    Element,
+    Before,
+    After,
 }
 
 impl PseudoElement {
@@ -52,6 +74,18 @@ impl PseudoElement {
             Some(PseudoElement::After) => PseudoElement::MarkerOfAfter,
             _ => PseudoElement::Marker,
         }
+    }
+
+    /// A missing part in `holder`: an element, its `::before` or `::after`, or
+    /// another part that was missing there.
+    pub fn missing(part: MissingPart, holder: Option<PseudoElement>) -> PseudoElement {
+        let holder = match holder {
+            Some(PseudoElement::Before) => Holder::Before,
+            Some(PseudoElement::After) => Holder::After,
+            Some(PseudoElement::Missing(_, holder)) => holder,
+            _ => Holder::Element,
+        };
+        PseudoElement::Missing(part, holder)
     }
 
     /// The box around text in a flex container.

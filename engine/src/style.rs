@@ -15,7 +15,7 @@ pub use values::{Color, Display};
 use crate::address::Base;
 use crate::controls::{self, Control};
 use crate::css::color as css_color;
-use crate::css::selector::PseudoElement;
+use crate::css::selector::{MissingPart, PseudoElement};
 use crate::dom::{Document, Element, Namespace, NodeData, NodeId, QuirksMode};
 use crate::embedded::Embedded;
 use crate::font::{self, Face, Family, Fonts};
@@ -206,6 +206,46 @@ impl FlexStyle {
     }
 }
 
+/// What a style says about tables. All but `fixed` is inherited.
+#[derive(Clone, Copy, Debug)]
+pub struct TableStyle {
+    /// Cells share their borders.
+    pub collapses: bool,
+    /// Between cells side by side, and between those above each other.
+    pub spacing: [f32; 2],
+    /// As a caption, it stands below the table.
+    pub caption_below: bool,
+    /// An empty cell shows neither borders nor a background.
+    pub hides_empty: bool,
+    /// The widths of the columns do not depend on what is in them.
+    pub fixed: bool,
+    /// `visibility: collapse`: a row, column or group takes no room.
+    pub gone: bool,
+}
+
+impl TableStyle {
+    const INITIAL: TableStyle = TableStyle {
+        collapses: false,
+        spacing: [0.0; 2],
+        caption_below: false,
+        hides_empty: false,
+        fixed: false,
+        gone: false,
+    };
+
+    fn key(&self) -> [u32; 3] {
+        [
+            u32::from(self.collapses)
+                | u32::from(self.caption_below) << 1
+                | u32::from(self.hides_empty) << 2
+                | u32::from(self.fixed) << 3
+                | u32::from(self.gone) << 4,
+            bits(self.spacing[0]),
+            bits(self.spacing[1]),
+        ]
+    }
+}
+
 /// Lengths are in CSS pixels.
 #[derive(Clone, Debug)]
 pub struct ComputedStyle {
@@ -285,6 +325,7 @@ pub struct ComputedStyle {
     pub counter_reset: CounterList,
     pub counter_increment: CounterList,
     pub flex: FlexStyle,
+    pub table: TableStyle,
 }
 
 impl PartialEq for ComputedStyle {
@@ -303,7 +344,7 @@ impl Hash for ComputedStyle {
 }
 
 /// How many numbers [`ComputedStyle::key`] gives.
-const KEY_LENGTH: usize = 111;
+const KEY_LENGTH: usize = 114;
 
 /// A length's bits, with a negative zero made positive.
 fn bits(value: f32) -> u32 {
@@ -332,7 +373,7 @@ impl ComputedStyle {
             weight: 400,
             italic: false,
             line_height: LineHeight::Normal,
-            text_align: TextAlign::Left,
+            text_align: TextAlign::Start,
             text_indent: Size::Px(0.0),
             letter_spacing: 0.0,
             word_spacing: 0.0,
@@ -373,6 +414,7 @@ impl ComputedStyle {
             counter_reset: None,
             counter_increment: None,
             flex: FlexStyle::INITIAL,
+            table: TableStyle::INITIAL,
         }
     }
 
@@ -491,7 +533,7 @@ impl ComputedStyle {
         put(u32::from(self.from_line));
         put(self.list_style as u32);
         put(u32::from(self.marker_inside));
-        for value in self.flex.key() {
+        for value in self.flex.key().into_iter().chain(self.table.key()) {
             put(value);
         }
         key
@@ -518,6 +560,10 @@ impl ComputedStyle {
             list_style: parent.list_style,
             marker_inside: parent.marker_inside,
             quotes: parent.quotes.clone(),
+            table: TableStyle {
+                fixed: false,
+                ..parent.table
+            },
             ..ComputedStyle::initial()
         }
     }
@@ -568,7 +614,9 @@ impl ComputedStyle {
 fn on_its_own(display: Display) -> Display {
     match display {
         Display::Inline => Display::InlineBlock,
-        Display::Block | Display::ListItem => Display::FlowRoot,
+        Display::Block | Display::ListItem | Display::Table => Display::FlowRoot,
+        Display::InlineTable => Display::InlineBlock,
+        part if part.is_table_part() => Display::FlowRoot,
         display => display,
     }
 }
@@ -680,6 +728,47 @@ impl Styles {
                 ..ComputedStyle::inherited_from(style)
             };
             self.add_pseudo(node, PseudoElement::text_item_of(container), item);
+        }
+    }
+
+    /// Keeps the styles of the boxes that a table needs between `holder` (an element,
+    /// or its `::before` or `::after`) and what is `inside` it, if the page left any
+    /// out. All of them take after the holder.
+    fn add_missing_parts(
+        &mut self,
+        node: NodeId,
+        holder: Option<PseudoElement>,
+        style: &ComputedStyle,
+        inside: Display,
+    ) {
+        let fits = match style.display {
+            display if display.is_table() => {
+                inside.is_row_group() || inside.is_column() || inside == Display::Caption
+            }
+            display if display.is_row_group() => inside == Display::Row,
+            Display::Row => inside == Display::Cell,
+            display if display.is_column() || display.is_flex() => true,
+            _ => !inside.is_table_part(),
+        };
+        let part = |part| PseudoElement::missing(part, holder);
+        if fits
+            || inside == Display::None
+            || self.pseudo.contains_key(&(node, part(MissingPart::Cell)))
+        {
+            return;
+        }
+        for (missing, display) in [
+            (MissingPart::Table, Display::Table),
+            (MissingPart::InlineTable, Display::InlineTable),
+            (MissingPart::Group, Display::RowGroup),
+            (MissingPart::Row, Display::Row),
+            (MissingPart::Cell, Display::Cell),
+        ] {
+            let made = ComputedStyle {
+                display,
+                ..ComputedStyle::inherited_from(style)
+            };
+            self.add_pseudo(node, part(missing), made);
         }
     }
 
@@ -919,16 +1008,22 @@ impl Ignored {
 }
 
 /// HTML elements that need more than the styles the engine has: they show what
-/// is inside them, or nothing. Anything inside a table goes with it.
-const NOT_DRAWN: [&str; 11] = [
+/// is inside them, or nothing.
+const NOT_DRAWN: [&str; 10] = [
     "audio", "canvas", "dialog", "fieldset", "frameset", "marquee", "meter", "progress", "ruby",
-    "table", "video",
+    "video",
 ];
 
 /// The browser's default rules, read once.
 fn default_rules() -> &'static RuleSet {
     static RULES: OnceLock<RuleSet> = OnceLock::new();
     RULES.get_or_init(sheets::default_rules)
+}
+
+/// The ones that a page in quirks mode has besides.
+fn quirks_rules() -> &'static RuleSet {
+    static RULES: OnceLock<RuleSet> = OnceLock::new();
+    RULES.get_or_init(sheets::quirks_rules)
 }
 
 /// The cascade's origins and importance, lowest first.
@@ -1024,8 +1119,10 @@ impl Computing {
                 styles.break_picture(id, &mut style, element, named);
             } else {
                 style.display = match style.display {
-                    Display::Inline | Display::InlineFlex => Display::InlineBlock,
-                    Display::Flex => Display::Block,
+                    Display::Inline | Display::InlineFlex | Display::InlineTable => {
+                        Display::InlineBlock
+                    }
+                    Display::Flex | Display::Table => Display::Block,
                     display => display,
                 };
             }
@@ -1083,6 +1180,12 @@ impl Computing {
                 if picture || matches!(element.name.as_str(), "iframe" | "embed" | "object") {
                     cascade.hints = size_hints(element);
                 }
+                // The words in a header cell are in the middle unless something around
+                // it says where text goes.
+                if element.name == "th" && parent.text_align == TextAlign::Start {
+                    let centred = Declared::TextAlign(TextAlign::Center);
+                    cascade.hints.push((Property::TextAlign, centred));
+                }
                 if let Some(text) = element.attribute("style") {
                     cascade.attribute = sheets::read_style_attribute(text, base, images, ignored);
                 }
@@ -1094,6 +1197,13 @@ impl Computing {
                 let mut style = cascade.computed(None, &parent, rem, fonts);
                 if parent_is_document {
                     *root_font_size = style.font_size;
+                    if style.display.is_table_part() || style.display.is_table() {
+                        style.display = style.display.as_block();
+                    }
+                }
+                // What is not made of boxes is no table and no part of one.
+                if picture && (style.display.is_table_part() || style.display.is_table()) {
+                    style.display = on_its_own(style.display);
                 }
                 hidden[id.index()] |= style.display == Display::None;
                 let shown = !hidden[id.index()];
@@ -1113,6 +1223,8 @@ impl Computing {
                     }
                     styles.add_marker(id, Some(pseudo), &generated);
                     styles.add_text_item(id, Some(pseudo), &generated);
+                    styles.add_missing_parts(id, None, &style, generated.display);
+                    styles.add_missing_parts(id, Some(pseudo), &generated, Display::Inline);
                     if let Some(at) = styles.intern(generated) {
                         styles.pseudo.insert((id, pseudo), at);
                     }
@@ -1160,7 +1272,13 @@ impl Computing {
                     ..ComputedStyle::inherited_from(&parent)
                 }
             }
-            NodeData::Text(_) => ComputedStyle::inherited_from(&parent),
+            NodeData::Text(text) => {
+                let shows = |c: char| !matches!(c, ' ' | '\t' | '\n' | '\r');
+                if let Some(holder) = node.parent.filter(|_| text.contains(shows)) {
+                    styles.add_missing_parts(holder, None, &parent, Display::Inline);
+                }
+                ComputedStyle::inherited_from(&parent)
+            }
             // Not drawn, so without a style.
             NodeData::Document { .. }
             | NodeData::Doctype { .. }
@@ -1168,6 +1286,9 @@ impl Computing {
             | NodeData::ProcessingInstruction { .. }
             | NodeData::DocumentFragment => return,
         };
+        if let Some(holder) = node.parent.filter(|_| document.element(id).is_some()) {
+            styles.add_missing_parts(holder, None, &parent, style.display);
+        }
         styles.by_node[id.index()] = styles.intern(style);
         if let Some(element) = document.element(id) {
             ancestors.enter(depth, element);
@@ -1324,10 +1445,11 @@ impl<'a> Cascade<'a> {
         id: NodeId,
     ) -> Cascade<'a> {
         let mut found = Vec::new();
-        for (rules, normal, important) in [
-            (default_rules(), Tier::DefaultNormal, Tier::DefaultImportant),
-            (page_rules, Tier::PageNormal, Tier::PageImportant),
-        ] {
+        let quirks = context.quirks.then(quirks_rules);
+        let default = [Some(default_rules()), quirks].into_iter().flatten();
+        let default = default.map(|rules| (rules, Tier::DefaultNormal, Tier::DefaultImportant));
+        let page = (page_rules, Tier::PageNormal, Tier::PageImportant);
+        for (rules, normal, important) in default.chain([page]) {
             for index in rules.candidates(context.document, id) {
                 let Some(rule) = rules.rules.get(index as usize) else {
                     continue;
@@ -1711,11 +1833,12 @@ fn compute_style(
         Source::Parent => parent.opacity,
         _ => initial.opacity,
     };
-    style.visible = match get(Property::Visibility) {
-        Source::Own(Declared::Visibility { visible }) => *visible,
-        Source::Parent => parent.visible,
-        _ => initial.visible,
+    (style.visible, style.table.gone) = match get(Property::Visibility) {
+        Source::Own(Declared::Visibility { visible, collapses }) => (*visible, *collapses),
+        Source::Parent => (parent.visible, parent.table.gone),
+        _ => (initial.visible, false),
     };
+    table_style(&mut style.table, &get, &parent.table, &length);
     style.clips = match get(Property::Overflow) {
         Source::Own(Declared::Overflow { hidden }) => *hidden,
         Source::Parent => parent.clips,
@@ -1735,6 +1858,10 @@ fn compute_style(
         let block = style.display.as_block();
         style.from_line = !item && block != style.display;
         style.display = block;
+    }
+    // Only what holds other boxes than those of a table cuts them.
+    if style.display.is_table_part() && !matches!(style.display, Display::Cell | Display::Caption) {
+        style.clips = false;
     }
     // An element's own `content` is always `normal` (CSS 2 section 12.2), so
     // `inherit` finds nothing else.
@@ -1839,6 +1966,43 @@ fn flex_style<'d>(
     }
 }
 
+/// Sets what the winning declarations say about tables, but for `visibility`.
+fn table_style<'d>(
+    table: &mut TableStyle,
+    get: &impl Fn(Property) -> Source<'d>,
+    parent: &TableStyle,
+    length: &impl Fn(Length) -> Size,
+) {
+    let initial = TableStyle::INITIAL;
+    table.collapses = match get(Property::BorderCollapse) {
+        Source::Own(Declared::BorderCollapse(collapses)) => *collapses,
+        Source::Parent => parent.collapses,
+        _ => initial.collapses,
+    };
+    table.spacing = match get(Property::BorderSpacing) {
+        Source::Own(Declared::BorderSpacing(spacing)) => {
+            spacing.map(|between| length(between).resolve(0.0))
+        }
+        Source::Parent => parent.spacing,
+        _ => initial.spacing,
+    };
+    table.caption_below = match get(Property::CaptionSide) {
+        Source::Own(Declared::CaptionSide { bottom }) => *bottom,
+        Source::Parent => parent.caption_below,
+        _ => initial.caption_below,
+    };
+    table.hides_empty = match get(Property::EmptyCells) {
+        Source::Own(Declared::EmptyCells { hidden }) => *hidden,
+        Source::Parent => parent.hides_empty,
+        _ => initial.hides_empty,
+    };
+    table.fixed = match get(Property::TableLayout) {
+        Source::Own(Declared::TableLayout { fixed }) => *fixed,
+        Source::Parent => parent.fixed,
+        _ => initial.fixed,
+    };
+}
+
 /// A colour as computed: `currentcolor` is `current`.
 fn absolute(color: &css_color::Color, current: Color) -> Color {
     match color {
@@ -1922,7 +2086,6 @@ mod tests {
                 "element audio",
                 "element math",
                 "element svg",
-                "element table",
                 "element video"
             ]
         );
