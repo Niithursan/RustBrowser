@@ -1,4 +1,4 @@
-# Owner checklist (about 183 minutes)
+# Owner checklist (about 186 minutes)
 
 Checks only a person can do. Automated tests cover the rest (see
 [VALIDATION.md](../VALIDATION.md)). Do them on the build under review, note
@@ -702,6 +702,20 @@ Then connect a VPN, if you have one, and run
 **Pass:** every test passes, and at least three servers are listed as
 `Err(Certificate(Revoked))` beside `example.com: Ok(200)`. With the VPN, report its name
 and what is listed; a failure there is a known limit, not a failed item.
+
+## 56. A proxy set in Windows (3 minutes, from a source checkout)
+
+Automated tests only judge made-up answers of Windows, because they may not change your
+settings. In a checkout of the release's commit:
+
+1. Settings > Network & internet > Proxy > Manual proxy setup: note what is there, set
+   `127.0.0.1` and port `9`, and turn it on. Websites do not open in other browsers now.
+2. Run `cargo test --bin rust-browser the_proxy_of_this_computer_is_seen -- --ignored`.
+3. Turn the proxy off again and put back what was there.
+4. Run the same command again, now without a proxy.
+
+**Pass:** the test passes in step 2 and fails in step 4 (`left: None`), also with
+**Automatically detect settings** on.
 
 ## Reporting
 
