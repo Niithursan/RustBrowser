@@ -7,10 +7,12 @@
 //! runs.
 //!
 //! A process that sends without end harms only itself: the queue has a limit, past which
-//! the process has to wait, and one look handles at most [`MOST_AT_ONCE`] messages.
+//! the process has to wait, and one look handles at most [`MOST_AT_ONCE`] messages. So
+//! does one that reads nothing: too much that waits for it ends it (`outgoing.rs`).
 
 use crate::{
     frame::{ReadError, Refused, send},
+    outgoing::{Outgoing, Waits},
     windows::{Child, LockdownError, Started},
 };
 use std::{
@@ -18,7 +20,7 @@ use std::{
     io,
     sync::{
         Arc,
-        atomic::{AtomicBool, AtomicU32, Ordering},
+        atomic::{AtomicBool, Ordering},
         mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender},
     },
     thread,
@@ -75,28 +77,34 @@ struct Received<M> {
     left: usize,
 }
 
-/// A message to the process and, if it gives picture memory back, for which size.
-type Outgoing = (Vec<u8>, Option<u32>);
+/// A message that can be sent to a process.
+pub(crate) trait Message: Waits + Send + 'static {
+    /// The size whose picture memory it gives back, if it does.
+    fn gives_back(&self) -> Option<u32> {
+        None
+    }
+}
 
-pub(crate) struct Conversation<M> {
-    outgoing: Option<Sender<Outgoing>>,
-    /// The size whose picture memory is given back by a message that still waits to be
-    /// sent, or 0.
-    giving_back: Arc<AtomicU32>,
+/// `M` is what the process says and `T` what it is told.
+pub(crate) struct Conversation<M, T: Message> {
+    outgoing: Arc<Outgoing<T>>,
+    child: Arc<Child>,
     /// Dropped to end the thread that reads, which may wait for room in the queue.
     incoming: Option<Received<M>>,
     /// Asks the thread that calls `wake` to do so in [`A_MOMENT`]. Dropped to end it.
     clock: Option<Sender<()>>,
 }
 
-impl<M: Send + 'static> Conversation<M> {
+impl<M: Send + 'static, T: Message> Conversation<M, T> {
     /// Starts talking with a process that was just started. `read` reads and checks its
-    /// next message. No more is read while [`MOST_WAITING`] messages wait to be looked at.
+    /// next message, and `written` gives the bytes of the next one to it, if it can be
+    /// sent. No more is read while [`MOST_WAITING`] messages wait to be looked at.
     pub(crate) fn start(
         started: Started,
         wake: Wake,
         read: impl FnMut(&mut File) -> Result<M, ReadError> + Send + 'static,
-    ) -> Result<(Arc<Child>, Conversation<M>), LockdownError> {
+        written: impl FnMut(&T) -> Option<Vec<u8>> + Send + 'static,
+    ) -> Result<(Arc<Child>, Conversation<M, T>), LockdownError> {
         let child = Arc::new(started.child);
         let (clock, ticks) = mpsc::channel::<()>();
         let clock_wake = Arc::clone(&wake);
@@ -125,16 +133,11 @@ impl<M: Send + 'static> Conversation<M> {
         spawn("reader", "start reading from the process", move || {
             read_messages(from_process, &reader_child, &queue, &reader_waker, read);
         })?;
-        let (outgoing, to_send) = mpsc::channel();
-        let to_process = started.to_process;
-        let giving_back = Arc::new(AtomicU32::new(0));
-        let given_back = Arc::clone(&giving_back);
-        spawn("writer", "start writing to the process", move || {
-            write_messages(to_process, &to_send, &given_back);
-        })?;
+        let outgoing = Arc::new(Outgoing::new());
+        // From here on, so that the thread below ends if the rest fails.
         let conversation = Conversation {
-            outgoing: Some(outgoing),
-            giving_back,
+            outgoing: Arc::clone(&outgoing),
+            child: Arc::clone(&child),
             incoming: Some(Received {
                 queue: received,
                 waker,
@@ -142,27 +145,35 @@ impl<M: Send + 'static> Conversation<M> {
             }),
             clock: Some(clock),
         };
+        let to_process = started.to_process;
+        spawn("writer", "start writing to the process", move || {
+            write_messages(to_process, &outgoing, written);
+        })?;
         Ok((child, conversation))
     }
 
-    pub(crate) fn send(&self, message: Vec<u8>) {
-        self.queue((message, None));
+    /// Sends it once the process reads it. If too much waits already, the process is
+    /// ended instead, and [`Conversation::reads_too_little`] says why.
+    pub(crate) fn send(&self, message: T) {
+        if !self.outgoing.add(message) {
+            self.child.kill();
+        }
     }
 
     /// Gives this size's picture memory back with `message`, unless one that does so still
-    /// waits to be sent. The process cannot have read that, so it may not have sent another
-    /// picture, and answers to one that does so all the same would add up.
-    pub(crate) fn give_back(&self, size: u32, message: impl FnOnce() -> Vec<u8>) {
-        if self.giving_back.swap(size, Ordering::SeqCst) != size {
-            self.queue((message(), Some(size)));
-        }
+    /// waits to be sent.
+    pub(crate) fn give_back(&self, size: u32, message: T) {
+        self.outgoing.give_back(size, message);
     }
 
-    fn queue(&self, message: Outgoing) {
-        if let Some(outgoing) = &self.outgoing {
-            // A closed writer means the process is gone; reading notices.
-            let _ = outgoing.send(message);
-        }
+    /// Drops what still waits to be sent but is of no use any more.
+    pub(crate) fn keep_only(&self, of_use: impl Fn(&T) -> bool) {
+        self.outgoing.keep_only(of_use);
+    }
+
+    /// Whether it was ended because too much waited for it.
+    pub(crate) fn reads_too_little(&self) -> bool {
+        self.outgoing.is_too_much()
     }
 
     /// Starts a look at what was received; [`Conversation::next`] gives it.
@@ -203,9 +214,16 @@ impl<M: Send + 'static> Conversation<M> {
 
     /// Sends what waits, then closes the browser's end. Nothing more is received.
     pub(crate) fn end(&mut self) {
-        self.outgoing = None;
+        self.outgoing.close();
         self.incoming = None;
         self.clock = None;
+    }
+}
+
+impl<M, T: Message> Drop for Conversation<M, T> {
+    fn drop(&mut self) {
+        // Ends the thread that writes.
+        self.outgoing.close();
     }
 }
 
@@ -255,14 +273,17 @@ fn read_messages<M>(
     }
 }
 
-fn write_messages(mut to_process: File, queue: &Receiver<Outgoing>, giving_back: &AtomicU32) {
-    while let Ok((bytes, gives_back)) = queue.recv() {
-        if let Some(size) = gives_back {
-            // Before it is written, so before the process can answer it. Another size's
-            // may wait by now.
-            let _ = giving_back.compare_exchange(size, 0, Ordering::SeqCst, Ordering::SeqCst);
-        }
-        if send(&mut to_process, &bytes).is_err() {
+fn write_messages<T: Message>(
+    mut to_process: File,
+    outgoing: &Outgoing<T>,
+    mut written: impl FnMut(&T) -> Option<Vec<u8>>,
+) {
+    while let Some(message) = outgoing.next(T::gives_back) {
+        if let Some(bytes) = written(&message)
+            && send(&mut to_process, &bytes).is_err()
+        {
+            // The process is gone; reading notices.
+            outgoing.drop_all();
             return;
         }
     }

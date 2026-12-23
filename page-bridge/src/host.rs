@@ -27,11 +27,12 @@
 #[cfg(feature = "misbehave")]
 use crate::windows::ContainerDetails;
 use crate::{
-    conversation::{Conversation, Incoming, Wake},
+    conversation::{Conversation, Incoming, Message, Wake},
     message::{
-        FONT_FILES, FilePart, Key, MAX_PIECE, Modifiers, Notice, Opening, Reader, Size, ToBrowser,
-        ToPage, Writer,
+        FONT_FILES, FilePart, Key, MAX_PIECE, Modifiers, Notice, Opening, Reader, Sent, Size,
+        ToBrowser, ToPage, Writer,
     },
+    outgoing::{Waiting, Waits},
     session::{Fault, Outcome, Session},
     windows::{Child, Ending, Launcher, LockdownError, OUT_OF_MEMORY, Program, SharedMemory},
 };
@@ -105,7 +106,8 @@ pub enum Stop {
     /// Windows reported that memory was running low, and this page process was
     /// the first to go: the one that used the most, hidden ones before shown ones.
     LowMemory,
-    /// The browser closed it after it stopped answering.
+    /// The browser closed it after it stopped answering, or because too much of what it
+    /// was sent waited for it to read.
     Hung,
     /// It ended by itself, with this exit code.
     Crashed { code: Option<u32> },
@@ -149,6 +151,58 @@ pub enum Change {
     Stopped(Stop),
 }
 
+impl Waits for ToPage {
+    fn holds(&self) -> usize {
+        let sent = |sent: &Sent| sent.encoding.as_ref().map_or(0, String::capacity);
+        match self {
+            ToPage::Contents(bytes)
+            | ToPage::File {
+                part: FilePart::Contents(bytes),
+                ..
+            } => bytes.capacity(),
+            ToPage::Open { opening, .. } => opening.address.capacity() + sent(&opening.sent),
+            ToPage::File {
+                part: FilePart::StyleSheet { address, sent: how },
+                ..
+            } => address.capacity() + sent(how),
+            ToPage::Text(text) => text.capacity(),
+            _ => 0,
+        }
+    }
+
+    /// Contents that follow each other are one piece, as long as that may be.
+    fn join(&mut self, next: ToPage) -> Option<ToPage> {
+        let (bytes, more) = match (&mut *self, &next) {
+            (ToPage::Contents(bytes), ToPage::Contents(more)) => (bytes, more),
+            (
+                ToPage::File {
+                    number,
+                    part: FilePart::Contents(bytes),
+                },
+                ToPage::File {
+                    number: same,
+                    part: FilePart::Contents(more),
+                },
+            ) if number == same => (bytes, more),
+            _ => return Some(next),
+        };
+        if bytes.len() + more.len() > MAX_PIECE {
+            return Some(next);
+        }
+        bytes.extend(more);
+        None
+    }
+}
+
+impl Message for ToPage {
+    fn gives_back(&self) -> Option<u32> {
+        match self {
+            ToPage::BufferBack { size } => Some(*size),
+            _ => None,
+        }
+    }
+}
+
 /// The memory of the current size.
 struct Area {
     size: Size,
@@ -158,13 +212,12 @@ struct Area {
 pub struct PageProcess {
     number: u32,
     child: Arc<Child>,
-    writer: Writer,
-    conversation: Conversation<ToBrowser>,
+    conversation: Conversation<ToBrowser, ToPage>,
     session: Session,
     status: Status,
     fonts: Option<(u64, [u32; FONT_FILES.len()])>,
     /// Pages and their contents, waiting for the lockdown to be confirmed, as is the area.
-    pending: Vec<ToPage>,
+    pending: Waiting<ToPage>,
     pending_area: bool,
     area: Option<Area>,
     picture: Option<Picture>,
@@ -206,17 +259,18 @@ impl PageProcess {
             })?;
         let mut reader = Reader::new(number);
         let read = move |from: &mut std::fs::File| reader.from_page(from);
-        let (child, conversation) = Conversation::start(started, wake, read)?;
+        let mut writer = Writer::new(number);
+        let written = move |message: &ToPage| Some(writer.to_page(message));
+        let (child, conversation) = Conversation::start(started, wake, read, written)?;
 
         Ok(PageProcess {
             number,
             child,
-            writer: Writer::new(number),
             conversation,
             session: Session::new(),
             status: Status::Starting,
             fonts: Some((font_handle, fonts.lengths)),
-            pending: Vec::new(),
+            pending: Waiting::new(),
             pending_area: false,
             area: None,
             picture: None,
@@ -345,8 +399,15 @@ impl PageProcess {
         self.since_picture = None;
         let number = self.session.next_page(&opening.address);
         // Every page is opened, in order, but nothing more of an earlier one is of use.
-        self.pending
-            .retain(|kept| !matches!(kept, ToPage::Contents(_) | ToPage::End));
+        let of_use = |message: &ToPage| {
+            let of_a_page = matches!(
+                message,
+                ToPage::Contents(_) | ToPage::End | ToPage::File { .. }
+            );
+            !of_a_page
+        };
+        self.pending.keep_only(of_use);
+        self.conversation.keep_only(of_use);
         self.send_or_keep(ToPage::Open { number, opening });
     }
 
@@ -388,9 +449,12 @@ impl PageProcess {
     /// Sends it now, or once the lockdown is confirmed.
     fn send_or_keep(&mut self, message: ToPage) {
         if self.session.confirmed() {
-            self.send(&message);
+            self.send(message);
         } else if !matches!(self.status, Status::Stopped(_)) {
-            self.pending.push(message);
+            self.pending.add(message);
+            if self.pending.is_too_much() {
+                self.child.kill();
+            }
         }
     }
 
@@ -436,7 +500,7 @@ impl PageProcess {
         self.pending_area = false;
         self.since_picture = None;
         if self.area.take().is_some() && self.session.confirmed() {
-            self.send(&ToPage::Hidden);
+            self.send(ToPage::Hidden);
         }
     }
 
@@ -464,18 +528,18 @@ impl PageProcess {
 
     fn send_motion(&mut self) {
         for message in self.session.motion_due() {
-            self.send(&message);
+            self.send(message);
         }
     }
 
     /// A key went down that is not one of the browser's shortcuts.
     pub fn key(&mut self, key: Key, modifiers: Modifiers) {
-        self.send_in_order(&ToPage::Key { key, modifiers });
+        self.send_in_order(ToPage::Key { key, modifiers });
     }
 
     /// Text was typed.
     pub fn text(&mut self, text: String) {
-        self.send_in_order(&ToPage::Text(text));
+        self.send_in_order(ToPage::Text(text));
     }
 
     /// The pointer's main button went down (`pressed`) or came up at this point
@@ -485,15 +549,15 @@ impl PageProcess {
             if !pressed {
                 self.session.clicked();
             }
-            self.send_in_order(&ToPage::PointerButton { x, y, pressed });
+            self.send_in_order(ToPage::PointerButton { x, y, pressed });
         }
     }
 
     /// Sends input after the moves and turns that came before it.
-    fn send_in_order(&mut self, input: &ToPage) {
+    fn send_in_order(&mut self, input: ToPage) {
         if self.takes_input() {
             for message in self.session.motion_now() {
-                self.send(&message);
+                self.send(message);
             }
             self.send(input);
         }
@@ -503,7 +567,7 @@ impl PageProcess {
     /// now, or once it has its content.
     pub fn set_focused(&mut self, focused: bool) {
         if std::mem::replace(&mut self.focused, focused) != focused && self.session.confirmed() {
-            self.send(&ToPage::Focus { gained: focused });
+            self.send(ToPage::Focus { gained: focused });
         }
     }
 
@@ -532,6 +596,9 @@ impl PageProcess {
 
     /// Why a page process that is gone, or going, ended.
     fn why_it_ended(&self) -> Stop {
+        if self.conversation.reads_too_little() || self.pending.is_too_much() {
+            return Stop::Hung;
+        }
         match self.child.ended_by_check() {
             Some(Ending::OverLimit) => Stop::OverMemory,
             Some(Ending::LowMemory) => Stop::LowMemory,
@@ -557,7 +624,7 @@ impl PageProcess {
             self.next_tick = now + TICK;
             if self.session.confirmed() && !self.session.waiting_for_answer() {
                 let number = self.session.next_ping();
-                self.send(&ToPage::Ping { number });
+                self.send(ToPage::Ping { number });
                 self.since_question = Some(now);
             }
         }
@@ -590,16 +657,16 @@ impl PageProcess {
                 self.status = Status::Running;
                 self.since_start = None;
                 if let Some((memory, lengths)) = self.fonts.take() {
-                    self.send(&ToPage::Fonts { memory, lengths });
+                    self.send(ToPage::Fonts { memory, lengths });
                 }
                 if std::mem::take(&mut self.pending_area) {
                     self.send_area();
                 }
-                for message in std::mem::take(&mut self.pending) {
-                    self.send(&message);
+                for message in self.pending.take() {
+                    self.send(message);
                 }
                 if self.focused {
-                    self.send(&ToPage::Focus { gained: true });
+                    self.send(ToPage::Focus { gained: true });
                 }
             }
             Outcome::Copy {
@@ -673,7 +740,7 @@ impl PageProcess {
                 if self.session.ready() {
                     self.since_picture.get_or_insert_with(Instant::now);
                 }
-                self.send(&ToPage::Size(size));
+                self.send(ToPage::Size(size));
             }
             // Mostly because the page process is gone.
             Err(_) => self.stop(self.why_it_ended()),
@@ -682,13 +749,12 @@ impl PageProcess {
 
     /// Lets the page process draw into its memory again.
     fn give_back(&mut self, size: u32) {
-        let writer = &mut self.writer;
         self.conversation
-            .give_back(size, || writer.to_page(&ToPage::BufferBack { size }));
+            .give_back(size, ToPage::BufferBack { size });
     }
 
-    fn send(&mut self, message: &ToPage) {
-        self.conversation.send(self.writer.to_page(message));
+    fn send(&self, message: ToPage) {
+        self.conversation.send(message);
     }
 
     fn stop(&mut self, stop: Stop) {
@@ -696,7 +762,7 @@ impl PageProcess {
         self.conversation.end();
         self.hung = false;
         self.area = None;
-        self.pending = Vec::new();
+        self.pending = Waiting::new();
         self.status = Status::Stopped(stop.clone());
         self.changes.push(Change::Stopped(stop));
     }
@@ -710,7 +776,7 @@ impl PageProcess {
     /// Asks the page process to end, then ends it.
     pub fn close(&mut self) {
         if !matches!(self.status, Status::Stopped(_)) {
-            self.send(&ToPage::Close);
+            self.send(ToPage::Close);
             self.stop(Stop::Closed);
         }
     }
