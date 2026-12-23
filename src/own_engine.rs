@@ -354,10 +354,9 @@ mod tests {
     #[test]
     fn every_test_page_ships_with_its_style_sheets_and_pictures() {
         for name in test_pages::NAMES {
-            assert!(
-                page(name).unwrap().starts_with(b"<!DOCTYPE html>"),
-                "{name}"
-            );
+            // Only Discussion is in quirks mode, like the old pages it stands for.
+            let standard = page(name).unwrap().starts_with(b"<!DOCTYPE html>");
+            assert_eq!(standard, name != "discussion", "{name}");
         }
         assert!(page("first").is_none());
         assert!(page("../start").is_none());
