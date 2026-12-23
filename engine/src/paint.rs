@@ -89,7 +89,7 @@ enum Found {
 
 enum Work {
     Layer(usize),
-    /// A float or an inline block: painted whole, but for the layers in it.
+    /// A float, a flex item or an inline block: painted whole, but for the layers in it.
     Box(usize),
     /// What is in a box whose background is painted.
     Inside(usize),
@@ -200,8 +200,9 @@ impl LayoutTree {
             }
         }
         for context in &mut ordered {
-            // Those with the same `z-index` stay in the order of the page.
-            context.sort_by_key(|&layer| self.layers[layer].z);
+            // Those with the same `z-index` are in the order of the page, as far as
+            // `order` left it.
+            context.sort_by_key(|&layer| (self.layers[layer].z, self.layers[layer].rank));
         }
         ordered
     }
@@ -315,6 +316,10 @@ impl LayoutTree {
                 Found::Picture(index) => work.push(Work::Picture(index)),
                 Found::Box(index) if self.boxes.get(index).is_some_and(|b| b.floats) => {
                     floats.push(Work::Box(index));
+                }
+                // A flex item paints as an inline block does.
+                Found::Box(index) if self.boxes.get(index).is_some_and(|b| b.item) => {
+                    work.push(Work::Box(index));
                 }
                 Found::Box(index) => {
                     self.paint_box(index, places, painting);

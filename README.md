@@ -1172,7 +1172,10 @@ and `all`, and `style` attributes, with `!important`, `inherit`, `initial` and
 `unset`. Selectors: type, class, ID, attribute, the four combinators, `:root`,
 `:empty`, `:link`, `:not()`, the `:first-child` and `:nth-child()` family,
 `::before` and `::after`. Properties so far: `display` (`block`, `flow-root`,
-`list-item`, `inline`, `inline-block`, `none`), `color`, text (`font` and its family, size, weight,
+`list-item`, `inline`, `inline-block`, `flex`, `inline-flex`, `none`), flexbox
+(`flex` and `flex-flow` with their parts, `order`, `gap`, `justify-content`, `align-items`,
+`align-self`, `align-content`, `place-content`, `place-items`, `place-self` and the old
+`-webkit-` names), `color`, text (`font` and its family, size, weight,
 style and line height, `text-align` with `justify`, `text-indent`, `letter-spacing`,
 `word-spacing`, `text-transform`, `text-decoration` with its line and colour,
 `white-space`, `vertical-align`), the box model (`width`,
@@ -1186,7 +1189,9 @@ marks, `counter-reset`, `counter-increment`, `quotes`); anything else is ignored
 as if never written and named in the page's list of what it ignored
 (`Page::ignored`). Lengths take `px`, `em`, `rem`, `%`, `ex`, `ch` and the print
 units. Block boxes follow the CSS 2 box model, vertical margins collapse where
-CSS 2 says they do, and border widths snap to whole screen pixels. Lines go around
+CSS 2 says they do, and border widths snap to whole screen pixels. Flexbox follows
+the standard, and Edge where the standard leaves something open; `visibility: collapse`
+only hides an item, and `safe` counts only across the row for a box out of the flow. Lines go around
 floats, and everything is painted in the order of CSS 2 appendix E. Shapes are cut to
 what shows before they are filled. `<img>` and background pictures are PNG files of
 every colour type, interlaced ones too; text and colour profiles inside the files are
@@ -1205,7 +1210,8 @@ with the browser are in `engine/pages/`: Start (`start.html`) lists the others, 
 (`boxes.html`) shows sizes, margins, margin collapsing, borders, padding, units and
 colours, Article (`article.html`) shows text: lines, alignment, styles, spacing,
 white space and inline blocks, Magazine (`magazine.html`) shows floats, positioned
-and overlapping boxes, opacity and a header that stays in place, Lists
+and overlapping boxes, opacity and a header that stays in place, Flexbox (`flexbox.html`) shows rows and
+columns that share their room, wrap and line up, Lists
 (`lists.html`) shows nested lists, numbers and bullets, counters, quotes and text that
 only the style sheet adds, Pictures (`pictures.html`) shows PNG pictures and
 backgrounds with their sizes, transparency, repeating and positions, and missing ones,
@@ -1242,7 +1248,8 @@ A page arrives in pieces of any size and always ends the same as when it is load
 through its events and is told what came of it, says when the page can be shown for the
 first time and when it is complete, and does its work in short pieces. So far a page can be
 shown only once everything has arrived. A few things are still done in one go and can take
-longer: one paragraph or style rule of megabytes, one large picture, the list of up to
+longer: one paragraph or style rule of megabytes, one large picture, sharing out the room
+in one flex container of very many items, the list of up to
 1 million drawing steps, and each walk over all of a large page.
 
 Own-engine tabs (Windows, development builds only): Settings > System >

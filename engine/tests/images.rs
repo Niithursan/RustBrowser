@@ -214,6 +214,44 @@ fn a_picture_has_the_size_it_is_given_and_keeps_its_shape() {
     ]);
 }
 
+/// Edge's numbers, for this picture's shape.
+#[test]
+fn a_picture_keeps_its_shape_in_a_flex_container() {
+    let flex = |style: &str, picture: &str| {
+        format!("<div style='display: flex; {style}'><img src=solid.png {picture}></div>")
+    };
+    let pages = [
+        (flex("width: 100px", ""), [0, 0, 20, 12]),
+        // It stretches to the height of the line, or the width of the column.
+        (flex("width: 100px; height: 24px", ""), [0, 0, 40, 24]),
+        (
+            flex("width: 50px; flex-direction: column", ""),
+            [0, 0, 50, 30],
+        ),
+        (
+            flex("width: 100px; height: 24px; align-items: center", ""),
+            [0, 6, 20, 18],
+        ),
+        (
+            flex("width: 50px; align-items: flex-start", "style='flex: 1'"),
+            [0, 0, 50, 30],
+        ),
+        // It does not shrink below its own size by itself.
+        (flex("width: 10px", ""), [0, 0, 20, 12]),
+        (
+            flex("width: 10px; align-items: center", "style='min-width: 0'"),
+            [0, 0, 10, 6],
+        ),
+    ];
+    let case = |(page, edges): &'_ (String, [usize; 4])| {
+        let count = (edges[2] - edges[0]) * (edges[3] - edges[1]);
+        (page.clone(), *edges, count)
+    };
+    for (page, edges, count) in pages.iter().map(case) {
+        check(&[(&page, GREEN, edges, count)]);
+    }
+}
+
 #[test]
 fn a_missing_picture_shows_an_icon_its_words_or_a_frame() {
     check(&[

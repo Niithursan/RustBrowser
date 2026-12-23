@@ -60,6 +60,38 @@ fn overlap(contents: &str) -> [u8; 3] {
 }
 
 #[test]
+fn flex_items_are_painted_in_their_order_and_by_z_index() {
+    let flex = |first: &str, second: &str| {
+        overlap(&format!(
+            "<div style='display: flex'><div class=r style='flex: none; {first}'></div>\
+             <div class=g style='flex: none; margin: 10px 0 0 -40px; {second}'></div></div>"
+        ))
+    };
+    assert_eq!(flex("", ""), GREEN);
+    // No position is needed for that.
+    assert_eq!(flex("z-index: 1", ""), RED);
+    assert_eq!(flex("z-index: 1", "z-index: 1"), GREEN);
+    assert_eq!(flex("position: relative", ""), RED);
+    // The one that comes last in `order` is on top, also of one with a position.
+    let ordered = "<div style='display: flex; width: 90px'>\
+        <div class=r style='flex: none; order: 1; margin: 10px 0 0 -40px'></div>\
+        <div class=g style='flex: none'></div></div>";
+    assert_eq!(overlap(ordered), RED);
+    let positioned = ordered.replace("flex: none", "position: relative; flex: none");
+    assert_eq!(overlap(&positioned), RED);
+}
+
+#[test]
+fn order_moves_nothing_outside_its_flex_container() {
+    // The layer of an inline element that holds only a block.
+    let page =
+        "<span style='position: relative'><div class=r></div></span><div class='g up p'></div>";
+    let ordered = "<div style='display: flex'><p style='order: 1'></p><p></p></div>";
+    assert_eq!(overlap(page), GREEN);
+    assert_eq!(overlap(&format!("{page}{ordered}")), GREEN);
+}
+
+#[test]
 fn positioned_boxes_are_over_the_others_and_z_index_orders_them() {
     assert_eq!(
         overlap("<div class=r></div><div class='g up'></div>"),

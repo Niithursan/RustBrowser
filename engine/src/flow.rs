@@ -18,6 +18,9 @@
 //! An `<img>` is a box without contents, whose picture says how large it is
 //! unless the page does. One whose picture is not there holds what stands for it.
 //!
+//! What is in a flex container is a box each, in the order `order` gives them. Text
+//! right inside one gets a box of its own.
+//!
 //! What paints on its own (positioned and translucent elements) is a layer. Which
 //! stacking context orders a layer depends on the page alone, so it is found
 //! here.
@@ -35,8 +38,8 @@ use crate::font::Fonts;
 use crate::image::{Bitmap, ImageId, Images};
 use crate::pace::{Pace, Progress};
 use crate::style::{
-    self, ComputedStyle, Display, Float, LEFT, Position, RIGHT, Size, Styles, TextTransform,
-    WhiteSpace,
+    self, BOTTOM, ComputedStyle, Display, Float, LEFT, Position, RIGHT, Size, Styles, TOP,
+    TextTransform, WhiteSpace,
 };
 use crate::text::{self, Glyph, Hyphen, Letter, Shaper};
 use icu_segmenter::{LineSegmenter, LineSegmenterBorrowed, options::LineBreakOptions};
@@ -67,8 +70,10 @@ pub struct FlowTree {
     pub decorations: Vec<Decoration>,
     /// In the order of the page. The first is the page's own.
     pub layers: Vec<Layer>,
-    /// Some box is as wide as its contents: an inline block, a float or a
-    /// box taken out of the flow.
+    /// Some `order` put boxes in another order than the page's.
+    reordered: bool,
+    /// Some box can be as wide as its contents: an inline block, a float, a box
+    /// taken out of the flow or a flex item.
     pub has_shrunk_boxes: bool,
     /// The page has more than fits in [`MOST_MEMORY`]; the end is left out.
     pub too_large: bool,
@@ -86,6 +91,9 @@ const NODE_MEMORY: usize = 300;
 /// About what an element or a piece of text that shows takes besides: here, in
 /// the layout and in the drawing list.
 const SHOWN_MEMORY: usize = 1000;
+/// About the most a flex item takes on top of that: it is laid out on its own, up to
+/// twice, and text gets a box.
+const FLEX_ITEM_MEMORY: usize = 2000;
 /// About the most each byte of text takes in all of them, lists that grow
 /// included.
 const BYTE_MEMORY: usize = 130;
@@ -94,6 +102,13 @@ const BYTE_MEMORY: usize = 130;
 struct Room(usize);
 
 impl Room {
+    /// Whether there was room for what a flex item takes besides.
+    fn take_flex_item(&mut self) -> bool {
+        let left = self.0.checked_sub(FLEX_ITEM_MEMORY);
+        self.0 = left.unwrap_or(0);
+        left.is_some()
+    }
+
     /// Takes room for an element, or for as much of `text` as there is room
     /// for. Returns that part; `None` if there is no room at all.
     fn take<'a>(&mut self, text: &'a str) -> Option<&'a str> {
@@ -134,6 +149,13 @@ pub struct FlowBox {
     pub own: Option<OwnSize>,
     /// Drawn in it, in the colour of its text.
     pub mark: Option<Mark>,
+    /// Its contents are flex items: only [`Content::Block`] and [`Content::Out`].
+    pub flex: bool,
+    /// It is a flex item, which paints as a whole.
+    pub item: bool,
+    /// Something in it goes by how tall it is, if that is known: a percentage, or a
+    /// picture that a flex container makes as tall as itself.
+    pub height_matters: bool,
 }
 
 /// A picture in the page, and its own size in CSS pixels.
@@ -182,6 +204,9 @@ pub struct Layer {
     /// The next layer among the inline elements around this one, inside the
     /// same block container.
     pub outer: Option<usize>,
+    /// Its place in the page once `order` moved what it moves: of two with the same
+    /// `z`, the later one is on top.
+    pub rank: usize,
 }
 
 #[derive(Debug)]
@@ -433,6 +458,8 @@ struct Container {
     paragraph: Option<Builder>,
     decoration: Option<usize>,
     around: Around,
+    /// It is the box around text in a flex container, and ends where the text does.
+    holds_text: bool,
 }
 
 /// One step of the walk through the tree.
@@ -498,6 +525,9 @@ impl Building {
                     keeps_baseline: false,
                     own: None,
                     mark: None,
+                    flex: false,
+                    item: false,
+                    height_matters: false,
                 }],
                 decorations: Vec::new(),
                 layers: vec![Layer {
@@ -508,7 +538,9 @@ impl Building {
                     z: 0,
                     opacity: 1.0,
                     outer: None,
+                    rank: 0,
                 }],
+                reordered: false,
                 has_shrunk_boxes: false,
                 too_large: false,
                 paragraphs: 0,
@@ -524,6 +556,7 @@ impl Building {
                     containing: Containing::Page,
                     layer: None,
                 },
+                holds_text: false,
             }],
             counters: Counters::new(document, styles),
             walk,
@@ -595,6 +628,14 @@ impl Building {
             if closing {
                 reading.close(style);
                 counters.leave();
+                continue;
+            }
+            let blank = |text: &str| text.chars().all(is_white_space);
+            if reading.in_flex_container()
+                && !document.text(source.node).is_some_and(blank)
+                && !room.take_flex_item()
+            {
+                reading.tree.too_large = true;
                 continue;
             }
             if source.pseudo.is_some() {
@@ -706,6 +747,9 @@ impl Building {
         while !reading.containers.is_empty() {
             reading.close_box();
         }
+        if reading.tree.reordered {
+            reading.tree.rank_layers();
+        }
         Progress::Done
     }
 }
@@ -754,10 +798,11 @@ struct Reading<'a> {
 impl Reading<'_> {
     /// Starts an element's box, or its `::before` or `::after`'s.
     fn open(&mut self, source: Source, style: &ComputedStyle) {
+        self.end_text_item();
         match style.display {
             Display::None => {}
             Display::Inline => self.open_inline(source, style),
-            Display::Block | Display::FlowRoot | Display::ListItem => {
+            Display::Block | Display::FlowRoot | Display::ListItem | Display::Flex => {
                 let out = style.position.out_of_flow();
                 if out || style.float != Float::None {
                     self.open_aside(source, style, out);
@@ -774,7 +819,7 @@ impl Reading<'_> {
                 let decoration = self.decorated(source, style, parent.decoration);
                 self.enter(flow, style, decoration);
             }
-            Display::InlineBlock => {
+            Display::InlineBlock | Display::InlineFlex => {
                 let flow = self.add_box(source, style);
                 self.tree.has_shrunk_boxes = true;
                 let Some(container) = self.containers.last_mut() else {
@@ -948,7 +993,15 @@ impl Reading<'_> {
     fn add_box(&mut self, source: Source, style: &ComputedStyle) -> usize {
         let around = self.around();
         let flow = self.tree.boxes.len();
-        let layer = self.add_layer(source, style, Some(flow), around);
+        let holder = self.containers.last().map(|container| container.flow);
+        let holder = holder.and_then(|holder| self.tree.boxes.get_mut(holder));
+        let item = holder.as_ref().is_some_and(|holder| holder.flex);
+        if let Some(holder) = holder {
+            let basis = item && matches!(style.flex.basis, Some(Size::Percent(_)));
+            holder.height_matters |= goes_by_height(style) || basis;
+        }
+        let layer = self.add_layer(source, style, Some(flow), around, item);
+        self.tree.has_shrunk_boxes |= style.display.is_flex();
         self.tree.boxes.push(FlowBox {
             source,
             contents: Vec::new(),
@@ -963,8 +1016,47 @@ impl Reading<'_> {
             keeps_baseline: false,
             own: None,
             mark: None,
+            flex: style.display.is_flex(),
+            item,
+            height_matters: matches!(style.flex.row_gap, Size::Percent(_)),
         });
         flow
+    }
+
+    /// Whether what comes next is right inside a flex container.
+    fn in_flex_container(&self) -> bool {
+        let holder = |container: &Container| self.tree.boxes.get(container.flow);
+        self.containers
+            .last()
+            .and_then(holder)
+            .is_some_and(|b| b.flex)
+    }
+
+    /// Opens a box for text if what comes next is right inside a flex container.
+    fn open_text_item(&mut self) {
+        let holder = |container: &Container| self.tree.boxes.get(container.flow);
+        let Some(container) = self.containers.last().and_then(holder) else {
+            return;
+        };
+        if container.flex {
+            let source = Source {
+                pseudo: Some(PseudoElement::text_item_of(container.source.pseudo)),
+                ..container.source
+            };
+            if let Some(style) = source.style(self.styles) {
+                self.open(source, style);
+                if let Some(opened) = self.containers.last_mut() {
+                    opened.holds_text = true;
+                }
+            }
+        }
+    }
+
+    /// Closes the box that [`Reading::open_text_item`] opened, if one is open.
+    fn end_text_item(&mut self) {
+        if self.containers.last().is_some_and(|open| open.holds_text) {
+            self.end_container();
+        }
     }
 
     /// Adds the marker of `item`, whose box was opened last, if it is a list
@@ -1003,21 +1095,23 @@ impl Reading<'_> {
         style: &ComputedStyle,
         flow: Option<usize>,
         around: Around,
+        item: bool,
     ) -> Option<usize> {
         let positioned = style.positioned();
-        if !positioned && style.opacity >= 1.0 {
+        // A flex item has a `z-index` also without a position.
+        let ordered = style.z_index.filter(|_| positioned || item);
+        if !positioned && ordered.is_none() && style.opacity >= 1.0 {
             return None;
         }
         self.tree.layers.push(Layer {
             source,
             flow,
-            stacks: style.opacity < 1.0
-                || style.position == Position::Fixed
-                || (positioned && style.z_index.is_some()),
+            stacks: style.opacity < 1.0 || style.position == Position::Fixed || ordered.is_some(),
             context: around.context,
-            z: style.z_index.filter(|_| positioned).unwrap_or(0),
+            z: ordered.unwrap_or(0),
             opacity: style.opacity,
             outer: around.layer,
+            rank: self.tree.layers.len(),
         });
         Some(self.tree.layers.len() - 1)
     }
@@ -1054,6 +1148,7 @@ impl Reading<'_> {
                 layer: None,
                 ..inside
             },
+            holds_text: false,
         });
     }
 
@@ -1078,12 +1173,15 @@ impl Reading<'_> {
         };
         let decoration = self.decorated(source, style, outer);
         let outside = self.around();
-        let layer = self.add_layer(source, style, None, outside);
+        let layer = self.add_layer(source, style, None, outside, false);
         let around = self.inside(outside, layer, style, layer.map(Containing::Inline));
         let Some(container) = self.containers.last_mut() else {
             return;
         };
         container.decoration = decoration;
+        if let Some(holder) = self.tree.boxes.get_mut(container.flow) {
+            holder.height_matters |= goes_by_height(style);
+        }
         let wraps = style.white_space.wraps();
         let (paragraph, parent) = container.paragraph();
         paragraph.solid |= has_edge(style, LEFT);
@@ -1125,15 +1223,66 @@ impl Reading<'_> {
         }
     }
 
-    /// Ends the innermost block container.
+    /// Ends the innermost block container that an element made.
     fn close_box(&mut self) {
+        self.end_text_item();
+        self.end_container();
+    }
+
+    fn end_container(&mut self) {
         self.add_marker_line();
         self.end_paragraph();
-        if let Some(closed) = self.containers.pop()
-            && let Some(holder) = self.tree.boxes.get_mut(closed.flow)
+        let Some(closed) = self.containers.pop() else {
+            return;
+        };
+        let ended = self.tree.boxes.get(closed.flow);
+        let (flex, item) = ended.map_or((false, false), |ended| {
+            (ended.flex, ended.item && ended.height_matters)
+        });
+        if flex {
+            self.put_in_order(closed.flow);
+            // A picture in a row as tall as this is as wide as that makes it.
+            let boxes = &self.tree.boxes;
+            let picture = |content: &Content| match content {
+                Content::Block(flow) => boxes.get(*flow).is_some_and(|b| b.picture.is_some()),
+                _ => false,
+            };
+            let holds = &boxes[closed.flow].contents;
+            let matters = holds.iter().any(picture);
+            self.tree.boxes[closed.flow].height_matters |= matters;
+        }
+        if item
+            && let Some(around) = self.containers.last()
+            && let Some(around) = self.tree.boxes.get_mut(around.flow)
         {
+            // An item can be as tall as the container.
+            around.height_matters = true;
+        }
+        if let Some(holder) = self.tree.boxes.get_mut(closed.flow) {
             holder.contents.shrink_to_fit();
         }
+    }
+
+    /// Puts the contents of a flex container in the order that `order` asks for.
+    fn put_in_order(&mut self, flow: usize) {
+        let Some(holder) = self.tree.boxes.get_mut(flow) else {
+            return;
+        };
+        let mut contents = std::mem::take(&mut holder.contents);
+        let order = |content: &Content| {
+            // `order` is not for boxes out of the flow.
+            let Content::Block(flow) = content else {
+                return 0;
+            };
+            let holder = self.tree.boxes.get(*flow);
+            let style = holder.and_then(|holder| holder.source.style(self.styles));
+            style.map_or(0, |style| style.flex.order)
+        };
+        if !contents.is_sorted_by_key(order) {
+            contents.sort_by_cached_key(order);
+            self.tree.reordered = true;
+        }
+        self.tree.boxes[flow].contents = contents;
     }
 
     /// Gives the innermost block container an empty line if it is a list item
@@ -1151,6 +1300,7 @@ impl Reading<'_> {
     }
 
     fn line_break(&mut self) {
+        self.open_text_item();
         if let Some(container) = self.containers.last_mut() {
             container.paragraph().0.line_break(0);
         }
@@ -1181,6 +1331,15 @@ impl Reading<'_> {
         if container.paragraph.is_none() && !text.contains(shows) {
             return;
         }
+        // White space alone makes no flex item, whatever `white-space` says.
+        let flex = self.tree.boxes.get(container.flow).is_some_and(|b| b.flex);
+        if flex && text.chars().all(is_white_space) {
+            return;
+        }
+        self.open_text_item();
+        let Some(container) = self.containers.last_mut() else {
+            return;
+        };
         let decoration = container.decoration;
         let (paragraph, inline) = container.paragraph();
         paragraph.text(source, text, style, inline, decoration);
@@ -1212,6 +1371,81 @@ impl Reading<'_> {
             paragraph.number = self.tree.paragraphs;
             self.tree.paragraphs += 1;
             holder.contents.push(Content::Lines(paragraph));
+        }
+    }
+}
+
+/// Has a percentage of the height of the box it is in.
+fn goes_by_height(style: &ComputedStyle) -> bool {
+    let part = |size: Size| matches!(size, Size::Percent(_));
+    let moved = style.position == Position::Relative;
+    [style.height, style.min_height, style.max_height].map(part) != [false; 3]
+        || (moved && (part(style.offset[TOP]) || part(style.offset[BOTTOM])))
+}
+
+impl FlowTree {
+    /// Gives each layer its place among all of them once `order` moved boxes.
+    fn rank_layers(&mut self) {
+        /// Something still to go through.
+        enum Next {
+            Box(usize),
+            /// What a box holds at this place.
+            Content(usize, usize),
+            Layer(usize),
+        }
+        let mut ranks: Vec<Option<usize>> = vec![None; self.layers.len()];
+        let mut count = 0;
+        let mut give = |layer: Option<usize>| {
+            if let Some(rank @ None) = layer.and_then(|at| ranks.get_mut(at)) {
+                *rank = Some(count);
+                count += 1;
+            }
+        };
+        let mut left = vec![Next::Box(0)];
+        while let Some(next) = left.pop() {
+            match next {
+                Next::Layer(layer) => give(Some(layer)),
+                Next::Box(flow) => {
+                    if let Some(holder) = self.boxes.get(flow) {
+                        // The inline elements around it, outermost first: one that
+                        // holds no line is not found in any.
+                        let outer = |at: &usize| self.layers.get(*at)?.outer;
+                        let around = std::iter::successors(holder.inside, outer);
+                        let around: Vec<usize> = around.collect();
+                        around.into_iter().rev().for_each(|layer| give(Some(layer)));
+                        give(holder.layer);
+                        let contents = (0..holder.contents.len()).rev();
+                        left.extend(contents.map(|at| Next::Content(flow, at)));
+                    }
+                }
+                Next::Content(flow, at) => {
+                    match self.boxes.get(flow).and_then(|b| b.contents.get(at)) {
+                        Some(Content::Block(flow) | Content::Float(flow) | Content::Out(flow)) => {
+                            left.push(Next::Box(*flow))
+                        }
+                        Some(Content::Lines(paragraph)) => {
+                            let inside = |token: &Token| match token {
+                                Token::Open(at) => {
+                                    // An element around it can have the same layer; that
+                                    // came first and so has its place already.
+                                    let inline = paragraph.inlines.get(*at)?;
+                                    inline.layer.map(Next::Layer)
+                                }
+                                Token::InlineBlock { flow, .. }
+                                | Token::Float(flow)
+                                | Token::Out(flow) => Some(Next::Box(*flow)),
+                                _ => None,
+                            };
+                            left.extend(paragraph.tokens.iter().rev().filter_map(inside));
+                        }
+                        None => {}
+                    }
+                }
+            }
+        }
+        for (layer, rank) in self.layers.iter_mut().zip(ranks) {
+            // One without a rank holds neither a line nor a box.
+            layer.rank = rank.unwrap_or(usize::MAX);
         }
     }
 }

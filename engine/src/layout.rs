@@ -19,6 +19,9 @@
 //! in the layout tree however often it is laid out, so taking one over copies
 //! nothing and there is never a second layout in memory.
 //!
+//! A flex container is laid out on its own too, and so is each item in it
+//! ([`flex`]).
+//!
 //! The marker beside a list item is a line of that item's box. It waits for the
 //! first line inside the item, whichever box that is in, and stands on the same
 //! baseline. If only boxes without lines are in the item, it stands at the item's
@@ -53,6 +56,8 @@ use crate::style::{
 use std::collections::{HashMap, hash_map::Entry};
 use std::sync::Arc;
 
+mod flex;
+
 /// Lengths are in CSS pixels.
 #[derive(Debug)]
 pub struct BlockBox {
@@ -82,6 +87,8 @@ pub struct BlockBox {
     /// Stays where it is when the page scrolls.
     pub fixed: bool,
     pub floats: bool,
+    /// It is a flex item.
+    pub item: bool,
     /// In [`LayoutTree::layers`], if it paints on its own.
     pub layer: Option<usize>,
     /// The layer of the inline element it is in, if that paints on its own.
@@ -123,6 +130,8 @@ pub struct PaintLayer {
     pub root: Option<usize>,
     pub context: usize,
     pub z: i32,
+    /// See [`crate::flow::Layer::rank`].
+    pub rank: usize,
     pub opacity: f32,
 }
 
@@ -308,6 +317,8 @@ struct Measures {
     padding: [u32; 4],
     /// They can be percentages of a height outside it.
     height: Option<u32>,
+    /// Percentages in it are of that height.
+    definite: bool,
     min_height: u32,
     max_height: u32,
 }
@@ -318,6 +329,7 @@ impl Measures {
             width: width.to_bits(),
             padding: sizing.padding.map(f32::to_bits),
             height: sizing.height.map(f32::to_bits),
+            definite: sizing.definite,
             min_height: sizing.min_height.to_bits(),
             max_height: sizing.max_height.to_bits(),
         }
@@ -371,6 +383,9 @@ struct Ask<'a> {
     containing: ContainingSize,
     /// Whether the caller itself may ask for it again.
     again: bool,
+    /// It was laid out before for the same box around it: all that is laid out in it
+    /// now counts toward the limit for the whole page.
+    repeats: bool,
 }
 
 /// One open block container.
@@ -455,6 +470,18 @@ struct Out {
     parent: usize,
     x: f32,
     y: f32,
+    /// The room it stands in across and down. None but in a flex container.
+    room: [Space; 2],
+}
+
+/// The room along one axis that a box out of the flow would stand in.
+#[derive(Clone, Copy, Debug, Default)]
+struct Space {
+    length: f32,
+    /// How much of what the box leaves of it is before the box.
+    share: f32,
+    /// A box that is longer starts where the room does.
+    safe: bool,
 }
 
 /// What waits for the top of the box it is in.
@@ -497,6 +524,8 @@ struct Flow {
     asked: Option<(usize, Measures)>,
     /// Of what was laid out in it so far.
     cost: Cost,
+    /// [`Ask::repeats`], of it or of a box around it.
+    repeats: bool,
     /// The bottom of what was placed last.
     cursor: f32,
     /// Margins after it that are not placed yet.
@@ -548,6 +577,7 @@ enum Walk {
     /// A float between blocks, once it is laid out.
     Float(usize),
     Out(usize),
+    Flex(flex::Step),
 }
 
 /// The root element and the `<body>` that is its child, if any.
@@ -648,6 +678,7 @@ impl Layout {
             clips: false,
             fixed: false,
             floats: false,
+            item: false,
             layer: Some(0),
             inside: None,
             children: Vec::new(),
@@ -688,6 +719,7 @@ impl Layout {
             }],
             flow: Flow::default(),
             outer: Vec::new(),
+            flexes: Vec::new(),
             box_of: vec![None; flow.boxes.len()],
             shrunk: if flow.has_shrunk_boxes {
                 vec![None; flow.boxes.len()]
@@ -778,6 +810,7 @@ impl Layout {
                 },
                 context: layer.context,
                 z: layer.z,
+                rank: layer.rank,
                 opacity: layer.opacity,
             }
         });
@@ -886,6 +919,7 @@ fn limit(size: Size, of: Option<f32>) -> Option<f32> {
 }
 
 /// A box's edges, and the sizes asked for its content box.
+#[derive(Clone)]
 struct Sizing {
     border: [Border; 4],
     padding: [f32; 4],
@@ -895,6 +929,9 @@ struct Sizing {
     min_width: f32,
     max_width: f32,
     height: Option<f32>,
+    /// Percentages in it are of that height. A flex item can be made as tall as this
+    /// and still count as one that is as tall as its contents.
+    definite: bool,
     min_height: f32,
     max_height: f32,
 }
@@ -929,6 +966,7 @@ impl Sizing {
             min_width: across(style.min_width).unwrap_or(0.0),
             max_width: across(style.max_width).unwrap_or(f32::INFINITY),
             height: down(style.height),
+            definite: true,
             min_height: down(style.min_height).unwrap_or(0.0),
             max_height: down(style.max_height).unwrap_or(f32::INFINITY),
         }
@@ -1042,6 +1080,8 @@ pub struct Layout {
     flow: Flow,
     /// The flows around the boxes being laid out on their own.
     outer: Vec<Flow>,
+    /// The flex containers being laid out, outermost first.
+    flexes: Vec<flex::Flex>,
     /// Each box of the flow tree in `boxes`.
     box_of: Vec<Option<usize>>,
     /// The inline blocks and floats laid out so far, by their place in the flow
@@ -1197,6 +1237,7 @@ impl Layout {
                     }
                 }
                 Walk::Out(flow) => self.add_out(flow),
+                Walk::Flex(step) => self.flex_step(step, &mut walk),
             }
         }
         Progress::Done
@@ -1205,6 +1246,9 @@ impl Layout {
     /// Counts boxes and pieces of text that are laid out.
     fn count(&mut self, boxes: usize) {
         self.flow.cost.add(Cost { boxes, repeats: 0 });
+        if self.flow.repeats {
+            self.repeats_left = self.repeats_left.saturating_sub(boxes);
+        }
         #[cfg(test)]
         self.trial.count(boxes);
     }
@@ -1273,7 +1317,9 @@ impl Layout {
 
     /// Whether a block box in the flow holds its own floats and margins.
     fn stands_alone(&self, flow: usize) -> bool {
-        self.style(flow).display == Display::FlowRoot
+        let display = self.style(flow).display;
+        display == Display::FlowRoot
+            || display.is_flex()
             || self.clips(flow)
             || self.picture(flow).is_some()
     }
@@ -1281,7 +1327,9 @@ impl Layout {
     /// Works out [`Layout::extremes`] of a box, for which those of the boxes in it
     /// have to be known.
     fn measure(&mut self, flow: usize) {
-        if let Some(holder) = self.tree.boxes.get(flow) {
+        if self.tree.boxes.get(flow).is_some_and(|holder| holder.flex) {
+            self.extremes[flow] = self.flex_extremes(flow);
+        } else if let Some(holder) = self.tree.boxes.get(flow) {
             let (mut narrowest, mut widest) = (0.0f32, 0.0f32);
             // The floats beside what comes next.
             let mut beside = Row::default();
@@ -1437,6 +1485,7 @@ impl Layout {
                 parent,
                 x: left + anchor.x + shift.0,
                 y: top + anchor.y + shift.1,
+                room: Default::default(),
             });
         }
         let Some(block) = self.boxes.get_mut(parent) else {
@@ -1704,6 +1753,7 @@ impl Layout {
             parent: frame.box_index,
             x: shift.0 + if line.is_some() { 0.0 } else { left },
             y: shift.1,
+            room: Default::default(),
         };
         self.wait(Waiting::Out(out, line));
     }
@@ -1760,7 +1810,10 @@ impl Layout {
             cleared: None,
             content_left: x + sizing.edge(LEFT),
             content_width: width,
-            definite_height: sizing.height.map(|h| sizing.clamp_height(h)),
+            definite_height: sizing
+                .height
+                .filter(|_| sizing.definite)
+                .map(|h| sizing.clamp_height(h)),
             above: sizing.edge(TOP),
             below: sizing.edge(BOTTOM),
             height: sizing.height,
@@ -1786,6 +1839,7 @@ impl Layout {
             clips: self.clips(flow),
             fixed: style.position == Position::Fixed,
             floats: style.float != Float::None,
+            item: holder.item,
             layer: holder.layer,
             inside: holder.inside,
             children: Vec::new(),
@@ -1819,8 +1873,12 @@ impl Layout {
         self.flow.asked.is_some()
     }
 
-    /// Drops all that is kept.
+    /// Drops all that is kept, unless some of it may be asked for again: what is in
+    /// the innermost box that is laid out on its own, or the items of a flex container.
     fn drop_kept(&mut self) {
+        if self.may_be_asked_for_again() || !self.flexes.is_empty() {
+            return;
+        }
         // Most often there is nothing.
         if !(self.kept.is_empty() && self.out_of.is_empty()) {
             self.kept = HashMap::with_hasher(*self.kept.hasher());
@@ -1897,9 +1955,16 @@ impl Layout {
     ///
     /// Blocks beside floats count every time in full. How a page past the limit
     /// looks depends on that.
+    ///
+    /// Flex containers count each item once and charge only for what is really laid
+    /// out again ([`Ask::repeats`]). So past the limit, and only there, the last rule
+    /// does not hold for them. If they charged for what is taken over too, the limit
+    /// would end pages of a few containers in each other that take hardly any time.
     fn open_alone(&mut self, ask: &Ask) -> usize {
         let again = ask.again || self.may_be_asked_for_again();
+        let repeats = ask.repeats || self.flow.repeats;
         self.outer.push(std::mem::take(&mut self.flow));
+        self.flow.repeats = repeats;
         self.flow.asked = again.then(|| (ask.flow, Measures::new(ask.sizing, ask.width)));
         self.flow.cursor = ask.sizing.edge(TOP);
         let corner = (0.0, Some(0.0));
@@ -1917,10 +1982,12 @@ impl Layout {
         let bottom = (self.flow.cursor + self.flow.pending.total()).max(floats);
         let used = frame.clamp(frame.height.unwrap_or(bottom - frame.above));
         let own = self.own(frame.flow).copied();
+        // A flex container says itself where its items go.
+        let flex = self.style(frame.flow).display.is_flex();
         // How far down the contents of a control go to be in its middle.
         let spare = used - (bottom - frame.above);
         let down = match own {
-            Some(own) if own.centred && spare > 0.0 => spare / 2.0,
+            Some(own) if own.centred && !flex && spare > 0.0 => spare / 2.0,
             _ => 0.0,
         };
         if own.is_some() {
@@ -2103,6 +2170,7 @@ impl Layout {
             width,
             containing,
             again,
+            repeats: false,
         };
         if let Some(alone) = self.take_over_or_open(known, &ask, Walk::CloseAlone(spot), walk) {
             self.end_beside(spot, alone, walk);
@@ -2192,9 +2260,7 @@ impl Layout {
         let clips = block.clips && !self.keeps_baseline(spot.flow);
         let containing = parent.content_width;
         self.boxes[parent.box_index].children.push(index);
-        if !self.may_be_asked_for_again() {
-            self.drop_kept();
-        }
+        self.drop_kept();
         if let Some(first) = first_baseline {
             // One that cuts its lines has no baseline below its bottom.
             let first = if clips { first.min(height) } else { first };
@@ -2205,6 +2271,9 @@ impl Layout {
         }
         self.flow.cursor = spot.y + height;
         let margin_bottom = self.style(spot.flow).margin[BOTTOM].resolve(containing);
+        // Lines that are flex items count with the first of them.
+        let flex = self.style(spot.flow).display.is_flex();
+        let baseline = first_baseline.filter(|_| flex).or(baseline);
         // One that cuts its lines has its bottom for a baseline.
         let baseline = baseline.filter(|_| !clips);
         if let Some(baseline) = baseline.or_else(|| clips.then_some(height + margin_bottom)) {
@@ -2231,6 +2300,7 @@ impl Layout {
             width,
             containing,
             again: false,
+            repeats: false,
         };
         if let Some(alone) = self.take_over_or_open(known, &ask, Walk::CloseShrunk(flow), walk) {
             self.end_shrunk(flow, alone);
@@ -2239,9 +2309,7 @@ impl Layout {
 
     /// Ends one: it is ready to be put on its line, or beside it.
     fn end_shrunk(&mut self, flow: usize, alone: Alone) {
-        let Alone {
-            index, baseline, ..
-        } = alone;
+        let Alone { index, .. } = alone;
         let (Some(parent), Some(block)) = (self.frames.last(), self.boxes.get(index)) else {
             return;
         };
@@ -2253,6 +2321,13 @@ impl Layout {
         // The words for a missing picture, or on a control, are on the line even
         // when they are cut.
         let on_line = (!block.clips || self.keeps_baseline(flow)) && !block.floats;
+        // A flex container stands on its first line, also when it cuts it.
+        let flex = self.tree.boxes.get(flow).is_some_and(|holder| holder.flex);
+        let (on_line, baseline) = if flex && !block.floats {
+            (true, alone.first_baseline.or(alone.baseline))
+        } else {
+            (on_line, alone.baseline)
+        };
         let baseline = baseline.filter(|_| on_line).unwrap_or(bottom);
         let made = InlineBlock {
             index,
@@ -2397,6 +2472,7 @@ impl Layout {
             after: style.offset[RIGHT].definite(Some(width)),
             margins: [margin(LEFT), margin(RIGHT)],
             stands: x,
+            room: out.room[0],
             whole: width,
             edges: sizing.horizontal,
             // One that is too wide sticks out on the right.
@@ -2407,6 +2483,7 @@ impl Layout {
             after: style.offset[BOTTOM].definite(Some(height)),
             margins: [margin(TOP), margin(BOTTOM)],
             stands: y,
+            room: out.room[1],
             whole: height,
             edges: sizing.edge(TOP) + sizing.edge(BOTTOM),
             lowest: f32::NEG_INFINITY,
@@ -2429,6 +2506,7 @@ impl Layout {
             width: used,
             containing: (width, Some(height)),
             again: false,
+            repeats: false,
         });
         let mut steps = std::mem::take(&mut self.steps);
         push_contents(&mut steps, &self.tree, out.flow);
@@ -2577,8 +2655,10 @@ struct Along {
     after: Option<f32>,
     /// `None` for `auto`.
     margins: [Option<f32>; 2],
-    /// Where it would stand in the flow.
+    /// Where it would stand in the flow, or where the room for it starts, and
+    /// [`Out::room`].
     stands: f32,
+    room: Space,
     /// How long its area is.
     whole: f32,
     /// Its borders and padding.
@@ -2599,6 +2679,13 @@ impl Along {
 
     /// The room there is for its contents.
     fn free(&self) -> f32 {
+        let Space { length, share, .. } = self.room;
+        if share > 0.0 && self.before.is_none() && self.after.is_none() {
+            // It grows from its place in that room as far as the nearer edge.
+            let middle = self.stands + length * share;
+            let (left, right) = (middle / share, (self.whole - middle) / (1.0 - share));
+            return left.min(right).max(0.0) - self.margin(0) - self.margin(1) - self.edges;
+        }
         let before = match (self.before, self.after) {
             (None, None) => self.stands,
             (before, _) => before.unwrap_or(0.0),
@@ -2611,7 +2698,11 @@ impl Along {
     /// Where its border box starts when that is `length` long.
     fn start(&self, length: f32) -> f32 {
         match (self.before, self.after) {
-            (None, None) => self.stands + self.margin(0),
+            (None, None) => {
+                let rest = self.room.length - length - self.margin(0) - self.margin(1);
+                let rest = if self.room.safe { rest.max(0.0) } else { rest };
+                self.stands + self.margin(0) + rest * self.room.share
+            }
             (None, Some(after)) => self.whole - after - self.margin(1) - length,
             (Some(before), None) => before + self.margin(0),
             (Some(before), Some(after)) => {
@@ -2632,6 +2723,10 @@ fn push_contents(walk: &mut Vec<Walk>, tree: &FlowTree, flow: usize) {
     let Some(holder) = tree.boxes.get(flow) else {
         return;
     };
+    if holder.flex {
+        walk.push(Walk::Flex(flex::Step::Start(flow)));
+        return;
+    }
     for (at, content) in holder.contents.iter().enumerate().rev() {
         match content {
             Content::Block(block) => walk.push(Walk::Open(*block)),
@@ -2701,7 +2796,7 @@ mod tests {
     }
 
     /// Checks where boxes are, all from one layout. The numbers are Edge's.
-    fn assert_rects(page: &str, expected: &[(&str, [f32; 4])]) {
+    pub(super) fn assert_rects(page: &str, expected: &[(&str, [f32; 4])]) {
         let (_, found) = laid_out(&format!("{BARE}{page}"), 1.0);
         for (id, rect) in expected {
             let got = found.iter().find(|(name, _)| name == id);
@@ -3285,6 +3380,53 @@ mod tests {
         }
     }
 
+    #[test]
+    fn many_flex_items_lay_out_in_reasonable_time() {
+        let items = |style: &dyn Fn(usize) -> String| {
+            (0..20_000)
+                .map(|at| format!("<p style='margin: 0; {}'></p>", style(at)))
+                .collect::<String>()
+        };
+        let plain = items(&|_| "flex: 1 1 10px; height: 10px".into());
+        let pages = [
+            format!("<div style='display: flex'>{plain}</div>"),
+            format!("<div style='display: flex; flex-wrap: wrap; gap: 1px'>{plain}</div>"),
+            format!(
+                "<div style='display: flex; flex-flow: column wrap; height: 90px'>{plain}</div>"
+            ),
+            // Each has the size it may not go past at another point.
+            format!(
+                "<div style='display: flex; width: 9999999px'>{}</div>",
+                items(&|at| format!("flex: 1; max-width: {}px", at + 1))
+            ),
+            format!(
+                "<div style='display: flex; align-items: baseline'>{}</div>",
+                items(&|at| format!("order: {}; height: {}px", 20_000 - at, at % 50))
+            ),
+            format!(
+                "<div style='display: flex; justify-content: center'>{}</div>",
+                items(&|_| "position: absolute".into())
+            ),
+            // Text between elements, each an item.
+            format!(
+                "<div style='display: flex'>{}</div>",
+                "a<b>b</b>".repeat(10_000)
+            ),
+            "<div style='display: flex'><p>a</p></div>".repeat(10_000),
+        ];
+        for page in pages {
+            let start = std::time::Instant::now();
+            let (tree, _) = laid_out(&format!("{BARE}{page}"), 1.0);
+            let painted = tree.painted().len();
+            let took = start.elapsed();
+            assert!(
+                took.as_secs() < 5,
+                "{took:?}, {painted} painted: {}",
+                &page[..90]
+            );
+        }
+    }
+
     /// A block that first goes beside a narrow float and, once it is as tall as its
     /// contents, has to make room for a wider one. Narrow enough for the page to
     /// have room for as many levels as it may have.
@@ -3297,6 +3439,8 @@ mod tests {
 
     /// How many kinds of nested boxes there are.
     const NESTED: usize = 5;
+    /// The kinds after those are flex containers in each other.
+    const NESTED_FLEX: std::ops::Range<usize> = NESTED..NESTED + 9;
 
     /// Boxes laid out on their own, each in the one before, with blocks between them
     /// that are tried twice, until `depth` elements are open. All that as often as
@@ -3304,7 +3448,14 @@ mod tests {
     fn nested(kind: usize, depth: usize, copies: usize) -> String {
         let inline_block = "style='display: inline-block'";
         let set = "style='display: inline-block; width: 100px'";
-        let kinds: [&[(&str, &str)]; NESTED] = [
+        let row = "style='display: flex'";
+        let column = "style='display: flex; flex-direction: column'";
+        let grows = "style='display: flex; flex: 1'";
+        let whole = "style='display: flex; height: 100%'";
+        let wraps = "style='display: flex; flex-flow: column wrap; align-items: center'";
+        let part = "style='display: flex; flex-direction: column; flex: 1 1 50%; gap: 10%'";
+        let inline = "style='display: inline-flex; align-items: baseline'";
+        let kinds: [&[(&str, &str)]; NESTED_FLEX.end] = [
             &[(inline_block, BESIDE)],
             &[("class=l", BESIDE)],
             &[("class=r", BESIDE)],
@@ -3314,6 +3465,20 @@ mod tests {
                 ("class=l", "a"),
                 (set, BELOW),
                 ("class=r", BESIDE),
+            ],
+            &[(row, "a<p>b</p>")],
+            &[(column, "a<p>b</p>")],
+            &[(row, "a"), (column, "b")],
+            &[(grows, "a"), (column, "b"), (grows, "<p>c</p>")],
+            &[(whole, "a<p>b</p>")],
+            &[(wraps, "a<p style='flex: none'>b</p>")],
+            &[(part, "a<p>b</p>"), (row, "a")],
+            &[(inline, "a"), ("", "b")],
+            &[
+                (row, "a"),
+                (inline_block, BESIDE),
+                (part, "b"),
+                (set, BELOW),
             ],
         ];
         let (mut one, mut open) = (String::new(), 0);
@@ -3369,6 +3534,35 @@ mod tests {
             // These pages do ask for boxes again and again.
             let made = times_made(&nested(kind, 16, 4), NOTHING_KEPT);
             assert!(made > 20.0, "{kind}: {made} times");
+        }
+    }
+
+    #[test]
+    fn nested_flex_containers_are_not_laid_out_more_often_the_deeper_they_are() {
+        for kind in NESTED_FLEX {
+            for trial in [NO_LIMIT, Trial::default()] {
+                let made = [2, 4, 8, 16, 32, 128, 508]
+                    .map(|depth| times_made(&nested(kind, depth, 1016 / depth), trial));
+                // An item with a percentage height in it is laid out at the height of
+                // its contents first and then at the one it gets.
+                assert!(
+                    made.iter().all(|&times| times < 2.5),
+                    "{kind}, {trial:?}: {made:?} times"
+                );
+            }
+        }
+        // Without what is kept, these double on every level.
+        for kind in [NESTED_FLEX.start + 3, NESTED_FLEX.start + 6] {
+            let made = times_made(&nested(kind, 10, 4), NOTHING_KEPT);
+            assert!(made > 10.0, "{kind}: {made} times");
+        }
+        // Here every level gets another height whenever the one around it does, which
+        // adds the same work per level until the limit for the whole page.
+        let level = "<div style='display: flex; height: 90%; padding: 1px 2%'>a\
+                     <div style='flex: 1 1 40%'>b";
+        for levels in [4, 16, 64, 250] {
+            let made = times_made(&(BARE.to_owned() + &level.repeat(levels)), Trial::default());
+            assert!(made < 2.0 + AGAIN as f32, "{levels} levels: {made} times");
         }
     }
 
@@ -3428,7 +3622,6 @@ mod tests {
         assert_eq!((cost.boxes, cost.repeats), (usize::MAX, usize::MAX));
     }
 
-    /// No page can ask for the same box at two heights in one layout yet.
     #[test]
     fn a_box_at_another_height_is_not_the_same() {
         let mut style = ComputedStyle::initial();
@@ -3459,11 +3652,11 @@ mod tests {
 
     /// Whether a page is laid out as if nothing had been taken over, and whether
     /// something was.
-    fn taken_over(html: &str, area: (u32, f32)) -> (bool, bool) {
+    fn taken_over(html: &str, area: (u32, f32), limit: Trial) -> (bool, bool) {
         let [(kept, few), (again, many)] = [false, true].map(|keep_nothing| {
             let trial = Trial {
                 keep_nothing,
-                ..Trial::default()
+                ..limit
             };
             let (tree, trial) = lay_out(html, trial, area);
             (format!("{tree:?}"), trial.laid_out)
@@ -3471,36 +3664,55 @@ mod tests {
         (kept == again, few < many)
     }
 
+    const STYLES: [&str; 25] = [
+        "display: inline-block",
+        "display: flow-root",
+        "overflow: hidden",
+        "float: left",
+        "float: right; clear: right",
+        "position: absolute",
+        "position: relative; left: 5%; top: 10%",
+        "width: 60%",
+        "width: 90px",
+        "max-width: 150px",
+        "padding: 0 3%",
+        "padding-top: 4%",
+        "border: 2px solid; margin: 3px 0 5px",
+        "margin-left: 7%",
+        "height: 40%",
+        "height: 60px",
+        "min-height: 30%",
+        "max-height: 25%",
+        "box-sizing: border-box; padding: 5px",
+        "display: list-item; margin-left: 20px",
+        "text-align: right",
+        "text-align: center; line-height: 1.5",
+        "text-align: justify; text-indent: 10%",
+        "font-size: 11px; vertical-align: middle",
+        "",
+    ];
+
+    const FLEX_STYLES: [&str; 15] = [
+        "display: flex",
+        "display: flex; gap: 5%",
+        "display: flex; flex-direction: column",
+        "display: flex; flex-flow: column wrap; height: 90px",
+        "display: flex; flex-wrap: wrap; align-items: center",
+        "display: flex; flex-wrap: wrap-reverse; align-items: baseline",
+        "display: inline-flex; justify-content: space-between",
+        "display: inline-flex; flex-direction: column-reverse",
+        "flex: 1",
+        "flex: 0 1 40%; min-width: 0",
+        "flex: none; margin: auto",
+        "align-self: last baseline; order: 1",
+        "flex: 2 1 auto; align-self: flex-end",
+        "display: flex; height: 100%",
+        "display: flex; flex-direction: column; flex: 1; min-height: 50%",
+    ];
+
     /// Everything that can decide how a box comes out where it is laid out more
     /// than once.
-    fn page_of_nested_boxes(seed: u32) -> String {
-        const STYLES: [&str; 25] = [
-            "display: inline-block",
-            "display: flow-root",
-            "overflow: hidden",
-            "float: left",
-            "float: right; clear: right",
-            "position: absolute",
-            "position: relative; left: 5%; top: 10%",
-            "width: 60%",
-            "width: 90px",
-            "max-width: 150px",
-            "padding: 0 3%",
-            "padding-top: 4%",
-            "border: 2px solid; margin: 3px 0 5px",
-            "margin-left: 7%",
-            "height: 40%",
-            "height: 60px",
-            "min-height: 30%",
-            "max-height: 25%",
-            "box-sizing: border-box; padding: 5px",
-            "display: list-item; margin-left: 20px",
-            "text-align: right",
-            "text-align: center; line-height: 1.5",
-            "text-align: justify; text-indent: 10%",
-            "font-size: 11px; vertical-align: middle",
-            "",
-        ];
+    fn page_of_nested_boxes(seed: u32, styles: &[&str]) -> String {
         let mut state = seed.wrapping_mul(2_654_435_761) | 1;
         let mut below = |limit: usize| {
             state ^= state << 13;
@@ -3513,7 +3725,7 @@ mod tests {
         for _ in 0..60 {
             match below(8) {
                 0..3 => {
-                    let [one, other] = [(); 2].map(|()| STYLES[below(STYLES.len())]);
+                    let [one, other] = [(); 2].map(|()| styles[below(styles.len())]);
                     page += &format!("<div style='{one}; {other}'>");
                     open += 1;
                 }
@@ -3549,9 +3761,9 @@ mod tests {
     fn boxes_taken_over_are_as_if_they_were_laid_out_again() {
         let mut some = 0;
         for seed in 0..PAGES {
-            let html = page_of_nested_boxes(seed);
+            let html = page_of_nested_boxes(seed, &STYLES);
             let area = (200 + seed % 7 * 50, [1.0, 1.25][seed as usize / 7 % 2]);
-            let (same, taken) = taken_over(&html, area);
+            let (same, taken) = taken_over(&html, area, Trial::default());
             assert!(same, "page {seed}: {html}");
             some += u32::from(taken);
         }
@@ -3559,16 +3771,39 @@ mod tests {
         // Also around the point where nothing more may be laid out again.
         for levels in (1..=12).chain([40]) {
             for page in [limited(levels), wrapping(levels)] {
-                let (same, _) = taken_over(&page, (800, 1.0));
+                let (same, _) = taken_over(&page, (800, 1.0), Trial::default());
                 assert!(same, "{levels} levels: {page}");
             }
         }
         for kind in 0..NESTED {
             for depth in [2, 4, 5, 6, 8, 10, 12, 20, 80] {
                 for copies in [1, 3] {
-                    let (same, _) = taken_over(&nested(kind, depth, copies), (800, 1.0));
+                    let (same, _) =
+                        taken_over(&nested(kind, depth, copies), (800, 1.0), Trial::default());
                     assert!(same, "{depth} deep, {kind}, {copies} times");
                 }
+            }
+        }
+    }
+
+    /// Without the limit for the whole page: flex containers charge it only for what
+    /// is really laid out again.
+    #[test]
+    fn flex_items_taken_over_are_as_if_they_were_laid_out_again() {
+        let styles = [&FLEX_STYLES[..], &FLEX_STYLES, &STYLES].concat();
+        let mut some = 0;
+        for seed in 0..PAGES {
+            let html = page_of_nested_boxes(seed, &styles);
+            let area = (200 + seed % 7 * 50, [1.0, 1.25][seed as usize / 7 % 2]);
+            let (same, taken) = taken_over(&html, area, NO_LIMIT);
+            assert!(same, "page {seed}: {html}");
+            some += u32::from(taken);
+        }
+        assert!(some > PAGES / 10, "{some}");
+        for kind in NESTED_FLEX {
+            for depth in [2, 4, 5, 6, 8] {
+                let (same, _) = taken_over(&nested(kind, depth, 1), (800, 1.0), NO_LIMIT);
+                assert!(same, "{depth} deep, {kind}");
             }
         }
     }
