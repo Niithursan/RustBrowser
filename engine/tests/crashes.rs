@@ -23,7 +23,7 @@ fn take_panics() -> Vec<String> {
 fn record_panics() {
     let before = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |panic| {
-        if !readers::in_png_decoder(panic) {
+        if !readers::in_picture_decoder(panic) {
             let thread = std::thread::current().name().unwrap_or("").to_owned();
             let mut panics = PANICS.lock().unwrap_or_else(PoisonError::into_inner);
             panics.push(format!("{thread}: {panic}"));
