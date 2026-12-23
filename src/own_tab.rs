@@ -768,6 +768,10 @@ impl OwnTab {
             return;
         };
         *self.history.borrow_mut() = list;
+        // Zooming moved it meanwhile, which nobody was told.
+        if let Some(process) = self.process.borrow().as_ref() {
+            self.history.borrow_mut().scrolled(process.scroll());
+        }
         if *self.holds.borrow() == Holds::TestPages {
             *self.loads.borrow_mut() = None;
         } else if let Some(loads) = self.loads.borrow_mut().as_mut() {
@@ -951,6 +955,10 @@ impl OwnTab {
             Some((width, height, _)) => self.ask_for_size(width, height),
             None => Ok(()),
         }
+    }
+
+    pub fn zoom_step(&self, increase: bool) -> Result<(), String> {
+        self.set_zoom(crate::engine::next_zoom(self.zoom(), increase))
     }
 
     /// Has the page drawn at a size in screen pixels, unless it already is at the

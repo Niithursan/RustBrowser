@@ -101,6 +101,8 @@ struct Shared {
     left_with_focus: Cell<bool>,
     /// The first half of a character Windows sends in two.
     half: Cell<Option<u16>>,
+    /// How far the wheel turned with Ctrl since the last zoom step.
+    zoom_turn: Cell<i32>,
 }
 
 impl Shared {
@@ -172,6 +174,22 @@ fn key(code: u32) -> Option<Key> {
             Key::Character(character.to_lowercase().next()?)
         }
     })
+}
+
+/// The zoom steps, in if positive, of a wheel that had turned `before` since the last one
+/// and now `turned` more, and what is left of it. A notch is one step; touchpads and fine
+/// wheels send many small parts of one.
+fn zoom_steps(before: i32, turned: i16) -> (i32, i32) {
+    const NOTCH: i32 = 120;
+    let turned = i32::from(turned);
+    // The other way starts again.
+    let before = if before.signum() == -turned.signum() {
+        0
+    } else {
+        before
+    };
+    let turn = before + turned;
+    (turn / NOTCH, turn % NOTCH)
 }
 
 /// How far one notch of the wheel asks to go, in CSS pixels, in an area `height`
@@ -277,6 +295,7 @@ impl PageAreaWindow {
             focused: Cell::new(false),
             left_with_focus: Cell::new(false),
             half: Cell::new(None),
+            zoom_turn: Cell::new(0),
         });
         let style = match parent {
             Some(_) => WS_CHILD | WS_CLIPSIBLINGS,
@@ -703,9 +722,14 @@ unsafe extern "system" fn procedure(
                         control: true,
                         ..Modifiers::default()
                     };
-                    let key = if turned > 0 { PLUS } else { MINUS };
-                    (shared.listener.shortcut)(key, control, false);
+                    let (steps, rest) = zoom_steps(shared.zoom_turn.get(), turned);
+                    shared.zoom_turn.set(rest);
+                    let key = if steps > 0 { PLUS } else { MINUS };
+                    for _ in 0..steps.abs() {
+                        (shared.listener.shortcut)(key, control, false);
+                    }
                 } else if let Some(shared) = shared {
+                    shared.zoom_turn.set(0);
                     let mut lines = 3u32;
                     let _ = SystemParametersInfoW(
                         SPI_GETWHEELSCROLLLINES,
@@ -746,6 +770,22 @@ mod tests {
         assert_eq!(notch(0, 500.0), 0.0);
         // "One screen at a time".
         assert_eq!(notch(u32::MAX, 800.0), 700.0);
+    }
+
+    #[test]
+    fn small_turns_of_the_wheel_add_up_to_one_zoom_step() {
+        assert_eq!(zoom_steps(0, 120), (1, 0));
+        assert_eq!(zoom_steps(0, -240), (-2, 0));
+        let turned = |turns: &[i16]| {
+            turns.iter().fold((0, 0), |(steps, rest), &turned| {
+                let (more, rest) = zoom_steps(rest, turned);
+                (steps + more, rest)
+            })
+        };
+        assert_eq!(turned(&[40, 40, 0, 30]), (0, 110));
+        assert_eq!(turned(&[40, 40, 0, 30, 15]), (1, 5));
+        // Turned back, it does not have to undo what was left first.
+        assert_eq!(turned(&[100, -60, -60]), (-1, 0));
     }
 
     #[test]

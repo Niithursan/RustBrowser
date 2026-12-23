@@ -385,7 +385,8 @@ thin strip at the top of the tab strip.
 | Move through toolbar | Tab / Shift+Tab |
 
 Find, zoom and print apply to the visible website, including in a private window,
-and do not operate on local browser panels. Zoom is held by each open tab's
+and do not operate on local browser panels; for own-engine tabs see
+[The own engine](#the-own-engine-in-development). Zoom is held by each open website tab's
 WebView2 controller, with no Rust Browser session/database persistence; new and
 recreated controllers start at 100%. WebView2 navigation may change its factor,
 and the toolbar always reads the current value. Older runtimes missing the

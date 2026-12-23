@@ -386,16 +386,20 @@ fn a_zoomed_page_reports_where_it_is_and_comes_back_exactly() {
     let before = engine_picture_at(&page, (600, 450), 1.0, 500.0);
     signal.until(&mut process, |p, _| p.picture().unwrap().pixels == before);
 
-    let zoomed = process.picture().unwrap().size + 1;
+    let zoomed_size = process.picture().unwrap().size + 1;
     process.resize(600, 450, 1.5).unwrap();
-    signal.until(&mut process, |p, _| p.picture().unwrap().size == zoomed);
+    signal.until(&mut process, |p, _| {
+        p.picture().unwrap().size == zoomed_size
+    });
     let y = process.scroll();
     assert!(y > 500.0, "the text above wraps more often: {y}");
     let wanted = engine_picture_at(&page, (600, 450), 1.5, y);
     assert!(process.picture().unwrap().pixels == wanted);
 
     process.resize(600, 450, 1.0).unwrap();
-    signal.until(&mut process, |p, _| p.picture().unwrap().size == zoomed + 1);
+    signal.until(&mut process, |p, _| {
+        p.picture().unwrap().size == zoomed_size + 1
+    });
     assert!((process.scroll() - 500.0).abs() < 0.1);
     assert!(process.picture().unwrap().pixels == before);
     assert_eq!(process.status(), &Status::Running);

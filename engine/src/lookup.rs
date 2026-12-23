@@ -7,6 +7,7 @@ use crate::layout::LayoutTree;
 use crate::lines::TextPiece;
 use crate::paint::{Painted, Part};
 use crate::{Hit, layout};
+use std::cmp::Ordering;
 
 /// What is at a point, and which part of it when it is text that the node only
 /// generates.
@@ -81,17 +82,17 @@ pub fn at(
 /// A place in the page's text and how far below the top of the page area its line
 /// starts, in CSS pixels.
 #[derive(Debug)]
-pub struct Held {
+pub struct HeldText {
     node: NodeId,
     /// The byte of the node's text.
     at: usize,
     below: f32,
 }
 
-impl Held {
-    /// How far down the page has to be scrolled in this layout for the text to be where
-    /// it was. `None` if the text is not in it.
-    pub fn scroll(&self, tree: &LayoutTree) -> Option<f32> {
+impl HeldText {
+    /// The scroll position at which the text is where it was, in this layout. `None` if
+    /// the text is not in it.
+    pub fn scroll_position(&self, tree: &LayoutTree) -> Option<f32> {
         let after = |piece: &TextPiece| piece.node == self.node && piece.range.end > self.at;
         texts(tree)
             .filter(|(piece, _)| after(piece))
@@ -100,16 +101,38 @@ impl Held {
     }
 }
 
-/// The text at the top of a page scrolled `scroll` down: the first that starts there or
-/// further down, so that a line cut by the edge gives way to the next, or else the last
-/// before it.
-pub fn first_text(tree: &LayoutTree, scroll: f32) -> Option<Held> {
-    // Of texts at the same height the one painted first.
-    let below = texts(tree).filter(|(_, top)| *top >= scroll);
-    let (piece, top) = below
-        .min_by(|(_, a), (_, b)| a.total_cmp(b))
-        .or_else(|| texts(tree).max_by(|(_, a), (_, b)| a.total_cmp(b)))?;
-    Some(Held {
+/// The text at the top of a page scrolled `scroll` down. A line cut by the edge gives
+/// way to the next one, but not to text further down: what is between them, such as a
+/// picture, can change its height. Where no line is cut, it is the nearest text.
+pub fn text_at_top(tree: &LayoutTree, scroll: f32) -> Option<HeldText> {
+    let height = |piece: &TextPiece| piece.ascent + piece.descent;
+    let (mut above, mut next) = (None, None);
+    for text in texts(tree) {
+        // Of texts at the same height the one painted first.
+        let (nearest, nearer) = if text.1 < scroll {
+            (&mut above, Ordering::Greater)
+        } else {
+            (&mut next, Ordering::Less)
+        };
+        if nearest.is_none_or(|(_, top)| text.1.total_cmp(&top) == nearer) {
+            *nearest = Some(text);
+        }
+    }
+    let (piece, top) = match (above, next) {
+        (Some((piece, top)), Some(next)) => {
+            // How far the text above ends from the edge; less than nothing if it is cut.
+            let gone = scroll - (top + height(piece));
+            let first = next.1 - scroll;
+            let next_line = gone < 0.0 && first < height(piece) - gone;
+            if next_line || first < gone {
+                next
+            } else {
+                (piece, top)
+            }
+        }
+        (above, next) => next.or(above)?,
+    };
+    Some(HeldText {
         node: piece.node,
         at: piece.range.start,
         below: top - scroll,

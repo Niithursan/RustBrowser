@@ -4337,13 +4337,12 @@ impl Session {
                 }
                 let tab = self.tabs.active().ok_or("No website tab is selected.")?;
                 if let Some(own) = tab.content.engine.own() {
-                    let zoom = match command {
-                        Command::ZoomIn => crate::engine::next_zoom(own.zoom(), true),
-                        Command::ZoomOut => crate::engine::next_zoom(own.zoom(), false),
-                        Command::ResetZoom => 1.0,
+                    match command {
+                        Command::ZoomIn => own.zoom_step(true)?,
+                        Command::ZoomOut => own.zoom_step(false)?,
+                        Command::ResetZoom => own.set_zoom(1.0)?,
                         _ => return Err(crate::own_tab::NO_FIND_OR_PRINT.into()),
-                    };
-                    own.set_zoom(zoom)?;
+                    }
                     self.render();
                     return Ok(());
                 }

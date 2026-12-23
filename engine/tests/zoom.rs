@@ -54,22 +54,17 @@ fn scale_1_at_zoom_200_and_scale_2_at_zoom_100_give_identical_pictures() {
         let mut scroll = scroll.unwrap_or(0.0);
         let picture = draw(&mut zoomed, 1.0, 200.0);
         // The text at the top stays there, which can move the page.
-        while let Some(event) = zoomed.next_event() {
-            if let Event::Scrolled { y } = event {
-                scroll = y;
-            }
-        }
-        let zoomed = picture;
+        scroll = scrolled(&mut zoomed, scroll);
 
         let mut dense = load(html);
         dense.start_at(scroll);
         let dense = draw(&mut dense, 2.0, 100.0);
 
         assert!(
-            zoomed.pixels() != before.pixels(),
+            picture.pixels() != before.pixels(),
             "{name}: zoom did nothing"
         );
-        assert!(zoomed.pixels() == dense.pixels(), "{name}");
+        assert!(picture.pixels() == dense.pixels(), "{name}");
     }
 }
 
@@ -203,6 +198,26 @@ fn text_that_does_not_scroll_or_is_not_shown_keeps_no_place() {
         scrolled(&mut page, start)
     };
     assert_eq!(zoomed(start_of), zoomed(""));
+}
+
+#[test]
+fn text_beyond_a_picture_does_not_move_the_line_at_the_top() {
+    // Fifty lines of 20 pixels, a picture as tall as the window is wide, which is half
+    // as tall at 200%, and more lines.
+    let lines = "line<br>".repeat(50);
+    let html = format!(
+        "<!DOCTYPE html><style>body {{ margin: 0; line-height: 20px }}</style>\
+         {lines}<div style='padding-top: 100%'></div>{lines}{lines}"
+    );
+    // The last line is cut, or just gone.
+    for at in [985.0, 1005.0] {
+        let mut page = load(html.as_bytes());
+        draw(&mut page, 1.0, 100.0);
+        assert_eq!(wheel(&mut page, at), at);
+        draw(&mut page, 1.0, 200.0);
+        let y = scrolled(&mut page, at);
+        assert!((y - at).abs() < 1.0, "{at} became {y}");
+    }
 }
 
 #[test]

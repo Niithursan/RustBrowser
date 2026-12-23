@@ -284,7 +284,7 @@ pub struct Page {
     scroll_y: f32,
     /// The text that stays where it is while the scale changes, from the first change
     /// until the page is scrolled: zoomed in and out again, it is where it was.
-    held: Option<lookup::Held>,
+    held: Option<lookup::HeldText>,
     /// The link the pointer's button went down on.
     pressed: Option<NodeId>,
     /// The canvas colour of the last layout, opaque.
@@ -383,7 +383,7 @@ impl Page {
                 if before.scale == viewport.scale {
                     self.held = None;
                 } else if self.held.is_none() && self.scroll_y > 0.0 {
-                    self.held = lookup::first_text(&drawing.tree, self.scroll_y);
+                    self.held = lookup::text_at_top(&drawing.tree, self.scroll_y);
                 }
             }
             self.viewport = Some(viewport);
@@ -491,7 +491,10 @@ impl Page {
     /// Takes the page's layout for this viewport, the current one.
     fn show(&mut self, tree: layout::LayoutTree, viewport: Viewport) {
         let area = viewport.area();
-        let held = self.held.as_ref().and_then(|held| held.scroll(&tree));
+        let held = self
+            .held
+            .as_ref()
+            .and_then(|held| held.scroll_position(&tree));
         let list = display::build(&tree, &self.images, viewport.scale);
         let canvas = display::over_white(tree.canvas.color);
         self.background = [canvas.r, canvas.g, canvas.b];

@@ -1215,7 +1215,7 @@ window.render=incoming=>{
      const maxBtn=byId('win-maximize'),maxLabel=s.maximized?'Restore window':'Maximize window';maxBtn.setAttribute('aria-label',maxLabel);maxBtn.title=s.maximized?'Restore':'Maximize';
      const rt=byId('resize-top'),atTop=ROLE==='tabs'||ROLE==='toolbar'||(ROLE==='library'&&!!s.controls_in_library);
      rt.hidden=!!s.maximized||!!s.fullscreen||!atTop;rt.dataset.hasControls=String(showControls)}
-    // An own-engine page only zooms so far.
+    // Own-engine pages can zoom, but not find or print yet.
     const zoom=s.zoom_percent,zoomable=s.page_tools||(s.own_page&&zoom!=null);
     for(const id of ['find-page','print-page'])byId(id).disabled=s.busy||!s.page_tools;
     for(const id of ['zoom-in','zoom-out','reset-zoom'])byId(id).disabled=s.busy||!zoomable;
