@@ -14,10 +14,11 @@ use windows_sys::{
     Win32::{
         Foundation::{ERROR_FILE_NOT_FOUND, SetLastError},
         Security::Cryptography::{
-            CRYPT_BLOB_ARRAY, CRYPT_CACHE_ONLY_RETRIEVAL, CRYPT_INSTALL_OID_FUNC_BEFORE_FLAG,
-            CRYPT_INTEGER_BLOB, CRYPT_OID_FUNC_ENTRY, CRYPT_RETRIEVE_AUX_INFO,
-            CryptInstallOIDFunctionAddress, PFN_FREE_ENCODED_OBJECT_FUNC,
-            SCHEME_OID_RETRIEVE_ENCODED_OBJECTW_FUNC, X509_ASN_ENCODING,
+            CONTEXT_OID_CAPI2_ANY, CONTEXT_OID_CERTIFICATE, CRYPT_BLOB_ARRAY,
+            CRYPT_CACHE_ONLY_RETRIEVAL, CRYPT_INSTALL_OID_FUNC_BEFORE_FLAG, CRYPT_INTEGER_BLOB,
+            CRYPT_OID_FUNC_ENTRY, CRYPT_RETRIEVE_AUX_INFO, CryptInstallOIDFunctionAddress,
+            PFN_FREE_ENCODED_OBJECT_FUNC, SCHEME_OID_RETRIEVE_ENCODED_OBJECTW_FUNC,
+            X509_ASN_ENCODING,
         },
     },
     core::{BOOL, PCSTR, PCWSTR},
@@ -39,6 +40,13 @@ const LONGEST_ADDRESS: usize = 8192;
 
 /// How long to wait if Windows does not say.
 const WAIT: Duration = Duration::from_secs(10);
+
+/// What Windows gets in place of an issuer's certificate that is not there: an empty
+/// structure, which is no certificate. If it is told that there is nothing, it remembers
+/// the address for some seconds and does not ask again. A site chooses the addresses in
+/// its certificate and could so mark a person whom another site then recognises. It
+/// forgets what it cannot read at once, and the check ends the same.
+const NO_ISSUER: [u8; 2] = [0x30, 0];
 
 static RETRIEVE: OnceLock<Retrieve> = OnceLock::new();
 
@@ -84,11 +92,11 @@ struct Found {
 ///
 /// # Safety
 ///
-/// `address` is NUL-terminated, `auxiliary` is null or points to what it says, and the
+/// `object` is one of Windows' numbers for a kind of object and never read as a pointer, `address` is NUL-terminated, `auxiliary` is null or points to what it says, and the
 /// other pointers can be written to.
 unsafe extern "system" fn retrieve_encoded_object(
     address: PCWSTR,
-    _object: PCSTR,
+    object: PCSTR,
     flags: u32,
     wait: u32,
     found: *mut CRYPT_BLOB_ARRAY,
@@ -113,6 +121,11 @@ unsafe extern "system" fn retrieve_encoded_object(
             .zip(retrieve)
             .and_then(|(address, retrieve)| retrieve(&address, most, wait))
     };
+    // Not for a list of withdrawn certificates: whether one that cannot be had counts as
+    // empty is for Windows to say. One that a site chose is never asked for, as nobody
+    // trusts its issuer.
+    let is_issuer = object == CONTEXT_OID_CERTIFICATE || object == CONTEXT_OID_CAPI2_ANY;
+    let file = file.or_else(|| is_issuer.then(|| NO_ISSUER.to_vec()));
     let length = file.as_ref().map(|file| u32::try_from(file.len()));
     let (Some(mut bytes), Some(Ok(length))) = (file, length) else {
         // SAFETY: sets this thread's last error, which has no conditions.
