@@ -35,8 +35,8 @@ a { color: #1f4f82 }
 </head>
 <body>
 <h1>Pictures</h1>
-<p>PNG files as pictures and as backgrounds. Each is decoded in the page process, and one that
-cannot be shows as missing. <a href="rust-browser:test/start">All test pages</a></p>
+<p>PNG, JPEG and GIF files as pictures and as backgrounds. Each is decoded in the page process,
+and one that cannot be shows as missing. <a href="rust-browser:test/start">All test pages</a></p>
 
 <div class="card">
 <h2>Sizes</h2>
@@ -88,6 +88,32 @@ floats has the text beside it. This one is three quarters as wide as its file, a
 <div class="tiled even" style="background-repeat: repeat-x"><span class="name">repeat-x</span></div>
 <div class="tiled" style="background-repeat: repeat-y"><span class="name">repeat-y</span></div>
 <div class="tiled even" style="background-repeat: no-repeat"><span class="name">no-repeat</span></div>
+</div>
+
+<div class="card row">
+<h2>JPEG</h2>
+<div class="frame"><img src="pictures-scene.jpg" width="96" alt="Hills"><span class="name">baseline</span></div>
+<div class="frame"><img src="pictures-progressive.jpg" alt="Hills"><span class="name">progressive</span></div>
+<div class="frame last"><img src="pictures-grey.jpg" alt="Grey hills"><span class="name">grey</span></div>
+<div class="row"></div>
+<div class="frame"><img src="pictures-turned.jpg" alt="Hills"><span class="name">turned</span></div>
+<p>This one lies on its side in the file, which says how to turn it.</p>
+</div>
+
+<div class="card">
+<h2>GIF</h2>
+<div class="ground" style="background: #cfe0ea"><img src="pictures-balloon.gif" alt="A balloon"><span class="name">hard edges</span></div>
+<div class="ground" style="background: #1f3347"><img src="pictures-balloon.gif" alt="A balloon"><span class="name">on a dark box</span></div>
+<div class="ground last"><img src="pictures-interlaced.gif" alt="Hills"><span class="name">interlaced</span></div>
+</div>
+
+<div class="card third">
+<h2>In the address, and other kinds</h2>
+<p>This house <img src="data:image/gif;base64,R0lGODlhEAAQAIIAAPToztaAXLBUPjpupXpSMD4sJgAAAAAAACH5BAEAAAYALAAAAAAQABAAAAhYAA0IHEiwoEGBBQocNFhAgACFCxE6dAjxYEMBAQJQtOgwY8aNBC969AjSQMKTKFOGBMCyJcuKAwuwHDDAJUyEM2sSIADgpkmXAHb2ZAhUqM+UKiMqXUowIAA7" alt="a house"> is in the page itself,
+in a <code>data:</code> address.</p>
+<div class="frame"><img src="pictures-scene.webp" width="140" height="70" style="background: #e2ddd2"><span class="name">a kind not supported</span></div>
+<div class="frame last"><img src="pictures-scene.webp" width="140" height="70" style="background: #e2ddd2" alt="Hills at sunset, in a kind of file that does not show yet"><span class="name">its words</span></div>
+<p>Such a picture keeps its space.</p>
 </div>
 
 <div class="card row">

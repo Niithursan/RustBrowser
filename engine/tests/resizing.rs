@@ -17,7 +17,7 @@ fn resources() -> Resources {
             Fonts::NAMES.map(|name| std::fs::read(folder("fonts").join(name)).unwrap()),
         ),
         style_sheets: shipped::files("css"),
-        images: shipped::files("png"),
+        images: shipped::pictures(),
     }
 }
 

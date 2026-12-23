@@ -39,7 +39,7 @@ fn load(page_name: &str) -> Page {
     let resources = Resources {
         fonts: fonts(),
         style_sheets: shipped::files("css"),
-        images: shipped::files("png"),
+        images: shipped::pictures(),
     };
     Page::load(&bytes, &format!("rust-browser:test/{page_name}"), resources)
 }
@@ -241,7 +241,7 @@ fn lists_page_at_scale_2() {
 }
 
 /// And the Pictures page, whose fixed backgrounds go by the page area.
-const PICTURES_HEIGHT: u32 = 1020;
+const PICTURES_HEIGHT: u32 = 1316;
 
 #[test]
 fn pictures_page_at_scale_1() {

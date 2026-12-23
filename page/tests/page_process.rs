@@ -93,7 +93,7 @@ fn content(name: &str) -> Content {
         address: format!("rust-browser:test/{name}"),
         html: std::fs::read(page).unwrap(),
         style_sheets: files("css"),
-        images: files("png"),
+        images: ["png", "jpg", "gif"].into_iter().flat_map(files).collect(),
     }
 }
 
@@ -885,7 +885,14 @@ fn a_page_process_over_its_limit_is_ended_while_the_browser_is_busy() {
 /// A page process given `html`, and what it sent up to its first picture, however
 /// long that takes. The launcher comes first, as in [`first_picture_then`].
 fn opened(html: String) -> (Launcher, PageProcess, Vec<Change>) {
-    let launcher = launcher();
+    opened_with(launcher(), html, vec![])
+}
+
+fn opened_with(
+    launcher: Launcher,
+    html: String,
+    images: Vec<PageFile>,
+) -> (Launcher, PageProcess, Vec<Change>) {
     let fonts = shared_fonts();
     let signal = Arc::new(Signal::default());
     let mut process = PageProcess::start(&launcher, &fonts, signal.wake()).unwrap();
@@ -895,12 +902,14 @@ fn opened(html: String) -> (Launcher, PageProcess, Vec<Change>) {
             address: "rust-browser:test/x".into(),
             html: html.into_bytes(),
             style_sheets: vec![],
-            images: vec![],
+            images,
         },
         0.0,
     );
     process.resize(100, 50, 1.0).unwrap();
-    let changes = signal.within(LONG_WAIT, &mut process, |p, _| picture_of(p, (100, 50)));
+    let changes = signal.within(LONG_WAIT, &mut process, |p, _| {
+        picture_of(p, (100, 50)) || matches!(p.status(), Status::Stopped(_))
+    });
     (launcher, process, changes)
 }
 
@@ -917,6 +926,73 @@ fn a_page_of_countless_drawing_steps_comes_cut_short_within_the_memory_limit() {
     let picture = process.picture().unwrap();
     assert!(!picture.complete);
     assert_eq!(picture.pixels[..4], [0, 0, 255, 255]);
+}
+
+/// A progressive JPEG file of 64 megapixels, the most there may be, whose three colours
+/// all have as many samples: decoding it takes the most memory. Nearly all of it is left
+/// out of the file, which changes nothing about that.
+fn largest_jpeg() -> PageFile {
+    let file = engine_dir().join("tests/edge-pictures/cutprog.jpg");
+    let mut bytes = std::fs::read(file).unwrap();
+    // The size is behind the marker of a progressive frame, its length and a depth.
+    let size = bytes
+        .windows(2)
+        .position(|two| two == [0xff, 0xc2])
+        .unwrap()
+        + 5;
+    let side = 8192u16.to_be_bytes();
+    bytes[size..size + 4].copy_from_slice(&[side, side].concat());
+    PageFile {
+        address: "rust-browser:test/largest.jpg".into(),
+        bytes,
+    }
+}
+
+const LARGEST: &str = "<!DOCTYPE html><style>body { margin: 0; background: blue }
+    img { display: block; width: 100px; height: 25px }</style><img src=largest.jpg>";
+
+/// Its pixels take 256 MiB and what they are worked out from 384. With the page process
+/// itself and the file that is what is taken at the highest, and all but the pixels is
+/// gone when the page shows.
+#[test]
+fn the_largest_progressive_jpeg_takes_the_memory_that_its_header_says() {
+    let _turn = much_memory();
+    for (limit, stopped) in [(670, false), (630, true)] {
+        let mut launcher = launcher();
+        launcher.check_memory_at(limit * MIB);
+        let (_launcher, process, _) =
+            opened_with(launcher, LARGEST.to_owned(), vec![largest_jpeg()]);
+        if stopped {
+            assert_eq!(process.status(), &Status::Stopped(Stop::OverMemory));
+            continue;
+        }
+        assert_eq!(process.status(), &Status::Running);
+        assert_ne!(process.picture().unwrap().pixels[..4], [0, 0, 255, 255]);
+        let after = process.memory_for_tests().unwrap() / MIB;
+        assert!((256..290).contains(&after), "{after} MiB");
+    }
+}
+
+/// The page's text takes most of what a page may take, so that there is no memory for
+/// the picture, only for the small one after it.
+#[test]
+fn a_large_picture_gives_way_to_the_text_of_a_large_page() {
+    let _turn = much_memory();
+    let page = LARGEST.to_owned() + "<img src=pictures-grey.png>" + &"<p>text".repeat(150_000);
+    let small = files("png")
+        .into_iter()
+        .find(|file| file.address.ends_with("grey.png"));
+    let images = vec![largest_jpeg(), small.unwrap()];
+    let (_launcher, process, changes) = opened_with(launcher(), page, images);
+    assert_eq!(process.status(), &Status::Running);
+    assert!(
+        !changes.contains(&Change::Notice(Notice::TooLarge)),
+        "{changes:?}"
+    );
+    let pixels = &process.picture().unwrap().pixels;
+    let row = |y: usize| &pixels[y * 400..][..4];
+    assert_eq!(row(10), [0, 0, 255, 255], "its space is empty");
+    assert_ne!(row(35), [0, 0, 255, 255]);
 }
 
 #[test]
