@@ -448,7 +448,7 @@ impl OwnTab {
     fn open_current(&self, before: Option<History>, load: Load) -> Result<(), String> {
         let place = self.place();
         if matches!(place, Place::Address(_)) {
-            self.look_at_computer();
+            self.refresh_sites();
         }
         self.refused.set(None);
         self.forwarded_to.take();
@@ -462,7 +462,9 @@ impl OwnTab {
                 return Ok(());
             }
             Place::TestPage(name) => name,
-            _ => return Err("This is no page.".into()),
+            Place::WithLogin(_) | Place::TooLong(_) | Place::Words(_) => {
+                return Err("This is no page.".into());
+            }
         };
         let html = own_engine::page(name).ok_or("There is no such test page.")?;
         self.forget_loads();
@@ -479,7 +481,7 @@ impl OwnTab {
 
     /// Looks up what may keep every real site shut on this computer, and may have changed
     /// since the last one was asked for.
-    fn look_at_computer(&self) {
+    fn refresh_sites(&self) {
         let sites = Sites {
             proxy: (self.starter.proxy.get())(),
             // The hard limit on memory has to hold before a stranger's page runs.

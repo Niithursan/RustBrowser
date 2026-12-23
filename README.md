@@ -1276,7 +1276,8 @@ Start test page in a locked-down page process (`rust-browser-page.exe`, beside
 before the process runs. The own engine does not open websites yet: an address typed
 there, or chosen from the suggestions, shows a refusal page with the address and **Open
 in system engine**, which opens it in a new tab. Nothing is looked up or sent before
-that. An address with a username or password in it is refused for that, and is shown and
+that. Anything that is not a website's address or words, such as `file:`, is an error as in
+other tabs. A website's address with a username or password in it is refused for that, and is shown and
 opened without them; one that is over 8,192 bytes long is refused without a button,
 because the system engine does not open it either. Typed words show a refusal page with **Search in system engine**. A refusal page
 has its place in the tab's Back list, and Reload checks the address again. A test
@@ -1362,8 +1363,9 @@ Microsoft about an issuer of certificates it does not know, which a few tests sh
 `fetching/` runs in the network program (`network/`, `rust-browser-network.exe`), which the
 browser starts locked down for the first real site in an own-engine tab. It is packaged
 already, but no build opens real sites yet. On Windows its tests start it for real. In the
-browser itself three tests do, which open pages from the test server in a window. This one
-follows links within a site and to another, goes back and forward and reloads:
+browser itself four tests do, which open pages from the test server in a window. The first
+of these two follows links within a site and to another, goes back and forward and reloads;
+the second goes through refusal pages with each set of buttons:
 
 ```powershell
 cargo build -p rust-browser-page

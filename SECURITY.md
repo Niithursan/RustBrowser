@@ -220,7 +220,7 @@ each time an address is opened, Try again included, before anything is looked up
 - **Memory reading.** No website opens where Windows does not tell all the memory a page
   process uses, because the hard limit would not hold there.
 
-Every address that is not opened gives a refusal page with a reason of its own
+Every website address that is not opened gives a refusal page with a reason of its own
 (`Refusal` in `src/own_place.rs`, which also lists the buttons of each). The browser writes
 all of it; a site decides only which reason it is and, if it forwarded, the address shown as
 text, without a username or password. "Open in system engine" works only where the page shown

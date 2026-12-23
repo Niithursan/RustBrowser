@@ -8649,7 +8649,7 @@ fn stopped_page_shown(
 /// What the toolbar page shows of a stopped or refusal page: its texts, every button a
 /// person can reach on it, what has the keyboard, and whether all of it is
 /// inside the window.
-const INSTEAD_PAGE: &str = "(()=>{const text=id=>{const e=document.getElementById(id);return e&&e.offsetParent?e.textContent:null},m=document.getElementById('manager'),buttons=[...m.querySelectorAll('button,a,input,select')].filter(b=>b.offsetParent),inside=e=>{const r=e.getBoundingClientRect();return r.width>0&&r.left>=0&&r.top>=0&&r.right<=innerWidth&&r.bottom<=innerHeight};return JSON.stringify({title:text('instead-title'),reason:text('instead-reason'),address:text('instead-address'),buttons:buttons.map(b=>b.textContent),focus:document.activeElement?.id,fits:m.scrollWidth<=m.clientWidth&&buttons.every(inside)})})()";
+const INSTEAD_PAGE: &str = "(()=>{const text=id=>{const e=document.getElementById(id);return e&&e.offsetParent?e.textContent:null},m=document.getElementById('manager'),buttons=[...m.querySelectorAll('button,a,input,select')].filter(b=>b.offsetParent),inside=e=>{const r=e.getBoundingClientRect();return r.width>0&&r.left>=0&&r.top>=0&&r.right<=innerWidth&&r.bottom<=innerHeight};return JSON.stringify({title:text('instead-title'),reason:text('instead-reason'),hint:text('instead-hint'),address:text('instead-address'),buttons:buttons.map(b=>b.textContent),focus:document.activeElement?.id,fits:m.scrollWidth<=m.clientWidth&&buttons.every(inside)})})()";
 
 /// Whether the toolbar page shows this stopped or refusal page for `address` with
 /// the keyboard on `focus`; asks again until it does.
@@ -8667,6 +8667,7 @@ fn instead_page_reads(
     let expected = serde_json::json!({
         "title": page.title,
         "reason": page.reason,
+        "hint": Some(page.hint).filter(|hint| !hint.is_empty()),
         "address": address,
         "buttons": page.ways.iter().map(label).collect::<Vec<_>>(),
         "focus": focus,
@@ -8696,7 +8697,7 @@ fn stopped_page_reads(
     let page = InsteadPage {
         title: "This test page stopped",
         reason: cause.sentence(),
-        hint: "",
+        hint: "Try again starts it in a new page process.",
         ways: &[WayOn::TryAgain],
     };
     instead_page_reads(p, &page, &test_pages::address(test_pages::START), focus)

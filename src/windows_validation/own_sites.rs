@@ -1054,7 +1054,7 @@ fn refusal_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
             let page = own_place::InsteadPage {
                 title: "This page stopped",
                 reason: crate::own_tab::Cause::Crashed.sentence(),
-                hint: "",
+                hint: "Try again starts it in a new page process.",
                 ways: &[
                     own_place::WayOn::TryAgain,
                     own_place::WayOn::OpenInSystemEngine,

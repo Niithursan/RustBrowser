@@ -16,23 +16,32 @@ pub fn read() -> Proxy {
     // SAFETY: `config` is a valid structure for the call to fill, and lives until it
     // returns.
     let answer = unsafe { WinHttpGetIEProxyConfigForCurrentUser(&mut config) };
-    judge(answer.map(|()| config))
+    // SAFETY: Windows allocated the texts for the caller to free, and nothing else uses them.
+    unsafe { judge(answer.map(|()| config)) }
 }
 
 /// Takes the texts in the answer over and frees them. That networks may announce a proxy
 /// ("Automatically detect settings") is on by default and counts as none (decision record
 /// 0009). That some sites are excepted does not matter, because the own engine cannot tell
 /// what the person relies on the proxy for.
-fn judge(answer: windows::core::Result<WINHTTP_CURRENT_USER_IE_PROXY_CONFIG>) -> Proxy {
+///
+/// # Safety
+/// As for [`take`], for each text in the answer.
+unsafe fn judge(answer: windows::core::Result<WINHTTP_CURRENT_USER_IE_PROXY_CONFIG>) -> Proxy {
     let config = match answer {
         Ok(config) => config,
         // There are no such settings.
         Err(error) if error.code() == ERROR_FILE_NOT_FOUND.to_hresult() => return Proxy::None,
         Err(_) => return Proxy::Unknown,
     };
-    let script = take(config.lpszAutoConfigUrl);
-    let proxy = take(config.lpszProxy);
-    take(config.lpszProxyBypass);
+    // SAFETY: the caller promises it for each of them, and each is taken once.
+    let (script, proxy, _) = unsafe {
+        (
+            take(config.lpszAutoConfigUrl),
+            take(config.lpszProxy),
+            take(config.lpszProxyBypass),
+        )
+    };
     if script || proxy {
         Proxy::Set
     } else {
@@ -41,12 +50,15 @@ fn judge(answer: windows::core::Result<WINHTTP_CURRENT_USER_IE_PROXY_CONFIG>) ->
 }
 
 /// Whether there is any text here, which is freed.
-fn take(text: PWSTR) -> bool {
+///
+/// # Safety
+/// `text` is null, or a text that ends with a zero, was allocated with `GlobalAlloc` and is
+/// not used by anyone afterwards.
+unsafe fn take(text: PWSTR) -> bool {
     if text.is_null() {
         return false;
     }
-    // SAFETY: Windows gave this text, which ends with a zero. It was allocated for the
-    // caller to free with `GlobalFree`, and is not used after that.
+    // SAFETY: the caller promises a text that can be read up to its zero, then freed.
     unsafe {
         let is_set = *text.0 != 0;
         let _ = GlobalFree(Some(HGLOBAL(text.0.cast())));
@@ -103,13 +115,15 @@ mod tests {
                 lpszProxyBypass: text(except),
             };
             let said = (detect, given_proxy, except, given_script);
-            assert_eq!(judge(Ok(answer)), expected, "{said:?}");
+            // SAFETY: `text` allocated them all, and nothing else has them.
+            assert_eq!(unsafe { judge(Ok(answer)) }, expected, "{said:?}");
         }
     }
 
     #[test]
     fn settings_that_cannot_be_read_are_not_taken_for_none() {
-        let failed = |error: WIN32_ERROR| judge(Err(Error::from(error.to_hresult())));
+        // SAFETY: there are no texts.
+        let failed = |error: WIN32_ERROR| unsafe { judge(Err(Error::from(error.to_hresult()))) };
         assert_eq!(failed(ERROR_NOT_ENOUGH_MEMORY), Proxy::Unknown);
         assert_eq!(failed(ERROR_FILE_NOT_FOUND), Proxy::None);
     }

@@ -132,7 +132,8 @@ pub enum Place {
     Address(WebLocation),
     /// The address of a website that had a username or password in it, without them.
     WithLogin(WebLocation),
-    /// The address of a website that no engine opens, because it is too long.
+    /// The address of a website that no engine opens, because it is too long. Without a
+    /// username and password too.
     TooLong(String),
     /// What was typed when it is not an address.
     Words(String),
@@ -170,13 +171,10 @@ impl Place {
         {
             return None;
         }
-        let too_long = || Some(Place::TooLong(address.to_owned()));
-        if address.len() > MAX_ADDRESS {
-            return too_long();
-        }
         let read = without_login(address)?;
-        if read.len() > MAX_ADDRESS {
-            return too_long();
+        // A link's address may have been cut, so what is left of it is not to be opened.
+        if address.len() > MAX_ADDRESS || read.len() > MAX_ADDRESS {
+            return Some(Place::TooLong(read));
         }
         WebLocation::parse(&read).ok().map(Place::WithLogin)
     }
@@ -1193,6 +1191,20 @@ mod tests {
             assert!(place.in_system_engine(SearchEngine::Google).is_err());
             let link = Place::TestPage("start").linked(&address);
             assert!(matches!(link, Ok(Place::TooLong(_))));
+        }
+        // Neither is the password of one kept, wherever its length comes from.
+        let long_login = format!("https://name:{}@a.example/", "secret".repeat(1500));
+        let long_path = long(9000).replace("//", "//name:secret@");
+        let grows = format!("https://name:secret@a.example/{}", "\u{e9}".repeat(2000));
+        for address in [long_login, long_path, grows] {
+            for place in [
+                typed(&address),
+                Place::TestPage("start").linked(&address).unwrap(),
+            ] {
+                assert!(!format!("{place:?}").contains("secret"));
+                assert!(place.text().starts_with("https://a.example/"));
+                assert!(place.refusal(OPEN, NOW).is_some());
+            }
         }
         // Not everything long is an address.
         assert!(Place::typed(&"x".repeat(9000)).is_err());
