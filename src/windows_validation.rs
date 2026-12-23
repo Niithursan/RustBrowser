@@ -10490,12 +10490,14 @@ fn own_engine_limits_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), St
         2 => {
             if shown(p.s()?) == Some(BLUE) && notice_bar_shows(p, CUT_SHORT)? {
                 // What the browser says itself goes first.
-                p.command(el, 0, Command::ZoomIn)?;
+                let s = p.s()?;
+                s.notice = "Said by the browser".into();
+                s.render();
                 p.next();
             }
         }
         3 => {
-            if notice_bar_shows(p, crate::own_tab::NO_ZOOM)? {
+            if notice_bar_shows(p, "Said by the browser")? {
                 p.command(el, 0, Command::DismissNotice)?;
                 p.next();
             }
@@ -10621,14 +10623,14 @@ fn window_at(own: &crate::own_tab::OwnTab, x: i32, y: i32) -> windows::Win32::Fo
     Default::default()
 }
 
-/// Seam 3 of an own-engine tab's life among other tabs: zoom commands are
-/// refused with a notice; a hidden tab keeps its page process, awake, but no
+/// Seam 3 of an own-engine tab's life among other tabs: it zooms with the
+/// commands, the wheel and the Menu's buttons, and at 100% again it is where it was;
+/// a hidden tab keeps its page process, awake, but no
 /// picture, and comes back as it was without ever showing an empty page in
 /// place of the website before it; a dropdown opens over its live page; it
 /// fills the window while that is full screen, and a fullscreen website gives
 /// way to it.
 fn own_engine_life_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
-    const NO_ZOOM: &str = "Zoom is not available for own engine test pages yet";
     const AREA: (f64, f64, f64, f64) = (300.0, 90.0, 200.0, 300.0);
     let url = p.url.clone();
     let (phase, at) = (p.phase, p.at);
@@ -10679,19 +10681,22 @@ fn own_engine_life_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), Stri
             }
         }
         2 => {
-            for command in [Command::ZoomIn, Command::ZoomOut, Command::ResetZoom] {
+            for (command, zoom) in [
+                (Command::ZoomIn, 1.1),
+                (Command::ZoomIn, 1.25),
+                (Command::ZoomOut, 1.1),
+                (Command::ResetZoom, 1.0),
+            ] {
                 let name = format!("{command:?}");
-                p.s()?.notice.clear();
                 p.command(el, 0, command)?;
-                let notice = &p.s()?.notice;
-                if notice != NO_ZOOM {
-                    return Err(format!("{name} in an own-engine tab said {notice:?}"));
+                let (_, own) = the_own_tab(p.s()?)?;
+                if own.zoom() != zoom {
+                    return Err(format!("{name} made it {}, not {zoom}", own.zoom()));
                 }
             }
             let s = p.s()?;
-            s.notice.clear();
             let (_, own) = the_own_tab(s)?;
-            // Ctrl with the wheel zooms in other tabs.
+            // Ctrl with the wheel is the same command.
             // SAFETY: sends a message to this thread's own window.
             unsafe {
                 SendMessageW(
@@ -10703,12 +10708,22 @@ fn own_engine_life_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), Stri
             }
             p.next();
         }
+        // The page is drawn larger, and the toolbar says how much and offers its buttons.
         3 => {
+            const ZOOM_SHOWN: &str = "(()=>{const b=id=>document.getElementById(id);\
+                return [b('zoom-level').textContent,b('zoom-row').hidden,b('reset-zoom').textContent,\
+                b('zoom-in').disabled,b('zoom-out').disabled,b('reset-zoom').disabled].join()})()";
+            let answer = toolbar_answer(p);
             let s = p.s()?;
-            if s.notice == NO_ZOOM {
-                if own_page_rows(s).is_none_or(|(.., rows)| rows != marks) {
-                    return Err("A refused zoom changed the page".into());
+            let larger = own_page_rows(s).is_some_and(|(.., rows)| rows != marks);
+            let zoom = the_own_tab(s)?.1.zoom();
+            if zoom == 1.1 && larger {
+                if answer.as_deref() == Some("110% (reset),false,110%,false,false,false") {
+                    ask_toolbar(p, "document.getElementById('zoom-level').click();'clicked'")?;
+                } else {
+                    ask_toolbar(p, ZOOM_SHOWN)?;
                 }
+            } else if zoom == 1.0 && !larger && own_page_rows(s).is_some() {
                 let (_, own) = the_own_tab(p.s()?)?;
                 let number = own.process_number().ok_or("No page process")?;
                 p.marks.push(number as usize);

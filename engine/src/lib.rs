@@ -62,6 +62,9 @@ use std::sync::Arc;
 /// The largest picture the engine draws, per side, in screen pixels.
 pub const MAX_PICTURE_SIDE: u32 = 16_384;
 
+/// The largest scale: Windows' largest display scale, 500%, at the largest zoom, 500%.
+const MAX_SCALE: f32 = 25.0;
+
 /// The page area: its size in screen pixels and how many screen pixels make one
 /// CSS pixel (the display scale times the zoom).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -76,7 +79,7 @@ impl Viewport {
         (1..=MAX_PICTURE_SIDE).contains(&self.width)
             && (1..=MAX_PICTURE_SIDE).contains(&self.height)
             && self.scale.is_finite()
-            && (0.25..=8.0).contains(&self.scale)
+            && (0.25..=MAX_SCALE).contains(&self.scale)
     }
 
     fn area(self) -> layout::Area {
@@ -279,6 +282,9 @@ pub struct Page {
     drawing: Option<Drawing>,
     /// In CSS pixels, kept apart from the drawing list, which has page positions.
     scroll_y: f32,
+    /// The text that stays where it is while the scale changes, from the first change
+    /// until the page is scrolled: zoomed in and out again, it is where it was.
+    held: Option<lookup::Held>,
     /// The link the pointer's button went down on.
     pressed: Option<NodeId>,
     /// The canvas colour of the last layout, opaque.
@@ -326,6 +332,7 @@ impl Page {
             viewport: None,
             drawing: None,
             scroll_y: 0.0,
+            held: None,
             pressed: None,
             background: [255; 3],
             events: VecDeque::new(),
@@ -363,13 +370,22 @@ impl Page {
     }
 
     /// Sets the page area. Returns false, changing nothing, for a size or scale
-    /// the engine does not draw. A new one lays the page out again; the
-    /// scroll position stays as far as the page still reaches.
+    /// the engine does not draw. A new one lays the page out again. The
+    /// scroll position stays as far as the page still reaches; when the scale changes,
+    /// which is what zooming does, the text at the top stays in place instead.
     pub fn set_viewport(&mut self, viewport: Viewport) -> bool {
         if !viewport.usable() {
             return false;
         }
         if self.viewport != Some(viewport) {
+            // Without a drawing nobody has seen the last size, and what it held still counts.
+            if let (Some(before), Some(drawing)) = (self.viewport, &self.drawing) {
+                if before.scale == viewport.scale {
+                    self.held = None;
+                } else if self.held.is_none() && self.scroll_y > 0.0 {
+                    self.held = lookup::first_text(&drawing.tree, self.scroll_y);
+                }
+            }
             self.viewport = Some(viewport);
             self.drawing = None;
         }
@@ -431,6 +447,7 @@ impl Page {
             Input::Text(_) | Input::PointerMoved { .. } | Input::Focus(_) => return Vec::new(),
         };
         if self.scroll_to(to) {
+            self.held = None;
             // A position the layout reported is out of date now.
             self.events.retain(|e| !matches!(e, Event::Scrolled { .. }));
             vec![Event::Scrolled { y: self.scroll_y }]
@@ -474,6 +491,7 @@ impl Page {
     /// Takes the page's layout for this viewport, the current one.
     fn show(&mut self, tree: layout::LayoutTree, viewport: Viewport) {
         let area = viewport.area();
+        let held = self.held.as_ref().and_then(|held| held.scroll(&tree));
         let list = display::build(&tree, &self.images, viewport.scale);
         let canvas = display::over_white(tree.canvas.color);
         self.background = [canvas.r, canvas.g, canvas.b];
@@ -483,7 +501,7 @@ impl Page {
             tree,
         });
         // A page that got shorter may no longer reach the scroll position.
-        if self.scroll_to(self.scroll_y) {
+        if self.scroll_to(held.unwrap_or(self.scroll_y)) {
             self.events.push_back(Event::Scrolled { y: self.scroll_y });
         }
     }

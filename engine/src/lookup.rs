@@ -78,6 +78,62 @@ pub fn at(
     })
 }
 
+/// A place in the page's text and how far below the top of the page area its line
+/// starts, in CSS pixels.
+#[derive(Debug)]
+pub struct Held {
+    node: NodeId,
+    /// The byte of the node's text.
+    at: usize,
+    below: f32,
+}
+
+impl Held {
+    /// How far down the page has to be scrolled in this layout for the text to be where
+    /// it was. `None` if the text is not in it.
+    pub fn scroll(&self, tree: &LayoutTree) -> Option<f32> {
+        let after = |piece: &TextPiece| piece.node == self.node && piece.range.end > self.at;
+        texts(tree)
+            .filter(|(piece, _)| after(piece))
+            .min_by_key(|(piece, _)| piece.range.start)
+            .map(|(_, top)| top - self.below)
+    }
+}
+
+/// The text at the top of a page scrolled `scroll` down: the first that starts there or
+/// further down, so that a line cut by the edge gives way to the next, or else the last
+/// before it.
+pub fn first_text(tree: &LayoutTree, scroll: f32) -> Option<Held> {
+    // Of texts at the same height the one painted first.
+    let below = texts(tree).filter(|(_, top)| *top >= scroll);
+    let (piece, top) = below
+        .min_by(|(_, a), (_, b)| a.total_cmp(b))
+        .or_else(|| texts(tree).max_by(|(_, a), (_, b)| a.total_cmp(b)))?;
+    Some(Held {
+        node: piece.node,
+        at: piece.range.start,
+        below: top - scroll,
+    })
+}
+
+/// The page's own text that scrolls with it and can be seen, with each piece's top on
+/// the page.
+fn texts(tree: &LayoutTree) -> impl Iterator<Item = (&TextPiece, f32)> {
+    tree.painted().into_iter().filter_map(|item| {
+        let Part::Text(piece) = item.part else {
+            return None;
+        };
+        let top = item.top + piece.baseline - piece.ascent;
+        let bottom = item.top + piece.baseline + piece.descent;
+        let (left, right) = (item.left, item.left + piece.width);
+        let cut_away = item.clip.is_some_and(|clip| {
+            clip.right <= left || clip.left >= right || clip.bottom <= top || clip.top >= bottom
+        });
+        let own = !item.fixed && piece.pseudo.is_none();
+        (own && right > 0.0 && !cut_away).then_some((piece, top))
+    })
+}
+
 /// The position between two letters of the piece nearest to `x`, which is from
 /// the piece's left edge, as a byte position in the node's text.
 fn position(piece: &TextPiece, x: f32) -> Option<usize> {

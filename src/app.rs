@@ -4095,12 +4095,16 @@ impl Session {
             .and_then(|url| url.host_str().map(str::to_string));
         let own_warning = self.own_warning().map(|(_, warning)| warning);
         let state = ToolbarState {
-            zoom_percent: active
-                .content
-                .engine
-                .system()
-                .and_then(|engine| engine.zoom_factor().ok())
-                .map(|zoom| (zoom * 100.0).round() as u32),
+            zoom_percent: match active.content.engine.own() {
+                // A refusal or stopped page does not zoom.
+                Some(own) => self.effective_panel().is_none().then(|| own.zoom()),
+                None => active
+                    .content
+                    .engine
+                    .system()
+                    .and_then(|engine| engine.zoom_factor().ok()),
+            }
+            .map(|zoom| (zoom * 100.0).round() as u32),
             page_tools: self.effective_panel().is_none() && navigation::allowed(&source),
             settings: &self.settings,
             private: self.private,
@@ -4332,12 +4336,14 @@ impl Session {
                     return Err("Find, zoom and print apply to the visible website page. Return to the page first (F7).".into());
                 }
                 let tab = self.tabs.active().ok_or("No website tab is selected.")?;
-                let zoom = matches!(
-                    command,
-                    Command::ZoomIn | Command::ZoomOut | Command::ResetZoom
-                );
-                if zoom && tab.content.engine.own().is_some() {
-                    self.notice = crate::own_tab::NO_ZOOM.into();
+                if let Some(own) = tab.content.engine.own() {
+                    let zoom = match command {
+                        Command::ZoomIn => crate::engine::next_zoom(own.zoom(), true),
+                        Command::ZoomOut => crate::engine::next_zoom(own.zoom(), false),
+                        Command::ResetZoom => 1.0,
+                        _ => return Err(crate::own_tab::NO_FIND_OR_PRINT.into()),
+                    };
+                    own.set_zoom(zoom)?;
                     self.render();
                     return Ok(());
                 }

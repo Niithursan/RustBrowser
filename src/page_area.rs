@@ -117,7 +117,8 @@ impl Shared {
     /// The point a mouse message names, in CSS pixels.
     fn point(&self, lparam: LPARAM) -> (f32, f32) {
         let (x, y) = halves(lparam.0);
-        let scale = self.frame.borrow().scale as f32;
+        let frame = self.frame.borrow();
+        let scale = (frame.scale * frame.zoom) as f32;
         (f32::from(x) / scale, f32::from(y) / scale)
     }
 
@@ -203,6 +204,8 @@ struct Frame {
     surface: COLORREF,
     /// Screen pixels per logical pixel.
     scale: f64,
+    /// CSS pixels are this much larger than logical pixels: the tab's zoom.
+    zoom: f64,
 }
 
 fn colour([red, green, blue]: [u8; 3]) -> COLORREF {
@@ -265,6 +268,7 @@ impl PageAreaWindow {
             background: BACKGROUND,
             surface: BACKGROUND,
             scale: 1.0,
+            zoom: 1.0,
         });
         let shared = Box::new(Shared {
             frame,
@@ -426,6 +430,11 @@ impl PageAreaWindow {
     /// Screen pixels per logical pixel, for input.
     pub fn set_scale(&self, scale: f64) {
         self.shared.frame.borrow_mut().scale = scale;
+    }
+
+    /// How much larger the page is shown than at 100%, for input.
+    pub fn set_zoom(&self, zoom: f64) {
+        self.shared.frame.borrow_mut().zoom = zoom;
     }
 
     fn repaint(&self) {
@@ -706,9 +715,14 @@ unsafe extern "system" fn procedure(
                     );
                     let mut client = RECT::default();
                     let _ = GetClientRect(hwnd, &mut client);
-                    let height = client.bottom as f32 / shared.frame.borrow().scale as f32;
+                    let (scale, zoom) = {
+                        let frame = shared.frame.borrow();
+                        (frame.scale as f32, frame.zoom as f32)
+                    };
+                    // As far on the screen at every zoom.
+                    let height = client.bottom as f32 / scale;
                     shared.push(Input::Wheel {
-                        y: f32::from(turned) / -120.0 * notch(lines, height),
+                        y: f32::from(turned) / -120.0 * notch(lines, height) / zoom,
                     });
                 }
                 LRESULT(0)

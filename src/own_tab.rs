@@ -65,8 +65,8 @@ use windows::Win32::Foundation::HWND;
 pub const ONLY_TEST_PAGES: &str = "The own engine opens only test pages for now";
 /// What it says of any link on a website, also one to a test page.
 pub const NO_SITE_LINKS: &str = "The own engine does not follow links on websites yet";
-/// What zoom commands say in an own-engine tab.
-pub const NO_ZOOM: &str = "Zoom is not available for own engine test pages yet";
+/// What the find and print commands say in an own-engine tab.
+pub const NO_FIND_OR_PRINT: &str = "The own engine cannot find in a page or print yet";
 
 /// The warning of a page past the engine's limits, which shows what it read.
 const TOO_LARGE: &str = "This test page is too large for the own engine; it shows what it read.";
@@ -242,7 +242,12 @@ pub struct OwnTab {
     area: PageAreaWindow,
     /// Screen pixels per logical pixel: the window's display scale.
     scale: Cell<f64>,
-    /// The page size (screen pixels) and scale last sent to the page process.
+    /// The tab's zoom, 1.0 for 100%. It stays through every page the tab opens and
+    /// every page process. The page process is told only the scale it makes with the
+    /// display's.
+    zoom: Cell<f64>,
+    /// The page size (screen pixels) and scale, zoom included, last sent to the page
+    /// process.
     sent: Cell<Option<(u32, u32, f64)>>,
     showing: Cell<Showing>,
     /// The picture was given up while hidden, so showing asks for a new one.
@@ -311,6 +316,7 @@ impl OwnTab {
             pending: RefCell::new(Vec::new()),
             area,
             scale: Cell::new(1.0),
+            zoom: Cell::new(1.0),
             sent: Cell::new(None),
             showing: Cell::new(Showing::NotYet),
             gave_up: Cell::new(false),
@@ -933,6 +939,35 @@ impl OwnTab {
         }
     }
 
+    pub fn zoom(&self) -> f64 {
+        self.zoom.get()
+    }
+
+    /// Zooms the page, which is drawn again for it, and every later one in this tab.
+    pub fn set_zoom(&self, zoom: f64) -> Result<(), String> {
+        self.zoom.set(zoom);
+        self.area.set_zoom(zoom);
+        match self.sent.get() {
+            Some((width, height, _)) => self.ask_for_size(width, height),
+            None => Ok(()),
+        }
+    }
+
+    /// Has the page drawn at a size in screen pixels, unless it already is at the
+    /// current scale and zoom.
+    fn ask_for_size(&self, width: u32, height: u32) -> Result<(), String> {
+        let size = Some((width, height, self.scale.get() * self.zoom.get()));
+        if self.sent.get() == size {
+            return Ok(());
+        }
+        self.sent.set(size);
+        // With its picture given up, it gets the size when it is shown.
+        match self.process.borrow_mut().as_mut() {
+            Some(process) if !self.gave_up.get() => self.send_size(process),
+            _ => Ok(()),
+        }
+    }
+
     pub fn area(&self) -> &PageAreaWindow {
         &self.area
     }
@@ -1044,16 +1079,7 @@ impl ContentEngine for OwnTab {
         let (width, height) = (side(area.width), side(area.height));
         self.area
             .place(pixels(area.x), pixels(area.y), width as i32, height as i32)?;
-        if self.sent.get() != Some((width, height, scale)) {
-            self.sent.set(Some((width, height, scale)));
-            // With its picture given up, it gets the size when it is shown.
-            if !self.gave_up.get()
-                && let Some(process) = self.process.borrow_mut().as_mut()
-            {
-                self.send_size(process)?;
-            }
-        }
-        Ok(())
+        Ok(self.ask_for_size(width, height)?)
     }
 }
 #[cfg(test)]
@@ -1070,7 +1096,7 @@ mod tests {
     };
     use windows::Win32::{
         Foundation::{LPARAM, WPARAM},
-        UI::WindowsAndMessaging::{SendMessageW, WM_CHAR, WM_KEYDOWN},
+        UI::WindowsAndMessaging::{SendMessageW, WM_CHAR, WM_KEYDOWN, WM_MOUSEWHEEL},
     };
 
     /// The page program `cargo build -p rust-browser-page` put beside this
@@ -1236,6 +1262,27 @@ mod tests {
         send(WM_KEYDOWN, 0x24);
         wait_until("page back at its top", &|| tab.scroll() == 0.0);
 
+        // Zoomed, the page has the same screen pixels, and a point or a notch of the wheel
+        // is as much less of it.
+        let pixels = || tab.with_picture(|p| p.map(|p| p.pixels.clone())).unwrap();
+        let at_100 = pixels();
+        tab.set_zoom(2.0).unwrap();
+        wait_until("zoomed picture", &|| pixels() != at_100);
+        assert_eq!(size(), Some((600, 450)));
+        let at_200 = pixels();
+        let turned = |zoom: f64| {
+            tab.set_zoom(zoom).unwrap();
+            tab.area().take_input();
+            send(WM_MOUSEWHEEL, (-120i16 as u16 as usize) << 16);
+            match tab.area().take_input()[..] {
+                [Input::Wheel { y }] => y,
+                ref other => panic!("{other:?}"),
+            }
+        };
+        let (near, far) = (turned(2.0), turned(1.0));
+        assert_eq!(near * 2.0, far);
+        tab.set_zoom(2.0).unwrap();
+
         // Stop ends a load before its first picture, its page process with it;
         // after that picture there is nothing to stop.
         assert!(!tab.loading());
@@ -1252,7 +1299,7 @@ mod tests {
         // Its title never came, and the last page's must not stay.
         assert_eq!(tab.pump(), [Change::Title(tab.address())]);
         assert_eq!(tab.pump(), []);
-        // Going back opens the page in a fresh page process.
+        // Going back opens the page in a fresh page process, at the tab's zoom.
         tab.navigate(NavigationCommand::Back).unwrap();
         assert!(tab.loading());
         // A key pressed before its first picture does not move it.
@@ -1262,6 +1309,10 @@ mod tests {
         assert_eq!(tab.scroll(), 0.0);
         assert_eq!(tab.history(), (false, true));
         assert_eq!(size(), Some((600, 450)));
+        assert_eq!(tab.zoom(), 2.0);
+        assert!(pixels() == at_200);
+        tab.set_zoom(1.0).unwrap();
+        wait_until("picture at 100% again", &|| pixels() == at_100);
 
         assert_eq!(tab.status(), Some(Status::Running));
         assert!(title.take().is_some_and(|t: String| !t.is_empty()));

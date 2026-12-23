@@ -29,7 +29,7 @@ const SCREEN: Viewport = Viewport {
     scale: 1.0,
 };
 
-/// How many scroll steps and how many resize steps are measured.
+/// How many scroll steps, resize steps and zoom steps are measured.
 /// Without optimisation the times say nothing: enough to see the memory.
 const STEPS: usize = if cfg!(debug_assertions) { 5 } else { 100 };
 
@@ -56,9 +56,9 @@ fn half_and_95(mut steps: Vec<f64>) -> [f64; 2] {
 }
 
 /// What is measured of one page, in the order the child process writes it:
-/// opening it, its first picture, scrolling (two numbers), resizing (two) and
-/// its memory (zero where the system does not say).
-const NUMBERS: usize = 7;
+/// opening it, its first picture, scrolling (two numbers), resizing (two), zooming (two)
+/// and its memory (zero where the system does not say).
+const NUMBERS: usize = 9;
 
 /// Measures the page named by `MEASURE_PAGE`; started by the test below.
 #[test]
@@ -98,9 +98,24 @@ fn measured_page() {
             draw(&mut page, Viewport { width, ..SCREEN })
         })
         .collect();
+    // In and out between 100% and 500%, from where a person has read some of the page.
+    let zooms = [
+        1.0, 1.1, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0, 4.0, 5.0, 4.0, 3.0, 2.5, 2.0, 1.75, 1.5, 1.25,
+        1.1,
+    ];
+    draw(&mut page, SCREEN);
+    let zoom = (0..STEPS)
+        .map(|step| {
+            let scale = zooms[(step + 1) % zooms.len()];
+            draw(&mut page, Viewport { scale, ..SCREEN })
+        })
+        .collect();
     let ([half, most], [resize_half, resize_most]) = (half_and_95(scroll), half_and_95(resize));
+    let [zoom_half, zoom_most] = half_and_95(zoom);
     let memory = peak_memory().unwrap_or(0.0);
-    println!("measured: {open} {first} {half} {most} {resize_half} {resize_most} {memory}");
+    println!(
+        "measured: {open} {first} {half} {most} {resize_half} {resize_most} {zoom_half} {zoom_most} {memory}"
+    );
 }
 
 /// Measures one page in a process of its own.
@@ -130,8 +145,8 @@ fn every_page_stays_within_its_memory_limit() {
     let mut report = format!(
         "### Own engine test pages\n\n\
         Measured at {} x {}, {}. Memory is enforced; times are only reported.\n\n\
-        | Page | Open | First picture | Scroll step, half / 95% | Resize step, half / 95% | Peak memory | Limit |\n\
-        | --- | ---: | ---: | ---: | ---: | ---: | ---: |\n",
+        | Page | Open | First picture | Scroll step, half / 95% | Resize step, half / 95% | Zoom step, half / 95% | Peak memory | Limit |\n\
+        | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |\n",
         SCREEN.width,
         SCREEN.height,
         if cfg!(debug_assertions) {
@@ -143,7 +158,17 @@ fn every_page_stays_within_its_memory_limit() {
     let mut over = Vec::new();
     for page in shipped::files("html") {
         let name = shipped::name(&page);
-        let [open, first, half, most, resize_half, resize_most, memory] = measure(name);
+        let [
+            open,
+            first,
+            half,
+            most,
+            resize_half,
+            resize_most,
+            zoom_half,
+            zoom_most,
+            memory,
+        ] = measure(name);
         let peak = if memory > 0.0 {
             format!("{memory:.1} MiB")
         } else {
@@ -153,7 +178,7 @@ fn every_page_stays_within_its_memory_limit() {
         assert!(memory > 0.0 || cfg!(not(target_os = "linux")), "{name}");
         report += &format!(
             "| {name} | {open:.1} ms | {first:.1} ms | {half:.1} / {most:.1} ms | \
-            {resize_half:.1} / {resize_most:.1} ms | {peak} | {limit} MiB |\n"
+            {resize_half:.1} / {resize_most:.1} ms | {zoom_half:.1} / {zoom_most:.1} ms | {peak} | {limit} MiB |\n"
         );
         if memory > limit {
             over.push(format!("{name}: {peak}, not {limit} MiB"));

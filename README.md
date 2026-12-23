@@ -1281,9 +1281,11 @@ page's address, such as `rust-browser:test/boxes`, opens that page. Bookmarks, h
 entries and Home open a new tab with the system engine. The page scrolls with the wheel, the arrow keys, Page Up, Page Down, Space,
 Shift+Space, Home and End once it has the keyboard (click it or select its tab); the
 browser's shortcuts still come first. Resizing lays the page out again and keeps its
-scroll position; pages do not scroll sideways yet. Zoom commands, Ctrl with the wheel
-included, change nothing and show "Zoom is not available for own engine test pages
-yet" (on a stopped or refusal page, that they require a website page). An own-engine tab never sleeps: hidden, it keeps its page process and gives up
+scroll position; pages do not scroll sideways yet. Zoom works as in website tabs, in the
+same steps from 25% to 500%, with the keys, Ctrl with the wheel and the Menu. The text at
+the top of the window stays in place, and the zoom belongs to the tab: it stays through
+links, Back and Reload, and is 100% again after a restart. Find and print are not
+available yet (on a stopped or refusal page, all three require a website page). An own-engine tab never sleeps: hidden, it keeps its page process and gives up
 only the memory of its picture, which is drawn again when the tab is shown. A click
 on a link opens that test page in the same tab, with its address and title, and Back and Forward return to where each page was scrolled to. A link to
 anything else opens nowhere, not in the system engine either, and the notice says "The
