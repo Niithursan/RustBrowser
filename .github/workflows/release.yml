@@ -76,7 +76,7 @@ jobs:
           # on these machines; LPAC is an owner checklist item on a real machine.
           cargo build --locked -p rust-browser-page
           if ($LASTEXITCODE -ne 0) { throw 'Page program build failed' }
-          # A debug build that reaches only our own test server; none of it is packaged.
+          # A debug build that can be led to our own test server; none of it is packaged.
           cargo build --locked -p rust-browser-network --features test-server
           if ($LASTEXITCODE -ne 0) { throw 'Network program build with the test server failed' }
           $env:PAGE_LOCKDOWN = 'appcontainer'
@@ -283,7 +283,7 @@ jobs:
           PAGE_LOCKDOWN: appcontainer
       # The library that fetches, once more with the way to our own test server.
       - run: cargo test -p fetching --features test-server --locked
-      - run: cargo test -p rust-browser-network --features test-server --test loop --test certificates --locked
+      - run: cargo test -p rust-browser-network --features test-server --test loop --test certificates --test test_server --locked
         env:
           PAGE_LOCKDOWN: appcontainer
       # And as people get it: a release build, which has no such way.

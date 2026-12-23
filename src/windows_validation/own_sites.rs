@@ -17,7 +17,7 @@ use std::sync::{Condvar, OnceLock};
 #[path = "../../fetching/tests/server/mod.rs"]
 mod server;
 
-/// In the page's own text and nowhere else, so that a copy kept on disk shows.
+/// In the page's and its style sheet's own text and nowhere else, so that a copy kept on disk shows.
 const MARK: &str = "marmalade-7f3e19";
 const BLUE: [u8; 3] = [0x20, 0x60, 0xA0];
 const GREEN: [u8; 3] = [0x20, 0x80, 0x40];
@@ -89,7 +89,7 @@ fn start_site() -> Site {
             "/new" => page("Elsewhere", "green.css", ""),
             "/blue.css" => answer(
                 "text/css",
-                b"html{background:#2060a0}img{position:absolute;top:0;left:0;width:99px;height:99px}",
+                b"/*marmalade-7f3e19*/html{background:#2060a0}img{position:absolute;top:0;left:0;width:99px;height:99px}",
             ),
             "/green.css" => answer("text/css", b"html{background:#208040}"),
             _ => answer("image/png", PICTURE),
@@ -250,6 +250,8 @@ fn steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
                 )?;
                 p.marks[0] = process;
                 hold_back(true);
+                // Replaced before it answers, so it leaves nothing in the list.
+                go(p, "https://page.example/held-first")?;
                 go(p, "https://page.example/held-page")?;
                 p.next();
             }
@@ -271,6 +273,16 @@ fn steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
                     "Stop left an entry",
                     (state.back, state.forward) == (true, false),
                 )?;
+                let before = own(p.s()?, |own| own.list_for_tests())?;
+                let expected = [
+                    "rust-browser:test/start",
+                    PAGE,
+                    "https://page.example/second",
+                    "https://other.example/new",
+                ];
+                if before != expected {
+                    return Err(format!("The list is {before:?}"));
+                }
                 go(p, "https://page.example/broken-off")?;
                 p.next();
             }
@@ -278,6 +290,8 @@ fn steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
         // Stopped after that, the page shows what has arrived.
         12 => {
             if asked("GET /held-too.png ") == 1 {
+                // A second press takes nothing away.
+                p.command(el, 0, Command::Stop)?;
                 p.command(el, 0, Command::Stop)?;
                 p.next();
             }
@@ -337,15 +351,44 @@ fn steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
                 p.next();
             }
         }
-        // Hidden, it had given up its picture.
+        // Its network process ends without a load under way: both tabs keep their pages.
         18 => {
             if shown(p.s()?).is_some_and(|page| page.1 == "Broken off") {
+                p.command(el, 0, Command::NewOwnEngineTab)?;
+                go(p, "https://other.example/new")?;
+                p.next();
+            }
+        }
+        19 => {
+            if shown(p.s()?).is_some_and(|page| page.1 == "Elsewhere") {
+                let own_engine = p.s()?.own_engine.as_ref().ok_or("No own engine")?;
+                own_engine
+                    .fetching()
+                    .with_network(|network| network.kill_for_tests());
+                p.next();
+            }
+        }
+        20 => {
+            if network(p.s()?).is_none() {
+                let page = shown(p.s()?).ok_or("The page went with the network process")?;
+                expect(
+                    "It shows another page",
+                    page.1 == "Elsewhere" && page.2 == GREEN,
+                )?;
+                p.command(el, 0, Command::CloseActive)?;
+                p.next();
+            }
+        }
+        // Hidden, it had given up its picture.
+        21 => {
+            if shown(p.s()?).is_some_and(|page| page.1 == "Broken off" && page.2 == RED) {
+                expect("It started again by itself", network(p.s()?).is_none())?;
                 go(p, "https://nowhere.test/")?;
                 p.next();
             }
         }
         // An address without a page gives the browser's own, with only a new try.
-        19 => {
+        22 => {
             if own(p.s()?, |own| own.refused())? == Some(Refusal::NotLoaded) {
                 let s = p.s()?;
                 expect(
@@ -358,7 +401,7 @@ fn steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
                 p.next();
             }
         }
-        20 => {
+        23 => {
             if shown(p.s()?).is_some_and(|page| page.1 == "Broken off") {
                 p.marks[0] = page_process(p.s()?)?;
                 expect("Back needs it again", network(p.s()?).is_some())?;
@@ -366,13 +409,24 @@ fn steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
                 p.next();
             }
         }
-        21 => {
+        24 => {
             let process = page_process(p.s()?);
             if start_page_shown(p.s()?).is_some() {
                 let process = process?;
                 expect("A test page is in a site's process", process != p.marks[0])?;
                 expect("It outlived the last site", network(p.s()?).is_none())?;
                 expect("The computer itself was asked", asked("GET /no.png ") == 0)?;
+                go(p, PAGE)?;
+                p.next();
+            }
+        }
+        // Closing the last tab with a site ends it at once.
+        25 => {
+            let runs = network(p.s()?).is_some();
+            if shown(p.s()?).is_some_and(|page| page.1 == "Marmalade") {
+                expect("A site without the network process", runs)?;
+                p.command(el, 0, Command::CloseActive)?;
+                expect("It outlived the last tab", network(p.s()?).is_none())?;
                 p.log.push("own engine: pages from the test server".into());
                 p.done = true;
                 el.exit();
@@ -407,6 +461,8 @@ fn with_mark(folder: &Path, found: &mut Vec<PathBuf>) {
         let path = entry.path();
         if path.is_dir() {
             with_mark(&path, found);
+        } else if path.extension().is_some_and(|kind| kind == "exe") {
+            // A copy of one of our programs, which is large.
         } else if let Ok(bytes) = std::fs::read(&path) {
             let has = |mark: &[u8]| bytes.windows(mark.len()).any(|part| part == mark);
             let wide: Vec<u8> = MARK.encode_utf16().flat_map(u16::to_le_bytes).collect();
@@ -422,8 +478,21 @@ fn with_mark(folder: &Path, found: &mut Vec<PathBuf>) {
 fn native_own_engine_opens_a_page_from_the_test_server() {
     SITE.get_or_init(start_site);
     let (root, _) = run("own-engine-sites", steps, |_, _| {});
+    // The profile, and where the two processes run from and would have a folder.
     let mut found = Vec::new();
     with_mark(&root, &mut found);
+    let packages = std::env::var_os("LOCALAPPDATA").map(|data| Path::new(&data).join("Packages"));
+    for (folder, start) in [
+        (std::env::temp_dir(), "rust-browser-page-"),
+        (std::env::temp_dir(), "rust-browser-network-"),
+        (packages.unwrap(), "RustBrowser."),
+    ] {
+        for entry in std::fs::read_dir(folder).unwrap().flatten() {
+            if entry.file_name().to_string_lossy().starts_with(start) {
+                with_mark(&entry.path(), &mut found);
+            }
+        }
+    }
     assert_eq!(found, [] as [PathBuf; 0], "the page was kept on disk");
     let _ = std::fs::remove_dir_all(root);
 }

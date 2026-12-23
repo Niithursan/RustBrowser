@@ -17,8 +17,8 @@ use std::{
 };
 use windows_sys::Win32::{
     Foundation::{
-        ERROR_FILE_NOT_FOUND, ERROR_PIPE_BUSY, ERROR_PIPE_CONNECTED, INVALID_HANDLE_VALUE,
-        LocalFree,
+        ERROR_FILE_NOT_FOUND, ERROR_NO_DATA, ERROR_PIPE_BUSY, ERROR_PIPE_CONNECTED,
+        INVALID_HANDLE_VALUE, LocalFree,
     },
     Security::{
         Authorization::{ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1},
@@ -185,6 +185,9 @@ fn visited(pipe: &File) -> io::Result<()> {
     // SAFETY: the handle is open, and waiting for it needs no memory of ours.
     let ok = unsafe { ConnectNamedPipe(pipe.as_raw_handle(), ptr::null_mut()) } != 0;
     let error = io::Error::last_os_error();
-    let already = error.raw_os_error() == Some(ERROR_PIPE_CONNECTED as i32);
+    // Also by one who has left again, which reading it then shows.
+    let already = [ERROR_PIPE_CONNECTED, ERROR_NO_DATA]
+        .map(|code| Some(code as i32))
+        .contains(&error.raw_os_error());
     if ok || already { Ok(()) } else { Err(error) }
 }

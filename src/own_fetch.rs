@@ -39,6 +39,8 @@ pub struct Fetching(Rc<RefCell<Shared>>);
 
 struct Shared {
     network: Network,
+    /// What calls [`Fetching::pump`].
+    wake: Wake,
     /// The tabs that show real sites, by a number of their own.
     tabs: HashMap<u64, Listening>,
     next_tab: u64,
@@ -52,23 +54,29 @@ struct Listening {
     wake: Wake,
     /// Not taken by the tab yet. The network process sends no more than there is room for
     /// until the tab has used it.
-    heard: Vec<Heard>,
+    heard: Vec<(RequestId, Heard)>,
+    /// Whether the tab's page has asked the network process that runs for anything.
+    has_asked: bool,
+    /// Whether that one has ended since. It comes after everything in `heard`.
+    has_ended: bool,
 }
 
-/// What a tab hears of the network process.
+/// What a tab hears of a request.
 enum Heard {
-    Answered(RequestId, Result<Answer, Failure>),
-    Arrived(RequestId, Asked, Result<Option<Vec<u8>>, Failure>),
-    /// It has ended.
-    Ended,
+    Answered(Result<Answer, Failure>),
+    Arrived(Asked, Result<Option<Vec<u8>>, Failure>),
 }
+
+/// How long what was put off waits, so that everything else has its turn.
+const PUT_OFF: Duration = Duration::from_millis(10);
 
 impl Fetching {
     /// Starts nothing yet. `wake` is called, also from other threads, whenever
     /// [`Fetching::pump`] has something to do.
     pub fn new(wake: Wake) -> Fetching {
         Fetching(Rc::new(RefCell::new(Shared {
-            network: Network::new(wake),
+            network: Network::new(Arc::clone(&wake)),
+            wake,
             tabs: HashMap::new(),
             next_tab: 0,
             asked: HashMap::new(),
@@ -79,39 +87,17 @@ impl Fetching {
 
     /// Hands what the network process said to the tabs that asked, and wakes them.
     pub fn pump(&self) {
-        let shared = &mut *self.0.borrow_mut();
-        for event in shared.network.pump() {
-            let (asked, last) = match &event {
-                Event::Answered(asked, answer) => (*asked, answer.is_err()),
-                Event::Arrived(asked, contents) => (*asked, !matches!(contents, Ok(Some(_)))),
-                Event::Ended(why) => {
-                    shared.ended(why);
-                    continue;
-                }
-            };
-            // A tab that stopped a request, or is gone, wants nothing of it.
-            let Some(&(tab, id)) = shared.asked.get(&asked) else {
-                continue;
-            };
-            if last {
-                shared.asked.remove(&asked);
-            }
-            if let Some(tab) = shared.tabs.get_mut(&tab) {
-                tab.heard.push(match event {
-                    Event::Answered(_, answer) => Heard::Answered(id, answer),
-                    Event::Arrived(_, contents) => Heard::Arrived(id, asked, contents),
-                    Event::Ended(_) => Heard::Ended,
-                });
-            }
-        }
-        for tab in shared.tabs.values().filter(|tab| !tab.heard.is_empty()) {
-            (tab.wake)();
-        }
+        self.0.borrow_mut().hand_out();
     }
 
     /// Puts [`Fetching::pump`] off: `wake` is called again in a moment.
     pub fn wake_later(&self) {
-        self.0.borrow().network.wake_later();
+        let shared = self.0.borrow();
+        if shared.network.is_running() {
+            shared.network.wake_later();
+        } else {
+            wake_after(&shared.wake, PUT_OFF);
+        }
     }
 
     /// Calls `look` with the network process's side, for tests.
@@ -128,16 +114,65 @@ impl Fetching {
 }
 
 impl Shared {
-    fn ended(&mut self, _why: &Stop) {
-        #[cfg(test)]
-        {
-            self.stopped = Some(_why.clone());
+    fn hand_out(&mut self) {
+        for event in self.network.pump() {
+            let (asked, heard, is_last) = match event {
+                Event::Answered(asked, answer) => {
+                    let is_last = answer.is_err();
+                    (asked, Heard::Answered(answer), is_last)
+                }
+                Event::Arrived(asked, contents) => {
+                    let is_last = !matches!(contents, Ok(Some(_)));
+                    (asked, Heard::Arrived(asked, contents), is_last)
+                }
+                Event::Ended(stop) => {
+                    self.ended(stop);
+                    continue;
+                }
+            };
+            // A tab that stopped a request, or is gone, wants nothing of it.
+            let Some(&(tab, id)) = self.asked.get(&asked) else {
+                continue;
+            };
+            if is_last {
+                self.asked.remove(&asked);
+            }
+            if let Some(tab) = self.tabs.get_mut(&tab) {
+                tab.heard.push((id, heard));
+            }
         }
-        self.asked.clear();
-        for tab in self.tabs.values_mut() {
-            tab.heard.push(Heard::Ended);
+        let tabs = self.tabs.values();
+        for tab in tabs.filter(|tab| tab.has_ended || !tab.heard.is_empty()) {
+            (tab.wake)();
         }
     }
+
+    /// The network process has ended, and every request under way was heard to fail. A
+    /// page that never asked it for anything can still ask the next one.
+    #[cfg_attr(
+        not(test),
+        expect(unused_variables, reason = "issue #218 will say why")
+    )]
+    fn ended(&mut self, stop: Stop) {
+        #[cfg(test)]
+        {
+            self.stopped = Some(stop);
+        }
+        for tab in self.tabs.values_mut() {
+            tab.has_ended |= std::mem::take(&mut tab.has_asked);
+        }
+    }
+}
+
+/// Calls `wake` after this time. False if that cannot be done.
+fn wake_after(wake: &Wake, wait: Duration) -> bool {
+    let wake = Arc::clone(wake);
+    let thread = thread::Builder::new().name("own engine wait".to_owned());
+    let started = thread.spawn(move || {
+        thread::sleep(wait);
+        wake();
+    });
+    started.is_ok()
 }
 
 /// What a tab does with its page process, in this order.
@@ -170,7 +205,6 @@ pub struct SiteLoads {
     has_page: bool,
     /// Files of a page before it, which are not loaded any more.
     too_late: Vec<FileId>,
-    is_cut_off: bool,
 }
 
 struct Waiting {
@@ -190,6 +224,8 @@ impl SiteLoads {
         let listening = Listening {
             wake: Arc::clone(&wake),
             heard: Vec::new(),
+            has_asked: false,
+            has_ended: false,
         };
         inner.tabs.insert(tab, listening);
         drop(inner);
@@ -204,7 +240,6 @@ impl SiteLoads {
             files: HashMap::new(),
             has_page: false,
             too_late: Vec::new(),
-            is_cut_off: false,
         }
     }
 
@@ -221,22 +256,19 @@ impl SiteLoads {
     }
 
     fn forget_page(&mut self) {
-        // All of it is about that page.
+        // All of it is about that page, and the next one has asked for nothing yet.
         self.hear();
+        if let Some(tab) = self.shared.0.borrow_mut().tabs.get_mut(&self.tab) {
+            tab.has_asked = false;
+        }
         let files = self.files.drain().map(|(_, file)| file);
         self.too_late.extend(files);
         self.has_page = false;
-        self.is_cut_off = false;
     }
 
     /// Loads nothing more for the page; what has arrived stays.
     pub fn cut_off(&mut self) {
-        self.is_cut_off = true;
         self.loader.cut_off(Failure::Ended);
-    }
-
-    pub fn is_cut_off(&self) -> bool {
-        self.is_cut_off
     }
 
     /// The page process wants this file for the page it has. That can still be the one
@@ -258,16 +290,18 @@ impl SiteLoads {
     /// Tells the rules what the network process said, has it do what they say next, and
     /// gives what the page process gets.
     pub fn go_on(&mut self, launcher: &Launcher) -> Vec<ForPage> {
-        for heard in self.hear() {
+        let (heard, has_ended) = self.hear();
+        let mut cut_off = has_ended;
+        for (id, heard) in heard {
             let told = match heard {
-                Heard::Answered(id, answer) => {
+                Heard::Answered(answer) => {
                     if answer.is_err() {
                         self.under_way.remove(&id);
                     }
                     let answer = answer.as_ref().map_err(|failure| *failure);
                     self.loader.answered(id, answer)
                 }
-                Heard::Arrived(id, asked, contents) => {
+                Heard::Arrived(asked, contents) => {
                     match &contents {
                         Ok(Some(_)) => self.shared.0.borrow_mut().network.used(asked),
                         _ => drop(self.under_way.remove(&id)),
@@ -275,22 +309,23 @@ impl SiteLoads {
                     let piece = contents.as_ref().map(Option::as_deref);
                     self.loader.arrived(id, piece.map_err(|failure| *failure))
                 }
-                Heard::Ended => {
-                    self.is_cut_off = true;
-                    self.loader.cut_off(Failure::ProcessEnded);
-                    Ok(())
-                }
             };
             if told == Err(Impossible) {
                 let network = &mut self.shared.0.borrow_mut().network;
                 network.impossible("something about a request that the rules find impossible");
+                cut_off = true;
+                break;
             }
+        }
+        // Before the next steps, so that nothing that failed with the process is asked of
+        // a new one.
+        if cut_off {
+            self.loader.cut_off(Failure::ProcessEnded);
         }
         let too_late = self.too_late.drain(..);
         let mut for_page: Vec<ForPage> = too_late
             .map(|file| ForPage::File(file, FilePart::Missing))
             .collect();
-        // Only now, so that nothing that failed with the process is asked of a new one.
         while let Some(step) = self.loader.next_step() {
             for_page.extend(self.take(step, launcher));
         }
@@ -298,15 +333,19 @@ impl SiteLoads {
         for_page
     }
 
-    /// Puts off whatever the network process said, as [`Fetching::wake_later`] does.
+    /// Puts [`SiteLoads::go_on`] off: `wake` is called again in a moment.
     pub fn wake_later(&self) {
-        self.shared.wake_later();
+        wake_after(&self.wake, PUT_OFF);
     }
 
-    fn hear(&mut self) -> Vec<Heard> {
+    /// What the tab has not heard yet, and whether the network process has ended after it.
+    fn hear(&mut self) -> (Vec<(RequestId, Heard)>, bool) {
         let tabs = &mut self.shared.0.borrow_mut().tabs;
-        let listening = tabs.get_mut(&self.tab);
-        listening.map_or_else(Vec::new, |tab| std::mem::take(&mut tab.heard))
+        let Some(tab) = tabs.get_mut(&self.tab) else {
+            return (Vec::new(), false);
+        };
+        let has_ended = std::mem::take(&mut tab.has_ended);
+        (std::mem::take(&mut tab.heard), has_ended)
     }
 
     fn take(&mut self, step: Step, launcher: &Launcher) -> Option<ForPage> {
@@ -319,7 +358,7 @@ impl SiteLoads {
             } => {
                 // From before the waking is set up, so that it never comes too early.
                 let until = Instant::now() + wait;
-                if wait.is_zero() || !self.wake_after(wait) {
+                if wait.is_zero() || !wake_after(&self.wake, wait) {
                     self.ask(launcher, id, connections, request);
                 } else {
                     self.waiting.push(Waiting {
@@ -380,6 +419,15 @@ impl SiteLoads {
         request: Request,
     ) {
         let shared = &mut *self.shared.0.borrow_mut();
+        if !shared.network.is_running() {
+            // That the last one ended is not to be taken for the end of the next.
+            shared.hand_out();
+        }
+        match shared.tabs.get_mut(&self.tab) {
+            Some(tab) if !tab.has_ended => tab.has_asked = true,
+            // This page was loading from it, and is about to be cut off.
+            _ => return,
+        }
         let before = self.connections.replace(connections);
         if let Some(before) = before.filter(|before| *before != connections) {
             // The tab has left that site.
@@ -397,17 +445,6 @@ impl SiteLoads {
         for due in due.collect::<Vec<_>>() {
             self.ask(launcher, due.id, due.connections, due.request);
         }
-    }
-
-    /// Has the tab woken after this time. False if that cannot be done.
-    fn wake_after(&self, wait: Duration) -> bool {
-        let wake = Arc::clone(&self.wake);
-        let thread = thread::Builder::new().name("busy server".to_owned());
-        let started = thread.spawn(move || {
-            thread::sleep(wait);
-            wake();
-        });
-        started.is_ok()
     }
 }
 

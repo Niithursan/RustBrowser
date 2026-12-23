@@ -22,7 +22,7 @@ request-rules = { path = "../request-rules" }
 [features]
 # The misbehaving mode, for tests only: bad, early, late and oversized messages, a crash,
 # a hang, and orders to attack something. Never enabled by a product build; the
-# dev-dependency below enables it for this package's tests.
+# dev-dependency below enables it for this package's tests, and `test-server` for its own.
 misbehave = ["page-bridge/misbehave", "dep:rustls", "dep:rustls-platform-verifier"]
 # Test builds only, and refused in release builds (see fetching/Cargo.toml). With it the
 # program also takes a way to our own test server from its command line.

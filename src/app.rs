@@ -2820,7 +2820,8 @@ impl Session {
     }
 
     /// The network process sent something: hands it to the tabs that asked, which are
-    /// then looked at themselves, if it is its turn. Otherwise its own clock asks again.
+    /// then looked at themselves, if it is its turn. Otherwise this is asked again in a
+    /// moment.
     fn own_network_sent(&mut self) {
         let Some(own_engine) = &self.own_engine else {
             return;
@@ -2899,7 +2900,7 @@ impl Session {
         if !moved && changes.iter().all(only_page) {
             return;
         }
-        // A click on a link of the page before it counts for nothing.
+        // Decides where its links may lead.
         let on_test_page = matches!(own.place(), Place::TestPage(_));
         for change in changes {
             match change {

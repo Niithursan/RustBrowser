@@ -114,7 +114,7 @@ our own test server.
   lockdown cannot reach a server on this computer, and that stays so in tests: a test makes
   named pipes that every container may open and carries what goes through them to the server
   (`page-bridge/src/windows/tunnel.rs`). Only a network program with that feature takes the
-  name of such a pipe from its command line, any other ends, and such a program finds no
+  name of such a pipe from its command line, any other ends, and once it has one it finds no
   other server.
 - **`unsafe`.** Both packages forbid it. The libraries' records say where they have it.
 

@@ -267,7 +267,7 @@ jobs:
           # One browser fixture per test process: an event loop starts once.
           cargo test --locked --bin rust-browser native_own_engine_test_pages_open_restore_and_drop -- --ignored --test-threads=1
           cargo test --locked --bin rust-browser native_own_engine_refuses_typed_addresses -- --ignored --test-threads=1
-          # The network program that reaches only our own test server.
+          # The network program that can be led to our own test server.
           cargo build --locked -p rust-browser-network --features test-server
           cargo test --locked --bin rust-browser native_own_engine_opens_a_page_from_the_test_server -- --ignored --test-threads=1
           cargo test --locked --bin rust-browser native_own_engine_stopped_page_and_reload -- --ignored --test-threads=1

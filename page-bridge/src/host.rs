@@ -319,7 +319,8 @@ impl PageProcess {
     }
 
     /// Ends the page process for something that only shows once the rules for real sites
-    /// judge what it said (`request_rules::Impossible`).
+    /// judge what it said (`request_rules::Impossible`). The next [`PageProcess::pump`]
+    /// says so, for which `wake` is not called.
     pub fn impossible(&mut self, what: &str) {
         if !matches!(self.status, Status::Stopped(_)) {
             self.stop(Stop::BadMessage(what.to_owned()));

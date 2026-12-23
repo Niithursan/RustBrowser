@@ -524,7 +524,8 @@ impl Loader {
         self.failed(whose, Some(&arriving), failure);
     }
 
-    /// Whatever has not arrived by now does not. What there is of a page is shown.
+    /// Nothing more comes of the page or file a request was for: a file is missing, and a
+    /// page ends with what there is of it, or was never there.
     fn failed(&mut self, whose: Whose, arriving: Option<&Arriving>, failure: Failure) {
         let some = arriving.is_some_and(|arriving| arriving.received > 0);
         if whose == Whose::Page && some {

@@ -101,8 +101,8 @@ pub enum Refusal {
     GateShut,
     /// Words were typed.
     NotAnAddress,
-    /// The rules forbid it, or no page came. Which of the many reasons it was is not
-    /// said yet (issue #218).
+    /// The rules forbid it, no page came, or this computer cannot hold a page process to
+    /// its memory limit. Which of these it was is not said yet (issue #218).
     NotLoaded,
 }
 
@@ -187,6 +187,12 @@ impl History {
 
     pub fn current(&self) -> &Entry {
         &self.entries[self.at]
+    }
+
+    /// Every address in it, the oldest first.
+    pub fn addresses(&self) -> Vec<String> {
+        let entries = self.entries.iter();
+        entries.map(|entry| entry.place.address()).collect()
     }
 
     /// The current page reported how far down it is scrolled.
