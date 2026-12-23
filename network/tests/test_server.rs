@@ -33,7 +33,8 @@ fn it_fetches_from_the_test_server_in_its_lockdown() {
     // Several at once, over connections of their own.
     let asked = ["/a", "/b", "/c"].map(|target| browser.ask("page.example", target));
     for asked in asked {
-        assert_eq!(browser.answer(asked).unwrap().status, 200);
+        let answer = browser.answer(asked).map(|answer| answer.status);
+        assert_eq!(answer, Ok(200), "the server saw {:?}", server.seen());
         assert!(browser.contents(asked).unwrap() == contents);
     }
     let other = browser.ask("elsewhere.test", "/");

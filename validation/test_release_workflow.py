@@ -48,9 +48,12 @@ class TestServerTests(unittest.TestCase):
         self.assertEqual(CI.count('run: cargo test -p fetching --features test-server --locked\n'), 2)
         self.assertIn(f'run: cargo test {ordinary[0]} --locked\n', RELEASE)
         self.assertIn('run: cargo test -p fetching --features test-server --locked\n', RELEASE)
-        loop = 'run: cargo test -p rust-browser-network --features test-server --test loop --test certificates --locked\n'
-        self.assertEqual(CI.count(loop), 2)
-        self.assertEqual(RELEASE.count(loop), 1)
+        loop = 'run: cargo test -p rust-browser-network --features test-server --test loop --test certificates{} --locked\n'
+        # The lockdown exists only on Windows.
+        in_lockdown = loop.format(' --test test_server')
+        self.assertEqual(CI.count(loop.format('')), 1)
+        self.assertEqual(CI.count(in_lockdown), 1)
+        self.assertEqual(RELEASE.count(in_lockdown), 1)
 
     def test_a_release_build_is_shown_to_refuse_the_server(self):
         step = 'run: cargo test -p fetching --release --locked\n'
@@ -58,11 +61,14 @@ class TestServerTests(unittest.TestCase):
         self.assertEqual(RELEASE.count(step), 1)
 
     def test_nothing_that_is_shipped_is_built_with_it(self):
+        # The debug build that the native test of a whole page starts.
+        debug_build = '          cargo build --locked -p rust-browser-network --features test-server'
         for text in [CI, RELEASE]:
+            self.assertEqual(text.count(debug_build + '\n'), 1)
             for line in text.splitlines():
-                if 'test-server' in line:
+                if 'test-server' in line and line != debug_build:
                     self.assertRegex(line, r'run: cargo (test|clippy) -p (fetching|rust-browser-network) '
-                                           r'--features test-server (--test loop --test certificates )?--locked')
+                                           r'--features test-server (--test loop --test certificates (--test test_server )?)?--locked')
         packaging = [path for path in (REPO / 'packaging').rglob('*') if path.is_file()]
         for path in packaging:
             self.assertNotIn(b'test-server', path.read_bytes(), path)
