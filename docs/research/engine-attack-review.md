@@ -18,7 +18,7 @@ no device in the network.
 Nobody got out of the lockdown, no bad message harmed the browser through its contents, and
 no page process held two sites. Eight things did not hold. One counts as serious, because it
 went around a hard limit; seven more broke a sentence in `SECURITY.md` or could mislead a
-person. All eight are fixed except for one, which is for the owner to decide.
+person. Seven are fixed, and the owner accepted the eighth.
 
 | Finding | Severity | What became of it | Test, which failed before |
 | --- | --- | --- | --- |
@@ -29,7 +29,7 @@ person. All eight are fixed except for one, which is for the owner to decide.
 | 5. Four parts of the lockdown are set but never confirmed | Other | Fixed | `a_lockdown_of_which_any_part_is_missing_keeps_the_page_closed` |
 | 6. A page process can save clicks and follow links with them later | Other | Fixed | `a_click_is_good_for_a_link_for_5_seconds_while_the_page_is_shown` |
 | 7. A title can turn the direction of the browser's own text beside it | Other | Fixed | `a_title_cannot_turn_the_text_around_it` |
-| 8. A certificate below a withdrawn issuer's certificate is accepted | Other | Not fixed (#304), open for the owner (#221) | See below |
+| 8. A certificate below a withdrawn issuer's certificate is accepted | Other | Not fixed (#304); the owner accepted it on 2026-12-23 | See below |
 
 Ordinary bugs were filed: #296 (titles without end), #297 (loading without a limit), #298
 (slow pictures), #299 (memory of style rules), #300 (slow pages), #301 (certificates and

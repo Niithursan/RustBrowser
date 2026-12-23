@@ -41,6 +41,12 @@ The owner agreed to these. The decision records are in `docs/adr/`.
   (0008).
 - **When nobody says whether a certificate was withdrawn,** it counts as good. Someone with a
   stolen certificate who also blocks that question goes unnoticed (0008).
+- **Only the site's own certificate** is looked up among those that were withdrawn, not its
+  issuer's. Somebody with the key of an issuer whose certificate was withdrawn goes unnoticed,
+  unless Windows itself no longer trusts that issuer (0008, issue #304).
+- **In the visitor's own network** addresses are refused only as far as this computer can
+  tell: not the router's public IPv4 address, nor devices in another part of a network that
+  is divided into several (0010).
 - **A page process that was taken over** can send out what it holds, by putting it in the
   address of a picture. It holds one site's page and files, without cookies or sign-ins, but
   some pages can be read only from where the person is (0010).
@@ -53,24 +59,16 @@ The owner agreed to these. The decision records are in `docs/adr/`.
 - **C and assembly code** does the cryptography. A flaw in it could let a hostile server take
   over the network process (0009).
 - **Libraries are not read line by line** by us, and no outside person has to review the own
-  engine while it runs no scripts and is off by default. An agent that did not write the code
-  will attack it before the opening gate is passed, which is not an independent review by a
-  person (0014).
+  engine while it runs no scripts and is off by default. Agents that did not write the code
+  attacked it before the opening gate, which is not an independent review by a person
+  (0014).
 - **Once text can be selected and searched** in the own engine, which it cannot yet: a page
   process that was taken over could hand over other text than what is highlighted, and tell
   its own site the words searched for on its page (issue #198).
 
-**Not decided yet.** The owner accepts these, or not, before the opening gate is passed (issue
-#221):
-
-- The memory check cannot see shared memory that a page process keeps without a handle or a
-  view (see "What the memory check cannot do" below).
-- Only the site's own certificate is looked up among those that were withdrawn, not its
-  issuer's. Somebody with the key of an issuer whose certificate was withdrawn goes unnoticed,
-  unless Windows itself no longer trusts that issuer.
-- In the visitor's own network, addresses are refused only as far as this computer can tell:
-  not the router's public IPv4 address, nor devices in another part of a network that is
-  divided into several.
+**Not decided yet:** the memory check cannot see shared memory that a page process keeps
+without a handle or a view (see "What the memory check cannot do" below). The owner accepts
+this, or not, before the opening gate is passed (issue #221).
 
 ### How soon a serious flaw is fixed
 
