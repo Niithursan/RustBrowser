@@ -1332,8 +1332,17 @@ command after them shows, and the tests contact no other server. (Windows itself
 Microsoft about an issuer of certificates it does not know, which a few tests show it.)
 
 `fetching/` runs in the network program (`network/`, `rust-browser-network.exe`), which the
-browser will start locked down once own-engine tabs open real sites; it is packaged already
-and nothing starts it yet. On Windows its tests start it for real. One more, which visits
+browser starts locked down for the first real site in an own-engine tab. It is packaged
+already, but no build opens real sites yet. On Windows its tests start it for real. In the
+browser itself one test does, which opens pages from the test server in a window:
+
+```powershell
+cargo build -p rust-browser-page
+cargo build -p rust-browser-network --features test-server
+cargo test --bin rust-browser native_own_engine_opens_a_page_from_the_test_server -- --ignored
+```
+
+One more, which visits
 servers with withdrawn certificates and runs every night, has to be asked for:
 
 ```powershell

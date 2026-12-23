@@ -48,8 +48,8 @@ ENGINE_DIR = "engine/"
 # them always runs the browser's platform jobs.
 ENGINE_FILES_IN_BROWSER = ("engine/pages/", "engine/fonts/")
 # What the engine jobs build besides the engine. The browser depends on
-# page-bridge/ and will on web-address/ and request-rules/, so changes to any also
-# run the browser's platform jobs.
+# page-bridge/, web-address/ and request-rules/, and its tests use fetching/tests/server/
+# and the network program, so changes to any also run the browser's platform jobs.
 ENGINE_JOB_DIRS = (
     ENGINE_DIR, "page/", "page-bridge/", "web-address/", "request-rules/", "fetching/",
     "network/",

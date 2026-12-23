@@ -318,6 +318,14 @@ impl PageProcess {
         }
     }
 
+    /// Ends the page process for something that only shows once the rules for real sites
+    /// judge what it said (`request_rules::Impossible`).
+    pub fn impossible(&mut self, what: &str) {
+        if !matches!(self.status, Status::Stopped(_)) {
+            self.stop(Stop::BadMessage(what.to_owned()));
+        }
+    }
+
     /// The latest picture for the current size, copied out of shared memory.
     pub fn picture(&self) -> Option<&Picture> {
         self.picture.as_ref()

@@ -24,8 +24,9 @@ request-rules = { path = "../request-rules" }
 # a hang, and orders to attack something. Never enabled by a product build; the
 # dev-dependency below enables it for this package's tests.
 misbehave = ["page-bridge/misbehave", "dep:rustls", "dep:rustls-platform-verifier"]
-# Test builds only, and refused in release builds (see fetching/Cargo.toml).
-test-server = ["fetching/test-server"]
+# Test builds only, and refused in release builds (see fetching/Cargo.toml). With it the
+# program also takes a way to our own test server from its command line.
+test-server = ["fetching/test-server", "misbehave"]
 
 [target.'cfg(windows)'.dependencies]
 # What `fetching` checks certificates with, so that a test can have one checked inside
@@ -46,4 +47,8 @@ unsafe_code = "forbid"
 
 [[test]]
 name = "loop"
+required-features = ["test-server"]
+
+[[test]]
+name = "test_server"
 required-features = ["test-server"]

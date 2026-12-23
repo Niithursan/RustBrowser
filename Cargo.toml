@@ -13,7 +13,8 @@ repository = "https://github.com/Niithursan/RustBrowser"
 # browser does not link it: on Windows it starts the page program (page/),
 # which does, through page-bridge/, the one package both share. The network program
 # (network/), which will fetch real sites for it with fetching/ under the rules in
-# request-rules/, is started in the same way, but not by the browser yet.
+# request-rules/, is started in the same way with the first real site, which no build
+# opens before the opening gate is passed (src/own_place.rs).
 [workspace]
 members = ["engine", "engine/layout-tests", "fetching", "network", "page", "page-bridge", "request-rules", "web-address"]
 
@@ -74,6 +75,9 @@ windows = { version = "0.62", features = ["Win32_UI_Input_KeyboardAndMouse", "Wi
 miniz_oxide = "0.9.1"
 # Own-engine tabs: the locked-down page process and its messages.
 page-bridge = { path = "page-bridge" }
+# The rules for real sites in them, which decide what the network process is asked for.
+request-rules = { path = "request-rules" }
+web-address = { path = "web-address" }
 
 [dev-dependencies]
 # Checking the bundled uBlock Origin ZIP against its pinned SHA-256; already in
@@ -84,3 +88,6 @@ sha2 = "0.10"
 # program that was removed. Test builds only.
 [target.'cfg(windows)'.dev-dependencies]
 page-bridge = { path = "page-bridge", features = ["misbehave"] }
+# Our own test server (fetching/tests/server) and the certificates it makes while a test runs.
+rustls = { version = "0.23.49", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
+rcgen = { version = "0.14.12", default-features = false, features = ["aws_lc_rs", "crypto"] }

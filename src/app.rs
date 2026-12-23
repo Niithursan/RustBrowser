@@ -4,7 +4,7 @@ use crate::{
     native_background, native_downloads, native_extension_popup, native_extensions, native_popup,
     native_security, native_shield, native_window,
     own_engine::OwnEngine,
-    own_looks::OwnLooks,
+    own_looks::{OwnLooks, Sender},
     page_area::Listener,
     tab_engine::{self, TabEngine},
     ui::{self, Command, Panel, State, TabState, ToolbarState},
@@ -123,6 +123,8 @@ pub enum Event {
     DownloadRecovery(String),
     /// An own-engine tab's page process sent something.
     OwnPage(TabId),
+    /// The network process that fetches for own-engine tabs sent something.
+    OwnNetwork,
     /// The login helper in a tab's page reported something.
     Forms(TabId, crate::native_forms::Helper),
 }
@@ -2027,6 +2029,9 @@ impl Session {
                 permissions.cancel_tab(tab.id);
                 popups.cancel_tab(tab.id);
                 let _ = tab.content.engine.set_visible(false);
+                if let Some(own) = tab.content.engine.own() {
+                    own.close();
+                }
             }
         }
         let _ = window.toolbar.set_visible(false);
@@ -2754,7 +2759,7 @@ impl Session {
             return Err("The 64-tab limit has been reached.".into());
         }
         if self.own_engine.is_none() {
-            self.own_engine = Some(OwnEngine::new()?);
+            self.own_engine = Some(OwnEngine::new(self.network_wake())?);
         }
         let Some(own_engine) = &self.own_engine else {
             return Err("The own engine could not start.".into());
@@ -2804,10 +2809,33 @@ impl Session {
         Ok(())
     }
 
+    /// What wakes the browser for [`Session::own_network`].
+    fn network_wake(&self) -> std::sync::Arc<dyn Fn() + Send + Sync> {
+        let proxy = std::sync::Mutex::new(self.proxy.clone());
+        std::sync::Arc::new(move || {
+            if let Ok(proxy) = proxy.lock() {
+                let _ = proxy.send_event(Event::OwnNetwork);
+            }
+        })
+    }
+
+    /// The network process sent something: hands it to the tabs that asked, which are
+    /// then looked at themselves, if it is its turn. Otherwise its own clock asks again.
+    fn own_network_sent(&mut self) {
+        let Some(own_engine) = &self.own_engine else {
+            return;
+        };
+        if self.own_looks.may_look(Sender::Network) {
+            own_engine.fetching().pump();
+        } else {
+            own_engine.fetching().wake_later();
+        }
+    }
+
     /// An own-engine tab's page process sent something: looks at the tab if it is its turn.
     /// Otherwise the tab's own clock asks again in a moment. False if the look was put off.
     fn own_page_sent(&mut self, id: TabId) -> bool {
-        let looks = self.own_looks.may_look(id);
+        let looks = self.own_looks.may_look(Sender::Tab(id));
         if looks {
             self.own_page(id);
         } else if let Some(own) = self.tabs.get_mut(id).and_then(|t| t.content.engine.own()) {
@@ -2816,12 +2844,22 @@ impl Session {
         looks
     }
 
-    /// Nothing else waits: looks at the own-engine tabs that were put off.
+    /// Nothing else waits: looks at the own-engine tabs, and the network process, that were
+    /// put off.
     fn look_at_own_pages(&mut self) {
         let current = self.current;
-        for id in self.own_looks.nothing_else_waits() {
-            if self.select_tab(id) {
-                self.own_page(id);
+        for sender in self.own_looks.nothing_else_waits() {
+            match sender {
+                Sender::Tab(id) => {
+                    if self.select_tab(id) {
+                        self.own_page(id);
+                    }
+                }
+                Sender::Network => {
+                    if let Some(own_engine) = &self.own_engine {
+                        own_engine.fetching().pump();
+                    }
+                }
             }
         }
         self.current = current.min(self.windows.len() - 1);
@@ -2847,6 +2885,7 @@ impl Session {
         let mut causes = Vec::new();
         let warning = own.warning();
         let changes = own.pump();
+        let moved = own.take_moved();
         // The page process's clock wakes this once a second with nothing new,
         // and scrolling changes only what the page area shows.
         let state = &tab.content.state;
@@ -2857,9 +2896,11 @@ impl Session {
             Change::Scrolled(_) | Change::Ready | Change::Complete => true,
             _ => false,
         };
-        if changes.iter().all(only_page) {
+        if !moved && changes.iter().all(only_page) {
             return;
         }
+        // A click on a link of the page before it counts for nothing.
+        let on_test_page = matches!(own.place(), Place::TestPage(_));
         for change in changes {
             match change {
                 Change::Picture if own.stopped().is_none() => {
@@ -2877,7 +2918,10 @@ impl Session {
                         .take(120)
                         .collect();
                 }
-                Change::LinkFollowed(address) => links.push(test_pages::name(&address)),
+                // A website never opens one of the browser's own pages.
+                Change::LinkFollowed(address) => {
+                    links.push(test_pages::name(&address).filter(|_| on_test_page));
+                }
                 // The tab warns of it as long as it shows the page.
                 Change::Notice(_) => {}
                 // The page area dims itself; the toolbar asks whether to wait.
@@ -2905,9 +2949,17 @@ impl Session {
                 follow_own_page(tab);
             }
             None if !links.is_empty() => {
-                window.notice = crate::own_tab::ONLY_TEST_PAGES.into();
+                window.notice = if on_test_page {
+                    crate::own_tab::ONLY_TEST_PAGES.into()
+                } else {
+                    crate::own_tab::NO_SITE_LINKS.into()
+                };
             }
             _ => {}
+        }
+        // The site answered, maybe from another address, or did not.
+        if moved {
+            follow_own_page(tab);
         }
         for cause in causes {
             self.diagnostics.record(match cause {
@@ -3252,6 +3304,10 @@ impl Session {
     fn retire(&mut self, page: Page) {
         // A view that cannot be hidden is already unusable; it is still only dropped.
         let _ = page.engine.set_visible(false);
+        // Only views have to wait; this one's requests and processes end now.
+        if let Some(own) = page.engine.own() {
+            own.close();
+        }
         if self.retired.len() >= MAX_RETIRED {
             self.retired.remove(0);
         }
@@ -6596,6 +6652,11 @@ impl ApplicationHandler<Event> for App {
             }
             Event::Page(id, event) => session.page_event(id, event),
             Event::Forms(id, heard) => session.forms_heard(id, heard),
+            // Each tab it has something for is looked at by itself.
+            Event::OwnNetwork => {
+                session.own_network_sent();
+                return;
+            }
             Event::OwnPage(id) => {
                 if !session.own_page_sent(id) {
                     return;

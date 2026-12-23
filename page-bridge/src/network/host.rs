@@ -176,6 +176,14 @@ impl Network {
         self.running = None;
     }
 
+    /// Puts [`Network::pump`] off: `wake` is called again in a moment, if a network
+    /// process runs.
+    pub fn wake_later(&self) {
+        if let Some(running) = &self.running {
+            running.conversation.wake_later();
+        }
+    }
+
     pub fn is_running(&self) -> bool {
         self.running.is_some()
     }

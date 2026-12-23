@@ -1,13 +1,15 @@
 # Security
 
-## Own engine requests (in progress, not used by the browser yet)
+## Own engine requests (in progress, no build opens a real site yet)
 
 What will fetch real sites for the own engine is two packages. `request-rules/` is the
 browser's side and decides; `fetching/` does what it is told, with `ureq` and `rustls`
 (`docs/library-records.md`), in the network process described below. They share only plain
-values. Together they load a page with its style sheets and pictures; no tab uses this yet,
-and though the Windows packages contain the network process, nothing starts it. The rules touch no network: `request_rules::Loader`
-says for one tab what to ask for and what to pass on, and whoever drives it does that.
+values. The rules touch no network: `request_rules::Loader` says for one tab what to ask for
+and what to pass on, and `src/own_fetch.rs` in the browser does that for every own-engine
+tab. While the opening gate is shut (below) every address is refused before it gets there,
+in every build: only tests, compiled with `cargo test`, open pages this way, and only from
+our own test server.
 
 - **What is asked for.** Only `https`, on port 443; `http` is tried as `https`. Refused
   before anything is looked up: a username or password in the address, `localhost` and
@@ -56,8 +58,8 @@ says for one tab what to ask for and what to pass on, and whoever drives it does
   give every request the number of the connections it belongs to (`Connections`), which no
   two tabs share, a new one as soon as the tab's page is on another site, also through a
   redirect, and back again. The network process makes a `Fetcher` for each such number and
-  drops it when the browser says so; whoever connects tabs has to say so when a tab leaves a
-  site or closes (issue #213). The tests check at the server that tabs and sites share neither. A server of pictures that
+  drops it when the browser says so, which it does when a tab leaves a site, moves to a test
+  page or closes. The tests check at the server that tabs and sites share neither. A server of pictures that
   two sites use sees two strangers. Both are dropped once unused for 15 seconds, without
   waiting for another request, and when the `Fetcher` goes (`fetching/src/kept.rs`). Not
   hidden: the internet address, which every tab shares, and the same few headers.
@@ -108,15 +110,21 @@ says for one tab what to ask for and what to pass on, and whoever drives it does
   of `fetching/`. Without the feature it is not compiled, a release build with it fails,
   and a test fails when any package turns it on for a build. CI also runs the tests that an
   ordinary build refuses the server in a release build. Even with it every rule holds:
-  the tests give a public address, which leads to the server.
-- **Not yet.** Any use of this in a tab.
+  the tests give a public address, which leads to the server. A network process in its
+  lockdown cannot reach a server on this computer, and that stays so in tests: a test makes
+  named pipes that every container may open and carries what goes through them to the server
+  (`page-bridge/src/windows/tunnel.rs`). Only a network program with that feature takes the
+  name of such a pipe from its command line, any other ends, and such a program finds no
+  other server.
 - **`unsafe`.** Both packages forbid it. The libraries' records say where they have it.
 
-## Own engine network process (in progress, not used by the browser yet)
+## Own engine network process (in progress, no build opens a real site yet)
 
 `fetching/` runs in a network process (`network/`, `rust-browser-network.exe`), one for each
 running browser profile (decision record 0008). It is started, locked down, confirmed, watched
-and ended by the same code as a page process, described below. What differs:
+and ended by the same code as a page process, described below. It starts with the first
+address the rules let a tab ask for and ends when no tab shows or asks for a real site any
+more; test pages never start it. What differs:
 
 - **What it may do.** Its new container, deleted before it runs, has exactly four permissions:
   `internetClient`, `registryRead`, `lpacIdentityServices` and
@@ -144,7 +152,9 @@ and ended by the same code as a page process, described below. What differs:
 - **When it is ended.** Over 256 MiB of its own and shared memory, after 5 seconds without an
   answer to "are you still there?", on an impossible message, or when it crashes. A slow
   website is not a hang: every request has a thread of its own. All requests under way fail,
-  none is made again by itself, and the next one starts a new process in a new container. When
+  none is made again by itself, and the next one starts a new process in a new container. A
+  page that was still loading shows what it has and asks for nothing more, so a page whose
+  requests end the process cannot start it again and again; pages that had loaded stay. When
   Windows runs low on memory it is not among those that are ended to make room. A waiting
   request takes at most about 1 MiB (measured), and a tab makes 8 at once. Someone who can
   change unencrypted traffic could still end it with about 15 large lists of withdrawn
@@ -154,7 +164,7 @@ and ended by the same code as a page process, described below. What differs:
   night in a standard AppContainer and before a release in the full lockdown (owner
   checklist). `example.com` has to be accepted beside them.
 - **What is given to people.** The Windows packages contain the program, though no browser
-  build starts it yet. Its cryptography is assembled from source with a pinned NASM
+  build starts it while the opening gate is shut. Its cryptography is assembled from source with a pinned NASM
   (`packaging/windows/install-nasm.ps1`), and packaging refuses one with the test-only modes.
 - **VPN.** With NordVPN connected (NordLynx, 2026-12-22) it reached real sites through the VPN
   and refused withdrawn certificates as before.
@@ -174,7 +184,8 @@ one constant, `OPENING_GATE_PASSED` in `src/own_place.rs`, keeps the opening gat
 (decision record 0014) shut. An address typed there gives a refusal page of the
 browser's own before anything is looked up or requested, and without a page process or
 network process; `native_own_engine_refuses_typed_addresses` checks that a server at
-the typed address gets no connection. Only a press on that page's button opens the address, in a
+the typed address gets no connection. In tests a tab opens addresses only once it was given
+the test server, by code that is compiled only into tests. Only a press on that page's button opens the address, in a
 new tab with the system engine; the toolbar page sends no address with it, because the
 browser knows the one it refused. The toolbar page cannot ask for a refusal page. Saved own-engine tabs must name a shipped page; anything else
 makes the saved session invalid, and with the switch off they are dropped at start.
@@ -209,6 +220,12 @@ makes the saved session invalid, and with the switch off they are dropped at sta
   junction there or inside is removed, never followed. A program already running as the
   same person could still put one there between the two steps, and could delete the same
   files itself.
+- **One site only.** A page process holds pages of one exact origin, or test pages. The
+  address after all redirects decides: the same site keeps the page process, another gets a
+  new one, and so do Reload and a move between a test page and a real site. The browser knows
+  the site itself; nothing a page process says changes it. A link on a real site is not
+  followed yet, so it cannot open one of the browser's own pages either. No real site opens
+  when the memory check (below) does not see all memory Windows counts.
 - **Nothing from disk or the network.** The page program runs from a copy in a
   folder of the browser's own in the temporary folder. A page process's container may
   read that copy only while the process is started, not once it runs. It receives the
@@ -226,10 +243,10 @@ makes the saved session invalid, and with the switch off they are dropped at sta
   picture) and an address. A page process is ended when the number is not the next one,
   before it was sent any page, when the page is already complete, after 4,096 files, or when
   the address is anything but a normal `https` one without a fragment; only the browser's own test pages may
-  also name files of the browser (`rust-browser:`). Whether an address may be contacted is
-  decided by the rules above, once real sites open; until then only the files built into the
-  browser are handed over, and everything else is missing. A page process is not told why a
-  file is missing. It is also ended when it calls a page complete that is not, or sends a
+  also name files of the browser (`rust-browser:`). For a test page only the files built into
+  the browser are handed over, and everything else is missing. For a page of a real site the
+  rules above decide, and a page process that asks for what they call `Impossible` is ended.
+  Either way it is told only that a file is missing, not why. It is also ended when it calls a page complete that is not, or sends a
   picture or a followed link of a page it has not called ready. Until it says that the
   latest page is open, whatever it asks for belongs to the page before and is
   ignored.
