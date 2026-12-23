@@ -83,20 +83,24 @@ impl WindowSnapshot {
     /// The tab at `index`, if there is one.
     pub fn tab(&self, index: usize) -> Option<KeptTab> {
         let url = self.tabs.get(index)?;
-        let named = |list: &'_ [Option<String>]| list.get(index).cloned().flatten();
-        let test_page = named(&self.test_pages).and_then(|name| test_page(&name));
-        let website = named(&self.own_addresses).and_then(|address| website(&address));
+        let test_page = named(&self.test_pages, index).and_then(test_page);
+        let website = named(&self.own_addresses, index).and_then(website);
         Some(match test_page.or(website) {
             Some(place) => KeptTab::Own(place),
             None => KeptTab::System(url.clone()),
         })
     }
 
+    /// Every tab, in order.
+    pub fn kept_tabs(&self) -> impl Iterator<Item = KeptTab> + '_ {
+        (0..self.tabs.len()).filter_map(|index| self.tab(index))
+    }
+
     /// Leaves out own-engine tabs with their pin, title and keep-awake state. A window
     /// left with no tab gets the new-tab page.
     pub fn drop_own_tabs(&mut self) {
-        let is_kept = |index| matches!(self.tab(index), Some(KeptTab::System(_)));
-        let kept: Vec<bool> = (0..self.tabs.len()).map(is_kept).collect();
+        let is_kept = |tab| matches!(tab, KeptTab::System(_));
+        let kept: Vec<bool> = self.kept_tabs().map(is_kept).collect();
         self.test_pages.clear();
         self.own_addresses.clear();
         let count = kept.iter().filter(|k| **k).count();
@@ -128,11 +132,11 @@ impl WindowSnapshot {
         let count = self.tabs.len();
         let fits = |length: usize| length == 0 || length == count;
         let own_tabs = (0..count).all(|index| {
-            let named = |list: &[Option<String>]| list.get(index).cloned().flatten();
-            match (named(&self.test_pages), named(&self.own_addresses)) {
+            let test_name = named(&self.test_pages, index);
+            match (test_name, named(&self.own_addresses, index)) {
                 (None, None) => true,
-                (Some(name), None) => test_page(&name).is_some() && self.is_new_tab(index),
-                (None, Some(address)) => website(&address).is_some() && self.is_new_tab(index),
+                (Some(name), None) => test_page(name).is_some() && self.is_new_tab(index),
+                (None, Some(address)) => website(address).is_some() && self.is_new_tab(index),
                 (Some(_), Some(_)) => false,
             }
         });
@@ -161,6 +165,11 @@ impl WindowSnapshot {
             .get(index)
             .is_some_and(|url| url == navigation::HOME)
     }
+}
+
+/// What an own-engine tab at `index` is saved as in this list.
+fn named(list: &[Option<String>], index: usize) -> Option<&str> {
+    list.get(index)?.as_deref()
 }
 
 /// The test page of this name, if it ships.

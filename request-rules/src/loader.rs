@@ -154,7 +154,7 @@ struct PageLoad {
     load: Load,
     /// When it was asked for.
     opened: Instant,
-    /// The status it was answered with, once it was.
+    /// The status it was answered with; zero until then, when nobody is told.
     status: u16,
     /// Its site, once it is there and may want files.
     site: Option<Site>,
@@ -709,11 +709,11 @@ impl Loader {
         };
         self.steps.push_back(match whose {
             Whose::Page => {
-                let mut status = 0;
-                if let Some(page) = &mut self.page {
-                    page.site = text.address.site();
-                    status = page.status;
-                }
+                let Some(page) = &mut self.page else {
+                    return;
+                };
+                page.site = text.address.site();
+                let status = page.status;
                 Step::Page { text, status }
             }
             Whose::File(_, file) => Step::File(file, Part::StyleSheet(text)),

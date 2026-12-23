@@ -493,10 +493,12 @@ fn new_native_window(
     Ok(window)
 }
 
-/// What brings `tab` back, in the engine it is in.
+/// What brings `tab` back, in the engine it is in or, for a new-tab page in the place of
+/// an own-engine tab, was in.
 fn kept_tab(tab: &Tab<Page>) -> KeptTab {
-    match tab.content.engine.own() {
-        Some(own) => KeptTab::Own(own.place()),
+    let own = tab.content.engine.own().map(|own| own.place());
+    match own.or_else(|| tab.content.stands_for.clone()) {
+        Some(place) => KeptTab::Own(place),
         None => KeptTab::System(tab.url.clone()),
     }
 }
@@ -572,6 +574,9 @@ struct Page {
     opener: Option<TabId>,
     /// Home was chosen and the view has not reached its blank document yet.
     leaving_for_home: bool,
+    /// The own engine's page that could not open here again. While this new-tab page is
+    /// left as it is, that page is what the tab is saved, copied and reopened as.
+    stands_for: Option<Place>,
     /// What the login helper found on the page.
     forms: Forms,
 }
@@ -709,7 +714,7 @@ struct Session {
     /// Windows closed while others stay open: hidden now, destroyed after
     /// `RETIRE_DELAY`, like closed tabs.
     closing_windows: Vec<(Instant, WindowState)>,
-    /// Tabs (address, pinned) of windows closed this session, newest first, for
+    /// The tabs and pins of windows closed this session, newest first, for
     /// "Reopen closed window". In memory only, like closed tabs.
     closed_windows: Vec<storage::WindowSnapshot>,
     /// Other windows of the restored session, opened once the first one exists.
@@ -1967,17 +1972,10 @@ impl Session {
             tabs: vec![navigation::HOME.into()],
             ..Default::default()
         });
-        let mut opened = 0;
-        for index in 0..restore.tabs.len() {
-            if self.restore_tab(&restore, index).is_ok() {
-                opened += 1;
-            }
-        }
-        if opened == 0 {
+        // A website that cannot open again is left out.
+        let _ = self.restore_tabs(&restore);
+        if self.tabs.items.is_empty() {
             let _ = self.open_tab(navigation::HOME.into());
-        }
-        if let Some(id) = self.tabs.items.get(restore.active).map(|t| t.id) {
-            self.tabs.select(id);
         }
         if self.activate().is_err() {
             self.notice = "This window's tabs could not all be shown.".into();
@@ -2660,16 +2658,7 @@ impl Session {
                 ..Default::default()
             }
         };
-        for index in 0..restored.tabs.len() {
-            if let Err(error) = session.restore_tab(&restored, index) {
-                if !matches!(restored.tab(index), Some(KeptTab::Own(_))) {
-                    return Err(error);
-                }
-                // Browsing goes on without the own engine.
-                session.notice = error.to_string();
-                session.open_tab(navigation::HOME.into())?;
-            }
-        }
+        session.restore_tabs(&restored)?;
         // WebView2 is prepared through a website view: a session restored with
         // only own-engine tabs gets a new-tab page as well.
         if session
@@ -2678,11 +2667,11 @@ impl Session {
             .iter()
             .all(|tab| tab.content.engine.system().is_none())
         {
+            let selected = session.tabs.active().map(|tab| tab.id);
             session.open_tab(navigation::HOME.into())?;
-        }
-        if let Some(tab) = session.tabs.items.get(restored.active) {
-            let id = tab.id;
-            session.tabs.select(id);
+            if let Some(id) = selected {
+                session.tabs.select(id);
+            }
         }
         if session.settings.restore_session {
             session.pending_restore = snapshot.other_windows;
@@ -2791,6 +2780,7 @@ impl Session {
             lifecycle: Lifecycle::default(),
             opener: None,
             leaving_for_home: false,
+            stands_for: None,
             forms: Forms::default(),
         };
         self.tabs.push(url, page)?;
@@ -2992,24 +2982,51 @@ impl Session {
         self.render();
     }
 
-    /// Opens the tab at `index` of a saved or closed window again.
-    fn restore_tab(
+    /// Opens the tabs of a saved or closed window again and selects the one that was. A
+    /// tab that the own engine cannot open becomes a new-tab page that stands for it, and a
+    /// notice says why;
+    /// any other that cannot open is left out, and the first such error returned.
+    fn restore_tabs(
         &mut self,
         window: &storage::WindowSnapshot,
-        index: usize,
     ) -> Result<(), Box<dyn std::error::Error>> {
-        self.open_kept(window.tab(index).ok_or("There is no such tab.")?)?;
-        if let Some(tab) = self.tabs.active_mut() {
+        let mut result = Ok(());
+        let mut selected = None;
+        for (index, kept) in window.kept_tabs().enumerate() {
+            let is_own = matches!(kept, KeptTab::Own(_));
+            let mut opened = self.open_kept(kept.clone());
+            if let (KeptTab::Own(place), Err(error)) = (kept, &opened) {
+                self.notice = error.to_string();
+                opened = self.open_tab(navigation::HOME.into());
+                if opened.is_ok()
+                    && let Some(tab) = self.tabs.active_mut()
+                {
+                    tab.content.stands_for = Some(place);
+                }
+            }
+            if let Err(error) = opened {
+                result = result.and(Err(error));
+                continue;
+            }
+            let Some(tab) = self.tabs.active_mut() else {
+                continue;
+            };
             tab.pinned = window.pinned.get(index).copied().unwrap_or(false);
             tab.keep_awake = window.keep_awake.get(index).copied().unwrap_or(false);
-            // A refusal page has a title of its own.
+            // A refusal page, and a new-tab page in the tab's place, have their own title.
             let own = tab.content.engine.own();
-            let is_refused = own.is_some_and(|own| own.refused().is_some());
-            if let Some(title) = window.titles.get(index).filter(|_| !is_refused) {
+            let is_page = own.map_or(!is_own, |own| own.refused().is_none());
+            if let Some(title) = window.titles.get(index).filter(|_| is_page) {
                 tab.title.clone_from(title);
             }
+            if index == window.active {
+                selected = Some(tab.id);
+            }
         }
-        Ok(())
+        if let Some(id) = selected.or(self.tabs.items.first().map(|tab| tab.id)) {
+            self.tabs.select(id);
+        }
+        result
     }
 
     /// Opens a tab in the engine it was in. An address of the own engine goes through
@@ -3065,6 +3082,7 @@ impl Session {
             lifecycle: Lifecycle::default(),
             opener: None,
             leaving_for_home: false,
+            stands_for: None,
             forms: Forms::default(),
         })
     }
@@ -3575,6 +3593,7 @@ impl Session {
                             .and_then(|target| engine.load(&target))
                             .is_ok();
                     failed |= !loaded;
+                    let stands_for = tab.content.stands_for.take();
                     tab.content = Page {
                         engine: TabEngine::System(engine),
                         state: State {
@@ -3592,6 +3611,7 @@ impl Session {
                         lifecycle: Lifecycle::default(),
                         opener: None,
                         leaving_for_home: false,
+                        stands_for,
                         forms: Forms::default(),
                     };
                 }
@@ -3981,7 +4001,7 @@ impl Session {
         let tabs = &window.tabs.items;
         let title = |tab: &Tab<Page>| -> String {
             if let KeptTab::Own(place) = kept_tab(tab)
-                && place.saved() != place
+                && (place.saved() != place || tab.content.engine.own().is_none())
             {
                 return OWN_ENGINE_TAB.into();
             }
@@ -5165,15 +5185,35 @@ impl Session {
                 }
             }
             Command::ReopenClosedTab => {
-                let Some(tab) = self.closed.pop() else {
-                    self.inform("No recently closed tab to reopen in this window.".into());
-                    return Ok(());
-                };
-                self.panel = None;
-                if let Err(error) = self.open_kept(tab.clone()) {
+                // A tab that the own engine cannot open now stays for later and does not
+                // keep the ones closed before it from coming back.
+                let mut passed = Vec::new();
+                let mut failure = None;
+                let mut reopened = false;
+                while let Some(tab) = self.closed.pop() {
+                    let Err(error) = self.open_kept(tab.clone()) else {
+                        reopened = true;
+                        break;
+                    };
+                    failure.get_or_insert(error);
+                    let is_own = matches!(tab, KeptTab::Own(_));
+                    passed.push(tab);
+                    if !is_own {
+                        break;
+                    }
+                }
+                for tab in passed.into_iter().rev() {
                     self.closed.push(tab);
+                }
+                if !reopened {
+                    let Some(error) = failure else {
+                        self.inform("No recently closed tab to reopen in this window.".into());
+                        return Ok(());
+                    };
+                    self.panel = None;
                     return Err(error);
                 }
+                self.panel = None;
                 self.activate()?;
             }
             Command::CloseTab(id) => self.close_tab(id)?,
@@ -5285,6 +5325,7 @@ impl Session {
                 if let Some(tab) = self.tabs.active_mut() {
                     tab.content.engine.load(&LoadTarget::web(&url)?)?;
                     tab.content.leaving_for_home = false;
+                    tab.content.stands_for = None;
                     tab.url = url.clone();
                     tab.content.state.url = url;
                     tab.content.state.message = "Connecting…".into();
@@ -5312,6 +5353,7 @@ impl Session {
                     tab.content.state.failed = false;
                     tab.content.engine.load(&LoadTarget::Blank)?;
                     tab.content.leaving_for_home = true;
+                    tab.content.stands_for = None;
                 }
                 self.activate()?;
                 if self.settings.show_recent && !self.private {
@@ -5509,6 +5551,7 @@ impl Session {
         if let Some(url) = adopted_address(view_url.as_deref(), &mut tab.content.leaving_for_home) {
             tab.url = url.clone();
             tab.content.state.url = url;
+            tab.content.stands_for = None;
         }
         (tab.content.state.back, tab.content.state.forward) = tab.content.engine.history();
         if completed

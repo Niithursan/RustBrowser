@@ -25,7 +25,10 @@ use request_rules::{
     self as rules, Answer, CertificateProblem, Connections, Failure, Impossible, Load, Loader,
     OtherKind, Part, Reason, Request, RequestId, Rules, Step, Text,
 };
-use rust_browser::own_place::{self, Refusal};
+use rust_browser::{
+    engine_api::is_error_page,
+    own_place::{self, Refusal},
+};
 use std::{
     cell::RefCell,
     collections::HashMap,
@@ -481,7 +484,7 @@ impl SiteLoads {
                 Some(ForPage::Open {
                     address,
                     sent,
-                    is_error: (400..=599).contains(&status),
+                    is_error: is_error_page(status),
                 })
             }
             Step::PageContents(piece) => Some(ForPage::Contents(piece)),

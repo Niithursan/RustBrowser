@@ -3,7 +3,7 @@ use crate::app::{Event, PageEvent};
 use rust_browser::{
     engine_api::{
         ContentEngine, EngineResult, HostIntegration, InputRouting, LoadTarget, NavigationCommand,
-        PageArea, Presentation,
+        PageArea, Presentation, is_error_page,
     },
     navigation,
     tabs::TabId,
@@ -236,8 +236,8 @@ fn navigation_error(status: COREWEBVIEW2_WEB_ERROR_STATUS) -> &'static str {
 /// The response code of a navigation that failed only because the server
 /// answered with an error status.
 fn http_error(status: COREWEBVIEW2_WEB_ERROR_STATUS, http: i32) -> Option<u16> {
-    (status == COREWEBVIEW2_WEB_ERROR_STATUS_UNKNOWN && (400..=599).contains(&http))
-        .then_some(http as u16)
+    let http = u16::try_from(http).ok()?;
+    (status == COREWEBVIEW2_WEB_ERROR_STATUS_UNKNOWN && is_error_page(http)).then_some(http)
 }
 
 /// Largest page icon passed to the toolbar.

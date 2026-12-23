@@ -1378,7 +1378,7 @@ Microsoft about an issuer of certificates it does not know, which a few tests sh
 `fetching/` runs in the network program (`network/`, `rust-browser-network.exe`), which the
 browser starts locked down for the first real site in an own-engine tab. It is packaged
 already, but no build opens real sites yet. On Windows its tests start it for real. In the
-browser itself four tests do, which open pages from the test server in a window. The first
+browser itself five tests do, which open pages from the test server in a window. The first
 of these two follows links within a site and to another, goes back and forward and reloads;
 the second goes through refusal pages with each set of buttons:
 

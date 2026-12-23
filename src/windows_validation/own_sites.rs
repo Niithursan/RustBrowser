@@ -1232,10 +1232,27 @@ fn remembered_restart_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), S
     let stage = std::env::var("RUST_BROWSER_OWN_ENGINE_STAGE").unwrap_or_default();
     let kept = stage == "kept";
     if stage == "alone" {
-        let s = p.s()?;
-        if urls(&s.windows[0]) != [navigation::HOME; 3] || !s.notice.contains("is missing") {
-            return Err(format!("It says {:?}", s.notice));
+        let windows = &p.s()?.windows;
+        let tabs: Vec<_> = windows.iter().map(urls).collect();
+        let notices: Vec<_> = windows.iter().map(|w| w.notice.as_str()).collect();
+        let said = notices.iter().all(|notice| notice.contains("is missing"));
+        let selected = windows[0].tabs.active_index();
+        if tabs != [vec![navigation::HOME; 2], vec![navigation::HOME]] || !said || selected != 1 {
+            return Err(format!("{tabs:?}, tab {selected}, says {notices:?}"));
         }
+        // A closed own-engine tab stays for later and is not in the way of the one before.
+        let own = KeptTab::Own(Place::typed(REMEMBERED)?);
+        let page = "http://127.0.0.1:9/";
+        p.s()?.closed.push(KeptTab::System(page.into()));
+        p.s()?.closed.push(own.clone());
+        let window = p.s()?.windows[0].window.id();
+        p.command(el, 0, Command::ReopenClosedTab)?;
+        let s = p.s()?;
+        expect("Not the main window", s.window.id() == window)?;
+        let url = s.tabs.active().map(|tab| tab.url.as_str());
+        expect("The tab before did not reopen", url == Some(page))?;
+        expect("The own-engine tab was lost", s.closed.pop() == Some(own))?;
+        p.command(el, 0, Command::CloseActive)?;
         p.log.push("own engine: started without it".into());
         p.done = true;
         el.exit();
@@ -1273,7 +1290,7 @@ fn remembered_restart_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), S
             let s = p.s()?;
             expect("A tab came back", own_tabs(s).is_empty())?;
             expect("Not only the new tab is left", s.tabs.items.len() == 1)?;
-            expect("The server was asked", SITE.get().is_none())?;
+            expect("The server was asked", asked("") == 0)?;
             s.library_action(Action::Refresh)
                 .map_err(|e| e.to_string())?;
             p.next();
@@ -1320,10 +1337,8 @@ fn gave_up(p: &mut Probe) -> Result<(), String> {
 #[ignore = "Started by native_own_engine_remembers_only_history_and_session"]
 fn remembered_restart_child() {
     let root = std::env::var_os("RUST_BROWSER_OWN_ENGINE_ROOT").expect("run by its test");
-    if std::env::var("RUST_BROWSER_OWN_ENGINE_STAGE").as_deref() == Ok("kept") {
-        let site = SITE.get_or_init(start_site);
-        let _ = crate::own_engine::TEST_SERVER.set(site.way.clone());
-    }
+    let site = SITE.get_or_init(start_site);
+    let _ = crate::own_engine::TEST_SERVER.set(site.way.clone());
     run_in(PathBuf::from(root), remembered_restart_steps);
 }
 
@@ -1353,14 +1368,32 @@ fn native_own_engine_remembers_only_history_and_session() {
     assert_eq!(saved.tabs, [navigation::HOME; 3]);
     let both = ["library.sqlite", "session.json"];
     assert_eq!(remembering(&root), both);
-    // The same session where the page program is missing.
+    // Where the page program is missing, each such tab gives way to a new-tab page with its
+    // pin, in every window, and the session is still saved with the addresses.
     let alone = root.with_extension("alone");
     let program = alone.join("bin").join("browser-test.exe");
     std::fs::create_dir_all(program.parent().unwrap()).unwrap();
     std::fs::copy(std::env::current_exe().unwrap(), &program).unwrap();
-    std::fs::copy(root.join("session.json"), alone.join("session.json")).unwrap();
+    let own = KeptTab::Own(Place::typed(REMEMBERED).unwrap());
+    let mut main = storage::WindowSnapshot {
+        active: 1,
+        pinned: vec![true, true],
+        ..Default::default()
+    };
+    main.push(&own);
+    main.push(&KeptTab::System(navigation::HOME.into()));
+    let mut other = storage::WindowSnapshot::default();
+    other.push(&own);
+    let session = Snapshot::new(saved.settings.clone(), main, vec![other]);
+    let file = alone.join("session.json");
+    storage::save(&file, &session).unwrap();
     let child = "own_sites::remembered_restart_child";
     start_child(&program, &alone, child, "alone");
+    let left = storage::load(&file).unwrap();
+    assert_eq!(left.pinned, [true, true]);
+    let address = Some(REMEMBERED.to_string());
+    assert_eq!(left.own_addresses, [address.clone(), None]);
+    assert_eq!(left.other_windows[0].own_addresses, [address]);
     let _ = std::fs::remove_dir_all(alone);
 
     restart_own_engine(&root, child, "kept");
