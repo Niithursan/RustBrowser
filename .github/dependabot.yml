@@ -2,6 +2,8 @@ version: 2
 # Updates are grouped into one pull request per ecosystem and checked weekly.
 # Automatic rebasing stays off: each rebase restarts the full Windows CI, so
 # comment "@dependabot rebase" when ready to review. See CI.md.
+# A new version of a library also fails `audit` until it is recorded or listed: see
+# docs/library-records.md.
 updates:
   - package-ecosystem: cargo
     directory: /

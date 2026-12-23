@@ -150,7 +150,9 @@ class AuditTests(unittest.TestCase):
     def test_dependency_and_audit_files_need_the_audit(self):
         for path in ['Cargo.lock', 'Cargo.toml', 'engine/Cargo.toml', 'engine/fuzz/Cargo.lock',
                      '.cargo/audit.toml', '.cargo/config.toml', 'rust-toolchain.toml',
-                     '.github/workflows/security.yml', '.github/scripts/ci_scope.py']:
+                     '.github/workflows/security.yml', '.github/scripts/ci_scope.py',
+                     'supply-chain/audits.toml', 'docs/library-records.md',
+                     '.github/scripts/library_records.py']:
             self.assertTrue(SCOPE.touches_dependencies(['CI.md', path]), path)
 
     def test_code_and_documentation_alone_skip_the_audit(self):

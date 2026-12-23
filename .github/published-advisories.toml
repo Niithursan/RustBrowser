@@ -1,0 +1,32 @@
+# Published flaws in libraries that do not affect a version of Rust Browser people run.
+# The daily check of the newest published version (.github/scripts/published_audit.py) is
+# red for every other one. Write a note only after looking at that version's source and at
+# how it was built: `git show v0.23.0:Cargo.toml`, `cargo tree -e features`. A note counts
+# for its version only.
+
+[[note]]
+version = "0.23.0"
+advisory = "RUSTSEC-2026-0649"
+library = "serde_json"
+noted = 2026-12-23
+reason = """
+Needs `RawValue`, which exists only with the optional feature `raw_value`. This version is
+built without it on Windows and Linux, and no library it uses asks for it."""
+
+[[note]]
+version = "0.23.0"
+advisory = "RUSTSEC-2026-0650"
+library = "serde_json"
+noted = 2026-12-23
+reason = """
+The nesting is hidden in a `RawValue`, which `serde_json` reads specially only with the
+optional feature `raw_value`. This version is built without it on Windows and Linux."""
+
+[[note]]
+version = "0.23.0"
+advisory = "RUSTSEC-2026-0659"
+library = "serde_json"
+noted = 2026-12-23
+reason = """
+Needs JSON read straight into a map whose keys are `bool`. The source of this version has no
+such map, and none of its libraries uses `serde_json`."""

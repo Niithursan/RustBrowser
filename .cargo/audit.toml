@@ -1,9 +1,10 @@
 [advisories]
-# Reviewed 2026-11-06. These crates occur only in unsupported-platform dependency
-# graphs; cargo tree --target x86_64-pc-windows-msvc -i <crate> confirms each is absent.
-# Revisit before adding any non-Windows target or changing the desktop stack.
+# Reviewed 2026-12-23. All three are only in the Linux build, which needs GTK 3 and winit;
+# cargo tree --target x86_64-pc-windows-msvc -i <crate> confirms that Windows has none.
+# They also count for the check of the newest published version
+# (.github/scripts/published_audit.py). Revisit when wry or winit moves on.
 ignore = [
-    "RUSTSEC-2024-0370", # proc-macro-error 1.0.4: unmaintained, non-Windows graph
-    "RUSTSEC-2026-0192", # ttf-parser 0.25.1: unmaintained, non-Windows graph
-    "RUSTSEC-2024-0429", # glib 0.18.5: unsound iterator, Linux GTK graph only
+    "RUSTSEC-2024-0370", # proc-macro-error 1.0.4: unmaintained; runs only while glib and GTK are built
+    "RUSTSEC-2026-0192", # ttf-parser 0.25.1: unmaintained; reads this computer's fonts for a window title
+    "RUSTSEC-2024-0429", # glib 0.18.5: unsound VariantStrIter, which neither we nor any library here uses
 ]

@@ -15,8 +15,9 @@ concurrency:
   group: security-${{ github.event.pull_request.number || format('{0}-{1}', github.event_name, github.sha) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 env:
-  # Pinned so the cached binary can never silently go stale; bump deliberately.
+  # Pinned so the cached binaries can never silently go stale; bump deliberately.
   CARGO_AUDIT_VERSION: 0.22.2
+  CARGO_VET_VERSION: 0.10.5
 jobs:
   audit:
     runs-on: ubuntu-latest
@@ -58,3 +59,60 @@ jobs:
       # The fuzzing package has a lock file of its own.
       - if: steps.deps.outputs.deps == 'true'
         run: cargo audit --deny warnings --file engine/fuzz/Cargo.lock
+      # Every library needs a published review or an entry of ours (supply-chain/);
+      # docs/library-records.md explains it and what to do when this fails. These steps
+      # also run after a failed audit, so that neither hides the other.
+      - if: ${{ !cancelled() && steps.deps.outputs.deps == 'true' }}
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: vet-tool
+        with:
+          path: ~/.cargo/bin/cargo-vet
+          key: cargo-vet-${{ env.CARGO_VET_VERSION }}-${{ runner.os }}-${{ runner.arch }}-rust-1.99.1
+      - if: ${{ !cancelled() && steps.deps.outputs.deps == 'true' && steps.vet-tool.outputs.cache-hit != 'true' }}
+        run: cargo install cargo-vet --locked --version "$CARGO_VET_VERSION"
+      - name: Verify cargo-vet version
+        if: ${{ !cancelled() && steps.deps.outputs.deps == 'true' }}
+        run: |
+          actual="$(cargo vet --version)"
+          echo "$actual"
+          test "${actual##* }" = "$CARGO_VET_VERSION"
+      # With the lists as they are in imports.lock, so that nobody else's change fails a
+      # pull request.
+      - if: ${{ !cancelled() && steps.deps.outputs.deps == 'true' }}
+        run: cargo vet --locked
+      - if: ${{ !cancelled() && steps.deps.outputs.deps == 'true' }}
+        run: python3 .github/scripts/library_records.py
+      # Once a day with the lists as they are now: a review may have been withdrawn, or a
+      # library reported as harmful.
+      - if: ${{ !cancelled() && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}
+        run: cargo vet
+
+  # What people run now, which can have a flaw that main no longer has. Apart from `audit`,
+  # so that it never holds up a pull request. It stays red until a fixed version is out or
+  # .github/published-advisories.toml says why the flaw does not affect that version.
+  published:
+    name: Newest published version
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0 # the release tags
+      - run: rustup toolchain install 1.99.1 --profile minimal
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: audit-tool
+        with:
+          path: ~/.cargo/bin/cargo-audit
+          key: cargo-audit-${{ env.CARGO_AUDIT_VERSION }}-${{ runner.os }}-${{ runner.arch }}-rust-1.99.1
+      - if: steps.audit-tool.outputs.cache-hit != 'true'
+        run: cargo install cargo-audit --locked --version "$CARGO_AUDIT_VERSION"
+      - name: Verify cargo-audit version
+        run: |
+          actual="$(cargo audit --version)"
+          echo "$actual"
+          test "${actual##* }" = "$CARGO_AUDIT_VERSION"
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 .github/scripts/published_audit.py

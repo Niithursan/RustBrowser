@@ -1,0 +1,427 @@
+
+# cargo-vet audits file
+
+[criteria.known]
+description = """
+Somebody else published a review of this version that calls it safe to deploy, or docs/library-records.md has a record of it: who makes it, why we trust it, how much unsafe and C it has, and its past flaws. A record does not claim that anybody read every line. The exemptions in config.toml with this criterion have neither: Cargo.lock connects them with the own engine's programs, but they are in none, and .github/scripts/library_records.py checks that.
+"""
+implies = "listed"
+
+[criteria.listed]
+description = """
+Nobody reviewed it for us and there is no record. It is named so that no other version is used without somebody noticing. Not enough for a library in the own engine's programs.
+"""
+
+[[audits.aws-lc-rs]]
+who = "Rust Browser"
+criteria = "known"
+version = "1.20.0"
+notes = "docs/library-records.md"
+
+[[audits.aws-lc-sys]]
+who = "Rust Browser"
+criteria = "known"
+version = "0.48.0"
+notes = "docs/library-records.md"
+
+[[audits.bitflags]]
+who = "Rust Browser"
+criteria = "known"
+version = "2.13.2"
+notes = "docs/library-records.md"
+
+[[audits.bytemuck]]
+who = "Rust Browser"
+criteria = "known"
+version = "1.25.2"
+notes = "docs/library-records.md"
+
+[[audits.bytemuck_derive]]
+who = "Rust Browser"
+criteria = "known"
+version = "1.12.1"
+notes = "docs/library-records.md"
+
+[[audits.bytes]]
+who = "Rust Browser"
+criteria = "known"
+version = "1.12.1"
+notes = "docs/library-records.md"
+
+[[audits.cc]]
+who = "Rust Browser"
+criteria = "known"
+version = "1.11.1"
+notes = "docs/library-records.md"
+
+[[audits.cfg-if]]
+who = "Rust Browser"
+criteria = "known"
+version = "1.0.5"
+notes = "docs/library-records.md"
+
+[[audits.cmake]]
+who = "Rust Browser"
+criteria = "known"
+version = "0.1.58"
+notes = "docs/library-records.md"
+
+[[audits.crc32fast]]
+who = "Rust Browser"
+criteria = "known"
+version = "1.5.6"
+notes = "docs/library-records.md"
+
+[[audits.displaydoc]]
+who = "Rust Browser"
+criteria = "known"
+version = "0.2.7"
+notes = "docs/library-records.md"
+
+[[audits.find-msvc-tools]]
+who = "Rust Browser"
+criteria = "known"
+version = "0.1.15"
+notes = "docs/library-records.md"
+
+[[audits.flate2]]
+who = "Rust Browser"
+criteria = "known"
+version = "1.1.11"
+notes = "docs/library-records.md"
+
+[[audits.form_urlencoded]]
+who = "Rust Browser"
+criteria = "known"
+version = "1.2.3"
+notes = "docs/library-records.md"
+
+[[audits.getrandom]]
+who = "Rust Browser"
+criteria = "known"
+version = "0.4.3"
+notes = "docs/library-records.md"
+
+[[audits.harfrust]]
+who = "Rust Browser"
+criteria = "known"
+version = "0.16.2"
+notes = "docs/library-records.md"
+
+[[audits.http]]
+who = "Rust Browser"
+criteria = "known"
+version = "1.5.0"
+notes = "docs/library-records.md"
+
+[[audits.httparse]]
+who = "Rust Browser"
+criteria = "known"
+version = "1.10.1"
+notes = "docs/library-records.md"
+
+[[audits.icu_collections]]
+who = "Rust Browser"
+criteria = "known"
+version = "2.4.0"
+notes = "docs/library-records.md"
+
+[[audits.icu_locale_core]]
+who = "Rust Browser"
+criteria = "known"
+version = "2.4.0"
+notes = "docs/library-records.md"
+
+[[audits.icu_locale_fallback]]
+who = "Rust Browser"
+criteria = "known"
+version = "2.4.0"
+notes = "docs/library-records.md"
+
+[[audits.icu_locale_fallback_data]]
+who = "Rust Browser"
+criteria = "known"
+version = "2.4.0"
+notes = "docs/library-records.md"
+
+[[audits.icu_normalizer]]
+who = "Rust Browser"
+criteria = "known"
+version = "2.4.0"
+notes = "docs/library-records.md"
+
+[[audits.icu_normalizer_data]]
+who = "Rust Browser"
+criteria = "known"
+version = "2.4.0"
+notes = "docs/library-records.md"
+
+[[audits.icu_properties]]
+who = "Rust Browser"
+criteria = "known"
+version = "2.4.0"
+notes = "docs/library-records.md"
+
+[[audits.icu_properties_data]]
+who = "Rust Browser"
+criteria = "known"
+version = "2.4.0"
+notes = "docs/library-records.md"
+
+[[audits.icu_provider]]
+who = "Rust Browser"
+criteria = "known"
+version = "2.4.0"
+notes = "docs/library-records.md"
+
+[[audits.icu_segmenter]]
+who = "Rust Browser"
+criteria = "known"
+version = "2.4.0"
+notes = "docs/library-records.md"
+
+[[audits.icu_segmenter_data]]
+who = "Rust Browser"
+criteria = "known"
+version = "2.4.0"
+notes = "docs/library-records.md"
+
+[[audits.idna_adapter]]
+who = "Rust Browser"
+criteria = "known"
+version = "1.2.2"
+notes = "docs/library-records.md"
+
+[[audits.itoa]]
+who = "Rust Browser"
+criteria = "known"
+version = "1.0.18"
+notes = "docs/library-records.md"
+
+[[audits.jobserver]]
+who = "Rust Browser"
+criteria = "known"
+version = "0.1.35"
+notes = "docs/library-records.md"
+
+[[audits.libc]]
+who = "Rust Browser"
+criteria = "known"
+version = "0.2.191"
+notes = "docs/library-records.md"
+
+[[audits.litemap]]
+who = "Rust Browser"
+criteria = "known"
+version = "0.8.3"
+notes = "docs/library-records.md"
+
+[[audits.log]]
+who = "Rust Browser"
+criteria = "known"
+version = "0.4.35"
+notes = "docs/library-records.md"
+
+[[audits.miniz_oxide]]
+who = "Rust Browser"
+criteria = "known"
+version = "0.9.1"
+notes = "docs/library-records.md"
+
+[[audits.once_cell]]
+who = "Rust Browser"
+criteria = "known"
+version = "1.21.4"
+notes = "docs/library-records.md"
+
+[[audits.openssl-probe]]
+who = "Rust Browser"
+criteria = "known"
+version = "0.2.2"
+notes = "docs/library-records.md"
+
+[[audits.png]]
+who = "Rust Browser"
+criteria = "known"
+version = "0.18.1"
+notes = "docs/library-records.md"
+
+[[audits.potential_utf]]
+who = "Rust Browser"
+criteria = "known"
+version = "0.1.6"
+notes = "docs/library-records.md"
+
+[[audits.proc-macro2]]
+who = "Rust Browser"
+criteria = "known"
+version = "1.0.107"
+notes = "docs/library-records.md"
+
+[[audits.rustls]]
+who = "Rust Browser"
+criteria = "known"
+version = "0.23.49"
+notes = "docs/library-records.md"
+
+[[audits.rustls-native-certs]]
+who = "Rust Browser"
+criteria = "known"
+version = "0.8.5"
+notes = "docs/library-records.md"
+
+[[audits.rustls-pki-types]]
+who = "Rust Browser"
+criteria = "known"
+version = "1.16.0"
+notes = "docs/library-records.md"
+
+[[audits.rustls-platform-verifier]]
+who = "Rust Browser"
+criteria = "known"
+version = "0.7.1"
+notes = "docs/library-records.md"
+
+[[audits.rustls-webpki]]
+who = "Rust Browser"
+criteria = "known"
+version = "0.103.17"
+notes = "docs/library-records.md"
+
+[[audits.rustversion]]
+who = "Rust Browser"
+criteria = "known"
+version = "1.0.23"
+notes = "docs/library-records.md"
+
+[[audits.scopeguard]]
+who = "Rust Browser"
+criteria = "known"
+version = "1.2.0"
+notes = "docs/library-records.md"
+
+[[audits.simd-adler32]]
+who = "Rust Browser"
+criteria = "known"
+version = "0.3.10"
+notes = "docs/library-records.md"
+
+[[audits.smallvec]]
+who = "Rust Browser"
+criteria = "known"
+version = "1.16.5"
+notes = "docs/library-records.md"
+
+[[audits.stable_deref_trait]]
+who = "Rust Browser"
+criteria = "known"
+version = "1.2.1"
+notes = "docs/library-records.md"
+
+[[audits.syn]]
+who = "Rust Browser"
+criteria = "known"
+version = "3.0.9"
+notes = "docs/library-records.md"
+
+[[audits.synstructure]]
+who = "Rust Browser"
+criteria = "known"
+version = "0.14.0"
+notes = "docs/library-records.md"
+
+[[audits.tinystr]]
+who = "Rust Browser"
+criteria = "known"
+version = "0.8.5"
+notes = "docs/library-records.md"
+
+[[audits.unicode-ident]]
+who = "Rust Browser"
+criteria = "known"
+version = "1.0.27"
+notes = "docs/library-records.md"
+
+[[audits.ureq]]
+who = "Rust Browser"
+criteria = "known"
+version = "3.6.0"
+notes = "docs/library-records.md"
+
+[[audits.ureq-proto]]
+who = "Rust Browser"
+criteria = "known"
+version = "0.7.2"
+notes = "docs/library-records.md"
+
+[[audits.url]]
+who = "Rust Browser"
+criteria = "known"
+version = "2.5.9"
+notes = "docs/library-records.md"
+
+[[audits.utf8-zero]]
+who = "Rust Browser"
+criteria = "known"
+version = "0.8.1"
+notes = "docs/library-records.md"
+
+[[audits.windows-sys]]
+who = "Rust Browser"
+criteria = "known"
+version = "0.61.2"
+notes = "docs/library-records.md"
+
+[[audits.writeable]]
+who = "Rust Browser"
+criteria = "known"
+version = "0.6.4"
+notes = "docs/library-records.md"
+
+[[audits.yoke]]
+who = "Rust Browser"
+criteria = "known"
+version = "0.8.4"
+notes = "docs/library-records.md"
+
+[[audits.yoke-derive]]
+who = "Rust Browser"
+criteria = "known"
+version = "0.8.4"
+notes = "docs/library-records.md"
+
+[[audits.zerofrom]]
+who = "Rust Browser"
+criteria = "known"
+version = "0.1.8"
+notes = "docs/library-records.md"
+
+[[audits.zerofrom-derive]]
+who = "Rust Browser"
+criteria = "known"
+version = "0.1.8"
+notes = "docs/library-records.md"
+
+[[audits.zeroize]]
+who = "Rust Browser"
+criteria = "known"
+version = "1.9.2"
+notes = "docs/library-records.md"
+
+[[audits.zerotrie]]
+who = "Rust Browser"
+criteria = "known"
+version = "0.2.5"
+notes = "docs/library-records.md"
+
+[[audits.zerovec]]
+who = "Rust Browser"
+criteria = "known"
+version = "0.11.9"
+notes = "docs/library-records.md"
+
+[[audits.zerovec-derive]]
+who = "Rust Browser"
+criteria = "known"
+version = "0.11.7"
+notes = "docs/library-records.md"
