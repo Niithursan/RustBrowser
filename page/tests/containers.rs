@@ -52,6 +52,8 @@ fn a_lockdown_of_which_any_part_is_missing_keeps_the_page_closed() {
         launcher.make_hole(Some(hole));
         match launcher.start(Program::Page, 1) {
             Ok(_) => opened.push(hole),
+            // The token of an administrator, as on CI machines, is refused for that first.
+            Err(error) if hole == Hole::Privileges && error.step == "elevated" => {}
             Err(error) => assert_eq!(error.step, step, "{hole:?}"),
         }
     }
