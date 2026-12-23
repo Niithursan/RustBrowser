@@ -74,6 +74,10 @@ impl WebLocation {
     pub fn as_str(&self) -> &str {
         self.0.as_str()
     }
+    /// The server's name or number; `parse` accepts no address without one.
+    pub fn host(&self) -> &str {
+        self.0.host_str().unwrap_or_default()
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

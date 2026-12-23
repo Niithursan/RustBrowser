@@ -15,7 +15,7 @@ use page_bridge::{
     message::{FONT_FILES, FileKind},
     windows::{Launcher, Lockdown, Program},
 };
-use rust_browser::test_pages;
+use rust_browser::{own_place::Place, test_pages};
 use std::{path::PathBuf, rc::Rc};
 
 /// A test page's file, by its name in `test_pages::NAMES`.
@@ -207,11 +207,11 @@ impl OwnEngine {
         self.starter.launcher.simulate_low_memory(times);
     }
 
-    /// Opens test page `name` in a new page process, drawn into a page area in
-    /// `parent`. `listener` hears of shortcuts, focus and when to pump the tab.
+    /// Opens `place`: a test page in a new page process, drawn into a page area in
+    /// `parent`, or the refusal page. `listener` hears of shortcuts, focus and when to pump the tab.
     pub fn open(
         &self,
-        name: &'static str,
+        place: Place,
         parent: &winit::window::Window,
         listener: Listener,
     ) -> Result<OwnTab, String> {
@@ -222,7 +222,7 @@ impl OwnEngine {
             }
             _ => return Err("The browser window has no Windows handle.".into()),
         };
-        OwnTab::start(Rc::clone(&self.starter), name, Some(parent), listener)
+        OwnTab::start(Rc::clone(&self.starter), place, Some(parent), listener)
     }
 }
 

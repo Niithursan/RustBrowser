@@ -49,7 +49,7 @@ What the browser itself shows in an own-engine tab whose page process ended or c
 _Avoid_: Crash page, error page, sad tab
 
 **Refusal page**:
-What the browser itself shows in an own-engine tab in place of an address it did not open, because its rules forbid it or the site could not be reached. It says why, and nothing on it comes from the site.
+What the browser itself shows in an own-engine tab in place of an address it did not open, because its rules forbid it or the site could not be reached, or in place of typed words that are no address. It says why, and nothing on it comes from the site.
 _Avoid_: Error page, blocked page, stopped page (a page that had a page process and lost it)
 
 **Test page**:

@@ -20,11 +20,12 @@ use rust_browser::{
     },
     library::{Action, Data, Filter},
     navigation,
+    own_place::Place,
     privacy::{self, ClearRequest, PrivateLease},
     security::{self, Decision},
     settings::{Settings, Theme},
     storage::{self, Snapshot, Store},
-    tabs::{ClosedTabs, MAX_TABS, TabId, Tabs},
+    tabs::{ClosedTabs, MAX_TABS, Tab, TabId, Tabs},
     test_pages,
 };
 use std::{
@@ -157,6 +158,9 @@ fn adopted_address(view_url: Option<&str>, leaving_for_home: &mut bool) -> Optio
 /// drawn by it.
 const NO_SYSTEM_TAB: &str = "This needs a tab showing a website.";
 
+/// The saved title of an own-engine tab that shows a refusal page.
+const OWN_ENGINE_TAB: &str = "Own engine";
+
 /// What find, zoom and print say where there is no website page to act on.
 const NEEDS_WEBSITE_PAGE: &str = "Find, zoom and print require a website page.";
 
@@ -178,10 +182,16 @@ fn follow_own_page(tab: &mut rust_browser::tabs::Tab<Page>) {
         return;
     };
     let state = &mut tab.content.state;
-    tab.url = own.address();
-    state.url.clone_from(&tab.url);
+    let place = own.place();
+    tab.url = place.address();
+    state.url = place.text();
     (state.back, state.forward) = own.history();
-    if own.loading() {
+    if let Some(refusal) = own.refused() {
+        tab.title = place.title();
+        state.loading = false;
+        state.failed = true;
+        state.message = refusal.page().title.into();
+    } else if own.loading() {
         state.loading = true;
         state.failed = false;
         state.message = "Loading…".into();
@@ -479,6 +489,17 @@ fn new_native_window(
     // Without it only the top edge (the toolbar's strip) resizes the window.
     crate::native_window::enable_edge_resize(&window);
     Ok(window)
+}
+
+/// The address `tab` may be saved or reopened with. Whatever opens it again uses the
+/// system engine for a website, so an own-engine tab that is not on a test page is
+/// kept as the Start page: a refused address must not come back in the system
+/// engine, which nobody asked for.
+fn kept_address(tab: &Tab<Page>) -> String {
+    if tab.content.engine.own().is_some() && test_pages::name(&tab.url).is_none() {
+        return test_pages::address(test_pages::START);
+    }
+    tab.url.clone()
 }
 
 /// How a window is named in notices: its selected tab's title or address.
@@ -1994,7 +2015,7 @@ impl Session {
                 .tabs
                 .items
                 .iter()
-                .map(|t| (t.url.clone(), t.pinned))
+                .map(|t| (kept_address(t), t.pinned))
                 .collect();
             self.closed_windows.insert(0, tabs);
             self.closed_windows.truncate(storage::MAX_WINDOWS);
@@ -2719,11 +2740,11 @@ impl Session {
         test_pages::AVAILABLE && self.settings.own_engine && !self.private
     }
 
-    /// Open test page `name` in a new own-engine tab of the window being handled.
-    fn open_test_page(&mut self, name: &'static str) -> Result<(), Box<dyn std::error::Error>> {
+    /// Open `place` in a new own-engine tab of the window being handled.
+    fn open_own_tab(&mut self, place: Place) -> Result<(), Box<dyn std::error::Error>> {
         if !self.own_engine_on() {
             return Err(if self.private {
-                "Own engine test pages open only in normal windows."
+                "Own engine tabs open only in normal windows."
             } else {
                 "Turn on Own engine (experimental) in Settings > System first."
             }
@@ -2763,25 +2784,23 @@ impl Session {
             wake,
         };
         let window = &self.windows[self.current].window;
-        let tab = own_engine.open(name, window, listener)?;
+        let tab = own_engine.open(place, window, listener)?;
         tab.set_scale(window.scale_factor());
         tab.area()
             .set_surface(native_window::surface(self.settings.theme));
-        let url = test_pages::address(name);
+        let url = tab.address();
         let page = Page {
             engine: TabEngine::Own(tab),
-            state: State {
-                url: url.clone(),
-                loading: true,
-                message: "Loading…".into(),
-                ..State::default()
-            },
+            state: State::default(),
             lifecycle: Lifecycle::default(),
             opener: None,
             leaving_for_home: false,
             forms: Forms::default(),
         };
         self.tabs.push(url, page)?;
+        if let Some(tab) = self.tabs.active_mut() {
+            follow_own_page(tab);
+        }
         Ok(())
     }
 
@@ -2880,7 +2899,7 @@ impl Session {
         match links.iter().flatten().next() {
             Some(name) if own.stopped().is_none() => {
                 window.notice.clear();
-                if let Err(message) = own.follow(name) {
+                if let Err(message) = own.open(Place::TestPage(name)) {
                     window.notice = message;
                 }
                 follow_own_page(tab);
@@ -2921,7 +2940,7 @@ impl Session {
     fn open_tab(&mut self, url: String) -> Result<(), Box<dyn std::error::Error>> {
         // A test page opens only in the own engine, never in the system engine.
         if let Some(name) = test_pages::name(&url) {
-            return self.open_test_page(name);
+            return self.open_own_tab(Place::TestPage(name));
         }
         let url = if url == "about:blank" || url == navigation::HOME {
             url
@@ -3499,15 +3518,15 @@ impl Session {
     }
 
     /// The browser page the toolbar shows in place of the selected tab's page:
-    /// the one opened over it, else the tab's own new-tab or stopped page.
+    /// the one opened over it, else the tab's own new-tab, refusal or stopped page.
     fn effective_panel(&self) -> Option<Panel> {
         self.panel.or_else(|| {
             let tab = self.tabs.active()?;
             if tab.url == navigation::HOME {
                 Some(Panel::NewTab)
             } else {
-                tab.content.engine.own()?.stopped()?;
-                Some(Panel::Stopped)
+                let instead = tab.content.engine.own()?.instead();
+                instead.map(|_| Panel::Instead)
             }
         })
     }
@@ -3554,7 +3573,7 @@ impl Session {
             Full::Cover
         } else if self.menu_open {
             Full::Dropdown
-        } else if matches!(panel, Some(Panel::NewTab | Panel::Stopped)) {
+        } else if matches!(panel, Some(Panel::NewTab | Panel::Instead)) {
             Full::NewTab
         } else if fullscreen {
             Full::Bare
@@ -3881,11 +3900,12 @@ impl Session {
                 .items
                 .iter()
                 .map(|tab| {
-                    if tab.url == navigation::HOME
-                        || navigation::address(&tab.url).is_ok()
-                        || test_pages::name(&tab.url).is_some()
+                    let address = kept_address(tab);
+                    if address == navigation::HOME
+                        || navigation::address(&address).is_ok()
+                        || test_pages::name(&address).is_some()
                     {
-                        tab.url.clone()
+                        address
                     } else {
                         navigation::HOME.into()
                     }
@@ -3897,6 +3917,9 @@ impl Session {
                 .items
                 .iter()
                 .map(|tab| {
+                    if kept_address(tab) != tab.url {
+                        return OWN_ENGINE_TAB.into();
+                    }
                     tab.title
                         .chars()
                         .filter(|c| !c.is_control())
@@ -4005,7 +4028,12 @@ impl Session {
             }
         };
         let layout = self.current_layout();
-        let password_host = rust_browser::logins::origin(&active.url)
+        // The own engine fills in no forms and keeps no logins.
+        let password_host = active
+            .content
+            .engine
+            .system()
+            .and_then(|_| rust_browser::logins::origin(&active.url))
             .and_then(|_| url::Url::parse(&active.url).ok())
             .and_then(|url| url.host_str().map(str::to_string));
         let state = ToolbarState {
@@ -4050,12 +4078,11 @@ impl Session {
                 .engine
                 .own()
                 .is_some_and(crate::own_tab::OwnTab::hung),
-            stopped_reason: active
+            instead_page: active
                 .content
                 .engine
                 .own()
-                .and_then(crate::own_tab::OwnTab::stopped)
-                .map(crate::own_tab::Cause::sentence),
+                .and_then(crate::own_tab::OwnTab::instead),
             menu_open: self.windows[self.current].menu_open,
             library_panel: self.windows[self.current].library_panel,
             vertical_tabs: layout.tabs.is_some(),
@@ -4186,8 +4213,9 @@ impl Session {
             self.open_tab(navigation::HOME.into())?;
         }
         if let Some(tab) = self.tabs.close(id) {
-            if tab.url != navigation::HOME && navigation::address(&tab.url).is_ok() {
-                self.closed.push(tab.url);
+            let address = kept_address(&tab);
+            if address != navigation::HOME && navigation::address(&address).is_ok() {
+                self.closed.push(address);
             }
             self.retire(tab.content);
         }
@@ -4236,7 +4264,7 @@ impl Session {
             | Command::ZoomOut
             | Command::ResetZoom => {
                 let panel = self.effective_panel();
-                if panel == Some(Panel::Stopped) {
+                if panel == Some(Panel::Instead) {
                     return Err(NEEDS_WEBSITE_PAGE.into());
                 }
                 if panel.is_some() {
@@ -4386,17 +4414,17 @@ impl Session {
                 }
             }
             Command::DuplicateTab(id) => {
-                let Some((index, url)) = self
-                    .tabs
-                    .items
-                    .iter()
-                    .position(|t| t.id == id)
-                    .map(|index| (index, self.tabs.items[index].url.clone()))
-                else {
+                let Some(index) = self.tabs.items.iter().position(|t| t.id == id) else {
                     return Ok(());
                 };
+                let tab = &self.tabs.items[index];
+                let own_place = tab.content.engine.own().map(|own| own.place());
+                let url = tab.url.clone();
                 self.panel = None;
-                self.open_tab(url)?;
+                match own_place {
+                    Some(place) => self.open_own_tab(place)?,
+                    None => self.open_tab(url)?,
+                }
                 // `open_tab` appends and selects the copy; put it right after its source.
                 if let Some(copy) = self.tabs.active().map(|t| t.id) {
                     self.tabs.move_to(copy, index + 1);
@@ -4980,7 +5008,9 @@ impl Session {
             Command::OpenSaved { url, new_tab } => {
                 let url = rust_browser::library::bookmark_url(&url).map_err(|e| e.to_string())?;
                 self.panel = None;
-                if new_tab {
+                // A bookmark or history entry never opens in the own engine by itself.
+                let own = self.tabs.active().and_then(|tab| tab.content.engine.own());
+                if new_tab || own.is_some() {
                     self.open_tab(url)?;
                     self.activate()?;
                 } else {
@@ -5094,9 +5124,21 @@ impl Session {
                 // next start leaves them out while the switch is off.
                 self.settings.own_engine = on;
             }
-            Command::OpenTestPages => {
+            Command::NewOwnEngineTab => {
                 self.panel = None;
-                self.open_test_page(test_pages::START)?;
+                self.open_own_tab(Place::TestPage(test_pages::START))?;
+                self.activate()?;
+                self.command(Command::FocusAddress)?;
+            }
+            Command::OpenInSystemEngine => {
+                let own = self.tabs.active().and_then(|tab| tab.content.engine.own());
+                let Some(own) = own.filter(|own| own.refused().is_some()) else {
+                    return Ok(());
+                };
+                let url = own.place().in_system_engine(self.settings.search_engine)?;
+                self.notice.clear();
+                self.panel = None;
+                self.open_tab(url)?;
                 self.activate()?;
             }
             // The prompt answers for the selected tab, which it was shown for.
@@ -5118,26 +5160,32 @@ impl Session {
                     self.own_page(id);
                 }
             }
-            // A tab keeps its engine: an address typed in an own-engine tab
-            // opens in a new tab of the system engine.
+            // A tab keeps its engine: what is typed in an own-engine tab opens
+            // there or is refused there.
             Command::Navigate(input)
                 if self
                     .tabs
                     .active()
                     .is_some_and(|tab| tab.content.engine.own().is_some()) =>
             {
-                if self
-                    .tabs
-                    .active()
-                    .is_some_and(|tab| tab.url == input.trim())
-                {
-                    return Ok(());
-                }
-                let url = navigation::resolve(&input, self.settings.search_engine)?;
+                let place = Place::typed(&input)?;
                 self.notice.clear();
                 self.panel = None;
-                self.open_tab(url)?;
+                if let Some(tab) = self.tabs.active_mut()
+                    && let Some(own) = tab.content.engine.own()
+                {
+                    let opened = own.open(place);
+                    follow_own_page(tab);
+                    opened?;
+                }
                 self.activate()?;
+                // The field that sent it still has the keyboard, or gets it back with
+                // the toolbar; a refusal page starts at its heading, also when the
+                // same address is refused again.
+                if self.effective_panel() == Some(Panel::Instead) {
+                    self.render();
+                    self.toolbar.evaluate_script("window.startInstead()")?;
+                }
             }
             Command::Home
                 if self
@@ -5218,16 +5266,15 @@ impl Session {
             Command::FocusPage => {
                 self.panel = None;
                 self.activate()?;
-                let field = match self.effective_panel() {
-                    Some(Panel::NewTab) => Some("home-query"),
-                    Some(Panel::Stopped) => Some("try-again"),
+                let focus = match self.effective_panel() {
+                    Some(Panel::NewTab) => Some("document.getElementById('home-query').focus()"),
+                    Some(Panel::Instead) => Some("window.focusInstead()"),
                     _ => None,
                 };
-                if let Some(field) = field {
+                if let Some(focus) = focus {
                     // Only a field shown can take the keyboard.
                     self.render();
-                    self.toolbar
-                        .evaluate_script(&format!("document.getElementById('{field}').focus()"))?;
+                    self.toolbar.evaluate_script(focus)?;
                 } else if let Some(tab) = self.tabs.active() {
                     tab.content.engine.focus()?;
                 }

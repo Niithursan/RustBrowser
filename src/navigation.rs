@@ -3,13 +3,36 @@ use url::Url;
 /// Internal model identity only. Never passed to a remote view or accepted as a website URL.
 pub const HOME: &str = "rust-browser:new-tab";
 
+/// What text typed into the address field is.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Typed {
+    /// A checked HTTP(S) address, `https` if no scheme was typed.
+    Address(String),
+    /// Anything that does not look like an address, to search for.
+    Words(String),
+}
+
 /// Resolve explicit URLs, host-like input, or a percent-encoded search query.
 pub fn resolve(input: &str, engine: crate::settings::SearchEngine) -> Result<String, String> {
+    let destination = match typed(input)? {
+        Typed::Address(address) => address,
+        Typed::Words(words) => engine.search(&words),
+    };
+    // Encoding can expand a short query beyond the persisted URL size limit.
+    if destination.len() > MAX_ADDRESS {
+        return Err("The resulting address or search URL is too long.".into());
+    }
+    Ok(destination)
+}
+
+/// Tells an address from search words. Text that is meant as an address but
+/// cannot be one the browser opens, such as `file:`, is an error.
+pub fn typed(input: &str) -> Result<Typed, String> {
     let input = input.trim();
     if input.is_empty() {
         return Err("Enter an address or search query.".into());
     }
-    if input.len() > 8192 {
+    if input.len() > MAX_ADDRESS {
         return Err("Address or query is too long.".into());
     }
     let host = input.split(['/', '?', '#']).next().unwrap_or(input);
@@ -29,16 +52,11 @@ pub fn resolve(input: &str, engine: crate::settings::SearchEngine) -> Result<Str
                     .chars()
                     .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
         });
-    let destination = if explicit_scheme || (!input.chars().any(char::is_whitespace) && host_like) {
-        address(input)?
+    if explicit_scheme || (!input.chars().any(char::is_whitespace) && host_like) {
+        address(input).map(Typed::Address)
     } else {
-        engine.search(input)
-    };
-    // Encoding can expand a short query beyond the persisted URL size limit.
-    if destination.len() > 8192 {
-        return Err("The resulting address or search URL is too long.".into());
+        Ok(Typed::Words(input.into()))
     }
-    Ok(destination)
 }
 
 /// Clipboard text pasted into the single-line address field: line breaks and tabs
