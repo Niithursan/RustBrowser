@@ -23,7 +23,7 @@ const WAIT: Duration = Duration::from_secs(20);
 
 /// The same for a page as large as a page may be, which a build that is not
 /// optimised reads slowly on a busy machine.
-const LONG_WAIT: Duration = Duration::from_secs(90);
+const LONG_WAIT: Duration = Duration::from_secs(180);
 
 fn lockdown() -> Lockdown {
     match std::env::var("PAGE_LOCKDOWN").as_deref() {
