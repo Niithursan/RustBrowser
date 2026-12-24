@@ -293,6 +293,8 @@ pub struct Page {
     fragment: Option<String>,
     /// The fragment has been found and jumped to.
     fragment_done: bool,
+    /// A saved reading position was supplied before the first layout.
+    restore_position: bool,
     /// The link the pointer's button went down on.
     pressed: Option<NodeId>,
     /// The canvas colour of the last layout, opaque.
@@ -391,6 +393,7 @@ impl Page {
             person_moved: false,
             fragment: None,
             fragment_done: false,
+            restore_position: false,
             pressed: None,
             background: [255; 3],
             events: VecDeque::new(),
@@ -457,6 +460,7 @@ impl Page {
     pub fn start_at(&mut self, y: f32) {
         if y.is_finite() {
             self.scroll_y = y.max(0.0);
+            self.restore_position = true;
             self.person_moved = false;
             self.held_loading = None;
         }
@@ -572,6 +576,7 @@ impl Page {
             .and_then(|held| held.scroll_position(&tree));
         let mut held = held_loading.or(held_scale);
         if !self.person_moved
+            && !self.restore_position
             && !self.fragment_done
             && let Some(fragment) = self.fragment.as_deref()
             && let Some(top) = fragment_top(&self.document, &tree, fragment)
@@ -696,6 +701,26 @@ impl Page {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Duration;
+
+    #[test]
+    fn a_saved_scroll_position_beats_a_late_fragment() {
+        let mut page = Page::open(
+            "https://a.example/page#target",
+            Sent::default(),
+            Resources::default().fonts,
+        );
+        assert!(page.set_viewport(Viewport {
+            width: 120,
+            height: 100,
+            scale: 1.0,
+        }));
+        page.start_at(25.0);
+        page.add(b"<div style='height:200px'></div><p id=target>Target</p>");
+        page.end();
+        while page.work(Duration::from_millis(8)) {}
+        assert_eq!(page.scroll_y, 25.0);
+    }
 
     #[test]
     fn fragments_decode_percent_escaped_utf8() {
