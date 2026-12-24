@@ -305,8 +305,31 @@ pub struct Page {
     ignored: style::Ignored,
     /// The addresses of files it needs but did not get.
     missing: Vec<String>,
+    /// A layout or picture changed since the browser last drew it.
+    changed: bool,
     /// What is left of loading it.
     loading: Option<Box<loading::Loading>>,
+}
+
+fn percent_decode(fragment: &str) -> String {
+    let mut bytes = Vec::with_capacity(fragment.len());
+    let mut index = 0;
+    while index < fragment.len() {
+        if fragment.as_bytes()[index] == b'%'
+            && index + 2 < fragment.len()
+            && let (Some(high), Some(low)) = (
+                (fragment.as_bytes()[index + 1] as char).to_digit(16),
+                (fragment.as_bytes()[index + 2] as char).to_digit(16),
+            )
+        {
+            bytes.push((high * 16 + low) as u8);
+            index += 3;
+        } else {
+            bytes.push(fragment.as_bytes()[index]);
+            index += 1;
+        }
+    }
+    String::from_utf8(bytes).unwrap_or_else(|_| fragment.to_owned())
 }
 
 fn fragment_top(
@@ -314,11 +337,12 @@ fn fragment_top(
     tree: &layout::LayoutTree,
     fragment: &str,
 ) -> Option<f32> {
+    let decoded = percent_decode(fragment);
     let id = document.in_order().into_iter().find_map(|(id, _)| {
         document
             .element(id)
             .and_then(|element| element.attribute("id"))
-            .filter(|id| *id == fragment)
+            .filter(|id| *id == decoded)
             .map(|_| id)
     })?;
     tree.boxes
@@ -374,6 +398,7 @@ impl Page {
             said_too_large: false,
             ignored: style::Ignored::default(),
             missing: Vec::new(),
+            changed: false,
             loading: None,
         }
     }
@@ -529,6 +554,7 @@ impl Page {
     /// Takes the page's layout for this viewport, the current one.
     fn show(&mut self, tree: layout::LayoutTree, viewport: Viewport) {
         let area = viewport.area();
+        self.changed = true;
         if !self.person_moved
             && self.held_loading.is_none()
             && self.loading.is_some()
@@ -572,6 +598,11 @@ impl Page {
     /// until the page is first laid out.
     pub fn background(&self) -> [u8; 3] {
         self.background
+    }
+
+    /// Whether loading changed the page's layout or picture since the last call.
+    pub fn take_changed(&mut self) -> bool {
+        std::mem::take(&mut self.changed)
     }
 
     /// What is at a point of the page area, in CSS pixels from its top-left
@@ -665,6 +696,13 @@ impl Page {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fragments_decode_percent_escaped_utf8() {
+        assert_eq!(percent_decode("hello%20world"), "hello world");
+        assert_eq!(percent_decode("%C3%A9"), "\u{00e9}");
+        assert_eq!(percent_decode("%ZZ"), "%ZZ");
+    }
 
     /// Fails to build if page data could not be shared between threads.
     #[test]

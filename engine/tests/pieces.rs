@@ -409,6 +409,27 @@ fn first_show_waits_only_for_head_stylesheets_when_text_has_arrived() {
 }
 
 #[test]
+fn a_delivered_head_stylesheet_is_applied_before_first_show() {
+    let mut page = Page::open("https://a.example/", Sent::default(), Fonts::default());
+    page.set_viewport(SCREEN);
+    page.add(b"<head><link rel=stylesheet href=head.css></head><p id=text>text");
+    page.end();
+    assert_eq!(
+        idle(&mut page),
+        [wanted(
+            1,
+            FileKind::StyleSheet,
+            "https://a.example/head.css"
+        )]
+    );
+    assert!(page.deliver(
+        FileId(1),
+        style_sheet("https://a.example/head.css", "p { color: red }")
+    ));
+    assert_eq!(idle(&mut page), [Event::Ready, Event::Complete]);
+}
+
+#[test]
 fn a_page_without_text_waits_for_a_picture_or_loading_to_end() {
     let mut missing = Page::open("https://a.example/", Sent::default(), Fonts::default());
     missing.set_viewport(SCREEN);

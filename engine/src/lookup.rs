@@ -94,9 +94,15 @@ impl HeldText {
     /// the text is not in it.
     pub fn scroll_position(&self, tree: &LayoutTree) -> Option<f32> {
         let after = |piece: &TextPiece| piece.node == self.node && piece.range.end > self.at;
-        texts(tree)
+        if let Some(found) = texts(tree)
             .filter(|(piece, _)| after(piece))
             .min_by_key(|(piece, _)| piece.range.start)
+            .map(|(_, top)| top - self.below)
+        {
+            return Some(found);
+        }
+        texts(tree)
+            .min_by(|(_, a), (_, b)| (*a - self.below).abs().total_cmp(&(*b - self.below).abs()))
             .map(|(_, top)| top - self.below)
     }
 }

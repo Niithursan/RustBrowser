@@ -246,9 +246,9 @@ impl Sheets {
 
     /// Whether one of the style sheets that holds the first show is still open.
     pub fn top_waiting(&self) -> bool {
-        self.files
-            .values()
-            .any(|sheet| sheet.top && matches!(sheet.contents, Contents::Wanted))
+        self.files.values().any(|sheet| {
+            sheet.top && (!sheet.is_used || matches!(sheet.contents, Contents::Wanted))
+        })
     }
 
     /// Takes a wanted style sheet, `None` for one that cannot be had. What it imports

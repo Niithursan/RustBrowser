@@ -355,6 +355,9 @@ impl<W: Write, M: Memory> Loop<'_, W, M> {
     fn load(&mut self) -> Result<(), Exit> {
         if let Some(opened) = &mut self.opened {
             opened.busy = opened.page.work(SLICE);
+            if opened.page.take_changed() {
+                self.dirty = true;
+            }
         }
         self.report_events()
     }

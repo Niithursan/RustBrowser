@@ -450,7 +450,9 @@ impl Loading {
             (purpose, Delivery::Missing) => {
                 asked.state = State::Missing;
                 match purpose {
-                    Purpose::StyleSheet => self.sheets.deliver(&asked.address, None),
+                    Purpose::StyleSheet => {
+                        self.sheets.deliver(&asked.address, None);
+                    }
                     Purpose::Picture(id) => page.images.deliver(id, None),
                 }
             }
