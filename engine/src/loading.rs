@@ -19,7 +19,7 @@ use crate::style::sheets::{Arrived, Collector, MOST_WANTED, RuleSet, Sheets};
 use crate::style::{self, Computing, ShownPicture};
 use crate::{Event, Notice, Page, Resources, Sent, Viewport};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// The most files one page asks for. Any others are missing without asking. The rules
 /// for real sites allow fewer.
@@ -167,6 +167,10 @@ pub struct Loading {
     stage: Stage,
     sheets: Sheets,
     files: Files,
+    /// One Ready event, kept apart from Complete.
+    ready: bool,
+    /// The page answer started here, for the three-second first-show bound.
+    started: Instant,
     /// The pictures that are not hidden, once the styles are there.
     pictures: Vec<ShownPicture>,
 }
@@ -201,6 +205,8 @@ impl Loading {
             stage,
             sheets: Sheets::default(),
             files: Files::default(),
+            ready: false,
+            started: Instant::now(),
             pictures: Vec::new(),
         }
     }
@@ -217,6 +223,31 @@ impl Loading {
                 Progress::Done if matches!(self.stage, Stage::Done) => return Progress::Done,
                 Progress::Done => {}
             }
+        }
+    }
+
+    /// Sends Ready once the first-show gate is open. `complete` is also a force:
+    /// with no text, loading ends only at the first picture or at Complete.
+    fn maybe_ready(&mut self, page: &mut Page, first_picture: bool, complete: bool) {
+        if self.ready {
+            return;
+        }
+        if matches!(
+            self.stage,
+            Stage::Reading(_) | Stage::Read(_) | Stage::Tree | Stage::Links
+        ) {
+            return;
+        }
+        let text = has_text(&page.document);
+        let timed_out = self.started.elapsed() >= Duration::from_secs(3);
+        let ready = if text {
+            !self.sheets.top_waiting() || timed_out
+        } else {
+            first_picture || complete
+        };
+        if ready {
+            self.ready = true;
+            page.events.push_back(Event::Ready);
         }
     }
 
@@ -413,6 +444,8 @@ impl Loading {
             return false;
         }
         asked.state = State::Here;
+        let first_picture = matches!(asked.purpose, Purpose::Picture(_))
+            && matches!(delivery, Delivery::Picture(_));
         match (asked.purpose, delivery) {
             (purpose, Delivery::Missing) => {
                 asked.state = State::Missing;
@@ -447,6 +480,7 @@ impl Loading {
         }
         self.files.open -= 1;
         self.ask(page);
+        self.maybe_ready(page, first_picture, false);
         true
     }
 }
@@ -497,10 +531,12 @@ impl Page {
         };
         let progress = loading.go_on(self, pace);
         if progress != Progress::Done {
+            loading.maybe_ready(self, false, false);
             self.loading = Some(loading);
         } else if !self.stopped {
+            loading.maybe_ready(self, false, true);
             self.missing.extend(loading.files.into_missing_pictures());
-            self.events.extend([Event::Ready, Event::Complete]);
+            self.events.push_back(Event::Complete);
         }
         progress
     }
@@ -606,4 +642,31 @@ fn title(document: &Document) -> Option<String> {
         .collect();
     let title = text.split_whitespace().collect::<Vec<_>>().join(" ");
     (!title.is_empty()).then_some(title)
+}
+
+fn has_text(document: &Document) -> bool {
+    for (id, _) in document.in_order() {
+        let Some(text) = document.text(id) else {
+            continue;
+        };
+        if text.trim().is_empty() {
+            continue;
+        }
+        let mut at = document.nodes.get(id).and_then(|node| node.parent);
+        let mut hidden = false;
+        while let Some(node) = at {
+            if matches!(
+                document.element_name(node),
+                Some("title" | "style" | "script" | "template" | "head")
+            ) {
+                hidden = true;
+                break;
+            }
+            at = document.nodes.get(node).and_then(|node| node.parent);
+        }
+        if !hidden {
+            return true;
+        }
+    }
+    false
 }

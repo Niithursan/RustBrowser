@@ -72,6 +72,8 @@ struct SheetFile {
     depth: usize,
     /// The page turned out to use it.
     is_used: bool,
+    /// One named in `<head>` or imported by one, so it holds the first show.
+    top: bool,
     contents: Contents,
 }
 
@@ -157,10 +159,11 @@ impl Here {
 }
 
 impl SheetFile {
-    fn wanted(depth: usize) -> SheetFile {
+    fn wanted(depth: usize, top: bool) -> SheetFile {
         SheetFile {
             depth,
             is_used: false,
+            top,
             contents: Contents::Wanted,
         }
     }
@@ -179,20 +182,24 @@ impl Sheets {
 
     /// Names a style sheet that the page probably uses, so that it is there by then.
     /// Which these are can depend on what arrives first, so they decide nothing.
-    fn want_early(&mut self, address: String, depth: usize) {
+    fn want_early(&mut self, address: String, depth: usize, top: bool) {
         let has_room = self.room_for_early() > 0;
-        if let Entry::Vacant(place) = self.files.entry(address)
-            && has_room
-        {
-            self.wanted.push(place.key().clone());
-            place.insert(SheetFile::wanted(depth));
+        match self.files.entry(address) {
+            Entry::Vacant(place) if has_room => {
+                self.wanted.push(place.key().clone());
+                place.insert(SheetFile::wanted(depth, top));
+            }
+            Entry::Occupied(mut place) if top => {
+                place.get_mut().top = true;
+            }
+            Entry::Vacant(_) | Entry::Occupied(_) => {}
         }
     }
 
     /// Names a style sheet that the page uses, and gives what there is of it. Past
     /// [`MOST_USED`] it is missing, even if it was asked for early. Asked once for each
     /// use, and again when it is here.
-    fn using(&mut self, address: &str, depth: usize) -> &Contents {
+    fn using(&mut self, address: &str, depth: usize, top: bool) -> &Contents {
         let may = self.used.len() < MOST_USED;
         let file = match self.files.entry(address.to_owned()) {
             Entry::Occupied(file) => file.into_mut(),
@@ -200,9 +207,12 @@ impl Sheets {
                 if may {
                     self.wanted.push(address.to_owned());
                 }
-                place.insert(SheetFile::wanted(depth))
+                place.insert(SheetFile::wanted(depth, top))
             }
         };
+        if top {
+            file.top = true;
+        }
         if !std::mem::replace(&mut file.is_used, true) {
             self.used.push(address.to_owned());
             if !may {
@@ -234,6 +244,13 @@ impl Sheets {
         std::mem::take(&mut self.wanted)
     }
 
+    /// Whether one of the style sheets that holds the first show is still open.
+    pub fn top_waiting(&self) -> bool {
+        self.files
+            .values()
+            .any(|sheet| sheet.top && matches!(sheet.contents, Contents::Wanted))
+    }
+
     /// Takes a wanted style sheet, `None` for one that cannot be had. What it imports
     /// is wanted at once.
     pub fn deliver(&mut self, address: &str, file: Option<Arrived>) {
@@ -256,13 +273,14 @@ impl Sheets {
         };
         let (start, base) = (here.start(self.page_encoding), here.base.clone());
         let depth = sheet.depth;
+        let top = sheet.top;
         sheet.contents = Contents::Here(here);
-        self.want_imports(&start, &base, depth);
+        self.want_imports(&start, &base, depth, top);
     }
 
     /// Names what a style sheet imports, before it is read. Reading it decides what
     /// counts, and names what this left out.
-    fn want_imports(&mut self, text: &str, base: &Base, depth: usize) {
+    fn want_imports(&mut self, text: &str, base: &Base, depth: usize, top: bool) {
         if depth >= MAX_IMPORT_DEPTH {
             return;
         }
@@ -271,7 +289,7 @@ impl Sheets {
                 && media_list_matches(media, &mut Ignored::default())
                 && let Some(address) = base.file(&href)
             {
-                self.want_early(address, depth + 1);
+                self.want_early(address, depth + 1, top);
             }
         }
     }
@@ -280,9 +298,10 @@ impl Sheets {
     /// elements import.
     pub fn want_all(&mut self, document: &Document, base: &Base) {
         for (id, _) in document.in_order() {
+            let top = in_head(document, id);
             match source(document, id, &mut Ignored::default()) {
-                Some(Source::Text(text)) => self.want_imports(&text, base, 0),
-                Some(Source::File { href, .. }) => self.want_link(href, base),
+                Some(Source::Text(text)) => self.want_imports(&text, base, 0, top),
+                Some(Source::File { href, .. }) => self.want_link(href, base, top),
                 None => {}
             }
         }
@@ -291,15 +310,26 @@ impl Sheets {
     /// Names the style sheet of a `<link>`, if it is for one that counts.
     pub fn want_linked(&mut self, link: &Element, base: &Base) {
         if let Some(href) = linked(link, &mut Ignored::default()) {
-            self.want_link(href, base);
+            self.want_link(href, base, false);
         }
     }
 
-    fn want_link(&mut self, href: &str, base: &Base) {
+    fn want_link(&mut self, href: &str, base: &Base, top: bool) {
         if let Some(address) = base.file(href) {
-            self.want_early(address, 0);
+            self.want_early(address, 0, top);
         }
     }
+}
+
+fn in_head(document: &Document, id: NodeId) -> bool {
+    let mut at = Some(id);
+    while let Some(node) = at {
+        if document.element_name(node) == Some("head") {
+            return true;
+        }
+        at = document.nodes.get(node).and_then(|node| node.parent);
+    }
+    false
 }
 
 /// The largest style sheet, unpacked, in bytes. Larger ones are missing.
@@ -708,7 +738,7 @@ impl Collector {
                 Some(Source::File { href, encoding }) => {
                     let fallback = encoding.or(sheets.page_encoding);
                     if let Some(address) = base.file(href) {
-                        match sheets.using(&address, 0) {
+                        match sheets.using(&address, 0, false) {
                             Contents::Wanted => return Progress::Waiting,
                             Contents::Here(here) => {
                                 let text = here.read(fallback, ignored);
@@ -761,7 +791,7 @@ impl Collector {
             }
             if let Some(target) = reading.import.take() {
                 let depth = reading.depth + 1;
-                match sheets.using(&target, depth) {
+                match sheets.using(&target, depth, false) {
                     Contents::Wanted => {
                         reading.import = Some(target);
                         return Progress::Waiting;

@@ -285,6 +285,14 @@ pub struct Page {
     /// The text that stays where it is while the scale changes, from the first change
     /// until the page is scrolled: zoomed in and out again, it is where it was.
     held: Option<lookup::HeldText>,
+    /// Text held in place while files arrive: stopped by a person scrolling.
+    held_loading: Option<lookup::HeldText>,
+    /// A person moved this loading page, so later files must not jump it.
+    person_moved: bool,
+    /// Jump to this fragment once its element has arrived.
+    fragment: Option<String>,
+    /// The fragment has been found and jumped to.
+    fragment_done: bool,
     /// The link the pointer's button went down on.
     pressed: Option<NodeId>,
     /// The canvas colour of the last layout, opaque.
@@ -301,6 +309,25 @@ pub struct Page {
     loading: Option<Box<loading::Loading>>,
 }
 
+fn fragment_top(
+    document: &dom::Document,
+    tree: &layout::LayoutTree,
+    fragment: &str,
+) -> Option<f32> {
+    let id = document.in_order().into_iter().find_map(|(id, _)| {
+        document
+            .element(id)
+            .and_then(|element| element.attribute("id"))
+            .filter(|id| *id == fragment)
+            .map(|_| id)
+    })?;
+    tree.boxes
+        .iter()
+        .zip(tree.places())
+        .find(|(box_, _)| box_.pseudo.is_none() && box_.node == id)
+        .map(|(_, place)| place.top)
+}
+
 impl Page {
     /// Opens a page that arrives in pieces. Links, style sheets and pictures are
     /// resolved against its address, which is the one it came from in the end, or its
@@ -313,6 +340,9 @@ impl Page {
     /// viewport before that, so that it is also laid out.
     pub fn open(address: &str, sent: Sent, fonts: Fonts) -> Page {
         let mut page = Page::empty(fonts);
+        page.fragment = address
+            .split_once('#')
+            .and_then(|(_, fragment)| (!fragment.is_empty()).then(|| fragment.to_owned()));
         page.ignored.note_encoding(sent.encoding.as_deref());
         page.loading = Some(Box::new(loading::Loading::new(address, &sent)));
         page
@@ -333,6 +363,10 @@ impl Page {
             drawing: None,
             scroll_y: 0.0,
             held: None,
+            held_loading: None,
+            person_moved: false,
+            fragment: None,
+            fragment_done: false,
             pressed: None,
             background: [255; 3],
             events: VecDeque::new(),
@@ -398,6 +432,8 @@ impl Page {
     pub fn start_at(&mut self, y: f32) {
         if y.is_finite() {
             self.scroll_y = y.max(0.0);
+            self.person_moved = false;
+            self.held_loading = None;
         }
     }
 
@@ -448,6 +484,8 @@ impl Page {
         };
         if self.scroll_to(to) {
             self.held = None;
+            self.held_loading = None;
+            self.person_moved = true;
             // A position the layout reported is out of date now.
             self.events.retain(|e| !matches!(e, Event::Scrolled { .. }));
             vec![Event::Scrolled { y: self.scroll_y }]
@@ -491,10 +529,31 @@ impl Page {
     /// Takes the page's layout for this viewport, the current one.
     fn show(&mut self, tree: layout::LayoutTree, viewport: Viewport) {
         let area = viewport.area();
-        let held = self
+        if !self.person_moved
+            && self.held_loading.is_none()
+            && self.loading.is_some()
+            && let Some(drawing) = &self.drawing
+        {
+            self.held_loading = lookup::text_at_top(&drawing.tree, self.scroll_y);
+        }
+        let held_loading = self
+            .held_loading
+            .as_ref()
+            .and_then(|held| held.scroll_position(&tree));
+        let held_scale = self
             .held
             .as_ref()
             .and_then(|held| held.scroll_position(&tree));
+        let mut held = held_loading.or(held_scale);
+        if !self.person_moved
+            && !self.fragment_done
+            && let Some(fragment) = self.fragment.as_deref()
+            && let Some(top) = fragment_top(&self.document, &tree, fragment)
+        {
+            self.scroll_y = top;
+            self.fragment_done = true;
+            held = Some(top);
+        }
         let list = display::build(&tree, &self.images, viewport.scale);
         let canvas = display::over_white(tree.canvas.color);
         self.background = [canvas.r, canvas.g, canvas.b];
