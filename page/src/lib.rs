@@ -21,7 +21,7 @@ use std::{
     collections::BTreeMap,
     io::{Read, Write},
     sync::mpsc::{self, Receiver, TryRecvError},
-    time::Duration,
+    time::{Duration, Instant},
 };
 use web_address::WebAddress;
 
@@ -175,6 +175,8 @@ struct Opened {
     own: bool,
     /// It can be drawn and takes input.
     ready: bool,
+    /// Loading has reached its end, so the next picture is drawn at once.
+    complete: bool,
     /// There may be something to do to load it.
     busy: bool,
     /// What the engine calls each file it asked the browser for; the browser knows them by
@@ -200,6 +202,8 @@ struct Loop<'a, W: Write, M: Memory> {
     area: Option<Area<M::Picture>>,
     /// The page has changed since its last picture.
     dirty: bool,
+    /// Drawing is merged while loading, at about four pictures a second.
+    last_draw: Option<Instant>,
     /// How to misbehave instead of sending the first picture (test builds).
     #[cfg(feature = "misbehave")]
     misbehave: Option<Misbehaviour>,
@@ -253,6 +257,7 @@ fn run<M: Memory>(
         opened: None,
         area: None,
         dirty: false,
+        last_draw: None,
         #[cfg(feature = "misbehave")]
         misbehave,
         #[cfg(feature = "misbehave")]
@@ -302,9 +307,20 @@ impl<W: Write, M: Memory> Loop<'_, W, M> {
     }
 
     fn can_draw(&self) -> bool {
-        self.dirty
-            && self.opened.as_ref().is_some_and(|opened| opened.ready)
-            && self.area.as_ref().is_some_and(|a| !a.lent)
+        let Some(opened) = self.opened.as_ref().filter(|opened| opened.ready) else {
+            return false;
+        };
+        if !self.area.as_ref().is_some_and(|area| !area.lent) {
+            return false;
+        }
+        if !self.dirty {
+            return false;
+        }
+        if opened.complete {
+            return true;
+        }
+        let waiting = Duration::from_millis(250);
+        self.last_draw.is_none_or(|last| last.elapsed() >= waiting)
     }
 
     /// Draws if there is something to draw, handles a message if one is there, or works
@@ -339,6 +355,9 @@ impl<W: Write, M: Memory> Loop<'_, W, M> {
     fn load(&mut self) -> Result<(), Exit> {
         if let Some(opened) = &mut self.opened {
             opened.busy = opened.page.work(SLICE);
+            if opened.page.take_changed() {
+                self.dirty = true;
+            }
         }
         self.report_events()
     }
@@ -350,6 +369,7 @@ impl<W: Write, M: Memory> Loop<'_, W, M> {
             .ok_or(Exit::BadMessage("a page before fonts"))?;
         // The page before gives up its memory first.
         self.opened = None;
+        self.last_draw = None;
         if !self.send(&ToBrowser::PageOpened { number }) {
             return Err(Exit::Broken);
         }
@@ -362,6 +382,7 @@ impl<W: Write, M: Memory> Loop<'_, W, M> {
             page,
             own: WebAddress::parse(&opening.address).is_ok_and(|address| address.is_own()),
             ready: false,
+            complete: false,
             busy: false,
             files: Vec::new(),
             arriving: BTreeMap::new(),
@@ -522,6 +543,8 @@ impl<W: Write, M: Memory> Loop<'_, W, M> {
     /// Draws a picture into the shared memory and lends it to the browser.
     fn draw(&mut self) -> Result<(), Exit> {
         self.dirty = false;
+        let complete = self.opened.as_ref().is_some_and(|opened| opened.complete);
+        self.last_draw = (!complete).then(Instant::now);
         let (Some(opened), Some(area)) = (&mut self.opened, &mut self.area) else {
             return Ok(());
         };
@@ -661,7 +684,13 @@ impl<W: Write, M: Memory> Loop<'_, W, M> {
                 self.dirty = true;
                 ToBrowser::Ready
             }
-            Event::Complete => ToBrowser::Complete,
+            Event::Complete => {
+                if let Some(opened) = &mut self.opened {
+                    opened.complete = true;
+                }
+                self.dirty = true;
+                ToBrowser::Complete
+            }
             // Events added to the engine later have no message yet.
             _ => return Ok(()),
         };

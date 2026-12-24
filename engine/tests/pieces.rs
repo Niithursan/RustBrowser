@@ -374,12 +374,88 @@ fn a_page_asks_for_a_style_sheet_before_it_has_all_arrived() {
     assert_eq!(idle(&mut page), [import]);
     assert!(page.deliver(FileId(2), Delivery::Missing));
     let picture = wanted(3, FileKind::Picture, "https://b.example/css/p.png");
-    assert_eq!(idle(&mut page), [picture]);
+    assert_eq!(idle(&mut page), [Event::Ready, picture]);
     assert!(page.deliver(FileId(3), Delivery::Missing));
-    assert_eq!(idle(&mut page), [Event::Ready, Event::Complete]);
+    assert_eq!(idle(&mut page), [Event::Complete]);
     assert_eq!(
         page.missing_files(),
         ["https://b.example/css/b.css", "https://b.example/css/p.png"]
+    );
+}
+
+#[test]
+fn first_show_waits_only_for_head_stylesheets_when_text_has_arrived() {
+    let mut head = Page::open("https://a.example/", Sent::default(), Fonts::default());
+    head.set_viewport(SCREEN);
+    head.add(b"<head><link rel=stylesheet href=head.css></head><p>text");
+    head.end();
+    let sheet = wanted(1, FileKind::StyleSheet, "https://a.example/head.css");
+    assert_eq!(idle(&mut head), [sheet]);
+    assert_eq!(
+        head.draw(&mut Picture::new(SCREEN.width, SCREEN.height).unwrap()),
+        None
+    );
+    assert!(head.deliver(FileId(1), Delivery::Missing));
+    assert_eq!(idle(&mut head), [Event::Ready, Event::Complete]);
+
+    let mut late = Page::open("https://a.example/", Sent::default(), Fonts::default());
+    late.set_viewport(SCREEN);
+    late.add(b"<p>text</p><link rel=stylesheet href=late.css>");
+    late.end();
+    let sheet = wanted(1, FileKind::StyleSheet, "https://a.example/late.css");
+    assert_eq!(idle(&mut late), [sheet, Event::Ready]);
+    assert!(late.deliver(FileId(1), Delivery::Missing));
+    assert_eq!(idle(&mut late), [Event::Complete]);
+}
+
+#[test]
+fn a_print_only_head_stylesheet_does_not_hold_first_show() {
+    let mut page = Page::open("https://a.example/", Sent::default(), Fonts::default());
+    page.set_viewport(SCREEN);
+    page.add(b"<head><link rel=stylesheet media=print href=print.css></head><p>text");
+    page.end();
+    assert_eq!(idle(&mut page), [Event::Ready, Event::Complete]);
+}
+
+#[test]
+fn a_delivered_head_stylesheet_is_applied_before_first_show() {
+    let mut page = Page::open("https://a.example/", Sent::default(), Fonts::default());
+    page.set_viewport(SCREEN);
+    page.add(b"<head><link rel=stylesheet href=head.css></head><p id=text>text");
+    page.end();
+    assert_eq!(
+        idle(&mut page),
+        [wanted(
+            1,
+            FileKind::StyleSheet,
+            "https://a.example/head.css"
+        )]
+    );
+    assert!(page.deliver(
+        FileId(1),
+        style_sheet("https://a.example/head.css", "p { color: red }")
+    ));
+    assert_eq!(idle(&mut page), [Event::Ready, Event::Complete]);
+}
+
+#[test]
+fn a_page_without_text_waits_for_a_picture_or_loading_to_end() {
+    let mut missing = Page::open("https://a.example/", Sent::default(), Fonts::default());
+    missing.set_viewport(SCREEN);
+    missing.add(b"<img src=missing.png>");
+    missing.end();
+    let picture = wanted(1, FileKind::Picture, "https://a.example/missing.png");
+    assert_eq!(idle(&mut missing), [picture]);
+    assert!(missing.deliver(FileId(1), Delivery::Missing));
+    assert_eq!(idle(&mut missing), [Event::Ready, Event::Complete]);
+
+    let mut lazy = Page::open("https://a.example/", Sent::default(), Fonts::default());
+    lazy.set_viewport(SCREEN);
+    lazy.add(b"<img loading=lazy src=lazy.png>");
+    lazy.end();
+    assert_eq!(
+        idle(&mut lazy),
+        [wanted(1, FileKind::Picture, "https://a.example/lazy.png")]
     );
 }
 

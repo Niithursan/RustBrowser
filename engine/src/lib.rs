@@ -285,6 +285,16 @@ pub struct Page {
     /// The text that stays where it is while the scale changes, from the first change
     /// until the page is scrolled: zoomed in and out again, it is where it was.
     held: Option<lookup::HeldText>,
+    /// Text held in place while files arrive: stopped by a person scrolling.
+    held_loading: Option<lookup::HeldText>,
+    /// A person moved this loading page, so later files must not jump it.
+    person_moved: bool,
+    /// Jump to this fragment once its element has arrived.
+    fragment: Option<String>,
+    /// The fragment has been found and jumped to.
+    fragment_done: bool,
+    /// A saved reading position was supplied before the first layout.
+    restore_position: bool,
     /// The link the pointer's button went down on.
     pressed: Option<NodeId>,
     /// The canvas colour of the last layout, opaque.
@@ -297,8 +307,51 @@ pub struct Page {
     ignored: style::Ignored,
     /// The addresses of files it needs but did not get.
     missing: Vec<String>,
+    /// A layout or picture changed since the browser last drew it.
+    changed: bool,
     /// What is left of loading it.
     loading: Option<Box<loading::Loading>>,
+}
+
+fn percent_decode(fragment: &str) -> String {
+    let mut bytes = Vec::with_capacity(fragment.len());
+    let mut index = 0;
+    while index < fragment.len() {
+        if fragment.as_bytes()[index] == b'%'
+            && index + 2 < fragment.len()
+            && let (Some(high), Some(low)) = (
+                (fragment.as_bytes()[index + 1] as char).to_digit(16),
+                (fragment.as_bytes()[index + 2] as char).to_digit(16),
+            )
+        {
+            bytes.push((high * 16 + low) as u8);
+            index += 3;
+        } else {
+            bytes.push(fragment.as_bytes()[index]);
+            index += 1;
+        }
+    }
+    String::from_utf8(bytes).unwrap_or_else(|_| fragment.to_owned())
+}
+
+fn fragment_top(
+    document: &dom::Document,
+    tree: &layout::LayoutTree,
+    fragment: &str,
+) -> Option<f32> {
+    let decoded = percent_decode(fragment);
+    let id = document.in_order().into_iter().find_map(|(id, _)| {
+        document
+            .element(id)
+            .and_then(|element| element.attribute("id"))
+            .filter(|id| *id == decoded)
+            .map(|_| id)
+    })?;
+    tree.boxes
+        .iter()
+        .zip(tree.places())
+        .find(|(box_, _)| box_.pseudo.is_none() && box_.node == id)
+        .map(|(_, place)| place.top)
 }
 
 impl Page {
@@ -313,6 +366,9 @@ impl Page {
     /// viewport before that, so that it is also laid out.
     pub fn open(address: &str, sent: Sent, fonts: Fonts) -> Page {
         let mut page = Page::empty(fonts);
+        page.fragment = address
+            .split_once('#')
+            .and_then(|(_, fragment)| (!fragment.is_empty()).then(|| fragment.to_owned()));
         page.ignored.note_encoding(sent.encoding.as_deref());
         page.loading = Some(Box::new(loading::Loading::new(address, &sent)));
         page
@@ -333,6 +389,11 @@ impl Page {
             drawing: None,
             scroll_y: 0.0,
             held: None,
+            held_loading: None,
+            person_moved: false,
+            fragment: None,
+            fragment_done: false,
+            restore_position: false,
             pressed: None,
             background: [255; 3],
             events: VecDeque::new(),
@@ -340,6 +401,7 @@ impl Page {
             said_too_large: false,
             ignored: style::Ignored::default(),
             missing: Vec::new(),
+            changed: false,
             loading: None,
         }
     }
@@ -398,6 +460,9 @@ impl Page {
     pub fn start_at(&mut self, y: f32) {
         if y.is_finite() {
             self.scroll_y = y.max(0.0);
+            self.restore_position = true;
+            self.person_moved = false;
+            self.held_loading = None;
         }
     }
 
@@ -448,6 +513,8 @@ impl Page {
         };
         if self.scroll_to(to) {
             self.held = None;
+            self.held_loading = None;
+            self.person_moved = true;
             // A position the layout reported is out of date now.
             self.events.retain(|e| !matches!(e, Event::Scrolled { .. }));
             vec![Event::Scrolled { y: self.scroll_y }]
@@ -491,10 +558,33 @@ impl Page {
     /// Takes the page's layout for this viewport, the current one.
     fn show(&mut self, tree: layout::LayoutTree, viewport: Viewport) {
         let area = viewport.area();
-        let held = self
+        self.changed = true;
+        if !self.person_moved
+            && self.held_loading.is_none()
+            && self.loading.is_some()
+            && let Some(drawing) = &self.drawing
+        {
+            self.held_loading = lookup::text_at_top(&drawing.tree, self.scroll_y);
+        }
+        let held_loading = self
+            .held_loading
+            .as_ref()
+            .and_then(|held| held.scroll_position(&tree));
+        let held_scale = self
             .held
             .as_ref()
             .and_then(|held| held.scroll_position(&tree));
+        let mut held = held_loading.or(held_scale);
+        if !self.person_moved
+            && !self.restore_position
+            && !self.fragment_done
+            && let Some(fragment) = self.fragment.as_deref()
+            && let Some(top) = fragment_top(&self.document, &tree, fragment)
+        {
+            self.scroll_y = top;
+            self.fragment_done = true;
+            held = Some(top);
+        }
         let list = display::build(&tree, &self.images, viewport.scale);
         let canvas = display::over_white(tree.canvas.color);
         self.background = [canvas.r, canvas.g, canvas.b];
@@ -513,6 +603,11 @@ impl Page {
     /// until the page is first laid out.
     pub fn background(&self) -> [u8; 3] {
         self.background
+    }
+
+    /// Whether loading changed the page's layout or picture since the last call.
+    pub fn take_changed(&mut self) -> bool {
+        std::mem::take(&mut self.changed)
     }
 
     /// What is at a point of the page area, in CSS pixels from its top-left
@@ -606,6 +701,33 @@ impl Page {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Duration;
+
+    #[test]
+    fn a_saved_scroll_position_beats_a_late_fragment() {
+        let mut page = Page::open(
+            "https://a.example/page#target",
+            Sent::default(),
+            Resources::default().fonts,
+        );
+        assert!(page.set_viewport(Viewport {
+            width: 120,
+            height: 100,
+            scale: 1.0,
+        }));
+        page.start_at(25.0);
+        page.add(b"<div style='height:200px'></div><p id=target>Target</p>");
+        page.end();
+        while page.work(Duration::from_millis(8)) {}
+        assert_eq!(page.scroll_y, 25.0);
+    }
+
+    #[test]
+    fn fragments_decode_percent_escaped_utf8() {
+        assert_eq!(percent_decode("hello%20world"), "hello world");
+        assert_eq!(percent_decode("%C3%A9"), "\u{00e9}");
+        assert_eq!(percent_decode("%ZZ"), "%ZZ");
+    }
 
     /// Fails to build if page data could not be shared between threads.
     #[test]
