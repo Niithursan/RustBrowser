@@ -409,6 +409,15 @@ fn first_show_waits_only_for_head_stylesheets_when_text_has_arrived() {
 }
 
 #[test]
+fn a_print_only_head_stylesheet_does_not_hold_first_show() {
+    let mut page = Page::open("https://a.example/", Sent::default(), Fonts::default());
+    page.set_viewport(SCREEN);
+    page.add(b"<head><link rel=stylesheet media=print href=print.css></head><p>text");
+    page.end();
+    assert_eq!(idle(&mut page), [Event::Ready, Event::Complete]);
+}
+
+#[test]
 fn a_delivered_head_stylesheet_is_applied_before_first_show() {
     let mut page = Page::open("https://a.example/", Sent::default(), Fonts::default());
     page.set_viewport(SCREEN);
