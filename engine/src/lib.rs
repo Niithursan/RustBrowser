@@ -402,7 +402,7 @@ impl Page {
     /// `<base>`, by the URL standard. `sent` is what its server said of its contents.
     ///
     /// [`Page::add`] its contents and [`Page::end`] them, call [`Page::work`] while
-    /// there is something to do, and see what the page reports with
+    /// there is something to do and again after [`Page::resumes_in`], and see what the page reports with
     /// [`Page::next_event`]: the files it needs, that it is ready to be shown, that it
     /// changed since, and that it is complete. Until it is ready it draws nothing and takes
     /// no input. Set the viewport before that: without one it is only ready when it is
@@ -483,8 +483,14 @@ impl Page {
             if let (Some(before), Some(drawing)) = (self.viewport, &self.drawing) {
                 if before.scale == viewport.scale {
                     self.held = None;
-                } else if self.held.is_none() && self.scroll_y > 0.0 {
-                    self.held = lookup::text_at_top(&drawing.tree, self.scroll_y);
+                } else {
+                    if self.held.is_none() && self.scroll_y > 0.0 {
+                        self.held = lookup::text_at_top(&drawing.tree, self.scroll_y);
+                    }
+                    // Where it was left, the page is what the person sees from here on.
+                    if matches!(self.goal, Some(Goal::Position(y)) if y == self.scroll_y) {
+                        self.goal = None;
+                    }
                 }
             }
             self.viewport = Some(viewport);
@@ -493,16 +499,16 @@ impl Page {
         true
     }
 
-    /// Says whether nobody sees the page. What it shows then does not change again until it
-    /// is complete or seen, but it goes on loading.
+    /// Says whether nobody sees the page. It goes on loading, but once it has something to
+    /// show, no more is made ready to be seen until it is complete or seen again.
     pub fn set_hidden(&mut self, hidden: bool) {
         self.hidden = hidden;
     }
 
     /// Opens a page part way down, as it was left: `y` CSS pixels, once it is that long.
     /// One that ends before goes as far as it reaches, which [`Event::Scrolled`] then
-    /// reports. Call it before the page is first drawn. The person scrolling meanwhile
-    /// ends it.
+    /// reports. It counts more than the section that the address names. Call it before the
+    /// page is first drawn. The person scrolling meanwhile ends it.
     pub fn start_at(&mut self, y: f32) {
         if y.is_finite() {
             let y = y.max(0.0);
@@ -610,7 +616,7 @@ impl Page {
 
     /// Shows what was made of the page: a draft, or the page itself if it `is_whole`.
     /// Gives what it showed before, which can take a while to drop.
-    fn take(&mut self, made: Made, is_whole: bool) -> Before {
+    fn show_made(&mut self, made: Made, is_whole: bool) -> Before {
         let before = Before {
             drawing: self.drawing.take(),
             _document: std::mem::replace(&mut self.document, made.document),
@@ -665,6 +671,7 @@ impl Page {
             self.styles = Arc::default();
             self.flow = Arc::default();
             self.images = image::Images::default();
+            self.scaled = image::Scaled::default();
             self.layout_cache = layout::LayoutCache::default();
         }
     }
@@ -749,14 +756,21 @@ impl Page {
     }
 
     /// Draws the page area into `picture`, which must have the viewport's size.
-    /// Without a viewport, or with a picture of another size, nothing is drawn.
+    /// Without a viewport, or with a picture of another size, nothing is drawn. A very
+    /// large page that had to give up what it showed, to have room for the rest, is only
+    /// its background until it is complete.
     pub fn draw(&mut self, picture: &mut Picture) -> Option<Drawn> {
-        if !self.shows() {
+        if !self.shown || self.stopped {
             return None;
         }
         let viewport = self.viewport?;
         if (picture.width, picture.height) != (viewport.width, viewport.height) {
             return None;
+        }
+        if self.given_up {
+            let [r, g, b] = self.background;
+            picture.pixels.as_chunks_mut().0.fill([r, g, b, 255]);
+            return Some(Drawn::Complete);
         }
         let started = Instant::now();
         self.lay_out();
@@ -797,6 +811,34 @@ impl Page {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_draft_given_up_draws_as_an_empty_page() {
+        let mut page = Page::load(
+            b"<body style='background: blue'><p>x</p>",
+            "",
+            Resources::default(),
+        );
+        assert!(page.set_viewport(viewport()));
+        let mut picture = Picture::new(8, 8).unwrap();
+        assert!(page.draw(&mut picture).is_some());
+        page.give_up_draft();
+        let mut picture = Picture::new(8, 8).unwrap();
+        // Whoever waits for a picture gets one.
+        assert_eq!(page.draw(&mut picture), Some(Drawn::Complete));
+        let blue = [0, 0, 255, 255];
+        assert!(picture.pixels().chunks(4).all(|pixel| pixel == blue));
+        assert_eq!(page.input(Input::Wheel { y: 10.0 }), []);
+    }
+
+    #[test]
+    fn codes_in_a_section_name_are_read_if_they_make_text() {
+        assert_eq!(percent_decoded("hello%20world"), "hello world");
+        assert_eq!(percent_decoded("%C3%A9"), "\u{e9}");
+        for as_written in ["%ZZ", "%", "%4", "%FF"] {
+            assert_eq!(percent_decoded(as_written), as_written);
+        }
+    }
 
     /// Fails to build if page data could not be shared between threads.
     #[test]

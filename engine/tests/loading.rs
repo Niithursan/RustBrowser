@@ -454,3 +454,49 @@ fn what_arrives_is_shown_together_and_the_finished_page_at_once() {
         .extend(std::iter::from_fn(|| tab.page.next_event()));
     assert_eq!(tab.events, [Event::Changed, Event::Complete]);
 }
+
+#[test]
+fn text_shows_before_a_tag_follows_it() {
+    let mut tab = Tab::with("<body style='margin: 0'><pre>one line of a long file\nthe next");
+    assert!(tab.has(&Event::Ready));
+    let first = tab.draw().unwrap();
+    tab.add("\n\n\nand one more");
+    assert!(tab.draw().unwrap() != first);
+    tab.end();
+    assert!(tab.has(&Event::Complete));
+}
+
+#[test]
+fn a_page_that_goes_back_keeps_its_text_when_the_person_zooms() {
+    let mut tab = Tab::open("https://a.example/");
+    tab.page.start_at(900.0);
+    tab.add(&format!(
+        "<body style='margin: 0'><p>{}</p>{}<img src=late.png>",
+        "words that take more lines in less room ".repeat(20),
+        paragraphs(60)
+    ));
+    let there = at_top(&mut tab);
+    assert!(tab.page.set_viewport(Viewport {
+        scale: 1.7,
+        ..SCREEN
+    }));
+    assert_eq!(at_top(&mut tab), there);
+    tab.missing("late.png");
+    tab.end();
+    assert!(tab.has(&Event::Complete));
+    assert_eq!(at_top(&mut tab), there);
+}
+
+#[test]
+fn a_page_left_away_from_its_section_goes_back_to_where_it_was() {
+    let section = format!("<h1 id=there>Section</h1>{}", paragraphs(40));
+    let page = format!("<body style='margin: 0'>{}{section}", block("green", 400));
+    for y in [0.0, 25.0] {
+        let mut tab = Tab::open("https://a.example/#there");
+        tab.page.start_at(y);
+        tab.add(&page);
+        tab.end();
+        assert!(tab.has(&Event::Complete));
+        assert_eq!(tab.rows(GREEN), Some((0, 200)), "from {y}");
+    }
+}

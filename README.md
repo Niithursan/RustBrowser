@@ -1321,7 +1321,9 @@ only the memory of its picture, which is drawn again when the tab is shown. A cl
 on a link opens that test page in the same tab, with its address and title, and Back and Forward return to where each page was scrolled to. A link to a
 website is treated like a typed address, so for now it shows the refusal page. A link to
 anything else, such as a mail address, opens nowhere, and a notice says so; that includes a
-link to another part of the same page (`#part`). Stop ends a load that has shown nothing yet. Links cannot be reached with
+link to another part of the same page (`#part`). Until everything has arrived the tab shows
+that it is loading, and Stop then keeps what is there; before a page has answered, Stop
+stays on the page before. Links cannot be reached with
 the keyboard or opened in a new tab yet, and the list of pages is not saved with the
 session. A tab keeps its engine for its whole life, and Duplicate tab, Reopen closed tab and Reopen
 closed window keep it too. Own-engine tabs are saved with the

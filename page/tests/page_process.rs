@@ -148,7 +148,7 @@ impl Signal {
         process.open(Opening {
             address: page.address.clone(),
             sent: Sent::default(),
-            scroll,
+            scroll: Some(scroll),
         });
         process.add(&page.html);
         process.end();
@@ -711,7 +711,7 @@ fn a_page_that_waits_for_a_file_is_not_hung_and_shows_without_it_after_a_while()
             encoding: Some("utf-8".into()),
             gzip: false,
         },
-        scroll: 0.0,
+        scroll: None,
     });
     process.add(b"<!DOCTYPE html><link rel=stylesheet href='http://b.example/a.css'>");
     let started = Instant::now();
@@ -782,7 +782,7 @@ fn a_packed_page_and_style_sheet_in_other_encodings_show_as_they_should() {
             encoding: Some("windows-1251".into()),
             gzip: true,
         },
-        scroll: 0.0,
+        scroll: None,
     });
     // "Да", and a class of the same name.
     let html = b"<title>\xc4\xe0</title><html class=\xc4\xe0><link rel=stylesheet href=a.css>";

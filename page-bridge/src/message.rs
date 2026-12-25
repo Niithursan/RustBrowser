@@ -201,8 +201,9 @@ pub struct Opening {
     /// The address it came from in the end.
     pub address: String,
     pub sent: Sent,
-    /// How far down the page starts, in CSS pixels.
-    pub scroll: f32,
+    /// How far down the page was left, in CSS pixels. One that is new starts at its top, or
+    /// at the section that its address names.
+    pub scroll: Option<f32>,
 }
 
 /// What a page process is told of a file it asked for, in this order. Pictures are sent
@@ -459,7 +460,8 @@ impl Writer {
             }
             ToPage::Open { number, opening } => {
                 out.extend(number.to_le_bytes());
-                out.extend(opening.scroll.to_le_bytes());
+                out.push(u8::from(opening.scroll.is_some()));
+                out.extend(opening.scroll.unwrap_or(0.0).to_le_bytes());
                 put_text(&mut out, &opening.address);
                 put_sent(&mut out, &opening.sent);
                 Kind::Open
@@ -708,7 +710,9 @@ fn read_to_page(kind: Kind, contents: &[u8]) -> Result<ToPage, Refused> {
         },
         Kind::Open => {
             let number = fields.word()?;
-            let scroll = fields.scroll()?;
+            let was_left = fields.flag()?;
+            let y = fields.scroll()?;
+            let scroll = was_left.then_some(y);
             let opening = Opening {
                 address: fields.text(MAX_ADDRESS)?,
                 sent: fields.sent()?,
@@ -833,7 +837,7 @@ fn read_to_browser(kind: Kind, contents: &[u8]) -> Result<ToBrowser, Refused> {
 mod tests {
     use super::*;
 
-    fn opening(scroll: f32) -> ToPage {
+    fn opening(scroll: Option<f32>) -> ToPage {
         ToPage::Open {
             number: 3,
             opening: Opening {
@@ -894,7 +898,7 @@ mod tests {
                 memory: 0x1234_5678_9abc,
                 lengths: std::array::from_fn(|at| at as u32 + 1),
             },
-            opening(120.5),
+            opening(Some(120.5)),
             ToPage::Contents(b"<title>Start</title><p>Hello".to_vec()),
             ToPage::End,
             sheet(None),
@@ -1163,7 +1167,7 @@ mod tests {
                     y: 0.0,
                     pressed: true,
                 },
-                opening(value),
+                opening(Some(value)),
             ] {
                 assert_eq!(read_input(&message, |_| {}), Err(Refused::BadValue));
             }
@@ -1172,7 +1176,10 @@ mod tests {
         }
         let above = ToBrowser::Scrolled { y: -1.0 };
         assert_eq!(refused(read_changed(&above, |_| {})), Refused::BadValue);
-        assert_eq!(read_input(&opening(-1.0), |_| {}), Err(Refused::BadValue));
+        assert_eq!(
+            read_input(&opening(Some(-1.0)), |_| {}),
+            Err(Refused::BadValue)
+        );
         assert_eq!(
             read_input(&button(true), |b| b[HEADER + 8] = 2),
             Err(Refused::BadValue)
@@ -1262,7 +1269,7 @@ mod tests {
                     encoding,
                     gzip: true,
                 },
-                scroll: 0.0,
+                scroll: None,
             },
         };
         let read = read_input(&open(encoding.clone()), |_| {});
@@ -1287,7 +1294,7 @@ mod tests {
 
     #[test]
     fn a_text_is_packed_or_it_is_not() {
-        for message in [opening(0.0), sheet(None)] {
+        for message in [opening(None), sheet(None)] {
             let read = read_input(&message, |b| *b.last_mut().unwrap() = 2);
             assert_eq!(read, Err(Refused::BadValue));
         }

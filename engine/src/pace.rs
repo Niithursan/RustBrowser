@@ -23,7 +23,7 @@ pub struct Pace {
 pub enum Progress {
     /// There is more to do.
     More,
-    /// It cannot go on before something arrives.
+    /// It cannot go on before something arrives, or before it is time to show more.
     Waiting,
     Done,
 }

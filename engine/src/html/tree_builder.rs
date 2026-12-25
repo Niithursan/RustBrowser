@@ -85,6 +85,11 @@ impl Reader {
             self.tokenizer
                 .set_cdata_allowed(self.builder.cdata_allowed());
             let Some(token) = self.tokenizer.next_token() else {
+                // A long text shows as far as it is there. The builder takes any text in
+                // parts, so where it is parted makes no difference.
+                if let Some(text) = self.tokenizer.text_so_far() {
+                    self.builder.process(text);
+                }
                 return Progress::Waiting;
             };
             let end = token == Token::EndOfFile;

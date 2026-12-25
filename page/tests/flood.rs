@@ -74,7 +74,7 @@ impl Flooder {
         self.process.open(Opening {
             address: "https://a.example/".into(),
             sent: Sent::default(),
-            scroll: 0.0,
+            scroll: None,
         });
         self.process
             .add(b"<!DOCTYPE html><title>Flood</title><p>Text");
@@ -333,7 +333,7 @@ fn a_page_sent_in_tiny_pieces_fills_little_memory_when_the_page_process_does_not
     flooder.process.open(Opening {
         address: "https://a.example/".into(),
         sent: Sent::default(),
-        scroll: 0.0,
+        scroll: None,
     });
     // As a server can send it, one byte in each piece.
     for _ in 0..4 * MIB {
@@ -355,7 +355,7 @@ fn what_a_page_process_did_not_read_of_a_page_is_dropped_with_the_page() {
         flooder.process.open(Opening {
             address: "https://a.example/".into(),
             sent: Sent::default(),
-            scroll: 0.0,
+            scroll: None,
         });
         flooder.process.add(&vec![b'x'; 16 << 20]);
     }
@@ -372,7 +372,7 @@ fn a_page_process_for_which_too_much_waits_unread_is_ended() {
     flooder.process.open(Opening {
         address: "https://a.example/".into(),
         sent: Sent::default(),
-        scroll: 0.0,
+        scroll: None,
     });
     // Far more than the rules let any page have.
     let piece = vec![b'x'; 1 << 20];

@@ -111,6 +111,14 @@ fn start_site() -> Site {
             "/second" => page("Second", "/blue.css", ""),
             "/held-page" => page("Late", "/blue.css", ""),
             "/broken-off" => page("Broken off", "/blue.css", "<img src=/held-too.png>"),
+            // Only half of it ever comes. Its last words are not read before its end.
+            "/half" => {
+                let html = "<!DOCTYPE html><title>Half</title><style>html{background:#2060a0}</style>\
+                    <p>Some words of a long page</p><p>and more of them, and more of them</p>\
+                    <style>html{background:#208040}</style>";
+                let head = "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: 9000\r\n\r\n";
+                Reply::Stall([head, html].concat().into_bytes())
+            }
             "/moved" => moved("https://other.example/new"),
             "/new" => page("Elsewhere", "green.css", ""),
             "/blue.css" => answer(
@@ -479,6 +487,32 @@ fn steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
             let runs = network(p.s()?).is_some();
             if shown(p.s()?).is_some_and(|page| page.1 == "Marmalade") {
                 expect("A site without the network process", runs)?;
+                go(p, "https://page.example/half")?;
+                p.next();
+            }
+        }
+        // Left for a page that never answers, a page that was still loading is what had
+        // arrived of it.
+        26 => {
+            let half = own(p.s()?, |own| own.area().shown_pixel(4, 4))?;
+            if asked("GET /half ") == 1 && half == Some(BLUE) {
+                let title = &p.s()?.tabs.active().ok_or("No tab")?.title;
+                if title == "Half" {
+                    hold_back(true);
+                    go(p, "https://page.example/held-last")?;
+                    p.next();
+                }
+            }
+        }
+        27 => {
+            if asked("GET /held-last ") == 1 {
+                p.command(el, 0, Command::Stop)?;
+                p.next();
+            }
+        }
+        28 => {
+            let page = shown(p.s()?);
+            if page.is_some_and(|page| page.1 == "Half" && page.2 == GREEN) {
                 p.command(el, 0, Command::CloseActive)?;
                 expect("It outlived the last tab", network(p.s()?).is_none())?;
                 p.log.push("own engine: pages from the test server".into());

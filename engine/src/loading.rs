@@ -43,10 +43,10 @@ const MOST_PICTURES: usize = MOST_FILES - MOST_WANTED - MOST_EARLY_PICTURES;
 const LONGEST_WAIT: Duration = Duration::from_secs(3);
 /// How much time there is between two drafts at the least, once the page shows. It is
 /// also as long as the last one took, so that they take half of the time at most.
-const BETWEEN_DRAFTS: Duration = Duration::from_millis(250);
+const BETWEEN_DRAFTS: Duration = Duration::from_millis(if cfg!(fuzzing) { 0 } else { 250 });
 /// How long after the site's answer the first draft may start. A page that is all there by
-/// then shows only once, not first in part.
-const BEFORE_DRAFTS: Duration = Duration::from_millis(100);
+/// then shows only once, not first in part. Fuzzing does not wait for either.
+const BEFORE_DRAFTS: Duration = Duration::from_millis(if cfg!(fuzzing) { 0 } else { 100 });
 /// About the most memory a draft takes, its pictures included. The page itself is made
 /// while the last one shows, and both have to fit.
 const DRAFT_MEMORY: usize = 200 << 20;
@@ -591,7 +591,7 @@ impl Loading {
                         return Progress::Done;
                     }
                     let made = std::mem::take(&mut self.page.made);
-                    self.before = Some(page.take(made, true));
+                    self.before = Some(page.show_made(made, true));
                     self.is_shown_whole = true;
                 }
                 Progress::Done => {}
@@ -745,6 +745,8 @@ impl Loading {
         if !matches!(whole.stage, Stage::Reading(_)) {
             draft.made.document = Arc::clone(&whole.made.document);
             draft.made.base = whole.made.base.clone();
+        }
+        if matches!(whole.stage, Stage::Rules(_)) {
             draft.draft_sheets = self.sheets.for_draft();
         }
         if matches!(whole.stage, Stage::Pictures) {
@@ -778,7 +780,7 @@ impl Loading {
         } else {
             let is_laid_out = draft.made.drawing.is_some();
             if is_laid_out && (page.shown || draft.has_something()) {
-                self.before = Some(page.take(draft.made, false));
+                self.before = Some(page.show_made(draft.made, false));
             }
             None
         };
@@ -950,7 +952,8 @@ impl Page {
     }
 
     /// Works on loading the page for about this long. Returns whether there is more to
-    /// do right away; if not, the page is complete or waits for something to arrive.
+    /// do right away; if not, the page is complete, or waits for something to arrive or
+    /// for as long as [`Page::resumes_in`] says.
     ///
     /// A few things are done in one go and can take longer: shaping or laying out one
     /// paragraph, unpacking and decoding one style sheet, reading one style rule,

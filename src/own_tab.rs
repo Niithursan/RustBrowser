@@ -543,6 +543,9 @@ impl OwnTab {
         };
         if !keeps_page {
             self.leave_page();
+        } else if !self.complete.get() {
+            // Its requests end, so it is what has arrived, also if Stop brings it back.
+            self.tell(PageProcess::end);
         }
         self.loading.set(true);
         *self.asking.borrow_mut() = Some(Asking {
@@ -842,7 +845,9 @@ impl OwnTab {
         {
             self.area.show(picture);
         }
-        changes.retain(|change| matches!(change, Change::Hung | Change::Responding));
+        changes.retain(|change| {
+            matches!(change, Change::Complete | Change::Hung | Change::Responding)
+        });
     }
 
     /// Has the rules for real sites go on, and gives the page process what they pass on.
@@ -1015,7 +1020,7 @@ impl OwnTab {
             let opening = Opening {
                 address: self.address(),
                 sent: Sent::default(),
-                scroll: 0.0,
+                scroll: None,
             };
             process.open(opening);
             process.add(html);

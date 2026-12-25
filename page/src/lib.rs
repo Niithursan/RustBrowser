@@ -175,7 +175,7 @@ struct Opened {
     own: bool,
     /// It can be drawn and takes input.
     ready: bool,
-    /// All of it is there, which the browser hears once that is drawn.
+    /// All of it is there, but the browser has not heard so yet: it does once that is drawn.
     complete: bool,
     /// There may be something to do to load it.
     busy: bool,
@@ -369,9 +369,8 @@ impl<W: Write, M: Memory> Loop<'_, W, M> {
             return Err(Exit::Broken);
         }
         let mut page = Page::open(&opening.address, engine_sent(opening.sent), fonts);
-        // At the top it goes to the section that its address names, if any.
-        if opening.scroll > 0.0 {
-            page.start_at(opening.scroll);
+        if let Some(y) = opening.scroll {
+            page.start_at(y);
         }
         if let Some(area) = &self.area {
             set_viewport(&mut page, area.size)?;
@@ -551,7 +550,8 @@ impl<W: Write, M: Memory> Loop<'_, W, M> {
             return Ok(());
         };
         let page = &mut opened.page;
-        // A stopped page draws nothing; its notice was sent.
+        // A page that has not shown yet draws nothing, nor does a stopped one, whose notice
+        // was sent.
         let Some(drawn) = page.draw(&mut area.picture) else {
             return Ok(());
         };
@@ -924,7 +924,7 @@ mod tests {
                     encoding: Some("utf-8".into()),
                     gzip: false,
                 },
-                scroll,
+                scroll: Some(scroll),
             },
         }
     }
