@@ -1898,9 +1898,9 @@ mod tests {
     /// Hears up to the next picture.
     fn picture(browser: &mut Browser) -> ToBrowser {
         loop {
-            match browser.hear().expect("a picture") {
-                picture @ ToBrowser::Picture { .. } => return picture,
-                _ => {}
+            let message = browser.hear().expect("a picture");
+            if matches!(message, ToBrowser::Picture { .. }) {
+                return message;
             }
         }
     }
