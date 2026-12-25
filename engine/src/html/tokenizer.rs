@@ -586,6 +586,12 @@ impl Tokenizer {
         self.text.push_str(s);
     }
 
+    /// The text read since the last token, although nothing that ends it has come yet.
+    pub fn text_so_far(&mut self) -> Option<Token> {
+        self.flush_text();
+        self.queue.pop_front()
+    }
+
     fn flush_text(&mut self) {
         if !self.text.is_empty() {
             let text = std::mem::take(&mut self.text);

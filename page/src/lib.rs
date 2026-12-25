@@ -20,8 +20,8 @@ use page_bridge::message::{
 use std::{
     collections::BTreeMap,
     io::{Read, Write},
-    sync::mpsc::{self, Receiver, TryRecvError},
-    time::{Duration, Instant},
+    sync::mpsc::{self, Receiver, RecvTimeoutError},
+    time::Duration,
 };
 use web_address::WebAddress;
 
@@ -175,7 +175,7 @@ struct Opened {
     own: bool,
     /// It can be drawn and takes input.
     ready: bool,
-    /// Loading has reached its end, so the next picture is drawn at once.
+    /// All of it is there, but the browser has not heard so yet: it does once that is drawn.
     complete: bool,
     /// There may be something to do to load it.
     busy: bool,
@@ -202,8 +202,6 @@ struct Loop<'a, W: Write, M: Memory> {
     area: Option<Area<M::Picture>>,
     /// The page has changed since its last picture.
     dirty: bool,
-    /// Drawing is merged while loading, at about four pictures a second.
-    last_draw: Option<Instant>,
     /// How to misbehave instead of sending the first picture (test builds).
     #[cfg(feature = "misbehave")]
     misbehave: Option<Misbehaviour>,
@@ -257,7 +255,6 @@ fn run<M: Memory>(
         opened: None,
         area: None,
         dirty: false,
-        last_draw: None,
         #[cfg(feature = "misbehave")]
         misbehave,
         #[cfg(feature = "misbehave")]
@@ -307,41 +304,43 @@ impl<W: Write, M: Memory> Loop<'_, W, M> {
     }
 
     fn can_draw(&self) -> bool {
-        let Some(opened) = self.opened.as_ref().filter(|opened| opened.ready) else {
-            return false;
-        };
-        if !self.area.as_ref().is_some_and(|area| !area.lent) {
-            return false;
-        }
-        if !self.dirty {
-            return false;
-        }
-        if opened.complete {
-            return true;
-        }
-        let waiting = Duration::from_millis(250);
-        self.last_draw.is_none_or(|last| last.elapsed() >= waiting)
+        self.dirty
+            && self.opened.as_ref().is_some_and(|opened| opened.ready)
+            && self.area.as_ref().is_some_and(|area| !area.lent)
     }
 
     /// Draws if there is something to draw, handles a message if one is there, or works
-    /// on loading the page; with nothing to do, waits for a message. `Ok(false)` to close.
+    /// on loading the page; with nothing to do, waits for a message, or until the page has
+    /// something to do by itself. `Ok(false)` to close.
     fn step(&mut self, messages: &Receiver<Result<ToPage, ReadError>>) -> Result<bool, Exit> {
         if self.can_draw() {
             self.draw()?;
             return Ok(true);
         }
-        let busy = self.opened.as_ref().is_some_and(|opened| opened.busy);
-        let message = if busy {
-            match messages.try_recv() {
-                Ok(message) => message,
-                Err(TryRecvError::Empty) => {
-                    self.load()?;
-                    return Ok(true);
-                }
-                Err(TryRecvError::Disconnected) => return Err(Exit::Broken),
+        let is_drawn = !self.dirty || self.area.is_none();
+        if is_drawn
+            && let Some(opened) = &mut self.opened
+            && std::mem::take(&mut opened.complete)
+        {
+            let sent = self.send(&ToBrowser::Complete);
+            return sent.then_some(true).ok_or(Exit::Broken);
+        }
+        let wait = match &self.opened {
+            Some(opened) if opened.busy => Some(Duration::ZERO),
+            Some(opened) => opened.page.resumes_in(),
+            None => None,
+        };
+        let message = match wait {
+            Some(wait) => messages.recv_timeout(wait),
+            None => messages.recv().map_err(RecvTimeoutError::from),
+        };
+        let message = match message {
+            Ok(message) => message,
+            Err(RecvTimeoutError::Timeout) => {
+                self.load()?;
+                return Ok(true);
             }
-        } else {
-            messages.recv().map_err(|_| Exit::Broken)?
+            Err(RecvTimeoutError::Disconnected) => return Err(Exit::Broken),
         };
         match message {
             Ok(message) => self.handle(message),
@@ -355,9 +354,6 @@ impl<W: Write, M: Memory> Loop<'_, W, M> {
     fn load(&mut self) -> Result<(), Exit> {
         if let Some(opened) = &mut self.opened {
             opened.busy = opened.page.work(SLICE);
-            if opened.page.take_changed() {
-                self.dirty = true;
-            }
         }
         self.report_events()
     }
@@ -369,12 +365,13 @@ impl<W: Write, M: Memory> Loop<'_, W, M> {
             .ok_or(Exit::BadMessage("a page before fonts"))?;
         // The page before gives up its memory first.
         self.opened = None;
-        self.last_draw = None;
         if !self.send(&ToBrowser::PageOpened { number }) {
             return Err(Exit::Broken);
         }
         let mut page = Page::open(&opening.address, engine_sent(opening.sent), fonts);
-        page.start_at(opening.scroll);
+        if let Some(y) = opening.scroll {
+            page.start_at(y);
+        }
         if let Some(area) = &self.area {
             set_viewport(&mut page, area.size)?;
         }
@@ -462,6 +459,7 @@ impl<W: Write, M: Memory> Loop<'_, W, M> {
                     .ok_or(Exit::BadMessage("a size the engine does not draw"))?;
                 if let Some(opened) = &mut self.opened {
                     set_viewport(&mut opened.page, size)?;
+                    opened.page.set_hidden(false);
                 }
                 let memory = self
                     .memory
@@ -516,7 +514,12 @@ impl<W: Write, M: Memory> Loop<'_, W, M> {
                 Input::PointerReleased { x, y }
             })?,
             // Nothing is drawn without an area; the next size brings one.
-            ToPage::Hidden => self.area = None,
+            ToPage::Hidden => {
+                self.area = None;
+                if let Some(opened) = &mut self.opened {
+                    opened.page.set_hidden(true);
+                }
+            }
             ToPage::Close => return Ok(false),
         }
         Ok(true)
@@ -543,13 +546,12 @@ impl<W: Write, M: Memory> Loop<'_, W, M> {
     /// Draws a picture into the shared memory and lends it to the browser.
     fn draw(&mut self) -> Result<(), Exit> {
         self.dirty = false;
-        let complete = self.opened.as_ref().is_some_and(|opened| opened.complete);
-        self.last_draw = (!complete).then(Instant::now);
         let (Some(opened), Some(area)) = (&mut self.opened, &mut self.area) else {
             return Ok(());
         };
         let page = &mut opened.page;
-        // A stopped page draws nothing; its notice was sent.
+        // A page that has not shown yet draws nothing, nor does a stopped one, whose notice
+        // was sent.
         let Some(drawn) = page.draw(&mut area.picture) else {
             return Ok(());
         };
@@ -684,12 +686,16 @@ impl<W: Write, M: Memory> Loop<'_, W, M> {
                 self.dirty = true;
                 ToBrowser::Ready
             }
+            // The next picture shows it.
+            Event::Changed => {
+                self.dirty = true;
+                return Ok(());
+            }
             Event::Complete => {
                 if let Some(opened) = &mut self.opened {
                     opened.complete = true;
                 }
-                self.dirty = true;
-                ToBrowser::Complete
+                return Ok(());
             }
             // Events added to the engine later have no message yet.
             _ => return Ok(()),
@@ -895,6 +901,7 @@ mod tests {
     enum Does {
         Says(ToPage),
         /// Opens a page this far down, gives it its files and waits until it is complete.
+        /// It shows only then, however slow the computer, if it has no pictures.
         Opens(u32, f32, Content),
     }
 
@@ -917,7 +924,7 @@ mod tests {
                     encoding: Some("utf-8".into()),
                     gzip: false,
                 },
-                scroll,
+                scroll: Some(scroll),
             },
         }
     }
@@ -999,7 +1006,17 @@ mod tests {
                 Does::Opens(number, scroll, content) => (*number, *scroll, content),
             };
             self.say(&start(number, scroll, content.address));
-            self.say(&ToPage::Contents(content.html.clone()));
+            // Nothing shows before this style sheet is said to be missing, and then all of
+            // the page is there.
+            let mut html = content.html.clone();
+            let doctype = b"<!DOCTYPE html>";
+            let at = if html.starts_with(doctype) {
+                doctype.len()
+            } else {
+                0
+            };
+            html.splice(at..at, *b"<link rel=stylesheet href=none.css>");
+            self.say(&ToPage::Contents(html));
             self.say(&ToPage::End);
             while let Some(message) = self.hear()
                 && message != ToBrowser::Complete
@@ -1121,7 +1138,8 @@ mod tests {
         let mut memory = memory_with(&[(7, 300 * 120 * 4)]);
         let (exit, sent) = run(
             &mut memory,
-            &[fonts_message(), size(1, 300, 120, 7), open(1, content())],
+            // It has its size last, or a slow computer could draw it without its picture.
+            &[fonts_message(), open(1, content()), size(1, 300, 120, 7)],
         );
         assert_eq!(exit, Exit::Closed);
         assert_eq!(
@@ -1347,6 +1365,7 @@ mod tests {
                 open(1, linked),
                 button(true),
                 button(false),
+                ToPage::BufferBack { size: 1 }.into(),
                 Does::Opens(
                     2,
                     400.0,
@@ -1355,8 +1374,10 @@ mod tests {
                         ..content()
                     },
                 ),
-                ToPage::BufferBack { size: 1 }.into(),
                 key(Key::Down),
+                // Drawn again, and given back again.
+                ToPage::BufferBack { size: 1 }.into(),
+                ToPage::BufferBack { size: 1 }.into(),
                 // Further down than the page reaches.
                 Does::Opens(
                     3,
@@ -1366,7 +1387,6 @@ mod tests {
                         ..content()
                     },
                 ),
-                ToPage::BufferBack { size: 1 }.into(),
             ],
         );
         assert_eq!(exit, Exit::Closed);
@@ -1385,6 +1405,7 @@ mod tests {
                 opened(2),
                 picture([0x10, 0x20, 0x30]),
                 ToBrowser::Scrolled { y: 440.0 },
+                picture([0x10, 0x20, 0x30]),
                 opened(3),
                 ToBrowser::Scrolled { y: 900.0 },
                 picture([0x10, 0x20, 0x30]),
@@ -1606,10 +1627,56 @@ mod tests {
                 wanted(2, FileKind::StyleSheet, "https://c.example/moved/b.css"),
                 wanted(3, FileKind::Picture, "https://a.example/dir/p.png"),
                 ToBrowser::Ready,
-                ToBrowser::Complete,
                 picture,
+                ToBrowser::Complete,
             ]
         );
+    }
+
+    #[test]
+    fn a_page_shows_before_its_pictures_and_again_when_they_come() {
+        let mut memory = memory_with(&[(7, 60 * 40 * 4), (8, 60 * 40 * 4)]);
+        let pixels = |memory: &Mutex<Vec<u8>>| memory.lock().unwrap().clone();
+        let [first, second] = [7, 8].map(|buffer| Arc::clone(&memory.pictures[&buffer]));
+        let is_picture = |message: &ToBrowser| matches!(message, ToBrowser::Picture { .. });
+        let (exit, sent, _) = converse(&mut memory, None, |browser| {
+            browser.does(&fonts_message());
+            browser.does(&size(1, 60, 40, 7));
+            // A section that is named but never comes leaves it at its top.
+            browser.say(&start(1, 0.0, "https://a.example/#gone"));
+            let html = b"<!DOCTYPE html><body style='margin: 0'><img src=a.png><img src=b.png>text";
+            browser.say(&ToPage::Contents(html.to_vec()));
+            browser.say(&ToPage::End);
+            // Nothing more is said to it, so it finds the time to draw by itself.
+            browser.hear_until(&ToBrowser::Ready);
+            while browser.hear().is_some_and(|message| !is_picture(&message)) {}
+            let before = pixels(&first);
+            assert!(before.iter().any(|&byte| byte != 255), "it shows its text");
+            browser.say(&ToPage::BufferBack { size: 1 });
+            let house = |number| {
+                let contents = FilePart::Contents(HOUSE.1.to_vec());
+                [told(number, contents), told(number, FilePart::Whole)]
+            };
+            house(1).iter().for_each(|part| browser.say(part));
+            while browser.hear().is_some_and(|message| !is_picture(&message)) {}
+            assert_ne!(pixels(&first), before, "the picture came");
+
+            // Hidden, it goes on loading and draws nothing until it is shown.
+            browser.say(&ToPage::BufferBack { size: 1 });
+            browser.say(&ToPage::Hidden);
+            house(2).iter().for_each(|part| browser.say(part));
+            browser.hear_until(&ToBrowser::Complete);
+            browser.say(&ToPage::Ping { number: 1 });
+            let heard = browser.hear_until(&ToBrowser::StillHere { number: 1 });
+            assert!(!heard.iter().any(is_picture));
+            browser.does(&size(2, 60, 40, 8));
+            while browser.hear().is_some_and(|message| !is_picture(&message)) {}
+            assert_ne!(pixels(&second), pixels(&first));
+        });
+        assert_eq!(exit, Exit::Closed);
+        let count = |of: &ToBrowser| sent.iter().filter(|message| *message == of).count();
+        assert_eq!(count(&ToBrowser::Ready), 1);
+        assert_eq!(count(&ToBrowser::Complete), 1);
     }
 
     #[test]
@@ -1645,6 +1712,10 @@ mod tests {
             browser.does(&fonts_message());
             browser.does(&size(1, 40, 30, 7));
             browser.say(&start(1, 0.0, page.address));
+            // It cannot show before this style sheet is there, however slow the computer.
+            browser.say(&ToPage::Contents(
+                b"<link rel=stylesheet href=a.css>".into(),
+            ));
             browser.say(&ToPage::Contents(page.html.clone()));
             browser.say(&ToPage::End);
             for number in 1..=3 {
@@ -1654,23 +1725,25 @@ mod tests {
             browser.say(&ToPage::Wheel { y: 100.0 });
             browser.hear_until(&ToBrowser::MotionHandled);
             browser.does(&size(2, 50, 30, 8));
+            browser.say(&told(1, FilePart::Missing));
+            browser.say(&ToPage::Ping { number: 4 });
             browser.hear_until(&ToBrowser::Complete);
         });
         let place = |what: &ToBrowser| sent.iter().position(|message| message == what);
         let ready = place(&ToBrowser::Ready).unwrap();
-        assert!(place(&ToBrowser::StillHere { number: 3 }).unwrap() < ready);
+        assert!(place(&ToBrowser::StillHere { number: 4 }).unwrap() < ready);
         assert!(place(&ToBrowser::MotionHandled).unwrap() < ready);
         // It did not move, and its only picture is for the latest size.
         assert_eq!(
             sent[ready..],
             [
                 ToBrowser::Ready,
-                ToBrowser::Complete,
                 ToBrowser::Picture {
                     size: 2,
                     complete: true,
                     background: [255; 3],
                 },
+                ToBrowser::Complete,
             ]
         );
     }

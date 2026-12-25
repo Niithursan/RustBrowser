@@ -24,6 +24,7 @@ use crate::pace::{Pace, Progress};
 use encoding_rs::Encoding;
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
+use std::sync::Arc;
 
 /// A file handed to the page, by its address as `Page::missing_files` gives it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -33,7 +34,7 @@ pub struct PageFile {
 }
 
 /// The style sheets a page names, by their addresses there.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Sheets {
     files: HashMap<String, SheetFile>,
     /// Those named since [`Sheets::take_wanted`] was last called.
@@ -42,8 +43,12 @@ pub struct Sheets {
     used: Vec<String>,
     /// The page's encoding, which counts for sheets that nothing else says one for.
     pub page_encoding: Option<&'static Encoding>,
-    /// How many more bytes of style sheets the page may read, unpacked.
+    /// How many bytes of style sheets the page may read, unpacked, and how many more.
+    most: usize,
     left: usize,
+    /// These are for a draft of the page, which does not wait for those that are not
+    /// here yet.
+    is_draft: bool,
 }
 
 impl Default for Sheets {
@@ -53,7 +58,9 @@ impl Default for Sheets {
             wanted: Vec::new(),
             used: Vec::new(),
             page_encoding: None,
+            most: MOST_UNPACKED,
             left: MOST_UNPACKED,
+            is_draft: false,
         }
     }
 }
@@ -66,7 +73,7 @@ pub struct Arrived {
     pub bytes: Vec<u8>,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 struct SheetFile {
     /// Imports between it and the page, where it was named first.
     depth: usize,
@@ -77,7 +84,7 @@ struct SheetFile {
     contents: Contents,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 enum Contents {
     /// Not here yet.
     Wanted,
@@ -86,12 +93,12 @@ enum Contents {
 }
 
 /// A style sheet that is here, as its server sent it: its text depends on what uses it.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 struct Here {
     /// Still packed, if it was, until the page uses it: which style sheets fit within
     /// the page's limits must not depend on which arrived first, and unpacking all of
     /// them to find out could take any amount of memory.
-    bytes: Vec<u8>,
+    bytes: Arc<Vec<u8>>,
     /// Whether that was done, also for one that was not packed.
     is_unpacked: bool,
     /// What addresses in it are resolved against.
@@ -113,7 +120,7 @@ impl Here {
     fn prepare(&mut self, left: &mut usize) -> bool {
         if !std::mem::replace(&mut self.is_unpacked, true) && self.sent.gzip {
             match gzip::whole(&self.bytes, LARGEST) {
-                Some(bytes) => self.bytes = bytes,
+                Some(bytes) => self.bytes = Arc::new(bytes),
                 None => return false,
             }
         }
@@ -140,7 +147,7 @@ impl Here {
     /// Its first text, for a look ahead before it is unpacked.
     fn start(&self, fallback: Option<&'static Encoding>) -> String {
         let unpacked;
-        let all = if self.sent.gzip {
+        let all: &[u8] = if self.sent.gzip {
             unpacked = gzip::start(&self.bytes, LOOKED_AHEAD);
             &unpacked
         } else {
@@ -172,7 +179,23 @@ impl SheetFile {
 impl Sheets {
     /// Counts the page itself, unpacked, toward what it and its style sheets may have.
     pub fn count_page(&mut self, size: usize) {
-        self.left = self.left.saturating_sub(size);
+        self.most = self.most.saturating_sub(size);
+        self.left = self.most;
+    }
+
+    /// The same style sheets for a draft of the page. It counts what it uses for itself,
+    /// asks for nothing and goes on without those that are not here yet.
+    pub fn for_draft(&self) -> Sheets {
+        let mut draft = Sheets {
+            left: self.most,
+            is_draft: true,
+            used: Vec::new(),
+            ..self.clone()
+        };
+        for sheet in draft.files.values_mut() {
+            sheet.is_used = false;
+        }
+        draft
     }
 
     /// How many more are asked for before it is known whether the page uses them.
@@ -199,7 +222,7 @@ impl Sheets {
     /// Names a style sheet that the page uses, and gives what there is of it. Past
     /// [`MOST_USED`] it is missing, even if it was asked for early. Asked once for each
     /// use, and again when it is here.
-    fn using(&mut self, address: &str, depth: usize, top: bool) -> &Contents {
+    fn using(&mut self, address: &str, depth: usize) -> &Contents {
         let may = self.used.len() < MOST_USED;
         let file = match self.files.entry(address.to_owned()) {
             Entry::Occupied(file) => file.into_mut(),
@@ -207,12 +230,9 @@ impl Sheets {
                 if may {
                     self.wanted.push(address.to_owned());
                 }
-                place.insert(SheetFile::wanted(depth, top))
+                place.insert(SheetFile::wanted(depth, false))
             }
         };
-        if top {
-            file.top = true;
-        }
         if !std::mem::replace(&mut file.is_used, true) {
             self.used.push(address.to_owned());
             if !may {
@@ -230,13 +250,12 @@ impl Sheets {
     /// The addresses of those that the page uses and that are missing, once its rules
     /// are collected. One that is named too early, such as by a `<link>` before the
     /// page's `<base>`, can turn out not to be used.
-    pub fn into_missing(self) -> Vec<String> {
-        let Sheets { files, used, .. } = self;
+    pub fn missing(&self) -> Vec<String> {
         let missing = |address: &String| {
-            let file = files.get(address);
+            let file = self.files.get(address);
             file.is_some_and(|file| matches!(file.contents, Contents::Missing))
         };
-        used.into_iter().filter(missing).collect()
+        self.used.iter().filter(|a| missing(a)).cloned().collect()
     }
 
     /// What was named since this was last called, in order.
@@ -244,11 +263,11 @@ impl Sheets {
         std::mem::take(&mut self.wanted)
     }
 
-    /// Whether one of the style sheets that holds the first show is still open.
+    /// Whether a style sheet that holds the first show has yet to come. They are known
+    /// once [`Sheets::want_all`] has seen the page's `<head>`.
     pub fn top_waiting(&self) -> bool {
-        self.files.values().any(|sheet| {
-            sheet.top && (!sheet.is_used || matches!(sheet.contents, Contents::Wanted))
-        })
+        let mut files = self.files.values();
+        files.any(|sheet| sheet.top && matches!(sheet.contents, Contents::Wanted))
     }
 
     /// Takes a wanted style sheet, `None` for one that cannot be had. What it imports
@@ -266,7 +285,7 @@ impl Sheets {
             return;
         };
         let here = Here {
-            bytes: file.bytes,
+            bytes: Arc::new(file.bytes),
             is_unpacked: false,
             base: Base::at(&file.address),
             sent: file.sent,
@@ -298,19 +317,23 @@ impl Sheets {
     /// elements import.
     pub fn want_all(&mut self, document: &Document, base: &Base) {
         for (id, _) in document.in_order() {
-            let top = in_head(document, id);
             match source(document, id, &mut Ignored::default()) {
-                Some(Source::Text(text)) => self.want_imports(&text, base, 0, top),
-                Some(Source::File { href, .. }) => self.want_link(href, base, top),
+                Some(Source::Text(text)) => {
+                    self.want_imports(&text, base, 0, document.nodes.is_within(id, "head"));
+                }
+                Some(Source::File { href, .. }) => {
+                    self.want_link(href, base, document.nodes.is_within(id, "head"));
+                }
                 None => {}
             }
         }
     }
 
-    /// Names the style sheet of a `<link>`, if it is for one that counts.
-    pub fn want_linked(&mut self, link: &Element, base: &Base) {
+    /// Names the style sheet of a `<link>`, if it is for one that counts. `top` is whether
+    /// it is in the page's `<head>`.
+    pub fn want_linked(&mut self, link: &Element, base: &Base, top: bool) {
         if let Some(href) = linked(link, &mut Ignored::default()) {
-            self.want_link(href, base, false);
+            self.want_link(href, base, top);
         }
     }
 
@@ -319,17 +342,6 @@ impl Sheets {
             self.want_early(address, 0, top);
         }
     }
-}
-
-fn in_head(document: &Document, id: NodeId) -> bool {
-    let mut at = Some(id);
-    while let Some(node) = at {
-        if document.element_name(node) == Some("head") {
-            return true;
-        }
-        at = document.nodes.get(node).and_then(|node| node.parent);
-    }
-    false
 }
 
 /// The largest style sheet, unpacked, in bytes. Larger ones are missing.
@@ -738,7 +750,9 @@ impl Collector {
                 Some(Source::File { href, encoding }) => {
                     let fallback = encoding.or(sheets.page_encoding);
                     if let Some(address) = base.file(href) {
-                        match sheets.using(&address, 0, false) {
+                        let skips = sheets.is_draft;
+                        match sheets.using(&address, 0) {
+                            Contents::Wanted if skips => {}
                             Contents::Wanted => return Progress::Waiting,
                             Contents::Here(here) => {
                                 let text = here.read(fallback, ignored);
@@ -791,7 +805,9 @@ impl Collector {
             }
             if let Some(target) = reading.import.take() {
                 let depth = reading.depth + 1;
-                match sheets.using(&target, depth, false) {
+                let skips = sheets.is_draft;
+                match sheets.using(&target, depth) {
+                    Contents::Wanted if skips => {}
                     Contents::Wanted => {
                         reading.import = Some(target);
                         return Progress::Waiting;

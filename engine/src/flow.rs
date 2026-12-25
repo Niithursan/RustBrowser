@@ -99,7 +99,7 @@ pub struct FlowTree {
 /// past it shows its start instead of being ended at the page process's 1 GiB.
 /// Only pages of hundreds of thousands of elements, or of several megabytes of
 /// text, come near it. The page's decoded pictures take what is left of it.
-const MOST_MEMORY: usize = 850 << 20;
+pub const MOST_MEMORY: usize = 850 << 20;
 /// About what a node takes, with its style.
 const NODE_MEMORY: usize = 300;
 /// About what an element or a piece of text that shows takes besides: here, in
@@ -122,7 +122,7 @@ const PLACE_MEMORY: usize = 250;
 /// included.
 const BYTE_MEMORY: usize = 130;
 
-/// What is left of [`MOST_MEMORY`].
+/// What is left of the memory a page may take.
 struct Room(usize);
 
 impl Room {
@@ -199,7 +199,7 @@ pub struct FlowBox {
 }
 
 /// A picture in the page, and its own size in CSS pixels. Without an `image` it is missing
-/// and keeps its space, in which there can be words.
+/// and keeps its space, in which there can be words, or on its way.
 #[derive(Clone, Copy, Debug)]
 pub struct Picture {
     pub image: Option<ImageId>,
@@ -214,6 +214,12 @@ impl Picture {
             width: width as f32,
             height: height as f32,
         }
+    }
+
+    /// Whether one side follows from the other. A picture that is still on its way and
+    /// says nothing of its size has none.
+    pub fn has_shape(&self) -> bool {
+        self.width > 0.0 && self.height > 0.0
     }
 }
 
@@ -570,7 +576,8 @@ fn push_children(walk: &mut Vec<Walk>, document: &Document, id: NodeId) {
 }
 
 impl Building {
-    pub fn new(document: &Document, styles: &Styles) -> Building {
+    /// `most` is the memory it may take, with the page's nodes.
+    pub fn new(document: &Document, styles: &Styles, most: usize) -> Building {
         let root = element(document.root);
         let mut walk = Vec::new();
         push_children(&mut walk, document, document.root);
@@ -629,7 +636,7 @@ impl Building {
             }],
             counters: Counters::new(document, styles),
             walk,
-            room: Room(MOST_MEMORY.saturating_sub(nodes)),
+            room: Room(most.saturating_sub(nodes)),
         }
     }
 
@@ -649,6 +656,11 @@ impl Building {
         self.containers = reading.containers;
         self.room = reading.room;
         progress
+    }
+
+    /// What is left of the memory it may take.
+    pub fn memory_left(&self) -> usize {
+        self.room.0
     }
 
     pub fn finish(mut self) -> FlowTree {
@@ -753,6 +765,15 @@ impl Building {
                                 let picture = Picture::new(Some(image), size);
                                 reading.picture(source, style, picture);
                             }
+                            Seen::Awaited => {
+                                let (width, height) = style::stated_size(e).unwrap_or_default();
+                                let space = Picture {
+                                    image: None,
+                                    width,
+                                    height,
+                                };
+                                reading.missing_picture(source, style, None, Some(space));
+                            }
                             Seen::Missing(missing) => {
                                 let space = match missing {
                                     Missing::Broken => None,
@@ -843,7 +864,7 @@ impl Building {
 /// The flow tree at once.
 #[cfg(test)]
 pub fn build(sources: Sources<'_>) -> FlowTree {
-    let mut building = Building::new(sources.document, sources.styles);
+    let mut building = Building::new(sources.document, sources.styles, MOST_MEMORY);
     assert_eq!(
         building.build(sources, &mut Pace::unlimited()),
         Progress::Done

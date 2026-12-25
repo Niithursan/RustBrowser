@@ -19,7 +19,7 @@ use crate::address::Base;
 use crate::dom::NodeId;
 use orientation::Orientation;
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError, Weak};
 
 /// The longest side of a picture in a file, in its own pixels.
 pub const MAX_SIDE: u32 = 16_384;
@@ -172,7 +172,33 @@ fn guarded<T>(decode: impl FnOnce() -> Option<T> + std::panic::UnwindSafe) -> Op
     std::panic::catch_unwind(decode).ok().flatten()
 }
 
+/// The file of a picture. The drafts of a page and the page itself share it, and with it
+/// its pixels as long as one of them shows it.
 #[derive(Debug)]
+pub struct File {
+    bytes: Vec<u8>,
+    decoded: Mutex<Weak<Bitmap>>,
+}
+
+impl File {
+    pub fn new(bytes: Vec<u8>) -> Arc<File> {
+        let decoded = Mutex::default();
+        Arc::new(File { bytes, decoded })
+    }
+
+    /// Its pixels, decoded unless something shows them already. Its header was read.
+    fn bitmap(&self, header: &Header) -> Option<Arc<Bitmap>> {
+        let mut decoded = self.decoded.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(bitmap) = decoded.upgrade() {
+            return Some(bitmap);
+        }
+        let bitmap = Arc::new(decode(&self.bytes, header)?);
+        *decoded = Arc::downgrade(&bitmap);
+        Some(bitmap)
+    }
+}
+
+#[derive(Clone, Debug)]
 enum Image {
     /// At this address. Nothing that shows needed it yet.
     Named(Arc<str>),
@@ -180,14 +206,16 @@ enum Image {
     Wanted {
         other_kind: bool,
     },
+    /// Not here in time for the draft that these are the pictures of.
+    Awaited,
     /// Here, and its header not read yet.
     File {
-        file: Vec<u8>,
+        file: Arc<File>,
         other_kind: bool,
     },
     /// Its header is read, and its pixels not decoded yet.
-    Sized(Vec<u8>, Header),
-    Shown(Bitmap),
+    Sized(Arc<File>, Header),
+    Shown(Arc<Bitmap>),
     Missing(Missing),
 }
 
@@ -206,11 +234,13 @@ pub enum Missing {
 pub enum Seen {
     /// A picture of this width and height, decoded or about to be.
     Picture(ImageId, (u32, u32)),
+    /// It may still come.
+    Awaited,
     Missing(Missing),
 }
 
 /// A page's pictures, by the addresses the page names them with.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Images {
     ids: HashMap<Arc<str>, ImageId>,
     images: Vec<Image>,
@@ -249,7 +279,10 @@ impl Images {
         let missing = || Image::Missing(Missing::Broken);
         Images {
             ids: HashMap::new(),
-            images: vec![broken.map_or_else(missing, Image::Shown), missing()],
+            images: vec![
+                broken.map_or_else(missing, |broken| Image::Shown(Arc::new(broken))),
+                missing(),
+            ],
             elements: HashMap::new(),
             room,
             decoded: 0,
@@ -311,6 +344,7 @@ impl Images {
                 Some(file) => {
                     self.held += file.len();
                     let other_kind = is_other_type(&data::kind(data));
+                    let file = File::new(file);
                     Image::File { file, other_kind }
                 }
                 None => Image::Missing(Missing::Broken),
@@ -337,17 +371,33 @@ impl Images {
     }
 
     /// Takes the file of a picture that was asked for, `None` if it cannot be had.
-    pub fn deliver(&mut self, id: ImageId, file: Option<Vec<u8>>) {
+    pub fn deliver(&mut self, id: ImageId, file: Option<Arc<File>>) {
         if let Some(image) = self.images.get_mut(id.0 as usize)
             && let Image::Wanted { other_kind } = *image
         {
             *image = match file {
                 Some(file) => {
-                    self.held += file.len();
+                    self.held += file.bytes.len();
                     Image::File { file, other_kind }
                 }
                 None => Image::Missing(Missing::unread(other_kind)),
             };
+        }
+    }
+
+    /// The same by its address, if it was asked for at all.
+    pub fn deliver_at(&mut self, address: &str, file: Option<Arc<File>>) {
+        if let Some(&id) = self.ids.get(address) {
+            self.deliver(id, file);
+        }
+    }
+
+    /// Goes on without the pictures that are not here yet, for a draft.
+    pub fn go_without_the_rest(&mut self) {
+        for image in &mut self.images {
+            if let Image::Wanted { .. } = image {
+                *image = Image::Awaited;
+            }
         }
     }
 
@@ -360,14 +410,15 @@ impl Images {
         if let Some(image) = self.images.get_mut(id.0 as usize)
             && let Image::File { file, other_kind } = image
         {
-            let header = guarded(|| Header::read(file));
+            let bytes = file.bytes.as_slice();
+            let header = guarded(|| Header::read(bytes));
             *image = match header {
                 Some(header) if header.within_limits() => {
                     self.to_decode.push_back(id);
-                    Image::Sized(std::mem::take(file), header)
+                    Image::Sized(Arc::clone(file), header)
                 }
                 header => {
-                    self.held -= file.len();
+                    self.held -= bytes.len();
                     let too_large = header.map(|header| Missing::Space(Some(header.size())));
                     Image::Missing(too_large.unwrap_or(Missing::unread(*other_kind)))
                 }
@@ -391,9 +442,9 @@ impl Images {
             let fits = header.bytes() <= self.room.min(self.to_try) && header.working <= left;
             let bitmap = fits.then(|| {
                 self.to_try -= header.bytes();
-                decode(file, header)
+                file.bitmap(header)
             });
-            self.held -= file.len();
+            self.held -= file.bytes.len();
             *image = match bitmap {
                 Some(Some(bitmap)) => {
                     self.room -= bitmap.pixels.len();
@@ -410,6 +461,16 @@ impl Images {
             };
         }
         true
+    }
+
+    /// The bytes that these pictures take, with what decoding the next one does.
+    pub fn takes(&self) -> usize {
+        let next = self.to_decode.front();
+        let working = match next.and_then(|id| self.images.get(id.0 as usize)) {
+            Some(Image::Sized(_, header)) => header.working,
+            _ => 0,
+        };
+        (self.decoded + self.held).saturating_add(working)
     }
 
     /// The bytes that decoded pictures take.
@@ -440,6 +501,7 @@ impl Images {
             Some(Image::Sized(_, header)) => Seen::Picture(id, header.size()),
             Some(Image::Shown(bitmap)) => Seen::Picture(id, (bitmap.width, bitmap.height)),
             Some(Image::Missing(missing)) => Seen::Missing(*missing),
+            Some(Image::Awaited) => Seen::Awaited,
             _ => Seen::Missing(Missing::Broken),
         }
     }
@@ -910,12 +972,12 @@ pub mod tests {
     #[test]
     fn pictures_are_decoded_once_and_within_one_limit() {
         let file = |side: u32| {
-            png_file(
+            File::new(png_file(
                 (side, side),
                 ::png::ColorType::Rgba,
                 ::png::BitDepth::Eight,
                 &vec![9; (side * side * 4) as usize],
-            )
+            ))
         };
         let mut images = Images::with_room(40);
         let [a, b, c, gone] = ["a", "b", "c", "gone"].map(|name| images.at(name));
@@ -931,7 +993,7 @@ pub mod tests {
             images.deliver(id, file);
         }
         images.deliver(a, Some(file(2)));
-        images.deliver(a, Some(Vec::new()));
+        images.deliver(a, Some(File::new(Vec::new())));
         while images.read_next() {}
         while images.decode_next(usize::MAX) {}
         // 16 bytes, then 36 that do not fit, then 16 that do.
@@ -980,7 +1042,7 @@ pub mod tests {
             let ids = ["a", "b"].map(|name| images.at(name));
             for (id, file) in ids.into_iter().zip([&plain, &progressive]) {
                 images.want(id);
-                images.deliver(id, Some(file.clone()));
+                images.deliver(id, Some(File::new(file.clone())));
             }
             while images.read_next() {}
             images.elements = nodes.into_iter().zip(ids).collect();
@@ -1021,7 +1083,7 @@ pub mod tests {
         for name in ["a", "b", "c"] {
             let id = images.at(name);
             images.want(id);
-            images.deliver(id, Some(file.clone()));
+            images.deliver(id, Some(File::new(file.clone())));
             while images.read_next() || images.decode_next(usize::MAX) {}
             seen.push(match &images.images[id.0 as usize] {
                 Image::Missing(missing) => *missing,

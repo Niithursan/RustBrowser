@@ -2880,7 +2880,8 @@ impl Session {
         let same_warning = own.warning() == warning;
         let only_page = |change: &Change| match change {
             Change::Picture => settled && same_warning,
-            Change::Scrolled(_) | Change::Ready | Change::Complete => true,
+            Change::Complete => settled,
+            Change::Scrolled(_) | Change::Ready => true,
             _ => false,
         };
         if !moved && visit.is_none() && changes.iter().all(only_page) {
@@ -2891,14 +2892,17 @@ impl Session {
         let place = own.place();
         for change in changes {
             match change {
-                Change::Picture if own.stopped().is_none() => {
-                    tab.content.state.loading = false;
+                // It can show long before all of it is there.
+                Change::Picture | Change::Complete if own.stopped().is_none() => {
+                    tab.content.state.loading = own.loading();
                     tab.content.state.failed = false;
-                    tab.content.state.message.clear();
+                    if !own.loading() {
+                        tab.content.state.message.clear();
+                    }
                 }
-                Change::Picture | Change::Scrolled(_) => {}
-                // A page counts as loaded once it is seen; its tab gives it its files.
-                Change::Ready | Change::Complete | Change::Wanted(_) => {}
+                Change::Picture | Change::Complete | Change::Scrolled(_) => {}
+                // Its tab gives it its files.
+                Change::Ready | Change::Wanted(_) => {}
                 Change::Title(title) => {
                     tab.title = shown_title(&title, 120);
                 }

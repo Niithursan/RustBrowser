@@ -36,3 +36,5 @@ sha2 = "0.10"
 
 [lints.rust]
 unsafe_code = "forbid"
+# Set by cargo-fuzz.
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(fuzzing)"] }

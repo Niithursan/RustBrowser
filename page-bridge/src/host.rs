@@ -139,7 +139,8 @@ pub enum Change {
     Wanted(Wanted),
     /// The page can be shown; its first picture follows if it has a page area.
     Ready,
-    /// The page has all its contents and files, but for those that are missing.
+    /// The page has all its contents and files, but for those that are missing, and its
+    /// latest picture shows them if it has a page area.
     Complete,
     /// A page too large to read whole ([`Notice::TooLarge`]); a broken
     /// structure stops the page process instead.
@@ -394,7 +395,7 @@ impl PageProcess {
     /// last picture stays until the new page's first; nothing else of the page before is
     /// reported any more.
     pub fn open(&mut self, opening: Opening) {
-        self.scroll = opening.scroll;
+        self.scroll = opening.scroll.unwrap_or(0.0);
         self.since_picture = None;
         let number = self.session.next_page(&opening.address);
         // Every page is opened, in order, but nothing more of an earlier one is of use.

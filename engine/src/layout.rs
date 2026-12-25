@@ -1082,6 +1082,11 @@ impl Sizing {
     /// and shape.
     fn fit(&mut self, picture: &Picture) {
         let (own_width, own_height) = (picture.width, picture.height);
+        if !picture.has_shape() {
+            self.width = Some(self.clamp_width(self.width.unwrap_or(own_width)));
+            self.height = Some(self.clamp_height(self.height.unwrap_or(own_height)));
+            return;
+        }
         let ratio = own_width / own_height;
         let (width, height) = match (self.width, self.height) {
             (Some(width), Some(height)) => (width, height),
@@ -1095,6 +1100,9 @@ impl Sizing {
 
     /// CSS 2's table of what to do when the picture's own size is past a limit.
     fn fit_limits(&self, width: f32, height: f32) -> (f32, f32) {
+        if width <= 0.0 || height <= 0.0 {
+            return (self.clamp_width(width), self.clamp_height(height));
+        }
         let (min_width, min_height) = (self.min_width, self.min_height);
         let (max_width, max_height) = (
             self.max_width.max(min_width),

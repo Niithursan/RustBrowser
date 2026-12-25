@@ -442,7 +442,7 @@ impl Layout {
     /// The width of the margin box of a picture that is as tall as the row it is in,
     /// if that says how tall it is.
     fn stretched_width(&self, container: usize, flow: usize) -> Option<f32> {
-        let picture = self.picture(flow)?;
+        let picture = self.picture(flow).filter(|picture| picture.has_shape())?;
         let (around, style) = (self.style(container).flex, self.style(flow));
         let align = match style.flex.align_self.at {
             Align::Auto => around.align_items.at,

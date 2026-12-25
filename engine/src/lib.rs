@@ -56,8 +56,11 @@ pub use web_address::MAX_ADDRESS;
 
 use css::selector::PseudoElement;
 use embedded::Embedded;
+use layout::LayoutTree;
+use loading::Made;
 use std::collections::VecDeque;
 use std::sync::Arc;
+use std::time::Instant;
 
 /// The largest picture the engine draws, per side, in screen pixels.
 pub const MAX_PICTURE_SIDE: u32 = 16_384;
@@ -163,8 +166,10 @@ pub enum Event {
     Notice(Notice),
     /// The page needs this file: [`Page::deliver`] it, or say that it is missing.
     Wanted(Wanted),
-    /// The page can be shown for the first time.
+    /// The page can be shown for the first time. More of it may still arrive.
     Ready,
+    /// The page looks different than before, because more of it arrived: draw it again.
+    Changed,
     /// The page is loaded: all its contents and files are in it, but for those that
     /// are missing.
     Complete,
@@ -255,16 +260,38 @@ pub struct Resources {
 /// A page laid out for one viewport.
 #[derive(Debug)]
 struct Drawing {
-    tree: layout::LayoutTree,
+    tree: LayoutTree,
     list: display::DrawingList,
     /// The furthest the page scrolls, in CSS pixels.
     furthest: f32,
 }
 
+impl Drawing {
+    fn new(tree: LayoutTree, images: &image::Images, viewport: Viewport) -> Drawing {
+        Drawing {
+            list: display::build(&tree, images, viewport.scale),
+            furthest: (tree.height - viewport.area().height).max(0.0),
+            tree,
+        }
+    }
+}
+
+/// What a page showed before it showed more of itself.
+#[derive(Debug)]
+struct Before {
+    drawing: Option<Drawing>,
+    _document: Arc<dom::Document>,
+    _styles: Arc<style::Styles>,
+    _flow: Arc<flow::FlowTree>,
+    _images: image::Images,
+    _scaled: image::Scaled,
+    _layout_cache: layout::LayoutCache,
+}
+
 /// One page: its structure, styles and layout, kept apart.
 #[derive(Debug)]
 pub struct Page {
-    document: dom::Document,
+    document: Arc<dom::Document>,
     /// What links are resolved against.
     base: address::Base,
     styles: Arc<style::Styles>,
@@ -282,24 +309,24 @@ pub struct Page {
     drawing: Option<Drawing>,
     /// In CSS pixels, kept apart from the drawing list, which has page positions.
     scroll_y: f32,
-    /// The text that stays where it is while the scale changes, from the first change
-    /// until the page is scrolled: zoomed in and out again, it is where it was.
+    /// The text that stays where it is while the scale changes, or while more of the page
+    /// arrives, from the first change until the page is scrolled: zoomed in and out again,
+    /// it is where it was.
     held: Option<lookup::HeldText>,
-    /// Text held in place while files arrive: stopped by a person scrolling.
-    held_loading: Option<lookup::HeldText>,
-    /// A person moved this loading page, so later files must not jump it.
-    person_moved: bool,
-    /// Jump to this fragment once its element has arrived.
-    fragment: Option<String>,
-    /// The fragment has been found and jumped to.
-    fragment_done: bool,
-    /// A saved reading position was supplied before the first layout.
-    restore_position: bool,
+    goal: Option<Goal>,
+    /// The scroll position that whoever shows the page knows of.
+    reported_y: f32,
     /// The link the pointer's button went down on.
     pressed: Option<NodeId>,
     /// The canvas colour of the last layout, opaque.
     background: [u8; 3],
     events: VecDeque<Event>,
+    /// There is something to see: a draft of the page while it loads, then all of it.
+    shown: bool,
+    /// The draft was given up again to make room for the page itself.
+    given_up: bool,
+    /// Nobody sees it.
+    hidden: bool,
     /// Stopped for a broken structure: nothing more is drawn.
     stopped: bool,
     /// [`Notice::TooLarge`] was given.
@@ -307,51 +334,66 @@ pub struct Page {
     ignored: style::Ignored,
     /// The addresses of files it needs but did not get.
     missing: Vec<String>,
-    /// A layout or picture changed since the browser last drew it.
-    changed: bool,
     /// What is left of loading it.
     loading: Option<Box<loading::Loading>>,
 }
 
-fn percent_decode(fragment: &str) -> String {
-    let mut bytes = Vec::with_capacity(fragment.len());
-    let mut index = 0;
-    while index < fragment.len() {
-        if fragment.as_bytes()[index] == b'%'
-            && index + 2 < fragment.len()
-            && let (Some(high), Some(low)) = (
-                (fragment.as_bytes()[index + 1] as char).to_digit(16),
-                (fragment.as_bytes()[index + 2] as char).to_digit(16),
-            )
-        {
-            bytes.push((high * 16 + low) as u8);
-            index += 3;
-        } else {
-            bytes.push(fragment.as_bytes()[index]);
-            index += 1;
-        }
-    }
-    String::from_utf8(bytes).unwrap_or_else(|_| fragment.to_owned())
+/// Where a page that is loading goes by itself, until the person scrolls.
+#[derive(Clone, Debug)]
+enum Goal {
+    /// Where it was left, once it is that long.
+    Position(f32),
+    /// The element with this ID, once it is there.
+    Section(String),
 }
 
-fn fragment_top(
-    document: &dom::Document,
-    tree: &layout::LayoutTree,
-    fragment: &str,
-) -> Option<f32> {
-    let decoded = percent_decode(fragment);
-    let id = document.in_order().into_iter().find_map(|(id, _)| {
-        document
-            .element(id)
-            .and_then(|element| element.attribute("id"))
-            .filter(|id| *id == decoded)
-            .map(|_| id)
-    })?;
-    tree.boxes
-        .iter()
-        .zip(tree.places())
-        .find(|(box_, _)| box_.pseudo.is_none() && box_.node == id)
-        .map(|(_, place)| place.top)
+impl Goal {
+    /// The section that an address names.
+    fn section(address: &str) -> Option<Goal> {
+        let (_, fragment) = address.split_once('#')?;
+        (!fragment.is_empty()).then(|| Goal::Section(percent_decoded(fragment)))
+    }
+
+    /// The scroll position, if there is one yet in what is drawn of the page.
+    fn position(&self, drawing: &Drawing, page: &dom::Document) -> Option<f32> {
+        let (tree, furthest) = (&drawing.tree, drawing.furthest);
+        match self {
+            Goal::Position(y) => (*y <= furthest).then_some(*y),
+            Goal::Section(id) => {
+                let named = |node| {
+                    let element = page.element(node);
+                    element.and_then(|e| e.attribute("id")) == Some(id)
+                };
+                let mut boxes = tree.boxes.iter().zip(tree.places());
+                let found = boxes.find(|(shown, _)| shown.pseudo.is_none() && named(shown.node));
+                found.map(|(_, place)| place.top.min(furthest))
+            }
+        }
+    }
+}
+
+/// What a part of an address stands for once its `%` codes are read, if that is text.
+fn percent_decoded(part: &str) -> String {
+    let mut bytes = Vec::with_capacity(part.len());
+    let mut rest = part.as_bytes();
+    let digit = |byte: u8| char::from(byte).to_digit(16);
+    while let Some((&first, after)) = rest.split_first() {
+        let code = match (first, after) {
+            (b'%', [high, low, ..]) => digit(*high).zip(digit(*low)),
+            _ => None,
+        };
+        match code {
+            Some((high, low)) => {
+                bytes.push((high * 16 + low) as u8);
+                rest = &after[2..];
+            }
+            None => {
+                bytes.push(first);
+                rest = after;
+            }
+        }
+    }
+    String::from_utf8(bytes).unwrap_or_else(|_| part.to_owned())
 }
 
 impl Page {
@@ -360,23 +402,21 @@ impl Page {
     /// `<base>`, by the URL standard. `sent` is what its server said of its contents.
     ///
     /// [`Page::add`] its contents and [`Page::end`] them, call [`Page::work`] while
-    /// there is something to do, and see what the page reports with
-    /// [`Page::next_event`]: the files it needs, that it is ready to be shown, and that
-    /// it is complete. Until it is ready it draws nothing and takes no input. Set the
-    /// viewport before that, so that it is also laid out.
+    /// there is something to do and again after [`Page::resumes_in`], and see what the page reports with
+    /// [`Page::next_event`]: the files it needs, that it is ready to be shown, that it
+    /// changed since, and that it is complete. Until it is ready it draws nothing and takes
+    /// no input. Set the viewport before that: without one it is only ready when it is
+    /// complete.
     pub fn open(address: &str, sent: Sent, fonts: Fonts) -> Page {
         let mut page = Page::empty(fonts);
-        page.fragment = address
-            .split_once('#')
-            .and_then(|(_, fragment)| (!fragment.is_empty()).then(|| fragment.to_owned()));
-        page.ignored.note_encoding(sent.encoding.as_deref());
+        page.goal = Goal::section(address);
         page.loading = Some(Box::new(loading::Loading::new(address, &sent)));
         page
     }
 
     fn empty(fonts: Fonts) -> Page {
         Page {
-            document: dom::Document::default(),
+            document: Arc::default(),
             base: address::Base::default(),
             styles: Arc::default(),
             flow: Arc::default(),
@@ -389,19 +429,18 @@ impl Page {
             drawing: None,
             scroll_y: 0.0,
             held: None,
-            held_loading: None,
-            person_moved: false,
-            fragment: None,
-            fragment_done: false,
-            restore_position: false,
+            goal: None,
+            reported_y: 0.0,
             pressed: None,
             background: [255; 3],
             events: VecDeque::new(),
+            shown: false,
+            given_up: false,
+            hidden: false,
             stopped: false,
             said_too_large: false,
             ignored: style::Ignored::default(),
             missing: Vec::new(),
-            changed: false,
             loading: None,
         }
     }
@@ -444,8 +483,14 @@ impl Page {
             if let (Some(before), Some(drawing)) = (self.viewport, &self.drawing) {
                 if before.scale == viewport.scale {
                     self.held = None;
-                } else if self.held.is_none() && self.scroll_y > 0.0 {
-                    self.held = lookup::text_at_top(&drawing.tree, self.scroll_y);
+                } else {
+                    if self.held.is_none() && self.scroll_y > 0.0 {
+                        self.held = lookup::text_at_top(&drawing.tree, self.scroll_y);
+                    }
+                    // Where it was left, the page is what the person sees from here on.
+                    if matches!(self.goal, Some(Goal::Position(y)) if y == self.scroll_y) {
+                        self.goal = None;
+                    }
                 }
             }
             self.viewport = Some(viewport);
@@ -454,15 +499,21 @@ impl Page {
         true
     }
 
-    /// Opens a page part way down, as it was left: `y` CSS pixels, or as far as
-    /// it reaches, which [`Event::Scrolled`] then reports. Call it before the
-    /// page is first drawn.
+    /// Says whether nobody sees the page. It goes on loading, but once it has something to
+    /// show, no more is made ready to be seen until it is complete or seen again.
+    pub fn set_hidden(&mut self, hidden: bool) {
+        self.hidden = hidden;
+    }
+
+    /// Opens a page part way down, as it was left: `y` CSS pixels, once it is that long.
+    /// One that ends before goes as far as it reaches, which [`Event::Scrolled`] then
+    /// reports. It counts more than the section that the address names. Call it before the
+    /// page is first drawn. The person scrolling meanwhile ends it.
     pub fn start_at(&mut self, y: f32) {
         if y.is_finite() {
-            self.scroll_y = y.max(0.0);
-            self.restore_position = true;
-            self.person_moved = false;
-            self.held_loading = None;
+            let y = y.max(0.0);
+            self.goal = Some(Goal::Position(y));
+            self.reported_y = y;
         }
     }
 
@@ -511,16 +562,20 @@ impl Page {
             }
             Input::Text(_) | Input::PointerMoved { .. } | Input::Focus(_) => return Vec::new(),
         };
+        // Even if there is nowhere to go: the page must not jump under the person's hands.
+        self.goal = None;
         if self.scroll_to(to) {
             self.held = None;
-            self.held_loading = None;
-            self.person_moved = true;
-            // A position the layout reported is out of date now.
-            self.events.retain(|e| !matches!(e, Event::Scrolled { .. }));
-            vec![Event::Scrolled { y: self.scroll_y }]
-        } else {
-            Vec::new()
         }
+        // A position the layout reported is out of date now.
+        self.events.retain(|e| !matches!(e, Event::Scrolled { .. }));
+        self.moved().into_iter().collect()
+    }
+
+    /// The scroll position, if whoever shows the page knows of another.
+    fn moved(&mut self) -> Option<Event> {
+        let y = self.scroll_y;
+        (std::mem::replace(&mut self.reported_y, y) != y).then_some(Event::Scrolled { y })
     }
 
     /// Scrolls to `y`, or as near as the page reaches; false if that is where
@@ -536,7 +591,7 @@ impl Page {
 
     /// Whether there is anything to see of it.
     fn shows(&self) -> bool {
-        !self.stopped && self.loading.is_none()
+        self.shown && !self.given_up && !self.stopped
     }
 
     /// Lays the page out for the current viewport, unless that is done already.
@@ -552,50 +607,98 @@ impl Page {
             viewport.area(),
             &mut self.layout_cache,
         );
-        self.show(tree, viewport);
+        let held = self.held.as_ref();
+        let held = held.and_then(|held| held.scroll_position(&tree));
+        let drawing = Drawing::new(tree, &self.images, viewport);
+        let is_whole = self.loading.as_ref().is_none_or(|l| l.is_shown_whole());
+        self.show(drawing, held, is_whole);
     }
 
-    /// Takes the page's layout for this viewport, the current one.
-    fn show(&mut self, tree: layout::LayoutTree, viewport: Viewport) {
-        let area = viewport.area();
-        self.changed = true;
-        if !self.person_moved
-            && self.held_loading.is_none()
-            && self.loading.is_some()
-            && let Some(drawing) = &self.drawing
-        {
-            self.held_loading = lookup::text_at_top(&drawing.tree, self.scroll_y);
+    /// Shows what was made of the page: a draft, or the page itself if it `is_whole`.
+    /// Gives what it showed before, which can take a while to drop.
+    fn show_made(&mut self, made: Made, is_whole: bool) -> Before {
+        let before = Before {
+            drawing: self.drawing.take(),
+            _document: std::mem::replace(&mut self.document, made.document),
+            _styles: std::mem::replace(&mut self.styles, made.styles),
+            _flow: std::mem::replace(&mut self.flow, made.flow),
+            _images: std::mem::replace(&mut self.images, made.images),
+            // Each numbers the pictures in its own order.
+            _scaled: std::mem::take(&mut self.scaled),
+            _layout_cache: std::mem::take(&mut self.layout_cache),
+        };
+        self.given_up = false;
+        self.base = made.base;
+        if is_whole {
+            self.ignored = made.ignored;
         }
-        let held_loading = self
-            .held_loading
-            .as_ref()
-            .and_then(|held| held.scroll_position(&tree));
-        let held_scale = self
-            .held
-            .as_ref()
-            .and_then(|held| held.scroll_position(&tree));
-        let mut held = held_loading.or(held_scale);
-        if !self.person_moved
-            && !self.restore_position
-            && !self.fragment_done
-            && let Some(fragment) = self.fragment.as_deref()
-            && let Some(top) = fragment_top(&self.document, &tree, fragment)
-        {
-            self.scroll_y = top;
-            self.fragment_done = true;
-            held = Some(top);
+        if let Some((viewport, drawing, cache)) = made.drawing {
+            self.layout_cache = cache;
+            let after = &drawing.tree;
+            let held = match (&before.drawing, self.held.take()) {
+                // At the very top there is nothing above that could move it.
+                _ if self.goal.is_some() || self.scroll_y == 0.0 => None,
+                (Some(before), held) => {
+                    let height = viewport.area().height;
+                    lookup::stay(held, &before.tree, self.scroll_y, height, after)
+                }
+                (None, held) => held.and_then(|held| {
+                    let at = held.scroll_position(after)?;
+                    Some((held, at))
+                }),
+            };
+            let (held, at) = held.unzip();
+            self.held = held;
+            self.show(drawing, at, is_whole);
         }
-        let list = display::build(&tree, &self.images, viewport.scale);
-        let canvas = display::over_white(tree.canvas.color);
+        let event = if std::mem::replace(&mut self.shown, true) {
+            Event::Changed
+        } else {
+            Event::Ready
+        };
+        self.events.push_back(event);
+        before
+    }
+
+    /// Gives up what a draft shows, to have its memory for the page itself.
+    fn give_up_draft(&mut self) {
+        if let Some(drawing) = self.drawing.take() {
+            if self.goal.is_none() && self.held.is_none() && self.scroll_y > 0.0 {
+                self.held = lookup::text_at_top(&drawing.tree, self.scroll_y);
+            }
+            self.given_up = true;
+            self.document = Arc::default();
+            self.styles = Arc::default();
+            self.flow = Arc::default();
+            self.images = image::Images::default();
+            self.scaled = image::Scaled::default();
+            self.layout_cache = layout::LayoutCache::default();
+        }
+    }
+
+    /// Shows a drawing for the current viewport, of a draft or of the page itself if it
+    /// `is_whole`. `held` is where the page is scrolled to if the text that is held stays.
+    fn show(&mut self, drawing: Drawing, held: Option<f32>, is_whole: bool) {
+        let goal = self.goal.as_ref();
+        let reached = goal.and_then(|goal| goal.position(&drawing, &self.document));
+        // A whole page that is shorter than it was goes as far as it reaches.
+        let nearest = match goal {
+            Some(Goal::Position(y)) if is_whole => Some(*y),
+            _ => None,
+        };
+        let to = reached.or(nearest).or(held).unwrap_or(self.scroll_y);
+        let canvas = display::over_white(drawing.tree.canvas.color);
         self.background = [canvas.r, canvas.g, canvas.b];
-        self.drawing = Some(Drawing {
-            list,
-            furthest: (tree.height - area.height).max(0.0),
-            tree,
-        });
+        self.drawing = Some(drawing);
         // A page that got shorter may no longer reach the scroll position.
-        if self.scroll_to(held.unwrap_or(self.scroll_y)) {
-            self.events.push_back(Event::Scrolled { y: self.scroll_y });
+        self.scroll_to(to);
+        if is_whole {
+            self.goal = None;
+        }
+        // Until it is where it was left, that is still where it goes.
+        if self.goal.is_none() || reached.is_some() {
+            let moved = self.moved();
+            self.events.extend(moved);
         }
     }
 
@@ -603,11 +706,6 @@ impl Page {
     /// until the page is first laid out.
     pub fn background(&self) -> [u8; 3] {
         self.background
-    }
-
-    /// Whether loading changed the page's layout or picture since the last call.
-    pub fn take_changed(&mut self) -> bool {
-        std::mem::take(&mut self.changed)
     }
 
     /// What is at a point of the page area, in CSS pixels from its top-left
@@ -658,15 +756,23 @@ impl Page {
     }
 
     /// Draws the page area into `picture`, which must have the viewport's size.
-    /// Without a viewport, or with a picture of another size, nothing is drawn.
+    /// Without a viewport, or with a picture of another size, nothing is drawn. A very
+    /// large page that had to give up what it showed, to have room for the rest, is only
+    /// its background until it is complete.
     pub fn draw(&mut self, picture: &mut Picture) -> Option<Drawn> {
-        if !self.shows() {
+        if !self.shown || self.stopped {
             return None;
         }
         let viewport = self.viewport?;
         if (picture.width, picture.height) != (viewport.width, viewport.height) {
             return None;
         }
+        if self.given_up {
+            let [r, g, b] = self.background;
+            picture.pixels.as_chunks_mut().0.fill([r, g, b, 255]);
+            return Some(Drawn::Complete);
+        }
+        let started = Instant::now();
         self.lay_out();
         let scroll = self.scroll_pixels(viewport);
         let list = &self.drawing.as_ref()?.list;
@@ -676,7 +782,11 @@ impl Page {
             shapes: &mut self.shapes,
             scaled: &mut self.scaled,
         };
-        Some(raster::draw(list, supplies, scroll, picture))
+        let drawn = raster::draw(list, supplies, scroll, picture);
+        if let Some(loading) = &mut self.loading {
+            loading.drew(started.elapsed());
+        }
+        Some(drawn)
     }
 
     /// What the page had that the engine ignored, for developers: unsupported
@@ -701,32 +811,33 @@ impl Page {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::Duration;
 
     #[test]
-    fn a_saved_scroll_position_beats_a_late_fragment() {
-        let mut page = Page::open(
-            "https://a.example/page#target",
-            Sent::default(),
-            Resources::default().fonts,
+    fn a_draft_given_up_draws_as_an_empty_page() {
+        let mut page = Page::load(
+            b"<body style='background: blue'><p>x</p>",
+            "",
+            Resources::default(),
         );
-        assert!(page.set_viewport(Viewport {
-            width: 120,
-            height: 100,
-            scale: 1.0,
-        }));
-        page.start_at(25.0);
-        page.add(b"<div style='height:200px'></div><p id=target>Target</p>");
-        page.end();
-        while page.work(Duration::from_millis(8)) {}
-        assert_eq!(page.scroll_y, 25.0);
+        assert!(page.set_viewport(viewport()));
+        let mut picture = Picture::new(8, 8).unwrap();
+        assert!(page.draw(&mut picture).is_some());
+        page.give_up_draft();
+        let mut picture = Picture::new(8, 8).unwrap();
+        // Whoever waits for a picture gets one.
+        assert_eq!(page.draw(&mut picture), Some(Drawn::Complete));
+        let blue = [0, 0, 255, 255];
+        assert!(picture.pixels().chunks(4).all(|pixel| pixel == blue));
+        assert_eq!(page.input(Input::Wheel { y: 10.0 }), []);
     }
 
     #[test]
-    fn fragments_decode_percent_escaped_utf8() {
-        assert_eq!(percent_decode("hello%20world"), "hello world");
-        assert_eq!(percent_decode("%C3%A9"), "\u{00e9}");
-        assert_eq!(percent_decode("%ZZ"), "%ZZ");
+    fn codes_in_a_section_name_are_read_if_they_make_text() {
+        assert_eq!(percent_decoded("hello%20world"), "hello world");
+        assert_eq!(percent_decoded("%C3%A9"), "\u{e9}");
+        for as_written in ["%ZZ", "%", "%4", "%FF"] {
+            assert_eq!(percent_decoded(as_written), as_written);
+        }
     }
 
     /// Fails to build if page data could not be shared between threads.

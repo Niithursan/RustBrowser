@@ -54,9 +54,45 @@ pub fn in_picture_decoder(panic: &std::panic::PanicHookInfo<'_>) -> bool {
     })
 }
 
-/// Reads a page that is nothing but these bytes.
+/// Reads a page that is nothing but these bytes: all at once, and with a break after half
+/// of them, in which it shows what it has.
 pub fn html(bytes: &[u8]) {
     show(bytes, None, None);
+    let mut page = Page::open("test:/page.html#a", Sent::default(), fonts());
+    let size = Viewport {
+        width: 200,
+        height: 120,
+        scale: 1.0,
+    };
+    assert!(page.set_viewport(size));
+    let mut picture = Picture::new(size.width, size.height).expect("a size the engine draws");
+    let (first, rest) = bytes.split_at(bytes.len() / 2);
+    for (part, is_last) in [(first, false), (rest, true)] {
+        page.add(part);
+        if is_last {
+            page.end();
+        }
+        loop {
+            while page.work(Duration::from_secs(1)) {}
+            let mut goes_on = false;
+            while let Some(event) = page.next_event() {
+                // What the first half asks for only comes with the second.
+                if let Event::Wanted(wanted) = event
+                    && is_last
+                {
+                    goes_on |= page.deliver(wanted.file, Delivery::Missing);
+                }
+            }
+            let _ = page.draw(&mut picture);
+            let _ = page.input(Input::Wheel { y: 30.0 });
+            // Fuzzing makes what there is show at once.
+            match page.resumes_in() {
+                Some(wait) if wait <= Duration::from_millis(300) => std::thread::sleep(wait),
+                _ if !goes_on => break,
+                _ => {}
+            }
+        }
+    }
 }
 
 /// Reads these bytes as the style sheet of a page with most kinds of elements,
@@ -267,6 +303,10 @@ fn arriving(
         let Some(event) = page.next_event() else {
             break;
         };
+        // How often it shows more depends on how fast it is.
+        if event == Event::Changed {
+            continue;
+        }
         let Event::Wanted(wanted) = event else {
             seen.push(format!("{event:?}"));
             continue;

@@ -631,11 +631,11 @@ pub enum WayOn {
 const MAX_ENTRIES: usize = 50;
 
 /// One entry in a tab's list: where it is and how far down it was last
-/// scrolled, in CSS pixels.
+/// scrolled, in CSS pixels, if it was.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Entry {
     pub place: Place,
-    pub scroll: f32,
+    pub scroll: Option<f32>,
 }
 
 /// An own-engine tab's back/forward list. The browser keeps it; a page process
@@ -652,7 +652,10 @@ impl History {
     /// A list of one place, at its top.
     pub fn new(place: Place) -> History {
         History {
-            entries: vec![Entry { place, scroll: 0.0 }],
+            entries: vec![Entry {
+                place,
+                scroll: None,
+            }],
             at: 0,
         }
     }
@@ -669,7 +672,7 @@ impl History {
 
     /// The current page reported how far down it is scrolled.
     pub fn scrolled(&mut self, y: f32) {
-        self.entries[self.at].scroll = y;
+        self.entries[self.at].scroll = Some(y);
     }
 
     /// The current page turned out to be at this address.
@@ -681,11 +684,14 @@ impl History {
     /// forgotten; going to the place already shown adds nothing to the list.
     pub fn follow(&mut self, place: Place) {
         if self.current().place == place {
-            self.scrolled(0.0);
+            self.entries[self.at].scroll = None;
             return;
         }
         self.entries.truncate(self.at + 1);
-        self.entries.push(Entry { place, scroll: 0.0 });
+        self.entries.push(Entry {
+            place,
+            scroll: None,
+        });
         if self.entries.len() > MAX_ENTRIES {
             self.entries.remove(0);
         }
@@ -732,7 +738,8 @@ mod tests {
         reads_memory: true,
     };
 
-    fn at(name: &'static str, scroll: f32) -> Entry {
+    fn at(name: &'static str, scroll: impl Into<Option<f32>>) -> Entry {
+        let scroll = scroll.into();
         let place = Place::TestPage(name);
         Entry { place, scroll }
     }
@@ -776,7 +783,7 @@ mod tests {
         assert_eq!(history.current().place, typed("https://b.example/new"));
         assert_eq!(
             (history.current().scroll, history.ways()),
-            (30.0, (false, false))
+            (Some(30.0), (false, false))
         );
         let ways = Refusal::GateShut.page().ways;
         assert_eq!(ways, [WayOn::OpenInSystemEngine]);
@@ -1244,7 +1251,7 @@ mod tests {
         assert!(!history.back() && !history.forward());
         history.scrolled(120.0);
         history.follow(Place::TestPage("boxes"));
-        assert_eq!(*history.current(), at("boxes", 0.0));
+        assert_eq!(*history.current(), at("boxes", None));
         history.scrolled(300.0);
         assert!(history.back());
         assert_eq!(*history.current(), at("start", 120.0));
@@ -1274,7 +1281,7 @@ mod tests {
         history.back();
         history.scrolled(90.0);
         history.follow(Place::TestPage("start"));
-        assert_eq!(*history.current(), at("start", 0.0));
+        assert_eq!(*history.current(), at("start", None));
         assert_eq!(history.ways(), (false, true));
     }
 

@@ -1272,13 +1272,24 @@ at most 1 MiB of text to a page with `content`, and a `counter-reset` or
 pixels on a side and 64 megapixels, the decoded pictures of a page take at most 256 MiB and
 its scaled copies at most 64 MiB, and one is only decoded if the memory for that fits beside
 the page's text; a page uses at most 1,024 style sheets and
-asks for at most 2,816 pictures.
+shows at most its first 2,304 pictures.
 
 A page arrives in pieces of any size and always ends the same as when it is loaded at once
 (`Page::open`, `add`, `end`, `work`). The engine asks for each style sheet and picture
 through its events and is told what came of it, says when the page can be shown for the
-first time and when it is complete, and does its work in short pieces. So far a page can be
-shown only once everything has arrived. A few things are still done in one go and can take
+first time, when it changed and when it is complete, and does its work in short pieces.
+
+A page shows before all of it is there: once there is some text and every style sheet named
+in its `<head>`, with those they import, has arrived or failed, at most 3 seconds after the
+site's answer. Style sheets named further down and pictures never hold it back; one without
+text shows with its first picture. A picture whose size the page states keeps its space from
+the start, any other takes none until it arrives, and what stands for a missing picture shows
+only once it failed. What arrives is shown together, at most about 4 times a second and in
+about half of the page process's time, and the finished page at once. The text at the top of
+the window stays in place meanwhile, Back and Reload return to where the page was once it is
+that long, a `#section` is jumped to when it arrives, and none of this moves the page any more
+once a person scrolls. The measuring test loads a page of 2 MB while it scrolls all the time
+and reports the longest wait, which should be at most 100 ms. A few things are still done in one go and can take
 longer: one paragraph or style rule of megabytes, one large picture, sharing out the room
 in one flex container or table of very many items, the list of up to
 1 million drawing steps, and each walk over all of a large page.
@@ -1310,7 +1321,9 @@ only the memory of its picture, which is drawn again when the tab is shown. A cl
 on a link opens that test page in the same tab, with its address and title, and Back and Forward return to where each page was scrolled to. A link to a
 website is treated like a typed address, so for now it shows the refusal page. A link to
 anything else, such as a mail address, opens nowhere, and a notice says so; that includes a
-link to another part of the same page (`#part`). Stop ends a load that has shown nothing yet. Links cannot be reached with
+link to another part of the same page (`#part`). Until everything has arrived the tab shows
+that it is loading, and Stop then keeps what is there; before a page has answered, Stop
+stays on the page before. Links cannot be reached with
 the keyboard or opened in a new tab yet, and the list of pages is not saved with the
 session. A tab keeps its engine for its whole life, and Duplicate tab, Reopen closed tab and Reopen
 closed window keep it too. Own-engine tabs are saved with the

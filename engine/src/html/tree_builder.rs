@@ -85,6 +85,11 @@ impl Reader {
             self.tokenizer
                 .set_cdata_allowed(self.builder.cdata_allowed());
             let Some(token) = self.tokenizer.next_token() else {
+                // A long text shows as far as it is there. The builder takes any text in
+                // parts, so where it is parted makes no difference.
+                if let Some(text) = self.tokenizer.text_so_far() {
+                    self.builder.process(text);
+                }
                 return Progress::Waiting;
             };
             let end = token == Token::EndOfFile;
@@ -104,16 +109,62 @@ impl Reader {
         self.builder.too_large
     }
 
+    /// How many nodes there are so far.
+    pub fn nodes(&self) -> usize {
+        self.builder.nodes.len()
+    }
+
+    /// Goes on copying the page as far as it is read into `copy`, which starts out
+    /// empty. Nothing may be read in between.
+    pub fn copy(&self, copy: &mut Copy, pace: &mut Pace) -> Progress {
+        let builder = &self.builder;
+        loop {
+            if pace.ends_before_step() {
+                return Progress::More;
+            }
+            if !copy.nodes.copy_next(&builder.nodes) {
+                break;
+            }
+        }
+        let root = copy.nodes.get_mut(builder.root).map(|node| &mut node.data);
+        if let Some(NodeData::Document { quirks }) = root {
+            *quirks = builder.quirks;
+        }
+        copy.root = Some(builder.root);
+        copy.cuts_text = builder.mode == Mode::Text;
+        Progress::Done
+    }
+
     /// Goes through the `<base>` and `<link>` elements read since this was last
-    /// called, in order, without those in templates.
-    pub fn found(&mut self, each: impl FnMut(&Element)) {
-        let found = std::mem::take(&mut self.builder.found);
-        let element = |id| self.builder.element(id);
-        found.into_iter().filter_map(element).for_each(each);
+    /// called, in order, without those in templates, and says of each whether it is in
+    /// the page's `<head>`.
+    pub fn found(&mut self, mut each: impl FnMut(&Element, bool)) {
+        for id in std::mem::take(&mut self.builder.found) {
+            if let Some(element) = self.builder.element(id) {
+                each(element, self.builder.nodes.is_within(id, "head"));
+            }
+        }
     }
 
     pub fn finish(self) -> Parsed {
         self.builder.finish()
+    }
+}
+
+/// A copy of a page that is still being read.
+#[derive(Debug, Default)]
+pub struct Copy {
+    nodes: NodeTable,
+    root: Option<NodeId>,
+    /// It was inside an element of nothing but text, such as `<title>` or `<style>`.
+    pub cuts_text: bool,
+}
+
+impl Copy {
+    /// The page in it, once it is done.
+    pub fn finish(self) -> Option<Document> {
+        let (nodes, root) = (self.nodes, self.root?);
+        Some(Document { nodes, root })
     }
 }
 

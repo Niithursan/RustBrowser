@@ -8,6 +8,7 @@ use crate::lines::TextPiece;
 use crate::paint::{Painted, Part};
 use crate::{Hit, layout};
 use std::cmp::Ordering;
+use std::collections::HashSet;
 
 /// What is at a point, and which part of it when it is text that the node only
 /// generates.
@@ -94,17 +95,46 @@ impl HeldText {
     /// the text is not in it.
     pub fn scroll_position(&self, tree: &LayoutTree) -> Option<f32> {
         let after = |piece: &TextPiece| piece.node == self.node && piece.range.end > self.at;
-        if let Some(found) = texts(tree)
+        texts(tree)
             .filter(|(piece, _)| after(piece))
             .min_by_key(|(piece, _)| piece.range.start)
             .map(|(_, top)| top - self.below)
-        {
-            return Some(found);
-        }
-        texts(tree)
-            .min_by(|(_, a), (_, b)| (*a - self.below).abs().total_cmp(&(*b - self.below).abs()))
-            .map(|(_, top)| top - self.below)
     }
+}
+
+/// The text that stays in place when `before`, scrolled `scroll` down in a page area of
+/// this `height`, becomes `after`: what is `held` already or else the text at the top, and
+/// if `after` does not have that, the nearest text to the top that it has, one in sight if
+/// there is any. With it comes its [`HeldText::scroll_position`] in `after`.
+pub fn stay(
+    held: Option<HeldText>,
+    before: &LayoutTree,
+    scroll: f32,
+    height: f32,
+    after: &LayoutTree,
+) -> Option<(HeldText, f32)> {
+    let at_top = held.or_else(|| text_at_top(before, scroll));
+    if let Some(at_top) = at_top
+        && let Some(at) = at_top.scroll_position(after)
+    {
+        return Some((at_top, at));
+    }
+    let there: HashSet<NodeId> = texts(after).map(|(piece, _)| piece.node).collect();
+    let (piece, top) = texts(before)
+        .filter(|(piece, _)| there.contains(&piece.node))
+        .min_by(|(_, a), (_, b)| {
+            let [a, b] = [a, b].map(|top| top - scroll);
+            let out_of_sight = |below: f32| !(0.0..height).contains(&below);
+            let sight = out_of_sight(a).cmp(&out_of_sight(b));
+            sight.then(a.abs().total_cmp(&b.abs()))
+        })?;
+    let nearest = HeldText {
+        node: piece.node,
+        at: piece.range.start,
+        below: top - scroll,
+    };
+    let at = nearest.scroll_position(after).unwrap_or(scroll);
+    Some((nearest, at))
 }
 
 /// The text at the top of a page scrolled `scroll` down. A line cut by the edge gives
