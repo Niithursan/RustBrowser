@@ -933,3 +933,451 @@ fn a_percentage_of_nothing_known_is_as_in_edge() {
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
+
+/// The same page as [`sheet`] with variables, and what it ignored; both rules by hand.
+fn assert_same(css: &str, by_hand: &str) {
+    let (picture, ignored) = sheet(css);
+    assert!(ignored.is_empty(), "{css}: {ignored:?}");
+    assert!(picture == sheet(by_hand).0, "{css} is not {by_hand}");
+}
+
+#[test]
+fn variables_inherit_and_take_fallbacks() {
+    for (css, by_hand) in [
+        (
+            ":root { --a: red } .y { color: var(--a) }",
+            ".y { color: red }",
+        ),
+        // The nearest one around it, whatever the order of the rules.
+        (
+            ".y { color: var(--a) } .x { --a: blue } .around { --a: red }",
+            ".y { color: blue }",
+        ),
+        // The more specific rule, the later one, the important one.
+        (
+            ".x.x { --a: blue } .x { --a: red } .y { color: var(--a) }",
+            ".y { color: blue }",
+        ),
+        (
+            ".x { --a: blue !important; --a: red } .y { color: var(--a) }",
+            ".y { color: blue }",
+        ),
+        // Names go by their case, and what they are set to by none but its own.
+        (
+            ".x { --a: blue; --A: red } .y { color: VAR(--A) }",
+            ".y { color: red }",
+        ),
+        // What stands in for one that is missing.
+        (".y { color: var(--a, blue) }", ".y { color: blue }"),
+        (
+            ".y { color: var(--a, var(--b, blue)) }",
+            ".y { color: blue }",
+        ),
+        (
+            ".x { --b: red } .y { color: var(--b, var(--a)) }",
+            ".y { color: red }",
+        ),
+        (
+            ".y { font-family: var(--a, 'Liberation Mono', serif) }",
+            ".y { font-family: 'Liberation Mono', serif }",
+        ),
+        // One in another is worked out where that is set.
+        (
+            ".x { --a: red; --b: var(--a) } .y { --a: blue; color: var(--b) }",
+            ".y { color: red }",
+        ),
+        (
+            ".x { --b: var(--a) 20px; --a: 10px } .x { margin: var(--b) }",
+            ".x { margin: 10px 20px }",
+        ),
+        // What can be no variable is missing.
+        (".x { width: var(a, 50px) }", ".x { width: 50px }"),
+        (".x { width: var(--, 50px) }", ".x { width: 50px }"),
+        (
+            ".x { --a: 9px; width: var(--a 1, 50px) }",
+            ".x { width: 50px }",
+        ),
+        // The words that every property takes, also when they stand in.
+        (
+            ".x { --a: red } .y { --a: var(--b, initial); color: var(--a, blue) }",
+            ".y { color: blue }",
+        ),
+        (
+            ".x { --a: red } .y { --a: var(--b, unset); color: var(--a, blue) }",
+            ".y { color: red }",
+        ),
+        (
+            ".x { --a: red } .y { --a: initial; color: var(--a, blue) }",
+            ".y { color: blue }",
+        ),
+        (
+            ".x { --a: red } .y { --a: inherit; color: var(--a, blue) }",
+            ".y { color: red }",
+        ),
+        (
+            ".x { --a: red } .y { --a: unset; color: var(--a, blue) }",
+            ".y { color: red }",
+        ),
+        (
+            ".x { color: red } .y { color: blue; color: var(--a, inherit) }",
+            ".x { color: red }",
+        ),
+        // Parts of a value, and nothing at all.
+        (
+            ".x { --n: 40; --s: 3px; width: calc(var(--n) * var(--s) + 1%) }",
+            ".x { width: 124px }",
+        ),
+        (
+            ".x { --e: ; margin: 5px var(--e) 9px var(--f,) }",
+            ".x { margin: 5px 9px }",
+        ),
+        (
+            ".x { --c: 0 100 0 } .y { color: rgb(var(--c) / .5) }",
+            ".y { color: rgb(0 100 0 / .5) }",
+        ),
+        // Shorthands, and what a later longhand changes of them.
+        (
+            ".x { --b: 3px solid; border: var(--b) blue; border-left-width: 9px }",
+            ".x { border: 3px solid blue; border-left-width: 9px }",
+        ),
+        (
+            ".x { --f: bold; font: var(--f) 20px/30px 'Liberation Mono' }",
+            ".x { font: bold 20px/30px 'Liberation Mono' }",
+        ),
+        (
+            ".x { --b: green; background: var(--b) }",
+            ".x { background: green }",
+        ),
+        // Generated content has its own.
+        (
+            ".y { --a: '1' } .y::before { --a: '2'; content: var(--a) } .y::after { content: var(--a) }",
+            ".y::before { content: '2' } .y::after { content: '1' }",
+        ),
+    ] {
+        assert_same(css, by_hand);
+    }
+}
+
+#[test]
+fn what_refers_to_itself_in_a_circle_is_missing() {
+    // Every rule before the last leaves the variables that it shows green if they are
+    // missing, and red if they are anything.
+    for (variables, missing, there) in [
+        ("--a: var(--a)", "a", ""),
+        ("--a: var(--a, red)", "a", ""),
+        ("--a: var(--b); --b: var(--a)", "a b", ""),
+        (
+            "--a: var(--b, red); --b: var(--c, red); --c: var(--a, red)",
+            "a b c",
+            "",
+        ),
+        // Two circles with one in common, in every order.
+        (
+            "--a: var(--b) var(--c); --b: var(--a); --c: var(--a)",
+            "a b c",
+            "",
+        ),
+        (
+            "--b: var(--a); --c: var(--a); --a: var(--c) var(--b)",
+            "a b c",
+            "",
+        ),
+        (
+            "--a: var(--b); --b: var(--c) var(--a); --c: var(--b)",
+            "a b c",
+            "",
+        ),
+        // Only through the first of them is the second in a circle.
+        (
+            "--a: var(--b) var(--c); --b: var(--a); --c: var(--b)",
+            "a b c",
+            "",
+        ),
+        // Something that leads to a circle is not in it.
+        ("--a: var(--a); --b: var(--a, green)", "a", "b"),
+        (
+            "--b: var(--a, green); --a: var(--c); --c: var(--a)",
+            "a c",
+            "b",
+        ),
+        ("--b: var(--a); --a: var(--a)", "a b", ""),
+        // What stands in for one that is there makes no circle.
+        ("--a: var(--b, var(--a)); --b: green", "", "a b"),
+        (
+            "--a: var(--b, var(--c)); --b: green; --c: var(--a)",
+            "",
+            "a b c",
+        ),
+    ] {
+        for name in missing.split_whitespace() {
+            let css = format!(
+                ".x {{ --a: red; --b: red; --c: red }} .y {{ {variables}; color: var(--{name}, green) }}"
+            );
+            assert_same(&css, ".y { color: green }");
+        }
+        for name in there.split_whitespace() {
+            let css = format!(".y {{ {variables}; color: var(--{name}, red) }}");
+            assert_same(&css, ".y { color: green }");
+        }
+    }
+    // The one around it is no way out.
+    assert_same(
+        ".x { --a: 1px } .y { --a: calc(var(--a) + 1px); border: var(--a, 4px) solid }",
+        ".y { border: 4px solid }",
+    );
+}
+
+#[test]
+fn a_declaration_whose_variables_do_not_fit_is_as_if_unset() {
+    for (css, by_hand) in [
+        // What was said before it is gone then.
+        (
+            ".x { color: red } .y { color: blue; color: var(--a) }",
+            ".x { color: red }",
+        ),
+        (".x { width: 50px; width: var(--a) }", ".x { width: auto }"),
+        (
+            ".x { --a: 1px 2px; width: 50px; width: var(--a) }",
+            ".x { width: auto }",
+        ),
+        (
+            ".x { --a: calc(1px * 1px); margin: 9px; margin: 5px var(--a) }",
+            ".x { margin: 0 }",
+        ),
+        (
+            ".x { --a: sin(1px); width: var(--a) }",
+            ".x { width: auto }",
+        ),
+        (".x { width: 50px; width: var(a) }", ".x { width: auto }"),
+        (".x { width: 50px; width: var(--) }", ".x { width: auto }"),
+        (
+            ".x { --a: 9px; --b: 9px; width: 50px; width: var(--a --b) }",
+            ".x { width: auto }",
+        ),
+        (
+            ".x { --e:; width: 50px; width: var(--e, 9px) }",
+            ".x { width: auto }",
+        ),
+        // One number and one unit are no length, and one name in two parts is none.
+        (
+            ".x { --n: 9; width: 50px; width: var(--n)px }",
+            ".x { width: auto }",
+        ),
+        (
+            ".x { --a: gre; color: red; color: var(--a)en }",
+            ".x { color: black }",
+        ),
+        (
+            ".x { --a: -; margin: 9px; margin: var(--a)5px }",
+            ".x { margin: 0 }",
+        ),
+    ] {
+        let (picture, ignored) = sheet(css);
+        assert_eq!(ignored.len(), 1, "{css}: {ignored:?}");
+        assert!(picture == sheet(by_hand).0, "{css} is not {by_hand}");
+    }
+}
+
+#[test]
+fn what_can_be_no_variable_changes_nothing() {
+    for declaration in [
+        "color: var()",
+        "color: var(, blue)",
+        "color: var(--a, blue;)",
+        "color: var(--a, !)",
+        "color: var(--a, ])",
+        "color: var(--a) !",
+        "columns: var(--a)",
+        "--a: ]",
+        "--a: a ! b",
+        "--a: 'b\n'",
+        "--a: url(b c)",
+        "--a: var()",
+    ] {
+        let css =
+            format!(".x {{ --a: green; color: green; {declaration}\n}} .y {{ color: var(--a) }}");
+        let (picture, ignored) = sheet(&css);
+        assert_eq!(ignored.len(), 1, "{css}: {ignored:?}");
+        assert!(picture == sheet(".x { color: green }").0, "{css}");
+    }
+    // These are fine.
+    for declaration in [
+        "--a: (;!)",
+        "--a: { b: c; d: e } f",
+        "--1: 0",
+        "--a\\20 b: 0",
+        "--a: 1 !important",
+    ] {
+        let (_, ignored) = sheet(&format!(".y {{ {declaration} }}"));
+        assert!(ignored.is_empty(), "{declaration}: {ignored:?}");
+    }
+}
+
+#[test]
+fn the_list_of_what_was_ignored_says_what_a_variable_became() {
+    let ignored = |css: &str| sheet(css).1;
+    assert_eq!(
+        ignored(".x { --w: 50vw; width: calc(var(--w) - 1px) }"),
+        ["value width: calc(50vw - 1px)"]
+    );
+    assert_eq!(
+        ignored(".x { width: calc(var(--w) + var(--v, 1px)) }"),
+        ["value width: calc(var(--w) + var(--v, 1px))"]
+    );
+    assert_eq!(ignored(".x { columns: var(--w) }"), ["property columns"]);
+}
+
+/// What the page ignored, without drawing it.
+fn ignored_on(css: &str, inside: &str) -> Vec<String> {
+    let html = format!("<!DOCTYPE html><style>{css}</style>{inside}");
+    load(&html).ignored()
+}
+
+/// `7px` written with so many bytes.
+fn seven(bytes: usize) -> String {
+    format!("{}7px", "0".repeat(bytes - 3))
+}
+
+const KIB: usize = 1024;
+
+#[test]
+fn one_value_may_become_64_kib_long() {
+    let width = |css: String| {
+        let (place, ignored) = green(
+            &format!(".box {{ height: 9px; background: green; {css} }}"),
+            "<div class=box></div>",
+        );
+        (place[2], ignored.len())
+    };
+    let most = 64 * KIB;
+    let (fits, longer) = (seven(most), seven(most + 1));
+    assert_eq!(width(format!("--a: {fits}; width: var(--a)")), (7, 0));
+    assert_eq!(width(format!("--a: {longer}; width: var(--a)")), (400, 1));
+    // Written out it may be as long as it likes.
+    assert_eq!(width(format!("width: {longer}")), (7, 0));
+    // The text around counts too, and so does what stands in.
+    let sum = |a: &str| format!("--a: {a}; width: calc(var(--a))");
+    assert_eq!(width(sum(&seven(most - 6))), (7, 0));
+    assert_eq!(width(sum(&seven(most - 5))), (400, 1));
+    assert_eq!(width(format!("width: var(--b,{fits})")), (7, 0));
+    assert_eq!(width(format!("width: var(--b,{longer})")), (400, 1));
+    // A variable in a variable: past the limit it is missing.
+    let nested = |a: &str| format!("--a: {a}; --b: var(--a); width: var(--b, 5px)");
+    assert_eq!(width(nested(&fits)), (7, 0));
+    assert_eq!(width(nested(&longer)), (5, 1));
+}
+
+#[test]
+fn all_values_of_a_page_may_become_32_mib_long() {
+    // Each element has variables of its own, so that nothing is shared.
+    let page = |elements: usize, last: usize| {
+        let css = format!(
+            ".a {{ --a: {} }} .b {{ --a: {} }} p {{ width: var(--a) }}",
+            seven(64 * KIB),
+            seven(last)
+        );
+        let each = (0..elements).map(|at| format!("<p style='--n: {at}'></p>"));
+        let each: String = each.collect();
+        ignored_on(
+            &css,
+            &format!("<div class=a>{each}</div><div class=b><p></p></div>"),
+        )
+    };
+    assert!(page(511, 64 * KIB).is_empty());
+    assert!(page(512, 3).len() == 1);
+    assert!(page(511, 64 * KIB - 1).is_empty());
+    // What elements share counts once.
+    let css = format!(".a {{ --a: {} }} p {{ width: var(--a) }}", seven(64 * KIB));
+    let shared = format!("<div class=a>{}</div>", "<p></p>".repeat(2000));
+    assert!(ignored_on(&css, &shared).is_empty());
+}
+
+#[test]
+fn values_that_double_cost_no_more_than_the_limit() {
+    let start = std::time::Instant::now();
+    // 2 to the power of 60 bytes, over again on 1,000 elements.
+    let doubled: String = (1..60)
+        .map(|at| format!("--v{at}: var(--v{0}) var(--v{0});", at - 1))
+        .collect();
+    let css = format!("p {{ --v0: a; {doubled} width: var(--v59, 7px) }}");
+    let each: String = (0..1000)
+        .map(|at| format!("<p style='--v0: a{at}'></p>"))
+        .collect();
+    assert!(!ignored_on(&css, &each).is_empty());
+    // Names that lead nowhere add no bytes, and still have an end.
+    let empty = "var(--e)".repeat(8000);
+    let css = format!("p {{ --e:; --a: {empty}; width: var(--a) }}");
+    assert!(!ignored_on(&css, &each.replace("--v0", "--n").repeat(10)).is_empty());
+    // Neither do those that lead to something on the same element, also past the limit.
+    let empty = "var(--e)".repeat(30_000);
+    let all: String = (0..10).map(|at| format!("--a{at}:{empty};")).collect();
+    let css = format!("p {{ --e:; {all} }}");
+    let ignored = ignored_on(&css, &each.replace("--v0", "--n"));
+    assert_eq!(ignored, ["variables past the limit"]);
+    // One after the other, far too many to go into each other.
+    let chain: String = (1..100_000)
+        .map(|at| format!("--v{at}: var(--v{});", at - 1))
+        .collect();
+    let css = format!("p {{ {chain} --v0: 7px; width: var(--v99999) }}");
+    assert!(ignored_on(&css, "<p></p>").is_empty());
+    let css = format!("p {{ {chain} --v0: var(--v99999); width: var(--v5, 7px) }}");
+    assert!(ignored_on(&css, "<p></p>").is_empty());
+    let deep = format!("{}7px{}", "var(--x,".repeat(8000), ")".repeat(8000));
+    assert!(ignored_on(&format!("p {{ width: {deep} }}"), "<p></p>").is_empty());
+    let took = start.elapsed();
+    assert!(took.as_secs() < 60, "{took:?}");
+}
+
+#[test]
+fn elements_in_each_other_may_have_a_million_variables() {
+    // Every other element sets all of them to something else.
+    let count = 16 * KIB;
+    let all =
+        |value: &str| -> String { (0..count).map(|at| format!("--v{at}:{value};")).collect() };
+    let css = format!(
+        ".a {{ {} }} .b {{ {} }} p {{ width: var(--v7) }}",
+        all("7px"),
+        all("8px")
+    );
+    let inside = |elements: usize| {
+        let each = ["<div class=a>", "<div class=b>"].into_iter().cycle();
+        let each: String = each.take(elements).collect();
+        ignored_on(&css, &format!("{each}<p></p>"))
+    };
+    assert!(inside(64).is_empty());
+    assert_eq!(inside(65), ["variables past the limit"]);
+}
+
+#[test]
+fn sizes_to_work_out_have_a_limit_for_the_page() {
+    // Each is another style, with 250 sums that the font has a part in.
+    let sums: Vec<String> = (0..250).map(|at| format!("{at}% + 1em")).collect();
+    let css = format!("p {{ width: min({}) }}", sums.join(","));
+    let each = |count: usize| -> String {
+        let each =
+            (0..count).map(|at| format!("<p style='font-size:{}px'></p>", 10.0 + at as f32 / 64.0));
+        each.collect()
+    };
+    assert!(ignored_on(&css, &each(1000)).is_empty());
+    assert_eq!(
+        ignored_on(&css, &each(3000)),
+        ["sizes to work out past the limit"]
+    );
+}
+
+#[test]
+fn many_variables_on_many_elements_have_an_end() {
+    // Each element has one more than the 20,000 of the rule, so none is like another.
+    let all: String = (0..20_000).map(|at| format!("--v{at}:7px;")).collect();
+    let css = format!("p {{ {all} width: var(--v7) }}");
+    let each = |count: usize| -> String {
+        let each = (0..count).map(|at| format!("<p style='--n:{at}'></p>"));
+        each.collect()
+    };
+    assert!(ignored_on(&css, &each(200)).is_empty());
+    let ignored = ignored_on(&css, &each(500));
+    assert!(
+        ignored.contains(&"variables past the limit".to_owned()),
+        "{ignored:?}"
+    );
+}

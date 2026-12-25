@@ -11,6 +11,7 @@
 
 use super::Ignored;
 use super::values::{self, Declared, Dropped, Property};
+use super::variables::{self, Custom, CustomList, Pending};
 use crate::Sent;
 use crate::address::Base;
 use crate::css::parser::{self, BlockKind, Item, Next, Value, siblings, to_text};
@@ -370,11 +371,24 @@ const PRELUDE_TEXT: usize = 60;
 /// Declarations, read, in the order they were written.
 pub type Declarations = Vec<(Property, Declared)>;
 
+/// Declarations of one importance.
+#[derive(Debug, Default)]
+pub struct Written {
+    pub properties: Declarations,
+    pub variables: Option<Arc<CustomList>>,
+}
+
+impl Written {
+    fn is_empty(&self) -> bool {
+        self.properties.is_empty() && self.variables.is_none()
+    }
+}
+
 /// One rule's declarations.
 #[derive(Debug, Default)]
 pub struct Block {
-    pub normal: Declarations,
-    pub important: Declarations,
+    pub normal: Written,
+    pub important: Written,
 }
 
 /// One selector of a style rule.
@@ -560,20 +574,28 @@ pub fn read_style_attribute(
 fn read_items(items: Vec<Item>, base: &Base, images: &mut Images, ignored: &mut Ignored) -> Block {
     let mut image = |href: &str| images.written(base, href);
     let mut block = Block::default();
+    let (mut normal, mut important) = (Vec::new(), Vec::new());
     for item in items {
         match item {
-            Item::Declaration(declaration) => match values::read(&declaration, &mut image) {
-                Ok(read) => {
-                    let into = if declaration.important {
-                        &mut block.important
-                    } else {
-                        &mut block.normal
-                    };
-                    into.extend(read);
+            Item::Declaration(declaration) => {
+                let (into, variables) = if declaration.important {
+                    (&mut block.important, &mut important)
+                } else {
+                    (&mut block.normal, &mut normal)
+                };
+                if variables::is_name(&declaration.name) {
+                    match Custom::read(&declaration) {
+                        Some(custom) => variables.push(custom),
+                        None => ignored.note_dropped(Dropped::of_value(&declaration)),
+                    }
+                    continue;
                 }
-                Err(Dropped::Property(name)) => ignored.note(format!("property {name}")),
-                Err(Dropped::Value(text)) => ignored.note(format!("value {text}")),
-            },
+                let pending = Pending::read(&declaration, base);
+                match pending.unwrap_or_else(|| values::read(&declaration, &mut image)) {
+                    Ok(read) => into.properties.extend(read),
+                    Err(dropped) => ignored.note_dropped(dropped),
+                }
+            }
             Item::QualifiedRule { .. } => ignored.note("nested style rules".to_owned()),
             Item::AtRule { name, .. } => ignored.note(format!(
                 "@{} inside a style rule",
@@ -582,6 +604,8 @@ fn read_items(items: Vec<Item>, base: &Base, images: &mut Images, ignored: &mut 
             Item::Invalid => {}
         }
     }
+    block.normal.variables = CustomList::of(normal);
+    block.important.variables = CustomList::of(important);
     block
 }
 

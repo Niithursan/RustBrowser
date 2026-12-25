@@ -660,7 +660,7 @@ pub fn block_contents(values: &[Value]) -> Vec<Item> {
 /// Where a declaration starting at `start` in a nested block ends (its `;` or
 /// the end), or `None` when it is not one: no name and colon, or a value
 /// holding a `{}` block and anything else but whitespace, which makes it a
-/// rule. It stops as soon as it knows, so a block of rules without
+/// rule unless the name is a variable's. It stops as soon as it knows, so a block of rules without
 /// semicolons is read in linear time.
 fn nested_declaration_end(values: &[Value], start: usize) -> Option<usize> {
     let mut at = start;
@@ -669,9 +669,10 @@ fn nested_declaration_end(values: &[Value], start: usize) -> Option<usize> {
             *at += 1;
         }
     };
-    if !matches!(values.get(at), Some(Value::Token(Token::Ident(_)))) {
+    let Some(Value::Token(Token::Ident(name))) = values.get(at) else {
         return None;
-    }
+    };
+    let is_variable = name.starts_with("--");
     at += 1;
     skip(&mut at);
     if !values.get(at)?.is_token(&Token::Colon) {
@@ -688,7 +689,7 @@ fn nested_declaration_end(values: &[Value], start: usize) -> Option<usize> {
         } else if !value.is_whitespace() {
             other = true;
         }
-        if block && other {
+        if block && other && !is_variable {
             return None;
         }
         at += value.span();

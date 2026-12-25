@@ -24,6 +24,7 @@
 //! made of strings, counters, quotes and attributes.
 
 use super::grid::{self, Areas, GridFlow, GridLine, TrackList, TrackSize};
+use super::variables::Pending;
 use crate::css::color;
 use crate::css::math::{self, Math, Read};
 use crate::css::parser::{Declaration, Value, component_values, siblings, to_text};
@@ -800,6 +801,8 @@ pub enum Declared {
     Inherit,
     Initial,
     Unset,
+    /// It has a `var()` in it.
+    Pending(Arc<Pending>),
     Display(Display),
     Color(color::Color),
     FontFamily(FontFamily),
@@ -885,6 +888,13 @@ pub enum Dropped {
     Property(String),
     /// A value the engine does not support (or that is invalid).
     Value(String),
+}
+
+impl Dropped {
+    pub fn of_value(declaration: &Declaration) -> Dropped {
+        let value = to_text(&declaration.value, DROPPED_TEXT);
+        Dropped::Value(format!("{}: {value}", declaration.name))
+    }
 }
 
 /// The longest text of a dropped value kept for the developer list.
@@ -1027,9 +1037,6 @@ pub fn read(
         | "grid-gap" | "place-content" | "place-items" | "place-self" | "grid" | "grid-area"
         | "grid-row" | "grid-column" | "grid-template" => {
             return shorthand(&name, &declaration.value, image).ok_or_else(dropped);
-        }
-        _ if name.starts_with("--") => {
-            return Err(Dropped::Property("custom properties".to_owned()));
         }
         _ => return Err(Dropped::Property(name)),
     };
@@ -3221,10 +3228,6 @@ mod tests {
         assert_eq!(
             parse("columns: 2"),
             Err(Dropped::Property("columns".into()))
-        );
-        assert_eq!(
-            parse("--x: 1"),
-            Err(Dropped::Property("custom properties".into()))
         );
         assert_eq!(
             parse("display: ruby"),

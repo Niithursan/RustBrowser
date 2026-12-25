@@ -11,6 +11,7 @@ pub mod grid;
 pub(crate) mod matching;
 pub mod sheets;
 pub mod values;
+pub mod variables;
 
 pub use values::{Color, Display};
 
@@ -28,7 +29,7 @@ use crate::pace::{Pace, Progress};
 pub use grid::GridStyle;
 use grid::Units;
 use matching::{Context, Positions};
-use sheets::{Block, Declarations, RuleSet};
+use sheets::{Block, RuleSet, Written};
 use std::collections::{BTreeSet, HashMap};
 use std::hash::{Hash, Hasher};
 use std::sync::{Arc, OnceLock};
@@ -41,6 +42,7 @@ use values::{
     Content, Declared, FlexBasisValue, FontSize, FontWeight, Length, LengthOrAuto, LineHeightValue,
     Property, SizeValue, VerticalAlignValue,
 };
+use variables::{Map, Pending, Variables};
 
 /// The sides of a box, in the order CSS lists them.
 pub const TOP: usize = 0;
@@ -773,6 +775,10 @@ pub struct Styles {
     interned: HashMap<ComputedStyle, StyleId>,
     /// Every different size that is worked out in the layout.
     math: HashMap<Math, Arc<MathSize>>,
+    /// How many bytes those take.
+    math_memory: usize,
+    /// One did not fit, which the ignored list does not say yet.
+    math_left_out: bool,
     /// By node slot; `None` for a node without a style (the document, a stale slot).
     by_node: Vec<Option<StyleId>>,
     /// The `::before`, `::after` and markers of elements that have them, and what
@@ -784,8 +790,10 @@ pub struct Styles {
 
 /// About the most each different style takes: here twice, and what the declarations it is
 /// made from say. One that says something about grids takes [`GRID_STYLE_MEMORY`] more.
-const STYLE_MEMORY: usize = 1500;
+const STYLE_MEMORY: usize = 1900;
 const GRID_STYLE_MEMORY: usize = 800;
+/// The most that sizes to be worked out in the layout may take. One past that is `auto`.
+const MOST_MATH: usize = 64 << 20;
 
 impl Styles {
     /// About the most that the different styles take.
@@ -1099,16 +1107,25 @@ impl Styles {
     }
 
     /// The one size of the page that is worked out like this, so that styles can tell
-    /// them apart by their numbers.
-    fn keep_math(&mut self, size: &mut Arc<MathSize>) {
-        let next = u32::try_from(self.math.len() + 1).unwrap_or(u32::MAX);
-        let kept = self.math.entry(size.math.clone()).or_insert_with(|| {
-            // Here twice.
-            self.memory = self.memory.saturating_add(2 * size.math.memory());
-            let math = size.math.clone();
-            Arc::new(MathSize { math, number: next })
+    /// them apart by their numbers. `None` if there are too many.
+    fn keep_math(&mut self, math: &Math) -> Option<Arc<MathSize>> {
+        if let Some(kept) = self.math.get(math) {
+            return Some(Arc::clone(kept));
+        }
+        // Here twice.
+        let takes = 2 * math.memory();
+        if self.math_memory + takes > MOST_MATH {
+            self.math_left_out = true;
+            return None;
+        }
+        self.math_memory += takes;
+        self.memory = self.memory.saturating_add(takes);
+        let kept = Arc::new(MathSize {
+            math: math.clone(),
+            number: u32::try_from(self.math.len() + 1).ok()?,
         });
-        *size = Arc::clone(kept);
+        self.math.insert(math.clone(), Arc::clone(&kept));
+        Some(kept)
     }
 
     fn intern(&mut self, mut style: ComputedStyle) -> Option<StyleId> {
@@ -1116,7 +1133,7 @@ impl Styles {
             if let Size::Math(math) = size
                 && math.number == 0
             {
-                self.keep_math(math);
+                *size = self.keep_math(&math.math).map_or(Size::Auto, Size::Math);
             }
         }
         if let Some(&id) = self.interned.get(&style) {
@@ -1144,6 +1161,13 @@ pub struct Ignored {
 
 impl Ignored {
     pub const LIMIT: usize = 200;
+
+    pub fn note_dropped(&mut self, dropped: values::Dropped) {
+        self.note(match dropped {
+            values::Dropped::Property(name) => format!("property {name}"),
+            values::Dropped::Value(text) => format!("value {text}"),
+        });
+    }
 
     pub fn note(&mut self, kind: String) {
         if self.kinds.len() < Self::LIMIT {
@@ -1220,6 +1244,7 @@ pub struct Computing {
     body: attributes::BodyColors,
     /// What the attributes of tables say about their cells.
     tables: attributes::Tables,
+    variables: Variables,
     ancestors: Ancestors,
     /// What `display: none` hides, with everything inside it.
     hidden: Vec<bool>,
@@ -1261,6 +1286,7 @@ impl Computing {
             root_font_size: ComputedStyle::INITIAL_FONT_SIZE,
             body: attributes::BodyColors::default(),
             tables: attributes::Tables::default(),
+            variables: Variables::default(),
             ancestors: Ancestors::default(),
             hidden: vec![false; document.nodes.len()],
             pictures: Vec::new(),
@@ -1330,6 +1356,7 @@ impl Computing {
             quirks,
             body,
             tables,
+            variables,
             ..
         } = self;
         let context = Context {
@@ -1338,6 +1365,7 @@ impl Computing {
             quirks: *quirks,
         };
         ancestors.leave_to(depth);
+        variables.leave_to(depth);
         let Some(node) = document.nodes.get(id) else {
             return;
         };
@@ -1359,7 +1387,10 @@ impl Computing {
                 // it says where text goes.
                 if element.name == "th" && parent.text_align == TextAlign::Start {
                     let centred = Declared::TextAlign(TextAlign::Center);
-                    cascade.hints.push((Property::TextAlign, centred));
+                    cascade
+                        .hints
+                        .properties
+                        .push((Property::TextAlign, centred));
                 }
                 let mut page = attributes::Surroundings {
                     document,
@@ -1368,7 +1399,7 @@ impl Computing {
                     tables,
                 };
                 let written = attributes::hints(&mut page, id, element, base, images);
-                cascade.hints.extend(written);
+                cascade.hints.properties.extend(written);
                 if let Some(text) = element.attribute("style") {
                     cascade.attribute = sheets::read_style_attribute(text, base, images, ignored);
                 }
@@ -1377,7 +1408,14 @@ impl Computing {
                 } else {
                     *root_font_size
                 };
-                let mut style = cascade.computed(None, &parent, rem, fonts);
+                let around = variables.around();
+                let mut worked_out = WorkedOut {
+                    variables,
+                    images,
+                    ignored,
+                };
+                let (mut style, own) =
+                    cascade.computed(None, (&parent, &around), rem, fonts, &mut worked_out);
                 // A table stands where such an alignment says, but does not pass it on.
                 if element.name == "table" && style.text_align.moves_blocks() {
                     style.text_align = TextAlign::Start;
@@ -1407,7 +1445,14 @@ impl Computing {
                     images.want(image);
                 }
                 for pseudo in [PseudoElement::Before, PseudoElement::After] {
-                    let generated = cascade.computed(Some(pseudo), &style, rem, fonts);
+                    let mut worked_out = WorkedOut {
+                        variables,
+                        images,
+                        ignored,
+                    };
+                    let around = (&style, &own);
+                    let (generated, _) =
+                        cascade.computed(Some(pseudo), around, rem, fonts, &mut worked_out);
                     if generated.generates().is_none() {
                         continue;
                     }
@@ -1452,6 +1497,7 @@ impl Computing {
                     }
                     self.pictures.push((id, source.is_some()));
                 }
+                variables.enter(depth, &own);
                 style
             }
             // SVG and MathML are read but not drawn yet.
@@ -1483,6 +1529,9 @@ impl Computing {
             styles.add_missing_parts(holder, None, &parent, style.display);
         }
         styles.by_node[id.index()] = styles.intern(style);
+        if std::mem::take(&mut styles.math_left_out) {
+            ignored.note("sizes to work out past the limit".to_owned());
+        }
         if let Some(element) = document.element(id) {
             ancestors.enter(depth, element);
         }
@@ -1597,7 +1646,7 @@ impl Ancestors {
 struct Cascade<'a> {
     found: Vec<Found<'a>>,
     /// What other attributes ask for, which every rule of the page wins over.
-    hints: Declarations,
+    hints: Written,
     /// The `style` attribute's declarations, read.
     attribute: Block,
 }
@@ -1608,7 +1657,7 @@ struct Found<'a> {
     specificity: u32,
     order: u32,
     pseudo: Option<PseudoElement>,
-    declarations: &'a [(Property, Declared)],
+    declarations: &'a Written,
 }
 
 impl<'a> Cascade<'a> {
@@ -1651,15 +1700,14 @@ impl<'a> Cascade<'a> {
         found.sort_by_key(|f| (f.tier, f.specificity, f.order));
         Cascade {
             found,
-            hints: Vec::new(),
+            hints: Written::default(),
             attribute: Block::default(),
         }
     }
 
-    /// The winning declaration of each property for `pseudo` (or the element
-    /// itself): every declaration in order of priority, the last one kept.
-    fn winners(&self, pseudo: Option<PseudoElement>) -> [Option<&Declared>; Property::COUNT] {
-        let mut winners = [None; Property::COUNT];
+    /// The declarations for `pseudo` (or the element itself) from lowest priority to
+    /// highest.
+    fn in_order(&self, pseudo: Option<PseudoElement>) -> Vec<&Written> {
         let own = [
             // Before every rule of its tier, and the attribute after them.
             ((Tier::PageNormal, 0), &self.hints),
@@ -1674,26 +1722,16 @@ impl<'a> Cascade<'a> {
             .iter()
             .filter(|found| found.pseudo == pseudo)
             .map(|found| ((found.tier, found.specificity), found.declarations));
-        let own = own.into_iter().filter(|_| pseudo.is_none());
-        let mut own = own.peekable();
-        fn apply<'d>(
-            winners: &mut [Option<&'d Declared>; Property::COUNT],
-            declarations: &'d [(Property, Declared)],
-        ) {
-            for (property, value) in declarations {
-                winners[property.index()] = Some(value);
+        let mut own = own.into_iter().filter(|_| pseudo.is_none()).peekable();
+        let mut order = Vec::with_capacity(self.found.len() + 3);
+        for (at, written) in rules {
+            while let Some((_, written)) = own.next_if(|(own, _)| *own <= at) {
+                order.push(written);
             }
+            order.push(written);
         }
-        for (at, declarations) in rules {
-            while let Some((_, list)) = own.next_if(|(own, _)| *own <= at) {
-                apply(&mut winners, list);
-            }
-            apply(&mut winners, declarations);
-        }
-        for (_, list) in own {
-            apply(&mut winners, list);
-        }
-        winners
+        order.extend(own.map(|(_, written)| written));
+        order
     }
 
     /// Whether the page sets such a property of the element itself.
@@ -1704,8 +1742,9 @@ impl<'a> Cascade<'a> {
         });
         let own = [&self.attribute.normal, &self.attribute.important];
         rules
-            .flat_map(|found| found.declarations)
-            .chain(own.into_iter().flatten())
+            .map(|found| found.declarations)
+            .chain(own)
+            .flat_map(|written| &written.properties)
             .any(|(set, _)| property(*set))
     }
 
@@ -1734,15 +1773,56 @@ impl<'a> Cascade<'a> {
         }
     }
 
+    /// The style and the variables of the element or `pseudo`, inside something with
+    /// that style and those variables.
     fn computed(
         &self,
         pseudo: Option<PseudoElement>,
-        parent: &ComputedStyle,
+        (parent, around): (&ComputedStyle, &Arc<Map>),
         rem: f32,
         fonts: &Fonts,
-    ) -> ComputedStyle {
-        compute_style(&self.winners(pseudo), parent, rem, fonts)
+        worked_out: &mut WorkedOut<'_>,
+    ) -> (ComputedStyle, Arc<Map>) {
+        let WorkedOut {
+            variables,
+            images,
+            ignored,
+        } = worked_out;
+        let order = self.in_order(pseudo);
+        // The last declaration of each wins.
+        let mut winners = [None; Property::COUNT];
+        for (property, value) in order.iter().flat_map(|written| &written.properties) {
+            winners[property.index()] = Some(value);
+        }
+        let sets = order.iter().filter_map(|written| written.variables.clone());
+        let own = variables.declare(around, sets.collect(), ignored);
+        let mut outcomes: Vec<(&Arc<Pending>, _)> = Vec::new();
+        for winner in winners.iter().flatten() {
+            if let Declared::Pending(pending) = winner
+                // A shorthand is there once for each property that it sets.
+                && !outcomes.iter().any(|(done, _)| Arc::ptr_eq(done, pending))
+            {
+                outcomes.push((pending, variables.outcome(pending, &own, images, ignored)));
+            }
+        }
+        for (index, winner) in winners.iter_mut().enumerate() {
+            if let Some(Declared::Pending(pending)) = winner {
+                let outcome = outcomes.iter().find(|(done, _)| Arc::ptr_eq(done, pending));
+                let mut sets = outcome.into_iter().flat_map(|(_, outcome)| outcome.iter());
+                // One that turned out to be not valid is as if it said `unset`.
+                let set = sets.rfind(|(set, _)| set.index() == index);
+                *winner = set.map(|(_, value)| value);
+            }
+        }
+        (compute_style(&winners, parent, rem, fonts), own)
     }
+}
+
+/// What it takes to work out the variables in a declaration.
+struct WorkedOut<'a> {
+    variables: &'a mut Variables,
+    images: &'a mut Images,
+    ignored: &'a mut Ignored,
 }
 
 /// What a declaration means for one property: its own value, or the parent's
@@ -1757,8 +1837,10 @@ fn source(property: Property, declared: Option<&Declared>) -> Source<'_> {
     match declared {
         Some(Declared::Inherit) => Source::Parent,
         Some(Declared::Initial) => Source::Initial,
-        Some(Declared::Unset) | None if property.inherited() => Source::Parent,
-        Some(Declared::Unset) | None => Source::Initial,
+        Some(Declared::Unset | Declared::Pending(_)) | None if property.inherited() => {
+            Source::Parent
+        }
+        Some(Declared::Unset | Declared::Pending(_)) | None => Source::Initial,
         Some(own) => Source::Own(own),
     }
 }
