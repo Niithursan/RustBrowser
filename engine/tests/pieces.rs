@@ -5,7 +5,7 @@ mod shipped;
 
 use own_engine::{
     Delivery, Drawn, Event, FileId, FileKind, Fonts, Hit, Input, Notice, Page, PageFile, Picture,
-    Resources, Sent, Viewport, Wanted,
+    Resources, Sent, SheetProblem, Viewport, Wanted,
 };
 use std::path::Path;
 use std::sync::OnceLock;
@@ -59,6 +59,9 @@ struct Seen {
     events: Vec<Event>,
     ignored: Vec<String>,
     missing: Vec<String>,
+    /// Those of the missing style sheets that the page says were named at its top. Files
+    /// have no numbers that stay the same, so the events leave them out.
+    at_top: Option<Vec<String>>,
     hits: Vec<Option<Hit>>,
     drawn: Vec<Option<Drawn>>,
     pixels: Vec<Vec<u8>>,
@@ -67,6 +70,7 @@ struct Seen {
 fn see(page: &mut Page, before: Vec<Event>) -> Seen {
     let mut seen = Seen {
         events: before,
+        at_top: None,
         ignored: page.ignored(),
         missing: page.missing_files().to_vec(),
         hits: Vec::new(),
@@ -83,6 +87,11 @@ fn see(page: &mut Page, before: Vec<Event>) -> Seen {
         }
     }
     seen.events.extend(std::iter::from_fn(|| page.next_event()));
+    for event in &mut seen.events {
+        if let Event::StyleSheetMissing { file, .. } = event {
+            *file = file.map(|_| FileId(0));
+        }
+    }
     seen
 }
 
@@ -112,6 +121,7 @@ fn in_pieces(html: &[u8], address: &str, files: &Resources, way: Way) -> Seen {
     let mut rest = html;
     let mut ended = false;
     let (mut events, mut wanted) = (Vec::new(), Vec::new());
+    let (mut addresses, mut at_top) = (Vec::new(), Vec::new());
     let (mut asked, mut ready, mut complete) = (0, false, false);
     while !complete {
         let more = page.work(way.work);
@@ -121,7 +131,14 @@ fn in_pieces(html: &[u8], address: &str, files: &Resources, way: Way) -> Seen {
                     asked += 1;
                     assert!(!complete, "a file is wanted before the page is complete");
                     assert_eq!(file.file, FileId(asked), "files are numbered in order");
+                    addresses.push(file.address.clone());
                     wanted.push(file);
+                }
+                Event::StyleSheetMissing {
+                    file: Some(file), ..
+                } => {
+                    at_top.push(addresses[file.0 as usize - 1].clone());
+                    events.push(event);
                 }
                 Event::Ready => {
                     assert!(!ready, "ready once");
@@ -159,7 +176,11 @@ fn in_pieces(html: &[u8], address: &str, files: &Resources, way: Way) -> Seen {
         }
     }
     assert!(!page.work(MUCH));
-    see(&mut page, events)
+    let at_top = Some(at_top);
+    Seen {
+        at_top,
+        ..see(&mut page, events)
+    }
 }
 
 fn whole(html: &[u8], address: &str, files: &Resources) -> Seen {
@@ -170,8 +191,11 @@ fn whole(html: &[u8], address: &str, files: &Resources) -> Seen {
 
 fn assert_same(name: &str, html: &[u8], address: &str, files: &Resources, ways: &[Way]) {
     let expected = whole(html, address, files);
+    let mut at_top = None;
     for &way in ways {
         let seen = in_pieces(html, address, files, way);
+        let first = at_top.get_or_insert_with(|| seen.at_top.clone());
+        assert_eq!(&seen.at_top, first, "{name}, {way:?}");
         for (a, b) in seen.pixels.iter().zip(&expected.pixels) {
             assert!(a == b, "{name}, {way:?}: another picture");
         }
@@ -183,6 +207,7 @@ fn assert_same(name: &str, html: &[u8], address: &str, files: &Resources, ways: 
                 missing,
                 hits,
                 drawn,
+                at_top: _,
                 pixels: _,
             } = seen;
             format!("{events:?}\n{ignored:?}\n{missing:?}\n{hits:?}\n{drawn:?}")
@@ -376,7 +401,11 @@ fn a_page_asks_for_a_style_sheet_before_it_has_all_arrived() {
     assert_eq!(idle(&mut page), [import]);
     assert!(page.deliver(FileId(2), Delivery::Missing));
     let picture = wanted(3, FileKind::Picture, "https://b.example/css/p.png");
-    assert_eq!(idle(&mut page), [picture]);
+    let missing = Event::StyleSheetMissing {
+        file: Some(FileId(2)),
+        problem: SheetProblem::Missing,
+    };
+    assert_eq!(idle(&mut page), [missing, picture]);
     assert!(page.deliver(FileId(3), Delivery::Missing));
     // Without a page area there was nothing to show before.
     assert_eq!(idle(&mut page), [Event::Ready, Event::Complete]);
@@ -567,7 +596,7 @@ fn pieces(html: &str) -> usize {
     };
     let sheet = wanted(1, FileKind::StyleSheet, "https://a.example/a.css");
     assert_eq!(work(&mut page), [sheet]);
-    assert!(page.deliver(FileId(1), Delivery::Missing));
+    assert!(page.deliver(FileId(1), style_sheet("https://a.example/a.css", "")));
     assert_eq!(work(&mut page), [Event::Ready, Event::Complete]);
     pieces
 }

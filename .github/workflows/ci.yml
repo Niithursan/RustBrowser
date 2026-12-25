@@ -274,6 +274,7 @@ jobs:
           cargo test --locked --bin rust-browser native_own_engine_stops_opening_websites_when_a_public_build_is_old -- --ignored --test-threads=1
           cargo test --locked --bin rust-browser native_own_engine_follows_links_across_sites -- --ignored --test-threads=1
           cargo test --locked --bin rust-browser native_own_engine_says_why_a_website_does_not_open -- --ignored --test-threads=1
+          cargo test --locked --bin rust-browser native_own_engine_says_what_is_missing_from_a_page -- --ignored --test-threads=1
           cargo test --locked --bin rust-browser native_own_engine_remembers_only_history_and_session -- --ignored --test-threads=1
           cargo test --locked --bin rust-browser native_own_engine_stopped_page_and_reload -- --ignored --test-threads=1
           cargo test --locked --bin rust-browser native_own_engine_keyboard_after_a_stop -- --ignored --test-threads=1

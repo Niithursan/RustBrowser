@@ -44,21 +44,21 @@
 use crate::{
     own_engine,
     own_fetch::{Fetching, ForPage, NoPage, SiteLoads},
+    own_warning::{Partial, Warning},
     page_area::{Input, Listener, PageAreaWindow},
 };
 use page_bridge::{
     host::{Change, PageProcess, Picture as PagePicture, SharedFonts, Stop, Wanted},
-    message::{FileKind, FilePart, Notice, Opening, Sent},
+    message::{FileKind, FilePart, Opening, Sent},
     windows::Launcher,
 };
 use request_rules::Load;
 use rust_browser::engine_api::{
     ContentEngine, EngineResult, HostIntegration, InputRouting, LoadTarget, NavigationCommand,
-    PageArea, Presentation, WebLocation,
+    PageArea, Presentation, WebLocation, is_error_page,
 };
 use rust_browser::own_place::{History, InsteadPage, Place, Proxy, Refusal, Sites, WayOn};
 use std::{
-    borrow::Cow,
     cell::{Cell, RefCell},
     rc::Rc,
     sync::Arc,
@@ -69,63 +69,6 @@ use windows::Win32::Foundation::HWND;
 
 /// What the find and print commands say in an own-engine tab.
 pub const NO_FIND_OR_PRINT: &str = "The own engine cannot find in a page or print yet";
-
-/// The warning of a page past the engine's limits, which shows what it read.
-const TOO_LARGE: &str = "This test page is too large for the own engine; it shows what it read.";
-/// The warning of a picture cut short at the drawing limit.
-const CUT_SHORT: &str =
-    "This test page takes more than 1 million drawing steps; the rest is not drawn.";
-
-/// What is missing from the page an own-engine tab shows, which it warns of
-/// until the tab moves to another page.
-#[derive(Clone, Copy, Debug, Default)]
-struct Partial {
-    /// The page was too large to read whole.
-    too_large: bool,
-    /// Its latest picture was cut short.
-    cut_short: bool,
-    /// The warning was put away by hand.
-    dismissed: bool,
-}
-
-impl Partial {
-    /// The page process gave this notice. A broken structure stops the page
-    /// instead, which the stopped page tells.
-    fn noticed(&mut self, notice: Notice) {
-        match notice {
-            Notice::TooLarge => self.too_large = true,
-            Notice::BrokenStructure => {}
-        }
-    }
-
-    /// A picture came, whole or cut short.
-    fn drawn(&mut self, complete: bool) {
-        self.cut_short = !complete;
-    }
-
-    /// The person put the warning away.
-    fn dismiss(&mut self) {
-        self.dismissed = true;
-    }
-
-    fn warning(self) -> Option<&'static str> {
-        if self.dismissed {
-            None
-        } else if self.too_large {
-            Some(TOO_LARGE)
-        } else {
-            self.cut_short.then_some(CUT_SHORT)
-        }
-    }
-}
-
-/// What an own-engine tab says in the notice bar beside its page.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Warning {
-    pub text: Cow<'static, str>,
-    /// Something went wrong with the page; otherwise it is only information.
-    pub is_problem: bool,
-}
 
 #[cfg(test)]
 use page_bridge::host::Status;
@@ -267,7 +210,7 @@ pub struct OwnTab {
     /// Not yet handed out by [`OwnTab::take_refusals`].
     refusals: RefCell<Vec<Refusal>>,
     /// What is missing from the page shown, for its warning.
-    partial: Cell<Partial>,
+    partial: RefCell<Partial>,
     /// Changes not from a page process (a start that failed), handed out by
     /// the next [`OwnTab::pump`].
     pending: RefCell<Vec<Change>>,
@@ -401,7 +344,7 @@ impl OwnTab {
             refused: Cell::new(None),
             forwarded_to: RefCell::new(None),
             refusals: RefCell::new(Vec::new()),
-            partial: Cell::new(Partial::default()),
+            partial: RefCell::new(Partial::default()),
             pending: RefCell::new(Vec::new()),
             area,
             scale: Cell::new(1.0),
@@ -464,13 +407,16 @@ impl OwnTab {
             scroll: self.history.borrow().current().scroll,
         };
         let list = self.give_up_opened().or(list);
+        if !self.complete.get() {
+            self.partial.borrow_mut().stop();
+        }
         let old = self.holds.replace(holds.clone());
         let same_process = old == holds && load != Load::Reload && self.works();
         let mut before = list.filter(|_| self.shows_page()).map(|list| Before {
             list,
             holds: old,
             process: None,
-            partial: self.partial.get(),
+            partial: self.partial.borrow().clone(),
             gave_up: false,
             drawn: self.drawn(),
         });
@@ -559,7 +505,7 @@ impl OwnTab {
         self.pending.borrow_mut().clear();
         self.area.set_dimmed(self.hung());
         *self.holds.borrow_mut() = holds;
-        self.partial.set(partial);
+        *self.partial.borrow_mut() = partial;
         self.stopped.set(None);
         self.held_title.take();
         self.titled.set(true);
@@ -577,7 +523,7 @@ impl OwnTab {
         self.complete.set(false);
         self.titled.set(false);
         self.held_title.take();
-        self.partial.set(Partial::default());
+        *self.partial.borrow_mut() = Partial::default();
         self.area.set_dimmed(false);
     }
 
@@ -587,11 +533,8 @@ impl OwnTab {
         if self.stopped.get().is_some() || self.refused.get().is_some() {
             return None;
         }
-        if let Some(text) = self.partial.get().warning() {
-            return Some(Warning {
-                text: text.into(),
-                is_problem: true,
-            });
+        if let Some(warning) = self.page_warning() {
+            return Some(warning);
         }
         if self.starter.expiry_dismissed.get() {
             return None;
@@ -601,24 +544,45 @@ impl OwnTab {
             .expiry_notice(self.starter.sites.get(), now())?;
         Some(Warning {
             text: notice.into(),
-            is_problem: false,
+            way: None,
         })
+    }
+
+    /// What is missing from the page shown. Its button is about where the tab goes by, so
+    /// there is none while that is another page: one opened that has not shown yet, or a
+    /// typed address that has not answered.
+    fn page_warning(&self) -> Option<Warning> {
+        let asking = self.asking.borrow();
+        let goes_by_page = asking.as_ref().is_none_or(|asking| asking.goes_by_page);
+        if !self.shows.get() || !goes_by_page {
+            return None;
+        }
+        let is_test_page = matches!(self.place_shown(), Place::TestPage(_));
+        self.partial.borrow().warning(is_test_page)
     }
 
     /// The person put the warning away. One about the page stays away until the next
     /// page, the one about this build in every tab until the browser starts again.
     pub fn dismiss_warning(&self) {
-        if self.partial.get().warning().is_some() {
-            self.update_partial(Partial::dismiss);
+        if self.page_warning().is_some() {
+            self.partial.borrow_mut().dismiss();
         } else {
             self.starter.expiry_dismissed.set(true);
         }
     }
 
-    fn update_partial(&self, change: impl FnOnce(&mut Partial)) {
-        let mut partial = self.partial.get();
-        change(&mut partial);
-        self.partial.set(partial);
+    /// Whether the page shown, or the notice beside it, offers the system engine. Nothing
+    /// else leads there, so that nothing leads past a bad certificate.
+    pub fn offers_system_engine(&self) -> bool {
+        let is_offer = |way: &WayOn| *way != WayOn::TryAgain;
+        match self.instead() {
+            Some(page) => page.ways.iter().any(is_offer),
+            None => self
+                .warning()
+                .and_then(|warning| warning.way)
+                .as_ref()
+                .is_some_and(is_offer),
+        }
     }
 
     /// Opens the list's current page where it was scrolled to. Whether the place is
@@ -698,6 +662,7 @@ impl OwnTab {
             self.leave_page();
         } else if !self.complete.get() {
             // Its requests end, so it is what has arrived, also if Stop brings it back.
+            self.partial.borrow_mut().stop();
             self.tell(PageProcess::end);
         }
         self.loading.set(true);
@@ -749,7 +714,7 @@ impl OwnTab {
         self.gave_up.set(false);
         self.loading.set(false);
         self.shows.set(false);
-        self.partial.set(Partial::default());
+        *self.partial.borrow_mut() = Partial::default();
         self.area.clear();
     }
 
@@ -992,7 +957,9 @@ impl OwnTab {
                         continue;
                     }
                 }
-                Change::Notice(notice) => self.update_partial(|partial| partial.noticed(*notice)),
+                Change::Notice(_) | Change::StyleSheetMissing { .. } => {
+                    self.partial.borrow_mut().hear(&change);
+                }
                 Change::Ready => self.ready.set(true),
                 Change::Complete => self.complete.set(true),
                 Change::Picture if self.stopped.get().is_some() => {}
@@ -1006,6 +973,12 @@ impl OwnTab {
                     continue;
                 }
                 Change::Picture => left.extend(self.show_picture()),
+                Change::NoText if self.is_refused_for_breaking_off() => {
+                    self.refuse(Refusal::BrokeOff, None);
+                    self.moved.set(true);
+                    // The page process has ended with this.
+                    break;
+                }
                 Change::NoText => {
                     let has_ended = self.return_to_before();
                     left.push(change);
@@ -1042,7 +1015,7 @@ impl OwnTab {
         let process = self.process.borrow();
         let picture = process.as_ref().and_then(|process| process.picture())?;
         self.area.show(picture);
-        self.update_partial(|partial| partial.drawn(picture.complete));
+        self.partial.borrow_mut().drawn(picture.complete);
         if self.shows.replace(true) {
             return None;
         }
@@ -1052,6 +1025,13 @@ impl OwnTab {
             self.visited.set(true);
         }
         self.held_title.take().map(Change::Title)
+    }
+
+    /// Whether a page without text is one that broke off, for which the browser has a page of
+    /// its own. Stopped as well, it gives way to the page before like any other.
+    fn is_refused_for_breaking_off(&self) -> bool {
+        let partial = self.partial.borrow();
+        partial.broke_off() && !(partial.is_stopped() && self.before.borrow().is_some())
     }
 
     /// The page opened last was stopped and has no text: the page before is the tab's again.
@@ -1080,6 +1060,7 @@ impl OwnTab {
             return;
         };
         let changes = process.pump();
+        changes.iter().for_each(|change| kept.partial.hear(change));
         let has_stopped = |change: &Change| matches!(change, Change::Stopped(_));
         if changes.iter().any(has_stopped) {
             *before = None;
@@ -1115,6 +1096,7 @@ impl OwnTab {
             }
         }
         for change in changes.iter() {
+            self.partial.borrow_mut().hear(change);
             if let Change::Scrolled(y) = change
                 && goes_by_page
             {
@@ -1155,18 +1137,30 @@ impl OwnTab {
                 ForPage::Open {
                     address,
                     sent,
-                    is_error,
+                    status,
                 } => {
-                    self.is_error.set(is_error);
+                    self.is_error.set(is_error_page(status));
                     self.answered(&address, sent);
+                    self.partial.borrow_mut().answered(status);
                 }
                 ForPage::Nothing(NoPage { why, forwarded_to }) => {
                     self.refuse(why, forwarded_to);
                     self.moved.set(true);
                 }
                 ForPage::Contents(piece) => self.tell(|process| process.add(&piece)),
-                ForPage::End => self.tell(PageProcess::end),
+                ForPage::End(end) => {
+                    let broke_off = self.partial.borrow_mut().ended(end);
+                    self.tell(if broke_off {
+                        PageProcess::break_off
+                    } else {
+                        PageProcess::end
+                    });
+                }
                 ForPage::File(file, part) => self.tell(|process| process.tell(file, part)),
+                ForPage::NoFile(file, why) => {
+                    self.partial.borrow_mut().not_loaded(file.number(), why);
+                    self.tell(|process| process.tell(file, FilePart::Missing));
+                }
             }
         }
     }
@@ -1505,6 +1499,7 @@ impl ContentEngine for OwnTab {
                 {
                     // What has arrived includes what waits here.
                     self.load_site();
+                    self.partial.borrow_mut().stop();
                     let before = self.before.borrow().as_ref().map(|b| b.process.is_some());
                     if before == Some(true) && self.hung() {
                         // Whether it has text would never be known.
@@ -1623,26 +1618,6 @@ mod tests {
                 .join(path),
         )
         .unwrap()
-    }
-
-    #[test]
-    fn only_a_page_too_large_to_read_whole_warns_that_it_is() {
-        let mut partial = Partial::default();
-        partial.noticed(Notice::BrokenStructure);
-        assert_eq!(partial.warning(), None);
-        partial.noticed(Notice::TooLarge);
-        assert_eq!(partial.warning(), Some(TOO_LARGE));
-    }
-
-    #[test]
-    fn the_cut_short_warning_names_the_engines_drawing_limit() {
-        let limit = page_bridge::message::MAX_DRAWING_STEPS;
-        let millions = limit / 1_000_000;
-        assert_eq!(millions * 1_000_000, limit);
-        assert!(
-            CUT_SHORT.contains(&format!(" {millions} million ")),
-            "{CUT_SHORT}"
-        );
     }
 
     /// Opens an own-engine tab on the "rules" test page as it ships with the

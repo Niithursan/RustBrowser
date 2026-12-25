@@ -3318,6 +3318,8 @@ impl Browser {
             search_engine: self.settings.search_engine,
             notice: &self.notice,
             notice_kind: ui::notice_kind(&self.notice, &self.info),
+            // Only own-engine tabs have notices with a button.
+            notice_way: None,
             panel: self.effective_panel(),
             menu_open: self.menu_open,
             library_panel: self.library_panel,

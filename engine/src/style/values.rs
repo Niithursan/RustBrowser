@@ -22,6 +22,10 @@
 //! parts, `order`, the `justify-` and `align-` properties and `gap`), grid ([`super::grid`])
 //! and, for `::before` and `::after`, `content`
 //! made of strings, counters, quotes and attributes.
+//!
+//! Lengths, percentages and numbers may be worked out with `calc()` and its like
+//! ([`crate::css::math`]). What has a `var()` in it waits until the variables are known
+//! ([`super::variables`]).
 
 use super::grid::{self, Areas, GridFlow, GridLine, TrackList, TrackSize};
 use super::variables::Pending;

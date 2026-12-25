@@ -12,7 +12,6 @@
 use super::Ignored;
 use super::values::{self, Declared, Dropped, Property};
 use super::variables::{self, Custom, CustomList, Pending};
-use crate::Sent;
 use crate::address::Base;
 use crate::css::parser::{self, BlockKind, Item, Next, Value, siblings, to_text};
 use crate::css::selector::{self, Combinator, Selector, Simple, Unsupported};
@@ -22,6 +21,7 @@ use crate::encoding;
 use crate::gzip;
 use crate::image::Images;
 use crate::pace::{Pace, Progress};
+use crate::{Sent, SheetProblem};
 use encoding_rs::Encoding;
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
@@ -50,6 +50,8 @@ pub struct Sheets {
     /// These are for a draft of the page, which does not wait for those that are not
     /// here yet.
     is_draft: bool,
+    /// Whether one named at the top is at an address that is never asked for.
+    pub refused_at_top: bool,
 }
 
 impl Default for Sheets {
@@ -62,6 +64,7 @@ impl Default for Sheets {
             most: MOST_UNPACKED,
             left: MOST_UNPACKED,
             is_draft: false,
+            refused_at_top: false,
         }
     }
 }
@@ -80,8 +83,11 @@ struct SheetFile {
     depth: usize,
     /// The page turned out to use it.
     is_used: bool,
-    /// One named in `<head>` or imported by one, so it holds the first show.
+    /// One named in `<head>` or imported by one, so it holds the first show. What is named
+    /// while files arrive depends on their order, so this decides nothing else.
     top: bool,
+    /// The page turned out to use it there.
+    used_at_top: bool,
     contents: Contents,
 }
 
@@ -90,7 +96,15 @@ enum Contents {
     /// Not here yet.
     Wanted,
     Here(Here),
-    Missing,
+    Missing(Why),
+}
+
+/// Why a style sheet is missing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Why {
+    Problem(SheetProblem),
+    /// The page has as many, or as much of them, as it may.
+    LeftOut,
 }
 
 /// A style sheet that is here, as its server sent it: its text depends on what uses it.
@@ -116,21 +130,19 @@ struct Text {
 
 impl Here {
     /// Makes it ready for one more use, which takes its size from what is `left` for the
-    /// page. False if it is damaged or over a limit; once the page's limit is reached,
-    /// nothing fits any more. Every use counts, as each reads all of it again.
-    fn prepare(&mut self, left: &mut usize) -> bool {
+    /// page. It cannot be used if it is damaged or over a limit; once the page's limit is
+    /// reached, nothing fits any more. Every use counts, as each reads all of it again.
+    fn prepare(&mut self, left: &mut usize) -> Result<(), Why> {
         if !std::mem::replace(&mut self.is_unpacked, true) && self.sent.gzip {
-            match gzip::whole(&self.bytes, LARGEST) {
-                Some(bytes) => self.bytes = Arc::new(bytes),
-                None => return false,
-            }
+            let bytes = gzip::whole(&self.bytes, LARGEST).map_err(Why::Problem)?;
+            self.bytes = Arc::new(bytes);
         }
         if self.bytes.len() > LARGEST {
-            return false;
+            return Err(Why::Problem(SheetProblem::TooLarge));
         }
         let rest = left.checked_sub(self.bytes.len());
         *left = rest.unwrap_or(0);
-        rest.is_some()
+        rest.map(|_| ()).ok_or(Why::LeftOut)
     }
 
     /// `fallback` is the encoding that what uses it gives it.
@@ -172,6 +184,7 @@ impl SheetFile {
             depth,
             is_used: false,
             top,
+            used_at_top: false,
             contents: Contents::Wanted,
         }
     }
@@ -195,6 +208,7 @@ impl Sheets {
         };
         for sheet in draft.files.values_mut() {
             sheet.is_used = false;
+            sheet.used_at_top = false;
         }
         draft
     }
@@ -222,8 +236,8 @@ impl Sheets {
 
     /// Names a style sheet that the page uses, and gives what there is of it. Past
     /// [`MOST_USED`] it is missing, even if it was asked for early. Asked once for each
-    /// use, and again when it is here.
-    fn using(&mut self, address: &str, depth: usize) -> &Contents {
+    /// use, and again when it is here. `top` is whether the use is in the page's `<head>`.
+    fn using(&mut self, address: &str, depth: usize, top: bool) -> &Contents {
         let may = self.used.len() < MOST_USED;
         let file = match self.files.entry(address.to_owned()) {
             Entry::Occupied(file) => file.into_mut(),
@@ -234,16 +248,17 @@ impl Sheets {
                 place.insert(SheetFile::wanted(depth, false))
             }
         };
+        file.used_at_top |= top;
         if !std::mem::replace(&mut file.is_used, true) {
             self.used.push(address.to_owned());
             if !may {
-                file.contents = Contents::Missing;
+                file.contents = Contents::Missing(Why::LeftOut);
             }
         }
         if let Contents::Here(here) = &mut file.contents
-            && !here.prepare(&mut self.left)
+            && let Err(why) = here.prepare(&mut self.left)
         {
-            file.contents = Contents::Missing;
+            file.contents = Contents::Missing(why);
         }
         &file.contents
     }
@@ -254,9 +269,29 @@ impl Sheets {
     pub fn missing(&self) -> Vec<String> {
         let missing = |address: &String| {
             let file = self.files.get(address);
-            file.is_some_and(|file| matches!(file.contents, Contents::Missing))
+            file.is_some_and(|file| matches!(file.contents, Contents::Missing(_)))
         };
         self.used.iter().filter(|a| missing(a)).cloned().collect()
+    }
+
+    /// Those of them that the page uses in its `<head>`, or that one there imports, and
+    /// that are missing for a reason of their own.
+    pub fn problems_at_top(&self) -> impl Iterator<Item = (&str, SheetProblem)> {
+        self.used.iter().filter_map(|address| {
+            let file = self.files.get(address)?;
+            match file.contents {
+                Contents::Missing(Why::Problem(problem)) if file.used_at_top => {
+                    Some((address.as_str(), problem))
+                }
+                _ => None,
+            }
+        })
+    }
+
+    /// Whether the page uses one that it has no room for. Known as [`Sheets::missing`] is.
+    pub fn left_some_out(&self) -> bool {
+        let mut files = self.files.values();
+        files.any(|file| file.is_used && matches!(file.contents, Contents::Missing(Why::LeftOut)))
     }
 
     /// What was named since this was last called, in order.
@@ -282,7 +317,7 @@ impl Sheets {
             return;
         }
         let Some(file) = file else {
-            sheet.contents = Contents::Missing;
+            sheet.contents = Contents::Missing(Why::Problem(SheetProblem::Missing));
             return;
         };
         let here = Here {
@@ -729,6 +764,16 @@ pub struct Collector {
     stack: Vec<Reading>,
     /// How many were read for the element being read.
     sheets_read: usize,
+    /// Whether that element is in the page's `<head>`.
+    at_top: bool,
+    /// One there names a style sheet at an address that is never asked for.
+    refused_at_top: bool,
+}
+
+/// Whether a style sheet named like this is one that is never asked for. An empty name names
+/// none.
+fn is_refused(address: Option<&String>, written: &str) -> bool {
+    address.is_none() && !written.is_empty()
 }
 
 impl Collector {
@@ -751,6 +796,7 @@ impl Collector {
     ) -> Progress {
         loop {
             let read = self.read_sheet(sheets, images, ignored, pace);
+            sheets.refused_at_top |= self.refused_at_top;
             if read != Progress::Done {
                 return read;
             }
@@ -769,13 +815,17 @@ impl Collector {
             match source {
                 Some(Source::Text(text)) => {
                     let sheet = parser::Sheet::new(&text);
+                    self.at_top = document.nodes.is_within(id, "head");
                     self.open(sheet, base.clone(), sheets.page_encoding, None);
                 }
                 Some(Source::File { href, encoding }) => {
                     let fallback = encoding.or(sheets.page_encoding);
-                    if let Some(address) = base.file(href) {
+                    self.at_top = document.nodes.is_within(id, "head");
+                    let address = base.file(href);
+                    sheets.refused_at_top |= self.at_top && is_refused(address.as_ref(), href);
+                    if let Some(address) = address {
                         let skips = sheets.is_draft;
-                        match sheets.using(&address, 0) {
+                        match sheets.using(&address, 0, self.at_top) {
                             Contents::Wanted if skips => {}
                             Contents::Wanted => return Progress::Waiting,
                             Contents::Here(here) => {
@@ -783,7 +833,7 @@ impl Collector {
                                 let sheet = parser::Sheet::new(&text.text);
                                 self.open(sheet, text.base, text.encoding, Some(address));
                             }
-                            Contents::Missing => {}
+                            Contents::Missing(_) => {}
                         }
                     }
                 }
@@ -830,7 +880,7 @@ impl Collector {
             if let Some(target) = reading.import.take() {
                 let depth = reading.depth + 1;
                 let skips = sheets.is_draft;
-                match sheets.using(&target, depth) {
+                match sheets.using(&target, depth, self.at_top) {
                     Contents::Wanted if skips => {}
                     Contents::Wanted => {
                         reading.import = Some(target);
@@ -850,7 +900,7 @@ impl Collector {
                             import: None,
                         });
                     }
-                    Contents::Missing => {}
+                    Contents::Missing(_) => {}
                 }
                 continue;
             }
@@ -897,7 +947,9 @@ impl Collector {
                     if !media_list_matches(media, ignored) {
                         return;
                     }
-                    let Some(target) = reading.base.file(&href) else {
+                    let target = reading.base.file(&href);
+                    self.refused_at_top |= self.at_top && is_refused(target.as_ref(), &href);
+                    let Some(target) = target else {
                         return;
                     };
                     if reading.depth + 1 > MAX_IMPORT_DEPTH || self.sheets_read >= MAX_SHEETS {

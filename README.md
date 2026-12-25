@@ -1203,7 +1203,13 @@ but no pictures), and generated text (`content` with strings, `counter()`, `coun
 marks, `counter-reset`, `counter-increment`, `quotes`); anything else is ignored
 as if never written and named in the page's list of what it ignored
 (`Page::ignored`). Lengths take `px`, `em`, `rem`, `%`, `ex`, `ch` and the print
-units. Block boxes follow the CSS 2 box model, vertical margins collapse where
+units. `calc()`, `min()`, `max()` and `clamp()` work wherever one of these properties takes
+a length, a percentage or a number, with units mixed; other functions, such as `sin()`,
+make a declaration invalid. Functions go at most 32 levels into each other. Variables (`--name` and `var()`) work in every
+property, shorthands included, with fallbacks. A value may become at most 64 KiB long once
+its variables are filled in, and all values of a page together 32 MiB; a declaration past that
+counts as if its variable were missing. The sizes of a page that mix percentages with
+lengths take at most 64 MiB, and one past that is `auto`. Block boxes follow the CSS 2 box model, vertical margins collapse where
 CSS 2 says they do, and border widths snap to whole screen pixels. Flexbox follows
 the standard, and Edge where the standard leaves something open; `visibility: collapse`
 only hides an item, and `safe` counts only across the row for a box out of the flow.
@@ -1281,7 +1287,7 @@ named in the same list. Elements nest at most
 512 levels. A page stops loading at 2 million nodes, or earlier when its boxes, styles and text
 would take more than about 850 MiB, and a picture stops at 1 million drawing steps: in
 both cases the page shows what it has, and the browser's notice bar says so until the tab
-moves to another page. Past 256 MiB of copies for
+moves to another page (see "Notices about a page" below). Past 256 MiB of copies for
 nested `opacity`, each thing fades on its own instead of as a group. Style sheets add
 at most 1 MiB of text to a page with `content`, and a `counter-reset` or
 `counter-increment` with more than 100 counters is ignored. A picture has at most 16,384
@@ -1354,6 +1360,14 @@ shown are in the browser history under the same rules as in other tabs (addresse
 and a site's error pages are left out), and refusal pages are not. Apart from the history and
 the session the own engine keeps nothing of a website on disk, and Clear browsing data
 covers both.
+Notices about a page: when part of it is missing, the toolbar says so in one notice, the first
+of these that applies. The page is too large and only its beginning shows; it has more files
+than the own engine loads; the connection broke off, so the page is incomplete; the site
+refused the request (401, 403, 406 or 429) and its own page about that shows; or a style sheet
+named at its top is missing. A button beside it does what can help: **Try again** loads the
+page again, and **Open in system engine** (websites only) opens it in a new tab. A missing
+picture gives no notice, and neither does what is missing because you pressed Stop. A page
+that broke off before anything readable had arrived shows a refusal page.
 When its page process does not answer for 5 seconds (it is asked once a second), or takes
 longer than that for a picture once its page is ready to be shown, the
 picture is dimmed and the toolbar asks "This page isn't responding" with **Wait**

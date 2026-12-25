@@ -4,7 +4,9 @@
 
 use crate::messages::{PROCESS, with_headers};
 use page_bridge::{
-    message::{FileKind, FilePart, HEADER, MAX_FILES, MAX_TITLE, ReadError, Reader, ToBrowser},
+    message::{
+        FileKind, FilePart, HEADER, MAX_FILES, MAX_TITLE, Notice, ReadError, Reader, ToBrowser,
+    },
     session::{ACCESS_DENIED, Outcome, Session, Wanted},
 };
 
@@ -34,6 +36,8 @@ struct Page {
     waits_for_a_picture: bool,
     ready: bool,
     complete: bool,
+    /// It was stopped or broke off, so that it may give way to the page before.
+    stopped: bool,
     /// A page is kept until this one is ready.
     keeps_before: bool,
     /// It was stopped and gave way to that one, of which nothing more is loaded.
@@ -68,6 +72,7 @@ impl Browser {
         if self.page.own {
             self.session.stop_page();
         }
+        self.page.stopped = self.page.own;
         self.session.clicked(std::time::Instant::now());
     }
 
@@ -113,7 +118,14 @@ impl Browser {
                 assert_eq!(size, self.size);
             }
             Outcome::Title(title) => assert!(page.opened && title.len() <= MAX_TITLE),
-            Outcome::Notice(_) => assert!(page.opened),
+            Outcome::Notice(notice) => {
+                assert!(page.opened);
+                page.stopped |= notice == Notice::Incomplete;
+            }
+            Outcome::StyleSheetMissing { file, .. } => {
+                assert!(page.opened);
+                assert!(file.is_none_or(|file| (1..=page.files).contains(&file.number())));
+            }
             Outcome::Scrolled(y) => assert!(page.opened && y >= 0.0 && y.is_finite()),
             Outcome::LinkFollowed(_) => {
                 assert!(page.opened && page.ready && page.clicks > 0);
@@ -149,7 +161,7 @@ impl Browser {
             }
             Outcome::PageGone => panic!("the browser went back to no page"),
             Outcome::NoText => {
-                assert!(page.own && page.opened && !page.ready && !page.went_back);
+                assert!(page.stopped && page.opened && !page.ready && !page.went_back);
                 assert!(!page.waits_for_a_picture);
                 page.went_back = true;
                 (page.ready, page.complete) = (page.keeps_before, true);

@@ -80,6 +80,7 @@ pub enum Kind {
     Stopped = 20,
     DropBefore = 21,
     GoBack = 22,
+    BrokeOff = 23,
     Started = 101,
     Picture = 102,
     Title = 103,
@@ -94,10 +95,11 @@ pub enum Kind {
     Complete = 112,
     NoText = 113,
     BeforeGone = 114,
+    StyleSheetMissing = 115,
 }
 
 impl Kind {
-    const ALL: [Kind; 36] = [
+    const ALL: [Kind; 38] = [
         Kind::Fonts,
         Kind::Open,
         Kind::Size,
@@ -120,6 +122,7 @@ impl Kind {
         Kind::Stopped,
         Kind::DropBefore,
         Kind::GoBack,
+        Kind::BrokeOff,
         Kind::Started,
         Kind::Picture,
         Kind::Title,
@@ -134,6 +137,7 @@ impl Kind {
         Kind::Complete,
         Kind::NoText,
         Kind::BeforeGone,
+        Kind::StyleSheetMissing,
     ];
 
     /// The longest contents of any message to the browser.
@@ -181,7 +185,7 @@ impl MessageKind for Kind {
             Kind::SheetStart => 4 + ADDRESS_AND_SENT,
             Kind::FileContents => 8 + MAX_PIECE,
             Kind::FileWhole | Kind::FileMissing | Kind::GoBack => 4,
-            Kind::Stopped | Kind::DropBefore => 0,
+            Kind::Stopped | Kind::DropBefore | Kind::BrokeOff => 0,
             Kind::Started => 4,
             Kind::Picture => 8,
             Kind::Title => 4 + MAX_TITLE,
@@ -194,6 +198,7 @@ impl MessageKind for Kind {
             // A file's number, what it is for, and its address.
             Kind::Wanted => 9 + MAX_ADDRESS,
             Kind::Ready | Kind::Complete | Kind::NoText | Kind::BeforeGone => 0,
+            Kind::StyleSheetMissing => 5,
         }
     }
 }
@@ -391,6 +396,9 @@ pub enum ToPage {
     /// The person stopped the page, of which nothing more comes, before it showed: if it
     /// turns out to have no text, it is not shown but answered with [`ToBrowser::NoText`].
     Stopped,
+    /// The page's contents end too early, which [`ToPage::End`] follows: if what came of them
+    /// has no text, the page is not shown but answered with [`ToBrowser::NoText`].
+    BrokeOff,
     /// The browser shows the page, so the page before is not needed any more.
     DropBefore,
     /// The latest page is of no use any more, whether or not it is ready: the page before
@@ -411,6 +419,21 @@ pub const MAX_DRAWING_STEPS: usize = 1_000_000;
 pub enum Notice {
     TooLarge = 1,
     BrokenStructure = 2,
+    /// The page is packed, and was damaged or cut off on its way.
+    Incomplete = 3,
+    /// Some files are missing because the page uses more than it may.
+    FilesLeftOut = 4,
+}
+
+/// Why a page cannot use a style sheet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SheetProblem {
+    /// The browser said so, or was not asked because no page may have it.
+    Missing = 1,
+    /// It is packed, and was damaged or cut off on its way.
+    Damaged = 2,
+    /// Unpacked it is larger than one may be.
+    TooLarge = 3,
 }
 
 /// From a page process to the browser.
@@ -461,11 +484,17 @@ pub enum ToBrowser {
     /// The page has all its contents and files, but for those that are missing, and drew a
     /// picture with them if it has a page area.
     Complete,
-    /// The page was stopped ([`ToPage::Stopped`]) and has no text, so it is gone: whatever
-    /// follows is about the page before, if that was kept.
+    /// The page was stopped ([`ToPage::Stopped`]) or broke off and has no text, so it is gone:
+    /// whatever follows is about the page before, if that was kept.
     NoText,
     /// The page before was given up to make room for the latest: there is no way back to it.
     BeforeGone,
+    /// The page does without this style sheet, named at its top. The number is the one it was
+    /// wanted with, or 0 if the browser was not asked for it.
+    StyleSheetMissing {
+        number: u32,
+        problem: SheetProblem,
+    },
 }
 
 /// Writes messages from one side, numbering them.
@@ -575,6 +604,7 @@ impl Writer {
             }
             ToPage::Hidden => Kind::Hidden,
             ToPage::Stopped => Kind::Stopped,
+            ToPage::BrokeOff => Kind::BrokeOff,
             ToPage::DropBefore => Kind::DropBefore,
             ToPage::GoBack { number } => {
                 out.extend(number.to_le_bytes());
@@ -647,6 +677,11 @@ impl Writer {
             ToBrowser::Complete => Kind::Complete,
             ToBrowser::NoText => Kind::NoText,
             ToBrowser::BeforeGone => Kind::BeforeGone,
+            ToBrowser::StyleSheetMissing { number, problem } => {
+                out.extend(number.to_le_bytes());
+                out.push(*problem as u8);
+                Kind::StyleSheetMissing
+            }
         };
         self.0.write(kind, &out)
     }
@@ -831,6 +866,7 @@ fn read_to_page(kind: Kind, contents: &[u8]) -> Result<ToPage, Refused> {
         },
         Kind::Hidden => ToPage::Hidden,
         Kind::Stopped => ToPage::Stopped,
+        Kind::BrokeOff => ToPage::BrokeOff,
         Kind::DropBefore => ToPage::DropBefore,
         Kind::GoBack => ToPage::GoBack {
             number: fields.word()?,
@@ -857,6 +893,8 @@ fn read_to_browser(kind: Kind, contents: &[u8]) -> Result<ToBrowser, Refused> {
         Kind::Notice => ToBrowser::Notice(match fields.byte()? {
             1 => Notice::TooLarge,
             2 => Notice::BrokenStructure,
+            3 => Notice::Incomplete,
+            4 => Notice::FilesLeftOut,
             _ => return Err(Refused::BadValue),
         }),
         Kind::StillHere => ToBrowser::StillHere {
@@ -883,6 +921,15 @@ fn read_to_browser(kind: Kind, contents: &[u8]) -> Result<ToBrowser, Refused> {
         Kind::Complete => ToBrowser::Complete,
         Kind::NoText => ToBrowser::NoText,
         Kind::BeforeGone => ToBrowser::BeforeGone,
+        Kind::StyleSheetMissing => ToBrowser::StyleSheetMissing {
+            number: fields.word()?,
+            problem: match fields.byte()? {
+                1 => SheetProblem::Missing,
+                2 => SheetProblem::Damaged,
+                3 => SheetProblem::TooLarge,
+                _ => return Err(Refused::BadValue),
+            },
+        },
         _ => return Err(Refused::WrongDirection),
     };
     fields.end()?;
@@ -983,10 +1030,15 @@ mod tests {
             button(false),
             ToPage::Hidden,
             ToPage::Stopped,
+            ToPage::BrokeOff,
             ToPage::DropBefore,
             ToPage::GoBack { number: 4 },
             ToPage::Close,
         ]
+    }
+
+    fn sheet_missing(problem: SheetProblem) -> ToBrowser {
+        ToBrowser::StyleSheetMissing { number: 7, problem }
     }
 
     fn every_message_to_the_browser() -> Vec<ToBrowser> {
@@ -1005,6 +1057,8 @@ mod tests {
             ToBrowser::Title("Début ünïcode".into()),
             ToBrowser::Notice(Notice::TooLarge),
             ToBrowser::Notice(Notice::BrokenStructure),
+            ToBrowser::Notice(Notice::Incomplete),
+            ToBrowser::Notice(Notice::FilesLeftOut),
             ToBrowser::StillHere { number: 12 },
             ToBrowser::Scrolled { y: 1234.5 },
             ToBrowser::MotionHandled,
@@ -1016,6 +1070,9 @@ mod tests {
             ToBrowser::Complete,
             ToBrowser::NoText,
             ToBrowser::BeforeGone,
+            sheet_missing(SheetProblem::Missing),
+            sheet_missing(SheetProblem::Damaged),
+            sheet_missing(SheetProblem::TooLarge),
         ]
     }
 
