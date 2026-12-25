@@ -15,6 +15,10 @@ use std::{
     sync::{Condvar, OnceLock},
     time::UNIX_EPOCH,
 };
+use windows::Win32::{
+    Foundation::{CloseHandle, WAIT_TIMEOUT},
+    System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject},
+};
 
 #[allow(dead_code, reason = "it can do more than this test needs")]
 #[path = "../../fetching/tests/server/mod.rs"]
@@ -129,6 +133,24 @@ fn start_site() -> Site {
             "/list" => page("List", "/kept.css", &list()),
             "/story" => page("Story", "/kept.css", ""),
             "/held-essay" => page("Essay", "green.css", ""),
+            "/tall" => page("Tall", "/blue.css", "<div style=height:4000px></div>"),
+            "/soon" => page("Soon", "/soon.css", ""),
+            "/soon.css" => {
+                std::thread::sleep(Duration::from_secs(1));
+                answer("text/css", b"html{background:#208040}")
+            }
+            "/late" => page("Late", "/held-late.css", ""),
+            "/never" => page("Never", "/held-never.css", ""),
+            "/stopped" => page("Stopped", "/held-stopped.css", ""),
+            "/held-late.css" => answer("text/css", b"html{background:#208040}"),
+            // Its text never comes.
+            "/nothing" => {
+                let html = "<!DOCTYPE html><title>Nothing</title>\
+                    <link rel=stylesheet href=/held-nothing.css>\
+                    <style>/* The last words are not read before the page's end. */ p{color:red}</style>";
+                let head = "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: 9000\r\n\r\n";
+                Reply::Stall([head, html].concat().into_bytes())
+            }
             "/words" => answer("text/plain", b"Only words"),
             "/to-quince" => moved(REMEMBERED),
             "/quince-4c81d2" => page("Quince 4c81d2", "/blue.css", ""),
@@ -562,6 +584,332 @@ fn click_link(s: &Session, link: &str) -> Result<(), String> {
     })
 }
 
+const TALL: &str = "https://page.example/tall";
+const WHITE: [u8; 3] = [0xFF; 3];
+
+/// Whether a process with this number in Windows still runs.
+fn runs(id: usize) -> bool {
+    // SAFETY: only looks at the process, by a handle closed right after.
+    unsafe {
+        let access = PROCESS_SYNCHRONIZE;
+        let Ok(process) = OpenProcess(access, false, id as u32) else {
+            return false;
+        };
+        let runs = WaitForSingleObject(process, 0) == WAIT_TIMEOUT;
+        let _ = CloseHandle(process);
+        runs
+    }
+}
+
+/// The page processes of the page opened last and of the one before it, 0 for none.
+fn processes(s: &Session) -> Result<[usize; 2], String> {
+    let ids = own(s, |own| own.process_ids())?;
+    Ok(ids.map(|id| id.unwrap_or(0) as usize))
+}
+
+/// Presses a key, by its number in Windows: 0x26 is Up, 0x28 Down.
+fn press(s: &Session, key: usize) -> Result<(), String> {
+    own(s, |own| {
+        let (key, none) = (Some(WPARAM(key)), Some(LPARAM(0)));
+        // SAFETY: sends a message to this thread's own window.
+        unsafe { SendMessageW(own.area().hwnd(), WM_KEYDOWN, key, none) };
+    })
+}
+
+/// Whether the tab still shows the tall page while it opens this one, and then with all that
+/// has to hold meanwhile.
+fn stays(s: &Session, address: &str) -> Result<bool, String> {
+    let (stays, hung, loading, seen) = own(s, |own| {
+        let seen = own.area().shown_pixel(4, 4);
+        (own.shows_before(), own.hung(), own.loading(), seen)
+    })?;
+    expect("It counts as hung", !hung)?;
+    if stays {
+        if seen != Some(BLUE) {
+            return Err(format!("The page before {address} shows {seen:?}"));
+        }
+        expect("Nothing loads", loading)?;
+        let tab = s.tabs.active().ok_or("No tab")?;
+        if (tab.url.as_str(), tab.title.as_str()) != (address, "Tall") {
+            return Err(format!("It goes by {}, {}", tab.url, tab.title));
+        }
+    }
+    Ok(stays)
+}
+
+/// Whether the tall page is the tab's again, in the page process that it had.
+fn is_back(s: &Session, process: usize) -> Result<bool, String> {
+    let Some(page) = shown(s) else {
+        return Ok(false);
+    };
+    if page != (TALL, "Tall", BLUE, BLUE) || processes(s)? != [process, 0] {
+        return Err(format!("It went back to {page:?}, {:?}", processes(s)?));
+    }
+    let list = own(s, |own| own.list_for_tests())?;
+    let has_entry = list.iter().any(|address| address.ends_with("/nothing"));
+    expect("It left an entry", !has_entry)?;
+    Ok(true)
+}
+
+/// The page before stays until the next one shows, on the same site and on another, for
+/// style sheets that come soon, late or never; and Stop, a move and closing the tab meanwhile.
+/// Marks: the tall page's process, whether it was seen to stay, and the other process.
+fn before_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
+    let site = SITE.get().ok_or("No server")?;
+    let go = |p: &mut Probe, to: &str| {
+        p.marks[1..].fill(0);
+        p.command(el, 0, Command::Navigate(to.into()))
+    };
+    let title = |s: &Session| shown(s).map(|page| page.1.to_owned());
+    let pixel = |s: &Session| own(s, |own| own.area().shown_pixel(4, 4));
+    const NOTHING: &str = "https://other.example/nothing";
+    let tall = p.marks.first().copied().unwrap_or_default();
+    match p.phase {
+        0 => {
+            p.command(el, 0, Command::SetOwnEngine(true))?;
+            let mut own_engine = OwnEngine::new(p.s()?.network_wake())?;
+            own_engine.use_test_server(site.way.clone());
+            p.s()?.own_engine = Some(own_engine);
+            p.command(el, 0, Command::NewOwnEngineTab)?;
+            p.marks = vec![0; 3];
+            p.next();
+        }
+        1 => {
+            if start_page_shown(p.s()?).is_some() {
+                go(p, TALL)?;
+                p.next();
+            }
+        }
+        // Under 3 seconds: the other site's page shows with its style sheet at once.
+        2 => {
+            if title(p.s()?).as_deref() == Some("Tall") {
+                p.marks[0] = processes(p.s()?)?[0];
+                go(p, "https://other.example/soon")?;
+                p.next();
+            }
+        }
+        3 => {
+            let s = p.s()?;
+            if stays(s, "https://other.example/soon")? {
+                let [new, before] = processes(s)?;
+                expect("The page before has no process", before == p.marks[0])?;
+                expect("It has no process of its own", new != 0 && new != before)?;
+                p.marks[1] = 1;
+            } else if asked("GET /soon.css ") == 1 && pixel(p.s()?)? != Some(BLUE) {
+                expect("It never stayed", p.marks[1] == 1)?;
+                let seen = pixel(p.s()?)?;
+                expect("It showed without its styles", seen == Some(GREEN))?;
+                expect("The old process is kept", processes(p.s()?)?[1] == 0)?;
+                p.next();
+            }
+        }
+        4 => {
+            if !runs(p.marks[0]) && title(p.s()?).as_deref() == Some("Soon") {
+                hold_back(true);
+                go(p, TALL)?;
+                p.next();
+            }
+        }
+        // Over 3 seconds: it shows without, and changes when it comes.
+        5 | 8 => {
+            if title(p.s()?).as_deref() == Some("Tall") {
+                p.marks[0] = processes(p.s()?)?[0];
+                hold_back(true);
+                let name = if p.phase == 5 { "late" } else { "never" };
+                go(p, &format!("https://page.example/{name}"))?;
+                p.next();
+            }
+        }
+        6 | 9 => {
+            let name = if p.phase == 6 { "late" } else { "never" };
+            let took = p.at.elapsed();
+            let s = p.s()?;
+            let is_there = own(s, |own| own.shows_before())?;
+            if is_there && stays(s, &format!("https://page.example/{name}"))? {
+                expect("Another process", processes(s)? == [p.marks[0], 0])?;
+                p.marks[1] = 1;
+            } else if asked(&format!("GET /held-{name}.css ")) == 1 && pixel(p.s()?)? == Some(WHITE)
+            {
+                expect("It never stayed", p.marks[1] == 1)?;
+                expect("It showed too early", took > Duration::from_millis(2500))?;
+                expect("It no longer loads", own(p.s()?, |own| own.loading())?)?;
+                if p.phase == 6 {
+                    hold_back(false);
+                }
+                p.next();
+            }
+        }
+        7 => {
+            if title(p.s()?).as_deref() == Some("Late") {
+                let seen = pixel(p.s()?)?;
+                expect("It came without its late styles", seen == Some(GREEN))?;
+                go(p, TALL)?;
+                p.next();
+            }
+        }
+        // Never: it goes on loading without counting as hung, until it is stopped.
+        10 => {
+            let (loading, hung) = own(p.s()?, |own| (own.loading(), own.hung()))?;
+            expect("It gave up or hung", loading && !hung)?;
+            if p.at.elapsed() > Duration::from_secs(6) {
+                p.command(el, 0, Command::Stop)?;
+                p.next();
+            }
+        }
+        11 => {
+            if title(p.s()?).as_deref() == Some("Never") {
+                expect("It shows no more", pixel(p.s()?)? == Some(WHITE))?;
+                go(p, TALL)?;
+                p.next();
+            }
+        }
+        12 => {
+            if title(p.s()?).as_deref() == Some("Tall") {
+                p.marks[0] = processes(p.s()?)?[0];
+                go(p, "https://page.example/nothing")?;
+                p.next();
+            }
+        }
+        // Stopped without text, on the same site and on another, the page before stays, and
+        // what was pressed meanwhile did not reach it.
+        13 | 15 => {
+            let same_site = p.phase == 13;
+            let address = if same_site {
+                "https://page.example/nothing"
+            } else {
+                NOTHING
+            };
+            let count = if same_site { 1 } else { 2 };
+            let is_asked = asked("GET /held-nothing.css ") == count;
+            let s = p.s()?;
+            let is_there = own(s, |own| own.shows_before())?;
+            if is_asked && is_there && stays(s, address)? {
+                press(s, 0x28)?;
+                p.marks[2] = processes(s)?[0];
+                p.next();
+                p.phase += if same_site { 0 } else { 100 };
+            }
+        }
+        14 | 116 => {
+            // The key was seen before it is stopped.
+            if p.marks[1] == 0 {
+                p.marks[1] = 1;
+                p.command(el, 0, Command::Stop)?;
+                p.command(el, 0, Command::Stop)?;
+            } else if is_back(p.s()?, tall)? {
+                let scroll = own(p.s()?, |own| own.scroll())?;
+                expect("It took a key", scroll == 0.0)?;
+                if p.phase == 14 {
+                    go(p, NOTHING)?;
+                    p.phase = 15;
+                    p.at = Instant::now();
+                } else if !runs(p.marks[2]) {
+                    // It takes keys again.
+                    press(p.s()?, 0x28)?;
+                    p.phase = 16;
+                    p.at = Instant::now();
+                }
+            }
+        }
+        16 => {
+            if own(p.s()?, |own| own.scroll())? == SCROLLED {
+                go(p, "https://other.example/stopped")?;
+                p.next();
+            }
+        }
+        // Stopped with text, it shows that at once.
+        17 => {
+            let is_asked = asked("GET /held-stopped.css ") == 1;
+            let s = p.s()?;
+            let is_there = own(s, |own| own.shows_before())?;
+            if is_asked && is_there && stays(s, "https://other.example/stopped")? {
+                p.command(el, 0, Command::Stop)?;
+                p.next();
+            }
+        }
+        18 => {
+            if title(p.s()?).as_deref() == Some("Stopped") {
+                expect("It waited", p.at.elapsed() < Duration::from_secs(2))?;
+                expect("It shows no more", pixel(p.s()?)? == Some(WHITE))?;
+                p.command(el, 0, Command::Back)?;
+                p.next();
+            }
+        }
+        19 => {
+            if title(p.s()?).as_deref() == Some("Tall") {
+                let scroll = own(p.s()?, |own| own.scroll())?;
+                expect("Back is not where it was", scroll == SCROLLED)?;
+                p.marks[0] = processes(p.s()?)?[0];
+                go(p, NOTHING)?;
+                p.next();
+            }
+        }
+        // A move meanwhile is one from the page before.
+        20 => {
+            let s = p.s()?;
+            if own(s, |own| own.shows_before())? && stays(s, NOTHING)? {
+                let other = processes(s)?[0];
+                go(p, "https://page.example/held-next")?;
+                expect("It kept both", processes(p.s()?)? == [p.marks[0], 0])?;
+                expect("It is gone", pixel(p.s()?)? == Some(BLUE))?;
+                p.marks[2] = other;
+                p.next();
+            }
+        }
+        21 => {
+            if asked("GET /held-next ") == 1 && !runs(p.marks[2]) {
+                p.command(el, 0, Command::Stop)?;
+                expect("Stop left it", is_back(p.s()?, tall)?)?;
+                go(p, NOTHING)?;
+                p.next();
+            }
+        }
+        // Another tab in front changes nothing, and closing the tab ends both processes.
+        22 => {
+            let s = p.s()?;
+            if own(s, |own| own.shows_before())? && stays(s, NOTHING)? {
+                p.marks[2] = processes(s)?[0];
+                p.command(el, 0, Command::NewOwnEngineTab)?;
+                p.next();
+            }
+        }
+        23 => {
+            if start_page_shown(p.s()?).is_some() {
+                expect("It ended", runs(p.marks[0]) && runs(p.marks[2]))?;
+                p.command(el, 0, Command::CloseActive)?;
+                expect("It no longer stays", stays(p.s()?, NOTHING)?)?;
+                p.command(el, 0, Command::CloseActive)?;
+                p.next();
+            }
+        }
+        24 if !runs(p.marks[0]) && !runs(p.marks[2]) => {
+            expect("The network process runs", network(p.s()?).is_none())?;
+            hold_back(false);
+            p.log.push("own engine: the page before".into());
+            p.done = true;
+            el.exit();
+        }
+        _ => {}
+    }
+    if p.phase > 0 && p.at.elapsed() > STALLED {
+        let phase = p.phase;
+        let marks = p.marks.clone();
+        let s = p.s()?;
+        return Err(format!(
+            "Phase {phase} did not finish: {:?}, {:?}, marks {marks:?}, refused {:?}, stopped {:?}",
+            shown(s),
+            own(s, |own| (
+                own.process_ids(),
+                own.shows_before(),
+                own.loading()
+            )),
+            own(s, |own| own.refused()),
+            own(s, |own| own.stopped()),
+        ));
+    }
+    Ok(())
+}
+
 /// Whether the list is shown again, exactly as it was when it was left. The marks: the
 /// page process seen last, then what the page looked like.
 fn list_is_back(p: &mut Probe) -> Result<bool, String> {
@@ -579,6 +927,18 @@ fn list_is_back(p: &mut Probe) -> Result<bool, String> {
         ));
     }
     Ok(true)
+}
+
+/// The first row of the page area with a part of a letter near its left edge.
+fn first_letter(s: &Session) -> Result<usize, String> {
+    let row = own(s, |own| {
+        let is_letter = |y: &u32| {
+            let mut pixels = (4..40).map(|x| own.area().shown_pixel(x, *y));
+            pixels.any(|pixel| pixel.is_some_and(|pixel| pixel != WHITE))
+        };
+        (0..300).find(is_letter)
+    })?;
+    Ok(row.ok_or("No letter")? as usize)
 }
 
 /// Links within a site, to another and through one, Back, Forward and Reload, each with
@@ -690,9 +1050,26 @@ fn link_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
                 if toolbar_shows(p, true, LIST)? {
                     // And moves go from there: after it comes the story.
                     expect("The ways are wrong", ways(p.s()?) == Some((true, true)))?;
-                    p.command(el, 0, Command::Forward)?;
+                    let letter = first_letter(p.s()?)?;
+                    p.marks.push(letter);
+                    press(p.s()?, 0x28)?;
                     p.next();
+                    p.phase = 100;
                 }
+            }
+        }
+        // It still takes keys, and is drawn for them.
+        100 | 101 => {
+            let scroll = own(p.s()?, |own| own.scroll())?;
+            let is_moved = Some(&first_letter(p.s()?)?) != p.marks.last();
+            if phase == 100 && scroll == 2.0 * SCROLLED && is_moved {
+                press(p.s()?, 0x26)?;
+                p.next();
+            } else if phase == 101 && scroll == SCROLLED && !is_moved {
+                p.marks.pop();
+                p.command(el, 0, Command::Forward)?;
+                p.next();
+                p.phase = 9;
             }
         }
         9 => {
@@ -1559,5 +1936,14 @@ fn native_own_engine_opens_a_page_from_the_test_server() {
         }
     }
     assert_eq!(found, [] as [PathBuf; 0], "the page was kept on disk");
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+#[ignore = "Requires Windows/WebView2, the page program and the network program with test-server"]
+fn native_own_engine_keeps_the_page_before_until_the_next_shows() {
+    SITE.get_or_init(start_site);
+    hold_back(false);
+    let (root, _) = run("own-engine-page-before", before_steps, |_, _| {});
     let _ = std::fs::remove_dir_all(root);
 }

@@ -2887,9 +2887,9 @@ impl Session {
         if !moved && visit.is_none() && changes.iter().all(only_page) {
             return;
         }
-        // Decides where its links may lead. While another page is asked for, the page
-        // before has none (`OwnTab::pump`).
-        let place = own.place();
+        // Decides where its links may lead: those of the page shown, which only has any while
+        // the tab goes by it (`OwnTab::pump`).
+        let place = own.place_shown();
         for change in changes {
             match change {
                 // It can show long before all of it is there.
@@ -2903,6 +2903,8 @@ impl Session {
                 Change::Picture | Change::Complete | Change::Scrolled(_) => {}
                 // Its tab gives it its files.
                 Change::Ready | Change::Wanted(_) => {}
+                // The tab returned to that page (`moved`), or can no more.
+                Change::NoText | Change::BeforeGone => {}
                 Change::Title(title) => {
                     tab.title = shown_title(&title, 120);
                 }
