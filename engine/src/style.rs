@@ -201,7 +201,14 @@ impl FlexStyle {
 
     /// All of it, with lengths by their bits.
     fn key(&self) -> [u32; 11] {
-        let align = |alignment: Alignment| alignment.at as u32 | u32::from(alignment.safe) << 4;
+        let align = |alignment: Alignment| {
+            let Alignment {
+                at,
+                safe,
+                is_unsafe,
+            } = alignment;
+            at as u32 | u32::from(safe) << 4 | u32::from(is_unsafe) << 5
+        };
         let [row, row_gap] = self.row_gap.bits();
         let [column, column_gap] = self.column_gap.bits();
         let [basis, basis_size] = self.basis.map_or([3, 0], Size::bits);
