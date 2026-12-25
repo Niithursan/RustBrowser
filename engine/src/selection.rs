@@ -80,7 +80,7 @@ impl Place {
 }
 
 /// Places that can be compared: how many nodes come before in the page, and the byte.
-pub type Key = (u32, usize);
+pub type Spot = (u32, usize);
 
 /// Where each node stands in the page, by its slot: counted from 1.
 #[derive(Debug)]
@@ -108,7 +108,7 @@ impl Order {
         self.0.get(node.index()).copied().filter(|&at| at > 0)
     }
 
-    fn key(&self, document: &Document, place: Place) -> Option<Key> {
+    fn key(&self, document: &Document, place: Place) -> Option<Spot> {
         let mut node = place.node;
         document.nodes.get(node)?;
         let at = match place.at {
@@ -195,7 +195,7 @@ impl Selection {
     }
 
     /// Where it starts and ends. `None` if it marks nothing, or a node is gone.
-    pub fn ends(&self, document: &Document, order: &Order) -> Option<[Key; 2]> {
+    pub fn ends(&self, document: &Document, order: &Order) -> Option<[Spot; 2]> {
         let key = |place| order.key(document, place);
         let [first, last] = [self.first, self.last].map(|ends| ends.map(key));
         let start = first[0]?.min(last[0]?);
@@ -206,18 +206,19 @@ impl Selection {
 
 /// What is marked, for drawing it.
 pub struct Marked<'a> {
-    pub ends: [Key; 2],
+    pub ends: [Spot; 2],
     pub order: &'a Order,
     pub styles: &'a Styles,
 }
 
 impl Marked<'_> {
     /// The bytes marked in the text of a node, also past its end. `None` if there are
-    /// none, or its text cannot be marked.
+    /// none, or its text does not show or cannot be marked.
     pub fn part(&self, node: NodeId) -> Option<Range<usize>> {
         let number = self.order.number(node)?;
         let [(first, start), (last, end)] = self.ends;
-        if !(first..=last).contains(&number) || !self.styles.of(node)?.selectable {
+        let style = self.styles.of(node)?;
+        if !(first..=last).contains(&number) || !style.selectable || !style.visible {
             return None;
         }
         let start = if number == first { start } else { 0 };
@@ -237,10 +238,19 @@ pub fn extent(letters: &[(usize, f32)], width: f32, part: &Range<usize>) -> Opti
     (from < to).then_some([from, to])
 }
 
-/// Whether pressing the button on a node starts a new selection. On a picture, a form
-/// control that takes no text or text that cannot be marked it does not, and the old one
-/// stays.
-fn starts_at(document: &Document, styles: &Styles, node: NodeId) -> bool {
+/// What pressing the button on a node does to the selection.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Pressing {
+    /// It starts a new one.
+    Starts,
+    /// It takes the old one away: in a form field, whose text cannot be marked.
+    Clears,
+    /// The old one stays: on a picture, another form control or text that cannot be
+    /// marked.
+    Keeps,
+}
+
+fn pressing_on(document: &Document, styles: &Styles, node: NodeId) -> Pressing {
     let mut next = Some(node);
     while let Some(id) = next {
         let Some(node) = document.nodes.get(id) else {
@@ -248,15 +258,21 @@ fn starts_at(document: &Document, styles: &Styles, node: NodeId) -> bool {
         };
         if let Some(element) = node.element() {
             match Control::of(element) {
-                Some(Control::Field | Control::Password | Control::TextArea) => return true,
-                Some(_) => return false,
-                None if element.is(Namespace::Html, "img") => return false,
+                Some(Control::Field | Control::Password | Control::TextArea) => {
+                    return Pressing::Clears;
+                }
+                Some(_) => return Pressing::Keeps,
+                None if element.is(Namespace::Html, "img") => return Pressing::Keeps,
                 None => {}
             }
         }
         next = node.parent;
     }
-    styles.of(node).is_none_or(|style| style.selectable)
+    if styles.of(node).is_none_or(|style| style.selectable) {
+        Pressing::Starts
+    } else {
+        Pressing::Keeps
+    }
 }
 
 /// A page to find places in.
@@ -320,15 +336,14 @@ impl Places<'_> {
 
     /// What is at a place; a word also with the spaces after it.
     fn unit(&self, unit: Unit, nearest: Nearest, with_spaces: bool) -> [Place; 2] {
-        let beside = Nearest {
-            place: self.last_text(nearest.place),
-            ..nearest
-        };
         let whole = match unit {
             _ if nearest.after_empty_line => None,
             Unit::Letter => None,
-            Unit::Word => self.word(beside, with_spaces),
-            Unit::Paragraph => self.paragraph(beside.place),
+            Unit::Word => {
+                let place = self.last_text(nearest.place);
+                self.word(Nearest { place, ..nearest }, with_spaces)
+            }
+            Unit::Paragraph => self.paragraph(self.last_text(nearest.place)),
         };
         whole.unwrap_or([nearest.place; 2])
     }
@@ -857,7 +872,7 @@ pub struct Marking {
 
 impl Marking {
     /// What to draw behind the text between two places, and in which colour.
-    pub fn show<'a>(&'a self, ends: [Key; 2], styles: &'a Styles) -> Option<(Marked<'a>, Color)> {
+    pub fn show<'a>(&'a self, ends: [Spot; 2], styles: &'a Styles) -> Option<(Marked<'a>, Color)> {
         let order = self.order.as_ref()?;
         let marked = Marked {
             ends,
@@ -874,14 +889,21 @@ struct Drag {
     /// Where it went down and where the pointer was last, in the page area.
     from: (f32, f32),
     to: (f32, f32),
-    /// It went down on a link, where a click marks nothing: what is marked from here on
-    /// once the pointer moved far enough.
-    waiting: Option<Selection>,
+    does: Dragging,
+}
+
+/// What moving the pointer with the button down does.
+#[derive(Clone, Copy, Debug)]
+enum Dragging {
+    Marks,
+    /// The button went down on a link. Once the pointer moved far enough that is no click
+    /// any more, and this is marked from there on, if there is text to mark.
+    LeavesLink(Option<Selection>),
 }
 
 impl Page {
     /// What is marked, if that is anything.
-    pub(crate) fn marked_ends(&mut self) -> Option<[Key; 2]> {
+    pub(crate) fn marked_ends(&mut self) -> Option<[Spot; 2]> {
         let selection = self.marking.selection?;
         let order = &mut self.marking.order;
         let order = order.get_or_insert_with(|| Order::of(&self.document));
@@ -907,8 +929,21 @@ impl Page {
         self.marking.drag = None;
         let is_link = self.pressed.is_some();
         let found = self.find(x, y)?;
-        if !starts_at(&self.document, &self.styles, found.hit.node) {
-            return None;
+        let pressing = pressing_on(&self.document, &self.styles, found.hit.node);
+        let from = (x, y);
+        if is_link && pressing != Pressing::Starts {
+            self.marking.drag = Some(Drag {
+                from,
+                to: from,
+                does: Dragging::LeavesLink(None),
+            });
+        }
+        match pressing {
+            Pressing::Starts => {}
+            Pressing::Clears if !shift => return self.mark(None),
+            // As in Edge, Shift reaches up to a field.
+            Pressing::Clears => {}
+            Pressing::Keeps => return None,
         }
         let places = self.places()?;
         let unit = if is_link {
@@ -921,9 +956,13 @@ impl Page {
             None => places.select(unit, found.holder, found.point),
         };
         self.marking.drag = Some(Drag {
-            from: (x, y),
-            to: (x, y),
-            waiting: is_link.then_some(selection),
+            from,
+            to: from,
+            does: if is_link {
+                Dragging::LeavesLink(Some(selection))
+            } else {
+                Dragging::Marks
+            },
         });
         if is_link {
             return None;
@@ -943,24 +982,29 @@ impl Page {
         }
         let pixel = 1.0 / viewport.scale;
         // The outermost pixels count as past the edge, as there is nothing beyond them on
-        // a full screen.
+        // a full screen. Half a pixel makes up for rounding, as `y` was divided too.
         let bottom = (viewport.height - 1) as f32 * pixel;
-        let past = if y >= bottom {
-            y - bottom + PAST_EDGE * pixel
+        let past = if y >= bottom - pixel / 2.0 {
+            (y - bottom).max(0.0) + PAST_EDGE * pixel
         } else if y < pixel {
             y - pixel - PAST_EDGE * pixel
         } else {
             0.0
         };
         drag.to = (x, y);
-        if drag.waiting.is_some() {
+        if let Dragging::LeavesLink(selection) = drag.does {
             let moved = (x - drag.from.0).hypot(y - drag.from.1);
             if moved <= DRAG * pixel.max(1.0) {
                 return Vec::new();
             }
-            // Something else is marked as soon as the pointer is reached, below.
-            self.marking.selection = drag.waiting.take();
             self.pressed = None;
+            if selection.is_none() {
+                self.marking.drag = None;
+                return Vec::new();
+            }
+            // Something else is marked as soon as the pointer is reached, below.
+            self.marking.selection = selection;
+            drag.does = Dragging::Marks;
         }
         self.marking.drag = Some(drag);
         let scrolled = (past != 0.0).then(|| self.scroll_by_hand(self.scroll_y + past));
@@ -969,7 +1013,8 @@ impl Page {
 
     /// Marks up to where the pointer is, if it is marking.
     pub(crate) fn reach(&mut self) -> Option<Event> {
-        let drag = self.marking.drag.filter(|drag| drag.waiting.is_none())?;
+        let is_marking = |drag: &Drag| matches!(drag.does, Dragging::Marks);
+        let drag = self.marking.drag.filter(is_marking)?;
         let selection = self.marking.selection?;
         let found = self.whatever_is_at(drag.to.0, drag.to.1)?;
         let places = self.places()?;
@@ -979,6 +1024,11 @@ impl Page {
     /// The button came up.
     pub(crate) fn release(&mut self) {
         self.marking.drag = None;
+    }
+
+    /// A click on a link followed it.
+    pub(crate) fn left_by_link(&mut self) -> Option<Event> {
+        self.mark(None)
     }
 
     /// The page got or lost the keyboard.

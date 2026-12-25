@@ -77,6 +77,7 @@ fn steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
         p.next();
         return Ok(());
     }
+    let mut seen = p.marks.clone();
     let s = p.s()?;
     let scale = s.window.scale_factor();
     let title = s.tabs.active().map(|tab| tab.title.clone());
@@ -146,7 +147,14 @@ fn steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
         6 if scroll > 300.0 => {
             send(own, scale, WM_LBUTTONUP, 0, (6.0, 50.0));
         }
-        7 if elapsed > Duration::from_millis(500) => {
+        7 if seen.len() < 10 || seen.iter().any(|&at| at != scroll as usize) => {
+            // Until it stays where it is for ten looks.
+            seen.retain(|&at| at == scroll as usize);
+            seen.push(scroll as usize);
+            p.marks = seen;
+            return Ok(());
+        }
+        7 => {
             // It stopped, and the lines on the way are marked from their start.
             kept = Some(scroll as usize);
             let marked = line(20.0 - f64::from(scroll % 20.0), BLUE);
@@ -157,8 +165,8 @@ fn steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
             send(own, scale, WM_KEYDOWN, 0x24, (0.0, 0.0));
         }
         8 if is_at(line(0.0, BLUE), (0, 96)) && scroll == 0.0 => {
-            if p.marks.first().is_none_or(|&at| at <= 300) {
-                return Err(format!("The page went back by itself: {:?}", p.marks));
+            if seen.first().is_none_or(|&at| at <= 300) {
+                return Err(format!("The page went back by itself: {seen:?}"));
             }
             p.command(el, 0, Command::NewTab)?;
         }

@@ -455,7 +455,13 @@ fn a_click_elsewhere_takes_the_selection_away() {
     };
     let places = ["button", "input", "a", "img"].map(|name| (name, spot(name)));
     for (name, (x, y)) in places {
-        let kept = if name == "input" { "" } else { "wor" };
+        // Text in a field cannot be marked here. Edge keeps the selection when a link is
+        // followed; that it goes is the owner's decision (#198).
+        let kept = if matches!(name, "input" | "a") {
+            ""
+        } else {
+            "wor"
+        };
         assert_eq!(clicked(html, x, y), kept, "{name}");
     }
     assert_eq!(clicked("<p>word</p>", 300.0, 250.0), "");
@@ -531,6 +537,53 @@ fn a_link_is_followed_by_a_click_and_marked_by_a_drag() {
     press(&mut shown, (3.0, 5.0), 1, false);
     go(&mut shown, (25.0, 5.0));
     assert_eq!(release(&mut shown, (25.0, 5.0)), []);
+}
+
+#[test]
+fn a_drag_from_a_link_without_text_to_mark_does_not_follow_it() {
+    let links = [
+        "<a href=x style='user-select:none'>a long link</a>",
+        "<a href=x><img src=x width=100 height=20></a>",
+        "<a href=x><button style='width:100px'>push me</button></a>",
+    ];
+    for link in links {
+        let mut shown = page(&format!("<p>{link}</p>"));
+        for (to, follows) in [((28.0, 6.0), true), ((60.0, 6.0), false)] {
+            press(&mut shown, (25.0, 6.0), 1, false);
+            go(&mut shown, to);
+            let events = release(&mut shown, to);
+            assert_eq!(!events.is_empty(), follows, "{link} {to:?}");
+            assert_eq!(marked(&mut shown), "");
+        }
+    }
+}
+
+#[test]
+fn nothing_is_marked_from_inside_a_form_field() {
+    let html = "<p>before <textarea>abc def</textarea> <input value='abc def'> after it</p>";
+    let mut shown = page(html);
+    let mut fields = Vec::new();
+    for x in (0..400).step_by(4) {
+        let hit = shown.lookup(x as f32, 20.0).unwrap();
+        let name = shown.document.element_name(hit.node);
+        let parent = shown.document.nodes.get(hit.node).and_then(|n| n.parent);
+        let parent = parent.and_then(|id| shown.document.element_name(id));
+        if [name, parent]
+            .iter()
+            .any(|&n| matches!(n, Some("textarea" | "input")))
+        {
+            fields.push(x as f32);
+        }
+    }
+    let ends = [fields[2], fields[fields.len() - 3]];
+    for x in ends {
+        for clicks in 1..=3 {
+            let got = after(html, |page| click(page, (x, 20.0), clicks));
+            assert_eq!(got, "", "{clicks} clicks at {x}");
+        }
+        let got = after(html, |page| drag(page, 1, (x, 20.0), &[(390.0, 20.0)]));
+        assert_eq!(got, "", "a drag from {x}");
+    }
 }
 
 #[test]

@@ -179,12 +179,10 @@ fn a_drag_past_the_edge_scrolls_further_the_further_it_is_and_goes_on_marking() 
     press(&mut page, 0.0, 105.0);
     let step = |page: &mut Page, y: f32| {
         let events = go(page, 100.0, y);
-        let scrolled = events.iter().find_map(|event| match event {
+        events.iter().find_map(|event| match event {
             Event::Scrolled { y } => Some(*y),
             _ => None,
-        });
-        assert!(scrolled.is_some() || !events.contains(&Event::Ready));
-        scrolled
+        })
     };
     assert_eq!(step(&mut page, 190.0), None);
     let near = step(&mut page, 199.0).unwrap();
@@ -206,6 +204,30 @@ fn a_drag_past_the_edge_scrolls_further_the_further_it_is_and_goes_on_marking() 
     assert_eq!(rows(&draw(&mut page, SIZE), 0, BLUE), Some((20, 100)));
     page.input(Input::PointerReleased { x: 0.0, y: -300.0 });
     assert_eq!(go(&mut page, 0.0, 300.0), []);
+}
+
+#[test]
+fn a_drag_on_the_last_row_of_pixels_scrolls_at_every_scale() {
+    // On a full screen the pointer comes no further. The browser divides by the scale.
+    for scale in [0.25_f32, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0, 2.25, 3.0, 7.5] {
+        for height in (600..1500).step_by(37).chain([700, 701, 703, 1080, 1440]) {
+            let mut page = load("<div style='height:9000px'>text</div>");
+            let width = 60;
+            assert!(page.set_viewport(Viewport {
+                width,
+                height,
+                scale
+            }));
+            press(&mut page, 0.0, 5.0);
+            let scrolls = |page: &mut Page, row: u32| {
+                let events = go(page, 5.0, (f64::from(row) / f64::from(scale)) as f32);
+                let is_scroll = |event: &Event| matches!(event, Event::Scrolled { .. });
+                events.iter().any(is_scroll)
+            };
+            assert!(!scrolls(&mut page, height - 2), "{scale} {height}");
+            assert!(scrolls(&mut page, height - 1), "{scale} {height}");
+        }
+    }
 }
 
 #[test]

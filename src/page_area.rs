@@ -593,7 +593,8 @@ unsafe extern "system" fn procedure(
     // SAFETY: see the function's contract for `Shared`, which outlives the
     // window. The other calls act on `hwnd`, this thread's own window, or on GDI
     // objects made and freed here, or only read: the keyboard's state, the root
-    // of the window that takes focus, and a setting written to a local.
+    // of the window that takes focus, the time of the message, what Windows takes for a
+    // double-click, and a setting written to a local.
     unsafe {
         let shared = (GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const Shared).as_ref();
         match message {

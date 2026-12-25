@@ -561,8 +561,8 @@ impl Page {
         }
     }
 
-    /// Handles input and returns what it caused: after [`Event::Scrolled`] the
-    /// page has to be drawn again.
+    /// Handles input and returns what it caused: after [`Event::Scrolled`]
+    /// and [`Event::Changed`] the page has to be drawn again.
     pub fn input(&mut self, input: Input) -> Vec<Event> {
         if let Input::Focus(focused) = input {
             // Also before there is anything to see.
@@ -613,7 +613,8 @@ impl Page {
                 let pressed = self.pressed.take();
                 return match self.link_at(x, y) {
                     Some((link, address)) if pressed == Some(link) => {
-                        vec![Event::LinkFollowed(address)]
+                        let followed = Event::LinkFollowed(address);
+                        [followed].into_iter().chain(self.left_by_link()).collect()
                     }
                     _ => Vec::new(),
                 };
