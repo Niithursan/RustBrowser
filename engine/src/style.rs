@@ -1704,9 +1704,9 @@ impl<'a> Cascade<'a> {
         }
     }
 
-    /// The declarations for `pseudo` (or the element itself) from lowest priority to
-    /// highest.
-    fn in_order(&self, pseudo: Option<PseudoElement>) -> Vec<&Written> {
+    /// Hands on the declarations for `pseudo` (or the element itself) from lowest
+    /// priority to highest.
+    fn in_order<'s>(&'s self, pseudo: Option<PseudoElement>, mut next: impl FnMut(&'s Written)) {
         let own = [
             // Before every rule of its tier, and the attribute after them.
             ((Tier::PageNormal, 0), &self.hints),
@@ -1722,15 +1722,13 @@ impl<'a> Cascade<'a> {
             .filter(|found| found.pseudo == pseudo)
             .map(|found| ((found.tier, found.specificity), found.declarations));
         let mut own = own.into_iter().filter(|_| pseudo.is_none()).peekable();
-        let mut order = Vec::with_capacity(self.found.len() + 3);
         for (at, written) in rules {
             while let Some((_, written)) = own.next_if(|(own, _)| *own <= at) {
-                order.push(written);
+                next(written);
             }
-            order.push(written);
+            next(written);
         }
-        order.extend(own.map(|(_, written)| written));
-        order
+        own.for_each(|(_, written)| next(written));
     }
 
     /// Whether the page sets such a property of the element itself.
@@ -1787,14 +1785,21 @@ impl<'a> Cascade<'a> {
             images,
             ignored,
         } = resolving;
-        let order = self.in_order(pseudo);
         // The last declaration of each wins.
         let mut winners = [None; Property::COUNT];
-        for (property, value) in order.iter().flat_map(|written| &written.properties) {
-            winners[property.index()] = Some(value);
+        let mut sets = Vec::new();
+        let mut waits = false;
+        self.in_order(pseudo, |written| {
+            for (property, value) in &written.properties {
+                winners[property.index()] = Some(value);
+                waits |= matches!(value, Declared::Pending(_));
+            }
+            sets.extend(written.variables.clone());
+        });
+        let own = variables.declare(around, sets, ignored);
+        if !waits {
+            return (compute_style(&winners, parent, rem, fonts), own);
         }
-        let sets = order.iter().filter_map(|written| written.variables.clone());
-        let own = variables.declare(around, sets.collect(), ignored);
         let mut outcomes: Vec<(&Arc<Pending>, _)> = Vec::new();
         for winner in winners.iter().flatten() {
             if let Declared::Pending(pending) = winner
