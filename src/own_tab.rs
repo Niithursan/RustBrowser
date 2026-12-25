@@ -544,7 +544,6 @@ impl OwnTab {
             .expiry_notice(self.starter.sites.get(), now())?;
         Some(Warning {
             text: notice.into(),
-            is_problem: false,
             way: None,
         })
     }

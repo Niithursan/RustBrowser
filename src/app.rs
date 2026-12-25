@@ -4146,8 +4146,8 @@ impl Session {
                 .as_ref()
                 .map_or(self.notice.as_str(), |warning| &warning.text),
             notice_kind: match &own_warning {
-                Some(warning) if !warning.is_problem => "info",
-                _ => ui::notice_kind(&self.notice, &self.info_notice),
+                Some(_) => "info",
+                None => ui::notice_kind(&self.notice, &self.info_notice),
             },
             notice_way: own_warning.as_ref().and_then(|warning| warning.way),
             panel: self.effective_panel(),

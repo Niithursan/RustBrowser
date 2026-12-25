@@ -28,8 +28,6 @@ const REFUSALS: [u16; 4] = [401, 403, 406, 429];
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Warning {
     pub text: Cow<'static, str>,
-    /// Whether something is missing now; otherwise it only says what will come.
-    pub is_problem: bool,
     /// The button beside it.
     pub way: Option<WayOn>,
 }
@@ -169,7 +167,6 @@ impl Partial {
         let leads_nowhere = is_test_page && way == WayOn::OpenInSystemEngine;
         Some(Warning {
             text,
-            is_problem: true,
             way: (!leads_nowhere).then_some(way),
         })
     }
