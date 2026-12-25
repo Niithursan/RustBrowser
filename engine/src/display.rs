@@ -14,6 +14,7 @@ use crate::image::{ImageId, Images};
 use crate::layout::{BlockBox, Canvas, LayoutTree, SharedBorder};
 use crate::lines::{Bullet, TextPiece};
 use crate::paint::{Clip, Paint, Painted, Part};
+use crate::selection;
 use crate::style::{
     BOTTOM, BackgroundImage, Border, BorderStyle, BulletShape, CONTROL_LINE, Color, LEFT, RIGHT,
     Repeat, Size, TOP,
@@ -43,13 +44,7 @@ pub enum Step {
     /// Fill each dash or dot of a border side, one after the other.
     Pattern(Box<Pattern>),
     /// Draw letters from one node.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "node, pseudo and range are room for selection; nothing reads them yet"
-        )
-    )]
+    #[cfg_attr(not(test), expect(dead_code, reason = "only tests read the range"))]
     Glyphs {
         node: NodeId,
         /// Set for text a pseudo-element generates; `range` is then in it.
@@ -93,8 +88,13 @@ pub enum Step {
 pub struct Glyphs {
     /// In CSS pixels from `left`, `y` pointing up from the baseline.
     shapes: Arc<Vec<Glyph>>,
+    /// [`TextPiece::letters`], and where the last one ends.
+    letters: Arc<Vec<(usize, f32)>>,
+    width: f32,
     /// In CSS pixels.
     left: f32,
+    /// The top and bottom of the line, in CSS pixels.
+    line: [f32; 2],
     /// In screen pixels.
     baseline: f32,
     scale: f32,
@@ -107,6 +107,17 @@ impl Glyphs {
             let x = (self.left + glyph.x) * self.scale;
             (glyph.id, x, self.baseline - glyph.y * self.scale)
         })
+    }
+
+    /// The top and bottom of their line, in whole screen pixels.
+    pub fn line(&self) -> [f32; 2] {
+        self.line.map(|y| (y * self.scale).round())
+    }
+
+    /// Where the letters whose bytes are in `part` start and end, in whole screen pixels.
+    pub fn extent(&self, part: &Range<usize>) -> Option<[f32; 2]> {
+        let extent = selection::extent(&self.letters, self.width, part)?;
+        Some(extent.map(|x| ((self.left + x) * self.scale).round()))
     }
 }
 
@@ -268,6 +279,7 @@ pub fn build(tree: &LayoutTree, images: &Images, scale: f32) -> DrawingList {
             top,
             clip,
             fixed,
+            ..
         } = match paint {
             Paint::Item(item) => item,
             Paint::Fade(opacity) => {
@@ -375,7 +387,7 @@ pub fn build(tree: &LayoutTree, images: &Images, scale: f32) -> DrawingList {
                     });
                 }
             }
-            Part::Text(piece) => text(&mut steps, piece, left, top, scale),
+            Part::Text(piece, height) => text(&mut steps, piece, (left, top), height, scale),
         }
         let needed = Window {
             clip: clip.map(|clip| Edges::of(clip, scale)),
@@ -481,7 +493,13 @@ fn fill_box(steps: &mut Vec<Step>, outer: Edges, background: Color) {
 }
 
 /// Draws a piece of text and the lines along it.
-fn text(steps: &mut Vec<Step>, piece: &TextPiece, left: f32, top: f32, scale: f32) {
+fn text(
+    steps: &mut Vec<Step>,
+    piece: &TextPiece,
+    (left, top): (f32, f32),
+    line_height: f32,
+    scale: f32,
+) {
     let baseline = ((top + piece.baseline) * scale).round();
     if let Some(bullet) = &piece.bullet {
         let corner = ((left * scale).round(), baseline - bullet.above * scale);
@@ -515,7 +533,10 @@ fn text(steps: &mut Vec<Step>, piece: &TextPiece, left: f32, top: f32, scale: f3
         baseline,
         glyphs: Glyphs {
             shapes: piece.glyphs.clone(),
+            letters: piece.letters.clone(),
+            width: piece.width,
             left,
+            line: [top, top + line_height],
             baseline,
             scale,
         },

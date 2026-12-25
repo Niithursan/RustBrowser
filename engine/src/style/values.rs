@@ -541,6 +541,7 @@ pub enum Property {
     Clear,
     Opacity,
     Visibility,
+    UserSelect,
     Overflow,
     ListStyleType,
     ListStylePosition,
@@ -633,7 +634,7 @@ pub const BORDER_COLORS: [Property; 4] = [
 ];
 
 impl Property {
-    pub const COUNT: usize = 94;
+    pub const COUNT: usize = 95;
 
     pub fn index(self) -> usize {
         self as usize
@@ -664,6 +665,7 @@ impl Property {
                 | Property::TextTransform
                 | Property::WhiteSpace
                 | Property::Visibility
+                | Property::UserSelect
                 | Property::ListStyleType
                 | Property::ListStylePosition
                 | Property::Quotes
@@ -843,6 +845,8 @@ pub enum Declared {
         /// `collapse`: a row or column takes no room.
         collapses: bool,
     },
+    /// Whether a person can mark the text. `None` is `auto`: as around it.
+    UserSelect(Option<bool>),
     Overflow {
         hidden: bool,
     },
@@ -926,12 +930,12 @@ pub fn read(
     image: ImageAt<'_>,
 ) -> Result<Vec<(Property, Declared)>, Dropped> {
     let name = declaration.name.to_ascii_lowercase();
-    // The names flexbox had at first.
+    // The names flexbox had at first, and the one most pages still use for `user-select`.
     let name = match name.strip_prefix("-webkit-") {
         Some(
             plain @ ("flex" | "flex-basis" | "flex-direction" | "flex-flow" | "flex-grow"
             | "flex-shrink" | "flex-wrap" | "order" | "justify-content" | "align-content"
-            | "align-items" | "align-self"),
+            | "align-items" | "align-self" | "user-select"),
         ) => plain.to_owned(),
         _ => name,
     };
@@ -999,6 +1003,7 @@ pub fn read(
         "clear" => Property::Clear,
         "opacity" => Property::Opacity,
         "visibility" => Property::Visibility,
+        "user-select" => Property::UserSelect,
         "overflow" => Property::Overflow,
         "list-style-type" => Property::ListStyleType,
         "list-style-position" => Property::ListStylePosition,
@@ -1131,6 +1136,7 @@ pub fn read(
         Property::Clear => single(&values).and_then(clear),
         Property::Opacity => one(&values).and_then(opacity),
         Property::Visibility => single(&values).and_then(visibility),
+        Property::UserSelect => single(&values).and_then(user_select),
         Property::Overflow => single(&values).and_then(overflow),
         Property::ListStyleType => single(&values)
             .and_then(list_style)
@@ -1615,6 +1621,16 @@ fn visibility(value: &Value) -> Option<Declared> {
         _ => return None,
     };
     Some(Declared::Visibility { visible, collapses })
+}
+
+/// `all`, which marks an element as a whole, is not supported.
+fn user_select(value: &Value) -> Option<Declared> {
+    Some(Declared::UserSelect(match keyword(value).as_str() {
+        "auto" => None,
+        "text" => Some(true),
+        "none" => Some(false),
+        _ => return None,
+    }))
 }
 
 /// `border-spacing`: across and down, or one length for both.

@@ -637,7 +637,12 @@ fn a_picture_in_a_link_is_part_of_the_link() {
     for image in ["<img src=solid.png>", "<img src=none.png alt=words>"] {
         let mut page = load(&format!("<a href=next>{image}</a>"));
         let (x, y) = (18.0, 6.0);
-        page.input(Input::PointerPressed { x, y });
+        page.input(Input::PointerPressed {
+            x,
+            y,
+            clicks: 1,
+            shift: false,
+        });
         let events = page.input(Input::PointerReleased { x, y });
         let followed = Event::LinkFollowed("rust-browser:test/next".into());
         assert_eq!(events, [followed], "{image}");

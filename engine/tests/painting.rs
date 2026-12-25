@@ -187,7 +187,12 @@ fn a_click_finds_what_is_in_a_cell() {
          <a href='rust-browser:test/y'>link</a></table>",
     );
     let at = (55.0, 30.0);
-    page.input(Input::PointerPressed { x: at.0, y: at.1 });
+    page.input(Input::PointerPressed {
+        x: at.0,
+        y: at.1,
+        clicks: 1,
+        shift: false,
+    });
     let events = page.input(Input::PointerReleased { x: at.0, y: at.1 });
     let followed = Event::LinkFollowed("rust-browser:test/y".to_owned());
     assert_eq!(events, [followed]);
@@ -354,7 +359,12 @@ fn a_fixed_box_stays_in_place_and_over_the_page_when_it_scrolls() {
 #[test]
 fn clicks_find_what_shows_where_it_shows() {
     let click = |page: &mut Page, x: f32, y: f32| {
-        page.input(Input::PointerPressed { x, y });
+        page.input(Input::PointerPressed {
+            x,
+            y,
+            clicks: 1,
+            shift: false,
+        });
         page.input(Input::PointerReleased { x, y })
     };
     let followed = |address: &str| [Event::LinkFollowed(format!("rust-browser:test/{address}"))];

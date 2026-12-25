@@ -54,6 +54,8 @@ pub struct Painted<'a> {
     pub clip: Option<Clip>,
     /// Its position is in the page area: it does not scroll.
     pub fixed: bool,
+    /// The box it belongs to, or whose line it is on, in [`LayoutTree::boxes`].
+    pub holder: usize,
 }
 
 #[derive(Debug)]
@@ -65,8 +67,8 @@ pub enum Part<'a> {
     /// The borders that the cells of this table share.
     Shared(&'a BlockBox),
     Inline(&'a InlineBox),
-    /// From the left edge of its piece and the top of its line.
-    Text(&'a TextPiece),
+    /// From the left edge of its piece and the top of its line, whose height comes with it.
+    Text(&'a TextPiece, f32),
     /// What a box shows. The corner is the box's.
     Picture(&'a PlacedPicture),
 }
@@ -383,6 +385,7 @@ impl LayoutTree {
                 top: place.top,
                 clip: place.clip,
                 fixed: place.fixed,
+                holder: index,
             }))
     }
 
@@ -411,7 +414,9 @@ impl LayoutTree {
             Some(Piece::Inline(shape)) if shape.visible => {
                 (Part::Inline(shape), x + shape.x, y + shape.y)
             }
-            Some(Piece::Text(text)) if text.visible => (Part::Text(text), x + text.x, y),
+            Some(Piece::Text(text)) if text.visible => {
+                (Part::Text(text, line.height), x + text.x, y)
+            }
             _ => return,
         };
         painting.push(Paint::Item(Painted {
@@ -420,6 +425,7 @@ impl LayoutTree {
             top,
             clip: place.inner_clip,
             fixed: place.fixed,
+            holder: index,
         }));
     }
 }

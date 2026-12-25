@@ -373,6 +373,8 @@ pub struct ComputedStyle {
     /// 0 to 1.
     pub opacity: f32,
     pub visible: bool,
+    /// A person can mark its text: `user-select` is not `none`.
+    pub selectable: bool,
     /// `overflow: hidden`.
     pub clips: bool,
     /// The box would stand on a line if `position` or `float` had not made it
@@ -474,6 +476,7 @@ impl ComputedStyle {
             clear: Clear::default(),
             opacity: 1.0,
             visible: true,
+            selectable: true,
             clips: false,
             from_line: false,
             list_style: ListStyle::Disc,
@@ -625,7 +628,7 @@ impl ComputedStyle {
         put(self.float as u32);
         put(u32::from(self.clear.left) | u32::from(self.clear.right) << 1);
         put(bits(self.opacity));
-        put(u32::from(self.visible));
+        put(u32::from(self.visible) | u32::from(self.selectable) << 1);
         put(u32::from(self.clips));
         put(u32::from(self.from_line));
         put(self.list_style as u32);
@@ -654,6 +657,7 @@ impl ComputedStyle {
             white_space: parent.white_space,
             color: parent.color,
             visible: parent.visible,
+            selectable: parent.selectable,
             list_style: parent.list_style,
             marker_inside: parent.marker_inside,
             quotes: parent.quotes.clone(),
@@ -1076,6 +1080,8 @@ impl Styles {
             }
         }
         style.clips |= control.cuts();
+        // What is typed or chosen there is no part of the page's text.
+        style.selectable &= !matches!(control, Control::TextArea | Control::List);
         if control == Control::List {
             if let Size::Px(room) = style.padding[RIGHT] {
                 style.padding[RIGHT] = Size::Px(room + controls::SCROLLBAR);
@@ -2193,6 +2199,11 @@ fn compute_style(
         Source::Parent => (parent.visible, parent.table.gone),
         _ => (initial.visible, false),
     };
+    // `auto` goes by the element around it, so nothing in between has to say `none` again.
+    style.selectable = match get(Property::UserSelect) {
+        Source::Own(Declared::UserSelect(Some(selectable))) => *selectable,
+        _ => parent.selectable,
+    };
     table_style(&mut style.table, &get, &parent.table, &length);
     style.clips = match get(Property::Overflow) {
         Source::Own(Declared::Overflow { hidden }) => *hidden,
@@ -2654,6 +2665,24 @@ mod tests {
             p.vertical_align,
             VerticalAlign::Keyword(AlignKeyword::Baseline)
         );
+    }
+
+    #[test]
+    fn text_that_cannot_be_marked_says_so_for_what_is_in_it() {
+        let (document, styles, _) = styled(
+            "<div style='user-select: none'><p id=in><i id=text style='-webkit-user-select: text'>\
+             <b id=deeper>x</b></i><i id=auto style='user-select: auto'>x</i>\
+             <i id=initial style='user-select: initial'>x</i></p></div><p id=beside \
+             style='user-select: none; user-select: all'>x</p><p id=plain>x</p>",
+        );
+        let selectable = |id| style_of(&document, &styles, id).selectable;
+        for id in ["text", "deeper", "plain"] {
+            assert!(selectable(id), "{id}");
+        }
+        // `all` is not supported, so what stands before it holds.
+        for id in ["in", "auto", "initial", "beside"] {
+            assert!(!selectable(id), "{id}");
+        }
     }
 
     #[test]

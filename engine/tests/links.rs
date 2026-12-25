@@ -36,6 +36,8 @@ fn click(page: &mut Page, from: (f32, f32), to: (f32, f32)) -> Vec<Event> {
     let mut events = page.input(Input::PointerPressed {
         x: from.0,
         y: from.1,
+        clicks: 1,
+        shift: false,
     });
     events.extend(page.input(Input::PointerReleased { x: to.0, y: to.1 }));
     events

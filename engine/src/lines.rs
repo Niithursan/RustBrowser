@@ -101,10 +101,9 @@ pub struct TextPiece {
     pub color: Color,
     /// Each letter: the byte of the node's text it starts at, and its left
     /// edge from the piece's. The last one ends at the end of `range`, at
-    /// `width`.
-    pub letters: Vec<(usize, f32)>,
+    /// `width`. The drawing list shares them, as it does `glyphs`.
+    pub letters: Arc<Vec<(usize, f32)>>,
     /// Each shape, from the piece's left edge and baseline, `y` pointing up.
-    /// The drawing list shares them.
     pub glyphs: Arc<Vec<Glyph>>,
     /// Lines drawn along it.
     pub strokes: Vec<Stroke>,
@@ -1048,7 +1047,7 @@ impl Maker<'_> {
                         if let Piece::Text(piece) = &mut tab.piece {
                             let from = self.setup.paragraph.source_of(*at);
                             piece.range = from..from + 1;
-                            piece.letters.push((from, 0.0));
+                            Arc::make_mut(&mut piece.letters).push((from, 0.0));
                             piece.width = width;
                         }
                         tab.grows = false;
@@ -1062,7 +1061,7 @@ impl Maker<'_> {
                     };
                     if let Some(mut placed_bullet) = self.text_piece(*run, x) {
                         if let Piece::Text(piece) = &mut placed_bullet.piece {
-                            piece.letters.push((0, 0.0));
+                            Arc::make_mut(&mut piece.letters).push((0, 0.0));
                             piece.width = bullet.advance;
                             piece.bullet = Some(bullet);
                         }
@@ -1156,7 +1155,7 @@ impl Maker<'_> {
                 face: style.face(),
                 size: style.font_size,
                 color: style.color,
-                letters: Vec::new(),
+                letters: Arc::default(),
                 glyphs: Arc::default(),
                 strokes: Vec::new(),
                 bullet: None,
@@ -1189,10 +1188,9 @@ impl Maker<'_> {
         }
         // Nothing shares them yet, so nothing is copied.
         let glyphs = Arc::make_mut(&mut piece.glyphs);
+        let edges = Arc::make_mut(&mut piece.letters);
         for letter in letters {
-            piece
-                .letters
-                .push((paragraph.source_of(letter.at as usize), piece.width));
+            edges.push((paragraph.source_of(letter.at as usize), piece.width));
             let end = letter.glyphs as usize;
             for shape in paragraph.glyphs.get(glyph..end).unwrap_or(&[]) {
                 glyphs.push(Glyph {
@@ -1533,7 +1531,7 @@ mod tests {
         painted(page)
             .into_iter()
             .filter_map(|p| match p.part {
-                Part::Text(text) => {
+                Part::Text(text, _) => {
                     let shown = match text.pseudo {
                         None => &page.document.text(text.node)?[text.range.clone()],
                         Some(_) => "generated",
@@ -1558,7 +1556,7 @@ mod tests {
                 let (node, width, height) = match p.part {
                     Part::Block(b) => (b.node, b.width, b.height),
                     Part::Inline(b) => (b.source.node, b.width, b.height),
-                    Part::Text(_) | Part::Picture(_) | Part::Behind(_) | Part::Shared(_) => {
+                    Part::Text(..) | Part::Picture(_) | Part::Behind(_) | Part::Shared(_) => {
                         return None;
                     }
                 };
@@ -1623,8 +1621,8 @@ mod tests {
             [("a bb ccc", 60.0), ("dddd e", 36.0), ("f g", 18.0)]
         );
         let tree = painted(&page);
-        let Some(Part::Text(first)) = tree.iter().find_map(|p| match &p.part {
-            Part::Text(t) => Some(Part::Text(t)),
+        let Some(Part::Text(first, _)) = tree.iter().find_map(|p| match &p.part {
+            Part::Text(t, height) => Some(Part::Text(t, *height)),
             _ => None,
         }) else {
             panic!()
@@ -1643,7 +1641,7 @@ mod tests {
         assert_eq!(texts, ["a\u{e9} ", "b", "c ", "generated", "d", "efgh ij"]);
         // Every letter starts where the one before ends, in bytes and pixels.
         let letters = painted(&page).into_iter().find_map(|p| match p.part {
-            Part::Text(t) => Some(t.letters.clone()),
+            Part::Text(t, _) => Some(t.letters.clone()),
             _ => None,
         });
         let first = letters.unwrap();
@@ -1656,7 +1654,7 @@ mod tests {
         let in_tree: Vec<_> = painted(&page)
             .into_iter()
             .filter_map(|p| match p.part {
-                Part::Text(t) => Some((t.node, t.pseudo, t.range.clone())),
+                Part::Text(t, _) => Some((t.node, t.pseudo, t.range.clone())),
                 _ => None,
             })
             .collect();
@@ -1795,7 +1793,7 @@ mod tests {
         let strokes: Vec<_> = tree
             .iter()
             .filter_map(|p| match p.part {
-                Part::Text(t) => Some((p.top + t.baseline + t.strokes[0].y, t.strokes.len())),
+                Part::Text(t, _) => Some((p.top + t.baseline + t.strokes[0].y, t.strokes.len())),
                 _ => None,
             })
             .collect();
@@ -1803,7 +1801,7 @@ mod tests {
         assert!((strokes[0].0 - strokes[1].0).abs() < 1.0, "{strokes:?}");
         assert!(strokes[2].0 < strokes[0].0);
         let over = tree.iter().filter_map(|p| match p.part {
-            Part::Text(t) => Some(t.strokes[0].over),
+            Part::Text(t, _) => Some(t.strokes[0].over),
             _ => None,
         });
         assert_eq!(over.collect::<Vec<_>>(), [false, false, true]);
@@ -1814,7 +1812,7 @@ mod tests {
         let page = page("<p><u style='color: red'><u style='color: blue'>a</u></u>");
         let tree = painted(&page);
         let blue = tree.iter().find_map(|p| match p.part {
-            Part::Text(t) => Some(t.strokes.iter().map(|s| s.color.b).collect::<Vec<_>>()),
+            Part::Text(t, _) => Some(t.strokes.iter().map(|s| s.color.b).collect::<Vec<_>>()),
             _ => None,
         });
         assert_eq!(blue.unwrap(), [0, 255]);

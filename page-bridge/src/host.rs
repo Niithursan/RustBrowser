@@ -29,7 +29,7 @@ use crate::windows::ContainerDetails;
 use crate::{
     conversation::{Conversation, Incoming, Wake},
     message::{
-        FONT_FILES, FilePart, Key, MAX_PIECE, Modifiers, Notice, Opening, Reader, Sent,
+        FONT_FILES, FilePart, Key, MAX_PIECE, Modifiers, Notice, Opening, Press, Reader, Sent,
         SheetProblem, Size, ToBrowser, ToPage, Writer,
     },
     outgoing::{Message, Waiting},
@@ -598,10 +598,11 @@ impl PageProcess {
         self.session.confirmed() && !self.hung && !matches!(self.status, Status::Stopped(_))
     }
 
-    /// The pointer moved to this point of the page area, in CSS pixels.
-    pub fn pointer_moved(&mut self, x: f32, y: f32) {
+    /// The pointer moved to this point of the page area, in CSS pixels, or outside it with
+    /// its main button `held` down.
+    pub fn pointer_moved(&mut self, x: f32, y: f32, held: bool) {
         if self.takes_input() {
-            self.session.pointer_moved(x, y);
+            self.session.pointer_moved(x, y, held);
             self.send_motion();
         }
     }
@@ -625,19 +626,28 @@ impl PageProcess {
         self.send_in_order(ToPage::Key { key, modifiers });
     }
 
+    /// Marks all text of the page.
+    pub fn select_all(&mut self) {
+        let control = Modifiers {
+            control: true,
+            ..Modifiers::default()
+        };
+        self.key(Key::Character('a'), control);
+    }
+
     /// Text was typed.
     pub fn text(&mut self, text: String) {
         self.send_in_order(ToPage::Text(text));
     }
 
-    /// The pointer's main button went down (`pressed`) or came up at this point
+    /// The pointer's main button went down (`press`) or came up at this point
     /// of the page area, in CSS pixels.
-    pub fn pointer_button(&mut self, x: f32, y: f32, pressed: bool) {
+    pub fn pointer_button(&mut self, x: f32, y: f32, press: Option<Press>) {
         if self.takes_input() {
-            if !pressed {
+            if press.is_none() {
                 self.session.clicked(Instant::now());
             }
-            self.send_in_order(ToPage::PointerButton { x, y, pressed });
+            self.send_in_order(ToPage::PointerButton { x, y, press });
         }
     }
 

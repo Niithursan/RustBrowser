@@ -240,7 +240,7 @@ pub struct Session {
 /// latest, the turns into their sum.
 #[derive(Debug, Default)]
 struct Motion {
-    pointer: Option<(f32, f32)>,
+    pointer: Option<(f32, f32, bool)>,
     wheel: Option<f32>,
     unanswered: u32,
 }
@@ -403,9 +403,9 @@ impl Session {
         self.fresh_click = None;
     }
 
-    /// The pointer moved to this point of the page area.
-    pub fn pointer_moved(&mut self, x: f32, y: f32) {
-        self.motion.pointer = Some((x, y));
+    /// The pointer moved to this point, with its main button `held` down or not.
+    pub fn pointer_moved(&mut self, x: f32, y: f32, held: bool) {
+        self.motion.pointer = Some((x, y, held));
     }
 
     /// The wheel turned, asking to go `y` CSS pixels down the page.
@@ -427,7 +427,7 @@ impl Session {
         let pointer = self.motion.pointer.take();
         let wheel = self.motion.wheel.take();
         let due: Vec<ToPage> = pointer
-            .map(|(x, y)| ToPage::PointerMoved { x, y })
+            .map(|(x, y, held)| ToPage::PointerMoved { x, y, held })
             .into_iter()
             .chain(wheel.map(|y| ToPage::Wheel { y }))
             .collect();
@@ -1224,8 +1224,8 @@ mod tests {
         assert_eq!(session.motion_due(), [ToPage::Wheel { y: 100.0 }]);
         session.wheel(100.0);
         session.wheel(-30.0);
-        session.pointer_moved(1.0, 2.0);
-        session.pointer_moved(3.0, 4.0);
+        session.pointer_moved(1.0, 2.0, false);
+        session.pointer_moved(3.0, 4.0, true);
         assert_eq!(session.motion_due(), []);
         assert_eq!(
             session.receive(ToBrowser::MotionHandled),
@@ -1234,7 +1234,11 @@ mod tests {
         assert_eq!(
             session.motion_due(),
             [
-                ToPage::PointerMoved { x: 3.0, y: 4.0 },
+                ToPage::PointerMoved {
+                    x: 3.0,
+                    y: 4.0,
+                    held: true
+                },
                 ToPage::Wheel { y: 70.0 }
             ]
         );
@@ -1358,7 +1362,7 @@ mod tests {
         session.wheel(10.0);
         assert_eq!(session.motion_due(), [ToPage::Wheel { y: 10.0 }]);
         session.wheel(100.0);
-        session.pointer_moved(1.0, 2.0);
+        session.pointer_moved(1.0, 2.0, false);
         session.next_page(PAGE);
         // The turn sent before is still answered.
         assert_eq!(

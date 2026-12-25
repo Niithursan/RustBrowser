@@ -10118,6 +10118,7 @@ fn own_engine_scroll_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), St
                 }
                 // Without one, the page area has it again.
                 send(own, WM_LBUTTONDOWN, 1);
+                send(own, WM_LBUTTONUP, 0);
                 go_away_and_back(own)?;
                 p.next();
             }
@@ -11044,5 +11045,7 @@ fn own_engine_restart_child() {
     run_in(root, own_engine_restart_steps);
 }
 
+#[path = "windows_validation/own_marking.rs"]
+mod own_marking;
 #[path = "windows_validation/own_sites.rs"]
 mod own_sites;

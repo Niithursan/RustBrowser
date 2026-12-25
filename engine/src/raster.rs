@@ -11,6 +11,7 @@
 use crate::display::{DrawingList, Edges, GLYPH_REACH, Step, Window};
 use crate::font::{self, Fonts};
 use crate::image::{ImageId, Images, Scaled, Side};
+use crate::selection::Marked;
 use crate::shapes::{Key, Shapes};
 use crate::style::{Color, Repeat};
 use crate::{Drawn, Picture};
@@ -36,6 +37,8 @@ pub struct Supplies<'a> {
     /// The letters and the scaled pictures drawn, kept for the next time.
     pub shapes: &'a mut Shapes,
     pub scaled: &'a mut Scaled,
+    /// What a person marked, and the colour behind it.
+    pub marked: Option<(Marked<'a>, Color)>,
 }
 
 /// Draws the part of the page that starts `scroll` whole screen pixels down.
@@ -340,6 +343,8 @@ impl Canvas<'_> {
                 pattern.outlines(shown, |outline| self.fill_polygon(outline, own));
             }
             Step::Glyphs {
+                node,
+                pseudo,
                 face,
                 size,
                 color: own,
@@ -347,6 +352,17 @@ impl Canvas<'_> {
                 glyphs,
                 ..
             } => {
+                // What a style sheet generates cannot be marked.
+                if let Some((marked, behind)) = &supplies.marked
+                    && pseudo.is_none()
+                    && let [top, bottom] = glyphs.line()
+                    && self.may_show(top, bottom)
+                    && let Some(part) = marked.part(*node)
+                    && let Some([left, right]) = glyphs.extent(&part)
+                {
+                    let rect = [left, top - self.scroll, right, bottom - self.scroll];
+                    self.picture.fill_rect(rect, color(behind), self.cut);
+                }
                 // Text far above or below what shows is not worth filling.
                 let reach = GLYPH_REACH * size;
                 let seen = baseline - self.scroll;

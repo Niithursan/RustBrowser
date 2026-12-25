@@ -15,6 +15,10 @@ use std::collections::HashSet;
 pub struct Found {
     pub hit: Hit,
     pub pseudo: Option<PseudoElement>,
+    /// The box it is or is in, in [`LayoutTree::boxes`], and the point where that is
+    /// painted: on the page, or in the page area if it does not scroll.
+    pub holder: usize,
+    pub point: (f32, f32),
 }
 
 /// What is at (`x`, `y`) in the page area, in CSS pixels from its top-left
@@ -34,6 +38,7 @@ pub fn at(
             top,
             clip,
             fixed,
+            holder,
         } = item;
         let y = if fixed { y } else { y + scroll };
         if clip.is_some_and(|clip| !clip.contains(x, y)) {
@@ -58,7 +63,7 @@ pub fn at(
                 let down = top + picture.top..top + picture.bottom;
                 (across.contains(&x) && down.contains(&y)).then_some((picture.node, None, None))
             }
-            Part::Text(piece) => {
+            Part::Text(piece, _) => {
                 let baseline = top + piece.baseline;
                 let down = baseline - piece.ascent..baseline + piece.descent;
                 // Generated text is in no node.
@@ -70,13 +75,23 @@ pub fn at(
                     .then(|| (piece.node, offset(), piece.pseudo))
             }
         };
-        found = hit.or(found);
+        if let Some((node, offset, pseudo)) = hit {
+            found = Some(Found {
+                hit: Hit { node, offset },
+                pseudo,
+                holder,
+                point: (x, y),
+            });
+        }
     }
-    let root = || Some((layout::root_and_body(document).0?, None, None));
-    let (node, offset, pseudo) = found.or_else(root)?;
-    Some(Found {
-        hit: Hit { node, offset },
-        pseudo,
+    found.or_else(|| {
+        let node = layout::root_and_body(document).0?;
+        Some(Found {
+            hit: Hit { node, offset: None },
+            pseudo: None,
+            holder: 0,
+            point: (x, y + scroll),
+        })
     })
 }
 
@@ -179,7 +194,7 @@ pub fn text_at_top(tree: &LayoutTree, scroll: f32) -> Option<HeldText> {
 /// the page.
 fn texts(tree: &LayoutTree) -> impl Iterator<Item = (&TextPiece, f32)> {
     tree.painted().into_iter().filter_map(|item| {
-        let Part::Text(piece) = item.part else {
+        let Part::Text(piece, _) = item.part else {
             return None;
         };
         let top = item.top + piece.baseline - piece.ascent;
@@ -195,7 +210,7 @@ fn texts(tree: &LayoutTree) -> impl Iterator<Item = (&TextPiece, f32)> {
 
 /// The position between two letters of the piece nearest to `x`, which is from
 /// the piece's left edge, as a byte position in the node's text.
-fn position(piece: &TextPiece, x: f32) -> Option<usize> {
+pub fn position(piece: &TextPiece, x: f32) -> Option<usize> {
     let edges = piece.letters.iter().copied();
     edges
         .chain([(piece.range.end, piece.width)])
