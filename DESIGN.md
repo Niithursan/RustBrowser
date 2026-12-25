@@ -495,7 +495,8 @@ as pressed. A right-click opens the shield's own details dropdown.
 the added part selected, and a list opens 4px under the location line at exactly its
 width: Graphite Panel, 1px Hairline, 12px radius, 6px padding, the Float shadow. The
 first row says what Enter does now (open that address, or "Search with" the chosen
-engine; in an own-engine tab, "Not a web address" for words); up to six pages from history and bookmarks follow. A row is 36px tall with an
+engine; in an own-engine tab, "Not a web address" for words; text that looks like a
+login stands alone, as Enter refuses it and never searches); up to six pages from history and bookmarks follow. A row is 36px tall with an
 8px radius: a 16px Dial Grey icon for its kind (globe, magnifier, clock or star), the
 title in the text colour, then a hyphen and the address in Dial Grey, which shortens long before
 the title does. Matched words are set at 600, never coloured. Hover adds the wash; the

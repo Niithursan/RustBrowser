@@ -26,7 +26,8 @@ pub fn resolve(input: &str, engine: crate::settings::SearchEngine) -> Result<Str
 }
 
 /// Tells an address from search words. Text that is meant as an address but
-/// cannot be one the browser opens, such as `file:`, is an error.
+/// cannot be one the browser opens, such as `file:`, is an error, and so is any text
+/// that looks like a login, because a search would send the password.
 pub fn typed(input: &str) -> Result<Typed, String> {
     let input = input.trim();
     if input.is_empty() {
@@ -52,11 +53,50 @@ pub fn typed(input: &str) -> Result<Typed, String> {
                     .chars()
                     .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
         });
-    if explicit_scheme || (!input.chars().any(char::is_whitespace) && host_like) {
+    let read = if explicit_scheme || (!input.chars().any(char::is_whitespace) && host_like) {
         address(input).map(Typed::Address)
     } else {
         Ok(Typed::Words(input.into()))
+    };
+    match (&read, login(input)) {
+        (_, None) => read,
+        // Such as `localhost:8080/@name`, whose `@` belongs to the path. A colon with no
+        // port after it is taken for the start of a password instead.
+        (Ok(Typed::Address(_)), Some((name, password)))
+            if name.contains(['/', '?', '#']) || !password.starts_with(['/', '?', '#']) =>
+        {
+            read
+        }
+        _ => Err(NO_LOGINS.into()),
     }
+}
+
+/// Splits text without spaces that has the shape `name:password@host`, with or without
+/// `http://` or `https://` before it, at its first colon. Name and password may hold
+/// characters that no address allows there, such as `/`, so some addresses have this
+/// shape too: `localhost:8080/@name`.
+fn login(input: &str) -> Option<(&str, &str)> {
+    if input.chars().any(char::is_whitespace) || names_other_scheme(input) {
+        return None;
+    }
+    let text = match input.split_once("://") {
+        Some((scheme, rest)) if is_web(scheme) => rest,
+        // `ftp://name@host`, but not `name:password@host/?to=https://other.example`.
+        Some((scheme, _)) if !scheme.contains([':', '/', '?', '#', '@']) => return None,
+        _ => input,
+    };
+    text.split_once(':').filter(|(_, password_and_host)| {
+        password_and_host
+            .split('@')
+            .skip(1)
+            .any(|host| !host.is_empty() && !host.starts_with(['/', '?', '#']))
+    })
+}
+
+pub(crate) fn is_web(scheme: &str) -> bool {
+    ["http", "https"]
+        .iter()
+        .any(|web| scheme.eq_ignore_ascii_case(web))
 }
 
 /// Clipboard text pasted into the single-line address field: line breaks and tabs
@@ -98,6 +138,8 @@ pub fn external(input: &str) -> Result<String, String> {
     Ok(url)
 }
 
+const NO_LOGINS: &str = "Addresses containing usernames or passwords are not supported.";
+
 /// Only HTTP(S) can enter the remote content view. Never execute address-bar JS.
 pub fn address(input: &str) -> Result<String, String> {
     let input = input.trim();
@@ -112,31 +154,34 @@ pub fn address(input: &str) -> Result<String, String> {
         return Err("Only http:// and https:// websites are supported.".into());
     }
     if !parsed.username().is_empty() || parsed.password().is_some() {
-        return Err("Addresses containing usernames or passwords are not supported.".into());
+        return Err(NO_LOGINS.into());
     }
     Ok(parsed.into())
 }
 
 /// Text that is meant as an address, with `https://` before it if it names no scheme.
 pub fn with_scheme(input: &str) -> String {
-    let lower = input.to_ascii_lowercase();
-    let explicit = lower.contains("://")
-        || [
-            "javascript:",
-            "data:",
-            "file:",
-            "about:",
-            "mailto:",
-            "tel:",
-            "blob:",
-        ]
-        .iter()
-        .any(|s| lower.starts_with(s));
-    if explicit {
+    if input.contains("://") || names_other_scheme(input) {
         input.to_owned()
     } else {
         format!("https://{input}")
     }
+}
+
+/// Whether it starts with one of the schemes that are written without `//`.
+fn names_other_scheme(input: &str) -> bool {
+    let lower = input.to_ascii_lowercase();
+    [
+        "javascript:",
+        "data:",
+        "file:",
+        "about:",
+        "mailto:",
+        "tel:",
+        "blob:",
+    ]
+    .iter()
+    .any(|s| lower.starts_with(s))
 }
 
 pub fn allowed(value: &str) -> bool {
@@ -146,6 +191,7 @@ pub fn allowed(value: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::settings::SearchEngine;
     #[test]
     fn normalizes_addresses() {
         assert_eq!(address(" example.com ").unwrap(), "https://example.com/");
@@ -179,5 +225,79 @@ mod tests {
         assert!(!allowed("javascript:alert(1)"));
         assert!(allowed("https://example.com/"));
         assert!(!allowed(HOME)); // Internal tabs never enter the remote URL policy.
+    }
+    #[test]
+    fn a_typed_login_is_never_searched() {
+        for input in [
+            "my_name:secret@intranet",
+            "1name:secret@intranet",
+            "me%40work:secret@intranet",
+            "my_name:se/cret@host.example",
+            "my_name:se?cret@host.example",
+            "name:secret@intranet",
+            "my_name:secret@host.example",
+            "https://my_name:secret@intranet",
+            // The username is a mail address.
+            "me@work:secret@intranet",
+            // The password looks like a port and a path, or has an `@` in it.
+            "my_name:12/cret@intranet",
+            "my_name:se/c@ret@intranet",
+            "my_name:secret@intranet/a@",
+            // Nobody writes an address with a colon and no port.
+            "name:/secret@intranet",
+            "first.last:?secret@host.example",
+            // No scheme and no address, but still a password.
+            "name:se/cret@host.example",
+            "my.name:se/cret@host.example",
+            "https://my_name:se/cret@host.example",
+            "my_name:secret@intranet/?to=https://host.example",
+            " my_name:secret@intranet ",
+        ] {
+            assert_eq!(
+                resolve(input, SearchEngine::Google).unwrap_err(),
+                "Addresses containing usernames or passwords are not supported.",
+                "{input}"
+            );
+        }
+    }
+    #[test]
+    fn text_without_a_login_is_treated_as_before() {
+        for (input, search) in [
+            ("user@intranet", "user%40intranet"),
+            ("c++ map::at", "c%2B%2B+map%3A%3Aat"),
+            ("what is 10:30", "what+is+10%3A30"),
+            ("10:30", "10%3A30"),
+            ("my_name:secret", "my_name%3Asecret"),
+            ("my_name:secret@", "my_name%3Asecret%40"),
+            ("mail a:b@c", "mail+a%3Ab%40c"),
+        ] {
+            assert_eq!(
+                resolve(input, SearchEngine::Google).unwrap(),
+                format!("https://www.google.com/search?q={search}")
+            );
+        }
+        for (input, address) in [
+            ("localhost:8080/@vite", "https://localhost:8080/@vite"),
+            ("intranet:8080/@name", "https://intranet:8080/@name"),
+            ("host.example/a:b@c", "https://host.example/a:b@c"),
+            ("https://host.example/@name", "https://host.example/@name"),
+            (
+                "https://archive.example/https://host.example/@name",
+                "https://archive.example/https://host.example/@name",
+            ),
+        ] {
+            assert_eq!(resolve(input, SearchEngine::Google).unwrap(), address);
+        }
+        // Not taken for a login, though they look like one.
+        for input in [
+            "mailto:someone@host.example",
+            "javascript:a@b",
+            "ftp://name@host.example",
+        ] {
+            assert_eq!(
+                resolve(input, SearchEngine::Google).unwrap_err(),
+                "Only http:// and https:// websites are supported."
+            );
+        }
     }
 }
