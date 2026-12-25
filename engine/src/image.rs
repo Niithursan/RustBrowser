@@ -504,6 +504,11 @@ impl Images {
         (self.decoded + self.held).saturating_add(working)
     }
 
+    /// The bytes of the files that are not decoded yet.
+    pub fn held(&self) -> usize {
+        self.held
+    }
+
     /// The bytes that decoded pictures take.
     pub fn decoded(&self) -> usize {
         self.decoded

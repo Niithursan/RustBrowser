@@ -1472,8 +1472,8 @@ impl Computing {
                 if let Some(text) = element.attribute("style") {
                     cascade.attribute = sheets::read_style_attribute(text, base, images, ignored);
                 }
-                styles.made_for.sides = styles.made_for.sides.and(cascade.sides());
-                let of = Of {
+                styles.made_for.sides = styles.made_for.sides.with(cascade.sides());
+                let of = Basis {
                     rem: if parent_is_document {
                         ComputedStyle::INITIAL_FONT_SIZE
                     } else {
@@ -1764,7 +1764,7 @@ impl<'a> Cascade<'a> {
                 let Some(block) = rules.blocks.get(rule.block as usize) else {
                     continue;
                 };
-                sides = sides.and(block.sides);
+                sides = sides.with(block.sides);
                 let pseudo = rule.selector.pseudo_element;
                 for (tier, declarations) in [(normal, &block.normal), (important, &block.important)]
                 {
@@ -1789,7 +1789,7 @@ impl<'a> Cascade<'a> {
 
     /// The sides of the page area that units in any declaration here go by.
     fn sides(&self) -> Sides {
-        self.sides.and(self.attribute.sides)
+        self.sides.with(self.attribute.sides)
     }
 
     /// Hands on the declarations for `pseudo` (or the element itself) from lowest
@@ -1864,7 +1864,7 @@ impl<'a> Cascade<'a> {
         &self,
         pseudo: Option<PseudoElement>,
         (parent, around): (&ComputedStyle, &Arc<Map>),
-        of: Of,
+        of: Basis,
         fonts: &Fonts,
         resolving: &mut Resolving<'_>,
     ) -> (ComputedStyle, Arc<Map>) {
@@ -1943,7 +1943,7 @@ const MAX_FONT_SIZE: f32 = 100_000.0;
 fn compute_style(
     winners: &[Option<&Declared>; Property::COUNT],
     parent: &ComputedStyle,
-    of: Of,
+    of: Basis,
     fonts: &Fonts,
 ) -> ComputedStyle {
     let initial = ComputedStyle::initial();
@@ -2385,14 +2385,14 @@ fn absolute(color: &css_color::Color, current: Color) -> Color {
 
 /// What relative units go by that is the same all over an element.
 #[derive(Clone, Copy, Debug)]
-struct Of {
+struct Basis {
     /// The font size of the root element.
     rem: f32,
     area: Area,
 }
 
 /// What the relative units are in the font of `font_of`.
-fn units(of: Of, font_of: &ComputedStyle, fonts: &Fonts) -> Units {
+fn units(of: Basis, font_of: &ComputedStyle, fonts: &Fonts) -> Units {
     Units {
         em: font_of.font_size,
         rem: of.rem,
@@ -2404,7 +2404,7 @@ fn units(of: Of, font_of: &ComputedStyle, fonts: &Fonts) -> Units {
 
 /// A length as computed in the font of `font_of`: pixels, or something that waits for what
 /// a percentage in it is of.
-fn resolve(length: &Length, of: Of, font_of: &ComputedStyle, fonts: &Fonts) -> Size {
+fn resolve(length: &Length, of: Basis, font_of: &ComputedStyle, fonts: &Fonts) -> Size {
     let of_font = || units(of, font_of, fonts);
     let value = match length {
         Length::Px(px) => *px,

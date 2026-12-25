@@ -386,7 +386,7 @@ How each page process is kept apart and held to its limits:
   fuzzed every night.
 - **Files a page asks for.** A request is a number, one of two purposes (style sheet or
   picture) and an address. A page process is ended when the number is not the next one,
-  before it was sent any page, when it has none left or went back to the page before, after 4,096 files, or when
+  before it was sent any page, when there is no page any more, when the page was left for another (also after going back to it), after 4,096 files, or when
   the address is anything but a normal `https` one without a fragment; only the browser's own test pages may
   also name files of the browser (`rust-browser:`). For a test page only the files built into
   the browser are handed over, and everything else is missing. For a page of a real site the

@@ -682,7 +682,7 @@ fn read_items(items: Vec<Item>, base: &Base, images: &mut Images, ignored: &mut 
     for item in items {
         match item {
             Item::Declaration(declaration) => {
-                block.sides = block.sides.and(Sides::in_values(&declaration.value));
+                block.sides = block.sides.with(Sides::in_values(&declaration.value));
                 let (into, variables) = if declaration.important {
                     (&mut block.important, &mut important)
                 } else {
@@ -1261,6 +1261,22 @@ mod tests {
         let (set, ignored) = rules("<link rel=stylesheet href=0.css>", &files);
         assert_eq!(set.rules.len(), MAX_IMPORT_DEPTH + 1);
         assert!(!ignored.is_empty());
+        for (outer, inner) in [
+            ("media all", "supports (top: 0)"),
+            ("supports (top: 0)", "media all"),
+        ] {
+            for (deep, rules_read) in [(MAX_CONDITION_DEPTH, 1), (MAX_CONDITION_DEPTH + 1, 0)] {
+                let open: String = (0..deep)
+                    .map(|n| format!("@{} {{", if n % 2 == 0 { outer } else { inner }))
+                    .collect();
+                let page = format!("<style>{open}.a{{color:red}}{}</style>", "}".repeat(deep));
+                assert_eq!(
+                    rules(&page, &[]).0.rules.len(),
+                    rules_read,
+                    "{deep} {outer}"
+                );
+            }
+        }
         let deep = "@media all {".repeat(10_000) + ".a{color:red}" + &"}".repeat(10_000);
         let (set, ignored) = rules(&format!("<style>{deep}</style>"), &[]);
         assert!(set.rules.is_empty());

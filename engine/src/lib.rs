@@ -189,7 +189,8 @@ pub enum Event {
     },
     /// The page can be shown for the first time. More of it may still arrive.
     Ready,
-    /// The page looks different than before, because more of it arrived: draw it again.
+    /// The page looks different than before, because more of it arrived or its styles for a
+    /// new size of the page area are there: draw it again.
     Changed,
     /// The page is loaded: all its contents and files are in it, but for those that
     /// are missing.
@@ -890,6 +891,28 @@ mod tests {
         let blue = [0, 0, 255, 255];
         assert!(picture.pixels().chunks(4).all(|pixel| pixel == blue));
         assert_eq!(page.input(Input::Wheel { y: 10.0 }), []);
+    }
+
+    /// A window that is dragged gives many sizes, each before the styles for the last are there.
+    #[test]
+    fn a_large_page_that_is_dragged_waits_in_vain_only_once() {
+        let rows = "<div><b>a</b> <i>word</i></div>".repeat(60_000);
+        let html = format!("<style>div {{ margin: 1vw }}</style>{rows}");
+        let mut page = Page::open("", Sent::default(), Fonts::default());
+        let mut size = viewport();
+        page.set_viewport(size);
+        page.add(html.as_bytes());
+        page.end();
+        while page.work(Duration::from_secs(60)) {}
+        assert_eq!(page.restyling_took, Duration::ZERO);
+        let mut picture = Picture::new(8, 8).unwrap();
+        size.scale = 2.0;
+        page.set_viewport(size);
+        page.draw(&mut picture);
+        assert_eq!(page.restyling_took, Duration::MAX);
+        // Once it is there, it is known how long the next takes.
+        while page.work(Duration::from_secs(60)) {}
+        assert!(page.restyling_took > Duration::ZERO && page.restyling_took < Duration::MAX);
     }
 
     #[test]

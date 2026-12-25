@@ -517,6 +517,8 @@ impl<W: Write, M: Memory> Loop<'_, W, M> {
             opened.busy = true;
             return Ok(());
         };
+        // What it wants once it was complete is for a new size of the page area.
+        let was_complete = std::mem::take(&mut opened.complete);
         opened.files.push(wanted.file);
         let message = ToBrowser::Wanted {
             number: opened.files.len() as u32,
@@ -526,6 +528,9 @@ impl<W: Write, M: Memory> Loop<'_, W, M> {
             },
             address,
         };
+        if was_complete {
+            self.say(&ToBrowser::Complete)?;
+        }
         self.say(&message)
     }
 
@@ -1836,6 +1841,41 @@ mod tests {
         assert_eq!(count(&wanted), 1);
         assert_eq!(count(&ToBrowser::Ready), 1);
         assert_eq!(count(&ToBrowser::Complete), 1);
+    }
+
+    /// The browser would end a page process that calls a page complete that waits for a file.
+    #[test]
+    fn a_page_resized_while_it_completes_is_complete_before_it_asks_for_more() {
+        let mut memory = memory_with(&[(7, 40 * 30 * 4), (8, 80 * 30 * 4)]);
+        let wanted = |number, address: &str| ToBrowser::Wanted {
+            number,
+            kind: FileKind::Picture,
+            address: address.into(),
+        };
+        let wide = wanted(2, "https://a.example/house.png");
+        let is_picture = |message: &ToBrowser| matches!(message, ToBrowser::Picture { .. });
+        let (exit, sent, _) = converse(&mut memory, None, |browser| {
+            browser.does(&fonts_message());
+            browser.does(&size(1, 40, 30, 7));
+            browser.say(&start(1, 0.0, "https://a.example/"));
+            let html = "<style>@media (min-width: 60px) { p { background: url(house.png) } }
+                </style><p>Text<img src=a.png width=9 height=9>";
+            browser.say(&ToPage::Contents(html.into()));
+            browser.say(&ToPage::End);
+            while browser.hear().is_some_and(|message| !is_picture(&message)) {}
+            // It has all it needs, but the browser still has its picture's memory, so it
+            // cannot draw that yet.
+            browser.say(&told(1, FilePart::Missing));
+            std::thread::sleep(Duration::from_millis(300));
+            browser.does(&size(2, 80, 30, 8));
+            browser.hear_until(&wide);
+            browser.say(&told(2, FilePart::Missing));
+            while browser.hear().is_some_and(|message| !is_picture(&message)) {}
+        });
+        assert_eq!(exit, Exit::Closed);
+        let place = |message| sent.iter().position(|said| *said == message);
+        assert!(place(ToBrowser::Complete).is_some(), "{sent:?}");
+        assert!(place(ToBrowser::Complete) < place(wide), "{sent:?}");
     }
 
     #[test]

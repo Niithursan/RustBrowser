@@ -214,10 +214,9 @@ impl Files {
         missing.chain(&self.left_out).cloned()
     }
 
-    /// How many bytes the pictures take that the page itself needs.
+    /// How many bytes the pictures take that are here, for any size of the page area.
     fn size(&self) -> usize {
-        let used = self.used.iter().filter_map(|&at| self.asked.get(at));
-        let sizes = used.map(|asked| match &asked.state {
+        let sizes = self.asked.iter().map(|asked| match &asked.state {
             State::Here(Some(file)) => file.size(),
             _ => 0,
         });
@@ -539,11 +538,10 @@ impl Making {
                 if pace.ends_before_long_step() {
                     return (stage, Progress::More);
                 }
-                let memory = made.flow.memory_left;
-                if made
-                    .images
-                    .decode_next(memory.saturating_sub(around.kept_files))
-                {
+                // Those that are not decoded yet count among the pictures.
+                let kept = around.kept_files.saturating_sub(made.images.held());
+                let memory = made.flow.memory_left.saturating_sub(kept);
+                if made.images.decode_next(memory) {
                     return (stage, Progress::Done);
                 }
                 let lost = made.images.take_lost();
@@ -553,7 +551,7 @@ impl Making {
                 // What stands for those is not in the flow yet. This happens once: there
                 // is nothing left to decode after it. The page's own text is there already,
                 // so an icon and words only get what it and the pictures leave.
-                let mut left = made.flow.memory_left.saturating_sub(made.images.decoded());
+                let mut left = memory.saturating_sub(made.images.decoded());
                 let styles = Arc::make_mut(&mut made.styles);
                 for picture in self.pictures.iter().filter(|p| lost.contains(&p.node)) {
                     let element = made.document.element(picture.node);
@@ -740,7 +738,7 @@ impl Loading {
             self.files.start_over();
             self.arrived();
             if let Some(again) = &mut self.again {
-                again.is_drawn = false;
+                *again = Again::default();
             }
         }
         let making = self.drafts.as_mut().map(|drafts| &mut drafts.making);
@@ -1304,7 +1302,10 @@ impl Page {
         let again = self.loading.as_mut().and_then(|l| l.again.as_mut());
         let is_first = again.is_some_and(|again| !std::mem::replace(&mut again.is_drawn, true));
         if is_first && self.restyling_took <= RESTYLED_AT_ONCE {
-            self.go_on(&mut Pace::within(RESTYLED_AT_ONCE));
+            if self.go_on(&mut Pace::within(RESTYLED_AT_ONCE)) == Progress::More {
+                // The next sizes, as of a window that is dragged, do not wait in vain too.
+                self.restyling_took = Duration::MAX;
+            }
             // It is about to be drawn.
             self.events.retain(|event| *event != Event::Changed);
         }

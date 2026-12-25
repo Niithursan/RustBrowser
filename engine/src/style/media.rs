@@ -248,10 +248,11 @@ fn query_of(words: &[Sibling<'_>], ignored: &mut Ignored) -> Option<Condition<Te
     let query = match rest.split_first() {
         None => is_kind,
         Some((and, rest)) if is_word(*and, "and") => {
-            let rest = Condition::read(rest, &mut |item| test(item, ignored))?;
-            if matches!(rest, Condition::Any(_)) {
+            // It needs brackets here.
+            if rest.iter().any(|word| is_word(*word, "or")) {
                 return None;
             }
+            let rest = Condition::read(rest, &mut |item| test(item, ignored))?;
             Condition::All(vec![is_kind, rest])
         }
         Some(_) => return None,
@@ -539,11 +540,11 @@ impl Sides {
             _ => None,
         });
         units.fold(Sides::default(), |sides, unit| match unit {
-            Unit::Width => sides.and(Sides {
+            Unit::Width => sides.with(Sides {
                 width: true,
                 height: false,
             }),
-            Unit::Height => sides.and(Sides {
+            Unit::Height => sides.with(Sides {
                 width: false,
                 height: true,
             }),
@@ -555,7 +556,8 @@ impl Sides {
         })
     }
 
-    pub fn and(self, other: Sides) -> Sides {
+    /// Those of both.
+    pub fn with(self, other: Sides) -> Sides {
         Sides {
             width: self.width || other.width,
             height: self.height || other.height,
@@ -665,6 +667,9 @@ mod tests {
             "(calc(1px * 2) < width)",
             "screen and (min-width: 700px) and (max-width: 900px)",
             "(min-width: 900px), (height)",
+            "screen and ((min-width: 900px) or (orientation: landscape))",
+            "only screen and (((min-width: 900px) or (height: 600px)))",
+            "not screen and ((min-width: 900px) or (height: 601px))",
             "(max-device-width: 800px)",
             "(orientation: landscape)",
             "(aspect-ratio: 4/3)",
