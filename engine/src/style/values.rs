@@ -30,7 +30,7 @@
 use super::grid::{self, Areas, GridFlow, GridLine, TrackList, TrackSize};
 use super::variables::Pending;
 use crate::css::color;
-use crate::css::math::{self, Math, Read};
+use crate::css::math::{self, Math, Read, Unit};
 use crate::css::parser::{Declaration, Sibling, Value, component_values, siblings, to_text};
 use crate::css::tokenizer::Token;
 use crate::font::Family;
@@ -679,10 +679,7 @@ impl Property {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Length {
     Px(f32),
-    Em(f32),
-    Rem(f32),
-    Ex(f32),
-    Ch(f32),
+    Relative(f32, Unit),
     Percent(f32),
     /// `calc()` and the like with more than one unit in it.
     Math(Arc<Math>),
@@ -697,7 +694,7 @@ impl Length {
         }
     }
 
-    /// Goes by a font.
+    /// Goes by a font or the page area.
     pub fn is_relative(&self) -> bool {
         match self {
             Length::Px(_) | Length::Percent(_) => false,
@@ -711,10 +708,7 @@ impl From<math::Length> for Length {
     fn from(length: math::Length) -> Length {
         match length {
             math::Length::Px(n) => Length::Px(cut(n)),
-            math::Length::Em(n) => Length::Em(cut(n)),
-            math::Length::Rem(n) => Length::Rem(cut(n)),
-            math::Length::Ex(n) => Length::Ex(cut(n)),
-            math::Length::Ch(n) => Length::Ch(cut(n)),
+            math::Length::Relative(n, unit) => Length::Relative(cut(n), unit),
             math::Length::Percent(n) => Length::Percent(cut(n)),
             math::Length::Math(math) => Length::Math(Arc::new(math)),
         }
@@ -1220,10 +1214,7 @@ pub fn length_from_zero(item: Sibling<'_>) -> Option<Length> {
     };
     Some(match length(item)? {
         Length::Px(n) => Length::Px(least(n)?),
-        Length::Em(n) => Length::Em(least(n)?),
-        Length::Rem(n) => Length::Rem(least(n)?),
-        Length::Ex(n) => Length::Ex(least(n)?),
-        Length::Ch(n) => Length::Ch(least(n)?),
+        Length::Relative(n, unit) => Length::Relative(least(n)?, unit),
         Length::Percent(n) => Length::Percent(least(n)?),
         Length::Math(math) => Length::Math(Arc::new(Arc::unwrap_or_clone(math).not_negative())),
     })
@@ -2303,13 +2294,7 @@ pub fn length((value, inner): Sibling<'_>) -> Option<Length> {
             if let Some(px) = math::absolute(unit) {
                 return Some(Length::Px(finite(f64::from(n) * px)?));
             }
-            Some(match unit.to_ascii_lowercase().as_str() {
-                "em" => Length::Em(n),
-                "rem" => Length::Rem(n),
-                "ex" => Length::Ex(n),
-                "ch" => Length::Ch(n),
-                _ => return None,
-            })
+            Some(Length::Relative(n, Unit::named(unit)?))
         }
         _ => match math::read(value, inner)? {
             Read::Number(_) => None,
@@ -2373,7 +2358,7 @@ fn font_size(values: &[Sibling<'_>]) -> Option<Declared> {
         return Some(Declared::FontSize(size));
     }
     Some(Declared::FontSize(match length_from_zero(*only)? {
-        Length::Em(n) => FontSize::Relative(n),
+        Length::Relative(n, Unit::Em) => FontSize::Relative(n),
         Length::Percent(n) => FontSize::Relative(n / 100.0),
         other => FontSize::Length(other),
     }))
@@ -2544,7 +2529,7 @@ mod tests {
         assert_eq!(one("color: inherit"), Declared::Inherit);
         assert_eq!(
             one("margin-top: 2em"),
-            Declared::Margin(LengthOrAuto::Length(Length::Em(2.0)))
+            Declared::Margin(LengthOrAuto::Length(Length::Relative(2.0, Unit::Em)))
         );
         assert_eq!(
             one("margin-left: auto"),
@@ -2713,7 +2698,7 @@ mod tests {
         }
         assert_eq!(
             one("background-position: 3px -1em"),
-            Declared::BackgroundPosition([Length::Px(3.0), Length::Em(-1.0)])
+            Declared::BackgroundPosition([Length::Px(3.0), Length::Relative(-1.0, Unit::Em)])
         );
         for text in [
             "background-position: left right",
@@ -2830,7 +2815,10 @@ mod tests {
             one("text-align: end"),
             Declared::TextAlign(TextAlign::Right)
         );
-        assert_eq!(one("text-indent: -2em"), Declared::Length(Length::Em(-2.0)));
+        assert_eq!(
+            one("text-indent: -2em"),
+            Declared::Length(Length::Relative(-2.0, Unit::Em))
+        );
         assert_eq!(
             one("letter-spacing: normal"),
             Declared::Length(Length::Px(0.0))

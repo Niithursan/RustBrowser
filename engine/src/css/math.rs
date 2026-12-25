@@ -2,7 +2,7 @@
 //!
 //! Everything that is known is worked out while they are read. What is left of a
 //! length is a sum with one part for each unit, and the choices (`min()` and `max()`)
-//! that wait for the font or for what a percentage is of. Numbers are always known, as
+//! that wait for the font, the page area or what a percentage is of. Numbers are always known, as
 //! the functions that would make one of a length are not supported.
 //!
 //! A page decides how deep these are nested, so what goes down into them goes no deeper
@@ -19,6 +19,65 @@ pub const MOST_DEPTH: usize = 32;
 /// The standard asks for 32.
 pub const MOST_SUMS: usize = 256;
 
+/// A unit that is as large as a font or the page area makes it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Unit {
+    Em,
+    Rem,
+    Ex,
+    Ch,
+    /// A hundredth of the page area's width.
+    Width,
+    Height,
+    /// Of its smaller side.
+    Smaller,
+    Larger,
+}
+
+impl Unit {
+    const ALL: [Unit; 8] = [
+        Unit::Em,
+        Unit::Rem,
+        Unit::Ex,
+        Unit::Ch,
+        Unit::Width,
+        Unit::Height,
+        Unit::Smaller,
+        Unit::Larger,
+    ];
+
+    pub fn named(name: &str) -> Option<Unit> {
+        let name = name.to_ascii_lowercase();
+        // The page area has no bars that come and go, so the small, the large and the
+        // dynamic viewport are all the same.
+        let of_area = match name.as_bytes() {
+            [b's' | b'l' | b'd', b'v', ..] => &name[1..],
+            _ => name.as_str(),
+        };
+        Some(match of_area {
+            // Text always runs from left to right here.
+            "vw" | "vi" => Unit::Width,
+            "vh" | "vb" => Unit::Height,
+            "vmin" => Unit::Smaller,
+            "vmax" => Unit::Larger,
+            _ => match name.as_str() {
+                "em" => Unit::Em,
+                "rem" => Unit::Rem,
+                "ex" => Unit::Ex,
+                "ch" => Unit::Ch,
+                _ => return None,
+            },
+        })
+    }
+}
+
+/// How large the page area is, in CSS pixels.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Area {
+    pub width: f32,
+    pub height: f32,
+}
+
 /// What the relative units are, in CSS pixels.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Units {
@@ -26,16 +85,37 @@ pub struct Units {
     pub rem: f32,
     pub ex: f32,
     pub ch: f32,
+    pub area: Area,
+}
+
+impl Units {
+    pub fn of(&self, unit: Unit) -> f32 {
+        let Area { width, height } = self.area;
+        match unit {
+            Unit::Em => self.em,
+            Unit::Rem => self.rem,
+            Unit::Ex => self.ex,
+            Unit::Ch => self.ch,
+            Unit::Width => width / 100.0,
+            Unit::Height => height / 100.0,
+            Unit::Smaller => width.min(height) / 100.0,
+            Unit::Larger => width.max(height) / 100.0,
+        }
+    }
+
+    /// The bits of all of them.
+    pub fn bits(&self) -> [u32; 6] {
+        let Area { width, height } = self.area;
+        [self.em, self.rem, self.ex, self.ch, width, height].map(f32::to_bits)
+    }
 }
 
 /// One length for each unit, added up.
 #[derive(Clone, Copy, Debug, Default)]
 struct Parts {
     px: f64,
-    em: f64,
-    rem: f64,
-    ex: f64,
-    ch: f64,
+    /// By [`Unit`].
+    of: [f64; Unit::ALL.len()],
     /// `None` if no percentage is written, which is not the same as one of 0.
     percent: Option<f64>,
 }
@@ -46,28 +126,30 @@ impl Parts {
         !self.is_relative() && self.percent.is_none()
     }
 
-    /// Has a unit that goes by a font.
+    /// Has a unit that goes by a font or the page area.
     fn is_relative(&self) -> bool {
-        [self.em, self.rem, self.ex, self.ch] != [0.0; 4]
+        self.of != [0.0; Unit::ALL.len()]
+    }
+
+    /// Those units, with how many there are of each.
+    fn relative(&self) -> impl Iterator<Item = (f64, Unit)> {
+        let all = self.of.into_iter().zip(Unit::ALL);
+        all.filter(|(n, _)| *n != 0.0)
     }
 
     fn map(self, with: impl Fn(f64) -> f64) -> Parts {
         Parts {
             px: with(self.px),
-            em: with(self.em),
-            rem: with(self.rem),
-            ex: with(self.ex),
-            ch: with(self.ch),
+            of: self.of.map(&with),
             percent: self.percent.map(with),
         }
     }
 
     fn add(&mut self, other: &Parts) {
         self.px += other.px;
-        self.em += other.em;
-        self.rem += other.rem;
-        self.ex += other.ex;
-        self.ch += other.ch;
+        for (own, other) in self.of.iter_mut().zip(other.of) {
+            *own += other;
+        }
         self.percent = match (self.percent, other.percent) {
             (Some(own), Some(other)) => Some(own + other),
             (own, other) => own.or(other),
@@ -75,11 +157,11 @@ impl Parts {
     }
 
     /// The bits of all of it, with a negative zero made positive.
-    fn bits(&self) -> [u64; 7] {
+    fn bits(&self) -> ([u64; 2], [u64; Unit::ALL.len()], bool) {
+        let bits = |n: f64| (n + 0.0).to_bits();
         let percent = self.percent.unwrap_or(0.0);
-        let [px, em, rem, ex, ch, percent] =
-            [self.px, self.em, self.rem, self.ex, self.ch, percent].map(|n| (n + 0.0).to_bits());
-        [px, em, rem, ex, ch, percent, self.percent.is_some().into()]
+        let own = [bits(self.px), bits(percent)];
+        (own, self.of.map(bits), self.percent.is_some())
     }
 }
 
@@ -186,28 +268,16 @@ impl Sum {
         matches(&self.parts) || inside.any(|sum| sum.any(matches))
     }
 
-    /// The same with every unit of a font in pixels.
+    /// The same with every unit of a font or the page area in pixels.
     fn with_units(&self, units: &Units) -> Sum {
-        let Parts {
-            px,
-            em,
-            rem,
-            ex,
-            ch,
-            percent,
-        } = self.parts;
-        let relative = [
-            (em, units.em),
-            (rem, units.rem),
-            (ex, units.ex),
-            (ch, units.ch),
-        ];
-        let relative = relative.into_iter().filter(|(n, _)| *n != 0.0);
-        let relative: f64 = relative.map(|(n, unit)| n * f64::from(unit)).sum();
+        let relative = self.parts.relative();
+        let relative: f64 = relative
+            .map(|(n, unit)| n * f64::from(units.of(unit)))
+            .sum();
         let own = Sum {
             parts: Parts {
-                px: px + relative,
-                percent,
+                px: self.parts.px + relative,
+                percent: self.parts.percent,
                 ..Parts::default()
             },
             choices: Vec::new(),
@@ -218,7 +288,7 @@ impl Sum {
         })
     }
 
-    /// Its size in pixels once no unit of a font is left in it, a percentage being `of`
+    /// Its size in pixels once no such unit is left in it, a percentage being `of`
     /// that length.
     fn size(&self, of: f64) -> f64 {
         let part = |percent: f64| {
@@ -246,7 +316,7 @@ fn choose(largest: bool, numbers: impl IntoIterator<Item = f64>) -> f64 {
     numbers.into_iter().reduce(choose).unwrap_or(f64::NAN)
 }
 
-/// A length that waits for the font or for what its percentages are of.
+/// A length that waits for the font, the page area or what its percentages are of.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Math {
     sum: Sum,
@@ -258,10 +328,7 @@ pub struct Math {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Length {
     Px(f64),
-    Em(f64),
-    Rem(f64),
-    Ex(f64),
-    Ch(f64),
+    Relative(f64, Unit),
     Percent(f64),
     /// More than one of them.
     Math(Math),
@@ -273,7 +340,7 @@ impl Math {
         self.sum.any(&|parts| parts.percent.is_some())
     }
 
-    /// Has a unit somewhere that goes by a font.
+    /// Has a unit somewhere that goes by a font or the page area.
     pub fn is_relative(&self) -> bool {
         self.sum.any(&Parts::is_relative)
     }
@@ -291,7 +358,7 @@ impl Math {
         }
     }
 
-    /// What is left of it in a font: pixels, or something that has a percentage.
+    /// What is left of it with these units: pixels, or something that has a percentage.
     pub fn with_units(&self, units: &Units) -> Length {
         let math = Math {
             sum: self.sum.with_units(units),
@@ -300,7 +367,7 @@ impl Math {
         math.simplified()
     }
 
-    /// Its size in pixels, a percentage being `of` that length. No unit of a font may be
+    /// Its size in pixels, a percentage being `of` that length. No relative unit may be
     /// left in it. What is no number is 0.
     pub fn size(&self, of: f64) -> f64 {
         self.within(self.sum.size(of))
@@ -321,27 +388,19 @@ impl Math {
         if let Some(px) = self.sum.known() {
             return Length::Px(self.within(px));
         }
-        let Parts {
-            px,
-            em,
-            rem,
-            ex,
-            ch,
-            percent,
-        } = self.sum.parts;
-        let units = [em, rem, ex, ch];
-        let used = units.iter().filter(|n| **n != 0.0).count() + usize::from(percent.is_some());
-        if px != 0.0 || used != 1 || !self.sum.choices.is_empty() {
+        let parts = self.sum.parts;
+        let used = parts.relative().count() + usize::from(parts.percent.is_some());
+        if parts.px != 0.0 || used != 1 || !self.sum.choices.is_empty() {
             return Length::Math(self);
         }
-        let of = [Length::Em, Length::Rem, Length::Ex, Length::Ch];
-        let unit = units.into_iter().zip(of).find(|(n, _)| *n != 0.0);
-        let (n, of) = unit.unwrap_or((percent.unwrap_or(0.0), Length::Percent));
-        // Without end is also without end in pixels.
-        if n.is_finite() {
-            of(self.within(n))
-        } else {
-            Length::Px(self.within(n))
+        let unit = parts.relative().next();
+        let n = unit.map_or(parts.percent.unwrap_or(0.0), |(n, _)| n);
+        let within = self.within(n);
+        match unit {
+            // Without end is also without end in pixels.
+            _ if !n.is_finite() => Length::Px(within),
+            Some((_, unit)) => Length::Relative(within, unit),
+            None => Length::Percent(within),
         }
     }
 }
@@ -606,13 +665,9 @@ fn operand((value, inner): Sibling<'_>, depth: usize) -> Option<Typed> {
             if let Some(px) = absolute(unit) {
                 return length(Parts { px: n * px, ..none });
             }
-            length(match unit.to_ascii_lowercase().as_str() {
-                "em" => Parts { em: n, ..none },
-                "rem" => Parts { rem: n, ..none },
-                "ex" => Parts { ex: n, ..none },
-                "ch" => Parts { ch: n, ..none },
-                _ => return None,
-            })
+            let mut parts = none;
+            parts.of[Unit::named(unit)? as usize] = n;
+            length(parts)
         }
         Value::Token(Token::Ident(word)) => {
             Some(Typed::Number(match word.to_ascii_lowercase().as_str() {

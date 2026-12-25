@@ -9,16 +9,19 @@
 mod attributes;
 pub mod grid;
 pub(crate) mod matching;
+pub mod media;
 pub mod sheets;
+mod supports;
 pub mod values;
 pub mod variables;
 
 pub use values::{Color, Display};
 
+use crate::Viewport;
 use crate::address::Base;
 use crate::controls::{self, Control};
 use crate::css::color as css_color;
-use crate::css::math::{self, Math, Units};
+use crate::css::math::{self, Area, Math, Unit, Units};
 use crate::css::selector::{MissingPart, PseudoElement};
 use crate::dom::{Document, Element, Namespace, NodeData, NodeId};
 use crate::embedded::Embedded;
@@ -28,6 +31,7 @@ use crate::image::{ImageId, Images, Missing, Seen};
 use crate::pace::{Pace, Progress};
 pub use grid::GridStyle;
 use matching::{Context, Positions};
+use media::Sides;
 use sheets::{Block, RuleSet, Written};
 use std::collections::{BTreeSet, HashMap};
 use std::hash::{Hash, Hasher};
@@ -785,6 +789,44 @@ pub struct Styles {
     pseudo: HashMap<(NodeId, PseudoElement), StyleId>,
     /// See [`Styles::memory`].
     memory: usize,
+    made_for: MadeFor,
+}
+
+/// The page area that styles were made for, and what of it they go by.
+#[derive(Clone, Debug)]
+struct MadeFor {
+    viewport: Viewport,
+    /// Which of the media that the page's rules name hold in it.
+    media: Vec<bool>,
+    /// The sides that units in what counted for any element go by.
+    sides: Sides,
+}
+
+impl Default for MadeFor {
+    fn default() -> MadeFor {
+        MadeFor {
+            viewport: Viewport::ASSUMED,
+            media: Vec::new(),
+            sides: Sides::default(),
+        }
+    }
+}
+
+impl MadeFor {
+    fn new(rules: &RuleSet, viewport: Viewport) -> MadeFor {
+        MadeFor {
+            viewport,
+            media: rules.media_in(viewport),
+            sides: Sides::default(),
+        }
+    }
+
+    /// Whether what was made is the same for another page area.
+    fn suits(&self, rules: &RuleSet, viewport: Viewport) -> bool {
+        viewport == self.viewport
+            || (self.sides.same_in(self.viewport, viewport)
+                && rules.media_in(viewport) == self.media)
+    }
 }
 
 /// About the most each different style takes: here twice, and what the declarations it is
@@ -809,6 +851,21 @@ impl Styles {
     pub fn of_pseudo(&self, node: NodeId, pseudo: PseudoElement) -> Option<&ComputedStyle> {
         let id = self.pseudo.get(&(node, pseudo))?;
         self.shared.get(id.0 as usize)
+    }
+
+    /// Whether they are the same for a page area of this size. `rules` are the page's.
+    pub fn suit(&self, rules: &RuleSet, viewport: Viewport) -> bool {
+        self.made_for.suits(rules, viewport)
+    }
+
+    /// Whether they were made for this page area, or are the same for every one.
+    pub fn are_for(&self, viewport: Viewport) -> bool {
+        self.made_for.viewport == viewport || !self.go_by_area()
+    }
+
+    /// Whether another page area can make them different.
+    pub fn go_by_area(&self) -> bool {
+        self.made_for.sides != Sides::default() || !self.made_for.media.is_empty()
     }
 
     #[cfg(test)]
@@ -1271,10 +1328,12 @@ pub struct Sources<'a> {
 }
 
 impl Computing {
-    pub fn new(document: &Document) -> Computing {
+    /// Starts to compute the styles for a page area.
+    pub fn new(document: &Document, rules: &RuleSet, viewport: Viewport) -> Computing {
         Computing {
             styles: Styles {
                 by_node: vec![None; document.nodes.len()],
+                made_for: MadeFor::new(rules, viewport),
                 ..Styles::default()
             },
             positions: Positions::build(document),
@@ -1308,6 +1367,16 @@ impl Computing {
             self.add(id, depth, sources, images, ignored);
         }
         Progress::Done
+    }
+
+    /// Goes on for a page area of another size. False, changing nothing, if that makes a
+    /// difference to what is computed already.
+    pub fn go_on_for(&mut self, rules: &RuleSet, viewport: Viewport) -> bool {
+        let suits = self.styles.made_for.suits(rules, viewport);
+        if suits {
+            self.styles.made_for.viewport = viewport;
+        }
+        suits
     }
 
     /// [`Styles::memory`] of those there are so far.
@@ -1381,7 +1450,8 @@ impl Computing {
                     .and_then(|p| document.nodes.get(p))
                     .is_some_and(|p| matches!(p.data, NodeData::Document { .. }));
                 let picture = is_picture(element);
-                let mut cascade = Cascade::new(&context, ancestors, page_rules, id);
+                let media = &styles.made_for.media;
+                let mut cascade = Cascade::new(&context, ancestors, (page_rules, media), id);
                 // The words in a header cell are in the middle unless something around
                 // it says where text goes.
                 if element.name == "th" && parent.text_align == TextAlign::Start {
@@ -1402,10 +1472,14 @@ impl Computing {
                 if let Some(text) = element.attribute("style") {
                     cascade.attribute = sheets::read_style_attribute(text, base, images, ignored);
                 }
-                let rem = if parent_is_document {
-                    ComputedStyle::INITIAL_FONT_SIZE
-                } else {
-                    *root_font_size
+                styles.made_for.sides = styles.made_for.sides.with(cascade.sides());
+                let of = Basis {
+                    rem: if parent_is_document {
+                        ComputedStyle::INITIAL_FONT_SIZE
+                    } else {
+                        *root_font_size
+                    },
+                    area: styles.made_for.viewport.css_area(),
                 };
                 let around = variables.around();
                 let mut resolving = Resolving {
@@ -1414,7 +1488,7 @@ impl Computing {
                     ignored,
                 };
                 let (mut style, own) =
-                    cascade.computed(None, (&parent, &around), rem, fonts, &mut resolving);
+                    cascade.computed(None, (&parent, &around), of, fonts, &mut resolving);
                 // A table stands where such an alignment says, but does not pass it on.
                 if element.name == "table" && style.text_align.moves_blocks() {
                     style.text_align = TextAlign::Start;
@@ -1451,7 +1525,7 @@ impl Computing {
                     };
                     let around = (&style, &own);
                     let (generated, _) =
-                        cascade.computed(Some(pseudo), around, rem, fonts, &mut resolving);
+                        cascade.computed(Some(pseudo), around, of, fonts, &mut resolving);
                     if generated.generates().is_none() {
                         continue;
                     }
@@ -1553,7 +1627,7 @@ pub fn compute(
         base,
         fonts,
     };
-    let mut computing = Computing::new(document);
+    let mut computing = Computing::new(document, page_rules, Viewport::ASSUMED);
     let done = computing.compute(sources, images, ignored, &mut Pace::unlimited());
     assert_eq!(done, Progress::Done);
     let (mut styles, pictures) = computing.finish();
@@ -1644,6 +1718,8 @@ impl Ancestors {
 /// highest.
 struct Cascade<'a> {
     found: Vec<Found<'a>>,
+    /// The sides of the page area that units in those go by.
+    sides: Sides,
     /// What other attributes ask for, which every rule of the page wins over.
     hints: Written,
     /// The `style` attribute's declarations, read.
@@ -1663,10 +1739,11 @@ impl<'a> Cascade<'a> {
     fn new(
         context: &Context,
         ancestors: &Ancestors,
-        page_rules: &'a RuleSet,
+        (page_rules, media): (&'a RuleSet, &[bool]),
         id: NodeId,
     ) -> Cascade<'a> {
         let mut found = Vec::new();
+        let mut sides = Sides::default();
         let quirks = context.quirks.then(quirks_rules);
         let default = [Some(default_rules()), quirks].into_iter().flatten();
         let default = default.map(|rules| (rules, Tier::DefaultNormal, Tier::DefaultImportant));
@@ -1676,13 +1753,18 @@ impl<'a> Cascade<'a> {
                 let Some(rule) = rules.rules.get(index as usize) else {
                     continue;
                 };
-                if !ancestors.may_have(&rule.ancestor_hints) || !context.matches(&rule.selector, id)
+                // Only the page's own rules ask for media.
+                let holds = |at: u32| media.get(at as usize) == Some(&true);
+                if !rule.media.is_none_or(holds)
+                    || !ancestors.may_have(&rule.ancestor_hints)
+                    || !context.matches(&rule.selector, id)
                 {
                     continue;
                 }
                 let Some(block) = rules.blocks.get(rule.block as usize) else {
                     continue;
                 };
+                sides = sides.with(block.sides);
                 let pseudo = rule.selector.pseudo_element;
                 for (tier, declarations) in [(normal, &block.normal), (important, &block.important)]
                 {
@@ -1699,9 +1781,15 @@ impl<'a> Cascade<'a> {
         found.sort_by_key(|f| (f.tier, f.specificity, f.order));
         Cascade {
             found,
+            sides,
             hints: Written::default(),
             attribute: Block::default(),
         }
+    }
+
+    /// The sides of the page area that units in any declaration here go by.
+    fn sides(&self) -> Sides {
+        self.sides.with(self.attribute.sides)
     }
 
     /// Hands on the declarations for `pseudo` (or the element itself) from lowest
@@ -1776,7 +1864,7 @@ impl<'a> Cascade<'a> {
         &self,
         pseudo: Option<PseudoElement>,
         (parent, around): (&ComputedStyle, &Arc<Map>),
-        rem: f32,
+        of: Basis,
         fonts: &Fonts,
         resolving: &mut Resolving<'_>,
     ) -> (ComputedStyle, Arc<Map>) {
@@ -1798,7 +1886,7 @@ impl<'a> Cascade<'a> {
         });
         let own = variables.declare(around, sets, ignored);
         if !waits {
-            return (compute_style(&winners, parent, rem, fonts), own);
+            return (compute_style(&winners, parent, of, fonts), own);
         }
         let mut outcomes: Vec<(&Arc<Pending>, _)> = Vec::new();
         for winner in winners.iter().flatten() {
@@ -1818,7 +1906,7 @@ impl<'a> Cascade<'a> {
                 *winner = set.map(|(_, value)| value);
             }
         }
-        (compute_style(&winners, parent, rem, fonts), own)
+        (compute_style(&winners, parent, of, fonts), own)
     }
 }
 
@@ -1855,7 +1943,7 @@ const MAX_FONT_SIZE: f32 = 100_000.0;
 fn compute_style(
     winners: &[Option<&Declared>; Property::COUNT],
     parent: &ComputedStyle,
-    rem: f32,
+    of: Basis,
     fonts: &Fonts,
 ) -> ComputedStyle {
     let initial = ComputedStyle::initial();
@@ -1870,7 +1958,7 @@ fn compute_style(
     let medium = if style.monospace_only { 13.0 } else { 16.0 };
     // Relative font sizes take the parent's font.
     let parent_font =
-        |length: &Length| resolve(length, rem, parent, fonts).resolve(parent.font_size);
+        |length: &Length| resolve(length, of, parent, fonts).resolve(parent.font_size);
     (style.font_size, style.keyword_size) = match get(Property::FontSize) {
         Source::Own(Declared::FontSize(FontSize::Keyword(k))) => (k * medium, Some(*k)),
         Source::Own(Declared::FontSize(FontSize::Relative(m))) => match parent.keyword_size {
@@ -1923,7 +2011,7 @@ fn compute_style(
     };
     let own_font = style.clone();
     // Lengths in the element's own font; percentages are kept for layout.
-    let length = |length: &Length| resolve(length, rem, &own_font, fonts);
+    let length = |length: &Length| resolve(length, of, &own_font, fonts);
     for side in [TOP, RIGHT, BOTTOM, LEFT] {
         style.margin[side] = match get(values::MARGINS[side]) {
             Source::Own(Declared::Margin(LengthOrAuto::Auto)) => Size::Auto,
@@ -2157,7 +2245,7 @@ fn compute_style(
         _ => None,
     };
     style.flex = flex_style(&get, &parent.flex, &length);
-    let units = || units(rem, &style, fonts);
+    let units = || units(of, &style, fonts);
     style.grid = grid::computed(&get, parent.grid.as_deref(), &units);
     style.counter_reset = counters(Property::CounterReset, &parent.counter_reset);
     style.counter_increment = counters(Property::CounterIncrement, &parent.counter_increment);
@@ -2295,41 +2383,46 @@ fn absolute(color: &css_color::Color, current: Color) -> Color {
     }
 }
 
+/// What relative units go by that is the same all over an element.
+#[derive(Clone, Copy, Debug)]
+struct Basis {
+    /// The font size of the root element.
+    rem: f32,
+    area: Area,
+}
+
 /// What the relative units are in the font of `font_of`.
-fn units(rem: f32, font_of: &ComputedStyle, fonts: &Fonts) -> Units {
+fn units(of: Basis, font_of: &ComputedStyle, fonts: &Fonts) -> Units {
     Units {
         em: font_of.font_size,
-        rem,
+        rem: of.rem,
         ex: font::x_height(fonts, font_of.face(), font_of.font_size),
         ch: font::zero_width(fonts, font_of.face(), font_of.font_size),
+        area: of.area,
     }
 }
 
 /// A length as computed in the font of `font_of`: pixels, or something that waits for what
 /// a percentage in it is of.
-fn resolve(length: &Length, rem: f32, font_of: &ComputedStyle, fonts: &Fonts) -> Size {
-    let size = font_of.font_size;
-    let of_font = |math: &Math| {
-        if math.is_relative() {
-            units(rem, font_of, fonts)
-        } else {
-            Units::default()
-        }
-    };
+fn resolve(length: &Length, of: Basis, font_of: &ComputedStyle, fonts: &Fonts) -> Size {
+    let of_font = || units(of, font_of, fonts);
     let value = match length {
         Length::Px(px) => *px,
-        Length::Em(n) => n * size,
-        Length::Rem(n) => n * rem,
-        Length::Ex(n) => n * font::x_height(fonts, font_of.face(), size),
-        Length::Ch(n) => n * font::zero_width(fonts, font_of.face(), size),
+        Length::Relative(n, Unit::Em) => n * font_of.font_size,
+        Length::Relative(n, Unit::Rem) => n * of.rem,
+        Length::Relative(n, unit) => n * of_font().of(*unit),
         Length::Percent(p) => return Size::Percent(*p),
-        Length::Math(math) => match math.with_units(&of_font(math)) {
+        Length::Math(math) => match math.with_units(&if math.is_relative() {
+            of_font()
+        } else {
+            Units::default()
+        }) {
             math::Length::Math(math) => {
                 return Size::Math(Arc::new(MathSize { math, number: 0 }));
             }
             math::Length::Percent(p) => return Size::Percent(values::cut(p)),
             math::Length::Px(px) => values::cut(px),
-            // No unit of a font is left.
+            // No relative unit is left.
             _ => 0.0,
         },
     };

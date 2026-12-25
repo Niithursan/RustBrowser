@@ -111,7 +111,7 @@ impl Random {
 
 /// What can make lines depend on the size of the page area, on what is beside
 /// them and on what is in them.
-const STYLES: [&str; 41] = [
+const STYLES: [&str; 46] = [
     "width: 200px",
     "width: 50%",
     "width: 33.3%",
@@ -153,7 +153,21 @@ const STYLES: [&str; 41] = [
     "display: table-cell; vertical-align: baseline; height: 50px",
     "display: table-row; height: 30px",
     "list-style: square inside",
+    "width: 50vw",
+    "font-size: 2vmax; min-height: 5vh",
+    "margin: 1vmin calc(3vw - 4px)",
+    "display: grid; grid-template-columns: 20vw 1fr; gap: 1dvh",
+    "padding: var(--space); --space: 1.5svw",
 ];
+
+/// Rules that hold at some of [`SIZES`] only.
+const MEDIA: &str = "<style>
+    @media (min-width: 600px) { div { border: 2px solid blue } p { float: left; width: 40% } }
+    @media (max-width: 1191px) { span { font-size: 1.5em } }
+    @media (min-height: 400px) { img { width: 30px } div { background: url(pictures-ring.png) } }
+    @media (resolution > 1dppx) { b { display: block; margin: 1vw } }
+    @media (orientation: portrait) { ul, li { list-style: none; padding: 0 } }
+    </style>";
 
 fn random_page(seed: u64) -> String {
     let mut random = Random(seed * 7919 + 13);
@@ -202,7 +216,10 @@ const PAGES: u64 = if cfg!(debug_assertions) { 30 } else { 150 };
 fn a_resized_page_is_the_same_as_a_fresh_one_whatever_is_on_it() {
     let resources = resources();
     for seed in 0..PAGES {
-        let html = random_page(seed);
+        let mut html = random_page(seed);
+        if seed % 2 == 1 {
+            html.insert_str(0, MEDIA);
+        }
         resized_is_fresh(&format!("page {seed}"), html.as_bytes(), &resources);
     }
 }

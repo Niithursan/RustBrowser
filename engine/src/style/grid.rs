@@ -175,14 +175,11 @@ pub fn resolve(length: &Length, units: &Units, percent_of: Option<f64>) -> Optio
     let times = |n: &f32, unit: f32| Some(f64::from(*n) * f64::from(unit));
     let size = match length {
         Length::Px(px) => Some(f64::from(*px)),
-        Length::Em(n) => times(n, units.em),
-        Length::Rem(n) => times(n, units.rem),
-        Length::Ex(n) => times(n, units.ex),
-        Length::Ch(n) => times(n, units.ch),
+        Length::Relative(n, unit) => times(n, units.of(*unit)),
         Length::Percent(part) => percent_of.map(|of| of * f64::from(*part) / 100.0),
         Length::Math(math) => match math.with_units(units).into() {
             Length::Math(math) => percent_of.map(|of| math.size(of)),
-            // Nothing in it goes by a font now.
+            // Nothing in it goes by a font or the page area now.
             simple => return resolve(&simple, units, percent_of),
         },
     };
@@ -206,10 +203,9 @@ impl<T: ?Sized> Clone for Tracks<T> {
 }
 
 impl<T: ?Sized> Tracks<T> {
-    fn key(&self) -> (usize, [u32; 4]) {
-        let Units { em, rem, ex, ch } = self.units;
+    fn key(&self) -> (usize, [u32; 6]) {
         let place = Arc::as_ptr(&self.list).cast::<()>().addr();
-        (place, [em, rem, ex, ch].map(f32::to_bits))
+        (place, self.units.bits())
     }
 }
 
@@ -242,7 +238,7 @@ pub struct GridStyle {
 /// A number for everything in a [`GridStyle`], with lists told apart by where they are.
 #[derive(PartialEq, Eq, Hash)]
 pub struct Key {
-    lists: [Option<(usize, [u32; 4])>; 4],
+    lists: [Option<(usize, [u32; 6])>; 4],
     areas: usize,
     flow: (bool, bool),
     lines: [(u8, i32, usize); 4],
@@ -937,7 +933,7 @@ mod tests {
             last.sizes,
             [TrackSize {
                 min: Breadth::Auto,
-                max: Breadth::FitContent(Length::Em(2.0))
+                max: Breadth::FitContent(Length::Relative(2.0, crate::css::math::Unit::Em))
             }]
         );
     }
