@@ -147,6 +147,7 @@ impl Browser {
                 assert!(page.keeps_before);
                 page.keeps_before = false;
             }
+            Outcome::PageGone => panic!("the browser went back to no page"),
             Outcome::NoText => {
                 assert!(page.own && page.opened && !page.ready && !page.went_back);
                 assert!(!page.waits_for_a_picture);

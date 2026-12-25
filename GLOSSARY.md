@@ -68,6 +68,10 @@ _Avoid_: Allow list, expectations, baseline
 How the own engine shows a website before it has JavaScript: any page may open, but its scripts never run. A page that depends on scripts may look broken or empty in it.
 _Avoid_: Script-free site, reader mode, no-JS mode
 
+**Page before**:
+The page an own-engine tab still shows after another was opened in it, until that one has something to show. Stop returns to it if no text of the new one has arrived.
+_Avoid_: Old page, previous page, last page
+
 **Reading list**:
 The real sites the own engine must show well in script-free view, each with its reading tasks. It is not the owner's list in "on par", whose sites need scripts and signing in.
 _Avoid_: Site list, supported sites, allow list

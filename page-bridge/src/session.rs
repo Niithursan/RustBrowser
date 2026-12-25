@@ -69,8 +69,8 @@ pub enum Outcome {
     /// A picture for a size that has since changed, or word of a page the
     /// browser has since replaced: ignored.
     Late,
-    /// A picture of the page before for the current size: not shown, but its
-    /// memory is given back for the next.
+    /// A picture for the current size of a page that is neither the latest nor kept until
+    /// that is ready: not shown, but its memory is given back for the next.
     GiveBack {
         size: u32,
     },
@@ -86,6 +86,9 @@ pub enum Outcome {
     /// The page process has no page any more to show until the latest is ready, or to go
     /// back to.
     BeforeGone,
+    /// It gave up the page that the browser had just gone back to, so it has none at all and
+    /// is of no use any more.
+    PageGone,
     /// The page needs this file: [`Session::may_tell`] what comes of it.
     Wanted(Wanted),
     /// A link to this address was clicked. Only a request.
@@ -205,7 +208,7 @@ pub struct Session {
     page: u32,
     opened: u32,
     loading: Loading,
-    /// The page before, while the latest is not ready.
+    /// The page before, until the browser has a picture of the latest.
     before: Option<Kept>,
     /// The latest page is one that the page process was told to go back to.
     went_back: bool,
@@ -502,7 +505,7 @@ impl Session {
                     if !self.went_back || self.opened == self.page {
                         return Outcome::Stop(Fault::BadMessage("no page before to give up"));
                     }
-                    self.loading = Loading::none();
+                    return Outcome::PageGone;
                 }
                 Outcome::BeforeGone
             }
@@ -900,9 +903,8 @@ mod tests {
         // Just before it was told to go back there.
         let mut session = in_the_gap();
         let number = session.go_back().unwrap();
-        assert_eq!(session.receive(ToBrowser::BeforeGone), Outcome::BeforeGone);
+        assert_eq!(session.receive(ToBrowser::BeforeGone), Outcome::PageGone);
         session.receive(ToBrowser::PageOpened { number });
-        assert!(!session.ready());
         assert!(stops(&mut session, ToBrowser::BeforeGone));
         assert!(stops(&mut running(), ToBrowser::BeforeGone));
     }

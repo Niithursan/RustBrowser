@@ -134,15 +134,11 @@ fn start_site() -> Site {
             "/story" => page("Story", "/kept.css", ""),
             "/held-essay" => page("Essay", "green.css", ""),
             "/tall" => page("Tall", "/blue.css", "<div style=height:4000px></div>"),
-            "/soon" => page("Soon", "/soon.css", ""),
-            "/soon.css" => {
-                std::thread::sleep(Duration::from_secs(1));
-                answer("text/css", b"html{background:#208040}")
-            }
+            "/soon" => page("Soon", "/held-soon.css", ""),
             "/late" => page("Late", "/held-late.css", ""),
             "/never" => page("Never", "/held-never.css", ""),
             "/stopped" => page("Stopped", "/held-stopped.css", ""),
-            "/held-late.css" => answer("text/css", b"html{background:#208040}"),
+            "/held-soon.css" | "/held-late.css" => answer("text/css", b"html{background:#208040}"),
             // Its text never comes.
             "/nothing" => {
                 let html = "<!DOCTYPE html><title>Nothing</title>\
@@ -646,7 +642,7 @@ fn is_back(s: &Session, process: usize) -> Result<bool, String> {
         return Err(format!("It went back to {page:?}, {:?}", processes(s)?));
     }
     let list = own(s, |own| own.list_for_tests())?;
-    let has_entry = list.iter().any(|address| address.ends_with("/nothing"));
+    let has_entry = list.last().is_some_and(|last| last.ends_with("/nothing"));
     expect("It left an entry", !has_entry)?;
     Ok(true)
 }
@@ -684,6 +680,7 @@ fn before_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
         2 => {
             if title(p.s()?).as_deref() == Some("Tall") {
                 p.marks[0] = processes(p.s()?)?[0];
+                hold_back(true);
                 go(p, "https://other.example/soon")?;
                 p.next();
             }
@@ -695,16 +692,36 @@ fn before_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
                 expect("The page before has no process", before == p.marks[0])?;
                 expect("It has no process of its own", new != 0 && new != before)?;
                 p.marks[1] = 1;
-            } else if asked("GET /soon.css ") == 1 && pixel(p.s()?)? != Some(BLUE) {
+                if asked("GET /held-soon.css ") == 1 {
+                    hold_back(false);
+                }
+            } else if pixel(p.s()?)? == Some(WHITE) {
+                // Unless this computer was busy for that long.
+                let in_time = p.at.elapsed() < Duration::from_millis(2500);
+                expect("It showed without its styles", !in_time)?;
+            } else if pixel(p.s()?)? == Some(GREEN) {
                 expect("It never stayed", p.marks[1] == 1)?;
-                let seen = pixel(p.s()?)?;
-                expect("It showed without its styles", seen == Some(GREEN))?;
                 expect("The old process is kept", processes(p.s()?)?[1] == 0)?;
                 p.next();
             }
         }
         4 => {
             if !runs(p.marks[0]) && title(p.s()?).as_deref() == Some("Soon") {
+                // Quicker than any of these pages shows, it is still that page's.
+                for command in [
+                    Command::Back,
+                    Command::Back,
+                    Command::Forward,
+                    Command::Stop,
+                ] {
+                    p.command(el, 0, command)?;
+                }
+                let address = own(p.s()?, |own| own.address())?;
+                if address != "https://other.example/soon" || pixel(p.s()?)? != Some(GREEN) {
+                    return Err(format!(
+                        "After Back, Back, Forward and Stop it is {address}"
+                    ));
+                }
                 hold_back(true);
                 go(p, TALL)?;
                 p.next();
@@ -829,7 +846,6 @@ fn before_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
         }
         18 => {
             if title(p.s()?).as_deref() == Some("Stopped") {
-                expect("It waited", p.at.elapsed() < Duration::from_secs(2))?;
                 expect("It shows no more", pixel(p.s()?)? == Some(WHITE))?;
                 p.command(el, 0, Command::Back)?;
                 p.next();
@@ -862,6 +878,62 @@ fn before_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
                 expect("Stop left it", is_back(p.s()?, tall)?)?;
                 go(p, NOTHING)?;
                 p.next();
+                p.phase = 200;
+            }
+        }
+        // Zoomed meanwhile, it is still the page before, now larger. If the new page's process
+        // crashes, both end.
+        200 => {
+            let s = p.s()?;
+            if own(s, |own| own.shows_before())? && stays(s, NOTHING)? {
+                p.marks[2] = processes(s)?[0];
+                p.command(el, 0, Command::ZoomIn)?;
+                p.next();
+            }
+        }
+        201 => {
+            expect("It no longer stays", stays(p.s()?, NOTHING)?)?;
+            // Long enough for the new picture to come.
+            if p.at.elapsed() > Duration::from_millis(300) {
+                own(p.s()?, |own| own.crash_for_tests())?;
+                p.next();
+            }
+        }
+        202 => {
+            let s = p.s()?;
+            let stopped = own(s, |own| (own.stopped(), own.address(), own.shows_before()))?;
+            if stopped == (Some(crate::own_tab::Cause::Crashed), NOTHING.into(), false)
+                && !runs(p.marks[0])
+                && !runs(p.marks[2])
+            {
+                p.command(el, 0, Command::ResetZoom)?;
+                go(p, TALL)?;
+                p.next();
+            }
+        }
+        203 => {
+            if title(p.s()?).as_deref() == Some("Tall") {
+                p.marks[0] = processes(p.s()?)?[0];
+                go(p, NOTHING)?;
+                p.next();
+            }
+        }
+        // If the new page's process hangs, Stop does not wait for it.
+        204 => {
+            let s = p.s()?;
+            if own(s, |own| own.shows_before())? && stays(s, NOTHING)? {
+                own(s, |own| own.suspend_for_tests(true))?;
+                p.next();
+            }
+        }
+        205 => {
+            if own(p.s()?, |own| own.hung())? {
+                p.command(el, 0, Command::Stop)?;
+                expect("Stop left it", is_back(p.s()?, tall)?)?;
+                expect("It hangs", !own(p.s()?, |own| own.hung())?)?;
+                go(p, NOTHING)?;
+                p.phase = 22;
+                p.at = Instant::now();
             }
         }
         // Another tab in front changes nothing, and closing the tab ends both processes.

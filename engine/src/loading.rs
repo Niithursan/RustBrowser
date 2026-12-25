@@ -972,8 +972,9 @@ impl Page {
         self.flow.has_text(&self.styles)
     }
 
-    /// Whether the page is so large, or turns out to be while it loads, that no other page
-    /// should be kept in memory beside it.
+    /// Whether the page is so large that no other page should be kept in memory beside it:
+    /// it takes more than drafts may. Loaded it may take twice that, as no draft of
+    /// it comes any more.
     pub fn needs_room(&self) -> bool {
         match &self.loading {
             Some(loading) => loading.needs_room(),

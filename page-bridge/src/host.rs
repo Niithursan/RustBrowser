@@ -147,7 +147,7 @@ pub enum Change {
     /// scrolled as it was; nothing more of it is loaded.
     NoText,
     /// The page process has given up the page before to make room, so that there is no way
-    /// back to it. After [`PageProcess::go_back`] it has no page at all.
+    /// back to it.
     BeforeGone,
     /// A page too large to read whole ([`Notice::TooLarge`]); a broken
     /// structure stops the page process instead.
@@ -471,10 +471,11 @@ impl PageProcess {
     /// The person stopped the page before it showed. It is cut off, and shows with what it
     /// has if there is any text in that; otherwise it does not show ([`Change::NoText`]).
     pub fn stop_page(&mut self) {
-        self.cut_off();
+        // First, so that a page without text is not shown because it has all that comes.
         if self.session.stop_page() {
             self.send_or_keep(ToPage::Stopped);
         }
+        self.cut_off();
     }
 
     /// Adds the next contents of the page, however many. After their end none are sent.
@@ -781,11 +782,10 @@ impl PageProcess {
                 self.changes.push(Change::NoText);
             }
             Outcome::BeforeGone => {
-                if !self.session.ready() {
-                    self.since_picture = None;
-                }
                 self.changes.push(Change::BeforeGone);
             }
+            // The page made room for one that needed too much.
+            Outcome::PageGone => self.stop(Stop::OverMemory),
             Outcome::Wanted(wanted) if self.cut_off => self.tell(wanted.file, FilePart::Missing),
             Outcome::Wanted(wanted) => self.changes.push(Change::Wanted(wanted)),
             Outcome::GiveBack { size } => self.give_back(size),

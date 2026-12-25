@@ -237,7 +237,8 @@ pub struct OwnTab {
     /// The page that the page area shows until the page opened last does. Never while a site
     /// is asked for: the page opened last is then given up.
     before: RefCell<Option<Before>>,
-    /// A real site answered or failed since [`OwnTab::take_moved`].
+    /// Since [`OwnTab::take_moved`] a real site answered or failed, or a page without text
+    /// gave way to the page before.
     moved: Cell<bool>,
     /// From a request to open a page until all of it is there and it has shown.
     loading: Cell<bool>,
@@ -300,7 +301,7 @@ struct Asking {
     /// Whether the tab still shows the page before.
     keeps_page: bool,
     /// The page needs a new page process even on the same site.
-    reload: bool,
+    load: Load,
     /// The tab goes by the address of the page it still shows, which therefore takes input
     /// and may look different: a link of it was followed, or it is loaded again.
     goes_by_page: bool,
@@ -454,7 +455,7 @@ impl OwnTab {
         address: String,
         sent: Sent,
         holds: Holds,
-        is_reload: bool,
+        load: Load,
         list: Option<History>,
     ) -> Result<(), String> {
         let opening = Opening {
@@ -464,7 +465,7 @@ impl OwnTab {
         };
         let list = self.give_up_opened().or(list);
         let old = self.holds.replace(holds.clone());
-        let same_process = old == holds && !is_reload && self.works();
+        let same_process = old == holds && load != Load::Reload && self.works();
         let mut before = list.filter(|_| self.shows_page()).map(|list| Before {
             list,
             holds: old,
@@ -577,6 +578,7 @@ impl OwnTab {
         self.titled.set(false);
         self.held_title.take();
         self.partial.set(Partial::default());
+        self.area.set_dimmed(false);
     }
 
     /// What to warn of as long as the tab shows this page: that some of it is
@@ -644,12 +646,15 @@ impl OwnTab {
             }
         };
         let html = own_engine::page(name).ok_or("There is no such test page.")?;
+        // The page still shown is not where a list with an address asked for is.
+        let asking = self.asking.take();
+        let before = asking.map_or(before, |asking| asking.list);
         self.forget_loads();
         self.open_page(
             place.address(),
             Sent::default(),
             Holds::TestPages,
-            load == Load::Reload,
+            load,
             before,
         )?;
         if let Some(process) = self.process.borrow_mut().as_mut() {
@@ -699,7 +704,7 @@ impl OwnTab {
         *self.asking.borrow_mut() = Some(Asking {
             list,
             keeps_page,
-            reload: is_reload,
+            load,
             goes_by_page,
             drawn,
         });
@@ -816,7 +821,8 @@ impl OwnTab {
         Ok(())
     }
 
-    /// The list, or while a link of the page shown is waited for, the list with that page.
+    /// The list, or while a link of the page shown or that page again is waited for, the list
+    /// with the page shown.
     fn list_shown(&self) -> History {
         let asking = self.asking.borrow();
         let still_shown = asking
@@ -826,8 +832,8 @@ impl OwnTab {
         still_shown.unwrap_or_else(|| self.history.borrow().clone())
     }
 
-    /// Whether a real site has answered or failed since the last call, so that the tab's
-    /// address or what it shows changed without the browser's doing.
+    /// Whether the tab's address or what it shows changed since the last call without the
+    /// browser's doing: a real site has answered or failed, or a stopped page had no text.
     pub fn take_moved(&self) -> bool {
         self.moved.take()
     }
@@ -845,7 +851,7 @@ impl OwnTab {
     }
 
     /// What the tab goes by for the person: where it is, or the page it still shows while
-    /// that page's link is waited for.
+    /// a link of that is waited for.
     pub fn place_shown(&self) -> Place {
         self.list_shown().current().place.clone()
     }
@@ -1001,10 +1007,10 @@ impl OwnTab {
                 }
                 Change::Picture => left.extend(self.show_picture()),
                 Change::NoText => {
-                    let has_own_process = self.return_to_before();
+                    let has_ended = self.return_to_before();
                     left.push(change);
-                    if has_own_process {
-                        // The rest is of the page process that ended.
+                    if has_ended {
+                        // The rest is of that page process.
                         break;
                     }
                     continue;
@@ -1049,10 +1055,10 @@ impl OwnTab {
     }
 
     /// The page opened last was stopped and has no text: the page before is the tab's again.
-    /// Whether that has a page process of its own.
+    /// Whether the page process that said so has ended with this.
     fn return_to_before(&self) -> bool {
         let before = self.before.take();
-        let has_own_process = before.as_ref().is_none_or(|b| b.process.is_some());
+        let has_ended = before.as_ref().is_none_or(|b| b.process.is_some());
         match before {
             Some(before) => {
                 *self.history.borrow_mut() = self.take_back(before);
@@ -1062,7 +1068,7 @@ impl OwnTab {
             None => self.show_no_page(),
         }
         self.moved.set(true);
-        has_own_process
+        has_ended
     }
 
     /// Hears the page before, if it has a page process of its own. It is only drawn for a new
@@ -1088,12 +1094,12 @@ impl OwnTab {
     /// the tab goes by the other address already, only its picture stays, drawn again when
     /// the page area has another size and for nothing else.
     fn keep_page_asked_from(&self, changes: &mut Vec<Change>) {
-        let is_gone = |change: &Change| matches!(change, Change::Stopped(_) | Change::BeforeGone);
+        let has_stopped = |change: &Change| matches!(change, Change::Stopped(_));
         let goes_by_page = {
             let asking = self.asking.borrow();
             asking.as_ref().is_some_and(|asking| asking.goes_by_page)
         };
-        if changes.iter().any(is_gone) {
+        if changes.iter().any(has_stopped) {
             self.leave_page();
             self.loading.set(true);
             if let Some(asking) = self.asking.borrow_mut().as_mut() {
@@ -1132,7 +1138,7 @@ impl OwnTab {
         let Some(list) = &mut asking.list else { return };
         list.scrolled(y);
         let mut next = list.clone();
-        if !asking.reload {
+        if asking.load != Load::Reload {
             next.follow(self.place());
         }
         *self.history.borrow_mut() = next;
@@ -1175,7 +1181,7 @@ impl OwnTab {
     /// The site asked for has a page, at this address after all redirects.
     fn answered(&self, address: &WebAddress, sent: Sent) {
         let asking = self.asking.take();
-        let is_reload = asking.as_ref().is_some_and(|asking| asking.reload);
+        let load = asking.as_ref().map_or(Load::Open, |asking| asking.load);
         let list = asking.and_then(|asking| asking.list);
         self.moved.set(true);
         let location = WebLocation::parse(address.as_str());
@@ -1185,7 +1191,7 @@ impl OwnTab {
         self.history.borrow_mut().moved(location);
         // If its size cannot be sent, the next `set_area` tries again.
         let address = address.as_str().to_owned();
-        let _ = self.open_page(address, sent, Holds::Site(site), is_reload, list);
+        let _ = self.open_page(address, sent, Holds::Site(site), load, list);
     }
 
     /// Stop, before the site has answered: the page before stays, in its place in the
@@ -1487,7 +1493,7 @@ impl ContentEngine for OwnTab {
     /// Reload always starts a fresh page process, whether or not the page
     /// stopped, and checks a refused place again. Stop keeps what there is: the page before
     /// until a real site has answered, and then what has arrived, or the page before if
-    /// there is no text in that. Without a page before, a test page that has shown nothing
+    /// there is no text in that or its page process hangs. Without a page before, a test page that has shown nothing
     /// yet ends with its page process, and the page area is empty until Reload or a move.
     fn navigate(&self, command: NavigationCommand) -> EngineResult<()> {
         match command {
@@ -1499,13 +1505,20 @@ impl ContentEngine for OwnTab {
                 {
                     // What has arrived includes what waits here.
                     self.load_site();
+                    let before = self.before.borrow().as_ref().map(|b| b.process.is_some());
+                    if before == Some(true) && self.hung() {
+                        // Whether it has text would never be known.
+                        self.return_to_before();
+                        (self.wake)();
+                        return Ok(());
+                    }
+                    if before.is_some() {
+                        self.tell(PageProcess::stop_page);
+                    }
                     if let Some(loads) = self.loads.borrow_mut().as_mut() {
                         loads.cut_off();
                     }
                     self.load_site();
-                    if self.before.borrow().is_some() {
-                        self.tell(PageProcess::stop_page);
-                    }
                     (self.wake)();
                 } else if !self.shows.get() && self.loading.replace(false) {
                     self.end_process();

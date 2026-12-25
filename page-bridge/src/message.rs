@@ -441,8 +441,9 @@ pub enum ToBrowser {
     },
     /// The answer to one [`ToPage::PointerMoved`] or [`ToPage::Wheel`].
     MotionHandled,
-    /// The page with this number is open: whatever follows is about it, and
-    /// whatever came before about the page before.
+    /// The page with this number is open: whatever follows is about it, but for pictures
+    /// before [`ToBrowser::Ready`], which are of the page before. Whatever came earlier is
+    /// about the page before.
     PageOpened {
         number: u32,
     },

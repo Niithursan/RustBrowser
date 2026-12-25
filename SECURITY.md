@@ -392,7 +392,8 @@ How each page process is kept apart and held to its limits:
   the browser are handed over, and everything else is missing. For a page of a real site the
   rules above decide, and a page process that asks for what they call `Impossible` is ended.
   Either way it is told only that a file is missing, not why. It is also ended when it calls a page complete that is not, or sends a
-  picture or a followed link of a page it has not called ready. Until it says that the
+  followed link of a page it has not called ready, or such a picture without a page before that
+  it can be of. Until it says that the
   latest page is open, whatever it asks for belongs to the page before and is
   ignored.
 - **The page before.** Until a new page can be shown, the page before stays in view: in the
@@ -402,7 +403,8 @@ How each page process is kept apart and held to its limits:
   page before again only for a new size of the page area, whatever its process sends. Only
   the browser decides which page may come back: a page process may say that a page has no text
   only after it was asked to stop that page and was sent all of it, and that it gave the page
-  before up only while it holds one; either at any other time ends it. A page process that was
+  before up only while it holds one, or as the browser takes that one back, when the two
+  messages cross and the process, left without a page, is ended; either at any other time ends it. A page process that was
   taken over can call a page with text empty, which only leads back to the page before, with
   that one's address.
 - **Pictures.** Each size has a number; a picture for an earlier size is ignored.

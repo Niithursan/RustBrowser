@@ -246,7 +246,9 @@ fn giving_picture_memory_back_fills_no_memory_when_the_page_process_does_not_rea
     let (launcher, fonts) = (launcher(), shared_fonts());
     let mut flooder = Flooder::new(&launcher, &fonts);
     flooder.order("pictures", ENDLESS);
-    // It never opens this page, so none of its pictures is shown or copied any more.
+    // It never opens these pages. Its pictures count as those of the page before while it
+    // may still have that, which it may not for the second one: none is copied any more.
+    flooder.open();
     flooder.open();
     flooder.look_for(Duration::from_millis(200));
     let before = own_memory();
