@@ -83,8 +83,18 @@ impl Reader {
     }
 
     /// See [`tree_builder::Reader::found`].
-    pub fn found(&mut self, each: impl FnMut(&Element)) {
+    pub fn found(&mut self, each: impl FnMut(&Element, bool)) {
         self.tree.found(each);
+    }
+
+    /// See [`tree_builder::Reader::nodes`].
+    pub fn nodes(&self) -> usize {
+        self.tree.nodes()
+    }
+
+    /// See [`tree_builder::Reader::copy`].
+    pub fn copy(&self, copy: &mut tree_builder::Copy, pace: &mut Pace) -> Progress {
+        self.tree.copy(copy, pace)
     }
 
     /// How large the page is, unpacked, up to the largest that is read. So is one past

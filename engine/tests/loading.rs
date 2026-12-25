@@ -1,0 +1,456 @@
+//! What a page shows and where it stands while it still loads: when it first shows, what
+//! late files do to it, and that the person's place in it stays.
+
+use own_engine::{Delivery, Drawn, Event, FileId, Fonts, Input, Page, Picture, Sent, Viewport};
+use std::path::Path;
+use std::sync::OnceLock;
+use std::time::{Duration, Instant};
+
+const SCREEN: Viewport = Viewport {
+    width: 300,
+    height: 200,
+    scale: 1.0,
+};
+const RED: [u8; 3] = [255, 0, 0];
+const GREEN: [u8; 3] = [0, 128, 0];
+
+fn fonts() -> Fonts {
+    static FONTS: OnceLock<Fonts> = OnceLock::new();
+    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("fonts");
+    let read = |name| std::fs::read(folder.join(name)).unwrap();
+    FONTS
+        .get_or_init(|| Fonts::new(Fonts::NAMES.map(read)))
+        .clone()
+}
+
+/// A page is only guessed to be in UTF-8 once enough of it is there.
+fn utf_8() -> Sent {
+    Sent {
+        encoding: Some("utf-8".to_owned()),
+        gzip: false,
+    }
+}
+
+/// A page that is loading, with everything it reported so far.
+struct Tab {
+    page: Page,
+    events: Vec<Event>,
+}
+
+impl Tab {
+    fn open(address: &str) -> Tab {
+        let mut page = Page::open(address, utf_8(), fonts());
+        assert!(page.set_viewport(SCREEN));
+        let events = Vec::new();
+        Tab { page, events }
+    }
+
+    /// Opens a page of which this has arrived, and has it do what there is to do.
+    fn with(html: &str) -> Tab {
+        let mut tab = Tab::open("https://a.example/");
+        tab.add(html);
+        tab
+    }
+
+    /// More of the page arrives, up to the middle of the space after it: its last bytes
+    /// are only read when others follow.
+    fn add(&mut self, html: &str) {
+        self.page.add(html.as_bytes());
+        self.page.add(&[b' '; 64]);
+        self.settle();
+    }
+
+    fn end(&mut self) {
+        self.page.end();
+        self.settle();
+    }
+
+    /// Works until nothing more happens before something arrives, with the short breaks
+    /// that a page takes, but without waiting out the limit on its first show.
+    fn settle(&mut self) {
+        self.settle_within(Duration::from_secs(1));
+    }
+
+    /// The same with breaks of up to this long.
+    fn settle_within(&mut self, longest: Duration) {
+        loop {
+            let more = self.page.work(Duration::from_millis(8));
+            self.events
+                .extend(std::iter::from_fn(|| self.page.next_event()));
+            if !more {
+                match self.page.resumes_in() {
+                    Some(wait) if wait <= longest => std::thread::sleep(wait),
+                    _ => return,
+                }
+            }
+        }
+    }
+
+    fn has(&self, event: &Event) -> bool {
+        self.events.contains(event)
+    }
+
+    /// The file wanted whose address ends like this.
+    fn file(&self, name: &str) -> Option<FileId> {
+        self.events.iter().find_map(|event| match event {
+            Event::Wanted(wanted) if wanted.address.ends_with(name) => Some(wanted.file),
+            _ => None,
+        })
+    }
+
+    fn deliver(&mut self, name: &str, delivery: Delivery) {
+        let file = self
+            .file(name)
+            .unwrap_or_else(|| panic!("{name} not wanted"));
+        assert!(self.page.deliver(file, delivery));
+        self.settle();
+    }
+
+    fn style_sheet(&mut self, name: &str, text: &str) {
+        let address = format!("https://a.example/{name}");
+        let sent = Sent::default();
+        let bytes = text.into();
+        self.deliver(
+            name,
+            Delivery::StyleSheet {
+                address,
+                sent,
+                bytes,
+            },
+        );
+    }
+
+    fn picture(&mut self, name: &str, (width, height): (u32, u32), color: [u8; 3]) {
+        self.deliver(name, Delivery::Picture(png(width, height, color)));
+    }
+
+    fn missing(&mut self, name: &str) {
+        self.deliver(name, Delivery::Missing);
+    }
+
+    /// What it draws now, if it shows.
+    fn draw(&mut self) -> Option<Picture> {
+        let mut picture = Picture::new(SCREEN.width, SCREEN.height).unwrap();
+        let drawn = self.page.draw(&mut picture)?;
+        assert_eq!(drawn, Drawn::Complete);
+        Some(picture)
+    }
+
+    /// The rows of the page area that have a pixel of this colour: the first, and the one
+    /// after the last.
+    fn rows(&mut self, color: [u8; 3]) -> Option<(usize, usize)> {
+        let picture = self.draw().expect("the page shows");
+        let rows = picture.pixels().chunks(SCREEN.width as usize * 4);
+        let has = |row: &[u8]| row.chunks(4).any(|pixel| pixel[..3] == color);
+        let found: Vec<usize> = rows
+            .enumerate()
+            .filter(|(_, r)| has(r))
+            .map(|(y, _)| y)
+            .collect();
+        Some((*found.first()?, found.last()? + 1))
+    }
+}
+
+/// A PNG file in one colour.
+fn png(width: u32, height: u32, color: [u8; 3]) -> Vec<u8> {
+    let mut file = Vec::new();
+    let mut encoder = png::Encoder::new(&mut file, width, height);
+    encoder.set_color(png::ColorType::Rgb);
+    encoder.set_depth(png::BitDepth::Eight);
+    let mut writer = encoder.write_header().unwrap();
+    writer
+        .write_image_data(&color.repeat((width * height) as usize))
+        .unwrap();
+    writer.finish().unwrap();
+    file
+}
+
+/// A block in one colour.
+fn block(color: &str, height: u32) -> String {
+    format!("<div style='background: {color}; height: {height}px'></div>")
+}
+
+#[test]
+fn a_page_shows_and_scrolls_while_late_files_are_on_their_way() {
+    let mut tab = Tab::with(
+        "<head><link rel=stylesheet href=top.css></head><body style='margin: 0'><p>text</p>",
+    );
+    assert!(
+        !tab.has(&Event::Ready),
+        "the style sheet at the top is not here"
+    );
+    assert!(tab.draw().is_none());
+    tab.style_sheet("top.css", "p { margin: 0; height: 20px; background: red }");
+    assert!(tab.has(&Event::Ready));
+    assert_eq!(tab.rows(RED), Some((0, 20)));
+
+    let rest = format!(
+        "<link rel=stylesheet href=late.css><img src=late.png style=display:block>{}",
+        block("green", 900)
+    );
+    tab.add(&rest);
+    tab.end();
+    assert!(!tab.has(&Event::Complete));
+    assert_eq!(tab.rows(GREEN).map(|(from, _)| from), Some(20));
+    assert_ne!(tab.page.input(Input::Wheel { y: 50.0 }), []);
+    assert_eq!(tab.rows(RED), None);
+
+    tab.style_sheet("late.css", "div { background: blue !important }");
+    assert_eq!(tab.rows([0, 0, 255]), Some((0, 200)));
+    tab.missing("late.png");
+    assert_eq!(tab.events.last(), Some(&Event::Complete));
+}
+
+/// What there is to read at the top of the page area.
+fn at_top(tab: &mut Tab) -> String {
+    let hit = tab.page.lookup(1.0, 1.0);
+    format!("{hit:?}")
+}
+
+const TOP: &str = "<head><link rel=stylesheet href=top.css></head><body style='margin: 0'>";
+
+#[test]
+fn every_style_sheet_of_the_head_that_counts_holds_the_first_show() {
+    let mut tab = Tab::with(
+        "<head><link rel=stylesheet href=print.css media=print>\
+         <link rel='alternate stylesheet' title=x href=other.css>\
+         <link rel=stylesheet href=a.css><style>@import 'b.css';</style></head>\
+         <body><p>text</p><link rel=stylesheet href=late.css>",
+    );
+    tab.style_sheet("/a.css", "@import 'deep/c.css'; p { color: red }");
+    assert!(!tab.has(&Event::Ready));
+    tab.missing("deep/c.css");
+    assert!(!tab.has(&Event::Ready));
+    tab.style_sheet("/b.css", "");
+    assert!(tab.has(&Event::Ready), "the others do not count");
+    assert!(!tab.has(&Event::Complete));
+}
+
+#[test]
+fn the_first_show_waits_three_seconds_at_the_most() {
+    let mut tab = Tab::with(&format!("{TOP}<p>text</p>{}", block("green", 50)));
+    assert!(!tab.has(&Event::Ready));
+    let wait = tab.page.resumes_in().unwrap();
+    assert!(wait > Duration::from_secs(1) && wait <= Duration::from_secs(3));
+    tab.settle_within(Duration::from_secs(3));
+    assert!(tab.has(&Event::Ready));
+    assert!(tab.rows(GREEN).is_some());
+    // It applies when it comes after all.
+    tab.style_sheet("top.css", "div { background: red !important }");
+    assert_eq!(tab.rows(GREEN), None);
+    assert!(tab.rows(RED).is_some());
+}
+
+#[test]
+fn a_page_without_text_shows_with_its_first_picture_or_at_the_end() {
+    let html = "<body style='margin: 0'><img src=a.png><img src=b.png>";
+    let mut tab = Tab::with(html);
+    tab.end();
+    assert!(!tab.has(&Event::Ready));
+    tab.picture("b.png", (20, 10), RED);
+    assert!(tab.has(&Event::Ready) && !tab.has(&Event::Complete));
+    assert!(tab.rows(RED).is_some());
+
+    let mut tab = Tab::with(html);
+    tab.end();
+    tab.missing("a.png");
+    assert!(!tab.has(&Event::Ready));
+    tab.missing("b.png");
+    assert!(tab.has(&Event::Ready) && tab.has(&Event::Complete));
+}
+
+#[test]
+fn a_picture_keeps_its_space_only_if_the_page_states_its_size() {
+    let mut tab = Tab::with(&format!(
+        "<body style='margin: 0'><style>img {{ display: block }}</style>\
+         <img src=stated.png width=40 height=30 alt=stated>\
+         <img src=styled.png style='width: 40px; height: 20px' alt=styled>\
+         <img src=open.png alt=open>{}<p>text</p>",
+        block("green", 10)
+    ));
+    tab.end();
+    assert_eq!(tab.rows(GREEN), Some((50, 60)));
+    // Neither a frame nor what it shows instead: these are only for one that failed.
+    let picture = tab.draw().unwrap();
+    let above = &picture.pixels()[..50 * SCREEN.width as usize * 4];
+    assert!(above.iter().all(|&byte| byte == 255));
+
+    tab.picture("open.png", (40, 60), RED);
+    assert_eq!(tab.rows(RED), Some((50, 110)));
+    assert_eq!(tab.rows(GREEN), Some((110, 120)));
+    tab.picture("stated.png", (4, 3), RED);
+    assert_eq!(tab.rows(GREEN), Some((110, 120)));
+    tab.missing("styled.png");
+    assert!(tab.has(&Event::Complete));
+    let picture = tab.draw().unwrap();
+    let row = SCREEN.width as usize * 4;
+    let failed = &picture.pixels()[30 * row..50 * row];
+    assert!(failed.iter().any(|&byte| byte != 255), "its description");
+}
+
+#[test]
+fn pictures_that_a_page_would_load_later_are_asked_for_at_once() {
+    let tab = Tab::with(&format!(
+        "<p>text</p>{}<img src=far.png loading=lazy>",
+        block("green", 9000)
+    ));
+    assert!(tab.file("far.png").is_some());
+}
+
+/// `count` paragraphs of 30 pixels, each with its number.
+fn paragraphs(count: usize) -> String {
+    let one = |n| format!("<p id=p{n} style='margin: 0; height: 30px'>number {n}</p>");
+    (0..count).map(one).collect()
+}
+
+#[test]
+fn the_text_at_the_top_stays_when_something_above_it_changes() {
+    let mut tab = Tab::with(&format!(
+        "<body style='margin: 0'><img src=above.png style='display: block'>{}\
+         <img src=other.png>",
+        paragraphs(40)
+    ));
+    tab.end();
+    tab.page.input(Input::Wheel { y: 300.0 });
+    let before = at_top(&mut tab);
+    tab.picture("above.png", (50, 70), RED);
+    assert_eq!(at_top(&mut tab), before);
+    assert!(tab.has(&Event::Scrolled { y: 370.0 }));
+
+    // At the very top it is the page's beginning that stays.
+    let mut tab = Tab::with(&format!(
+        "<body style='margin: 0'><img src=above.png style='display: block'>{}\
+         <img src=other.png>",
+        paragraphs(40)
+    ));
+    tab.end();
+    tab.picture("above.png", (50, 70), RED);
+    assert_eq!(tab.rows(RED), Some((0, 70)));
+}
+
+#[test]
+fn the_nearest_text_stays_when_the_one_at_the_top_disappears() {
+    let mut tab = Tab::with(&format!(
+        "<body style='margin: 0'>{}<link rel=stylesheet href=late.css><img src=x.png>",
+        paragraphs(40)
+    ));
+    tab.end();
+    tab.page.input(Input::Wheel { y: 300.0 });
+    let eleventh = tab.page.lookup(1.0, 31.0);
+    tab.style_sheet("late.css", "#p10, #p2, #p3 { display: none }");
+    // The one after it stands where it stood; what is gone above it moved nothing.
+    assert_eq!(
+        format!("{:?}", tab.page.lookup(1.0, 31.0)),
+        format!("{eleventh:?}")
+    );
+    assert!(tab.has(&Event::Scrolled { y: 210.0 }));
+}
+
+#[test]
+fn a_page_goes_back_to_where_it_was_once_it_is_long_enough() {
+    let mut tab = Tab::open("https://a.example/");
+    tab.page.start_at(500.0);
+    tab.add(&format!(
+        "<body style='margin: 0'>{}<link rel=stylesheet href=a.css>",
+        paragraphs(12)
+    ));
+    assert!(tab.has(&Event::Ready));
+    let scrolled = |tab: &Tab| {
+        let of = |event: &Event| matches!(event, Event::Scrolled { .. });
+        tab.events.iter().any(of)
+    };
+    let first = at_top(&mut tab);
+    tab.add(&paragraphs(40));
+    let there = at_top(&mut tab);
+    assert_ne!(there, first);
+    // It stays there while things above it change, and whoever asked for it knows.
+    tab.style_sheet("a.css", "#p1 { height: 90px !important }");
+    assert!(!scrolled(&tab));
+    tab.end();
+    assert!(tab.has(&Event::Complete) && !scrolled(&tab));
+
+    // One that is shorter now goes as far as it reaches.
+    let mut tab = Tab::open("https://a.example/");
+    tab.page.start_at(5000.0);
+    tab.add(&format!("<body style='margin: 0'>{}", paragraphs(20)));
+    assert!(!scrolled(&tab));
+    tab.end();
+    assert!(tab.has(&Event::Scrolled { y: 400.0 }));
+}
+
+#[test]
+fn a_page_does_not_jump_after_the_person_scrolled() {
+    for address in ["https://a.example/", "https://a.example/#p35"] {
+        let mut tab = Tab::open(address);
+        if !address.contains('#') {
+            tab.page.start_at(900.0);
+        }
+        tab.add(&format!(
+            "<body style='margin: 0'>{}<link rel=stylesheet href=a.css>",
+            paragraphs(12)
+        ));
+        // It is at the top already, but wants to stay there.
+        tab.page.input(Input::Wheel { y: -10.0 });
+        let before = at_top(&mut tab);
+        tab.add(&paragraphs(40).replace("id=p", "id=p2"));
+        tab.add(&paragraphs(40));
+        tab.missing("a.css");
+        tab.end();
+        assert!(tab.has(&Event::Complete));
+        assert_eq!(at_top(&mut tab), before, "{address}");
+    }
+}
+
+#[test]
+fn a_page_goes_to_the_section_of_its_address_and_stays_with_it() {
+    let mut tab = Tab::open("https://a.example/#the%20one");
+    tab.add(&format!(
+        "<body style='margin: 0'><img src=above.png style='display: block'>{}",
+        block("green", 400)
+    ));
+    tab.add("<p>text</p>");
+    assert!(tab.has(&Event::Ready));
+    assert_eq!(tab.rows(GREEN), Some((0, 200)), "the top shows first");
+    let section = format!(
+        "<div id='the one' style='background: red; height: 30px'></div>{}",
+        paragraphs(40)
+    );
+    tab.add(&section);
+    assert_eq!(tab.rows(RED), Some((0, 30)));
+    tab.picture("above.png", (10, 50), [0, 0, 255]);
+    assert_eq!(tab.rows(RED), Some((0, 30)));
+    tab.end();
+    assert_eq!(tab.rows(RED), Some((0, 30)));
+
+    // One that never comes leaves the page at its top.
+    let mut tab = Tab::open("https://a.example/#gone");
+    tab.add(&format!("<body style='margin: 0'>{}", paragraphs(40)));
+    tab.end();
+    assert_eq!(tab.page.input(Input::Wheel { y: -10.0 }), []);
+}
+
+#[test]
+fn what_arrives_is_shown_together_and_the_finished_page_at_once() {
+    let mut tab = Tab::with("<p>text</p>");
+    tab.events.clear();
+    let started = Instant::now();
+    let mut arrived = 0;
+    while started.elapsed() < Duration::from_secs(1) {
+        tab.page
+            .add(b"<p>one more paragraph that is longer than what a reader keeps back</p>");
+        arrived += 1;
+        while tab.page.work(Duration::from_millis(8)) {}
+        tab.events
+            .extend(std::iter::from_fn(|| tab.page.next_event()));
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let changes = tab.events.iter().filter(|e| **e == Event::Changed).count();
+    assert!((1..=4).contains(&changes), "{changes} for {arrived}");
+    // This does not wait for the next time.
+    tab.events.clear();
+    tab.page.end();
+    while tab.page.work(Duration::from_millis(8)) {}
+    tab.events
+        .extend(std::iter::from_fn(|| tab.page.next_event()));
+    assert_eq!(tab.events, [Event::Changed, Event::Complete]);
+}

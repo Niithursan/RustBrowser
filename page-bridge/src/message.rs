@@ -431,7 +431,8 @@ pub enum ToBrowser {
     },
     /// The page can be shown for the first time; its pictures follow.
     Ready,
-    /// The page has all its contents and files, but for those that are missing.
+    /// The page has all its contents and files, but for those that are missing, and drew a
+    /// picture with them if it has a page area.
     Complete,
 }
 

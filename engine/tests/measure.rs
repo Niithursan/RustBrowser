@@ -7,7 +7,9 @@
 
 mod shipped;
 
-use own_engine::{Drawn, Fonts, Input, Page, Picture, Resources, Viewport};
+use own_engine::{
+    Delivery, Drawn, Event, FileKind, Fonts, Input, Page, Picture, Resources, Sent, Viewport,
+};
 use std::{
     io::Write,
     path::{Path, PathBuf},
@@ -35,6 +37,11 @@ const STEPS: usize = if cfg!(debug_assertions) { 5 } else { 100 };
 
 fn pages() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("pages")
+}
+
+fn fonts() -> Fonts {
+    let fonts = Path::new(env!("CARGO_MANIFEST_DIR")).join("fonts");
+    Fonts::new(Fonts::NAMES.map(|name| std::fs::read(fonts.join(name)).unwrap()))
 }
 
 /// The most memory this process ever had in use, in MiB, where the system says.
@@ -66,9 +73,8 @@ const NUMBERS: usize = 9;
 fn measured_page() {
     let name = std::env::var("MEASURE_PAGE").expect("started by the test below");
     let html = std::fs::read(pages().join(format!("{name}.html"))).unwrap();
-    let fonts = Path::new(env!("CARGO_MANIFEST_DIR")).join("fonts");
     let resources = Resources {
-        fonts: Fonts::new(Fonts::NAMES.map(|name| std::fs::read(fonts.join(name)).unwrap())),
+        fonts: fonts(),
         style_sheets: shipped::files("css"),
         images: shipped::pictures(),
     };
@@ -118,24 +124,152 @@ fn measured_page() {
     );
 }
 
-/// Measures one page in a process of its own.
-fn measure(name: &str) -> [f64; NUMBERS] {
+/// What a person who scrolls while a large page loads waits for.
+struct Loading {
+    /// The size of the page.
+    bytes: usize,
+    /// From the answer to the first picture and to the last.
+    first: f64,
+    whole: f64,
+    /// The longest time from a turn of the wheel, whenever it comes, to its picture, and
+    /// the longest of that before the turn is even looked at.
+    longest: f64,
+    unseen: f64,
+}
+
+/// Loads a page of about the size of the largest on the reading list, as the page process
+/// does: input is looked at between two pieces of work, and what changed is drawn at once.
+/// Its pictures come when all else is there.
+fn load_while_scrolling() -> Loading {
+    let one = std::fs::read(pages().join("long.html")).unwrap();
+    let mut html = Vec::new();
+    // Unoptimised this only has to work.
+    let bytes = if cfg!(debug_assertions) {
+        200_000
+    } else {
+        2_000_000
+    };
+    for number in 0.. {
+        if html.len() >= bytes {
+            break;
+        }
+        html.extend_from_slice(&one);
+        let picture = format!("<img src=pictures-house.png?{number}><p>{number}");
+        html.extend_from_slice(picture.as_bytes());
+    }
+    let sent = Sent {
+        encoding: Some("utf-8".into()),
+        gzip: false,
+    };
+    let mut pictures = shipped::pictures().into_iter();
+    let house = pictures.find(|file| file.address.ends_with("pictures-house.png"));
+    let house = house.unwrap().bytes;
+    let sheets = shipped::files("css");
+    let mut page = Page::open("rust-browser:test/large", sent, fonts());
+    assert!(page.set_viewport(SCREEN));
+    let mut picture = Picture::new(SCREEN.width, SCREEN.height).unwrap();
+    let start = Instant::now();
+    let mut contents = html.chunks(64 * 1024);
+    let (mut waiting, mut done) = (Vec::new(), false);
+    let mut seen = Loading {
+        bytes: html.len(),
+        first: 0.0,
+        whole: 0.0,
+        longest: 0.0,
+        unseen: 0.0,
+    };
+    while !done {
+        let piece = Instant::now();
+        let more = page.work(Duration::from_millis(8));
+        let mut changed = false;
+        while let Some(event) = page.next_event() {
+            match event {
+                Event::Ready | Event::Changed => changed = true,
+                Event::Complete => done = true,
+                Event::Wanted(wanted) if wanted.kind == FileKind::Picture => {
+                    waiting.push(wanted.file);
+                }
+                Event::Wanted(wanted) => {
+                    let sheet = sheets.iter().find(|file| file.address == wanted.address);
+                    let delivery = sheet.map_or(Delivery::Missing, |file| Delivery::StyleSheet {
+                        address: file.address.clone(),
+                        sent: Sent::default(),
+                        bytes: file.bytes.clone(),
+                    });
+                    assert!(page.deliver(wanted.file, delivery));
+                }
+                _ => {}
+            }
+        }
+        if changed && page.draw(&mut picture).is_some() && seen.first == 0.0 {
+            seen.first = milliseconds(start.elapsed());
+        }
+        let unseen = milliseconds(piece.elapsed());
+        if seen.first > 0.0 {
+            // A turn of the wheel that came just when that piece began.
+            page.input(Input::Wheel { y: 100.0 });
+            page.draw(&mut picture);
+            seen.unseen = seen.unseen.max(unseen);
+            seen.longest = seen.longest.max(milliseconds(piece.elapsed()));
+        }
+        if !more {
+            if let Some(piece) = contents.next() {
+                page.add(piece);
+                if contents.len() == 0 {
+                    page.end();
+                }
+            } else if let Some(file) = waiting.pop() {
+                assert!(page.deliver(file, Delivery::Picture(house.clone())));
+            } else {
+                assert!(done, "the page waits for nothing");
+            }
+        }
+    }
+    seen.whole = milliseconds(start.elapsed());
+    seen
+}
+
+/// Started by the test below, so that nothing else runs beside it.
+#[test]
+#[ignore = "Started by every_page_stays_within_its_memory_limit"]
+fn measured_loading() {
+    let Loading {
+        bytes,
+        first,
+        whole,
+        longest,
+        unseen,
+    } = load_while_scrolling();
+    let size = bytes as f64 / 1e6;
+    println!(
+        "measured: A page of {size:.1} MB, scrolled all the time while it loads: first picture \
+        after {first:.0} ms, whole after {whole:.0} ms. The longest wait from a turn of the wheel \
+        to its picture was {longest:.0} ms ({unseen:.0} ms before it was looked at); it should \
+        be at most 100 ms."
+    );
+}
+
+/// Has a process of its own measure something, and gives what it says of it.
+fn measured(test: &str, name: &str) -> String {
     let output = Command::new(std::env::current_exe().unwrap())
-        .args(["measured_page", "--exact", "--ignored", "--nocapture"])
+        .args([test, "--exact", "--ignored", "--nocapture"])
         .env("MEASURE_PAGE", name)
         .output()
         .unwrap();
     let text = String::from_utf8_lossy(&output.stdout);
     assert!(
         output.status.success(),
-        "{name}: {text}{}",
+        "{test} {name}: {text}{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let line = text
-        .lines()
-        .find_map(|line| line.split_once("measured: "))
-        .unwrap_or_else(|| panic!("{name}: {text}"))
-        .1;
+    let mut lines = text.lines();
+    let line = lines.find_map(|line| line.split_once("measured: "));
+    line.unwrap_or_else(|| panic!("{name}: {text}")).1.into()
+}
+
+/// Measures one page.
+fn measure(name: &str) -> [f64; NUMBERS] {
+    let line = measured("measured_page", name);
     let numbers: Vec<f64> = line.split(' ').map(|n| n.parse().unwrap()).collect();
     numbers.try_into().unwrap()
 }
@@ -184,6 +318,7 @@ fn every_page_stays_within_its_memory_limit() {
             over.push(format!("{name}: {peak}, not {limit} MiB"));
         }
     }
+    report += &format!("\n{}\n", measured("measured_loading", ""));
     println!("{report}");
     // Times of a build that is not optimised would only mislead there.
     let summary = std::env::var_os("GITHUB_STEP_SUMMARY").filter(|_| !cfg!(debug_assertions));

@@ -4,28 +4,54 @@
 //! A page goes through these stages, one after the other: its contents are read into a
 //! tree, the rules of its style sheets are collected, its styles computed, the headers of
 //! its pictures read, its text shaped, its pictures decoded as far as there is memory left
-//! for them, and it is laid out. What a stage makes depends only on
-//! what the page and its files say, never on when they arrived or how the work was
-//! cut, so that a page ends the same however it was loaded.
+//! for them, and it is laid out. A stage waits for the files it needs, so what it makes
+//! depends only on what the page and its files say, never on when they arrived or how the
+//! work was cut: a page ends the same however it was loaded.
+//!
+//! That takes until the last file is there. What a page shows before then are its drafts
+//! ([`Drafts`]): the same stages, gone through beside it with what has arrived and without
+//! waiting for the rest. The page itself takes nothing over from them but the pixels of
+//! pictures, so they change nothing about how it ends.
 
 use crate::address::Base;
+use crate::css::selector::PseudoElement;
 use crate::dom::{self, Document};
-use crate::flow;
-use crate::html::{self, Parsed};
-use crate::image::ImageId;
-use crate::layout::{Layout, LayoutCache};
+use crate::flow::{self, FlowTree};
+use crate::html::{self, Parsed, tree_builder::Copy};
+use crate::image::{File, Images, Missing, Seen};
+use crate::layout::{Layout, LayoutCache, LayoutTree};
 use crate::pace::{Pace, Progress};
+use crate::paint::Part;
 use crate::style::sheets::{Arrived, Collector, MOST_WANTED, RuleSet, Sheets};
-use crate::style::{self, Computing, ShownPicture};
-use crate::{Event, Notice, Page, Resources, Sent, Viewport};
+use crate::style::{self, Computing, Ignored, ShownPicture, Styles};
+use crate::{Before, Drawing, Event, Fonts, Notice, Page, Resources, Sent, Viewport};
+use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// The most files one page asks for. Any others are missing without asking. The rules
 /// for real sites allow fewer.
 pub const MOST_FILES: usize = 4096;
-/// Those that can be pictures, however many style sheets there are.
-const MOST_PICTURES: usize = MOST_FILES - MOST_WANTED;
+/// The most pictures that only a draft of the page needed so far. Which these are can
+/// depend on what arrives first, so they take nothing from what the page itself may have.
+const MOST_EARLY_PICTURES: usize = 512;
+/// The most pictures a page has, the first ones it shows, however many style sheets there
+/// are.
+const MOST_PICTURES: usize = MOST_FILES - MOST_WANTED - MOST_EARLY_PICTURES;
+
+/// How long a page's first show waits for the style sheets named in its `<head>`.
+const LONGEST_WAIT: Duration = Duration::from_secs(3);
+/// How much time there is between two drafts at the least, once the page shows. It is
+/// also as long as the last one took, so that they take half of the time at most.
+const BETWEEN_DRAFTS: Duration = Duration::from_millis(250);
+/// How long after the site's answer the first draft may start. A page that is all there by
+/// then shows only once, not first in part.
+const BEFORE_DRAFTS: Duration = Duration::from_millis(100);
+/// About the most memory a draft takes, its pictures included. The page itself is made
+/// while the last one shows, and both have to fit.
+const DRAFT_MEMORY: usize = 200 << 20;
+/// A page that is still being read is copied for a draft, up to this many nodes.
+const MOST_COPIED: usize = 400_000;
 
 /// A file that a page asked for. A page numbers them from 1 on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -65,78 +91,124 @@ pub enum Delivery {
 struct Files {
     /// [`FileId`] is the place here, counted from 1.
     asked: Vec<Asked>,
-    /// How many of them have not come to anything yet.
+    /// The places of the pictures, by their addresses.
+    pictures: HashMap<String, usize>,
+    /// How many of all have not come to anything yet.
     open: usize,
-    pictures: usize,
+    /// The pictures that the page itself needs, in its order. The others were asked for by
+    /// drafts.
+    used: Vec<usize>,
+    /// How many of those asked for only drafts needed, when they were.
+    early: usize,
     /// The addresses of the pictures past [`MOST_PICTURES`].
     left_out: Vec<String>,
 }
 
 struct Asked {
     address: String,
-    purpose: Purpose,
+    kind: FileKind,
     state: State,
 }
 
-/// What a file was asked for, and where it goes.
-#[derive(Clone, Copy)]
-enum Purpose {
-    StyleSheet,
-    Picture(ImageId),
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
 enum State {
     Open,
-    Here,
+    /// It was handed on, and is kept here if it is a picture, for the next draft.
+    Here(Option<Arc<File>>),
     Missing,
 }
 
+/// What a page or draft that needs a picture gets of it.
+enum Got {
+    Picture(Arc<File>),
+    Missing,
+    /// It comes later, if at all.
+    Later,
+}
+
 impl Files {
-    /// Asks for a file. `None` for a picture if the page may not ask for more.
-    fn ask(&mut self, address: String, purpose: Purpose) -> Option<Wanted> {
-        if let Purpose::Picture(_) = purpose {
-            if self.pictures >= MOST_PICTURES {
-                self.left_out.push(address);
-                return None;
-            }
-            self.pictures += 1;
-        }
-        let wanted = Wanted {
-            // At most `MOST_FILES`.
-            file: FileId(self.asked.len() as u32 + 1),
-            kind: match purpose {
-                Purpose::StyleSheet => FileKind::StyleSheet,
-                Purpose::Picture(_) => FileKind::Picture,
-            },
-            address: address.clone(),
-        };
+    fn ask(&mut self, address: String, kind: FileKind) -> Wanted {
         self.open += 1;
         self.asked.push(Asked {
-            address,
-            purpose,
+            address: address.clone(),
+            kind,
             state: State::Open,
         });
-        Some(wanted)
+        Wanted {
+            // At most `MOST_FILES`.
+            file: FileId(self.asked.len() as u32),
+            kind,
+            address,
+        }
+    }
+
+    /// Gets a picture for the page itself or a draft, and asks for it if nothing did.
+    fn picture(&mut self, address: String, for_draft: bool) -> (Got, Option<Wanted>) {
+        if !for_draft && self.used.len() >= MOST_PICTURES {
+            self.left_out.push(address);
+            return (Got::Missing, None);
+        }
+        let known = self.pictures.get(&address).copied();
+        if !for_draft {
+            self.used.push(known.unwrap_or(self.asked.len()));
+        }
+        if let Some(at) = known {
+            let got = match self.asked.get(at).map(|asked| &asked.state) {
+                Some(State::Here(Some(file))) => Got::Picture(Arc::clone(file)),
+                Some(State::Open) => Got::Later,
+                _ => Got::Missing,
+            };
+            return (got, None);
+        }
+        if for_draft {
+            if self.early >= MOST_EARLY_PICTURES {
+                return (Got::Later, None);
+            }
+            self.early += 1;
+        }
+        self.pictures.insert(address.clone(), self.asked.len());
+        (Got::Later, Some(self.ask(address, FileKind::Picture)))
+    }
+
+    /// Gets the pictures that the page itself or a draft of it turned out to need, and
+    /// asks for those that nothing asked for so far.
+    fn get_for(&mut self, images: &mut Images, for_draft: bool, events: &mut VecDeque<Event>) {
+        for (id, address) in images.take_wanted() {
+            let (got, wanted) = self.picture(address, for_draft);
+            events.extend(wanted.map(Event::Wanted));
+            match got {
+                Got::Picture(file) => images.deliver(id, Some(file)),
+                Got::Missing => images.deliver(id, None),
+                Got::Later => {}
+            }
+        }
     }
 
     /// The addresses of the pictures that are missing, in the order of the page.
-    fn into_missing_pictures(self) -> impl Iterator<Item = String> {
-        let missing = |file: Asked| {
-            let picture = matches!(file.purpose, Purpose::Picture(_));
-            (picture && file.state == State::Missing).then_some(file.address)
-        };
-        let missing = self.asked.into_iter().filter_map(missing);
-        missing.chain(self.left_out)
+    fn missing_pictures(&self) -> impl Iterator<Item = String> {
+        let used = self.used.iter().filter_map(|&at| self.asked.get(at));
+        let missing = used.filter(|asked| matches!(asked.state, State::Missing));
+        let missing = missing.map(|asked| &asked.address);
+        missing.chain(&self.left_out).cloned()
+    }
+
+    /// Lets go of the pictures, once there is no further draft to need them.
+    fn let_go(&mut self) {
+        for asked in &mut self.asked {
+            if let State::Here(file) = &mut asked.state {
+                *file = None;
+            }
+        }
     }
 }
 
-/// How far the page is, with what the stage has so far.
+/// How far the page or a draft of it is, with what the stage has so far.
 enum Stage {
     Reading(Box<Reading>),
     Read(Box<Parsed>),
+    /// A draft of a page that is still being read starts with a copy of it.
+    Copying(Box<Copy>),
     /// The tree is there; what the page says of itself is not taken from it yet.
-    Tree,
+    Tree(Box<Document>),
     /// Its style sheets that were not found while it was read are not named yet.
     Links,
     Rules(Box<Collector>),
@@ -144,12 +216,14 @@ enum Stage {
     Unstyled(Box<RuleSet>),
     Styles(Box<RuleSet>, Box<Computing>),
     /// Waiting for the pictures, then reading their headers.
-    Pictures(Box<Computing>),
+    Pictures,
     Flow(Box<flow::Building>),
     /// Decoding the pictures.
     Decoding,
     /// Laying out for this viewport, once that has started.
     Layout(Option<Box<(Viewport, Layout)>>),
+    /// Laid out, and what is drawn is not listed yet.
+    Listing(Box<(Viewport, LayoutTree, LayoutCache)>),
     Done,
 }
 
@@ -159,20 +233,63 @@ struct Reading {
     base: Base,
     /// There was a `<base>` already.
     has_base: bool,
+    /// The last look at it ended before all that is there was read.
+    goes_on: bool,
+}
+
+/// A page being made, or a draft of it.
+struct Making {
+    stage: Stage,
+    is_draft: bool,
+    made: Made,
+    /// The style sheets, as a draft has them.
+    draft_sheets: Sheets,
+    /// The pictures that are not hidden, once the styles are there.
+    pictures: Vec<ShownPicture>,
+}
+
+/// What there is of it so far, and in the end all that a page shows.
+#[derive(Default)]
+pub struct Made {
+    pub document: Arc<Document>,
+    pub base: Base,
+    pub styles: Arc<Styles>,
+    pub flow: Arc<FlowTree>,
+    pub images: Images,
+    pub ignored: Ignored,
+    /// For this viewport, if there was one.
+    pub drawing: Option<(Viewport, Drawing, LayoutCache)>,
+}
+
+/// What a page shows while it loads.
+struct Drafts {
+    /// When the site's answer came.
+    answered: Instant,
+    making: Option<Box<Making>>,
+    /// How long the one being made took so far.
+    took: Duration,
+    /// When the next may start.
+    next: Instant,
+    /// Something arrived since the last one started.
+    is_new: bool,
 }
 
 /// What is left of loading a page.
 pub struct Loading {
     address: String,
-    stage: Stage,
+    page: Making,
+    /// `None` for a page that shows nothing before it is complete.
+    drafts: Option<Drafts>,
     sheets: Sheets,
     files: Files,
-    /// One Ready event, kept apart from Complete.
-    ready: bool,
-    /// The page answer started here, for the three-second first-show bound.
-    started: Instant,
-    /// The pictures that are not hidden, once the styles are there.
-    pictures: Vec<ShownPicture>,
+    /// The addresses of the style sheets that are missing.
+    missing: Vec<String>,
+    /// The last title that was reported.
+    title: Option<String>,
+    /// What the page showed before the last draft or before all of it, not dropped yet.
+    before: Option<Before>,
+    /// The page itself is shown, and only its end is not reported yet.
+    is_shown_whole: bool,
 }
 
 impl std::fmt::Debug for Loading {
@@ -183,14 +300,243 @@ impl std::fmt::Debug for Loading {
     }
 }
 
+/// What the stages of a page or a draft need besides what they made.
+struct Around<'a> {
+    fonts: &'a Fonts,
+    viewport: Option<Viewport>,
+    /// All files that anything asked for have come, or are missing.
+    all_here: bool,
+}
+
+impl Making {
+    fn new(stage: Stage, is_draft: bool) -> Making {
+        Making {
+            stage,
+            is_draft,
+            made: Made::default(),
+            draft_sheets: Sheets::default(),
+            pictures: Vec::new(),
+        }
+    }
+
+    /// Works on `stage`, one from collecting the rules on, and gives the one it is in then.
+    /// What is done is a step, not the page. `sheets` are the page's, which a draft does
+    /// not use.
+    fn after(
+        &mut self,
+        stage: Stage,
+        sheets: &mut Sheets,
+        around: &Around<'_>,
+        pace: &mut Pace,
+    ) -> (Stage, Progress) {
+        let made = &mut self.made;
+        match stage {
+            Stage::Unstyled(_) if pace.ends_before_long_step() => (stage, Progress::More),
+            Stage::Unstyled(rules) => {
+                let computing = Box::new(Computing::new(&made.document));
+                (Stage::Styles(rules, computing), Progress::Done)
+            }
+            Stage::Rules(mut collector) => {
+                let sheets = if self.is_draft {
+                    &mut self.draft_sheets
+                } else {
+                    sheets
+                };
+                let (images, ignored) = (&mut made.images, &mut made.ignored);
+                let (document, base) = (&made.document, &made.base);
+                match collector.collect(document, base, sheets, images, ignored, pace) {
+                    Progress::Done => {
+                        self.draft_sheets = Sheets::default();
+                        (Stage::Unstyled(Box::new(collector.rules)), Progress::Done)
+                    }
+                    progress => (Stage::Rules(collector), progress),
+                }
+            }
+            Stage::Styles(rules, mut computing) => {
+                let sources = style::Sources {
+                    document: &made.document,
+                    page_rules: &rules,
+                    base: &made.base,
+                    fonts: around.fonts,
+                };
+                match computing.compute(sources, &mut made.images, &mut made.ignored, pace) {
+                    Progress::Done => {
+                        let (styles, pictures) = computing.finish();
+                        made.styles = Arc::new(styles);
+                        self.pictures = pictures;
+                        (Stage::Pictures, Progress::Done)
+                    }
+                    progress => (Stage::Styles(rules, computing), progress),
+                }
+            }
+            Stage::Pictures => {
+                if self.is_draft {
+                    made.images.go_without_the_rest();
+                } else if !around.all_here {
+                    // Those too that turned out not to count: loading ends when all came.
+                    return (stage, Progress::Waiting);
+                }
+                loop {
+                    if pace.ends_before_long_step() {
+                        return (stage, Progress::More);
+                    }
+                    if !made.images.read_next() {
+                        break;
+                    }
+                }
+                let styles = Arc::make_mut(&mut made.styles);
+                for picture in &self.pictures {
+                    styles.set_picture(picture, &made.document, &made.images, false);
+                }
+                (self.start_flow(), Progress::Done)
+            }
+            Stage::Flow(mut building) => {
+                let sources = flow::Sources {
+                    document: &made.document,
+                    base: &made.base,
+                    styles: &made.styles,
+                    fonts: around.fonts,
+                    images: &made.images,
+                };
+                let progress = building.build(sources, pace);
+                if progress != Progress::Done {
+                    return (Stage::Flow(building), progress);
+                }
+                made.flow = Arc::new(building.finish());
+                (Stage::Decoding, Progress::Done)
+            }
+            Stage::Decoding => {
+                if pace.ends_before_long_step() {
+                    return (stage, Progress::More);
+                }
+                if made.images.decode_next(made.flow.memory_left) {
+                    return (stage, Progress::Done);
+                }
+                let lost = made.images.take_lost();
+                if lost.is_empty() {
+                    return (Stage::Layout(None), Progress::Done);
+                }
+                // What stands for those is not in the flow yet. This happens once: there
+                // is nothing left to decode after it. The page's own text is there already,
+                // so an icon and words only get what it and the pictures leave.
+                let mut left = made.flow.memory_left.saturating_sub(made.images.decoded());
+                let styles = Arc::make_mut(&mut made.styles);
+                for picture in self.pictures.iter().filter(|p| lost.contains(&p.node)) {
+                    let element = made.document.element(picture.node);
+                    let after = left.checked_sub(element.map_or(0, flow::stand_in_memory));
+                    left = after.unwrap_or(left);
+                    // One that only a draft has no memory for is not missing.
+                    let seen = made.images.of_element(picture.node);
+                    let has_no_room = matches!(seen, Seen::Missing(Missing::Space(_)));
+                    let stands_empty = after.is_none() || (self.is_draft && has_no_room);
+                    styles.set_picture(picture, &made.document, &made.images, stands_empty);
+                }
+                made.flow = Arc::default();
+                (self.start_flow(), Progress::Done)
+            }
+            Stage::Layout(under_way) => {
+                // Without a page area there is nothing to lay it out in yet.
+                let Some(viewport) = around.viewport else {
+                    return (Stage::Done, Progress::Done);
+                };
+                let under_way = under_way.filter(|under_way| under_way.0 == viewport);
+                let mut under_way = under_way.unwrap_or_else(|| {
+                    let layout = Layout::new(
+                        &made.document,
+                        Arc::clone(&made.styles),
+                        Arc::clone(&made.flow),
+                        around.fonts,
+                        viewport.area(),
+                        LayoutCache::default(),
+                    );
+                    Box::new((viewport, layout))
+                });
+                let progress = under_way.1.run(pace);
+                if progress != Progress::Done {
+                    return (Stage::Layout(Some(under_way)), progress);
+                }
+                let (tree, cache) = under_way.1.into_tree();
+                let listing = Stage::Listing(Box::new((viewport, tree, cache)));
+                (listing, Progress::Done)
+            }
+            // The page area has another size by now.
+            Stage::Listing(of) if around.viewport != Some(of.0) => {
+                (Stage::Layout(None), Progress::Done)
+            }
+            Stage::Listing(_) if pace.ends_before_long_step() => (stage, Progress::More),
+            Stage::Listing(of) => {
+                let (viewport, tree, cache) = *of;
+                let drawing = Drawing::new(tree, &made.images, viewport);
+                made.drawing = Some((viewport, drawing, cache));
+                (Stage::Done, Progress::Done)
+            }
+            stage => (stage, Progress::Done),
+        }
+    }
+
+    /// The stage in which the boxes are made.
+    fn start_flow(&self) -> Stage {
+        let most = if self.is_draft {
+            DRAFT_MEMORY
+        } else {
+            flow::MOST_MEMORY
+        };
+        let building = flow::Building::new(&self.made.document, &self.made.styles, most);
+        Stage::Flow(Box::new(building))
+    }
+
+    /// What is left of the memory for the page, as far as that is known.
+    fn memory_left(&self) -> usize {
+        match &self.stage {
+            Stage::Flow(building) => building.memory_left(),
+            Stage::Decoding => {
+                let takes = self.made.images.takes();
+                self.made.flow.memory_left.saturating_sub(takes)
+            }
+            _ => usize::MAX,
+        }
+    }
+
+    /// Whether there is any text or picture of the page's own to see in it.
+    fn has_something(&self) -> bool {
+        let Some((_, drawing, _)) = &self.made.drawing else {
+            return false;
+        };
+        let says = |piece: &crate::lines::TextPiece| match piece.pseudo {
+            None => {
+                let text = self.made.document.text(piece.node);
+                let shown = text.and_then(|text| text.get(piece.range.clone()));
+                shown.is_some_and(|text| !text.trim().is_empty())
+            }
+            // The words of a control.
+            Some(pseudo) => pseudo == PseudoElement::Label,
+        };
+        let mut painted = drawing.tree.painted().into_iter();
+        self.made.images.decoded() > 0
+            || painted.any(|item| matches!(item.part, Part::Text(piece) if says(piece)))
+    }
+}
+
 impl Loading {
     pub fn new(address: &str, sent: &Sent) -> Loading {
         let reading = Reading {
             reader: html::Reader::new(sent),
             base: Base::at(address),
             has_base: false,
+            goes_on: false,
         };
-        Loading::at(address, Stage::Reading(Box::new(reading)))
+        let mut loading = Loading::at(address, Stage::Reading(Box::new(reading)));
+        let ignored = &mut loading.page.made.ignored;
+        ignored.note_encoding(sent.encoding.as_deref());
+        let now = Instant::now();
+        loading.drafts = Some(Drafts {
+            answered: now,
+            making: None,
+            took: Duration::ZERO,
+            next: now + BEFORE_DRAFTS,
+            is_new: false,
+        });
+        loading
     }
 
     /// A page that was read already.
@@ -202,237 +548,322 @@ impl Loading {
     fn at(address: &str, stage: Stage) -> Loading {
         Loading {
             address: address.to_owned(),
-            stage,
+            page: Making::new(stage, false),
+            drafts: None,
             sheets: Sheets::default(),
             files: Files::default(),
-            ready: false,
-            started: Instant::now(),
-            pictures: Vec::new(),
+            missing: Vec::new(),
+            title: None,
+            before: None,
+            is_shown_whole: false,
         }
     }
 
     /// Goes on as far as the pace allows and things have arrived.
     fn go_on(&mut self, page: &mut Page, pace: &mut Pace) -> Progress {
         loop {
-            let stage = std::mem::replace(&mut self.stage, Stage::Done);
-            let (stage, progress) = self.step(stage, page, pace);
-            self.stage = stage;
-            self.ask(page);
-            match progress {
-                Progress::More | Progress::Waiting => return progress,
-                Progress::Done if matches!(self.stage, Stage::Done) => return Progress::Done,
+            if self.before.is_some() {
+                if pace.ends_before_long_step() {
+                    return Progress::More;
+                }
+                self.before = None;
+            }
+            if self.is_shown_whole {
+                return Progress::Done;
+            }
+            if self.drafts.as_ref().is_some_and(|d| d.making.is_some()) {
+                if self.work_on_draft(page, pace) == Progress::More {
+                    return Progress::More;
+                }
+                continue;
+            }
+            let is_read = !matches!(self.page.stage, Stage::Reading(_));
+            if !is_read && self.start_draft(page) {
+                continue;
+            }
+            match self.step(page, pace) {
+                Progress::More => return Progress::More,
+                Progress::Waiting if self.start_draft(page) => {}
+                Progress::Waiting => return Progress::Waiting,
+                Progress::Done if matches!(self.page.stage, Stage::Done) => {
+                    if page.stopped {
+                        page.ignored = std::mem::take(&mut self.page.made.ignored);
+                        return Progress::Done;
+                    }
+                    let made = std::mem::take(&mut self.page.made);
+                    self.before = Some(page.take(made, true));
+                    self.is_shown_whole = true;
+                }
                 Progress::Done => {}
             }
         }
     }
 
-    /// Sends Ready once the first-show gate is open. `complete` is also a force:
-    /// with no text, loading ends only at the first picture or at Complete.
-    fn maybe_ready(&mut self, page: &mut Page, first_picture: bool, complete: bool) {
-        if self.ready {
-            return;
-        }
-        if matches!(
-            self.stage,
-            Stage::Reading(_) | Stage::Read(_) | Stage::Tree | Stage::Links
-        ) {
-            return;
-        }
-        let text = has_text(&page.document);
-        let timed_out = self.started.elapsed() >= Duration::from_secs(3);
-        let ready = if text {
-            !self.sheets.top_waiting() || timed_out
-        } else {
-            first_picture || complete
-        };
-        if ready {
-            self.ready = true;
-            page.events.push_back(Event::Ready);
-        }
+    /// Whether the page shows all of itself and not a draft.
+    pub fn is_shown_whole(&self) -> bool {
+        self.is_shown_whole
     }
 
-    /// Works on a stage. Returns the one to go on with; done is a stage, not the page.
-    fn step(&mut self, stage: Stage, page: &mut Page, pace: &mut Pace) -> (Stage, Progress) {
-        match stage {
-            Stage::Reading(mut reading) => {
-                let progress = reading.reader.read(pace);
-                let Reading {
-                    reader,
-                    base,
-                    has_base,
-                } = &mut *reading;
-                reader.found(|element| match element.attribute("href") {
-                    Some(written) if element.name == "base" => {
-                        if !std::mem::replace(has_base, true) {
-                            *base = base.with(written);
-                        }
-                    }
-                    _ => self.sheets.want_linked(element, base),
-                });
-                self.sheets.page_encoding = reading.reader.encoding();
-                if progress != Progress::Done {
-                    return (Stage::Reading(reading), progress);
-                }
-                self.sheets.count_page(reading.reader.size());
-                let parsed = Box::new(reading.reader.finish());
-                (Stage::Read(parsed), Progress::Done)
-            }
+    /// Works on the page itself.
+    fn step(&mut self, page: &mut Page, pace: &mut Pace) -> Progress {
+        let around = Around {
+            fonts: &page.fonts,
+            viewport: page.viewport,
+            all_here: self.files.open == 0,
+        };
+        let stage = std::mem::replace(&mut self.page.stage, Stage::Done);
+        let (stage, progress) = match stage {
+            Stage::Reading(reading) => self.read(reading, pace),
             // The walks over the whole tree are done in one go, but not all in the same.
-            Stage::Read(_) | Stage::Tree | Stage::Links | Stage::Unstyled(_)
-                if pace.ends_before_long_step() =>
-            {
+            Stage::Read(_) | Stage::Tree(_) | Stage::Links if pace.ends_before_long_step() => {
                 (stage, Progress::More)
             }
             Stage::Read(parsed) => (take_tree(*parsed, page), Progress::Done),
-            Stage::Tree => {
-                open_details(&mut page.document);
-                page.base = Base::of_page(&page.document, &self.address);
-                let title = title(&page.document);
-                page.events.extend(title.map(Event::Title));
+            Stage::Tree(mut document) => {
+                open_details(&mut document);
+                self.page.made.base = Base::of_page(&document, &self.address);
+                self.say_title(title(&document), page);
+                self.page.made.document = Arc::new(*document);
                 (Stage::Links, Progress::Done)
             }
             Stage::Links => {
-                self.sheets.want_all(&page.document, &page.base);
-                let collector = Collector::new(&page.document);
+                let made = &self.page.made;
+                self.sheets.want_all(&made.document, &made.base);
+                let collector = Collector::new(&made.document);
                 (Stage::Rules(Box::new(collector)), Progress::Done)
             }
-            Stage::Unstyled(rules) => {
-                let computing = Box::new(Computing::new(&page.document));
-                (Stage::Styles(rules, computing), Progress::Done)
+            stage => self.page.after(stage, &mut self.sheets, &around, pace),
+        };
+        self.page.stage = stage;
+        self.ask(page);
+        match self.page.stage {
+            // Drafts start with the styles from here on.
+            Stage::Unstyled(_) if progress == Progress::Done => {
+                self.missing = std::mem::take(&mut self.sheets).missing();
             }
-            Stage::Rules(mut collector) => {
-                let (images, ignored) = (&mut page.images, &mut page.ignored);
-                let sheets = &mut self.sheets;
-                let (document, base) = (&page.document, &page.base);
-                match collector.collect(document, base, sheets, images, ignored, pace) {
-                    Progress::Done => {
-                        page.missing = std::mem::take(&mut self.sheets).into_missing();
-                        (Stage::Unstyled(Box::new(collector.rules)), Progress::Done)
-                    }
-                    progress => (Stage::Rules(collector), progress),
+            Stage::Flow(_) | Stage::Decoding => {
+                if progress == Progress::Done {
+                    // All files are here, so there are no more drafts.
+                    self.files.let_go();
                 }
-            }
-            Stage::Styles(rules, mut computing) => {
-                let sources = style::Sources {
-                    document: &page.document,
-                    page_rules: &rules,
-                    base: &page.base,
-                    fonts: &page.fonts,
-                };
-                match computing.compute(sources, &mut page.images, &mut page.ignored, pace) {
-                    Progress::Done => (Stage::Pictures(computing), Progress::Done),
-                    progress => (Stage::Styles(rules, computing), progress),
+                if self.page.memory_left() < DRAFT_MEMORY {
+                    page.give_up_draft();
                 }
-            }
-            Stage::Pictures(computing) => {
-                // A style sheet that turned out not to count can still be on its way.
-                if self.files.open > 0 {
-                    return (Stage::Pictures(computing), Progress::Waiting);
-                }
-                loop {
-                    if pace.ends_before_long_step() {
-                        return (Stage::Pictures(computing), Progress::More);
-                    }
-                    if !page.images.read_next() {
-                        break;
-                    }
-                }
-                let (mut styles, pictures) = computing.finish();
-                for picture in &pictures {
-                    styles.set_picture(picture, &page.document, &page.images, false);
-                }
-                self.pictures = pictures;
-                page.styles = Arc::new(styles);
-                (start_flow(page), Progress::Done)
-            }
-            Stage::Flow(mut building) => {
-                let sources = flow::Sources {
-                    document: &page.document,
-                    base: &page.base,
-                    styles: &page.styles,
-                    fonts: &page.fonts,
-                    images: &page.images,
-                };
-                let progress = building.build(sources, pace);
-                if progress != Progress::Done {
-                    return (Stage::Flow(building), progress);
-                }
-                page.flow = Arc::new(building.finish());
-                if page.flow.too_large {
+                if self.page.made.flow.too_large {
                     page.too_large();
                 }
-                (Stage::Decoding, Progress::Done)
             }
-            Stage::Decoding => {
-                loop {
-                    if pace.ends_before_long_step() {
-                        return (Stage::Decoding, Progress::More);
-                    }
-                    if !page.images.decode_next(page.flow.memory_left) {
-                        break;
-                    }
-                }
-                let lost = page.images.take_lost();
-                if lost.is_empty() {
-                    return (Stage::Layout(None), Progress::Done);
-                }
-                // What stands for those is not in the flow yet. This happens once: there
-                // is nothing left to decode after it. The page's own text is there already,
-                // so an icon and words only get what it and the pictures leave.
-                let mut left = page.flow.memory_left.saturating_sub(page.images.decoded());
-                let styles = Arc::make_mut(&mut page.styles);
-                for picture in self.pictures.iter().filter(|p| lost.contains(&p.node)) {
-                    let element = page.document.element(picture.node);
-                    let after = left.checked_sub(element.map_or(0, flow::stand_in_memory));
-                    left = after.unwrap_or(left);
-                    let stands_empty = after.is_none();
-                    styles.set_picture(picture, &page.document, &page.images, stands_empty);
-                }
-                page.flow = Arc::default();
-                (start_flow(page), Progress::Done)
-            }
-            Stage::Layout(under_way) => {
-                // Without a page area there is nothing to lay it out in yet.
-                let Some(viewport) = page.viewport else {
-                    return (Stage::Done, Progress::Done);
-                };
-                let under_way = under_way.filter(|under_way| under_way.0 == viewport);
-                let mut under_way = under_way.unwrap_or_else(|| {
-                    let layout = Layout::new(
-                        &page.document,
-                        Arc::clone(&page.styles),
-                        Arc::clone(&page.flow),
-                        &page.fonts,
-                        viewport.area(),
-                        LayoutCache::default(),
-                    );
-                    Box::new((viewport, layout))
-                });
-                let progress = under_way.1.run(pace);
-                if progress != Progress::Done {
-                    return (Stage::Layout(Some(under_way)), progress);
-                }
-                let (tree, cache) = under_way.1.into_tree();
-                page.layout_cache = cache;
-                page.show(tree, viewport);
-                (Stage::Done, Progress::Done)
-            }
-            Stage::Done => (Stage::Done, Progress::Done),
+            _ => {}
         }
+        progress
+    }
+
+    fn read(&mut self, mut reading: Box<Reading>, pace: &mut Pace) -> (Stage, Progress) {
+        let before = reading.reader.size();
+        let progress = reading.reader.read(pace);
+        if progress == Progress::Done || reading.goes_on || reading.reader.size() != before {
+            self.arrived();
+        }
+        reading.goes_on = progress == Progress::More;
+        let Reading {
+            reader,
+            base,
+            has_base,
+            ..
+        } = &mut *reading;
+        reader.found(|element, in_head| match element.attribute("href") {
+            Some(written) if element.name == "base" => {
+                if !std::mem::replace(has_base, true) {
+                    *base = base.with(written);
+                }
+            }
+            _ => self.sheets.want_linked(element, base, in_head),
+        });
+        self.sheets.page_encoding = reading.reader.encoding();
+        if progress != Progress::Done {
+            return (Stage::Reading(reading), progress);
+        }
+        self.sheets.count_page(reading.reader.size());
+        let parsed = Box::new(reading.reader.finish());
+        (Stage::Read(parsed), Progress::Done)
+    }
+
+    /// Reports a title, unless that is the one reported last.
+    fn say_title(&mut self, title: Option<String>, page: &mut Page) {
+        if title.is_some() && title != self.title {
+            page.events.extend(title.clone().map(Event::Title));
+            self.title = title;
+        }
+    }
+
+    /// How long until there is a draft to start, if nothing else arrives before.
+    fn draft_due(&self, page: &Page) -> Option<Duration> {
+        let drafts = self.drafts.as_ref()?;
+        let too_long = match &self.page.stage {
+            Stage::Reading(reading) => reading.reader.nodes() > MOST_COPIED,
+            _ => false,
+        };
+        let unseen = page.viewport.is_none() || (page.shown && page.hidden);
+        if !drafts.is_new || drafts.making.is_some() || too_long || unseen {
+            return None;
+        }
+        let mut at = drafts.next;
+        if !page.shown && self.sheets.top_waiting() {
+            at = at.max(drafts.answered + LONGEST_WAIT);
+        }
+        Some(at.saturating_duration_since(Instant::now()))
+    }
+
+    /// Counts the time that drawing the page took: with the draft it showed, that takes
+    /// half of the time at most.
+    pub fn drew(&mut self, took: Duration) {
+        if let Some(drafts) = &mut self.drafts {
+            let so_far = std::mem::take(&mut drafts.took);
+            if !so_far.is_zero() && drafts.making.is_none() {
+                drafts.next = drafts.next.max(Instant::now() + so_far + took);
+            }
+        }
+    }
+
+    /// Starts a draft if one is due. The page itself waits for something or is still
+    /// being read.
+    fn start_draft(&mut self, page: &Page) -> bool {
+        // This is asked before every step, so the time goes first.
+        let is_time = |drafts: &Drafts| Instant::now() >= drafts.next;
+        let is_time = self.drafts.as_ref().is_some_and(is_time);
+        if !is_time || self.draft_due(page) != Some(Duration::ZERO) {
+            return false;
+        }
+        let whole = &self.page;
+        let stage = match &whole.stage {
+            Stage::Reading(_) => Stage::Copying(Box::default()),
+            Stage::Rules(_) => Stage::Rules(Box::new(Collector::new(&whole.made.document))),
+            Stage::Pictures => Stage::Pictures,
+            _ => return false,
+        };
+        let mut draft = Making::new(stage, true);
+        if !matches!(whole.stage, Stage::Reading(_)) {
+            draft.made.document = Arc::clone(&whole.made.document);
+            draft.made.base = whole.made.base.clone();
+            draft.draft_sheets = self.sheets.for_draft();
+        }
+        if matches!(whole.stage, Stage::Pictures) {
+            draft.made.styles = Arc::clone(&whole.made.styles);
+            draft.made.images = whole.made.images.clone();
+            draft.pictures = whole.pictures.clone();
+        }
+        if let Some(drafts) = &mut self.drafts {
+            drafts.making = Some(Box::new(draft));
+            drafts.is_new = false;
+            drafts.took = Duration::ZERO;
+        }
+        true
+    }
+
+    /// Works on the draft being made, and shows it when it is done.
+    fn work_on_draft(&mut self, page: &mut Page, pace: &mut Pace) -> Progress {
+        let started = Instant::now();
+        let Some(mut draft) = self.drafts.as_mut().and_then(|d| d.making.take()) else {
+            return Progress::Done;
+        };
+        // The finished page comes at once.
+        let was_read = !matches!(self.page.stage, Stage::Reading(_));
+        if page.shown && was_read && self.files.open == 0 {
+            return Progress::Done;
+        }
+        let progress = self.step_draft(&mut draft, page, pace);
+        let is_done = matches!(draft.stage, Stage::Done);
+        let unfinished = if !is_done {
+            Some(draft)
+        } else {
+            let is_laid_out = draft.made.drawing.is_some();
+            if is_laid_out && (page.shown || draft.has_something()) {
+                self.before = Some(page.take(draft.made, false));
+            }
+            None
+        };
+        if let Some(drafts) = &mut self.drafts {
+            drafts.took += started.elapsed();
+            drafts.making = unfinished;
+            if is_done {
+                let least = if page.shown {
+                    BETWEEN_DRAFTS
+                } else {
+                    Duration::ZERO
+                };
+                drafts.next = Instant::now() + drafts.took.max(least);
+            }
+        }
+        progress
+    }
+
+    /// One step of a draft. It is done without having anything to show if it turns out
+    /// that the page's first show has to wait.
+    fn step_draft(&mut self, draft: &mut Making, page: &mut Page, pace: &mut Pace) -> Progress {
+        let stage = std::mem::replace(&mut draft.stage, Stage::Done);
+        let (stage, progress) = match stage {
+            Stage::Copying(mut copy) => {
+                let Stage::Reading(reading) = &self.page.stage else {
+                    return Progress::Done;
+                };
+                let progress = reading.reader.copy(&mut copy, pace);
+                if progress != Progress::Done {
+                    (Stage::Copying(copy), progress)
+                } else {
+                    let whole_title = !copy.cuts_text;
+                    let Some(mut document) = copy.finish() else {
+                        return Progress::Done;
+                    };
+                    open_details(&mut document);
+                    if whole_title {
+                        self.say_title(title(&document), page);
+                    }
+                    draft.made.base = Base::of_page(&document, &self.address);
+                    draft.made.document = Arc::new(document);
+                    (Stage::Links, Progress::Done)
+                }
+            }
+            Stage::Links if pace.ends_before_long_step() => (stage, Progress::More),
+            Stage::Links => {
+                self.sheets.want_all(&draft.made.document, &draft.made.base);
+                let drafts = self.drafts.as_mut();
+                if !page.shown
+                    && self.sheets.top_waiting()
+                    && let Some(drafts) = drafts
+                    && drafts.answered.elapsed() < LONGEST_WAIT
+                {
+                    drafts.is_new = true;
+                    self.ask(page);
+                    return Progress::Done;
+                }
+                draft.draft_sheets = self.sheets.for_draft();
+                let collector = Collector::new(&draft.made.document);
+                (Stage::Rules(Box::new(collector)), Progress::Done)
+            }
+            stage => {
+                let around = Around {
+                    fonts: &page.fonts,
+                    viewport: page.viewport,
+                    all_here: false,
+                };
+                draft.after(stage, &mut self.sheets, &around, pace)
+            }
+        };
+        draft.stage = stage;
+        self.ask(page);
+        let images = &mut draft.made.images;
+        self.files.get_for(images, true, &mut page.events);
+        progress
     }
 
     /// Asks for the files that the page turned out to need.
     fn ask(&mut self, page: &mut Page) {
         for address in self.sheets.take_wanted() {
-            let wanted = self.files.ask(address, Purpose::StyleSheet);
-            page.events.extend(wanted.map(Event::Wanted));
+            let wanted = self.files.ask(address, FileKind::StyleSheet);
+            page.events.push_back(Event::Wanted(wanted));
         }
-        for (id, address) in page.images.take_wanted() {
-            match self.files.ask(address, Purpose::Picture(id)) {
-                Some(wanted) => page.events.push_back(Event::Wanted(wanted)),
-                None => page.images.deliver(id, None),
-            }
-        }
+        let images = &mut self.page.made.images;
+        self.files.get_for(images, false, &mut page.events);
     }
 
     fn deliver(&mut self, page: &mut Page, file: FileId, delivery: Delivery) -> bool {
@@ -440,30 +871,26 @@ impl Loading {
         let Some(asked) = at.and_then(|at| self.files.asked.get_mut(at)) else {
             return false;
         };
-        if asked.state != State::Open {
+        if !matches!(asked.state, State::Open) {
             return false;
         }
-        asked.state = State::Here;
-        let first_picture = matches!(asked.purpose, Purpose::Picture(_))
-            && matches!(delivery, Delivery::Picture(_));
-        match (asked.purpose, delivery) {
-            (purpose, Delivery::Missing) => {
+        match (asked.kind, delivery) {
+            (kind, Delivery::Missing) => {
                 asked.state = State::Missing;
-                match purpose {
-                    Purpose::StyleSheet => {
-                        self.sheets.deliver(&asked.address, None);
-                    }
-                    Purpose::Picture(id) => page.images.deliver(id, None),
+                match kind {
+                    FileKind::StyleSheet => self.sheets.deliver(&asked.address, None),
+                    FileKind::Picture => self.page.made.images.deliver_at(&asked.address, None),
                 }
             }
             (
-                Purpose::StyleSheet,
+                FileKind::StyleSheet,
                 Delivery::StyleSheet {
                     address,
                     sent,
                     bytes,
                 },
             ) => {
+                asked.state = State::Here(None);
                 let arrived = Arrived {
                     address,
                     sent,
@@ -471,19 +898,26 @@ impl Loading {
                 };
                 self.sheets.deliver(&asked.address, Some(arrived));
             }
-            (Purpose::Picture(id), Delivery::Picture(bytes)) => {
-                page.images.deliver(id, Some(bytes))
+            (FileKind::Picture, Delivery::Picture(bytes)) => {
+                let file = File::new(bytes);
+                asked.state = State::Here(Some(Arc::clone(&file)));
+                let images = &mut self.page.made.images;
+                images.deliver_at(&asked.address, Some(file));
             }
-            (Purpose::StyleSheet, Delivery::Picture(_))
-            | (Purpose::Picture(_), Delivery::StyleSheet { .. }) => {
-                asked.state = State::Open;
-                return false;
-            }
+            (FileKind::StyleSheet, Delivery::Picture(_))
+            | (FileKind::Picture, Delivery::StyleSheet { .. }) => return false,
         }
         self.files.open -= 1;
+        self.arrived();
         self.ask(page);
-        self.maybe_ready(page, first_picture, false);
         true
+    }
+
+    /// There is something new to show.
+    fn arrived(&mut self) {
+        if let Some(drafts) = &mut self.drafts {
+            drafts.is_new = true;
+        }
     }
 }
 
@@ -491,14 +925,14 @@ impl Page {
     /// Adds the next piece of the page's contents, of any size. After their end
     /// nothing is added any more.
     pub fn add(&mut self, contents: &[u8]) {
-        if let Some(Stage::Reading(reading)) = self.loading.as_mut().map(|l| &mut l.stage) {
+        if let Some(Stage::Reading(reading)) = self.loading.as_mut().map(|l| &mut l.page.stage) {
             reading.reader.add(contents);
         }
     }
 
     /// Says that the page's contents are all there, or that no more will come.
     pub fn end(&mut self) {
-        if let Some(Stage::Reading(reading)) = self.loading.as_mut().map(|l| &mut l.stage) {
+        if let Some(Stage::Reading(reading)) = self.loading.as_mut().map(|l| &mut l.page.stage) {
             reading.reader.end();
         }
     }
@@ -527,17 +961,24 @@ impl Page {
         self.go_on(&mut Pace::within(at_most)) == Progress::More
     }
 
+    /// How long until there is something to do although nothing arrived: call
+    /// [`Page::work`] again after that. `None` if there is nothing before then.
+    pub fn resumes_in(&self) -> Option<Duration> {
+        self.loading.as_ref()?.draft_due(self)
+    }
+
     fn go_on(&mut self, pace: &mut Pace) -> Progress {
         let Some(mut loading) = self.loading.take() else {
             return Progress::Done;
         };
         let progress = loading.go_on(self, pace);
         if progress != Progress::Done {
-            loading.maybe_ready(self, false, false);
             self.loading = Some(loading);
-        } else if !self.stopped {
-            loading.maybe_ready(self, false, true);
-            self.missing.extend(loading.files.into_missing_pictures());
+            return progress;
+        }
+        if !self.stopped {
+            self.missing = std::mem::take(&mut loading.missing);
+            self.missing.extend(loading.files.missing_pictures());
             self.events.push_back(Event::Complete);
         }
         progress
@@ -545,6 +986,10 @@ impl Page {
 
     /// Loads all the rest with these files and no others.
     pub(crate) fn finish_with(&mut self, resources: &Resources) {
+        // Nobody sees it before it is complete.
+        if let Some(loading) = &mut self.loading {
+            loading.drafts = None;
+        }
         let mut events = Vec::new();
         loop {
             let progress = self.go_on(&mut Pace::unlimited());
@@ -592,27 +1037,6 @@ impl Resources {
     }
 }
 
-/// The stage in which the page's boxes are made.
-fn start_flow(page: &Page) -> Stage {
-    let building = flow::Building::new(&page.document, &page.styles);
-    Stage::Flow(Box::new(building))
-}
-
-/// Takes the tree of a page that was read.
-fn take_tree(parsed: Parsed, page: &mut Page) -> Stage {
-    page.document = parsed.document;
-    if page.document.nodes.verify().is_err() {
-        page.stopped = true;
-        page.events
-            .push_back(Event::Notice(Notice::BrokenStructure));
-        return Stage::Done;
-    }
-    if parsed.too_large {
-        page.too_large();
-    }
-    Stage::Tree
-}
-
 /// Opens every `<details>`, for the page's own styles too: nothing could open
 /// one later.
 fn open_details(document: &mut Document) {
@@ -646,29 +1070,16 @@ fn title(document: &Document) -> Option<String> {
     (!title.is_empty()).then_some(title)
 }
 
-fn has_text(document: &Document) -> bool {
-    for (id, _) in document.in_order() {
-        let Some(text) = document.text(id) else {
-            continue;
-        };
-        if text.trim().is_empty() {
-            continue;
-        }
-        let mut at = document.nodes.get(id).and_then(|node| node.parent);
-        let mut hidden = false;
-        while let Some(node) = at {
-            if matches!(
-                document.element_name(node),
-                Some("title" | "style" | "script" | "template" | "head")
-            ) {
-                hidden = true;
-                break;
-            }
-            at = document.nodes.get(node).and_then(|node| node.parent);
-        }
-        if !hidden {
-            return true;
-        }
+/// Takes the tree of a page that was read.
+fn take_tree(parsed: Parsed, page: &mut Page) -> Stage {
+    if parsed.document.nodes.verify().is_err() {
+        page.stopped = true;
+        page.events
+            .push_back(Event::Notice(Notice::BrokenStructure));
+        return Stage::Done;
     }
-    false
+    if parsed.too_large {
+        page.too_large();
+    }
+    Stage::Tree(Box::new(parsed.document))
 }

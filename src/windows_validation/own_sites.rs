@@ -230,9 +230,15 @@ fn steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
             }
         }
         2 | 3 => typed_and_entered(p, 2, PAGE)?,
-        // Its picture is held back: everything else is there, and it is still loading.
+        // Its picture is held back: everything else is there and shows, and it is still
+        // loading.
         4 => {
-            if asked("GET /held.png ") == 1 && asked("GET /blue.css ") == 1 {
+            let early = own(p.s()?, |own| {
+                let area = own.area();
+                (area.shown_pixel(4, 4), area.shown_pixel(300, 4))
+            })?;
+            if asked("GET /held.png ") == 1 && early.1 == Some(BLUE) {
+                expect("Something stands for its picture", early.0 == Some(BLUE))?;
                 ask_toolbar(p, TAB)?;
                 p.next();
             }

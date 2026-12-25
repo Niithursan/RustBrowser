@@ -194,7 +194,15 @@ impl Signal {
         self.within(WAIT, process, done)
     }
 
-    /// The same, or fails after `wait`.
+    /// Pumps until all of the page is there and in a picture of this size. It can show
+    /// before that.
+    fn loaded(&self, process: &mut PageProcess, size: (u32, u32)) -> Vec<Change> {
+        self.until(process, |p, changes| {
+            changes.contains(&Change::Complete) && picture_of(p, size)
+        })
+    }
+
+    /// The same as [`Signal::until`], or fails after `wait`.
     fn within(
         &self,
         wait: Duration,
@@ -246,7 +254,7 @@ fn a_test_page_comes_back_identical_to_the_engines_own_picture() {
         let page = content(name);
         signal.load(&mut process, page.clone(), 0.0);
         process.resize(1200, 820, 1.0).unwrap();
-        let changes = signal.until(&mut process, |p, _| picture_of(p, (1200, 820)));
+        let changes = signal.loaded(&mut process, (1200, 820));
 
         assert_eq!(process.status(), &Status::Running);
         assert!(
@@ -294,7 +302,7 @@ fn every_test_page_stays_within_its_memory_limit() {
         let mut process = PageProcess::start(&launcher, &fonts, signal.wake()).unwrap();
         signal.load(&mut process, content(&name), 0.0);
         process.resize(1200, 820, 1.0).unwrap();
-        signal.until(&mut process, |p, _| picture_of(p, (1200, 820)));
+        signal.loaded(&mut process, (1200, 820));
         let memory = process.memory_for_tests().unwrap() as f64 / f64::from(1 << 20);
         let limit = most_memory(&name);
         println!("{name}: {memory:.1} MiB, at most {limit} MiB");
@@ -316,7 +324,7 @@ fn a_picture_for_an_old_size_is_ignored() {
     signal.load(&mut process, page.clone(), 0.0);
     process.resize(400, 300, 1.0).unwrap();
     process.resize(500, 320, 2.0).unwrap();
-    signal.until(&mut process, |p, _| picture_of(p, (500, 320)));
+    signal.loaded(&mut process, (500, 320));
     let picture = process.picture().unwrap();
     assert_eq!(picture.size, 2);
     assert_eq!(picture.pixels, engine_picture(&page, 500, 320, 2.0));
@@ -338,7 +346,7 @@ fn wheel_and_keys_scroll_the_page_and_a_new_size_keeps_the_position() {
     signal.load(&mut process, page.clone(), 0.0);
     process.set_focused(true);
     process.resize(600, 450, 1.5).unwrap();
-    signal.until(&mut process, |p, _| picture_of(p, (600, 450)));
+    signal.loaded(&mut process, (600, 450));
     assert_eq!(process.picture().unwrap().background, [0xF3, 0xF1, 0xEC]);
 
     // However the ten turns are merged, they add up.
@@ -380,7 +388,7 @@ fn a_zoomed_page_reports_where_it_is_and_comes_back_exactly() {
     }
     signal.load(&mut process, page.clone(), 0.0);
     process.resize(600, 450, 1.0).unwrap();
-    signal.until(&mut process, |p, _| picture_of(p, (600, 450)));
+    signal.loaded(&mut process, (600, 450));
     process.wheel(500.0);
     signal.until(&mut process, |p, _| p.scroll() == 500.0);
     let before = engine_picture_at(&page, (600, 450), 1.0, 500.0);
@@ -416,7 +424,7 @@ fn a_hidden_page_gives_up_its_picture_memory_and_comes_back_as_it_was() {
     let page = content("boxes");
     signal.load(&mut process, page.clone(), 100.0);
     process.resize(2000, 1500, 2.0).unwrap();
-    signal.until(&mut process, |p, _| picture_of(p, (2000, 1500)));
+    signal.loaded(&mut process, (2000, 1500));
     let wanted = engine_picture_at(&page, (2000, 1500), 2.0, 100.0);
     assert!(process.picture().unwrap().pixels == wanted);
     let shown = process.memory_for_tests().unwrap();
@@ -450,7 +458,7 @@ fn a_clicked_link_is_only_reported_and_the_browser_opens_pages_where_it_wants() 
     let mut process = PageProcess::start(&launcher, &fonts, signal.wake()).unwrap();
     signal.load(&mut process, content("start"), 0.0);
     process.resize(600, 450, 1.0).unwrap();
-    signal.until(&mut process, |p, _| picture_of(p, (600, 450)));
+    signal.loaded(&mut process, (600, 450));
 
     // A click on every few pixels down the links' first letters: the first
     // link is "Boxes".
@@ -472,12 +480,12 @@ fn a_clicked_link_is_only_reported_and_the_browser_opens_pages_where_it_wants() 
     signal.load(&mut process, boxes.clone(), 301.0);
     assert!(picture_of(&process, (600, 450)));
     assert_eq!(process.scroll(), 301.0);
-    let changes = signal.until(&mut process, |_, c| c.contains(&Change::Picture));
+    let changes = signal.loaded(&mut process, (600, 450));
     assert!(process.picture().unwrap().pixels == engine_picture_at(&boxes, (600, 450), 1.0, 301.0));
     assert!(
         matches!(
             &changes[..],
-            [Change::Title(title), Change::Ready, Change::Complete, Change::Picture]
+            [Change::Title(title), Change::Ready, .., Change::Picture, Change::Complete]
                 if title.contains("oxes")
         ),
         "{changes:?}"
@@ -529,7 +537,7 @@ fn closing_ends_the_page_process() {
     let mut process = PageProcess::start(&launcher, &fonts, signal.wake()).unwrap();
     signal.load(&mut process, content("start"), 0.0);
     process.resize(200, 100, 1.0).unwrap();
-    signal.until(&mut process, |p, _| picture_of(p, (200, 100)));
+    signal.loaded(&mut process, (200, 100));
     process.close();
     assert_eq!(process.status(), &Status::Stopped(Stop::Closed));
     assert!(process.has_ended(WAIT), "the page process still runs");
@@ -691,7 +699,7 @@ fn a_page_process_that_answers_is_never_hung() {
 /// The browser asks again and again whether it still answers, and it does between two
 /// pieces of work. Nothing it waits for from the network makes it hung either.
 #[test]
-fn a_page_that_waits_for_a_file_is_not_hung_and_shows_nothing_yet() {
+fn a_page_that_waits_for_a_file_is_not_hung_and_shows_without_it_after_a_while() {
     let launcher = launcher();
     let fonts = shared_fonts();
     let signal = Arc::new(Signal::default());
@@ -707,7 +715,7 @@ fn a_page_that_waits_for_a_file_is_not_hung_and_shows_nothing_yet() {
     });
     process.add(b"<!DOCTYPE html><link rel=stylesheet href='http://b.example/a.css'>");
     let started = Instant::now();
-    let mut wanted = None;
+    let (mut wanted, mut shown) = (None, None);
     while started.elapsed() < HANG + Duration::from_secs(1) {
         for change in process.pump() {
             match change {
@@ -720,6 +728,8 @@ fn a_page_that_waits_for_a_file_is_not_hung_and_shows_nothing_yet() {
                     assert_eq!(address.as_str(), "https://b.example/a.css");
                     assert_eq!(wanted.replace(file), None);
                 }
+                Change::Ready => assert_eq!(shown.replace(started.elapsed()), None),
+                Change::Picture => {}
                 other => panic!("{other:?}"),
             }
         }
@@ -727,6 +737,9 @@ fn a_page_that_waits_for_a_file_is_not_hung_and_shows_nothing_yet() {
         process.add(b"<p>More of the page</p>");
         std::thread::sleep(Duration::from_millis(50));
     }
+    let shown = shown.expect("it shows without its style sheet");
+    assert!(shown > Duration::from_millis(2500), "after {shown:?}");
+    assert_eq!(process.picture().unwrap().background, [255; 3]);
     process.end();
     process.add(b"<style>html { background: red }</style>");
     let file = wanted.expect("it asks before the page is all there");
@@ -742,8 +755,8 @@ fn a_page_that_waits_for_a_file_is_not_hung_and_shows_nothing_yet() {
         FilePart::Contents(b"html { background: blue }".to_vec()),
     );
     process.tell(file, FilePart::Whole);
-    let changes = signal.until(&mut process, |p, _| picture_of(p, (100, 50)));
-    assert_eq!(changes, [Change::Ready, Change::Complete, Change::Picture]);
+    let changes = signal.loaded(&mut process, (100, 50));
+    assert!(!changes.contains(&Change::Hung), "{changes:?}");
     assert_eq!(process.picture().unwrap().background, [0, 0, 255]);
     assert_eq!(process.status(), &Status::Running);
 }
@@ -803,8 +816,8 @@ fn a_packed_page_and_style_sheet_in_other_encodings_show_as_they_should() {
     let css = pack(b".\xe4\xc1 { background: blue }");
     process.tell(file, FilePart::Contents(css));
     process.tell(file, FilePart::Whole);
-    let changes = signal.until(&mut process, |p, _| picture_of(p, (100, 50)));
-    assert_eq!(changes, [Change::Ready, Change::Complete, Change::Picture]);
+    let changes = signal.loaded(&mut process, (100, 50));
+    assert_eq!(changes, [Change::Ready, Change::Picture, Change::Complete]);
     assert_eq!(process.picture().unwrap().background, [0, 0, 255]);
     assert_eq!(process.status(), &Status::Running);
 }
@@ -907,8 +920,9 @@ fn opened_with(
         0.0,
     );
     process.resize(100, 50, 1.0).unwrap();
-    let changes = signal.within(LONG_WAIT, &mut process, |p, _| {
-        picture_of(p, (100, 50)) || matches!(p.status(), Status::Stopped(_))
+    let changes = signal.within(LONG_WAIT, &mut process, |p, changes| {
+        let is_complete = changes.contains(&Change::Complete);
+        (is_complete && picture_of(p, (100, 50))) || matches!(p.status(), Status::Stopped(_))
     });
     (launcher, process, changes)
 }
@@ -1462,7 +1476,7 @@ fn without_a_reading_of_shared_memory_the_check_says_so_and_test_pages_still_ope
     let mut process = PageProcess::start(&launcher, &fonts, signal.wake()).unwrap();
     signal.load(&mut process, content("start"), 0.0);
     process.resize(320, 200, 1.0).unwrap();
-    signal.until(&mut process, |p, _| picture_of(p, (320, 200)));
+    signal.loaded(&mut process, (320, 200));
     assert_eq!(process.status(), &Status::Running);
     assert_eq!(launcher.memory_reading(), Err(MissingReading::LeftOut));
 }
@@ -1534,7 +1548,7 @@ fn how_long_a_page_process_takes_to_open_a_test_page() {
         starts.push(since.elapsed());
         signal.load(&mut process, page.clone(), 0.0);
         process.resize(1200, 820, 1.0).unwrap();
-        signal.until(&mut process, |p, _| picture_of(p, (1200, 820)));
+        signal.loaded(&mut process, (1200, 820));
         pictures.push(since.elapsed());
     }
     for (what, mut times) in [("started", starts), ("first picture", pictures)] {

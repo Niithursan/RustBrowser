@@ -53,7 +53,7 @@ pub enum QuirksMode {
     Quirks,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Element {
     pub name: String,
     pub namespace: Namespace,
@@ -76,7 +76,7 @@ impl Element {
     }
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub enum NodeData {
     /// The document node. Its mode is recorded but layout follows modern rules
     /// either way.
@@ -112,7 +112,7 @@ pub enum Link {
     TemplateContents,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Node {
     pub data: NodeData,
     pub parent: Option<NodeId>,
@@ -162,7 +162,7 @@ impl Node {
     }
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 struct Slot {
     generation: u32,
     node: Option<Node>,
@@ -316,9 +316,30 @@ impl NodeTable {
         }
     }
 
+    /// Whether an HTML element of this name is around `id`.
+    pub fn is_within(&self, id: NodeId, name: &str) -> bool {
+        let mut next = self.get(id).and_then(|node| node.parent);
+        while let Some(node) = next.and_then(|id| self.get(id)) {
+            if node.element().is_some_and(|e| e.is(Namespace::Html, name)) {
+                return true;
+            }
+            next = node.parent;
+        }
+        false
+    }
+
     /// How many slots the table has ever used.
     pub fn len(&self) -> usize {
         self.slots.len()
+    }
+
+    /// Copies the next node of `original` that is not here yet: all of them in turn give a
+    /// table with the same numbers. False if there is none left. The original must not
+    /// change in between.
+    pub fn copy_next(&mut self, original: &NodeTable) -> bool {
+        let next = original.slots.get(self.slots.len());
+        self.slots.extend(next.cloned());
+        next.is_some()
     }
 
     /// Checks that every number held by every node finds a node.

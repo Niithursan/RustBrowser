@@ -798,6 +798,7 @@ impl Styles {
         style.display = picture.display;
         match images.of_element(id) {
             Seen::Picture(..) => style.display = on_its_own_without_flex(style.display),
+            Seen::Awaited => style.display = on_its_own_without_flex(style.display),
             _ if stands_empty => style.display = on_its_own_without_flex(style.display),
             Seen::Missing(Missing::Space(_)) => self.keep_space(id, &mut style, element),
             Seen::Missing(Missing::Broken) => {

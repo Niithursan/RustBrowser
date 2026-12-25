@@ -230,8 +230,12 @@ pub struct OwnTab {
     asking: RefCell<Option<Asking>>,
     /// A real site answered or failed since [`OwnTab::take_moved`].
     moved: Cell<bool>,
-    /// From a request to open a page until its first picture.
+    /// From a request to open a page until all of it is there and it has shown.
     loading: Cell<bool>,
+    /// The page opened last has shown its first picture. More of it may still load.
+    shows: Cell<bool>,
+    /// The page process said that all of that page is there.
+    complete: Cell<bool>,
     /// Whether the page gave a title since it was opened.
     titled: Cell<bool>,
     /// The site said that the page it answered with last is an error page.
@@ -336,6 +340,8 @@ impl OwnTab {
             asking: RefCell::new(None),
             moved: Cell::new(false),
             loading: Cell::new(false),
+            shows: Cell::new(false),
+            complete: Cell::new(false),
             titled: Cell::new(false),
             is_error: Cell::new(false),
             visits: Cell::new(0),
@@ -420,6 +426,8 @@ impl OwnTab {
 
     fn begin_loading(&self) {
         self.loading.set(true);
+        self.shows.set(false);
+        self.complete.set(false);
         self.titled.set(false);
         self.partial.set(Partial::default());
     }
@@ -529,7 +537,7 @@ impl OwnTab {
                 let drawn = process.as_ref().and_then(|process| process.picture());
                 let drawn = drawn.map_or(0, |picture| picture.size);
                 drop(process);
-                let has_shown = runs && !self.loading.get() && self.stopped.get().is_none();
+                let has_shown = runs && self.shows.get() && self.stopped.get().is_none();
                 (before, has_shown && !self.hung(), drawn)
             }
         };
@@ -583,6 +591,7 @@ impl OwnTab {
         self.stopped.set(None);
         self.gave_up.set(false);
         self.loading.set(false);
+        self.shows.set(false);
         self.partial.set(Partial::default());
         self.area.clear();
     }
@@ -717,7 +726,7 @@ impl OwnTab {
         self.history.borrow().current().place.address()
     }
 
-    /// Whether a page was asked for and its first picture has not arrived.
+    /// Whether a page was asked for and is not all there yet. It may show already.
     pub fn loading(&self) -> bool {
         self.loading.get()
     }
@@ -727,6 +736,8 @@ impl OwnTab {
     /// page area, and a stop empties it for the stopped page.
     pub fn pump(&self) -> Vec<Change> {
         let was_loading = self.loading.get();
+        let has_shown = self.shows.get();
+        let takes_input = has_shown && self.asking.borrow().is_none();
         let mut changes = std::mem::take(&mut *self.pending.borrow_mut());
         let input = self.area.take_input();
         if let Some(process) = self.process.borrow_mut().as_mut() {
@@ -735,7 +746,7 @@ impl OwnTab {
                     Input::Focus(gained) => process.set_focused(gained),
                     // Meant for the picture of the page before: it must not
                     // move the next page from where it was left.
-                    _ if was_loading => {}
+                    _ if !takes_input => {}
                     Input::Key { key, modifiers } => process.key(key, modifiers),
                     Input::Text(text) => process.text(text),
                     Input::PointerMoved { x, y } => process.pointer_moved(x, y),
@@ -774,8 +785,10 @@ impl OwnTab {
                 Change::Scrolled(y) => self.history.borrow_mut().scrolled(*y),
                 Change::Title(_) => self.titled.set(true),
                 Change::Notice(notice) => self.update_partial(|partial| partial.noticed(*notice)),
+                Change::Complete => self.complete.set(true),
                 Change::Stopped(stop) => {
                     self.loading.set(false);
+                    self.shows.set(false);
                     if let Some(cause) = Cause::of(stop) {
                         self.stopped.set(Some(cause));
                         self.forget_loads();
@@ -793,13 +806,18 @@ impl OwnTab {
         {
             self.area.show(picture);
             self.update_partial(|partial| partial.drawn(picture.complete));
-            let is_first = self.loading.replace(false);
+            let is_first = !self.shows.replace(true);
             if is_first && !self.is_error.get() && matches!(self.place(), Place::Address(_)) {
                 self.visits.set(self.visits.get() + 1);
                 self.visited.set(true);
             }
         }
-        if was_loading && !self.loading.get() {
+        let asks = self.asking.borrow().is_some();
+        if !asks && self.shows.get() && self.complete.get() {
+            self.loading.set(false);
+        }
+        let has_ended = was_loading && !self.loading.get();
+        if !asks && (has_ended || (!has_shown && self.shows.get())) {
             changes.extend(self.missing_title());
         }
         self.give_up_picture();
@@ -915,12 +933,13 @@ impl OwnTab {
         }
     }
 
-    /// Gives up the picture of a hidden tab. A page still loading first opens,
+    /// Gives up the picture of a hidden tab. A page that has not shown yet does so first,
     /// and one that does not answer keeps its last picture to show dimmed.
     fn give_up_picture(&self) {
         if self.showing.get() != Showing::Hidden
             || self.gave_up.get()
-            || self.loading.get()
+            || !self.shows.get()
+            || self.asking.borrow().is_some()
             || self.hung()
         {
             return;
@@ -1158,7 +1177,7 @@ impl ContentEngine for OwnTab {
                 {
                     loads.cut_off();
                     (self.wake)();
-                } else if self.loading.replace(false) {
+                } else if !self.shows.get() && self.loading.replace(false) {
                     self.end_process();
                     *self.pending.borrow_mut() = self.missing_title().into_iter().collect();
                     self.area.clear();
