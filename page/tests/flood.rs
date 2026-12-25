@@ -244,17 +244,26 @@ fn a_page_process_is_not_hung_while_its_answer_waits_behind_its_messages() {
 fn giving_picture_memory_back_fills_no_memory_when_the_page_process_does_not_read() {
     let _turn = turn();
     let (launcher, fonts) = (launcher(), shared_fonts());
-    let mut flooder = Flooder::new(&launcher, &fonts);
-    flooder.order("pictures", ENDLESS);
-    // It never opens these pages. Its pictures count as those of the page before while it
-    // may still have that, which it may not for the second one: none is copied any more.
-    flooder.open();
-    flooder.open();
-    flooder.look_for(Duration::from_millis(200));
-    let before = own_memory();
-    flooder.look_for(Duration::from_secs(3));
-    let more = own_memory().saturating_sub(before);
-    assert!(more < MIB, "{} KiB more", more >> 10);
+    for goes_back in [false, true] {
+        let mut flooder = Flooder::new(&launcher, &fonts);
+        flooder.order("pictures", ENDLESS);
+        // It never opens this page, so its pictures are of the page before and are copied.
+        flooder.open();
+        if goes_back {
+            // Nor does it hear of this, so none is of a page that counts any more.
+            assert!(flooder.process.go_back());
+        }
+        flooder.look_for(Duration::from_millis(200));
+        let before = own_memory();
+        let mut pictures = 0;
+        for _ in 0..30 {
+            // What changed is dropped each time, as it takes memory here too.
+            pictures += flooder.look_for(Duration::from_millis(100)).len();
+        }
+        let more = own_memory().saturating_sub(before);
+        assert!(more < MIB, "{} KiB more", more >> 10);
+        assert_eq!(pictures == 0, goes_back, "{pictures} pictures");
+    }
 }
 
 #[test]
