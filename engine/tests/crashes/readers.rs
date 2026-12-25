@@ -303,6 +303,10 @@ fn arriving(
         let Some(event) = page.next_event() else {
             break;
         };
+        // How often it shows more depends on how fast it is.
+        if event == Event::Changed {
+            continue;
+        }
         let Event::Wanted(wanted) = event else {
             seen.push(format!("{event:?}"));
             continue;

@@ -152,8 +152,8 @@ impl MessageKind for Kind {
     fn limit(self) -> usize {
         match self {
             Kind::Fonts => 8 + 4 * FONT_FILES.len(),
-            // A page number, how far down it starts, and how it was sent.
-            Kind::Open => 8 + ADDRESS_AND_SENT,
+            // A page number, whether it was left and how far down, and how it was sent.
+            Kind::Open => 9 + ADDRESS_AND_SENT,
             Kind::Size => 24,
             Kind::BufferBack => 4,
             Kind::Close => 0,
