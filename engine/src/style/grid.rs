@@ -7,9 +7,9 @@
 //! `subgrid` and masonry are not supported, so their values are dropped like any other
 //! that does not exist.
 
-use super::values::{Declared, Item, Length, Property, factor, integer, length_from_zero};
+use super::values::{Declared, Length, Property, factor, integer, length_from_zero};
 pub use crate::css::math::Units;
-use crate::css::parser::{BlockKind, Value, siblings};
+use crate::css::parser::{BlockKind, Sibling, Value, siblings};
 use crate::css::tokenizer::Token;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -61,6 +61,23 @@ impl TrackSize {
     }
 }
 
+/// About how much memory the lengths take that are worked out in the layout.
+fn math_memory<'s>(sizes: impl Iterator<Item = &'s TrackSize>) -> usize {
+    let breadths = sizes.flat_map(|size| [&size.min, &size.max]);
+    let lengths = breadths.map(|breadth| match breadth {
+        Breadth::Length(Length::Math(math)) | Breadth::FitContent(Length::Math(math)) => {
+            math.memory()
+        }
+        _ => 0,
+    });
+    lengths.sum()
+}
+
+/// About how much memory tracks take that are repeated over and over.
+pub fn auto_memory(sizes: &[TrackSize]) -> usize {
+    sizes.len() * TRACK_MEMORY + math_memory(sizes.iter())
+}
+
 /// How often tracks are repeated.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Times {
@@ -95,6 +112,11 @@ impl TrackList {
         self.parts.iter().flat_map(|part| &part.sizes)
     }
 
+    /// About how much memory it takes.
+    pub fn memory(&self) -> usize {
+        self.written() * TRACK_MEMORY + math_memory(self.sizes())
+    }
+
     /// How many tracks and names of lines are written in it.
     fn written(&self) -> usize {
         let names = |names: &[Vec<Arc<str>>]| names.iter().map(Vec::len).sum::<usize>();
@@ -113,6 +135,13 @@ pub struct Areas {
     pub rows: u32,
     /// Each with its first and last line across and down.
     pub named: Vec<(Arc<str>, [[u32; 2]; 2])>,
+}
+
+impl Areas {
+    /// About how much memory it takes.
+    pub fn memory(&self) -> usize {
+        self.named.len() * TRACK_MEMORY
+    }
 }
 
 /// Where an item starts or ends.
@@ -280,8 +309,10 @@ impl GridStyle {
             .flatten()
             .map(|tracks| tracks.list.written());
         let auto = self.auto.iter().flatten().map(|tracks| tracks.list.len());
-        let areas = self.areas.as_ref().map_or(0, |areas| areas.named.len());
-        (template.chain(auto).sum::<usize>() + areas).saturating_mul(TRACK_MEMORY)
+        let areas = self.areas.as_ref().map_or(0, |areas| areas.memory());
+        (template.chain(auto).sum::<usize>())
+            .saturating_mul(TRACK_MEMORY)
+            .saturating_add(areas)
     }
 }
 
@@ -511,7 +542,7 @@ fn is_name(word: &str) -> bool {
     !taken.iter().any(|taken| word.eq_ignore_ascii_case(taken))
 }
 
-fn breadth(item: Item<'_>) -> Option<Breadth> {
+fn breadth(item: Sibling<'_>) -> Option<Breadth> {
     match item.0 {
         Value::Token(Token::Ident(word)) => match word.to_ascii_lowercase().as_str() {
             "auto" => Some(Breadth::Auto),

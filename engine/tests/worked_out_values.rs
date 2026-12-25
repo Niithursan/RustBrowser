@@ -997,6 +997,29 @@ fn variables_inherit_and_take_fallbacks() {
             ".x { --a: 9px; width: var(--a 1, 50px) }",
             ".x { width: 50px }",
         ),
+        // Others on the same element see what the word means.
+        (
+            ".y { --a: var(--n, initial); --b: var(--a, green); color: var(--b) }",
+            ".y { color: green }",
+        ),
+        (
+            ".x { --a: green } .y { --a: var(--n, inherit); --b: var(--a); color: var(--b) }",
+            ".y { color: green }",
+        ),
+        // Nothing but the page sets variables, so there is only the one around to go
+        // back to.
+        (
+            ".x { --a: green } .y { --a: red; --a: revert; color: var(--a) }",
+            ".y { color: green }",
+        ),
+        (
+            ".x { --a: green } .y { --a: red; --a: REVERT-LAYER; color: var(--a) }",
+            ".y { color: green }",
+        ),
+        (
+            ".y { --a: 'x\\d y\\c z' } .y::before { content: var(--a) }",
+            ".y::before { content: 'x\\d y\\c z' }",
+        ),
         // The words that every property takes, also when they stand in.
         (
             ".x { --a: red } .y { --a: var(--b, initial); color: var(--a, blue) }",
@@ -1380,4 +1403,57 @@ fn many_variables_on_many_elements_have_an_end() {
         ignored.contains(&"variables past the limit".to_owned()),
         "{ignored:?}"
     );
+}
+
+#[test]
+fn long_products_and_sums_take_no_longer_than_their_text() {
+    let start = std::time::Instant::now();
+    let many = format!("min(1em{})", ",1%".repeat(250));
+    // About 110 KB, and each factor used to go through all 250.
+    let product = format!("calc({many}{})", "*2".repeat(50_000));
+    let sum = format!("calc({many}{})", " + 1%".repeat(20_000));
+    for value in [&product, &sum] {
+        let css = format!("p {{ width: {value} }}");
+        assert!(ignored_on(&css, "<p></p>").is_empty());
+    }
+    // Too many sums are found out before anything is done with them.
+    let far_more = format!("min(1em{})", ",1%".repeat(15_000));
+    let product = format!("calc({far_more}{})", "*2".repeat(20_000));
+    let sum = format!("calc(1px{})", format!(" + {many}").repeat(2000));
+    for value in [product, sum] {
+        let css = format!("p {{ width: {value} }}");
+        assert_eq!(ignored_on(&css, "<p></p>").len(), 1);
+    }
+    let took = start.elapsed();
+    assert!(took.as_secs() < 20, "{took:?}");
+    // The factors in one go are the same as one after the other.
+    for (value, by_hand) in [
+        ("calc(min(1em, 100%) * 2 / 4 * -1 * -3)", "24px"),
+        ("calc(2 * max(1em, 1%) / 2 * 3)", "48px"),
+        ("calc(8 / 4 / 2 * 1em)", "16px"),
+    ] {
+        let css = |value: &str| format!(".x {{ width: {value} }}");
+        assert_same(&css(value), &css(by_hand));
+    }
+}
+
+#[test]
+fn what_values_become_has_a_limit_for_the_page() {
+    // 64 KiB of tracks, read again for each element, as each has its own variables.
+    let page = |property: &str, value: &str, elements: usize| {
+        let css = format!("body {{ --t: {value} }} p, p::before {{ {property}: var(--t) }}");
+        let each = (0..elements).map(|at| format!("<p style='--n:{at}'></p>"));
+        ignored_on(&css, &each.collect::<String>())
+    };
+    let many = |one: &str| one.repeat(64 * KIB / one.len() - 1);
+    for (property, value) in [
+        ("grid-template-columns", many("0 ")),
+        ("grid-auto-rows", many("min(1%,1em) ")),
+        ("content", many("'' ")),
+        ("quotes", many("'' '' ")),
+    ] {
+        assert!(page(property, &value, 2).is_empty(), "{property}");
+        let ignored = page(property, &value, 200);
+        assert_eq!(ignored, [format!("value {property}: var(--t)")]);
+    }
 }

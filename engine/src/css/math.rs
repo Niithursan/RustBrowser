@@ -8,7 +8,7 @@
 //! A page decides how deep these are nested, so what goes down into them goes no deeper
 //! than [`MOST_DEPTH`].
 
-use super::parser::{BlockKind, Value, siblings};
+use super::parser::{BlockKind, Sibling, Value, siblings};
 use super::tokenizer::Token;
 use std::hash::{Hash, Hasher};
 
@@ -173,6 +173,12 @@ impl Sum {
     fn count(&self) -> usize {
         let inside = self.choices.iter().flat_map(|choice| &choice.of);
         1 + inside.map(Sum::count).sum::<usize>()
+    }
+
+    /// Nothing if it became too much, which is asked before anything more is done with
+    /// it.
+    fn within_limit(self) -> Option<Sum> {
+        (self.count() <= MOST_SUMS).then_some(self)
     }
 
     fn any(&self, matches: &impl Fn(&Parts) -> bool) -> bool {
@@ -379,9 +385,6 @@ pub fn read(value: &Value, inner: &[Value]) -> Option<Read> {
     Some(match function(Function::named(name)?, inner, 1)? {
         Typed::Number(number) => Read::Number(number),
         Typed::Length { sum, has_length } => {
-            if sum.count() > MOST_SUMS {
-                return None;
-            }
             let math = Math {
                 sum,
                 not_negative: false,
@@ -425,25 +428,20 @@ enum Typed {
     },
 }
 
-type Item<'v> = (&'v Value, &'v [Value]);
-
-fn is_delim(item: Item<'_>, delim: char) -> bool {
+fn is_delim(item: Sibling<'_>, delim: char) -> bool {
     matches!(item.0, Value::Token(Token::Delim(c)) if *c == delim)
 }
 
 fn function(function: Function, inner: &[Value], depth: usize) -> Option<Typed> {
-    let items: Vec<Item<'_>> = siblings(inner).collect();
-    if let Function::Calc = function {
-        return sum(&items, depth);
-    }
+    let items: Vec<Sibling<'_>> = siblings(inner).collect();
     let arguments = items.split(|(value, _)| matches!(value, Value::Token(Token::Comma)));
-    let is_none = |argument: &[Item<'_>]| {
+    let is_none = |argument: &[Sibling<'_>]| {
         let mut words = argument.iter().filter(|(value, _)| !value.is_whitespace());
-        let none = |item: Option<&Item<'_>>| matches!(item, Some((Value::Token(Token::Ident(word)), _)) if word.eq_ignore_ascii_case("none"));
+        let none = |item: Option<&Sibling<'_>>| matches!(item, Some((Value::Token(Token::Ident(word)), _)) if word.eq_ignore_ascii_case("none"));
         none(words.next()) && words.next().is_none()
     };
     match function {
-        Function::Calc => None,
+        Function::Calc => sum(&items, depth),
         Function::Min | Function::Max => {
             let read = arguments.map(|argument| sum(argument, depth));
             choice(
@@ -452,11 +450,11 @@ fn function(function: Function, inner: &[Value], depth: usize) -> Option<Typed> 
             )
         }
         Function::Clamp => {
-            let arguments: Vec<&[Item<'_>]> = arguments.collect();
+            let arguments: Vec<&[Sibling<'_>]> = arguments.collect();
             let [least, middle, most] = arguments.as_slice() else {
                 return None;
             };
-            let side = |argument: &[Item<'_>]| {
+            let side = |argument: &[Sibling<'_>]| {
                 if is_none(argument) {
                     Some(None)
                 } else {
@@ -494,7 +492,7 @@ fn choice(largest: bool, of: Vec<Typed>) -> Option<Typed> {
     match (numbers.is_empty(), sums.is_empty()) {
         (false, true) => Some(Typed::Number(choose(largest, numbers))),
         (true, false) => Some(Typed::Length {
-            sum: Sum::choose(largest, sums),
+            sum: Sum::choose(largest, sums).within_limit()?,
             has_length: any_length,
         }),
         _ => None,
@@ -502,7 +500,7 @@ fn choice(largest: bool, of: Vec<Typed>) -> Option<Typed> {
 }
 
 /// Products with ` + ` and ` - ` between them.
-fn sum(items: &[Item<'_>], depth: usize) -> Option<Typed> {
+fn sum(items: &[Sibling<'_>], depth: usize) -> Option<Typed> {
     let mut at = 0;
     let skip = |at: &mut usize| {
         let start = *at;
@@ -536,54 +534,57 @@ fn sum(items: &[Item<'_>], depth: usize) -> Option<Typed> {
                     sum: other,
                     has_length: also,
                 },
-            ) => Typed::Length {
-                sum: sum.add(other.times(factor)),
-                has_length: has_length || also,
-            },
+            ) => {
+                let grows = !other.choices.is_empty();
+                let sum = sum.add(other.times(factor));
+                Typed::Length {
+                    sum: if grows { sum.within_limit()? } else { sum },
+                    has_length: has_length || also,
+                }
+            }
             _ => return None,
         };
     }
 }
 
 /// Values with `*` and `/` between them.
-fn product(items: &[Item<'_>], at: &mut usize, depth: usize) -> Option<Typed> {
-    let mut total = operand(*items.get(*at)?, depth)?;
-    *at += 1;
+fn product(items: &[Sibling<'_>], at: &mut usize, depth: usize) -> Option<Typed> {
+    // All factors are put together first: a length may be made of many sums.
+    let mut factor = 1.0;
+    let mut length = None;
+    let mut divides = false;
     loop {
+        match operand(*items.get(*at)?, depth)? {
+            Typed::Number(n) if divides => factor /= n,
+            Typed::Number(n) => factor *= n,
+            Typed::Length { sum, has_length } if !divides && length.is_none() => {
+                length = Some((sum, has_length));
+            }
+            Typed::Length { .. } => return None,
+        }
+        *at += 1;
         let after = |at: usize| {
             let rest = items.get(at..).unwrap_or_default();
             let blanks = rest.iter().take_while(|(value, _)| value.is_whitespace());
             at + blanks.count()
         };
         let sign = after(*at);
-        let Some(&found) = items.get(sign) else {
-            return Some(total);
-        };
-        let divides = is_delim(found, '/');
-        if !divides && !is_delim(found, '*') {
-            return Some(total);
+        let sign_is = |delim| items.get(sign).is_some_and(|sign| is_delim(*sign, delim));
+        divides = sign_is('/');
+        if !divides && !sign_is('*') {
+            return Some(match length {
+                None => Typed::Number(factor),
+                Some((sum, has_length)) => Typed::Length {
+                    sum: sum.times(factor),
+                    has_length,
+                },
+            });
         }
         *at = after(sign + 1);
-        let next = operand(*items.get(*at)?, depth)?;
-        *at += 1;
-        total = match (total, next) {
-            (Typed::Number(a), Typed::Number(b)) => {
-                Typed::Number(if divides { a / b } else { a * b })
-            }
-            (Typed::Length { sum, has_length }, Typed::Number(n)) => Typed::Length {
-                sum: sum.times(if divides { 1.0 / n } else { n }),
-                has_length,
-            },
-            (Typed::Number(n), Typed::Length { sum, has_length }) if !divides => Typed::Length {
-                sum: sum.times(n),
-                has_length,
-            },
-            _ => return None,
-        };
     }
 }
 
-fn operand((value, inner): Item<'_>, depth: usize) -> Option<Typed> {
+fn operand((value, inner): Sibling<'_>, depth: usize) -> Option<Typed> {
     let length = |parts: Parts| {
         Some(Typed::Length {
             has_length: parts.percent.is_none(),
@@ -628,7 +629,7 @@ fn operand((value, inner): Item<'_>, depth: usize) -> Option<Typed> {
             kind: BlockKind::Paren,
             ..
         } => {
-            let items: Vec<Item<'_>> = siblings(inner).collect();
+            let items: Vec<Sibling<'_>> = siblings(inner).collect();
             sum(&items, depth + 1)
         }
         Value::Function { name, .. } => function(Function::named(name)?, inner, depth + 1),

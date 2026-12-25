@@ -11,13 +11,22 @@ pub struct Text(String);
 
 impl Text {
     pub fn push(&mut self, piece: &str) {
-        let (last, first) = (self.0.chars().next_back(), piece.chars().next());
-        if let (Some(last), Some(first)) = (last, first)
-            && may_join(last, first)
-        {
-            self.0.push_str("/**/");
-        }
+        self.0.push_str(self.between(piece));
         self.0.push_str(piece);
+    }
+
+    /// How many bytes longer it gets with this piece.
+    pub fn grows_by(&self, piece: &str) -> usize {
+        self.between(piece).len() + piece.len()
+    }
+
+    /// What keeps this piece from becoming one token with what is there.
+    fn between(&self, piece: &str) -> &'static str {
+        let (last, first) = (self.0.chars().next_back(), piece.chars().next());
+        match (last, first) {
+            (Some(last), Some(first)) if may_join(last, first) => "/**/",
+            _ => "",
+        }
     }
 
     pub fn as_str(&self) -> &str {
@@ -119,7 +128,7 @@ fn token_text(token: &Token) -> Option<String> {
             let mut out = "\"".to_owned();
             for c in value.chars() {
                 match c {
-                    '\n' => push_escaped(&mut out, c),
+                    '\n' | '\r' | '\x0C' => push_escaped(&mut out, c),
                     '"' | '\\' => out.extend(['\\', c]),
                     c => out.push(c),
                 }
@@ -270,7 +279,7 @@ mod tests {
             "//**/* </**/!-- |/**/| |/**/= ~/**/= ^/**/= $/**/= */**/= u/**/+1 --/**/>",
             "1\\65 3 1\\65 -3 1\\45+3 1e 1-- 1\\2d 1 \\31 2 \\31 /**/2 -\\31 2 - \\- -- --1",
             "\\31 (a) a\\ b a\\20 /**/b a\\20  b a\\(b \\66 oo #\\31 2 #12 #1\\ 2 @\\31 a",
-            "'a\"b' 'a\\a b' 'a\\\\' '\\0' url(a\\)b) url(a\\ b) url(a\\a b) url('a b') url()",
+            "'a\"b' 'a\\d b\\c c' 'a\\a b' 'a\\\\' '\\0' url(a\\)b) url(a\\ b) url(a\\a b) url('a b') url()",
             "[a (b {c} d) e] f(g h(i) j)k U+1-2 U+4?? U+1/**/a é\\e9 \u{1F600}",
             "\\\n a \\",
             "(a [b",

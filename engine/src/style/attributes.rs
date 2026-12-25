@@ -1074,7 +1074,7 @@ mod tests {
         let cell = x(&format!(
             "<table cellpadding={padding}7><tr>{cells}<td id=x></table>"
         ));
-        assert_eq!(cell.padding[TOP].clone(), Size::Px(7.0));
+        assert_eq!(cell.padding[TOP], Size::Px(7.0));
         let took = start.elapsed();
         assert!(took.as_secs() < 10, "{took:?}");
     }
@@ -1156,10 +1156,7 @@ mod tests {
             (2.0, BorderStyle::Solid)
         );
         assert_eq!(x("<img id=x border=0>").border[LEFT].width, 0.0);
-        assert_eq!(
-            x("<iframe id=x hspace=5>").margin[LEFT].clone(),
-            Size::Px(0.0)
-        );
+        assert_eq!(x("<iframe id=x hspace=5>").margin[LEFT], Size::Px(0.0));
         for (value, width) in [("0", 0.0), ("no", 0.0), ("", 0.0), ("1", 2.0)] {
             let page = format!("<iframe id=x frameborder='{value}'>");
             assert_eq!(x(&page).border[LEFT].width, width, "{value:?}");
@@ -1172,10 +1169,7 @@ mod tests {
         assert_eq!(quirky("align=left"), [Size::Px(0.0), Size::Px(3.0)]);
         assert_eq!(quirky("align=right"), [Size::Px(3.0), Size::Px(0.0)]);
         assert_eq!(quirky("align=left hspace=1"), [const { Size::Px(1.0) }; 2]);
-        assert_eq!(
-            x("<img id=x align=left>").margin[RIGHT].clone(),
-            Size::Px(0.0)
-        );
+        assert_eq!(x("<img id=x align=left>").margin[RIGHT], Size::Px(0.0));
     }
 
     #[test]

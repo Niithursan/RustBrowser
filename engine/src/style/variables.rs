@@ -25,7 +25,7 @@ use std::sync::Arc;
 /// The most bytes that one value may have once every `var()` in it is replaced.
 const MOST_OF_ONE: usize = 64 * 1024;
 /// The same for all values of a page together. A value that several elements share counts
-/// once.
+/// once for as long as it is kept (see [`MOST_KEPT`]).
 const MOST_OF_ALL: usize = 32 * 1024 * 1024;
 /// How many steps they may take together. Parts that turn out empty add no bytes.
 const MOST_STEPS: usize = MOST_OF_ALL;
@@ -41,6 +41,9 @@ const ENTRY: usize = 100;
 /// The most variables that the elements around one may have together, each counted on
 /// every element that sets it to something new.
 const MOST_OPEN: usize = 1024 * 1024;
+/// The most memory that lists read from values with a `var()` may take together: a value
+/// can take many times its text. A declaration past that is not valid.
+const MOST_READ: usize = 64 * 1024 * 1024;
 /// The longest value that is compared with the one around it to see whether it is new.
 const MOST_COMPARED: usize = 1024;
 /// What the ignored list says when the variables of an element are left out.
@@ -242,7 +245,7 @@ pub struct Custom {
 
 #[derive(Debug, PartialEq, Eq, Hash)]
 enum CustomValue {
-    /// `inherit` and `unset`.
+    /// `inherit` and what is the same for a variable.
     Inherit,
     Initial,
     Template(Template),
@@ -306,10 +309,14 @@ impl Custom {
     }
 }
 
-/// The words that every property takes.
+/// The words that every property takes. Nothing but the page sets variables, and it has no
+/// layers here, so going back to what was said before leads to the element around.
 fn keyword(text: &str) -> Option<CustomValue> {
     let is = |word| text.trim_matches(' ').eq_ignore_ascii_case(word);
-    if is("inherit") || is("unset") {
+    if ["inherit", "unset", "revert", "revert-layer"]
+        .into_iter()
+        .any(is)
+    {
         Some(CustomValue::Inherit)
     } else {
         is("initial").then_some(CustomValue::Initial)
@@ -351,7 +358,7 @@ impl Pending {
         };
         let sets = values::read(&inherit, &mut |_| crate::image::ImageId::NONE);
         Some(sets.and_then(|sets| {
-            let dropped = || values::Dropped::of_value(declaration);
+            let dropped = || values::Dropped::of_value(&declaration.name, declaration);
             let template = Template::read(&declaration.value).ok_or_else(dropped)?;
             let pending = Arc::new(Pending {
                 hash: number_of(&(&declaration.name, &template)),
@@ -391,6 +398,8 @@ pub struct Variables {
     /// How many bytes and steps are left.
     bytes: usize,
     steps: usize,
+    /// How much memory is left for what is read, see [`MOST_READ`].
+    read: usize,
     /// The map for each list of declarations inside the map with this number.
     maps: HashMap<(u64, Vec<Arc<CustomList>>), Arc<Map>>,
     outcomes: HashMap<(u64, Arc<Pending>), Outcome>,
@@ -406,6 +415,7 @@ impl Default for Variables {
             last_number: 0,
             bytes: MOST_OF_ALL,
             steps: MOST_STEPS,
+            read: MOST_READ,
             maps: HashMap::new(),
             outcomes: HashMap::new(),
             kept_bytes: 0,
@@ -526,10 +536,11 @@ impl Variables {
     }
 
     fn append(&mut self, out: &mut Text, piece: &str) -> Result<(), Failure> {
-        if out.len() + piece.len() > MOST_OF_ONE {
+        let more = out.grows_by(piece);
+        if out.len() + more > MOST_OF_ONE {
             return Err(Failure::TooLong);
         }
-        let left = self.bytes.checked_sub(piece.len());
+        let left = self.bytes.checked_sub(more);
         self.bytes = left.ok_or(Failure::TooLong)?;
         out.push(piece);
         Ok(())
@@ -572,21 +583,24 @@ impl Variables {
             return Arc::clone(outcome);
         }
         let before = self.bytes;
-        let read = match self.expand(&pending.template, map) {
-            Ok(text) => {
-                let declaration = Declaration {
-                    name: pending.name.clone(),
-                    value: parser::component_values(text.as_str()),
-                    important: false,
-                };
-                let mut image = |href: &str| images.written(&pending.base, href);
-                values::read(&declaration, &mut image)
-            }
-            Err(_) => {
-                let written = format!("{}: {}", pending.name, pending.template.note());
-                Err(values::Dropped::Value(written))
-            }
+        let written = || {
+            let note = pending.template.note();
+            values::Dropped::Value(format!("{}: {note}", pending.name))
         };
+        let read = self.expand(&pending.template, map).map_err(|_| written());
+        let read = read.and_then(|text| {
+            let declaration = Declaration {
+                name: pending.name.clone(),
+                value: parser::component_values(text.as_str()),
+                important: false,
+            };
+            let mut image = |href: &str| images.written(&pending.base, href);
+            let read = values::read(&declaration, &mut image)?;
+            let takes = read.iter().map(|(_, value)| value.memory()).sum();
+            let left = self.read.checked_sub(takes);
+            self.read = left.ok_or_else(written)?;
+            Ok(read)
+        });
         let read = read.unwrap_or_else(|dropped| {
             ignored.note_dropped(dropped);
             Vec::new()
@@ -660,7 +674,17 @@ impl Variables {
                         states[of] = State::Done(None);
                     }
                     if alone && frame.failure.is_ok() {
-                        states[frame.of] = State::Done(Some(frame.out.as_str().into()));
+                        let text = frame.out.as_str();
+                        // What is put together can be one of the words that every
+                        // property takes.
+                        states[frame.of] = State::Done(match keyword(text) {
+                            Some(CustomValue::Inherit) => {
+                                let name = Some(&*won[frame.of].name);
+                                self.look_up(around, name).flatten()
+                            }
+                            Some(_) => None,
+                            None => Some(text.into()),
+                        });
                     }
                     continue;
                 };
@@ -725,19 +749,7 @@ impl Variables {
             };
             (Arc::clone(&custom.name), value)
         });
-        // What is put together can be one of the words that every property takes.
-        let values: Vec<_> = values.collect();
-        values
-            .into_iter()
-            .map(|(name, value)| {
-                let value = match value.as_deref().and_then(keyword) {
-                    Some(CustomValue::Inherit) => self.look_up(around, Some(&name)).flatten(),
-                    Some(_) => None,
-                    None => value,
-                };
-                (name, value)
-            })
-            .collect()
+        values.collect()
     }
 }
 

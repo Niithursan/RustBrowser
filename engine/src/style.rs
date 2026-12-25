@@ -18,7 +18,7 @@ pub use values::{Color, Display};
 use crate::address::Base;
 use crate::controls::{self, Control};
 use crate::css::color as css_color;
-use crate::css::math::{self, Math};
+use crate::css::math::{self, Math, Units};
 use crate::css::selector::{MissingPart, PseudoElement};
 use crate::dom::{Document, Element, Namespace, NodeData, NodeId};
 use crate::embedded::Embedded;
@@ -27,7 +27,6 @@ use crate::font::{self, Face, Family, Fonts};
 use crate::image::{ImageId, Images, Missing, Seen};
 use crate::pace::{Pace, Progress};
 pub use grid::GridStyle;
-use grid::Units;
 use matching::{Context, Positions};
 use sheets::{Block, RuleSet, Written};
 use std::collections::{BTreeSet, HashMap};
@@ -1409,13 +1408,13 @@ impl Computing {
                     *root_font_size
                 };
                 let around = variables.around();
-                let mut worked_out = WorkedOut {
+                let mut resolving = Resolving {
                     variables,
                     images,
                     ignored,
                 };
                 let (mut style, own) =
-                    cascade.computed(None, (&parent, &around), rem, fonts, &mut worked_out);
+                    cascade.computed(None, (&parent, &around), rem, fonts, &mut resolving);
                 // A table stands where such an alignment says, but does not pass it on.
                 if element.name == "table" && style.text_align.moves_blocks() {
                     style.text_align = TextAlign::Start;
@@ -1445,14 +1444,14 @@ impl Computing {
                     images.want(image);
                 }
                 for pseudo in [PseudoElement::Before, PseudoElement::After] {
-                    let mut worked_out = WorkedOut {
+                    let mut resolving = Resolving {
                         variables,
                         images,
                         ignored,
                     };
                     let around = (&style, &own);
                     let (generated, _) =
-                        cascade.computed(Some(pseudo), around, rem, fonts, &mut worked_out);
+                        cascade.computed(Some(pseudo), around, rem, fonts, &mut resolving);
                     if generated.generates().is_none() {
                         continue;
                     }
@@ -1781,13 +1780,13 @@ impl<'a> Cascade<'a> {
         (parent, around): (&ComputedStyle, &Arc<Map>),
         rem: f32,
         fonts: &Fonts,
-        worked_out: &mut WorkedOut<'_>,
+        resolving: &mut Resolving<'_>,
     ) -> (ComputedStyle, Arc<Map>) {
-        let WorkedOut {
+        let Resolving {
             variables,
             images,
             ignored,
-        } = worked_out;
+        } = resolving;
         let order = self.in_order(pseudo);
         // The last declaration of each wins.
         let mut winners = [None; Property::COUNT];
@@ -1819,7 +1818,7 @@ impl<'a> Cascade<'a> {
 }
 
 /// What it takes to work out the variables in a declaration.
-struct WorkedOut<'a> {
+struct Resolving<'a> {
     variables: &'a mut Variables,
     images: &'a mut Images,
     ignored: &'a mut Ignored,
@@ -2426,7 +2425,7 @@ mod tests {
         let h1 = style_of(&document, &styles, "h");
         assert_eq!(h1.font_size, 32.0);
         assert_eq!(h1.display, Display::Block);
-        assert_eq!(h1.margin[TOP].clone(), Size::Px(32.0 * 0.67));
+        assert_eq!(h1.margin[TOP], Size::Px(32.0 * 0.67));
         // html, head, body, h1, p and the texts (two kinds) need few
         // distinct styles.
         assert!(styles.distinct() <= 7, "{}", styles.distinct());
@@ -2575,8 +2574,8 @@ mod tests {
         assert_eq!((i.visible, i.float), (false, Float::None));
         let a = style_of(&document, &styles, "a");
         assert_eq!((a.display, a.float), (Display::Block, Float::None));
-        assert_eq!(a.offset[TOP].clone(), Size::Px(16.0));
-        assert_eq!(a.offset[LEFT].clone(), Size::Auto);
+        assert_eq!(a.offset[TOP], Size::Px(16.0));
+        assert_eq!(a.offset[LEFT], Size::Auto);
         let r = style_of(&document, &styles, "r");
         assert_eq!((r.display, r.z_index), (Display::Inline, Some(2)));
         assert!(!style_of(&document, &styles, "d").from_line);
@@ -2657,10 +2656,10 @@ mod tests {
         let (document, styles, _) = styled(page);
         let p = style_of(&document, &styles, "p");
         assert_eq!(p.font_size, 30.0);
-        assert_eq!(p.margin[LEFT].clone(), Size::Px(60.0));
-        assert_eq!(p.margin[RIGHT].clone(), Size::Px(20.0));
-        assert_eq!(p.margin[TOP].clone(), Size::Percent(10.0));
-        assert_eq!(p.margin[BOTTOM].clone(), Size::Auto);
+        assert_eq!(p.margin[LEFT], Size::Px(60.0));
+        assert_eq!(p.margin[RIGHT], Size::Px(20.0));
+        assert_eq!(p.margin[TOP], Size::Percent(10.0));
+        assert_eq!(p.margin[BOTTOM], Size::Auto);
         assert_eq!(p.margin[TOP].resolve(200.0), 20.0);
     }
 

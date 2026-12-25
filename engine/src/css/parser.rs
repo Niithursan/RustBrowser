@@ -46,9 +46,12 @@ impl Value {
     }
 }
 
+/// A value and, if it is a block or a function, what is in it.
+pub type Sibling<'v> = (&'v Value, &'v [Value]);
+
 /// The values of a list at its own level: each block or function once, with
 /// its contents as a slice.
-pub fn siblings(values: &[Value]) -> impl Iterator<Item = (&Value, &[Value])> {
+pub fn siblings(values: &[Value]) -> impl Iterator<Item = Sibling<'_>> {
     let mut at = 0;
     std::iter::from_fn(move || {
         let value = values.get(at)?;

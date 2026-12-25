@@ -3,7 +3,7 @@
 //! both their comma and their space-separated forms, with transparency.
 
 use super::math::{self, Read};
-use super::parser::{Value, siblings};
+use super::parser::{Sibling, Value, siblings};
 use super::tokenizer::Token;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -136,7 +136,7 @@ enum Argument {
     None,
 }
 
-fn argument((value, inner): (&Value, &[Value])) -> Option<Argument> {
+fn argument((value, inner): Sibling<'_>) -> Option<Argument> {
     match value {
         Value::Token(Token::Number(n)) => Some(Argument::Number(n.value)),
         Value::Token(Token::Percentage(n)) => Some(Argument::Percentage(n.value)),
@@ -154,13 +154,13 @@ fn argument((value, inner): (&Value, &[Value])) -> Option<Argument> {
 /// `rgb()` and `rgba()`: three channels, all numbers or all percentages in
 /// the comma form, and an optional alpha.
 fn rgb(contents: &[Value]) -> Option<Color> {
-    let entries: Vec<(&Value, &[Value])> = siblings(contents)
+    let entries: Vec<Sibling<'_>> = siblings(contents)
         .filter(|(value, _)| !value.is_whitespace())
         .collect();
-    let comma = |entry: &(&Value, &[Value])| matches!(entry.0, Value::Token(Token::Comma));
+    let comma = |entry: &Sibling<'_>| matches!(entry.0, Value::Token(Token::Comma));
     let (channels, alpha) = if entries.iter().any(comma) {
         // rgb(r, g, b) or rgb(r, g, b, a): commas between every argument.
-        let parts: Vec<(&Value, &[Value])> = entries.iter().copied().step_by(2).collect();
+        let parts: Vec<Sibling<'_>> = entries.iter().copied().step_by(2).collect();
         let separators_right = entries.iter().skip(1).step_by(2).all(comma);
         if !separators_right || entries.len().is_multiple_of(2) || !(3..=4).contains(&parts.len()) {
             return None;

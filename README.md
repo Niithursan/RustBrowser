@@ -1203,13 +1203,18 @@ but no pictures), and generated text (`content` with strings, `counter()`, `coun
 marks, `counter-reset`, `counter-increment`, `quotes`); anything else is ignored
 as if never written and named in the page's list of what it ignored
 (`Page::ignored`). Lengths take `px`, `em`, `rem`, `%`, `ex`, `ch` and the print
-units. `calc()`, `min()`, `max()` and `clamp()` work wherever one of these properties takes
-a length, a percentage or a number, with units mixed; other functions, such as `sin()`,
-make a declaration invalid. Functions go at most 32 levels into each other. Variables (`--name` and `var()`) work in every
-property, shorthands included, with fallbacks. A value may become at most 64 KiB long once
-its variables are filled in, and all values of a page together 32 MiB; a declaration past that
-counts as if its variable were missing. The sizes of a page that mix percentages with
-lengths take at most 64 MiB, and one past that is `auto`. Block boxes follow the CSS 2 box model, vertical margins collapse where
+units. `calc()`, `min()`, `max()` and `clamp()` work wherever one of these properties
+takes a length, a percentage or a number, with units mixed; other functions, such as
+`sin()`, make a declaration invalid. Functions go at most 32 levels into each other, and
+one that still has more than 256 sums in it once it is worked out as far as possible is
+invalid. Variables (`--name` and `var()`) work in every property, shorthands included,
+with fallbacks. A value may become at most 64 KiB long once its variables are filled in,
+and all values of a page together 32 MiB; a declaration past that counts as if its variable
+were missing. The steps that takes are limited too (about 32 million a page), and so are the
+variables in the elements around one (about a million) and the memory of the lists read
+from such values (64 MiB): what goes past them is ignored. The sizes of a page that mix
+percentages with lengths take at most 64 MiB, and one past that is `auto`.
+Block boxes follow the CSS 2 box model, vertical margins collapse where
 CSS 2 says they do, and border widths snap to whole screen pixels. Flexbox follows
 the standard, and Edge where the standard leaves something open; `visibility: collapse`
 only hides an item, and `safe` counts only across the row for a box out of the flow.

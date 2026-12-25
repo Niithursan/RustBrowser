@@ -621,7 +621,9 @@ fn read_items(items: Vec<Item>, base: &Base, images: &mut Images, ignored: &mut 
                 if variables::is_name(&declaration.name) {
                     match Custom::read(&declaration) {
                         Some(custom) => variables.push(custom),
-                        None => ignored.note_dropped(Dropped::of_value(&declaration)),
+                        None => {
+                            ignored.note_dropped(Dropped::of_value(&declaration.name, &declaration))
+                        }
                     }
                     continue;
                 }
