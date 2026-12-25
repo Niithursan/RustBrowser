@@ -10,7 +10,7 @@ use own_engine::{Fonts, Input, Page, PageFile, Picture, Resources, Viewport};
 use page_bridge::{
     host::{Change, HANG, PageProcess, SharedFonts, Status, Stop, TICK, Wanted},
     message::{
-        FONT_FILES, FileKind, FilePart, Key, Modifiers, Notice, Opening, Sent, SheetProblem,
+        FONT_FILES, FileKind, FilePart, Key, Modifiers, Notice, Opening, Press, Sent, SheetProblem,
     },
     windows::{Launcher, Lockdown, MissingReading, Program, SETTLE, attack},
 };
@@ -105,11 +105,15 @@ fn engine_picture(content: &Content, width: u32, height: u32, scale: f32) -> Vec
 }
 
 /// The same, scrolled `y` CSS pixels down.
-fn engine_picture_at(
+fn engine_picture_at(content: &Content, size: (u32, u32), scale: f32, y: f32) -> Vec<u8> {
+    engine_picture_after(content, size, scale, [Input::Wheel { y }])
+}
+
+fn engine_picture_after(
     content: &Content,
     (width, height): (u32, u32),
     scale: f32,
-    y: f32,
+    inputs: impl IntoIterator<Item = Input>,
 ) -> Vec<u8> {
     let resources = Resources {
         fonts: fonts(),
@@ -122,11 +126,19 @@ fn engine_picture_at(
         height,
         scale
     }));
-    page.input(Input::Wheel { y });
+    for input in inputs {
+        page.input(input);
+    }
     let mut picture = Picture::new(width, height).unwrap();
     page.draw(&mut picture).unwrap();
     picture.pixels().to_vec()
 }
+
+/// The main button went down once, without Shift.
+const ONCE: Press = Press {
+    clicks: 1,
+    shift: false,
+};
 
 /// Wakes the test when the page process sent something, and has the page's files.
 #[derive(Default)]
@@ -354,7 +366,7 @@ fn wheel_and_keys_scroll_the_page_and_a_new_size_keeps_the_position() {
     // However the ten turns are merged, they add up.
     for _ in 0..10 {
         process.wheel(30.0);
-        process.pointer_moved(10.0, 20.0);
+        process.pointer_moved(10.0, 20.0, false);
     }
     process.key(Key::Down, Modifiers::default());
     process.text("typed".into());
@@ -371,6 +383,76 @@ fn wheel_and_keys_scroll_the_page_and_a_new_size_keeps_the_position() {
     signal.until(&mut process, |p, _| picture_of(p, (700, 300)));
     let wanted = engine_picture_at(&page, (700, 300), 1.5, 340.0);
     assert!(process.picture().unwrap().pixels == wanted);
+    assert_eq!(process.status(), &Status::Running);
+}
+
+#[test]
+fn text_is_marked_and_the_keyboard_is_known_to_every_page() {
+    let launcher = launcher();
+    let fonts = shared_fonts();
+    let signal = Arc::new(Signal::default());
+    let mut process = PageProcess::start(&launcher, &fonts, signal.wake()).unwrap();
+    let page = content("article");
+    signal.load(&mut process, page.clone(), 0.0);
+    process.set_focused(true);
+    let size = (600, 450);
+    process.resize(size.0, size.1, 1.0).unwrap();
+    signal.loaded(&mut process, size);
+    let plain = process.picture().unwrap().pixels.clone();
+    let shows = |process: &PageProcess, wanted: &[u8]| {
+        assert!(wanted != plain);
+        process.picture().is_some_and(|p| p.pixels == wanted)
+    };
+
+    // By words, however the moves are merged.
+    let twice = Press { clicks: 2, ..ONCE };
+    process.pointer_button(100.0, 200.0, Some(twice));
+    for x in 0..50 {
+        process.pointer_moved(100.0 + x as f32, 200.0 + 2.0 * x as f32, true);
+    }
+    process.pointer_moved(200.0, 300.0, true);
+    process.pointer_button(200.0, 300.0, None);
+    let marked = [
+        Input::Focus(true),
+        Input::PointerPressed {
+            x: 100.0,
+            y: 200.0,
+            clicks: 2,
+            shift: false,
+        },
+        Input::PointerMoved {
+            x: 200.0,
+            y: 300.0,
+            held: true,
+        },
+    ];
+    let wanted = engine_picture_after(&page, size, 1.0, marked);
+    signal.until(&mut process, |p, _| shows(p, &wanted));
+
+    let all = |focused| {
+        let control = own_engine::Modifiers {
+            control: true,
+            ..Default::default()
+        };
+        let key = own_engine::Key::Character('a');
+        let modifiers = control;
+        [Input::Focus(focused), Input::Key { key, modifiers }]
+    };
+    process.select_all();
+    process.set_focused(false);
+    let wanted = engine_picture_after(&page, size, 1.0, all(false));
+    signal.until(&mut process, |p, _| shows(p, &wanted));
+
+    // The next page starts without a selection, and with the keyboard.
+    process.set_focused(true);
+    let next = content("lists");
+    signal.load(&mut process, next.clone(), 0.0);
+    signal.loaded(&mut process, size);
+    let wanted = engine_picture_after(&next, size, 1.0, []);
+    assert!(shows(&process, &wanted));
+    process.select_all();
+    let wanted = engine_picture_after(&next, size, 1.0, all(true));
+    signal.until(&mut process, |p, _| shows(p, &wanted));
     assert_eq!(process.status(), &Status::Running);
 }
 
@@ -465,8 +547,8 @@ fn a_clicked_link_is_only_reported_and_the_browser_opens_pages_where_it_wants() 
     // A click on every few pixels down the links' first letters: the first
     // link is "Boxes".
     for y in (0..450).step_by(6) {
-        process.pointer_button(75.0, y as f32, true);
-        process.pointer_button(75.0, y as f32, false);
+        process.pointer_button(75.0, y as f32, Some(ONCE));
+        process.pointer_button(75.0, y as f32, None);
     }
     let is_link = |change: &Change| matches!(change, Change::LinkFollowed(_));
     let changes = signal.until(&mut process, |_, changes| changes.iter().any(is_link));

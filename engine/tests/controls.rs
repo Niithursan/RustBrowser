@@ -316,7 +316,12 @@ fn controls_do_nothing() {
     for x in (2..WIDTH).step_by(5) {
         for y in [8, 28, 48] {
             let (x, y) = (x as f32, y as f32);
-            let mut events = page.input(Input::PointerPressed { x, y });
+            let mut events = page.input(Input::PointerPressed {
+                x,
+                y,
+                clicks: 1,
+                shift: false,
+            });
             events.extend(page.input(Input::PointerReleased { x, y }));
             events.extend(page.input(Input::Text("z".into())));
             assert_eq!(events, [], "at {x}, {y}");
@@ -333,7 +338,12 @@ fn links(page: &mut Page) -> Vec<(String, [usize; 4])> {
     for y in (1..HEIGHT).step_by(4) {
         for x in (1..WIDTH).step_by(4) {
             let (across, down) = (x as f32, y as f32);
-            page.input(Input::PointerPressed { x: across, y: down });
+            page.input(Input::PointerPressed {
+                x: across,
+                y: down,
+                clicks: 1,
+                shift: false,
+            });
             for event in page.input(Input::PointerReleased { x: across, y: down }) {
                 let Event::LinkFollowed(address) = event else {
                     panic!("a click gave {event:?}");

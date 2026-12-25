@@ -175,10 +175,10 @@ impl MessageKind for Kind {
             Kind::Ping => 4,
             Kind::Key => 6,
             Kind::Text => 4 + MAX_TEXT,
-            Kind::PointerMoved => 8,
+            Kind::PointerMoved => 9,
             Kind::Wheel => 4,
             Kind::Focus => 1,
-            Kind::PointerButton => 9,
+            Kind::PointerButton => 10,
             Kind::Hidden => 0,
             Kind::Contents => 4 + MAX_PIECE,
             Kind::End => 0,
@@ -321,6 +321,20 @@ pub struct Modifiers {
     pub alt: bool,
 }
 
+/// How the pointer's main button went down.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Press {
+    /// For how many times there in a short time: 1 to [`Press::MOST_CLICKS`].
+    pub clicks: u8,
+    /// Shift was held.
+    pub shift: bool,
+}
+
+impl Press {
+    /// More clicks do what this many do.
+    pub const MOST_CLICKS: u8 = 3;
+}
+
 /// From the browser to a page process. Positions and distances in the page
 /// area are in CSS pixels.
 #[derive(Clone, Debug, PartialEq)]
@@ -374,6 +388,8 @@ pub enum ToPage {
     PointerMoved {
         x: f32,
         y: f32,
+        /// The main button is down, and went down in the page area.
+        held: bool,
     },
     /// Wheel turns, as how far down the page they ask to go.
     Wheel {
@@ -383,11 +399,11 @@ pub enum ToPage {
     Focus {
         gained: bool,
     },
-    /// The pointer's main button went down, or came up, at this point.
+    /// The pointer's main button went down, or came up (`None`), at this point.
     PointerButton {
         x: f32,
         y: f32,
-        pressed: bool,
+        press: Option<Press>,
     },
     /// The page area is hidden: the page process gives up the latest size's
     /// memory and its own picture, and draws nothing until the next
@@ -583,9 +599,10 @@ impl Writer {
                 put_text(&mut out, shortened(text, MAX_TEXT));
                 Kind::Text
             }
-            ToPage::PointerMoved { x, y } => {
+            ToPage::PointerMoved { x, y, held } => {
                 out.extend(x.to_le_bytes());
                 out.extend(y.to_le_bytes());
+                out.push(u8::from(*held));
                 Kind::PointerMoved
             }
             ToPage::Wheel { y } => {
@@ -596,10 +613,11 @@ impl Writer {
                 out.push(u8::from(*gained));
                 Kind::Focus
             }
-            ToPage::PointerButton { x, y, pressed } => {
+            ToPage::PointerButton { x, y, press } => {
                 out.extend(x.to_le_bytes());
                 out.extend(y.to_le_bytes());
-                out.push(u8::from(*pressed));
+                out.push(press.map_or(0, |press| press.clicks));
+                out.push(u8::from(press.is_some_and(|press| press.shift)));
                 Kind::PointerButton
             }
             ToPage::Hidden => Kind::Hidden,
@@ -852,6 +870,7 @@ fn read_to_page(kind: Kind, contents: &[u8]) -> Result<ToPage, Refused> {
         Kind::PointerMoved => ToPage::PointerMoved {
             x: fields.length()?,
             y: fields.length()?,
+            held: fields.flag()?,
         },
         Kind::Wheel => ToPage::Wheel {
             y: fields.length()?,
@@ -862,7 +881,11 @@ fn read_to_page(kind: Kind, contents: &[u8]) -> Result<ToPage, Refused> {
         Kind::PointerButton => ToPage::PointerButton {
             x: fields.length()?,
             y: fields.length()?,
-            pressed: fields.flag()?,
+            press: match (fields.byte()?, fields.flag()?) {
+                (0, false) => None,
+                (clicks @ 1..=Press::MOST_CLICKS, shift) => Some(Press { clicks, shift }),
+                _ => return Err(Refused::BadValue),
+            },
         },
         Kind::Hidden => ToPage::Hidden,
         Kind::Stopped => ToPage::Stopped,
@@ -988,12 +1011,16 @@ mod tests {
         }
     }
 
-    fn button(pressed: bool) -> ToPage {
+    fn button(press: Option<(u8, bool)>) -> ToPage {
         ToPage::PointerButton {
             x: -2.5,
             y: 40.0,
-            pressed,
+            press: press.map(|(clicks, shift)| Press { clicks, shift }),
         }
+    }
+
+    fn moved(x: f32, y: f32) -> ToPage {
+        ToPage::PointerMoved { x, y, held: true }
     }
 
     fn every_message_to_the_page() -> Vec<ToPage> {
@@ -1022,12 +1049,13 @@ mod tests {
             key(Key::Character('é'), false),
             key(Key::PageDown, true),
             ToPage::Text("ñ 漢字 🦀".into()),
-            ToPage::PointerMoved { x: 12.5, y: 0.0 },
+            moved(12.5, 0.0),
             ToPage::Wheel { y: -100.0 },
             ToPage::Focus { gained: true },
             ToPage::Focus { gained: false },
-            button(true),
-            button(false),
+            button(Some((1, false))),
+            button(Some((3, true))),
+            button(None),
             ToPage::Hidden,
             ToPage::Stopped,
             ToPage::BrokeOff,
@@ -1279,12 +1307,12 @@ mod tests {
         for value in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
             for message in [
                 ToPage::Wheel { y: value },
-                ToPage::PointerMoved { x: value, y: 0.0 },
-                ToPage::PointerMoved { x: 0.0, y: value },
+                moved(value, 0.0),
+                moved(0.0, value),
                 ToPage::PointerButton {
                     x: value,
                     y: 0.0,
-                    pressed: true,
+                    press: None,
                 },
                 opening(Some(value)),
             ] {
@@ -1299,8 +1327,14 @@ mod tests {
             read_input(&opening(Some(-1.0)), |_| {}),
             Err(Refused::BadValue)
         );
+        // The button went down for the first, second or third time, or came up, without Shift.
+        let pressed = button(Some((1, true)));
+        for (at, value) in [(8, 4), (8, 0), (9, 2)] {
+            let read = read_input(&pressed, |b| b[HEADER + at] = value);
+            assert_eq!(read, Err(Refused::BadValue), "{at} {value}");
+        }
         assert_eq!(
-            read_input(&button(true), |b| b[HEADER + 8] = 2),
+            read_input(&moved(0.0, 0.0), |b| b[HEADER + 8] = 2),
             Err(Refused::BadValue)
         );
         let focus = ToPage::Focus { gained: true };

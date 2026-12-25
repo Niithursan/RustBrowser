@@ -9,7 +9,7 @@
 //! layout with the CSS 2 box model, floats and positioned boxes, painting in CSS
 //! 2's order with clipping and opacity, backgrounds and borders, pictures,
 //! letters filled by our own code, scrolling, and links found by looking up what
-//! is at a point.
+//! is at a point, which selections of its text use too.
 
 mod address;
 mod contents;
@@ -35,6 +35,7 @@ mod measure;
 mod pace;
 mod paint;
 mod raster;
+mod selection;
 mod shapes;
 mod style;
 mod text;
@@ -104,14 +105,23 @@ pub enum Input {
     Key { key: Key, modifiers: Modifiers },
     /// Text typed on the keyboard. Nothing on a page takes text yet.
     Text(String),
-    /// The pointer moved to this point of the page area. Nothing follows it yet.
-    PointerMoved { x: f32, y: f32 },
-    /// The pointer's main button went down at this point of the page area.
-    PointerPressed { x: f32, y: f32 },
+    /// The pointer moved to this point of the page area, or outside it while its main
+    /// button is `held` down, which marks the text up to there. Above or below the page
+    /// area that also scrolls, a little further each time: repeat it at an even pace.
+    PointerMoved { x: f32, y: f32, held: bool },
+    /// The pointer's main button went down at this point of the page area, for the
+    /// `clicks`th time there in a short time, counted from 1: the second time marks the
+    /// word, the third the paragraph. With `shift` the selection there is reaches to it.
+    PointerPressed {
+        x: f32,
+        y: f32,
+        clicks: u8,
+        shift: bool,
+    },
     /// It came up again, anywhere: on the link it went down on, that link is
-    /// followed.
+    /// followed, unless it was dragged over the text.
     PointerReleased { x: f32, y: f32 },
-    /// The page area gained or lost the keyboard. Nothing shows it yet.
+    /// The page area gained or lost the keyboard, which the colour of a selection shows.
     Focus(bool),
 }
 
@@ -176,7 +186,8 @@ pub enum Event {
     },
     /// The page can be shown for the first time. More of it may still arrive.
     Ready,
-    /// The page looks different than before, because more of it arrived: draw it again.
+    /// The page looks different than before, because more of it arrived or something else
+    /// is marked: draw it again.
     Changed,
     /// The page is loaded: all its contents and files are in it, but for those that
     /// are missing.
@@ -342,6 +353,7 @@ pub struct Page {
     reported_y: f32,
     /// The link the pointer's button went down on.
     pressed: Option<NodeId>,
+    marking: selection::Marking,
     /// The canvas colour of the last layout, opaque.
     background: [u8; 3],
     events: VecDeque<Event>,
@@ -458,6 +470,7 @@ impl Page {
             goal: None,
             reported_y: 0.0,
             pressed: None,
+            marking: selection::Marking::default(),
             background: [255; 3],
             events: VecDeque::new(),
             shown: false,
@@ -527,9 +540,13 @@ impl Page {
     }
 
     /// Says whether nobody sees the page. It goes on loading, but once it has something to
-    /// show, no more is made ready to be seen until it is complete or seen again.
+    /// show, no more is made ready to be seen until it is complete or seen again. Nobody
+    /// goes on marking text with the button held down meanwhile.
     pub fn set_hidden(&mut self, hidden: bool) {
         self.hidden = hidden;
+        if hidden {
+            self.release();
+        }
     }
 
     /// Opens a page part way down, as it was left: `y` CSS pixels, once it is that long.
@@ -547,6 +564,10 @@ impl Page {
     /// Handles input and returns what it caused: after [`Event::Scrolled`] the
     /// page has to be drawn again.
     pub fn input(&mut self, input: Input) -> Vec<Event> {
+        if let Input::Focus(focused) = input {
+            // Also before there is anything to see.
+            return self.set_focused(focused).into_iter().collect();
+        }
         let (Some(viewport), true) = (self.viewport, self.shows()) else {
             return Vec::new();
         };
@@ -571,14 +592,24 @@ impl Page {
                     (Key::Character(' '), false, false, false) => y + screen,
                     (Key::Home, false, _, false) => 0.0,
                     (Key::End, false, _, false) => f32::INFINITY,
+                    (Key::Character('a'), false, true, false) => {
+                        return self.select_all().into_iter().collect();
+                    }
                     _ => return Vec::new(),
                 }
             }
-            Input::PointerPressed { x, y } => {
+            Input::PointerPressed {
+                x,
+                y,
+                clicks,
+                shift,
+            } => {
                 self.pressed = self.link_at(x, y).map(|(link, _)| link);
-                return Vec::new();
+                return self.press(x, y, clicks, shift).into_iter().collect();
             }
+            Input::PointerMoved { x, y, held } => return self.drag_to(x, y, held),
             Input::PointerReleased { x, y } => {
+                self.release();
                 let pressed = self.pressed.take();
                 return match self.link_at(x, y) {
                     Some((link, address)) if pressed == Some(link) => {
@@ -587,8 +618,15 @@ impl Page {
                     _ => Vec::new(),
                 };
             }
-            Input::Text(_) | Input::PointerMoved { .. } | Input::Focus(_) => return Vec::new(),
+            Input::Text(_) | Input::Focus(_) => return Vec::new(),
         };
+        let scrolled = self.scroll_by_hand(to);
+        // A selection being made goes on to what is at the pointer now.
+        scrolled.into_iter().chain(self.reach()).collect()
+    }
+
+    /// Scrolls because a person asked for it.
+    fn scroll_by_hand(&mut self, to: f32) -> Option<Event> {
         // Even if there is nowhere to go: the page must not jump under the person's hands.
         self.goal = None;
         if self.scroll_to(to) {
@@ -596,7 +634,7 @@ impl Page {
         }
         // A position the layout reported is out of date now.
         self.events.retain(|e| !matches!(e, Event::Scrolled { .. }));
-        self.moved().into_iter().collect()
+        self.moved()
     }
 
     /// The scroll position, if whoever shows the page knows of another.
@@ -655,6 +693,7 @@ impl Page {
             _layout_cache: std::mem::take(&mut self.layout_cache),
         };
         self.given_up = false;
+        self.renumber();
         self.base = made.base;
         if is_whole {
             self.ignored = made.ignored;
@@ -694,6 +733,7 @@ impl Page {
                 self.held = lookup::text_at_top(&drawing.tree, self.scroll_y);
             }
             self.given_up = true;
+            self.renumber();
             self.document = Arc::default();
             self.styles = Arc::default();
             self.flow = Arc::default();
@@ -751,6 +791,12 @@ impl Page {
         if !inside(x, viewport.width) || !inside(y, viewport.height) {
             return None;
         }
+        self.whatever_is_at(x, y)
+    }
+
+    /// The same also outside the page area, for what is there of the page.
+    fn whatever_is_at(&mut self, x: f32, y: f32) -> Option<lookup::Found> {
+        let viewport = self.viewport?;
         self.lay_out();
         let tree = &self.drawing.as_ref()?.tree;
         // Where the picture shows the page, which is on a whole screen pixel.
@@ -760,7 +806,7 @@ impl Page {
 
     /// The link at a point of the page area and the address it leads to.
     fn link_at(&mut self, x: f32, y: f32) -> Option<(NodeId, String)> {
-        let lookup::Found { hit, pseudo } = self.find(x, y)?;
+        let lookup::Found { hit, pseudo, .. } = self.find(x, y)?;
         let (link, written) = match Embedded::of(&self.document, hit.node, &self.base) {
             // Its words are the link, not all of its box.
             Some(embedded) => {
@@ -802,12 +848,14 @@ impl Page {
         let started = Instant::now();
         self.lay_out();
         let scroll = self.scroll_pixels(viewport);
+        let ends = self.marked_ends();
         let list = &self.drawing.as_ref()?.list;
         let supplies = raster::Supplies {
             fonts: &self.fonts,
             images: &self.images,
             shapes: &mut self.shapes,
             scaled: &mut self.scaled,
+            marked: ends.and_then(|ends| self.marking.show(ends, &self.styles)),
         };
         let drawn = raster::draw(list, supplies, scroll, picture);
         if let Some(loading) = &mut self.loading {

@@ -16,7 +16,7 @@
 //! the browser's own calls.
 use page_bridge::{
     host::Picture,
-    message::{Key, Modifiers},
+    message::{Key, Modifiers, Press},
 };
 use std::{
     cell::{Cell, RefCell},
@@ -32,18 +32,20 @@ use windows::{
         System::LibraryLoader::GetModuleHandleW,
         UI::{
             Input::KeyboardAndMouse::{
-                GetFocus, GetKeyState, MAPVK_VK_TO_CHAR, MapVirtualKeyW, ReleaseCapture,
-                SetCapture, SetFocus, VK_CONTROL, VK_MENU, VK_SHIFT,
+                GetDoubleClickTime, GetFocus, GetKeyState, MAPVK_VK_TO_CHAR, MapVirtualKeyW,
+                ReleaseCapture, SetCapture, SetFocus, VK_CONTROL, VK_MENU, VK_SHIFT,
             },
             WindowsAndMessaging::{
                 CreateWindowExW, DefWindowProcW, DestroyWindow, GA_ROOT, GWLP_USERDATA,
-                GetAncestor, GetClientRect, GetParent, GetWindowLongPtrW, IDC_ARROW, LoadCursorW,
-                RegisterClassExW, SPI_GETWHEELSCROLLLINES, SW_HIDE, SW_SHOWNA, SWP_NOACTIVATE,
-                SWP_NOZORDER, SetWindowLongPtrW, SetWindowPos, ShowWindow, SystemParametersInfoW,
-                WINDOW_EX_STYLE, WM_CHAR, WM_ERASEBKGND, WM_KEYDOWN, WM_KILLFOCUS, WM_LBUTTONDOWN,
-                WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCDESTROY, WM_PAINT,
-                WM_RBUTTONDOWN, WM_SETFOCUS, WM_SYSCHAR, WM_SYSKEYDOWN, WNDCLASSEXW, WS_CHILD,
-                WS_CLIPSIBLINGS, WS_POPUP,
+                GetAncestor, GetClientRect, GetMessageTime, GetParent, GetSystemMetrics,
+                GetWindowLongPtrW, IDC_ARROW, KillTimer, LoadCursorW, RegisterClassExW,
+                SM_CXDOUBLECLK, SM_CYDOUBLECLK, SPI_GETWHEELSCROLLLINES, SW_HIDE, SW_SHOWNA,
+                SWP_NOACTIVATE, SWP_NOZORDER, SetTimer, SetWindowLongPtrW, SetWindowPos,
+                ShowWindow, SystemParametersInfoW, WINDOW_EX_STYLE, WM_CAPTURECHANGED, WM_CHAR,
+                WM_ERASEBKGND, WM_KEYDOWN, WM_KILLFOCUS, WM_LBUTTONDOWN, WM_LBUTTONUP,
+                WM_MBUTTONDOWN, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCDESTROY, WM_PAINT,
+                WM_RBUTTONDOWN, WM_SETFOCUS, WM_SYSCHAR, WM_SYSKEYDOWN, WM_TIMER, WNDCLASSEXW,
+                WS_CHILD, WS_CLIPSIBLINGS, WS_POPUP,
             },
         },
     },
@@ -61,19 +63,22 @@ pub enum Input {
         modifiers: Modifiers,
     },
     Text(String),
+    /// Also outside the area while the main button is `held` down. Above and below it that
+    /// comes again and again, so that the page goes on scrolling.
     PointerMoved {
         x: f32,
         y: f32,
+        held: bool,
     },
     /// How far down the page the turn asks to go.
     Wheel {
         y: f32,
     },
-    /// The main button went down, or came up, at this point.
+    /// The main button went down, or came up (`None`), at this point.
     PointerButton {
         x: f32,
         y: f32,
-        pressed: bool,
+        press: Option<Press>,
     },
     Focus(bool),
 }
@@ -103,7 +108,58 @@ struct Shared {
     half: Cell<Option<u16>>,
     /// How far the wheel turned with Ctrl since the last zoom step.
     zoom_turn: Cell<i32>,
+    /// The last time the main button went down.
+    click: Cell<Option<Click>>,
+    /// Where the pointer is while the main button is held down, in screen pixels.
+    held_at: Cell<Option<(i16, i16)>>,
+    /// [`PAST_EDGE_TIMER`] runs.
+    repeats: Cell<bool>,
 }
+
+/// One press of the main button.
+#[derive(Clone, Copy)]
+struct Click {
+    /// In milliseconds, from a clock that starts again after 49 days.
+    time: u32,
+    at: (i16, i16),
+    /// How often it went down there by then, each time soon after the last.
+    count: u8,
+}
+
+impl Click {
+    /// A press at this time and point after `last`. As Windows does with double-clicks, it
+    /// counts on if it came `within` this time and not further away than half of `size`.
+    fn after(
+        last: Option<Click>,
+        time: u32,
+        at: (i16, i16),
+        within: u32,
+        size: (i32, i32),
+    ) -> Click {
+        let near = |a: i16, b: i16, size: i32| (i32::from(a) - i32::from(b)).abs() <= size / 2;
+        let goes_on = last.filter(|last| {
+            time.wrapping_sub(last.time) <= within
+                && near(at.0, last.at.0, size.0)
+                && near(at.1, last.at.1, size.1)
+        });
+        let count = goes_on.map_or(1, |last| (last.count + 1).min(Press::MOST_CLICKS));
+        Click { time, at, count }
+    }
+}
+
+/// The timer that repeats where the pointer is while text is marked past the edge, and how
+/// often, in milliseconds.
+const PAST_EDGE_TIMER: usize = 1;
+const PAST_EDGE_PACE: u32 = 16;
+
+/// Whether a point of an area this tall is above or below it. Its first and last row count
+/// too: on a full screen the pointer cannot go further.
+fn is_past_edge(y: i16, height: i32) -> bool {
+    y < 1 || i32::from(y) >= height - 1
+}
+
+/// The bit of a mouse message that says that Shift is held.
+const SHIFT: usize = 0x0004;
 
 impl Shared {
     fn push(&self, input: Input) {
@@ -116,9 +172,8 @@ impl Shared {
         }
     }
 
-    /// The point a mouse message names, in CSS pixels.
-    fn point(&self, lparam: LPARAM) -> (f32, f32) {
-        let (x, y) = halves(lparam.0);
+    /// A point in screen pixels, as a mouse message names it, in CSS pixels.
+    fn point(&self, (x, y): (i16, i16)) -> (f32, f32) {
         let frame = self.frame.borrow();
         let scale = (frame.scale * frame.zoom) as f32;
         (f32::from(x) / scale, f32::from(y) / scale)
@@ -296,6 +351,9 @@ impl PageAreaWindow {
             left_with_focus: Cell::new(false),
             half: Cell::new(None),
             zoom_turn: Cell::new(0),
+            click: Cell::new(None),
+            held_at: Cell::new(None),
+            repeats: Cell::new(false),
         });
         let style = match parent {
             Some(_) => WS_CHILD | WS_CLIPSIBLINGS,
@@ -347,8 +405,12 @@ impl PageAreaWindow {
     }
 
     pub fn set_visible(&self, visible: bool) {
-        // SAFETY: shows or hides this thread's own window without activating it.
+        // SAFETY: shows or hides this thread's own window without activating it, and
+        // gives up the pointer if this window has it.
         unsafe {
+            if !visible && self.shared.held_at.get().is_some() {
+                let _ = ReleaseCapture();
+            }
             let _ = ShowWindow(self.hwnd, if visible { SW_SHOWNA } else { SW_HIDE });
         }
     }
@@ -631,24 +693,57 @@ unsafe extern "system" fn procedure(
                 {
                     // Until it comes up, also outside the area.
                     SetCapture(hwnd);
-                    let (x, y) = shared.point(lparam);
+                    let at = halves(lparam.0);
+                    let size = (
+                        GetSystemMetrics(SM_CXDOUBLECLK),
+                        GetSystemMetrics(SM_CYDOUBLECLK),
+                    );
+                    let (time, within) = (GetMessageTime() as u32, GetDoubleClickTime());
+                    let click = Click::after(shared.click.get(), time, at, within, size);
+                    shared.click.set(Some(click));
+                    shared.held_at.set(Some(at));
+                    let (x, y) = shared.point(at);
+                    let press = Press {
+                        clicks: click.count,
+                        shift: wparam.0 & SHIFT != 0,
+                    };
                     shared.push(Input::PointerButton {
                         x,
                         y,
-                        pressed: true,
+                        press: Some(press),
                     });
                 }
                 LRESULT(0)
             }
             WM_LBUTTONUP => {
-                let _ = ReleaseCapture();
                 if let Some(shared) = shared {
-                    let (x, y) = shared.point(lparam);
-                    shared.push(Input::PointerButton {
-                        x,
-                        y,
-                        pressed: false,
-                    });
+                    shared.held_at.set(None);
+                    let (x, y) = shared.point(halves(lparam.0));
+                    shared.push(Input::PointerButton { x, y, press: None });
+                    shared.repeats.set(false);
+                }
+                let _ = KillTimer(Some(hwnd), PAST_EDGE_TIMER);
+                let _ = ReleaseCapture();
+                LRESULT(0)
+            }
+            // Another window took the pointer: nobody hears of the button coming up.
+            WM_CAPTURECHANGED => {
+                if let Some(shared) = shared
+                    && let Some(at) = shared.held_at.take()
+                {
+                    let _ = KillTimer(Some(hwnd), PAST_EDGE_TIMER);
+                    shared.repeats.set(false);
+                    let (x, y) = shared.point(at);
+                    shared.push(Input::PointerMoved { x, y, held: false });
+                }
+                LRESULT(0)
+            }
+            WM_TIMER if wparam.0 == PAST_EDGE_TIMER => {
+                if let Some(shared) = shared
+                    && let Some(at) = shared.held_at.get()
+                {
+                    let (x, y) = shared.point(at);
+                    shared.push(Input::PointerMoved { x, y, held: true });
                 }
                 LRESULT(0)
             }
@@ -704,8 +799,31 @@ unsafe extern "system" fn procedure(
             WM_SYSCHAR if wparam.0 != usize::from(b' ') => LRESULT(0),
             WM_MOUSEMOVE => {
                 if let Some(shared) = shared {
-                    let (x, y) = shared.point(lparam);
-                    shared.push(Input::PointerMoved { x, y });
+                    let at = halves(lparam.0);
+                    let last = shared.held_at.get();
+                    if last == Some(at) {
+                        // Windows also tells of a pointer that stayed where it was.
+                        return LRESULT(0);
+                    }
+                    let held = last.is_some();
+                    let mut client = RECT::default();
+                    let _ = GetClientRect(hwnd, &mut client);
+                    let is_past = held && is_past_edge(at.1, client.bottom);
+                    if held {
+                        shared.held_at.set(Some(at));
+                    }
+                    // There the timer sets the pace of scrolling, not the hand.
+                    if shared.repeats.replace(is_past) != is_past {
+                        if is_past {
+                            SetTimer(Some(hwnd), PAST_EDGE_TIMER, PAST_EDGE_PACE, None);
+                        } else {
+                            let _ = KillTimer(Some(hwnd), PAST_EDGE_TIMER);
+                        }
+                    }
+                    if !is_past {
+                        let (x, y) = shared.point(at);
+                        shared.push(Input::PointerMoved { x, y, held });
+                    }
                 }
                 LRESULT(0)
             }
@@ -770,6 +888,22 @@ mod tests {
         assert_eq!(notch(0, 500.0), 0.0);
         // "One screen at a time".
         assert_eq!(notch(u32::MAX, 800.0), 700.0);
+    }
+
+    #[test]
+    fn quick_clicks_at_one_point_are_counted_up_to_three() {
+        let press = |last, time, at| Click::after(last, time, at, 500, (4, 4));
+        let first = press(None, u32::MAX - 100, (10, 10));
+        // The clock started again in between.
+        let second = press(Some(first), 300, (12, 9));
+        let third = press(Some(second), 800, (12, 9));
+        let fourth = press(Some(third), 900, (12, 9));
+        let counts = [first, second, third, fourth].map(|click| click.count);
+        assert_eq!(counts, [1, 2, 3, 3]);
+        // Too late, or too far away.
+        assert_eq!(press(Some(second), 801, (12, 9)).count, 1);
+        assert_eq!(press(Some(second), 400, (15, 9)).count, 1);
+        assert_eq!(press(Some(second), 400, (12, 6)).count, 1);
     }
 
     #[test]

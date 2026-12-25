@@ -881,9 +881,9 @@ impl OwnTab {
                     _ if !takes_input => {}
                     Input::Key { key, modifiers } => process.key(key, modifiers),
                     Input::Text(text) => process.text(text),
-                    Input::PointerMoved { x, y } => process.pointer_moved(x, y),
+                    Input::PointerMoved { x, y, held } => process.pointer_moved(x, y, held),
                     Input::Wheel { y } => process.wheel(y),
-                    Input::PointerButton { x, y, pressed } => process.pointer_button(x, y, pressed),
+                    Input::PointerButton { x, y, press } => process.pointer_button(x, y, press),
                 }
             }
             let mut loads = self.loads.borrow_mut();

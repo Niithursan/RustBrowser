@@ -1343,7 +1343,15 @@ browser's shortcuts still come first. Resizing lays the page out again and keeps
 scroll position; pages do not scroll sideways yet. Zoom works as in website tabs, in the
 same steps from 25% to 500%, with the keys, Ctrl with the wheel and the Menu. The text at
 the top of the window stays in place, and the zoom belongs to the tab: it stays through
-links, Back and Reload, and is 100% again after a restart. Find and print are not
+links, Back and Reload, and is 100% again after a restart.
+Text can be marked as in Edge: drag over it, double-click a word, triple-click a
+paragraph, reach further with Shift and a click, or mark everything with Ctrl+A. Dragging
+past the upper or lower edge scrolls and goes on marking, and a drag that starts on a link
+marks its text instead of following it. Marked text is light blue, or grey while the page
+does not have the keyboard, whatever the page's own colours are; it stays marked when the
+page is scrolled, resized or zoomed and when another tab is shown, until you click
+elsewhere or another page opens. Copying it is not available yet, nor is marking with the
+arrow keys. Find and print are not
 available yet (on a stopped or refusal page, all three require a website page). An own-engine tab never sleeps: hidden, it keeps its page process and gives up
 only the memory of its picture, which is drawn again when the tab is shown. A click
 on a link opens that test page in the same tab, with its address and title, and Back and Forward return to where each page was scrolled to. A link to a

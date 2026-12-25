@@ -14,8 +14,8 @@ use own_engine::{
     Delivery, Event, FileId, Fonts, Input, Notice as EngineNotice, Page, Picture, Viewport, Wanted,
 };
 use page_bridge::message::{
-    self, FONT_FILES, FileKind, FilePart, Key, Modifiers, Notice, Opening, ReadError, Reader,
-    SheetProblem, Size, ToBrowser, ToPage, Writer,
+    self, FONT_FILES, FileKind, FilePart, Key, Modifiers, Notice, Opening, Press, ReadError,
+    Reader, SheetProblem, Size, ToBrowser, ToPage, Writer,
 };
 use std::{
     collections::BTreeMap,
@@ -211,6 +211,8 @@ struct Loop<'a, W: Write, M: Memory> {
     before: Option<Opened>,
     /// The page before was given up early, for its memory: there is no way back to it.
     gave_up_before: bool,
+    /// The page area has the keyboard.
+    focused: bool,
     area: Option<Area<M::Picture>>,
     /// The page has changed since its last picture.
     dirty: bool,
@@ -267,6 +269,7 @@ fn run<M: Memory>(
         opened: None,
         before: None,
         gave_up_before: false,
+        focused: false,
         area: None,
         dirty: false,
         #[cfg(feature = "misbehave")]
@@ -433,6 +436,7 @@ impl<W: Write, M: Memory> Loop<'_, W, M> {
         if let Some(area) = &self.area {
             set_viewport(&mut page, area.size)?;
         }
+        page.input(Input::Focus(self.focused));
         self.opened = Some(Opened {
             page,
             own: WebAddress::parse(&opening.address).is_ok_and(|address| address.is_own()),
@@ -606,19 +610,29 @@ impl<W: Write, M: Memory> Loop<'_, W, M> {
                 }
             }
             ToPage::Text(text) => self.input(Input::Text(text))?,
-            ToPage::Focus { gained } => self.input(Input::Focus(gained))?,
-            ToPage::PointerMoved { x, y } => {
-                self.input(Input::PointerMoved { x, y })?;
+            ToPage::Focus { gained } => {
+                self.focused = gained;
+                if let Some(before) = &mut self.before {
+                    before.page.input(Input::Focus(gained));
+                }
+                self.input(Input::Focus(gained))?;
+            }
+            ToPage::PointerMoved { x, y, held } => {
+                self.input(Input::PointerMoved { x, y, held })?;
                 self.motion_handled()?;
             }
             ToPage::Wheel { y } => {
                 self.input(Input::Wheel { y })?;
                 self.motion_handled()?;
             }
-            ToPage::PointerButton { x, y, pressed } => self.input(if pressed {
-                Input::PointerPressed { x, y }
-            } else {
-                Input::PointerReleased { x, y }
+            ToPage::PointerButton { x, y, press } => self.input(match press {
+                Some(Press { clicks, shift }) => Input::PointerPressed {
+                    x,
+                    y,
+                    clicks,
+                    shift,
+                },
+                None => Input::PointerReleased { x, y },
             })?,
             // Nothing is drawn without an area; the next size brings one.
             ToPage::Hidden => {
@@ -1481,13 +1495,23 @@ mod tests {
             &mut memory,
             &[
                 // Before there is a page, too.
-                ToPage::PointerMoved { x: 1.0, y: 1.0 }.into(),
+                ToPage::PointerMoved {
+                    x: 1.0,
+                    y: 1.0,
+                    held: false,
+                }
+                .into(),
                 fonts_message(),
                 tall(),
                 ToPage::Focus { gained: true }.into(),
                 key(Key::Character('a')),
                 ToPage::Text("a".into()).into(),
-                ToPage::PointerMoved { x: 1.0, y: 1.0 }.into(),
+                ToPage::PointerMoved {
+                    x: 1.0,
+                    y: 1.0,
+                    held: false,
+                }
+                .into(),
                 ToPage::Focus { gained: false }.into(),
             ],
         );
@@ -1502,17 +1526,22 @@ mod tests {
         );
     }
 
+    const ONCE: Press = Press {
+        clicks: 1,
+        shift: false,
+    };
+
     #[test]
     fn a_clicked_link_is_reported_and_a_page_opens_where_it_was_left() {
         let linked = Content {
             html: b"<!DOCTYPE html><title>Links</title><style>body { margin: 0 } a { font-size: 50px }</style><a href=boxes>xxxx</a>".to_vec(),
             ..content()
         };
-        let button = |pressed| {
+        let button = |press| {
             Does::Says(ToPage::PointerButton {
                 x: 10.0,
                 y: 30.0,
-                pressed,
+                press,
             })
         };
         let mut memory = memory_with(&[(7, 40 * 100 * 4)]);
@@ -1522,8 +1551,8 @@ mod tests {
                 fonts_message(),
                 size(1, 40, 100, 7),
                 open(1, linked),
-                button(true),
-                button(false),
+                button(Some(ONCE)),
+                button(None),
                 ToPage::BufferBack { size: 1 }.into(),
                 Does::Opens(
                     2,

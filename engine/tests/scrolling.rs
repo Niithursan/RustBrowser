@@ -125,7 +125,14 @@ fn input_that_scrolls_nothing_changes_nothing() {
     assert_eq!(press(&mut page, Key::Character('a')), []);
     assert_eq!(press(&mut page, Key::Enter), []);
     assert_eq!(page.input(Input::Text("a".into())), []);
-    assert_eq!(page.input(Input::PointerMoved { x: 5.0, y: 5.0 }), []);
+    assert_eq!(
+        page.input(Input::PointerMoved {
+            x: 5.0,
+            y: 5.0,
+            held: false
+        }),
+        []
+    );
     assert_eq!(page.input(Input::Focus(true)), []);
 
     // A page that fits does not scroll.

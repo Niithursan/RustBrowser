@@ -11044,5 +11044,7 @@ fn own_engine_restart_child() {
     run_in(root, own_engine_restart_steps);
 }
 
+#[path = "windows_validation/own_marking.rs"]
+mod own_marking;
 #[path = "windows_validation/own_sites.rs"]
 mod own_sites;

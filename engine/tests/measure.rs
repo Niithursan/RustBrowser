@@ -31,7 +31,7 @@ const SCREEN: Viewport = Viewport {
     scale: 1.0,
 };
 
-/// How many scroll steps, resize steps and zoom steps are measured.
+/// How many scroll, resize, zoom and marking steps are measured.
 /// Without optimisation the times say nothing: enough to see the memory.
 const STEPS: usize = if cfg!(debug_assertions) { 5 } else { 100 };
 
@@ -63,9 +63,9 @@ fn half_and_95(mut steps: Vec<f64>) -> [f64; 2] {
 }
 
 /// What is measured of one page, in the order the child process writes it:
-/// opening it, its first picture, scrolling (two numbers), resizing (two), zooming (two)
-/// and its memory (zero where the system does not say).
-const NUMBERS: usize = 9;
+/// opening it, its first picture, scrolling (two numbers), resizing (two), zooming (two),
+/// marking text (two) and its memory (zero where the system does not say).
+const NUMBERS: usize = 11;
 
 /// Measures the page named by `MEASURE_PAGE`; started by the test below.
 #[test]
@@ -116,11 +116,35 @@ fn measured_page() {
             draw(&mut page, Viewport { scale, ..SCREEN })
         })
         .collect();
+    // Dragging over the text by words, down the screen and then past its edge, which
+    // scrolls the page as well.
+    draw(&mut page, SCREEN);
+    for clicks in [1, 2] {
+        page.input(Input::PointerPressed {
+            x: 300.0,
+            y: 40.0,
+            clicks,
+            shift: false,
+        });
+    }
+    let mark = (0..STEPS)
+        .map(|step| {
+            let start = Instant::now();
+            page.input(Input::PointerMoved {
+                x: 300.0 + (step * 37 % 900) as f32,
+                y: 40.0 + (step * 20) as f32,
+                held: true,
+            });
+            page.draw(&mut picture).unwrap();
+            milliseconds(start.elapsed())
+        })
+        .collect();
+    let [mark_half, mark_most] = half_and_95(mark);
     let ([half, most], [resize_half, resize_most]) = (half_and_95(scroll), half_and_95(resize));
     let [zoom_half, zoom_most] = half_and_95(zoom);
     let memory = peak_memory().unwrap_or(0.0);
     println!(
-        "measured: {open} {first} {half} {most} {resize_half} {resize_most} {zoom_half} {zoom_most} {memory}"
+        "measured: {open} {first} {half} {most} {resize_half} {resize_most} {zoom_half} {zoom_most} {mark_half} {mark_most} {memory}"
     );
 }
 
@@ -279,8 +303,8 @@ fn every_page_stays_within_its_memory_limit() {
     let mut report = format!(
         "### Own engine test pages\n\n\
         Measured at {} x {}, {}. Memory is enforced; times are only reported.\n\n\
-        | Page | Open | First picture | Scroll step, half / 95% | Resize step, half / 95% | Zoom step, half / 95% | Peak memory | Limit |\n\
-        | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |\n",
+        | Page | Open | First picture | Scroll step, half / 95% | Resize step, half / 95% | Zoom step, half / 95% | Marking step, half / 95% | Peak memory | Limit |\n\
+        | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |\n",
         SCREEN.width,
         SCREEN.height,
         if cfg!(debug_assertions) {
@@ -301,6 +325,8 @@ fn every_page_stays_within_its_memory_limit() {
             resize_most,
             zoom_half,
             zoom_most,
+            mark_half,
+            mark_most,
             memory,
         ] = measure(name);
         let peak = if memory > 0.0 {
@@ -312,7 +338,8 @@ fn every_page_stays_within_its_memory_limit() {
         assert!(memory > 0.0 || cfg!(not(target_os = "linux")), "{name}");
         report += &format!(
             "| {name} | {open:.1} ms | {first:.1} ms | {half:.1} / {most:.1} ms | \
-            {resize_half:.1} / {resize_most:.1} ms | {zoom_half:.1} / {zoom_most:.1} ms | {peak} | {limit} MiB |\n"
+            {resize_half:.1} / {resize_most:.1} ms | {zoom_half:.1} / {zoom_most:.1} ms | \
+            {mark_half:.1} / {mark_most:.1} ms | {peak} | {limit} MiB |\n"
         );
         if memory > limit {
             over.push(format!("{name}: {peak}, not {limit} MiB"));
