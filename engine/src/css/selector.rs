@@ -37,7 +37,7 @@ pub enum PseudoElement {
     /// link to an embedded page, and the button of a file field. No selector names these.
     Label,
     FileButton,
-    /// The box around text right inside a flex container, which can be an element or
+    /// The box around text right inside a flex container or a grid, which can be an element or
     /// its `::before` or `::after`. No selector names it.
     TextItem,
     TextItemOfBefore,
@@ -88,7 +88,7 @@ impl PseudoElement {
         PseudoElement::Missing(part, holder)
     }
 
-    /// The box around text in a flex container.
+    /// The box around text in a flex container or a grid.
     pub fn text_item_of(container: Option<PseudoElement>) -> PseudoElement {
         match container {
             Some(PseudoElement::Before) => PseudoElement::TextItemOfBefore,

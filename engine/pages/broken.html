@@ -34,7 +34,7 @@ ul { margin: 0 0 10px }
 .m7 { background: #dcefd9 }
 
 /* Good CSS that the own engine does not have yet. */
-.grid { display: grid; grid-template-columns: 1fr 1fr }
+.grid { display: grid; grid-template-columns: subgrid; grid-template-rows: masonry }
 .round { border-radius: 12px; box-shadow: 0 4px 8px rgba(0, 0, 0, 0.5) }
 .gradient { background: #e4edf5; background: linear-gradient(90deg, #b00020, #1f4f82) }
 .turned { transform: rotate(-3deg) }
@@ -102,7 +102,7 @@ ul { margin: 0 0 10px }
 <div class="card tall">
 <h2>CSS not supported yet</h2>
 <p class=name>As if it had not been written: no part of it is half done.</p>
-<div class="box grid"><div>grid: one</div><div>two</div></div>
+<div class="box grid"><div>subgrid: one</div><div>two</div></div>
 <div class="box round">Round corners and a shadow</div>
 <div class="box gradient">A gradient over a plain colour</div>
 <div class="box turned">Turned a little</div>

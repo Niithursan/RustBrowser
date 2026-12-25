@@ -279,6 +279,19 @@ fn flexbox_page_at_scale_2() {
     check_sized("flexbox", 2, FLEXBOX_HEIGHT);
 }
 
+/// And the Grid page.
+const GRID_HEIGHT: u32 = 1840;
+
+#[test]
+fn grid_page_at_scale_1() {
+    check_sized("grid", 1, GRID_HEIGHT);
+}
+
+#[test]
+fn grid_page_at_scale_2() {
+    check_sized("grid", 2, GRID_HEIGHT);
+}
+
 /// And the Tables page.
 const TABLES_HEIGHT: u32 = 1160;
 

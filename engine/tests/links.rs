@@ -78,7 +78,7 @@ fn the_start_pages_links_lead_to_every_other_test_page() {
         .map(|name| format!("rust-browser:test/{name}"))
         .collect();
     others.sort();
-    assert_eq!(others.len(), 12);
+    assert_eq!(others.len(), 13);
     assert_eq!(found, others);
 }
 
