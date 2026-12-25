@@ -238,13 +238,14 @@ fn fr_to_fill(sets: &[Set], room: f64) -> f64 {
     // that is as large only seems larger at times.
     flexible.sort_by(|a, b| b.0.total_cmp(&a.0));
     for (fr, factor, size) in flexible {
-        if fr <= left / f64::max(factors, 1.0) + SMALLEST {
-            break;
+        let part = left / f64::max(factors, 1.0);
+        if fr <= part + SMALLEST {
+            return part.max(0.0);
         }
         left -= size;
         factors -= factor;
     }
-    (left / f64::max(factors, 1.0)).max(0.0)
+    0.0
 }
 
 impl Axis {

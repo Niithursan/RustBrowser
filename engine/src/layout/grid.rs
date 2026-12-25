@@ -1666,4 +1666,61 @@ mod tests {
         let [_, all] = one_item("none", "span 20000");
         assert_eq!([all[2], all[3]], [10_000.0; 2]);
     }
+
+    #[test]
+    fn tracks_past_their_part_give_an_item_no_room_to_share() {
+        let pages: [Expected; 2] = [
+            (
+                "<div id=g style='float: left; display: grid; grid-template-columns: 1fr \
+                 0.3fr'><b></b><b id=a><i style='width: 20px'></i><i style='width: \
+                 20px'></i><i style='width: 20px'></i></b></div>",
+                &[
+                    ("g", [0.0, 0.0, 40.0, 54.0]),
+                    ("a", [20.0, 0.0, 20.0, 54.0]),
+                ],
+            ),
+            (
+                "<div id=g style='float: left; display: grid; grid-template-columns: 1fr \
+                 0.5fr'><b></b><b id=a><i style='width: 20px'></i><i style='width: \
+                 20px'></i><i style='width: 20px'></i></b></div>",
+                &[
+                    ("g", [0.0, 0.0, 90.0, 54.0]),
+                    ("a", [60.0, 0.0, 30.0, 54.0]),
+                ],
+            ),
+        ];
+        for (page, rects) in pages {
+            assert_rects(page, rects);
+        }
+    }
+
+    #[test]
+    fn aligned_boxes_out_of_the_flow_stay_in_the_grid_not_in_their_area() {
+        let pages: [Expected; 1] = [(
+            "<div style='display: grid; position: relative; width: 200px; \
+                 grid-template: 30px 30px 30px / 60px 60px 60px'><b id=a style='position: \
+                 absolute; grid-area: 1 / 1 / span 1; align-self: end; top: 0; bottom: 0; \
+                 width: 9px; height: 50px'></b><b id=b style='position: absolute; \
+                 grid-area: 2 / 1 / span 1; align-self: end; top: 0; bottom: 0; width: 9px; \
+                 height: 50px'></b><b id=c style='position: absolute; grid-area: 3 / 1 / \
+                 span 1; align-self: start; top: 0; bottom: 0; width: 9px; height: \
+                 50px'></b><b id=d style='position: absolute; grid-area: 2 / 1 / span 1; \
+                 align-self: start; top: 0; bottom: 0; width: 9px; height: 120px'></b><b \
+                 id=e style='position: absolute; grid-area: 2 / 1 / span 1; align-self: \
+                 safe end; top: 0; bottom: 0; width: 9px; height: 50px'></b><b id=f \
+                 style='position: absolute; grid-area: 1 / 1 / span 1; align-self: unsafe \
+                 end; top: 0; bottom: 0; width: 9px; height: 50px'></b></div>",
+            &[
+                ("a", [0.0, 0.0, 9.0, 50.0]),
+                ("b", [0.0, 10.0, 9.0, 50.0]),
+                ("c", [0.0, 40.0, 9.0, 50.0]),
+                ("d", [0.0, 0.0, 9.0, 120.0]),
+                ("e", [0.0, 30.0, 9.0, 50.0]),
+                ("f", [0.0, -20.0, 9.0, 50.0]),
+            ],
+        )];
+        for (page, rects) in pages {
+            assert_rects(page, rects);
+        }
+    }
 }

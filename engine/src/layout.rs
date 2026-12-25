@@ -2708,10 +2708,14 @@ impl Layout {
     }
 
     /// The box that a box out of the flow is placed in, and the left, top, right
-    /// and bottom edges there of the area it is sized by.
-    fn area_of(&self, out: Out) -> Option<(usize, [f32; 4])> {
+    /// and bottom edges there of the area it is sized by. Then those of what it is kept
+    /// in where it is aligned, which is all of a grid.
+    fn area_of(&self, out: Out) -> Option<(usize, [f32; 4], [f32; 4])> {
         let area = match self.tree.boxes.get(out.flow)?.containing {
-            Containing::Page => Some((0, [0.0, 0.0, self.area.width, self.area.height])),
+            Containing::Page => {
+                let page = [0.0, 0.0, self.area.width, self.area.height];
+                Some((0, page, page))
+            }
             Containing::Box(flow) => {
                 let index = self.box_at(flow)?;
                 let block = self.boxes.get(index)?;
@@ -2719,19 +2723,25 @@ impl Layout {
                 let right = block.width - edge(RIGHT);
                 let bottom = block.height - edge(BOTTOM);
                 let padding = [edge(LEFT), edge(TOP), right, bottom];
-                Some((index, self.grid_area(flow, out.flow, padding)))
+                Some((index, self.grid_area(flow, out.flow, padding), padding))
             }
-            Containing::Inline(layer) => self.inline_areas.get(&layer).copied(),
+            Containing::Inline(layer) => {
+                let area = self.inline_areas.get(&layer).copied();
+                area.map(|(index, area)| (index, area, area))
+            }
         };
         // An inline element that is on no line has only a place.
-        Some(area.unwrap_or((out.parent, [out.x, out.y, out.x, out.y])))
+        let place = [out.x, out.y, out.x, out.y];
+        Some(area.unwrap_or((out.parent, place, place)))
     }
 
     /// Starts to lay out a box out of the flow. Those in it are added to the ones
     /// that are still to do.
     fn open_out_of_the_flow(&mut self, out: Out) -> Option<OpenOut> {
         let (first, outs) = (self.boxes.len(), self.outs.len());
-        let (parent, [left, top, right, bottom]) = self.area_of(out)?;
+        let (parent, area, within) = self.area_of(out)?;
+        let [left, top, right, bottom] = area;
+        let [from_left, from_top, to_right, to_bottom] = within;
         let (width, height) = ((right - left).max(0.0), (bottom - top).max(0.0));
         // Where it would stand, from that area.
         let (mut x, mut y) = (out.x - left, out.y - top);
@@ -2757,6 +2767,7 @@ impl Layout {
             room: out.room[0],
             align: says(style.flex.justify_self),
             whole: width,
+            within: [from_left - left, to_right - left],
             edges: sizing.horizontal,
             // One that is too wide sticks out on the right.
             lowest: 0.0,
@@ -2769,6 +2780,7 @@ impl Layout {
             room: out.room[1],
             align: says(style.flex.align_self),
             whole: height,
+            within: [from_top - top, to_bottom - top],
             edges: sizing.edge(TOP) + sizing.edge(BOTTOM),
             lowest: f32::NEG_INFINITY,
         };
@@ -2966,6 +2978,8 @@ struct Along {
     align: Option<Alignment>,
     /// How long its area is.
     whole: f32,
+    /// The ends of what it is kept in, if it can be, where it is aligned.
+    within: [f32; 2],
     /// Its borders and padding.
     edges: f32,
     /// Two `auto` margins are never smaller than this.
@@ -3026,9 +3040,10 @@ impl Along {
                     if align.safe || align.is_unsafe {
                         return at + first;
                     }
-                    // It leaves neither its room nor the area for that, if it can.
-                    let last = self.whole.max(self.whole - after) - outer;
-                    return at.min(last).max(before.min(0.0)) + first;
+                    // It leaves neither its room nor what it is kept in for that, if it can.
+                    let [from, to] = self.within;
+                    let last = to.max(self.whole - after) - outer;
+                    return at.min(last).max(before.min(from)) + first;
                 }
                 before
                     + match self.margins {
