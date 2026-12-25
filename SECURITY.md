@@ -395,6 +395,16 @@ How each page process is kept apart and held to its limits:
   picture or a followed link of a page it has not called ready. Until it says that the
   latest page is open, whatever it asks for belongs to the page before and is
   ignored.
+- **The page before.** Until a new page can be shown, the page before stays in view: in the
+  same page process if that holds both, else in its own, which is told that nothing more
+  comes, gets no input and ends with the new page's first picture. Each of the two processes
+  has its own limits. The tab goes by the new address meanwhile, so the browser paints the
+  page before again only for a new size of the page area, whatever its process sends. Only
+  the browser decides which page may come back: a page process may say that a page has no text
+  only after it was asked to stop that page and was sent all of it, and that it gave the page
+  before up only while it holds one; either at any other time ends it. A page process that was
+  taken over can call a page with text empty, which only leads back to the page before, with
+  that one's address.
 - **Pictures.** Each size has a number; a picture for an earlier size is ignored.
   The browser copies each picture out of the shared memory and paints only its
   copy, so the page process cannot change pixels while they are shown. A page
@@ -532,8 +542,9 @@ How each page process is kept apart and held to its limits:
   tab is shown; any other link leads nowhere, also one of a page that was only slow. Until the site a link leads to has answered, the tab keeps the address
   of the page it still shows, in the address field, the session and everywhere else, because
   that page chose the other one and may look like it; Reload, Back and Forward start from it too. For a typed address, Back
-  and Forward the new address shows at once. The page before draws again only when the page area changes its
-  size. The browser keeps the tab's back/forward list and numbers each
+  and Forward the new address shows at once, and the page before takes no more input and draws
+  again only when the page area changes its size. After a link or Reload it takes input until the
+  site answers, and a link followed then replaces the one that is waited for. The browser keeps the tab's back/forward list and numbers each
   page it sends; until the page process says that page is open, whatever it sends
   is about the page before and is ignored.
 - **Input.** The page area has the keyboard while its tab is in use. Each key is
