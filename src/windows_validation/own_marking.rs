@@ -110,6 +110,13 @@ fn steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
         // It takes no input yet.
         return Ok(());
     }
+    // Where the drag past the edge began.
+    let from = seen.first().map_or(0.0, |&at| at as f32);
+    let drag_below = || {
+        send(own, scale, WM_LBUTTONDOWN, DOWN, (6.0, 50.0));
+        let below = f64::from(own.area().shown_size().1) / scale + 20.0;
+        send(own, scale, WM_MOUSEMOVE, DOWN, (6.0, below));
+    };
     let line = |y, color| marked(own, scale, y, color);
     let mut kept = None;
     match phase {
@@ -140,12 +147,24 @@ fn steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
                 return Err("The drag kept the old selection or followed the link".into());
             }
             // Down past the lower edge, where the pointer then stays.
-            send(own, scale, WM_LBUTTONDOWN, DOWN, (6.0, 50.0));
-            let below = f64::from(own.area().shown_size().1) / scale + 20.0;
-            send(own, scale, WM_MOUSEMOVE, DOWN, (6.0, below));
+            drag_below();
+            kept = Some(0);
         }
-        6 if scroll > 300.0 => {
-            send(own, scale, WM_LBUTTONUP, 0, (6.0, 50.0));
+        6 if scroll <= from + 300.0 => {
+            // The computer's own pointer, whose button is up, ends the drag when Windows
+            // tells of it. Then it starts again.
+            // `seen` has where it began and one more for every start again.
+            if elapsed.as_secs() / 2 >= seen.len() as u64 {
+                drag_below();
+                seen[0] = scroll as usize;
+                seen.push(0);
+                p.marks = seen;
+            }
+            return Ok(());
+        }
+        6 => {
+            // The button came up unheard: Windows says so with the next move.
+            send(own, scale, WM_MOUSEMOVE, 0, (6.0, 50.0));
         }
         7 if seen.len() < 10 || seen.iter().any(|&at| at != scroll as usize) => {
             // Until it stays where it is for ten looks.

@@ -158,7 +158,8 @@ fn is_past_edge(y: i16, height: i32) -> bool {
     y < 1 || i32::from(y) >= height - 1
 }
 
-/// The bit of a mouse message that says that Shift is held.
+/// The bits of a mouse message that say that the main button and Shift are held.
+const MAIN_BUTTON: usize = 0x0001;
 const SHIFT: usize = 0x0004;
 
 impl Shared {
@@ -727,7 +728,8 @@ unsafe extern "system" fn procedure(
                 let _ = ReleaseCapture();
                 LRESULT(0)
             }
-            // Another window took the pointer: nobody hears of the button coming up.
+            // Another window took the pointer, or it was given up: nobody hears of the button
+            // coming up.
             WM_CAPTURECHANGED => {
                 if let Some(shared) = shared
                     && let Some(at) = shared.held_at.take()
@@ -801,6 +803,10 @@ unsafe extern "system" fn procedure(
             WM_MOUSEMOVE => {
                 if let Some(shared) = shared {
                     let at = halves(lparam.0);
+                    if wparam.0 & MAIN_BUTTON == 0 && shared.held_at.get().is_some() {
+                        // It came up unheard. This ends the drag, as below.
+                        let _ = ReleaseCapture();
+                    }
                     let last = shared.held_at.get();
                     if last == Some(at) {
                         // Windows also tells of a pointer that stayed where it was.

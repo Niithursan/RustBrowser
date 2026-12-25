@@ -10118,6 +10118,7 @@ fn own_engine_scroll_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), St
                 }
                 // Without one, the page area has it again.
                 send(own, WM_LBUTTONDOWN, 1);
+                send(own, WM_LBUTTONUP, 0);
                 go_away_and_back(own)?;
                 p.next();
             }
