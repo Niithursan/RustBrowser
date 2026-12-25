@@ -1118,7 +1118,7 @@ mod tests {
 
     #[test]
     fn what_a_page_needed_goes_on_the_ignored_list() {
-        let page = "<style>.a { colour: red; display: grid } a:hover { color: red }\
+        let page = "<style>.a { colour: red; display: ruby } a:hover { color: red }\
                     @font-face { font-family: x } .b { color: red } @import 'late.css';\
                     .c { & .d { color: red } }</style>";
         let (_, ignored) = rules(page, &[]);
@@ -1130,7 +1130,7 @@ mod tests {
                 "nested style rules",
                 "property colour",
                 "selector :hover",
-                "value display: grid",
+                "value display: ruby",
             ]
         );
     }

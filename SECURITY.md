@@ -512,7 +512,7 @@ How each page process is kept apart and held to its limits:
   tells the two cases apart. With either, test pages still open; real sites, once they
   exist, must not.
 - **Pages that are too large.** The engine stops reading at 2 million nodes, stops making
-  boxes and text at about 850 MiB of estimated memory, and stops a picture at 1 million
+  boxes and text at about 850 MiB of estimated memory, styles and the tracks of grids included, and stops a picture at 1 million
   drawing steps. Style rules are not in that estimate, so a page with very many can still be
   ended at 1 GiB (#299). The page then shows what it has and the browser's own notice bar says
   which limit it was, in the browser's words; the page process sends only a code.

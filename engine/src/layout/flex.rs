@@ -10,27 +10,15 @@
 //! 3. [`Layout::flex_cross`] finds how thick each line is and stretches what stretches.
 //! 4. [`Layout::flex_end`] puts everything in its place.
 //!
-//! So an item can be asked for more than once, and flex containers in each other could
-//! double the work with every level. What keeps it down:
-//!
-//! - One that only becomes taller or shorter is not laid out again: its box gets the
-//!   new height. Only where something in it goes by its height
-//!   ([`Item::height_matters`]) is that not enough.
-//! - An item laid out again takes over what is in it where that comes out the same
-//!   ([`Layout::kept`]).
-//! - Everything laid out again counts toward the limit for the whole page
-//!   ([`super::AGAIN`]). Past it an item only gets its new size, and what is in it
-//!   stays as it was laid out before. What is taken over costs nothing, or that limit would end pages that take no time.
+//! So an item can be asked for more than once. What keeps that from adding up is in
+//! [`super::item`].
 //!
 //! "Main" is the direction the items go in and "cross" the other one. The start of
 //! each is a side of the container that `row-reverse` and `wrap-reverse` can turn
 //! around: positions are from there until [`Layout::flex_end`] turns them.
 
-use super::{
-    Alone, Ask, Cost, Known, Layout, Measures, Out, Picture, Sizing, Space, Walk, Whole,
-    push_contents,
-};
-use crate::controls::Mark;
+use super::item::{Body, spread, within};
+use super::{Alone, Cost, Layout, Out, Picture, Sizing, Space, Walk};
 use crate::controls::Shrinks;
 use crate::flow::Content;
 use crate::lines::SLACK;
@@ -133,12 +121,7 @@ struct Line {
 
 /// Sizes are of content boxes.
 struct Item {
-    flow: usize,
-    /// By side; `auto` is 0 here.
-    margin: [f32; 4],
-    auto: [bool; 4],
-    /// Borders and padding, across and down.
-    edges: (f32, f32),
+    body: Body,
     align: Alignment,
     /// It is as thick as its line, within its limits.
     stretches: bool,
@@ -152,19 +135,10 @@ struct Item {
     max: f32,
     /// What of those waits for the height of its contents.
     waits: Waits,
-    width: f32,
-    /// `None` for as tall as its contents.
-    height: Option<f32>,
-    /// Percentages in it are of its height.
-    definite: bool,
     /// The proportion of its picture that its width or height follows, if any.
     ratio: Option<f32>,
-    /// It has to be laid out again to have another height.
-    height_matters: bool,
-    clips: bool,
     /// It has no smallest size of its own accord.
     can_vanish: bool,
-    made: Option<Made>,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -180,72 +154,15 @@ impl Waits {
     }
 }
 
-/// How an item came out.
-#[derive(Clone, Copy)]
-struct Made {
-    alone: Alone,
-    width: f32,
-    height: Option<f32>,
-    definite: bool,
-    /// Its boxes in the layout tree are from this time.
-    whole: bool,
-}
-
-/// `size` within a smallest and a largest size, of which the smallest wins.
-fn within(size: f32, (min, max): (f32, f32)) -> f32 {
-    size.min(max).max(min).max(0.0)
-}
-
 impl Item {
-    fn margins(&self, column: bool) -> f32 {
-        if column {
-            self.margin[TOP] + self.margin[BOTTOM]
-        } else {
-            self.margin[LEFT] + self.margin[RIGHT]
-        }
-    }
-
-    /// Its margins, borders and padding along the page's height or its width.
-    fn around(&self, down: bool) -> f32 {
-        self.margins(down) + if down { self.edges.1 } else { self.edges.0 }
-    }
-
     fn hypothetical(&self) -> f32 {
         within(self.base, (self.min, self.max))
-    }
-
-    /// Its border box.
-    fn outer(&self, down: bool) -> f32 {
-        if down {
-            self.made.map_or(0.0, |made| made.alone.height)
-        } else {
-            self.width + self.edges.0
-        }
-    }
-
-    /// Where its first or last baseline is, from the top of its border box, which is
-    /// where the baseline of a row goes by.
-    fn baseline(&self, last: bool) -> f32 {
-        let height = self.outer(true);
-        let made = self.made.map(|made| made.alone);
-        let baseline = made.and_then(|alone| {
-            if last {
-                alone.baseline
-            } else {
-                alone.first_baseline
-            }
-        });
-        match baseline {
-            // One that cuts its lines has no baseline below its bottom.
-            Some(baseline) if self.clips => baseline.clamp(0.0, height.max(0.0)),
-            baseline => baseline.unwrap_or(height),
-        }
     }
 
     /// The baseline it stands on with others of its line: the last one, or the first.
     fn stands_on(&self, column: bool) -> Option<bool> {
         let (before, after) = if column { (LEFT, RIGHT) } else { (TOP, BOTTOM) };
-        if self.auto[before] || self.auto[after] {
+        if self.body.auto[before] || self.body.auto[after] {
             return None;
         }
         match self.align.at {
@@ -259,49 +176,20 @@ impl Item {
     /// baseline goes down the page, along the left of the border box.
     fn beside_baseline(&self, last: bool, column: bool) -> (f32, f32) {
         if column {
-            return (self.margin[LEFT], self.outer(false) + self.margin[RIGHT]);
+            return (
+                self.body.margin[LEFT],
+                self.body.outer(false) + self.body.margin[RIGHT],
+            );
         }
-        let baseline = self.baseline(last);
-        (
-            self.margin[TOP] + baseline,
-            self.outer(true) - baseline + self.margin[BOTTOM],
-        )
+        self.body.beside_baseline(last)
     }
-}
-
-/// How far the first of `count` things is from the start, and how much more room than
-/// their gap is between them, when `free` is left over. `reversed` is whether the start
-/// is on the right or at the bottom.
-fn spread(alignment: Alignment, free: f32, count: usize, reversed: bool) -> (f32, f32) {
-    let (top_left, bottom_right) = if reversed { (free, 0.0) } else { (0.0, free) };
-    if alignment.safe && free < 0.0 {
-        return (top_left, 0.0);
-    }
-    let count = count as f32;
-    let start = match alignment.at {
-        Align::Auto | Align::Normal | Align::Stretch | Align::Baseline | Align::FlexStart => 0.0,
-        // Edge stretches the lines for `last baseline`; the standard says this.
-        Align::FlexEnd | Align::LastBaseline => free,
-        Align::Start | Align::Left => top_left,
-        Align::End | Align::Right => bottom_right,
-        Align::Center => free / 2.0,
-        Align::SpaceBetween if free > 0.0 && count > 1.0 => return (0.0, free / (count - 1.0)),
-        Align::SpaceAround if free > 0.0 => return (free / count / 2.0, free / count),
-        Align::SpaceEvenly if free > 0.0 => {
-            let part = free / (count + 1.0);
-            return (part, part);
-        }
-        Align::SpaceBetween => 0.0,
-        Align::SpaceAround | Align::SpaceEvenly => top_left,
-    };
-    (start, 0.0)
 }
 
 /// Shares out a line that is `room` long among its items: the size along the main axis
 /// of each (CSS Flexbox 1 section 9.7).
 fn share_out(items: &[Item], room: f32, gap: f32, column: bool) -> Vec<f32> {
     let gaps = f64::from(gap) * items.len().saturating_sub(1) as f64;
-    let around: f64 = items.iter().map(|i| f64::from(i.around(column))).sum();
+    let around: f64 = items.iter().map(|i| f64::from(i.body.around(column))).sum();
     let room = f64::from(room) - around - gaps;
     let mut sizes: Vec<f32> = items.iter().map(Item::hypothetical).collect();
     let taken: f64 = sizes.iter().map(|&size| f64::from(size)).sum();
@@ -483,7 +371,7 @@ impl Layout {
     }
 
     /// Whether an item has no smallest size of its own accord along the main axis.
-    fn can_vanish(&self, flow: usize, column: bool) -> bool {
+    pub(super) fn can_vanish(&self, flow: usize, column: bool) -> bool {
         let style = self.style(flow);
         match self.own(flow).map(|own| own.shrinks) {
             None | Some(Shrinks::AsAnyBox) => style.clips,
@@ -529,10 +417,10 @@ impl Layout {
     pub(super) fn flex_step(&mut self, step: Step, walk: &mut Vec<Walk>) {
         match step {
             Step::Start(flow) => self.flex_start(flow, walk),
-            Step::Open(at, keeps) => self.open_item(at, keeps, walk),
+            Step::Open(at, keeps) => self.open_flex_item(at, keeps, walk),
             Step::Close(at) => {
                 if let Some(alone) = self.close_alone() {
-                    self.item_made(at, alone, true);
+                    self.flex_item_made(at, alone, true);
                 }
             }
             Step::Main | Step::Cross | Step::End => {
@@ -606,7 +494,6 @@ impl Layout {
     fn flex_item(&self, flex: &Flex, flow: usize, align_items: Alignment) -> Item {
         let style = self.style(flow);
         let sizing = self.plain_sizing(flow, Some(flex.width), flex.percent_height);
-        let edges = (sizing.horizontal, sizing.edge(TOP) + sizing.edge(BOTTOM));
         let auto = style.margin.map(|margin| margin == Size::Auto);
         let align = match style.flex.align_self {
             Alignment::AUTO => align_items,
@@ -621,13 +508,11 @@ impl Layout {
             && size == Size::Auto
             && !sides.iter().any(|&side| auto[side]);
         // A box to tick stays square, in the middle of the room it would fill.
-        let holder = self.tree.boxes.get(flow);
-        let ticked = holder.and_then(|holder| holder.mark);
-        let square = stretches && matches!(ticked, Some(Mark::Check { .. } | Mark::Radio { .. }));
+        let square = stretches && self.is_ticked(flow);
         let align = if square {
             Alignment {
                 at: Align::Center,
-                safe: false,
+                ..Alignment::NORMAL
             }
         } else {
             align
@@ -639,10 +524,7 @@ impl Layout {
         let across = (sizing.min_width, sizing.max_width);
         let down = (sizing.min_height, sizing.max_height);
         let mut item = Item {
-            flow,
-            margin: style.margin.map(|margin| margin.resolve(flex.width)),
-            auto,
-            edges,
+            body: self.item_body(flow, &sizing, flex.width),
             align,
             stretches,
             cross_limits: if flex.column { across } else { down },
@@ -652,17 +534,8 @@ impl Layout {
             min: if flex.column { down.0 } else { across.0 },
             max: if flex.column { down.1 } else { across.1 },
             waits: Waits::default(),
-            width: 0.0,
-            height: None,
-            definite: true,
             ratio: None,
-            height_matters: holder.is_some_and(|holder| {
-                let shares_out = holder.flex || holder.grid.is_some();
-                shares_out || holder.height_matters || holder.picture.is_some()
-            }) || self.own(flow).is_some(),
-            clips: self.clips(flow),
             can_vanish: self.can_vanish(flow, flex.column),
-            made: None,
         };
         let own_height = self.sizing(flow, None, None).height;
         let own = Own {
@@ -682,39 +555,39 @@ impl Layout {
     /// Gives an item in a row its size and limits along the row, and its height as far
     /// as that is known.
     fn row_item(&self, flex: &Flex, item: &mut Item, sizing: &Sizing, own: Own) {
-        let style = self.style(item.flow);
+        let style = self.style(item.body.flow);
         let down = item.cross_limits;
         let stretched = flex
             .height
             .filter(|_| item.stretches && !flex.wraps)
-            .map(|height| within(height - item.around(true), down));
-        item.height = sizing
+            .map(|height| within(height - item.body.around(true), down));
+        item.body.height = sizing
             .height
             .map(|height| within(height, down))
             .or(stretched);
         let (least, most) = match (own.picture, own.width) {
             (Some(picture), _) => {
                 let ratio = own.ratio.unwrap_or(0.0);
-                let width = picture_width(&picture, sizing, item.height, ratio);
+                let width = picture_width(&picture, sizing, item.body.height, ratio);
                 (width, width)
             }
             (None, Some(width)) => (width, width),
-            (None, None) => self.contents_width(item.flow),
+            (None, None) => self.contents_width(item.body.flow),
         };
-        let wanted = wanted(style, Some(flex.width), sizing.width, item.edges.0);
+        let wanted = wanted(style, Some(flex.width), sizing.width, item.body.edges.0);
         item.base = wanted.unwrap_or(most);
-        item.min = self.smallest_width(item.flow, sizing, least);
-        if item.height.is_none() {
+        item.min = self.smallest_width(item.body.flow, sizing, least);
+        if item.body.height.is_none() {
             item.ratio = own.ratio;
-            item.height = own.height.map(|height| within(height, down));
+            item.body.height = own.height.map(|height| within(height, down));
         }
     }
 
     /// The same in a column.
     fn column_item(&self, flex: &Flex, item: &mut Item, sizing: &Sizing, own: Own) {
-        let flow = item.flow;
+        let flow = item.body.flow;
         let style = self.style(flow);
-        let free = flex.width - item.around(false);
+        let free = flex.width - item.body.around(false);
         let width = match sizing.width {
             Some(width) => width,
             None if item.stretches && !flex.wraps => free,
@@ -732,18 +605,21 @@ impl Layout {
                 (None, None) => self.shrink(flow, free),
             },
         };
-        item.width = within(width, item.cross_limits);
+        item.body.width = within(width, item.cross_limits);
         if sizing.width.is_none() && (flex.wraps || !item.stretches) {
             item.ratio = own.ratio;
         }
         // How tall it is by what it shows, if it is not laid out to know that.
         let shown = match own.picture {
-            Some(picture) => Some(own.ratio.map_or(picture.height, |ratio| item.width / ratio)),
+            Some(picture) => Some(
+                own.ratio
+                    .map_or(picture.height, |ratio| item.body.width / ratio),
+            ),
             None => own.height,
         };
-        let base = wanted(style, flex.percent_height, sizing.height, item.edges.1);
+        let base = wanted(style, flex.percent_height, sizing.height, item.body.edges.1);
         // One that starts from a known height counts as having one.
-        item.definite = flex.percent_height.is_some() || base.is_some();
+        item.body.definite = flex.percent_height.is_some() || base.is_some();
         match base.or(shown) {
             Some(base) => item.base = base,
             None => item.waits.base = true,
@@ -769,9 +645,9 @@ impl Layout {
     /// The edges and sizes that an item is laid out at.
     fn item_sizing(&self, flex: &Flex, item: &Item) -> Sizing {
         let width = Some(flex.width);
-        let mut sizing = self.plain_sizing(item.flow, width, flex.percent_height);
-        sizing.height = item.height;
-        sizing.definite = item.definite;
+        let mut sizing = self.plain_sizing(item.body.flow, width, flex.percent_height);
+        sizing.height = item.body.height;
+        sizing.definite = item.body.definite;
         if flex.column {
             // Its height is within its limits already, or the one of its contents is
             // what is asked for.
@@ -781,7 +657,7 @@ impl Layout {
     }
 
     /// Lays an item out at the size it has now, or takes that over.
-    fn open_item(&mut self, at: usize, keeps: bool, walk: &mut Vec<Walk>) {
+    fn open_flex_item(&mut self, at: usize, keeps: bool, walk: &mut Vec<Walk>) {
         let Some(flex) = self.flexes.last() else {
             return;
         };
@@ -789,83 +665,25 @@ impl Layout {
             return;
         };
         let sizing = self.item_sizing(flex, item);
-        let (flow, width) = (item.flow, item.width);
         let containing = (flex.width, flex.percent_height);
-        match self.known(flow, &Measures::new(&sizing, width)) {
-            Some(Known::Whole(Whole(alone))) => {
-                self.shifts[alone.index] = self.shift(flow, self.style(flow), containing);
-                self.item_made(at, alone, true);
-            }
-            // Its boxes are only needed at the size it keeps.
-            Some(Known::Size(alone)) if !keeps => self.item_made(at, alone, false),
-            _ => {
-                let ask = Ask {
-                    flow,
-                    sizing: &sizing,
-                    width,
-                    containing,
-                    again: item.height_matters || (flex.column && flex.wraps),
-                    repeats: item.made.is_some_and(|made| made.whole),
-                };
-                self.open_alone(&ask);
-                walk.push(Walk::Flex(Step::Close(at)));
-                push_contents(walk, &self.tree, flow);
-            }
+        let again = item.body.height_matters || (flex.column && flex.wraps);
+        let (body, close) = (item.body, Walk::Flex(Step::Close(at)));
+        let made = self.open_item(&body, &sizing, containing, (keeps, again), close, walk);
+        if let Some((alone, whole)) = made {
+            self.flex_item_made(at, alone, whole);
         }
     }
 
-    fn item_made(&mut self, at: usize, mut alone: Alone, whole: bool) {
-        let item = |flex: &Flex| flex.items.get(at).map(|item| item.flow);
-        let flow = self.flexes.last().and_then(item);
-        let table = flow.is_some_and(|flow| self.is_table(flow));
+    fn flex_item_made(&mut self, at: usize, alone: Alone, whole: bool) {
+        let item = |flex: &Flex| flex.items.get(at).map(|item| item.body);
+        let Some(mut body) = self.flexes.last().and_then(item) else {
+            return;
+        };
+        self.item_made(&mut body, alone, whole);
         let flex = self.flexes.last_mut();
         if let Some(item) = flex.and_then(|flex| flex.items.get_mut(at)) {
-            // One that is given its height has it, also with a taller marker. Only a
-            // table can still be taller.
-            if let Some(height) = item.height.filter(|_| !table) {
-                alone.height = height + item.edges.1;
-            }
-            item.made = Some(Made {
-                alone,
-                width: item.width,
-                height: item.height,
-                definite: item.definite,
-                whole,
-            });
+            item.body = body;
         }
-    }
-
-    /// Whether an item has to be laid out to have the size it has now. If only its
-    /// height is another one, that can be all there is to change.
-    fn has_to_be_made(&self, item: &mut Item, settled: bool) -> bool {
-        let Some(made) = &mut item.made else {
-            return true;
-        };
-        if !made.whole && settled {
-            return true;
-        }
-        let Some(height) = item.height else {
-            return made.width != item.width;
-        };
-        let outer = height + item.edges.1;
-        let as_before = made.height == item.height && made.definite == item.definite;
-        // Only percentages tell a height that is known from the same one that is not.
-        let tells = |flow: usize| self.tree.boxes.get(flow).is_some_and(|b| b.height_matters);
-        let same_height =
-            as_before || (made.alone.height == outer && !(item.definite && tells(item.flow)));
-        let changes = made.width != item.width || (item.height_matters && !same_height);
-        if changes && (!made.whole || self.may_repeat(made.alone.cost.boxes)) {
-            return true;
-        }
-        // A table can be taller than it is told to be.
-        let table = self.is_table(item.flow);
-        made.alone.height = if table {
-            outer.max(made.alone.height)
-        } else {
-            outer
-        };
-        made.height = item.height;
-        false
     }
 
     /// Lays out those items that need it, and then takes the next step.
@@ -873,7 +691,7 @@ impl Layout {
         walk.push(Walk::Flex(next));
         let settled = matches!(next, Step::End);
         for at in (0..flex.items.len()).rev() {
-            if self.has_to_be_made(&mut flex.items[at], settled) {
+            if self.has_to_be_made(&mut flex.items[at].body, settled) {
                 walk.push(Walk::Flex(Step::Open(at, settled)));
             }
         }
@@ -883,10 +701,10 @@ impl Layout {
     fn flex_main(&mut self, flex: &mut Flex, walk: &mut Vec<Walk>) {
         let column = flex.column;
         for item in &mut flex.items {
-            let Some(made) = item.made.filter(|_| item.waits.any()) else {
+            let Some(made) = item.body.made.filter(|_| item.waits.any()) else {
                 continue;
             };
-            let contents = (made.alone.height - item.edges.1).max(0.0);
+            let contents = (made.alone.height - item.body.edges.1).max(0.0);
             if item.waits.base {
                 item.base = contents;
             }
@@ -904,7 +722,7 @@ impl Layout {
         let mut start = 0;
         let (mut length, mut longest) = (0.0f32, 0.0f32);
         for (at, item) in flex.items.iter().enumerate() {
-            let outer = item.hypothetical() + item.around(column);
+            let outer = item.hypothetical() + item.body.around(column);
             if at == start {
                 length = outer;
             } else if flex.wraps && length + flex.gap + outer > room + SLACK {
@@ -932,14 +750,14 @@ impl Layout {
             let sizes = share_out(items, flex.main, flex.gap, column);
             for (item, size) in items.iter_mut().zip(sizes) {
                 if column {
-                    item.height = Some(size);
+                    item.body.height = Some(size);
                     if let Some(ratio) = item.ratio {
-                        item.width = within(size * ratio, item.cross_limits);
+                        item.body.width = within(size * ratio, item.cross_limits);
                     }
                 } else {
-                    item.width = size;
+                    item.body.width = size;
                     if let Some(ratio) = item.ratio {
-                        item.height = Some(within(size / ratio, item.cross_limits));
+                        item.body.height = Some(within(size / ratio, item.cross_limits));
                     }
                 }
             }
@@ -962,7 +780,7 @@ impl Layout {
                     };
                     *group = (group.0.max(above), group.1.max(below));
                 } else {
-                    thickest = thickest.max(item.outer(!column) + item.margins(!column));
+                    thickest = thickest.max(item.body.outer(!column) + item.body.margins(!column));
                 }
             }
             let together = |(above, below): (f32, f32)| above + below;
@@ -994,11 +812,11 @@ impl Layout {
                 if !item.stretches {
                     continue;
                 }
-                let size = within(line.cross - item.around(!column), item.cross_limits);
+                let size = within(line.cross - item.body.around(!column), item.cross_limits);
                 if column {
-                    item.width = size;
+                    item.body.width = size;
                 } else {
-                    item.height = Some(size);
+                    item.body.height = Some(size);
                 }
             }
         }
@@ -1034,15 +852,15 @@ impl Layout {
             let places = flex.along(line);
             for (at, main_at) in line.items.clone().zip(places) {
                 let item = &flex.items[at];
-                let Some(made) = item.made else {
+                let Some(made) = item.body.made else {
                     continue;
                 };
                 let across = line_at + flex.across(line, item);
                 let turn = |at: f32, whole: f32, size: f32, turned: bool| {
                     if turned { whole - at - size } else { at }
                 };
-                let main_at = turn(main_at, flex.main, item.outer(column), flex.reverse);
-                let across = turn(across, cross, item.outer(!column), flex.wrap_reverse);
+                let main_at = turn(main_at, flex.main, item.body.outer(column), flex.reverse);
+                let across = turn(across, cross, item.body.outer(!column), flex.wrap_reverse);
                 let (x, y) = if column {
                     (across, main_at)
                 } else {
@@ -1050,7 +868,7 @@ impl Layout {
                 };
                 if let Some(block) = self.boxes.get_mut(made.alone.index) {
                     (block.x, block.y) = (left + x, top + y);
-                    block.width = item.width + item.edges.0;
+                    block.width = item.body.width + item.body.edges.0;
                     block.height = made.alone.height;
                 }
                 self.boxes[parent].children.push(made.alone.index);
@@ -1074,7 +892,7 @@ impl Layout {
         self.flow.cursor = top + height;
         // Each item counts once, however often it was laid out.
         self.flow.cost = flex.cost;
-        for made in flex.items.iter().filter_map(|item| item.made) {
+        for made in flex.items.iter().filter_map(|item| item.body.made) {
             self.flow.cost.add(made.alone.cost);
         }
         self.drop_kept();
@@ -1084,12 +902,8 @@ impl Layout {
     /// the flow would stand in: as if it were the only item (section 4.1).
     fn out_room(&self, flex: &Flex, flow: usize, (main, cross): (f32, f32)) -> (Space, Space) {
         let own = self.style(flow).flex.align_self;
-        let align = if own == Alignment::AUTO {
-            let around = self.frames.last().map(|frame| self.style(frame.flow));
-            around.map_or(Alignment::NORMAL, |style| style.flex.align_items)
-        } else {
-            own
-        };
+        let around = self.frames.last().map(|frame| self.style(frame.flow));
+        let align = own.or(around.map_or(Alignment::NORMAL, |style| style.flex.align_items));
         let align = Alignment {
             at: match align.at {
                 Align::Baseline => Align::Start,
@@ -1156,14 +970,14 @@ impl Flex {
         };
         let at_end = || Some((end(last != self.reverse, &mut items.clone())?, last));
         let (at, of_last) = stands(last).or_else(|| stands(!last)).or_else(at_end)?;
-        Some(tops.get(at)? + self.items[at].baseline(of_last))
+        Some(tops.get(at)? + self.items[at].body.baseline(of_last))
     }
 
     /// Where the border boxes of a line's items start, from the main start.
     fn along(&self, line: &Line) -> Vec<f32> {
         let items = &self.items[line.items.clone()];
         let column = self.column;
-        let outer = |item: &Item| item.outer(column) + item.margins(column);
+        let outer = |item: &Item| item.body.outer(column) + item.body.margins(column);
         let taken: f32 = items.iter().map(outer).sum();
         let gaps = self.gap * items.len().saturating_sub(1) as f32;
         let free = self.main - taken - gaps;
@@ -1173,7 +987,8 @@ impl Flex {
             (true, false) => (TOP, BOTTOM),
             (true, true) => (BOTTOM, TOP),
         };
-        let auto = |item: &Item| usize::from(item.auto[first]) + usize::from(item.auto[second]);
+        let auto =
+            |item: &Item| usize::from(item.body.auto[first]) + usize::from(item.body.auto[second]);
         let autos: usize = items.iter().map(auto).sum();
         // Margins that are `auto` take all there is before anything is aligned.
         let each = if autos > 0 {
@@ -1183,14 +998,15 @@ impl Flex {
         };
         let left_over = if autos > 0 { free.min(0.0) } else { free };
         let (start, between) = spread(self.justify, left_over, items.len(), self.reverse);
-        let margin =
-            |item: &Item, side: usize| item.margin[side] + if item.auto[side] { each } else { 0.0 };
+        let margin = |item: &Item, side: usize| {
+            item.body.margin[side] + if item.body.auto[side] { each } else { 0.0 }
+        };
         let mut at = start;
         let mut places = Vec::with_capacity(items.len());
         for item in items {
             at += margin(item, first);
             places.push(at);
-            at += item.outer(column) + margin(item, second) + self.gap + between;
+            at += item.body.outer(column) + margin(item, second) + self.gap + between;
         }
         places
     }
@@ -1204,8 +1020,8 @@ impl Flex {
             (true, false) => (LEFT, RIGHT),
             (true, true) => (RIGHT, LEFT),
         };
-        let free = line.cross - item.outer(!column) - item.margins(!column);
-        let before = match (item.auto[first], item.auto[second]) {
+        let free = line.cross - item.body.outer(!column) - item.body.margins(!column);
+        let before = match (item.body.auto[first], item.body.auto[second]) {
             (true, true) => free.max(0.0) / 2.0,
             (true, false) => free.max(0.0),
             (false, true) => 0.0,
@@ -1230,7 +1046,7 @@ impl Flex {
                 None => spread(item.align, free, 1, self.wrap_reverse).0,
             },
         };
-        before + item.margin[first]
+        before + item.body.margin[first]
     }
 }
 

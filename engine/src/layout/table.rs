@@ -75,7 +75,7 @@ pub(super) enum Height {
 /// A table that is being laid out. Its rows, columns and cells are in the order of its
 /// [`Grid`].
 pub(super) struct Table {
-    /// In [`FlowTree::grids`].
+    /// In [`FlowTree::tables`].
     grid: usize,
     /// In [`Layout::boxes`].
     index: usize,
@@ -212,7 +212,7 @@ impl Widths {
 impl Layout {
     /// Whether a box of the flow tree is a table.
     pub(super) fn is_table(&self, flow: usize) -> bool {
-        self.tree.grid(flow).is_some()
+        self.tree.table(flow).is_some()
     }
 
     /// Whether the columns of a table do not go by what is in them.
@@ -225,7 +225,7 @@ impl Layout {
     pub(super) fn collapse_borders(&mut self, flow: usize) {
         let tree = Arc::clone(&self.tree);
         let style = self.style(flow);
-        let Some(grid) = tree.grid(flow).filter(|grid| grid.shares) else {
+        let Some(grid) = tree.table(flow).filter(|grid| grid.shares) else {
             return;
         };
         // Behind the last cell only columns with a width have something to put them
@@ -256,7 +256,7 @@ impl Layout {
     /// table itself goes by it.
     pub(super) fn table_extremes(&mut self, flow: usize) -> (f32, f32) {
         let tree = Arc::clone(&self.tree);
-        let Some(grid) = tree.grid(flow) else {
+        let Some(grid) = tree.table(flow) else {
             return (0.0, 0.0);
         };
         let widths = self.column_wishes(flow, grid);
@@ -462,7 +462,7 @@ impl Layout {
         let tree = Arc::clone(&self.tree);
         match step {
             Step::Start(flow) => {
-                if let Some(grid) = tree.grid(flow) {
+                if let Some(grid) = tree.table(flow) {
                     self.table_start(flow, grid, walk);
                 }
             }
@@ -484,7 +484,7 @@ impl Layout {
                 let Some(mut table) = self.tables.pop() else {
                     return;
                 };
-                let Some(grid) = tree.grids.get(table.grid) else {
+                let Some(grid) = tree.tables.get(table.grid) else {
                     return;
                 };
                 if matches!(step, Step::Rows) {
@@ -551,7 +551,7 @@ impl Layout {
         );
         let holder = self.tree.boxes.get(flow);
         self.tables.push(Table {
-            grid: holder.and_then(|holder| holder.grid).unwrap_or(0),
+            grid: holder.and_then(|holder| holder.table).unwrap_or(0),
             index,
             width,
             height,
@@ -685,7 +685,7 @@ impl Layout {
         let (flow, containing) = (caption.flow, (block.width, None));
         let sizing = self.block_sizing(flow, containing);
         let style = self.style(flow);
-        let (width, x) = block_width(style, &sizing, containing.0, TextAlign::Start);
+        let (width, x) = block_width(style, &sizing, containing.0, TextAlign::Start, None);
         let margins = [TOP, BOTTOM].map(|side| style.margin[side].resolve(containing.0));
         if let Some(caption) = self.tables.last_mut().and_then(|t| t.captions.get_mut(at)) {
             (caption.x, caption.margins) = (x, margins);
@@ -709,7 +709,7 @@ impl Layout {
         let Some(table) = self.tables.last() else {
             return;
         };
-        let (Some(grid), Some(laid)) = (tree.grids.get(table.grid), table.cells.get(at)) else {
+        let (Some(grid), Some(laid)) = (tree.tables.get(table.grid), table.cells.get(at)) else {
             return;
         };
         let Some(cell) = grid.cells.get(at) else {

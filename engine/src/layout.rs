@@ -19,8 +19,8 @@
 //! in the layout tree however often it is laid out, so taking one over copies
 //! nothing and there is never a second layout in memory.
 //!
-//! A flex container is laid out on its own too, and so is each item in it
-//! ([`flex`]). The same goes for a table and its cells ([`table`]).
+//! A flex container and a grid are laid out on their own too, and so is each item in
+//! them ([`flex`], [`grid`]). The same goes for a table and its cells ([`table`]).
 //!
 //! The marker beside a list item is a line of that item's box. It waits for the
 //! first line inside the item, whichever box that is in, and stands on the same
@@ -42,7 +42,7 @@ use crate::controls::{Mark, OwnHeight, OwnSize};
 use crate::css::selector::PseudoElement;
 use crate::dom::{Document, Namespace, NodeId};
 use crate::floats::{FloatBox, Floats, Row};
-use crate::flow::{Containing, Content, FlowTree, Paragraph, Picture, Source, Token};
+use crate::flow::{Containing, Content, FlowTree, Items, Paragraph, Picture, Source, Token};
 use crate::font::Fonts;
 use crate::image::ImageId;
 use crate::lines::{self, InlineBlock, Line, Piece, Room, SLACK, Setup};
@@ -50,14 +50,17 @@ use crate::pace::{Pace, Progress};
 use crate::paint::Clip;
 use crate::shapes::Quick;
 use crate::style::{
-    BOTTOM, BackgroundImage, Border, BoxSizing, Clear, Color, ComputedStyle, Display, Float, LEFT,
-    Position, RIGHT, Size, Styles, TOP, TextAlign,
+    Align, Alignment, BOTTOM, BackgroundImage, Border, BoxSizing, Clear, Color, ComputedStyle,
+    Display, Float, LEFT, Position, RIGHT, Size, Styles, TOP, TextAlign,
 };
+use item::spread;
 use std::collections::{HashMap, hash_map::Entry};
 use std::sync::Arc;
 pub use table::borders::{SharedBorder, SharedBorders};
 
 mod flex;
+mod grid;
+mod item;
 mod table;
 
 /// Lengths are in CSS pixels.
@@ -89,7 +92,7 @@ pub struct BlockBox {
     /// Stays where it is when the page scrolls.
     pub fixed: bool,
     pub floats: bool,
-    /// It is a flex item.
+    /// It is a flex or grid item.
     pub item: bool,
     /// Set for tables and their parts where one of its fields says something.
     pub table: Option<Box<TablePart>>,
@@ -545,7 +548,7 @@ struct Out {
     parent: usize,
     x: f32,
     y: f32,
-    /// The room it stands in across and down. None but in a flex container.
+    /// The room it stands in across and down. None but in a flex container or a grid.
     room: [Space; 2],
 }
 
@@ -653,6 +656,8 @@ enum Walk {
     Float(usize),
     Out(usize),
     Flex(flex::Step),
+    /// The next step of the innermost grid.
+    Grid(grid::Step),
     Table(table::Step),
 }
 
@@ -797,6 +802,8 @@ impl Layout {
             flow: Flow::default(),
             outer: Vec::new(),
             flexes: Vec::new(),
+            grids: Vec::new(),
+            grid_areas: HashMap::new(),
             tables: Vec::new(),
             box_of: vec![None; flow.boxes.len()],
             shrunk: if flow.has_shrunk_boxes {
@@ -1012,7 +1019,7 @@ struct Sizing {
     min_width: f32,
     max_width: f32,
     height: Option<f32>,
-    /// Percentages in it are of that height. A flex item can be made as tall as this
+    /// Percentages in it are of that height. An item can be made as tall as this
     /// and still count as one that is as tall as its contents.
     definite: bool,
     min_height: f32,
@@ -1195,6 +1202,11 @@ pub struct Layout {
     outer: Vec<Flow>,
     /// The flex containers being laid out, outermost first.
     flexes: Vec<flex::Flex>,
+    /// The same for grids.
+    grids: Vec<grid::Grid>,
+    /// Those that a box out of the flow says its place in, by their place in the flow
+    /// tree.
+    grid_areas: HashMap<usize, grid::Areas>,
     /// The same for tables.
     tables: Vec<table::Table>,
     /// Each box of the flow tree in `boxes`.
@@ -1365,6 +1377,7 @@ impl Layout {
                 }
                 Walk::Out(flow) => self.add_out(flow),
                 Walk::Flex(step) => self.flex_step(step, &mut walk),
+                Walk::Grid(step) => self.grid_step(step, &mut walk),
                 Walk::Table(step) => self.table_step(step, &mut walk),
             }
         }
@@ -1447,10 +1460,15 @@ impl Layout {
     /// as wide as it needs to be.
     fn block_sizing(&self, flow: usize, (width, height): ContainingSize) -> Sizing {
         let mut sizing = self.sizing(flow, Some(width), height);
-        if sizing.width.is_none() && self.own(flow).is_some() {
+        if sizing.width.is_none() && (self.aligned(flow).is_some() || self.own(flow).is_some()) {
             sizing.width = Some(self.shrink_in(flow, &sizing, width));
         }
         sizing
+    }
+
+    /// [`FlowBox::aligned`] of a box of the flow tree.
+    fn aligned(&self, flow: usize) -> Option<Alignment> {
+        self.tree.boxes.get(flow)?.aligned
     }
 
     /// Whether a box of the flow tree cuts its contents: the page area does it
@@ -1485,7 +1503,7 @@ impl Layout {
     fn stands_alone(&self, flow: usize) -> bool {
         let display = self.style(flow).display;
         display == Display::FlowRoot
-            || display.is_flex()
+            || display.holds_items()
             || display.is_table()
             || self.clips(flow)
             || self.picture(flow).is_some()
@@ -1495,8 +1513,12 @@ impl Layout {
     /// have to be known.
     fn measure(&mut self, flow: usize) {
         self.collapse_borders(flow);
-        if self.tree.boxes.get(flow).is_some_and(|holder| holder.flex) {
-            self.extremes[flow] = self.flex_extremes(flow);
+        let items = self.tree.boxes.get(flow).and_then(|holder| holder.items);
+        if let Some(items) = items {
+            self.extremes[flow] = match items {
+                Items::Flex => self.flex_extremes(flow),
+                Items::Grid => self.grid_extremes(flow),
+            };
         } else if self.is_table(flow) {
             self.extremes[flow] = self.table_extremes(flow);
         } else if let Some(holder) = self.tree.boxes.get(flow) {
@@ -1920,12 +1942,19 @@ impl Layout {
             share: self.style(frame.flow).text_align.share_of_line(),
         });
         let shift = self.inline_shift(flow, frame.containing());
+        // `justify-self` moves it in the content box it would stand in.
+        let align = self.aligned(flow).filter(|_| line.is_none());
+        let across = align.map_or(Space::default(), |align| Space {
+            length: frame.content_width,
+            share: spread(align, 1.0, 1, false).0,
+            safe: align.safe,
+        });
         let out = Out {
             flow,
             parent: frame.box_index,
             x: shift.0 + if line.is_some() { 0.0 } else { left },
             y: shift.1,
-            room: Default::default(),
+            room: [across, Space::default()],
         };
         self.wait(Waiting::Out(out, line));
     }
@@ -2072,10 +2101,11 @@ impl Layout {
     }
 
     /// Drops all that is kept, unless some of it may be asked for again: what is in
-    /// the innermost box that is laid out on its own, the items of a flex container or
+    /// the innermost box that is laid out on its own, the items of a flex container or a grid, or
     /// the cells of a table.
     fn drop_kept(&mut self) {
-        if self.may_be_asked_for_again() || !self.flexes.is_empty() || !self.tables.is_empty() {
+        let inside = !(self.flexes.is_empty() && self.grids.is_empty() && self.tables.is_empty());
+        if self.may_be_asked_for_again() || inside {
             return;
         }
         // Most often there is nothing.
@@ -2183,12 +2213,12 @@ impl Layout {
         let bottom = (self.flow.cursor + self.flow.pending.total_inside(quirky)).max(floats);
         let used = frame.clamp(frame.height.unwrap_or(bottom - frame.above));
         let own = self.own(frame.flow).copied();
-        // A flex container says itself where its items go.
-        let flex = self.style(frame.flow).display.is_flex();
+        // A flex container and a grid say themselves where their items go.
+        let items = self.style(frame.flow).display.holds_items();
         // How far down the contents of a control go to be in its middle.
         let spare = used - (bottom - frame.above);
         let down = match own {
-            Some(own) if own.centred && !flex && spare > 0.0 => spare / 2.0,
+            Some(own) if own.centred && !items && spare > 0.0 => spare / 2.0,
             _ => 0.0,
         };
         if own.is_some() {
@@ -2266,8 +2296,12 @@ impl Layout {
             return;
         }
         let style = self.style(flow);
-        let sizing = self.sizing(flow, Some(containing.0), containing.1);
-        let (width, margin_left) = block_width(style, &sizing, containing.0, align);
+        let mut sizing = self.sizing(flow, Some(containing.0), containing.1);
+        let own = self.aligned(flow);
+        if own.is_some() && sizing.width.is_none() {
+            sizing.width = Some(self.shrink_in(flow, &sizing, containing.0));
+        }
+        let (width, margin_left) = block_width(style, &sizing, containing.0, align, own);
         let x = parent_left + margin_left;
         let index = self.open_box(flow, &sizing, (x, None), width, containing);
         self.boxes[parent_index].children.push(index);
@@ -2405,6 +2439,7 @@ impl Layout {
         let right = left + containing.0;
         let style = self.style(flow);
         let align = self.style(parent.flow).text_align;
+        let own = self.aligned(flow);
         let margin = |side: usize| style.margin[side].resolve(containing.0);
         let (from, to) = floats.between(left, right, y, height);
         // A table is only as wide as it needs to be.
@@ -2414,7 +2449,7 @@ impl Layout {
             if table {
                 sizing.width = Some(self.shrink_in(flow, &sizing, containing.0));
             }
-            let (width, margin_left) = block_width(style, &sizing, containing.0, align);
+            let (width, margin_left) = block_width(style, &sizing, containing.0, align, own);
             return Fit::Here {
                 x: left + margin_left,
                 width,
@@ -2440,7 +2475,10 @@ impl Layout {
                     (true, true) => start + spare / 2.0,
                     (true, false) => start + spare,
                     (false, true) => start,
-                    (false, false) => start + spare * align.share_of_blocks(),
+                    (false, false) => {
+                        let own = own.map(|own| spread(own, spare, 1, false).0);
+                        start + own.unwrap_or(spare * align.share_of_blocks())
+                    }
                 };
                 Fit::Here { x, width }
             }
@@ -2502,10 +2540,10 @@ impl Layout {
         }
         self.flow.cursor = spot.y + height;
         let margin_bottom = self.margin_bottom(spot.flow, containing);
-        // Lines that are flex items count with the first of them, and those in a table
+        // Lines that are items count with the first of them, and those in a table
         // do not count.
-        let flex = self.style(spot.flow).display.is_flex();
-        let baseline = first_baseline.filter(|_| flex).or(baseline);
+        let has_items = self.style(spot.flow).display.holds_items();
+        let baseline = first_baseline.filter(|_| has_items).or(baseline);
         // One that cuts its lines has its bottom for a baseline.
         let baseline = baseline.filter(|_| !clips);
         if let Some(baseline) = baseline.or_else(|| clips.then_some(height + margin_bottom.size)) {
@@ -2553,10 +2591,11 @@ impl Layout {
         // The words for a missing picture, or on a control, are on the line even
         // when they are cut.
         let on_line = (!block.clips || self.keeps_baseline(flow)) && !block.floats;
-        // A flex container and a table stand on their first line, also when they cut it.
+        // A flex container, a grid and a table stand on their first line, also when they cut it.
         let holder = self.tree.boxes.get(flow);
-        let flex = holder.is_some_and(|holder| holder.flex || holder.grid.is_some());
-        let (on_line, baseline) = if flex && !block.floats {
+        let on_first =
+            holder.is_some_and(|holder| holder.items.is_some() || holder.table.is_some());
+        let (on_line, baseline) = if on_first && !block.floats {
             (true, alone.first_baseline.or(alone.baseline))
         } else {
             (on_line, alone.baseline)
@@ -2670,29 +2709,40 @@ impl Layout {
     }
 
     /// The box that a box out of the flow is placed in, and the left, top, right
-    /// and bottom edges there of the area it is sized by.
-    fn area_of(&self, out: Out) -> Option<(usize, [f32; 4])> {
+    /// and bottom edges there of the area it is sized by. Then those of what it is kept
+    /// in where it is aligned, which is all of a grid.
+    fn area_of(&self, out: Out) -> Option<(usize, [f32; 4], [f32; 4])> {
         let area = match self.tree.boxes.get(out.flow)?.containing {
-            Containing::Page => Some((0, [0.0, 0.0, self.area.width, self.area.height])),
+            Containing::Page => {
+                let page = [0.0, 0.0, self.area.width, self.area.height];
+                Some((0, page, page))
+            }
             Containing::Box(flow) => {
                 let index = self.box_at(flow)?;
                 let block = self.boxes.get(index)?;
                 let edge = |side: usize| block.border[side].width;
                 let right = block.width - edge(RIGHT);
                 let bottom = block.height - edge(BOTTOM);
-                Some((index, [edge(LEFT), edge(TOP), right, bottom]))
+                let padding = [edge(LEFT), edge(TOP), right, bottom];
+                Some((index, self.grid_area(flow, out.flow, padding), padding))
             }
-            Containing::Inline(layer) => self.inline_areas.get(&layer).copied(),
+            Containing::Inline(layer) => {
+                let area = self.inline_areas.get(&layer).copied();
+                area.map(|(index, area)| (index, area, area))
+            }
         };
         // An inline element that is on no line has only a place.
-        Some(area.unwrap_or((out.parent, [out.x, out.y, out.x, out.y])))
+        let place = [out.x, out.y, out.x, out.y];
+        Some(area.unwrap_or((out.parent, place, place)))
     }
 
     /// Starts to lay out a box out of the flow. Those in it are added to the ones
     /// that are still to do.
     fn open_out_of_the_flow(&mut self, out: Out) -> Option<OpenOut> {
         let (first, outs) = (self.boxes.len(), self.outs.len());
-        let (parent, [left, top, right, bottom]) = self.area_of(out)?;
+        let (parent, area, within) = self.area_of(out)?;
+        let [left, top, right, bottom] = area;
+        let [from_left, from_top, to_right, to_bottom] = within;
         let (width, height) = ((right - left).max(0.0), (bottom - top).max(0.0));
         // Where it would stand, from that area.
         let (mut x, mut y) = (out.x - left, out.y - top);
@@ -2706,13 +2756,19 @@ impl Layout {
         let style = self.style(out.flow);
         let mut sizing = self.sizing(out.flow, Some(width), Some(height));
         let margin = |side: usize| style.margin[side].definite(Some(width));
+        let says = |align: Alignment| {
+            let not = matches!(align.at, Align::Auto | Align::Normal);
+            (!not).then_some(align)
+        };
         let across = Along {
             before: style.offset[LEFT].definite(Some(width)),
             after: style.offset[RIGHT].definite(Some(width)),
             margins: [margin(LEFT), margin(RIGHT)],
             stands: x,
             room: out.room[0],
+            align: says(style.flex.justify_self),
             whole: width,
+            within: [from_left - left, to_right - left],
             edges: sizing.horizontal,
             // One that is too wide sticks out on the right.
             lowest: 0.0,
@@ -2723,14 +2779,16 @@ impl Layout {
             margins: [margin(TOP), margin(BOTTOM)],
             stands: y,
             room: out.room[1],
+            align: says(style.flex.align_self),
             whole: height,
+            within: [from_top - top, to_bottom - top],
             edges: sizing.edge(TOP) + sizing.edge(BOTTOM),
             lowest: f32::NEG_INFINITY,
         };
-        // Nothing stretches a table.
+        // A table does not stretch by itself.
         let table = self.is_table(out.flow);
         let wanted = sizing.width.unwrap_or_else(|| {
-            if across.stretches() && !table {
+            if across.stretches() && (!table || across.is_stretched()) {
                 across.free().max(0.0)
             } else if table {
                 // As Chromium has it, its area does not grow by an offset below nothing.
@@ -2740,7 +2798,7 @@ impl Layout {
             }
         });
         // Set to fill its area, its height is known before its contents.
-        if sizing.height.is_none() && down.stretches() && !table {
+        if sizing.height.is_none() && down.stretches() && (!table || down.is_stretched()) {
             sizing.height = Some(down.free().max(0.0));
         }
         let used = sizing.clamp_width(wanted);
@@ -2868,12 +2926,14 @@ impl Layout {
 
 /// How wide a block's content box is and how far its border box is from the
 /// left, in a content box `containing` wide (CSS 2 section 10.3.3, left to
-/// right). `align` is that of the box around it, which may move blocks.
+/// right). `align` is that of the box around it, which may move blocks, and `own` what
+/// [`FlowBox::aligned`] says.
 fn block_width(
     style: &ComputedStyle,
     sizing: &Sizing,
     containing: f32,
     align: TextAlign,
+    own: Option<Alignment>,
 ) -> (f32, f32) {
     let margin = |side: usize| style.margin[side].resolve(containing);
     let (left, right) = (margin(LEFT), margin(RIGHT));
@@ -2891,6 +2951,9 @@ fn block_width(
         (true, false) => rest - right,
         // Over-constrained: the right margin gives way.
         (false, true) => left,
+        (false, false) if let Some(own) = own => {
+            left + spread(own, rest - left - right, 1, false).0
+        }
         (false, false) => {
             let share = align.share_of_blocks();
             left + (rest - left - right).max(0.0) * share
@@ -2912,8 +2975,12 @@ struct Along {
     /// [`Out::room`].
     stands: f32,
     room: Space,
+    /// Where it goes between both ends, if the page says so.
+    align: Option<Alignment>,
     /// How long its area is.
     whole: f32,
+    /// The ends of what it is kept in, if it can be, where it is aligned.
+    within: [f32; 2],
     /// Its borders and padding.
     edges: f32,
     /// Two `auto` margins are never smaller than this.
@@ -2925,9 +2992,16 @@ impl Along {
         self.margins[side].unwrap_or(0.0)
     }
 
-    /// Both ends are set: without a size it reaches from one to the other.
+    /// Both ends are set: without a size it reaches from one to the other, unless it is
+    /// aligned between them.
     fn stretches(&self) -> bool {
-        self.before.is_some() && self.after.is_some()
+        let moved = self.align.is_some_and(|align| align.at != Align::Stretch);
+        self.before.is_some() && self.after.is_some() && !moved
+    }
+
+    /// The page asks for that, which stretches a table too.
+    fn is_stretched(&self) -> bool {
+        self.stretches() && self.align.is_some()
     }
 
     /// The room there is for its contents.
@@ -2960,6 +3034,18 @@ impl Along {
             (Some(before), None) => before + self.margin(0),
             (Some(before), Some(after)) => {
                 let rest = self.whole - before - after - length;
+                if let (Some(align), [Some(first), Some(second)]) = (self.align, self.margins) {
+                    let rest = rest - first - second;
+                    let outer = length + first + second;
+                    let at = before + spread(align, rest, 1, false).0;
+                    if align.safe || align.is_unsafe {
+                        return at + first;
+                    }
+                    // It leaves neither its room nor what it is kept in for that, if it can.
+                    let [from, to] = self.within;
+                    let last = to.max(self.whole - after) - outer;
+                    return at.min(last).max(before.min(from)) + first;
+                }
                 before
                     + match self.margins {
                         [None, None] => (rest / 2.0).max(self.lowest),
@@ -2976,11 +3062,14 @@ fn push_contents(walk: &mut Vec<Walk>, tree: &FlowTree, flow: usize) {
     let Some(holder) = tree.boxes.get(flow) else {
         return;
     };
-    if holder.flex {
-        walk.push(Walk::Flex(flex::Step::Start(flow)));
+    if let Some(items) = holder.items {
+        walk.push(match items {
+            Items::Flex => Walk::Flex(flex::Step::Start(flow)),
+            Items::Grid => Walk::Grid(grid::Step::Start(flow)),
+        });
         return;
     }
-    if holder.grid.is_some() {
+    if holder.table.is_some() {
         walk.push(Walk::Table(table::Step::Start(flow)));
         return;
     }
@@ -3021,7 +3110,7 @@ mod tests {
 
     /// Each element box with an `id`: its border box on the page. `wide.png` is
     /// a picture of 40 by 20 pixels.
-    fn laid_out(page: &str, scale: f32) -> (LayoutTree, Vec<(String, [f32; 4])>) {
+    pub(super) fn laid_out(page: &str, scale: f32) -> (LayoutTree, Vec<(String, [f32; 4])>) {
         let wide = PageFile {
             address: "rust-browser:test/wide.png".into(),
             bytes: opaque(40, 20),
@@ -3071,6 +3160,170 @@ mod tests {
             let times = found.iter().filter(|(name, _)| name == id).count();
             assert_eq!(times, 1, "#{id} in {page}");
         }
+    }
+
+    #[test]
+    fn justify_self_moves_blocks_and_makes_them_as_wide_as_their_contents() {
+        for (style, rect) in [
+            (
+                "justify-self: center; width: 50px",
+                [125.0, 0.0, 50.0, 10.0],
+            ),
+            ("justify-self: end", [290.0, 0.0, 10.0, 10.0]),
+            (
+                "justify-self: center; margin-left: 20px; width: 50px",
+                [135.0, 0.0, 50.0, 10.0],
+            ),
+            (
+                "justify-self: center; margin-left: auto; width: 50px",
+                [250.0, 0.0, 50.0, 10.0],
+            ),
+            ("justify-self: stretch; width: 50px", [0.0, 0.0, 50.0, 10.0]),
+            (
+                "justify-self: center; width: 350px",
+                [-25.0, 0.0, 350.0, 10.0],
+            ),
+            (
+                "justify-self: safe center; width: 350px",
+                [0.0, 0.0, 350.0, 10.0],
+            ),
+            (
+                "justify-self: center; display: flow-root",
+                [145.0, 0.0, 10.0, 10.0],
+            ),
+            (
+                "justify-self: end; float: left; width: 50px",
+                [0.0, 0.0, 50.0, 10.0],
+            ),
+        ] {
+            let page = format!(
+                "<div style='width: 300px'><div id=x style='{style}'>\
+                 <b class=t style='display: block'></b></div></div>"
+            );
+            assert_rects(&page, &[("x", rect)]);
+        }
+        for (inside, rect) in [
+            ("<div id=x class=t></div>", [145.0, 0.0, 10.0, 10.0]),
+            ("<table id=x><td class=t></table>", [142.0, 0.0, 16.0, 16.0]),
+            (
+                "<div id=x style='display: flex'><b class=t></b></div>",
+                [145.0, 0.0, 10.0, 10.0],
+            ),
+            // The inline element between them has no `justify-items`.
+            (
+                "<span><div id=x class=t></div></span>",
+                [0.0, 0.0, 10.0, 10.0],
+            ),
+            ("<i id=x></i>", [0.0, 0.0, 100.0, 10.0]),
+            (
+                "<div id=x style='min-width: 50px; height: 5px'></div>",
+                [125.0, 0.0, 50.0, 5.0],
+            ),
+            (
+                "<div class=l style='width: 100px; height: 50px'></div>\
+                 <div id=x style='display: flow-root'><b class=t style='display: block'></b></div>",
+                [195.0, 0.0, 10.0, 10.0],
+            ),
+        ] {
+            let page = format!("<div style='width: 300px; justify-items: center'>{inside}</div>");
+            assert_rects(&page, &[("x", rect)]);
+        }
+        assert_rects(
+            "<table style='width: 300px; border-spacing: 0; justify-items: center'>\
+             <caption id=x style='justify-self: center'><b class=t style='display: block'></b>\
+             </caption><td></table>",
+            &[("x", [0.0, 0.0, 300.0, 10.0])],
+        );
+    }
+
+    #[test]
+    fn boxes_out_of_the_flow_are_aligned_between_their_ends() {
+        for (style, rect) in [
+            (
+                "left: 0; right: 0; justify-self: center; width: 20px",
+                [90.0, 0.0, 20.0, 10.0],
+            ),
+            (
+                "left: 0; right: 0; justify-self: center",
+                [95.0, 0.0, 10.0, 10.0],
+            ),
+            (
+                "left: 0; right: 0; justify-self: end; margin: auto; width: 20px",
+                [90.0, 0.0, 20.0, 10.0],
+            ),
+            (
+                "left: 10px; justify-self: center; width: 20px",
+                [10.0, 0.0, 20.0, 10.0],
+            ),
+            ("justify-self: end; width: 20px", [180.0, 0.0, 20.0, 10.0]),
+            (
+                "top: 0; bottom: 0; align-self: center; width: 5px",
+                [0.0, 25.0, 5.0, 10.0],
+            ),
+            // It does not leave its area if it can help it.
+            (
+                "left: 0; right: 0; width: 250px; justify-self: center",
+                [0.0, 0.0, 250.0, 10.0],
+            ),
+            (
+                "left: 0; right: 0; justify-self: stretch; width: 20px",
+                [0.0, 0.0, 20.0, 10.0],
+            ),
+            (
+                "left: 0; right: 0; justify-self: end; margin-left: auto",
+                [190.0, 0.0, 10.0, 10.0],
+            ),
+            (
+                "top: 0; bottom: 0; align-self: center; width: 5px; margin: 10px 20px 0",
+                [20.0, 30.0, 5.0, 10.0],
+            ),
+        ] {
+            let page = format!(
+                "<div style='position: relative; width: 200px; height: 60px'>\
+                 <div id=x class=a style='{style}'><b class=t style='display: block'></b></div></div>"
+            );
+            assert_rects(&page, &[("x", rect)]);
+        }
+        for (style, x, width) in [
+            ("20px; right: 10px; justify-self: end", 0.0, 290.0),
+            ("20px; right: 10px; justify-self: safe end", 20.0, 290.0),
+            ("20px; right: 10px; justify-self: unsafe end", -30.0, 320.0),
+            ("20px; right: 10px; justify-self: end", 0.0, 320.0),
+            ("20px; right: 10px; justify-self: start", 10.0, 290.0),
+            (
+                "20px; right: 10px; justify-self: unsafe center",
+                10.0,
+                290.0,
+            ),
+            ("-20px; right: -10px; justify-self: end", -10.0, 320.0),
+            ("-20px; right: -10px; justify-self: center", -20.0, 360.0),
+        ] {
+            let page = format!(
+                "<div style='position: relative; width: 300px; height: 60px'>\
+                 <b id=x class=a style='width: {width}px; height: 5px; left: {style}'></b></div>"
+            );
+            assert_rects(&page, &[("x", [x, 0.0, width, 5.0])]);
+        }
+        for (align, rect) in [
+            ("stretch", [0.0, 0.0, 300.0, 16.0]),
+            ("center", [142.0, 0.0, 16.0, 16.0]),
+        ] {
+            let page = format!(
+                "<div style='position: relative; width: 300px; height: 60px'>\
+                 <table id=x class=a style='left: 0; right: 0; justify-self: {align}'>\
+                 <td class=t></table></div>"
+            );
+            assert_rects(&page, &[("x", rect)]);
+        }
+        assert_rects(
+            "<div style='position: relative; width: 300px; justify-items: end'>\
+             <div id=x class='a t'></div>\
+             <div id=y class='a t' style='left: 0; right: 0'></div></div>",
+            &[
+                ("x", [290.0, 0.0, 10.0, 10.0]),
+                ("y", [0.0, 0.0, 10.0, 10.0]),
+            ],
+        );
     }
 
     #[test]
@@ -3920,6 +4173,117 @@ mod tests {
     }
 
     #[test]
+    fn nested_grids_are_not_laid_out_more_often_the_deeper_they_are() {
+        // At most once as tall as its contents, and once as tall as its rows.
+        for kind in NESTED_GRIDS {
+            for trial in [NO_LIMIT, Trial::default()] {
+                let made = [2, 4, 8, 16, 32, 128, 508]
+                    .map(|depth| times_made(&nested(kind, depth, 1016 / depth), trial));
+                assert!(
+                    made.iter().all(|&times| times < 2.5),
+                    "{kind}, {trial:?}: {made:?} times"
+                );
+            }
+        }
+        // Here every level gets another height whenever the one around it does.
+        for style in [
+            "height: 90%",
+            "grid-template-rows: 1fr 30%; height: 100%",
+            "grid-template-rows: 60% 40%",
+        ] {
+            let level = format!("<div style='display: grid; padding: 1px 2%; {style}'>a<p>b</p>");
+            for levels in [4, 16, 64, 250] {
+                let page = BARE.to_owned() + &level.repeat(levels);
+                let made = times_made(&page, Trial::default());
+                assert!(made < 2.0 + AGAIN as f32, "{levels} levels: {made} times");
+            }
+        }
+    }
+
+    #[test]
+    fn many_grid_items_lay_out_in_reasonable_time() {
+        let some_items = |count: usize, style: &dyn Fn(usize) -> String| {
+            (0..count)
+                .map(|at| format!("<p style='margin: 0; {}'></p>", style(at)))
+                .collect::<String>()
+        };
+        let items = |style: &dyn Fn(usize) -> String| some_items(20_000, style);
+        let plain = items(&|_| "height: 10px".into());
+        let anywhere = |around: &str| format!("<div style='display: grid; {around}'>{plain}</div>");
+        let pages = [
+            anywhere("grid-template-columns: repeat(100, 1fr)"),
+            anywhere("grid-template-columns: repeat(auto-fill, 1px); gap: 1px"),
+            anywhere("grid-auto-flow: column dense; grid-template-rows: repeat(9000, auto)"),
+            // Each over other tracks, some of them over all there are.
+            format!(
+                "<div style='display: grid; grid-auto-columns: auto'>{}</div>",
+                some_items(10_000, &|at| format!(
+                    "grid-area: {} / 1 / span 9000 / {}",
+                    at % 1000 + 1,
+                    at / 2 + 2
+                ))
+            ),
+            // Every one looks for room between those before it.
+            format!(
+                "<div style='display: grid; grid-auto-flow: dense; \
+                 grid-template-columns: repeat(1000, 1px)'>{}</div>",
+                items(&|at| format!("grid-area: span {} / span {}", at % 7 + 1, at % 990 + 1))
+            ),
+            format!(
+                "<div style='display: grid; grid-template-columns: repeat(2500, [a] 1px [b] auto \
+                 [c] minmax(0, 1fr) fit-content(9px))'>{}</div>",
+                items(&|at| format!("grid-column: b {} / span c", at % 4000 + 1))
+            ),
+            // Tall ones of any height in rows of a pixel.
+            format!(
+                "<div style='display: grid; grid-auto-flow: dense; grid-auto-rows: 1px; \
+                 grid-template-columns: repeat(4, 1fr)'>{}</div>",
+                items(&|at| format!("grid-row: span {}", at * 7919 % 400 + 50))
+            ),
+            // Every one over all of the tracks that the page wrote out.
+            format!(
+                "<div style='display: grid; grid-template-rows: {}'>{}</div>",
+                "1px ".repeat(10_000),
+                items(&|_| "grid-area: 1 / 1 / -1 / -1".into())
+            ),
+            format!(
+                "<div style='display: grid; align-items: baseline'>{}</div>",
+                items(&|at| format!("order: {}; height: {}px", 20_000 - at, at % 50))
+            ),
+            format!(
+                "<div style='display: grid; position: relative; grid-template: repeat(9999, 1fr) \
+                 / repeat(9999, [x] 1fr)'>{}</div>",
+                items(&|at| format!("position: absolute; grid-area: {} / x {}", at + 1, at + 1))
+            ),
+            format!(
+                "<div style='display: grid'>{}</div>",
+                "a<b>b</b>".repeat(10_000)
+            ),
+            "<div style='display: grid'><p>a</p></div>".repeat(10_000),
+            // Almost empty, and as large as a grid can be.
+            "<div style='display: grid; grid-template: repeat(10000, auto) / repeat(10000, 1fr)'>\
+             <p style='grid-area: 1 / 1 / -1 / -1'></p><p></p></div>"
+                .repeat(1000),
+        ];
+        let time = |page: &str| {
+            let start = std::time::Instant::now();
+            let (tree, _) = laid_out(&format!("{BARE}{page}"), 1.0);
+            assert!(!tree.painted().is_empty());
+            start.elapsed()
+        };
+        // Beside as many blocks without a grid, as computers and builds differ a lot.
+        let blocks = time(&plain);
+        for page in pages {
+            let took = time(&page);
+            assert!(
+                took < blocks * 6,
+                "{took:?}, not {blocks:?}: {}",
+                &page[..130]
+            );
+        }
+    }
+
+    #[test]
     fn nested_tables_are_not_laid_out_more_often_the_deeper_they_are() {
         // At most once as tall as its contents, and once as tall as its row.
         for kind in NESTED_TABLES {
@@ -4057,6 +4421,8 @@ mod tests {
     const NESTED_FLEX: std::ops::Range<usize> = NESTED..NESTED + 9;
     /// And those after them tables in each other.
     const NESTED_TABLES: std::ops::Range<usize> = NESTED_FLEX.end..NESTED_FLEX.end + 7;
+    /// And those after them grids, also with flex containers and tables between them.
+    const NESTED_GRIDS: std::ops::Range<usize> = NESTED_TABLES.end..NESTED_TABLES.end + 8;
 
     /// Boxes laid out on their own, each in the one before, with blocks between them
     /// that are tried twice, until `depth` elements are open. All that as often as
@@ -4081,7 +4447,14 @@ mod tests {
         let bordered = "style='display: table-cell; border: 2px solid; vertical-align: bottom'";
         let fixed = "style='display: table; table-layout: fixed; width: 90%'";
         let beside = "a</div><div style='display: table-cell'>b";
-        let kinds: [&[(&str, &str)]; NESTED_TABLES.end] = [
+        let grid = "style='display: grid'";
+        let two = "style='display: grid; grid-template-columns: auto 1fr'";
+        let mixed = "style='display: grid; gap: 2px; \
+                     grid-template: 1fr auto / fit-content(40%) minmax(min-content, 2fr)'";
+        let grid_whole = "style='display: grid; height: 100%'";
+        let grid_inline = "style='display: inline-grid; align-items: baseline'";
+        let grid_apart = "style='display: grid; justify-items: start; align-items: end'";
+        let kinds: [&[(&str, &str)]; NESTED_GRIDS.end] = [
             &[(inline_block, BESIDE)],
             &[("class=l", BESIDE)],
             &[("class=r", BESIDE)],
@@ -4113,6 +4486,14 @@ mod tests {
             &[(shared, ""), (bordered, beside)],
             &[(fixed, ""), (cell, beside)],
             &[(row, "a"), (table, ""), (tall, beside)],
+            &[(grid, "a<p>b</p>")],
+            &[(two, "a<p>b</p>c")],
+            &[(mixed, "a<p style='grid-column: span 2'>b</p>")],
+            &[(grid_whole, "a<p>b</p>")],
+            &[(grid_inline, "a"), ("", "b")],
+            &[(grid_apart, "a<p>b</p>")],
+            &[(two, "a"), (row, "b"), (grid, ""), (part, "c")],
+            &[(mixed, "a"), (wide, ""), (half, beside), (grid_whole, "")],
         ];
         let (mut one, mut open) = (String::new(), 0);
         for (outer, inner) in kinds[kind].iter().cycle() {
@@ -4344,6 +4725,23 @@ mod tests {
         "display: flex; flex-direction: column; flex: 1; min-height: 50%",
     ];
 
+    const GRID_STYLES: [&str; 14] = [
+        "display: grid",
+        "display: grid; gap: 5%; grid-template-columns: 1fr 1fr",
+        "display: grid; grid-template-columns: auto minmax(20px, 1fr) 30%",
+        "display: grid; grid-template: 20% auto 1fr / repeat(auto-fit, minmax(40px, 1fr))",
+        "display: inline-grid; grid-auto-flow: column dense; align-items: baseline",
+        "display: grid; grid-auto-rows: 0.5fr; justify-content: space-around",
+        "display: grid; height: 100%; align-content: space-between",
+        "grid-column: span 2; grid-row: 2",
+        "grid-row: span 2; align-self: end",
+        "justify-self: center; height: 50%",
+        "justify-items: end; align-items: last baseline",
+        "grid-area: 1 / -2; min-width: 0",
+        "position: absolute; grid-column: 2; right: 0",
+        "position: relative; top: 10%; max-height: 50%",
+    ];
+
     const TABLE_STYLES: [&str; 14] = [
         "display: table",
         "display: table; width: 80%; border-spacing: 3px",
@@ -4433,6 +4831,28 @@ mod tests {
                         taken_over(&nested(kind, depth, copies), (800, 1.0), Trial::default());
                     assert!(same, "{depth} deep, {kind}, {copies} times");
                 }
+            }
+        }
+    }
+
+    /// Without the limit for the whole page: grids charge it only for what is really laid
+    /// out again.
+    #[test]
+    fn grid_items_taken_over_are_as_if_they_were_laid_out_again() {
+        let styles = [&GRID_STYLES[..], &GRID_STYLES, &FLEX_STYLES, &STYLES].concat();
+        let mut some = 0;
+        for seed in 0..PAGES {
+            let html = page_of_nested_boxes(seed, &styles);
+            let area = (200 + seed % 7 * 50, [1.0, 1.25][seed as usize / 7 % 2]);
+            let (same, taken) = taken_over(&html, area, NO_LIMIT);
+            assert!(same, "page {seed}: {html}");
+            some += u32::from(taken);
+        }
+        assert!(some > PAGES / 10, "{some}");
+        for kind in NESTED_GRIDS {
+            for depth in [2, 4, 5, 6, 8] {
+                let (same, _) = taken_over(&nested(kind, depth, 1), (800, 1.0), NO_LIMIT);
+                assert!(same, "{depth} deep, {kind}");
             }
         }
     }

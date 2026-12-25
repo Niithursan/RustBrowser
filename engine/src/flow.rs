@@ -18,7 +18,7 @@
 //! An `<img>` is a box without contents, whose picture says how large it is
 //! unless the page does. One whose picture is not there holds what stands for it.
 //!
-//! What is in a flex container is a box each, in the order `order` gives them. Text
+//! What is in a flex container or a grid is a box each, in the order `order` gives them. Text
 //! right inside one gets a box of its own.
 //!
 //! A table holds its captions, columns and row groups, those hold rows, and rows hold
@@ -42,8 +42,8 @@ use crate::font::Fonts;
 use crate::image::{ImageId, Images, Missing, Seen};
 use crate::pace::{Pace, Progress};
 use crate::style::{
-    self, BOTTOM, Clear, ComputedStyle, Display, Float, LEFT, Position, RIGHT, Size, Styles, TOP,
-    TextTransform, WhiteSpace,
+    self, Align, Alignment, BOTTOM, Clear, ComputedStyle, Display, Float, LEFT, Position, RIGHT,
+    Size, Styles, TOP, TextTransform, WhiteSpace,
 };
 use crate::text::{self, Glyph, Hyphen, Letter, Shaper};
 use icu_segmenter::{LineSegmenter, LineSegmenterBorrowed, options::LineBreakOptions};
@@ -81,14 +81,14 @@ pub struct FlowTree {
     /// Some `order` put boxes in another order than the page's.
     reordered: bool,
     /// Some box can be as wide as its contents: an inline block, a float, a box
-    /// taken out of the flow, a flex item or a table.
+    /// taken out of the flow, a flex or grid item or a table.
     pub has_shrunk_boxes: bool,
     /// The page has more than fits in [`MOST_MEMORY`]; the end is left out.
     pub too_large: bool,
     /// How many paragraphs its boxes hold, markers not counted.
     pub paragraphs: usize,
-    /// Of the tables, by [`FlowBox::grid`].
-    pub grids: Vec<Grid>,
+    /// Of the tables, by [`FlowBox::table`].
+    pub tables: Vec<Grid>,
     /// What is left of [`MOST_BORDER_PLACES`].
     border_places: usize,
     /// What is left of [`MOST_MEMORY`], for the page's pictures: its text comes first.
@@ -112,19 +112,24 @@ impl FlowTree {
     }
 }
 
-/// About the most memory a page's nodes, boxes and text may take, so that one
+/// About the most memory a page's nodes, styles, boxes and text may take, so that one
 /// past it shows its start instead of being ended at the page process's 1 GiB.
 /// Only pages of hundreds of thousands of elements, or of several megabytes of
 /// text, come near it. The page's decoded pictures take what is left of it.
 pub const MOST_MEMORY: usize = 850 << 20;
-/// About what a node takes, with its style.
+/// About what a node takes; styles are counted apart ([`Styles::memory`]).
 const NODE_MEMORY: usize = 300;
+
+/// About what a page takes before it has any boxes, with so much for its styles.
+pub fn memory_before(document: &Document, styles: usize) -> usize {
+    (document.nodes.len() * NODE_MEMORY).saturating_add(styles)
+}
 /// About what an element or a piece of text that shows takes besides: here, in
 /// the layout and in the drawing list.
-const SHOWN_MEMORY: usize = 1000;
-/// About the most a flex item takes on top of that: it is laid out on its own, up to
+const SHOWN_MEMORY: usize = 1200;
+/// About the most a flex or grid item takes on top of that: it is laid out on its own, up to
 /// twice, and text gets a box.
-const FLEX_ITEM_MEMORY: usize = 2000;
+const ITEM_MEMORY: usize = 2000;
 /// About the most a part of a table takes that the page left out, and what a cell takes
 /// on top of any other element: it is laid out on its own and paints what is behind it.
 const MISSING_PART_MEMORY: usize = 3000;
@@ -143,9 +148,9 @@ const BYTE_MEMORY: usize = 130;
 struct Room(usize);
 
 impl Room {
-    /// Whether there was room for what a flex item takes besides.
-    fn take_flex_item(&mut self) -> bool {
-        let left = self.0.checked_sub(FLEX_ITEM_MEMORY);
+    /// Whether there was room for what a flex or grid item takes besides.
+    fn take_item(&mut self) -> bool {
+        let left = self.0.checked_sub(ITEM_MEMORY);
         self.0 = left.unwrap_or(0);
         left.is_some()
     }
@@ -204,15 +209,37 @@ pub struct FlowBox {
     pub own: Option<OwnSize>,
     /// Drawn in it, in the colour of its text.
     pub mark: Option<Mark>,
-    /// Its contents are flex items: only [`Content::Block`] and [`Content::Out`].
-    pub flex: bool,
-    /// It is a flex item, which paints as a whole.
+    /// Its contents are items: only [`Content::Block`] and [`Content::Out`].
+    pub items: Option<Items>,
+    /// It is a flex or grid item, which paints as a whole.
     pub item: bool,
-    /// It is a table, whose grid is at this place in [`FlowTree::grids`].
-    pub grid: Option<usize>,
+    /// Where it goes among blocks, if `justify-self` or the `justify-items` of the
+    /// element around it say more than to fill the room.
+    pub aligned: Option<Alignment>,
+    /// It is a table, whose grid is at this place in [`FlowTree::tables`].
+    pub table: Option<usize>,
+    /// It is a grid that contains a box out of the flow which says where in it that goes.
+    pub places_outs: bool,
     /// Something in it goes by how tall it is, if that is known: a percentage, or a
-    /// picture that a flex container makes as tall as itself.
+    /// picture that a flex container or a grid makes as tall as itself.
     pub height_matters: bool,
+}
+
+/// What lays the contents of a box out as its items.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Items {
+    Flex,
+    Grid,
+}
+
+impl Items {
+    fn of(display: Display) -> Option<Items> {
+        if display.is_flex() {
+            Some(Items::Flex)
+        } else {
+            display.is_grid().then_some(Items::Grid)
+        }
+    }
 }
 
 /// A picture in the page, and its own size in CSS pixels. Without an `image` it is missing
@@ -534,7 +561,7 @@ struct Container {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Added {
     No,
-    /// Around text in a flex container. It ends where the text does.
+    /// Around text in a flex container or a grid. It ends where the text does.
     TextItem,
     /// A part of a table that the page left out. It ends where something comes that
     /// does not go in it.
@@ -598,7 +625,7 @@ impl Building {
         let root = element(document.root);
         let mut walk = Vec::new();
         push_children(&mut walk, document, document.root);
-        let nodes = document.nodes.len() * NODE_MEMORY;
+        let read = memory_before(document, styles.memory());
         Building {
             tree: FlowTree {
                 border_places: MOST_BORDER_PLACES,
@@ -614,9 +641,11 @@ impl Building {
                     keeps_baseline: false,
                     own: None,
                     mark: None,
-                    flex: false,
+                    items: None,
                     item: false,
-                    grid: None,
+                    aligned: None,
+                    table: None,
+                    places_outs: false,
                     height_matters: false,
                 }],
                 decorations: Vec::new(),
@@ -634,7 +663,7 @@ impl Building {
                 has_shrunk_boxes: false,
                 too_large: false,
                 paragraphs: 0,
-                grids: Vec::new(),
+                tables: Vec::new(),
             },
             containers: vec![Container {
                 flow: 0,
@@ -653,7 +682,7 @@ impl Building {
             }],
             counters: Counters::new(document, styles),
             walk,
-            room: Room(most.saturating_sub(nodes)),
+            room: Room(most.saturating_sub(read)),
         }
     }
 
@@ -731,9 +760,9 @@ impl Building {
                 continue;
             }
             let blank = |text: &str| text.chars().all(is_white_space);
-            if reading.in_flex_container()
+            if reading.makes_items()
                 && !document.text(source.node).is_some_and(blank)
-                && !reading.room.take_flex_item()
+                && !reading.room.take_item()
             {
                 reading.tree.too_large = true;
                 continue;
@@ -934,6 +963,9 @@ impl Reading<'_> {
         if style.display == Display::Cell {
             self.room.take_made(CELL_MEMORY);
         }
+        if let Some(grid) = style.grid.as_ref().filter(|_| style.display.is_grid()) {
+            self.room.take_made(grid.memory());
+        }
         match style.display {
             Display::None => {}
             Display::Inline => self.open_inline(source, style),
@@ -941,6 +973,7 @@ impl Reading<'_> {
             | Display::FlowRoot
             | Display::ListItem
             | Display::Flex
+            | Display::Grid
             | Display::Table
             | Display::RowGroup
             | Display::HeaderGroup
@@ -966,7 +999,10 @@ impl Reading<'_> {
                 let decoration = self.decorated(source, style, parent.decoration);
                 self.enter(flow, style, decoration);
             }
-            Display::InlineBlock | Display::InlineFlex | Display::InlineTable => {
+            Display::InlineBlock
+            | Display::InlineFlex
+            | Display::InlineGrid
+            | Display::InlineTable => {
                 let flow = self.add_box(source, style);
                 self.tree.has_shrunk_boxes = true;
                 let Some(container) = self.containers.last_mut() else {
@@ -1152,13 +1188,29 @@ impl Reading<'_> {
         let flow = self.tree.boxes.len();
         let holder = self.containers.last().map(|container| container.flow);
         let holder = holder.and_then(|holder| self.tree.boxes.get_mut(holder));
-        let item = holder.as_ref().is_some_and(|holder| holder.flex);
+        let items = holder.as_ref().and_then(|holder| holder.items);
+        let item = items.is_some();
         if let Some(holder) = holder {
-            let basis = item && matches!(style.flex.basis, Some(Size::Percent(_)));
+            let basis =
+                items == Some(Items::Flex) && matches!(style.flex.basis, Some(Size::Percent(_)));
             holder.height_matters |= goes_by_height(style) || basis;
         }
+        let aligned = if item || style.display == Display::Caption {
+            None
+        } else {
+            self.aligned(style)
+        };
         let layer = self.add_layer(source, style, Some(flow), around, item);
-        self.tree.has_shrunk_boxes |= style.display.is_flex() || style.display.is_table();
+        self.tree.has_shrunk_boxes |=
+            aligned.is_some() || style.display.holds_items() || style.display.is_table();
+        if style.position.out_of_flow()
+            && style.grid.as_ref().is_some_and(|grid| grid.is_placed())
+            && let Containing::Box(containing) = around.containing
+            && style.position != Position::Fixed
+            && let Some(containing) = self.tree.boxes.get_mut(containing)
+        {
+            containing.places_outs = containing.items == Some(Items::Grid);
+        }
         self.tree.boxes.push(FlowBox {
             source,
             contents: Vec::new(),
@@ -1173,30 +1225,53 @@ impl Reading<'_> {
             keeps_baseline: false,
             own: None,
             mark: None,
-            flex: style.display.is_flex(),
+            items: Items::of(style.display),
             item,
-            grid: None,
-            height_matters: matches!(style.flex.row_gap, Size::Percent(_)),
+            aligned,
+            table: None,
+            places_outs: false,
+            height_matters: matches!(style.flex.row_gap, Size::Percent(_))
+                || style
+                    .grid
+                    .as_ref()
+                    .is_some_and(|grid| grid.goes_by_height()),
         });
         flow
     }
 
-    /// Whether what comes next is right inside a flex container.
-    fn in_flex_container(&self) -> bool {
+    /// See [`FlowBox::aligned`].
+    fn aligned(&self, style: &ComputedStyle) -> Option<Alignment> {
+        let align = match style.flex.justify_self {
+            Alignment::AUTO => {
+                // An inline element has no `justify-items`.
+                let parent = self
+                    .containers
+                    .last()
+                    .filter(|open| open.inlines.is_empty())?;
+                let parent = self.tree.boxes.get(parent.flow)?;
+                parent.source.style(self.styles)?.flex.justify_items
+            }
+            own => own,
+        };
+        (!matches!(align.at, Align::Normal | Align::Stretch)).then_some(align)
+    }
+
+    /// Whether what comes next is right inside a flex or grid container.
+    fn makes_items(&self) -> bool {
         let holder = |container: &Container| self.tree.boxes.get(container.flow);
         self.containers
             .last()
             .and_then(holder)
-            .is_some_and(|b| b.flex)
+            .is_some_and(|b| b.items.is_some())
     }
 
-    /// Opens a box for text if what comes next is right inside a flex container.
+    /// Opens a box for text if what comes next is right inside a flex or grid container.
     fn open_text_item(&mut self) {
         let holder = |container: &Container| self.tree.boxes.get(container.flow);
         let Some(container) = self.containers.last().and_then(holder) else {
             return;
         };
-        if container.flex {
+        if container.items.is_some() {
             let source = Source {
                 pseudo: Some(PseudoElement::text_item_of(container.source.pseudo)),
                 ..container.source
@@ -1363,7 +1438,7 @@ impl Reading<'_> {
         item: bool,
     ) -> Option<usize> {
         let positioned = style.positioned();
-        // A flex item has a `z-index` also without a position.
+        // A flex or grid item has a `z-index` also without a position.
         let ordered = style.z_index.filter(|_| positioned || item);
         if !positioned && ordered.is_none() && style.opacity >= 1.0 {
             return None;
@@ -1414,7 +1489,7 @@ impl Reading<'_> {
                 ..inside
             },
             added: Added::No,
-            nested: self.nested() || style.display.is_table() || style.display.is_flex(),
+            nested: self.nested() || style.display.is_table() || style.display.holds_items(),
             blanks: Vec::new(),
         });
     }
@@ -1509,10 +1584,10 @@ impl Reading<'_> {
             return;
         };
         let ended = self.tree.boxes.get(closed.flow);
-        let (flex, item) = ended.map_or((false, false), |ended| {
-            (ended.flex, ended.item && ended.height_matters)
+        let (items, item) = ended.map_or((None, false), |ended| {
+            (ended.items, ended.item && ended.height_matters)
         });
-        if flex {
+        if items.is_some() {
             self.put_in_order(closed.flow);
             // A picture in a row as tall as this is as wide as that makes it.
             let boxes = &self.tree.boxes;
@@ -1544,15 +1619,15 @@ impl Reading<'_> {
                     self.tree.border_places = left;
                 }
             }
-            self.tree.boxes[closed.flow].grid = Some(self.tree.grids.len());
-            self.tree.grids.push(grid);
+            self.tree.boxes[closed.flow].table = Some(self.tree.tables.len());
+            self.tree.tables.push(grid);
         }
         if let Some(holder) = self.tree.boxes.get_mut(closed.flow) {
             holder.contents.shrink_to_fit();
         }
     }
 
-    /// Puts the contents of a flex container in the order that `order` asks for.
+    /// Puts the contents of a flex or grid container in the order that `order` asks for.
     fn put_in_order(&mut self, flow: usize) {
         let Some(holder) = self.tree.boxes.get_mut(flow) else {
             return;
@@ -1640,9 +1715,9 @@ impl Reading<'_> {
         if container.paragraph.is_none() && !text.contains(shows) {
             return;
         }
-        // White space alone makes no flex item, whatever `white-space` says.
-        let flex = self.tree.boxes.get(container.flow).is_some_and(|b| b.flex);
-        if flex && blank {
+        // White space alone makes no item, whatever `white-space` says.
+        let holder = self.tree.boxes.get(container.flow);
+        if blank && holder.is_some_and(|holder| holder.items.is_some()) {
             return;
         }
         self.open_text_item();
@@ -1700,8 +1775,8 @@ fn goes_by_height(style: &ComputedStyle) -> bool {
 
 impl FlowTree {
     /// The columns, rows and cells of a table. `None` for any other box.
-    pub fn grid(&self, flow: usize) -> Option<&Grid> {
-        self.grids.get(self.boxes.get(flow)?.grid?)
+    pub fn table(&self, flow: usize) -> Option<&Grid> {
+        self.tables.get(self.boxes.get(flow)?.table?)
     }
 
     /// Gives each layer its place among all of them once `order` moved boxes.

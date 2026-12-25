@@ -476,18 +476,26 @@ impl Making {
 
     /// The stage in which the boxes are made.
     fn start_flow(&self) -> Stage {
-        let most = if self.is_draft {
+        let made = &self.made;
+        let building = flow::Building::new(&made.document, &made.styles, self.most_memory());
+        Stage::Flow(Box::new(building))
+    }
+
+    fn most_memory(&self) -> usize {
+        if self.is_draft {
             DRAFT_MEMORY
         } else {
             flow::MOST_MEMORY
-        };
-        let building = flow::Building::new(&self.made.document, &self.made.styles, most);
-        Stage::Flow(Box::new(building))
+        }
     }
 
     /// What is left of the memory for the page, as far as that is known.
     fn memory_left(&self) -> usize {
         match &self.stage {
+            Stage::Styles(_, computing) => {
+                let takes = flow::memory_before(&self.made.document, computing.memory());
+                self.most_memory().saturating_sub(takes)
+            }
             Stage::Flow(building) => building.memory_left(),
             Stage::Decoding => {
                 let takes = self.made.images.takes();
@@ -642,14 +650,17 @@ impl Loading {
                     // All files are here, so there are no more drafts.
                     self.files.let_go();
                 }
-                if self.page.memory_left() < DRAFT_MEMORY {
-                    page.give_up_draft();
-                }
                 if self.page.made.flow.too_large {
                     page.too_large();
                 }
             }
             _ => {}
+        }
+        if self.page.memory_left() < DRAFT_MEMORY {
+            page.give_up_draft();
+            if let Some(drafts) = &mut self.drafts {
+                drafts.making = None;
+            }
         }
         progress
     }
@@ -848,6 +859,11 @@ impl Loading {
             }
         };
         draft.stage = stage;
+        // Its styles alone can take more than a draft may; then no box would fit.
+        if matches!(draft.stage, Stage::Styles(..)) && draft.memory_left() == 0 {
+            draft.stage = Stage::Done;
+            return Progress::Done;
+        }
         self.ask(page);
         let images = &mut draft.made.images;
         self.files.get_for(images, true, &mut page.events);
@@ -954,7 +970,7 @@ impl Page {
     /// A few things are done in one go and can take longer: shaping or laying out one
     /// paragraph, unpacking and decoding one style sheet, reading one style rule,
     /// decoding one picture, making the list of what is drawn, sharing out the room in
-    /// one flex container, and each walk over the whole tree, of which there are several
+    /// one flex container or grid, and each walk over the whole tree, of which there are several
     /// between two stages. `Duration::ZERO` does the least there is to do at once.
     pub fn work(&mut self, at_most: Duration) -> bool {
         self.go_on(&mut Pace::within(at_most)) == Progress::More

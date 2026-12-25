@@ -39,6 +39,7 @@ fn page_html(name: &str) -> Option<&'static [u8]> {
         "magazine" => include_bytes!("../engine/pages/magazine.html"),
         "pictures" => include_bytes!("../engine/pages/pictures.html"),
         "rules" => include_bytes!("../engine/pages/rules.html"),
+        "grid" => include_bytes!("../engine/pages/grid.html"),
         "tables" => include_bytes!("../engine/pages/tables.html"),
         _ => return None,
     })
