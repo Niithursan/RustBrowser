@@ -34,6 +34,10 @@ struct Page {
     waits_for_a_picture: bool,
     ready: bool,
     complete: bool,
+    /// A page is kept until this one is ready.
+    keeps_before: bool,
+    /// It was stopped and gave way to that one, of which nothing more is loaded.
+    went_back: bool,
 }
 
 impl Browser {
@@ -59,7 +63,11 @@ impl Browser {
             clicks: 1,
             ..Page::default()
         };
+        self.page.keeps_before = self.session.keeps_before();
         self.session.end();
+        if self.page.own {
+            self.session.stop_page();
+        }
         self.session.clicked(std::time::Instant::now());
     }
 
@@ -101,7 +109,8 @@ impl Browser {
             }
             Outcome::GiveBack { size } => assert!(!page.opened && size == self.size),
             Outcome::Copy { size, .. } => {
-                assert!(page.opened && page.ready && size == self.size);
+                assert!(page.opened && page.ready || page.keeps_before);
+                assert_eq!(size, self.size);
             }
             Outcome::Title(title) => assert!(page.opened && title.len() <= MAX_TITLE),
             Outcome::Notice(_) => assert!(page.opened),
@@ -133,6 +142,17 @@ impl Browser {
             Outcome::Ready => {
                 assert!(page.opened && !page.ready);
                 page.ready = true;
+            }
+            Outcome::BeforeGone => {
+                assert!(page.keeps_before);
+                page.keeps_before = false;
+            }
+            Outcome::NoText => {
+                assert!(page.own && page.opened && !page.ready && !page.went_back);
+                assert!(!page.waits_for_a_picture);
+                page.went_back = true;
+                (page.ready, page.complete) = (page.keeps_before, true);
+                page.keeps_before = false;
             }
             Outcome::Complete => {
                 assert!(page.opened && page.ready && !page.complete);

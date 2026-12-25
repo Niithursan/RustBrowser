@@ -259,6 +259,52 @@ fn a_page_without_text_shows_with_its_first_picture_or_at_the_end() {
     assert!(tab.has(&Event::Ready) && tab.has(&Event::Complete));
 }
 
+/// Stop goes back to the page before if there is none.
+#[test]
+fn a_page_says_whether_any_text_of_it_has_arrived() {
+    for (html, has_text) in [
+        ("", false),
+        (
+            "<title>Title</title><style>p { color: red }</style><p> </p>",
+            false,
+        ),
+        ("<p>Words", true),
+        (
+            "<ul><li></li></ul><p style='display: none'>Words</p>",
+            false,
+        ),
+        ("<p style='visibility: hidden'>Words</p>", false),
+        ("<div style='display: flex'>Words</div>", true),
+        ("<table><td>Words</table>", true),
+        ("<input type=submit value=Send>", true),
+        ("<img src=a.png alt=Words>", false),
+    ] {
+        let mut tab = Tab::with(html);
+        assert!(!tab.page.has_text() || tab.has(&Event::Ready), "{html}");
+        tab.end();
+        if html.contains("a.png") {
+            tab.missing("a.png");
+        }
+        assert!(tab.has(&Event::Ready));
+        assert_eq!(tab.page.has_text(), has_text, "{html}");
+    }
+    let mut unseen = Page::open("https://a.example/", utf_8(), fonts());
+    unseen.add(b"<p>Words");
+    unseen.end();
+    while unseen.work(Duration::from_millis(8)) {}
+    assert!(unseen.has_text());
+}
+
+#[test]
+fn a_large_page_says_that_it_needs_room_before_it_shows() {
+    let sheet = "<link rel=stylesheet href=a.css>";
+    let mut tab = Tab::with(&(sheet.to_owned() + &paragraphs(1000)));
+    tab.end();
+    assert!(!tab.page.needs_room());
+    let tab = Tab::with(&(sheet.to_owned() + &"<b></b>".repeat(210_000)));
+    assert!(tab.page.needs_room() && !tab.has(&Event::Ready));
+}
+
 #[test]
 fn a_picture_keeps_its_space_only_if_the_page_states_its_size() {
     let mut tab = Tab::with(&format!(

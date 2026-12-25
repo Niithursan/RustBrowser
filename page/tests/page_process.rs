@@ -494,6 +494,61 @@ fn a_clicked_link_is_only_reported_and_the_browser_opens_pages_where_it_wants() 
     assert_eq!(process.status(), &Status::Running);
 }
 
+/// Until a page shows, the page process goes on drawing the page before, and has it back
+/// when the new one is stopped without text or given up.
+#[test]
+fn a_page_process_keeps_the_page_before_until_the_next_shows() {
+    let launcher = launcher();
+    let fonts = shared_fonts();
+    let signal = Arc::new(Signal::default());
+    let mut process = PageProcess::start(&launcher, &fonts, signal.wake()).unwrap();
+    let boxes = content("boxes");
+    signal.load(&mut process, boxes.clone(), 301.0);
+    process.resize(300, 200, 1.0).unwrap();
+    signal.loaded(&mut process, (300, 200));
+    let open = |process: &mut PageProcess, html: &str| {
+        process.open(Opening {
+            address: "rust-browser:test/next".into(),
+            sent: Sent::default(),
+            scroll: None,
+        });
+        process.add(html.as_bytes());
+    };
+    let shows_boxes = |process: &PageProcess, size: (u32, u32)| {
+        let expected = engine_picture_at(&boxes, size, 1.0, 301.0);
+        process.picture().unwrap().pixels == expected
+    };
+
+    open(&mut process, "<!DOCTYPE html><title>Next</title>");
+    assert_eq!(process.scroll(), 0.0);
+    process.resize(400, 250, 1.0).unwrap();
+    signal.until(&mut process, |p, _| picture_of(p, (400, 250)));
+    assert!(shows_boxes(&process, (400, 250)));
+    process.stop_page();
+    let changes = signal.until(&mut process, |_, changes| changes.contains(&Change::NoText));
+    assert!(!changes.contains(&Change::Ready), "{changes:?}");
+    assert_eq!(process.scroll(), 301.0);
+
+    open(&mut process, "<!DOCTYPE html><title>Next</title><p>Text");
+    process.end();
+    assert!(process.go_back() && !process.go_back());
+    process.resize(300, 200, 1.0).unwrap();
+    let changes = signal.until(&mut process, |p, _| picture_of(p, (300, 200)));
+    assert!(shows_boxes(&process, (300, 200)));
+    assert_eq!(process.scroll(), 301.0);
+    assert!(!changes.contains(&Change::Ready), "{changes:?}");
+
+    // Stopped with text, it shows, and then there is no way back.
+    open(&mut process, "<!DOCTYPE html><title>Next</title><p>Text");
+    process.stop_page();
+    let changes = signal.loaded(&mut process, (300, 200));
+    let after = signal.until(&mut process, |p, _| !p.hung());
+    assert!(changes.contains(&Change::Ready), "{changes:?}");
+    assert!(![changes, after].concat().contains(&Change::NoText));
+    assert!(!shows_boxes(&process, (300, 200)) && !process.go_back());
+    assert_eq!(process.status(), &Status::Running);
+}
+
 #[test]
 fn a_hole_in_the_lockdown_is_caught_and_nothing_is_sent() {
     let launcher = launcher();

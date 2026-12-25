@@ -80,6 +80,12 @@ pub enum Outcome {
     Ready,
     /// The page has all its contents and files.
     Complete,
+    /// The page was stopped and has no text. The page process shows the page before again if
+    /// it had it, and then owes a picture of it if there is a page area.
+    NoText,
+    /// The page process has no page any more to show until the latest is ready, or to go
+    /// back to.
+    BeforeGone,
     /// The page needs this file: [`Session::may_tell`] what comes of it.
     Wanted(Wanted),
     /// A link to this address was clicked. Only a request.
@@ -129,9 +135,33 @@ struct Loading {
     files: Vec<bool>,
     ready: bool,
     complete: bool,
+    /// It was told that the person stopped it before it was ready.
+    stopped: bool,
+}
+
+/// The page that a page process shows until the latest is ready.
+#[derive(Debug)]
+struct Kept {
+    /// The latest page's number when it was that.
+    page: u32,
+    loading: Loading,
 }
 
 impl Loading {
+    /// No page, of which nothing may come.
+    fn none() -> Loading {
+        Loading {
+            ended: true,
+            complete: true,
+            ..Loading::default()
+        }
+    }
+
+    /// Whether it has everything that is coming: its contents and what became of its files.
+    fn has_all(&self) -> bool {
+        self.ended && self.files.iter().all(|over| *over)
+    }
+
     /// Checks a request for a file. A correct page process numbers them one after the
     /// other and asks only for what a page may use.
     fn want(&mut self, number: u32, address: &str) -> Result<WebAddress, &'static str> {
@@ -175,6 +205,10 @@ pub struct Session {
     page: u32,
     opened: u32,
     loading: Loading,
+    /// The page before, while the latest is not ready.
+    before: Option<Kept>,
+    /// The latest page is one that the page process was told to go back to.
+    went_back: bool,
     /// Clicks sent to the latest page that followed no link so far.
     clicks: u32,
     /// When the latest was made, unless a link was followed with it or the page was hidden
@@ -208,6 +242,8 @@ impl Session {
             page: 0,
             opened: 0,
             loading: Loading::default(),
+            before: None,
+            went_back: false,
             clicks: 0,
             fresh_click: None,
         }
@@ -215,18 +251,74 @@ impl Session {
 
     /// Numbers a new page to open, which came from this address. Until the page
     /// process opens it, what it sends is about the page before. Moves and turns that
-    /// still wait were meant for that page too.
+    /// still wait were meant for that page too. The page shown until now is kept until
+    /// this one shows ([`Session::keeps_before`]), and nothing more comes of it.
     pub fn next_page(&mut self, address: &str) -> u32 {
+        let latest = std::mem::replace(
+            &mut self.loading,
+            Loading {
+                own: WebAddress::parse(address).is_ok_and(|address| address.is_own()),
+                ..Loading::default()
+            },
+        );
+        // One that never showed leaves the page before it in place.
+        if latest.ready && self.before.is_none() {
+            self.before = Some(Kept {
+                page: self.page,
+                loading: Loading {
+                    ended: true,
+                    complete: true,
+                    ..latest
+                },
+            });
+        }
+        self.went_back = false;
+        self.number_page()
+    }
+
+    fn number_page(&mut self) -> u32 {
         self.page += 1;
-        self.loading = Loading {
-            own: WebAddress::parse(address).is_ok_and(|address| address.is_own()),
-            ..Loading::default()
-        };
         self.clicks = 0;
         self.fresh_click = None;
         self.motion.pointer = None;
         self.motion.wheel = None;
         self.page
+    }
+
+    /// The page before is the latest again, whatever became of the one that was, and gets
+    /// this number. `None` if there is none.
+    pub fn go_back(&mut self) -> Option<u32> {
+        self.loading = self.before.take()?.loading;
+        self.went_back = true;
+        Some(self.number_page())
+    }
+
+    /// The latest page is shown, so none before it is kept. Whether there was one.
+    pub fn drop_before(&mut self) -> bool {
+        self.before.take().is_some()
+    }
+
+    /// Whether the page process keeps a page to show until the latest does.
+    pub fn keeps_before(&self) -> bool {
+        self.before.is_some()
+    }
+
+    /// The person stopped the latest page. Whether it is told so: only before it is ready,
+    /// and once.
+    pub fn stop_page(&mut self) -> bool {
+        let counts = self.page > 0 && !self.loading.ready;
+        counts && !std::mem::replace(&mut self.loading.stopped, true)
+    }
+
+    /// The files of the latest page that it was not told the end of.
+    pub fn open_files(&self) -> Vec<FileId> {
+        let files = (1..).zip(&self.loading.files);
+        let open = files.filter(|(_, over)| !**over);
+        let id = |(number, _)| FileId {
+            page: self.page,
+            number,
+        };
+        open.map(id).collect()
     }
 
     /// Whether there is a page whose contents have not ended.
@@ -377,13 +469,16 @@ impl Session {
                     background,
                 },
             ) => {
+                // Until the latest page is ready, pictures are of the page before.
+                let before = self.before.as_ref().map(|before| before.page);
+                let is_latest = self.opened == self.page;
                 if size == 0 || size > self.size {
                     Outcome::Stop(Fault::BadMessage("a picture for a size never set"))
-                } else if self.opened == self.page && !self.loading.ready {
+                } else if is_latest && !self.loading.ready && before.is_none() {
                     Outcome::Stop(Fault::BadMessage("a picture of a page that is not ready"))
                 } else if size < self.size {
                     Outcome::Late
-                } else if self.opened != self.page {
+                } else if !is_latest && before != Some(self.opened) {
                     Outcome::GiveBack { size }
                 } else {
                     Outcome::Copy {
@@ -400,6 +495,17 @@ impl Session {
                 self.opened = number;
                 Outcome::Opened
             }
+            (Phase::Running, ToBrowser::BeforeGone) => {
+                let was_kept = self.drop_before();
+                if !was_kept {
+                    // It may not have known yet that it has to go back.
+                    if !self.went_back || self.opened == self.page {
+                        return Outcome::Stop(Fault::BadMessage("no page before to give up"));
+                    }
+                    self.loading = Loading::none();
+                }
+                Outcome::BeforeGone
+            }
             (
                 Phase::Running,
                 ToBrowser::Title(_)
@@ -408,13 +514,16 @@ impl Session {
                 | ToBrowser::LinkFollowed(_)
                 | ToBrowser::Wanted { .. }
                 | ToBrowser::Ready
-                | ToBrowser::Complete,
+                | ToBrowser::Complete
+                | ToBrowser::NoText,
             ) if self.opened != self.page => Outcome::Late,
-            (Phase::Running, ToBrowser::Wanted { .. } | ToBrowser::Ready | ToBrowser::Complete)
-                if self.page == 0 =>
-            {
-                Outcome::Stop(Fault::BadMessage("about a page before any"))
-            }
+            (
+                Phase::Running,
+                ToBrowser::Wanted { .. }
+                | ToBrowser::Ready
+                | ToBrowser::Complete
+                | ToBrowser::NoText,
+            ) if self.page == 0 => Outcome::Stop(Fault::BadMessage("about a page before any")),
             (
                 Phase::Running,
                 ToBrowser::Wanted {
@@ -440,18 +549,20 @@ impl Session {
                 Outcome::Ready
             }
             (Phase::Running, ToBrowser::Complete) => {
-                let Loading {
-                    ended,
-                    files,
-                    ready,
-                    complete,
-                    ..
-                } = &mut self.loading;
-                let all_there = *ready && *ended && files.iter().all(|over| *over);
-                if std::mem::replace(complete, true) || !all_there {
+                let all_there = self.loading.ready && self.loading.has_all();
+                if std::mem::replace(&mut self.loading.complete, true) || !all_there {
                     return Outcome::Stop(Fault::BadMessage("a page complete too early or twice"));
                 }
                 Outcome::Complete
+            }
+            (Phase::Running, ToBrowser::NoText) => {
+                let latest = &self.loading;
+                if !latest.stopped || latest.ready || !latest.has_all() {
+                    return Outcome::Stop(Fault::BadMessage("a page gone that was not stopped"));
+                }
+                let before = self.before.take().map(|before| before.loading);
+                self.loading = before.unwrap_or_else(Loading::none);
+                Outcome::NoText
             }
             (Phase::Running, ToBrowser::LinkFollowed(_)) if !self.loading.ready => {
                 Outcome::Stop(Fault::BadMessage("a link of a page that is not ready"))
@@ -599,7 +710,12 @@ mod tests {
 
     #[test]
     fn nothing_about_a_page_comes_before_there_is_one() {
-        for message in [wanted(1, PAGE), ToBrowser::Ready, ToBrowser::Complete] {
+        for message in [
+            wanted(1, PAGE),
+            ToBrowser::Ready,
+            ToBrowser::Complete,
+            ToBrowser::NoText,
+        ] {
             assert!(stops(&mut running(), message.clone()), "{message:?}");
             // About the page before one that is being opened, it is late.
             let mut session = ready();
@@ -667,6 +783,140 @@ mod tests {
             session.next_size();
             assert!(stops(&mut session, picture));
         }
+    }
+
+    fn picture_for(size: u32) -> ToBrowser {
+        ToBrowser::Picture {
+            size,
+            complete: true,
+            background: [9; 3],
+        }
+    }
+
+    /// A page is shown and the next was opened.
+    fn in_the_gap() -> Session {
+        let mut session = ready();
+        session.next_size();
+        let number = session.next_page(PAGE);
+        assert!(session.keeps_before());
+        // Its last picture may still be on its way.
+        let copied = session.receive(picture_for(1));
+        assert!(matches!(copied, Outcome::Copy { size: 1, .. }));
+        session.receive(ToBrowser::PageOpened { number });
+        session
+    }
+
+    #[test]
+    fn until_a_page_is_ready_pictures_are_of_the_page_before() {
+        let mut session = in_the_gap();
+        let size = session.next_size();
+        let copied = session.receive(picture_for(size));
+        assert!(matches!(copied, Outcome::Copy { size: 2, .. }));
+        assert_eq!(session.receive(ToBrowser::Ready), Outcome::Ready);
+        // Until the latest is seen, there is a way back.
+        assert!(session.drop_before() && !session.drop_before());
+
+        // One that was replaced before it showed is not kept, nor its pictures.
+        let mut session = in_the_gap();
+        let number = session.next_page(PAGE);
+        assert!(session.keeps_before());
+        assert_eq!(session.receive(ToBrowser::Ready), Outcome::Late);
+        let given_back = session.receive(picture_for(1));
+        assert_eq!(given_back, Outcome::GiveBack { size: 1 });
+        session.receive(ToBrowser::PageOpened { number });
+        assert!(session.keeps_before());
+    }
+
+    #[test]
+    fn a_page_gives_way_only_after_it_was_stopped_and_has_all_that_comes() {
+        let mut session = in_the_gap();
+        let file = file(&mut session, 1);
+        assert!(session.stop_page() && !session.stop_page());
+        session.end();
+        assert_eq!(session.open_files(), [file]);
+        assert!(session.may_tell(file, &FilePart::Missing));
+        assert_eq!(session.open_files(), []);
+        assert_eq!(session.receive(ToBrowser::NoText), Outcome::NoText);
+        // The page before is shown again, and nothing more comes of it.
+        assert!(session.ready() && !session.takes_contents());
+        let copied = session.receive(picture_for(1));
+        assert!(matches!(copied, Outcome::Copy { .. }));
+        let scrolled = session.receive(ToBrowser::Scrolled { y: 1.0 });
+        assert_eq!(scrolled, Outcome::Scrolled(1.0));
+        session.clicked(Instant::now());
+        assert!(matches!(session.receive(link()), Outcome::LinkFollowed(_)));
+        assert!(!session.stop_page());
+        assert!(stops(&mut session, wanted(1, PAGE)));
+
+        // Not stopped, not all there, ready already, or twice.
+        let mut session = in_the_gap();
+        session.end();
+        assert!(stops(&mut session, ToBrowser::NoText));
+        let mut session = in_the_gap();
+        session.stop_page();
+        assert!(stops(&mut session, ToBrowser::NoText));
+        let mut session = in_the_gap();
+        session.stop_page();
+        session.end();
+        session.receive(ToBrowser::Ready);
+        assert!(stops(&mut session, ToBrowser::NoText));
+        let mut session = in_the_gap();
+        session.stop_page();
+        session.end();
+        session.receive(ToBrowser::NoText);
+        assert!(stops(&mut session, ToBrowser::NoText));
+    }
+
+    #[test]
+    fn a_page_that_is_gone_back_from_counts_for_nothing_any_more() {
+        for is_ready in [false, true] {
+            let mut session = in_the_gap();
+            if is_ready {
+                session.receive(ToBrowser::Ready);
+            }
+            let number = session.go_back().unwrap();
+            assert_eq!(session.go_back(), None);
+            assert!(session.ready() && !session.takes_contents());
+            // What it had sent before it heard so.
+            for late in [ToBrowser::Title("T".into()), wanted(1, PAGE)] {
+                assert_eq!(session.receive(late), Outcome::Late);
+            }
+            let given_back = session.receive(picture_for(1));
+            assert_eq!(given_back, Outcome::GiveBack { size: 1 });
+            session.receive(ToBrowser::PageOpened { number });
+            let copied = session.receive(picture_for(1));
+            assert!(matches!(copied, Outcome::Copy { .. }));
+            assert!(stops(&mut session, wanted(1, PAGE)));
+        }
+    }
+
+    #[test]
+    fn a_page_process_may_give_up_the_page_before_while_there_is_one() {
+        let mut session = in_the_gap();
+        assert_eq!(session.receive(ToBrowser::BeforeGone), Outcome::BeforeGone);
+        assert!(!session.keeps_before() && session.go_back().is_none());
+        assert!(stops(&mut session, ToBrowser::BeforeGone));
+
+        // Just before it was told to go back there.
+        let mut session = in_the_gap();
+        let number = session.go_back().unwrap();
+        assert_eq!(session.receive(ToBrowser::BeforeGone), Outcome::BeforeGone);
+        session.receive(ToBrowser::PageOpened { number });
+        assert!(!session.ready());
+        assert!(stops(&mut session, ToBrowser::BeforeGone));
+        assert!(stops(&mut running(), ToBrowser::BeforeGone));
+    }
+
+    #[test]
+    fn a_page_process_without_a_page_before_has_none_after_it_gave_way() {
+        let mut session = opened(PAGE);
+        assert!(!session.keeps_before());
+        session.next_size();
+        session.stop_page();
+        session.end();
+        assert_eq!(session.receive(ToBrowser::NoText), Outcome::NoText);
+        assert!(!session.ready());
+        assert!(stops(&mut session, picture_for(1)));
     }
 
     #[test]

@@ -142,6 +142,13 @@ pub enum Change {
     /// The page has all its contents and files, but for those that are missing, and its
     /// latest picture shows them if it has a page area.
     Complete,
+    /// The page was stopped before it showed ([`PageProcess::stop_page`]) and has no text, so
+    /// it is not shown. If this page process showed a page before it, it shows that again,
+    /// scrolled as it was; nothing more of it is loaded.
+    NoText,
+    /// The page process has given up the page before to make room, so that there is no way
+    /// back to it. After [`PageProcess::go_back`] it has no page at all.
+    BeforeGone,
     /// A page too large to read whole ([`Notice::TooLarge`]); a broken
     /// structure stops the page process instead.
     Notice(Notice),
@@ -225,6 +232,10 @@ pub struct PageProcess {
     focused: bool,
     /// How far down the page is scrolled, in CSS pixels, as last reported.
     scroll: f32,
+    /// The same of the page shown until the latest is ready.
+    scroll_before: f32,
+    /// What the page still asks for is missing.
+    cut_off: bool,
     /// Not yet handed out by [`PageProcess::pump`].
     changes: Vec<Change>,
     /// When the next "are you still there?" is due.
@@ -276,6 +287,8 @@ impl PageProcess {
             picture: None,
             focused: false,
             scroll: 0.0,
+            scroll_before: 0.0,
+            cut_off: false,
             changes: Vec::new(),
             next_tick: Instant::now() + TICK,
             last_look: Instant::now(),
@@ -392,23 +405,76 @@ impl PageProcess {
     }
 
     /// Opens a page in place of the page before; [`PageProcess::add`] its contents. The
-    /// last picture stays until the new page's first; nothing else of the page before is
-    /// reported any more.
+    /// page before stays, and is drawn for a new size too, until the new one is ready; but
+    /// nothing else of it is reported any more, and nothing more of it is loaded.
     pub fn open(&mut self, opening: Opening) {
+        let scroll = self.scroll;
+        let has_way_back = self.session.keeps_before();
         self.scroll = opening.scroll.unwrap_or(0.0);
+        self.cut_off = false;
         self.since_picture = None;
         let number = self.session.next_page(&opening.address);
+        if !has_way_back {
+            self.scroll_before = scroll;
+        }
+        self.drop_unsent();
+        self.send_or_keep(ToPage::Open {
+            number,
+            keeps_before: self.session.keeps_before(),
+            opening,
+        });
+    }
+
+    /// Drops what was not sent yet of the pages so far.
+    fn drop_unsent(&mut self) {
         // Every page is opened, in order, but nothing more of an earlier one is of use.
         let of_use = |message: &ToPage| {
             let of_a_page = matches!(
                 message,
-                ToPage::Contents(_) | ToPage::End | ToPage::File { .. }
+                ToPage::Contents(_) | ToPage::End | ToPage::File { .. } | ToPage::Stopped
             );
             !of_a_page
         };
         self.pending.keep_only(of_use);
         self.conversation.keep_only(of_use);
-        self.send_or_keep(ToPage::Open { number, opening });
+    }
+
+    /// Shows the page before again, scrolled as it was, in place of the latest, which has not
+    /// shown yet; nothing more of either is loaded. Returns false if there is none.
+    pub fn go_back(&mut self) -> bool {
+        let Some(number) = self.session.go_back() else {
+            return false;
+        };
+        self.is_back();
+        self.drop_unsent();
+        self.send_or_keep(ToPage::GoBack { number });
+        true
+    }
+
+    /// The page before is the latest again, and drawn once more.
+    fn is_back(&mut self) {
+        self.scroll = self.scroll_before;
+        let owed = self.session.ready() && self.area.is_some();
+        self.since_picture = owed.then(Instant::now);
+    }
+
+    /// Nothing more comes of the page: neither contents nor files, also ones that it asks
+    /// for later.
+    pub fn cut_off(&mut self) {
+        self.cut_off = true;
+        self.end();
+        for file in self.session.open_files() {
+            self.tell(file, FilePart::Missing);
+        }
+    }
+
+    /// The person stopped the page before it showed. It is cut off, and shows with what it
+    /// has if there is any text in that; otherwise it does not show ([`Change::NoText`]).
+    pub fn stop_page(&mut self) {
+        self.cut_off();
+        if self.session.stop_page() {
+            self.send_or_keep(ToPage::Stopped);
+        }
     }
 
     /// Adds the next contents of the page, however many. After their end none are sent.
@@ -698,6 +764,9 @@ impl PageProcess {
                 picture.background = background;
                 self.since_picture = None;
                 self.give_back(size);
+                if self.session.ready() && self.session.drop_before() {
+                    self.send(ToPage::DropBefore);
+                }
                 self.changes.push(Change::Picture);
                 self.conversation.leave_the_rest();
             }
@@ -707,6 +776,17 @@ impl PageProcess {
                 self.changes.push(Change::Ready);
             }
             Outcome::Complete => self.changes.push(Change::Complete),
+            Outcome::NoText => {
+                self.is_back();
+                self.changes.push(Change::NoText);
+            }
+            Outcome::BeforeGone => {
+                if !self.session.ready() {
+                    self.since_picture = None;
+                }
+                self.changes.push(Change::BeforeGone);
+            }
+            Outcome::Wanted(wanted) if self.cut_off => self.tell(wanted.file, FilePart::Missing),
             Outcome::Wanted(wanted) => self.changes.push(Change::Wanted(wanted)),
             Outcome::GiveBack { size } => self.give_back(size),
             Outcome::LinkFollowed(address) => {

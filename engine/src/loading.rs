@@ -14,14 +14,12 @@
 //! pictures, so they change nothing about how it ends.
 
 use crate::address::Base;
-use crate::css::selector::PseudoElement;
 use crate::dom::{self, Document};
 use crate::flow::{self, FlowTree};
 use crate::html::{self, Parsed, tree_builder::Copy};
 use crate::image::{File, Images, Missing, Seen};
 use crate::layout::{Layout, LayoutCache, LayoutTree};
 use crate::pace::{Pace, Progress};
-use crate::paint::Part;
 use crate::style::sheets::{Arrived, Collector, MOST_WANTED, RuleSet, Sheets};
 use crate::style::{self, Computing, Ignored, ShownPicture, Styles};
 use crate::{Before, Drawing, Event, Fonts, Notice, Page, Resources, Sent, Viewport};
@@ -52,6 +50,8 @@ const BEFORE_DRAFTS: Duration = Duration::from_millis(if cfg!(fuzzing) { 0 } els
 const DRAFT_MEMORY: usize = 200 << 20;
 /// A page that is still being read is copied for a draft, up to this many nodes.
 const MOST_COPIED: usize = 400_000;
+/// A page of more nodes needs the memory of whatever else is there.
+const MANY_NODES: usize = 200_000;
 
 /// A file that a page asked for. A page numbers them from 1 on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -499,21 +499,8 @@ impl Making {
 
     /// Whether there is any text or picture of the page's own to see in it.
     fn has_something(&self) -> bool {
-        let Some((_, drawing, _)) = &self.made.drawing else {
-            return false;
-        };
-        let says = |piece: &crate::lines::TextPiece| match piece.pseudo {
-            None => {
-                let text = self.made.document.text(piece.node);
-                let shown = text.and_then(|text| text.get(piece.range.clone()));
-                shown.is_some_and(|text| !text.trim().is_empty())
-            }
-            // The words of a control.
-            Some(pseudo) => pseudo == PseudoElement::Label,
-        };
-        let mut painted = drawing.tree.painted().into_iter();
-        self.made.images.decoded() > 0
-            || painted.any(|item| matches!(item.part, Part::Text(piece) if says(piece)))
+        self.made.drawing.is_some()
+            && (self.made.images.decoded() > 0 || self.made.flow.has_text(&self.made.styles))
     }
 }
 
@@ -602,6 +589,15 @@ impl Loading {
     /// Whether the page shows all of itself and not a draft.
     pub fn is_shown_whole(&self) -> bool {
         self.is_shown_whole
+    }
+
+    /// See [`Page::needs_room`].
+    pub fn needs_room(&self) -> bool {
+        let nodes = match &self.page.stage {
+            Stage::Reading(reading) => reading.reader.nodes(),
+            _ => self.page.made.document.nodes.len(),
+        };
+        nodes > MANY_NODES || self.page.memory_left() < flow::MOST_MEMORY - DRAFT_MEMORY
     }
 
     /// Works on the page itself.
@@ -968,6 +964,24 @@ impl Page {
     /// [`Page::work`] again after that. `None` if there is nothing before then.
     pub fn resumes_in(&self) -> Option<Duration> {
         self.loading.as_ref()?.draft_due(self)
+    }
+
+    /// Whether there is any text to see in what the page shows, which it does from
+    /// [`Event::Ready`] on.
+    pub fn has_text(&self) -> bool {
+        self.flow.has_text(&self.styles)
+    }
+
+    /// Whether the page is so large, or turns out to be while it loads, that no other page
+    /// should be kept in memory beside it.
+    pub fn needs_room(&self) -> bool {
+        match &self.loading {
+            Some(loading) => loading.needs_room(),
+            None => {
+                let left = self.flow.memory_left.saturating_sub(self.images.decoded());
+                left < flow::MOST_MEMORY - 2 * DRAFT_MEMORY
+            }
+        }
     }
 
     fn go_on(&mut self, pace: &mut Pace) -> Progress {

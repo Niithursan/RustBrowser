@@ -95,6 +95,23 @@ pub struct FlowTree {
     pub memory_left: usize,
 }
 
+impl FlowTree {
+    /// Whether it holds any visible text of the page's own, or the words of a control. What
+    /// style sheets make and what stands for a missing picture are neither.
+    pub fn has_text(&self, styles: &Styles) -> bool {
+        let contents = self.boxes.iter().flat_map(|of| &of.contents);
+        contents.into_iter().any(|content| match content {
+            Content::Lines(paragraph) => paragraph.runs.iter().any(|run| {
+                let own = matches!(run.source.pseudo, None | Some(PseudoElement::Label));
+                let text = paragraph.text.get(run.text.clone());
+                let is_visible = || run.source.style(styles).is_some_and(|s| s.visible);
+                own && text.is_some_and(|text| !text.trim().is_empty()) && is_visible()
+            }),
+            _ => false,
+        })
+    }
+}
+
 /// About the most memory a page's nodes, boxes and text may take, so that one
 /// past it shows its start instead of being ended at the page process's 1 GiB.
 /// Only pages of hundreds of thousands of elements, or of several megabytes of
