@@ -5,7 +5,7 @@
 //! checks, what the browser does with it. A message no correct page process
 //! could send stops the session for good.
 
-use crate::message::{FileKind, FilePart, MAX_FILES, Notice, ToBrowser, ToPage};
+use crate::message::{FileKind, FilePart, MAX_FILES, Notice, SheetProblem, ToBrowser, ToPage};
 use std::time::{Duration, Instant};
 use web_address::WebAddress;
 
@@ -80,7 +80,7 @@ pub enum Outcome {
     Ready,
     /// The page has all its contents and files.
     Complete,
-    /// The page was stopped and has no text. The page process shows the page before again if
+    /// The page was stopped or broke off, and has no text. The page process shows the page before again if
     /// it had it, and then owes a picture of it if there is a page area.
     NoText,
     /// The page process has no page any more to show until the latest is ready, or to go
@@ -95,6 +95,12 @@ pub enum Outcome {
     LinkFollowed(String),
     Title(String),
     Notice(Notice),
+    /// The page does without this style sheet, named at its top. No file is one that the
+    /// browser was not asked for.
+    StyleSheetMissing {
+        file: Option<FileId>,
+        problem: SheetProblem,
+    },
     /// The answer to the latest "are you still there?".
     StillHere,
     /// The page is scrolled this many CSS pixels down.
@@ -140,6 +146,8 @@ struct Loading {
     complete: bool,
     /// It was told that the person stopped it before it was ready.
     stopped: bool,
+    /// Its contents were damaged or ended too early: it was told so, or found out itself.
+    broke_off: bool,
 }
 
 /// The page that a page process shows until the latest is ready.
@@ -337,6 +345,12 @@ impl Session {
         takes
     }
 
+    /// The contents of the latest page end too early. Whether it is told so: only before their
+    /// end, and once.
+    pub fn break_off(&mut self) -> bool {
+        self.takes_contents() && !std::mem::replace(&mut self.loading.broke_off, true)
+    }
+
     /// Whether the page process may be told this of a file: only of one that the latest
     /// page asked for, and nothing after its end.
     pub fn may_tell(&mut self, file: FileId, part: &FilePart) -> bool {
@@ -518,14 +532,16 @@ impl Session {
                 | ToBrowser::Wanted { .. }
                 | ToBrowser::Ready
                 | ToBrowser::Complete
-                | ToBrowser::NoText,
+                | ToBrowser::NoText
+                | ToBrowser::StyleSheetMissing { .. },
             ) if self.opened != self.page => Outcome::Late,
             (
                 Phase::Running,
                 ToBrowser::Wanted { .. }
                 | ToBrowser::Ready
                 | ToBrowser::Complete
-                | ToBrowser::NoText,
+                | ToBrowser::NoText
+                | ToBrowser::StyleSheetMissing { .. },
             ) if self.page == 0 => Outcome::Stop(Fault::BadMessage("about a page before any")),
             (
                 Phase::Running,
@@ -560,7 +576,8 @@ impl Session {
             }
             (Phase::Running, ToBrowser::NoText) => {
                 let latest = &self.loading;
-                if !latest.stopped || latest.ready || !latest.has_all() {
+                let may = latest.stopped || latest.broke_off;
+                if !may || latest.ready || !latest.has_all() {
                     return Outcome::Stop(Fault::BadMessage("a page gone that was not stopped"));
                 }
                 let before = self.before.take().map(|before| before.loading);
@@ -580,7 +597,23 @@ impl Session {
                 }
             }
             (Phase::Running, ToBrowser::Title(title)) => Outcome::Title(title),
-            (Phase::Running, ToBrowser::Notice(notice)) => Outcome::Notice(notice),
+            (Phase::Running, ToBrowser::Notice(notice)) => {
+                self.loading.broke_off |= notice == Notice::Incomplete;
+                Outcome::Notice(notice)
+            }
+            (Phase::Running, ToBrowser::StyleSheetMissing { number, problem }) => {
+                let at = (number as usize).checked_sub(1);
+                // Only of one that all has come of can a page know.
+                if at.is_some_and(|at| self.loading.files.get(at) != Some(&true)) {
+                    let what = "a style sheet missing that is not over or was never wanted";
+                    return Outcome::Stop(Fault::BadMessage(what));
+                }
+                let page = self.page;
+                Outcome::StyleSheetMissing {
+                    file: at.map(|_| FileId { page, number }),
+                    problem,
+                }
+            }
             (Phase::Running, ToBrowser::Scrolled { y }) => Outcome::Scrolled(y),
             (Phase::Running, ToBrowser::MotionHandled) => {
                 match self.motion.unanswered.checked_sub(1) {
@@ -868,6 +901,55 @@ mod tests {
         session.end();
         session.receive(ToBrowser::NoText);
         assert!(stops(&mut session, ToBrowser::NoText));
+    }
+
+    #[test]
+    fn a_page_that_broke_off_may_be_gone_too() {
+        let mut session = in_the_gap();
+        assert!(session.break_off() && !session.break_off());
+        assert!(stops(&mut session, ToBrowser::NoText), "not at its end");
+
+        let mut session = in_the_gap();
+        assert!(session.break_off() && session.end() && !session.break_off());
+        assert_eq!(session.receive(ToBrowser::NoText), Outcome::NoText);
+
+        // The page process unpacks it, so only that can tell when it is damaged.
+        let mut session = in_the_gap();
+        assert!(session.end() && !session.break_off());
+        let notice = Outcome::Notice(Notice::Incomplete);
+        let damaged = ToBrowser::Notice(Notice::Incomplete);
+        assert_eq!(session.receive(damaged), notice);
+        assert_eq!(session.receive(ToBrowser::NoText), Outcome::NoText);
+        // The next page is another.
+        session.next_page(PAGE);
+        session.end();
+        let number = session.page;
+        session.receive(ToBrowser::PageOpened { number });
+        assert!(stops(&mut session, ToBrowser::NoText));
+    }
+
+    #[test]
+    fn a_style_sheet_is_only_missing_once_all_came_of_it() {
+        let missing = |number| ToBrowser::StyleSheetMissing {
+            number,
+            problem: SheetProblem::Missing,
+        };
+        let said = |file| Outcome::StyleSheetMissing {
+            file,
+            problem: SheetProblem::Missing,
+        };
+        let mut session = opened(PAGE);
+        // One that no page may have, so nobody was asked for it.
+        assert_eq!(session.receive(missing(0)), said(None));
+        let file = file(&mut session, 1);
+        assert!(session.may_tell(file, &FilePart::Missing));
+        assert_eq!(session.receive(missing(1)), said(Some(file)));
+        assert!(stops(&mut session, missing(2)), "never wanted");
+
+        let mut session = opened(PAGE);
+        session.receive(wanted(1, PAGE));
+        assert!(stops(&mut session, missing(1)), "still under way");
+        assert!(stops(&mut running(), missing(0)), "before any page");
     }
 
     #[test]
