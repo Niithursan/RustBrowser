@@ -154,8 +154,12 @@ impl Place {
             Err(wrong) if input.len() > MAX_ADDRESS => (input.to_owned(), Some(wrong)),
             Err(wrong) => (navigation::with_scheme(input), Some(wrong)),
         };
-        Place::website(&address)
-            .ok_or_else(|| wrong.unwrap_or_else(|| "That website address is invalid.".into()))
+        match (Place::website(&address), wrong) {
+            // Part of a password would be its path: `my_name:12/secret@host.example`.
+            (Some(Place::Address(_)), Some(wrong)) | (None, Some(wrong)) => Err(wrong),
+            (Some(place), _) => Ok(place),
+            (None, None) => Err("That website address is invalid.".into()),
+        }
     }
 
     /// The website at an address that is written out with its scheme, also if it cannot
@@ -165,10 +169,7 @@ impl Place {
             return Some(Place::Address(address));
         }
         let scheme = address.split_once("://")?.0;
-        if !["http", "https"]
-            .iter()
-            .any(|web| scheme.eq_ignore_ascii_case(web))
-        {
+        if !navigation::is_web(scheme) {
             return None;
         }
         let read = without_login(address)?;
@@ -1176,6 +1177,14 @@ mod tests {
             ("http://user@example.com:8080", "http://example.com:8080/"),
             ("user:secret@example.com", "https://example.com/"),
             ("https://:secret@example.com/", "https://example.com/"),
+            // Typed without `https://`, each of these was once taken for search words.
+            ("my_name:secret@intranet", "https://intranet/"),
+            ("1name:secret@intranet", "https://intranet/"),
+            ("me%40work:secret@intranet", "https://intranet/"),
+            ("me@work:secret@intranet", "https://intranet/"),
+            ("name:secret@intranet", "https://intranet/"),
+            ("my_name:secret@host.example", "https://host.example/"),
+            ("https://my_name:secret@intranet", "https://intranet/"),
         ] {
             let place = typed(input);
             assert_eq!(place.text(), address);
@@ -1191,6 +1200,28 @@ mod tests {
         let link = typed("https://a.example/").linked("https://name:word@b.example/");
         let refused = link.unwrap().refusal(OPEN, NOW);
         assert_eq!(refused, Some(Refusal::Login));
+    }
+
+    #[test]
+    fn a_login_that_is_no_address_is_an_error_without_its_password() {
+        for input in [
+            "my_name:se/cret@host.example",
+            "my_name:se?cret@host.example",
+            "name:se/cret@host.example",
+            // Could be read as the port and path of a server called `my_name`.
+            "my_name:12/cret@host.example",
+            "my_name:/cret@host.example",
+        ] {
+            let wrong = Place::typed(input).unwrap_err();
+            assert!(wrong.contains("usernames or passwords"), "{input}: {wrong}");
+            assert!(!wrong.contains("cret"), "{input}: {wrong}");
+        }
+        // Not a login: still words and an address.
+        assert_eq!(typed("user@intranet"), Place::Words("user@intranet".into()));
+        assert_eq!(
+            typed("localhost:8080/@name").text(),
+            "https://localhost:8080/@name"
+        );
     }
 
     #[test]
