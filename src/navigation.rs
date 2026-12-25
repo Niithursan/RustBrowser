@@ -53,34 +53,40 @@ pub fn typed(input: &str) -> Result<Typed, String> {
                     .chars()
                     .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
         });
-    let typed = if explicit_scheme || (!input.chars().any(char::is_whitespace) && host_like) {
+    let read = if explicit_scheme || (!input.chars().any(char::is_whitespace) && host_like) {
         address(input).map(Typed::Address)
     } else {
         Ok(Typed::Words(input.into()))
     };
-    match typed {
-        // Such as `localhost:8080/@name`, whose `@` belongs to the path.
-        Ok(Typed::Address(_)) => typed,
-        _ if looks_like_login(input) => Err(NO_LOGINS.into()),
-        _ => typed,
+    match (&read, login(input)) {
+        (_, None) => read,
+        // Such as `localhost:8080/@name`, whose `@` belongs to the path. A colon with no
+        // port after it is taken for the start of a password instead.
+        (Ok(Typed::Address(_)), Some((name, password)))
+            if name.contains(['/', '?', '#']) || !password.starts_with(['/', '?', '#']) =>
+        {
+            read
+        }
+        _ => Err(NO_LOGINS.into()),
     }
 }
 
-/// Whether text without spaces has the shape `name:password@host`, with or without
-/// `http://` or `https://` before it. The name and password may hold characters that no
-/// address allows there, such as `/`, so this is broader than what [`Url`] reads as a login.
-fn looks_like_login(input: &str) -> bool {
+/// Splits text without spaces that has the shape `name:password@host`, with or without
+/// `http://` or `https://` before it, at its first colon. Name and password may hold
+/// characters that no address allows there, such as `/`, so some addresses have this
+/// shape too: `localhost:8080/@name`.
+fn login(input: &str) -> Option<(&str, &str)> {
     if input.chars().any(char::is_whitespace) || names_other_scheme(input) {
-        return false;
+        return None;
     }
-    let login = match input.split_once("://") {
+    let text = match input.split_once("://") {
         Some((scheme, rest)) if is_web(scheme) => rest,
         // `ftp://name@host`, but not `name:password@host/?to=https://other.example`.
-        Some((scheme, _)) if !scheme.contains([':', '/', '?', '#', '@']) => return false,
+        Some((scheme, _)) if !scheme.contains([':', '/', '?', '#', '@']) => return None,
         _ => input,
     };
-    login.split_once(':').is_some_and(|(_, password)| {
-        password
+    text.split_once(':').filter(|(_, password_and_host)| {
+        password_and_host
             .split('@')
             .skip(1)
             .any(|host| !host.is_empty() && !host.starts_with(['/', '?', '#']))
@@ -237,6 +243,9 @@ mod tests {
             "my_name:12/cret@intranet",
             "my_name:se/c@ret@intranet",
             "my_name:secret@intranet/a@",
+            // Nobody writes an address with a colon and no port.
+            "name:/secret@intranet",
+            "first.last:?secret@host.example",
             // No scheme and no address, but still a password.
             "name:se/cret@host.example",
             "my.name:se/cret@host.example",
@@ -252,7 +261,7 @@ mod tests {
         }
     }
     #[test]
-    fn text_without_a_login_is_searched_or_opened_as_before() {
+    fn text_without_a_login_is_treated_as_before() {
         for (input, search) in [
             ("user@intranet", "user%40intranet"),
             ("c++ map::at", "c%2B%2B+map%3A%3Aat"),
@@ -272,6 +281,10 @@ mod tests {
             ("intranet:8080/@name", "https://intranet:8080/@name"),
             ("host.example/a:b@c", "https://host.example/a:b@c"),
             ("https://host.example/@name", "https://host.example/@name"),
+            (
+                "https://archive.example/https://host.example/@name",
+                "https://archive.example/https://host.example/@name",
+            ),
         ] {
             assert_eq!(resolve(input, SearchEngine::Google).unwrap(), address);
         }

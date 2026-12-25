@@ -155,8 +155,13 @@ impl Place {
             Err(wrong) => (navigation::with_scheme(input), Some(wrong)),
         };
         match (Place::website(&address), wrong) {
-            // Part of a password would be its path: `my_name:12/secret@host.example`.
-            (Some(Place::Address(_)), Some(wrong)) | (None, Some(wrong)) => Err(wrong),
+            // Text that was refused never becomes an address after all: in
+            // `my_name:12/secret@host.example` the path would be part of the password.
+            (Some(Place::Address(_)) | None, Some(wrong)) => Err(wrong),
+            // The same where an `@` is left, as in `my_name:pass@word/x@host.example`.
+            (Some(Place::WithLogin(address)), Some(wrong)) if address.as_str().contains('@') => {
+                Err(wrong)
+            }
             (Some(place), _) => Ok(place),
             (None, None) => Err("That website address is invalid.".into()),
         }
@@ -1177,7 +1182,7 @@ mod tests {
             ("http://user@example.com:8080", "http://example.com:8080/"),
             ("user:secret@example.com", "https://example.com/"),
             ("https://:secret@example.com/", "https://example.com/"),
-            // Typed without `https://`, each of these was once taken for search words.
+            // Whatever the username looks like, with `https://` or without.
             ("my_name:secret@intranet", "https://intranet/"),
             ("1name:secret@intranet", "https://intranet/"),
             ("me%40work:secret@intranet", "https://intranet/"),
@@ -1211,6 +1216,10 @@ mod tests {
             // Could be read as the port and path of a server called `my_name`.
             "my_name:12/cret@host.example",
             "my_name:/cret@host.example",
+            // Could be read as a login at the server `cret`, or at one called `work`.
+            "my_name:se@cret/x@host.example",
+            "my_name:se@cret?x@host.example",
+            "me@work:12/cret@host.example",
         ] {
             let wrong = Place::typed(input).unwrap_err();
             assert!(wrong.contains("usernames or passwords"), "{input}: {wrong}");
