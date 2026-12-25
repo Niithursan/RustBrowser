@@ -1210,7 +1210,9 @@ only hides an item, and `safe` counts only across the row for a box out of the f
 Grids follow both in the same way: tracks of every kind with `minmax()`, `fit-content()`
 and `repeat()`, `auto-fill` and `auto-fit` included, lines and areas with names, placement
 with and without `dense`, and boxes out of the flow in the area they name. A grid has at
-most 10,000 rows and as many columns, and what goes past them is in the last one. `subgrid`
+most 10,000 rows and as many columns, and what goes past them is in the last one. The work of
+finding room for the items of one grid is limited: past that, which takes many hundreds of
+items of different sizes, they go side by side below the rest. `subgrid`
 and masonry are ignored, `justify-self: baseline` counts as `start`, and a tick box stays
 square where Edge stretches its box.
 Tables follow the standard and Edge too: parts that the page leaves out are

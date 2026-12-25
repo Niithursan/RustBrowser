@@ -778,13 +778,19 @@ fn template_shorthand(words: &mut Words<'_>) -> Option<Vec<(Property, Declared)>
     let mut names = Vec::new();
     let mut sizes = Vec::new();
     let mut before = words.names().unwrap_or_default();
+    let mut is_open = false;
     while let Some(text) = words.string() {
         texts.push(text);
         sizes.push(words.take(track_size).unwrap_or(TrackSize::AUTO));
         names.push(std::mem::take(&mut before));
-        // One list of names ends this row and another starts the next one.
         before = words.names().unwrap_or_default();
-        before.extend(words.names().unwrap_or_default());
+        // One list of names ends this row, and only another row can start with one more.
+        let next = words.names();
+        is_open = next.is_some();
+        before.extend(next.unwrap_or_default());
+    }
+    if is_open {
+        return None;
     }
     names.push(before);
     let areas = Arc::new(areas(&texts)?);
@@ -1081,6 +1087,8 @@ mod tests {
             "grid-row: 1 / 2 / 3",
             "grid-area: 1 / 2 / 3 / 4 / 5",
             "grid-template: 'a' / repeat(2, 10px)",
+            "grid-template: 'a' [x] [y]",
+            "grid-template: 'a' [x] [y] / 10px",
             "grid: auto-flow / auto-flow",
             "justify-items: auto",
         ] {

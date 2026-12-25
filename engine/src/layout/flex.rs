@@ -902,12 +902,8 @@ impl Layout {
     /// the flow would stand in: as if it were the only item (section 4.1).
     fn out_room(&self, flex: &Flex, flow: usize, (main, cross): (f32, f32)) -> (Space, Space) {
         let own = self.style(flow).flex.align_self;
-        let align = if own == Alignment::AUTO {
-            let around = self.frames.last().map(|frame| self.style(frame.flow));
-            around.map_or(Alignment::NORMAL, |style| style.flex.align_items)
-        } else {
-            own
-        };
+        let around = self.frames.last().map(|frame| self.style(frame.flow));
+        let align = own.or(around.map_or(Alignment::NORMAL, |style| style.flex.align_items));
         let align = Alignment {
             at: match align.at {
                 Align::Baseline => Align::Start,

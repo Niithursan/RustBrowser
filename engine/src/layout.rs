@@ -2542,8 +2542,8 @@ impl Layout {
         let margin_bottom = self.margin_bottom(spot.flow, containing);
         // Lines that are items count with the first of them, and those in a table
         // do not count.
-        let flex = self.style(spot.flow).display.holds_items();
-        let baseline = first_baseline.filter(|_| flex).or(baseline);
+        let has_items = self.style(spot.flow).display.holds_items();
+        let baseline = first_baseline.filter(|_| has_items).or(baseline);
         // One that cuts its lines has its bottom for a baseline.
         let baseline = baseline.filter(|_| !clips);
         if let Some(baseline) = baseline.or_else(|| clips.then_some(height + margin_bottom.size)) {
@@ -2593,8 +2593,9 @@ impl Layout {
         let on_line = (!block.clips || self.keeps_baseline(flow)) && !block.floats;
         // A flex container, a grid and a table stand on their first line, also when they cut it.
         let holder = self.tree.boxes.get(flow);
-        let flex = holder.is_some_and(|holder| holder.items.is_some() || holder.table.is_some());
-        let (on_line, baseline) = if flex && !block.floats {
+        let on_first =
+            holder.is_some_and(|holder| holder.items.is_some() || holder.table.is_some());
+        let (on_line, baseline) = if on_first && !block.floats {
             (true, alone.first_baseline.or(alone.baseline))
         } else {
             (on_line, alone.baseline)
@@ -4232,6 +4233,18 @@ mod tests {
                  [c] minmax(0, 1fr) fit-content(9px))'>{}</div>",
                 items(&|at| format!("grid-column: b {} / span c", at % 4000 + 1))
             ),
+            // Tall ones of any height in rows of a pixel.
+            format!(
+                "<div style='display: grid; grid-auto-flow: dense; grid-auto-rows: 1px; \
+                 grid-template-columns: repeat(4, 1fr)'>{}</div>",
+                items(&|at| format!("grid-row: span {}", at * 7919 % 400 + 50))
+            ),
+            // Every one over all of the tracks that the page wrote out.
+            format!(
+                "<div style='display: grid; grid-template-rows: {}'>{}</div>",
+                "1px ".repeat(10_000),
+                items(&|_| "grid-area: 1 / 1 / -1 / -1".into()).repeat(5)
+            ),
             format!(
                 "<div style='display: grid; align-items: baseline'>{}</div>",
                 items(&|at| format!("order: {}; height: {}px", 20_000 - at, at % 50))
@@ -4816,8 +4829,8 @@ mod tests {
         }
     }
 
-    /// Without the limit for the whole page: flex containers charge it only for what
-    /// is really laid out again.
+    /// Without the limit for the whole page: grids charge it only for what is really laid
+    /// out again.
     #[test]
     fn grid_items_taken_over_are_as_if_they_were_laid_out_again() {
         let styles = [&GRID_STYLES[..], &GRID_STYLES, &FLEX_STYLES, &STYLES].concat();
@@ -4838,6 +4851,8 @@ mod tests {
         }
     }
 
+    /// Without the limit for the whole page: flex containers charge it only for what
+    /// is really laid out again.
     #[test]
     fn flex_items_taken_over_are_as_if_they_were_laid_out_again() {
         let styles = [&FLEX_STYLES[..], &FLEX_STYLES, &STYLES].concat();

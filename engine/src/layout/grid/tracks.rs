@@ -1,7 +1,7 @@
 //! How wide the columns and how tall the rows of a grid are (CSS Grid 1 section 12).
 //!
-//! Tracks of the same size that nothing tells apart are one [`Set`], so thousands of
-//! empty ones cost as much as one. Between two lines where an item starts or ends the
+//! Repeated tracks that nothing tells apart are one [`Set`], so thousands of empty ones
+//! cost as much as one; tracks that a page writes out each have their own. Between two lines where an item starts or ends the
 //! tracks repeat a pattern of sets ([`Stretch`]). Sums are in double precision, since a
 //! grid can have thousands of tracks.
 
@@ -69,6 +69,8 @@ struct Set {
     grows: bool,
     /// How much larger the items that were looked at make it, if they are over it.
     plan: Option<f64>,
+    /// How long the tracks before it in a turn of its stretch are, once they have places.
+    into_turn: f64,
 }
 
 impl Set {
@@ -88,23 +90,38 @@ impl Set {
             Breadth::Auto => Limit::Auto,
             Breadth::FitContent(l) => length(l).map_or(Limit::MaxContent, Limit::Fit),
         };
-        let base = match min {
-            Base::Fixed(size) => size,
-            _ => 0.0,
-        };
-        let limit = match max {
-            Limit::Fixed(size) => size.max(base),
-            Limit::Fr(_) => base,
-            _ => f64::INFINITY,
-        };
-        Set {
+        let mut set = Set {
             count: count.into(),
             min,
             max,
-            base,
-            limit,
+            base: 0.0,
+            limit: 0.0,
             grows: false,
             plan: None,
+            into_turn: 0.0,
+        };
+        set.start_over();
+        set
+    }
+
+    /// Its size before anything in it counts.
+    fn start_over(&mut self) {
+        self.base = match self.min {
+            Base::Fixed(size) => size,
+            _ => 0.0,
+        };
+        self.limit = match self.max {
+            Limit::Fixed(size) => size.max(self.base),
+            Limit::Fr(_) => self.base,
+            _ => f64::INFINITY,
+        };
+    }
+
+    /// Its size, if nothing in it can change that.
+    fn known(&self) -> Option<f64> {
+        match (self.min, self.max) {
+            (Base::Fixed(min), Limit::Fixed(max)) if max <= min => Some(min),
+            _ => None,
         }
     }
 
@@ -130,6 +147,18 @@ struct Stretch {
     /// Where they start, and how many tracks that are not closed come before.
     at: f64,
     before: u32,
+    /// How long one turn of its sets is, once they have places.
+    turn: f64,
+}
+
+/// What is known of the tracks before a stretch while nothing has a size yet. Kept, as
+/// adding up all tracks of every item could take a page as long as both together.
+#[derive(Clone, Copy, Debug, Default)]
+struct Known {
+    length: f64,
+    /// How many sets go by what is in them.
+    unknown: usize,
+    open: u32,
 }
 
 /// What a grid says about its tracks along one axis.
@@ -147,6 +176,8 @@ pub(super) struct Template<'s> {
 #[derive(Debug)]
 pub(super) struct Axis {
     stretches: Vec<Stretch>,
+    /// Of the tracks before each stretch, and of all.
+    known: Vec<Known>,
     sets: Vec<Set>,
     tracks: u32,
     /// How many tracks take room, and what is between two of them.
@@ -284,6 +315,7 @@ impl Axis {
         };
         let mut axis = Axis {
             stretches: Vec::with_capacity(cuts.len()),
+            known: Vec::with_capacity(cuts.len()),
             sets: Vec::new(),
             tracks,
             open: 0,
@@ -330,13 +362,25 @@ impl Axis {
                 closed: fits,
                 at: 0.0,
                 before: 0,
+                turn: 0.0,
             });
         }
         if axis.stretches.iter().any(|stretch| stretch.closed) {
             axis.open_where_items_are(lines);
         }
-        let open = axis.stretches.iter().filter(|stretch| !stretch.closed);
-        axis.open = open.map(|stretch| stretch.count).sum();
+        let mut known = Known::default();
+        for stretch in &axis.stretches {
+            axis.known.push(known);
+            for set in &axis.sets[stretch.sets.clone()] {
+                match set.known() {
+                    Some(size) => known.length += size * set.count,
+                    None => known.unknown += 1,
+                }
+            }
+            known.open += if stretch.closed { 0 } else { stretch.count };
+        }
+        axis.known.push(known);
+        axis.open = known.open;
         axis
     }
 
@@ -391,17 +435,9 @@ impl Axis {
     /// them is, and then how long they are together.
     pub fn known(&self, lines: Lines) -> Option<f64> {
         let over = self.over(lines);
-        let mut length = 0.0;
-        for set in &self.sets[self.sets_of(&over)] {
-            match (set.min, set.max) {
-                (Base::Fixed(min), Limit::Fixed(max)) if max <= min => length += min * set.count,
-                _ => return None,
-            }
-        }
-        let open = self.stretches[over]
-            .iter()
-            .filter(|stretch| !stretch.closed);
-        Some(length + self.gaps(open.map(|stretch| stretch.count).sum()))
+        let (before, after) = (self.known.get(over.start)?, self.known.get(over.end)?);
+        let length = after.length - before.length + self.gaps(after.open - before.open);
+        (after.unknown == before.unknown).then_some(length)
     }
 
     /// Whether any track goes by what is in it.
@@ -414,15 +450,7 @@ impl Axis {
     /// what is left of the room.
     pub fn size(&mut self, needs: &[Need], room: Room, stretches: bool) {
         for set in &mut self.sets {
-            set.base = match set.min {
-                Base::Fixed(size) => size,
-                _ => 0.0,
-            };
-            set.limit = match set.max {
-                Limit::Fixed(size) => size.max(set.base),
-                Limit::Fr(_) => set.base,
-                _ => f64::INFINITY,
-            };
+            set.start_over();
         }
         let over = if self.goes_by_contents() {
             self.gather(needs)
@@ -767,8 +795,13 @@ impl Axis {
             if stretch.closed {
                 continue;
             }
-            let sets = &self.sets[stretch.sets.clone()];
+            let sets = &mut self.sets[stretch.sets.clone()];
             at += sets.iter().map(|set| set.base * set.count).sum::<f64>();
+            stretch.turn = 0.0;
+            for set in sets {
+                set.into_turn = stretch.turn;
+                stretch.turn += set.base;
+            }
             at += self.gap * f64::from(stretch.count);
             before += stretch.count;
         }
@@ -793,15 +826,13 @@ impl Axis {
         let into = track - stretch.first;
         let turns = u32::try_from(sets.len()).unwrap_or(1).max(1);
         let (whole, rest) = (into / turns, (into % turns) as usize);
-        let of_turn = |sets: &[Set]| sets.iter().map(|set| set.base).sum::<f64>();
-        let mut at = stretch.at + self.gap * f64::from(into) + of_turn(&sets[..rest]);
-        if whole > 0 {
-            at += of_turn(sets) * f64::from(whole);
-        }
-        if ends {
-            at += sets.get(rest).map_or(0.0, |set| set.base);
-        }
-        at
+        let (into_turn, base) =
+            (sets.get(rest)).map_or((0.0, 0.0), |set| (set.into_turn, set.base));
+        stretch.at
+            + self.gap * f64::from(into)
+            + into_turn
+            + stretch.turn * f64::from(whole)
+            + if ends { base } else { 0.0 }
     }
 
     pub fn tracks(&self) -> u32 {

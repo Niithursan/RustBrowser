@@ -263,10 +263,7 @@ impl Layout {
     fn width_for_height(&self, container: usize, flow: usize, tall: f32) -> Option<f32> {
         let picture = self.picture(flow).filter(|picture| picture.has_shape())?;
         let (around, style) = (self.style(container).flex, self.style(flow));
-        let align = match style.flex.align_self {
-            Alignment::AUTO => around.align_items,
-            own => own,
-        };
+        let align = style.flex.align_self.or(around.align_items);
         let auto = |side: usize| style.margin[side] == Size::Auto;
         let stretches = align.at == Align::Stretch && !auto(TOP) && !auto(BOTTOM);
         let mut sizing = self.plain_sizing(flow, None, Some(tall));
@@ -429,11 +426,9 @@ impl Layout {
         area: (f32, Option<f32>),
     ) -> Item {
         let (style, around) = (self.style(flow).flex, self.style(container).flex);
-        let own =
-            |own: Alignment, around: Alignment| if own == Alignment::AUTO { around } else { own };
         let mut align = [
-            own(style.justify_self, around.justify_items),
-            own(style.align_self, around.align_items),
+            style.justify_self.or(around.justify_items),
+            style.align_self.or(around.align_items),
         ];
         // What has a size of its own keeps it unless the page says to stretch it.
         let embedded = self
@@ -716,7 +711,7 @@ impl Layout {
             ];
             let space = |axis: usize| {
                 let (own, around) = align[axis];
-                let align = if own == Alignment::AUTO { around } else { own };
+                let align = own.or(around);
                 Space {
                     length: (room[axis + 2] - room[axis]).max(0.0),
                     share: spread(align, 1.0, 1, false).0,
@@ -1668,6 +1663,27 @@ mod tests {
     }
 
     #[test]
+    fn items_past_the_last_row_or_column_go_in_the_last_one() {
+        for (flow, axis) in [("row", 1), ("column", 0), ("row dense", 1)] {
+            let html = format!(
+                "<!DOCTYPE html><style>body, p {{ margin: 0 }}</style><div style='display: grid; \
+                 grid-auto-flow: {flow}; grid-auto-rows: 1px; grid-auto-columns: 1px'>{}</div>",
+                (0..10_003)
+                    .map(|at| format!("<p id=p{at}></p>"))
+                    .collect::<String>()
+            );
+            let (_, found) = crate::layout::tests::laid_out(&html, 1.0);
+            let starts: Vec<f32> = found.iter().map(|(_, rect)| rect[axis]).collect();
+            let last = &starts[9_998..];
+            assert_eq!(
+                last,
+                [9_998.0, 9_999.0, 9_999.0, 9_999.0, 9_999.0],
+                "{flow}"
+            );
+        }
+    }
+
+    #[test]
     fn tracks_past_their_part_give_an_item_no_room_to_share() {
         let pages: [Expected; 2] = [
             (
@@ -1719,6 +1735,165 @@ mod tests {
                 ("f", [0.0, -20.0, 9.0, 50.0]),
             ],
         )];
+        for (page, rects) in pages {
+            assert_rects(page, rects);
+        }
+    }
+
+    #[test]
+    fn names_that_come_again_in_a_repetition_are_counted_in_order() {
+        let pages: [Expected; 3] = [
+            (
+                "<div style='display: grid; grid-template-columns: repeat(3, [a] 10px [a] \
+                 20px); width: 100px'><b id=a style='grid-column: a 3'></b><b id=b \
+                 style='grid-column: a 4'></b><b id=c style='grid-column: a -1'></b><b id=d \
+                 style='grid-column: a -3'></b><b id=e style='grid-column: span a 2 / \
+                 5'></b><b id=f style='grid-column: a 2 / span a 2'></b></div>",
+                &[
+                    ("a", [30.0, 0.0, 10.0, 0.0]),
+                    ("b", [40.0, 0.0, 20.0, 0.0]),
+                    ("c", [70.0, 0.0, 20.0, 0.0]),
+                    ("d", [40.0, 0.0, 20.0, 0.0]),
+                    ("e", [30.0, 0.0, 30.0, 0.0]),
+                    ("f", [10.0, 0.0, 30.0, 0.0]),
+                ],
+            ),
+            (
+                "<div style='display: grid; grid-template-columns: repeat(2, [a] 10px [a]); \
+                 width: 100px'><b id=a style='grid-column: a 1'></b><b id=b \
+                 style='grid-column: a 2'></b><b id=c style='grid-column: a 3'></b><b id=d \
+                 style='grid-column: a -1'></b><b id=e style='grid-column: a -2'></b></div>",
+                &[
+                    ("a", [0.0, 0.0, 10.0, 0.0]),
+                    ("b", [10.0, 0.0, 10.0, 0.0]),
+                    ("c", [20.0, 0.0, 80.0, 0.0]),
+                    ("d", [20.0, 0.0, 80.0, 0.0]),
+                    ("e", [10.0, 0.0, 10.0, 0.0]),
+                ],
+            ),
+            (
+                "<div style='display: grid; grid-template-columns: [a] 5px repeat(3, [a] \
+                 10px [a] 20px [b a]) [a]; width: 100px'><b id=a style='grid-column: a \
+                 4'></b><b id=b style='grid-column: a -2'></b><b id=c style='grid-column: b \
+                 2'></b></div>",
+                &[
+                    ("a", [35.0, 0.0, 10.0, 0.0]),
+                    ("b", [75.0, 0.0, 20.0, 0.0]),
+                    ("c", [65.0, 0.0, 10.0, 0.0]),
+                ],
+            ),
+        ];
+        for (page, rects) in pages {
+            assert_rects(page, rects);
+        }
+    }
+
+    #[test]
+    fn tall_items_in_rows_of_a_pixel_fill_the_columns() {
+        let pages: [Expected; 3] = [
+            (
+                "<div style='display: grid; grid-template-columns: repeat(4, 10px); \
+                 grid-auto-rows: 1px; width: 100px'><b id=i0 style='grid-row: span \
+                 300'></b><b id=i1 style='grid-row: span 350'></b><b id=i2 style='grid-row: \
+                 span 400'></b><b id=i3 style='grid-row: span 300'></b><b id=i4 \
+                 style='grid-row: span 350'></b><b id=i5 style='grid-row: span 400'></b><b \
+                 id=i6 style='grid-row: span 300'></b><b id=i7 style='grid-row: span \
+                 350'></b><b id=i8 style='grid-row: span 400'></b><b id=i9 style='grid-row: \
+                 span 300'></b><b id=i10 style='grid-row: span 350'></b><b id=i11 \
+                 style='grid-row: span 400'></b></div>",
+                &[
+                    ("i0", [0.0, 0.0, 10.0, 300.0]),
+                    ("i1", [10.0, 0.0, 10.0, 350.0]),
+                    ("i2", [20.0, 0.0, 10.0, 400.0]),
+                    ("i3", [30.0, 0.0, 10.0, 300.0]),
+                    ("i4", [0.0, 300.0, 10.0, 350.0]),
+                    ("i5", [30.0, 300.0, 10.0, 400.0]),
+                    ("i6", [10.0, 350.0, 10.0, 300.0]),
+                    ("i7", [20.0, 400.0, 10.0, 350.0]),
+                    ("i8", [0.0, 650.0, 10.0, 400.0]),
+                    ("i9", [10.0, 650.0, 10.0, 300.0]),
+                    ("i10", [30.0, 700.0, 10.0, 350.0]),
+                    ("i11", [20.0, 750.0, 10.0, 400.0]),
+                ],
+            ),
+            (
+                "<div style='display: grid; grid-auto-flow: dense; grid-template-columns: \
+                 repeat(3, 10px); grid-auto-rows: 1px; width: 100px'><b id=i0 \
+                 style='grid-row: span 200; grid-column: span 1'></b><b id=i1 \
+                 style='grid-row: span 90; grid-column: span 1'></b><b id=i2 \
+                 style='grid-row: span 350; grid-column: span 1'></b><b id=i3 \
+                 style='grid-row: span 40; grid-column: span 2'></b><b id=i4 \
+                 style='grid-row: span 120; grid-column: span 1'></b><b id=i5 \
+                 style='grid-row: span 260; grid-column: span 1'></b><b id=i6 \
+                 style='grid-row: span 200; grid-column: span 1'></b><b id=i7 \
+                 style='grid-row: span 90; grid-column: span 1'></b><b id=i8 \
+                 style='grid-row: span 350; grid-column: span 2'></b><b id=i9 \
+                 style='grid-row: span 40; grid-column: span 1'></b><b id=i10 \
+                 style='grid-row: span 120; grid-column: span 1'></b><b id=i11 \
+                 style='grid-row: span 260; grid-column: span 1'></b></div>",
+                &[
+                    ("i0", [0.0, 0.0, 10.0, 200.0]),
+                    ("i1", [10.0, 0.0, 10.0, 90.0]),
+                    ("i2", [20.0, 0.0, 10.0, 350.0]),
+                    ("i3", [0.0, 200.0, 20.0, 40.0]),
+                    ("i4", [0.0, 240.0, 10.0, 120.0]),
+                    ("i5", [10.0, 240.0, 10.0, 260.0]),
+                    ("i6", [20.0, 350.0, 10.0, 200.0]),
+                    ("i7", [10.0, 90.0, 10.0, 90.0]),
+                    ("i8", [0.0, 500.0, 20.0, 350.0]),
+                    ("i9", [0.0, 360.0, 10.0, 40.0]),
+                    ("i10", [20.0, 550.0, 10.0, 120.0]),
+                    ("i11", [20.0, 670.0, 10.0, 260.0]),
+                ],
+            ),
+            (
+                "<div style='display: grid; grid-template-columns: repeat(4, 10px); \
+                 grid-auto-rows: 1px; width: 100px'><b id=x style='grid-area: 1 / 1 / span \
+                 9999'></b><b id=y style='grid-area: 1 / 3 / span 9999'></b><b id=i0 \
+                 style='height: 1px'></b><b id=i1 style='height: 1px'></b><b id=i2 \
+                 style='height: 1px'></b><b id=i3 style='height: 1px'></b></div>",
+                &[
+                    ("x", [0.0, 0.0, 10.0, 9999.0]),
+                    ("y", [20.0, 0.0, 10.0, 9999.0]),
+                    ("i0", [10.0, 0.0, 10.0, 1.0]),
+                    ("i1", [30.0, 0.0, 10.0, 1.0]),
+                    ("i2", [10.0, 1.0, 10.0, 1.0]),
+                    ("i3", [30.0, 1.0, 10.0, 1.0]),
+                ],
+            ),
+        ];
+        for (page, rects) in pages {
+            assert_rects(page, rects);
+        }
+    }
+
+    #[test]
+    fn columns_as_narrow_and_as_wide_as_their_contents() {
+        let pages: [Expected; 2] = [
+            (
+                "<div style='display: grid; grid-template-columns: min-content max-content \
+                 1fr; width: 300px'><b id=a><i style='width: 20px'></i><i style='width: \
+                 30px'></i></b><b id=b><i style='width: 20px'></i><i style='width: \
+                 30px'></i></b><b id=c></b></div>",
+                &[
+                    ("a", [0.0, 0.0, 30.0, 36.0]),
+                    ("b", [30.0, 0.0, 50.0, 36.0]),
+                    ("c", [80.0, 0.0, 220.0, 36.0]),
+                ],
+            ),
+            (
+                "<div style='display: grid; grid-template-columns: minmax(min-content, \
+                 25px) minmax(10px, max-content) min-content; width: 60px'><b id=a><i \
+                 style='width: 20px'></i><i style='width: 30px'></i></b><b id=b><i \
+                 style='width: 20px'></i><i style='width: 30px'></i></b><b id=c \
+                 style='grid-column: 2 / span 2'><i style='width: 70px'></i></b></div>",
+                &[
+                    ("a", [0.0, 0.0, 30.0, 36.0]),
+                    ("b", [30.0, 0.0, 10.0, 36.0]),
+                    ("c", [30.0, 36.0, 70.0, 18.0]),
+                ],
+            ),
+        ];
         for (page, rects) in pages {
             assert_rects(page, rects);
         }

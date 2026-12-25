@@ -2,8 +2,9 @@
 //!
 //! A grid has at most [`MOST_TRACKS`] rows and as many columns, and a page can ask for
 //! that many with a few bytes, so nothing here goes over all of them. Repeated tracks
-//! stay a pattern and how often it is repeated, and what cells are taken is kept only
-//! for the rows that something is in. The work on that has a limit too.
+//! stay a pattern and how often it is repeated, and what cells are taken is kept once
+//! for all rows next to each other that have the same ones taken. The work on that has a
+//! limit too.
 
 use crate::style::grid::{Areas, GridFlow, GridLine, MOST_TRACKS, Times, TrackList};
 use std::collections::HashMap;
@@ -12,7 +13,7 @@ use std::sync::Arc;
 const MOST: i32 = MOST_TRACKS.cast_signed();
 
 /// How often a grid may look at a piece of 64 cells for each of its items, and how
-/// often besides. Past it, what is left goes in rows of its own.
+/// often besides. Past it, what is left goes side by side below everything.
 const LOOKS_FOR_ITEM: usize = 1000;
 const LOOKS: usize = 10_000;
 
@@ -236,7 +237,7 @@ impl Explicit {
             let last = part.first + part.length * part.times.saturating_sub(1);
             // The last time is apart: what comes after it is another part.
             let again = part.times.saturating_sub(1);
-            for (first, times) in [(first, again), (last.cast_signed(), 1)] {
+            for (first, times, is_last) in [(first, again, false), (last.cast_signed(), 1, true)] {
                 if times == 0 {
                     continue;
                 }
@@ -245,14 +246,17 @@ impl Explicit {
                         add(name, first, part.length, times, offset);
                     }
                 }
-            }
-            if again > 0 {
-                for name in written.names.first().into_iter().flatten() {
-                    add(name, first, part.length, again, part.length);
+                // Where one time ends the next one starts, so that line has the names of
+                // both. They come last here, as every list of offsets is in order.
+                if is_last {
+                    for name in start_names(at + 1) {
+                        add(name, first, part.length, times, part.length);
+                    }
+                } else {
+                    for name in written.names.first().into_iter().flatten() {
+                        add(name, first, part.length, times, part.length);
+                    }
                 }
-            }
-            for name in start_names(at + 1) {
-                add(name, last.cast_signed(), part.length, 1, part.length);
             }
         }
         self.names = names;
@@ -364,13 +368,38 @@ pub(super) struct Placed {
     pub areas: Vec<[Lines; 2]>,
 }
 
-/// Which cells are taken, for each row one bit a column. In a grid that fills one column
-/// after the other, rows and columns change places here.
+/// Rows that all have the same cells taken, from `first` up to the next band.
+#[derive(Clone, Debug, Default)]
+struct Band {
+    first: u32,
+    /// A bit for each column, 64 in a piece. Those past the last piece are free.
+    cells: Vec<u64>,
+}
+
+/// Which cells are taken. An item starts at most two bands, however many rows it is over,
+/// so that tall items in rows of a pixel cost no more than others.
+/// In a grid that fills one column after the other, rows and columns change places here.
 struct Taken {
-    rows: Vec<Vec<u64>>,
+    /// The first one starts at the first row; the last one has no end.
+    bands: Vec<Band>,
+    /// What is taken in any of the bands that were looked at last.
+    any: Vec<u64>,
     looks: usize,
     /// The first row and column that everything is before.
     end: [u32; 2],
+}
+
+/// The first column from `column` on that is taken, or that is free.
+fn next(cells: &[u64], column: u32, is_taken: bool) -> Option<u32> {
+    let mut mask = u64::MAX << (column % 64);
+    for (word, cells) in cells.iter().enumerate().skip((column / 64) as usize) {
+        let found = if is_taken { *cells } else { !*cells } & mask;
+        if found != 0 {
+            return Some(word as u32 * 64 + found.trailing_zeros());
+        }
+        mask = u64::MAX;
+    }
+    (!is_taken).then(|| column.max(cells.len() as u32 * 64))
 }
 
 impl Taken {
@@ -384,50 +413,133 @@ impl Taken {
         below(lines[1]) & !below(lines[0])
     }
 
-    fn look(&mut self) -> bool {
-        self.looks = self.looks.saturating_sub(1);
+    /// Whether so many more looks are allowed.
+    fn look(&mut self, pieces: usize) -> bool {
+        self.looks = self.looks.saturating_sub(pieces.max(1));
         self.looks > 0
     }
 
-    /// The column after the last one that is taken in this area, if any is.
-    fn blocked(&mut self, columns: Lines, rows: Lines) -> Option<u32> {
-        let mut blocked = None;
-        for row in rows[0]..rows[1] {
-            for word in (columns[0] / 64..columns[1].div_ceil(64)).rev() {
-                let word = word as usize;
-                if !self.look() {
-                    return blocked;
-                }
-                let Some(taken) = self.rows.get(row as usize) else {
-                    return blocked;
-                };
-                let taken = taken.get(word).copied().unwrap_or(0) & Taken::mask(columns, word);
-                if taken != 0 {
-                    let column = word as u32 * 64 + 64 - taken.leading_zeros();
-                    blocked = blocked.max(Some(column));
-                    break;
+    /// The bands that have any of these rows.
+    fn over(&self, rows: Lines) -> std::ops::Range<usize> {
+        let until = |row: u32| self.bands.partition_point(|band| band.first < row);
+        until(rows[0] + 1).saturating_sub(1)..until(rows[1])
+    }
+
+    /// The first row of the band after this one.
+    fn after(&self, band: usize) -> u32 {
+        self.bands
+            .get(band + 1)
+            .map_or(MOST_TRACKS, |band| band.first)
+    }
+
+    /// The first of so many columns next to each other, from `from` on and before
+    /// `width`, that are free in all of these rows.
+    fn free(&mut self, rows: Lines, from: u32, tracks: u32, width: u32) -> Option<u32> {
+        self.any.clear();
+        let mut column = from;
+        for band in self.over(rows) {
+            let cells = &self.bands[band].cells;
+            if self.any.len() < cells.len() {
+                self.any.resize(cells.len(), 0);
+            }
+            for (any, cells) in self.any.iter_mut().zip(cells) {
+                *any |= cells;
+            }
+            if !self.look(self.any.len()) {
+                return None;
+            }
+            // What had no room before has none with more cells taken.
+            while let Some(taken) = next(&self.any, column, true)
+                && taken < column + tracks
+            {
+                column = next(&self.any, taken, false)?;
+                if column + tracks > width || !self.look(1) {
+                    return None;
                 }
             }
         }
-        blocked
+        (column + tracks <= width).then_some(column)
+    }
+
+    /// The last band of these rows with any of these columns taken.
+    fn blocked(&mut self, columns: Lines, rows: Lines) -> Option<usize> {
+        let words = (columns[0] / 64) as usize..columns[1].div_ceil(64) as usize;
+        for band in self.over(rows).rev() {
+            if !self.look(words.len()) {
+                return None;
+            }
+            let cells = self.bands[band].cells.iter().enumerate().take(words.end);
+            let mut cells = cells.skip(words.start);
+            if cells.any(|(word, cells)| cells & Taken::mask(columns, word) != 0) {
+                return Some(band);
+            }
+        }
+        None
+    }
+
+    /// The first place for an item of so many columns and rows, from this row and column
+    /// on. `locked` is its column if it can have no other.
+    fn find(
+        &mut self,
+        (mut row, mut column): (u32, u32),
+        locked: Option<u32>,
+        [tracks, height]: [u32; 2],
+        width: u32,
+    ) -> (u32, u32) {
+        while row + height <= MOST_TRACKS && self.looks > 0 {
+            let rows = [row, row + height];
+            if let Some(locked) = locked {
+                match self.blocked([locked, locked + tracks], rows) {
+                    None => return (row, locked),
+                    Some(band) => row = self.after(band),
+                }
+                continue;
+            }
+            if let Some(column) = self.free(rows, column, tracks, width) {
+                return (row, column);
+            }
+            // Further down in the same band nothing more is free, but for the columns
+            // that were left out.
+            row = if column > 0 {
+                row + 1
+            } else {
+                self.after(self.over(rows).start)
+            };
+            column = 0;
+        }
+        (MOST_TRACKS - height, locked.unwrap_or(0))
+    }
+
+    /// Makes a band start at this row, and gives it.
+    fn cut(&mut self, row: u32) -> usize {
+        let at = self.bands.partition_point(|band| band.first < row);
+        if self.bands.get(at).is_none_or(|band| band.first != row) {
+            let cells = at
+                .checked_sub(1)
+                .map(|before| self.bands[before].cells.clone());
+            let cells = cells.unwrap_or_default();
+            self.bands.insert(at, Band { first: row, cells });
+        }
+        at
     }
 
     fn take(&mut self, columns: Lines, rows: Lines) {
         self.end = [self.end[0].max(columns[1]), self.end[1].max(rows[1])];
-        for row in rows[0]..rows[1] {
-            let row = row as usize;
-            if self.rows.len() <= row {
-                self.rows.resize_with(row + 1, Vec::new);
+        if self.looks == 0 {
+            return;
+        }
+        let bands = self.cut(rows[0])..self.cut(rows[1]);
+        let words = (columns[0] / 64) as usize..columns[1].div_ceil(64) as usize;
+        for band in bands {
+            if !self.look(words.len()) {
+                return;
             }
-            let words = columns[1].div_ceil(64) as usize;
-            if self.rows[row].len() < words {
-                self.rows[row].resize(words, 0);
+            let cells = &mut self.bands[band].cells;
+            if cells.len() < words.end {
+                cells.resize(words.end, 0);
             }
-            for word in (columns[0] / 64) as usize..words {
-                if !self.look() {
-                    return;
-                }
-                self.rows[row][word] |= Taken::mask(columns, word);
+            for word in words.clone() {
+                cells[word] |= Taken::mask(columns, word);
             }
         }
     }
@@ -470,7 +582,8 @@ pub(super) fn place(items: &[[Place; 2]], explicit: [u32; 2], flow: GridFlow) ->
     let mut areas: Vec<Option<[Lines; 2]>> = vec![None; items.len()];
     let anywhere = |item: &[Place; 2]| item.iter().any(|at| matches!(at, Place::Anywhere(_)));
     let mut taken = Taken {
-        rows: Vec::new(),
+        bands: vec![Band::default()],
+        any: Vec::new(),
         looks: LOOKS + LOOKS_FOR_ITEM * items.len(),
         end: [explicit[across] + before[across], 0],
     };
@@ -497,17 +610,14 @@ pub(super) fn place(items: &[[Place; 2]], explicit: [u32; 2], flow: GridFlow) ->
         };
         let from = filled.entry(if flow.dense { rows } else { [rows[0], 0] });
         let from = from.or_insert(0);
-        let mut columns = within(*from, tracks);
-        while let Some(next) = taken.blocked(columns, rows) {
-            let same = columns;
-            columns = within(next, tracks);
-            if columns == same {
-                break;
-            }
-        }
-        if taken.looks == 0 {
-            columns = within(taken.end[0], tracks);
-        }
+        let tracks = tracks.clamp(1, MOST_TRACKS);
+        let free = taken.free(rows, *from, tracks, MOST_TRACKS);
+        let past = if taken.looks == 0 {
+            taken.end[0]
+        } else {
+            MOST_TRACKS
+        };
+        let columns = within(free.unwrap_or(past), tracks);
         // In a dense grid a smaller one could still fit before it.
         *from = if flow.dense { 0 } else { columns[1] };
         taken.take(columns, rows);
@@ -516,6 +626,8 @@ pub(super) fn place(items: &[[Place; 2]], explicit: [u32; 2], flow: GridFlow) ->
 
     let width = taken.end[0].clamp(1, MOST_TRACKS);
     let mut cursor = (0, 0);
+    // The row and the next column of those that are placed without a look.
+    let mut shelf: Option<(u32, u32)> = None;
     // Where the last one of the same shape went in a dense grid: nothing is free before.
     let mut searched: HashMap<(Option<u32>, u32, u32), (u32, u32)> = HashMap::new();
     for (item, area) in areas.iter_mut().enumerate() {
@@ -528,32 +640,27 @@ pub(super) fn place(items: &[[Place; 2]], explicit: [u32; 2], flow: GridFlow) ->
             Err(tracks) => (None, tracks.clamp(1, width)),
         };
         let shape = (locked, tracks, height);
-        let (mut row, mut column) = if flow.dense {
+        let mut from = if flow.dense {
             searched.get(&shape).copied().unwrap_or_default()
         } else {
             cursor
         };
         if let Some(locked) = locked {
-            row += u32::from(locked < column);
-            column = locked;
+            from = (from.0 + u32::from(locked < from.1), locked);
         }
-        let last = MOST_TRACKS - height;
-        while row <= last && taken.looks > 0 {
-            if column + tracks > width {
-                (row, column) = (row + 1, 0);
-                continue;
-            }
-            let rows = [row, row + height];
-            match taken.blocked([column, column + tracks], rows) {
-                None => break,
-                Some(_) if locked.is_some() => row += 1,
-                Some(next) => column = next,
-            }
-        }
+        cursor = taken.find(from, locked, [tracks, height], width);
         if taken.looks == 0 {
-            (row, column) = (taken.end[1], locked.unwrap_or(0));
+            // Side by side below everything, as far as they fit.
+            let (row, next) = shelf.unwrap_or((taken.end[1], 0));
+            let column = locked.unwrap_or(next);
+            cursor = if column >= next && column + tracks <= width {
+                (row, column)
+            } else {
+                (taken.end[1], locked.unwrap_or(0))
+            };
+            cursor.0 = cursor.0.min(MOST_TRACKS - height);
+            shelf = Some((cursor.0, cursor.1 + tracks));
         }
-        cursor = (row.min(last), column.min(width - tracks));
         searched.insert(shape, cursor);
         let columns = [cursor.1, cursor.1 + tracks];
         let rows = [cursor.0, cursor.0 + height];

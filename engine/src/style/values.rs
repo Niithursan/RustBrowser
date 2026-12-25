@@ -408,6 +408,15 @@ impl Alignment {
     pub const AUTO: Alignment = Alignment::at(Align::Auto);
     pub const NORMAL: Alignment = Alignment::at(Align::Normal);
 
+    /// This, or what is said `around` it if it is `auto`.
+    pub fn or(self, around: Alignment) -> Alignment {
+        if self == Alignment::AUTO {
+            around
+        } else {
+            self
+        }
+    }
+
     const fn at(at: Align) -> Alignment {
         Alignment {
             at,
@@ -2166,7 +2175,7 @@ fn ident(value: &Value) -> Option<&str> {
     }
 }
 
-pub fn global_keyword(values: &[(&Value, &[Value])]) -> Option<Declared> {
+fn global_keyword(values: &[(&Value, &[Value])]) -> Option<Declared> {
     let [only] = values else {
         return None;
     };
