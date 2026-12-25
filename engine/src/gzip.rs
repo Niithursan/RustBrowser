@@ -1,6 +1,7 @@
 //! Unpacking gzip (RFC 1952) in pieces. What is inside is unpacked by `miniz_oxide`; the
 //! header and the sums at the end are read here.
 
+use crate::SheetProblem;
 use miniz_oxide::inflate::TINFLStatus;
 use miniz_oxide::inflate::core::inflate_flags::TINFL_FLAG_HAS_MORE_INPUT;
 use miniz_oxide::inflate::core::{DecompressorOxide, decompress};
@@ -106,6 +107,11 @@ impl Unpacker {
         matches!(self.stage, Stage::Whole | Stage::Damaged)
     }
 
+    /// Whether all of it came, undamaged. Nothing at all is an empty file.
+    pub fn is_whole(&self) -> bool {
+        matches!(self.stage, Stage::Whole | Stage::Start { at: 0, .. })
+    }
+
     /// Unpacks some of the next bytes, adding at most [`WINDOW`] to `out`, and returns how
     /// many it took. When it takes none and adds none it needs more, or is over.
     pub fn unpack(&mut self, packed: &[u8], out: &mut Vec<u8>) -> usize {
@@ -189,10 +195,16 @@ impl Unpacker {
     }
 }
 
-/// Unpacks a whole file. `None` if it is damaged or cut off, or larger than `most`.
-pub fn whole(packed: &[u8], most: usize) -> Option<Vec<u8>> {
+/// Unpacks a whole file, unless it is damaged or cut off, or larger than `most`.
+pub fn whole(packed: &[u8], most: usize) -> Result<Vec<u8>, SheetProblem> {
     let (unpacker, bytes) = up_to(packed, most);
-    (unpacker.stage == Stage::Whole && bytes.len() <= most).then_some(bytes)
+    if bytes.len() > most {
+        Err(SheetProblem::TooLarge)
+    } else if unpacker.stage != Stage::Whole {
+        Err(SheetProblem::Damaged)
+    } else {
+        Ok(bytes)
+    }
 }
 
 /// The first bytes of a file, about as many as this or as far as it is right.

@@ -107,6 +107,11 @@ impl Reader {
         }
     }
 
+    /// Whether a page that was read to its end was damaged or cut off on its way.
+    pub fn is_damaged(&self) -> bool {
+        !self.tree.is_too_large() && self.contents.is_damaged()
+    }
+
     /// The page's encoding, once it is known and if anything declared it.
     pub fn encoding(&self) -> Option<&'static Encoding> {
         self.text.encoding()

@@ -29,8 +29,8 @@ use crate::windows::ContainerDetails;
 use crate::{
     conversation::{Conversation, Incoming, Wake},
     message::{
-        FONT_FILES, FilePart, Key, MAX_PIECE, Modifiers, Notice, Opening, Reader, Sent, Size,
-        ToBrowser, ToPage, Writer,
+        FONT_FILES, FilePart, Key, MAX_PIECE, Modifiers, Notice, Opening, Reader, Sent,
+        SheetProblem, Size, ToBrowser, ToPage, Writer,
     },
     outgoing::{Message, Waiting},
     session::{Fault, Outcome, Session},
@@ -142,8 +142,8 @@ pub enum Change {
     /// The page has all its contents and files, but for those that are missing, and its
     /// latest picture shows them if it has a page area.
     Complete,
-    /// The page was stopped before it showed ([`PageProcess::stop_page`]) and has no text, so
-    /// it is not shown. If this page process showed a page before it, it shows that again,
+    /// The page was stopped before it showed ([`PageProcess::stop_page`]), or broke off
+    /// ([`PageProcess::break_off`], [`Notice::Incomplete`]), and has no text, so it is not shown. If this page process showed a page before it, it shows that again,
     /// scrolled as it was; nothing more of it is loaded.
     NoText,
     /// The page process has given up the page before to make room, so that there is no way
@@ -152,6 +152,12 @@ pub enum Change {
     /// A page too large to read whole ([`Notice::TooLarge`]); a broken
     /// structure stops the page process instead.
     Notice(Notice),
+    /// The page does without this style sheet, named at its top; it is none that the browser
+    /// was asked for if there is no file.
+    StyleSheetMissing {
+        file: Option<FileId>,
+        problem: SheetProblem,
+    },
     /// It has not answered within [`HANG`].
     Hung,
     /// It answers again, or the browser chose to wait for it.
@@ -431,7 +437,11 @@ impl PageProcess {
         let of_use = |message: &ToPage| {
             let of_a_page = matches!(
                 message,
-                ToPage::Contents(_) | ToPage::End | ToPage::File { .. } | ToPage::Stopped
+                ToPage::Contents(_)
+                    | ToPage::End
+                    | ToPage::File { .. }
+                    | ToPage::Stopped
+                    | ToPage::BrokeOff
             );
             !of_a_page
         };
@@ -492,6 +502,16 @@ impl PageProcess {
         if self.session.end() {
             self.send_or_keep(ToPage::End);
         }
+    }
+
+    /// Says that no more of the page's contents will come although that was not all. It shows
+    /// with what it has if there is any text in that; otherwise it does not show
+    /// ([`Change::NoText`]).
+    pub fn break_off(&mut self) {
+        if self.session.break_off() {
+            self.send_or_keep(ToPage::BrokeOff);
+        }
+        self.end();
     }
 
     /// Tells the page what came of a file it asked for, in the order of [`FilePart`];
@@ -804,6 +824,10 @@ impl PageProcess {
             // The engine stopped the page: it will draw nothing more.
             Outcome::Notice(Notice::BrokenStructure) => self.stop(Stop::BrokenStructure),
             Outcome::Notice(notice) => self.changes.push(Change::Notice(notice)),
+            Outcome::StyleSheetMissing { file, problem } => {
+                let missing = Change::StyleSheetMissing { file, problem };
+                self.changes.push(missing);
+            }
             Outcome::Stop(Fault::LockdownNotConfirmed { error }) => self.stop(
                 Stop::Lockdown(format!(
                     "the page process was not refused the file it must not open (Windows error {error})"

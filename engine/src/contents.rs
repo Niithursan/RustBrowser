@@ -66,6 +66,13 @@ impl PageContents {
         self.is_cut
     }
 
+    /// Whether a page that has ended was damaged or cut off on its way, as far as it was
+    /// read. Only a packed one can tell.
+    pub fn is_damaged(&self) -> bool {
+        let whole = self.unpacker.as_ref().is_none_or(Unpacker::is_whole);
+        !self.is_cut && !whole
+    }
+
     /// Whether whatever still arrives is of no use.
     fn is_over(&self) -> bool {
         self.is_cut || self.unpacker.as_ref().is_some_and(Unpacker::is_over)

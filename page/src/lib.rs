@@ -14,8 +14,8 @@ use own_engine::{
     Delivery, Event, FileId, Fonts, Input, Notice as EngineNotice, Page, Picture, Viewport, Wanted,
 };
 use page_bridge::message::{
-    self, FONT_FILES, FileKind, FilePart, Key, Modifiers, Notice, Opening, ReadError, Reader, Size,
-    ToBrowser, ToPage, Writer,
+    self, FONT_FILES, FileKind, FilePart, Key, Modifiers, Notice, Opening, ReadError, Reader,
+    SheetProblem, Size, ToBrowser, ToPage, Writer,
 };
 use std::{
     collections::BTreeMap,
@@ -179,6 +179,8 @@ struct Opened {
     complete: bool,
     /// The browser stopped it before it was ready: without text it is not shown.
     stopped: bool,
+    /// Its contents were damaged or ended too early: without text it is not shown either.
+    broke_off: bool,
     /// Another page was opened in its place. If it comes back, it asks for nothing more, and
     /// the browser does not hear when it is complete.
     cut_off: bool,
@@ -437,6 +439,7 @@ impl<W: Write, M: Memory> Loop<'_, W, M> {
             ready: false,
             complete: false,
             stopped: false,
+            broke_off: false,
             cut_off: false,
             busy: false,
             files: Vec::new(),
@@ -460,7 +463,8 @@ impl<W: Write, M: Memory> Loop<'_, W, M> {
         self.gave_up_before = false;
     }
 
-    /// The latest page was stopped and has no text: it goes, and the page before is back.
+    /// The latest page was stopped or broke off, and has no text: it goes, and the page
+    /// before is back.
     fn give_way(&mut self) -> Result<(), Exit> {
         self.go_back();
         self.say(&ToBrowser::NoText)
@@ -484,11 +488,15 @@ impl<W: Write, M: Memory> Loop<'_, W, M> {
         self.say(&ToBrowser::Ready)
     }
 
-    /// Whether the latest page must not show as it is: it was stopped and has no text.
+    /// Whether the latest page must not show as it is: it was stopped or broke off, and has no
+    /// text. Stopped it shows all the same if there is no page before it any more; for one that
+    /// broke off the browser has a page of its own.
     fn stays_hidden(&self) -> bool {
-        let gave_up = self.gave_up_before;
-        let latest = self.opened.as_ref();
-        latest.is_some_and(|o| !o.ready && o.stopped && !gave_up && !o.page.has_text())
+        let stopped_counts = !self.gave_up_before;
+        self.opened.as_ref().is_some_and(|latest| {
+            let must_have_text = latest.broke_off || latest.stopped && stopped_counts;
+            !latest.ready && must_have_text && !latest.page.has_text()
+        })
     }
 
     /// The page that contents or files are for.
@@ -620,6 +628,7 @@ impl<W: Write, M: Memory> Loop<'_, W, M> {
                 }
             }
             ToPage::Stopped => self.opened()?.stopped = true,
+            ToPage::BrokeOff => self.opened()?.broke_off = true,
             ToPage::DropBefore => self.drop_before(),
             ToPage::GoBack { number } => {
                 if !self.send(&ToBrowser::PageOpened { number }) {
@@ -790,6 +799,25 @@ impl<W: Write, M: Memory> Loop<'_, W, M> {
             Event::Notice(EngineNotice::TooLarge) => ToBrowser::Notice(Notice::TooLarge),
             Event::Notice(EngineNotice::BrokenStructure) => {
                 ToBrowser::Notice(Notice::BrokenStructure)
+            }
+            Event::Notice(EngineNotice::Incomplete) => {
+                let latest = self.opened()?;
+                // One that was stopped ends early for that.
+                latest.broke_off |= !latest.stopped;
+                ToBrowser::Notice(Notice::Incomplete)
+            }
+            Event::Notice(EngineNotice::FilesLeftOut) => ToBrowser::Notice(Notice::FilesLeftOut),
+            Event::StyleSheetMissing { file, problem } => {
+                let files = &self.opened()?.files;
+                let at = files.iter().position(|asked| Some(*asked) == file);
+                ToBrowser::StyleSheetMissing {
+                    number: at.map_or(0, |at| at as u32 + 1),
+                    problem: match problem {
+                        own_engine::SheetProblem::Missing => SheetProblem::Missing,
+                        own_engine::SheetProblem::Damaged => SheetProblem::Damaged,
+                        own_engine::SheetProblem::TooLarge => SheetProblem::TooLarge,
+                    },
+                }
             }
             Event::Wanted(wanted) => return self.want(&wanted),
             Event::Ready if self.stays_hidden() => return Ok(()),
@@ -1225,7 +1253,10 @@ mod tests {
         sent.retain(|message| {
             !matches!(
                 message,
-                ToBrowser::Wanted { .. } | ToBrowser::Ready | ToBrowser::Complete
+                ToBrowser::Wanted { .. }
+                    | ToBrowser::StyleSheetMissing { .. }
+                    | ToBrowser::Ready
+                    | ToBrowser::Complete
             )
         });
         (exit, sent, refused)
@@ -1972,6 +2003,76 @@ mod tests {
             browser.hear_until(&ToBrowser::Complete);
         });
         assert!(!sent.contains(&ToBrowser::NoText));
+    }
+
+    #[test]
+    fn a_page_that_broke_off_shows_only_with_text() {
+        // The second is packed, and cut off without the browser knowing.
+        let packed = |browser: &mut Browser| {
+            let packed = message::Sent {
+                gzip: true,
+                ..message::Sent::default()
+            };
+            let opening = Opening {
+                address: "https://a.example/packed".into(),
+                sent: packed,
+                scroll: None,
+            };
+            browser.say(&ToPage::Open {
+                number: 3,
+                keeps_before: true,
+                opening,
+            });
+            browser.say(&ToPage::Contents(b"\x1f\x8b\x08\0".to_vec()));
+            browser.say(&ToPage::End);
+        };
+        let mut memory = memory_with(&[(7, 40 * 30 * 4)]);
+        let (_, sent, _) = converse(&mut memory, None, |browser| {
+            in_the_gap(browser);
+            browser.say(&ToPage::BrokeOff);
+            browser.say(&ToPage::End);
+            browser.say(&told(1, FilePart::Missing));
+            browser.hear_until(&ToBrowser::NoText);
+            packed(browser);
+            browser.hear_until(&ToBrowser::Notice(Notice::Incomplete));
+            browser.hear_until(&ToBrowser::NoText);
+        });
+        let after = sent.iter().position(|message| *message == opened(2));
+        assert!(!sent[after.unwrap()..].contains(&ToBrowser::Ready));
+
+        let mut memory = memory_with(&[(7, 40 * 30 * 4)]);
+        let (_, sent, _) = converse(&mut memory, None, |browser| {
+            in_the_gap(browser);
+            browser.say(&ToPage::Contents(b"<p>Text".to_vec()));
+            browser.say(&ToPage::BrokeOff);
+            browser.say(&ToPage::End);
+            browser.say(&told(1, FilePart::Missing));
+            browser.hear_until(&ToBrowser::Ready);
+            browser.hear_until(&ToBrowser::Complete);
+        });
+        assert!(!sent.contains(&ToBrowser::NoText));
+        let missing = ToBrowser::StyleSheetMissing {
+            number: 1,
+            problem: SheetProblem::Missing,
+        };
+        assert!(sent.contains(&missing));
+    }
+
+    #[test]
+    fn a_style_sheet_that_no_page_may_have_has_no_number() {
+        let mut memory = memory_with(&[(7, 40 * 30 * 4)]);
+        let (_, sent, _) = converse(&mut memory, None, |browser| {
+            browser.does(&fonts_message());
+            browser.does(&size(1, 40, 30, 7));
+            browser.say(&start(1, 0.0, "https://a.example/"));
+            let html = b"<link rel=stylesheet href=file:///C:/a.css><p>Text";
+            browser.say(&ToPage::Contents(html.to_vec()));
+            browser.say(&ToPage::End);
+            browser.hear_until(&ToBrowser::Complete);
+        });
+        let problem = SheetProblem::Missing;
+        let missing = ToBrowser::StyleSheetMissing { number: 0, problem };
+        assert!(sent.contains(&missing), "{sent:?}");
     }
 
     #[test]

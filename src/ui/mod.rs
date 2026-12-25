@@ -427,6 +427,8 @@ pub struct ToolbarState<'a> {
     pub notice: &'a str,
     /// "info" or "error": how the toolbar presents `notice`.
     pub notice_kind: &'static str,
+    /// The button beside `notice`, if it has one of its own.
+    pub notice_way: Option<rust_browser::own_place::WayOn>,
     pub panel: Option<Panel>,
     /// The menu sidebar is open (the toolbar fills the window).
     pub menu_open: bool,

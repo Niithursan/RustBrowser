@@ -22,13 +22,10 @@ use page_bridge::{
     windows::Launcher,
 };
 use request_rules::{
-    self as rules, Answer, CertificateProblem, Connections, Failure, Impossible, Load, Loader,
+    self as rules, Answer, CertificateProblem, Connections, End, Failure, Impossible, Load, Loader,
     OtherKind, Part, Reason, Request, RequestId, Rules, Step, Text,
 };
-use rust_browser::{
-    engine_api::is_error_page,
-    own_place::{self, Refusal},
-};
+use rust_browser::own_place::{self, Refusal};
 use std::{
     cell::RefCell,
     collections::HashMap,
@@ -192,15 +189,17 @@ pub enum ForPage {
     Open {
         address: WebAddress,
         sent: Sent,
-        /// The server says that it is an error page, which the page process is not told.
-        is_error: bool,
+        /// What the server answered with, which the page process is not told.
+        status: u16,
     },
     Contents(Vec<u8>),
-    /// The page's contents end here, whether or not that was all of them.
-    End,
+    /// The page's contents end here, which may not have been all of them.
+    End(End),
     /// There is no page to show.
     Nothing(NoPage),
     File(FileId, FilePart),
+    /// This file is missing. The reason is for the browser alone.
+    NoFile(FileId, Reason),
 }
 
 /// Why there is no page.
@@ -484,11 +483,11 @@ impl SiteLoads {
                 Some(ForPage::Open {
                     address,
                     sent,
-                    is_error: is_error_page(status),
+                    status,
                 })
             }
             Step::PageContents(piece) => Some(ForPage::Contents(piece)),
-            Step::PageEnd(_) => Some(ForPage::End),
+            Step::PageEnd(end) => Some(ForPage::End(end)),
             Step::NoPage { reason, at } => {
                 let asked = self.asked.as_ref().unwrap_or(&at);
                 let no_page = NoPage::of(reason, asked, &at, self.ended);
@@ -512,8 +511,7 @@ impl SiteLoads {
             }
             Part::Contents(piece) => FilePart::Contents(piece),
             Part::Whole => FilePart::Whole,
-            // The reason is for the browser alone.
-            Part::Missing(_) => FilePart::Missing,
+            Part::Missing(why) => return Some(ForPage::NoFile(of_page?, why)),
         };
         Some(ForPage::File(of_page?, part))
     }

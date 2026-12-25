@@ -1,7 +1,9 @@
 //! Pictures and background pictures through the engine's public calls:
 //! where they are drawn, and what a page gets that brings broken or huge ones.
 
-use own_engine::{Drawn, Event, Fonts, Input, Page, PageFile, Picture, Resources, Sent, Viewport};
+use own_engine::{
+    Drawn, Event, Fonts, Input, Page, PageFile, Picture, Resources, Sent, SheetProblem, Viewport,
+};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -921,7 +923,11 @@ fn data_addresses_show_as_pictures_and_as_nothing_else() {
     page.set_viewport(AREA);
     while page.work(Duration::from_secs(1)) {}
     let events: Vec<Event> = std::iter::from_fn(|| page.next_event()).collect();
-    assert_eq!(events, [Event::Ready, Event::Complete]);
+    let missing = Event::StyleSheetMissing {
+        file: None,
+        problem: SheetProblem::Missing,
+    };
+    assert_eq!(events, [missing, Event::Ready, Event::Complete]);
     let text = found(&draw(&mut page), [255, 0, 0]).unwrap();
     assert_eq!(text.1, 240, "only the picture is red");
 }
