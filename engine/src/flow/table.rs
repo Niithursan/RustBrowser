@@ -34,7 +34,7 @@ pub struct Grid {
     pub rows: Vec<Row>,
     /// Row by row, from left to right.
     pub cells: Vec<Cell>,
-    /// It is in a cell of another table or in a flex container. How wide those make it
+    /// It is in a cell of another table, in a flex container or in a grid. How wide those make it
     /// does not depend on the percentages that its columns are of its width.
     pub nested: bool,
     /// Its cells share their borders, and there is room for those.

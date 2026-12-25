@@ -5,7 +5,8 @@
 //! never wrote it, as the CSS standard does with invalid ones; the reader says
 //! which, for the page's list of what it ignored. Properties arrive here only
 //! when layout and drawing honour them: `display` (`block`, `flow-root`,
-//! `list-item`, `inline`, `inline-block`, `flex`, `inline-flex`, `none`), `color`, the font
+//! `list-item`, `inline`, `inline-block`, `flex`, `inline-flex`, `grid`, `inline-grid`,
+//! tables and their parts, `none`), `color`, the font
 //! (`font-family`,
 //! `font-size`, `font-weight`, `font-style`, `line-height` and `font`), text
 //! (`text-align` with the `-webkit-` values that also move blocks, `text-indent`, `letter-spacing`, `word-spacing`,
@@ -18,9 +19,11 @@
 //! position and attachment), lists
 //! (`list-style` with CSS 2's types, but no picture), `counter-reset`,
 //! `counter-increment`, `quotes`, flexbox (`flex-direction`, `flex-wrap`, `flex` and its
-//! parts, `order`, `justify-content`, the `align-` properties and `gap`) and, for `::before` and `::after`, `content`
+//! parts, `order`, the `justify-` and `align-` properties and `gap`), grid ([`super::grid`])
+//! and, for `::before` and `::after`, `content`
 //! made of strings, counters, quotes and attributes.
 
+use super::grid::{self, Areas, GridFlow, GridLine, TrackList, TrackSize};
 use crate::css::color;
 use crate::css::parser::{Declaration, Value, component_values, siblings, to_text};
 use crate::css::tokenizer::Token;
@@ -43,6 +46,10 @@ pub enum Display {
     Flex,
     /// The same on a line, like a letter.
     InlineFlex,
+    /// A block whose children are laid out in the rows and columns of a grid.
+    Grid,
+    /// The same on a line, like a letter.
+    InlineGrid,
     Table,
     /// The same on a line, like a letter.
     InlineTable,
@@ -64,6 +71,16 @@ impl Display {
     /// Lays its children out as flex items.
     pub fn is_flex(self) -> bool {
         matches!(self, Display::Flex | Display::InlineFlex)
+    }
+
+    /// Lays its children out as grid items.
+    pub fn is_grid(self) -> bool {
+        matches!(self, Display::Grid | Display::InlineGrid)
+    }
+
+    /// Lays its children out as items of one or the other.
+    pub fn holds_items(self) -> bool {
+        self.is_flex() || self.is_grid()
     }
 
     pub fn is_table(self) -> bool {
@@ -90,11 +107,12 @@ impl Display {
     }
 
     /// The same box where only a block can stand: a float, a box out of the flow, a
-    /// flex item (CSS 2 section 9.7).
+    /// flex or grid item (CSS 2 section 9.7).
     pub fn as_block(self) -> Display {
         match self {
             Display::Inline | Display::InlineBlock => Display::Block,
             Display::InlineFlex => Display::Flex,
+            Display::InlineGrid => Display::Grid,
             Display::InlineTable => Display::Table,
             part if part.is_table_part() => Display::Block,
             display => display,
@@ -353,11 +371,11 @@ pub struct FlexWrap {
     pub reverse: bool,
 }
 
-/// Where something goes in the room there is for it, for `justify-content`,
-/// `align-content`, `align-items` and `align-self`. Each allows some of these.
+/// Where something goes in the room there is for it, for the `justify-` and `align-`
+/// properties. Each allows some of these.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Align {
-    /// What the flex container's `align-items` says.
+    /// What the container's `align-items` or `justify-items` says.
     Auto,
     Normal,
     Stretch,
@@ -377,11 +395,13 @@ pub enum Align {
     SpaceEvenly,
 }
 
-/// An [`Align`] with `safe`: what is too large for its room starts where that does.
+/// An [`Align`] with `safe` (what is too large for its room starts where that does) or
+/// `unsafe`, which says more than nothing only for boxes out of the flow.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Alignment {
     pub at: Align,
     pub safe: bool,
+    pub is_unsafe: bool,
 }
 
 impl Alignment {
@@ -389,7 +409,11 @@ impl Alignment {
     pub const NORMAL: Alignment = Alignment::at(Align::Normal);
 
     const fn at(at: Align) -> Alignment {
-        Alignment { at, safe: false }
+        Alignment {
+            at,
+            safe: false,
+            is_unsafe: false,
+        }
     }
 }
 
@@ -520,6 +544,18 @@ pub enum Property {
     AlignSelf,
     RowGap,
     ColumnGap,
+    JustifyItems,
+    JustifySelf,
+    GridTemplateColumns,
+    GridTemplateRows,
+    GridTemplateAreas,
+    GridAutoColumns,
+    GridAutoRows,
+    GridAutoFlow,
+    GridRowStart,
+    GridRowEnd,
+    GridColumnStart,
+    GridColumnEnd,
     BorderCollapse,
     BorderSpacing,
     CaptionSide,
@@ -565,6 +601,8 @@ const FLEX: [Property; 3] = [
 ];
 const FLEX_FLOW: [Property; 2] = [Property::FlexDirection, Property::FlexWrap];
 const GAPS: [Property; 2] = [Property::RowGap, Property::ColumnGap];
+const PLACE_ITEMS: [Property; 2] = [Property::AlignItems, Property::JustifyItems];
+const PLACE_SELF: [Property; 2] = [Property::AlignSelf, Property::JustifySelf];
 const BACKGROUNDS: [Property; 5] = [
     Property::BackgroundColor,
     Property::BackgroundImage,
@@ -580,7 +618,7 @@ pub const BORDER_COLORS: [Property; 4] = [
 ];
 
 impl Property {
-    pub const COUNT: usize = 82;
+    pub const COUNT: usize = 94;
 
     pub fn index(self) -> usize {
         self as usize
@@ -774,6 +812,12 @@ pub enum Declared {
     FlexBasis(FlexBasisValue),
     Order(i32),
     Align(Alignment),
+    /// `None` is `none`.
+    GridTemplate(Option<Arc<TrackList>>),
+    GridAreas(Option<Arc<Areas>>),
+    GridAuto(Arc<[TrackSize]>),
+    GridFlow(GridFlow),
+    GridLine(GridLine),
     /// `border-collapse`.
     BorderCollapse(bool),
     /// Across and down.
@@ -907,6 +951,18 @@ pub fn read(
         "align-self" => Property::AlignSelf,
         "row-gap" | "grid-row-gap" => Property::RowGap,
         "column-gap" | "grid-column-gap" => Property::ColumnGap,
+        "justify-items" => Property::JustifyItems,
+        "justify-self" => Property::JustifySelf,
+        "grid-template-columns" => Property::GridTemplateColumns,
+        "grid-template-rows" => Property::GridTemplateRows,
+        "grid-template-areas" => Property::GridTemplateAreas,
+        "grid-auto-columns" => Property::GridAutoColumns,
+        "grid-auto-rows" => Property::GridAutoRows,
+        "grid-auto-flow" => Property::GridAutoFlow,
+        "grid-row-start" => Property::GridRowStart,
+        "grid-row-end" => Property::GridRowEnd,
+        "grid-column-start" => Property::GridColumnStart,
+        "grid-column-end" => Property::GridColumnEnd,
         "border-collapse" => Property::BorderCollapse,
         "border-spacing" => Property::BorderSpacing,
         "caption-side" => Property::CaptionSide,
@@ -923,7 +979,8 @@ pub fn read(
         "list-style" | "font" | "text-decoration" | "margin" | "padding" | "border-width"
         | "border-style" | "border-color" | "border" | "border-top" | "border-right"
         | "border-bottom" | "border-left" | "background" | "flex" | "flex-flow" | "gap"
-        | "grid-gap" | "place-content" | "place-items" | "place-self" => {
+        | "grid-gap" | "place-content" | "place-items" | "place-self" | "grid" | "grid-area"
+        | "grid-row" | "grid-column" | "grid-template" => {
             return shorthand(&name, &declaration.value, image).ok_or_else(dropped);
         }
         _ if name.starts_with("--") => {
@@ -1031,7 +1088,19 @@ pub fn read(
         Property::JustifyContent
         | Property::AlignContent
         | Property::AlignItems
-        | Property::AlignSelf => alignment(property, &values).map(Declared::Align),
+        | Property::AlignSelf
+        | Property::JustifyItems
+        | Property::JustifySelf => alignment(property, &values).map(Declared::Align),
+        Property::GridTemplateColumns
+        | Property::GridTemplateRows
+        | Property::GridTemplateAreas
+        | Property::GridAutoColumns
+        | Property::GridAutoRows
+        | Property::GridAutoFlow
+        | Property::GridRowStart
+        | Property::GridRowEnd
+        | Property::GridColumnStart
+        | Property::GridColumnEnd => grid::read(property, &declaration.value),
         Property::RowGap | Property::ColumnGap => single(&values).and_then(gap),
         Property::BorderSpacing => border_spacing(&values),
         Property::BorderCollapse
@@ -1064,7 +1133,7 @@ fn items(values: &[Value]) -> Vec<&[Value]> {
     out
 }
 
-fn non_negative(length: Length) -> Option<Length> {
+pub fn non_negative(length: Length) -> Option<Length> {
     let n = match length {
         Length::Px(n)
         | Length::Em(n)
@@ -1254,8 +1323,8 @@ fn flex_wrap(value: &Value) -> Option<Declared> {
     Some(Declared::FlexWrap(FlexWrap { wraps, reverse }))
 }
 
-/// `flex-grow` or `flex-shrink`.
-fn factor(value: &Value) -> Option<f32> {
+/// `flex-grow`, `flex-shrink` or a number of `fr`.
+pub fn factor(value: &Value) -> Option<f32> {
     number(value).filter(|n| *n >= 0.0)
 }
 
@@ -1322,7 +1391,7 @@ fn flex_flow(values: &[(&Value, &[Value])]) -> Option<Vec<(Property, Declared)>>
     Some(FLEX_FLOW.into_iter().zip([direction, wrap]).collect())
 }
 
-/// `normal` is no gap between flex items.
+/// `normal` is no gap between flex or grid items.
 fn gap(value: &Value) -> Option<Declared> {
     if keyword(value) == "normal" {
         return Some(Declared::Length(Length::Px(0.0)));
@@ -1330,12 +1399,15 @@ fn gap(value: &Value) -> Option<Declared> {
     Some(Declared::Length(non_negative(length(value)?)?))
 }
 
-/// Reads one of the four alignment properties by its own list of keywords.
+/// Reads one of the alignment properties by its own list of keywords.
 fn alignment(property: Property, values: &[(&Value, &[Value])]) -> Option<Alignment> {
     let words: Vec<String> = values.iter().map(|(value, _)| keyword(value)).collect();
     let words: Vec<&str> = words.iter().map(String::as_str).collect();
     let content = matches!(property, Property::JustifyContent | Property::AlignContent);
-    let across = property == Property::JustifyContent;
+    let across = matches!(
+        property,
+        Property::JustifyContent | Property::JustifyItems | Property::JustifySelf
+    );
     let position = |word: &str| {
         Some(match word {
             "center" => Align::Center,
@@ -1354,14 +1426,32 @@ fn alignment(property: Property, values: &[(&Value, &[Value])]) -> Option<Alignm
     let at = match words.as_slice() {
         ["safe", word] => {
             return Some(Alignment {
-                at: position(word)?,
                 safe: true,
+                ..Alignment::at(position(word)?)
             });
         }
-        ["unsafe", word] => position(word)?,
-        ["baseline"] | ["first", "baseline"] | ["baseline", "first"] if !across => Align::Baseline,
-        ["last", "baseline"] | ["baseline", "last"] if !across => Align::LastBaseline,
-        ["auto"] if property == Property::AlignSelf => Align::Auto,
+        ["unsafe", word] => {
+            return Some(Alignment {
+                is_unsafe: true,
+                ..Alignment::at(position(word)?)
+            });
+        }
+        ["baseline"] | ["first", "baseline"] | ["baseline", "first"]
+            if property != Property::JustifyContent =>
+        {
+            Align::Baseline
+        }
+        ["last", "baseline"] | ["baseline", "last"] if property != Property::JustifyContent => {
+            Align::LastBaseline
+        }
+        ["auto"] if matches!(property, Property::AlignSelf | Property::JustifySelf) => Align::Auto,
+        ["legacy"] if property == Property::JustifyItems => Align::Normal,
+        ["legacy", word @ ("left" | "right" | "center")]
+        | [word @ ("left" | "right" | "center"), "legacy"]
+            if property == Property::JustifyItems =>
+        {
+            position(word)?
+        }
         ["normal"] => Align::Normal,
         ["stretch"] => Align::Stretch,
         ["space-between"] if content => Align::SpaceBetween,
@@ -1394,23 +1484,24 @@ fn place_content(values: &[(&Value, &[Value])]) -> Option<Vec<(Property, Declare
     })
 }
 
-/// `place-items` and `place-self`: the alignment down, and then the one across, which is
-/// only read.
+/// `place-items` and `place-self`: the alignment down and then the one across, which is
+/// the same when it is left out.
 fn place_item(
-    property: Property,
+    [down, across]: [Property; 2],
     values: &[(&Value, &[Value])],
 ) -> Option<Vec<(Property, Declared)>> {
-    let set = |down: Alignment| Some(vec![(property, Declared::Align(down))]);
-    if let Some(both) = alignment(property, values) {
-        return set(both);
-    }
-    let across = |values: &[(&Value, &[Value])]| {
-        let side = |value| matches!(keyword(value).as_str(), "left" | "right" | "legacy");
-        single(values).is_some_and(side) || alignment(property, values).is_some()
+    let both = |first: Alignment, second: Alignment| {
+        Some(vec![
+            (down, Declared::Align(first)),
+            (across, Declared::Align(second)),
+        ])
     };
+    if let Some(first) = alignment(down, values) {
+        return both(first, first);
+    }
     (1..values.len()).find_map(|at| {
         let (first, second) = values.split_at(at);
-        across(second).then(|| set(alignment(property, first)?))?
+        both(alignment(down, first)?, alignment(across, second)?)
     })
 }
 
@@ -2001,11 +2092,9 @@ fn shorthand(
         "flex-flow" => FLEX_FLOW.to_vec(),
         "gap" | "grid-gap" => GAPS.to_vec(),
         "place-content" => vec![Property::AlignContent, Property::JustifyContent],
-        // What they say about `justify-items` and `justify-self` changes nothing in a
-        // flex container.
-        "place-items" => vec![Property::AlignItems],
-        "place-self" => vec![Property::AlignSelf],
-        _ => return None,
+        "place-items" => PLACE_ITEMS.to_vec(),
+        "place-self" => PLACE_SELF.to_vec(),
+        _ => grid::longhands(name)?,
     };
     let whole: Vec<(&Value, &[Value])> = siblings(values)
         .filter(|(v, _)| !v.is_whitespace())
@@ -2053,8 +2142,11 @@ fn shorthand(
             )
         }
         "place-content" => place_content(&whole),
-        "place-items" => place_item(Property::AlignItems, &whole),
-        "place-self" => place_item(Property::AlignSelf, &whole),
+        "place-items" => place_item(PLACE_ITEMS, &whole),
+        "place-self" => place_item(PLACE_SELF, &whole),
+        "grid" | "grid-area" | "grid-row" | "grid-column" | "grid-template" => {
+            grid::shorthand(name, values)
+        }
         _ => {
             let read = border_side(values)?;
             Some(
@@ -2074,7 +2166,7 @@ fn ident(value: &Value) -> Option<&str> {
     }
 }
 
-fn global_keyword(values: &[(&Value, &[Value])]) -> Option<Declared> {
+pub fn global_keyword(values: &[(&Value, &[Value])]) -> Option<Declared> {
     let [only] = values else {
         return None;
     };
@@ -2093,6 +2185,8 @@ fn display(values: &[(&Value, &[Value])]) -> Option<Declared> {
         return Some(Declared::Display(match words.as_slice() {
             ["block", "flex"] | ["flex", "block"] => Display::Flex,
             ["inline", "flex"] | ["flex", "inline"] => Display::InlineFlex,
+            ["block", "grid"] | ["grid", "block"] => Display::Grid,
+            ["inline", "grid"] | ["grid", "inline"] => Display::InlineGrid,
             ["block", "table"] | ["table", "block"] => Display::Table,
             ["inline", "table"] | ["table", "inline"] => Display::InlineTable,
             _ => return None,
@@ -2107,6 +2201,8 @@ fn display(values: &[(&Value, &[Value])]) -> Option<Declared> {
             "inline-block" => Display::InlineBlock,
             "flex" | "-webkit-flex" => Display::Flex,
             "inline-flex" | "-webkit-inline-flex" => Display::InlineFlex,
+            "grid" => Display::Grid,
+            "inline-grid" => Display::InlineGrid,
             "table" => Display::Table,
             "inline-table" => Display::InlineTable,
             "table-row-group" => Display::RowGroup,
@@ -3081,8 +3177,8 @@ mod tests {
             Err(Dropped::Property("custom properties".into()))
         );
         assert_eq!(
-            parse("display: grid"),
-            Err(Dropped::Value("display: grid".into()))
+            parse("display: ruby"),
+            Err(Dropped::Value("display: ruby".into()))
         );
         assert_eq!(
             parse("margin-top: 10"),

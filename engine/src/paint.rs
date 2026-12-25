@@ -98,7 +98,7 @@ enum Found {
 
 enum Work {
     Layer(usize),
-    /// A float, a flex item or an inline block: painted whole, but for the layers in it.
+    /// A float, a flex or grid item or an inline block: painted whole, but for the layers in it.
     Box(usize),
     /// What is in a box whose background is painted.
     Inside(usize),
@@ -351,7 +351,7 @@ impl LayoutTree {
                 Found::Box(index) if self.boxes.get(index).is_some_and(|b| b.floats) => {
                     floats.push(Work::Box(index));
                 }
-                // A flex item paints as an inline block does.
+                // A flex or grid item paints as an inline block does.
                 Found::Box(index) if self.boxes.get(index).is_some_and(|b| b.item) => {
                     work.push(Work::Box(index));
                 }

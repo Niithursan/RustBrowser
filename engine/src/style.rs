@@ -7,6 +7,7 @@
 //! order.
 
 mod attributes;
+pub mod grid;
 pub(crate) mod matching;
 pub mod sheets;
 pub mod values;
@@ -23,6 +24,8 @@ use crate::flow::table::{self, Kind};
 use crate::font::{self, Face, Family, Fonts};
 use crate::image::{ImageId, Images, Missing, Seen};
 use crate::pace::{Pace, Progress};
+pub use grid::GridStyle;
+use grid::Units;
 use matching::{Context, Positions};
 use sheets::{Block, Declarations, RuleSet};
 use std::collections::{BTreeSet, HashMap};
@@ -147,8 +150,8 @@ pub enum VerticalAlign {
     Raised(Size),
 }
 
-/// What a style says about flexbox. As a container, how its items go; as an item,
-/// how it shares the room.
+/// What a style says about flexbox, with the alignment and gaps that grid shares with it.
+/// As a container, how its items go; as an item, how it shares the room.
 #[derive(Clone, Copy, Debug)]
 pub struct FlexStyle {
     pub direction: FlexDirection,
@@ -167,6 +170,9 @@ pub struct FlexStyle {
     pub basis: Option<Size>,
     pub order: i32,
     pub align_self: Alignment,
+    /// Of grid items. Never [`Align::Auto`].
+    pub justify_items: Alignment,
+    pub justify_self: Alignment,
 }
 
 impl FlexStyle {
@@ -189,6 +195,8 @@ impl FlexStyle {
         basis: Some(Size::Auto),
         order: 0,
         align_self: Alignment::AUTO,
+        justify_items: Alignment::NORMAL,
+        justify_self: Alignment::AUTO,
     };
 
     /// All of it, with lengths by their bits.
@@ -203,7 +211,10 @@ impl FlexStyle {
                 | u32::from(self.wrap.wraps) << 2
                 | u32::from(self.wrap.reverse) << 3,
             align(self.justify_content) | align(self.align_content) << 8,
-            align(self.align_items) | align(self.align_self) << 8,
+            align(self.align_items)
+                | align(self.align_self) << 8
+                | align(self.justify_items) << 16
+                | align(self.justify_self) << 24,
             row | column << 2,
             row_gap,
             column_gap,
@@ -338,12 +349,17 @@ pub struct ComputedStyle {
     pub counter_reset: CounterList,
     pub counter_increment: CounterList,
     pub flex: FlexStyle,
+    /// `None` where it says nothing about grids.
+    pub grid: Option<Arc<GridStyle>>,
     pub table: TableStyle,
 }
 
 impl PartialEq for ComputedStyle {
     fn eq(&self, other: &Self) -> bool {
-        self.generated() == other.generated() && self.key() == other.key()
+        let grid = |style: &Self| style.grid.as_deref().map(GridStyle::key);
+        self.generated() == other.generated()
+            && self.key() == other.key()
+            && grid(self) == grid(other)
     }
 }
 
@@ -353,6 +369,7 @@ impl Hash for ComputedStyle {
     fn hash<H: Hasher>(&self, state: &mut H) {
         self.key().hash(state);
         self.generated().hash(state);
+        self.grid.as_deref().map(GridStyle::key).hash(state);
     }
 }
 
@@ -428,6 +445,7 @@ impl ComputedStyle {
             counter_reset: None,
             counter_increment: None,
             flex: FlexStyle::INITIAL,
+            grid: None,
             table: TableStyle::INITIAL,
         }
     }
@@ -454,7 +472,7 @@ impl ComputedStyle {
         ]
     }
 
-    /// Everything but [`ComputedStyle::generated`], with lengths by their
+    /// Everything but [`ComputedStyle::generated`] and [`ComputedStyle::grid`], with lengths by their
     /// bits: computed values are never NaN, and a negative zero is made
     /// positive before it is kept.
     fn key(&self) -> [u32; KEY_LENGTH] {
@@ -637,11 +655,11 @@ fn on_its_own(display: Display) -> Display {
 }
 
 /// The same for a control or a picture whose parts are the engine's own: they are
-/// not laid out as flex items.
-fn on_its_own_without_flex(display: Display) -> Display {
+/// not laid out as flex or grid items.
+fn on_its_own_without_items(display: Display) -> Display {
     match on_its_own(display) {
-        Display::Flex => Display::FlowRoot,
-        Display::InlineFlex => Display::InlineBlock,
+        Display::Flex | Display::Grid => Display::FlowRoot,
+        Display::InlineFlex | Display::InlineGrid => Display::InlineBlock,
         display => display,
     }
 }
@@ -699,9 +717,21 @@ pub struct Styles {
     /// The `::before`, `::after` and markers of elements that have them, and what
     /// stands for pictures that are not there.
     pseudo: HashMap<(NodeId, PseudoElement), StyleId>,
+    /// See [`Styles::memory`].
+    memory: usize,
 }
 
+/// About the most each different style takes: here twice, and what the declarations it is
+/// made from say. One that says something about grids takes [`GRID_STYLE_MEMORY`] more.
+const STYLE_MEMORY: usize = 1500;
+const GRID_STYLE_MEMORY: usize = 800;
+
 impl Styles {
+    /// About the most that the different styles take.
+    pub fn memory(&self) -> usize {
+        self.memory
+    }
+
     pub fn of(&self, node: NodeId) -> Option<&ComputedStyle> {
         let id = (*self.by_node.get(node.index())?)?;
         self.shared.get(id.0 as usize)
@@ -729,15 +759,15 @@ impl Styles {
         }
     }
 
-    /// Keeps the style of the flex items that text right inside `container` makes,
-    /// if that is a flex container: an element or its `::before` or `::after`.
+    /// Keeps the style of the items that text right inside `container` makes, if that is
+    /// a flex or grid container: an element or its `::before` or `::after`.
     fn add_text_item(
         &mut self,
         node: NodeId,
         container: Option<PseudoElement>,
         style: &ComputedStyle,
     ) {
-        if style.display.is_flex() {
+        if style.display.holds_items() {
             let item = ComputedStyle {
                 display: Display::Block,
                 ..ComputedStyle::inherited_from(style)
@@ -757,7 +787,7 @@ impl Styles {
         inside: Display,
     ) {
         let missing = table::missing(style.display, Kind::of(inside));
-        let fits = style.display.is_flex() || missing.is_none_or(<[_]>::is_empty);
+        let fits = style.display.holds_items() || missing.is_none_or(<[_]>::is_empty);
         let part = |part| PseudoElement::missing(part, holder);
         if fits
             || inside == Display::None
@@ -797,9 +827,9 @@ impl Styles {
         let mut style = style.clone();
         style.display = picture.display;
         match images.of_element(id) {
-            Seen::Picture(..) => style.display = on_its_own_without_flex(style.display),
-            Seen::Awaited => style.display = on_its_own_without_flex(style.display),
-            _ if stands_empty => style.display = on_its_own_without_flex(style.display),
+            Seen::Picture(..) => style.display = on_its_own_without_items(style.display),
+            Seen::Awaited => style.display = on_its_own_without_items(style.display),
+            _ if stands_empty => style.display = on_its_own_without_items(style.display),
             Seen::Missing(Missing::Space(_)) => self.keep_space(id, &mut style, element),
             Seen::Missing(Missing::Broken) => {
                 self.break_picture(id, &mut style, element, picture.named);
@@ -811,7 +841,7 @@ impl Styles {
     /// The same as [`Styles::break_picture`] for a picture that keeps the space it would
     /// have: nothing stands in it but the words that the page has for it, with an icon.
     fn keep_space(&mut self, node: NodeId, style: &mut ComputedStyle, element: &Element) {
-        style.display = on_its_own_without_flex(style.display);
+        style.display = on_its_own_without_items(style.display);
         if picture_text(element).is_some_and(|text| !text.is_empty()) {
             style.clips |= style.width != Size::Auto
                 || style.height != Size::Auto
@@ -857,7 +887,7 @@ impl Styles {
         let (width, height) = (style.width != Size::Auto, style.height != Size::Auto);
         let framed = width && height && !described;
         let in_text = style.display == Display::Inline;
-        style.display = on_its_own_without_flex(style.display);
+        style.display = on_its_own_without_items(style.display);
         if framed {
             let small = |size: Size| matches!(size, Size::Px(px) if px <= ICON);
             if small(style.width) || small(style.height) {
@@ -903,7 +933,7 @@ impl Styles {
         style.display = if control == Control::Button {
             on_its_own(style.display)
         } else {
-            on_its_own_without_flex(style.display)
+            on_its_own_without_items(style.display)
         };
         if plain {
             for side in [TOP, RIGHT, BOTTOM, LEFT] {
@@ -973,7 +1003,7 @@ impl Styles {
     /// the style of the link in it. That is always readable: pages hide the text
     /// around such boxes with a font size of 0.
     fn dress_embedded(&mut self, node: NodeId, style: &mut ComputedStyle, embedded: &Embedded) {
-        style.display = on_its_own_without_flex(style.display);
+        style.display = on_its_own_without_items(style.display);
         style.clips = true;
         if embedded.words.is_none() {
             return;
@@ -1012,6 +1042,11 @@ impl Styles {
             return Some(id);
         }
         let id = StyleId(u32::try_from(self.shared.len()).ok()?);
+        let grid = style
+            .grid
+            .as_ref()
+            .map_or(0, |grid| GRID_STYLE_MEMORY + grid.memory());
+        self.memory = self.memory.saturating_add(STYLE_MEMORY + grid);
         self.shared.push(style.clone());
         self.interned.insert(style, id);
         Some(id)
@@ -1926,8 +1961,8 @@ fn compute_style(
     if style.position.out_of_flow() {
         style.float = Float::None;
     }
-    // Nothing floats among flex items, and none stands on a line.
-    let item = parent.display.is_flex();
+    // Nothing floats among flex or grid items, and none stands on a line.
+    let item = parent.display.holds_items();
     if item {
         style.float = Float::None;
         style.clear = Clear::default();
@@ -1968,6 +2003,16 @@ fn compute_style(
         _ => None,
     };
     style.flex = flex_style(&get, &parent.flex, &length);
+    let units = || {
+        let of = |length| resolve(length, style.font_size, rem, &style, fonts, 0.0);
+        Units {
+            em: style.font_size,
+            rem,
+            ex: of(Length::Ex(1.0)),
+            ch: of(Length::Ch(1.0)),
+        }
+    };
+    style.grid = grid::computed(&get, parent.grid.as_deref(), &units);
     style.counter_reset = counters(Property::CounterReset, &parent.counter_reset);
     style.counter_increment = counters(Property::CounterIncrement, &parent.counter_increment);
     style
@@ -2041,6 +2086,16 @@ fn flex_style<'d>(
             _ => initial.order,
         },
         align_self: align(Property::AlignSelf, parent.align_self, initial.align_self),
+        justify_items: align(
+            Property::JustifyItems,
+            parent.justify_items,
+            initial.justify_items,
+        ),
+        justify_self: align(
+            Property::JustifySelf,
+            parent.justify_self,
+            initial.justify_self,
+        ),
     }
 }
 
@@ -2171,6 +2226,36 @@ mod tests {
                 "element video"
             ]
         );
+    }
+
+    #[test]
+    fn grids_that_share_the_tracks_of_others_and_masonry_are_listed() {
+        let (document, styles, ignored) = styled(
+            "<style>#a { display: grid; grid-template-columns: 10px;
+             grid-template-columns: subgrid [a] / 1fr; grid-template-columns: subgrid;
+             grid-template-rows: subgrid [a] [b]; grid-template-rows: masonry }
+             #a { grid: subgrid / 1fr; grid-template: none / subgrid; grid-auto-flow: pack }
+             #a { display: grid-lanes; display: inline-grid-lanes }</style><p id=a>",
+        );
+        assert_eq!(
+            ignored.list(),
+            [
+                "value display: grid-lanes",
+                "value display: inline-grid-lanes",
+                "value grid-auto-flow: pack",
+                "value grid-template-columns: subgrid",
+                "value grid-template-columns: subgrid [a] / 1fr",
+                "value grid-template-rows: masonry",
+                "value grid-template-rows: subgrid [a] [b]",
+                "value grid-template: none / subgrid",
+                "value grid: subgrid / 1fr",
+            ]
+        );
+        // What was there before them counts.
+        let style = style_of(&document, &styles, "a");
+        assert_eq!(style.display, Display::Grid);
+        let grid = style.grid.as_ref().unwrap();
+        assert_eq!(grid.template.each_ref().map(Option::is_some), [true, false]);
     }
 
     #[test]

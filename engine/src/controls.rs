@@ -97,6 +97,9 @@ pub const OPTION_ROOM: [f32; 2] = [4.0, 16.0];
 /// and a list's options.
 pub const SCROLLBAR: f32 = 15.0;
 
+/// The side of a box to tick.
+const TICK_BOX: f32 = 13.0;
+
 /// How many letters of an option count for how wide a list is. More take memory
 /// to measure and never fit in a page area.
 const MOST_MEASURED: usize = 5000;
@@ -245,6 +248,10 @@ impl Control {
             ..OwnSize::default()
         };
         match self {
+            Control::Check | Control::Radio => {
+                own.width = Some(TICK_BOX);
+                own.height = Some(OwnHeight::Px(TICK_BOX));
+            }
             Control::Field | Control::Password => {
                 own.width = Some(field_width(style, count(element, "size", 20)));
             }

@@ -1066,6 +1066,40 @@ fn a_flex_container_of_countless_items_is_cut_short_within_the_memory_limit() {
 }
 
 #[test]
+fn a_grid_of_countless_items_is_cut_short_within_the_memory_limit() {
+    // About as many as take the most, as in a flex container.
+    let page = "<!DOCTYPE html><style>body { margin: 0; background: blue }</style>\
+        <div style='display: grid; margin-top: 60px'>"
+        .to_owned()
+        + &"a<b>b</b>".repeat(190_000);
+    let (_launcher, process, changes) = opened(page);
+    assert_eq!(process.status(), &Status::Running);
+    assert!(
+        changes.contains(&Change::Notice(Notice::TooLarge)),
+        "{changes:?}"
+    );
+    assert_eq!(process.picture().unwrap().pixels[..4], [0, 0, 255, 255]);
+}
+
+#[test]
+fn countless_grids_with_columns_of_their_own_stay_within_the_memory_limit() {
+    let grid = |at| {
+        format!("<div style='display: grid; grid-template-columns: {at}px 1fr auto'><p>a</div>")
+    };
+    let page = "<!DOCTYPE html><style>body { margin: 0; background: blue }</style>\
+        <div style='height: 60px'></div>"
+        .to_owned()
+        + &(0..200_000).map(grid).collect::<String>();
+    let (_launcher, process, changes) = opened(page);
+    assert_eq!(process.status(), &Status::Running);
+    assert!(
+        changes.contains(&Change::Notice(Notice::TooLarge)),
+        "{changes:?}"
+    );
+    assert_eq!(process.picture().unwrap().pixels[..4], [0, 0, 255, 255]);
+}
+
+#[test]
 fn a_table_of_countless_cells_is_cut_short_within_the_memory_limit() {
     // About as many as take the most, with a background behind each from every part.
     let row = "<tr>".to_owned() + &"<td>a".repeat(10);

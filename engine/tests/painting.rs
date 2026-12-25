@@ -81,6 +81,21 @@ fn flex_items_are_painted_in_their_order_and_by_z_index() {
     assert_eq!(overlap(&positioned), RED);
 }
 
+#[test]
+fn grid_items_are_painted_in_their_order_and_by_z_index() {
+    let grid = |first: &str, second: &str| {
+        overlap(&format!(
+            "<div style='display: grid'><div class=r style='grid-area: 1 / 1; {first}'></div>\
+             <div class=g style='grid-area: 1 / 1; margin: 10px 0 0 10px; {second}'></div></div>"
+        ))
+    };
+    assert_eq!(grid("", ""), GREEN);
+    assert_eq!(grid("z-index: 1", ""), RED);
+    assert_eq!(grid("z-index: 1", "z-index: 1"), GREEN);
+    assert_eq!(grid("order: 1", ""), RED);
+    assert_eq!(grid("order: 1", "position: relative"), GREEN);
+}
+
 /// A table of two cells of 40 by 40 pixels without gaps, the first at the corner.
 fn table(style: &str, inside: &str) -> String {
     format!(
