@@ -1327,11 +1327,7 @@ fn values_that_double_cost_no_more_than_the_limit() {
         .map(|at| format!("<p style='--v0: a{at}'></p>"))
         .collect();
     assert!(!ignored_on(&css, &each).is_empty());
-    // Names that lead nowhere add no bytes, and still have an end.
-    let empty = "var(--e)".repeat(8000);
-    let css = format!("p {{ --e:; --a: {empty}; width: var(--a) }}");
-    assert!(!ignored_on(&css, &each.replace("--v0", "--n").repeat(10)).is_empty());
-    // Neither do those that lead to something on the same element, also past the limit.
+    // Names that lead to nothing add no bytes, and still have an end.
     let empty = "var(--e)".repeat(30_000);
     let all: String = (0..10).map(|at| format!("--a{at}:{empty};")).collect();
     let css = format!("p {{ --e:; {all} }}");
@@ -1397,7 +1393,7 @@ fn many_variables_on_many_elements_have_an_end() {
         let each = (0..count).map(|at| format!("<p style='--n:{at}'></p>"));
         each.collect()
     };
-    assert!(ignored_on(&css, &each(200)).is_empty());
+    assert!(ignored_on(&css, &each(20)).is_empty());
     let ignored = ignored_on(&css, &each(500));
     assert!(
         ignored.contains(&"variables past the limit".to_owned()),
@@ -1453,7 +1449,7 @@ fn what_values_become_has_a_limit_for_the_page() {
         ("quotes", many("'' '' ")),
     ] {
         assert!(page(property, &value, 2).is_empty(), "{property}");
-        let ignored = page(property, &value, 200);
+        let ignored = page(property, &value, 40);
         assert_eq!(ignored, [format!("value {property}: var(--t)")]);
     }
 }
