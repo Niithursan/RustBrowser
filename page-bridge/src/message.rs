@@ -77,6 +77,9 @@ pub enum Kind {
     FileContents = 17,
     FileWhole = 18,
     FileMissing = 19,
+    Stopped = 20,
+    DropBefore = 21,
+    GoBack = 22,
     Started = 101,
     Picture = 102,
     Title = 103,
@@ -89,10 +92,12 @@ pub enum Kind {
     Wanted = 110,
     Ready = 111,
     Complete = 112,
+    NoText = 113,
+    BeforeGone = 114,
 }
 
 impl Kind {
-    const ALL: [Kind; 31] = [
+    const ALL: [Kind; 36] = [
         Kind::Fonts,
         Kind::Open,
         Kind::Size,
@@ -112,6 +117,9 @@ impl Kind {
         Kind::FileContents,
         Kind::FileWhole,
         Kind::FileMissing,
+        Kind::Stopped,
+        Kind::DropBefore,
+        Kind::GoBack,
         Kind::Started,
         Kind::Picture,
         Kind::Title,
@@ -124,6 +132,8 @@ impl Kind {
         Kind::Wanted,
         Kind::Ready,
         Kind::Complete,
+        Kind::NoText,
+        Kind::BeforeGone,
     ];
 
     /// The longest contents of any message to the browser.
@@ -152,8 +162,9 @@ impl MessageKind for Kind {
     fn limit(self) -> usize {
         match self {
             Kind::Fonts => 8 + 4 * FONT_FILES.len(),
-            // A page number, whether it was left and how far down, and how it was sent.
-            Kind::Open => 9 + ADDRESS_AND_SENT,
+            // A page number, whether the page before is kept, whether this one was left and
+            // how far down, and how it was sent.
+            Kind::Open => 10 + ADDRESS_AND_SENT,
             Kind::Size => 24,
             Kind::BufferBack => 4,
             Kind::Close => 0,
@@ -169,7 +180,8 @@ impl MessageKind for Kind {
             Kind::End => 0,
             Kind::SheetStart => 4 + ADDRESS_AND_SENT,
             Kind::FileContents => 8 + MAX_PIECE,
-            Kind::FileWhole | Kind::FileMissing => 4,
+            Kind::FileWhole | Kind::FileMissing | Kind::GoBack => 4,
+            Kind::Stopped | Kind::DropBefore => 0,
             Kind::Started => 4,
             Kind::Picture => 8,
             Kind::Title => 4 + MAX_TITLE,
@@ -181,7 +193,7 @@ impl MessageKind for Kind {
             Kind::LinkFollowed => 4 + LINK_ADDRESS,
             // A file's number, what it is for, and its address.
             Kind::Wanted => 9 + MAX_ADDRESS,
-            Kind::Ready | Kind::Complete => 0,
+            Kind::Ready | Kind::Complete | Kind::NoText | Kind::BeforeGone => 0,
         }
     }
 }
@@ -319,6 +331,9 @@ pub enum ToPage {
     Open {
         /// One more than the page before; [`ToBrowser::PageOpened`] repeats it.
         number: u32,
+        /// The page shown until now stays, and is drawn, until [`ToPage::DropBefore`]. If
+        /// one is kept already, it is that one, and the page before this one never showed.
+        keeps_before: bool,
         opening: Opening,
     },
     /// The next piece of the page's contents, at most [`MAX_PIECE`].
@@ -373,6 +388,16 @@ pub enum ToPage {
     /// memory and its own picture, and draws nothing until the next
     /// [`ToPage::Size`], which is sent when the page is shown again.
     Hidden,
+    /// The person stopped the page, of which nothing more comes, before it showed: if it
+    /// turns out to have no text, it is not shown but answered with [`ToBrowser::NoText`].
+    Stopped,
+    /// The browser shows the page, so the page before is not needed any more.
+    DropBefore,
+    /// The latest page is of no use any more, whether or not it is ready: the page before
+    /// takes its place, under this number, which [`ToBrowser::PageOpened`] repeats.
+    GoBack {
+        number: u32,
+    },
     Close,
 }
 
@@ -416,8 +441,9 @@ pub enum ToBrowser {
     },
     /// The answer to one [`ToPage::PointerMoved`] or [`ToPage::Wheel`].
     MotionHandled,
-    /// The page with this number is open: whatever follows is about it, and
-    /// whatever came before about the page before.
+    /// The page with this number is open: whatever follows is about it, but for pictures
+    /// before [`ToBrowser::Ready`], which are of the page before. Whatever came earlier is
+    /// about the page before.
     PageOpened {
         number: u32,
     },
@@ -435,6 +461,11 @@ pub enum ToBrowser {
     /// The page has all its contents and files, but for those that are missing, and drew a
     /// picture with them if it has a page area.
     Complete,
+    /// The page was stopped ([`ToPage::Stopped`]) and has no text, so it is gone: whatever
+    /// follows is about the page before, if that was kept.
+    NoText,
+    /// The page before was given up to make room for the latest: there is no way back to it.
+    BeforeGone,
 }
 
 /// Writes messages from one side, numbering them.
@@ -458,8 +489,13 @@ impl Writer {
                 }
                 Kind::Fonts
             }
-            ToPage::Open { number, opening } => {
+            ToPage::Open {
+                number,
+                keeps_before,
+                opening,
+            } => {
                 out.extend(number.to_le_bytes());
+                out.push(u8::from(*keeps_before));
                 out.push(u8::from(opening.scroll.is_some()));
                 out.extend(opening.scroll.unwrap_or(0.0).to_le_bytes());
                 put_text(&mut out, &opening.address);
@@ -538,6 +574,12 @@ impl Writer {
                 Kind::PointerButton
             }
             ToPage::Hidden => Kind::Hidden,
+            ToPage::Stopped => Kind::Stopped,
+            ToPage::DropBefore => Kind::DropBefore,
+            ToPage::GoBack { number } => {
+                out.extend(number.to_le_bytes());
+                Kind::GoBack
+            }
             ToPage::Close => Kind::Close,
         };
         self.0.write(kind, &out)
@@ -603,6 +645,8 @@ impl Writer {
             }
             ToBrowser::Ready => Kind::Ready,
             ToBrowser::Complete => Kind::Complete,
+            ToBrowser::NoText => Kind::NoText,
+            ToBrowser::BeforeGone => Kind::BeforeGone,
         };
         self.0.write(kind, &out)
     }
@@ -710,6 +754,7 @@ fn read_to_page(kind: Kind, contents: &[u8]) -> Result<ToPage, Refused> {
         },
         Kind::Open => {
             let number = fields.word()?;
+            let keeps_before = fields.flag()?;
             let was_left = fields.flag()?;
             let y = fields.scroll()?;
             let scroll = was_left.then_some(y);
@@ -718,7 +763,11 @@ fn read_to_page(kind: Kind, contents: &[u8]) -> Result<ToPage, Refused> {
                 sent: fields.sent()?,
                 scroll,
             };
-            ToPage::Open { number, opening }
+            ToPage::Open {
+                number,
+                keeps_before,
+                opening,
+            }
         }
         Kind::Contents => ToPage::Contents(fields.piece()?),
         Kind::End => ToPage::End,
@@ -781,6 +830,11 @@ fn read_to_page(kind: Kind, contents: &[u8]) -> Result<ToPage, Refused> {
             pressed: fields.flag()?,
         },
         Kind::Hidden => ToPage::Hidden,
+        Kind::Stopped => ToPage::Stopped,
+        Kind::DropBefore => ToPage::DropBefore,
+        Kind::GoBack => ToPage::GoBack {
+            number: fields.word()?,
+        },
         Kind::Close => ToPage::Close,
         _ => return Err(Refused::WrongDirection),
     };
@@ -827,6 +881,8 @@ fn read_to_browser(kind: Kind, contents: &[u8]) -> Result<ToBrowser, Refused> {
         },
         Kind::Ready => ToBrowser::Ready,
         Kind::Complete => ToBrowser::Complete,
+        Kind::NoText => ToBrowser::NoText,
+        Kind::BeforeGone => ToBrowser::BeforeGone,
         _ => return Err(Refused::WrongDirection),
     };
     fields.end()?;
@@ -840,6 +896,7 @@ mod tests {
     fn opening(scroll: Option<f32>) -> ToPage {
         ToPage::Open {
             number: 3,
+            keeps_before: scroll.is_some(),
             opening: Opening {
                 address: "https://a.example/page".into(),
                 sent: Sent {
@@ -925,6 +982,9 @@ mod tests {
             button(true),
             button(false),
             ToPage::Hidden,
+            ToPage::Stopped,
+            ToPage::DropBefore,
+            ToPage::GoBack { number: 4 },
             ToPage::Close,
         ]
     }
@@ -954,6 +1014,8 @@ mod tests {
             wanted(FileKind::Picture),
             ToBrowser::Ready,
             ToBrowser::Complete,
+            ToBrowser::NoText,
+            ToBrowser::BeforeGone,
         ]
     }
 
@@ -1263,6 +1325,7 @@ mod tests {
         let shortened = Some("é".repeat(MAX_ENCODING / 2));
         let open = |encoding| ToPage::Open {
             number: 1,
+            keeps_before: false,
             opening: Opening {
                 address: address.clone(),
                 sent: Sent {

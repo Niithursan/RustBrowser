@@ -31,7 +31,13 @@
 //! and its files are fetched by the network process, and the rules of [`SiteLoads`]
 //! decide each request; the page process learns of a file only that it could not be
 //! loaded. Until such a site answers the tab keeps the page before, and Stop returns to
-//! it; after that, Stop keeps what has arrived.
+//! it.
+//!
+//! Once there is an answer, or for a test page at once, the new page is opened, and the
+//! tab goes by its address; but the page before ([`Before`]) stays in the page area, alive
+//! and without input, until the new one shows for the first time. Two page processes can
+//! run for that time. Stop then shows what has arrived, or returns to the page before if
+//! there is no text in that. The next move returns to it first, too.
 //!
 //! A hidden tab never sleeps: it keeps its page process and gives up only the
 //! memory of its picture, there and here. Shown again, it asks for a new one.
@@ -41,7 +47,7 @@ use crate::{
     page_area::{Input, Listener, PageAreaWindow},
 };
 use page_bridge::{
-    host::{Change, PageProcess, SharedFonts, Stop, Wanted},
+    host::{Change, PageProcess, Picture as PagePicture, SharedFonts, Stop, Wanted},
     message::{FileKind, FilePart, Notice, Opening, Sent},
     windows::Launcher,
 };
@@ -122,7 +128,7 @@ pub struct Warning {
 }
 
 #[cfg(test)]
-use page_bridge::host::{Picture, Status};
+use page_bridge::host::Status;
 
 /// What starts page processes and fetches; every own-engine tab keeps it, so Reload can
 /// start a fresh one.
@@ -228,16 +234,24 @@ pub struct OwnTab {
     loads: RefCell<Option<SiteLoads>>,
     /// The real site asked for, until it answers.
     asking: RefCell<Option<Asking>>,
-    /// A real site answered or failed since [`OwnTab::take_moved`].
+    /// The page that the page area shows until the page opened last does. Never while a site
+    /// is asked for: the page opened last is then given up.
+    before: RefCell<Option<Before>>,
+    /// Since [`OwnTab::take_moved`] a real site answered or failed, or a page without text
+    /// gave way to the page before.
     moved: Cell<bool>,
     /// From a request to open a page until all of it is there and it has shown.
     loading: Cell<bool>,
+    /// The page process said that the page opened last can be shown: pictures are of it.
+    ready: Cell<bool>,
     /// The page opened last has shown its first picture. More of it may still load.
     shows: Cell<bool>,
     /// The page process said that all of that page is there.
     complete: Cell<bool>,
     /// Whether the page gave a title since it was opened.
     titled: Cell<bool>,
+    /// That title, until the page shows in place of the page before.
+    held_title: RefCell<Option<String>>,
     /// The site said that the page it answered with last is an error page.
     is_error: Cell<bool>,
     /// How many websites' pages it has shown.
@@ -287,10 +301,44 @@ struct Asking {
     /// Whether the tab still shows the page before.
     keeps_page: bool,
     /// The page needs a new page process even on the same site.
-    reload: bool,
-    who: Who,
+    load: Load,
+    /// The tab goes by the address of the page it still shows, which therefore takes input
+    /// and may look different: a link of it was followed, or it is loaded again.
+    goes_by_page: bool,
     /// The number of the size for which the latest picture shown of that page was drawn.
     drawn: u32,
+}
+
+/// The page that stays until the one opened after it shows.
+struct Before {
+    /// The list as it was with that page.
+    list: History,
+    holds: Holds,
+    /// Its page process, unless that holds the new page too.
+    process: Option<PageProcess>,
+    partial: Partial,
+    /// Its page process gave its picture up while the tab was hidden.
+    gave_up: bool,
+    /// As in [`Asking`].
+    drawn: u32,
+}
+
+impl Before {
+    fn close(self) {
+        if let Some(mut process) = self.process {
+            process.close();
+        }
+    }
+
+    /// Shows the latest picture of the page if it was drawn for another size. It draws
+    /// nothing else that is new, as the tab goes by another address.
+    fn show(&mut self, picture: Option<&PagePicture>, area: &PageAreaWindow) {
+        if let Some(picture) = picture
+            && std::mem::replace(&mut self.drawn, picture.size) != picture.size
+        {
+            area.show(picture);
+        }
+    }
 }
 
 /// Who had the tab go somewhere.
@@ -338,11 +386,14 @@ impl OwnTab {
             holds: RefCell::new(Holds::TestPages),
             loads: RefCell::new(None),
             asking: RefCell::new(None),
+            before: RefCell::new(None),
             moved: Cell::new(false),
             loading: Cell::new(false),
+            ready: Cell::new(false),
             shows: Cell::new(false),
             complete: Cell::new(false),
             titled: Cell::new(false),
+            held_title: RefCell::new(None),
             is_error: Cell::new(false),
             visits: Cell::new(0),
             visited: Cell::new(false),
@@ -363,13 +414,11 @@ impl OwnTab {
         Ok(tab)
     }
 
-    /// Ends the page process, if one runs, and starts a fresh one under the
-    /// full lockdown, sent the page's opening and the last size.
+    /// Starts a fresh page process under the full lockdown, sent the page's opening and
+    /// the last size.
     fn start_process(&self, opening: Opening) {
-        self.end_process();
         self.stopped.set(None);
         self.gave_up.set(false);
-        self.area.clear();
         match PageProcess::start(
             &self.starter.launcher,
             &self.starter.fonts,
@@ -399,37 +448,137 @@ impl OwnTab {
 
     /// Opens a page without its contents, where the list's current entry was scrolled to:
     /// in the page process that runs, if that holds the same site's pages and answers, or
-    /// in a fresh one.
-    fn open_page(&self, address: String, sent: Sent, holds: Holds) -> Result<(), String> {
+    /// in a fresh one. The page the tab shows stays until this one does; `list` is the list
+    /// as it was with that page.
+    fn open_page(
+        &self,
+        address: String,
+        sent: Sent,
+        holds: Holds,
+        load: Load,
+        list: Option<History>,
+    ) -> Result<(), String> {
         let opening = Opening {
             address,
             sent,
             scroll: self.history.borrow().current().scroll,
         };
+        let list = self.give_up_opened().or(list);
+        let old = self.holds.replace(holds.clone());
+        let same_process = old == holds && load != Load::Reload && self.works();
+        let mut before = list.filter(|_| self.shows_page()).map(|list| Before {
+            list,
+            holds: old,
+            process: None,
+            partial: self.partial.get(),
+            gave_up: false,
+            drawn: self.drawn(),
+        });
         self.begin_loading();
-        let same_site = self.holds.replace(holds.clone()) == holds;
-        if same_site
-            && self.stopped.get().is_none()
-            && !self.hung()
-            && let Some(process) = self.process.borrow_mut().as_mut()
-        {
+        if same_process && let Some(process) = self.process.borrow_mut().as_mut() {
             process.open(opening);
+            *self.before.borrow_mut() = before;
             // Opened while hidden, it draws once, which ends its load.
             if self.gave_up.replace(false) {
                 self.send_size(process)?;
             }
             return Ok(());
         }
+        match &mut before {
+            Some(before) => {
+                before.gave_up = self.gave_up.get();
+                before.process = self.process.take();
+                if let Some(process) = &mut before.process {
+                    process.cut_off();
+                }
+            }
+            None => {
+                self.end_process();
+                self.area.clear();
+            }
+        }
+        *self.before.borrow_mut() = before;
         self.start_process(opening);
         Ok(())
     }
 
+    /// Whether a page process runs that answers.
+    fn works(&self) -> bool {
+        self.process.borrow().is_some() && self.stopped.get().is_none() && !self.hung()
+    }
+
+    /// Whether the page area shows the page opened last, which still works.
+    fn shows_page(&self) -> bool {
+        self.shows.get() && self.works()
+    }
+
+    /// The number of the size that the latest picture was drawn for.
+    fn drawn(&self) -> u32 {
+        let process = self.process.borrow();
+        let picture = process.as_ref().and_then(|process| process.picture());
+        picture.map_or(0, |picture| picture.size)
+    }
+
+    /// Gives up the page opened last if it has not shown yet: the tab is at the page before
+    /// again, whose list this returns.
+    fn give_up_opened(&self) -> Option<History> {
+        let before = self.before.take()?;
+        let is_there = match self.process.borrow_mut().as_mut() {
+            Some(process) if before.process.is_none() => process.go_back(),
+            _ => before.process.is_some(),
+        };
+        if !is_there {
+            self.leave_page();
+            return None;
+        }
+        Some(self.take_back(before))
+    }
+
+    /// The page before, which its page process shows, is the tab's page again. Returns its
+    /// list.
+    fn take_back(&self, before: Before) -> History {
+        let Before {
+            mut list,
+            holds,
+            process,
+            partial,
+            gave_up,
+            ..
+        } = before;
+        if let Some(process) = process {
+            self.end_process();
+            *self.process.borrow_mut() = Some(process);
+            self.gave_up.set(gave_up);
+        }
+        if let Some(process) = self.process.borrow_mut().as_mut() {
+            process.set_focused(self.area.is_focused());
+            // Zooming moved it meanwhile, which nobody was told.
+            list.scrolled(process.scroll());
+        }
+        // The start of the page process for the other page may have failed.
+        self.pending.borrow_mut().clear();
+        self.area.set_dimmed(self.hung());
+        *self.holds.borrow_mut() = holds;
+        self.partial.set(partial);
+        self.stopped.set(None);
+        self.held_title.take();
+        self.titled.set(true);
+        self.ready.set(true);
+        self.shows.set(true);
+        self.complete.set(true);
+        self.loading.set(false);
+        list
+    }
+
     fn begin_loading(&self) {
         self.loading.set(true);
+        self.ready.set(false);
         self.shows.set(false);
         self.complete.set(false);
         self.titled.set(false);
+        self.held_title.take();
         self.partial.set(Partial::default());
+        self.area.set_dimmed(false);
     }
 
     /// What to warn of as long as the tab shows this page: that some of it is
@@ -497,11 +646,17 @@ impl OwnTab {
             }
         };
         let html = own_engine::page(name).ok_or("There is no such test page.")?;
+        // The page still shown is not where a list with an address asked for is.
+        let asking = self.asking.take();
+        let before = asking.map_or(before, |asking| asking.list);
         self.forget_loads();
-        if load == Load::Reload {
-            self.end_process();
-        }
-        self.open_page(place.address(), Sent::default(), Holds::TestPages)?;
+        self.open_page(
+            place.address(),
+            Sent::default(),
+            Holds::TestPages,
+            load,
+            before,
+        )?;
         if let Some(process) = self.process.borrow_mut().as_mut() {
             process.add(html);
             process.end();
@@ -532,15 +687,13 @@ impl OwnTab {
             // It still shows that one.
             Some(asking) => (asking.list, asking.keeps_page, asking.drawn),
             None => {
-                let process = self.process.borrow();
-                let runs = process.is_some();
-                let drawn = process.as_ref().and_then(|process| process.picture());
-                let drawn = drawn.map_or(0, |picture| picture.size);
-                drop(process);
-                let has_shown = runs && self.shows.get() && self.stopped.get().is_none();
-                (before, has_shown && !self.hung(), drawn)
+                let list = self.give_up_opened().or(before);
+                (list, self.shows_page(), self.drawn())
             }
         };
+        let is_reload = load == Load::Reload;
+        let is_there = |list: &History| list.current().place == self.place();
+        let goes_by_page = who == Who::Page || is_reload && list.as_ref().is_some_and(is_there);
         if !keeps_page {
             self.leave_page();
         } else if !self.complete.get() {
@@ -551,8 +704,8 @@ impl OwnTab {
         *self.asking.borrow_mut() = Some(Asking {
             list,
             keeps_page,
-            reload: load == Load::Reload,
-            who,
+            load,
+            goes_by_page,
             drawn,
         });
         let mut loads = self.loads.borrow_mut();
@@ -589,6 +742,7 @@ impl OwnTab {
 
     fn leave_page(&self) {
         self.end_process();
+        self.close_before();
         // Nothing about the page before is left to tell.
         self.pending.borrow_mut().clear();
         self.stopped.set(None);
@@ -597,6 +751,13 @@ impl OwnTab {
         self.shows.set(false);
         self.partial.set(Partial::default());
         self.area.clear();
+    }
+
+    /// The page before is not needed any more.
+    fn close_before(&self) {
+        if let Some(before) = self.before.take() {
+            before.close();
+        }
     }
 
     /// Sends the last size, if there was one, for a new picture. If that fails,
@@ -660,18 +821,19 @@ impl OwnTab {
         Ok(())
     }
 
-    /// The list, or while a link of the page shown is waited for, the list with that page.
+    /// The list, or while a link of the page shown or that page again is waited for, the list
+    /// with the page shown.
     fn list_shown(&self) -> History {
         let asking = self.asking.borrow();
         let still_shown = asking
             .as_ref()
-            .filter(|asking| asking.who == Who::Page && asking.keeps_page)
+            .filter(|asking| asking.goes_by_page && asking.keeps_page)
             .and_then(|asking| asking.list.clone());
         still_shown.unwrap_or_else(|| self.history.borrow().clone())
     }
 
-    /// Whether a real site has answered or failed since the last call, so that the tab's
-    /// address or what it shows changed without the browser's doing.
+    /// Whether the tab's address or what it shows changed since the last call without the
+    /// browser's doing: a real site has answered or failed, or a stopped page had no text.
     pub fn take_moved(&self) -> bool {
         self.moved.take()
     }
@@ -689,7 +851,7 @@ impl OwnTab {
     }
 
     /// What the tab goes by for the person: where it is, or the page it still shows while
-    /// that page's link is waited for.
+    /// a link of that is waited for.
     pub fn place_shown(&self) -> Place {
         self.list_shown().current().place.clone()
     }
@@ -740,7 +902,9 @@ impl OwnTab {
     pub fn pump(&self) -> Vec<Change> {
         let was_loading = self.loading.get();
         let has_shown = self.shows.get();
-        let takes_input = has_shown && self.asking.borrow().is_none();
+        let asking = self.asking.borrow();
+        let takes_input = has_shown && asking.as_ref().is_none_or(|asking| asking.goes_by_page);
+        drop(asking);
         let mut changes = std::mem::take(&mut *self.pending.borrow_mut());
         let input = self.area.take_input();
         if let Some(process) = self.process.borrow_mut().as_mut() {
@@ -776,45 +940,21 @@ impl OwnTab {
         }
         let was_asking = self.asking.borrow().is_some();
         if was_asking {
-            self.keep_page_before(&mut changes);
+            self.keep_page_asked_from(&mut changes);
+        } else {
+            self.pump_before();
         }
         self.load_site();
         if was_asking && self.asking.borrow().is_none() {
             // Whether the page before answered is no matter of this one.
             changes.clear();
         }
-        for change in &changes {
-            match change {
-                Change::Scrolled(y) => self.history.borrow_mut().scrolled(*y),
-                Change::Title(_) => self.titled.set(true),
-                Change::Notice(notice) => self.update_partial(|partial| partial.noticed(*notice)),
-                Change::Complete => self.complete.set(true),
-                Change::Stopped(stop) => {
-                    self.loading.set(false);
-                    self.shows.set(false);
-                    if let Some(cause) = Cause::of(stop) {
-                        self.stopped.set(Some(cause));
-                        self.forget_loads();
-                        self.area.clear();
-                    }
-                }
-                Change::Hung => self.area.set_dimmed(true),
-                Change::Responding => self.area.set_dimmed(false),
-                _ => {}
-            }
+        if !was_asking {
+            changes = self.heard(changes);
+        } else if changes.contains(&Change::Complete) {
+            self.complete.set(true);
         }
-        if self.stopped.get().is_none()
-            && changes.contains(&Change::Picture)
-            && let Some(picture) = self.process.borrow().as_ref().and_then(|p| p.picture())
-        {
-            self.area.show(picture);
-            self.update_partial(|partial| partial.drawn(picture.complete));
-            let is_first = !self.shows.replace(true);
-            if is_first && !self.is_error.get() && matches!(self.place(), Place::Address(_)) {
-                self.visits.set(self.visits.get() + 1);
-                self.visited.set(true);
-            }
-        }
+        self.dim(&changes);
         let asks = self.asking.borrow().is_some();
         if !asks && self.shows.get() && self.complete.get() {
             self.loading.set(false);
@@ -827,11 +967,138 @@ impl OwnTab {
         changes
     }
 
-    /// What the page before still says counts for nothing while its tab waits for
-    /// another; only its picture stays, drawn again when the page area has another size,
-    /// and for nothing else, as the tab may go by the other address already.
-    fn keep_page_before(&self, changes: &mut Vec<Change>) {
+    /// Dims the picture of a page process that does not answer.
+    fn dim(&self, changes: &[Change]) {
+        for change in changes {
+            match change {
+                Change::Hung => self.area.set_dimmed(true),
+                Change::Responding => self.area.set_dimmed(false),
+                _ => {}
+            }
+        }
+    }
+
+    /// Does what follows from what the page opened last said, and returns what is left of it
+    /// for the browser.
+    fn heard(&self, changes: Vec<Change>) -> Vec<Change> {
+        let mut left = Vec::new();
+        for change in changes {
+            match &change {
+                Change::Scrolled(y) => self.history.borrow_mut().scrolled(*y),
+                Change::Title(title) => {
+                    self.titled.set(true);
+                    if self.before.borrow().is_some() {
+                        *self.held_title.borrow_mut() = Some(title.clone());
+                        continue;
+                    }
+                }
+                Change::Notice(notice) => self.update_partial(|partial| partial.noticed(*notice)),
+                Change::Ready => self.ready.set(true),
+                Change::Complete => self.complete.set(true),
+                Change::Picture if self.stopped.get().is_some() => {}
+                Change::Picture if !self.ready.get() => {
+                    // Still of the page before, by the same page process.
+                    if let Some(before) = self.before.borrow_mut().as_mut() {
+                        let process = self.process.borrow();
+                        let picture = process.as_ref().and_then(|process| process.picture());
+                        before.show(picture, &self.area);
+                    }
+                    continue;
+                }
+                Change::Picture => left.extend(self.show_picture()),
+                Change::NoText => {
+                    let has_ended = self.return_to_before();
+                    left.push(change);
+                    if has_ended {
+                        // The rest is of that page process.
+                        break;
+                    }
+                    continue;
+                }
+                Change::BeforeGone => {
+                    // What the page area shows of it stays.
+                    self.close_before();
+                }
+                Change::Stopped(stop) => {
+                    self.loading.set(false);
+                    self.shows.set(false);
+                    if let Some(cause) = Cause::of(stop) {
+                        self.close_before();
+                        self.stopped.set(Some(cause));
+                        self.forget_loads();
+                        self.area.clear();
+                    }
+                }
+                _ => {}
+            }
+            left.push(change);
+        }
+        left
+    }
+
+    /// Shows the latest picture of the page opened last. The first ends the page before, and
+    /// returns the title that waited for it.
+    fn show_picture(&self) -> Option<Change> {
+        let process = self.process.borrow();
+        let picture = process.as_ref().and_then(|process| process.picture())?;
+        self.area.show(picture);
+        self.update_partial(|partial| partial.drawn(picture.complete));
+        if self.shows.replace(true) {
+            return None;
+        }
+        self.close_before();
+        if !self.is_error.get() && matches!(self.place(), Place::Address(_)) {
+            self.visits.set(self.visits.get() + 1);
+            self.visited.set(true);
+        }
+        self.held_title.take().map(Change::Title)
+    }
+
+    /// The page opened last was stopped and has no text: the page before is the tab's again.
+    /// Whether the page process that said so has ended with this.
+    fn return_to_before(&self) -> bool {
+        let before = self.before.take();
+        let has_ended = before.as_ref().is_none_or(|b| b.process.is_some());
+        match before {
+            Some(before) => {
+                *self.history.borrow_mut() = self.take_back(before);
+                self.leave_site();
+            }
+            // It ended meanwhile.
+            None => self.show_no_page(),
+        }
+        self.moved.set(true);
+        has_ended
+    }
+
+    /// Hears the page before, if it has a page process of its own. It is only drawn for a new
+    /// size, and if it ends, only its picture stays.
+    fn pump_before(&self) {
+        let mut before = self.before.borrow_mut();
+        let Some(kept) = before.as_mut() else { return };
+        let Some(process) = &mut kept.process else {
+            return;
+        };
+        let changes = process.pump();
         let has_stopped = |change: &Change| matches!(change, Change::Stopped(_));
+        if changes.iter().any(has_stopped) {
+            *before = None;
+        } else if changes.contains(&Change::Picture) {
+            let process = kept.process.take();
+            kept.show(process.as_ref().and_then(|p| p.picture()), &self.area);
+            kept.process = process;
+        }
+    }
+
+    /// What the page still shown says counts for little while its tab waits for another. If
+    /// the tab goes by the other address already, only its picture stays, drawn again when
+    /// the page area has another size and for nothing else.
+    fn keep_page_asked_from(&self, changes: &mut Vec<Change>) {
+        let has_stopped = |change: &Change| matches!(change, Change::Stopped(_));
+        let goes_by_page = {
+            let asking = self.asking.borrow();
+            asking.as_ref().is_some_and(|asking| asking.goes_by_page)
+        };
         if changes.iter().any(has_stopped) {
             self.leave_page();
             self.loading.set(true);
@@ -841,13 +1108,40 @@ impl OwnTab {
         } else if changes.contains(&Change::Picture)
             && let Some(picture) = self.process.borrow().as_ref().and_then(|p| p.picture())
             && let Some(asking) = self.asking.borrow_mut().as_mut()
-            && std::mem::replace(&mut asking.drawn, picture.size) != picture.size
         {
-            self.area.show(picture);
+            let is_resized = std::mem::replace(&mut asking.drawn, picture.size) != picture.size;
+            if is_resized || goes_by_page {
+                self.area.show(picture);
+            }
         }
-        changes.retain(|change| {
-            matches!(change, Change::Complete | Change::Hung | Change::Responding)
+        for change in changes.iter() {
+            if let Change::Scrolled(y) = change
+                && goes_by_page
+            {
+                self.scrolled_while_asking(*y);
+            }
+        }
+        changes.retain(|change| match change {
+            Change::Complete | Change::Hung | Change::Responding => true,
+            Change::LinkFollowed(_) => goes_by_page,
+            _ => false,
         });
+    }
+
+    /// The page still shown was scrolled, which both lists have to know: the one with it, and
+    /// the one that goes on to the page asked for.
+    fn scrolled_while_asking(&self, y: f32) {
+        let mut asking = self.asking.borrow_mut();
+        let Some(asking) = asking.as_mut() else {
+            return;
+        };
+        let Some(list) = &mut asking.list else { return };
+        list.scrolled(y);
+        let mut next = list.clone();
+        if asking.load != Load::Reload {
+            next.follow(self.place());
+        }
+        *self.history.borrow_mut() = next;
     }
 
     /// Has the rules for real sites go on, and gives the page process what they pass on.
@@ -887,9 +1181,8 @@ impl OwnTab {
     /// The site asked for has a page, at this address after all redirects.
     fn answered(&self, address: &WebAddress, sent: Sent) {
         let asking = self.asking.take();
-        if asking.is_some_and(|asking| asking.reload) {
-            self.end_process();
-        }
+        let load = asking.as_ref().map_or(Load::Open, |asking| asking.load);
+        let list = asking.and_then(|asking| asking.list);
         self.moved.set(true);
         let location = WebLocation::parse(address.as_str());
         let (Ok(location), Some(site)) = (location, address.site()) else {
@@ -897,7 +1190,8 @@ impl OwnTab {
         };
         self.history.borrow_mut().moved(location);
         // If its size cannot be sent, the next `set_area` tries again.
-        let _ = self.open_page(address.as_str().to_owned(), sent, Holds::Site(site));
+        let address = address.as_str().to_owned();
+        let _ = self.open_page(address, sent, Holds::Site(site), load, list);
     }
 
     /// Stop, before the site has answered: the page before stays, in its place in the
@@ -905,11 +1199,7 @@ impl OwnTab {
     fn stop_asking(&self, asking: Asking) {
         self.loading.set(false);
         let Some(list) = asking.list.filter(|_| asking.keeps_page) else {
-            self.show_nothing();
-            self.titled.set(false);
-            self.pending.borrow_mut().extend(self.missing_title());
-            (self.wake)();
-            return;
+            return self.show_no_page();
         };
         *self.history.borrow_mut() = list;
         // Zooming moved it meanwhile, which nobody was told.
@@ -920,6 +1210,19 @@ impl OwnTab {
                 self.area.show(picture);
             }
         }
+        self.leave_site();
+    }
+
+    /// The tab is without a page: the page area is empty until Reload or a move.
+    fn show_no_page(&self) {
+        self.show_nothing();
+        self.titled.set(false);
+        self.pending.borrow_mut().extend(self.missing_title());
+        (self.wake)();
+    }
+
+    /// The tab is at the page before again, for which nothing is loaded any more.
+    fn leave_site(&self) {
         if *self.holds.borrow() == Holds::TestPages {
             *self.loads.borrow_mut() = None;
         } else if let Some(loads) = self.loads.borrow_mut().as_mut() {
@@ -1057,6 +1360,22 @@ impl OwnTab {
         self.process.borrow().as_ref().map(PageProcess::number)
     }
 
+    /// Windows' numbers of the page process of the page opened last, and of the one that
+    /// only the page before still has, for tests.
+    #[cfg(test)]
+    pub fn process_ids(&self) -> [Option<u32>; 2] {
+        let id = |process: &PageProcess| process.id_for_tests();
+        let before = self.before.borrow();
+        let before = before.as_ref().and_then(|before| before.process.as_ref());
+        [self.process.borrow().as_ref().map(id), before.map(id)]
+    }
+
+    /// Whether the page before is still shown in place of the one opened last, for tests.
+    #[cfg(test)]
+    pub fn shows_before(&self) -> bool {
+        self.before.borrow().is_some()
+    }
+
     /// Ends the page process as a crash would, for tests.
     #[cfg(test)]
     pub fn crash_for_tests(&self) {
@@ -1075,7 +1394,7 @@ impl OwnTab {
     /// Calls `paint` with the browser's own copy of the latest picture: the only
     /// pixels an own-engine tab ever shows.
     #[cfg(test)]
-    pub fn with_picture<R>(&self, paint: impl FnOnce(Option<&Picture>) -> R) -> R {
+    pub fn with_picture<R>(&self, paint: impl FnOnce(Option<&PagePicture>) -> R) -> R {
         paint(self.process.borrow().as_ref().and_then(|p| p.picture()))
     }
 
@@ -1118,7 +1437,12 @@ impl OwnTab {
             return Ok(());
         }
         self.sent.set(size);
-        // With its picture given up, it gets the size when it is shown.
+        // With its picture given up, a page gets the size when it is shown.
+        if let Some(before) = self.before.borrow_mut().as_mut().filter(|b| !b.gave_up)
+            && let Some(process) = &mut before.process
+        {
+            self.send_size(process)?;
+        }
         match self.process.borrow_mut().as_mut() {
             Some(process) if !self.gave_up.get() => self.send_size(process),
             _ => Ok(()),
@@ -1147,9 +1471,8 @@ fn answer(process: &mut PageProcess, wanted: &Wanted) {
 
 impl Drop for OwnTab {
     fn drop(&mut self) {
-        if let Some(process) = self.process.get_mut() {
-            process.close();
-        }
+        self.end_process();
+        self.close_before();
     }
 }
 
@@ -1168,19 +1491,34 @@ impl ContentEngine for OwnTab {
     }
 
     /// Reload always starts a fresh page process, whether or not the page
-    /// stopped, and checks a refused place again. Stop ends a load that has shown nothing
-    /// yet, and its page process with it; the page area is then empty until Reload or a
-    /// move. Of a real site it keeps what there is: the page before until the site has
-    /// answered, and then what has arrived.
+    /// stopped, and checks a refused place again. Stop keeps what there is: the page before
+    /// until a real site has answered, and then what has arrived, or the page before if
+    /// there is no text in that or its page process hangs. Without a page before, a test page that has shown nothing
+    /// yet ends with its page process, and the page area is empty until Reload or a move.
     fn navigate(&self, command: NavigationCommand) -> EngineResult<()> {
         match command {
             NavigationCommand::Stop => {
                 if let Some(asking) = self.asking.take() {
                     self.stop_asking(asking);
                 } else if self.loading.get()
-                    && let Some(loads) = self.loads.borrow_mut().as_mut()
+                    && (self.loads.borrow().is_some() || self.before.borrow().is_some())
                 {
-                    loads.cut_off();
+                    // What has arrived includes what waits here.
+                    self.load_site();
+                    let before = self.before.borrow().as_ref().map(|b| b.process.is_some());
+                    if before == Some(true) && self.hung() {
+                        // Whether it has text would never be known.
+                        self.return_to_before();
+                        (self.wake)();
+                        return Ok(());
+                    }
+                    if before.is_some() {
+                        self.tell(PageProcess::stop_page);
+                    }
+                    if let Some(loads) = self.loads.borrow_mut().as_mut() {
+                        loads.cut_off();
+                    }
+                    self.load_site();
                     (self.wake)();
                 } else if !self.shows.get() && self.loading.replace(false) {
                     self.end_process();
@@ -1209,6 +1547,14 @@ impl ContentEngine for OwnTab {
         });
         if let Some(process) = self.process.borrow().as_ref() {
             process.set_shown(visible);
+        }
+        if let Some(before) = self.before.borrow_mut().as_mut()
+            && let Some(process) = &mut before.process
+        {
+            process.set_shown(visible);
+            if visible && std::mem::take(&mut before.gave_up) {
+                self.send_size(process)?;
+            }
         }
         if !visible {
             self.give_up_picture();
@@ -1443,8 +1789,8 @@ mod tests {
         assert_eq!(near * 2.0, far);
         tab.set_zoom(2.0).unwrap();
 
-        // Stop ends a load before its first picture, its page process with it;
-        // after that picture there is nothing to stop.
+        // Stopped before it shows, a page with text shows what there is of it; after that
+        // there is nothing to stop.
         assert!(!tab.loading());
         tab.navigate(NavigationCommand::Stop).unwrap();
         assert_eq!(tab.status(), Some(Status::Running));
@@ -1452,6 +1798,15 @@ mod tests {
         assert!(tab.loading());
         assert_eq!(tab.address(), "rust-browser:test/start");
         assert_eq!(tab.history(), (true, false));
+        assert!(tab.shows_before());
+        tab.navigate(NavigationCommand::Stop).unwrap();
+        assert!(pixels() == at_200, "the page before stays until then");
+        wait_until("stopped page", &|| !tab.loading());
+        assert!(!tab.shows_before() && pixels() != at_200);
+        assert_eq!(tab.address(), "rust-browser:test/start");
+        // Without a page before, Stop ends the load, its page process with it.
+        tab.close();
+        tab.open(Place::TestPage("start")).unwrap();
         tab.navigate(NavigationCommand::Stop).unwrap();
         assert!(!tab.loading());
         assert_eq!(tab.status(), None);
