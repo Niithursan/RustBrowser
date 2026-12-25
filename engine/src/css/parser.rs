@@ -545,7 +545,7 @@ pub fn one_rule(text: &str) -> Result<Item, Failure> {
 
 /// "Consume a declaration" from the values of one declaration (up to its
 /// `;`). Reads nothing unless they start with a name and a colon.
-fn declaration(values: &[Value]) -> Option<Declaration> {
+pub fn declaration(values: &[Value]) -> Option<Declaration> {
     let mut cursor = Cursor::new(values);
     cursor.skip_whitespace();
     let Some(Value::Token(Token::Ident(name))) = cursor.peek() else {

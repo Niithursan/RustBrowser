@@ -386,12 +386,15 @@ How each page process is kept apart and held to its limits:
   fuzzed every night.
 - **Files a page asks for.** A request is a number, one of two purposes (style sheet or
   picture) and an address. A page process is ended when the number is not the next one,
-  before it was sent any page, when the page is already complete, after 4,096 files, or when
+  before it was sent any page, when it has none left or went back to the page before, after 4,096 files, or when
   the address is anything but a normal `https` one without a fragment; only the browser's own test pages may
   also name files of the browser (`rust-browser:`). For a test page only the files built into
   the browser are handed over, and everything else is missing. For a page of a real site the
   rules above decide, and a page process that asks for what they call `Impossible` is ended.
-  Either way it is told only that a file is missing, not why. It is also ended when it calls a page complete that is not, or sends a
+  Either way it is told only that a file is missing, not why. A page that was complete may
+  ask for more, because its style sheets can name other pictures for another size of the
+  window; these count toward the same limits of the page. A site can therefore tell from
+  such a request that the window was resized or zoomed, as in other browsers. It is also ended when it calls a page complete that is not, or sends a
   followed link of a page it has not called ready, or such a picture without a page before that
   it can be of. Until it says that the
   latest page is open, whatever it asks for belongs to the page before and is

@@ -40,9 +40,10 @@ ul { margin: 0 0 10px }
 .turned { transform: rotate(-3deg) }
 .sine { width: calc(50% * sin(0.5)) }
 .lightness { color: #1f4f82; color: oklch(48% 0.19 23) }
-.link:hover { background: #b00020 }
-@media (min-width: 1px) { .query { background: #b00020 } }
-@supports (display: block) { .query { background: #b00020 } }
+.link::first-line { background: #b00020 }
+@container (min-width: 1px) { .query { background: #b00020 } }
+@layer base { .query { background: #b00020 } }
+@supports (float: footnote) { .query { background: #b00020 } }
 </style>
 <h1>Broken</h1>
 <p>Bad HTML, bad CSS, features the own engine does not have yet, and characters its fonts do not have.
@@ -106,7 +107,7 @@ ul { margin: 0 0 10px }
 <div class="box gradient">A gradient over a plain colour</div>
 <div class="box turned">Turned a little</div>
 <div class="box sine">A width from a sine</div>
-<div class="box"><span class=lightness>Lightness</span>, <span class=query>questions</span> and <a class=link href="rust-browser:test/rules">hover</a></div>
+<div class="box"><span class=lightness>Lightness</span>, <span class=query>containers</span> and <a class=link href="rust-browser:test/rules">layers</a></div>
 </div>
 
 <div class="card third tall">

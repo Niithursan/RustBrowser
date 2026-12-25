@@ -12,6 +12,11 @@
 //! ([`Drafts`]): the same stages, gone through beside it with what has arrived and without
 //! waiting for the rest. The page itself takes nothing over from them but the pixels of
 //! pictures, so they change nothing about how it ends.
+//!
+//! Styles can go by the size of the page area. Then what they are computed from is kept
+//! ([`Kept`]), and a page whose area gets a size that makes a difference goes through the
+//! stages again from its styles on, as if it loaded for that size. What it showed stays
+//! until that is done.
 
 use crate::address::Base;
 use crate::dom::{self, Document};
@@ -52,6 +57,10 @@ const DRAFT_MEMORY: usize = 200 << 20;
 const MOST_COPIED: usize = 400_000;
 /// A page of more nodes needs the memory of whatever else is there.
 const MANY_NODES: usize = 200_000;
+
+/// How long the first picture of a page at a new size may wait for its styles for that size,
+/// so that most pages show both at once. Larger ones show their old styles meanwhile.
+const RESTYLED_AT_ONCE: Duration = Duration::from_millis(100);
 
 /// A file that a page asked for. A page numbers them from 1 on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -100,7 +109,7 @@ struct Files {
     used: Vec<usize>,
     /// How many of those asked for only drafts needed, when they were.
     early: usize,
-    /// The addresses of the pictures past [`MOST_PICTURES`].
+    /// The addresses of the pictures past [`MOST_PICTURES`] or [`MOST_FILES`].
     left_out: Vec<String>,
 }
 
@@ -143,11 +152,16 @@ impl Files {
 
     /// Gets a picture for the page itself or a draft, and asks for it if nothing did.
     fn picture(&mut self, address: String, for_draft: bool) -> (Got, Option<Wanted>) {
-        if !for_draft && self.used.len() >= MOST_PICTURES {
+        let known = self.pictures.get(&address).copied();
+        // Only a page that was many sizes gets as far as the most files.
+        let is_full = known.is_none() && self.asked.len() >= MOST_FILES;
+        if is_full && for_draft {
+            return (Got::Later, None);
+        }
+        if is_full || (!for_draft && self.used.len() >= MOST_PICTURES) {
             self.left_out.push(address);
             return (Got::Missing, None);
         }
-        let known = self.pictures.get(&address).copied();
         if !for_draft {
             self.used.push(known.unwrap_or(self.asked.len()));
         }
@@ -200,6 +214,22 @@ impl Files {
         missing.chain(&self.left_out).cloned()
     }
 
+    /// How many bytes the pictures take that the page itself needs.
+    fn size(&self) -> usize {
+        let used = self.used.iter().filter_map(|&at| self.asked.get(at));
+        let sizes = used.map(|asked| match &asked.state {
+            State::Here(Some(file)) => file.size(),
+            _ => 0,
+        });
+        sizes.sum()
+    }
+
+    /// Begins to count again what the page needs, for another size of the page area.
+    fn start_over(&mut self) {
+        self.used.clear();
+        self.left_out.clear();
+    }
+
     /// Lets go of the pictures, once there is no further draft to need them.
     fn let_go(&mut self) {
         for asked in &mut self.asked {
@@ -222,8 +252,8 @@ enum Stage {
     Links,
     Rules(Box<Collector>),
     /// The rules are there, and no style is computed yet.
-    Unstyled(Box<RuleSet>),
-    Styles(Box<RuleSet>, Box<Computing>),
+    Unstyled,
+    Styles(Box<Computing>),
     /// Waiting for the pictures, then reading their headers.
     Pictures,
     Flow(Box<flow::Building>),
@@ -251,10 +281,37 @@ struct Making {
     stage: Stage,
     is_draft: bool,
     made: Made,
+    /// From when they are collected until the styles are there, and longer for a page whose
+    /// styles go by the page area.
+    rules: Option<Box<Rules>>,
     /// The style sheets, as a draft has them.
     draft_sheets: Sheets,
     /// The pictures that are not hidden, once the styles are there.
     pictures: Vec<ShownPicture>,
+}
+
+/// What the styles of a page are computed from besides its tree.
+#[derive(Default)]
+struct Rules {
+    set: RuleSet,
+    /// How many pictures they and the page had named when they were collected.
+    images: usize,
+    /// What was ignored until then.
+    ignored: Ignored,
+}
+
+/// What a loaded page keeps to compute its styles again for a page area of another size.
+pub struct Kept {
+    rules: Box<Rules>,
+    files: Files,
+    /// The addresses of the style sheets that are missing.
+    missing: Vec<String>,
+}
+
+impl std::fmt::Debug for Kept {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Kept").finish_non_exhaustive()
+    }
 }
 
 /// What there is of it so far, and in the end all that a page shows.
@@ -299,6 +356,20 @@ pub struct Loading {
     before: Option<Before>,
     /// The page itself is shown, and only its end is not reported yet.
     is_shown_whole: bool,
+    /// About the most memory that what shows meanwhile takes.
+    shown_memory: usize,
+    /// It was loaded before, and is made again for another size of the page area.
+    again: Option<Again>,
+    /// The page area that everything here was last looked at for.
+    area: Option<Viewport>,
+}
+
+/// How a page is getting on that is made again.
+#[derive(Default)]
+struct Again {
+    took: Duration,
+    /// A picture of the page at its new size was asked for already.
+    is_drawn: bool,
 }
 
 impl std::fmt::Debug for Loading {
@@ -315,6 +386,8 @@ struct Around<'a> {
     viewport: Option<Viewport>,
     /// All files that anything asked for have come, or are missing.
     all_here: bool,
+    /// How many bytes the files take that stay for as long as the page does.
+    kept_files: usize,
 }
 
 impl Making {
@@ -323,8 +396,46 @@ impl Making {
             stage,
             is_draft,
             made: Made::default(),
+            rules: None,
             draft_sheets: Sheets::default(),
             pictures: Vec::new(),
+        }
+    }
+
+    /// Whether what there is of it is right for this page area. A draft whose styles go by
+    /// the area is made anew for each.
+    fn is_for(&mut self, viewport: Viewport) -> bool {
+        match (&mut self.stage, &self.rules) {
+            (Stage::Styles(computing), Some(rules)) => computing.go_on_for(&rules.set, viewport),
+            (
+                Stage::Pictures
+                | Stage::Flow(_)
+                | Stage::Decoding
+                | Stage::Layout(_)
+                | Stage::Listing(_)
+                | Stage::Done,
+                rules,
+            ) => {
+                let styles = &self.made.styles;
+                let suit = |rules: &Rules| styles.suit(&rules.set, viewport);
+                styles.are_for(viewport) || rules.as_deref().is_some_and(suit)
+            }
+            _ => true,
+        }
+    }
+
+    /// Goes back to where the rules were just collected.
+    fn start_over(&mut self) {
+        if let Some(rules) = &self.rules {
+            self.made = Made {
+                document: Arc::clone(&self.made.document),
+                base: self.made.base.clone(),
+                images: self.made.images.first_again(rules.images),
+                ignored: rules.ignored.clone(),
+                ..Made::default()
+            };
+            self.pictures = Vec::new();
+            self.stage = Stage::Unstyled;
         }
     }
 
@@ -340,10 +451,12 @@ impl Making {
     ) -> (Stage, Progress) {
         let made = &mut self.made;
         match stage {
-            Stage::Unstyled(_) if pace.ends_before_long_step() => (stage, Progress::More),
-            Stage::Unstyled(rules) => {
-                let computing = Box::new(Computing::new(&made.document));
-                (Stage::Styles(rules, computing), Progress::Done)
+            Stage::Unstyled if pace.ends_before_long_step() => (stage, Progress::More),
+            Stage::Unstyled => {
+                let viewport = around.viewport.unwrap_or(Viewport::ASSUMED);
+                let rules = &self.rules.get_or_insert_default().set;
+                let computing = Box::new(Computing::new(&made.document, rules, viewport));
+                (Stage::Styles(computing), Progress::Done)
             }
             Stage::Rules(mut collector) => {
                 let sheets = if self.is_draft {
@@ -356,26 +469,34 @@ impl Making {
                 match collector.collect(document, base, sheets, images, ignored, pace) {
                     Progress::Done => {
                         self.draft_sheets = Sheets::default();
-                        (Stage::Unstyled(Box::new(collector.rules)), Progress::Done)
+                        self.rules = Some(Box::new(Rules {
+                            set: collector.rules,
+                            images: made.images.count(),
+                            ignored: made.ignored.clone(),
+                        }));
+                        (Stage::Unstyled, Progress::Done)
                     }
                     progress => (Stage::Rules(collector), progress),
                 }
             }
-            Stage::Styles(rules, mut computing) => {
+            Stage::Styles(mut computing) => {
                 let sources = style::Sources {
                     document: &made.document,
-                    page_rules: &rules,
+                    page_rules: &self.rules.get_or_insert_default().set,
                     base: &made.base,
                     fonts: around.fonts,
                 };
                 match computing.compute(sources, &mut made.images, &mut made.ignored, pace) {
                     Progress::Done => {
                         let (styles, pictures) = computing.finish();
+                        if self.is_draft || !styles.go_by_area() {
+                            self.rules = None;
+                        }
                         made.styles = Arc::new(styles);
                         self.pictures = pictures;
                         (Stage::Pictures, Progress::Done)
                     }
-                    progress => (Stage::Styles(rules, computing), progress),
+                    progress => (Stage::Styles(computing), progress),
                 }
             }
             Stage::Pictures => {
@@ -418,7 +539,11 @@ impl Making {
                 if pace.ends_before_long_step() {
                     return (stage, Progress::More);
                 }
-                if made.images.decode_next(made.flow.memory_left) {
+                let memory = made.flow.memory_left;
+                if made
+                    .images
+                    .decode_next(memory.saturating_sub(around.kept_files))
+                {
                     return (stage, Progress::Done);
                 }
                 let lost = made.images.take_lost();
@@ -494,14 +619,16 @@ impl Making {
         if self.is_draft {
             DRAFT_MEMORY
         } else {
-            flow::MOST_MEMORY
+            // The rules stay beside what is made from them, if they are still here.
+            let rules = self.rules.as_ref().map_or(0, |rules| rules.set.memory());
+            flow::MOST_MEMORY.saturating_sub(rules)
         }
     }
 
     /// What is left of the memory for the page, as far as that is known.
     fn memory_left(&self) -> usize {
         match &self.stage {
-            Stage::Styles(_, computing) => {
+            Stage::Styles(computing) => {
                 let takes = flow::memory_before(&self.made.document, computing.memory());
                 self.most_memory().saturating_sub(takes)
             }
@@ -560,11 +687,74 @@ impl Loading {
             title: None,
             before: None,
             is_shown_whole: false,
+            shown_memory: DRAFT_MEMORY,
+            again: None,
+            area: None,
+        }
+    }
+
+    /// Makes a page again that was loaded, for a page area in which its styles differ.
+    fn again(page: &Page, kept: Kept) -> Loading {
+        let Kept {
+            rules,
+            mut files,
+            missing,
+        } = kept;
+        files.start_over();
+        let mut making = Making::new(Stage::Unstyled, false);
+        making.made.document = Arc::clone(&page.document);
+        making.made.base = page.base.clone();
+        // Those that the rules name are the first of them.
+        making.made.images = page.images.first_again(rules.images);
+        making.made.ignored = rules.ignored.clone();
+        making.rules = Some(rules);
+        let now = Instant::now();
+        Loading {
+            page: making,
+            drafts: Some(Drafts {
+                answered: now,
+                making: None,
+                took: Duration::ZERO,
+                next: now,
+                is_new: true,
+            }),
+            files,
+            missing,
+            shown_memory: page.takes().max(DRAFT_MEMORY),
+            again: Some(Again::default()),
+            ..Loading::at("", Stage::Unstyled)
+        }
+    }
+
+    /// Starts over with what was made for a page area of another size than it is now.
+    fn follow_area(&mut self, page: &Page) {
+        let Some(viewport) = page.viewport.filter(|_| !self.is_shown_whole) else {
+            return;
+        };
+        // Whatever is begun later begins with this one.
+        if self.area.replace(viewport) == Some(viewport) {
+            return;
+        }
+        if !self.page.is_for(viewport) {
+            self.page.start_over();
+            self.files.start_over();
+            self.arrived();
+            if let Some(again) = &mut self.again {
+                again.is_drawn = false;
+            }
+        }
+        let making = self.drafts.as_mut().map(|drafts| &mut drafts.making);
+        if let Some(making) = making
+            && making.as_mut().is_some_and(|draft| !draft.is_for(viewport))
+        {
+            *making = None;
+            self.arrived();
         }
     }
 
     /// Goes on as far as the pace allows and things have arrived.
     fn go_on(&mut self, page: &mut Page, pace: &mut Pace) -> Progress {
+        self.follow_area(page);
         loop {
             if self.before.is_some() {
                 if pace.ends_before_long_step() {
@@ -623,6 +813,7 @@ impl Loading {
             fonts: &page.fonts,
             viewport: page.viewport,
             all_here: self.files.open == 0,
+            kept_files: self.page.rules.as_ref().map_or(0, |_| self.files.size()),
         };
         let stage = std::mem::replace(&mut self.page.stage, Stage::Done);
         let (stage, progress) = match stage {
@@ -651,13 +842,14 @@ impl Loading {
         self.ask(page);
         match self.page.stage {
             // Drafts start with the styles from here on.
-            Stage::Unstyled(_) if progress == Progress::Done => {
+            Stage::Unstyled if progress == Progress::Done => {
                 self.say_missing_sheets(page);
                 self.missing = std::mem::take(&mut self.sheets).missing();
             }
             Stage::Flow(_) | Stage::Decoding => {
-                if progress == Progress::Done {
-                    // All files are here, so there are no more drafts.
+                if progress == Progress::Done && self.page.rules.is_none() {
+                    // All files are here, so there are no more drafts, and the page is not
+                    // made again.
                     self.files.let_go();
                 }
                 if self.page.made.flow.too_large {
@@ -666,7 +858,7 @@ impl Loading {
             }
             _ => {}
         }
-        if self.page.memory_left() < DRAFT_MEMORY {
+        if self.page.memory_left() < self.shown_memory {
             page.give_up_draft();
             if let Some(drafts) = &mut self.drafts {
                 drafts.making = None;
@@ -752,7 +944,9 @@ impl Loading {
             _ => false,
         };
         let unseen = page.viewport.is_none() || (page.shown && page.hidden);
-        if !drafts.is_new || drafts.making.is_some() || too_long || unseen {
+        // Three of a large page do not fit.
+        let too_large = self.shown_memory > DRAFT_MEMORY;
+        if !drafts.is_new || drafts.making.is_some() || too_long || unseen || too_large {
             return None;
         }
         let mut at = drafts.next;
@@ -829,6 +1023,7 @@ impl Loading {
             let is_laid_out = draft.made.drawing.is_some();
             if is_laid_out && (page.shown || draft.has_something()) {
                 self.before = Some(page.show_made(draft.made, false));
+                self.shown_memory = DRAFT_MEMORY;
             }
             None
         };
@@ -895,6 +1090,7 @@ impl Loading {
                     fonts: &page.fonts,
                     viewport: page.viewport,
                     all_here: false,
+                    kept_files: 0,
                 };
                 draft.after(stage, &mut self.sheets, &around, pace)
             }
@@ -1046,24 +1242,82 @@ impl Page {
         let Some(mut loading) = self.loading.take() else {
             return Progress::Done;
         };
+        let started = Instant::now();
         let progress = loading.go_on(self, pace);
+        if let Some(again) = &mut loading.again {
+            again.took += started.elapsed();
+        }
         if progress != Progress::Done {
             self.loading = Some(loading);
             return progress;
         }
-        if !self.stopped {
-            self.missing = std::mem::take(&mut loading.missing);
-            self.missing.extend(loading.files.missing_pictures());
-            if !loading.files.left_out.is_empty() {
-                self.files_left_out();
-            }
-            self.events.push_back(Event::Complete);
+        if self.stopped {
+            return progress;
+        }
+        let Loading {
+            page,
+            files,
+            missing,
+            again,
+            ..
+        } = *loading;
+        self.missing = missing.clone();
+        self.missing.extend(files.missing_pictures());
+        if !files.left_out.is_empty() {
+            self.files_left_out();
+        }
+        match again {
+            Some(again) => self.restyling_took = again.took,
+            None => self.events.push_back(Event::Complete),
+        }
+        self.kept = page.rules.map(|rules| {
+            Box::new(Kept {
+                rules,
+                files,
+                missing,
+            })
+        });
+        // It may have another size since it was shown.
+        if self.follow_area() {
+            return Progress::More;
         }
         progress
     }
 
+    /// Starts to make the page again if its styles are different in the page area it has
+    /// now. Returns whether they are.
+    pub(crate) fn follow_area(&mut self) -> bool {
+        let (Some(viewport), None) = (self.viewport, &self.loading) else {
+            return false;
+        };
+        let suit = |kept: &mut Box<Kept>| self.styles.suit(&kept.rules.set, viewport);
+        let Some(kept) = self.kept.take_if(|kept| !suit(kept)) else {
+            return false;
+        };
+        self.loading = Some(Box::new(Loading::again(self, *kept)));
+        true
+    }
+
+    /// Goes on with the styles for a new size of the page area before the page is drawn, if
+    /// they will probably be there soon.
+    pub(crate) fn restyle_before_drawing(&mut self) {
+        let again = self.loading.as_mut().and_then(|l| l.again.as_mut());
+        let is_first = again.is_some_and(|again| !std::mem::replace(&mut again.is_drawn, true));
+        if is_first && self.restyling_took <= RESTYLED_AT_ONCE {
+            self.go_on(&mut Pace::within(RESTYLED_AT_ONCE));
+            // It is about to be drawn.
+            self.events.retain(|event| *event != Event::Changed);
+        }
+    }
+
+    /// About how much memory what it shows takes.
+    fn takes(&self) -> usize {
+        let boxes = flow::MOST_MEMORY.saturating_sub(self.flow.memory_left);
+        boxes.saturating_add(self.images.decoded())
+    }
+
     /// Loads all the rest with these files and no others.
-    pub(crate) fn finish_with(&mut self, resources: &Resources) {
+    pub(crate) fn finish_with(&mut self, resources: Resources) {
         // Nobody sees it before it is complete.
         if let Some(loading) = &mut self.loading {
             loading.drafts = None;
@@ -1076,7 +1330,7 @@ impl Page {
                     Event::Wanted(wanted) => {
                         self.deliver(wanted.file, resources.delivery(&wanted));
                     }
-                    Event::Ready | Event::Complete => {}
+                    Event::Ready | Event::Changed | Event::Complete => {}
                     event => events.push(event),
                 }
             }
@@ -1085,6 +1339,7 @@ impl Page {
             }
         }
         self.events = events.into();
+        self.resources = self.kept.is_some().then_some(resources);
     }
 
     fn files_left_out(&mut self) {

@@ -60,7 +60,7 @@ use layout::LayoutTree;
 use loading::Made;
 use std::collections::VecDeque;
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 /// The largest picture the engine draws, per side, in screen pixels.
 pub const MAX_PICTURE_SIDE: u32 = 16_384;
@@ -83,6 +83,19 @@ impl Viewport {
             && (1..=MAX_PICTURE_SIDE).contains(&self.height)
             && self.scale.is_finite()
             && (0.25..=MAX_SCALE).contains(&self.scale)
+    }
+
+    /// What a page is styled for before it is known how large the page area is.
+    const ASSUMED: Viewport = Viewport {
+        width: 800,
+        height: 600,
+        scale: 1.0,
+    };
+
+    /// Its size in CSS pixels, for the units that go by it.
+    fn css_area(self) -> css::math::Area {
+        let layout::Area { width, height, .. } = self.area();
+        css::math::Area { width, height }
     }
 
     fn area(self) -> layout::Area {
@@ -360,8 +373,14 @@ pub struct Page {
     ignored: style::Ignored,
     /// The addresses of files it needs but did not get.
     missing: Vec<String>,
-    /// What is left of loading it.
+    /// What is left of loading it, or of making it again for another size of the page area.
     loading: Option<Box<loading::Loading>>,
+    /// What the latter takes, for a page whose styles go by that size.
+    kept: Option<Box<loading::Kept>>,
+    /// How long it took the last time.
+    restyling_took: Duration,
+    /// All files there are for a page that was loaded whole, if it needs them again.
+    resources: Option<Resources>,
 }
 
 /// Where a page that is loading goes by itself, until the person scrolls.
@@ -469,6 +488,9 @@ impl Page {
             ignored: style::Ignored::default(),
             missing: Vec::new(),
             loading: None,
+            kept: None,
+            restyling_took: Duration::ZERO,
+            resources: None,
         }
     }
 
@@ -478,7 +500,7 @@ impl Page {
         let mut page = Page::open(address, Sent::default(), resources.fonts.clone());
         page.add(bytes);
         page.end();
-        page.finish_with(&resources);
+        page.finish_with(resources);
         page
     }
 
@@ -493,12 +515,15 @@ impl Page {
     fn from_parsed(parsed: html::Parsed, address: &str, resources: Resources) -> Page {
         let mut page = Page::empty(resources.fonts.clone());
         page.loading = Some(Box::new(loading::Loading::of(parsed, address)));
-        page.finish_with(&resources);
+        page.finish_with(resources);
         page
     }
 
     /// Sets the page area. Returns false, changing nothing, for a size or scale
-    /// the engine does not draw. A new one lays the page out again. The
+    /// the engine does not draw. A new one lays the page out again, and computes its styles
+    /// again if they go by the size: [`Page::draw`] does that for most pages, and
+    /// [`Page::work`] for those that take longer or need files they did not ask for yet,
+    /// also after [`Event::Complete`]. Then [`Event::Changed`] comes when they are there. The
     /// scroll position stays as far as the page still reaches; when the scale changes,
     /// which is what zooming does, the text at the top stays in place instead.
     pub fn set_viewport(&mut self, viewport: Viewport) -> bool {
@@ -522,6 +547,11 @@ impl Page {
             }
             self.viewport = Some(viewport);
             self.drawing = None;
+            if self.follow_area()
+                && let Some(resources) = self.resources.take()
+            {
+                self.finish_with(resources);
+            }
         }
         true
     }
@@ -800,6 +830,10 @@ impl Page {
             return Some(Drawn::Complete);
         }
         let started = Instant::now();
+        self.restyle_before_drawing();
+        if self.stopped || self.given_up {
+            return self.draw(picture);
+        }
         self.lay_out();
         let scroll = self.scroll_pixels(viewport);
         let list = &self.drawing.as_ref()?.list;

@@ -1,8 +1,10 @@
 //! Selectors, as milestone 1 supports them: type and universal selectors,
 //! classes, IDs, attribute selectors (all six kinds, with the `i` and `s`
 //! flags), the four combinators, `:root`, `:empty`, `:link`, `:not()` with a
-//! selector list, the `:first-child` and `:nth-child()` family, and the
-//! `::before` and `::after` pseudo-elements.
+//! selector list, the `:first-child` and `:nth-child()` family, the states of
+//! form controls that the HTML says, and the `::before` and `::after`
+//! pseudo-elements. What a person does to an element, such as `:hover`, is
+//! read too and never matches, so that the rest of a rule's list counts.
 //!
 //! Anything else makes the selector unsupported: the rule it belongs to is
 //! dropped, as an invalid selector would be, and the reason goes on the page's
@@ -188,6 +190,17 @@ pub enum Simple {
         b: i32,
     },
     Not(Vec<Selector>),
+    State(State),
+    /// `:hover` and the like: nothing on a page is ever in such a state here.
+    Never,
+}
+
+/// What the HTML says about a form control.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum State {
+    Checked,
+    Disabled,
+    Enabled,
 }
 
 /// Simple selectors that must all match one element. The universal selector
@@ -210,6 +223,13 @@ impl Selector {
     pub fn subject(&self) -> &Compound {
         // A selector always has at least one compound.
         &self.compounds[0]
+    }
+
+    /// Whether it needs something that no element ever is.
+    pub fn never_matches(&self) -> bool {
+        self.compounds
+            .iter()
+            .any(|compound| compound.0.contains(&Simple::Never))
     }
 }
 
@@ -405,9 +425,19 @@ fn compound(
     }
     while let Some(&(value, contents)) = items.get(at) {
         if pseudo_element.is_some() {
-            // Only user-action pseudo-classes may follow a pseudo-element,
-            // and none of those is supported.
-            break;
+            // Only what a person does to it may follow a pseudo-element.
+            let action = match (value, items.get(at + 1).map(|i| i.0)) {
+                (Value::Token(Token::Colon), Some(Value::Token(Token::Ident(name)))) => {
+                    is_user_action(&name.to_ascii_lowercase())
+                }
+                _ => false,
+            };
+            if !action {
+                break;
+            }
+            simple.push(Simple::Never);
+            at += 2;
+            continue;
         }
         match value {
             Value::Token(Token::Hash { value, id: true }) => {
@@ -491,8 +521,23 @@ fn nth(kind: NthKind, a: i32, b: i32) -> Simple {
     Simple::Nth { kind, a, b }
 }
 
+/// The pseudo-classes for what a person does to an element.
+fn is_user_action(lower: &str) -> bool {
+    matches!(
+        lower,
+        "hover" | "active" | "focus" | "focus-visible" | "focus-within"
+    )
+}
+
 fn pseudo_class(lower: &str) -> Result<Vec<Simple>, Unsupported> {
     Ok(match lower {
+        _ if is_user_action(lower) => vec![Simple::Never],
+        // Which links were visited is nothing a page may find out, and the part of a page
+        // that its address names has no look of its own yet.
+        "visited" | "target" => vec![Simple::Never],
+        "checked" => vec![Simple::State(State::Checked)],
+        "disabled" => vec![Simple::State(State::Disabled)],
+        "enabled" => vec![Simple::State(State::Enabled)],
         "root" => vec![Simple::Root],
         "empty" => vec![Simple::Empty],
         "link" | "any-link" => vec![Simple::Link],
@@ -661,7 +706,7 @@ mod tests {
             Err(Unsupported::Feature(name)) => name,
             other => panic!("{text}: {other:?}"),
         };
-        assert_eq!(feature("a:hover"), ":hover");
+        assert_eq!(feature("a:future"), ":future");
         assert_eq!(feature("p::first-line"), "::first-line");
         assert_eq!(feature("svg|rect"), "namespace prefixes");
         assert_eq!(feature("[xlink|href]"), "namespace prefixes");
@@ -684,12 +729,25 @@ mod tests {
             "#1a",
             "p::before span",
             "p::before::after",
+            "p::before:hover span",
+            "p::before:checked",
+            "p::before:visited",
             ":not(p::before)",
             ":nth-child(x)",
             "a b {",
         ] {
             assert!(read(text).is_err(), "{text:?}");
         }
+    }
+
+    #[test]
+    fn only_what_a_person_does_may_follow_a_pseudo_element() {
+        let list = read("p::before:hover, p:after:FOCUS:active").unwrap();
+        assert_eq!(list[0].pseudo_element, Some(PseudoElement::Before));
+        assert_eq!(list[1].pseudo_element, Some(PseudoElement::After));
+        assert!(list.iter().all(Selector::never_matches));
+        assert_eq!(spec("p::before:hover"), (0, 1, 2));
+        assert!(!read("p:not(:hover)").unwrap()[0].never_matches());
     }
 
     #[test]

@@ -284,7 +284,7 @@ fn what_no_function_can_be_is_ignored() {
         "width: round(1.5px, 1px)",
         "width: calc-size(auto, size)",
         "width: env(safe-area-inset-top, 1px)",
-        "width: calc(1vw + 1px)",
+        "width: calc(1lh + 1px)",
     ] {
         assert!(is_ignored(declaration), "{declaration}");
     }
@@ -1240,8 +1240,8 @@ fn what_can_be_no_variable_changes_nothing() {
 fn the_list_of_what_was_ignored_says_what_a_variable_became() {
     let ignored = |css: &str| sheet(css).1;
     assert_eq!(
-        ignored(".x { --w: 50vw; width: calc(var(--w) - 1px) }"),
-        ["value width: calc(50vw - 1px)"]
+        ignored(".x { --w: 50lh; width: calc(var(--w) - 1px) }"),
+        ["value width: calc(50lh - 1px)"]
     );
     assert_eq!(
         ignored(".x { width: calc(var(--w) + var(--v, 1px)) }"),
@@ -1377,7 +1377,7 @@ fn sizes_to_work_out_have_a_limit_for_the_page() {
             (0..count).map(|at| format!("<p style='font-size:{}px'></p>", 10.0 + at as f32 / 64.0));
         each.collect()
     };
-    assert!(ignored_on(&css, &each(1000)).is_empty());
+    assert!(ignored_on(&css, &each(800)).is_empty());
     assert_eq!(
         ignored_on(&css, &each(3000)),
         ["sizes to work out past the limit"]

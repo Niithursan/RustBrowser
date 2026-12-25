@@ -567,6 +567,8 @@ impl<W: Write, M: Memory> Loop<'_, W, M> {
                 for opened in [&mut self.opened, &mut self.before].into_iter().flatten() {
                     set_viewport(&mut opened.page, size)?;
                     opened.page.set_hidden(false);
+                    // Its styles may go by the size.
+                    opened.busy = true;
                 }
                 let memory = self
                     .memory
@@ -1790,6 +1792,50 @@ mod tests {
                 ToBrowser::Complete,
             ]
         );
+    }
+
+    #[test]
+    fn a_complete_page_asks_for_the_picture_that_a_new_size_needs() {
+        let mut memory = memory_with(&[(7, 40 * 30 * 4), (8, 80 * 30 * 4), (9, 40 * 30 * 4)]);
+        let wide = Arc::clone(&memory.pictures[&8]);
+        let wanted = ToBrowser::Wanted {
+            number: 1,
+            kind: FileKind::Picture,
+            address: "https://a.example/house.png".into(),
+        };
+        let is_picture = |message: &ToBrowser| matches!(message, ToBrowser::Picture { .. });
+        let mut shown = Vec::new();
+        let (exit, sent, _) = converse(&mut memory, None, |browser| {
+            browser.does(&fonts_message());
+            browser.does(&size(1, 40, 30, 7));
+            browser.say(&start(1, 0.0, "https://a.example/"));
+            let html = "<style>p { height: 30px; margin: 0 }
+                @media (min-width: 60px) { body { margin: 0 } p { background: url(house.png) } }
+                </style><p>";
+            browser.say(&ToPage::Contents(html.into()));
+            browser.say(&ToPage::End);
+            browser.hear_until(&ToBrowser::Complete);
+            browser.does(&size(2, 80, 30, 8));
+            browser.hear_until(&wanted);
+            browser.say(&told(1, FilePart::Contents(HOUSE.1.to_vec())));
+            browser.say(&told(1, FilePart::Whole));
+            // Its first picture at that size may have been before the file.
+            while let Some(message) = browser.hear() {
+                shown = wide.lock().unwrap().clone();
+                if is_picture(&message) && shown.iter().any(|byte| !matches!(*byte, 0 | 255)) {
+                    break;
+                }
+                browser.say(&ToPage::BufferBack { size: 2 });
+            }
+            browser.does(&size(3, 40, 30, 9));
+            while browser.hear().is_some_and(|message| !is_picture(&message)) {}
+        });
+        assert_eq!(exit, Exit::Closed);
+        assert!(shown.iter().any(|byte| !matches!(*byte, 0 | 255)));
+        let count = |message: &ToBrowser| sent.iter().filter(|said| *said == message).count();
+        assert_eq!(count(&wanted), 1);
+        assert_eq!(count(&ToBrowser::Ready), 1);
+        assert_eq!(count(&ToBrowser::Complete), 1);
     }
 
     #[test]
