@@ -262,15 +262,15 @@ impl Layout {
     /// The width of the margin box of a picture whose height its rows say.
     fn width_for_height(&self, container: usize, flow: usize, tall: f32) -> Option<f32> {
         let picture = self.picture(flow).filter(|picture| picture.has_shape())?;
-        let (around, style) = (self.style(container).flex, self.style(flow));
+        let (around, style) = (&self.style(container).flex, self.style(flow));
         let align = style.flex.align_self.or(around.align_items);
         let auto = |side: usize| style.margin[side] == Size::Auto;
         let stretches = align.at == Align::Stretch && !auto(TOP) && !auto(BOTTOM);
         let mut sizing = self.plain_sizing(flow, None, Some(tall));
         let margin = |side: usize| style.margin[side].resolve(0.0);
-        match style.height {
+        match &style.height {
             _ if style.width != Size::Auto => return None,
-            Size::Percent(_) => {}
+            Size::Percent(_) | Size::Math(_) => {}
             Size::Auto if stretches => {
                 let edges = sizing.edge(TOP) + sizing.edge(BOTTOM);
                 let height = tall - margin(TOP) - margin(BOTTOM) - edges;
@@ -285,12 +285,7 @@ impl Layout {
     /// How wide a grid has to be, and how wide it is when nothing in it wraps.
     pub(super) fn grid_extremes(&self, flow: usize) -> (f32, f32) {
         let sizing = self.sizing(flow, None, None);
-        let gap = self
-            .style(flow)
-            .flex
-            .column_gap
-            .definite(None)
-            .unwrap_or(0.0);
+        let gap = self.style(flow).flex.column_gap.resolve(0.0);
         let across = Fits {
             percent_of: None,
             gap,
@@ -299,7 +294,7 @@ impl Layout {
             min: sizing.min_width,
             max: sizing.max_width,
         };
-        let row_gap = self.style(flow).flex.row_gap.definite(None).unwrap_or(0.0);
+        let row_gap = self.style(flow).flex.row_gap.resolve(0.0);
         let down = Fits {
             percent_of: None,
             gap: row_gap,
@@ -347,11 +342,11 @@ impl Layout {
         let Some(frame) = self.frames.last() else {
             return;
         };
-        let style = self.style(flow).flex;
+        let style = self.style(flow).flex.clone();
         let width = frame.content_width;
         let known_height = frame.definite_height;
         let column_gap = style.column_gap.resolve(width);
-        let row_gap = style.row_gap.definite(known_height).unwrap_or(0.0);
+        let row_gap = style.row_gap.resolve(known_height.unwrap_or(0.0));
         let height = frame.height.map(|height| frame.clamp(height).max(0.0));
         let across = Fits {
             percent_of: Some(width.into()),
@@ -425,7 +420,7 @@ impl Layout {
         lines: [Lines; 2],
         area: (f32, Option<f32>),
     ) -> Item {
-        let (style, around) = (self.style(flow).flex, self.style(container).flex);
+        let (style, around) = (&self.style(flow).flex, &self.style(container).flex);
         let mut align = [
             style.justify_self.or(around.justify_items),
             style.align_self.or(around.align_items),
@@ -443,8 +438,8 @@ impl Layout {
         // A box to tick stays square, in the middle of the room it would fill.
         if self.is_ticked(flow) {
             let style = self.style(flow);
-            for (align, size) in align.iter_mut().zip([style.width, style.height]) {
-                if align.at == Align::Stretch && size == Size::Auto {
+            for (align, size) in align.iter_mut().zip([&style.width, &style.height]) {
+                if align.at == Align::Stretch && *size == Size::Auto {
                     align.at = Align::Center;
                 }
             }
@@ -467,15 +462,15 @@ impl Layout {
         let style = self.style(flow);
         let auto = item.body.auto;
         let mut sizing = self.plain_sizing(flow, Some(item.area.0), item.area.1);
-        let stretches = |axis: usize, size: Size, sides: [usize; 2]| {
+        let stretches = |axis: usize, size: &Size, sides: [usize; 2]| {
             let at = item.align[axis].at;
-            at == Align::Stretch && size == Size::Auto && !sides.iter().any(|&side| auto[side])
+            at == Align::Stretch && *size == Size::Auto && !sides.iter().any(|&side| auto[side])
         };
-        if stretches(0, style.width, [LEFT, RIGHT]) {
+        if stretches(0, &style.width, [LEFT, RIGHT]) {
             let width = item.area.0 - item.body.around(false);
             sizing.width = Some(sizing.clamp_width(width).max(0.0));
         }
-        if stretches(1, style.height, [TOP, BOTTOM])
+        if stretches(1, &style.height, [TOP, BOTTOM])
             && let Some(area) = item.area.1
         {
             let height = area - item.body.around(true);
@@ -496,8 +491,7 @@ impl Layout {
         item.body.width = sizing.clamp_width(width).max(0.0);
         let limits = (sizing.min_height, sizing.max_height);
         // Limits that were not known when its contents were laid out.
-        let percent = |size: Size| matches!(size, Size::Percent(_));
-        let limited = percent(style.min_height) || percent(style.max_height);
+        let limited = style.min_height.has_percentage() || style.max_height.has_percentage();
         let made = item.body.made.as_ref().filter(|_| limited);
         let made = made.map(|made| made.alone.height - item.body.edges.1);
         let height = sizing.height.or(made);
@@ -557,7 +551,7 @@ impl Layout {
         let vanishes = self.can_vanish(item.body.flow, true);
         let least = match style.min_height {
             _ if says || self.is_table(item.body.flow) => height,
-            Size::Px(_) => {
+            Size::Px(_) | Size::Math(_) => {
                 let sizing = self.plain_sizing(item.body.flow, Some(item.area.0), None);
                 sizing.min_height + around
             }
@@ -574,15 +568,15 @@ impl Layout {
 
     /// Gives the rows their heights.
     fn grid_rows(&mut self, grid: &mut Grid, walk: &mut Vec<Walk>) {
-        let style = self.style(grid.flow).flex;
+        let style = self.style(grid.flow).flex.clone();
         for item in &mut grid.items {
             // A row cannot go by a bottom that goes by how tall the row is.
             let style = self.style(item.body.flow);
-            let mut heights = [style.height, style.min_height, style.max_height].into_iter();
+            let mut heights = [&style.height, &style.min_height, &style.max_height].into_iter();
             if item.area.1.is_none()
                 && let Some(last) = item.stands_on()
                 && !item.body.has_baseline(last)
-                && heights.any(|size| matches!(size, Size::Percent(_)))
+                && heights.any(Size::has_percentage)
             {
                 item.align[1].at = if last { Align::End } else { Align::Start };
             }
@@ -604,8 +598,8 @@ impl Layout {
             // Percentages of a height that comes from the contents are of what came out.
             let frame = self.frames.last();
             let known = frame.is_some_and(|frame| frame.definite_height.is_some());
-            let by_height = matches!(style.row_gap, Size::Percent(_))
-                || self.grid_style(grid.flow).goes_by_height();
+            let by_height =
+                style.row_gap.has_percentage() || self.grid_style(grid.flow).goes_by_height();
             if by_height && !known {
                 let gap = style.row_gap.resolve(height);
                 let parts = (&grid.explicit[1], &grid.placed);
@@ -635,7 +629,7 @@ impl Layout {
         };
         let (parent, left, top) = (frame.box_index, frame.content_left, frame.above);
         let height = grid.height.unwrap_or(0.0);
-        let style = self.style(grid.flow).flex;
+        let style = self.style(grid.flow).flex.clone();
         grid.push();
         let mut tops = vec![0.0; grid.items.len()];
         for (item, item_top) in grid.items.iter().zip(&mut tops) {
@@ -704,7 +698,7 @@ impl Layout {
             } else {
                 content
             };
-            let own = self.style(out).flex;
+            let own = &self.style(out).flex;
             let align = [
                 (own.justify_self, style.justify_items),
                 (own.align_self, style.align_items),

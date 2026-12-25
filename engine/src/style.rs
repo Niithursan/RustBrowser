@@ -17,6 +17,7 @@ pub use values::{Color, Display};
 use crate::address::Base;
 use crate::controls::{self, Control};
 use crate::css::color as css_color;
+use crate::css::math::{self, Math};
 use crate::css::selector::{MissingPart, PseudoElement};
 use crate::dom::{Document, Element, Namespace, NodeData, NodeId};
 use crate::embedded::Embedded;
@@ -50,11 +51,23 @@ pub const LEFT: usize = 3;
 /// A size as computed: percentages wait for layout to know what they are of.
 /// For margins, `width` and `height`, `Auto` is `auto`; for the minimums it
 /// is `auto` (0 for block boxes), and for the maximums `none`.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Size {
     Px(f32),
     Percent(f32),
     Auto,
+    /// Worked out from a percentage and something else.
+    Math(Arc<MathSize>),
+}
+
+/// `calc()` and the like that wait for what their percentages are of: no unit of a font is
+/// left in them.
+#[derive(Debug, PartialEq)]
+pub struct MathSize {
+    math: Math,
+    /// Tells it apart from all others of the page ([`Styles::keep_math`]), or 0 before
+    /// that.
+    number: u32,
 }
 
 /// No size is larger than this many CSS pixels, about what other browsers
@@ -67,29 +80,41 @@ fn percentage(p: f32, of: f32) -> f32 {
 
 impl Size {
     /// The size in CSS pixels, a percentage being of `of`. `auto` is 0.
-    pub fn resolve(self, of: f32) -> f32 {
+    pub fn resolve(&self, of: f32) -> f32 {
         match self {
-            Size::Px(px) => px,
-            Size::Percent(p) => percentage(p, of),
+            Size::Px(px) => *px,
+            Size::Percent(p) => percentage(*p, of),
             Size::Auto => 0.0,
+            Size::Math(size) => {
+                let largest = f64::from(LARGEST_SIZE);
+                size.math.size(of.into()).clamp(-largest, largest) as f32
+            }
         }
     }
 
     /// The size in CSS pixels if it is definite: `auto` is not, and neither is
     /// a percentage of something that is not.
-    pub fn definite(self, of: Option<f32>) -> Option<f32> {
+    pub fn definite(&self, of: Option<f32>) -> Option<f32> {
         match self {
-            Size::Px(px) => Some(px),
-            Size::Percent(p) => of.map(|of| percentage(p, of)),
+            Size::Px(px) => Some(*px),
+            Size::Percent(_) | Size::Math(_) => of.map(|of| self.resolve(of)),
             Size::Auto => None,
         }
     }
 
-    fn bits(self) -> [u32; 2] {
+    pub fn has_percentage(&self) -> bool {
+        matches!(self, Size::Percent(_) | Size::Math(_))
+    }
+
+    fn bits(&self) -> [u32; 2] {
         match self {
-            Size::Px(px) => [0, bits(px)],
-            Size::Percent(p) => [1, bits(p)],
+            Size::Px(px) => [0, bits(*px)],
+            Size::Percent(p) => [1, bits(*p)],
             Size::Auto => [2, 0],
+            Size::Math(size) => {
+                debug_assert!(size.number != 0, "a size without its number");
+                [3, size.number]
+            }
         }
     }
 }
@@ -104,7 +129,7 @@ pub struct Border {
 }
 
 /// A box's background picture as computed.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct BackgroundImage {
     pub image: Option<ImageId>,
     pub repeat: Repeat,
@@ -119,7 +144,7 @@ impl BackgroundImage {
     pub const NONE: BackgroundImage = BackgroundImage {
         image: None,
         repeat: Repeat::BOTH,
-        position: [Size::Percent(0.0); 2],
+        position: [const { Size::Percent(0.0) }; 2],
         fixed: false,
     };
 }
@@ -143,7 +168,7 @@ pub enum LineHeight {
 }
 
 /// `vertical-align` as computed.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum VerticalAlign {
     Keyword(AlignKeyword),
     /// Raised by this much; a percentage is of the line height.
@@ -152,7 +177,7 @@ pub enum VerticalAlign {
 
 /// What a style says about flexbox, with the alignment and gaps that grid shares with it.
 /// As a container, how its items go; as an item, how it shares the room.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct FlexStyle {
     pub direction: FlexDirection,
     pub wrap: FlexWrap,
@@ -200,7 +225,7 @@ impl FlexStyle {
     };
 
     /// All of it, with lengths by their bits.
-    fn key(&self) -> [u32; 11] {
+    fn key(&self) -> [u32; 12] {
         let align = |alignment: Alignment| {
             let Alignment {
                 at,
@@ -211,7 +236,7 @@ impl FlexStyle {
         };
         let [row, row_gap] = self.row_gap.bits();
         let [column, column_gap] = self.column_gap.bits();
-        let [basis, basis_size] = self.basis.map_or([3, 0], Size::bits);
+        let [basis, basis_size] = self.basis.as_ref().map_or([4, 0], Size::bits);
         [
             u32::from(self.direction.column)
                 | u32::from(self.direction.reverse) << 1
@@ -222,8 +247,9 @@ impl FlexStyle {
                 | align(self.align_self) << 8
                 | align(self.justify_items) << 16
                 | align(self.justify_self) << 24,
-            row | column << 2,
+            row,
             row_gap,
+            column,
             column_gap,
             bits(self.grow),
             bits(self.shrink),
@@ -381,7 +407,7 @@ impl Hash for ComputedStyle {
 }
 
 /// How many numbers [`ComputedStyle::key`] gives.
-const KEY_LENGTH: usize = 114;
+const KEY_LENGTH: usize = 115;
 
 /// A length's bits, with a negative zero made positive.
 fn bits(value: f32) -> u32 {
@@ -420,9 +446,9 @@ impl ComputedStyle {
             decoration_color: Color::BLACK,
             vertical_align: VerticalAlign::Keyword(AlignKeyword::Baseline),
             color: Color::BLACK,
-            margin: [Size::Px(0.0); 4],
+            margin: [const { Size::Px(0.0) }; 4],
             quirky: QuirkyMargins::default(),
-            padding: [Size::Px(0.0); 4],
+            padding: [const { Size::Px(0.0) }; 4],
             border: [border; 4],
             border_widths: [values::MEDIUM_BORDER; 4],
             border_current: [true; 4],
@@ -437,7 +463,7 @@ impl ComputedStyle {
             background: Color::TRANSPARENT,
             background_image: BackgroundImage::NONE,
             position: Position::Static,
-            offset: [Size::Auto; 4],
+            offset: [const { Size::Auto }; 4],
             z_index: None,
             float: Float::None,
             clear: Clear::default(),
@@ -477,6 +503,32 @@ impl ComputedStyle {
             self.counter_reset.as_ref().map_or(0, place),
             self.counter_increment.as_ref().map_or(0, place),
         ]
+    }
+
+    /// Every size in it.
+    fn sizes_mut(&mut self) -> impl Iterator<Item = &mut Size> {
+        let boxes = self.margin.iter_mut().chain(&mut self.padding);
+        let raised = match &mut self.vertical_align {
+            VerticalAlign::Raised(by) => Some(by),
+            VerticalAlign::Keyword(_) => None,
+        };
+        let sizes = [
+            &mut self.width,
+            &mut self.height,
+            &mut self.min_width,
+            &mut self.min_height,
+            &mut self.max_width,
+            &mut self.max_height,
+            &mut self.text_indent,
+            &mut self.flex.row_gap,
+            &mut self.flex.column_gap,
+        ];
+        boxes
+            .chain(&mut self.offset)
+            .chain(&mut self.background_image.position)
+            .chain(sizes)
+            .chain(raised)
+            .chain(&mut self.flex.basis)
     }
 
     /// Everything but [`ComputedStyle::generated`] and [`ComputedStyle::grid`], with lengths by their
@@ -519,21 +571,21 @@ impl ComputedStyle {
             | u32::from(self.decoration.overline) << 1
             | u32::from(self.decoration.through) << 2);
         put(packed(self.decoration_color));
-        let [kind, value] = match self.vertical_align {
-            VerticalAlign::Keyword(keyword) => [3, keyword as u32],
+        let [kind, value] = match &self.vertical_align {
+            VerticalAlign::Keyword(keyword) => [4, *keyword as u32],
             VerticalAlign::Raised(by) => by.bits(),
         };
         put(kind);
         put(value);
         put(packed(self.color));
         let boxes = self.margin.iter().chain(&self.padding).chain(&self.offset);
-        for size in boxes.chain(&[
-            self.width,
-            self.height,
-            self.min_width,
-            self.min_height,
-            self.max_width,
-            self.max_height,
+        for size in boxes.chain([
+            &self.width,
+            &self.height,
+            &self.min_width,
+            &self.min_height,
+            &self.max_width,
+            &self.max_height,
         ]) {
             let [kind, value] = size.bits();
             put(kind);
@@ -558,7 +610,7 @@ impl ComputedStyle {
             | u32::from(picture.repeat.down) << 2
             | u32::from(picture.fixed) << 3);
         put(picture.image.map_or(0, ImageId::number));
-        for [kind, value] in picture.position.map(Size::bits) {
+        for [kind, value] in picture.position.each_ref().map(Size::bits) {
             put(kind);
             put(value);
         }
@@ -590,7 +642,7 @@ impl ComputedStyle {
             italic: parent.italic,
             line_height: parent.line_height,
             text_align: parent.text_align,
-            text_indent: parent.text_indent,
+            text_indent: parent.text_indent.clone(),
             letter_spacing: parent.letter_spacing,
             word_spacing: parent.word_spacing,
             text_transform: parent.text_transform,
@@ -719,6 +771,8 @@ pub struct StyleId(u32);
 pub struct Styles {
     shared: Vec<ComputedStyle>,
     interned: HashMap<ComputedStyle, StyleId>,
+    /// Every different size that is worked out in the layout.
+    math: HashMap<Math, Arc<MathSize>>,
     /// By node slot; `None` for a node without a style (the document, a stale slot).
     by_node: Vec<Option<StyleId>>,
     /// The `::before`, `::after` and markers of elements that have them, and what
@@ -896,8 +950,8 @@ impl Styles {
         let in_text = style.display == Display::Inline;
         style.display = on_its_own_without_items(style.display);
         if framed {
-            let small = |size: Size| matches!(size, Size::Px(px) if px <= ICON);
-            if small(style.width) || small(style.height) {
+            let small = |size: &Size| matches!(size, Size::Px(px) if *px <= ICON);
+            if small(&style.width) || small(&style.height) {
                 return;
             }
             let line = Border {
@@ -911,7 +965,7 @@ impl Styles {
                 height: Size::Percent(100.0),
                 box_sizing: BoxSizing::BorderBox,
                 border: [line; 4],
-                padding: [Size::Px(1.0); 4],
+                padding: [const { Size::Px(1.0) }; 4],
                 clips: true,
                 ..ComputedStyle::inherited_from(style)
             };
@@ -1030,8 +1084,8 @@ impl Styles {
             },
             decoration_color: LINK,
             background: Color::WHITE,
-            margin: [Size::Px(2.0); 4],
-            padding: [Size::Px(2.0); 4],
+            margin: [const { Size::Px(2.0) }; 4],
+            padding: [const { Size::Px(2.0) }; 4],
             visible: style.visible,
             ..ComputedStyle::initial()
         };
@@ -1044,7 +1098,27 @@ impl Styles {
         }
     }
 
-    fn intern(&mut self, style: ComputedStyle) -> Option<StyleId> {
+    /// The one size of the page that is worked out like this, so that styles can tell
+    /// them apart by their numbers.
+    fn keep_math(&mut self, size: &mut Arc<MathSize>) {
+        let next = u32::try_from(self.math.len() + 1).unwrap_or(u32::MAX);
+        let kept = self.math.entry(size.math.clone()).or_insert_with(|| {
+            // Here twice.
+            self.memory = self.memory.saturating_add(2 * size.math.memory());
+            let math = size.math.clone();
+            Arc::new(MathSize { math, number: next })
+        });
+        *size = Arc::clone(kept);
+    }
+
+    fn intern(&mut self, mut style: ComputedStyle) -> Option<StyleId> {
+        for size in style.sizes_mut() {
+            if let Size::Math(math) = size
+                && math.number == 0
+            {
+                self.keep_math(math);
+            }
+        }
         if let Some(&id) = self.interned.get(&style) {
             return Some(id);
         }
@@ -1709,23 +1783,15 @@ fn compute_style(
     };
     let medium = if style.monospace_only { 13.0 } else { 16.0 };
     // Relative font sizes take the parent's font.
-    let parent_font = |length: Length| {
-        resolve(
-            length,
-            parent.font_size,
-            rem,
-            parent,
-            fonts,
-            parent.font_size,
-        )
-    };
+    let parent_font =
+        |length: &Length| resolve(length, rem, parent, fonts).resolve(parent.font_size);
     (style.font_size, style.keyword_size) = match get(Property::FontSize) {
         Source::Own(Declared::FontSize(FontSize::Keyword(k))) => (k * medium, Some(*k)),
         Source::Own(Declared::FontSize(FontSize::Relative(m))) => match parent.keyword_size {
             Some(k) => (k * m * medium, Some(k * m)),
             None => (parent.font_size * m, None),
         },
-        Source::Own(Declared::FontSize(FontSize::Length(length))) => (parent_font(*length), None),
+        Source::Own(Declared::FontSize(FontSize::Length(length))) => (parent_font(length), None),
         Source::Initial => (medium, Some(1.0)),
         _ => match parent.keyword_size {
             Some(k) => (k * medium, Some(k)),
@@ -1771,28 +1837,18 @@ fn compute_style(
     };
     let own_font = style.clone();
     // Lengths in the element's own font; percentages are kept for layout.
-    let length = |length: Length| match length {
-        Length::Percent(p) => Size::Percent(p),
-        length => Size::Px(resolve(
-            length,
-            own_font.font_size,
-            rem,
-            &own_font,
-            fonts,
-            0.0,
-        )),
-    };
+    let length = |length: &Length| resolve(length, rem, &own_font, fonts);
     for side in [TOP, RIGHT, BOTTOM, LEFT] {
         style.margin[side] = match get(values::MARGINS[side]) {
             Source::Own(Declared::Margin(LengthOrAuto::Auto)) => Size::Auto,
-            Source::Own(Declared::Margin(LengthOrAuto::Length(l))) => length(*l),
-            Source::Parent => parent.margin[side],
-            _ => initial.margin[side],
+            Source::Own(Declared::Margin(LengthOrAuto::Length(l))) => length(l),
+            Source::Parent => parent.margin[side].clone(),
+            _ => Size::Px(0.0),
         };
         style.padding[side] = match get(values::PADDINGS[side]) {
-            Source::Own(Declared::Length(l)) => length(*l),
-            Source::Parent => parent.padding[side],
-            _ => initial.padding[side],
+            Source::Own(Declared::Length(l)) => length(l),
+            Source::Parent => parent.padding[side].clone(),
+            _ => Size::Px(0.0),
         };
         let border_style = match get(values::BORDER_STYLES[side]) {
             Source::Own(Declared::BorderStyle(s)) => *s,
@@ -1800,7 +1856,7 @@ fn compute_style(
             _ => BorderStyle::None,
         };
         let width = match get(values::BORDER_WIDTHS[side]) {
-            Source::Own(Declared::Length(l)) => length(*l).resolve(0.0).max(0.0),
+            Source::Own(Declared::Length(l)) => length(l).resolve(0.0).max(0.0),
             Source::Parent => parent.border_widths[side],
             _ => values::MEDIUM_BORDER,
         };
@@ -1826,7 +1882,7 @@ fn compute_style(
     style.line_height = match get(Property::LineHeight) {
         Source::Own(Declared::LineHeight(LineHeightValue::Number(n))) => LineHeight::Number(*n),
         Source::Own(Declared::LineHeight(LineHeightValue::Length(l))) => {
-            LineHeight::Px(length(*l).resolve(style.font_size))
+            LineHeight::Px(length(l).resolve(style.font_size))
         }
         Source::Parent => parent.line_height,
         _ => initial.line_height,
@@ -1837,12 +1893,12 @@ fn compute_style(
         _ => initial.text_align,
     };
     style.text_indent = match get(Property::TextIndent) {
-        Source::Own(Declared::Length(l)) => length(*l),
-        Source::Parent => parent.text_indent,
-        _ => initial.text_indent,
+        Source::Own(Declared::Length(l)) => length(l),
+        Source::Parent => parent.text_indent.clone(),
+        _ => Size::Px(0.0),
     };
     let spacing = |property: Property, parent_spacing: f32| match get(property) {
-        Source::Own(Declared::Length(l)) => length(*l).resolve(0.0),
+        Source::Own(Declared::Length(l)) => length(l).resolve(0.0),
         Source::Parent => parent_spacing,
         _ => 0.0,
     };
@@ -1873,22 +1929,22 @@ fn compute_style(
             VerticalAlign::Keyword(*keyword)
         }
         Source::Own(Declared::VerticalAlign(VerticalAlignValue::Length(l))) => {
-            VerticalAlign::Raised(length(*l))
+            VerticalAlign::Raised(length(l))
         }
-        Source::Parent => parent.vertical_align,
-        _ => initial.vertical_align,
+        Source::Parent => parent.vertical_align.clone(),
+        _ => VerticalAlign::Keyword(AlignKeyword::Baseline),
     };
-    let size = |property: Property, parent_size: Size| match get(property) {
-        Source::Own(Declared::Size(SizeValue::Length(l))) => length(*l),
-        Source::Parent => parent_size,
+    let size = |property: Property, parent_size: &Size| match get(property) {
+        Source::Own(Declared::Size(SizeValue::Length(l))) => length(l),
+        Source::Parent => parent_size.clone(),
         _ => Size::Auto,
     };
-    style.width = size(Property::Width, parent.width);
-    style.height = size(Property::Height, parent.height);
-    style.min_width = size(Property::MinWidth, parent.min_width);
-    style.min_height = size(Property::MinHeight, parent.min_height);
-    style.max_width = size(Property::MaxWidth, parent.max_width);
-    style.max_height = size(Property::MaxHeight, parent.max_height);
+    style.width = size(Property::Width, &parent.width);
+    style.height = size(Property::Height, &parent.height);
+    style.min_width = size(Property::MinWidth, &parent.min_width);
+    style.min_height = size(Property::MinHeight, &parent.min_height);
+    style.max_width = size(Property::MaxWidth, &parent.max_width);
+    style.max_height = size(Property::MaxHeight, &parent.max_height);
     style.box_sizing = match get(Property::BoxSizing) {
         Source::Own(Declared::BoxSizing(sizing)) => *sizing,
         Source::Parent => parent.box_sizing,
@@ -1916,8 +1972,8 @@ fn compute_style(
             _ => BackgroundImage::NONE.repeat,
         },
         position: match get(Property::BackgroundPosition) {
-            Source::Own(Declared::BackgroundPosition(position)) => position.map(length),
-            Source::Parent => around.position,
+            Source::Own(Declared::BackgroundPosition(position)) => position.each_ref().map(length),
+            Source::Parent => around.position.clone(),
             _ => BackgroundImage::NONE.position,
         },
         fixed: match get(Property::BackgroundAttachment) {
@@ -1933,8 +1989,8 @@ fn compute_style(
     };
     for side in [TOP, RIGHT, BOTTOM, LEFT] {
         style.offset[side] = match get(values::OFFSETS[side]) {
-            Source::Own(Declared::Margin(LengthOrAuto::Length(l))) => length(*l),
-            Source::Parent => parent.offset[side],
+            Source::Own(Declared::Margin(LengthOrAuto::Length(l))) => length(l),
+            Source::Parent => parent.offset[side].clone(),
             _ => Size::Auto,
         };
     }
@@ -2015,15 +2071,7 @@ fn compute_style(
         _ => None,
     };
     style.flex = flex_style(&get, &parent.flex, &length);
-    let units = || {
-        let of = |length| resolve(length, style.font_size, rem, &style, fonts, 0.0);
-        Units {
-            em: style.font_size,
-            rem,
-            ex: of(Length::Ex(1.0)),
-            ch: of(Length::Ch(1.0)),
-        }
-    };
+    let units = || units(rem, &style, fonts);
     style.grid = grid::computed(&get, parent.grid.as_deref(), &units);
     style.counter_reset = counters(Property::CounterReset, &parent.counter_reset);
     style.counter_increment = counters(Property::CounterIncrement, &parent.counter_increment);
@@ -2035,7 +2083,7 @@ fn compute_style(
 fn flex_style<'d>(
     get: &impl Fn(Property) -> Source<'d>,
     parent: &FlexStyle,
-    length: &impl Fn(Length) -> Size,
+    length: &impl Fn(&Length) -> Size,
 ) -> FlexStyle {
     let initial = FlexStyle::INITIAL;
     let align = |property, parent: Alignment, initial: Alignment| match get(property) {
@@ -2043,9 +2091,9 @@ fn flex_style<'d>(
         Source::Parent => parent,
         _ => initial,
     };
-    let gap = |property, parent: Size| match get(property) {
-        Source::Own(Declared::Length(gap)) => length(*gap),
-        Source::Parent => parent,
+    let gap = |property, parent: &Size| match get(property) {
+        Source::Own(Declared::Length(gap)) => length(gap),
+        Source::Parent => parent.clone(),
         _ => Size::Px(0.0),
     };
     let factor = |property, parent: f32, initial: f32| match get(property) {
@@ -2079,17 +2127,17 @@ fn flex_style<'d>(
             parent.align_items,
             initial.align_items,
         ),
-        row_gap: gap(Property::RowGap, parent.row_gap),
-        column_gap: gap(Property::ColumnGap, parent.column_gap),
+        row_gap: gap(Property::RowGap, &parent.row_gap),
+        column_gap: gap(Property::ColumnGap, &parent.column_gap),
         grow: factor(Property::FlexGrow, parent.grow, initial.grow),
         shrink: factor(Property::FlexShrink, parent.shrink, initial.shrink),
         basis: match get(Property::FlexBasis) {
             Source::Own(Declared::FlexBasis(FlexBasisValue::Content)) => None,
             Source::Own(Declared::FlexBasis(FlexBasisValue::Size(size))) => Some(match size {
                 LengthOrAuto::Auto => Size::Auto,
-                LengthOrAuto::Length(l) => length(*l),
+                LengthOrAuto::Length(l) => length(l),
             }),
-            Source::Parent => parent.basis,
+            Source::Parent => parent.basis.clone(),
             _ => initial.basis,
         },
         order: match get(Property::Order) {
@@ -2116,7 +2164,7 @@ fn table_style<'d>(
     table: &mut TableStyle,
     get: &impl Fn(Property) -> Source<'d>,
     parent: &TableStyle,
-    length: &impl Fn(Length) -> Size,
+    length: &impl Fn(&Length) -> Size,
 ) {
     let initial = TableStyle::INITIAL;
     table.collapses = match get(Property::BorderCollapse) {
@@ -2125,9 +2173,9 @@ fn table_style<'d>(
         _ => initial.collapses,
     };
     table.spacing = match get(Property::BorderSpacing) {
-        Source::Own(Declared::BorderSpacing(spacing)) => {
-            spacing.map(|between| length(between).resolve(0.0))
-        }
+        Source::Own(Declared::BorderSpacing(spacing)) => spacing
+            .each_ref()
+            .map(|between| length(between).resolve(0.0)),
         Source::Parent => parent.spacing,
         _ => initial.spacing,
     };
@@ -2161,29 +2209,49 @@ fn absolute(color: &css_color::Color, current: Color) -> Color {
     }
 }
 
-/// A length in CSS pixels. `em` is `em_size`, `ex` and `ch` come from the
-/// font of `font_of`, and a percentage is of `percent_of`.
-fn resolve(
-    length: Length,
-    em_size: f32,
-    rem: f32,
-    font_of: &ComputedStyle,
-    fonts: &Fonts,
-    percent_of: f32,
-) -> f32 {
-    let value = match length {
-        Length::Px(px) => px,
-        Length::Em(n) => n * em_size,
-        Length::Rem(n) => n * rem,
-        Length::Ex(n) => n * font::x_height(fonts, font_of.face(), font_of.font_size),
-        Length::Ch(n) => n * font::zero_width(fonts, font_of.face(), font_of.font_size),
-        Length::Percent(p) => percent_of * p / 100.0,
+/// What the relative units are in the font of `font_of`.
+fn units(rem: f32, font_of: &ComputedStyle, fonts: &Fonts) -> Units {
+    Units {
+        em: font_of.font_size,
+        rem,
+        ex: font::x_height(fonts, font_of.face(), font_of.font_size),
+        ch: font::zero_width(fonts, font_of.face(), font_of.font_size),
+    }
+}
+
+/// A length as computed in the font of `font_of`: pixels, or something that waits for what
+/// a percentage in it is of.
+fn resolve(length: &Length, rem: f32, font_of: &ComputedStyle, fonts: &Fonts) -> Size {
+    let size = font_of.font_size;
+    let of_font = |math: &Math| {
+        if math.is_relative() {
+            units(rem, font_of, fonts)
+        } else {
+            Units::default()
+        }
     };
-    if value.is_finite() {
+    let value = match length {
+        Length::Px(px) => *px,
+        Length::Em(n) => n * size,
+        Length::Rem(n) => n * rem,
+        Length::Ex(n) => n * font::x_height(fonts, font_of.face(), size),
+        Length::Ch(n) => n * font::zero_width(fonts, font_of.face(), size),
+        Length::Percent(p) => return Size::Percent(*p),
+        Length::Math(math) => match math.with_units(&of_font(math)) {
+            math::Length::Math(math) => {
+                return Size::Math(Arc::new(MathSize { math, number: 0 }));
+            }
+            math::Length::Percent(p) => return Size::Percent(values::cut(p)),
+            math::Length::Px(px) => values::cut(px),
+            // No unit of a font is left.
+            _ => 0.0,
+        },
+    };
+    Size::Px(if value.is_finite() {
         value.clamp(-LARGEST_SIZE, LARGEST_SIZE)
     } else {
         0.0
-    }
+    })
 }
 
 #[cfg(test)]
@@ -2276,7 +2344,7 @@ mod tests {
         let h1 = style_of(&document, &styles, "h");
         assert_eq!(h1.font_size, 32.0);
         assert_eq!(h1.display, Display::Block);
-        assert_eq!(h1.margin[TOP], Size::Px(32.0 * 0.67));
+        assert_eq!(h1.margin[TOP].clone(), Size::Px(32.0 * 0.67));
         // html, head, body, h1, p and the texts (two kinds) need few
         // distinct styles.
         assert!(styles.distinct() <= 7, "{}", styles.distinct());
@@ -2425,8 +2493,8 @@ mod tests {
         assert_eq!((i.visible, i.float), (false, Float::None));
         let a = style_of(&document, &styles, "a");
         assert_eq!((a.display, a.float), (Display::Block, Float::None));
-        assert_eq!(a.offset[TOP], Size::Px(16.0));
-        assert_eq!(a.offset[LEFT], Size::Auto);
+        assert_eq!(a.offset[TOP].clone(), Size::Px(16.0));
+        assert_eq!(a.offset[LEFT].clone(), Size::Auto);
         let r = style_of(&document, &styles, "r");
         assert_eq!((r.display, r.z_index), (Display::Inline, Some(2)));
         assert!(!style_of(&document, &styles, "d").from_line);
@@ -2492,11 +2560,11 @@ mod tests {
                     <div><p id=i></p><p id=n></p><p id=u></p></div>";
         let (document, styles, _) = styled(page);
         let i = style_of(&document, &styles, "i");
-        assert_eq!((i.color, i.margin[LEFT]), (GREEN, Size::Px(5.0)));
+        assert_eq!((i.color, i.margin[LEFT].clone()), (GREEN, Size::Px(5.0)));
         let n = style_of(&document, &styles, "n");
         assert_eq!((n.color, n.font_size), (Color::BLACK, 16.0));
         let u = style_of(&document, &styles, "u");
-        assert_eq!((u.color, u.margin[LEFT]), (GREEN, Size::Px(0.0)));
+        assert_eq!((u.color, u.margin[LEFT].clone()), (GREEN, Size::Px(0.0)));
     }
 
     #[test]
@@ -2507,10 +2575,10 @@ mod tests {
         let (document, styles, _) = styled(page);
         let p = style_of(&document, &styles, "p");
         assert_eq!(p.font_size, 30.0);
-        assert_eq!(p.margin[LEFT], Size::Px(60.0));
-        assert_eq!(p.margin[RIGHT], Size::Px(20.0));
-        assert_eq!(p.margin[TOP], Size::Percent(10.0));
-        assert_eq!(p.margin[BOTTOM], Size::Auto);
+        assert_eq!(p.margin[LEFT].clone(), Size::Px(60.0));
+        assert_eq!(p.margin[RIGHT].clone(), Size::Px(20.0));
+        assert_eq!(p.margin[TOP].clone(), Size::Percent(10.0));
+        assert_eq!(p.margin[BOTTOM].clone(), Size::Auto);
         assert_eq!(p.margin[TOP].resolve(200.0), 20.0);
     }
 
@@ -2602,7 +2670,10 @@ mod tests {
             styles.of_pseudo(named.nth(nth).unwrap(), pseudo)
         };
         let marker = of("li", 0, PseudoElement::Marker).unwrap();
-        assert_eq!((marker.color, marker.margin[LEFT]), (GREEN, Size::Px(0.0)));
+        assert_eq!(
+            (marker.color, marker.margin[LEFT].clone()),
+            (GREEN, Size::Px(0.0))
+        );
         assert_eq!(marker.white_space, WhiteSpace::Pre);
         assert_eq!(marker.text_transform, TextTransform::None);
         assert!(of("li", 1, PseudoElement::Marker).is_none());

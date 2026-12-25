@@ -577,8 +577,8 @@ enum Walk {
 }
 
 fn has_edge(style: &ComputedStyle, side: usize) -> bool {
-    let set = |size: Size| !matches!(size, Size::Px(0.0) | Size::Auto);
-    set(style.margin[side]) || set(style.padding[side]) || style.border[side].width > 0.0
+    let set = |size: &Size| !matches!(size, Size::Px(0.0) | Size::Auto);
+    set(&style.margin[side]) || set(&style.padding[side]) || style.border[side].width > 0.0
 }
 
 /// Reads the page's boxes and text in order, and shapes the text. A paragraph is
@@ -1191,8 +1191,8 @@ impl Reading<'_> {
         let items = holder.as_ref().and_then(|holder| holder.items);
         let item = items.is_some();
         if let Some(holder) = holder {
-            let basis =
-                items == Some(Items::Flex) && matches!(style.flex.basis, Some(Size::Percent(_)));
+            let basis = items == Some(Items::Flex)
+                && style.flex.basis.as_ref().is_some_and(Size::has_percentage);
             holder.height_matters |= goes_by_height(style) || basis;
         }
         let aligned = if item || style.display == Display::Caption {
@@ -1230,7 +1230,7 @@ impl Reading<'_> {
             aligned,
             table: None,
             places_outs: false,
-            height_matters: matches!(style.flex.row_gap, Size::Percent(_))
+            height_matters: style.flex.row_gap.has_percentage()
                 || style
                     .grid
                     .as_ref()
@@ -1767,10 +1767,11 @@ fn no_lines(display: Display) -> bool {
 
 /// Has a percentage of the height of the box it is in.
 fn goes_by_height(style: &ComputedStyle) -> bool {
-    let part = |size: Size| matches!(size, Size::Percent(_));
     let moved = style.position == Position::Relative;
-    [style.height, style.min_height, style.max_height].map(part) != [false; 3]
-        || (moved && (part(style.offset[TOP]) || part(style.offset[BOTTOM])))
+    let heights = [&style.height, &style.min_height, &style.max_height];
+    let offsets = [&style.offset[TOP], &style.offset[BOTTOM]];
+    heights.into_iter().any(Size::has_percentage)
+        || (moved && offsets.into_iter().any(Size::has_percentage))
 }
 
 impl FlowTree {

@@ -6,7 +6,8 @@
 //! grid can have thousands of tracks.
 
 use super::place::{Explicit, Lines};
-use crate::style::grid::{Breadth, MOST_TRACKS, Times, TrackList, TrackSize, Tracks, Units};
+use crate::style::grid::{self, Breadth, MOST_TRACKS, Times, TrackList, TrackSize, Tracks, Units};
+use crate::style::values::Length;
 use std::ops::Range;
 
 /// How many sets a grid may look at for each group of items between the same lines, and
@@ -74,17 +75,17 @@ struct Set {
 }
 
 impl Set {
-    fn new(size: TrackSize, units: &Units, percent_of: Option<f64>, count: u32) -> Set {
-        let length = |length| units.resolve(length, percent_of);
-        let min = match size.min {
+    fn new(size: &TrackSize, units: &Units, percent_of: Option<f64>, count: u32) -> Set {
+        let length = |length: &Length| grid::resolve(length, units, percent_of);
+        let min = match &size.min {
             Breadth::Length(l) => length(l).map_or(Base::Auto, Base::Fixed),
             Breadth::MinContent => Base::MinContent,
             Breadth::MaxContent => Base::MaxContent,
             Breadth::Auto | Breadth::Fr(_) | Breadth::FitContent(_) => Base::Auto,
         };
-        let max = match size.max {
+        let max = match &size.max {
             Breadth::Length(l) => length(l).map_or(Limit::Auto, Limit::Fixed),
-            Breadth::Fr(factor) => Limit::Fr(factor.into()),
+            Breadth::Fr(factor) => Limit::Fr((*factor).into()),
             Breadth::MinContent => Limit::MinContent,
             Breadth::MaxContent => Limit::MaxContent,
             Breadth::Auto => Limit::Auto,
@@ -351,7 +352,7 @@ impl Axis {
             let kinds = length.min(count);
             let from = axis.sets.len();
             for kind in 0..kinds {
-                let size = sizes[(phase + kind as usize) % sizes.len()];
+                let size = &sizes[(phase + kind as usize) % sizes.len()];
                 let of_it = (count - kind).div_ceil(kinds);
                 axis.sets.push(Set::new(size, units, percent_of, of_it));
             }
@@ -853,13 +854,13 @@ pub(super) fn times_to_fit(
     gap: f64,
     (room, covers): (f64, bool),
 ) -> u32 {
-    let fixed = |breadth: Breadth| match breadth {
-        Breadth::Length(length) => list.units.resolve(length, percent_of),
+    let fixed = |breadth: &Breadth| match breadth {
+        Breadth::Length(length) => grid::resolve(length, &list.units, percent_of),
         _ => None,
     };
     let of = |sizes: &[TrackSize]| -> f64 {
         let size = |size: &TrackSize| {
-            let (min, max) = (fixed(size.min), fixed(size.max));
+            let (min, max) = (fixed(&size.min), fixed(&size.max));
             let size = match (min, max) {
                 (Some(min), Some(max)) => max.max(min),
                 (min, max) => max.or(min).unwrap_or(0.0),

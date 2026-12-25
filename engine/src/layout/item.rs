@@ -150,8 +150,11 @@ impl Layout {
         let holder = self.tree.boxes.get(flow);
         Body {
             flow,
-            margin: style.margin.map(|margin| margin.resolve(containing)),
-            auto: style.margin.map(|margin| margin == Size::Auto),
+            margin: style
+                .margin
+                .each_ref()
+                .map(|margin| margin.resolve(containing)),
+            auto: style.margin.each_ref().map(|margin| *margin == Size::Auto),
             edges: (sizing.horizontal, sizing.edge(TOP) + sizing.edge(BOTTOM)),
             width: 0.0,
             height: None,

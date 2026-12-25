@@ -137,7 +137,7 @@ pub struct TablePart {
 }
 
 /// The background of a part of a table, behind one of its cells.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct Behind {
     pub color: Color,
     pub image: BackgroundImage,
@@ -908,7 +908,7 @@ impl Layout {
         let background = background.unwrap_or(&self.initial);
         let canvas = Canvas {
             color: background.background,
-            image: background.background_image,
+            image: background.background_image.clone(),
             root: self.boxes.iter().position(is_root).unwrap_or(0),
         };
         let mut tree = LayoutTree {
@@ -1004,7 +1004,7 @@ pub fn snapped_borders(style: &ComputedStyle, scale: f32) -> [Border; 4] {
 }
 
 /// A size limit in CSS pixels: `None` for `auto` or `none`.
-fn limit(size: Size, of: Option<f32>) -> Option<f32> {
+fn limit(size: &Size, of: Option<f32>) -> Option<f32> {
     size.definite(of).filter(|v| v.is_finite())
 }
 
@@ -1036,7 +1036,8 @@ impl Sizing {
     }
 
     /// Percentages are of the containing block's width, or of its height, where
-    /// those are known. Elsewhere they count as `auto` or nothing. `shared` is what the
+    /// those are known. Elsewhere they are of 0 in a minimum and an edge, and make
+    /// any other size `auto`. `shared` is what the
     /// borders take that a table shares with its cells.
     fn of(
         style: &ComputedStyle,
@@ -1048,6 +1049,7 @@ impl Sizing {
         let mut border = snapped_borders(style, scale);
         let mut padding = style
             .padding
+            .each_ref()
             .map(|p| p.resolve(containing.unwrap_or(0.0)).max(0.0));
         if let Some(shared) = shared {
             for side in [TOP, RIGHT, BOTTOM, LEFT] {
@@ -1068,19 +1070,22 @@ impl Sizing {
             BoxSizing::ContentBox => (0.0, 0.0),
             BoxSizing::BorderBox => (horizontal, edge(TOP) + edge(BOTTOM)),
         };
-        let across = |size: Size| limit(size, containing).map(|w| (w - less_width).max(0.0));
-        let down = |size: Size| limit(size, containing_height).map(|h| (h - less_height).max(0.0));
+        let across = |size: &Size| limit(size, containing).map(|w| (w - less_width).max(0.0));
+        let down = |size: &Size| limit(size, containing_height).map(|h| (h - less_height).max(0.0));
+        let least = |size: &Size, of: Option<f32>, less: f32| {
+            (size.resolve(of.unwrap_or(0.0)) - less).max(0.0)
+        };
         Sizing {
             border,
             padding,
             horizontal,
-            width: across(style.width),
-            min_width: across(style.min_width).unwrap_or(0.0),
-            max_width: across(style.max_width).unwrap_or(f32::INFINITY),
-            height: down(style.height),
+            width: across(&style.width),
+            min_width: least(&style.min_width, containing, less_width),
+            max_width: across(&style.max_width).unwrap_or(f32::INFINITY),
+            height: down(&style.height),
             definite: true,
-            min_height: down(style.min_height).unwrap_or(0.0),
-            max_height: down(style.max_height).unwrap_or(f32::INFINITY),
+            min_height: least(&style.min_height, containing_height, less_height),
+            max_height: down(&style.max_height).unwrap_or(f32::INFINITY),
         }
     }
 
@@ -1577,9 +1582,8 @@ impl Layout {
         let outer = |contents: f32| sizing.clamp_width(sizing.width.unwrap_or(contents)) + around;
         // A picture or control that takes a part of the room there is asks for
         // none.
-        let part = |size: Size| matches!(size, Size::Percent(_));
         let replaced = self.picture(flow).is_some() || self.own(flow).is_some();
-        if replaced && (part(style.width) || part(style.max_width)) {
+        if replaced && (style.width.has_percentage() || style.max_width.has_percentage()) {
             return (sizing.min_width + around, outer(most));
         }
         (outer(least), outer(most))
@@ -2033,7 +2037,7 @@ impl Layout {
         let (background, background_image) = if taken {
             (Color::TRANSPARENT, BackgroundImage::NONE)
         } else {
-            (style.background, style.background_image)
+            (style.background, style.background_image.clone())
         };
         let picture = holder.picture.map(|picture| PlacedPicture {
             node: source.node,
@@ -2583,8 +2587,8 @@ impl Layout {
         let (Some(parent), Some(block)) = (self.frames.last(), self.boxes.get(index)) else {
             return;
         };
-        let margin = self.style(flow).margin;
-        let margin = margin.map(|m| m.resolve(parent.content_width));
+        let margin = &self.style(flow).margin;
+        let margin = margin.each_ref().map(|m| m.resolve(parent.content_width));
         // An inline block stands on its last line's baseline, or without lines,
         // or when it cuts them, on the bottom of its margin.
         let bottom = block.height + margin[BOTTOM];
