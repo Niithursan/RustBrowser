@@ -1,7 +1,7 @@
 //! Pages and style sheets packed with gzip: read in pieces of any size, within their
 //! limits, and as far as they are right.
 
-use own_engine::{Delivery, Event, FileKind, Fonts, Notice, Page, Sent};
+use own_engine::{Delivery, Event, FileKind, Fonts, Notice, Page, Sent, SheetProblem};
 use std::time::Duration;
 
 const MIB: usize = 1 << 20;
@@ -113,10 +113,39 @@ fn a_damaged_or_cut_page_shows_what_was_readable() {
     }
     assert!(damaged_early > 0);
     // Not packed at all.
-    for bytes in [&b"<title>x</title>"[..], b"", b"\x1f\x8b\x07"] {
+    let incomplete = Event::Notice(Notice::Incomplete);
+    for bytes in [&b"<title>x</title>"[..], b"\x1f\x8b\x07"] {
         let events = of_pieces(&sent(true), bytes, 1);
-        assert_eq!(events, [Event::Ready, Event::Complete]);
+        let expected = [incomplete.clone(), Event::Ready, Event::Complete];
+        assert_eq!(events, expected);
     }
+    // Nothing at all is an empty page.
+    let events = of_pieces(&sent(true), b"", 1);
+    assert_eq!(events, [Event::Ready, Event::Complete]);
+}
+
+#[test]
+fn a_page_that_was_damaged_or_cut_on_its_way_says_so() {
+    let incomplete = Event::Notice(Notice::Incomplete);
+    let says_so = |bytes: &[u8], gzip: bool| {
+        let events = of_pieces(&sent(gzip), bytes, 7);
+        events.iter().filter(|event| **event == incomplete).count()
+    };
+    let packed = pack(b"<title>packed</title><p>Hello");
+    assert_eq!(says_so(&packed, true), 0);
+    assert_eq!(says_so(&[&packed[..], b"more"].concat(), true), 0);
+    for cut in [1, 9, 15, packed.len() - 1] {
+        assert_eq!(says_so(&packed[..cut], true), 1, "cut at {cut}");
+    }
+    let mut damaged = packed.clone();
+    let last = damaged.len() - 1;
+    damaged[last] ^= 1;
+    assert_eq!(says_so(&damaged, true), 1);
+    // Only packed contents say how long they are.
+    assert_eq!(says_so(b"<title>x", false), 0);
+    // One that is too large to read whole is not damaged.
+    let large = pack(&page_of(16 * MIB + 1));
+    assert_eq!(says_so(&large, true), 0);
 }
 
 /// A page of this size that ends with a link.
@@ -178,21 +207,26 @@ fn with_files(
     sheets: &[(Vec<u8>, bool)],
     backwards: bool,
 ) -> (Vec<String>, Vec<String>) {
+    let (page, _) = loaded(html, sheets, backwards);
+    let missing = page.missing_files().iter();
+    let missing = missing.map(|file| file.replace(ADDRESS, ""));
+    (page.ignored(), missing.collect())
+}
+
+/// Loads such a page. Returns it and what it said besides which files it wants.
+fn loaded(html: &[u8], sheets: &[(Vec<u8>, bool)], backwards: bool) -> (Page, Vec<Event>) {
     let mut page = Page::open(ADDRESS, sent(false), Fonts::default());
     page.add(html);
     page.end();
     let mut wanted = Vec::new();
+    let mut said = Vec::new();
     loop {
         while page.work(Duration::from_secs(60)) {}
         while let Some(event) = page.next_event() {
             match event {
                 Event::Wanted(file) => wanted.push(file),
-                Event::Complete => {
-                    let missing = page.missing_files().iter();
-                    let missing = missing.map(|file| file.replace(ADDRESS, ""));
-                    return (page.ignored(), missing.collect());
-                }
-                _ => {}
+                Event::Complete => return (page, said),
+                event => said.push(event),
             }
         }
         if backwards {
@@ -210,6 +244,43 @@ fn with_files(
             assert!(page.deliver(file.file, sheet));
         }
     }
+}
+
+#[test]
+fn a_page_says_why_a_style_sheet_at_its_top_is_of_no_use() {
+    let whole = pack(&sheet_of(1000, "whole"));
+    let sheets = [
+        (whole.clone(), true),
+        (whole[..whole.len() - 1].to_vec(), true),
+        (sheet_of(1000, "plain"), true),
+        (pack(&sheet_of(4 * MIB, "largest")), true),
+        (pack(&sheet_of(4 * MIB + 1, "larger")), true),
+        (sheet_of(4 * MIB + 1, "larger-plain"), false),
+    ];
+    let links = |numbers: std::ops::Range<usize>| -> String {
+        let link = |n| format!("<link rel=stylesheet href={n}>");
+        numbers.map(link).collect()
+    };
+    let html = links(0..6);
+    let (_, said) = loaded(html.as_bytes(), &sheets, false);
+    let problems: Vec<_> = said
+        .iter()
+        .filter_map(|event| match event {
+            Event::StyleSheetMissing { file, problem } => Some((file.0, *problem)),
+            _ => None,
+        })
+        .collect();
+    let expected = [
+        (2, SheetProblem::Damaged),
+        (3, SheetProblem::Damaged),
+        (5, SheetProblem::TooLarge),
+        (6, SheetProblem::TooLarge),
+    ];
+    assert_eq!(problems, expected);
+    // Those further down are nothing to tell anyone of.
+    let html = format!("<body><p>Text{}", links(0..6));
+    let (_, said) = loaded(html.as_bytes(), &sheets, false);
+    assert_eq!(said, [Event::Ready]);
 }
 
 #[test]
@@ -288,4 +359,18 @@ fn style_sheets_that_grow_a_thousandfold_count_as_what_they_become() {
     let sheets = vec![bomb; 256];
     let (_, missing) = with_sheets(10_000, &sheets, true);
     assert_eq!(missing.len(), 256 - 7);
+}
+
+#[test]
+fn a_page_says_once_that_files_were_left_out_for_its_total() {
+    let sheets = vec![(pack(&sheet_of(4 * MIB, "large")), true); 9];
+    let said = |count: usize| {
+        let link = |n: usize| format!("<link rel=stylesheet href={n}>");
+        let html: String = (0..count).map(link).collect();
+        let (_, said) = loaded(html.as_bytes(), &sheets[..count], false);
+        said
+    };
+    assert_eq!(said(7), [Event::Ready]);
+    let left_out = Event::Notice(Notice::FilesLeftOut);
+    assert_eq!(said(9), [left_out, Event::Ready]);
 }

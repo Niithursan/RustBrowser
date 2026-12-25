@@ -1,7 +1,9 @@
 //! What a page shows and where it stands while it still loads: when it first shows, what
 //! late files do to it, and that the person's place in it stays.
 
-use own_engine::{Delivery, Drawn, Event, FileId, Fonts, Input, Page, Picture, Sent, Viewport};
+use own_engine::{
+    Delivery, Drawn, Event, FileId, Fonts, Input, Page, Picture, Sent, SheetProblem, Viewport,
+};
 use std::path::Path;
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
@@ -544,5 +546,89 @@ fn a_page_left_away_from_its_section_goes_back_to_where_it_was() {
         tab.end();
         assert!(tab.has(&Event::Complete));
         assert_eq!(tab.rows(GREEN), Some((0, 200)), "from {y}");
+    }
+}
+
+/// The style sheets that a page says are missing at its top, by the ends of their
+/// addresses.
+fn missing_at_top(tab: &Tab) -> Vec<(String, SheetProblem)> {
+    let missing = tab.events.iter().filter_map(|event| match event {
+        Event::StyleSheetMissing { file, problem } => Some((*file, *problem)),
+        _ => None,
+    });
+    let name = |file| {
+        let named = tab.events.iter().find_map(|event| match event {
+            Event::Wanted(wanted) if wanted.file == file => Some(wanted.address.clone()),
+            _ => None,
+        });
+        named.unwrap().replace("https://a.example/", "")
+    };
+    missing.map(|(file, why)| (name(file), why)).collect()
+}
+
+#[test]
+fn a_page_says_which_style_sheets_named_at_its_top_are_missing() {
+    let mut tab = Tab::with(
+        "<link rel=stylesheet href=here.css><link rel=stylesheet href=gone.css>\
+         <link rel=stylesheet href=print.css media=print><style>@import 'imported.css';</style>\
+         <body><link rel=stylesheet href=below.css><img src=picture.png>Text",
+    );
+    tab.end();
+    assert_eq!(tab.file("print.css"), None);
+    tab.style_sheet("here.css", "@import 'deeper.css';");
+    for name in ["gone.css", "imported.css", "below.css", "deeper.css"] {
+        assert_eq!(missing_at_top(&tab), [], "before all are over");
+        tab.missing(name);
+    }
+    // In the order in which they were asked for, and without waiting for a picture.
+    let mut missing = missing_at_top(&tab);
+    missing.sort_by(|a, b| a.0.cmp(&b.0));
+    let names = ["deeper.css", "gone.css", "imported.css"];
+    assert_eq!(
+        missing,
+        names.map(|name| (name.to_owned(), SheetProblem::Missing))
+    );
+    let said = tab.events.len();
+    tab.missing("picture.png");
+    assert_eq!(missing_at_top(&tab).len(), 3);
+    assert_eq!(tab.events.last(), Some(&Event::Complete));
+    assert!(tab.events.len() > said);
+}
+
+#[test]
+fn a_style_sheet_that_the_page_turns_out_not_to_use_is_not_missing() {
+    let mut tab = Tab::with(
+        "<link rel=stylesheet href=early.css><base href=/folder/><link rel=stylesheet href=a.css>Text",
+    );
+    tab.end();
+    tab.missing("example/early.css");
+    tab.missing("example/folder/early.css");
+    tab.style_sheet("folder/a.css", "");
+    let missing = missing_at_top(&tab);
+    let expected = ("folder/early.css".to_owned(), SheetProblem::Missing);
+    assert_eq!(missing, [expected]);
+}
+
+/// What the page used it for counts, not which file named it first.
+#[test]
+fn what_is_at_the_top_does_not_depend_on_what_arrives_first() {
+    for top_last in [false, true] {
+        let mut tab = Tab::with(
+            "<link rel=stylesheet href=top.css><body><link rel=stylesheet href=both.css>Text",
+        );
+        tab.end();
+        let mut sheets = [
+            ("top.css", "@import 'both.css';"),
+            ("both.css", "@import 'gone.css';"),
+        ];
+        if top_last {
+            sheets.reverse();
+        }
+        for (name, text) in sheets {
+            tab.style_sheet(name, text);
+        }
+        tab.missing("gone.css");
+        let expected = ("gone.css".to_owned(), SheetProblem::Missing);
+        assert_eq!(missing_at_top(&tab), [expected], "{top_last}");
     }
 }

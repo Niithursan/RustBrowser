@@ -183,6 +183,15 @@ impl Files {
         }
     }
 
+    /// The style sheets that were asked for, by their addresses.
+    fn style_sheets(&self) -> HashMap<&str, FileId> {
+        // At most `MOST_FILES`.
+        let numbered = (1..).map(FileId).zip(&self.asked);
+        let sheets = numbered.filter(|(_, asked)| asked.kind == FileKind::StyleSheet);
+        let by_address = sheets.map(|(file, asked)| (asked.address.as_str(), file));
+        by_address.collect()
+    }
+
     /// The addresses of the pictures that are missing, in the order of the page.
     fn missing_pictures(&self) -> impl Iterator<Item = String> {
         let used = self.used.iter().filter_map(|&at| self.asked.get(at));
@@ -617,7 +626,7 @@ impl Loading {
         };
         let stage = std::mem::replace(&mut self.page.stage, Stage::Done);
         let (stage, progress) = match stage {
-            Stage::Reading(reading) => self.read(reading, pace),
+            Stage::Reading(reading) => self.read(reading, page, pace),
             // The walks over the whole tree are done in one go, but not all in the same.
             Stage::Read(_) | Stage::Tree(_) | Stage::Links if pace.ends_before_long_step() => {
                 (stage, Progress::More)
@@ -643,6 +652,7 @@ impl Loading {
         match self.page.stage {
             // Drafts start with the styles from here on.
             Stage::Unstyled(_) if progress == Progress::Done => {
+                self.say_missing_sheets(page);
                 self.missing = std::mem::take(&mut self.sheets).missing();
             }
             Stage::Flow(_) | Stage::Decoding => {
@@ -665,7 +675,12 @@ impl Loading {
         progress
     }
 
-    fn read(&mut self, mut reading: Box<Reading>, pace: &mut Pace) -> (Stage, Progress) {
+    fn read(
+        &mut self,
+        mut reading: Box<Reading>,
+        page: &mut Page,
+        pace: &mut Pace,
+    ) -> (Stage, Progress) {
         let before = reading.reader.size();
         let progress = reading.reader.read(pace);
         if progress == Progress::Done || reading.goes_on || reading.reader.size() != before {
@@ -691,8 +706,25 @@ impl Loading {
             return (Stage::Reading(reading), progress);
         }
         self.sheets.count_page(reading.reader.size());
+        if reading.reader.is_damaged() {
+            page.events.push_back(Event::Notice(Notice::Incomplete));
+        }
         let parsed = Box::new(reading.reader.finish());
         (Stage::Read(parsed), Progress::Done)
+    }
+
+    /// Reports what is missing of the page's style sheets, once its rules are collected.
+    fn say_missing_sheets(&self, page: &mut Page) {
+        let asked = self.files.style_sheets();
+        for (address, problem) in self.sheets.problems_at_top() {
+            if let Some(&file) = asked.get(address) {
+                let missing = Event::StyleSheetMissing { file, problem };
+                page.events.push_back(missing);
+            }
+        }
+        if self.sheets.left_some_out() {
+            page.files_left_out();
+        }
     }
 
     /// Reports a title, unless that is the one reported last.
@@ -1013,6 +1045,9 @@ impl Page {
         if !self.stopped {
             self.missing = std::mem::take(&mut loading.missing);
             self.missing.extend(loading.files.missing_pictures());
+            if !loading.files.left_out.is_empty() {
+                self.files_left_out();
+            }
             self.events.push_back(Event::Complete);
         }
         progress
@@ -1041,6 +1076,12 @@ impl Page {
             }
         }
         self.events = events.into();
+    }
+
+    fn files_left_out(&mut self) {
+        if !std::mem::replace(&mut self.said_left_out, true) {
+            self.events.push_back(Event::Notice(Notice::FilesLeftOut));
+        }
     }
 
     fn too_large(&mut self) {

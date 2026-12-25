@@ -166,6 +166,10 @@ pub enum Event {
     Notice(Notice),
     /// The page needs this file: [`Page::deliver`] it, or say that it is missing.
     Wanted(Wanted),
+    /// A style sheet that the page names in its `<head>`, or that one there imports, is
+    /// missing, so the page may look wrong. Comes once for each that it uses, when all have
+    /// arrived or failed.
+    StyleSheetMissing { file: FileId, problem: SheetProblem },
     /// The page can be shown for the first time. More of it may still arrive.
     Ready,
     /// The page looks different than before, because more of it arrived: draw it again.
@@ -173,6 +177,17 @@ pub enum Event {
     /// The page is loaded: all its contents and files are in it, but for those that
     /// are missing.
     Complete,
+}
+
+/// Why a page cannot use a style sheet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SheetProblem {
+    /// Whoever loads the page said so: [`Delivery::Missing`].
+    Missing,
+    /// It is packed, and was damaged or cut off on its way.
+    Damaged,
+    /// Unpacked it is larger than one may be.
+    TooLarge,
 }
 
 /// A problem with a page, shown in the notice bar.
@@ -185,6 +200,11 @@ pub enum Notice {
     /// A number inside the page's own structure was out of date; the page is
     /// stopped and draws nothing more.
     BrokenStructure,
+    /// The page is packed, and was damaged or ended too early: it shows what was readable.
+    Incomplete,
+    /// The page uses more style sheets or pictures than it may have in all, by their number
+    /// or size, so some are missing.
+    FilesLeftOut,
 }
 
 /// What is at a point of the page.
@@ -331,6 +351,8 @@ pub struct Page {
     stopped: bool,
     /// [`Notice::TooLarge`] was given.
     said_too_large: bool,
+    /// [`Notice::FilesLeftOut`] was given.
+    said_left_out: bool,
     ignored: style::Ignored,
     /// The addresses of files it needs but did not get.
     missing: Vec<String>,
@@ -439,6 +461,7 @@ impl Page {
             hidden: false,
             stopped: false,
             said_too_large: false,
+            said_left_out: false,
             ignored: style::Ignored::default(),
             missing: Vec::new(),
             loading: None,
