@@ -1178,11 +1178,22 @@ site yet: the browser holds the rules for what is asked for and accepted
 own; see `SECURITY.md`. Pages are styled
 by the cascade: the browser's default style sheet (`engine/src/style/default.css`,
 from the HTML standard's rendering section), the page's `<style>` and
-`<link rel=stylesheet>` sheets with `@import` and `@media` for `screen`, `print`
-and `all`, and `style` attributes, with `!important`, `inherit`, `initial` and
+`<link rel=stylesheet>` sheets with `@import`, `@media` and `@supports`, and `style`
+attributes, with `!important`, `inherit`, `initial` and
 `unset`. Selectors: type, class, ID, attribute, the four combinators, `:root`,
-`:empty`, `:link`, `:not()`, the `:first-child` and `:nth-child()` family,
-`::before` and `::after`. Properties so far: `display` (`block`, `flow-root`,
+`:empty`, `:link`, `:not()`, the `:first-child` and `:nth-child()` family, `:checked`,
+`:disabled` and `:enabled` as the HTML says,
+`::before` and `::after`. `:hover`, `:focus` (with `:focus-visible` and `:focus-within`),
+`:active`, `:visited` and `:target` are valid and never match, so other selectors in the
+same rule count. `@media` knows sizes, shape and resolution of the page area, in the old
+and the range form, `not`, `and` and `or`, and what never changes here:
+light colours, a mouse, no scripts and no wish for less motion. The page area stands for
+the whole screen, so `device-width` is its width. `@supports` asks the readers that the
+page's own rules go through, so its answers are what the engine does. A page whose styles
+depend on the page area is styled again when it is resized or zoomed; if that takes longer
+than 0.1 seconds, it shows its old styles at the new size until the new ones are there, and
+it may load pictures that only the new size needs. Conditions go at most 32 levels into each
+other. Rules inside other rules, `@layer` and `@container` are ignored. Properties so far: `display` (`block`, `flow-root`,
 `list-item`, `inline`, `inline-block`, `flex`, `inline-flex`, `grid`, `inline-grid`,
 `none`, and the values for tables and their parts), tables (`table-layout`, `border-collapse`, `border-spacing`,
 `caption-side`, `empty-cells`, `vertical-align`, `colspan`, `rowspan` and `span`), flexbox
@@ -1202,8 +1213,9 @@ style and line height, `text-align` with `justify` and the `-webkit-` values tha
 but no pictures), and generated text (`content` with strings, `counter()`, `counters()`, `attr()` and quote
 marks, `counter-reset`, `counter-increment`, `quotes`); anything else is ignored
 as if never written and named in the page's list of what it ignored
-(`Page::ignored`). Lengths take `px`, `em`, `rem`, `%`, `ex`, `ch` and the print
-units. `calc()`, `min()`, `max()` and `clamp()` work wherever one of these properties
+(`Page::ignored`). Lengths take `px`, `em`, `rem`, `%`, `ex`, `ch`, the print
+units and those of the page area (`vw`, `vh`, `vi`, `vb`, `vmin` and `vmax`, with `s`, `l` or
+`d` before them, which all mean the same here). `calc()`, `min()`, `max()` and `clamp()` work wherever one of these properties
 takes a length, a percentage or a number, with units mixed; other functions, such as
 `sin()`, make a declaration invalid. Functions go at most 32 levels into each other, and
 one that still has more than 256 sums in it once it is worked out as far as possible is

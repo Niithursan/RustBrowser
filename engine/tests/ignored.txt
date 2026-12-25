@@ -1,9 +1,9 @@
 article: 0
 boxes: 0
 broken: 24
-    @media features
+    @container
+    @layer
     @nonsense
-    @supports
     element canvas
     element fieldset
     element math
@@ -16,7 +16,7 @@ broken: 24
     property box-shadow
     property colour
     property transform
-    selector :hover
+    selector ::first-line
     value background: linear-gradient(90deg, #b00020, #1f4f82)
     value border-color: ?
     value color:

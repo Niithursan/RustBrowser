@@ -231,6 +231,25 @@ fn a_drag_on_the_last_row_of_pixels_scrolls_at_every_scale() {
 }
 
 #[test]
+fn styles_for_another_size_keep_what_is_marked() {
+    let mut page = load(
+        "<style>@media (max-width: 150px) { .wide { display: none } p { margin: 10px 0 } }</style>\
+        <p class=wide>wide</p><p>first</p><p>second</p>",
+    );
+    let whole = |page: &mut Page, size: Viewport| {
+        assert!(page.set_viewport(size));
+        rows(&draw(page, size), 0, BLUE)
+    };
+    page.select_all();
+    let wide = whole(&mut page, SIZE).unwrap();
+    let narrow = Viewport { width: 140, ..SIZE };
+    // Twenty pixels lower without the first of three lines.
+    let small = whole(&mut page, narrow).unwrap();
+    assert_eq!((wide.0, small.0), (0, 10));
+    assert_eq!(whole(&mut page, SIZE), Some(wide));
+}
+
+#[test]
 fn a_turn_of_the_wheel_during_a_drag_goes_on_marking() {
     let mut page = load(&lines());
     draw(&mut page, SIZE);

@@ -143,7 +143,11 @@ struct Loading {
     /// For each file it asked for, whether it was told all that came of it.
     files: Vec<bool>,
     ready: bool,
+    /// It was once. It can ask for more files later: its style sheets may name others for
+    /// another size of the page area.
     complete: bool,
+    /// There is no page.
+    none: bool,
     /// It was told that the person stopped it before it was ready.
     stopped: bool,
     /// Its contents were damaged or ended too early: it was told so, or found out itself.
@@ -167,6 +171,7 @@ impl Loading {
         Loading {
             ended: true,
             complete: true,
+            none: true,
             ..Loading::default()
         }
     }
@@ -179,8 +184,8 @@ impl Loading {
     /// Checks a request for a file. A correct page process numbers them one after the
     /// other and asks only for what a page may use.
     fn want(&mut self, number: u32, address: &str) -> Result<WebAddress, &'static str> {
-        if self.complete {
-            return Err("a file wanted by a complete page");
+        if self.none || self.was_left {
+            return Err("a file wanted by no page, or one that was left");
         }
         if self.files.len() >= MAX_FILES {
             return Err("more files wanted than a page may");
@@ -805,12 +810,45 @@ mod tests {
         self::file(&mut session, 1);
         assert!(stops(&mut session, ToBrowser::Complete));
 
-        // A complete page needs nothing more, and is ready only once.
+        assert!(stops(&mut ready(), ToBrowser::Ready));
+    }
+
+    /// Its style sheets can name other pictures for another size of the page area.
+    #[test]
+    fn a_complete_page_may_ask_for_more_files_and_is_not_complete_again() {
         let mut session = ready();
         session.end();
-        session.receive(ToBrowser::Complete);
+        let first = file(&mut session, 1);
+        assert!(session.may_tell(first, &FilePart::Missing));
+        assert_eq!(session.receive(ToBrowser::Complete), Outcome::Complete);
+        // By the same rules as before.
+        let second = file(&mut session, 2);
+        assert!(session.may_tell(second, &FilePart::Missing));
+        assert!(!session.may_tell(second, &FilePart::Missing));
+        assert!(stops(&mut session, ToBrowser::Complete));
+        let complete = || {
+            let mut session = ready();
+            session.end();
+            session.receive(ToBrowser::Complete);
+            session
+        };
+        assert!(stops(&mut complete(), wanted(2, PAGE)));
+        assert!(stops(&mut complete(), wanted(1, "file:///C:/a.png")));
+        let mut session = complete();
+        for number in 1..=MAX_FILES as u32 {
+            file(&mut session, number);
+        }
+        assert!(stops(&mut session, wanted(MAX_FILES as u32 + 1, PAGE)));
+    }
+
+    #[test]
+    fn no_page_at_all_asks_for_no_files() {
+        // The page broke off without text, and there was none before it.
+        let mut session = opened(PAGE);
+        session.end();
+        session.receive(ToBrowser::Notice(Notice::Incomplete));
+        assert_eq!(session.receive(ToBrowser::NoText), Outcome::NoText);
         assert!(stops(&mut session, wanted(1, PAGE)));
-        assert!(stops(&mut ready(), ToBrowser::Ready));
     }
 
     #[test]

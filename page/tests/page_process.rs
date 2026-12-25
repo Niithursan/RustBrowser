@@ -535,6 +535,28 @@ fn a_hidden_page_gives_up_its_picture_memory_and_comes_back_as_it_was() {
 }
 
 #[test]
+fn a_loaded_page_gets_the_picture_that_a_new_size_needs() {
+    let launcher = launcher();
+    let fonts = shared_fonts();
+    let signal = Arc::new(Signal::default());
+    let mut process = PageProcess::start(&launcher, &fonts, signal.wake()).unwrap();
+    let mut page = content("pictures");
+    page.html = b"<!DOCTYPE html><style>div { height: 300px; background: url(pictures-ring.png) }
+        @media (min-width: 500px) { div { background: url(pictures-house.png); width: 50vw } }
+        </style><div></div>"
+        .to_vec();
+    signal.load(&mut process, page.clone(), 0.0);
+    for size in [(400, 300), (600, 300), (400, 300)] {
+        process.resize(size.0, size.1, 1.0).unwrap();
+        let wanted = engine_picture(&page, size.0, size.1, 1.0);
+        signal.until(&mut process, |process, _| {
+            picture_of(process, size) && process.picture().unwrap().pixels == wanted
+        });
+    }
+    assert_eq!(process.status(), &Status::Running);
+}
+
+#[test]
 fn a_clicked_link_is_only_reported_and_the_browser_opens_pages_where_it_wants() {
     let launcher = launcher();
     let fonts = shared_fonts();

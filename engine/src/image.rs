@@ -186,6 +186,11 @@ impl File {
         Arc::new(File { bytes, decoded })
     }
 
+    /// How many bytes it has.
+    pub fn size(&self) -> usize {
+        self.bytes.len()
+    }
+
     /// Its pixels, decoded unless something shows them already. Its header was read.
     fn bitmap(&self, header: &Header) -> Option<Arc<Bitmap>> {
         let mut decoded = self.decoded.lock().unwrap_or_else(PoisonError::into_inner);
@@ -294,6 +299,32 @@ impl Images {
             to_decode: VecDeque::new(),
             lost: Vec::new(),
         }
+    }
+
+    /// How many different ones were named so far.
+    pub fn count(&self) -> usize {
+        self.images.len()
+    }
+
+    /// The first so many of them, as they were when they were named and nothing that shows
+    /// needed them yet.
+    pub fn first_again(&self, count: usize) -> Images {
+        let mut again = Images::default();
+        let missing = Image::Missing(Missing::Broken);
+        again.images.resize(count.max(again.images.len()), missing);
+        for (address, &id) in &self.ids {
+            let at = id.0 as usize;
+            if at < count
+                && let Some(image) = again.images.get_mut(at)
+            {
+                *image = Image::Named(Arc::clone(address));
+                again.ids.insert(Arc::clone(address), id);
+                if data::of(address).is_none() {
+                    again.address_room = again.address_room.saturating_sub(address.len());
+                }
+            }
+        }
+        again
     }
 
     /// The picture a page or style sheet names, which is not decoded yet.
@@ -471,6 +502,11 @@ impl Images {
             _ => 0,
         };
         (self.decoded + self.held).saturating_add(working)
+    }
+
+    /// The bytes of the files that are not decoded yet.
+    pub fn held(&self) -> usize {
+        self.held
     }
 
     /// The bytes that decoded pictures take.

@@ -9,6 +9,7 @@
 //!
 //! [`MAX_COMPOUNDS`]: crate::css::selector::MAX_COMPOUNDS
 
+use crate::controls;
 use crate::css::selector::{
     AttributeOperator, CaseRule, Combinator, Compound, NthKind, Selector, Simple,
 };
@@ -75,15 +76,19 @@ struct Position {
     of_type_from_end: u32,
 }
 
-/// Sibling positions of every element, by node slot.
+/// Sibling positions of every element, by node slot, and the states of form controls.
 #[derive(Debug, Default)]
-pub struct Positions(Vec<Position>);
+pub struct Positions {
+    of: Vec<Position>,
+    states: controls::States,
+}
 
 impl Positions {
     pub fn build(document: &Document) -> Positions {
         let mut table = vec![Position::default(); document.nodes.len()];
         let mut of_type: HashMap<(Namespace, &str), u32> = HashMap::new();
-        for (parent, _) in document.in_order() {
+        let order = document.in_order();
+        for &(parent, _) in &order {
             let elements: Vec<(NodeId, &Element)> = document
                 .nodes
                 .children(parent)
@@ -115,11 +120,14 @@ impl Positions {
                 }
             }
         }
-        Positions(table)
+        Positions {
+            of: table,
+            states: controls::States::of(document, &order),
+        }
     }
 
     fn of(&self, id: NodeId) -> Position {
-        self.0.get(id.index()).copied().unwrap_or_default()
+        self.of.get(id.index()).copied().unwrap_or_default()
     }
 }
 
@@ -280,6 +288,8 @@ impl Context<'_> {
                 p > 0 && nth_matches(*a, *b, p)
             }
             Simple::Not(list) => !list.iter().any(|selector| self.matches(selector, id)),
+            Simple::State(state) => self.positions.states.is(id, *state),
+            Simple::Never => false,
         }
     }
 
@@ -463,6 +473,58 @@ mod tests {
         assert_eq!(select(page, "#big.box"), ["Big"]);
         let standard = "<!DOCTYPE html><p id=Big class=Box></p>";
         assert_eq!(select(standard, "#big"), Vec::<String>::new());
+    }
+
+    #[test]
+    fn what_a_person_would_do_to_an_element_never_matches() {
+        let page = "<!DOCTYPE html><a id=a href=x>a</a>";
+        for state in [
+            "hover",
+            "focus",
+            "focus-visible",
+            "focus-within",
+            "active",
+            "visited",
+            "target",
+        ] {
+            assert_eq!(select(page, &format!("a:{state}")), Vec::<String>::new());
+            assert_eq!(select(page, &format!("a:not(:{state})")), ["a"]);
+            assert_eq!(select(page, &format!("a:{state}, a:link")), ["a"]);
+        }
+    }
+
+    #[test]
+    fn checked_follows_the_html() {
+        let page = "<!DOCTYPE html>\
+            <input id=a type=checkbox checked><input id=b type=CheckBox>\
+            <input id=c checked><div id=d checked></div>\
+            <form><input id=e type=radio name=r checked><input id=f type=radio name=r checked>\
+            <input id=g type=radio checked><input id=h type=radio checked></form>\
+            <input id=i type=radio name=r checked>\
+            <select><option id=j disabled>1<option id=k>2<option id=l>3</select>\
+            <select><option id=m selected>1<optgroup><option id=n selected>2</optgroup></select>\
+            <select size=3><option id=o>1<option id=p>2</select>\
+            <select multiple><option id=q selected>1<option id=r selected>2<option id=s>3</select>";
+        assert_eq!(
+            select(page, ":checked"),
+            ["a", "f", "g", "h", "i", "k", "n", "q", "r"]
+        );
+    }
+
+    #[test]
+    fn disabled_follows_the_html() {
+        let page = "<!DOCTYPE html>\
+            <input id=a disabled><button id=b disabled></button><textarea id=c></textarea>\
+            <a id=d disabled></a>\
+            <fieldset id=e disabled><legend><input id=f></legend><legend><input id=g></legend>\
+            <p><select id=h><option id=i></select><fieldset id=j><input id=k></fieldset></fieldset>\
+            <select id=l><optgroup id=m disabled><option id=n></optgroup><option id=o disabled>\
+            <option id=p></select>";
+        assert_eq!(
+            select(page, ":disabled"),
+            ["a", "b", "e", "g", "h", "j", "k", "m", "n", "o"]
+        );
+        assert_eq!(select(page, ":enabled"), ["c", "f", "i", "l", "p"]);
     }
 
     #[test]

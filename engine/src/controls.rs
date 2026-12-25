@@ -6,10 +6,12 @@
 //! sizes are those of Edge with Arial, Times New Roman and Courier New, whose
 //! letters are as wide as those of the shipped fonts.
 
+use crate::css::selector::State;
 use crate::dom::{Document, Element, Namespace, NodeId};
 use crate::font::Family;
 use crate::style::ComputedStyle;
 use std::borrow::Cow;
+use std::collections::HashMap;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Control {
@@ -329,6 +331,177 @@ fn options(document: &Document, list: NodeId) -> Vec<Choice> {
         }
     }
     found
+}
+
+/// Which elements are checked, disabled or enabled, by node slot, as the HTML says
+/// before anybody touches the page. Empty for a page without form controls.
+#[derive(Debug, Default)]
+pub struct States(Vec<StateBits>);
+
+#[derive(Clone, Copy, Debug, Default)]
+struct StateBits {
+    checked: bool,
+    disabled: bool,
+    enabled: bool,
+}
+
+/// What an open element means for the controls inside it.
+#[derive(Clone, Copy, Default)]
+struct Around {
+    /// It is in a `<fieldset>` that is disabled.
+    disabled: bool,
+    /// It is such a fieldset itself, whose first `<legend>` has not come yet.
+    awaits_legend: bool,
+    /// It is in an `<optgroup>` that is disabled.
+    group_disabled: bool,
+    form: Option<NodeId>,
+    /// Its place in the list of `<select>`s.
+    list: Option<usize>,
+}
+
+/// The options of a `<select>` that can be the chosen one.
+struct Options {
+    /// Any number of them can be chosen, each by itself.
+    many: bool,
+    /// It always shows one, also when none says that it is chosen.
+    shows_one: bool,
+    first_enabled: Option<NodeId>,
+    last_selected: Option<NodeId>,
+}
+
+impl States {
+    /// `order` is every node of the document in order, with how deep it is.
+    pub fn of(document: &Document, order: &[(NodeId, usize)]) -> States {
+        let mut states = States::default();
+        let mut open: Vec<Around> = Vec::new();
+        let mut lists: Vec<Options> = Vec::new();
+        let mut forms: HashMap<&str, NodeId> = HashMap::new();
+        let mut radios: Vec<(NodeId, &Element, Option<NodeId>)> = Vec::new();
+        for &(id, depth) in order {
+            open.truncate(depth);
+            let mut around = open.last().copied().unwrap_or_default();
+            let element = document
+                .element(id)
+                .filter(|e| e.namespace == Namespace::Html);
+            let Some(element) = element else {
+                around.awaits_legend = false;
+                open.push(around);
+                continue;
+            };
+            let name = element.name.as_str();
+            let has = |name| element.attribute(name).is_some();
+            if name == "legend"
+                && let Some(fieldset) = open.last_mut().filter(|parent| parent.awaits_legend)
+            {
+                // What is in it is only disabled by what is around the fieldset.
+                fieldset.awaits_legend = false;
+                around.disabled = depth
+                    .checked_sub(2)
+                    .and_then(|outer| open.get(outer))
+                    .is_some_and(|outer| outer.disabled);
+            }
+            around.awaits_legend = false;
+            let disabled = match name {
+                "button" | "input" | "select" | "textarea" | "fieldset" => {
+                    Some(has("disabled") || around.disabled)
+                }
+                "optgroup" => Some(has("disabled")),
+                "option" => Some(has("disabled") || around.group_disabled),
+                _ => None,
+            };
+            if let Some(disabled) = disabled {
+                states.set(document, id, |state| {
+                    state.disabled = disabled;
+                    state.enabled = !disabled;
+                });
+            }
+            match name {
+                "fieldset" if has("disabled") => {
+                    around.disabled = true;
+                    around.awaits_legend = true;
+                }
+                "optgroup" => around.group_disabled = has("disabled"),
+                "form" => {
+                    around.form = Some(id);
+                    if let Some(name) = element.attribute("id") {
+                        forms.entry(name).or_insert(id);
+                    }
+                }
+                "select" => {
+                    around.list = Some(lists.len());
+                    lists.push(Options {
+                        many: has("multiple"),
+                        shows_one: Control::of(element) == Some(Control::DropDown),
+                        first_enabled: None,
+                        last_selected: None,
+                    });
+                }
+                "option" => {
+                    let selected = has("selected");
+                    match around.list.and_then(|at| lists.get_mut(at)) {
+                        Some(list) if !list.many => {
+                            if selected {
+                                list.last_selected = Some(id);
+                            } else if disabled == Some(false) {
+                                list.first_enabled.get_or_insert(id);
+                            }
+                        }
+                        _ => states.set(document, id, |state| state.checked = selected),
+                    }
+                }
+                "input" if has("checked") => match Control::of(element) {
+                    Some(Control::Check) => {
+                        states.set(document, id, |state| state.checked = true);
+                    }
+                    Some(Control::Radio) => radios.push((id, element, around.form)),
+                    _ => {}
+                },
+                _ => {}
+            }
+            open.push(around);
+        }
+        for list in lists {
+            let first = list.first_enabled.filter(|_| list.shows_one);
+            if let Some(id) = list.last_selected.or(first) {
+                states.set(document, id, |state| state.checked = true);
+            }
+        }
+        // The last one checked of each group is the one that stays so.
+        let mut groups: HashMap<(Option<NodeId>, &str), NodeId> = HashMap::new();
+        for (id, element, form) in radios {
+            let form = match element.attribute("form") {
+                Some(name) => forms.get(name).copied(),
+                None => form,
+            };
+            match element.attribute("name").filter(|name| !name.is_empty()) {
+                Some(name) => {
+                    groups.insert((form, name), id);
+                }
+                None => states.set(document, id, |state| state.checked = true),
+            }
+        }
+        for id in groups.into_values() {
+            states.set(document, id, |state| state.checked = true);
+        }
+        states
+    }
+
+    fn set(&mut self, document: &Document, id: NodeId, change: impl FnOnce(&mut StateBits)) {
+        if self.0.is_empty() {
+            self.0 = vec![StateBits::default(); document.nodes.len()];
+        }
+        if let Some(state) = self.0.get_mut(id.index()) {
+            change(state);
+        }
+    }
+
+    pub fn is(&self, id: NodeId, state: State) -> bool {
+        self.0.get(id.index()).is_some_and(|bits| match state {
+            State::Checked => bits.checked,
+            State::Disabled => bits.disabled,
+            State::Enabled => bits.enabled,
+        })
+    }
 }
 
 /// All text inside an element, with white space collapsed.

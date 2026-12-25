@@ -5,15 +5,18 @@
 //!
 //! Style sheets are handed in by whoever loads the page; the engine fetches
 //! nothing. Pictures they name are only numbered here ([`Images::written`]).
-//! `@import` is followed without recursion and `@media` is read for the media
-//! types `screen` (the engine's), `print` and `all`: a media query with features
-//! never matches, and goes on the page's ignored list.
+//! `@import` is followed without recursion. Rules that hold only for some sizes of the
+//! page area are kept with what they ask for ([`RuleSet::media`]), so that another size
+//! needs no style sheet read again, and which style sheets a page asks for never goes by
+//! the size.
 
 use super::Ignored;
+use super::media::{MediaList, Sides};
+use super::supports;
 use super::values::{self, Declared, Dropped, Property};
 use super::variables::{self, Custom, CustomList, Pending};
 use crate::address::Base;
-use crate::css::parser::{self, BlockKind, Item, Next, Value, siblings, to_text};
+use crate::css::parser::{self, Item, Next, Value, to_text};
 use crate::css::selector::{self, Combinator, Selector, Simple, Unsupported};
 use crate::css::tokenizer::Token;
 use crate::dom::{Document, Element, Namespace, NodeData, NodeId};
@@ -21,7 +24,7 @@ use crate::encoding;
 use crate::gzip;
 use crate::image::Images;
 use crate::pace::{Pace, Progress};
-use crate::{Sent, SheetProblem};
+use crate::{Sent, SheetProblem, Viewport};
 use encoding_rs::Encoding;
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
@@ -340,9 +343,9 @@ impl Sheets {
             return;
         }
         for prelude in parser::Sheet::imports(text, self.room_for_early()) {
-            if let Some((href, media)) = import_prelude(&prelude)
-                && media_list_matches(media, &mut Ignored::default())
-                && let Some(address) = base.file(&href)
+            if let Some(import) = Import::read(&prelude, &mut Ignored::default())
+                && import.counts()
+                && let Some(address) = base.file(&import.href)
             {
                 self.want_early(address, depth + 1, top);
             }
@@ -354,10 +357,10 @@ impl Sheets {
     pub fn want_all(&mut self, document: &Document, base: &Base) {
         for (id, _) in document.in_order() {
             match source(document, id, &mut Ignored::default()) {
-                Some(Source::Text(text)) => {
+                Some((Source::Text(text), _)) => {
                     self.want_imports(&text, base, 0, document.nodes.is_within(id, "head"));
                 }
-                Some(Source::File { href, .. }) => {
+                Some((Source::File { href, .. }, _)) => {
                     self.want_link(href, base, document.nodes.is_within(id, "head"));
                 }
                 None => {}
@@ -368,7 +371,7 @@ impl Sheets {
     /// Names the style sheet of a `<link>`, if it is for one that counts. `top` is whether
     /// it is in the page's `<head>`.
     pub fn want_linked(&mut self, link: &Element, base: &Base, top: bool) {
-        if let Some(href) = linked(link, &mut Ignored::default()) {
+        if let Some((href, _)) = linked(link, &mut Ignored::default()) {
             self.want_link(href, base, top);
         }
     }
@@ -398,8 +401,8 @@ const MOST_USED: usize = 1024;
 const MOST_EARLY: usize = 256;
 /// What a page asks for at most, so that pictures always have the same room left.
 pub const MOST_WANTED: usize = MOST_USED + MOST_EARLY;
-/// `@media` rules nest at most this deep.
-const MAX_MEDIA_DEPTH: usize = 32;
+/// `@media` and `@supports` rules nest at most this deep.
+const MAX_CONDITION_DEPTH: usize = 32;
 /// The longest prelude text kept for the ignored list.
 const PRELUDE_TEXT: usize = 60;
 
@@ -424,6 +427,8 @@ impl Written {
 pub struct Block {
     pub normal: Written,
     pub important: Written,
+    /// The sides of the page area that units in it go by.
+    pub sides: Sides,
 }
 
 /// One selector of a style rule.
@@ -431,6 +436,8 @@ pub struct Block {
 pub struct Rule {
     pub selector: Selector,
     pub block: u32,
+    /// Its place in [`RuleSet::media`], if it does not always count.
+    pub media: Option<u32>,
     /// The rule's place in the order of all rules of its origin.
     pub order: u32,
     /// IDs, classes and types some ancestor must have for the rule to match
@@ -486,15 +493,61 @@ fn ancestor_hints(selector: &Selector) -> Vec<u64> {
 pub struct RuleSet {
     pub rules: Vec<Rule>,
     pub blocks: Vec<Block>,
+    /// What rules ask of the page area.
+    media: Vec<Media>,
     // Rules by their subject's ID, class or type, in ASCII lower case; the
     // rest try every element.
     by_id: HashMap<String, Vec<u32>>,
     by_class: HashMap<String, Vec<u32>>,
     by_type: HashMap<String, Vec<u32>>,
     other: Vec<u32>,
+    memory: usize,
+}
+
+/// About how much memory a selector takes with its place among the rules, and each thing
+/// that it needs of an element.
+const SELECTOR_MEMORY: usize = size_of::<Rule>() + 100;
+const SIMPLE_MEMORY: usize = size_of::<Simple>() + 60;
+
+/// What an `@media` rule, or a style sheet with a `media`, asks for.
+#[derive(Debug)]
+struct Media {
+    list: MediaList,
+    /// The place of the one around it, which comes before it.
+    inside: Option<u32>,
 }
 
 impl RuleSet {
+    /// About how much memory they take.
+    pub fn memory(&self) -> usize {
+        self.memory
+    }
+
+    /// Which of the media that rules name hold in a page area.
+    pub fn media_in(&self, viewport: Viewport) -> Vec<bool> {
+        let mut holds = Vec::with_capacity(self.media.len());
+        for media in &self.media {
+            let around = media.inside.and_then(|at| holds.get(at as usize));
+            holds.push(around.is_none_or(|holds| *holds) && media.list.holds(viewport));
+        }
+        holds
+    }
+
+    /// Adds media inside others. Gives where that is, `None` if it always holds, or an
+    /// error if it never does.
+    fn add_media(&mut self, list: MediaList, inside: Option<u32>) -> Result<Option<u32>, Never> {
+        match list {
+            MediaList::Always => Ok(inside),
+            MediaList::Never => Err(Never),
+            MediaList::GoesByArea(_) => {
+                let at = u32::try_from(self.media.len()).map_err(|_| Never)?;
+                self.memory += size_of::<Media>() + list.memory();
+                self.media.push(Media { list, inside });
+                Ok(Some(at))
+            }
+        }
+    }
+
     /// Every rule that could match `element`, in no set order, each once.
     pub fn candidates(&self, document: &Document, element: NodeId) -> Vec<u32> {
         let mut found = self.other.clone();
@@ -525,7 +578,7 @@ impl RuleSet {
         &mut self,
         prelude: &[Value],
         contents: &[Value],
-        base: &Base,
+        reading: &Reading,
         images: &mut Images,
         ignored: &mut Ignored,
     ) {
@@ -537,15 +590,25 @@ impl RuleSet {
             }
             Err(Unsupported::Invalid) => return,
         };
-        let block = read_items(parser::block_contents(contents), base, images, ignored);
+        // What its values take goes by how much is written.
+        let written = size_of_val(contents);
+        let contents = parser::block_contents(contents);
+        let block = read_items(contents, &reading.base, images, ignored);
         if block.normal.is_empty() && block.important.is_empty() {
             return;
         }
         let Ok(block_index) = u32::try_from(self.blocks.len()) else {
             return;
         };
+        // One for a state that nothing is ever in would only take memory.
+        let mut selectors = selectors.into_iter().filter(|s| !s.never_matches());
+        let Some(first) = selectors.next() else {
+            return;
+        };
+        let sets = block.normal.properties.len() + block.important.properties.len();
+        self.memory += size_of::<Block>() + sets * size_of::<(Property, Declared)>() + written;
         self.blocks.push(block);
-        for selector in selectors {
+        for selector in std::iter::once(first).chain(selectors) {
             let Ok(index) = u32::try_from(self.rules.len()) else {
                 return;
             };
@@ -556,16 +619,22 @@ impl RuleSet {
                 Some(Bucket::Type(key)) => self.by_type.entry(key).or_default().push(index),
                 None => self.other.push(index),
             }
+            let simple = selector.compounds.iter().map(|compound| compound.0.len());
+            self.memory += SELECTOR_MEMORY + simple.sum::<usize>() * SIMPLE_MEMORY;
             let ancestor_hints = ancestor_hints(&selector);
             self.rules.push(Rule {
                 selector,
                 block: block_index,
+                media: reading.media,
                 order: index,
                 ancestor_hints,
             });
         }
     }
 }
+
+/// Something that holds in no page area at all.
+struct Never;
 
 enum Bucket {
     Id(String),
@@ -613,6 +682,7 @@ fn read_items(items: Vec<Item>, base: &Base, images: &mut Images, ignored: &mut 
     for item in items {
         match item {
             Item::Declaration(declaration) => {
+                block.sides = block.sides.with(Sides::in_values(&declaration.value));
                 let (into, variables) = if declaration.important {
                     (&mut block.important, &mut important)
                 } else {
@@ -661,7 +731,7 @@ fn own_rules(sheet: &str) -> RuleSet {
     let mut ignored = Ignored::default();
     let mut collector = Collector::default();
     let sheet = parser::Sheet::new(sheet);
-    collector.open(sheet, Base::default(), None, None);
+    collector.open(sheet, Base::default(), None, None, None);
     let read = collector.read_sheet(
         &mut Sheets::default(),
         &mut Images::default(),
@@ -682,19 +752,23 @@ enum Source<'a> {
     },
 }
 
-/// The style sheet of a `<style>` or `<link>` element, if it counts.
-fn source<'a>(document: &'a Document, id: NodeId, ignored: &mut Ignored) -> Option<Source<'a>> {
+/// The style sheet of a `<style>` or `<link>` element, if it counts, and for which media.
+fn source<'a>(
+    document: &'a Document,
+    id: NodeId,
+    ignored: &mut Ignored,
+) -> Option<(Source<'a>, MediaList)> {
     let element = document.element(id)?;
     if !element.is(Namespace::Html, "style") {
         let encoding = element.attribute("charset").and_then(encoding::named);
-        let source = |href| Source::File { href, encoding };
-        return linked(element, ignored).map(source);
+        let (href, media) = linked(element, ignored)?;
+        return Some((Source::File { href, encoding }, media));
     }
-    let matches = media_matches(element, ignored);
+    let media = media_of(element, ignored);
     let css = element
         .attribute("type")
         .is_none_or(|t| t.is_empty() || t.eq_ignore_ascii_case("text/css"));
-    if !css || !matches {
+    if !css || media == MediaList::Never {
         return None;
     }
     let texts = document.nodes.children(id);
@@ -702,29 +776,30 @@ fn source<'a>(document: &'a Document, id: NodeId, ignored: &mut Ignored) -> Opti
         NodeData::Text(text) => Some(text.as_str()),
         _ => None,
     });
-    Some(Source::Text(texts.collect()))
+    Some((Source::Text(texts.collect()), media))
 }
 
-/// What a `<link>` leads to, if that is a style sheet that counts.
-fn linked<'a>(element: &'a Element, ignored: &mut Ignored) -> Option<&'a str> {
+/// What a `<link>` leads to, if that is a style sheet that counts, and for which media.
+fn linked<'a>(element: &'a Element, ignored: &mut Ignored) -> Option<(&'a str, MediaList)> {
     if !element.is(Namespace::Html, "link") {
         return None;
     }
-    let matches = media_matches(element, ignored);
+    let media = media_of(element, ignored);
     let rel = element.attribute("rel").unwrap_or_default();
     let has = |word: &str| {
         let mut words = rel.split_ascii_whitespace();
         words.any(|w| w.eq_ignore_ascii_case(word))
     };
-    if !has("stylesheet") || has("alternate") || !matches {
+    if !has("stylesheet") || has("alternate") || media == MediaList::Never {
         return None;
     }
-    element.attribute("href").filter(|h| !h.trim().is_empty())
+    let href = element.attribute("href").filter(|h| !h.trim().is_empty());
+    href.map(|href| (href, media))
 }
 
-fn media_matches(element: &Element, ignored: &mut Ignored) -> bool {
-    let media = element.attribute("media");
-    media.is_none_or(|media| media_list_matches(&parser::component_values(media), ignored))
+fn media_of(element: &Element, ignored: &mut Ignored) -> MediaList {
+    let written = element.attribute("media").unwrap_or_default();
+    MediaList::read(&parser::component_values(written), ignored)
 }
 
 /// A sheet being read: its rules, how far, and what it may still contain.
@@ -737,20 +812,22 @@ struct Reading {
     encoding: Option<&'static Encoding>,
     /// Imports between this sheet and the page.
     depth: usize,
-    /// `@media` rules around these items.
-    media_depth: usize,
+    /// `@media` and `@supports` rules around these items.
+    condition_depth: usize,
+    /// What they and the style sheet ask of the page area, by its place in the rules.
+    media: Option<u32>,
     /// `@import` is allowed only before other rules.
     imports_allowed: bool,
     /// The address of the file that this is all of, to find import cycles.
     file: Option<String>,
-    /// The import that comes next, once it is there.
-    import: Option<String>,
+    /// The import that comes next, once it is there, with the media it is for.
+    import: Option<(String, Option<u32>)>,
 }
 
 #[derive(Debug)]
 enum Items {
     Sheet(Box<parser::Sheet>),
-    /// Of an `@media` rule.
+    /// Of an `@media` or `@supports` rule.
     Block(parser::Rules),
 }
 
@@ -808,19 +885,21 @@ impl Collector {
             let source = source(document, id, ignored);
             // Unpacking and decoding one takes much longer than a look at the clock.
             let ends = match source {
-                Some(Source::File { .. }) => pace.ends_before_long_step(),
+                Some((Source::File { .. }, _)) => pace.ends_before_long_step(),
                 _ => pace.ends_before_step(),
             };
             if ends {
                 return Progress::More;
             }
             match source {
-                Some(Source::Text(text)) => {
-                    let sheet = parser::Sheet::new(&text);
+                Some((Source::Text(text), media)) => {
                     self.at_top = document.nodes.is_within(id, "head");
-                    self.open(sheet, base.clone(), sheets.page_encoding, None);
+                    if let Ok(media) = self.rules.add_media(media, None) {
+                        let sheet = parser::Sheet::new(&text);
+                        self.open(sheet, base.clone(), sheets.page_encoding, None, media);
+                    }
                 }
-                Some(Source::File { href, encoding }) => {
+                Some((Source::File { href, encoding }, media)) => {
                     let fallback = encoding.or(sheets.page_encoding);
                     self.at_top = document.nodes.is_within(id, "head");
                     let address = base.file(href);
@@ -832,8 +911,11 @@ impl Collector {
                             Contents::Wanted => return Progress::Waiting,
                             Contents::Here(here) => {
                                 let text = here.read(fallback, ignored);
-                                let sheet = parser::Sheet::new(&text.text);
-                                self.open(sheet, text.base, text.encoding, Some(address));
+                                let Text { base, encoding, .. } = text;
+                                if let Ok(media) = self.rules.add_media(media, None) {
+                                    let sheet = parser::Sheet::new(&text.text);
+                                    self.open(sheet, base, encoding, Some(address), media);
+                                }
                             }
                             Contents::Missing(_) => {}
                         }
@@ -845,13 +927,15 @@ impl Collector {
         }
     }
 
-    /// Starts an element's sheet. `file` is its address, if it is a file.
+    /// Starts an element's sheet. `file` is its address, if it is a file, and `media` what
+    /// the element asks for.
     fn open(
         &mut self,
         sheet: parser::Sheet,
         base: Base,
         encoding: Option<&'static Encoding>,
         file: Option<String>,
+        media: Option<u32>,
     ) {
         self.sheets_read = 1;
         self.stack.push(Reading {
@@ -859,7 +943,8 @@ impl Collector {
             base,
             encoding,
             depth: 0,
-            media_depth: 0,
+            condition_depth: 0,
+            media,
             imports_allowed: true,
             file,
             import: None,
@@ -879,13 +964,13 @@ impl Collector {
             if reading.import.is_some() && pace.ends_before_long_step() {
                 return Progress::More;
             }
-            if let Some(target) = reading.import.take() {
+            if let Some((target, media)) = reading.import.take() {
                 let depth = reading.depth + 1;
                 let skips = sheets.is_draft;
                 match sheets.using(&target, depth, self.at_top) {
                     Contents::Wanted if skips => {}
                     Contents::Wanted => {
-                        reading.import = Some(target);
+                        reading.import = Some((target, media));
                         return Progress::Waiting;
                     }
                     Contents::Here(here) => {
@@ -896,7 +981,8 @@ impl Collector {
                             base: text.base,
                             encoding: text.encoding,
                             depth,
-                            media_depth: 0,
+                            condition_depth: 0,
+                            media,
                             imports_allowed: true,
                             file: Some(target),
                             import: None,
@@ -933,7 +1019,7 @@ impl Collector {
             Item::QualifiedRule { prelude, block } => {
                 reading.imports_allowed = false;
                 self.rules
-                    .add_style_rule(&prelude, &block, &reading.base, images, ignored);
+                    .add_style_rule(&prelude, &block, reading, images, ignored);
             }
             Item::AtRule {
                 name,
@@ -942,15 +1028,15 @@ impl Collector {
             } => match (name.to_ascii_lowercase().as_str(), block) {
                 ("charset", None) => {}
                 ("import", None) if reading.imports_allowed => {
-                    let Some((href, media)) = import_prelude(&prelude) else {
+                    let Some(import) = Import::read(&prelude, ignored) else {
                         ignored.note(format!("@import {}", to_text(&prelude, PRELUDE_TEXT)));
                         return;
                     };
-                    if !media_list_matches(media, ignored) {
+                    if !import.counts() {
                         return;
                     }
-                    let target = reading.base.file(&href);
-                    self.refused_at_top |= self.at_top && is_refused(target.as_ref(), &href);
+                    let target = reading.base.file(&import.href);
+                    self.refused_at_top |= self.at_top && is_refused(target.as_ref(), &import.href);
                     let Some(target) = target else {
                         return;
                     };
@@ -961,30 +1047,41 @@ impl Collector {
                     let is_open = |r: &Reading| r.file.as_ref() == Some(&target);
                     if !self.stack.iter().any(is_open)
                         && let Some(reading) = self.stack.last_mut()
+                        && let Ok(media) = self.rules.add_media(import.media, reading.media)
                     {
-                        reading.import = Some(target);
+                        reading.import = Some((target, media));
                     }
                 }
                 ("import", None) => ignored.note("@import after other rules".to_owned()),
-                ("media", Some(block)) => {
+                (kind @ ("media" | "supports"), Some(block)) => {
                     reading.imports_allowed = false;
-                    let (depth, media_depth) = (reading.depth, reading.media_depth + 1);
-                    if media_depth > MAX_MEDIA_DEPTH {
-                        ignored.note(format!("@media nested more than {MAX_MEDIA_DEPTH} deep"));
+                    let condition_depth = reading.condition_depth + 1;
+                    if condition_depth > MAX_CONDITION_DEPTH {
+                        ignored.note(format!(
+                            "@{kind} nested more than {MAX_CONDITION_DEPTH} deep"
+                        ));
                         return;
                     }
-                    if media_list_matches(&prelude, ignored) {
-                        let (base, encoding) = (reading.base.clone(), reading.encoding);
-                        self.stack.push(Reading {
+                    let list = if kind == "media" {
+                        MediaList::read(&prelude, ignored)
+                    } else if supports::holds(&prelude) == Some(true) {
+                        MediaList::Always
+                    } else {
+                        MediaList::Never
+                    };
+                    if let Ok(media) = self.rules.add_media(list, reading.media) {
+                        let inside = Reading {
                             items: Items::Block(parser::Rules::new(block)),
-                            base,
-                            encoding,
-                            depth,
-                            media_depth,
+                            base: reading.base.clone(),
+                            encoding: reading.encoding,
+                            depth: reading.depth,
+                            condition_depth,
+                            media,
                             imports_allowed: false,
                             file: None,
                             import: None,
-                        });
+                        };
+                        self.stack.push(inside);
                     }
                 }
                 (other, _) => {
@@ -1025,123 +1122,61 @@ pub fn page_rules(
     }
 }
 
-/// An `@import` prelude: the address, then its media query list.
-fn import_prelude(prelude: &[Value]) -> Option<(String, &[Value])> {
-    let mut at = 0;
-    while prelude.get(at).is_some_and(Value::is_whitespace) {
-        at += 1;
-    }
-    let first = prelude.get(at)?;
-    let href = match first {
-        Value::Token(Token::String { value, .. }) => value.clone(),
-        _ => values::url(first, prelude.get(at + 1..at + first.span())?)?.to_owned(),
-    };
-    let rest = &prelude[at + first.span()..];
-    // `layer`, `supports()` and the like are not supported.
-    let unsupported = siblings(rest).any(|(v, _)| match v {
-        Value::Function { name, .. } => {
-            name.eq_ignore_ascii_case("layer") || name.eq_ignore_ascii_case("supports")
-        }
-        Value::Token(Token::Ident(word)) => word.eq_ignore_ascii_case("layer"),
-        _ => false,
-    });
-    (!unsupported).then_some((href, rest))
+/// What an `@import` says.
+struct Import {
+    href: String,
+    /// Whether what it wants the browser to support is supported.
+    is_supported: bool,
+    media: MediaList,
 }
 
-/// Whether a media query list holds for the engine, which shows pages on a
-/// screen. An empty list always holds.
-pub fn media_list_matches(values: &[Value], ignored: &mut Ignored) -> bool {
-    let items: Vec<(&Value, &[Value])> = siblings(values).collect();
-    if items.iter().all(|item| item.0.is_whitespace()) {
-        return true;
-    }
-    let mut any = false;
-    for query in items.split(|item| matches!(item.0, Value::Token(Token::Comma))) {
-        let words: Vec<&Value> = query
-            .iter()
-            .map(|item| item.0)
-            .filter(|v| !v.is_whitespace())
-            .collect();
-        if words.iter().any(|v| {
-            matches!(
-                v,
-                Value::Block {
-                    kind: BlockKind::Paren,
-                    ..
-                } | Value::Function { .. }
-            )
-        }) {
-            ignored.note("@media features".to_owned());
-            continue;
-        }
-        let words: Option<Vec<String>> = words
-            .iter()
-            .map(|v| match v {
-                Value::Token(Token::Ident(word)) => Some(word.to_ascii_lowercase()),
-                _ => None,
-            })
-            .collect();
-        let Some(words) = words else {
-            continue;
+impl Import {
+    /// Reads its prelude: the address, then `supports()`, then a media query list. `None`
+    /// for one that is not valid or names a layer, which is not supported.
+    fn read(prelude: &[Value], ignored: &mut Ignored) -> Option<Import> {
+        let skip_blanks = |values: &[Value]| {
+            let blank = values.iter().take_while(|value| value.is_whitespace());
+            blank.count()
         };
-        let (negate, kind) = match words.as_slice() {
-            [kind] => (false, kind),
-            [first, kind] if first == "not" => (true, kind),
-            [first, kind] if first == "only" => (false, kind),
-            _ => continue,
+        let prelude = &prelude[skip_blanks(prelude)..];
+        let first = prelude.first()?;
+        let href = match first {
+            Value::Token(Token::String { value, .. }) => value.clone(),
+            _ => values::url(first, prelude.get(1..first.span())?)?.to_owned(),
         };
-        let known = matches!(
-            kind.as_str(),
-            "all"
-                | "screen"
-                | "print"
-                | "tty"
-                | "tv"
-                | "projection"
-                | "handheld"
-                | "braille"
-                | "embossed"
-                | "aural"
-                | "speech"
-        );
-        if !known {
-            continue;
+        let mut rest = prelude.get(first.span()..)?;
+        rest = &rest[skip_blanks(rest)..];
+        let mut is_supported = true;
+        match rest.first() {
+            Some(Value::Function { name, .. }) if name.eq_ignore_ascii_case("supports") => {
+                let end = rest[0].span();
+                is_supported = supports::import_holds(rest.get(1..end)?)?;
+                rest = rest.get(end..)?;
+            }
+            Some(Value::Function { name, .. }) if name.eq_ignore_ascii_case("layer") => {
+                return None;
+            }
+            Some(Value::Token(Token::Ident(word))) if word.eq_ignore_ascii_case("layer") => {
+                return None;
+            }
+            _ => {}
         }
-        let holds = kind == "all" || kind == "screen";
-        any |= holds != negate;
+        Some(Import {
+            href,
+            is_supported,
+            media: MediaList::read(rest, ignored),
+        })
     }
-    any
+
+    /// Whether the style sheet can ever count.
+    fn counts(&self) -> bool {
+        self.is_supported && self.media != MediaList::Never
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::css::parser::component_values;
-
-    fn media(text: &str) -> bool {
-        media_list_matches(&component_values(text), &mut Ignored::default())
-    }
-
-    #[test]
-    fn media_types_hold_for_a_screen() {
-        assert!(media(""));
-        assert!(media("screen"));
-        assert!(media("all"));
-        assert!(media("ONLY screen"));
-        assert!(media("not print"));
-        assert!(media("print, screen"));
-        assert!(!media("print"));
-        assert!(!media("not screen"));
-        assert!(!media("tv"));
-        assert!(!media("nonsense"));
-        assert!(!media("screen and (min-width: 1px)"));
-        assert!(!media("(color)"));
-        assert!(media("(color), all"));
-        let mut ignored = Ignored::default();
-        media_list_matches(&component_values("(color)"), &mut ignored);
-        assert_eq!(ignored.list(), ["@media features"]);
-    }
-
     fn file(address: &str, text: &str) -> PageFile {
         PageFile {
             address: address.into(),
@@ -1196,7 +1231,7 @@ mod tests {
 
     #[test]
     fn what_a_page_needed_goes_on_the_ignored_list() {
-        let page = "<style>.a { colour: red; display: ruby } a:hover { color: red }\
+        let page = "<style>.a { colour: red; display: ruby } a:future { color: red }\
                     @font-face { font-family: x } .b { color: red } @import 'late.css';\
                     .c { & .d { color: red } }</style>";
         let (_, ignored) = rules(page, &[]);
@@ -1207,7 +1242,7 @@ mod tests {
                 "@import after other rules",
                 "nested style rules",
                 "property colour",
-                "selector :hover",
+                "selector :future",
                 "value display: ruby",
             ]
         );
@@ -1226,12 +1261,30 @@ mod tests {
         let (set, ignored) = rules("<link rel=stylesheet href=0.css>", &files);
         assert_eq!(set.rules.len(), MAX_IMPORT_DEPTH + 1);
         assert!(!ignored.is_empty());
+        for (outer, inner) in [
+            ("media all", "supports (top: 0)"),
+            ("supports (top: 0)", "media all"),
+        ] {
+            for (deep, rules_read) in [(MAX_CONDITION_DEPTH, 1), (MAX_CONDITION_DEPTH + 1, 0)] {
+                let open: String = (0..deep)
+                    .map(|n| format!("@{} {{", if n % 2 == 0 { outer } else { inner }))
+                    .collect();
+                let page = format!("<style>{open}.a{{color:red}}{}</style>", "}".repeat(deep));
+                assert_eq!(
+                    rules(&page, &[]).0.rules.len(),
+                    rules_read,
+                    "{deep} {outer}"
+                );
+            }
+        }
         let deep = "@media all {".repeat(10_000) + ".a{color:red}" + &"}".repeat(10_000);
         let (set, ignored) = rules(&format!("<style>{deep}</style>"), &[]);
         assert!(set.rules.is_empty());
         assert_eq!(
             ignored.list(),
-            [format!("@media nested more than {MAX_MEDIA_DEPTH} deep")]
+            [format!(
+                "@media nested more than {MAX_CONDITION_DEPTH} deep"
+            )]
         );
     }
 

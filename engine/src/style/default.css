@@ -399,18 +399,18 @@ option {
 optgroup option {
   padding-left: 20px;
 }
-option[selected] {
+option:checked {
   background: #767676;
   color: white;
 }
-optgroup[disabled], option[disabled], select[disabled] {
+optgroup:disabled, option:disabled, select:disabled {
   color: #6D6D6D;
 }
-input[disabled], textarea[disabled] {
+input:disabled, textarea:disabled {
   color: #545454;
 }
-button[disabled], input[type=button i][disabled], input[type=reset i][disabled],
-input[type=submit i][disabled] {
+button:disabled, input[type=button i]:disabled, input[type=reset i]:disabled,
+input[type=submit i]:disabled {
   color: rgba(16, 16, 16, 0.3);
 }
 /* A button that is a picture. */
