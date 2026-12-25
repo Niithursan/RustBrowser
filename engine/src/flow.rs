@@ -102,6 +102,11 @@ pub struct FlowTree {
 pub const MOST_MEMORY: usize = 850 << 20;
 /// About what a node takes; styles are counted apart ([`Styles::memory`]).
 const NODE_MEMORY: usize = 300;
+
+/// About what a page takes before it has any boxes, with so much for its styles.
+pub fn memory_before(document: &Document, styles: usize) -> usize {
+    (document.nodes.len() * NODE_MEMORY).saturating_add(styles)
+}
 /// About what an element or a piece of text that shows takes besides: here, in
 /// the layout and in the drawing list.
 const SHOWN_MEMORY: usize = 1200;
@@ -603,7 +608,7 @@ impl Building {
         let root = element(document.root);
         let mut walk = Vec::new();
         push_children(&mut walk, document, document.root);
-        let read = (document.nodes.len() * NODE_MEMORY).saturating_add(styles.memory());
+        let read = memory_before(document, styles.memory());
         Building {
             tree: FlowTree {
                 border_places: MOST_BORDER_PLACES,

@@ -1211,6 +1211,11 @@ impl Computing {
         Progress::Done
     }
 
+    /// [`Styles::memory`] of those there are so far.
+    pub fn memory(&self) -> usize {
+        self.styles.memory()
+    }
+
     /// The styles, but for those of the pictures that show, which
     /// [`Styles::set_picture`] makes.
     pub fn finish(self) -> (Styles, Vec<ShownPicture>) {
