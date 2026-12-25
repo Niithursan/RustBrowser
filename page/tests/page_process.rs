@@ -9,7 +9,9 @@
 use own_engine::{Fonts, Input, Page, PageFile, Picture, Resources, Viewport};
 use page_bridge::{
     host::{Change, HANG, PageProcess, SharedFonts, Status, Stop, TICK, Wanted},
-    message::{FONT_FILES, FileKind, FilePart, Key, Modifiers, Notice, Opening, Sent},
+    message::{
+        FONT_FILES, FileKind, FilePart, Key, Modifiers, Notice, Opening, Sent, SheetProblem,
+    },
     windows::{Launcher, Lockdown, MissingReading, Program, SETTLE, attack},
 };
 use page_program::Misbehaviour;
@@ -547,6 +549,43 @@ fn a_page_process_keeps_the_page_before_until_the_next_shows() {
     assert!(![changes, after].concat().contains(&Change::NoText));
     assert!(!shows_boxes(&process, (300, 200)) && !process.go_back());
     assert_eq!(process.status(), &Status::Running);
+}
+
+#[test]
+fn a_page_that_broke_off_shows_only_with_text_and_says_which_style_sheet_it_lacks() {
+    let launcher = launcher();
+    let fonts = shared_fonts();
+    let signal = Arc::new(Signal::default());
+    let mut process = PageProcess::start(&launcher, &fonts, signal.wake()).unwrap();
+    process.resize(300, 200, 1.0).unwrap();
+    let mut broken_off = |text: &str| {
+        process.open(Opening {
+            address: "rust-browser:test/next".into(),
+            sent: Sent::default(),
+            scroll: None,
+        });
+        let html = format!("<!DOCTYPE html><link rel=stylesheet href=none.css>{text}");
+        process.add(html.as_bytes());
+        process.break_off();
+        let last = if text.is_empty() {
+            Change::NoText
+        } else {
+            Change::Complete
+        };
+        let changes = signal.until(&mut process, |_, changes| changes.contains(&last));
+        let lacks = changes.iter().any(|change| {
+            matches!(
+                change,
+                Change::StyleSheetMissing {
+                    file: Some(_),
+                    problem: SheetProblem::Missing
+                }
+            )
+        });
+        (changes.contains(&Change::Ready), lacks)
+    };
+    assert_eq!(broken_off("<p>Text"), (true, true));
+    assert!(!broken_off("").0);
 }
 
 #[test]

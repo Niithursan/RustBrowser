@@ -156,6 +156,35 @@ fn start_site() -> Site {
                 let head = format!("HTTP/1.1 404 Not Found\r\nContent-Type: text/html\r\nContent-Length: {length}\r\n\r\n");
                 Reply::Send([head.as_bytes(), html.as_bytes()].concat())
             }
+            "/cut-off" | "/cut-off-early" => {
+                let words = if target == "/cut-off" { "<p>Some words" } else { "" };
+                let html = format!(
+                    "<!DOCTYPE html><title>Cut off</title><link rel=stylesheet href=/no.css>{words}"
+                );
+                let head = "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 9000\r\n\r\n";
+                Reply::BreakOff([head, &html].concat().into_bytes())
+            }
+            "/forbidden" => {
+                let html = "<!DOCTYPE html><title>Forbidden</title><p>Who are you?";
+                let length = html.len();
+                let head = format!("HTTP/1.1 403 Forbidden\r\nContent-Type: text/html\r\nContent-Length: {length}\r\n\r\n");
+                Reply::Send([&head, html].concat().into_bytes())
+            }
+            "/no-style" => page("No style", "/no.css", ""),
+            "/large-style" => page("Large style", "/large.css", ""),
+            "/large.css" => answer("text/css", &vec![b' '; 4 * 1024 * 1024 + 1]),
+            "/no-picture" => page("No picture", "/green.css", "<img src=/no.png>"),
+            "/no.css" | "/no.png" => Reply::Send(
+                b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n".to_vec(),
+            ),
+            "/many-pictures" => {
+                let pictures = (0..901).map(|n| format!("<img src=/{n}.png>"));
+                page("Many pictures", "/green.css", &pictures.collect::<String>())
+            }
+            "/long" => {
+                let comment = format!("<!--{}-->", " ".repeat(16 * 1024 * 1024));
+                page("Long", "/green.css", &format!("<p>Some words{comment}"))
+            }
             "/with-login" => moved("https://name:secret@other.example/new"),
             "/away" => moved("https://other.example/back"),
             "/back" => moved("https://page.example/story"),
@@ -1634,6 +1663,174 @@ fn refusal_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
     Ok(())
 }
 
+/// What the notice bar says, and its button if it shows.
+const NOTICE: &str = "(()=>{const b=document.getElementById('notice-way');return JSON.stringify([document.getElementById('notice').textContent,b.hidden?'':b.textContent])})()";
+
+/// Every cause for a notice about a page of which something is missing: the page, its title,
+/// the notice and its button.
+const MISSING: [(&str, &str, &str, &str); 7] = [
+    (
+        "https://page.example/forbidden",
+        "Forbidden",
+        "This site refused the request (403). It may not accept the own engine.",
+        "Open in system engine",
+    ),
+    (
+        "https://page.example/no-style",
+        "No style",
+        "Some of this page's styles could not be loaded.",
+        "Try again",
+    ),
+    ("https://page.example/no-picture", "No picture", "", ""),
+    (
+        "https://page.example/large-style",
+        "Large style",
+        "Some of this page's styles could not be loaded.",
+        "Open in system engine",
+    ),
+    (
+        "https://page.example/many-pictures",
+        "Many pictures",
+        "This page has more files than the own engine loads. Some pictures or styles are missing.",
+        "Open in system engine",
+    ),
+    (
+        "https://page.example/long",
+        "Long",
+        "This page is too large for the own engine. Only its beginning is shown.",
+        "Open in system engine",
+    ),
+    // A style sheet at its top is missing too.
+    (
+        "https://page.example/cut-off",
+        "Cut off",
+        "The connection broke off, so this page is incomplete.",
+        "Try again",
+    ),
+];
+
+/// Whether the selected tab shows this page, loaded, with this notice and button; asks again
+/// until it does.
+fn notice_reads(p: &mut Probe, title: &str, text: &str, way: &str) -> Result<bool, String> {
+    let Some(answer) = toolbar_answer(p) else {
+        return Ok(false);
+    };
+    let is_shown = shown(p.s()?).is_some_and(|page| page.1 == title);
+    let expected = serde_json::json!([text, way]);
+    if is_shown && serde_json::from_str::<serde_json::Value>(&answer).ok() == Some(expected) {
+        return Ok(true);
+    }
+    ask_toolbar(p, NOTICE)?;
+    Ok(false)
+}
+
+/// The mark: how many of the pages were seen.
+fn missing_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
+    const HALF: &str = "https://page.example/half";
+    const EARLY: &str = "https://page.example/cut-off-early";
+    const PRESS: &str = "(()=>{document.getElementById('notice-way').click();return '[]'})()";
+    let site = SITE.get().ok_or("No server")?;
+    let go = |p: &mut Probe, to: &str| {
+        p.command(el, 0, Command::Navigate(to.into()))?;
+        ask_toolbar(p, NOTICE)
+    };
+    let (forbidden, cut_off) = (MISSING[0], MISSING[MISSING.len() - 1]);
+    match p.phase {
+        0 => {
+            p.command(el, 0, Command::SetOwnEngine(true))?;
+            let mut own_engine = OwnEngine::new(p.s()?.network_wake())?;
+            own_engine.use_test_server(site.way.clone());
+            p.s()?.own_engine = Some(own_engine);
+            p.command(el, 0, Command::NewOwnEngineTab)?;
+            go(p, forbidden.0)?;
+            p.marks = vec![0];
+            p.next();
+        }
+        1 => {
+            let (_, title, text, way) = MISSING[p.marks[0]];
+            if notice_reads(p, title, text, way)? {
+                p.marks[0] += 1;
+                match MISSING.get(p.marks[0]) {
+                    Some(next) => {
+                        go(p, next.0)?;
+                        p.at = Instant::now();
+                    }
+                    None => {
+                        ask_toolbar(p, PRESS)?;
+                        p.next();
+                    }
+                }
+            }
+        }
+        // Try again asks the site for the page again.
+        2 => {
+            if asked("GET /cut-off ") == 2 && notice_reads(p, cut_off.1, cut_off.2, cut_off.3)? {
+                go(p, HALF)?;
+                p.next();
+            }
+        }
+        // What the person stopped is no news.
+        3 => {
+            if own(p.s()?, |own| own.area().shown_pixel(4, 4))? == Some(BLUE) {
+                p.command(el, 0, Command::Stop)?;
+                ask_toolbar(p, NOTICE)?;
+                p.next();
+            }
+        }
+        4 => {
+            if notice_reads(p, "Half", "", "")? {
+                go(p, EARLY)?;
+                ask_toolbar(p, INSTEAD_PAGE)?;
+                p.next();
+            }
+        }
+        // Nothing readable arrived.
+        5 => {
+            if refusal_page_reads(p, Refusal::BrokeOff, EARLY, "instead-title", 0)? {
+                expect(
+                    "The refusal was not recorded",
+                    recorded(p.s()?, Refusal::BrokeOff.code()),
+                )?;
+                go(p, forbidden.0)?;
+                p.next();
+            }
+        }
+        6 => {
+            if notice_reads(p, forbidden.1, forbidden.2, forbidden.3)? {
+                p.marks = vec![p.s()?.tabs.items.len()];
+                ask_toolbar(p, PRESS)?;
+                p.next();
+            }
+        }
+        7 => {
+            let before = p.marks[0];
+            let tabs = &p.s()?.tabs;
+            let tab = tabs.active().ok_or("No tab")?;
+            if tabs.items.len() == before + 1 {
+                expect(
+                    "The own engine opened it",
+                    tab.content.engine.own().is_none(),
+                )?;
+                expect("Another page opened", tab.url == forbidden.0)?;
+                p.log.push("own engine: what is missing from a page".into());
+                p.done = true;
+                el.exit();
+            }
+        }
+        _ => {}
+    }
+    if p.phase > 0 && p.at.elapsed() > STALLED {
+        let (phase, marks, answer) = (p.phase, p.marks.clone(), toolbar_answer(p));
+        let s = p.s()?;
+        return Err(format!(
+            "Phase {phase} {marks:?} did not finish: {:?}, refused {:?}, {answer:?}",
+            shown(s),
+            own(s, |own| own.refused()),
+        ));
+    }
+    Ok(())
+}
+
 /// An address that is remembered. Its last part is in its page's title too.
 const REMEMBERED: &str = "https://page.example/quince-4c81d2";
 const REMEMBERED_MARK: &str = "4c81d2";
@@ -1976,6 +2173,14 @@ fn native_own_engine_stops_opening_websites_when_a_public_build_is_old() {
 fn native_own_engine_says_why_a_website_does_not_open() {
     SITE.get_or_init(start_site);
     let (root, _) = run("own-engine-refusals", refusal_steps, |_, _| {});
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+#[ignore = "Requires Windows/WebView2, the page program and the network program with test-server"]
+fn native_own_engine_says_what_is_missing_from_a_page() {
+    SITE.get_or_init(start_site);
+    let (root, _) = run("own-engine-missing", missing_steps, |_, _| {});
     let _ = std::fs::remove_dir_all(root);
 }
 

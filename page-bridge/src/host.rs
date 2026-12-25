@@ -29,8 +29,8 @@ use crate::windows::ContainerDetails;
 use crate::{
     conversation::{Conversation, Incoming, Wake},
     message::{
-        FONT_FILES, FilePart, Key, MAX_PIECE, Modifiers, Notice, Opening, Reader, Sent, SheetProblem, Size,
-        ToBrowser, ToPage, Writer,
+        FONT_FILES, FilePart, Key, MAX_PIECE, Modifiers, Notice, Opening, Reader, Sent,
+        SheetProblem, Size, ToBrowser, ToPage, Writer,
     },
     outgoing::{Message, Waiting},
     session::{Fault, Outcome, Session},

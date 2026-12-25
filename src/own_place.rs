@@ -346,7 +346,7 @@ pub enum Refusal {
     /// Nothing came of the page for 30 seconds.
     #[serde(rename = "refused_no_answer")]
     NoAnswer,
-    /// The connection ended before anything of the page had arrived.
+    /// The connection ended before any text of the page had arrived.
     #[serde(rename = "refused_broke_off")]
     BrokeOff,
     /// It forwarded more than 20 times.
@@ -511,7 +511,7 @@ impl Refusal {
             ),
             Refusal::BrokeOff => (
                 "This page did not arrive",
-                "The connection ended before anything of the page was there.",
+                "The connection ended before anything readable had arrived.",
                 "",
                 &[TryAgain, OpenInSystemEngine],
             ),

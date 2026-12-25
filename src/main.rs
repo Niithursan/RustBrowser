@@ -70,6 +70,8 @@ mod own_looks;
 #[cfg(windows)]
 mod own_tab;
 #[cfg(windows)]
+mod own_warning;
+#[cfg(windows)]
 mod page_area;
 #[cfg(any(windows, target_os = "linux"))]
 mod picker;

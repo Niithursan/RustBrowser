@@ -15,8 +15,7 @@ use own_engine::{
 };
 use page_bridge::message::{
     self, FONT_FILES, FileKind, FilePart, Key, Modifiers, Notice, Opening, ReadError, Reader,
-    SheetProblem, Size,
-    ToBrowser, ToPage, Writer,
+    SheetProblem, Size, ToBrowser, ToPage, Writer,
 };
 use std::{
     collections::BTreeMap,

@@ -11,7 +11,6 @@
 
 use super::Ignored;
 use super::values::{self, Declared, Dropped, Property};
-use crate::{Sent, SheetProblem};
 use crate::address::Base;
 use crate::css::parser::{self, BlockKind, Item, Next, Value, siblings, to_text};
 use crate::css::selector::{self, Combinator, Selector, Simple, Unsupported};
@@ -21,6 +20,7 @@ use crate::encoding;
 use crate::gzip;
 use crate::image::Images;
 use crate::pace::{Pace, Progress};
+use crate::{Sent, SheetProblem};
 use encoding_rs::Encoding;
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;

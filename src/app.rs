@@ -20,7 +20,7 @@ use rust_browser::{
     },
     library::{Action, Data, Filter},
     navigation,
-    own_place::{Place, WayOn},
+    own_place::Place,
     privacy::{self, ClearRequest, PrivateLease},
     security::{self, Decision},
     settings::{Settings, Theme},
@@ -2139,7 +2139,7 @@ impl WindowState {
 
     /// The selected own-engine tab whose warning is the notice shown, with that
     /// warning: it shows only while the window has no notice of its own.
-    fn own_warning(&self) -> Option<(&crate::own_tab::OwnTab, crate::own_tab::Warning)> {
+    fn own_warning(&self) -> Option<(&crate::own_tab::OwnTab, crate::own_warning::Warning)> {
         if !self.notice.is_empty() {
             return None;
         }
@@ -2879,12 +2879,12 @@ impl Session {
         let settled = !state.loading && !state.failed && state.message.is_empty();
         let same_warning = own.warning() == warning;
         let only_page = |change: &Change| match change {
-            Change::Picture => settled && same_warning,
-            Change::Complete => settled,
+            Change::Picture | Change::Complete => settled,
             Change::Scrolled(_) | Change::Ready => true,
             _ => false,
         };
-        if !moved && visit.is_none() && changes.iter().all(only_page) {
+        // The rules for real sites can find something missing that the page never hears of.
+        if !moved && visit.is_none() && same_warning && changes.iter().all(only_page) {
             return;
         }
         // Decides where its links may lead: those of the page shown, which only has any while
@@ -2910,7 +2910,7 @@ impl Session {
                 }
                 Change::LinkFollowed(address) => links.push(place.linked(&address)),
                 // The tab warns of it as long as it shows the page.
-                Change::Notice(_) => {}
+                Change::Notice(_) | Change::StyleSheetMissing { .. } => {}
                 // The page area dims itself; the toolbar asks whether to wait.
                 Change::Hung | Change::Responding => {}
                 Change::Stopped(stop) => {
@@ -4149,6 +4149,7 @@ impl Session {
                 Some(warning) if !warning.is_problem => "info",
                 _ => ui::notice_kind(&self.notice, &self.info_notice),
             },
+            notice_way: own_warning.as_ref().and_then(|warning| warning.way),
             panel: self.effective_panel(),
             library: &self.library_data,
             library_folder: self.filter.folder,
@@ -5245,18 +5246,12 @@ impl Session {
             }
             Command::OpenInSystemEngine => {
                 let own = self.tabs.active().and_then(|tab| tab.content.engine.own());
-                // Only where the page shown offers it, so that nothing leads past a bad
-                // certificate.
-                let offers = |own: &&crate::own_tab::OwnTab| {
-                    own.instead().is_some_and(|page| {
-                        let ways = [WayOn::OpenInSystemEngine, WayOn::SearchInSystemEngine];
-                        ways.iter().any(|way| page.ways.contains(way))
-                    })
-                };
-                let Some(own) = own.filter(offers) else {
+                let Some(own) = own.filter(|own| own.offers_system_engine()) else {
                     return Ok(());
                 };
-                let url = own.place().in_system_engine(self.settings.search_engine)?;
+                let url = own
+                    .place_shown()
+                    .in_system_engine(self.settings.search_engine)?;
                 self.notice.clear();
                 self.panel = None;
                 self.open_tab(url)?;

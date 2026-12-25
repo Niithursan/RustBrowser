@@ -123,6 +123,12 @@ impl FileId {
     pub fn number(self) -> u32 {
         self.number
     }
+
+    /// One that no page asked for, for tests of what goes by files.
+    #[cfg(feature = "misbehave")]
+    pub fn for_tests(page: u32, number: u32) -> FileId {
+        FileId { page, number }
+    }
 }
 
 /// A page's request for a file.

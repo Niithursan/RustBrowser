@@ -10527,10 +10527,8 @@ fn notice_bar_shows(p: &mut Probe, text: &str) -> Result<bool, String> {
 /// past the node limit show what they have with a warning, which stays with its
 /// tab until it moves to another page.
 fn own_engine_limits_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
-    const CUT_SHORT: &str =
-        "This test page takes more than 1 million drawing steps; the rest is not drawn.";
     const TOO_LARGE: &str =
-        "This test page is too large for the own engine; it shows what it read.";
+        "This page is too large for the own engine. Only its beginning is shown.";
     const BLUE: [u8; 3] = [0, 0, 255];
     /// Opens `html` in the selected own-engine tab, with a blue background.
     fn open(s: &Session, rest: &str) -> Result<(), String> {
@@ -10560,7 +10558,7 @@ fn own_engine_limits_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), St
             }
         }
         2 => {
-            if shown(p.s()?) == Some(BLUE) && notice_bar_shows(p, CUT_SHORT)? {
+            if shown(p.s()?) == Some(BLUE) && notice_bar_shows(p, TOO_LARGE)? {
                 // What the browser says itself goes first.
                 let s = p.s()?;
                 s.notice = "Said by the browser".into();
@@ -10575,7 +10573,7 @@ fn own_engine_limits_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), St
             }
         }
         4 => {
-            if notice_bar_shows(p, CUT_SHORT)? {
+            if notice_bar_shows(p, TOO_LARGE)? {
                 p.command(el, 0, Command::NewTab)?;
                 p.next();
             }
@@ -10588,7 +10586,7 @@ fn own_engine_limits_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), St
             }
         }
         6 => {
-            if notice_bar_shows(p, CUT_SHORT)? {
+            if notice_bar_shows(p, TOO_LARGE)? {
                 // Each is an empty comment.
                 open(p.s()?, &"<!>".repeat(2_000_001))?;
                 p.next();
@@ -10616,7 +10614,7 @@ fn own_engine_limits_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), St
             }
         }
         9 => {
-            if notice_bar_shows(p, CUT_SHORT)? {
+            if notice_bar_shows(p, TOO_LARGE)? {
                 p.command(el, 0, Command::Reload)?;
                 p.next();
             }

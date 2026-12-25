@@ -515,7 +515,14 @@ How each page process is kept apart and held to its limits:
   boxes and text at about 850 MiB of estimated memory, styles and the tracks of grids included, and stops a picture at 1 million
   drawing steps. Style rules are not in that estimate, so a page with very many can still be
   ended at 1 GiB (#299). The page then shows what it has and the browser's own notice bar says
-  which limit it was, in the browser's words; the page process sends only a code.
+  so, in the browser's words; the page process sends only a code.
+- **What is missing from a page.** The page process says that a style sheet named at the
+  page's top is missing, damaged or too large, by the number it asked for it with. A number
+  it never asked for, or one whose file is still coming, ends it. Why a file was not loaded
+  stays in the browser. A page process that was taken over could at most show or keep back
+  one of the notices, whose texts and buttons are the browser's; **Open in system engine**
+  opens the address the browser itself knows for the tab, and only while such a notice or a
+  refusal page offers it.
 - **Misbehaving mode (tests only).** The page program can crash, send text that is
   not UTF-8, a picture for a size never set or a message out of order, ask for a file on the
   computer, report a
