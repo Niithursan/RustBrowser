@@ -278,7 +278,7 @@ impl Edges {
         let mut edges = Edges {
             margin: [LEFT, RIGHT].map(|side| style.margin[side].resolve(width)),
             border: crate::layout::snapped_borders(style, scale),
-            padding: style.padding.map(|p| p.resolve(width).max(0.0)),
+            padding: style.padding.each_ref().map(|p| p.resolve(width).max(0.0)),
         };
         if !inline.starts {
             edges.margin[0] = 0.0;
@@ -1125,7 +1125,7 @@ impl Maker<'_> {
                     + inline.edges.inner(BOTTOM),
                 border,
                 background: inline.style.background,
-                background_image: inline.style.background_image,
+                background_image: inline.style.background_image.clone(),
                 background_area: (0.0, 0.0),
             }),
             owner: Some(index),
@@ -1254,7 +1254,7 @@ impl Maker<'_> {
                     let strut = self.strut_of(item.owner);
                     let around = place_of(&places, parent);
                     let place = self.align(
-                        self.style_of(item.owner).vertical_align,
+                        &self.style_of(item.owner).vertical_align,
                         strut.above + strut.below,
                         (strut.above, strut.below),
                         parent,
@@ -1282,7 +1282,7 @@ impl Maker<'_> {
                         self.setup.scale,
                     );
                     self.align(
-                        style.vertical_align,
+                        &style.vertical_align,
                         line_height(style, &metrics, self.setup.scale),
                         (above, below),
                         item.owner,
@@ -1359,7 +1359,7 @@ impl Maker<'_> {
     /// it and the place of the inline box around it, and makes room for it.
     fn align(
         &self,
-        align: VerticalAlign,
+        align: &VerticalAlign,
         line_height: f32,
         (above, below): (f32, f32),
         parent: Option<usize>,
@@ -1372,7 +1372,7 @@ impl Maker<'_> {
         // How far down from the baseline around it.
         let down = match align {
             VerticalAlign::Raised(by) => -by.resolve(line_height),
-            VerticalAlign::Keyword(keyword) => match keyword {
+            VerticalAlign::Keyword(keyword) => match *keyword {
                 AlignKeyword::Baseline => 0.0,
                 // As Chromium and other browsers have it.
                 AlignKeyword::Sub => outer_size / 5.0 + pixel,
@@ -1385,7 +1385,7 @@ impl Maker<'_> {
                     groups.push(Group {
                         above,
                         below,
-                        align: keyword,
+                        align: *keyword,
                     });
                     return Place {
                         group: groups.len() - 1,

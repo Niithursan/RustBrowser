@@ -7,8 +7,9 @@
 //! `subgrid` and masonry are not supported, so their values are dropped like any other
 //! that does not exist.
 
-use super::values::{Declared, Length, Property, factor, length, non_negative};
-use crate::css::parser::{BlockKind, Value, siblings};
+use super::values::{Declared, Length, Property, factor, integer, length_from_zero};
+pub use crate::css::math::Units;
+use crate::css::parser::{BlockKind, Sibling, Value, siblings};
 use crate::css::tokenizer::Token;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -20,7 +21,7 @@ pub const MOST_TRACKS: u32 = 10_000;
 const TRACK_MEMORY: usize = 100;
 
 /// What a track is at least or at most as large as.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Breadth {
     Length(Length),
     /// A part of the room that is left. Only for the most.
@@ -33,7 +34,7 @@ pub enum Breadth {
 }
 
 /// The size of a row or column.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct TrackSize {
     pub min: Breadth,
     pub max: Breadth,
@@ -47,17 +48,34 @@ impl TrackSize {
 
     /// One size that is both.
     fn one(breadth: Breadth) -> TrackSize {
-        let min = match breadth {
+        let min = match &breadth {
             Breadth::Fr(_) | Breadth::FitContent(_) => Breadth::Auto,
-            other => other,
+            other => other.clone(),
         };
         TrackSize { min, max: breadth }
     }
 
     /// Whether how many such tracks fit is known without what is in them.
-    fn is_fixed(self) -> bool {
+    fn is_fixed(&self) -> bool {
         matches!(self.min, Breadth::Length(_)) || matches!(self.max, Breadth::Length(_))
     }
+}
+
+/// About how much memory the lengths take that are worked out in the layout.
+fn math_memory<'s>(sizes: impl Iterator<Item = &'s TrackSize>) -> usize {
+    let breadths = sizes.flat_map(|size| [&size.min, &size.max]);
+    let lengths = breadths.map(|breadth| match breadth {
+        Breadth::Length(Length::Math(math)) | Breadth::FitContent(Length::Math(math)) => {
+            math.memory()
+        }
+        _ => 0,
+    });
+    lengths.sum()
+}
+
+/// About how much memory tracks take that are repeated over and over.
+pub fn auto_memory(sizes: &[TrackSize]) -> usize {
+    sizes.len() * TRACK_MEMORY + math_memory(sizes.iter())
 }
 
 /// How often tracks are repeated.
@@ -90,10 +108,13 @@ pub struct TrackList {
 }
 
 impl TrackList {
-    fn sizes(&self) -> impl Iterator<Item = TrackSize> {
-        self.parts
-            .iter()
-            .flat_map(|part| part.sizes.iter().copied())
+    fn sizes(&self) -> impl Iterator<Item = &TrackSize> {
+        self.parts.iter().flat_map(|part| &part.sizes)
+    }
+
+    /// About how much memory it takes.
+    pub fn memory(&self) -> usize {
+        self.written() * TRACK_MEMORY + math_memory(self.sizes())
     }
 
     /// How many tracks and names of lines are written in it.
@@ -114,6 +135,13 @@ pub struct Areas {
     pub rows: u32,
     /// Each with its first and last line across and down.
     pub named: Vec<(Arc<str>, [[u32; 2]; 2])>,
+}
+
+impl Areas {
+    /// About how much memory it takes.
+    pub fn memory(&self) -> usize {
+        self.named.len() * TRACK_MEMORY
+    }
 }
 
 /// Where an item starts or ends.
@@ -141,29 +169,24 @@ pub struct GridFlow {
     pub dense: bool,
 }
 
-/// What the relative units in a list are of, in CSS pixels.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct Units {
-    pub em: f32,
-    pub rem: f32,
-    pub ex: f32,
-    pub ch: f32,
-}
-
-impl Units {
-    /// A length in CSS pixels. `None` for a percentage of something that is not known.
-    pub fn resolve(&self, length: Length, percent_of: Option<f64>) -> Option<f64> {
-        let times = |n: f32, unit: f32| Some(f64::from(n) * f64::from(unit));
-        let size = match length {
-            Length::Px(px) => Some(f64::from(px)),
-            Length::Em(n) => times(n, self.em),
-            Length::Rem(n) => times(n, self.rem),
-            Length::Ex(n) => times(n, self.ex),
-            Length::Ch(n) => times(n, self.ch),
-            Length::Percent(part) => percent_of.map(|of| of * f64::from(part) / 100.0),
-        };
-        size.map(|size| size.clamp(0.0, super::LARGEST_SIZE.into()))
-    }
+/// A length in CSS pixels, never less than none. `None` for a percentage of something
+/// that is not known.
+pub fn resolve(length: &Length, units: &Units, percent_of: Option<f64>) -> Option<f64> {
+    let times = |n: &f32, unit: f32| Some(f64::from(*n) * f64::from(unit));
+    let size = match length {
+        Length::Px(px) => Some(f64::from(*px)),
+        Length::Em(n) => times(n, units.em),
+        Length::Rem(n) => times(n, units.rem),
+        Length::Ex(n) => times(n, units.ex),
+        Length::Ch(n) => times(n, units.ch),
+        Length::Percent(part) => percent_of.map(|of| of * f64::from(*part) / 100.0),
+        Length::Math(math) => match math.with_units(units).into() {
+            Length::Math(math) => percent_of.map(|of| math.size(of)),
+            // Nothing in it goes by a font now.
+            simple => return resolve(&simple, units, percent_of),
+        },
+    };
+    size.map(|size| size.clamp(0.0, super::LARGEST_SIZE.into()))
 }
 
 /// Sizes of tracks with what their units are of.
@@ -191,12 +214,10 @@ impl<T: ?Sized> Tracks<T> {
 }
 
 /// Whether sizes have a relative unit.
-fn relative(mut sizes: impl Iterator<Item = TrackSize>) -> bool {
+fn relative<'s>(mut sizes: impl Iterator<Item = &'s TrackSize>) -> bool {
     sizes.any(|size| {
-        [size.min, size.max].iter().any(|breadth| match breadth {
-            Breadth::Length(length) | Breadth::FitContent(length) => {
-                !matches!(length, Length::Px(_) | Length::Percent(_))
-            }
+        [&size.min, &size.max].iter().any(|breadth| match breadth {
+            Breadth::Length(length) | Breadth::FitContent(length) => length.is_relative(),
             _ => false,
         })
     })
@@ -267,18 +288,16 @@ impl GridStyle {
 
     /// Whether how tall it is, if that is known, changes its rows.
     pub fn goes_by_height(&self) -> bool {
-        let part = |breadth| {
-            let of = |length| matches!(length, Length::Percent(_));
-            matches!(breadth, Breadth::Length(length) | Breadth::FitContent(length) if of(length))
+        let part = |breadth: &Breadth| {
+            matches!(breadth, Breadth::Length(length) | Breadth::FitContent(length)
+                if length.has_percentage())
         };
         let [_, rows] = &self.template;
         let [_, auto_rows] = &self.auto;
         let rows = rows.iter().flat_map(|tracks| tracks.list.sizes());
-        let auto_rows = auto_rows
-            .iter()
-            .flat_map(|tracks| tracks.list.iter().copied());
+        let auto_rows = auto_rows.iter().flat_map(|tracks| tracks.list.iter());
         rows.chain(auto_rows)
-            .any(|size| part(size.min) || part(size.max))
+            .any(|size| part(&size.min) || part(&size.max))
     }
 
     /// About the most memory that the tracks and names in its lists take, here or again in
@@ -290,8 +309,10 @@ impl GridStyle {
             .flatten()
             .map(|tracks| tracks.list.written());
         let auto = self.auto.iter().flatten().map(|tracks| tracks.list.len());
-        let areas = self.areas.as_ref().map_or(0, |areas| areas.named.len());
-        (template.chain(auto).sum::<usize>() + areas).saturating_mul(TRACK_MEMORY)
+        let areas = self.areas.as_ref().map_or(0, |areas| areas.memory());
+        (template.chain(auto).sum::<usize>())
+            .saturating_mul(TRACK_MEMORY)
+            .saturating_add(areas)
     }
 }
 
@@ -322,7 +343,7 @@ pub(super) fn computed<'d>(
         style.auto[axis] = match get(property) {
             Source::Own(Declared::GridAuto(list)) => Some(Tracks {
                 list: Arc::clone(list),
-                units: of(relative(list.iter().copied())),
+                units: of(relative(list.iter())),
             }),
             Source::Parent => parent().auto[axis].take(),
             _ => None,
@@ -483,10 +504,7 @@ impl<'v> Words<'v> {
     }
 
     fn integer(&mut self) -> Option<i32> {
-        self.take(|value, _| match value {
-            Value::Token(Token::Number(n)) if n.integer => Some(n.value as i32),
-            _ => None,
-        })
+        self.take(|value, inner| integer((value, inner)))
     }
 
     /// `[a b]`: names of a line.
@@ -524,8 +542,8 @@ fn is_name(word: &str) -> bool {
     !taken.iter().any(|taken| word.eq_ignore_ascii_case(taken))
 }
 
-fn breadth(value: &Value) -> Option<Breadth> {
-    match value {
+fn breadth(item: Sibling<'_>) -> Option<Breadth> {
+    match item.0 {
         Value::Token(Token::Ident(word)) => match word.to_ascii_lowercase().as_str() {
             "auto" => Some(Breadth::Auto),
             "min-content" => Some(Breadth::MinContent),
@@ -534,31 +552,27 @@ fn breadth(value: &Value) -> Option<Breadth> {
         },
         Value::Token(Token::Dimension { number, unit }) if unit.eq_ignore_ascii_case("fr") => {
             let number = Value::Token(Token::Number(number.clone()));
-            factor(&number).map(Breadth::Fr)
+            factor((&number, &[])).map(Breadth::Fr)
         }
-        value => non_negative(length(value)?).map(Breadth::Length),
+        _ => length_from_zero(item).map(Breadth::Length),
     }
 }
 
 fn track_size(value: &Value, inner: &[Value]) -> Option<TrackSize> {
     let Value::Function { name, .. } = value else {
-        return breadth(value).map(TrackSize::one);
+        return breadth((value, inner)).map(TrackSize::one);
     };
-    let inner: Vec<&Value> = Words::new(inner)
-        .values
-        .iter()
-        .map(|(value, _)| *value)
-        .collect();
-    match (name.to_ascii_lowercase().as_str(), inner.as_slice()) {
-        ("minmax", [min, Value::Token(Token::Comma), max]) => {
-            let (min, max) = (breadth(min)?, breadth(max)?);
+    let arguments = Words::new(inner).values;
+    match (name.to_ascii_lowercase().as_str(), arguments.as_slice()) {
+        ("minmax", [min, (Value::Token(Token::Comma), _), max]) => {
+            let (min, max) = (breadth(*min)?, breadth(*max)?);
             (!matches!(min, Breadth::Fr(_))).then_some(TrackSize { min, max })
         }
         ("fit-content", [most]) => {
-            let most = non_negative(length(most)?)?;
+            let most = length_from_zero(*most)?;
             Some(TrackSize::one(Breadth::FitContent(most)))
         }
-        _ => None,
+        _ => breadth((value, inner)).map(TrackSize::one),
     }
 }
 
@@ -903,7 +917,10 @@ mod tests {
         assert_eq!(
             first.sizes,
             [
-                TrackSize { min: ten, max: ten },
+                TrackSize {
+                    min: ten.clone(),
+                    max: ten.clone()
+                },
                 TrackSize {
                     min: Breadth::MinContent,
                     max: Breadth::Fr(2.0)

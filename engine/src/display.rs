@@ -172,15 +172,16 @@ impl Backgrounds<'_> {
         // At least a pixel, or it would never cover anything.
         let side = |own: u32| (own as f32 * self.scale).round().max(1.0);
         let (width, height) = (side(bitmap.width()), side(bitmap.height()));
-        let place = |start: f32, length: f32, tile: f32, by: Size| {
+        let place = |start: f32, length: f32, tile: f32, by: &Size| {
             let free = length * self.scale - tile;
             let by = match by {
                 Size::Px(px) => px * self.scale,
+                Size::Math(_) => by.resolve(free / self.scale) * self.scale,
                 part => part.resolve(free),
             };
             (start * self.scale + by + 0.5).floor()
         };
-        let [across, down] = background.position;
+        let [across, down] = &background.position;
         let left = place(corner.0, size.0, width, across);
         let top = place(corner.1, size.1, height, down);
         steps.push(Step::Picture {

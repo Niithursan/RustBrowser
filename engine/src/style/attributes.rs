@@ -288,7 +288,7 @@ impl Hints<'_> {
         let margins = match self.lower("align").as_deref() {
             Some("left") => Some([zero, LengthOrAuto::Auto]),
             Some("right") => Some([LengthOrAuto::Auto, zero]),
-            Some("center") => Some([LengthOrAuto::Auto; 2]),
+            Some("center") => Some([const { LengthOrAuto::Auto }; 2]),
             _ => None,
         };
         if let Some([left, right]) = margins {
@@ -382,9 +382,9 @@ impl Hints<'_> {
         self.size_if(name, property, |length| !is_zero(length));
     }
 
-    fn size_if(&mut self, name: &str, property: Property, counts: fn(Length) -> bool) {
+    fn size_if(&mut self, name: &str, property: Property, counts: fn(&Length) -> bool) {
         let length = self.element.attribute(name).and_then(dimension);
-        if let Some(length) = length.filter(|length| counts(*length)) {
+        if let Some(length) = length.filter(counts) {
             self.set(property, Declared::Size(SizeValue::Length(length)));
         }
     }
@@ -432,7 +432,7 @@ impl Hints<'_> {
         self.size_unless_zero("width", Property::Width);
         self.size("height", Property::Height);
         if let Some(between) = self.element.attribute("cellspacing").and_then(non_negative) {
-            let between = Declared::BorderSpacing([Length::Px(between); 2]);
+            let between = Declared::BorderSpacing([Length::Px(between), Length::Px(between)]);
             self.set(Property::BorderSpacing, between);
         }
         let rules = rules(self.element);
@@ -605,7 +605,7 @@ fn pixels(number: &str) -> Option<f32> {
     values::finite(number.min(values::LARGEST))
 }
 
-fn is_zero(length: Length) -> bool {
+fn is_zero(length: &Length) -> bool {
     matches!(length, Length::Px(0.0) | Length::Percent(0.0))
 }
 
@@ -790,7 +790,10 @@ mod tests {
                 expected
             );
             let cell = format!("<table><td id=x width='{written}' height='{written}'>");
-            assert_eq!([x(&cell).width, x(&cell).height], [expected; 2]);
+            assert_eq!(
+                [x(&cell).width, x(&cell).height],
+                [expected.clone(), expected]
+            );
         }
         assert_eq!(x("<table id=x height=0>").height, Size::Px(0.0));
         for part in ["<tbody id=x height=30>", "<tr id=x height=30>"] {
@@ -806,7 +809,7 @@ mod tests {
     fn a_table_spaces_and_pads_its_own_cells() {
         let table = x("<table id=x cellspacing=7 cellpadding=5>");
         assert_eq!(
-            (table.table.spacing, table.padding[TOP]),
+            (table.table.spacing, table.padding[TOP].clone()),
             ([7.0; 2], Size::Px(0.0))
         );
         for wrong in ["x", "-3", ""] {
@@ -814,12 +817,24 @@ mod tests {
             assert_eq!(x(&page).table.spacing, [2.0; 2]);
         }
         let cell = |table: &str, cell: &str| x(&format!("<table {table}><tr>{cell}")).padding;
-        assert_eq!(cell("cellpadding=5", "<td id=x>"), [Size::Px(5.0); 4]);
-        assert_eq!(cell("cellpadding=0", "<th id=x>"), [Size::Px(0.0); 4]);
-        assert_eq!(cell("cellpadding=5%", "<td id=x>"), [Size::Px(5.0); 4]);
-        assert_eq!(cell("cellpadding=x", "<td id=x>"), [Size::Px(1.0); 4]);
+        assert_eq!(
+            cell("cellpadding=5", "<td id=x>"),
+            [const { Size::Px(5.0) }; 4]
+        );
+        assert_eq!(
+            cell("cellpadding=0", "<th id=x>"),
+            [const { Size::Px(0.0) }; 4]
+        );
+        assert_eq!(
+            cell("cellpadding=5%", "<td id=x>"),
+            [const { Size::Px(5.0) }; 4]
+        );
+        assert_eq!(
+            cell("cellpadding=x", "<td id=x>"),
+            [const { Size::Px(1.0) }; 4]
+        );
         let nested = "<td><table><tr><td id=x>";
-        assert_eq!(cell("cellpadding=5", nested), [Size::Px(1.0); 4]);
+        assert_eq!(cell("cellpadding=5", nested), [const { Size::Px(1.0) }; 4]);
     }
 
     #[test]
@@ -969,8 +984,8 @@ mod tests {
         assert_eq!(x("<table id=x align=Right>").float, Float::Right);
         let centred = x("<table id=x align=center>");
         assert_eq!(
-            [centred.margin[LEFT], centred.margin[RIGHT]],
-            [Size::Auto; 2]
+            [centred.margin[LEFT].clone(), centred.margin[RIGHT].clone()],
+            [const { Size::Auto }; 2]
         );
         assert_eq!(centred.text_align, TextAlign::Start);
         assert!(x("<table><caption id=x align=bottom>").table.caption_below);
@@ -1082,13 +1097,13 @@ mod tests {
             (hr.height, borders, hr.border[TOP].style)
         };
         let (auto, inset, solid) = (Size::Auto, BorderStyle::Inset, BorderStyle::Solid);
-        assert_eq!(box_of(""), (auto, [1.0; 3], inset));
-        assert_eq!(box_of("size=1"), (auto, [1.0, 0.0, 1.0], inset));
+        assert_eq!(box_of(""), (auto.clone(), [1.0; 3], inset));
+        assert_eq!(box_of("size=1"), (auto.clone(), [1.0, 0.0, 1.0], inset));
         assert_eq!(box_of("size=2"), (Size::Px(0.0), [1.0; 3], inset));
         assert_eq!(box_of("size=10"), (Size::Px(8.0), [1.0; 3], inset));
-        assert_eq!(box_of("size=0"), (auto, [1.0; 3], inset));
-        assert_eq!(box_of("noshade"), (auto, [1.0; 3], solid));
-        assert_eq!(box_of("size=10 color=red"), (auto, [5.0; 3], solid));
+        assert_eq!(box_of("size=0"), (auto.clone(), [1.0; 3], inset));
+        assert_eq!(box_of("noshade"), (auto.clone(), [1.0; 3], solid));
+        assert_eq!(box_of("size=10 color=red"), (auto.clone(), [5.0; 3], solid));
         // As high as it says, like in Edge.
         assert_eq!(box_of("size=5 noshade").1[..2], [3.0, 2.0]);
         assert_eq!(box_of("size=1 noshade").1[..2], [1.0, 0.0]);
@@ -1096,12 +1111,12 @@ mod tests {
         let hr = x("<hr id=x align=right width=50%>");
         assert_eq!(hr.width, Size::Percent(50.0));
         assert_eq!(
-            [hr.margin[LEFT], hr.margin[RIGHT]],
+            [hr.margin[LEFT].clone(), hr.margin[RIGHT].clone()],
             [Size::Auto, Size::Px(0.0)]
         );
         let hr = x("<hr id=x align=left>");
         assert_eq!(
-            [hr.margin[LEFT], hr.margin[RIGHT]],
+            [hr.margin[LEFT].clone(), hr.margin[RIGHT].clone()],
             [Size::Px(0.0), Size::Auto]
         );
     }
@@ -1128,10 +1143,13 @@ mod tests {
         assert_eq!(x("<object id=x align=right>").float, Float::Right);
         assert_eq!(x("<input id=x align=right>").float, Float::None);
         let img = x("<img id=x hspace=5 vspace=10% border=2>");
-        assert_eq!([img.margin[LEFT], img.margin[RIGHT]], [Size::Px(5.0); 2]);
         assert_eq!(
-            [img.margin[TOP], img.margin[BOTTOM]],
-            [Size::Percent(10.0); 2]
+            [img.margin[LEFT].clone(), img.margin[RIGHT].clone()],
+            [const { Size::Px(5.0) }; 2]
+        );
+        assert_eq!(
+            [img.margin[TOP].clone(), img.margin[BOTTOM].clone()],
+            [const { Size::Percent(10.0) }; 2]
         );
         assert_eq!(
             (img.border[LEFT].width, img.border[LEFT].style),
@@ -1146,11 +1164,11 @@ mod tests {
         // Old browsers kept text away from such pictures.
         let quirky = |attributes: &str| {
             let img = quirky(&format!("<img id=x {attributes}>"));
-            [img.margin[LEFT], img.margin[RIGHT]]
+            [img.margin[LEFT].clone(), img.margin[RIGHT].clone()]
         };
         assert_eq!(quirky("align=left"), [Size::Px(0.0), Size::Px(3.0)]);
         assert_eq!(quirky("align=right"), [Size::Px(3.0), Size::Px(0.0)]);
-        assert_eq!(quirky("align=left hspace=1"), [Size::Px(1.0); 2]);
+        assert_eq!(quirky("align=left hspace=1"), [const { Size::Px(1.0) }; 2]);
         assert_eq!(x("<img id=x align=left>").margin[RIGHT], Size::Px(0.0));
     }
 
@@ -1194,7 +1212,7 @@ mod tests {
                 (TextAlign::Right, WhiteSpace::Pre)
             );
             assert_eq!(
-                (cell.padding[TOP], cell.border[TOP].width),
+                (cell.padding[TOP].clone(), cell.border[TOP].width),
                 (Size::Px(0.0), 0.0)
             );
             assert_eq!(cell.width, Size::Auto);

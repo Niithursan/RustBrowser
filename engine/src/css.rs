@@ -4,8 +4,10 @@
 //! are kept for the CSS parsing tests.
 
 pub mod color;
+pub mod math;
 pub mod parser;
 pub mod selector;
+pub mod text;
 pub mod tokenizer;
 
 #[cfg(test)]

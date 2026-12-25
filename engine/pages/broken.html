@@ -38,9 +38,8 @@ ul { margin: 0 0 10px }
 .round { border-radius: 12px; box-shadow: 0 4px 8px rgba(0, 0, 0, 0.5) }
 .gradient { background: #e4edf5; background: linear-gradient(90deg, #b00020, #1f4f82) }
 .turned { transform: rotate(-3deg) }
-.sum { width: calc(50% - 20px) }
-:root { --accent: #b00020 }
-.variable { color: #1f4f82; color: var(--accent) }
+.sine { width: calc(50% * sin(0.5)) }
+.lightness { color: #1f4f82; color: oklch(48% 0.19 23) }
 .link:hover { background: #b00020 }
 @media (min-width: 1px) { .query { background: #b00020 } }
 @supports (display: block) { .query { background: #b00020 } }
@@ -106,8 +105,8 @@ ul { margin: 0 0 10px }
 <div class="box round">Round corners and a shadow</div>
 <div class="box gradient">A gradient over a plain colour</div>
 <div class="box turned">Turned a little</div>
-<div class="box sum">A width from a sum</div>
-<div class="box"><span class=variable>A variable</span>, <span class=query>questions</span> and <a class=link href="rust-browser:test/rules">hover</a></div>
+<div class="box sine">A width from a sine</div>
+<div class="box"><span class=lightness>Lightness</span>, <span class=query>questions</span> and <a class=link href="rust-browser:test/rules">hover</a></div>
 </div>
 
 <div class="card third tall">

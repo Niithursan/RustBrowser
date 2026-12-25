@@ -22,10 +22,16 @@
 //! parts, `order`, the `justify-` and `align-` properties and `gap`), grid ([`super::grid`])
 //! and, for `::before` and `::after`, `content`
 //! made of strings, counters, quotes and attributes.
+//!
+//! Lengths, percentages and numbers may be worked out with `calc()` and its like
+//! ([`crate::css::math`]). What has a `var()` in it waits until the variables are known
+//! ([`super::variables`]).
 
 use super::grid::{self, Areas, GridFlow, GridLine, TrackList, TrackSize};
+use super::variables::Pending;
 use crate::css::color;
-use crate::css::parser::{Declaration, Value, component_values, siblings, to_text};
+use crate::css::math::{self, Math, Read};
+use crate::css::parser::{Declaration, Sibling, Value, component_values, siblings, to_text};
 use crate::css::tokenizer::Token;
 use crate::font::Family;
 use crate::image::ImageId;
@@ -670,7 +676,7 @@ impl Property {
 }
 
 /// A length as written.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Length {
     Px(f32),
     Em(f32),
@@ -678,16 +684,51 @@ pub enum Length {
     Ex(f32),
     Ch(f32),
     Percent(f32),
+    /// `calc()` and the like with more than one unit in it.
+    Math(Arc<Math>),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+impl Length {
+    pub fn has_percentage(&self) -> bool {
+        match self {
+            Length::Percent(_) => true,
+            Length::Math(math) => math.has_percentage(),
+            _ => false,
+        }
+    }
+
+    /// Goes by a font.
+    pub fn is_relative(&self) -> bool {
+        match self {
+            Length::Px(_) | Length::Percent(_) => false,
+            Length::Math(math) => math.is_relative(),
+            _ => true,
+        }
+    }
+}
+
+impl From<math::Length> for Length {
+    fn from(length: math::Length) -> Length {
+        match length {
+            math::Length::Px(n) => Length::Px(cut(n)),
+            math::Length::Em(n) => Length::Em(cut(n)),
+            math::Length::Rem(n) => Length::Rem(cut(n)),
+            math::Length::Ex(n) => Length::Ex(cut(n)),
+            math::Length::Ch(n) => Length::Ch(cut(n)),
+            math::Length::Percent(n) => Length::Percent(cut(n)),
+            math::Length::Math(math) => Length::Math(Arc::new(math)),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub enum LengthOrAuto {
     Length(Length),
     Auto,
 }
 
 /// `width`, `height` and their minimums and maximums as written.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum SizeValue {
     Auto,
     /// `none`, for the maximums.
@@ -696,7 +737,7 @@ pub enum SizeValue {
 }
 
 /// `flex-basis` as written.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum FlexBasisValue {
     /// As large as its contents, whatever `width` or `height` says.
     Content,
@@ -708,7 +749,7 @@ pub enum FlexBasisValue {
 pub const MEDIUM_BORDER: f32 = 3.0;
 
 /// `font-size` as written.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum FontSize {
     /// `xx-small` to `xxx-large`: a factor of `medium`.
     Keyword(f32),
@@ -727,7 +768,7 @@ pub enum FontWeight {
 }
 
 /// `line-height` as written.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum LineHeightValue {
     Normal,
     /// A factor of the font size, also of each child's.
@@ -736,7 +777,7 @@ pub enum LineHeightValue {
 }
 
 /// `vertical-align` as written: a keyword, or how far to raise the box.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum VerticalAlignValue {
     Keyword(AlignKeyword),
     Length(Length),
@@ -764,6 +805,8 @@ pub enum Declared {
     Inherit,
     Initial,
     Unset,
+    /// It has a `var()` in it.
+    Pending(Arc<Pending>),
     Display(Display),
     Color(color::Color),
     FontFamily(FontFamily),
@@ -842,6 +885,24 @@ pub enum Declared {
     },
 }
 
+impl Declared {
+    /// About how much memory its lists take, which can be many times what was written.
+    /// Everything else is small.
+    pub fn memory(&self) -> usize {
+        match self {
+            Declared::GridTemplate(Some(tracks)) => tracks.memory(),
+            Declared::GridAreas(Some(areas)) => areas.memory(),
+            Declared::GridAuto(sizes) => grid::auto_memory(sizes),
+            Declared::Content(Content::Parts(parts)) => parts.len() * LISTED_MEMORY,
+            Declared::Quotes(Quotes::Pairs(pairs)) => 2 * pairs.len() * LISTED_MEMORY,
+            _ => 0,
+        }
+    }
+}
+
+/// About how much memory a part of `content` or a quote mark takes besides its text.
+const LISTED_MEMORY: usize = 100;
+
 /// Why a declaration was dropped, for the developer list.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Dropped {
@@ -849,6 +910,13 @@ pub enum Dropped {
     Property(String),
     /// A value the engine does not support (or that is invalid).
     Value(String),
+}
+
+impl Dropped {
+    pub fn of_value(name: &str, declaration: &Declaration) -> Dropped {
+        let value = to_text(&declaration.value, DROPPED_TEXT);
+        Dropped::Value(format!("{name}: {value}"))
+    }
 }
 
 /// The longest text of a dropped value kept for the developer list.
@@ -876,12 +944,7 @@ pub fn read(
     let values: Vec<(&Value, &[Value])> = siblings(&declaration.value)
         .filter(|(v, _)| !v.is_whitespace())
         .collect();
-    let dropped = || {
-        Dropped::Value(format!(
-            "{name}: {}",
-            to_text(&declaration.value, DROPPED_TEXT)
-        ))
-    };
+    let dropped = || Dropped::of_value(&name, declaration);
     let property = match name.as_str() {
         "display" => Property::Display,
         "color" => Property::Color,
@@ -992,9 +1055,6 @@ pub fn read(
         | "grid-row" | "grid-column" | "grid-template" => {
             return shorthand(&name, &declaration.value, image).ok_or_else(dropped);
         }
-        _ if name.starts_with("--") => {
-            return Err(Dropped::Property("custom properties".to_owned()));
-        }
         _ => return Err(Dropped::Property(name)),
     };
     if let Some(keyword) = global_keyword(&values) {
@@ -1012,14 +1072,12 @@ pub fn read(
         | Property::Top
         | Property::Right
         | Property::Bottom
-        | Property::Left => single(&values)
-            .and_then(length_or_auto)
-            .map(Declared::Margin),
+        | Property::Left => one(&values).and_then(length_or_auto).map(Declared::Margin),
         Property::Content => content(&values),
         Property::Width | Property::Height | Property::MinWidth | Property::MinHeight => {
-            single(&values).and_then(|v| size(v, "auto"))
+            one(&values).and_then(|v| size(v, "auto"))
         }
-        Property::MaxWidth | Property::MaxHeight => single(&values).and_then(|v| size(v, "none")),
+        Property::MaxWidth | Property::MaxHeight => one(&values).and_then(|v| size(v, "none")),
         Property::PaddingTop
         | Property::PaddingRight
         | Property::PaddingBottom
@@ -1061,23 +1119,23 @@ pub fn read(
                 _ => None,
             })
         }
-        Property::FontWeight => single(&values).and_then(font_weight),
+        Property::FontWeight => one(&values).and_then(font_weight),
         Property::FontStyle => single(&values).and_then(font_style),
-        Property::LineHeight => single(&values).and_then(line_height),
+        Property::LineHeight => one(&values).and_then(line_height),
         Property::TextAlign => single(&values).and_then(text_align),
-        Property::TextIndent => single(&values).and_then(length).map(Declared::Length),
-        Property::LetterSpacing | Property::WordSpacing => single(&values).and_then(spacing),
+        Property::TextIndent => one(&values).and_then(length).map(Declared::Length),
+        Property::LetterSpacing | Property::WordSpacing => one(&values).and_then(spacing),
         Property::TextTransform => single(&values).and_then(text_transform),
         Property::TextDecorationLine => decoration(&items(&declaration.value))
             .filter(|read| read.only_lines)
             .map(|read| Declared::DecorationLines(read.lines)),
         Property::WhiteSpace => single(&values).and_then(white_space),
-        Property::VerticalAlign => single(&values).and_then(vertical_align),
+        Property::VerticalAlign => one(&values).and_then(vertical_align),
         Property::Position => single(&values).and_then(position),
-        Property::ZIndex => single(&values).and_then(z_index),
+        Property::ZIndex => one(&values).and_then(z_index),
         Property::Float => single(&values).and_then(float),
         Property::Clear => single(&values).and_then(clear),
-        Property::Opacity => single(&values).and_then(opacity),
+        Property::Opacity => one(&values).and_then(opacity),
         Property::Visibility => single(&values).and_then(visibility),
         Property::Overflow => single(&values).and_then(overflow),
         Property::ListStyleType => single(&values)
@@ -1090,10 +1148,10 @@ pub fn read(
         Property::FlexDirection => single(&values).and_then(flex_direction),
         Property::FlexWrap => single(&values).and_then(flex_wrap),
         Property::FlexGrow | Property::FlexShrink => {
-            single(&values).and_then(factor).map(Declared::Factor)
+            one(&values).and_then(factor).map(Declared::Factor)
         }
-        Property::FlexBasis => single(&values).and_then(flex_basis),
-        Property::Order => single(&values).and_then(integer).map(Declared::Order),
+        Property::FlexBasis => one(&values).and_then(flex_basis),
+        Property::Order => one(&values).and_then(integer).map(Declared::Order),
         Property::JustifyContent
         | Property::AlignContent
         | Property::AlignItems
@@ -1110,7 +1168,7 @@ pub fn read(
         | Property::GridRowEnd
         | Property::GridColumnStart
         | Property::GridColumnEnd => grid::read(property, &declaration.value),
-        Property::RowGap | Property::ColumnGap => single(&values).and_then(gap),
+        Property::RowGap | Property::ColumnGap => one(&values).and_then(gap),
         Property::BorderSpacing => border_spacing(&values),
         Property::BorderCollapse
         | Property::CaptionSide
@@ -1118,6 +1176,14 @@ pub fn read(
         | Property::TableLayout => single(&values).and_then(|v| of_table(property, &keyword(v))),
     };
     value.map(|v| vec![(property, v)]).ok_or_else(dropped)
+}
+
+/// The only value with what is in it.
+fn one<'v>(values: &[Sibling<'v>]) -> Option<Sibling<'v>> {
+    match values {
+        [only] => Some(*only),
+        _ => None,
+    }
 }
 
 fn single<'v>(values: &[(&'v Value, &[Value])]) -> Option<&'v Value> {
@@ -1142,31 +1208,38 @@ fn items(values: &[Value]) -> Vec<&[Value]> {
     out
 }
 
-pub fn non_negative(length: Length) -> Option<Length> {
-    let n = match length {
-        Length::Px(n)
-        | Length::Em(n)
-        | Length::Rem(n)
-        | Length::Ex(n)
-        | Length::Ch(n)
-        | Length::Percent(n) => n,
+/// A length or percentage where none may be negative: one that is worked out is cut to
+/// 0, and any other is not valid.
+pub fn length_from_zero(item: Sibling<'_>) -> Option<Length> {
+    let least = |n: f32| {
+        if math::is_math(item.0) {
+            Some(n.max(0.0))
+        } else {
+            (n >= 0.0).then_some(n)
+        }
     };
-    (n >= 0.0).then_some(length)
+    Some(match length(item)? {
+        Length::Px(n) => Length::Px(least(n)?),
+        Length::Em(n) => Length::Em(least(n)?),
+        Length::Rem(n) => Length::Rem(least(n)?),
+        Length::Ex(n) => Length::Ex(least(n)?),
+        Length::Ch(n) => Length::Ch(least(n)?),
+        Length::Percent(n) => Length::Percent(least(n)?),
+        Length::Math(math) => Length::Math(Arc::new(Arc::unwrap_or_clone(math).not_negative())),
+    })
 }
 
 /// `width`, `height` and their limits: a length or percentage that is not
 /// negative, or the keyword that means "no size given".
-fn size(value: &Value, keyword: &str) -> Option<Declared> {
-    if ident(value).is_some_and(|word| word.eq_ignore_ascii_case(keyword)) {
+fn size(item: Sibling<'_>, keyword: &str) -> Option<Declared> {
+    if ident(item.0).is_some_and(|word| word.eq_ignore_ascii_case(keyword)) {
         return Some(Declared::Size(if keyword == "none" {
             SizeValue::None
         } else {
             SizeValue::Auto
         }));
     }
-    Some(Declared::Size(SizeValue::Length(non_negative(length(
-        value,
-    )?)?)))
+    Some(Declared::Size(SizeValue::Length(length_from_zero(item)?)))
 }
 
 /// The value's keyword in lower case, or nothing.
@@ -1176,23 +1249,25 @@ fn keyword(value: &Value) -> String {
         .unwrap_or_default()
 }
 
-fn number(value: &Value) -> Option<f32> {
+/// A number from `least` to `most`: one that is worked out is cut to them, and any other
+/// past them is not valid.
+fn number((value, inner): Sibling<'_>, least: f32, most: f32) -> Option<f32> {
     match value {
-        Value::Token(Token::Number(n)) => finite(n.value),
-        _ => None,
+        Value::Token(Token::Number(n)) => finite(n.value).filter(|n| (least..=most).contains(n)),
+        _ => match math::read(value, inner)? {
+            Read::Number(n) => Some(cut(n).clamp(least, most)),
+            _ => None,
+        },
     }
 }
 
-fn font_weight(value: &Value) -> Option<Declared> {
-    Some(Declared::FontWeight(match keyword(value).as_str() {
+fn font_weight(item: Sibling<'_>) -> Option<Declared> {
+    Some(Declared::FontWeight(match keyword(item.0).as_str() {
         "normal" => FontWeight::Number(400),
         "bold" => FontWeight::Number(700),
         "bolder" => FontWeight::Bolder,
         "lighter" => FontWeight::Lighter,
-        _ => {
-            let n = number(value).filter(|n| (1.0..=1000.0).contains(n))?;
-            FontWeight::Number(n.round() as u16)
-        }
+        _ => FontWeight::Number(number(item, 1.0, 1000.0)?.round() as u16),
     }))
 }
 
@@ -1205,13 +1280,13 @@ fn font_style(value: &Value) -> Option<Declared> {
     Some(Declared::FontStyle { italic })
 }
 
-fn line_height(value: &Value) -> Option<Declared> {
-    Some(Declared::LineHeight(if keyword(value) == "normal" {
+fn line_height(item: Sibling<'_>) -> Option<Declared> {
+    Some(Declared::LineHeight(if keyword(item.0) == "normal" {
         LineHeightValue::Normal
-    } else if let Some(n) = number(value) {
-        LineHeightValue::Number((n >= 0.0).then_some(n)?)
+    } else if let Some(n) = factor(item) {
+        LineHeightValue::Number(n)
     } else {
-        LineHeightValue::Length(non_negative(length(value)?)?)
+        LineHeightValue::Length(length_from_zero(item)?)
     }))
 }
 
@@ -1233,14 +1308,12 @@ fn text_align(value: &Value) -> Option<Declared> {
 }
 
 /// `letter-spacing` and `word-spacing`: `normal` adds nothing.
-fn spacing(value: &Value) -> Option<Declared> {
-    if keyword(value) == "normal" {
+fn spacing(item: Sibling<'_>) -> Option<Declared> {
+    if keyword(item.0) == "normal" {
         return Some(Declared::Length(Length::Px(0.0)));
     }
-    match length(value)? {
-        Length::Percent(_) => None,
-        other => Some(Declared::Length(other)),
-    }
+    let length = length(item)?;
+    (!length.has_percentage()).then_some(Declared::Length(length))
 }
 
 fn text_transform(value: &Value) -> Option<Declared> {
@@ -1264,8 +1337,8 @@ fn white_space(value: &Value) -> Option<Declared> {
     }))
 }
 
-fn vertical_align(value: &Value) -> Option<Declared> {
-    let keyword = match keyword(value).as_str() {
+fn vertical_align(item: Sibling<'_>) -> Option<Declared> {
+    let keyword = match keyword(item.0).as_str() {
         "baseline" => AlignKeyword::Baseline,
         "sub" => AlignKeyword::Sub,
         "super" => AlignKeyword::Super,
@@ -1275,9 +1348,8 @@ fn vertical_align(value: &Value) -> Option<Declared> {
         "bottom" => AlignKeyword::Bottom,
         "text-bottom" => AlignKeyword::TextBottom,
         _ => {
-            return Some(Declared::VerticalAlign(VerticalAlignValue::Length(length(
-                value,
-            )?)));
+            let by = VerticalAlignValue::Length(length(item)?);
+            return Some(Declared::VerticalAlign(by));
         }
     };
     Some(Declared::VerticalAlign(VerticalAlignValue::Keyword(
@@ -1296,18 +1368,22 @@ fn position(value: &Value) -> Option<Declared> {
 }
 
 /// `auto` or a whole number; one too large to keep is cut to the largest.
-fn z_index(value: &Value) -> Option<Declared> {
-    if keyword(value) == "auto" {
+fn z_index(item: Sibling<'_>) -> Option<Declared> {
+    if keyword(item.0) == "auto" {
         return Some(Declared::ZIndex(None));
     }
-    integer(value).map(|index| Declared::ZIndex(Some(index)))
+    integer(item).map(|index| Declared::ZIndex(Some(index)))
 }
 
-/// A whole number; one too large to keep is cut to the largest.
-fn integer(value: &Value) -> Option<i32> {
+/// A whole number; one too large to keep is cut to the largest, and one that is worked
+/// out is rounded.
+pub fn integer((value, inner): Sibling<'_>) -> Option<i32> {
     match value {
         Value::Token(Token::Number(n)) if n.integer => Some(n.value as i32),
-        _ => None,
+        _ => match math::read(value, inner)? {
+            Read::Number(n) => Some((n + 0.5).floor() as i32),
+            _ => None,
+        },
     }
 }
 
@@ -1333,25 +1409,21 @@ fn flex_wrap(value: &Value) -> Option<Declared> {
 }
 
 /// `flex-grow`, `flex-shrink` or a number of `fr`.
-pub fn factor(value: &Value) -> Option<f32> {
-    number(value).filter(|n| *n >= 0.0)
+pub fn factor(item: Sibling<'_>) -> Option<f32> {
+    number(item, 0.0, f32::MAX)
 }
 
-fn flex_basis(value: &Value) -> Option<Declared> {
-    Some(Declared::FlexBasis(if keyword(value) == "content" {
-        FlexBasisValue::Content
-    } else {
-        let size = length_or_auto(value)?;
-        if let LengthOrAuto::Length(length) = size {
-            non_negative(length)?;
-        }
-        FlexBasisValue::Size(size)
+fn flex_basis(item: Sibling<'_>) -> Option<Declared> {
+    Some(Declared::FlexBasis(match keyword(item.0).as_str() {
+        "content" => FlexBasisValue::Content,
+        "auto" => FlexBasisValue::Size(LengthOrAuto::Auto),
+        _ => FlexBasisValue::Size(LengthOrAuto::Length(length_from_zero(item)?)),
     }))
 }
 
 /// `flex`: `none`, or how much an item grows and shrinks and its basis, in either
 /// order, each left out or not.
-fn flex(values: &[(&Value, &[Value])]) -> Option<Vec<(Property, Declared)>> {
+fn flex(values: &[Sibling<'_>]) -> Option<Vec<(Property, Declared)>> {
     let auto = FlexBasisValue::Size(LengthOrAuto::Auto);
     let all = |grow: f32, shrink: f32, basis: Declared| {
         let factors = [grow, shrink].map(Declared::Factor);
@@ -1361,18 +1433,17 @@ fn flex(values: &[(&Value, &[Value])]) -> Option<Vec<(Property, Declared)>> {
     if single(values).is_some_and(|v| keyword(v) == "none") {
         return all(0.0, 0.0, Declared::FlexBasis(auto));
     }
-    let values: Vec<&Value> = values.iter().map(|(value, _)| *value).collect();
-    let (factors, basis) = match values.as_slice() {
+    let (factors, basis) = match values {
         [] => return None,
         // A number is a factor, also a zero that could be a length, unless two
         // factors come before it.
-        [first, rest @ ..] if factor(first).is_none() => (rest, Some(flex_basis(first)?)),
-        [rest @ .., last] if rest.len() == 2 || factor(last).is_none() => {
-            (rest, Some(flex_basis(last)?))
+        [first, rest @ ..] if factor(*first).is_none() => (rest, Some(flex_basis(*first)?)),
+        [rest @ .., last] if rest.len() == 2 || factor(*last).is_none() => {
+            (rest, Some(flex_basis(*last)?))
         }
         factors => (factors, None),
     };
-    let factors: Vec<f32> = factors.iter().map(|v| factor(v)).collect::<Option<_>>()?;
+    let factors: Vec<f32> = factors.iter().map(|v| factor(*v)).collect::<Option<_>>()?;
     let zero = FlexBasisValue::Size(LengthOrAuto::Length(Length::Percent(0.0)));
     match factors.as_slice() {
         [] => all(1.0, 1.0, basis?),
@@ -1383,7 +1454,7 @@ fn flex(values: &[(&Value, &[Value])]) -> Option<Vec<(Property, Declared)>> {
 }
 
 /// `flex-flow`: a direction and whether items wrap, in either order.
-fn flex_flow(values: &[(&Value, &[Value])]) -> Option<Vec<(Property, Declared)>> {
+fn flex_flow(values: &[Sibling<'_>]) -> Option<Vec<(Property, Declared)>> {
     let (mut direction, mut wrap) = (None, None);
     for (value, _) in values {
         match (flex_direction(value), flex_wrap(value)) {
@@ -1401,15 +1472,15 @@ fn flex_flow(values: &[(&Value, &[Value])]) -> Option<Vec<(Property, Declared)>>
 }
 
 /// `normal` is no gap between flex or grid items.
-fn gap(value: &Value) -> Option<Declared> {
-    if keyword(value) == "normal" {
+fn gap(item: Sibling<'_>) -> Option<Declared> {
+    if keyword(item.0) == "normal" {
         return Some(Declared::Length(Length::Px(0.0)));
     }
-    Some(Declared::Length(non_negative(length(value)?)?))
+    Some(Declared::Length(length_from_zero(item)?))
 }
 
 /// Reads one of the alignment properties by its own list of keywords.
-fn alignment(property: Property, values: &[(&Value, &[Value])]) -> Option<Alignment> {
+fn alignment(property: Property, values: &[Sibling<'_>]) -> Option<Alignment> {
     let words: Vec<String> = values.iter().map(|(value, _)| keyword(value)).collect();
     let words: Vec<&str> = words.iter().map(String::as_str).collect();
     let content = matches!(property, Property::JustifyContent | Property::AlignContent);
@@ -1474,7 +1545,7 @@ fn alignment(property: Property, values: &[(&Value, &[Value])]) -> Option<Alignm
 
 /// `place-content`: `align-content` and then `justify-content`, which is the same
 /// when it is left out.
-fn place_content(values: &[(&Value, &[Value])]) -> Option<Vec<(Property, Declared)>> {
+fn place_content(values: &[Sibling<'_>]) -> Option<Vec<(Property, Declared)>> {
     let (align, justify) = (Property::AlignContent, Property::JustifyContent);
     let both = |first: Alignment, second: Alignment| {
         Some(vec![
@@ -1497,7 +1568,7 @@ fn place_content(values: &[(&Value, &[Value])]) -> Option<Vec<(Property, Declare
 /// the same when it is left out.
 fn place_item(
     [down, across]: [Property; 2],
-    values: &[(&Value, &[Value])],
+    values: &[Sibling<'_>],
 ) -> Option<Vec<(Property, Declared)>> {
     let both = |first: Alignment, second: Alignment| {
         Some(vec![
@@ -1535,10 +1606,11 @@ fn clear(value: &Value) -> Option<Declared> {
 }
 
 /// A number or a percentage; one outside 0 to 1 is cut to it.
-fn opacity(value: &Value) -> Option<Declared> {
-    let n = match value {
-        Value::Token(Token::Percentage(n)) => finite(n.value)? / 100.0,
-        _ => number(value)?,
+fn opacity(item: Sibling<'_>) -> Option<Declared> {
+    let n = match (item.0, math::read(item.0, item.1)) {
+        (Value::Token(Token::Percentage(n)), _) => finite(n.value)? / 100.0,
+        (_, Some(Read::Percentage(n))) => cut(n) / 100.0,
+        _ => number(item, f32::MIN, f32::MAX)?,
     };
     Some(Declared::Opacity(n.clamp(0.0, 1.0)))
 }
@@ -1555,14 +1627,11 @@ fn visibility(value: &Value) -> Option<Declared> {
 }
 
 /// `border-spacing`: across and down, or one length for both.
-fn border_spacing(values: &[(&Value, &[Value])]) -> Option<Declared> {
-    let read = |value: &Value| {
-        let length = non_negative(length(value)?)?;
-        (!matches!(length, Length::Percent(_))).then_some(length)
-    };
+fn border_spacing(values: &[Sibling<'_>]) -> Option<Declared> {
+    let read = |item: Sibling<'_>| length_from_zero(item).filter(|length| !length.has_percentage());
     let (across, down) = match values {
-        [(both, _)] => (*both, *both),
-        [(across, _), (down, _)] => (*across, *down),
+        [both] => (*both, *both),
+        [across, down] => (*across, *down),
         _ => return None,
     };
     Some(Declared::BorderSpacing([read(across)?, read(down)?]))
@@ -1662,12 +1731,12 @@ fn string(value: &Value) -> Option<Arc<str>> {
 }
 
 /// `auto`, `none`, or pairs of strings.
-fn quotes(values: &[(&Value, &[Value])]) -> Option<Declared> {
+fn quotes(values: &[Sibling<'_>]) -> Option<Declared> {
     let pairs = match single(values).map(keyword).as_deref() {
         Some("auto") => return Some(Declared::Quotes(Quotes::Auto)),
         Some("none") => Vec::new(),
         _ => {
-            let read = |pair: &[(&Value, &[Value])]| match pair {
+            let read = |pair: &[Sibling<'_>]| match pair {
                 [(open, _), (close, _)] => Some((string(open)?, string(close)?)),
                 _ => None,
             };
@@ -1696,23 +1765,19 @@ fn counter_name(value: &Value) -> Option<Arc<str>> {
 
 /// `none`, or names, each perhaps with a whole number; without one it is
 /// `number`.
-fn counter_list(values: &[(&Value, &[Value])], number: i32) -> Option<Declared> {
+fn counter_list(values: &[Sibling<'_>], number: i32) -> Option<Declared> {
     if single(values).is_some_and(|v| keyword(v) == "none") {
         return Some(Declared::Counters(None));
     }
     let mut list: Vec<(Arc<str>, i32)> = Vec::new();
     let mut named = false;
-    for (value, _) in values {
-        match value {
-            Value::Token(Token::Number(n)) if n.integer && named => {
-                // One too large to keep is cut to the largest.
-                list.last_mut()?.1 = n.value as i32;
-                named = false;
-            }
-            value => {
-                list.push((counter_name(value)?, number));
-                named = true;
-            }
+    for item in values {
+        if let Some(number) = integer(*item).filter(|_| named) {
+            list.last_mut()?.1 = number;
+            named = false;
+        } else {
+            list.push((counter_name(item.0)?, number));
+            named = true;
         }
     }
     (1..=MOST_COUNTERS)
@@ -1784,7 +1849,7 @@ fn font(values: &[Value]) -> Option<Vec<(Property, Declared)>> {
         if keyword(value) == "normal" {
             continue;
         }
-        match (font_style(value), font_weight(value)) {
+        match (font_style(value), font_weight(*this.first()?)) {
             (Some(read), _) if style.is_none() => style = Some(read),
             (_, Some(read)) if weight.is_none() => weight = Some(read),
             _ => return None,
@@ -1792,7 +1857,7 @@ fn font(values: &[Value]) -> Option<Vec<(Property, Declared)>> {
     };
     let mut line = Declared::LineHeight(LineHeightValue::Normal);
     if matches!(values.get(at)?.0, Value::Token(Token::Delim('/'))) {
-        line = line_height(values.get(at + 1)?.0)?;
+        line = line_height(*values.get(at + 1)?)?;
         at += 2;
     }
     Some(vec![
@@ -1811,12 +1876,12 @@ fn font(values: &[Value]) -> Option<Vec<(Property, Declared)>> {
 }
 
 fn padding(item: &[Value]) -> Option<Declared> {
-    Some(Declared::Length(non_negative(length(item.first()?)?)?))
+    Some(Declared::Length(length_from_zero(item.split_first()?)?))
 }
 
 fn border_width(item: &[Value]) -> Option<Declared> {
-    let value = item.first()?;
-    if let Some(word) = ident(value) {
+    let item = item.split_first()?;
+    if let Some(word) = ident(item.0) {
         let px = match word.to_ascii_lowercase().as_str() {
             "thin" => 1.0,
             "medium" => MEDIUM_BORDER,
@@ -1825,10 +1890,8 @@ fn border_width(item: &[Value]) -> Option<Declared> {
         };
         return Some(Declared::Length(Length::Px(px)));
     }
-    match non_negative(length(value)?)? {
-        Length::Percent(_) => None,
-        other => Some(Declared::Length(other)),
-    }
+    let width = length_from_zero(item)?;
+    (!width.has_percentage()).then_some(Declared::Length(width))
 }
 
 fn border_style(item: &[Value]) -> Option<Declared> {
@@ -1854,7 +1917,7 @@ fn border_color(item: &[Value]) -> Option<Declared> {
 }
 
 fn margin_value(item: &[Value]) -> Option<Declared> {
-    length_or_auto(item.first()?).map(Declared::Margin)
+    length_or_auto(item.split_first()?).map(Declared::Margin)
 }
 
 /// One to four values for the top, right, bottom and left sides.
@@ -1967,21 +2030,21 @@ fn background_position(items: &[&[Value]]) -> Option<Declared> {
         keyword: bool,
     }
     let read = |item: &&[Value]| {
-        let value = item.first()?;
+        let item = item.split_first()?;
         let place = |percent: f32, left: bool, top: bool| Place {
             at: Length::Percent(percent),
             left,
             top,
             keyword: true,
         };
-        Some(match keyword(value).as_str() {
+        Some(match keyword(item.0).as_str() {
             "left" => place(0.0, true, false),
             "right" => place(100.0, true, false),
             "top" => place(0.0, false, true),
             "bottom" => place(100.0, false, true),
             "center" => place(50.0, true, true),
             _ => Place {
-                at: length(value)?,
+                at: length(item)?,
                 left: true,
                 top: true,
                 keyword: false,
@@ -2046,7 +2109,9 @@ fn background(values: &[Value], image: ImageAt<'_>) -> Option<Vec<(Property, Dec
     let initial = |property: Property| match property {
         Property::BackgroundImage => Declared::BackgroundImage(None),
         Property::BackgroundRepeat => Declared::Repeat(Repeat::BOTH),
-        Property::BackgroundPosition => Declared::BackgroundPosition([Length::Percent(0.0); 2]),
+        Property::BackgroundPosition => {
+            Declared::BackgroundPosition([const { Length::Percent(0.0) }; 2])
+        }
         Property::BackgroundAttachment => Declared::BackgroundFixed(false),
         _ => Declared::Color(color::Color::Rgba {
             r: 0,
@@ -2138,7 +2203,7 @@ fn shorthand(
         "flex" => flex(&whole),
         "flex-flow" => flex_flow(&whole),
         "gap" | "grid-gap" => {
-            let read: Vec<Declared> = whole.iter().map(|(v, _)| gap(v)).collect::<Option<_>>()?;
+            let read: Vec<Declared> = whole.iter().map(|v| gap(*v)).collect::<Option<_>>()?;
             let (row, column) = match read.as_slice() {
                 [both] => (both, both),
                 [row, column] => (row, column),
@@ -2175,7 +2240,7 @@ fn ident(value: &Value) -> Option<&str> {
     }
 }
 
-fn global_keyword(values: &[(&Value, &[Value])]) -> Option<Declared> {
+fn global_keyword(values: &[Sibling<'_>]) -> Option<Declared> {
     let [only] = values else {
         return None;
     };
@@ -2187,7 +2252,7 @@ fn global_keyword(values: &[(&Value, &[Value])]) -> Option<Declared> {
     }
 }
 
-fn display(values: &[(&Value, &[Value])]) -> Option<Declared> {
+fn display(values: &[Sibling<'_>]) -> Option<Declared> {
     let [only] = values else {
         let words: Vec<String> = values.iter().map(|(value, _)| keyword(value)).collect();
         let words: Vec<&str> = words.iter().map(String::as_str).collect();
@@ -2229,28 +2294,28 @@ fn display(values: &[(&Value, &[Value])]) -> Option<Declared> {
 }
 
 /// A length, a percentage, or a unitless zero.
-pub fn length(value: &Value) -> Option<Length> {
+pub fn length((value, inner): Sibling<'_>) -> Option<Length> {
     match value {
         Value::Token(Token::Number(n)) if n.value == 0.0 => Some(Length::Px(0.0)),
         Value::Token(Token::Percentage(n)) => Some(Length::Percent(finite(n.value)?)),
         Value::Token(Token::Dimension { number, unit }) => {
             let n = finite(number.value)?;
+            if let Some(px) = math::absolute(unit) {
+                return Some(Length::Px(finite(f64::from(n) * px)?));
+            }
             Some(match unit.to_ascii_lowercase().as_str() {
-                "px" => Length::Px(n),
                 "em" => Length::Em(n),
                 "rem" => Length::Rem(n),
                 "ex" => Length::Ex(n),
                 "ch" => Length::Ch(n),
-                "in" => Length::Px(finite(f64::from(n) * 96.0)?),
-                "cm" => Length::Px(finite(f64::from(n) * 96.0 / 2.54)?),
-                "mm" => Length::Px(finite(f64::from(n) * 96.0 / 25.4)?),
-                "q" => Length::Px(finite(f64::from(n) * 96.0 / 101.6)?),
-                "pt" => Length::Px(finite(f64::from(n) * 96.0 / 72.0)?),
-                "pc" => Length::Px(finite(f64::from(n) * 16.0)?),
                 _ => return None,
             })
         }
-        _ => None,
+        _ => match math::read(value, inner)? {
+            Read::Number(_) => None,
+            Read::Percentage(n) => Some(Length::Percent(cut(n))),
+            Read::Length(length) => Some(length.into()),
+        },
     }
 }
 
@@ -2263,11 +2328,20 @@ pub fn finite(value: impl Into<f64>) -> Option<f32> {
     (value.is_finite() && value.abs() <= LARGEST).then_some(value as f32)
 }
 
-fn length_or_auto(value: &Value) -> Option<LengthOrAuto> {
-    if ident(value).is_some_and(|word| word.eq_ignore_ascii_case("auto")) {
+/// What was worked out, no further from 0 than [`LARGEST`]. What is no number is 0.
+pub fn cut(value: f64) -> f32 {
+    if value.is_nan() {
+        0.0
+    } else {
+        value.clamp(-LARGEST, LARGEST) as f32
+    }
+}
+
+fn length_or_auto(item: Sibling<'_>) -> Option<LengthOrAuto> {
+    if ident(item.0).is_some_and(|word| word.eq_ignore_ascii_case("auto")) {
         return Some(LengthOrAuto::Auto);
     }
-    length(value).map(LengthOrAuto::Length)
+    length(item).map(LengthOrAuto::Length)
 }
 
 /// `xx-small` to `xxx-large`.
@@ -2286,7 +2360,7 @@ pub fn font_size_keyword(word: &str) -> Option<FontSize> {
     Some(FontSize::Keyword(factor))
 }
 
-fn font_size(values: &[(&Value, &[Value])]) -> Option<Declared> {
+fn font_size(values: &[Sibling<'_>]) -> Option<Declared> {
     let [only] = values else {
         return None;
     };
@@ -2298,23 +2372,11 @@ fn font_size(values: &[(&Value, &[Value])]) -> Option<Declared> {
         };
         return Some(Declared::FontSize(size));
     }
-    let size = match length(only.0)? {
+    Some(Declared::FontSize(match length_from_zero(*only)? {
         Length::Em(n) => FontSize::Relative(n),
         Length::Percent(n) => FontSize::Relative(n / 100.0),
         other => FontSize::Length(other),
-    };
-    let negative = match size {
-        FontSize::Relative(n) | FontSize::Keyword(n) => n < 0.0,
-        FontSize::Length(
-            Length::Px(n)
-            | Length::Em(n)
-            | Length::Rem(n)
-            | Length::Ex(n)
-            | Length::Ch(n)
-            | Length::Percent(n),
-        ) => n < 0.0,
-    };
-    (!negative).then_some(Declared::FontSize(size))
+    }))
 }
 
 /// The family a name stands for, if the engine has one like it. The shipped
@@ -2339,7 +2401,7 @@ pub fn families(text: &str) -> Option<Declared> {
     font_family(&values)
 }
 
-fn font_family(values: &[(&Value, &[Value])]) -> Option<Declared> {
+fn font_family(values: &[Sibling<'_>]) -> Option<Declared> {
     // Families separated by commas: one string, or identifiers joined by
     // spaces. `generic` marks a lone identifier, which may name a generic.
     let mut families: Vec<(String, bool)> = Vec::new();
@@ -2407,7 +2469,7 @@ fn is_generic(name: &str) -> bool {
 
 /// `content`: `normal`, `none`, or strings, counters, quotes and attributes.
 /// Pictures are not supported.
-fn content(values: &[(&Value, &[Value])]) -> Option<Declared> {
+fn content(values: &[Sibling<'_>]) -> Option<Declared> {
     match single(values).map(keyword).as_deref() {
         Some("normal") => return Some(Declared::Content(Content::Normal)),
         Some("none") => return Some(Declared::Content(Content::None)),
@@ -2687,7 +2749,7 @@ mod tests {
             Declared::Color(clear),
             Declared::BackgroundImage(None),
             Declared::Repeat(Repeat::BOTH),
-            Declared::BackgroundPosition([Length::Percent(0.0); 2]),
+            Declared::BackgroundPosition([const { Length::Percent(0.0) }; 2]),
             Declared::BackgroundFixed(false),
         ];
         assert_eq!(read("background: none"), initial);
@@ -3180,10 +3242,6 @@ mod tests {
         assert_eq!(
             parse("columns: 2"),
             Err(Dropped::Property("columns".into()))
-        );
-        assert_eq!(
-            parse("--x: 1"),
-            Err(Dropped::Property("custom properties".into()))
         );
         assert_eq!(
             parse("display: ruby"),

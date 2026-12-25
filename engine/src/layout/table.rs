@@ -231,8 +231,9 @@ impl Layout {
         // Behind the last cell only columns with a width have something to put them
         // around.
         let fixed = self.is_fixed(flow);
-        let wide = |column: &&ColumnBox| match self.style(column.flow).width {
-            Size::Px(width) | Size::Percent(width) => fixed || width > 0.0,
+        let wide = |column: &&ColumnBox| match &self.style(column.flow).width {
+            Size::Px(width) | Size::Percent(width) => fixed || *width > 0.0,
+            Size::Math(_) => true,
             Size::Auto => fixed && !grid.cells.is_empty(),
         };
         let cells = grid.cells.iter().map(|cell| cell.columns.end);
@@ -273,7 +274,7 @@ impl Layout {
         let mut most = ((most + between) as f32).max(least);
         // Chromium has nothing to go by then, and takes all the room there is.
         let style = self.style(flow);
-        if style.table.fixed && matches!(style.width, Size::Percent(_)) {
+        if style.table.fixed && style.width.has_percentage() {
             most = columns::WIDEST as f32;
         }
         (least, most)
@@ -421,7 +422,8 @@ impl Layout {
             ..Wish::default()
         };
         match style.width {
-            Size::Auto => (min > 0.0).then_some(wish),
+            // As Chromium has it, what is only partly a percentage says nothing here.
+            Size::Auto | Size::Math(_) => (min > 0.0).then_some(wish),
             Size::Percent(percent) => Some(Wish {
                 percent: Some(f64::from(percent.max(0.0))),
                 ..wish
@@ -442,6 +444,8 @@ impl Layout {
         let least = least.min(sizing.max_width);
         let min = if fixed {
             0.0
+        } else if self.style(flow).min_width.has_percentage() {
+            least
         } else {
             least.max(sizing.min_width)
         };
@@ -776,7 +780,7 @@ impl Layout {
             let (set, percent) = match self.style(group.flow).height {
                 Size::Px(height) => (Some(f64::from(height.max(0.0))), None),
                 Size::Percent(percent) => (None, Some(f64::from(percent.max(0.0)))),
-                Size::Auto => (None, None),
+                Size::Auto | Size::Math(_) => (None, None),
             };
             if let Some(height) = set {
                 rows::grow(rows, height, gap, For::Group);
@@ -885,7 +889,7 @@ impl Layout {
             Size::Percent(percent) => {
                 row.percent = Some(row.percent.unwrap_or(0.0).max(f64::from(percent)));
             }
-            Size::Auto => {}
+            Size::Auto | Size::Math(_) => {}
         }
         row.set |= row.percent.is_some();
         (row, above)
@@ -1133,7 +1137,7 @@ impl Layout {
             let shows = part.background.a != 0 || part.background_image.image.is_some();
             shows.then_some(Behind {
                 color: part.background,
-                image: part.background_image,
+                image: part.background_image.clone(),
                 corner: (part.x - corner.0, part.y - corner.1),
                 size: (part.width, part.height),
             })

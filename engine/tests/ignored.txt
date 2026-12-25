@@ -1,6 +1,6 @@
 article: 0
 boxes: 0
-broken: 25
+broken: 24
     @media features
     @nonsense
     @supports
@@ -15,17 +15,16 @@ broken: 25
     property border-radius
     property box-shadow
     property colour
-    property custom properties
     property transform
     selector :hover
     value background: linear-gradient(90deg, #b00020, #1f4f82)
     value border-color: ?
     value color:
     value color: #b00020 color: #b00020
-    value color: var(--accent)
+    value color: oklch(48% 0.19 23)
     value grid-template-columns: subgrid
     value grid-template-rows: masonry
-    value width: calc(50% - 20px)
+    value width: calc(50% * sin(0.5))
 discussion: 0
 flexbox: 0
 forms: 2

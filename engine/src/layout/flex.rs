@@ -66,7 +66,7 @@ fn wanted(style: &ComputedStyle, of: Option<f32>, size: Option<f32>, edges: f32)
         BoxSizing::ContentBox => 0.0,
         BoxSizing::BorderBox => edges,
     };
-    match style.flex.basis? {
+    match style.flex.basis.as_ref()? {
         Size::Auto => size,
         basis => basis.definite(of).map(|basis| (basis - less).max(0.0)),
     }
@@ -283,7 +283,7 @@ impl Layout {
     /// nothing in them wraps.
     pub(super) fn flex_extremes(&self, flow: usize) -> (f32, f32) {
         let style = &self.style(flow).flex;
-        let gap = style.column_gap.definite(None).unwrap_or(0.0);
+        let gap = style.column_gap.resolve(0.0);
         let (mut narrowest, mut widest) = (0.0f32, 0.0f32);
         let contents = self.tree.boxes.get(flow).map(|holder| &holder.contents);
         let items = contents.into_iter().flatten().filter_map(|content| {
@@ -331,21 +331,21 @@ impl Layout {
     /// if that says how tall it is.
     fn stretched_width(&self, container: usize, flow: usize) -> Option<f32> {
         let picture = self.picture(flow).filter(|picture| picture.has_shape())?;
-        let (around, style) = (self.style(container).flex, self.style(flow));
+        let (around, style) = (&self.style(container).flex, self.style(flow));
         let align = match style.flex.align_self.at {
             Align::Auto => around.align_items.at,
             own => own,
         };
         let auto = [
-            style.width,
-            style.height,
-            style.margin[TOP],
-            style.margin[BOTTOM],
+            &style.width,
+            &style.height,
+            &style.margin[TOP],
+            &style.margin[BOTTOM],
         ];
         if around.direction.column
             || around.wrap.wraps
             || !matches!(align, Align::Normal | Align::Stretch)
-            || auto.map(|size| size == Size::Auto) != [true, true, false, false]
+            || auto.map(|size| *size == Size::Auto) != [true, true, false, false]
         {
             return None;
         }
@@ -376,7 +376,7 @@ impl Layout {
         match self.own(flow).map(|own| own.shrinks) {
             None | Some(Shrinks::AsAnyBox) => style.clips,
             Some(Shrinks::Never) => false,
-            Some(Shrinks::WithPercentage) => !column && matches!(style.width, Size::Percent(_)),
+            Some(Shrinks::WithPercentage) => !column && style.width.has_percentage(),
         }
     }
 
@@ -444,9 +444,9 @@ impl Layout {
         let (Some(frame), Some(holder)) = (self.frames.last(), self.tree.boxes.get(flow)) else {
             return;
         };
-        let style = self.style(flow).flex;
+        let style = self.style(flow).flex.clone();
         let column = style.direction.column;
-        let row_gap = style.row_gap.definite(frame.definite_height).unwrap_or(0.0);
+        let row_gap = style.row_gap.resolve(frame.definite_height.unwrap_or(0.0));
         let column_gap = style.column_gap.resolve(frame.content_width);
         let (gap, line_gap) = if column {
             (row_gap, column_gap)
@@ -494,18 +494,18 @@ impl Layout {
     fn flex_item(&self, flex: &Flex, flow: usize, align_items: Alignment) -> Item {
         let style = self.style(flow);
         let sizing = self.plain_sizing(flow, Some(flex.width), flex.percent_height);
-        let auto = style.margin.map(|margin| margin == Size::Auto);
+        let auto = style.margin.each_ref().map(|margin| *margin == Size::Auto);
         let align = match style.flex.align_self {
             Alignment::AUTO => align_items,
             own => own,
         };
         let (sides, size) = if flex.column {
-            ([LEFT, RIGHT], style.width)
+            ([LEFT, RIGHT], &style.width)
         } else {
-            ([TOP, BOTTOM], style.height)
+            ([TOP, BOTTOM], &style.height)
         };
         let stretches = matches!(align.at, Align::Normal | Align::Stretch)
-            && size == Size::Auto
+            && *size == Size::Auto
             && !sides.iter().any(|&side| auto[side]);
         // A box to tick stays square, in the middle of the room it would fill.
         let square = stretches && self.is_ticked(flow);

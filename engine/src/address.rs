@@ -1,17 +1,18 @@
 //! What the addresses written on a page or in a style sheet lead to.
 
 use crate::dom::{Document, Namespace};
+use std::sync::Arc;
 use web_address::{Refused, WebAddress};
 
 /// What addresses are resolved against. Without one, as for the browser's own
 /// style sheet, only absolute addresses lead anywhere.
-#[derive(Clone, Debug, Default)]
-pub struct Base(Option<WebAddress>);
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Base(Option<Arc<WebAddress>>);
 
 impl Base {
     /// The base of a style sheet, or of a page without a `<base>`.
     pub fn at(address: &str) -> Base {
-        Base(WebAddress::parse(address).ok())
+        Base(WebAddress::parse(address).ok().map(Arc::new))
     }
 
     /// The base of the page at `address`: its first `<base>` with an `href`, if
@@ -32,7 +33,9 @@ impl Base {
             // Nothing beside a file on the computer ever opens, and the library
             // panics in debug builds on some relative addresses there.
             Ok(base) if base.scheme() == "file" => Base::default(),
-            Ok(base) if !matches!(base.scheme(), "data" | "javascript") => Base(Some(base)),
+            Ok(base) if !matches!(base.scheme(), "data" | "javascript") => {
+                Base(Some(Arc::new(base)))
+            }
             _ => self.clone(),
         }
     }
