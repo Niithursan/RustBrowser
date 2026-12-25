@@ -860,6 +860,9 @@ mod tests {
         )
     }
 
+    /// A page, and where Edge has its elements with an ID.
+    type Expected = (&'static str, &'static [(&'static str, [f32; 4])]);
+
     #[test]
     fn columns_share_the_room_by_their_sizes() {
         let cells = "<div id=a></div><div id=b></div><div id=c></div><div id=d></div>";
@@ -1287,7 +1290,7 @@ mod tests {
 
     #[test]
     fn spread_tracks_count_what_is_between_them() {
-        let pages: [(&str, &[(&str, [f32; 4])]); 2] = [
+        let pages: [Expected; 2] = [
             (
                 "<div style='display: grid; width: 290px; grid-template-columns: repeat(4, \
                  20px); justify-content: space-between'><b id=a style='grid-column: 1 / \
@@ -1316,7 +1319,7 @@ mod tests {
 
     #[test]
     fn rows_before_the_first_line_stand_alone_without_explicit_ones() {
-        let pages: [(&str, &[(&str, [f32; 4])]); 4] = [
+        let pages: [Expected; 4] = [
             (
                 "<div id=g style='display: grid; grid-auto-rows: 10px'><b id=a \
                  style='grid-row: span 1 / -3'></b></div>",
@@ -1361,7 +1364,7 @@ mod tests {
 
     #[test]
     fn flexible_rows_share_the_height_that_they_made() {
-        let pages: [(&str, &[(&str, [f32; 4])]); 4] = [
+        let pages: [Expected; 4] = [
             (
                 "<div id=g style='display: grid; grid-template-rows: repeat(2, minmax(0, \
                  0.4fr))'><b id=a style='grid-row: 2; height: 100px'></b></div>",
@@ -1398,7 +1401,7 @@ mod tests {
 
     #[test]
     fn items_over_several_tracks_make_them_grow_up_to_their_limits() {
-        let pages: [(&str, &[(&str, [f32; 4])]); 4] = [
+        let pages: [Expected; 4] = [
             (
                 "<div style='display: grid; grid-template-columns: 20px 20px; \
                  grid-template-rows: auto auto'><b id=a style='padding: 5px; grid-row: span \
@@ -1447,7 +1450,7 @@ mod tests {
 
     #[test]
     fn smallest_and_largest_heights_go_by_the_row() {
-        let pages: [(&str, &[(&str, [f32; 4])]); 2] = [
+        let pages: [Expected; 2] = [
             (
                 "<div id=g style='display: grid; justify-items: start'><b id=a \
                  style='max-height: 20%; align-self: end; width: 10px'><i style='height: \
@@ -1473,7 +1476,7 @@ mod tests {
 
     #[test]
     fn offsets_in_percent_are_of_the_area() {
-        let pages: [(&str, &[(&str, [f32; 4])]); 1] = [(
+        let pages: [Expected; 1] = [(
             "<div style='display: grid; width: 300px; grid-template-columns: 100px \
                  100px; grid-template-rows: auto'><b id=a style='position: relative; left: \
                  10%; top: 50%; height: 40px'></b><b id=b style='position: relative; right: \
@@ -1490,7 +1493,7 @@ mod tests {
 
     #[test]
     fn items_without_a_line_that_go_by_their_row_stand_on_no_baseline() {
-        let pages: [(&str, &[(&str, [f32; 4])]); 3] = [
+        let pages: [Expected; 3] = [
             (
                 "<div style='display: grid; width: 200px; grid-template-columns: 100px \
                  100px; align-items: baseline; font: 10px/20px Courier New'><b id=a>x</b><b \
@@ -1528,7 +1531,7 @@ mod tests {
     fn pictures_in_a_grid_keep_their_size_unless_they_are_stretched() {
         // 40 by 20 pixels.
         let png = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACgAAAAUCAAAAADaLSBnAAAAFElEQVR4nGNwIBIwjCocVTiqEAQAZfTIAQpzOyEAAAAASUVORK5CYII=";
-        let pages: [(&str, &[(&str, [f32; 4])]); 12] = [
+        let pages: [Expected; 12] = [
             (
                 "<div style='display: grid; grid-template-columns: 100px; \
                  grid-template-rows: 60px'><img id=x src=PNG style=''></div>",
@@ -1604,7 +1607,7 @@ mod tests {
 
     #[test]
     fn controls_fill_their_area_but_pages_do_not() {
-        let pages: [(&str, &[(&str, [f32; 4])]); 1] = [(
+        let pages: [Expected; 1] = [(
             "<div style='display: grid; grid-template-columns: 150px 150px; \
                  grid-auto-rows: 60px'><button id=a></button><input id=b><table id=c><td \
                  class=t></table><select id=d></select><hr id=e><iframe \

@@ -1183,12 +1183,14 @@ and `all`, and `style` attributes, with `!important`, `inherit`, `initial` and
 `unset`. Selectors: type, class, ID, attribute, the four combinators, `:root`,
 `:empty`, `:link`, `:not()`, the `:first-child` and `:nth-child()` family,
 `::before` and `::after`. Properties so far: `display` (`block`, `flow-root`,
-`list-item`, `inline`, `inline-block`, `flex`, `inline-flex`, `none`, and the values for
-tables and their parts), tables (`table-layout`, `border-collapse`, `border-spacing`,
+`list-item`, `inline`, `inline-block`, `flex`, `inline-flex`, `grid`, `inline-grid`,
+`none`, and the values for tables and their parts), tables (`table-layout`, `border-collapse`, `border-spacing`,
 `caption-side`, `empty-cells`, `vertical-align`, `colspan`, `rowspan` and `span`), flexbox
 (`flex` and `flex-flow` with their parts, `order`, `gap`, `justify-content`, `align-items`,
 `align-self`, `align-content`, `place-content`, `place-items`, `place-self` and the old
-`-webkit-` names), `color`, text (`font` and its family, size, weight,
+`-webkit-` names), grid (`grid` and `grid-template` with their parts, `grid-auto-rows`,
+`grid-auto-columns`, `grid-auto-flow`, `grid-area` with its parts, `justify-items` and
+`justify-self`, which also moves blocks outside a grid), `color`, text (`font` and its family, size, weight,
 style and line height, `text-align` with `justify` and the `-webkit-` values that also move blocks, `text-indent`, `letter-spacing`,
 `word-spacing`, `text-transform`, `text-decoration` with its line and colour,
 `white-space`, `vertical-align`), the box model (`width`,
@@ -1205,7 +1207,13 @@ units. Block boxes follow the CSS 2 box model, vertical margins collapse where
 CSS 2 says they do, and border widths snap to whole screen pixels. Flexbox follows
 the standard, and Edge where the standard leaves something open; `visibility: collapse`
 only hides an item, and `safe` counts only across the row for a box out of the flow.
-Tables follow the standard and Edge in the same way: parts that the page leaves out are
+Grids follow both in the same way: tracks of every kind with `minmax()`, `fit-content()`
+and `repeat()`, `auto-fill` and `auto-fit` included, lines and areas with names, placement
+with and without `dense`, and boxes out of the flow in the area they name. A grid has at
+most 10,000 rows and as many columns, and what goes past them is in the last one. `subgrid`
+and masonry are ignored, `justify-self: baseline` counts as `start`, and a tick box stays
+square where Edge stretches its box.
+Tables follow the standard and Edge too: parts that the page leaves out are
 made up, a column that is not shown (`visibility: collapse`) takes no room, and pages in
 quirks mode get the cell heights and margins that Edge gives them. A cell spans at most
 1,000 columns and 65,534 rows. The cells of one page share borders in at most about a
@@ -1243,7 +1251,8 @@ with the browser are in `engine/pages/`: Start (`start.html`) lists the others, 
 colours, Article (`article.html`) shows text: lines, alignment, styles, spacing,
 white space and inline blocks, Magazine (`magazine.html`) shows floats, positioned
 and overlapping boxes, opacity and a header that stays in place, Flexbox (`flexbox.html`) shows rows and
-columns that share their room, wrap and line up, Tables (`tables.html`) shows column widths,
+columns that share their room, wrap and line up, Grid (`grid.html`) shows rows and columns
+that share their sizes, with names, spans and alignment, Tables (`tables.html`) shows column widths,
 cells over several rows and columns, captions and shared borders, Discussion
 (`discussion.html`) shows replies in nested tables, laid out by old attributes, Lists
 (`lists.html`) shows nested lists, numbers and bullets, counters, quotes and text that
@@ -1267,7 +1276,7 @@ what stands in for it, as `<video>` and `<audio>` do.
 Elements with a drawing of their own, such as `<progress>`, show only what is in them,
 SVG, MathML and templates are read but not drawn yet, and each such element on a page is
 named in the same list. Elements nest at most
-512 levels. A page stops loading at 2 million nodes, or earlier when its boxes and text
+512 levels. A page stops loading at 2 million nodes, or earlier when its boxes, styles and text
 would take more than about 850 MiB, and a picture stops at 1 million drawing steps: in
 both cases the page shows what it has, and the browser's notice bar says so until the tab
 moves to another page. Past 256 MiB of copies for
@@ -1296,7 +1305,7 @@ that long, a `#section` is jumped to when it arrives, and none of this moves the
 once a person scrolls. The measuring test loads a page of 2 MB while it scrolls all the time
 and reports the longest wait, which should be at most 100 ms. A few things are still done in one go and can take
 longer: one paragraph or style rule of megabytes, one large picture, sharing out the room
-in one flex container or table of very many items, the list of up to
+in one flex container, grid or table of very many items, the list of up to
 1 million drawing steps, and each walk over all of a large page.
 
 Own-engine tabs (Windows, development builds only): Settings > System >

@@ -295,7 +295,7 @@ fn every_test_page_stays_within_its_memory_limit() {
         .filter(|path| path.extension().is_some_and(|e| e == "html"))
         .map(|path| path.file_stem().unwrap().to_str().unwrap().to_owned())
         .collect();
-    assert_eq!(names.len(), 13);
+    assert_eq!(names.len(), 14);
     let mut over = Vec::new();
     for name in names {
         let signal = Arc::new(Signal::default());

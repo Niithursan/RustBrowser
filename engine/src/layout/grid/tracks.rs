@@ -15,7 +15,7 @@ const LOOKS_FOR_ITEM: usize = 256;
 const LOOKS: usize = 10_000;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum Min {
+enum Base {
     Fixed(f64),
     Auto,
     MinContent,
@@ -23,7 +23,7 @@ enum Min {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum Max {
+enum Limit {
     Fixed(f64),
     Auto,
     MinContent,
@@ -32,25 +32,25 @@ enum Max {
     Fr(f64),
 }
 
-impl Min {
+impl Base {
     fn is_intrinsic(self) -> bool {
-        !matches!(self, Min::Fixed(_))
+        !matches!(self, Base::Fixed(_))
     }
 }
 
-impl Max {
+impl Limit {
     fn is_intrinsic(self) -> bool {
-        !matches!(self, Max::Fixed(_) | Max::Fr(_))
+        !matches!(self, Limit::Fixed(_) | Limit::Fr(_))
     }
 
     /// Goes by how large contents are when nothing in them wraps.
     fn is_widest(self) -> bool {
-        matches!(self, Max::Auto | Max::MaxContent | Max::Fit(_))
+        matches!(self, Limit::Auto | Limit::MaxContent | Limit::Fit(_))
     }
 
     fn factor(self) -> Option<f64> {
         match self {
-            Max::Fr(factor) => Some(factor),
+            Limit::Fr(factor) => Some(factor),
             _ => None,
         }
     }
@@ -60,8 +60,8 @@ impl Max {
 #[derive(Clone, Debug)]
 struct Set {
     count: f64,
-    min: Min,
-    max: Max,
+    min: Base,
+    max: Limit,
     /// How large each is, and how large it may get.
     base: f64,
     limit: f64,
@@ -75,26 +75,26 @@ impl Set {
     fn new(size: TrackSize, units: &Units, percent_of: Option<f64>, count: u32) -> Set {
         let length = |length| units.resolve(length, percent_of);
         let min = match size.min {
-            Breadth::Length(l) => length(l).map_or(Min::Auto, Min::Fixed),
-            Breadth::MinContent => Min::MinContent,
-            Breadth::MaxContent => Min::MaxContent,
-            Breadth::Auto | Breadth::Fr(_) | Breadth::FitContent(_) => Min::Auto,
+            Breadth::Length(l) => length(l).map_or(Base::Auto, Base::Fixed),
+            Breadth::MinContent => Base::MinContent,
+            Breadth::MaxContent => Base::MaxContent,
+            Breadth::Auto | Breadth::Fr(_) | Breadth::FitContent(_) => Base::Auto,
         };
         let max = match size.max {
-            Breadth::Length(l) => length(l).map_or(Max::Auto, Max::Fixed),
-            Breadth::Fr(factor) => Max::Fr(factor.into()),
-            Breadth::MinContent => Max::MinContent,
-            Breadth::MaxContent => Max::MaxContent,
-            Breadth::Auto => Max::Auto,
-            Breadth::FitContent(l) => length(l).map_or(Max::MaxContent, Max::Fit),
+            Breadth::Length(l) => length(l).map_or(Limit::Auto, Limit::Fixed),
+            Breadth::Fr(factor) => Limit::Fr(factor.into()),
+            Breadth::MinContent => Limit::MinContent,
+            Breadth::MaxContent => Limit::MaxContent,
+            Breadth::Auto => Limit::Auto,
+            Breadth::FitContent(l) => length(l).map_or(Limit::MaxContent, Limit::Fit),
         };
         let base = match min {
-            Min::Fixed(size) => size,
+            Base::Fixed(size) => size,
             _ => 0.0,
         };
         let limit = match max {
-            Max::Fixed(size) => size.max(base),
-            Max::Fr(_) => base,
+            Limit::Fixed(size) => size.max(base),
+            Limit::Fr(_) => base,
             _ => f64::INFINITY,
         };
         Set {
@@ -353,7 +353,7 @@ impl Axis {
             stretch.closed &= items == 0;
             if stretch.closed {
                 for set in &mut self.sets[stretch.sets.clone()] {
-                    (set.min, set.max) = (Min::Fixed(0.0), Max::Fixed(0.0));
+                    (set.min, set.max) = (Base::Fixed(0.0), Limit::Fixed(0.0));
                     (set.base, set.limit, set.count) = (0.0, 0.0, 0.0);
                 }
             }
@@ -393,7 +393,7 @@ impl Axis {
         let mut length = 0.0;
         for set in &self.sets[self.sets_of(&over)] {
             match (set.min, set.max) {
-                (Min::Fixed(min), Max::Fixed(max)) if max <= min => length += min * set.count,
+                (Base::Fixed(min), Limit::Fixed(max)) if max <= min => length += min * set.count,
                 _ => return None,
             }
         }
@@ -406,7 +406,7 @@ impl Axis {
     /// Whether any track goes by what is in it.
     pub fn goes_by_contents(&self) -> bool {
         let mut sets = self.sets.iter();
-        sets.any(|set| set.min.is_intrinsic() || !matches!(set.max, Max::Fixed(_)))
+        sets.any(|set| set.min.is_intrinsic() || !matches!(set.max, Limit::Fixed(_)))
     }
 
     /// Gives every track its size. `stretches` is whether those that are `auto` share
@@ -414,12 +414,12 @@ impl Axis {
     pub fn size(&mut self, needs: &[Need], room: Room, stretches: bool) {
         for set in &mut self.sets {
             set.base = match set.min {
-                Min::Fixed(size) => size,
+                Base::Fixed(size) => size,
                 _ => 0.0,
             };
             set.limit = match set.max {
-                Max::Fixed(size) => size.max(set.base),
-                Max::Fr(_) => set.base,
+                Limit::Fixed(size) => size.max(set.base),
+                Limit::Fr(_) => set.base,
                 _ => f64::INFINITY,
             };
         }
@@ -460,7 +460,7 @@ impl Axis {
         if let Room::Known(length) = room
             && stretches
         {
-            let auto = |set: &&mut Set| set.max == Max::Auto;
+            let auto = |set: &&mut Set| set.max == Limit::Auto;
             let count: f64 = self.sets.iter_mut().filter(auto).map(|set| set.count).sum();
             let free = length - self.total();
             if free > 0.0 && count > 0.0 {
@@ -495,10 +495,10 @@ impl Axis {
                 let flexible = set.max.factor().is_some();
                 sum.intrinsic += u32::from(intrinsic || flexible);
                 sum.flexible += u32::from(flexible);
-                sum.auto += u32::from(set.min == Min::Auto);
-                sum.loose += u32::from(!matches!(set.max, Max::Fixed(_)));
+                sum.auto += u32::from(set.min == Base::Auto);
+                sum.loose += u32::from(!matches!(set.max, Limit::Fixed(_)));
                 match set.max {
-                    Max::Fixed(size) | Max::Fit(size) => sum.limits += size * set.count,
+                    Limit::Fixed(size) | Limit::Fit(size) => sum.limits += size * set.count,
                     _ => sum.unlimited += 1,
                 }
             }
@@ -582,7 +582,7 @@ impl Axis {
             flexible,
             Phase {
                 needs: |over| over.min,
-                affects: |set| matches!(set.min, Min::MinContent | Min::MaxContent),
+                affects: |set| matches!(set.min, Base::MinContent | Base::MaxContent),
                 beyond: by_contents,
                 limits: false,
             },
@@ -592,7 +592,7 @@ impl Axis {
             flexible,
             Phase {
                 needs: |over| over.max,
-                affects: |set| set.min == Min::MaxContent,
+                affects: |set| set.min == Base::MaxContent,
                 beyond: widest,
                 limits: false,
             },
@@ -654,7 +654,7 @@ impl Axis {
                 }
                 // How far it goes before all others are at their limits too.
                 let most = match (phase.limits, set.max) {
-                    (true, Max::Fit(most)) if set.grows || set.limit.is_infinite() => most,
+                    (true, Limit::Fit(most)) if set.grows || set.limit.is_infinite() => most,
                     (true, _) if set.grows || set.limit.is_infinite() => f64::INFINITY,
                     _ => set.limit,
                 };
@@ -683,7 +683,7 @@ impl Axis {
                         let set = &self.sets[at];
                         let headroom = match set.max {
                             _ if !all && !(phase.beyond)(set) => continue,
-                            Max::Fit(most) if phase.limits => most - size(set) - share,
+                            Limit::Fit(most) if phase.limits => most - size(set) - share,
                             _ => f64::INFINITY,
                         };
                         beyond.push((at, count, headroom.max(0.0)));
