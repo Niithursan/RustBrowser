@@ -1512,7 +1512,8 @@ let typed='',shown=null,pick=-1,deleting=false;
 const open=()=>!!dropdown&&dropdown.panel===panel;
 const rows=()=>[...panel.querySelectorAll('[role=option]')];
 const completed=()=>!!shown?.inline&&input.value===shown.inline.text&&input.value!==typed;
-function looksLikeAddress(text){return!/\s/.test(text)&&(/^\d+(\.\d+){3}(:\d+)?([\/?#]|$)/.test(text)||/^\[[\da-f:.]+\](:\d+)?([\/?#]|$)/i.test(text)||!!latestState?.own_page&&/^rust-browser:test\/[a-z]+$/.test(text)||/^[a-z][a-z\d+.-]*:\/\//i.test(text)||/^localhost(:\d+)?([\/?#]|$)/i.test(text)||/^[^\/?#\s]+\.[a-z\d-]{2,}(:\d+)?([\/?#]|$)/i.test(text))}
+// As in `navigation::typed`; text like `name:password@host` is refused there, never searched.
+function looksLikeAddress(text){return!/\s/.test(text)&&(/:.*@[^@\/?#]/.test(text)||/^\d+(\.\d+){3}(:\d+)?([\/?#]|$)/.test(text)||/^\[[\da-f:.]+\](:\d+)?([\/?#]|$)/i.test(text)||!!latestState?.own_page&&/^rust-browser:test\/[a-z]+$/.test(text)||/^[a-z][a-z\d+.-]*:\/\//i.test(text)||/^localhost(:\d+)?([\/?#]|$)/i.test(text)||/^[^\/?#\s]+\.[a-z\d-]{2,}(:\d+)?([\/?#]|$)/i.test(text))}
 function shownUrl(url){try{const u=new URL(url);return u.host.replace(/^www\./,'')+(u.pathname==='/'&&!u.search&&!u.hash?'':u.pathname)+u.search+u.hash}catch{return url}}
 // `text` with the typed words in bold, built from text nodes, never markup.
 function marked(text,el){const words=typed.toLowerCase().split(/\s+/).filter(Boolean),low=text.toLowerCase();let at=0;

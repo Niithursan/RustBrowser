@@ -3428,6 +3428,9 @@ fn press_toolbar_key(s: &Session, key: &str, code: i32, text: &str) -> Result<()
     Ok(())
 }
 
+/// Unfinished typing that Enter would refuse, so the list must not offer to search for it.
+const LOGIN_DRAFT: &str = "my_name:secret@intranet";
+
 /// Typing the start of a visited site completes it inline, with the added part
 /// selected, and lists the matching pages from history under the field; the
 /// arrow keys and Enter open a listed page; with the list open, a press on the
@@ -3541,7 +3544,7 @@ fn suggest_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
             toolbar_cdp(
                 s,
                 "Input.insertText",
-                serde_json::json!({ "text": "a draft" }),
+                serde_json::json!({ "text": LOGIN_DRAFT }),
             )?;
             eval_toolbar(p, SUGGEST_REPORT)?;
             p.next();
@@ -3550,12 +3553,15 @@ fn suggest_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
         // so the field shows the page's address again.
         6 => {
             let Some(r) = answer(p)? else { return Ok(()) };
-            if r["open"] != true || r["value"] != "a draft" {
+            if r["open"] != true || r["value"] != LOGIN_DRAFT {
                 if p.at.elapsed() > STALLED {
                     return Err(format!("No list for a typed draft: {r}"));
                 }
                 eval_toolbar(p, SUGGEST_REPORT)?;
                 return Ok(());
+            }
+            if r["titles"][0] != LOGIN_DRAFT {
+                return Err(format!("The list offers to search for a login: {r}"));
             }
             p.next();
         }

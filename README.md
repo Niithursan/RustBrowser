@@ -416,6 +416,11 @@ Enter or a click opens it, and Escape closes the list. Suggestions come only fro
 the library on this device: nothing you type is sent anywhere before you press
 Enter. Private windows have no history, so they only offer the search or address.
 
+Text without spaces that looks like `name:password@host` is never searched, so that a
+typed password does not reach the search engine. It is refused, unless it is also an
+ordinary address: `name:12/secret@host` opens the server `name` at port 12, as
+`localhost:8080/@page` has to. The list offers no search for it either.
+
 Native WebView2 navigation errors are announced to screen readers, and WebView2
 displays its built-in network and certificate error pages. Invalid input and blocked
 schemes show a notice. No certificate validation bypass is installed. An HTTP error
@@ -1305,7 +1310,8 @@ there, or chosen from the suggestions, shows a refusal page with the address and
 in system engine**, which opens it in a new tab. Nothing is looked up or sent before
 that. Anything that is not a website's address or words, such as `file:`, is an error as in
 other tabs. A website's address with a username or password in it is refused for that, and is shown and
-opened without them; one that is over 8,192 bytes long is refused without a button,
+opened without them. If it is unclear where the password ends, because of a `/` or `?` in
+it or another `@` further on, a notice refuses it instead of a page. An address that is over 8,192 bytes long is refused without a button,
 because the system engine does not open it either. Typed words show a refusal page with **Search in system engine**. A refusal page
 has its place in the tab's Back list, and Reload checks the address again. A test
 page's address, such as `rust-browser:test/boxes`, opens that page. Bookmarks, history
