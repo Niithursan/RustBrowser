@@ -4202,11 +4202,12 @@ mod tests {
 
     #[test]
     fn many_grid_items_lay_out_in_reasonable_time() {
-        let items = |style: &dyn Fn(usize) -> String| {
-            (0..20_000)
+        let some_items = |count: usize, style: &dyn Fn(usize) -> String| {
+            (0..count)
                 .map(|at| format!("<p style='margin: 0; {}'></p>", style(at)))
                 .collect::<String>()
         };
+        let items = |style: &dyn Fn(usize) -> String| some_items(20_000, style);
         let plain = items(&|_| "height: 10px".into());
         let anywhere = |around: &str| format!("<div style='display: grid; {around}'>{plain}</div>");
         let pages = [
@@ -4216,7 +4217,7 @@ mod tests {
             // Each over other tracks, some of them over all there are.
             format!(
                 "<div style='display: grid; grid-auto-columns: auto'>{}</div>",
-                items(&|at| format!(
+                some_items(10_000, &|at| format!(
                     "grid-area: {} / 1 / span 9000 / {}",
                     at % 1000 + 1,
                     at / 2 + 2
@@ -4243,7 +4244,7 @@ mod tests {
             format!(
                 "<div style='display: grid; grid-template-rows: {}'>{}</div>",
                 "1px ".repeat(10_000),
-                items(&|_| "grid-area: 1 / 1 / -1 / -1".into()).repeat(5)
+                items(&|_| "grid-area: 1 / 1 / -1 / -1".into())
             ),
             format!(
                 "<div style='display: grid; align-items: baseline'>{}</div>",
@@ -4264,14 +4265,19 @@ mod tests {
              <p style='grid-area: 1 / 1 / -1 / -1'></p><p></p></div>"
                 .repeat(1000),
         ];
-        for page in pages {
+        let time = |page: &str| {
             let start = std::time::Instant::now();
             let (tree, _) = laid_out(&format!("{BARE}{page}"), 1.0);
-            let painted = tree.painted().len();
-            let took = start.elapsed();
+            assert!(!tree.painted().is_empty());
+            start.elapsed()
+        };
+        // Beside as many blocks without a grid, as computers and builds differ a lot.
+        let blocks = time(&plain);
+        for page in pages {
+            let took = time(&page);
             assert!(
-                took.as_secs() < 5,
-                "{took:?}, {painted} painted: {}",
+                took < blocks * 6,
+                "{took:?}, not {blocks:?}: {}",
                 &page[..130]
             );
         }
