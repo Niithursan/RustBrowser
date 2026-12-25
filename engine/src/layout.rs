@@ -4065,6 +4065,36 @@ mod tests {
         assert_eq!(page_height(&root), 0.0);
     }
 
+    /// Lays each page out in at most six times what 20,000 plain blocks take. Computers and
+    /// builds differ too much for a limit in seconds, and one that is busy for a moment gets
+    /// two more tries, each beside blocks of its own.
+    fn lay_out_about_as_fast_as_blocks(pages: &[String]) {
+        const MOST: u32 = 6;
+        let time = |page: &str| {
+            let start = std::time::Instant::now();
+            let (tree, _) = laid_out(&format!("{BARE}{page}"), 1.0);
+            assert!(!tree.painted().is_empty());
+            start.elapsed()
+        };
+        let blocks = "<p style='margin: 0; height: 10px'></p>".repeat(20_000);
+        let mut beside = time(&blocks);
+        for page in pages {
+            let mut took = time(page);
+            for _ in 0..2 {
+                if took < beside * MOST {
+                    break;
+                }
+                beside = time(&blocks);
+                took = time(page);
+            }
+            assert!(
+                took < beside * MOST,
+                "{took:?}, not {beside:?}: {}",
+                &page[..90]
+            );
+        }
+    }
+
     #[test]
     fn many_floats_and_positioned_boxes_lay_out_in_reasonable_time() {
         let many = |one: &str, count: usize| one.repeat(count);
@@ -4112,17 +4142,7 @@ mod tests {
                 1_000,
             ),
         ];
-        for page in pages {
-            let start = std::time::Instant::now();
-            let (tree, _) = laid_out(&format!("{BARE}{page}"), 1.0);
-            let painted = tree.painted().len();
-            let took = start.elapsed();
-            assert!(
-                took.as_secs() < 5,
-                "{took:?}, {painted} painted: {}",
-                &page[..90]
-            );
-        }
+        lay_out_about_as_fast_as_blocks(&pages);
     }
 
     #[test]
@@ -4159,17 +4179,7 @@ mod tests {
             ),
             "<div style='display: flex'><p>a</p></div>".repeat(10_000),
         ];
-        for page in pages {
-            let start = std::time::Instant::now();
-            let (tree, _) = laid_out(&format!("{BARE}{page}"), 1.0);
-            let painted = tree.painted().len();
-            let took = start.elapsed();
-            assert!(
-                took.as_secs() < 5,
-                "{took:?}, {painted} painted: {}",
-                &page[..90]
-            );
-        }
+        lay_out_about_as_fast_as_blocks(&pages);
     }
 
     #[test]
@@ -4265,22 +4275,7 @@ mod tests {
              <p style='grid-area: 1 / 1 / -1 / -1'></p><p></p></div>"
                 .repeat(1000),
         ];
-        let time = |page: &str| {
-            let start = std::time::Instant::now();
-            let (tree, _) = laid_out(&format!("{BARE}{page}"), 1.0);
-            assert!(!tree.painted().is_empty());
-            start.elapsed()
-        };
-        // Beside as many blocks without a grid, as computers and builds differ a lot.
-        let blocks = time(&plain);
-        for page in pages {
-            let took = time(&page);
-            assert!(
-                took < blocks * 6,
-                "{took:?}, not {blocks:?}: {}",
-                &page[..130]
-            );
-        }
+        lay_out_about_as_fast_as_blocks(&pages);
     }
 
     #[test]
@@ -4392,17 +4387,7 @@ mod tests {
             "<table><tr><td>a</table>".repeat(5000),
             "<table><td>".repeat(170),
         ];
-        for page in pages {
-            let start = std::time::Instant::now();
-            let (tree, _) = laid_out(&format!("{BARE}{page}"), 1.0);
-            let painted = tree.painted().len();
-            let took = start.elapsed();
-            assert!(
-                took.as_secs() < 10,
-                "{took:?}, {painted} painted: {}",
-                &page[..90]
-            );
-        }
+        lay_out_about_as_fast_as_blocks(&pages);
     }
 
     /// A block that first goes beside a narrow float and, once it is as tall as its
