@@ -89,7 +89,7 @@ fn see(page: &mut Page, before: Vec<Event>) -> Seen {
     seen.events.extend(std::iter::from_fn(|| page.next_event()));
     for event in &mut seen.events {
         if let Event::StyleSheetMissing { file, .. } = event {
-            *file = FileId(0);
+            *file = file.map(|_| FileId(0));
         }
     }
     seen
@@ -134,7 +134,9 @@ fn in_pieces(html: &[u8], address: &str, files: &Resources, way: Way) -> Seen {
                     addresses.push(file.address.clone());
                     wanted.push(file);
                 }
-                Event::StyleSheetMissing { file, .. } => {
+                Event::StyleSheetMissing {
+                    file: Some(file), ..
+                } => {
                     at_top.push(addresses[file.0 as usize - 1].clone());
                     events.push(event);
                 }
@@ -400,7 +402,7 @@ fn a_page_asks_for_a_style_sheet_before_it_has_all_arrived() {
     assert!(page.deliver(FileId(2), Delivery::Missing));
     let picture = wanted(3, FileKind::Picture, "https://b.example/css/p.png");
     let missing = Event::StyleSheetMissing {
-        file: FileId(2),
+        file: Some(FileId(2)),
         problem: SheetProblem::Missing,
     };
     assert_eq!(idle(&mut page), [missing, picture]);

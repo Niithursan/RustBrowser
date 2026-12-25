@@ -266,7 +266,7 @@ fn a_page_says_why_a_style_sheet_at_its_top_is_of_no_use() {
     let problems: Vec<_> = said
         .iter()
         .filter_map(|event| match event {
-            Event::StyleSheetMissing { file, problem } => Some((file.0, *problem)),
+            Event::StyleSheetMissing { file, problem } => Some((file.unwrap().0, *problem)),
             _ => None,
         })
         .collect();
@@ -363,14 +363,17 @@ fn style_sheets_that_grow_a_thousandfold_count_as_what_they_become() {
 
 #[test]
 fn a_page_says_once_that_files_were_left_out_for_its_total() {
-    let sheets = vec![(pack(&sheet_of(4 * MIB, "large")), true); 9];
-    let said = |count: usize| {
-        let link = |n: usize| format!("<link rel=stylesheet href={n}>");
-        let html: String = (0..count).map(link).collect();
-        let (_, said) = loaded(html.as_bytes(), &sheets[..count], false);
-        said
+    let html: String = (0..8)
+        .map(|n| format!("<link rel=stylesheet href={n}>"))
+        .collect();
+    // With the page itself, all of them are as much as they may be together, or a byte more.
+    let said = |more: usize| {
+        let mut sheets = vec![(pack(&sheet_of(4 * MIB, "large")), true); 7];
+        let last = 4 * MIB - html.len() + more;
+        sheets.push((pack(&sheet_of(last, "last")), true));
+        loaded(html.as_bytes(), &sheets, false).1
     };
-    assert_eq!(said(7), [Event::Ready]);
+    assert_eq!(said(0), [Event::Ready]);
     let left_out = Event::Notice(Notice::FilesLeftOut);
-    assert_eq!(said(9), [left_out, Event::Ready]);
+    assert_eq!(said(1), [left_out, Event::Ready]);
 }

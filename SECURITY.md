@@ -402,11 +402,12 @@ How each page process is kept apart and held to its limits:
   has its own limits. The tab goes by the new address meanwhile, so the browser paints the
   page before again only for a new size of the page area, whatever its process sends. Only
   the browser decides which page may come back: a page process may say that a page has no text
-  only after it was asked to stop that page and was sent all of it, and that it gave the page
+  only once it was sent all of a page that it was asked to stop, or that broke off as it was
+  told or said itself (it unpacks the contents), and that it gave the page
   before up only while it holds one, or as the browser takes that one back, when the two
   messages cross and the process, left without a page, is ended; either at any other time ends it. A page process that was
   taken over can call a page with text empty, which only leads back to the page before, with
-  that one's address.
+  that one's address, or to the browser's page that says the connection broke off.
 - **Pictures.** Each size has a number; a picture for an earlier size is ignored.
   The browser copies each picture out of the shared memory and paints only its
   copy, so the page process cannot change pixels while they are shown. A page
@@ -518,9 +519,10 @@ How each page process is kept apart and held to its limits:
   so, in the browser's words; the page process sends only a code.
 - **What is missing from a page.** The page process says that a style sheet named at the
   page's top is missing, damaged or too large, by the number it asked for it with. A number
-  it never asked for, or one whose file is still coming, ends it. Why a file was not loaded
+  it never asked for, or one whose file is still coming, ends it, unless the browser went on
+  to another page and back, when the two may have crossed. Why a file was not loaded
   stays in the browser. A page process that was taken over could at most show or keep back
-  one of the notices, whose texts and buttons are the browser's; **Open in system engine**
+  one of the notices, or the refusal page for a connection that broke off, whose texts and buttons are the browser's; **Open in system engine**
   opens the address the browser itself knows for the tab, and only while such a notice or a
   refusal page offers it.
 - **Misbehaving mode (tests only).** The page program can crash, send text that is

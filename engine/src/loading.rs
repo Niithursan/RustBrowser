@@ -22,7 +22,7 @@ use crate::layout::{Layout, LayoutCache, LayoutTree};
 use crate::pace::{Pace, Progress};
 use crate::style::sheets::{Arrived, Collector, MOST_WANTED, RuleSet, Sheets};
 use crate::style::{self, Computing, Ignored, ShownPicture, Styles};
-use crate::{Before, Drawing, Event, Fonts, Notice, Page, Resources, Sent, Viewport};
+use crate::{Before, Drawing, Event, Fonts, Notice, Page, Resources, Sent, SheetProblem, Viewport};
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -718,9 +718,18 @@ impl Loading {
         let asked = self.files.style_sheets();
         for (address, problem) in self.sheets.problems_at_top() {
             if let Some(&file) = asked.get(address) {
-                let missing = Event::StyleSheetMissing { file, problem };
+                let missing = Event::StyleSheetMissing {
+                    file: Some(file),
+                    problem,
+                };
                 page.events.push_back(missing);
             }
+        }
+        if self.sheets.refused_at_top {
+            page.events.push_back(Event::StyleSheetMissing {
+                file: None,
+                problem: SheetProblem::Missing,
+            });
         }
         if self.sheets.left_some_out() {
             page.files_left_out();

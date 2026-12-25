@@ -2,7 +2,8 @@
 //! late files do to it, and that the person's place in it stays.
 
 use own_engine::{
-    Delivery, Drawn, Event, FileId, Fonts, Input, Page, Picture, Sent, SheetProblem, Viewport,
+    Delivery, Drawn, Event, FileId, Fonts, Input, Notice, Page, Picture, Resources, Sent,
+    SheetProblem, Viewport,
 };
 use std::path::Path;
 use std::sync::OnceLock;
@@ -553,7 +554,7 @@ fn a_page_left_away_from_its_section_goes_back_to_where_it_was() {
 /// addresses.
 fn missing_at_top(tab: &Tab) -> Vec<(String, SheetProblem)> {
     let missing = tab.events.iter().filter_map(|event| match event {
-        Event::StyleSheetMissing { file, problem } => Some((*file, *problem)),
+        Event::StyleSheetMissing { file, problem } => file.map(|file| (file, *problem)),
         _ => None,
     });
     let name = |file| {
@@ -593,6 +594,40 @@ fn a_page_says_which_style_sheets_named_at_its_top_are_missing() {
     assert_eq!(missing_at_top(&tab).len(), 3);
     assert_eq!(tab.events.last(), Some(&Event::Complete));
     assert!(tab.events.len() > said);
+}
+
+#[test]
+fn a_style_sheet_at_an_address_that_is_never_asked_for_is_missing_too() {
+    let refused = Event::StyleSheetMissing {
+        file: None,
+        problem: SheetProblem::Missing,
+    };
+    let said = |html: &str| {
+        let mut tab = Tab::with(html);
+        tab.end();
+        assert!(tab.has(&Event::Complete));
+        tab.events.iter().filter(|event| **event == refused).count()
+    };
+    let link = "<link rel=stylesheet href='data:text/css,p{}'>";
+    assert_eq!(said(&format!("{link}{link}Text")), 1);
+    assert_eq!(said("<style>@import 'data:text/css,p{}';</style>Text"), 1);
+    let long = "long".repeat(2048);
+    assert_eq!(said(&format!("<link rel=stylesheet href={long}>Text")), 1);
+    assert_eq!(said(&format!("<body>Text{link}")), 0);
+    assert_eq!(said("<link rel=stylesheet href=''>Text"), 0);
+}
+
+#[test]
+fn a_page_with_more_pictures_than_it_may_have_says_so() {
+    let left_out = Event::Notice(Notice::FilesLeftOut);
+    for (count, says) in [(2304, false), (2305, true)] {
+        let picture = |n| format!("<img src={n}.png>");
+        let html: String = (0..count).map(picture).collect();
+        let files = Resources::default();
+        let mut page = Page::load(html.as_bytes(), "https://a.example/", files);
+        let mut events = std::iter::from_fn(|| page.next_event());
+        assert_eq!(events.any(|event| event == left_out), says, "{count}");
+    }
 }
 
 #[test]

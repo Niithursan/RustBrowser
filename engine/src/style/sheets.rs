@@ -49,6 +49,8 @@ pub struct Sheets {
     /// These are for a draft of the page, which does not wait for those that are not
     /// here yet.
     is_draft: bool,
+    /// Whether one named at the top is at an address that is never asked for.
+    pub refused_at_top: bool,
 }
 
 impl Default for Sheets {
@@ -61,6 +63,7 @@ impl Default for Sheets {
             most: MOST_UNPACKED,
             left: MOST_UNPACKED,
             is_draft: false,
+            refused_at_top: false,
         }
     }
 }
@@ -739,6 +742,14 @@ pub struct Collector {
     sheets_read: usize,
     /// Whether that element is in the page's `<head>`.
     at_top: bool,
+    /// One there names a style sheet at an address that is never asked for.
+    refused_at_top: bool,
+}
+
+/// Whether a style sheet named like this is one that is never asked for. An empty name names
+/// none.
+fn is_refused(address: Option<&String>, written: &str) -> bool {
+    address.is_none() && !written.is_empty()
 }
 
 impl Collector {
@@ -761,6 +772,7 @@ impl Collector {
     ) -> Progress {
         loop {
             let read = self.read_sheet(sheets, images, ignored, pace);
+            sheets.refused_at_top |= self.refused_at_top;
             if read != Progress::Done {
                 return read;
             }
@@ -784,9 +796,11 @@ impl Collector {
                 }
                 Some(Source::File { href, encoding }) => {
                     let fallback = encoding.or(sheets.page_encoding);
-                    if let Some(address) = base.file(href) {
+                    self.at_top = document.nodes.is_within(id, "head");
+                    let address = base.file(href);
+                    sheets.refused_at_top |= self.at_top && is_refused(address.as_ref(), href);
+                    if let Some(address) = address {
                         let skips = sheets.is_draft;
-                        self.at_top = document.nodes.is_within(id, "head");
                         match sheets.using(&address, 0, self.at_top) {
                             Contents::Wanted if skips => {}
                             Contents::Wanted => return Progress::Waiting,
@@ -909,7 +923,9 @@ impl Collector {
                     if !media_list_matches(media, ignored) {
                         return;
                     }
-                    let Some(target) = reading.base.file(&href) else {
+                    let target = reading.base.file(&href);
+                    self.refused_at_top |= self.at_top && is_refused(target.as_ref(), &href);
+                    let Some(target) = target else {
                         return;
                     };
                     if reading.depth + 1 > MAX_IMPORT_DEPTH || self.sheets_read >= MAX_SHEETS {

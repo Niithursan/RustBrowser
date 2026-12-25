@@ -407,6 +407,9 @@ impl OwnTab {
             scroll: self.history.borrow().current().scroll,
         };
         let list = self.give_up_opened().or(list);
+        if !self.complete.get() {
+            self.partial.borrow_mut().stop();
+        }
         let old = self.holds.replace(holds.clone());
         let same_process = old == holds && load != Load::Reload && self.works();
         let mut before = list.filter(|_| self.shows_page()).map(|list| Before {
@@ -660,6 +663,7 @@ impl OwnTab {
             self.leave_page();
         } else if !self.complete.get() {
             // Its requests end, so it is what has arrived, also if Stop brings it back.
+            self.partial.borrow_mut().stop();
             self.tell(PageProcess::end);
         }
         self.loading.set(true);
@@ -954,9 +958,8 @@ impl OwnTab {
                         continue;
                     }
                 }
-                Change::Notice(notice) => self.partial.borrow_mut().noticed(*notice),
-                Change::StyleSheetMissing { file, problem } => {
-                    self.partial.borrow_mut().lacks_sheet(*file, *problem);
+                Change::Notice(_) | Change::StyleSheetMissing { .. } => {
+                    self.partial.borrow_mut().hear(&change);
                 }
                 Change::Ready => self.ready.set(true),
                 Change::Complete => self.complete.set(true),
@@ -1058,6 +1061,7 @@ impl OwnTab {
             return;
         };
         let changes = process.pump();
+        changes.iter().for_each(|change| kept.partial.hear(change));
         let has_stopped = |change: &Change| matches!(change, Change::Stopped(_));
         if changes.iter().any(has_stopped) {
             *before = None;
@@ -1093,6 +1097,7 @@ impl OwnTab {
             }
         }
         for change in changes.iter() {
+            self.partial.borrow_mut().hear(change);
             if let Change::Scrolled(y) = change
                 && goes_by_page
             {
@@ -1154,7 +1159,7 @@ impl OwnTab {
                 }
                 ForPage::File(file, part) => self.tell(|process| process.tell(file, part)),
                 ForPage::NoFile(file, why) => {
-                    self.partial.borrow_mut().not_loaded(file, why);
+                    self.partial.borrow_mut().not_loaded(file.number(), why);
                     self.tell(|process| process.tell(file, FilePart::Missing));
                 }
             }

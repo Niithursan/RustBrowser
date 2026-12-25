@@ -7,7 +7,7 @@
 //! whether it refused the page. [`Partial`] puts them together and decides which one notice
 //! shows.
 use page_bridge::{
-    host::FileId,
+    host::{Change, FileId},
     message::{Notice, SheetProblem},
 };
 use request_rules::{End, Failure, Reason};
@@ -39,9 +39,9 @@ pub struct Warning {
 #[derive(Clone, Debug, Default)]
 pub struct Partial {
     /// Only the page's beginning was read.
-    is_cut: bool,
+    only_beginning: bool,
     /// Its latest picture stopped at the drawing limit.
-    cut_short: bool,
+    drawing_cut_short: bool,
     /// Files are missing because the page has too many, or too much of them.
     files_left_out: bool,
     /// Its contents ended too early.
@@ -51,8 +51,9 @@ pub struct Partial {
     /// What is wrong with the style sheets named at its top.
     sheet_too_large: bool,
     sheet_missing: bool,
-    /// Why files were not loaded, for when the page process says which of them count.
-    reasons: HashMap<FileId, Reason>,
+    /// Why files were not loaded, by their numbers in the page, for when the page process says
+    /// which of them count.
+    reasons: HashMap<u32, Reason>,
     /// The person stopped it: what never came for that is no news.
     stopped: bool,
     /// The warning was put away by hand.
@@ -69,23 +70,34 @@ impl Partial {
     pub fn ended(&mut self, end: End) -> bool {
         match end {
             End::Whole | End::Incomplete(Failure::Ended) => {}
-            End::TooLong => self.is_cut = true,
+            End::TooLong => self.only_beginning = true,
             End::Incomplete(_) => self.broke_off = true,
         }
         self.broke_off
     }
 
     /// A file that the page asked for was not loaded.
-    pub fn not_loaded(&mut self, file: FileId, why: Reason) {
+    pub fn not_loaded(&mut self, file: u32, why: Reason) {
         self.files_left_out |= why == Reason::TooMuch;
         self.reasons.insert(file, why);
     }
 
+    /// Takes what the page process says is missing from the page.
+    pub fn hear(&mut self, change: &Change) {
+        match change {
+            Change::Notice(notice) => self.noticed(*notice),
+            Change::StyleSheetMissing { file, problem } => {
+                self.lacks_sheet(file.map(FileId::number), *problem);
+            }
+            _ => {}
+        }
+    }
+
     /// The page process gave this notice. A broken structure stops the page instead, which
     /// the stopped page tells.
-    pub fn noticed(&mut self, notice: Notice) {
+    fn noticed(&mut self, notice: Notice) {
         match notice {
-            Notice::TooLarge => self.is_cut = true,
+            Notice::TooLarge => self.only_beginning = true,
             Notice::Incomplete => self.broke_off |= !self.stopped,
             Notice::FilesLeftOut => self.files_left_out = true,
             Notice::BrokenStructure => {}
@@ -94,7 +106,7 @@ impl Partial {
 
     /// The page does without this style sheet, named at its top; there is no file if the
     /// browser was not asked for it.
-    pub fn lacks_sheet(&mut self, file: Option<FileId>, problem: SheetProblem) {
+    fn lacks_sheet(&mut self, file: Option<u32>, problem: SheetProblem) {
         let reason = file.and_then(|file| self.reasons.get(&file));
         match (problem, reason) {
             (SheetProblem::TooLarge, _) | (_, Some(Reason::TooLarge)) => {
@@ -108,14 +120,14 @@ impl Partial {
         }
     }
 
-    /// The person stopped the page while it was loading.
+    /// The person stopped the page while it was loading, or went on to another.
     pub fn stop(&mut self) {
         self.stopped = true;
     }
 
     /// A picture came, whole or cut short.
     pub fn drawn(&mut self, complete: bool) {
-        self.cut_short = !complete;
+        self.drawing_cut_short = !complete;
     }
 
     /// The person put the warning away.
@@ -136,7 +148,7 @@ impl Partial {
         if self.dismissed {
             return None;
         }
-        let (text, way) = if self.is_cut || self.cut_short {
+        let (text, way) = if self.only_beginning || self.drawing_cut_short {
             (TOO_LARGE.into(), WayOn::OpenInSystemEngine)
         } else if self.files_left_out {
             (FILES_LEFT_OUT.into(), WayOn::OpenInSystemEngine)
@@ -242,7 +254,7 @@ mod tests {
     /// The page's process says that it lacks a style sheet, and the browser alone knows why.
     #[test]
     fn why_a_style_sheet_was_not_loaded_decides_what_helps() {
-        let file = FileId::for_tests(1, 1);
+        let file = 1;
         let lacks = |why, problem| {
             let mut partial = Partial::default();
             partial.not_loaded(file, why);

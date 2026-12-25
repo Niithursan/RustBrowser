@@ -168,8 +168,12 @@ pub enum Event {
     Wanted(Wanted),
     /// A style sheet that the page names in its `<head>`, or that one there imports, is
     /// missing, so the page may look wrong. Comes once for each that it uses, when all have
-    /// arrived or failed.
-    StyleSheetMissing { file: FileId, problem: SheetProblem },
+    /// arrived or failed. There is no file for those at an address that is never asked for,
+    /// such as `data:`; they come once for all of them.
+    StyleSheetMissing {
+        file: Option<FileId>,
+        problem: SheetProblem,
+    },
     /// The page can be shown for the first time. More of it may still arrive.
     Ready,
     /// The page looks different than before, because more of it arrived: draw it again.

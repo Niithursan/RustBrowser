@@ -80,8 +80,8 @@ pub enum Outcome {
     Ready,
     /// The page has all its contents and files.
     Complete,
-    /// The page was stopped or broke off, and has no text. The page process shows the page before again if
-    /// it had it, and then owes a picture of it if there is a page area.
+    /// The page was stopped or broke off, and has no text. The page process shows the page
+    /// before again if it had it, and then owes a picture of it if there is a page area.
     NoText,
     /// The page process has no page any more to show until the latest is ready, or to go
     /// back to.
@@ -123,12 +123,6 @@ impl FileId {
     pub fn number(self) -> u32 {
         self.number
     }
-
-    /// One that no page asked for, for tests of what goes by files.
-    #[cfg(feature = "misbehave")]
-    pub fn for_tests(page: u32, number: u32) -> FileId {
-        FileId { page, number }
-    }
 }
 
 /// A page's request for a file.
@@ -154,6 +148,9 @@ struct Loading {
     stopped: bool,
     /// Its contents were damaged or ended too early: it was told so, or found out itself.
     broke_off: bool,
+    /// Another page was opened after it, so the last files it asked for may have crossed with
+    /// that and are not known here.
+    was_left: bool,
 }
 
 /// The page that a page process shows until the latest is ready.
@@ -285,6 +282,7 @@ impl Session {
                 loading: Loading {
                     ended: true,
                     complete: true,
+                    was_left: true,
                     ..latest
                 },
             });
@@ -584,7 +582,9 @@ impl Session {
                 let latest = &self.loading;
                 let may = latest.stopped || latest.broke_off;
                 if !may || latest.ready || !latest.has_all() {
-                    return Outcome::Stop(Fault::BadMessage("a page gone that was not stopped"));
+                    return Outcome::Stop(Fault::BadMessage(
+                        "a page gone that was neither stopped nor broke off, or too early",
+                    ));
                 }
                 let before = self.before.take().map(|before| before.loading);
                 self.loading = before.unwrap_or_else(Loading::none);
@@ -609,14 +609,15 @@ impl Session {
             }
             (Phase::Running, ToBrowser::StyleSheetMissing { number, problem }) => {
                 let at = (number as usize).checked_sub(1);
-                // Only of one that all has come of can a page know.
-                if at.is_some_and(|at| self.loading.files.get(at) != Some(&true)) {
+                // Only of one that all has come of can a page know, unless it was left.
+                let is_over = at.is_some_and(|at| self.loading.files.get(at) == Some(&true));
+                if at.is_some() && !is_over && !self.loading.was_left {
                     let what = "a style sheet missing that is not over or was never wanted";
                     return Outcome::Stop(Fault::BadMessage(what));
                 }
                 let page = self.page;
                 Outcome::StyleSheetMissing {
-                    file: at.map(|_| FileId { page, number }),
+                    file: is_over.then_some(FileId { page, number }),
                     problem,
                 }
             }
@@ -956,6 +957,35 @@ mod tests {
         session.receive(wanted(1, PAGE));
         assert!(stops(&mut session, missing(1)), "still under way");
         assert!(stops(&mut running(), missing(0)), "before any page");
+    }
+
+    /// What it still waited for ended when it was left, and what it asked for last may have
+    /// come too late to be known.
+    #[test]
+    fn a_page_that_was_left_may_lack_any_style_sheet() {
+        let missing = |number| ToBrowser::StyleSheetMissing {
+            number,
+            problem: SheetProblem::Missing,
+        };
+        let mut session = opened(PAGE);
+        session.next_size();
+        let over = file(&mut session, 1);
+        assert!(session.may_tell(over, &FilePart::Missing));
+        file(&mut session, 2);
+        assert!(session.end());
+        assert_eq!(session.receive(ToBrowser::Ready), Outcome::Ready);
+        session.next_page(PAGE);
+        assert_eq!(session.receive(wanted(3, PAGE)), Outcome::Late);
+        let number = session.page;
+        session.receive(ToBrowser::PageOpened { number });
+        let number = session.go_back().unwrap();
+        session.receive(ToBrowser::PageOpened { number });
+        for number in 1..=3 {
+            let Outcome::StyleSheetMissing { file, .. } = session.receive(missing(number)) else {
+                panic!("{number}");
+            };
+            assert_eq!(file.map(FileId::number), (number == 1).then_some(1));
+        }
     }
 
     #[test]

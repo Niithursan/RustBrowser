@@ -516,8 +516,9 @@ if(ROLE==='tabs')byId('tabs').setAttribute('aria-orientation','vertical');
 if(ROLE==='library'){byId('close-manager').textContent='Close';byId('close-manager').title='Close the library panel (Ctrl+Shift+B)'}
 let currentPanel=null,librarySignature='',downloadSignature='',libraryData={folders:[],bookmarks:[],history:[]};
 byId('dismiss-notice').onclick=()=>send('dismiss_notice');
-// A notice about an own-engine page: the way on is the same as on a page in its place.
-byId('notice-way').onclick=()=>send(latestState.notice_way==='try_again'?'reload':'open_in_system_engine');
+// The button on the page in place of a website that a notice's button stands for: 'try_again' is #try-again.
+const wayButton=way=>byId(way.replaceAll('_','-'));
+byId('notice-way').onclick=()=>wayButton(latestState.notice_way).click();
 byId('notice-diagnostics').onclick=()=>openSettings('settings-diagnostics');
 for(const panel of ['bookmarks','history','downloads','settings'])byId('show-'+panel).onclick=()=>send('show_panel',panel);
 byId('new-private').onclick=()=>send('new_private_window');byId('new-window').onclick=()=>send('new_window');byId('menu-new-tab').onclick=()=>send('new_tab');byId('reopen-window').onclick=()=>send('reopen_closed_window');byId('new-own-engine-tab').onclick=()=>send('new_own_engine_tab');byId('own-engine').onchange=e=>send('set_own_engine',e.target.checked);
@@ -1294,7 +1295,7 @@ window.render=incoming=>{
     // Announce each new navigation failure once through the assertive region.
     if(s.failed&&s.message!==lastAlert)byId('alert').textContent=s.message;lastAlert=s.failed?s.message:'';if(!s.failed)byId('alert').textContent='';
     byId('load-progress').setAttribute('aria-hidden',String(!s.loading));
-    document.getElementById('notice').textContent=s.notice;byId('notice').title=s.notice;byId('notice-way').hidden=!s.notice_way;byId('notice-way').textContent=s.notice_way==='try_again'?'Try again':'Open in system engine';byId('notice-diagnostics').hidden=!s.notice||s.notice_way||s.notice_kind!=='error'||s.private||s.panel==='settings';byId('dismiss-notice').hidden=!s.notice;if(s.notice)byId('notice-row').dataset.kind=s.notice_kind;else delete byId('notice-row').dataset.kind;document.getElementById('search').value=s.search_engine;
+    document.getElementById('notice').textContent=s.notice;byId('notice').title=s.notice;byId('notice-way').hidden=!s.notice_way;if(s.notice_way)byId('notice-way').textContent=wayButton(s.notice_way).textContent;byId('notice-diagnostics').hidden=!s.notice||s.notice_way||s.notice_kind!=='error'||s.private||s.panel==='settings';byId('dismiss-notice').hidden=!s.notice;if(s.notice)byId('notice-row').dataset.kind=s.notice_kind;else delete byId('notice-row').dataset.kind;document.getElementById('search').value=s.search_engine;
     const signature=JSON.stringify(s.tabs);
     if(signature!==tabSignature){tabSignature=signature;renderTabs(s);}
     renderBar(s);latestState=s;if(dropdown?.panel===byId('star-panel'))renderStar();if(dropdown?.panel===byId('folder-panel'))renderFolder();if(dropdown?.panel===byId('bm-menu'))renderBookmarkMenu();

@@ -71,6 +71,17 @@ fn page(title: &str, sheet: &str, body: &str) -> Reply {
     answer("text/html; charset=utf-8", html.as_bytes())
 }
 
+fn pictures(count: usize) -> String {
+    (0..count).map(|n| format!("<img src=/{n}.png>")).collect()
+}
+
+/// A page of this many bytes.
+fn long_page(title: &str, length: usize) -> Reply {
+    let start = format!("<!DOCTYPE html><title>{title}</title><p>Some words<!--");
+    let spaces = " ".repeat(length - start.len() - 3);
+    answer("text/html", (start + &spaces + "-->").as_bytes())
+}
+
 fn moved(to: &str) -> Reply {
     let head = format!("HTTP/1.1 302 Found\r\nLocation: {to}\r\nContent-Length: 0\r\n\r\n");
     Reply::Send(head.into_bytes())
@@ -177,14 +188,27 @@ fn start_site() -> Site {
             "/no.css" | "/no.png" => Reply::Send(
                 b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n".to_vec(),
             ),
-            "/many-pictures" => {
-                let pictures = (0..901).map(|n| format!("<img src=/{n}.png>"));
-                page("Many pictures", "/green.css", &pictures.collect::<String>())
+            "/wrong-style" => page("Wrong style", "/words", ""),
+            "/largest-style" => page("Largest style", "/largest.css", ""),
+            "/largest.css" => answer("text/css", &vec![b' '; 4 * 1024 * 1024]),
+            "/most-pictures" => page("Most pictures", "/green.css", &pictures(900)),
+            "/many-pictures" => page("Many pictures", "/green.css", &pictures(901)),
+            "/longest" => long_page("Longest", 16 * 1024 * 1024),
+            "/long" => long_page("Long", 16 * 1024 * 1024 + 1),
+            // Its sum and length never come.
+            "/cut-packed" => {
+                let html = b"<!DOCTYPE html><title>Cut packed</title><p>Some words";
+                let length = html.len() as u16;
+                let head = b"\x1f\x8b\x08\0\0\0\0\0\0\xff\x01";
+                let lengths = [length.to_le_bytes(), (!length).to_le_bytes()].concat();
+                let packed = [&head[..], &lengths, html].concat();
+                answer("text/html\r\nContent-Encoding: gzip", &packed)
             }
-            "/long" => {
-                let comment = format!("<!--{}-->", " ".repeat(16 * 1024 * 1024));
-                page("Long", "/green.css", &format!("<p>Some words{comment}"))
-            }
+            "/two-styles" => page(
+                "Two styles",
+                "/no.css",
+                "<style>html{background:#2060a0}</style><link rel=stylesheet href=/held-two.css>",
+            ),
             "/with-login" => moved("https://name:secret@other.example/new"),
             "/away" => moved("https://other.example/back"),
             "/back" => moved("https://page.example/story"),
@@ -1667,8 +1691,8 @@ fn refusal_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
 const NOTICE: &str = "(()=>{const b=document.getElementById('notice-way');return JSON.stringify([document.getElementById('notice').textContent,b.hidden?'':b.textContent])})()";
 
 /// Every cause for a notice about a page of which something is missing: the page, its title,
-/// the notice and its button.
-const MISSING: [(&str, &str, &str, &str); 7] = [
+/// the notice and its button. Those just within a limit have none.
+const MISSING: [(&str, &str, &str, &str); 12] = [
     (
         "https://page.example/forbidden",
         "Forbidden",
@@ -1683,10 +1707,28 @@ const MISSING: [(&str, &str, &str, &str); 7] = [
     ),
     ("https://page.example/no-picture", "No picture", "", ""),
     (
+        "https://page.example/wrong-style",
+        "Wrong style",
+        "Some of this page's styles could not be loaded.",
+        "Try again",
+    ),
+    (
+        "https://page.example/largest-style",
+        "Largest style",
+        "",
+        "",
+    ),
+    (
         "https://page.example/large-style",
         "Large style",
         "Some of this page's styles could not be loaded.",
         "Open in system engine",
+    ),
+    (
+        "https://page.example/most-pictures",
+        "Most pictures",
+        "",
+        "",
     ),
     (
         "https://page.example/many-pictures",
@@ -1694,11 +1736,18 @@ const MISSING: [(&str, &str, &str, &str); 7] = [
         "This page has more files than the own engine loads. Some pictures or styles are missing.",
         "Open in system engine",
     ),
+    ("https://page.example/longest", "Longest", "", ""),
     (
         "https://page.example/long",
         "Long",
         "This page is too large for the own engine. Only its beginning is shown.",
         "Open in system engine",
+    ),
+    (
+        "https://page.example/cut-packed",
+        "Cut packed",
+        "The connection broke off, so this page is incomplete.",
+        "Try again",
     ),
     // A style sheet at its top is missing too.
     (
@@ -1791,18 +1840,42 @@ fn missing_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
                     "The refusal was not recorded",
                     recorded(p.s()?, Refusal::BrokeOff.code()),
                 )?;
+                hold_back(true);
+                go(p, "https://page.example/two-styles")?;
+                p.next();
+            }
+        }
+        // What a page lacks is known once it is over, here because the person went on.
+        6 => {
+            let shows = own(p.s()?, |own| own.area().shown_pixel(4, 4))? == Some(BLUE);
+            if shows && asked("GET /held-two.css ") == 1 {
+                go(p, "https://page.example/held-page")?;
+                p.next();
+            }
+        }
+        7 => {
+            if asked("GET /held-page ") == 1 {
+                p.command(el, 0, Command::Stop)?;
+                ask_toolbar(p, NOTICE)?;
+                p.next();
+            }
+        }
+        8 => {
+            let (_, _, styles, way) = MISSING[1];
+            if notice_reads(p, "Two styles", styles, way)? {
+                hold_back(false);
                 go(p, forbidden.0)?;
                 p.next();
             }
         }
-        6 => {
+        9 => {
             if notice_reads(p, forbidden.1, forbidden.2, forbidden.3)? {
                 p.marks = vec![p.s()?.tabs.items.len()];
                 ask_toolbar(p, PRESS)?;
                 p.next();
             }
         }
-        7 => {
+        10 => {
             let before = p.marks[0];
             let tabs = &p.s()?.tabs;
             let tab = tabs.active().ok_or("No tab")?;

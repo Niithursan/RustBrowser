@@ -463,7 +463,8 @@ impl<W: Write, M: Memory> Loop<'_, W, M> {
         self.gave_up_before = false;
     }
 
-    /// The latest page was stopped or broke off, and has no text: it goes, and the page before is back.
+    /// The latest page was stopped or broke off, and has no text: it goes, and the page
+    /// before is back.
     fn give_way(&mut self) -> Result<(), Exit> {
         self.go_back();
         self.say(&ToBrowser::NoText)
@@ -800,13 +801,15 @@ impl<W: Write, M: Memory> Loop<'_, W, M> {
                 ToBrowser::Notice(Notice::BrokenStructure)
             }
             Event::Notice(EngineNotice::Incomplete) => {
-                self.opened()?.broke_off = true;
+                let latest = self.opened()?;
+                // One that was stopped ends early for that.
+                latest.broke_off |= !latest.stopped;
                 ToBrowser::Notice(Notice::Incomplete)
             }
             Event::Notice(EngineNotice::FilesLeftOut) => ToBrowser::Notice(Notice::FilesLeftOut),
             Event::StyleSheetMissing { file, problem } => {
                 let files = &self.opened()?.files;
-                let at = files.iter().position(|asked| *asked == file);
+                let at = files.iter().position(|asked| Some(*asked) == file);
                 ToBrowser::StyleSheetMissing {
                     number: at.map_or(0, |at| at as u32 + 1),
                     problem: match problem {
