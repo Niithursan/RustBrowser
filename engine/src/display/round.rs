@@ -72,6 +72,12 @@ pub enum Filled<'a> {
 }
 
 impl Shape {
+    /// The box, or what is left of it half way in the border.
+    fn inside(&self, under_border: bool) -> Rounded {
+        let part = if under_border { 0.5 } else { 0.0 };
+        self.outer.inset(self.widths.map(|width| width * part))
+    }
+
     pub fn new(outer: Rounded, border: &[Border; 4], scale: f32) -> Arc<Shape> {
         let widths = border.map(|side| (side.width * scale).round());
         Arc::new(Shape { outer, widths })
@@ -162,11 +168,9 @@ fn between(a: Point, b: Point, part: f32) -> Point {
     (a.0 + (b.0 - a.0) * part, a.1 + (b.1 - a.1) * part)
 }
 
-/// Fills the box, but for its border if that covers its edge.
-pub fn fill(steps: &mut Vec<Step>, shape: &Arc<Shape>, border: &[Border; 4], color: Color) {
-    if color.a == 0 {
-        return;
-    }
+/// Whether nothing shows through the border, so that the background does not have to reach
+/// its outer edge, where it would show in the smoothed pixels.
+fn hides(border: &[Border; 4], shape: &Shape) -> bool {
     let covers = |(side, width): (&Border, &f32)| {
         let dense = !matches!(
             side.style,
@@ -174,10 +178,23 @@ pub fn fill(steps: &mut Vec<Step>, shape: &Arc<Shape>, border: &[Border; 4], col
         );
         *width > 0.0 && side.color.a == 255 && dense
     };
+    border.iter().zip(&shape.widths).all(covers)
+}
+
+/// What the background of the box is cut to.
+pub fn background(shape: &Shape, border: &[Border; 4]) -> Rounded {
+    shape.inside(hides(border, shape))
+}
+
+/// Fills the box, but for its border if that covers its edge.
+pub fn fill(steps: &mut Vec<Step>, shape: &Arc<Shape>, border: &[Border; 4], color: Color) {
+    if color.a == 0 {
+        return;
+    }
     steps.push(Step::Round(Box::new(Round {
         shape: shape.clone(),
         part: Part::Inside {
-            under_border: border.iter().zip(&shape.widths).all(covers),
+            under_border: hides(border, shape),
         },
         sides: [true; 4],
         color,
@@ -296,12 +313,7 @@ impl Round {
         }
         match self.part {
             Part::Inside { under_border } => {
-                let by = if under_border {
-                    self.shape.widths.map(|width| width / 2.0)
-                } else {
-                    [0.0; 4]
-                };
-                let shape = self.shape.outer.inset(by);
+                let shape = self.shape.inside(under_border);
                 let middle = rows(&[shape]);
                 let outline = || shape.outline(shape.fineness());
                 in_rows(reach, middle, shown, outline, &mut fill);

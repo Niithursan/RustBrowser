@@ -269,8 +269,22 @@ impl Backgrounds<'_> {
         let shape = Shape::new(outline, border, self.scale);
         round::fill(steps, &shape, border, color);
         let from = steps.len();
-        self.draw(steps, image, outer, within);
-        rounds.cut(steps, from, outline, window);
+        let background = round::background(&shape, border);
+        // Out to whole pixels: where that is more than the shape, the border covers it.
+        let Edges {
+            left,
+            top,
+            right,
+            bottom,
+        } = background.edges;
+        let area = Edges {
+            left: left.floor(),
+            top: top.floor(),
+            right: right.ceil(),
+            bottom: bottom.ceil(),
+        };
+        self.draw(steps, image, area, within);
+        rounds.cut(steps, from, background, window);
         round::borders(steps, &shape, border);
     }
 

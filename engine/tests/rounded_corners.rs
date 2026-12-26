@@ -186,6 +186,23 @@ fn a_background_picture_is_cut_to_the_corners() {
     assert_eq!(round, [WHITE, square[1], WHITE]);
 }
 
+/// A picture of one blue pixel.
+const BLUE_PIXEL: &str = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR42mNgYPgPAAEDAQA2dBFAAAAAAElFTkSuQmCC";
+
+#[test]
+fn a_background_picture_does_not_show_at_the_outer_edge_of_a_border() {
+    // The border covers all of the picture, so it looks the same without one.
+    let points: [(usize, usize); 100] = std::array::from_fn(|at| (at % 10, at / 10));
+    let corner = |background: &str| {
+        let style = format!("border: 10px solid red; border-radius: 10px{background}");
+        in_box(&style, "", points)
+    };
+    assert_eq!(
+        corner(&format!("; background: url({BLUE_PIXEL})")),
+        corner("")
+    );
+}
+
 #[test]
 fn an_element_over_two_lines_is_round_only_where_it_starts_and_ends() {
     let html = "<p style='margin: 0; width: 60px; font: 20px/40px Arial'>\
