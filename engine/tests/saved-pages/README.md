@@ -37,21 +37,26 @@ and `pages.txt` here.
 
 ## How pages are saved
 
-- WebView2 opens the page with scripts off, in each of the page's views. It has no network:
-  the program answers all its requests, and fetches a file when it is asked for one that it
-  does not have yet. So a page is saved with exactly what the system engine needs for it.
+- WebView2 opens the page with scripts off, and shows it in every window width and at every
+  zoom that anything is recorded or measured in, as it may need other pictures there. It
+  has no network: the program answers all its requests, and fetches a file when it is asked
+  for one that it does not have yet. So a page is saved with exactly what the system engine
+  needs for it.
 - One request at a time, with at least 2 seconds between two to the same server, or as long
   as its `robots.txt` asks (30 seconds for Hacker News). What `robots.txt` does not allow
-  programs is left out and named in the page's `page.json`; so is what stays busy.
-- A file that several pages saved on the same day share is fetched once.
+  programs is left out and named in the page's `page.json`. A page of which something else
+  did not arrive is not saved, nor is one that has moved: its new address belongs in the
+  list.
+- What was fetched for any page on the same day is not fetched again, so saving a page twice
+  a day gives the same page.
 - Files are written byte for byte as they came, still packed with gzip if they were. Of the
   headers only those that matter for showing a page are kept, and no cookies: some sites
   send each visitor's own network address back.
 - The program never asks Project Gutenberg or lite.cnn.com for anything: the first is for
   people only, and the `robots.txt` of the second allows programs nothing. `by-hand` opens
-  a window with a list of their pages. A person opens each one, and
-  WebView2 loads it as any browser does; the program keeps what arrived, which WebView2
-  hands over unpacked. The list comes back when a page is kept.
+  a window with a list of their pages. A person opens each one, and WebView2 loads it as any
+  browser does. The program then makes the page narrower and zooms it, and keeps what
+  arrived, which WebView2 hands over unpacked. The list comes back when a page is kept.
 
 ## What lies in a page's folder
 
@@ -68,19 +73,22 @@ and `pages.txt` here.
 
 - **Layout:** every word in the order of the page's HTML with its place in CSS pixels,
   whether a person can see it (or why not: invisible, cut off, covered, beside the page, or
-  without a place, as in a closed `<details>`), how well it stands out from what is behind
-  it, its link and its size. Every picture with its place, its own size and whether it is
-  missing. The page is as if every file had arrived.
-- **Not in it:** text that the engine makes itself, such as list bullets and `content`, and
-  the text of form controls.
+  without a place, as in a closed `<details>`), its link and its size, and how well it
+  stands out from the colours behind it, with a remark if a picture is there too. What only
+  shows once someone scrolls inside a box counts as cut off. Every `<img>`, background and
+  `<svg>` with its place, and an `<img>` with its own size or that it is missing.
+- **Not in it:** text that the engine makes itself, such as list bullets and `content`; the
+  text of fields and lists to choose from; pictures of `::before`, `::after`, lists, masks,
+  `<object>` and `<video>`.
 - **Memory:** what the page adds to the private memory of all of WebView2's processes, once
   it no longer changes, at 100% and at 150% zoom, in the middle of three runs, each with a
   new WebView2. Measured as in issue #181 but with a page area of 1920x1080. The most it
   added while it opened and was scrolled from start to end is beside it.
 - **Times:** from handing over the page, or from the new size or zoom, until the picture
   that shows it was ready, read from WebView2's own trace. Opening is the middle of five
-  runs with every file in memory; resizing and zooming are 100 steps each, the same as the
-  own engine's in `engine/tests/measure.rs`.
+  runs with every file in memory. Each file still goes through this program, which may take
+  a little longer than WebView2's own cache would. Resizing and zooming are 100 steps each,
+  the same as the own engine's in `engine/tests/measure.rs`.
 
 The checksum is SHA-256 over one line for each file of the folder, sorted by name: the
 file's SHA-256, two spaces, its name with `/`, and a line feed. It covers the recordings.
