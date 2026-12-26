@@ -13,6 +13,7 @@ const SCREEN: Viewport = Viewport {
     width: 300,
     height: 200,
     scale: 1.0,
+    scrollbar: 0,
 };
 const RED: [u8; 3] = [255, 0, 0];
 const GREEN: [u8; 3] = [0, 128, 0];
@@ -195,7 +196,7 @@ fn a_page_shows_and_scrolls_while_late_files_are_on_their_way() {
     tab.end();
     assert!(!tab.has(&Event::Complete));
     assert_eq!(tab.rows(GREEN).map(|(from, _)| from), Some(20));
-    assert_ne!(tab.page.input(Input::Wheel { y: 50.0 }), []);
+    assert_ne!(tab.page.input(Input::Wheel { x: 0.0, y: 50.0 }), []);
     assert_eq!(tab.rows(RED), None);
 
     tab.style_sheet("late.css", "div { background: blue !important }");
@@ -360,11 +361,11 @@ fn the_text_at_the_top_stays_when_something_above_it_changes() {
         paragraphs(40)
     ));
     tab.end();
-    tab.page.input(Input::Wheel { y: 300.0 });
+    tab.page.input(Input::Wheel { x: 0.0, y: 300.0 });
     let before = at_top(&mut tab);
     tab.picture("above.png", (50, 70), RED);
     assert_eq!(at_top(&mut tab), before);
-    assert!(tab.has(&Event::Scrolled { y: 370.0 }));
+    assert!(tab.has(&Event::Scrolled { x: 0.0, y: 370.0 }));
 
     // At the very top it is the page's beginning that stays.
     let mut tab = Tab::with(&format!(
@@ -384,7 +385,7 @@ fn the_nearest_text_stays_when_the_one_at_the_top_disappears() {
         paragraphs(40)
     ));
     tab.end();
-    tab.page.input(Input::Wheel { y: 300.0 });
+    tab.page.input(Input::Wheel { x: 0.0, y: 300.0 });
     let eleventh = tab.page.lookup(1.0, 31.0);
     tab.style_sheet("late.css", "#p10, #p2, #p3 { display: none }");
     // The one after it stands where it stood; what is gone above it moved nothing.
@@ -392,13 +393,13 @@ fn the_nearest_text_stays_when_the_one_at_the_top_disappears() {
         format!("{:?}", tab.page.lookup(1.0, 31.0)),
         format!("{eleventh:?}")
     );
-    assert!(tab.has(&Event::Scrolled { y: 210.0 }));
+    assert!(tab.has(&Event::Scrolled { x: 0.0, y: 210.0 }));
 }
 
 #[test]
 fn a_page_goes_back_to_where_it_was_once_it_is_long_enough() {
     let mut tab = Tab::open("https://a.example/");
-    tab.page.start_at(500.0);
+    tab.page.start_at(0.0, 500.0);
     tab.add(&format!(
         "<body style='margin: 0'>{}<link rel=stylesheet href=a.css>",
         paragraphs(12)
@@ -420,11 +421,11 @@ fn a_page_goes_back_to_where_it_was_once_it_is_long_enough() {
 
     // One that is shorter now goes as far as it reaches.
     let mut tab = Tab::open("https://a.example/");
-    tab.page.start_at(5000.0);
+    tab.page.start_at(0.0, 5000.0);
     tab.add(&format!("<body style='margin: 0'>{}", paragraphs(20)));
     assert!(!scrolled(&tab));
     tab.end();
-    assert!(tab.has(&Event::Scrolled { y: 400.0 }));
+    assert!(tab.has(&Event::Scrolled { x: 0.0, y: 400.0 }));
 }
 
 #[test]
@@ -432,14 +433,14 @@ fn a_page_does_not_jump_after_the_person_scrolled() {
     for address in ["https://a.example/", "https://a.example/#p35"] {
         let mut tab = Tab::open(address);
         if !address.contains('#') {
-            tab.page.start_at(900.0);
+            tab.page.start_at(0.0, 900.0);
         }
         tab.add(&format!(
             "<body style='margin: 0'>{}<link rel=stylesheet href=a.css>",
             paragraphs(12)
         ));
         // It is at the top already, but wants to stay there.
-        tab.page.input(Input::Wheel { y: -10.0 });
+        tab.page.input(Input::Wheel { x: 0.0, y: -10.0 });
         let before = at_top(&mut tab);
         tab.add(&paragraphs(40).replace("id=p", "id=p2"));
         tab.add(&paragraphs(40));
@@ -475,7 +476,7 @@ fn a_page_goes_to_the_section_of_its_address_and_stays_with_it() {
     let mut tab = Tab::open("https://a.example/#gone");
     tab.add(&format!("<body style='margin: 0'>{}", paragraphs(40)));
     tab.end();
-    assert_eq!(tab.page.input(Input::Wheel { y: -10.0 }), []);
+    assert_eq!(tab.page.input(Input::Wheel { x: 0.0, y: -10.0 }), []);
 }
 
 #[test]
@@ -518,7 +519,7 @@ fn text_shows_before_a_tag_follows_it() {
 #[test]
 fn a_page_that_goes_back_keeps_its_text_when_the_person_zooms() {
     let mut tab = Tab::open("https://a.example/");
-    tab.page.start_at(900.0);
+    tab.page.start_at(0.0, 900.0);
     tab.add(&format!(
         "<body style='margin: 0'><p>{}</p>{}<img src=late.png>",
         "words that take more lines in less room ".repeat(20),
@@ -542,7 +543,7 @@ fn a_page_left_away_from_its_section_goes_back_to_where_it_was() {
     let page = format!("<body style='margin: 0'>{}{section}", block("green", 400));
     for y in [0.0, 25.0] {
         let mut tab = Tab::open("https://a.example/#there");
-        tab.page.start_at(y);
+        tab.page.start_at(0.0, y);
         tab.add(&page);
         tab.end();
         assert!(tab.has(&Event::Complete));

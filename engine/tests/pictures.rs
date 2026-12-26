@@ -54,6 +54,7 @@ fn draw_sized(page_name: &str, scale: u32, height: u32) -> Picture {
         width: WIDTH * scale,
         height: height * scale,
         scale: scale as f32,
+        scrollbar: 15 * scale,
     };
     assert!(page.set_viewport(viewport));
     let mut picture = Picture::new(viewport.width, viewport.height).unwrap();
@@ -351,9 +352,13 @@ fn check_long_scrolled(scale: u32) {
         width: WIDTH * scale,
         height: HEIGHT * scale,
         scale: scale as f32,
+        scrollbar: 15 * scale,
     };
     assert!(page.set_viewport(viewport));
-    page.input(Input::Wheel { y: SMALL_TEXT });
+    page.input(Input::Wheel {
+        x: 0.0,
+        y: SMALL_TEXT,
+    });
     let mut picture = Picture::new(viewport.width, viewport.height).unwrap();
     assert_eq!(page.draw(&mut picture), Some(Drawn::Complete));
     check_picture(&format!("long-scrolled@{scale}x"), &picture);
@@ -376,6 +381,7 @@ fn the_magazine_pages_header_stays_in_place_when_it_scrolls() {
         width: WIDTH,
         height: HEIGHT,
         scale: 1.0,
+        scrollbar: 15,
     };
     assert!(page.set_viewport(viewport));
     let draw = |page: &mut Page| {
@@ -384,12 +390,17 @@ fn the_magazine_pages_header_stays_in_place_when_it_scrolls() {
         picture
     };
     let top = draw(&mut page);
-    page.input(Input::Wheel { y: 300.0 });
+    page.input(Input::Wheel { x: 0.0, y: 300.0 });
     let scrolled = draw(&mut page);
-    // The header is 48 pixels tall; what is below it is 300 further down.
-    let row = (WIDTH * 4) as usize;
-    let rows =
-        |picture: &Picture, from: usize, to: usize| picture.pixels()[from * row..to * row].to_vec();
+    // The header is 48 pixels tall; what is below it is 300 further down. The scrollbar's
+    // thumb moves.
+    let beside_bar = ((WIDTH - 15) * 4) as usize;
+    let rows = |picture: &Picture, from: usize, to: usize| {
+        let rows = picture.pixels().chunks((WIDTH * 4) as usize);
+        let rows = rows.take(to).skip(from);
+        rows.flat_map(|row| row[..beside_bar].to_vec())
+            .collect::<Vec<u8>>()
+    };
     assert!(rows(&scrolled, 0, 48) == rows(&top, 0, 48));
     assert!(rows(&scrolled, 48, 520) == rows(&top, 348, 820));
 }

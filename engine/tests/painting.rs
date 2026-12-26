@@ -29,7 +29,8 @@ fn load(contents: &str) -> Page {
     assert!(page.set_viewport(Viewport {
         width: 200,
         height: 100,
-        scale: 1.0
+        scale: 1.0,
+        scrollbar: 0
     }));
     page
 }
@@ -347,7 +348,8 @@ fn opacity_without_room_for_copies_fades_each_thing_instead() {
     assert!(page.set_viewport(Viewport {
         width: 4000,
         height: 4000,
-        scale: 1.0
+        scale: 1.0,
+        scrollbar: 0
     }));
     let mut picture = Picture::new(4000, 4000).unwrap();
     assert_eq!(page.draw(&mut picture), Some(Drawn::Complete));
@@ -377,8 +379,8 @@ fn a_fixed_box_stays_in_place_and_over_the_page_when_it_scrolls() {
     assert_eq!(pixel(&before, 10, 2), RED);
     assert_eq!(pixel(&before, 10, 20), GREEN);
     assert_eq!(
-        page.input(Input::Wheel { y: 60.0 }),
-        [Event::Scrolled { y: 60.0 }]
+        page.input(Input::Wheel { x: 0.0, y: 60.0 }),
+        [Event::Scrolled { x: 0.0, y: 60.0 }]
     );
     let after = draw(&mut page);
     assert_eq!(pixel(&after, 10, 2), BLUE);
@@ -416,7 +418,7 @@ fn clicks_find_what_shows_where_it_shows() {
         link("bar", "position: fixed; top: 5px")
     ));
     assert_eq!(click(&mut page, 10.0, 10.0), followed("bar"));
-    page.input(Input::Wheel { y: 300.0 });
+    page.input(Input::Wheel { x: 0.0, y: 300.0 });
     assert_eq!(click(&mut page, 10.0, 10.0), followed("bar"));
     assert_eq!(click(&mut page, 10.0, 60.0), []);
     // What is cut off or hidden is not there.

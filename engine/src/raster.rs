@@ -43,16 +43,24 @@ pub struct Supplies<'a> {
     pub marked: Option<(Marked<'a>, Color)>,
 }
 
-/// Draws the part of the page that starts `scroll` whole screen pixels down.
+/// Draws the part of the page that starts `scroll` whole screen pixels to the right and
+/// down. Only the first `shows` pixels across and down of the picture show it.
 pub fn draw(
     list: &DrawingList,
     mut supplies: Supplies<'_>,
-    scroll: f32,
+    scroll: [f32; 2],
+    shows: [u32; 2],
     picture: &mut Picture,
 ) -> Drawn {
+    let whole = picture.area();
+    let limits = Area {
+        right: whole.right.min(shows[0].into()),
+        bottom: whole.bottom.min(shows[1].into()),
+        ..whole
+    };
     let mut canvas = Canvas {
-        limits: picture.area(),
-        cut: picture.area(),
+        limits,
+        cut: limits,
         picture,
         page_scroll: scroll,
         scroll,
@@ -91,14 +99,14 @@ impl Area {
         self.left >= self.right || self.top >= self.bottom
     }
 
-    /// The part of it inside `edges`, which are `scroll` pixels further down.
-    fn cut(self, edges: Edges, scroll: f32) -> Area {
+    /// The part of it inside `edges`, which are `right` and `down` pixels further.
+    fn cut(self, edges: Edges, [right, down]: [f32; 2]) -> Area {
         // Nonsense becomes 0, and what is too far out the furthest there is.
         Area {
-            left: self.left.max(edges.left.floor() as i64),
-            top: self.top.max((edges.top - scroll).floor() as i64),
-            right: self.right.min(edges.right.ceil() as i64),
-            bottom: self.bottom.min((edges.bottom - scroll).ceil() as i64),
+            left: self.left.max((edges.left - right).floor() as i64),
+            top: self.top.max((edges.top - down).floor() as i64),
+            right: self.right.min((edges.right - right).ceil() as i64),
+            bottom: self.bottom.min((edges.bottom - down).ceil() as i64),
         }
     }
 
@@ -130,9 +138,9 @@ enum Group {
 /// A picture being drawn, and what holds for the next step.
 struct Canvas<'a> {
     picture: &'a mut Picture,
-    page_scroll: f32,
+    page_scroll: [f32; 2],
     /// The same, or 0 while what is drawn does not scroll.
-    scroll: f32,
+    scroll: [f32; 2],
     window: Window,
     /// What the group being drawn may draw on.
     limits: Area,
@@ -152,7 +160,7 @@ struct Canvas<'a> {
 impl Canvas<'_> {
     fn update(&mut self) {
         self.scroll = if self.window.fixed {
-            0.0
+            [0.0; 2]
         } else {
             self.page_scroll
         };
@@ -203,11 +211,11 @@ impl Canvas<'_> {
     fn start_fade(&mut self, opacity: f32, [scrolled, fixed]: [Option<Edges>; 2]) {
         // What is too faint to see is not drawn at all.
         let alpha = (opacity.clamp(0.0, 1.0) * 255.0).round() as u8;
-        let within = |edges: Option<Edges>, scroll: f32| {
+        let within = |edges: Option<Edges>, scroll: [f32; 2]| {
             let area = edges.map(|edges| self.limits.cut(edges, scroll));
             area.filter(|area| alpha != 0 && !area.is_empty())
         };
-        let area = match (within(scrolled, self.page_scroll), within(fixed, 0.0)) {
+        let area = match (within(scrolled, self.page_scroll), within(fixed, [0.0; 2])) {
             (Some(a), Some(b)) => Area {
                 left: a.left.min(b.left),
                 top: a.top.min(b.top),
@@ -270,8 +278,8 @@ impl Canvas<'_> {
         let mut shown = self.cut.cut(area, self.scroll);
         // Far enough out that nothing shows, and that nothing overflows.
         const FAR: f32 = (1u64 << 40) as f32;
-        let scroll = if pinned { 0.0 } else { self.scroll };
-        let [left, top] = [tile.left, tile.top - scroll].map(|at| at.clamp(-FAR, FAR) as i64);
+        let [right, down] = if pinned { [0.0; 2] } else { self.scroll };
+        let [left, top] = [tile.left - right, tile.top - down].map(|at| at.clamp(-FAR, FAR) as i64);
         let side = |length: f32, repeats: bool| Side {
             length: length as u32,
             repeats,
@@ -334,10 +342,12 @@ impl Canvas<'_> {
 
     /// Fills whole pixels between these edges on the page.
     fn fill_rect(&mut self, edges: Edges, color: Color) {
+        let [right, down] = self.scroll;
         let edges = Edges {
-            top: edges.top - self.scroll,
-            bottom: edges.bottom - self.scroll,
-            ..edges
+            left: edges.left - right,
+            top: edges.top - down,
+            right: edges.right - right,
+            bottom: edges.bottom - down,
         };
         self.picture.fill_rect(edges, color, self.cut, &self.veil);
     }
@@ -350,11 +360,12 @@ impl Canvas<'_> {
             right,
             bottom,
         } = self.cut;
+        let [across, down] = self.scroll;
         Edges {
-            left: left as f32,
-            top: top as f32 + self.scroll,
-            right: right as f32,
-            bottom: bottom as f32 + self.scroll,
+            left: left as f32 + across,
+            top: top as f32 + down,
+            right: right as f32 + across,
+            bottom: bottom as f32 + down,
         }
     }
 
@@ -362,8 +373,8 @@ impl Canvas<'_> {
     /// page does not, so this is asked before anything else.
     fn may_show(&self, top: f32, bottom: f32) -> bool {
         // A pixel more on each side, for what rounding does. Nonsense may show.
-        let above = bottom - self.scroll + 1.0 < self.cut.top as f32;
-        let below = top - self.scroll - 1.0 > self.cut.bottom as f32;
+        let above = bottom - self.scroll[1] + 1.0 < self.cut.top as f32;
+        let below = top - self.scroll[1] - 1.0 > self.cut.bottom as f32;
         !above && !below
     }
 
@@ -455,14 +466,15 @@ impl Canvas<'_> {
                 }
                 // Text far above or below what shows is not worth filling.
                 let reach = GLYPH_REACH * size;
-                let seen = baseline - self.scroll;
+                let [across, down] = self.scroll;
+                let seen = baseline - down;
                 let (top, bottom) = (self.cut.top as f32, self.cut.bottom as f32);
                 if !seen.is_finite() || seen + reach < top || seen - reach > bottom {
                     return;
                 }
                 let own = color(own);
                 for (glyph, x, y) in glyphs.placed() {
-                    let at = (x * SUBPIXEL).round() / SUBPIXEL;
+                    let at = (x * SUBPIXEL).round() / SUBPIXEL - across;
                     let whole = at.floor();
                     // Only for a shape that is not kept, as reading the font takes
                     // longer than drawing a word.
@@ -479,7 +491,7 @@ impl Canvas<'_> {
                         }
                         Some(pen)
                     };
-                    let baseline = y.round() - self.scroll;
+                    let baseline = y.round() - down;
                     if *size > LARGEST_KEPT {
                         let edges = outline(at).map(|pen| pen.edges).unwrap_or_default();
                         let edges = edges.iter();
@@ -508,11 +520,14 @@ impl Canvas<'_> {
     }
 }
 
-/// The edges of a polygon on the page, which is scrolled `scroll` down.
-fn edges(points: &[(f32, f32)], scroll: f32) -> impl Iterator<Item = [(f32, f32); 2]> + Clone + '_ {
+/// The edges of a polygon on the page, which is scrolled `right` and `down`.
+fn edges(
+    points: &[(f32, f32)],
+    [right, down]: [f32; 2],
+) -> impl Iterator<Item = [(f32, f32); 2]> + Clone + '_ {
     points.iter().enumerate().map(move |(i, &a)| {
         let b = points[(i + 1) % points.len()];
-        [(a.0, a.1 - scroll), (b.0, b.1 - scroll)]
+        [a, b].map(|(x, y)| (x - right, y - down))
     })
 }
 
@@ -607,7 +622,7 @@ impl Filler {
             right,
             bottom,
         };
-        let area = area.cut(shape, 0.0);
+        let area = area.cut(shape, [0.0; 2]);
         if area.is_empty() {
             return None;
         }
@@ -993,7 +1008,7 @@ impl Picture {
             right: edges.right.round(),
             bottom: edges.bottom.round(),
         };
-        let area = area.cut(edges, 0.0);
+        let area = area.cut(edges, [0.0; 2]);
         if area.is_empty() || color.a == 0 {
             return;
         }

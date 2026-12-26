@@ -719,12 +719,12 @@ pub enum WayOn {
 /// The most entries one tab's list holds; the oldest go first.
 const MAX_ENTRIES: usize = 50;
 
-/// One entry in a tab's list: where it is and how far down it was last
+/// One entry in a tab's list: where it is and how far to the right and down it was last
 /// scrolled, in CSS pixels, if it was.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Entry {
     pub place: Place,
-    pub scroll: Option<f32>,
+    pub scroll: Option<[f32; 2]>,
 }
 
 /// An own-engine tab's back/forward list. The browser keeps it; a page process
@@ -759,9 +759,9 @@ impl History {
         entries.map(|entry| entry.place.address()).collect()
     }
 
-    /// The current page reported how far down it is scrolled.
-    pub fn scrolled(&mut self, y: f32) {
-        self.entries[self.at].scroll = Some(y);
+    /// The current page reported how far to the right and down it is scrolled.
+    pub fn scrolled(&mut self, to: [f32; 2]) {
+        self.entries[self.at].scroll = Some(to);
     }
 
     /// The current page turned out to be at this address.
@@ -827,7 +827,7 @@ mod tests {
         reads_memory: true,
     };
 
-    fn at(name: &'static str, scroll: impl Into<Option<f32>>) -> Entry {
+    fn at(name: &'static str, scroll: impl Into<Option<[f32; 2]>>) -> Entry {
         let scroll = scroll.into();
         let place = Place::TestPage(name);
         Entry { place, scroll }
@@ -867,12 +867,12 @@ mod tests {
         let place = typed("http://a.example/old");
         assert_eq!(place.refusal(OPEN, NOW), None);
         let mut history = History::new(place);
-        history.scrolled(30.0);
+        history.scrolled([0.0, 30.0]);
         history.moved(WebLocation::parse("https://b.example/new").unwrap());
         assert_eq!(history.current().place, typed("https://b.example/new"));
         assert_eq!(
             (history.current().scroll, history.ways()),
-            (Some(30.0), (false, false))
+            (Some([0.0, 30.0]), (false, false))
         );
         let ways = Refusal::GateShut.page().ways;
         assert_eq!(ways, [WayOn::OpenInSystemEngine]);
@@ -1429,7 +1429,7 @@ mod tests {
     #[test]
     fn a_refused_place_has_its_entry_in_the_list() {
         let mut history = History::new(Place::TestPage("start"));
-        history.scrolled(120.0);
+        history.scrolled([15.0, 120.0]);
         history.follow(typed("example.com"));
         assert_eq!(history.ways(), (true, false));
         // Typed again, the same address adds nothing.
@@ -1438,7 +1438,7 @@ mod tests {
         assert!(history.back());
         assert_eq!(history.current().place, typed("example.com"));
         assert!(history.back());
-        assert_eq!(*history.current(), at("start", 120.0));
+        assert_eq!(*history.current(), at("start", [15.0, 120.0]));
         assert!(!history.back());
         assert!(history.forward());
         assert_eq!(history.current().place, typed("example.com"));
@@ -1449,18 +1449,18 @@ mod tests {
         let mut history = History::new(Place::TestPage("start"));
         assert_eq!(history.ways(), (false, false));
         assert!(!history.back() && !history.forward());
-        history.scrolled(120.0);
+        history.scrolled([15.0, 120.0]);
         history.follow(Place::TestPage("boxes"));
         assert_eq!(*history.current(), at("boxes", None));
-        history.scrolled(300.0);
+        history.scrolled([0.0, 300.0]);
         assert!(history.back());
-        assert_eq!(*history.current(), at("start", 120.0));
+        assert_eq!(*history.current(), at("start", [15.0, 120.0]));
         assert_eq!(history.ways(), (false, true));
-        history.scrolled(40.0);
+        history.scrolled([0.0, 40.0]);
         assert!(history.forward());
-        assert_eq!(*history.current(), at("boxes", 300.0));
+        assert_eq!(*history.current(), at("boxes", [0.0, 300.0]));
         assert!(history.back());
-        assert_eq!(*history.current(), at("start", 40.0));
+        assert_eq!(*history.current(), at("start", [0.0, 40.0]));
     }
 
     #[test]
@@ -1479,7 +1479,7 @@ mod tests {
         let mut history = History::new(Place::TestPage("start"));
         history.follow(Place::TestPage("boxes"));
         history.back();
-        history.scrolled(90.0);
+        history.scrolled([0.0, 90.0]);
         history.follow(Place::TestPage("start"));
         assert_eq!(*history.current(), at("start", None));
         assert_eq!(history.ways(), (false, true));

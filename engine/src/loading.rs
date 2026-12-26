@@ -19,11 +19,13 @@
 //! until that is done.
 
 use crate::address::Base;
+use crate::bars::{Bars, NEXT_WAIT};
 use crate::dom::{self, Document};
 use crate::flow::{self, FlowTree};
 use crate::html::{self, Parsed, tree_builder::Copy};
 use crate::image::{File, Images, Missing, Seen};
-use crate::layout::{Layout, LayoutCache, LayoutTree};
+use crate::layout::beside_bars::{BesideBars, Sources};
+use crate::layout::{LayoutCache, LayoutTree};
 use crate::pace::{Pace, Progress};
 use crate::style::sheets::{Arrived, Collector, MOST_WANTED, RuleSet, Sheets};
 use crate::style::{self, Computing, Ignored, ShownPicture, Styles};
@@ -259,9 +261,9 @@ enum Stage {
     /// Decoding the pictures.
     Decoding,
     /// Laying out for this viewport, once that has started.
-    Layout(Option<Box<(Viewport, Layout)>>),
+    Layout(Option<Box<BesideBars>>),
     /// Laid out, and what is drawn is not listed yet.
-    Listing(Box<(Viewport, LayoutTree, LayoutCache)>),
+    Listing(Box<(Viewport, LayoutTree, LayoutCache, Bars)>),
     Done,
 }
 
@@ -323,7 +325,7 @@ pub struct Made {
     pub images: Images,
     pub ignored: Ignored,
     /// For this viewport, if there was one.
-    pub drawing: Option<(Viewport, Drawing, LayoutCache)>,
+    pub drawing: Option<(Drawing, LayoutCache)>,
 }
 
 /// What a page shows while it loads.
@@ -571,25 +573,28 @@ impl Making {
                 let Some(viewport) = around.viewport else {
                     return (Stage::Done, Progress::Done);
                 };
-                let under_way = under_way.filter(|under_way| under_way.0 == viewport);
+                let under_way = under_way.filter(|under_way| under_way.viewport == viewport);
+                let sources = Sources {
+                    document: &made.document,
+                    styles: &made.styles,
+                    flow: &made.flow,
+                    fonts: around.fonts,
+                };
                 let mut under_way = under_way.unwrap_or_else(|| {
-                    let layout = Layout::new(
-                        &made.document,
-                        Arc::clone(&made.styles),
-                        Arc::clone(&made.flow),
-                        around.fonts,
-                        viewport.area(),
-                        LayoutCache::default(),
-                    );
-                    Box::new((viewport, layout))
+                    let cache = LayoutCache::default();
+                    Box::new(BesideBars::new(sources, viewport, cache))
                 });
-                let progress = under_way.1.run(pace);
+                let progress = under_way.run(sources, pace);
                 if progress != Progress::Done {
                     return (Stage::Layout(Some(under_way)), progress);
                 }
-                let (tree, cache) = under_way.1.into_tree();
-                let listing = Stage::Listing(Box::new((viewport, tree, cache)));
-                (listing, Progress::Done)
+                let stage = match under_way.finish() {
+                    Some((tree, cache, bars)) => {
+                        Stage::Listing(Box::new((viewport, tree, cache, bars)))
+                    }
+                    None => Stage::Layout(None),
+                };
+                (stage, Progress::Done)
             }
             // The page area has another size by now.
             Stage::Listing(of) if around.viewport != Some(of.0) => {
@@ -597,9 +602,8 @@ impl Making {
             }
             Stage::Listing(_) if pace.ends_before_long_step() => (stage, Progress::More),
             Stage::Listing(of) => {
-                let (viewport, tree, cache) = *of;
-                let drawing = Drawing::new(tree, &made.images, viewport);
-                made.drawing = Some((viewport, drawing, cache));
+                let (_, tree, cache, bars) = *of;
+                made.drawing = Some((Drawing::new(tree, bars, &made.images), cache));
                 (Stage::Done, Progress::Done)
             }
             stage => (stage, Progress::Done),
@@ -1208,13 +1212,24 @@ impl Page {
     /// one flex container or grid, and each walk over the whole tree, of which there are several
     /// between two stages. `Duration::ZERO` does the least there is to do at once.
     pub fn work(&mut self, at_most: Duration) -> bool {
+        if self
+            .goes_on_beside_thumb()
+            .is_some_and(|at| at <= Instant::now())
+        {
+            let scrolled = self.go_on_beside_thumb(NEXT_WAIT);
+            self.events.extend(scrolled);
+        }
         self.go_on(&mut Pace::within(at_most)) == Progress::More
     }
 
     /// How long until there is something to do although nothing arrived: call
-    /// [`Page::work`] again after that. `None` if there is nothing before then.
+    /// [`Page::work`] again after that. `None` if there is nothing before then. That is so
+    /// while more of the page can be shown and while the button is held on a scrollbar.
     pub fn resumes_in(&self) -> Option<Duration> {
-        self.loading.as_ref()?.draft_due(self)
+        let draft = self.loading.as_ref().and_then(|l| l.draft_due(self));
+        let scrolls = self.goes_on_beside_thumb();
+        let scrolls = scrolls.map(|at| at.saturating_duration_since(Instant::now()));
+        draft.into_iter().chain(scrolls).min()
     }
 
     /// Whether there is any text to see in what the page shows, which it does from

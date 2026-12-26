@@ -39,8 +39,8 @@ use std::hash::{Hash, Hasher};
 use std::sync::{Arc, OnceLock};
 pub use values::{
     Align, AlignKeyword, Alignment, BorderStyle, BoxSizing, BulletShape, Clear, ContentPart,
-    CounterList, DecorationLines, FlexDirection, FlexWrap, Float, ListStyle, OverflowWrap,
-    Position, Quotes, Repeat, TextAlign, TextTransform, WhiteSpace, WordBreak,
+    CounterList, DecorationLines, FlexDirection, FlexWrap, Float, ListStyle, Overflow,
+    OverflowWrap, Position, Quotes, Repeat, TextAlign, TextTransform, WhiteSpace, WordBreak,
 };
 use values::{
     Content, Declared, FlexBasisValue, FontSize, FontWeight, Length, LengthOrAuto, LineHeightValue,
@@ -380,7 +380,9 @@ pub struct ComputedStyle {
     pub visible: bool,
     /// A person can mark its text: `user-select` is not `none`.
     pub selectable: bool,
-    /// `overflow: hidden`.
+    /// Across and down, as computed.
+    pub overflow: [Overflow; 2],
+    /// It cuts its contents: `overflow: hidden` in both directions, or a control does.
     pub clips: bool,
     /// The box would stand on a line if `position` or `float` had not made it
     /// a block.
@@ -487,6 +489,7 @@ impl ComputedStyle {
             opacity: 1.0,
             visible: true,
             selectable: true,
+            overflow: [Overflow::Visible; 2],
             clips: false,
             from_line: false,
             list_style: ListStyle::Disc,
@@ -645,7 +648,9 @@ impl ComputedStyle {
         put(u32::from(self.clear.left) | u32::from(self.clear.right) << 1);
         put(bits(self.opacity));
         put(u32::from(self.visible) | u32::from(self.selectable) << 1);
-        put(u32::from(self.clips));
+        put(u32::from(self.clips)
+            | (self.overflow[0] as u32) << 1
+            | (self.overflow[1] as u32) << 4);
         put(u32::from(self.from_line));
         put(self.list_style as u32);
         put(u32::from(self.marker_inside));
@@ -1304,6 +1309,20 @@ impl Ignored {
     }
 }
 
+/// `overflow-x` and `overflow-y` as computed: next to one that makes a box scroll or hide,
+/// the other cannot let contents out.
+fn both_overflows(written: [Overflow; 2]) -> [Overflow; 2] {
+    let holds = |overflow| !matches!(overflow, Overflow::Visible | Overflow::Clip);
+    if !written.into_iter().any(holds) {
+        return written;
+    }
+    written.map(|overflow| match overflow {
+        Overflow::Visible => Overflow::Auto,
+        Overflow::Clip => Overflow::Hidden,
+        other => other,
+    })
+}
+
 /// HTML elements that need more than the styles the engine has: they show what
 /// is inside them, or nothing.
 const NOT_DRAWN: [&str; 10] = [
@@ -1561,6 +1580,13 @@ impl Computing {
                 let shown = !hidden[id.index()];
                 if shown && NOT_DRAWN.contains(&element.name.as_str()) {
                     ignored.note(format!("element {}", element.name));
+                }
+                // The page area may take what the body says from it.
+                let of_page = parent_is_document
+                    || (element.name == "body" && parent.overflow == [Overflow::Visible; 2]);
+                if shown && !of_page && style.overflow.iter().any(|o| !o.is_drawn()) {
+                    let [across, down] = style.overflow.map(Overflow::name);
+                    ignored.note(format!("box with overflow {across} {down}"));
                 }
                 if let Some(image) = style.background_image.image.filter(|_| shown) {
                     images.want(image);
@@ -2271,11 +2297,16 @@ fn compute_style(
         _ => parent.selectable,
     };
     table_style(&mut style.table, &get, &parent.table, &length);
-    style.clips = match get(Property::Overflow) {
-        Source::Own(Declared::Overflow { hidden }) => *hidden,
-        Source::Parent => parent.clips,
-        _ => initial.clips,
+    let overflow = |property, side: usize| match get(property) {
+        Source::Own(Declared::Overflow(overflow)) => *overflow,
+        Source::Parent => parent.overflow[side],
+        _ => initial.overflow[side],
     };
+    style.overflow = both_overflows([
+        overflow(Property::OverflowX, 0),
+        overflow(Property::OverflowY, 1),
+    ]);
+    style.clips = style.overflow == [Overflow::Hidden; 2];
     // CSS 2 section 9.7.
     if style.position.out_of_flow() {
         style.float = Float::None;

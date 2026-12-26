@@ -232,6 +232,7 @@ fn hides(page: &str, link: &str, sheet: (&str, &[u8]), id: &str) -> bool {
         width: 20,
         height: 20,
         scale: 1.0,
+        scrollbar: 0,
     };
     assert!(page.set_viewport(viewport));
     let (mut done, mut asked) = (false, false);

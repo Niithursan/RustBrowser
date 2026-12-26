@@ -35,7 +35,12 @@ fn shown(page: &mut Page, size: Viewport) -> Vec<(Picture, Vec<Event>, Vec<Optio
         key,
         modifiers: Modifiers::default(),
     };
-    let mut scrolled = [key(Key::Home), Input::Wheel { y: 333.0 }, key(Key::End)].map(|input| {
+    let mut scrolled = [
+        key(Key::Home),
+        Input::Wheel { x: 0.0, y: 333.0 },
+        key(Key::End),
+    ]
+    .map(|input| {
         let events = page.input(input);
         let mut picture = Picture::new(size.width, size.height).unwrap();
         page.draw(&mut picture).unwrap();
@@ -73,6 +78,7 @@ fn resized_is_fresh(name: &str, html: &[u8], resources: &Resources) {
             width,
             height,
             scale,
+            scrollbar: (15.0 * scale).round() as u32,
         };
         let resized = shown(&mut page, size);
         let fresh = shown(&mut load(html, resources), size);

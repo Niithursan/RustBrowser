@@ -127,8 +127,8 @@ pub enum Status {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Change {
     Picture,
-    /// The page is scrolled this many CSS pixels down.
-    Scrolled(f32),
+    /// The page is scrolled this many CSS pixels to the right and down.
+    Scrolled([f32; 2]),
     Title(String),
     /// A link to this address was clicked. Only a request: whoever shows the
     /// page checks the address and decides what opens.
@@ -242,10 +242,10 @@ pub struct PageProcess {
     picture: Option<Picture>,
     /// Whether the page area has the keyboard.
     focused: bool,
-    /// How far down the page is scrolled, in CSS pixels, as last reported.
-    scroll: f32,
+    /// How far to the right and down the page is scrolled, in CSS pixels, as last reported.
+    scroll: [f32; 2],
     /// The same of the page shown until the latest is ready.
-    scroll_before: f32,
+    scroll_before: [f32; 2],
     /// What the page still asks for is missing.
     cut_off: bool,
     /// Not yet handed out by [`PageProcess::pump`].
@@ -298,8 +298,8 @@ impl PageProcess {
             area: None,
             picture: None,
             focused: false,
-            scroll: 0.0,
-            scroll_before: 0.0,
+            scroll: [0.0; 2],
+            scroll_before: [0.0; 2],
             cut_off: false,
             changes: Vec::new(),
             next_tick: Instant::now() + TICK,
@@ -411,8 +411,8 @@ impl PageProcess {
         self.picture.as_ref()
     }
 
-    /// How far down the page is scrolled, in CSS pixels.
-    pub fn scroll(&self) -> f32 {
+    /// How far to the right and down the page is scrolled, in CSS pixels.
+    pub fn scroll(&self) -> [f32; 2] {
         self.scroll
     }
 
@@ -422,7 +422,7 @@ impl PageProcess {
     pub fn open(&mut self, opening: Opening) {
         let scroll = self.scroll;
         let has_way_back = self.session.keeps_before();
-        self.scroll = opening.scroll.unwrap_or(0.0);
+        self.scroll = opening.scroll.unwrap_or_default();
         self.cut_off = false;
         self.since_picture = None;
         let number = self.session.next_page(&opening.address);
@@ -551,9 +551,16 @@ impl PageProcess {
         }
     }
 
-    /// Sets the page area's size in screen pixels and its scale. The page
-    /// process draws a new picture for it; pictures for earlier sizes are ignored.
-    pub fn resize(&mut self, width: u32, height: u32, scale: f32) -> std::io::Result<()> {
+    /// Sets the page area's size in screen pixels, its scale and how wide the page's
+    /// scrollbars are, in screen pixels too: with 0 it has none. The page process draws a
+    /// new picture for it; pictures for earlier sizes are ignored.
+    pub fn resize(
+        &mut self,
+        width: u32,
+        height: u32,
+        scale: f32,
+        scrollbar: u32,
+    ) -> std::io::Result<()> {
         let bytes = (width as usize)
             .checked_mul(height as usize)
             .and_then(|n| n.checked_mul(4))
@@ -561,7 +568,8 @@ impl PageProcess {
         let usable = (1..=MAX_SIDE).contains(&width)
             && (1..=MAX_SIDE).contains(&height)
             && scale.is_finite()
-            && scale > 0.0;
+            && scale > 0.0
+            && scrollbar <= MAX_SIDE;
         let Some(bytes) = bytes.filter(|_| usable) else {
             return Err(std::io::ErrorKind::InvalidInput.into());
         };
@@ -574,6 +582,7 @@ impl PageProcess {
             width,
             height,
             scale,
+            scrollbar,
             buffer: 0,
         };
         self.area = Some(Area { size, memory });
@@ -613,10 +622,10 @@ impl PageProcess {
         }
     }
 
-    /// The wheel turned, asking to go `y` CSS pixels down the page.
-    pub fn wheel(&mut self, y: f32) {
+    /// The wheel turned, asking to go `x` CSS pixels to the right and `y` down the page.
+    pub fn wheel(&mut self, x: f32, y: f32) {
         if self.takes_input() {
-            self.session.wheel(y);
+            self.session.wheel(x, y);
             self.send_motion();
         }
     }
@@ -861,9 +870,9 @@ impl PageProcess {
                 }
             }
             Outcome::StillHere => self.since_question = None,
-            Outcome::Scrolled(y) => {
-                self.scroll = y;
-                self.changes.push(Change::Scrolled(y));
+            Outcome::Scrolled(to) => {
+                self.scroll = to;
+                self.changes.push(Change::Scrolled(to));
             }
             Outcome::MotionHandled => self.send_motion(),
             Outcome::Title(title) => self.changes.push(Change::Title(title)),

@@ -15,6 +15,7 @@ const SCREEN: Viewport = Viewport {
     width: 500,
     height: 400,
     scale: 1.25,
+    scrollbar: 19,
 };
 
 /// The smallest piece of work there is.
@@ -78,7 +79,7 @@ fn see(page: &mut Page, before: Vec<Event>) -> Seen {
         pixels: Vec::new(),
     };
     for down in [0.0, 170.0, 1e9] {
-        page.input(Input::Wheel { y: down });
+        page.input(Input::Wheel { x: 0.0, y: down });
         let mut picture = Picture::new(SCREEN.width, SCREEN.height).unwrap();
         seen.drawn.push(page.draw(&mut picture));
         seen.pixels.push(picture.pixels().to_vec());

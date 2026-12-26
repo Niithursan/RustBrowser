@@ -1209,7 +1209,8 @@ style and line height, `text-align` with `justify` and the `-webkit-` values tha
 `border-radius`, `box-sizing`), all of these also by their logical names (such as
 `margin-inline-start`, `block-size` or `inset`), `position` with its offsets and `z-index`
 (a `sticky` box stays in its place and never sticks), `float`,
-`clear`, `overflow` (`visible` and `hidden`), `opacity`, `visibility`,
+`clear`, `overflow`, `overflow-x` and `overflow-y` (`visible` and `hidden` on boxes, all
+values on the root element or the body, from which the page area takes them), `opacity`, `visibility`,
 `background` (its colour, and one picture with `background-repeat`,
 `background-position` and `background-attachment`), `list-style` (the types of CSS 2,
 but no pictures), and generated text (`content` with strings, `counter()`, `counters()`, `attr()` and quote
@@ -1357,14 +1358,19 @@ has its place in the tab's Back list, and Reload checks the address again. A tes
 page's address, such as `rust-browser:test/boxes`, opens that page. Bookmarks, history
 entries and Home open a new tab with the system engine. The page scrolls with the wheel, the arrow keys, Page Up, Page Down, Space,
 Shift+Space, Home and End once it has the keyboard (click it or select its tab); the
-browser's shortcuts still come first. Resizing lays the page out again and keeps its
-scroll position; pages do not scroll sideways yet. Zoom works as in website tabs, in the
+browser's shortcuts still come first. A page that is higher or wider than its area has a
+scrollbar for that, as wide as Edge's at every display scale and zoom, in one plain style
+that pages cannot change. Drag its thumb, also with the pointer outside the page, or press
+beside the thumb and hold to go on a screen at a time. Sideways a page also scrolls with
+Shift and the wheel, a wheel that turns sideways, and the Left and Right keys. Boxes inside
+a page that scroll by themselves (`overflow: auto` and `scroll`) are not supported yet and
+show all they contain. Resizing lays the page out again and keeps its scroll position. Zoom works as in website tabs, in the
 same steps from 25% to 500%, with the keys, Ctrl with the wheel and the Menu. The text at
 the top of the window stays in place, and the zoom belongs to the tab: it stays through
 links, Back and Reload, and is 100% again after a restart.
 Text can be marked as in Edge: drag over it, double-click a word, triple-click a
 paragraph, reach further with Shift and a click, or mark everything with Ctrl+A. Dragging
-past the upper or lower edge scrolls and goes on marking, and a drag that starts on a link
+past an edge scrolls and goes on marking, and a drag that starts on a link
 marks its text instead of following it. The colour behind marked text is light blue, or grey while the page
 does not have the keyboard, darker on a dark page, and pages cannot choose it; it stays marked when the
 page is scrolled, resized or zoomed and when another tab is shown, until you click other
