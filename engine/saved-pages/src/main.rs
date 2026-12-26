@@ -101,9 +101,15 @@ mod system_engine {
             let folder = self.folder(&self.entries[number]);
             let sum = (folder.page()?.saved, folder.checksum()?);
             self.entries[number].saved = Some(sum);
+            // Another command may have written other pages meanwhile.
             let path = list::path();
             let list = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
-            std::fs::write(&path, list::write(&list, &self.entries)).map_err(|e| e.to_string())
+            let mut entries = list::read(&list)?;
+            let changed = &self.entries[number];
+            for entry in entries.iter_mut().filter(|e| e.name == changed.name) {
+                entry.saved.clone_from(&changed.saved);
+            }
+            std::fs::write(&path, list::write(&list, &entries)).map_err(|e| e.to_string())
         }
 
         fn recorded(&self, pages: &[usize]) -> Result<Vec<Vec<Recording>>, String> {

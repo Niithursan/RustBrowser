@@ -17,6 +17,8 @@ const LEAST: Duration = Duration::from_secs(15);
 const MOST: Duration = Duration::from_secs(75);
 
 const MEMORY_RUNS: usize = 3;
+/// Two give the same as one alone; with four, Wikipedia's front page read 8% more.
+const MEMORY_AT_ONCE: usize = 2;
 /// How often a page is opened for its times; the first does not count.
 const OPENINGS: usize = 6;
 const STEPS: u32 = 100;
@@ -198,9 +200,10 @@ pub fn measure(
             jobs.extend(zooms.map(|zoom| (page, zoom)));
         }
     }
-    let read = parts::each(&jobs, |&(page, zoom), slot| {
+    let read = parts::each(&jobs, MEMORY_AT_ONCE, |&(page, zoom), slot| {
         parts::start("memory-run", &pages[page], slot, &[zoom.to_string()])
     })?;
+    let mut failed = 0;
     for (page, folder) in pages.iter().enumerate() {
         let memory = zooms.map(|zoom| {
             let of_it = jobs
@@ -209,7 +212,11 @@ pub fn measure(
                 .filter(|(job, _)| **job == (page, zoom));
             Memory::of(zoom, of_it.map(|(_, run)| *run).collect())
         });
-        let times = parts::answer(parts::start("times", folder, "times", &[])?)?;
+        let times = parts::start("times", folder, "times", &[]).and_then(parts::answer);
+        let Ok(times) = times else {
+            failed += 1;
+            continue;
+        };
         let measures = Measures {
             engine: engine_version()?,
             measured: day.to_owned(),
@@ -217,6 +224,11 @@ pub fn measure(
             times,
         };
         then(page, measures)?;
+    }
+    if failed > 0 {
+        return Err(format!(
+            "{failed} pages have no times; the reasons are above"
+        ));
     }
     Ok(())
 }

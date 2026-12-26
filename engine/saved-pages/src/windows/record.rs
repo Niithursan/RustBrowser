@@ -112,7 +112,7 @@ pub fn record_in(browser: &mut Browser, folder: &Folder, views: &[View]) -> Resu
 
 /// Records these pages, several at once.
 pub fn record_each(pages: &[(Folder, Vec<View>)]) -> Result<Vec<Vec<Recording>>> {
-    parts::each(pages, |(folder, views), slot| {
+    parts::each(pages, 4, |(folder, views), slot| {
         let views: serde_json::Result<Vec<String>> =
             views.iter().map(serde_json::to_string).collect();
         parts::start(
