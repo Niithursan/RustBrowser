@@ -398,8 +398,9 @@ jobs:
   # The own engine's package (engine/), the page program (page/) and what it
   # shares with the browser (page-bridge/), the reader of web addresses
   # (web-address/), the rules for requests (request-rules/), the library that
-  # fetches (fetching/) and the network program (network/), on their own: they need no
-  # WebKitGTK or WebView2. The engine's picture tests compare exact pixels, the same on
+  # fetches (fetching/), the network program (network/) and the program that saves real
+  # pages (engine/saved-pages/), on their own: they need no WebKitGTK, and WebView2 only
+  # for one test of that program on Windows. The engine's picture tests compare exact pixels, the same on
   # both systems; on Windows the page and network programs also run locked down.
   engine-linux:
     name: Engine (Linux)

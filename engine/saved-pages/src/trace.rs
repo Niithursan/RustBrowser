@@ -6,6 +6,10 @@ use serde::Deserialize;
 /// change nothing.
 const REAL_LAYOUT: f64 = 1000.0;
 
+/// Microseconds. If the last frame came into use so shortly before the end, it may still
+/// be drawn.
+const SOON: f64 = 50_000.0;
+
 /// The names below, for which Chromium has to be asked by category.
 pub const CATEGORIES: [&str; 3] = [
     "devtools.timeline",
@@ -41,18 +45,21 @@ impl Event {
 }
 
 /// What the page did from one moment to another, in the order of time.
-pub struct Span<'a>(Vec<&'a Event>);
+pub struct Span<'a> {
+    events: Vec<&'a Event>,
+    to: f64,
+}
 
 impl<'a> Span<'a> {
     pub fn new(events: &'a [Event], from: f64, to: f64) -> Span<'a> {
         let inside = |event: &&Event| event.ts >= from && event.ts < to;
         let mut events: Vec<&Event> = events.iter().filter(inside).collect();
         events.sort_by(|a, b| a.ts.total_cmp(&b.ts));
-        Span(events)
+        Span { events, to }
     }
 
     fn all(&self, name: &'static str) -> impl DoubleEndedIterator<Item = &'a Event> {
-        self.0
+        self.events
             .iter()
             .copied()
             .filter(move |event| event.name == name)
@@ -71,7 +78,10 @@ impl<'a> Span<'a> {
         if later.any(|layout| layout.dur >= REAL_LAYOUT) {
             return None;
         }
-        self.in_use(paint)?;
+        let in_use = self.in_use(paint)?;
+        if self.drawn(in_use).is_none() && self.to - in_use < SOON {
+            return None;
+        }
         let mut paints = self.all("Paint").rev();
         paints.find_map(|paint| self.drawn(self.in_use(paint)?))
     }
@@ -157,7 +167,9 @@ mod tests {
             ("Paint", 7.0, 1.0, 0),
             ("ActivateLayerTree", 9.0, 0.0, 6),
         ]);
-        assert_eq!(Span::new(&events, 0.0, 10.0).last_show(), Some(5.0));
+        let shown = |to| Span::new(&events, 0.0, to).last_show();
+        assert_eq!(shown(100_000.0), Some(5.0));
+        assert_eq!(shown(10.0), None, "it may still be drawn");
     }
 
     #[test]

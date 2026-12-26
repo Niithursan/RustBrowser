@@ -4,7 +4,7 @@
 use super::browser::{Browser, LOADING, Result, Use, now};
 use super::memory::engine_memory;
 use super::parts;
-use super::record::{answer_from, engine_version, profile, settle};
+use super::record::{answer_from, engine_version, settle};
 use crate::folder::Folder;
 use crate::recording::{Measures, Memory, MemoryRun, Steps, Times, View, middle};
 use crate::trace::Span;
@@ -30,30 +30,30 @@ const ZOOMS: [f64; 18] = [
 ];
 
 /// Reads the memory once a second until it no longer changes.
-fn settled(browser: &mut Browser) -> f64 {
+fn settled(browser: &mut Browser) -> Result<f64> {
     let start = Instant::now();
     let mut read = Vec::new();
     loop {
         browser.wait(Duration::from_secs(1));
-        read.push(engine_memory());
+        read.push(engine_memory()?);
         let last = &read[read.len().saturating_sub(STEADY)..];
         let most = last.iter().copied().fold(f64::MIN, f64::max);
         let least = last.iter().copied().fold(f64::MAX, f64::min);
         let steady = last.len() == STEADY && most - least <= (most * 0.01).max(3.0);
         if (steady && start.elapsed() >= LEAST) || start.elapsed() >= MOST {
-            return middle(last.iter().copied());
+            return Ok(middle(last.iter().copied()));
         }
     }
 }
 
 /// One reading of the memory, in a process that has done nothing else.
-pub fn memory_run(folder: &Folder, zoom: u32, slot: &str) -> Result<MemoryRun> {
+pub fn memory_run(folder: &Folder, zoom: u32) -> Result<MemoryRun> {
     let address = folder.page()?.address;
-    let mut browser = Browser::open(&profile(slot), Use::Program)?;
-    let _unknown = answer_from(&browser, folder)?;
+    let mut browser = Browser::open(Use::Program)?;
+    let unknown = answer_from(&browser, folder)?;
     browser.set_view(View { zoom, ..View::WIDE })?;
     browser.load(EMPTY, LOADING)?;
-    let empty = settled(&mut browser);
+    let empty = settled(&mut browser)?;
     let mut most = empty;
     browser.go(&address)?;
     // Until it has loaded, and then a little longer for the pictures to be drawn.
@@ -61,7 +61,7 @@ pub fn memory_run(folder: &Folder, zoom: u32, slot: &str) -> Result<MemoryRun> {
     let mut loaded = None;
     while loaded.is_none_or(|at: Instant| at.elapsed() < Duration::from_secs(1)) {
         browser.wait(Duration::from_millis(100));
-        most = most.max(engine_memory());
+        most = most.max(engine_memory()?);
         match browser.take_loaded() {
             Some(true) => loaded = Some(Instant::now()),
             Some(false) => return Err(format!("{address} did not load")),
@@ -71,7 +71,7 @@ pub fn memory_run(folder: &Folder, zoom: u32, slot: &str) -> Result<MemoryRun> {
             None => {}
         }
     }
-    let settled = settled(&mut browser);
+    let settled = settled(&mut browser)?;
     // From start to end in at most 100 steps, as a person looks through a page.
     for step in 1..=100 {
         let script = format!(
@@ -82,11 +82,12 @@ pub fn memory_run(folder: &Folder, zoom: u32, slot: &str) -> Result<MemoryRun> {
         );
         let at_the_end = browser.ask(&script)? == "true";
         browser.wait(Duration::from_millis(100));
-        most = most.max(engine_memory());
+        most = most.max(engine_memory()?);
         if at_the_end {
             break;
         }
     }
+    unknown.none().map_err(|e| format!("{address}: {e}"))?;
     let most = most.max(settled);
     Ok(MemoryRun {
         empty,
@@ -97,10 +98,10 @@ pub fn memory_run(folder: &Folder, zoom: u32, slot: &str) -> Result<MemoryRun> {
 
 /// How long the system engine takes to open the page, and for each step of resizing and
 /// zooming it. Nothing else should run on the computer meanwhile.
-pub fn times(folder: &Folder, slot: &str) -> Result<Times> {
+pub fn times(folder: &Folder) -> Result<Times> {
     let address = folder.page()?.address;
-    let mut browser = Browser::open(&profile(slot), Use::Program)?;
-    let _unknown = answer_from(&browser, folder)?;
+    let mut browser = Browser::open(Use::Program)?;
+    let unknown = answer_from(&browser, folder)?;
     browser.set_view(View::WIDE)?;
     let (first_show, complete) = openings(&mut browser, &address)?;
     // From where a person has read some of the page.
@@ -111,6 +112,7 @@ pub fn times(folder: &Folder, slot: &str) -> Result<Times> {
     let zoom = steps(&mut browser, Duration::from_millis(400), |browser, step| {
         browser.set_zoom(ZOOMS[step as usize % ZOOMS.len()])
     });
+    unknown.none().map_err(|e| format!("{address}: {e}"))?;
     Ok(Times {
         first_show,
         complete,
@@ -183,13 +185,13 @@ fn tenths(number: f64) -> f64 {
     (number * 10.0).round() / 10.0
 }
 
-/// Measures each of these pages, and calls `then` with what was found. The memory of
-/// several is read at once, each in a process of its own, and the times one after the
-/// other when that is done.
+/// Measures each of these pages, and calls `then` with what was found. The memory of all is
+/// read first, each time in a process of its own, and the times one after the other when
+/// that is done. A page that fails does not keep the others from being measured.
 pub fn measure(
     pages: &[Folder],
     day: &str,
-    mut then: impl FnMut(usize, Measures) -> Result<()>,
+    mut then: impl FnMut(usize, Result<Measures>) -> Result<()>,
 ) -> Result<()> {
     let zooms = [View::WIDE.zoom, View::ZOOMED.zoom];
     let mut jobs = Vec::new();
@@ -200,35 +202,26 @@ pub fn measure(
             jobs.extend(zooms.map(|zoom| (page, zoom)));
         }
     }
-    let read = parts::each(&jobs, MEMORY_AT_ONCE, |&(page, zoom), slot| {
-        parts::start("memory-run", &pages[page], slot, &[zoom.to_string()])
-    })?;
-    let mut failed = 0;
+    let read: Vec<Result<MemoryRun>> = parts::each(&jobs, MEMORY_AT_ONCE, |&(page, zoom)| {
+        parts::start("memory-run", &pages[page], &[zoom.to_string()])
+    });
+    let engine = engine_version()?;
     for (page, folder) in pages.iter().enumerate() {
-        let memory = zooms.map(|zoom| {
-            let of_it = jobs
-                .iter()
-                .zip(&read)
-                .filter(|(job, _)| **job == (page, zoom));
-            Memory::of(zoom, of_it.map(|(_, run)| *run).collect())
+        let memory = zooms.iter().map(|&zoom| {
+            let all = jobs.iter().zip(&read);
+            let of_it = all.filter(|(job, _)| **job == (page, zoom));
+            let runs: Result<Vec<MemoryRun>> = of_it.map(|(_, run)| run.clone()).collect();
+            Ok(Memory::of(zoom, runs?))
         });
-        let times = parts::start("times", folder, "times", &[]).and_then(parts::answer);
-        let Ok(times) = times else {
-            failed += 1;
-            continue;
-        };
-        let measures = Measures {
-            engine: engine_version()?,
-            measured: day.to_owned(),
-            memory: memory.into(),
-            times,
-        };
+        let measures = memory.collect::<Result<Vec<Memory>>>().and_then(|memory| {
+            Ok(Measures {
+                engine: engine.clone(),
+                measured: day.to_owned(),
+                memory,
+                times: parts::answer(parts::start("times", folder, &[])?)?,
+            })
+        });
         then(page, measures)?;
-    }
-    if failed > 0 {
-        return Err(format!(
-            "{failed} pages have no times; the reasons are above"
-        ));
     }
     Ok(())
 }

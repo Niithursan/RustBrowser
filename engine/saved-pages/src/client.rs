@@ -1,7 +1,7 @@
 //! Asks sites for the files of their pages, one at a time, with pauses, and only for what
 //! their `robots.txt` allows programs.
 
-use crate::folder::{Got, LeftOut, kept_headers};
+use crate::folder::{Got, kept_headers};
 use crate::list::people_only;
 use crate::robots::Robots;
 use fetching::{Cancel, Fetcher};
@@ -29,6 +29,21 @@ pub enum Kind {
     Page,
     Picture,
     Other,
+}
+
+/// Why there is no file.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Missing {
+    /// Its server may not be asked for it. The page is saved without it.
+    NotAsked(String),
+    /// It should have come. The page is not saved, as nobody would notice later.
+    Failed(String),
+}
+
+impl<T: Into<String>> From<T> for Missing {
+    fn from(why: T) -> Missing {
+        Missing::Failed(why.into())
+    }
 }
 
 /// How one request over the network is made. Tests have a site of their own.
@@ -71,7 +86,7 @@ impl Network for Internet {
 pub struct Client<N> {
     network: N,
     /// What each server asks of programs, or why it is not asked for anything.
-    rules: HashMap<String, Result<Robots, String>>,
+    rules: HashMap<String, Result<Robots, Missing>>,
     /// When the last answer of each had arrived.
     last: HashMap<String, Instant>,
     /// What was asked for already, or saved the same day: many pages of a site share it.
@@ -94,27 +109,24 @@ impl<N: Network> Client<N> {
             .extend(files.into_iter().map(|got| (got.address.clone(), got)));
     }
 
-    /// What is at this address. A site that says no is not an error of ours: the page is
-    /// then saved without the file.
-    pub fn get(&mut self, address: &str, kind: Kind) -> Result<Got, LeftOut> {
+    /// What is at this address.
+    pub fn get(&mut self, address: &str, kind: Kind) -> Result<Got, Missing> {
         if let Some(got) = self.known.get(address) {
             return Ok(got.clone());
         }
-        let got = self.ask(address, kind).map_err(|reason| LeftOut {
-            address: address.to_owned(),
-            reason,
-        })?;
+        let got = self.ask(address, kind)?;
         self.know([got.clone()]);
         Ok(got)
     }
 
-    fn ask(&mut self, address: &str, kind: Kind) -> Result<Got, String> {
+    fn ask(&mut self, address: &str, kind: Kind) -> Result<Got, Missing> {
         let mut at = readable(address)?;
         let mut waited = false;
         for _ in 0..=MOST_REDIRECTS {
             let (host, robots) = self.meet(&at)?;
             if !robots.allows(&at.path_and_query()) {
-                return Err("its robots.txt does not allow programs".to_owned());
+                let why = "its robots.txt does not allow programs";
+                return Err(Missing::NotAsked(why.to_owned()));
             }
             let request = request(&host, &at.path_and_query(), kind);
             let (answer, bytes) = self.send(&request, robots.delay)?;
@@ -123,7 +135,7 @@ impl<N: Network> Client<N> {
                 let wait = word(&answer, "retry-after").and_then(|value| value.parse().ok());
                 let wait = wait.map_or(BUSY, Duration::from_secs);
                 if wait > LONGEST_PAUSE {
-                    return Err(format!("busy for {} s", wait.as_secs()));
+                    return Err(format!("busy for {} s", wait.as_secs()).into());
                 }
                 self.network.pause(wait);
                 continue;
@@ -132,8 +144,8 @@ impl<N: Network> Client<N> {
                 at = to;
                 continue;
             }
-            if matches!(answer.status, 429 | 503) {
-                return Err("busy twice".to_owned());
+            if matches!(answer.status, 429 | 500..) {
+                return Err(format!("its server answered {}", answer.status).into());
             }
             let moved = at.as_str() != address;
             return Ok(Got {
@@ -144,12 +156,12 @@ impl<N: Network> Client<N> {
                 bytes,
             });
         }
-        Err("too many redirects".to_owned())
+        Err("too many redirects".into())
     }
 
     /// The server of this address, and its rules, which are read before anything else is
     /// asked there and only once.
-    fn meet(&mut self, address: &WebAddress) -> Result<(String, Robots), String> {
+    fn meet(&mut self, address: &WebAddress) -> Result<(String, Robots), Missing> {
         let host = address.host().ok_or("no server")?.to_string();
         if !self.rules.contains_key(&host) {
             let robots = self.robots(&host);
@@ -161,7 +173,7 @@ impl<N: Network> Client<N> {
 
     /// RFC 9309: a file that is not there allows everything, and one that cannot be read
     /// now allows nothing. It may be at another address.
-    fn robots(&mut self, host: &str) -> Result<Robots, String> {
+    fn robots(&mut self, host: &str) -> Result<Robots, Missing> {
         let mut at = readable(&format!("https://{host}/robots.txt"))?;
         for _ in 0..=MOST_REDIRECTS {
             let host = at.host().ok_or("no server")?.to_string();
@@ -182,16 +194,17 @@ impl<N: Network> Client<N> {
                         at = to;
                         continue;
                     }
-                    None => return Err(format!("its robots.txt answered {status}")),
+                    None => return Err(format!("its robots.txt answered {status}").into()),
                 },
             };
             let delay = robots.delay.unwrap_or_default();
             if delay > LONGEST_PAUSE {
-                return Err(format!("it wants {} s between requests", delay.as_secs()));
+                let why = format!("it wants {} s between requests", delay.as_secs());
+                return Err(Missing::NotAsked(why));
             }
             return Ok(robots);
         }
-        Err("its robots.txt moves in circles".to_owned())
+        Err("its robots.txt moves in circles".into())
     }
 
     fn send(
@@ -211,7 +224,7 @@ impl<N: Network> Client<N> {
 }
 
 /// Where a redirect leads.
-fn leads_to(from: &WebAddress, answer: &Answer) -> Result<Option<WebAddress>, String> {
+fn leads_to(from: &WebAddress, answer: &Answer) -> Result<Option<WebAddress>, Missing> {
     let to = word(answer, "location").filter(|_| matches!(answer.status, 301..=303 | 307 | 308));
     let Some(to) = to else { return Ok(None) };
     let to = from
@@ -221,15 +234,19 @@ fn leads_to(from: &WebAddress, answer: &Answer) -> Result<Option<WebAddress>, St
 }
 
 /// An address that may be asked, over HTTPS and without its fragment.
-fn readable(address: &str) -> Result<WebAddress, String> {
-    let read = WebAddress::parse(address).map_err(|e| format!("{e:?}"))?;
+fn readable(address: &str) -> Result<WebAddress, Missing> {
+    let not_asked = |why: &str| Missing::NotAsked(why.to_owned());
+    let read = WebAddress::parse(address).map_err(|e| not_asked(&format!("{e:?}")))?;
     if people_only(&read) {
-        return Err("this site is for people only".to_owned());
+        return Err(not_asked("this site wants no programs"));
     }
-    if !matches!(read.scheme(), "https" | "http") {
-        return Err("not a website's address".to_owned());
+    if !matches!(read.scheme(), "https" | "http") || read.has_login() {
+        return Err(not_asked("not a website's address"));
     }
-    let read = read.over_https().ok_or("too long")?;
+    let read = read.over_https().ok_or_else(|| not_asked("too long"))?;
+    if read.port() != Some(443) {
+        return Err(not_asked("not at the usual port"));
+    }
     Ok(read.without_fragment())
 }
 

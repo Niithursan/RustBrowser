@@ -18,7 +18,8 @@
       shown: "outside",
     };
     const style = getComputedStyle(element);
-    if (style.visibility !== "visible" || opacity(element) === 0) place.shown = "invisible";
+    const seen = style.visibility === "visible" && opacity(element) > 0;
+    if (!seen || !rect.width || !rect.height) place.shown = "invisible";
     else looked.push({ element, place, measure, done: false });
     return place;
   };
@@ -30,6 +31,14 @@
     }
     return opacities.get(element);
   }
+
+  // The element whose box text is in: one with `display: contents` has none.
+  const boxed = (element) => {
+    while (getComputedStyle(element).display === "contents" && element.parentElement) {
+      element = element.parentElement;
+    }
+    return element;
+  };
 
   // Whether it has no place on the page. The engine still names one for what a closed
   // `<details>` or `content-visibility: hidden` holds.
@@ -51,12 +60,14 @@
     const node = walker.currentNode;
     const element = node.parentElement;
     if (!element || unread.has(element.tagName) || !/[^ \t\n\r\f]/.test(node.data)) continue;
-    const gone = isGone(element, node);
+    const box = boxed(element);
+    const gone = isGone(box, node);
     const text = {
       element: element.localName,
       link: element.closest("a[href]")?.href ?? null,
       size: round(parseFloat(getComputedStyle(element).fontSize)),
       contrast: null,
+      over_picture: false,
       words: [],
     };
     for (const word of node.data.matchAll(/[^ \t\n\r\f]+/g)) {
@@ -69,7 +80,7 @@
       const pieces = gone ? [] : rects();
       if (!pieces.length) text.words.push([word[0], null]);
       pieces.forEach((rect, piece) => {
-        const place = look(element, rect, () => rects()[piece]);
+        const place = look(box, rect, () => rects()[piece]);
         if (looked.at(-1)?.place === place) looked.at(-1).text = text;
         text.words.push([piece ? "" : word[0], place]);
       });
@@ -77,30 +88,32 @@
     texts.push(text);
   }
 
-  // Pictures of the contents, and those behind elements.
+  // Pictures of the contents, those behind elements, and drawings in the page itself.
   const pictures = [];
   for (const element of root.querySelectorAll("*")) {
     const style = getComputedStyle(element);
     const picture = element.matches("img, input[type=image]");
-    const behind = style.backgroundImage.match(/url\("(.*?)"\)/);
-    if (!picture && !behind) continue;
+    const drawing = element.localName === "svg" && !element.parentElement?.closest("svg");
+    const behind = [...style.backgroundImage.matchAll(/url\("(.*?)"\)/g)];
+    if (!picture && !drawing && !behind.length) continue;
     const rect = element.getBoundingClientRect();
     if (!element.getClientRects().length || isGone(element, element)) continue;
     const place = () => look(element, rect, () => element.getBoundingClientRect());
     if (picture) {
       const own = element.complete && element.naturalWidth > 0;
       pictures.push({
-        background: false,
+        kind: "image",
         address: element.currentSrc || element.src,
         alt: element.getAttribute("alt"),
         own: own ? [element.naturalWidth, element.naturalHeight] : null,
         place: place(),
       });
     }
-    if (behind) {
-      pictures.push({
-        background: true, address: behind[1], alt: null, own: null, place: place(),
-      });
+    if (drawing) {
+      pictures.push({ kind: "drawing", address: "", alt: null, own: null, place: place() });
+    }
+    for (const [, address] of behind) {
+      pictures.push({ kind: "background", address, alt: null, own: null, place: place() });
     }
   }
 
@@ -122,24 +135,26 @@
     });
     return 0.2126 * r + 0.7152 * g + 0.0722 * b;
   };
-  // How the text stands out from the elements below it at that point.
-  const contrast = (element, below) => {
+  // How the text stands out from the colours below it at that point, and whether any
+  // element there has a picture, which may be behind the text or only beside it.
+  const contrast = (text, element, below) => {
     let back = [0, 0, 0, 0];
     for (const other of [...below, document.body, root]) {
       if (!other || back[3] >= 0.999) break;
       const style = getComputedStyle(other);
       const own = colour(style.backgroundColor);
-      if (style.backgroundImage !== "none" || !own || other.matches("img, video, canvas")) {
-        return null;
+      if (!own) return;
+      if (style.backgroundImage !== "none" || other.matches("img, video, canvas, svg")) {
+        text.over_picture = true;
       }
       back = over(back, [own[0], own[1], own[2], own[3] * opacity(other)]);
     }
     back = over(back, [255, 255, 255, 1]);
     const own = colour(getComputedStyle(element).webkitTextFillColor);
-    if (!own) return null;
+    if (!own) return;
     const front = over([own[0], own[1], own[2], own[3] * opacity(element)], back);
     const [a, b] = [light(front), light(back)];
-    return round((Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05));
+    text.contrast = round((Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05));
   };
   // Whether an element in front hides what is behind it.
   const hides = (element) => {
@@ -157,13 +172,16 @@
   looked.sort((a, b) => a.place.at[1] - b.place.at[1]);
   for (let top = 0; ; top += height / 2) {
     scrollTo({ left: 0, top, behavior: "instant" });
+    const last = scrollY + height >= long - 1 || top > long;
     for (const one of looked) {
       if (one.done) continue;
       const rect = one.measure();
       if (!rect) continue;
       const [x, y] = [rect.x + rect.width / 2, rect.y + rect.height / 2];
-      if (y >= innerHeight && one.place.at[1] > scrollY + 2 * innerHeight) break;
+      if (y >= height && one.place.at[1] > scrollY + 2 * height) break;
       if (y < 0 || y >= height || x < 0) continue;
+      // Points are rounded, so that one in the last pixel can be past the edge.
+      if (y >= height - 1 && !last) continue;
       if (x >= width) {
         // Reached by scrolling sideways, or not at all.
         one.done = x + scrollX < wide;
@@ -182,11 +200,11 @@
       } else {
         one.place.shown = "yes";
         if (one.text && one.text.contrast === null) {
-          one.text.contrast = contrast(one.element, found.slice(at));
+          contrast(one.text, one.element, found.slice(at));
         }
       }
     }
-    if (scrollY + innerHeight >= long - 1 || top > long) break;
+    if (last) break;
   }
   scrollTo({ left: 0, top: 0, behavior: "instant" });
   document.adoptedStyleSheets = document.adoptedStyleSheets.filter((s) => s !== sheet);

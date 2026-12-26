@@ -7,7 +7,7 @@ use crate::recording::View;
 use crate::trace;
 use serde_json::{Value, json};
 use std::cell::{Cell, RefCell};
-use std::path::Path;
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 use webview2_com::Microsoft::Web::WebView2::Win32::{
@@ -110,6 +110,30 @@ struct Shared {
     trace_ended: Cell<bool>,
 }
 
+/// A new folder for WebView2's own files, cookies included, which is gone afterwards. Two
+/// processes with the same one would share their engine.
+struct Profile(PathBuf);
+
+impl Profile {
+    fn new() -> Profile {
+        let all = std::env::temp_dir().join("rust-browser-saved-pages");
+        Profile(all.join(std::process::id().to_string()))
+    }
+}
+
+impl Drop for Profile {
+    fn drop(&mut self) {
+        // WebView2's processes end a little later than its view.
+        for _ in 0..100 {
+            if std::fs::remove_dir_all(&self.0).is_ok() || !self.0.exists() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        eprintln!("{} could not be removed", self.0.display());
+    }
+}
+
 /// Only one can be made in a process.
 pub struct Browser {
     // In the order in which they have to go.
@@ -118,12 +142,12 @@ pub struct Browser {
     _context: WebContext,
     frame: Frame,
     events: EventLoop<()>,
+    _profile: Profile,
 }
 
 impl Browser {
-    /// `profile` is a folder for WebView2's own files. Two processes with the same one
-    /// would share their engine.
-    pub fn open(profile: &Path, for_whom: Use) -> Result<Browser> {
+    pub fn open(for_whom: Use) -> Result<Browser> {
+        let profile = Profile::new();
         let mut events = EventLoop::builder();
         // Tests run in threads of their own.
         let mut events = events.with_any_thread(true).build().map_err(text)?;
@@ -137,7 +161,7 @@ impl Browser {
             events.pump_app_events(Some(Duration::from_millis(5)), &mut frame);
         }
         let window = frame.window.as_ref().ok_or("no window could be opened")?;
-        let mut context = WebContext::new(Some(profile.to_path_buf()));
+        let mut context = WebContext::new(Some(profile.0.clone()));
         let arguments = if for_whom == Use::Program {
             NO_NETWORK
         } else {
@@ -159,6 +183,7 @@ impl Browser {
             _context: context,
             frame,
             events,
+            _profile: profile,
         };
         browser.set_up().map_err(text)?;
         if for_whom == Use::Program {
@@ -305,6 +330,12 @@ impl Browser {
         }
     }
 
+    /// Has it ask for every file again each time.
+    pub fn without_cache(&mut self) -> Result<()> {
+        self.call("Network.enable", &json!({}))?;
+        self.call("Network.setCacheDisabled", &json!({"cacheDisabled": true}))
+    }
+
     /// Whether a page has loaded since this was last asked.
     pub fn take_loaded(&self) -> Option<bool> {
         self.shared.loaded.take()
@@ -426,14 +457,11 @@ fn bounds(size: PhysicalSize<u32>) -> Rect {
     }
 }
 
-/// # Safety
-///
-/// On the thread that made the view.
-unsafe fn wants_picture(
+fn wants_picture(
     asked: &ICoreWebView2WebResourceRequestedEventArgs,
 ) -> windows::core::Result<bool> {
     let mut accepts = PWSTR::null();
-    // SAFETY: the caller is on that thread. The string is ours to free.
+    // SAFETY: `asked` cannot leave the thread that made the view. The string is ours to free.
     unsafe {
         let headers = asked.Request()?.Headers()?;
         headers.GetHeader(w!("Accept"), &mut accepts)?;

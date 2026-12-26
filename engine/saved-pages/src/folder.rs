@@ -4,6 +4,7 @@
 //! - `files/`: the files, byte for byte as they came
 //! - `system-engine/`: what the system engine showed ([`crate::recording`])
 
+use crate::recording::View;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use sha2::{Digest, Sha256};
 use std::fmt::Write;
@@ -64,6 +65,15 @@ pub struct LeftOut {
     pub reason: String,
 }
 
+/// A page to save or record.
+#[derive(Clone, Debug)]
+pub struct Wanted {
+    pub folder: Folder,
+    pub address: String,
+    /// The views its layout is recorded in.
+    pub views: Vec<View>,
+}
+
 /// A file as it came, before it is written.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Got {
@@ -118,6 +128,12 @@ impl Folder {
 
     pub fn at(path: &Path) -> Folder {
         Folder(path.to_owned())
+    }
+
+    /// The name of the page in the list.
+    pub fn name(&self) -> String {
+        let name = self.0.file_name().unwrap_or_default();
+        name.to_string_lossy().into_owned()
     }
 
     pub fn path(&self) -> &Path {
@@ -258,7 +274,8 @@ fn ending(content_type: Option<&str>) -> &'static str {
     }
 }
 
-/// Unpacks one gzip member (RFC 1952). Whether it is whole is told by its last eight bytes.
+/// Unpacks one gzip member (RFC 1952). It is whole if it has the length that its last four
+/// bytes say; its checksum is not looked at.
 fn gunzip(bytes: &[u8]) -> Option<Vec<u8>> {
     let &[0x1f, 0x8b, 8, flags, ..] = bytes else {
         return None;

@@ -3,12 +3,10 @@
 use super::browser::{Browser, LOADING, Result, Use, text};
 use super::parts;
 use crate::client::Kind;
-use crate::folder::Folder;
+use crate::folder::{Folder, Wanted};
 use crate::recording::{Layout, Recording, View};
-use serde_json::json;
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -17,14 +15,22 @@ const READY: &str = "[document.readyState === 'complete' && document.fonts.statu
     && [...document.images].every(image => image.complete), \
     document.documentElement.scrollHeight, document.documentElement.scrollWidth]";
 
-/// Asked for by the page, but neither saved nor left out when it was saved.
-pub type Unknown = Rc<RefCell<Vec<String>>>;
+/// Every zoom that is recorded or measured, in percent.
+const ZOOMS: [u32; 10] = [100, 110, 125, 150, 175, 200, 250, 300, 400, 500];
 
-/// A folder for WebView2's own files. `slot` tells processes that run at once apart.
-pub fn profile(slot: &str) -> PathBuf {
-    std::env::temp_dir()
-        .join("rust-browser-saved-pages")
-        .join(slot)
+/// Asked for by the page, but neither saved nor left out when it was saved.
+pub struct Unknown(Rc<RefCell<Vec<String>>>);
+
+impl Unknown {
+    /// An error if there was any: what the page shows, and what it takes, is then not what
+    /// the site's page does.
+    pub fn none(&self) -> Result<()> {
+        let unknown = self.0.borrow();
+        if unknown.is_empty() {
+            return Ok(());
+        }
+        Err(format!("files that were not saved: {unknown:?}"))
+    }
 }
 
 /// Has the browser get every file from the folder, all of them read beforehand.
@@ -42,7 +48,7 @@ pub fn answer_from(browser: &Browser, folder: &Folder) -> Result<Unknown> {
         got.headers.retain(|(name, _)| name != "content-encoding");
         files.insert(got.address.clone(), got);
     }
-    let unknown = Unknown::default();
+    let unknown = Rc::new(RefCell::new(Vec::new()));
     let missing = unknown.clone();
     browser.answer_with(Box::new(move |address: &str, _: Kind| {
         let got = files.get(address).cloned();
@@ -51,7 +57,7 @@ pub fn answer_from(browser: &Browser, folder: &Folder) -> Result<Unknown> {
         }
         got
     }));
-    Ok(unknown)
+    Ok(Unknown(unknown))
 }
 
 /// Waits until nothing on the page moves any more.
@@ -69,22 +75,31 @@ pub fn settle(browser: &mut Browser, address: &str) -> Result<()> {
     Err(format!("{address} did not come to rest: {last}"))
 }
 
-/// What the system engine shows for the page in each of these views. The live site is out
-/// of reach: a file that was not saved is an error.
-pub fn record(folder: &Folder, views: &[View], slot: &str) -> Result<Vec<Recording>> {
-    record_in(&mut open(&profile(slot))?, folder, views)
+/// Shows a page that has loaded in every size and at every zoom that it is recorded or
+/// measured in, so that it asks for the files it needs only there, such as sharper pictures.
+pub fn go_through(browser: &mut Browser, address: &str) -> Result<()> {
+    let widths = (View::NARROW.width..=View::WIDE.width).step_by(80);
+    let widths = widths.map(|width| View {
+        width,
+        ..View::WIDE
+    });
+    let zooms = ZOOMS.map(|zoom| View { zoom, ..View::WIDE });
+    for view in widths.chain(zooms).chain([View::WIDE]) {
+        browser.set_view(view)?;
+        settle(browser, address)?;
+    }
+    Ok(())
 }
 
-/// A window for saving or recording several pages.
-pub fn open(profile: &Path) -> Result<Browser> {
-    let mut browser = Browser::open(profile, Use::Program)?;
-    // Another page may have had another file at the same address.
-    browser.call("Network.enable", &json!({}))?;
-    browser.call("Network.setCacheDisabled", &json!({"cacheDisabled": true}))?;
-    Ok(browser)
+/// What the system engine shows for the page in each of these views. The live site is out
+/// of reach: a file that was not saved is an error.
+pub fn record(folder: &Folder, views: &[View]) -> Result<Vec<Recording>> {
+    record_in(&mut Browser::open(Use::Program)?, folder, views)
 }
 
 pub fn record_in(browser: &mut Browser, folder: &Folder, views: &[View]) -> Result<Vec<Recording>> {
+    // Another page may have had another file at the same address.
+    browser.without_cache()?;
     let unknown = answer_from(browser, folder)?;
     let address = folder.page()?.address;
     let engine = engine_version()?;
@@ -101,24 +116,18 @@ pub fn record_in(browser: &mut Browser, folder: &Folder, views: &[View]) -> Resu
             layout: layout.ok_or_else(|| format!("{address}: layout.js failed"))?,
         });
     }
-    let unknown = unknown.take();
-    if !unknown.is_empty() {
-        return Err(format!(
-            "{address} asks for files that were not saved: {unknown:?}"
-        ));
-    }
+    unknown.none().map_err(|e| format!("{address}: {e}"))?;
     Ok(recordings)
 }
 
 /// Records these pages, several at once.
-pub fn record_each(pages: &[(Folder, Vec<View>)]) -> Result<Vec<Vec<Recording>>> {
-    parts::each(pages, 4, |(folder, views), slot| {
+pub fn record_each(pages: &[Wanted]) -> Vec<Result<Vec<Recording>>> {
+    parts::each(pages, 4, |page| {
         let views: serde_json::Result<Vec<String>> =
-            views.iter().map(serde_json::to_string).collect();
+            page.views.iter().map(serde_json::to_string).collect();
         parts::start(
             "record-run",
-            folder,
-            slot,
+            &page.folder,
             &views.map_err(|e| e.to_string())?,
         )
     })

@@ -65,8 +65,8 @@ pub struct Layout {
     pub pictures: Vec<Picture>,
 }
 
-/// One text node. Text that the engine makes itself (bullets, `content`) and that of form
-/// controls is not in the recording.
+/// One text node. Text that the engine makes itself (bullets, `content`) and that of text
+/// fields and lists to choose from is not in the recording. That of a `<button>` is.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Text {
     /// The element it is in.
@@ -75,9 +75,12 @@ pub struct Text {
     pub link: Option<String>,
     /// The size of its letters.
     pub size: f64,
-    /// How well its first visible word stands out from what is behind it, from 1 to 21
-    /// (WCAG). `None` if no word shows, or if a picture is behind it.
+    /// How well its first visible word stands out from the colours behind it, from 1 to 21
+    /// (WCAG). `None` if no word shows, or if a colour is not a plain one.
     pub contrast: Option<f64>,
+    /// Whether an element behind that word has a picture, which `contrast` leaves out. It
+    /// may be only beside the word, such as the icon of a link to another site.
+    pub over_picture: bool,
     /// Text without a place on the page, such as in a closed `<details>`, has only its
     /// words. A word that is broken over lines has an entry for each piece, and only the
     /// first of those has its letters.
@@ -97,9 +100,9 @@ pub struct Place {
 #[serde(rename_all = "lowercase")]
 pub enum Shown {
     Yes,
-    /// `visibility: hidden`, or nothing of its opacity is left.
+    /// `visibility: hidden`, nothing of its opacity is left, or it has no size.
     Invisible,
-    /// Cut off by something around it.
+    /// Cut off by something around it, for good or until someone scrolls inside that.
     Cut,
     /// Something else is in front of it.
     Covered,
@@ -107,13 +110,24 @@ pub enum Shown {
     Outside,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PictureKind {
+    /// `<img>` and `<input type=image>`.
+    Image,
+    /// One of an element's background, not of its `::before` or `::after`.
+    Background,
+    /// An `<svg>` in the page itself.
+    Drawing,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Picture {
-    /// Of an `<img>`, or else of an element's background.
-    pub background: bool,
+    pub kind: PictureKind,
+    /// Empty for a drawing.
     pub address: String,
     pub alt: Option<String>,
-    /// Its own size. `None` for one that is missing, and for a background.
+    /// Its own size. `None` for one that is missing, and for the other kinds.
     pub own: Option<[f64; 2]>,
     pub place: Place,
 }
@@ -166,7 +180,7 @@ pub struct Steps {
     pub most: f64,
 }
 
-/// The middle one, without counting any as more likely than another.
+/// The middle one by size, or the larger of the two in the middle.
 pub fn middle(values: impl IntoIterator<Item = f64>) -> f64 {
     let mut values: Vec<f64> = values.into_iter().collect();
     values.sort_by(f64::total_cmp);
@@ -286,6 +300,7 @@ mod tests {
             link: None,
             size: 16.0,
             contrast: Some(21.0),
+            over_picture: false,
             words: vec![("Word".into(), Some(place)), ("gone".into(), None)],
         };
         let recording = Recording {
