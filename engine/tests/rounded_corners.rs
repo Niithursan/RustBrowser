@@ -246,10 +246,14 @@ fn a_click_finds_what_shows_there() {
             clicks: 1,
             shift: false,
         });
-        let events = page.input(Input::PointerReleased { x, y });
+        let events = page.input(Input::PointerReleased {
+            x,
+            y,
+            control: false,
+        });
         events
             .iter()
-            .filter(|event| matches!(event, Event::LinkFollowed(..)))
+            .filter(|event| matches!(event, Event::LinkFollowed { .. }))
             .count()
     };
     let button = "<a href=x><div class=b style='background: blue; border-radius: 25px'></div></a>";
