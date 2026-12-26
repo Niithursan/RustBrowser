@@ -603,6 +603,39 @@ fn a_hidden_page_gives_up_its_picture_memory_and_comes_back_as_it_was() {
 }
 
 #[test]
+fn a_hidden_page_gives_up_its_decoded_pictures_and_comes_back_as_it_was() {
+    let _turn = much_memory();
+    const AREA: (u32, u32) = (800, 600);
+    /// What the picture takes at its own size, and both pictures of the area, in bytes.
+    const DECODED: u64 = 4096 * 4096 * 4;
+    const SHOWN: u64 = 2 * 800 * 600 * 4;
+    let launcher = launcher();
+    let fonts = shared_fonts();
+    let signal = Arc::new(Signal::default());
+    let mut process = PageProcess::start(&launcher, &fonts, signal.wake()).unwrap();
+    let mut page = content("pictures");
+    page.html = b"<!DOCTYPE html><style>body { margin: 0 }</style><img src=largest.jpg>".to_vec();
+    page.images = vec![square_jpeg(4096)];
+    signal.load(&mut process, page.clone(), 0.0);
+    process.resize(AREA.0, AREA.1, 1.0, 0).unwrap();
+    signal.loaded(&mut process, AREA);
+    let wanted = engine_picture(&page, AREA.0, AREA.1, 1.0);
+    signal.until(&mut process, |p, _| p.picture().unwrap().pixels == wanted);
+    let shown = process.memory_for_tests().unwrap();
+
+    process.hide();
+    signal.until(&mut process, |p, _| {
+        p.memory_for_tests().unwrap() + DECODED + SHOWN <= shown
+    });
+
+    process.resize(AREA.0, AREA.1, 1.0, 0).unwrap();
+    signal.until(&mut process, |p, _| {
+        picture_of(p, AREA) && p.picture().unwrap().pixels == wanted
+    });
+    assert_eq!(process.status(), &Status::Running);
+}
+
+#[test]
 fn a_loaded_page_gets_the_picture_that_a_new_size_needs() {
     let launcher = launcher();
     let fonts = shared_fonts();
@@ -1258,9 +1291,14 @@ fn a_page_of_countless_drawing_steps_comes_cut_short_within_the_memory_limit() {
 }
 
 /// A progressive JPEG file of 64 megapixels, the most there may be, whose three colours
-/// all have as many samples: decoding it takes the most memory. Nearly all of it is left
-/// out of the file, which changes nothing about that.
+/// all have as many samples: decoding it takes the most memory.
 fn largest_jpeg() -> PageFile {
+    square_jpeg(8192)
+}
+
+/// A progressive JPEG file with sides of so many pixels. Nearly all of it is left out of
+/// the file, which changes nothing about the memory it takes.
+fn square_jpeg(side: u16) -> PageFile {
     let file = engine_dir().join("tests/edge-pictures/cutprog.jpg");
     let mut bytes = std::fs::read(file).unwrap();
     // The size is behind the marker of a progressive frame, its length and a depth.
@@ -1269,7 +1307,7 @@ fn largest_jpeg() -> PageFile {
         .position(|two| two == [0xff, 0xc2])
         .unwrap()
         + 5;
-    let side = 8192u16.to_be_bytes();
+    let side = side.to_be_bytes();
     bytes[size..size + 4].copy_from_slice(&[side, side].concat());
     PageFile {
         address: "rust-browser:test/largest.jpg".into(),
@@ -1281,8 +1319,8 @@ const LARGEST: &str = "<!DOCTYPE html><style>body { margin: 0; background: blue 
     img { display: block; width: 100px; height: 25px }</style><img src=largest.jpg>";
 
 /// Its pixels take 256 MiB and what they are worked out from 384. With the page process
-/// itself and the file that is what is taken at the highest, and all but the pixels is
-/// gone when the page shows.
+/// itself and the file that is what is taken at the highest, and nearly all of it
+/// is gone when the page shows, as the picture is shown much smaller.
 #[test]
 fn the_largest_progressive_jpeg_takes_the_memory_that_its_header_says() {
     let _turn = much_memory();
@@ -1298,7 +1336,7 @@ fn the_largest_progressive_jpeg_takes_the_memory_that_its_header_says() {
         assert_eq!(process.status(), &Status::Running);
         assert_ne!(process.picture().unwrap().pixels[..4], [0, 0, 255, 255]);
         let after = process.memory_for_tests().unwrap() / MIB;
-        assert!((256..290).contains(&after), "{after} MiB");
+        assert!(after < 40, "{after} MiB");
     }
 }
 

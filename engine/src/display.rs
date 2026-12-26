@@ -11,7 +11,8 @@ use crate::corners::Rounded;
 use crate::css::selector::PseudoElement;
 use crate::dom::NodeId;
 use crate::font::Face;
-use crate::image::{ImageId, Images};
+use crate::image::decoded::{self, Use};
+use crate::image::{ImageId, Images, Side};
 use crate::layout::{BlockBox, Canvas, LayoutTree, SharedBorder};
 use crate::lines::{Bullet, TextPiece};
 use crate::paint::{Clip, Paint, Painted, Part, Place, RoundNumber};
@@ -224,6 +225,8 @@ pub struct DrawingList {
     /// At most [`MAX_STEPS`].
     pub steps: Vec<Step>,
     pub rounds: Vec<RoundClip>,
+    /// Where its pictures are.
+    pub pictures: Vec<Use>,
     /// The page needed more.
     pub cut_short: bool,
 }
@@ -299,7 +302,8 @@ impl Backgrounds<'_> {
         (mut corner, mut size): Area,
     ) {
         let image = background.image;
-        let Some((image, bitmap)) = image.and_then(|id| Some((id, self.images.get(id)?))) else {
+        let own = image.and_then(|id| Some((id, self.images.size(id)?)));
+        let Some((image, own)) = own else {
             return;
         };
         if area.right <= area.left || area.bottom <= area.top {
@@ -310,7 +314,7 @@ impl Backgrounds<'_> {
         }
         // At least a pixel, or it would never cover anything.
         let side = |own: u32| (own as f32 * self.scale).round().max(1.0);
-        let (width, height) = (side(bitmap.width()), side(bitmap.height()));
+        let (width, height) = (side(own.0), side(own.1));
         let place = |start: f32, length: f32, tile: f32, by: &Size| {
             let free = length * self.scale - tile;
             let by = match by {
@@ -361,6 +365,56 @@ impl Backgrounds<'_> {
         );
         self.draw(steps, image, everywhere, within);
     }
+}
+
+/// Where the pictures are that these steps draw.
+fn pictures(steps: &[Step], images: &Images) -> Vec<Use> {
+    let mut window = Window::default();
+    let mut found = Vec::new();
+    for step in steps {
+        match step {
+            Step::Window(next) => window = *next,
+            Step::Picture {
+                image,
+                area,
+                tile,
+                repeat,
+                pinned,
+            } => {
+                let mut shown = window.clip.map_or(*area, |clip| area.within(clip));
+                // A pinned one moves over the area while the page scrolls.
+                if !pinned && !repeat.across {
+                    shown = shown.within(Edges {
+                        left: tile.left,
+                        right: tile.right,
+                        ..shown
+                    });
+                }
+                if !pinned && !repeat.down {
+                    shown = shown.within(Edges {
+                        top: tile.top,
+                        bottom: tile.bottom,
+                        ..shown
+                    });
+                }
+                let [across, down] = tile.sides(*repeat);
+                if let Some(size) = images.size(*image)
+                    && shown.left < shown.right
+                    && shown.top < shown.bottom
+                {
+                    found.push(Use {
+                        image: *image,
+                        level: decoded::level(size, across.length, down.length),
+                        sides: [across, down],
+                        reach: [shown.left, shown.top, shown.right, shown.bottom],
+                        fixed: window.fixed,
+                    });
+                }
+            }
+            _ => {}
+        }
+    }
+    found
 }
 
 /// The corner and size of a box's padding box, from those of its border box.
@@ -556,6 +610,7 @@ pub fn build(tree: &LayoutTree, images: &Images, scale: f32) -> DrawingList {
     let cut_short = cut(&mut steps, MAX_STEPS);
     measure_fades(&mut steps);
     DrawingList {
+        pictures: pictures(&steps, images),
         steps,
         rounds: rounds.found,
         cut_short,
@@ -897,6 +952,26 @@ pub struct Edges {
 }
 
 impl Edges {
+    /// How a picture is scaled that fills them once.
+    pub fn sides(self, repeat: Repeat) -> [Side; 2] {
+        let side = |length: f32, repeats: bool| Side {
+            length: length as u32,
+            repeats,
+        };
+        let (width, height) = (self.right - self.left, self.bottom - self.top);
+        [side(width, repeat.across), side(height, repeat.down)]
+    }
+
+    /// The part of them that is within others.
+    fn within(self, others: Edges) -> Edges {
+        Edges {
+            left: self.left.max(others.left),
+            top: self.top.max(others.top),
+            right: self.right.min(others.right),
+            bottom: self.bottom.min(others.bottom),
+        }
+    }
+
     /// The whole screen pixels of a rectangle on the page.
     fn of(clip: Clip, scale: f32) -> Edges {
         Edges {

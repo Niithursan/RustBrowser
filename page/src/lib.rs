@@ -380,7 +380,7 @@ impl<W: Write, M: Memory> Loop<'_, W, M> {
         }
     }
 
-    /// Works on loading the page for a moment.
+    /// Works on loading the page and on decoding its pictures for a moment.
     fn load(&mut self) -> Result<(), Exit> {
         if let Some(opened) = &mut self.opened {
             opened.busy = opened.page.work(SLICE);

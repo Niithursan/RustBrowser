@@ -424,11 +424,12 @@ How each page process is kept apart and held to its limits:
 - **Picture files.** The browser hands over the bytes of the PNG, JPEG and GIF files a
   page asks for and never decodes them itself: only the page process does, behind its
   lockdown. It reads the headers of all pictures first and checks the size each claims
-  (16,384 a side, 64 megapixels, 256 MiB for all of a page's pictures). Large ones are
-  decoded one at a time, and only if the memory worked out from the header fits beside
+  (16,384 a side, 64 megapixels). Only pictures near the screen are kept decoded, 256 MiB
+  for all of them at once. They are decoded one at a time, and only if the memory worked out from the header fits beside
   the page's boxes and text, which come first: a picture never ends the page or cuts its
-  text, and neither do the words that stand for one. Damaged pictures count too, up to 512
-  MiB of pixels for all that are tried, and a large JPEG file has at most 20 scans. A picture
+  text, and neither do the words that stand for one. While a page loads, up to 512
+  MiB of pixels are decoded to find the damaged ones; any others are only found when they
+  are about to be seen, and leave their space empty. Also, a large JPEG file has at most 20 scans. A picture
   can still keep the page process from answering for more than 5 seconds (#298). Compressed text and colour profiles are skipped. A file that a decoder refuses, or
   panics on, shows as missing; the panic is caught there and the page goes on.
 - **Pictures written into an address (`data:`).** The page process reads these itself, and

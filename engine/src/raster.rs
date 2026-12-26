@@ -12,7 +12,7 @@ use crate::bars::DOWN;
 use crate::display::round::Filled;
 use crate::display::{DrawingList, Edges, GLYPH_REACH, RoundClip, Step, Window};
 use crate::font::{self, Fonts};
-use crate::image::{ImageId, Images, Scaled, Side};
+use crate::image::{ImageId, Images, decoded::Decoded};
 use crate::paint::MOST_ROUND;
 use crate::selection::Marked;
 use crate::shapes::{Key, Shapes};
@@ -37,9 +37,10 @@ const SUBPIXEL: f32 = 4.0;
 pub struct Supplies<'a> {
     pub fonts: &'a Fonts,
     pub images: &'a Images,
-    /// The letters and the scaled pictures drawn, kept for the next time.
+    /// The letters drawn, kept for the next time.
     pub shapes: &'a mut Shapes,
-    pub scaled: &'a mut Scaled,
+    /// The pictures decoded for this drawing.
+    pub decoded: &'a mut Decoded,
     /// What a person marked, and the colour behind it.
     pub marked: Option<(Marked<'a>, Color)>,
 }
@@ -273,20 +274,12 @@ impl Canvas<'_> {
         pinned: bool,
         supplies: &mut Supplies<'_>,
     ) {
-        let Some(bitmap) = supplies.images.get(image) else {
-            return;
-        };
         let mut shown = self.cut.cut(area, self.scroll);
         // Far enough out that nothing shows, and that nothing overflows.
         const FAR: f32 = (1u64 << 40) as f32;
         let [right, down] = if pinned { [0.0; 2] } else { self.scroll };
         let [left, top] = [tile.left - right, tile.top - down].map(|at| at.clamp(-FAR, FAR) as i64);
-        let side = |length: f32, repeats: bool| Side {
-            length: length as u32,
-            repeats,
-        };
-        let across = side(tile.right - tile.left, repeat.across);
-        let down = side(tile.bottom - tile.top, repeat.down);
+        let [across, down] = tile.sides(repeat);
         if !repeat.across {
             shown.left = shown.left.max(left);
             shown.right = shown.right.min(left + i64::from(across.length));
@@ -298,16 +291,18 @@ impl Canvas<'_> {
         if shown.is_empty() || across.length == 0 || down.length == 0 {
             return;
         }
-        let places = |from: i64, to: i64, start: i64, side: Side| -> Vec<u32> {
+        let places = |from: i64, to: i64, start: i64, side: crate::image::Side| -> Vec<u32> {
             let length = i64::from(side.length);
             let place = |at: i64| (at - start).rem_euclid(length) as u32;
             (from..to).map(place).collect()
         };
         let columns = places(shown.left, shown.right, left, across);
         let rows = places(shown.top, shown.bottom, top, down);
-        let tile = supplies
-            .scaled
-            .tile(image, bitmap, [across, down], columns, rows);
+        let sides = [across, down];
+        let image = (supplies.images, image);
+        let Some(tile) = supplies.decoded.tile(image, sides, columns, rows) else {
+            return;
+        };
         // In 255ths, as each pixel's own opacity.
         let fade = (self.fade * 255.0).round() as u32;
         let mut veiled = Vec::new();

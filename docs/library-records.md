@@ -436,7 +436,7 @@ for many bytes at a time.
 **Past flaws.** None of the three had an entry in the RustSec database on 2026-12-23.
 
 **Limits we add.** The size a file claims is checked before room is made for its pixels:
-16,384 a side, 64 megapixels, and 256 MiB for all of a page's pictures. Compressed text and
+16,384 a side, 64 megapixels, and 256 MiB for all pictures of a page that are decoded at once. Compressed text and
 colour profiles are skipped. If it panics, only that picture is missing (`engine/src/image.rs`). It is fuzzed
 every night.
 
