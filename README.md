@@ -1469,9 +1469,9 @@ Its own checks, which CI runs on Windows and Linux when `engine/`, `web-address/
 `request-rules/`, `fetching/` or `network/` changes:
 
 ```powershell
-cargo fmt -p own-engine -p own-engine-layout-tests -p web-address -p request-rules -p fetching -p rust-browser-network -- --check
-cargo clippy -p own-engine -p own-engine-layout-tests -p web-address -p request-rules -p fetching -p rust-browser-network --locked --all-targets -- -D warnings
-cargo test -p own-engine -p own-engine-layout-tests -p web-address -p request-rules -p fetching -p rust-browser-network --locked
+cargo fmt -p own-engine -p own-engine-layout-tests -p own-engine-saved-pages -p web-address -p request-rules -p fetching -p rust-browser-network -- --check
+cargo clippy -p own-engine -p own-engine-layout-tests -p own-engine-saved-pages -p web-address -p request-rules -p fetching -p rust-browser-network --locked --all-targets -- -D warnings
+cargo test -p own-engine -p own-engine-layout-tests -p own-engine-saved-pages -p web-address -p request-rules -p fetching -p rust-browser-network --locked
 cargo clippy -p fetching --features test-server --locked --all-targets -- -D warnings
 cargo test -p fetching --features test-server --locked
 cargo clippy -p rust-browser-network --features test-server --locked --all-targets -- -D warnings
@@ -1525,6 +1525,13 @@ no page may crash the engine or take longer than 10 seconds. How to run one area
 the pictures of a failing test and add tests to the list is in
 `engine/tests/wpt-layout/README.md`. What each engine milestone reached, beside Edge's
 result, is recorded in `docs/engine-milestones.md`.
+
+Real sites are tested from saved pages, which lie in a private repository because they
+belong to their sites; `engine/tests/saved-pages/pages.txt` has only their addresses, days
+and checksums. The program in `engine/saved-pages/` saves them on Windows, slowly and
+within each site's rules, and records what WebView2 shows for them with scripts off, with
+its memory and times. How is in `engine/tests/saved-pages/README.md`. The own engine is
+not compared with them yet.
 
 Every night a workflow on `main` also draws the other 14,982 public pages that run no
 script, and fuzzes the HTML, CSS, PNG, JPEG, GIF, `data:` and web address readers, the reader of servers'
