@@ -1339,6 +1339,14 @@ longer: one paragraph or style rule of megabytes, one large picture, sharing out
 in one flex container, grid or table of very many items, the list of up to
 1 million drawing steps, and each walk over all of a large page.
 
+Ways between the engines, all in a new tab in front, while the tab they start from stays as it
+is (no tab ever changes its engine, and nothing moves by itself): with the own engine turned
+on, right-click a website for **Open link in own engine** or **Open page in own engine**, or its
+tab for **Open in own engine**. An own-engine tab says **Own engine** beside the connection lock;
+click either for the site panel, which has the usual connection words, says that scripts are off
+and no cookies are kept, and offers **Open in system engine**, as the tab's menu does. Test pages
+and refusal pages for a bad certificate do not offer it, and private windows have no way in.
+
 Own-engine tabs (Windows, development builds only): Settings > System >
 **Own engine (experimental)**, off by default, adds **New own engine tab** to the
 Menu's New group in normal windows. It opens a tab, its address field ready for typing,
@@ -1370,7 +1378,7 @@ does not have the keyboard, darker on a dark page, and pages cannot choose it; i
 page is scrolled, resized or zoomed and when another tab is shown, until you click other
 text, an empty place, a form field or a link, or another page opens. Copying it is not available yet, nor is marking with the
 arrow keys. Find and print are not
-available yet (on a stopped or refusal page, all three require a website page). An own-engine tab never sleeps: hidden, it keeps its page process and gives up
+available yet; Ctrl+P says so and offers **Open in system engine** for a website (on a stopped or refusal page, all three require a website page). An own-engine tab never sleeps: hidden, it keeps its page process and gives up
 only the memory of its picture, which is drawn again when the tab is shown. A click
 on a link opens that test page in the same tab, with its address and title, and Back and Forward return to where each page was scrolled to. A link to a
 website is treated like a typed address, so for now it shows the refusal page. A link to
@@ -1406,7 +1414,7 @@ that broke off before anything readable had arrived shows a refusal page.
 When its page process does not answer for 5 seconds (it is asked once a second), or takes
 longer than that for a picture once its page is ready to be shown, the
 picture is dimmed and the toolbar asks "This page isn't responding" with **Wait**
-(another 5 seconds) and **Close page**. The browser reads the memory of every page
+(another 5 seconds), **Close page** and, for a website, **Open in system engine**. The browser reads the memory of every page
 process about every 10 ms, on a thread of its own, and ends one that uses more than
 1 GiB, shared memory included. When Windows reports that the computer is running low on
 memory, it ends the page process that uses the most, those of hidden tabs before those of
@@ -1475,6 +1483,8 @@ cargo build -p rust-browser-page
 cargo build -p rust-browser-network --features test-server
 cargo test --bin rust-browser native_own_engine_follows_links_across_sites -- --ignored
 cargo test --bin rust-browser native_own_engine_opens_links_beside_and_has_menus -- --ignored
+cargo test --bin rust-browser native_own_engine_ways_in_and_out -- --ignored
+cargo test --bin rust-browser native_private_windows_have_no_way_into_the_own_engine -- --ignored
 cargo test --bin rust-browser native_own_engine_says_why_a_website_does_not_open -- --ignored
 ```
 

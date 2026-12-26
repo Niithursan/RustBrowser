@@ -3312,6 +3312,7 @@ impl Browser {
                     phase: tab.content.lifecycle.phase,
                     loading: tab.content.state.loading,
                     favicon: &tab.content.state.favicon,
+                    other_engine: None,
                 })
                 .collect(),
             active_id: active.id,
@@ -3670,6 +3671,7 @@ impl Browser {
             | Command::WaitForPage
             | Command::ClosePage
             | Command::OpenInSystemEngine
+            | Command::OpenInOtherEngine(_)
             | Command::PageMenu(
                 ui::PageMenuItem::OpenLink
                 | ui::PageMenuItem::CopyLink

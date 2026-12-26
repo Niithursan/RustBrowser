@@ -67,8 +67,10 @@ use std::{
 use web_address::{Site, WebAddress};
 use windows::Win32::Foundation::HWND;
 
-/// What the find and print commands say in an own-engine tab.
-pub const NO_FIND_OR_PRINT: &str = "The own engine cannot find in a page or print yet";
+/// What the find command says in an own-engine tab.
+pub const NO_FIND: &str = "The own engine cannot find in a page yet";
+/// What the print command says there. "Open in system engine" stands beside it for a website.
+pub const NO_PRINT: &str = "Printing is not available in the own engine yet.";
 
 #[cfg(test)]
 use page_bridge::host::Status;
@@ -453,6 +455,12 @@ impl OwnTab {
         Ok(())
     }
 
+    /// Whether a site or test page answered with the page this tab is at. After Stop before
+    /// that, or a refusal, there is none.
+    pub fn has_page(&self) -> bool {
+        self.process.borrow().is_some()
+    }
+
     /// Whether a page process runs that answers.
     fn works(&self) -> bool {
         self.process.borrow().is_some() && self.stopped.get().is_none() && !self.hung()
@@ -576,18 +584,21 @@ impl OwnTab {
         }
     }
 
-    /// Whether the page shown, or the notice beside it, offers the system engine: a refusal
-    /// page for a bad certificate does not. The menu of a page or link offers it too, but
-    /// never over a refusal page, and the system engine checks certificates itself.
-    pub fn offers_system_engine(&self) -> bool {
-        let is_offer = |way: &WayOn| *way != WayOn::TryAgain;
+    /// The way from here to the system engine, if there is one: from every website, but
+    /// from a refusal page or stopped page only what that page offers itself. One for a bad
+    /// certificate offers none, because the system engine may let a person go on past the
+    /// warning. No other engine can open a test page.
+    pub fn way_to_system_engine(&self) -> Option<WayOn> {
+        use WayOn::{OpenInSystemEngine, SearchInSystemEngine};
         match self.instead() {
-            Some(page) => page.ways.iter().any(is_offer),
-            None => self
-                .warning()
-                .and_then(|warning| warning.way)
-                .as_ref()
-                .is_some_and(is_offer),
+            Some(page) => {
+                let mut ways = page.ways.iter().copied();
+                ways.find(|way| matches!(way, OpenInSystemEngine | SearchInSystemEngine))
+            }
+            None => {
+                let is_website = !matches!(self.place_shown(), Place::TestPage(_));
+                is_website.then_some(OpenInSystemEngine)
+            }
         }
     }
 

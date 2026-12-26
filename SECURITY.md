@@ -327,8 +327,9 @@ each time an address is opened, Try again included, before anything is looked up
 Every website address that is not opened gives a refusal page with a reason of its own
 (`Refusal` in `src/own_place.rs`, which also lists the buttons of each). The browser writes
 all of it; a site decides only which reason it is and, if it forwarded, the address shown as
-text, without a username or password. "Open in system engine" works only where the page shown
-offers it, so a refusal page for a bad certificate leads nowhere else. The menu of a page or a
+text, without a username or password. "Open in system engine" is in the site panel, the tab
+menu and the prompt for a page that hangs too, but on a refusal page only where that page
+offers it, so one for a bad certificate leads nowhere else. The menu of a page or a
 link can open its address in the system engine too, before the own engine has asked that
 site for anything; the system engine then checks the certificate itself. That menu closes as soon as
 a refusal page shows. A site that cannot be reached, also
