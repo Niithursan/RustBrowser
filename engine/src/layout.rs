@@ -1552,7 +1552,7 @@ impl Layout {
         display == Display::FlowRoot
             || display.holds_items()
             || display.is_table()
-            || self.clips(flow)
+            || (self.clips(flow) && !self.style(flow).only_clips())
             || self.picture(flow).is_some()
     }
 

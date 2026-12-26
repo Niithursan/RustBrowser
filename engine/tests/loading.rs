@@ -419,6 +419,15 @@ fn a_page_goes_back_to_where_it_was_once_it_is_long_enough() {
     tab.end();
     assert!(tab.has(&Event::Complete) && !scrolled(&tab));
 
+    // One that may not be as wide any more does not wait for that, but goes there as well
+    // once it is.
+    let mut tab = Tab::open("https://a.example/");
+    tab.page.start_at(200.0, 300.0);
+    tab.add(&format!("<body style='margin: 0'>{}", paragraphs(60)));
+    assert!(tab.has(&Event::Scrolled { x: 0.0, y: 300.0 }));
+    tab.add("<div style='width: 5000px'>wide</div>");
+    assert!(tab.has(&Event::Scrolled { x: 200.0, y: 300.0 }));
+
     // One that is shorter now goes as far as it reaches.
     let mut tab = Tab::open("https://a.example/");
     tab.page.start_at(0.0, 5000.0);

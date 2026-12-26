@@ -584,36 +584,107 @@ fn a_press_beside_the_thumb_goes_a_screen_further_and_goes_on_while_it_is_held()
     assert_eq!(press(&mut page, Key::PageDown), scrolled(0.0, 262.5));
     let events = pointer_down(&mut page, 392.0, 200.0);
     assert_eq!(position(&events), Some([0.0, 525.0]));
-    // It goes on by itself until the thumb is at the pointer.
-    let mut positions = Vec::new();
-    while let Some(wait) = page.resumes_in() {
-        std::thread::sleep(wait);
-        page.work(Duration::from_millis(5));
-        let events: Vec<Event> = std::iter::from_fn(|| page.next_event()).collect();
-        positions.extend(position(&events).map(|[_, y]| y));
-    }
+    // Held there, it goes on until the thumb is at the pointer.
+    let held = |page: &mut Page, y: f32| {
+        let mut positions = Vec::new();
+        for _ in 0..200 {
+            std::thread::sleep(Duration::from_millis(5));
+            positions.extend(position(&pointer_to(page, 392.0, y)).map(|[_, y]| y));
+        }
+        positions
+    };
     let expected = [787.5, 1050.0, 1312.5, 1575.0, 1837.5];
-    assert_eq!(positions, expected);
+    assert_eq!(held(&mut page, 200.0), expected);
     assert!(thumb(&draw(&mut page)).contains(&200));
     // The pointer goes on along the bar, and so does the page.
-    assert_eq!(pointer_to(&mut page, 392.0, 290.0), []);
-    assert!(page.resumes_in().is_some());
+    assert!(!held(&mut page, 290.0).is_empty());
     pointer_up(&mut page, 392.0, 290.0);
-    assert_eq!(page.resumes_in(), None);
-    // Above it the page goes back.
-    let events = pointer_down(&mut page, 392.0, 2.0);
-    assert_eq!(position(&events), Some([0.0, 1575.0]));
-    // A button that came up where nobody saw it is up.
-    page.input(Input::PointerMoved {
-        x: 392.0,
-        y: 2.0,
-        held: false,
-    });
-    assert_eq!(page.resumes_in(), None);
-    // So it is for a page that is not seen any more.
-    pointer_down(&mut page, 392.0, 2.0);
-    page.set_hidden(true);
-    assert_eq!(page.resumes_in(), None);
+    assert_eq!(held(&mut page, 2.0), []);
+}
+
+#[test]
+fn a_thumb_that_is_held_still_leaves_the_page_where_it_is() {
+    let mut page = load(LINKS);
+    draw(&mut page);
+    // One pixel of the bar is several of the page: where it is between two of them stays.
+    wheel(&mut page, 0.0, 4.0);
+    pointer_down(&mut page, 392.0, 5.0);
+    for x in [391.0, 200.0, 392.0] {
+        assert_eq!(pointer_to(&mut page, x, 5.0), []);
+    }
+    // The wheel still turns, and the thumb is not brought back.
+    wheel(&mut page, 0.0, 100.0);
+    assert_eq!(pointer_to(&mut page, 392.0, 5.0), []);
+    let [_, y] = position(&pointer_to(&mut page, 392.0, 6.0)).unwrap();
+    pointer_to(&mut page, 392.0, 5.0);
+    pointer_to(&mut page, 392.0, 6.0);
+    pointer_up(&mut page, 392.0, 6.0);
+    // A pixel further than where it was held, not a rounded place.
+    let pixel = position(&wheel(&mut page, 0.0, 1.0)).unwrap()[1] - 1.0;
+    assert_eq!(pixel, y);
+    assert!(y > 4.0 && y < 40.0, "{y}");
+}
+
+#[test]
+fn a_press_at_the_very_edge_scrolls_only_once_the_pointer_moved() {
+    let mut page = load(&"<p>words</p>".repeat(100));
+    let without_bars = Viewport {
+        scrollbar: 0,
+        ..AREA
+    };
+    draw_in(&mut page, without_bars);
+    pointer_down(&mut page, 20.0, 299.0);
+    for _ in 0..3 {
+        assert_eq!(pointer_to(&mut page, 20.0, 299.0), []);
+    }
+    let moved = position(&pointer_to(&mut page, 21.0, 299.0));
+    assert!(moved.is_some_and(|[_, y]| y > 0.0), "{moved:?}");
+}
+
+#[test]
+fn zooming_out_and_in_again_keeps_the_place_sideways() {
+    let zoomed = |scale: f32| Viewport { scale, ..AREA };
+    let wide = format!("<div style='width: 700px'>wide</div>{TALL}");
+    let mut page = load(&wide);
+    draw(&mut page);
+    let [there, _] = position(&wheel(&mut page, 200.0, 0.0)).unwrap();
+    let before = draw(&mut page);
+    // All of it fits.
+    draw_in(&mut page, zoomed(0.5));
+    let after = draw_in(&mut page, zoomed(1.0));
+    assert!(there == 200.0 && before.pixels() == after.pixels());
+    // Not any more once the person scrolled meanwhile.
+    draw_in(&mut page, zoomed(0.5));
+    wheel(&mut page, 0.0, 10.0);
+    let after = draw_in(&mut page, zoomed(1.0));
+    assert!(before.pixels() != after.pixels());
+}
+
+#[test]
+fn a_box_that_clips_cuts_its_contents_but_holds_no_floats() {
+    let red = [255, 0, 0];
+    let inside = "<div style='float: left; width: 50px; height: 200px; background: red'></div>";
+    let boxed = |overflow: &str| {
+        let style = format!("height: 20px; {overflow}");
+        let html = format!("<body style='margin: 0'><div style='{style}'>{inside}</div>");
+        pixel(&draw(&mut load(&html)), 10, 100) == red
+    };
+    assert!(boxed("overflow: visible"));
+    // The usual pair for browsers that do not have the second.
+    for cuts in [
+        "overflow: hidden",
+        "overflow: clip",
+        "overflow: hidden; overflow: clip",
+    ] {
+        assert!(!boxed(cuts), "{cuts}");
+    }
+    let after = |overflow: &str| {
+        let html = format!(
+            "<body style='margin: 0'><div style='{overflow}'><i style='float: left; width: 9px; height: 60px'></i></div><p style='margin: 0; height: 20px; background: red'>"
+        );
+        pixel(&draw(&mut load(&html)), 200, 10) == red
+    };
+    assert!(after("overflow: clip") && !after("overflow: hidden"));
 }
 
 #[test]

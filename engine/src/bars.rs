@@ -20,8 +20,8 @@ const SHORTEST: u32 = 2;
 /// The part of the bar's width that is left free on each side of the thumb.
 const MARGIN: u32 = 5;
 
-/// How long the button is held beside the thumb until the page goes on by itself, and how
-/// long until each time after that.
+/// How long the button is held beside the thumb until the page goes on, and how long until
+/// each time after that.
 pub const FIRST_WAIT: Duration = Duration::from_millis(250);
 pub const NEXT_WAIT: Duration = Duration::from_millis(50);
 
@@ -29,8 +29,12 @@ pub const NEXT_WAIT: Duration = Duration::from_millis(50);
 /// in this direction, in screen pixels.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Hold {
-    /// The thumb, this far from its start.
-    Thumb { way: usize, from_start: f32 },
+    /// The thumb, this far from its start, with the pointer `at` a place.
+    Thumb {
+        way: usize,
+        from_start: f32,
+        at: f32,
+    },
     /// The bar beside it: the page goes on a screen at a time until the thumb is `at` the
     /// pointer.
     Beside {
@@ -103,6 +107,19 @@ impl Bars {
         ]
     }
 
+    /// The bars that a page needs whose contents reach this far beside these. Once there, a
+    /// bar stays, but for the vertical one if it was only `tried`.
+    pub fn needed(&self, reach: [f32; 2], tried: bool) -> [bool; 2] {
+        if self.viewport.scrollbar == 0 {
+            return self.shown;
+        }
+        let sticks_out = self.furthest(reach).map(|furthest| furthest > 0.0);
+        if tried && !sticks_out[DOWN] {
+            return [self.shown[ACROSS], false];
+        }
+        [ACROSS, DOWN].map(|way| self.shown[way] || sticks_out[way])
+    }
+
     /// Where the thumb of the bar in this direction is along it, in screen pixels: none if
     /// the page does not scroll that way, or if there is no room to move it.
     pub fn thumb(&self, way: usize, scrolled: Scrolled) -> Option<Range<f32>> {
@@ -117,7 +134,7 @@ impl Bars {
         if length >= track {
             return None;
         }
-        let start = ((track - length) * (to / furthest)).round();
+        let start = (track - length) * (to / furthest);
         Some(start..start + length)
     }
 
@@ -139,10 +156,13 @@ impl Bars {
             return Some(Hold::Nothing);
         };
         let at = at[way];
-        Some(if thumb.contains(&at) {
+        // As it is drawn.
+        let is_on_thumb = (thumb.start.round()..thumb.end.round()).contains(&at);
+        Some(if is_on_thumb {
             Hold::Thumb {
                 way,
                 from_start: at - thumb.start,
+                at,
             }
         } else {
             Hold::Beside {
@@ -177,7 +197,7 @@ impl Bars {
             let Some(thumb) = self.thumb(way, scrolled[way]) else {
                 continue;
             };
-            let along = thumb.start as u32..thumb.end as u32;
+            let along = thumb.start.round() as u32..thumb.end.round() as u32;
             let area = match way {
                 ACROSS => [along, inside(height, whole[1])],
                 _ => [inside(width, whole[0]), along],

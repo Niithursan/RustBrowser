@@ -34,17 +34,22 @@ impl Sources<'_> {
     }
 }
 
+/// A page laid out, what that leaves for the next time, and the bars beside it.
+type Laid = (LayoutTree, LayoutCache, Bars);
+
 /// A layout of a page beside its bars that is under way.
 pub struct BesideBars {
     pub viewport: Viewport,
     bars: Bars,
     /// The vertical bar is there only to see whether the page needs it.
     tries: bool,
-    /// `None` once it is done.
-    layout: Option<Layout>,
-    /// A layout that turned out to need other bars, until the next one starts.
-    again: Option<(LayoutTree, LayoutCache)>,
-    done: Option<(LayoutTree, LayoutCache)>,
+    stage: Stage,
+}
+
+enum Stage {
+    UnderWay(Box<Layout>),
+    /// Laid out beside other bars than `bars`, which it turned out to need.
+    Again(Box<(LayoutTree, LayoutCache)>),
 }
 
 impl BesideBars {
@@ -55,62 +60,49 @@ impl BesideBars {
         let tries = has_bars && overflow[DOWN] == Overflow::Auto;
         let always = overflow.map(|way| has_bars && way == Overflow::Scroll);
         let bars = Bars::new(viewport, [always[ACROSS], always[DOWN] || tries]);
+        let stage = Stage::UnderWay(Box::new(sources.layout(&bars, cache)));
         BesideBars {
             viewport,
-            layout: Some(sources.layout(&bars, cache)),
             bars,
             tries,
-            again: None,
-            done: None,
+            stage,
         }
     }
 
-    /// Lays out as far as the pace allows, always from the same `sources`.
-    pub fn run(&mut self, sources: Sources<'_>, pace: &mut Pace) -> Progress {
+    /// Lays out as far as the pace allows, always from the same `sources`. If that is not
+    /// all, gives itself back to go on with.
+    pub fn run(
+        mut self: Box<Self>,
+        sources: Sources<'_>,
+        pace: &mut Pace,
+    ) -> Result<Laid, (Box<Self>, Progress)> {
         loop {
-            if let Some((tree, cache)) = self.again.take() {
-                if pace.ends_before_long_step() {
-                    self.again = Some((tree, cache));
-                    return Progress::More;
+            let mut layout = match self.stage {
+                Stage::UnderWay(layout) => layout,
+                Stage::Again(before) => {
+                    if pace.ends_before_long_step() {
+                        self.stage = Stage::Again(before);
+                        return Err((self, Progress::More));
+                    }
+                    let (tree, cache) = *before;
+                    // Before the next one is made, as two do not fit in memory.
+                    drop(tree);
+                    Box::new(sources.layout(&self.bars, cache))
                 }
-                // Before the next one is made, as two do not fit in memory.
-                drop(tree);
-                self.layout = Some(sources.layout(&self.bars, cache));
-            }
-            let Some(layout) = &mut self.layout else {
-                break;
             };
             let progress = layout.run(pace);
             if progress != Progress::Done {
-                return progress;
+                self.stage = Stage::UnderWay(layout);
+                return Err((self, progress));
             }
-            let Some(layout) = self.layout.take() else {
-                break;
-            };
             let (tree, cache) = layout.into_tree();
-            let needed = self
-                .bars
-                .furthest(tree.reach)
-                .map(|furthest| furthest > 0.0);
-            let tried = std::mem::take(&mut self.tries);
-            let shown = if tried && !needed[DOWN] {
-                [self.bars.shown[ACROSS], false]
-            } else {
-                [ACROSS, DOWN].map(|way| self.bars.shown[way] || needed[way])
-            };
-            if self.viewport.scrollbar == 0 || shown == self.bars.shown {
-                self.done = Some((tree, cache));
-                break;
+            let shown = self.bars.needed(tree.reach, self.tries);
+            if shown == self.bars.shown {
+                return Ok((tree, cache, self.bars));
             }
+            self.tries = false;
             self.bars = Bars::new(self.viewport, shown);
-            self.again = Some((tree, cache));
+            self.stage = Stage::Again(Box::new((tree, cache)));
         }
-        Progress::Done
-    }
-
-    /// The layout, what it leaves for the next and the bars beside it, once it is done.
-    pub fn finish(self) -> Option<(LayoutTree, LayoutCache, Bars)> {
-        let (tree, cache) = self.done?;
-        Some((tree, cache, self.bars))
     }
 }

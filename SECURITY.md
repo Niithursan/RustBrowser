@@ -587,13 +587,14 @@ How each page process is kept apart and held to its limits:
   4,096 bytes of UTF-8), pointer positions, clicks (how many in a row, up to three, and
   whether Shift or Ctrl is held) and those of the middle button, where a menu was asked for, wheel turns and whether the area has the
   keyboard, each in a checked message. While the main button is held down it also gets
-  positions outside its area, as text is marked past the edge; they stop when the button
+  positions outside its area, as text is marked past the edge and scrollbars are dragged
+  there, at the pace of a timer; they stop when the button
   comes up, another window takes the pointer or the tab is hidden. Which text is marked
   stays in the page process: the browser is only sent the picture. Nothing is sent before its lockdown is
   confirmed. Pointer moves and wheel turns are merged until the last ones were
   answered, and once the page counts as hung only a change of focus is still sent,
   so little waits for a page that does not answer. What comes back is the
-  scroll position (a finite number, not negative) and the background colour sent with
+  scroll position (two finite numbers, neither negative) and the background colour sent with
   each picture; an answer to input that was never sent ends the process.
 - **`unsafe`.** The engine forbids it and the page program forbids it. It is in
   `page-bridge/src/windows.rs` with its folder, and in the page area window (`src/page_area.rs`:

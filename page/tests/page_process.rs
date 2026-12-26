@@ -425,14 +425,19 @@ fn scrollbars_scroll_the_page_both_ways() {
     signal.until(&mut process, |p, _| p.scroll() == [30.0, 40.0]);
     signal.until(&mut process, |p, _| shows(p, 30.0, 40.0));
 
-    // Held below the thumb, at the lower end of the bar at the right, the page goes on
-    // without another message, a screen of 427 pixels at 150% at a time.
+    // Held below the thumb, at the lower end of the bar at the right, the page goes on for
+    // as long as it hears of that, a screen of 427 pixels at 150% at a time.
     let [right, low] = [590.0 / 1.5, 420.0 / 1.5];
     process.pointer_button(right, low, Button::Down(ONCE));
     let screen = 427.0 / 1.5 * 0.875;
-    signal.until(&mut process, |p, _| {
-        p.scroll()[1] > 40.0 + 2.5 * screen && p.scroll()[0] == 30.0
-    });
+    let start = Instant::now();
+    while process.scroll()[1] < 40.0 + 2.5 * screen {
+        assert!(start.elapsed() < WAIT, "{:?}", process.scroll());
+        process.pointer_moved(right, low, true);
+        std::thread::sleep(Duration::from_millis(10));
+        process.pump();
+    }
+    assert_eq!(process.scroll()[0], 30.0);
     process.pointer_button(right, low, UP);
 
     // The thumb goes with the pointer, also where that is out of the area.

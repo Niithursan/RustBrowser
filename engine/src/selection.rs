@@ -5,6 +5,7 @@
 //! goes by the order of the HTML, not by where things are on the screen, and is
 //! kept as places in the page's nodes, so that it survives a new layout.
 
+use crate::bars::{ACROSS, DOWN};
 use crate::controls::Control;
 use crate::dom::{Document, Namespace, Node, NodeData, NodeId};
 use crate::layout::{BlockBox, LayoutTree};
@@ -981,6 +982,10 @@ impl Page {
             return Vec::new();
         }
         let pixel = 1.0 / viewport.scale;
+        if drag.from == (x, y) && drag.to == (x, y) {
+            // It did not move yet, and is no drag, wherever it is.
+            return Vec::new();
+        }
         // The outermost pixels count as past the edge, as there is nothing beyond them on
         // a full screen. Half a pixel makes up for rounding, as `at` was divided too.
         let past_edge = |at: f32, side: u32| {
@@ -1019,7 +1024,7 @@ impl Page {
         }
         self.marking.drag = Some(drag);
         let scrolled = scrolls
-            .then(|| self.scroll_by_hand([self.scroll[0] + past[0], self.scroll[1] + past[1]]));
+            .then(|| self.scroll_by_hand([ACROSS, DOWN].map(|way| self.scroll[way] + past[way])));
         scrolled.flatten().into_iter().chain(self.reach()).collect()
     }
 

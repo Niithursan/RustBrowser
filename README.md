@@ -1209,8 +1209,9 @@ style and line height, `text-align` with `justify` and the `-webkit-` values tha
 `border-radius`, `box-sizing`), all of these also by their logical names (such as
 `margin-inline-start`, `block-size` or `inset`), `position` with its offsets and `z-index`
 (a `sticky` box stays in its place and never sticks), `float`,
-`clear`, `overflow`, `overflow-x` and `overflow-y` (`visible` and `hidden` on boxes, all
-values on the root element or the body, from which the page area takes them), `opacity`, `visibility`,
+`clear`, `overflow` with `overflow-x`, `overflow-y` and their logical names (on the root
+element or the body every value, which goes to the page area; other boxes cut what reaches
+out only with `hidden` or `clip` in both directions, and show it otherwise), `opacity`, `visibility`,
 `background` (its colour, and one picture with `background-repeat`,
 `background-position` and `background-attachment`), `list-style` (the types of CSS 2,
 but no pictures), and generated text (`content` with strings, `counter()`, `counters()`, `attr()` and quote

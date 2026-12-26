@@ -19,6 +19,7 @@ pub use values::{Color, Display};
 
 use crate::Viewport;
 use crate::address::Base;
+use crate::bars::{ACROSS, DOWN};
 use crate::controls::{self, Control};
 use crate::corners::Corners;
 use crate::css::color as css_color;
@@ -382,7 +383,8 @@ pub struct ComputedStyle {
     pub selectable: bool,
     /// Across and down, as computed.
     pub overflow: [Overflow; 2],
-    /// It cuts its contents: `overflow: hidden` in both directions, or a control does.
+    /// It cuts its contents: `overflow: hidden` or `clip` in both directions, or a control
+    /// does.
     pub clips: bool,
     /// The box would stand on a line if `position` or `float` had not made it
     /// a block.
@@ -436,6 +438,12 @@ fn packed(color: Color) -> u32 {
 
 impl ComputedStyle {
     pub const INITIAL_FONT_SIZE: f32 = 16.0;
+
+    /// `overflow: clip` cuts the contents and does nothing else: the box holds no floats and
+    /// is no smaller among flex items.
+    pub fn only_clips(&self) -> bool {
+        self.overflow == [Overflow::Clip; 2]
+    }
 
     pub fn initial() -> ComputedStyle {
         let border = Border {
@@ -1584,7 +1592,10 @@ impl Computing {
                 // The page area may take what the body says from it.
                 let of_page = parent_is_document
                     || (element.name == "body" && parent.overflow == [Overflow::Visible; 2]);
-                if shown && !of_page && style.overflow.iter().any(|o| !o.is_drawn()) {
+                let is_drawn = [Overflow::Visible, Overflow::Hidden, Overflow::Clip]
+                    .iter()
+                    .any(|&both| style.overflow == [both; 2]);
+                if shown && !of_page && !is_drawn {
                     let [across, down] = style.overflow.map(Overflow::name);
                     ignored.note(format!("box with overflow {across} {down}"));
                 }
@@ -2303,10 +2314,10 @@ fn compute_style(
         _ => initial.overflow[side],
     };
     style.overflow = both_overflows([
-        overflow(Property::OverflowX, 0),
-        overflow(Property::OverflowY, 1),
+        overflow(Property::OverflowX, ACROSS),
+        overflow(Property::OverflowY, DOWN),
     ]);
-    style.clips = style.overflow == [Overflow::Hidden; 2];
+    style.clips = style.overflow == [Overflow::Hidden; 2] || style.only_clips();
     // CSS 2 section 9.7.
     if style.position.out_of_flow() {
         style.float = Float::None;

@@ -234,11 +234,6 @@ impl Overflow {
             Overflow::Auto => "auto",
         }
     }
-
-    /// Whether a box inside the page follows it; the page area follows all of them.
-    pub fn is_drawn(self) -> bool {
-        matches!(self, Overflow::Visible | Overflow::Hidden)
-    }
 }
 
 /// Where a line may end inside words, and whether it may between them.
@@ -253,7 +248,6 @@ pub enum WordBreak {
     BreakWord,
 }
 
-/// Whether a word that a whole line is too short for is broken.
 /// What becomes of the contents that reach out of a box in one direction.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Overflow {
@@ -266,6 +260,7 @@ pub enum Overflow {
     Auto,
 }
 
+/// Whether a word that a whole line is too short for is broken.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum OverflowWrap {
     Normal,

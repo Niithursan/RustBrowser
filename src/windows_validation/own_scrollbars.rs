@@ -9,7 +9,7 @@ use crate::own_tab::OwnTab;
 use windows::Win32::UI::WindowsAndMessaging::{WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL};
 
 const PAGE: [u8; 3] = [0x20, 0x60, 0x40];
-/// Behind text that is marked: it shows on any page.
+/// Over and over, in the page's own colour: it shows only while it is marked.
 const LINK: &str = "Words of one link that is the whole page. ";
 
 /// One link of 3000 by 3000 CSS pixels.

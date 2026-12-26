@@ -8,6 +8,7 @@
 //! `sqrt` are used, which IEEE 754 defines exactly, so the same input gives the
 //! same pixels on every system.
 
+use crate::bars::DOWN;
 use crate::display::round::Filled;
 use crate::display::{DrawingList, Edges, GLYPH_REACH, RoundClip, Step, Window};
 use crate::font::{self, Fonts};
@@ -373,8 +374,8 @@ impl Canvas<'_> {
     /// page does not, so this is asked before anything else.
     fn may_show(&self, top: f32, bottom: f32) -> bool {
         // A pixel more on each side, for what rounding does. Nonsense may show.
-        let above = bottom - self.scroll[1] + 1.0 < self.cut.top as f32;
-        let below = top - self.scroll[1] - 1.0 > self.cut.bottom as f32;
+        let above = bottom - self.scroll[DOWN] + 1.0 < self.cut.top as f32;
+        let below = top - self.scroll[DOWN] - 1.0 > self.cut.bottom as f32;
         !above && !below
     }
 

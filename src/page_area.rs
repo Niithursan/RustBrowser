@@ -120,8 +120,6 @@ struct Shared {
     click: Cell<Option<Click>>,
     /// Where the pointer is while the main button is held down, in screen pixels.
     held_at: Cell<Option<(i16, i16)>>,
-    /// The main button went down where the page can have a scrollbar.
-    holds_bar: Cell<bool>,
     /// [`PAST_EDGE_TIMER`] runs.
     repeats: Cell<bool>,
 }
@@ -157,8 +155,8 @@ impl Click {
     }
 }
 
-/// The timer that repeats where the pointer is while text is marked past the edge, and how
-/// often, in milliseconds.
+/// The timer that repeats where the pointer is while text is marked past the edge or a
+/// scrollbar is held, and how often, in milliseconds.
 const PAST_EDGE_TIMER: usize = 1;
 const PAST_EDGE_PACE: u32 = 16;
 
@@ -175,6 +173,14 @@ pub fn scrollbar(scale: f64) -> u32 {
 /// have a scrollbar, as nobody here knows whether it has one.
 fn is_past_edge(at: (i16, i16), size: (i32, i32), scrollbar: u32) -> bool {
     at.0 < 1 || at.1 < 1 || is_on_bar(at, size, scrollbar)
+}
+
+/// The width and height of what can be drawn on in a window.
+fn client_size(hwnd: HWND) -> (i32, i32) {
+    let mut client = RECT::default();
+    // SAFETY: only reads the size of a window, into this variable; it stays 0 on failure.
+    let _ = unsafe { GetClientRect(hwnd, &mut client) };
+    (client.right, client.bottom)
 }
 
 /// Whether a point is where the page can have a scrollbar, or further that way.
@@ -381,7 +387,6 @@ impl PageAreaWindow {
             click: Cell::new(None),
             held_at: Cell::new(None),
             repeats: Cell::new(false),
-            holds_bar: Cell::new(false),
         });
         let style = match parent {
             Some(_) => WS_CHILD | WS_CLIPSIBLINGS,
@@ -737,11 +742,7 @@ unsafe extern "system" fn procedure(
                     let click = Click::after(shared.click.get(), time, at, within, size);
                     shared.click.set(Some(click));
                     shared.held_at.set(Some(at));
-                    let mut client = RECT::default();
-                    let _ = GetClientRect(hwnd, &mut client);
-                    let bar = scrollbar(shared.frame.borrow().scale);
-                    let is_on_bar = is_on_bar(at, (client.right, client.bottom), bar);
-                    shared.holds_bar.set(is_on_bar);
+                    let (area, bar) = (client_size(hwnd), scrollbar(shared.frame.borrow().scale));
                     let (x, y) = shared.point(at);
                     let press = Press {
                         clicks: click.count,
@@ -752,12 +753,23 @@ unsafe extern "system" fn procedure(
                         y,
                         button: Button::Down(press),
                     });
+                    // Held beside the thumb of a scrollbar, the page goes on.
+                    if is_on_bar(at, area, bar) {
+                        shared.repeats.set(true);
+                        SetTimer(Some(hwnd), PAST_EDGE_TIMER, PAST_EDGE_PACE, None);
+                    }
                 }
                 LRESULT(0)
             }
             WM_LBUTTONUP => {
                 if let Some(shared) = shared {
-                    shared.held_at.set(None);
+                    if let Some(at) = shared.held_at.take()
+                        && shared.repeats.get()
+                    {
+                        // Where it was last, which the timer may not have said yet.
+                        let (x, y) = shared.point(at);
+                        shared.push(Input::PointerMoved { x, y, held: true });
+                    }
                     let (x, y) = shared.point(halves(lparam.0));
                     let control = wparam.0 & CONTROL != 0;
                     let button = Button::Up { control };
@@ -892,14 +904,12 @@ unsafe extern "system" fn procedure(
                         return LRESULT(0);
                     }
                     let held = last.is_some();
-                    let mut client = RECT::default();
-                    let _ = GetClientRect(hwnd, &mut client);
-                    let bar = scrollbar(shared.frame.borrow().scale);
-                    let is_past = held && is_past_edge(at, (client.right, client.bottom), bar);
+                    let (size, bar) = (client_size(hwnd), scrollbar(shared.frame.borrow().scale));
+                    let is_past = held && is_past_edge(at, size, bar);
                     if held {
                         shared.held_at.set(Some(at));
                     }
-                    // There the timer sets the pace of scrolling, not the hand.
+                    // There, and on scrollbars, the timer sets the pace, not the hand.
                     if shared.repeats.replace(is_past) != is_past {
                         if is_past {
                             SetTimer(Some(hwnd), PAST_EDGE_TIMER, PAST_EDGE_PACE, None);
@@ -907,8 +917,7 @@ unsafe extern "system" fn procedure(
                             let _ = KillTimer(Some(hwnd), PAST_EDGE_TIMER);
                         }
                     }
-                    // A scrollbar goes with the hand everywhere.
-                    if !is_past || shared.holds_bar.get() {
+                    if !is_past {
                         let (x, y) = shared.point(at);
                         shared.push(Input::PointerMoved { x, y, held });
                     }
