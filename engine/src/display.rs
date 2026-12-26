@@ -14,7 +14,7 @@ use crate::font::Face;
 use crate::image::{ImageId, Images};
 use crate::layout::{BlockBox, Canvas, LayoutTree, SharedBorder};
 use crate::lines::{Bullet, TextPiece};
-use crate::paint::{Clip, Paint, Painted, Part, Place};
+use crate::paint::{Clip, Paint, Painted, Part, Place, RoundNumber};
 use crate::selection;
 use crate::style::{
     BOTTOM, BackgroundImage, Border, BorderStyle, BulletShape, CONTROL_LINE, Color, LEFT, RIGHT,
@@ -176,9 +176,9 @@ impl<'a> Rounds<'a> {
     }
 
     /// The innermost shape for what the box at `round` cuts ([`Painted::round`]).
-    fn cutting(&mut self, round: Option<usize>) -> Option<usize> {
+    fn cutting(&mut self, round: Option<RoundNumber>) -> Option<usize> {
         // The boxes that are not known yet, the innermost first.
-        let (mut new, mut next) = (Vec::new(), round);
+        let (mut new, mut next) = (Vec::new(), round.map(RoundNumber::index));
         let mut around = loop {
             let Some(index) = next else {
                 break None;
@@ -187,7 +187,8 @@ impl<'a> Rounds<'a> {
                 break known;
             }
             new.push(index);
-            next = self.places.get(index).and_then(|place| place.round);
+            let place = self.places.get(index);
+            next = place.and_then(|place| place.round).map(RoundNumber::index);
         };
         for index in new.into_iter().rev() {
             let scale = self.scale;

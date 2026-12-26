@@ -4,6 +4,8 @@
 //! The walk uses a list of work, never recursion, because the page decides how
 //! deep its tree is.
 
+use std::num::NonZeroU32;
+
 use crate::corners::Rounded;
 use crate::display::Edges;
 use crate::layout::{BlockBox, LayoutTree, PlacedPicture};
@@ -49,6 +51,25 @@ impl From<Clip> for Edges {
 /// Those around them cut it to a rectangle.
 pub const MOST_ROUND: usize = 16;
 
+/// The number in [`LayoutTree::boxes`] of a box with round corners. It is small, because
+/// everything painted has one: larger ones made listing what is drawn slower.
+/// The first box is the viewport's, which has no corners.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RoundNumber(NonZeroU32);
+
+impl RoundNumber {
+    fn new(index: usize) -> Option<Self> {
+        u32::try_from(index)
+            .ok()
+            .and_then(NonZeroU32::new)
+            .map(Self)
+    }
+
+    pub fn index(self) -> usize {
+        self.0.get() as usize
+    }
+}
+
 /// Where a box is, and what cuts it.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Place {
@@ -59,8 +80,8 @@ pub struct Place {
     pub clip: Option<Clip>,
     pub inner_clip: Option<Clip>,
     /// The innermost box with round corners that cut the box itself, and its contents.
-    pub round: Option<usize>,
-    pub inner_round: Option<usize>,
+    pub round: Option<RoundNumber>,
+    pub inner_round: Option<RoundNumber>,
     /// It stays where it is when the page scrolls.
     pub fixed: bool,
 }
@@ -73,7 +94,7 @@ pub struct Painted<'a> {
     pub top: f32,
     pub clip: Option<Clip>,
     /// The innermost box whose round corners cut it, for [`LayoutTree::cutting_shape`].
-    pub round: Option<usize>,
+    pub round: Option<RoundNumber>,
     /// Its position is in the page area: it does not scroll.
     pub fixed: bool,
     /// The box it belongs to, or whose line it is on, in [`LayoutTree::boxes`].
@@ -160,7 +181,7 @@ impl LayoutTree {
                 let whole = inset.iter().any(|&inset| inset > 0.0);
                 let edge = |side: usize| if whole { 0.0 } else { edges[side] };
                 if block.corners.is_some() && !whole {
-                    inner_round = Some(places.len());
+                    inner_round = RoundNumber::new(places.len());
                 }
                 let padding_box = Clip {
                     left: left + edge(LEFT),
@@ -413,7 +434,8 @@ impl LayoutTree {
                     let place = places.get(index);
                     // As in Edge, a table cuts them like its contents, but only if it has
                     // round corners.
-                    let cut = place.filter(|place| place.inner_round == Some(index));
+                    let cut = place
+                        .filter(|place| place.inner_round.map(RoundNumber::index) == Some(index));
                     painting.extend(paint.map(|paint| match (paint, cut) {
                         (Paint::Item(item), Some(place)) => Paint::Item(Painted {
                             clip: place.inner_clip,

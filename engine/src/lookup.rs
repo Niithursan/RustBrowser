@@ -7,7 +7,7 @@ use crate::display::Edges;
 use crate::dom::{Document, Namespace, NodeId};
 use crate::layout::LayoutTree;
 use crate::lines::TextPiece;
-use crate::paint::{MOST_ROUND, Painted, Part};
+use crate::paint::{MOST_ROUND, Painted, Part, RoundNumber};
 use crate::{Hit, layout};
 use std::cmp::Ordering;
 use std::collections::HashSet;
@@ -36,10 +36,11 @@ pub fn at(
     let rounds = tree.boxes.iter().any(|block| block.corners.is_some());
     let places = if rounds { tree.places() } else { Vec::new() };
     // Whether the round corners of the boxes around something leave this point.
-    let left_by = |round: Option<usize>, x: f32, y: f32| {
-        let around = |index: &usize| places.get(*index)?.round;
+    let left_by = |round: Option<RoundNumber>, x: f32, y: f32| {
+        let around = |number: &RoundNumber| places.get(number.index())?.round;
         let boxes = std::iter::successors(round, around).take(MOST_ROUND);
         let mut shapes = boxes
+            .map(RoundNumber::index)
             .filter_map(|index| tree.cutting_shape(index, places.get(index)?, Edges::from, 1.0));
         shapes.all(|shape| shape.contains(x, y))
     };
