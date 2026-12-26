@@ -231,7 +231,13 @@ fn steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
             ask_toolbar(p, MENU)?;
         }
         // The system engine opens no test page.
-        21 if offers(p, "Page", &["(Back)", "Forward", "Reload"], (8.0, 8.0))? => {
+        21 if offers(
+            p,
+            "Page",
+            &["(Back)", "Forward", "Reload", "Select all"],
+            (8.0, 8.0),
+        )? =>
+        {
             press_toolbar_key(p.s()?, "Escape", 27, "")?;
         }
         // In the corner there is no room to the right of the pointer or below it.
@@ -307,7 +313,13 @@ fn steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
     Ok(())
 }
 
-const PAGE_MENU: [&str; 4] = ["Back", "(Forward)", "Reload", "Open page in system engine"];
+const PAGE_MENU: [&str; 5] = [
+    "Back",
+    "(Forward)",
+    "Reload",
+    "Select all",
+    "Open page in system engine",
+];
 
 /// Whether one more tab is there with this page, loaded but never drawn, behind the one with
 /// the links, which still has the keyboard.

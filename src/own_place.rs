@@ -284,6 +284,8 @@ impl Place {
 #[derive(Clone, Debug)]
 pub struct PageMenu {
     page: Place,
+    /// It was opened on marked text.
+    marked: bool,
     link: Option<MenuLink>,
 }
 
@@ -299,6 +301,8 @@ struct MenuLink {
 pub struct MenuOffers {
     /// It is about a link.
     pub link: bool,
+    /// Marked text can be copied.
+    pub copies_text: bool,
     pub opens_link: bool,
     pub copies_link: bool,
     /// The link, or the page, can open in the system engine.
@@ -308,7 +312,7 @@ pub struct MenuOffers {
 impl PageMenu {
     /// `link` is what the page process says is under the pointer. It is only shown as a link
     /// if it is an address at all.
-    pub fn new(page: Place, link: Option<&str>) -> PageMenu {
+    pub fn new(page: Place, link: Option<&str>, marked: bool) -> PageMenu {
         let link = link.and_then(|address| {
             let read = without_login(address)?;
             let is_whole = address.len() <= MAX_ADDRESS && read.len() <= MAX_ADDRESS;
@@ -317,7 +321,7 @@ impl PageMenu {
                 copied: is_whole.then_some(read),
             })
         });
-        PageMenu { page, link }
+        PageMenu { page, marked, link }
     }
 
     /// Whether it is about this page, or a link on it.
@@ -328,6 +332,7 @@ impl PageMenu {
     pub fn offers(&self) -> MenuOffers {
         MenuOffers {
             link: self.link.is_some(),
+            copies_text: self.marked,
             opens_link: self.link().is_ok(),
             copies_link: self.link_to_copy().is_some(),
             system_engine: self.in_system_engine().is_ok(),
@@ -1128,7 +1133,7 @@ mod tests {
     /// What the menu for `link` on a page offers: to open it, to copy it, and the system
     /// engine.
     fn offered(page: &Place, link: &str) -> [bool; 3] {
-        let offers = PageMenu::new(page.clone(), Some(link)).offers();
+        let offers = PageMenu::new(page.clone(), Some(link), false).offers();
         assert!(offers.link);
         [offers.opens_link, offers.copies_link, offers.system_engine]
     }
@@ -1155,7 +1160,7 @@ mod tests {
     #[test]
     fn a_menu_acts_on_the_link_without_its_password() {
         let link = Some("https://name:secret@b.example/x");
-        let menu = PageMenu::new(typed("https://a.example/"), link);
+        let menu = PageMenu::new(typed("https://a.example/"), link, false);
         assert_eq!(menu.link_to_copy(), Some("https://b.example/x"));
         assert_eq!(
             menu.in_system_engine().as_deref(),
@@ -1173,12 +1178,13 @@ mod tests {
             (Place::TestPage("start"), false),
         ] {
             // A page process that names no address gets the page's menu.
-            for link in [None, Some("two words"), Some("")] {
-                let menu = PageMenu::new(page.clone(), link);
+            for (link, marked) in [(None, false), (Some("two words"), true), (Some(""), false)] {
+                let menu = PageMenu::new(page.clone(), link, marked);
                 assert_eq!(
                     menu.offers(),
                     MenuOffers {
                         link: false,
+                        copies_text: marked,
                         opens_link: false,
                         copies_link: false,
                         system_engine,

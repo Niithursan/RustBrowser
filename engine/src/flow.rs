@@ -1999,7 +1999,7 @@ impl Container {
 
 /// White space the CSS standard collapses: not the no-break space, nor any
 /// other wide or narrow space.
-fn is_white_space(c: char) -> bool {
+pub fn is_white_space(c: char) -> bool {
     matches!(c, ' ' | '\t' | '\n' | '\r')
 }
 
