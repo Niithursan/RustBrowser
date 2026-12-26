@@ -536,6 +536,10 @@ pub enum Property {
     BorderRightColor,
     BorderBottomColor,
     BorderLeftColor,
+    BorderTopLeftRadius,
+    BorderTopRightRadius,
+    BorderBottomRightRadius,
+    BorderBottomLeftRadius,
     BoxSizing,
     BackgroundColor,
     BackgroundImage,
@@ -658,8 +662,16 @@ pub const BORDER_COLORS: [Property; 4] = [
     Property::BorderLeftColor,
 ];
 
+/// From the top left corner round to the bottom left one.
+pub const RADII: [Property; 4] = [
+    Property::BorderTopLeftRadius,
+    Property::BorderTopRightRadius,
+    Property::BorderBottomRightRadius,
+    Property::BorderBottomLeftRadius,
+];
+
 impl Property {
-    pub const COUNT: usize = 97;
+    pub const COUNT: usize = 101;
 
     pub fn index(self) -> usize {
         self as usize
@@ -855,6 +867,8 @@ pub enum Declared {
     VerticalAlign(VerticalAlignValue),
     BorderStyle(BorderStyle),
     BoxSizing(BoxSizing),
+    /// How far a round corner goes across and down.
+    Radius([Length; 2]),
     /// `None` is `none`.
     BackgroundImage(Option<ImageId>),
     Repeat(Repeat),
@@ -956,6 +970,16 @@ pub type ImageAt<'a> = &'a mut dyn FnMut(&str) -> ImageId;
 /// from left to right and down in every page: `margin-inline-start` is `margin-left`.
 /// What is no such name comes back as it is.
 fn physical(name: &str) -> Cow<'_, str> {
+    let corner = match name {
+        "border-start-start-radius" => "border-top-left-radius",
+        "border-start-end-radius" => "border-top-right-radius",
+        "border-end-end-radius" => "border-bottom-right-radius",
+        "border-end-start-radius" => "border-bottom-left-radius",
+        _ => "",
+    };
+    if !corner.is_empty() {
+        return Cow::Borrowed(corner);
+    }
     // What they were called before the standard had them.
     let old = ["-webkit-margin-", "-webkit-padding-", "-webkit-border-"];
     let is_old = old.iter().any(|start| name.starts_with(start));
@@ -1019,12 +1043,27 @@ pub fn read(
     image: ImageAt<'_>,
 ) -> Result<Vec<(Property, Declared)>, Dropped> {
     let name = declaration.name.to_ascii_lowercase();
-    // The names flexbox had at first, and the one most pages still use for `user-select`.
+    // The names flexbox and round corners had at first, and the one most pages still use
+    // for `user-select`.
     let name = match name.strip_prefix("-webkit-") {
         Some(
-            plain @ ("flex" | "flex-basis" | "flex-direction" | "flex-flow" | "flex-grow"
-            | "flex-shrink" | "flex-wrap" | "order" | "justify-content" | "align-content"
-            | "align-items" | "align-self" | "user-select"),
+            plain @ ("flex"
+            | "flex-basis"
+            | "flex-direction"
+            | "flex-flow"
+            | "flex-grow"
+            | "flex-shrink"
+            | "flex-wrap"
+            | "order"
+            | "justify-content"
+            | "align-content"
+            | "align-items"
+            | "align-self"
+            | "user-select"
+            | "border-top-left-radius"
+            | "border-top-right-radius"
+            | "border-bottom-right-radius"
+            | "border-bottom-left-radius"),
         ) => plain.to_owned(),
         _ => name,
     };
@@ -1064,6 +1103,10 @@ pub fn read(
         "border-right-color" => Property::BorderRightColor,
         "border-bottom-color" => Property::BorderBottomColor,
         "border-left-color" => Property::BorderLeftColor,
+        "border-top-left-radius" => Property::BorderTopLeftRadius,
+        "border-top-right-radius" => Property::BorderTopRightRadius,
+        "border-bottom-right-radius" => Property::BorderBottomRightRadius,
+        "border-bottom-left-radius" => Property::BorderBottomLeftRadius,
         "box-sizing" => Property::BoxSizing,
         "background-color" => Property::BackgroundColor,
         "background-image" => Property::BackgroundImage,
@@ -1138,12 +1181,37 @@ pub fn read(
             return Ok(Vec::new());
         }
         "list-style-image" => return Err(dropped()),
-        "list-style" | "font" | "text-decoration" | "margin" | "padding" | "border-width"
-        | "border-style" | "border-color" | "border" | "border-top" | "border-right"
-        | "border-bottom" | "border-left" | "background" | "flex" | "flex-flow" | "gap"
-        | "grid-gap" | "place-content" | "place-items" | "place-self" | "grid" | "grid-area"
-        | "grid-row" | "grid-column" | "grid-template" | "inset" | "border-block"
-        | "border-inline" => {
+        "list-style"
+        | "font"
+        | "text-decoration"
+        | "margin"
+        | "padding"
+        | "border-width"
+        | "border-style"
+        | "border-color"
+        | "border"
+        | "border-top"
+        | "border-right"
+        | "border-bottom"
+        | "border-left"
+        | "background"
+        | "flex"
+        | "flex-flow"
+        | "gap"
+        | "grid-gap"
+        | "place-content"
+        | "place-items"
+        | "place-self"
+        | "grid"
+        | "grid-area"
+        | "grid-row"
+        | "grid-column"
+        | "grid-template"
+        | "inset"
+        | "border-block"
+        | "border-inline"
+        | "border-radius"
+        | "-webkit-border-radius" => {
             let name = physical(&name);
             return shorthand(&name, &declaration.value, image).ok_or_else(dropped);
         }
@@ -1200,6 +1268,10 @@ pub fn read(
         | Property::BorderLeftColor
         | Property::TextDecorationColor
         | Property::BackgroundColor => color::parse(&declaration.value).map(Declared::Color),
+        Property::BorderTopLeftRadius
+        | Property::BorderTopRightRadius
+        | Property::BorderBottomRightRadius
+        | Property::BorderBottomLeftRadius => radius(&values),
         Property::BackgroundImage => items(&declaration.value)
             .first()
             .filter(|_| values.len() == 1)
@@ -1751,6 +1823,45 @@ fn user_select(value: &Value) -> Option<Declared> {
 }
 
 /// `border-spacing`: across and down, or one length for both.
+/// How far one corner goes: both ways, or across and then down.
+fn radius(values: &[Sibling<'_>]) -> Option<Declared> {
+    let (across, down) = match values {
+        [both] => (*both, *both),
+        [across, down] => (*across, *down),
+        _ => return None,
+    };
+    let [across, down] = [across, down].map(length_from_zero);
+    Some(Declared::Radius([across?, down?]))
+}
+
+/// `border-radius`: one to four corners across and, after a `/`, down. The old name has
+/// one corner across and down without it.
+fn border_radius(values: &[Sibling<'_>], old: bool) -> Option<Vec<(Property, Declared)>> {
+    let four = |values: &[Sibling<'_>]| {
+        let read = |value: &Sibling<'_>| length_from_zero(*value);
+        let read: Vec<Length> = values.iter().map(read).collect::<Option<_>>()?;
+        let at = match read.len() {
+            1 => [0; 4],
+            2 => [0, 1, 0, 1],
+            3 => [0, 1, 2, 1],
+            4 => [0, 1, 2, 3],
+            _ => return None,
+        };
+        Some(at.map(|at| read[at].clone()))
+    };
+    let slash = values
+        .iter()
+        .position(|(v, _)| matches!(v, Value::Token(Token::Delim('/'))));
+    let (across, down) = match (slash, values) {
+        (Some(at), _) => (four(&values[..at])?, four(&values[at + 1..])?),
+        (None, [across, down]) if old => (four(&[*across])?, four(&[*down])?),
+        _ => (four(values)?, four(values)?),
+    };
+    let corners = across.into_iter().zip(down);
+    let corners = corners.map(|(across, down)| Declared::Radius([across, down]));
+    Some(RADII.into_iter().zip(corners).collect())
+}
+
 fn border_spacing(values: &[Sibling<'_>]) -> Option<Declared> {
     let read = |item: Sibling<'_>| length_from_zero(item).filter(|length| !length.has_percentage());
     let (across, down) = match values {
@@ -2302,6 +2413,7 @@ fn shorthand(
         "border-block" => [TOP, BOTTOM].into_iter().flat_map(sides).collect(),
         "border-inline" => [LEFT, RIGHT].into_iter().flat_map(sides).collect(),
         "inset" => OFFSETS.to_vec(),
+        "border-radius" | "-webkit-border-radius" => RADII.to_vec(),
         "background" => BACKGROUNDS.to_vec(),
         "font" => vec![
             Property::FontStyle,
@@ -2341,6 +2453,7 @@ fn shorthand(
         "border-width" => four_sides(values, border_width, BORDER_WIDTHS),
         "border-style" => four_sides(values, border_style, BORDER_STYLES),
         "border-color" => four_sides(values, border_color, BORDER_COLORS),
+        "border-radius" | "-webkit-border-radius" => border_radius(&whole, name.starts_with('-')),
         "font" => font(values),
         "list-style" => list_style_shorthand(values),
         "text-decoration" => {
@@ -2685,6 +2798,43 @@ mod tests {
         let mut read = parse(text).unwrap();
         assert_eq!(read.len(), 1, "{text}");
         read.remove(0).1
+    }
+
+    #[test]
+    fn corners_are_read_one_by_one_and_together() {
+        let corner = |across: f32, down: f32| Declared::Radius([across, down].map(Length::Px));
+        assert_eq!(one("border-top-left-radius: 3px"), corner(3.0, 3.0));
+        assert_eq!(one("border-end-start-radius: 3px 4px"), corner(3.0, 4.0));
+        let all = |text: &str| {
+            let read = parse(text).unwrap();
+            let (names, values): (Vec<_>, Vec<_>) = read.into_iter().unzip();
+            assert_eq!(names, RADII, "{text}");
+            values
+        };
+        let of = |corners: [(f32, f32); 4]| corners.map(|(across, down)| corner(across, down));
+        assert_eq!(all("border-radius: 1px"), of([(1.0, 1.0); 4]));
+        assert_eq!(
+            all("border-radius: 1px 2px 3px / 4px 5px"),
+            of([(1.0, 4.0), (2.0, 5.0), (3.0, 4.0), (2.0, 5.0)])
+        );
+        assert_eq!(
+            all("border-radius: 1px 2px"),
+            of([(1.0, 1.0), (2.0, 2.0), (1.0, 1.0), (2.0, 2.0)])
+        );
+        // The old name takes two as one corner's, as Edge does.
+        assert_eq!(all("-webkit-border-radius: 1px 2px"), of([(1.0, 2.0); 4]));
+        for wrong in [
+            "border-radius: -1px",
+            "border-radius: 1px /",
+            "border-radius: / 1px",
+            "border-radius: 1px / 2px / 3px",
+            "border-radius: 1px 1px 1px 1px 1px",
+            "border-radius: 3",
+            "border-top-left-radius: 1px / 2px",
+            "border-top-left-radius: auto",
+        ] {
+            assert!(parse(wrong).is_err(), "{wrong}");
+        }
     }
 
     #[test]

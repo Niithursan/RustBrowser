@@ -8,9 +8,11 @@
 //! `sqrt` are used, which IEEE 754 defines exactly, so the same input gives the
 //! same pixels on every system.
 
-use crate::display::{DrawingList, Edges, GLYPH_REACH, Step, Window};
+use crate::display::round::Filled;
+use crate::display::{DrawingList, Edges, GLYPH_REACH, RoundClip, Step, Window};
 use crate::font::{self, Fonts};
 use crate::image::{ImageId, Images, Scaled, Side};
+use crate::paint::MOST_ROUND;
 use crate::selection::Marked;
 use crate::shapes::{Key, Shapes};
 use crate::style::{Color, Repeat};
@@ -55,6 +57,8 @@ pub fn draw(
         page_scroll: scroll,
         scroll,
         window: Window::default(),
+        rounds: &list.rounds,
+        veil: Veil::default(),
         filler: Filler::default(),
         groups: Vec::new(),
         saved: 0,
@@ -134,6 +138,9 @@ struct Canvas<'a> {
     limits: Area,
     /// What the next step may draw on: `limits` and `window` together.
     cut: Area,
+    rounds: &'a [RoundClip],
+    /// What the round corners of the window leave of `cut`.
+    veil: Veil,
     filler: Filler,
     groups: Vec<Group>,
     /// The bytes the groups keep.
@@ -151,6 +158,30 @@ impl Canvas<'_> {
         };
         let clip = self.window.clip;
         self.cut = clip.map_or(self.limits, |clip| self.limits.cut(clip, self.scroll));
+        self.veil.0.clear();
+        let around = |round: &usize| self.rounds.get(*round)?.around;
+        for round in std::iter::successors(self.window.round, around).take(MOST_ROUND) {
+            let Some(shape) = self.rounds.get(round).map(|round| round.shape) else {
+                break;
+            };
+            let areas = [0, 1, 2, 3].map(|corner| {
+                let area = shape.corner_area(corner);
+                area.map(|area| self.cut.cut(area, self.scroll))
+            });
+            let mut shown = areas
+                .into_iter()
+                .flatten()
+                .filter(|a| !a.is_empty())
+                .peekable();
+            if shown.peek().is_none() {
+                continue;
+            }
+            let outline = shape.outline(shape.fineness());
+            for area in shown {
+                let edges = edges(&outline, self.scroll);
+                self.veil.0.extend(self.filler.fill(edges, area).cloned());
+            }
+        }
     }
 
     fn start_fade(&mut self, opacity: f32, [scrolled, fixed]: [Option<Edges>; 2]) {
@@ -254,11 +285,16 @@ impl Canvas<'_> {
             .tile(image, bitmap, [across, down], columns, rows);
         // In 255ths, as each pixel's own opacity.
         let fade = (self.fade * 255.0).round() as u32;
+        let mut veiled = Vec::new();
         for (row, y) in (shown.top..shown.bottom).enumerate() {
+            let veiled = self.veil.row(y, shown.left, shown.right, &mut veiled);
             let pixels = self.picture.row(y, shown.left, shown.right);
             let pixels = pixels.as_chunks_mut::<4>().0.iter_mut();
-            for (pixel, [r, g, b, a]) in pixels.zip(tile.row(row)) {
-                let alpha = (u32::from(a) * fade + 127) / 255;
+            for (at, (pixel, [r, g, b, a])) in pixels.zip(tile.row(row)).enumerate() {
+                let mut alpha = (u32::from(a) * fade + 127) / 255;
+                if let Some(veiled) = veiled {
+                    alpha = (alpha * u32::from(veiled[at]) + 127) / 255;
+                }
                 // Most pixels of most pictures: there is nothing to mix.
                 if alpha == 255 {
                     pixel[..3].copy_from_slice(&[r, g, b]);
@@ -270,13 +306,39 @@ impl Canvas<'_> {
     }
 
     fn fill_polygon(&mut self, points: &[(f32, f32)], color: Color) {
-        let scroll = self.scroll;
-        let edges = points.iter().enumerate().map(|(i, &a)| {
-            let b = points[(i + 1) % points.len()];
-            [(a.0, a.1 - scroll), (b.0, b.1 - scroll)]
-        });
-        if let Some(mask) = self.filler.fill(edges, self.cut) {
-            self.picture.blend(mask, 0, 0, color, self.cut);
+        self.fill_rows(points, color, self.cut);
+    }
+
+    /// Fills the part of a polygon in `area`.
+    fn fill_rows(&mut self, points: &[(f32, f32)], color: Color, area: Area) {
+        if let Some(mask) = self.filler.fill(edges(points, self.scroll), area) {
+            self.picture.blend(mask, (0, 0), color, area, &self.veil);
+        }
+    }
+
+    /// Fills whole pixels between these edges on the page.
+    fn fill_rect(&mut self, edges: Edges, color: Color) {
+        let edges = Edges {
+            top: edges.top - self.scroll,
+            bottom: edges.bottom - self.scroll,
+            ..edges
+        };
+        self.picture.fill_rect(edges, color, self.cut, &self.veil);
+    }
+
+    /// What of the page may be drawn on.
+    fn shown(&self) -> Edges {
+        let Area {
+            left,
+            top,
+            right,
+            bottom,
+        } = self.cut;
+        Edges {
+            left: left as f32,
+            top: top as f32 + self.scroll,
+            right: right as f32,
+            bottom: bottom as f32 + self.scroll,
         }
     }
 
@@ -314,9 +376,13 @@ impl Canvas<'_> {
                 if !self.may_show(*y, y + height) {
                     return;
                 }
-                let top = y - self.scroll;
-                let rect = [*x, top, *x + width, top + height];
-                self.picture.fill_rect(rect, color(own), self.cut);
+                let edges = Edges {
+                    left: *x,
+                    top: *y,
+                    right: x + width,
+                    bottom: y + height,
+                };
+                self.fill_rect(edges, color(own));
             }
             Step::Picture {
                 image,
@@ -327,20 +393,23 @@ impl Canvas<'_> {
             } => self.draw_image(*image, (*area, *tile), *repeat, *pinned, supplies),
             Step::Polygon { points, color: own } => self.fill_polygon(points, color(own)),
             Step::Pattern(pattern) => {
-                let Area {
-                    left,
-                    top,
-                    right,
-                    bottom,
-                } = self.cut;
-                let shown = Edges {
-                    left: left as f32,
-                    top: top as f32 + self.scroll,
-                    right: right as f32,
-                    bottom: bottom as f32 + self.scroll,
-                };
                 let own = color(&pattern.color);
-                pattern.outlines(shown, |outline| self.fill_polygon(outline, own));
+                pattern.outlines(self.shown(), |outline| self.fill_polygon(outline, own));
+            }
+            Step::Round(round) => {
+                let own = color(&round.color);
+                round.draw(self.shown(), |filled| match filled {
+                    Filled::Rect(edges) => self.fill_rect(edges, own),
+                    Filled::Outline(points, [top, bottom]) => {
+                        let rows = Edges {
+                            left: f32::NEG_INFINITY,
+                            top,
+                            right: f32::INFINITY,
+                            bottom,
+                        };
+                        self.fill_rows(points, own, self.cut.cut(rows, self.scroll));
+                    }
+                });
             }
             Step::Glyphs {
                 node,
@@ -360,8 +429,13 @@ impl Canvas<'_> {
                     && let Some(part) = marked.part(*node)
                     && let Some([left, right]) = glyphs.extent(&part)
                 {
-                    let rect = [left, top - self.scroll, right, bottom - self.scroll];
-                    self.picture.fill_rect(rect, color(behind), self.cut);
+                    let edges = Edges {
+                        left,
+                        top,
+                        right,
+                        bottom,
+                    };
+                    self.fill_rect(edges, color(behind));
                 }
                 // Text far above or below what shows is not worth filling.
                 let reach = GLYPH_REACH * size;
@@ -395,7 +469,7 @@ impl Canvas<'_> {
                         let edges = edges.iter();
                         let moved = edges.map(|edge| edge.map(|(x, down)| (x, down + baseline)));
                         if let Some(mask) = self.filler.fill(moved, self.cut) {
-                            self.picture.blend(mask, 0, 0, own, self.cut);
+                            self.picture.blend(mask, (0, 0), own, self.cut, &self.veil);
                         }
                         continue;
                     }
@@ -410,11 +484,48 @@ impl Canvas<'_> {
                         .get(key, || outline(at - whole)?.into_mask());
                     if let Some(mask) = mask {
                         let (x, y) = (whole as i64, baseline as i64);
-                        self.picture.blend(mask, x, y, own, self.cut);
+                        self.picture.blend(mask, (x, y), own, self.cut, &self.veil);
                     }
                 }
             }
         }
+    }
+}
+
+/// The edges of a polygon on the page, which is scrolled `scroll` down.
+fn edges(points: &[(f32, f32)], scroll: f32) -> impl Iterator<Item = [(f32, f32); 2]> + Clone + '_ {
+    points.iter().enumerate().map(move |(i, &a)| {
+        let b = points[(i + 1) % points.len()];
+        [(a.0, a.1 - scroll), (b.0, b.1 - scroll)]
+    })
+}
+
+/// What round corners leave: the coverage of each in the pixels of the picture it is in.
+/// Everything else shows in full.
+#[derive(Default)]
+struct Veil(Vec<Mask>);
+
+impl Veil {
+    /// How much shows of the pixels in a row, or `None` if all of them do in full.
+    fn row<'r>(&self, y: i64, left: i64, right: i64, row: &'r mut Vec<u8>) -> Option<&'r [u8]> {
+        row.clear();
+        for mask in &self.0 {
+            let end = mask.left + mask.width as i64;
+            let (from, to) = (left.max(mask.left), right.min(end));
+            if from >= to || !(mask.top..mask.top + mask.height as i64).contains(&y) {
+                continue;
+            }
+            if row.is_empty() {
+                row.resize((right - left) as usize, 255);
+            }
+            let start = (y - mask.top) as usize * mask.width;
+            let columns = (from - mask.left) as usize..(to - mask.left) as usize;
+            let covered = &mask.coverage[start + columns.start..start + columns.end];
+            for (shows, &covered) in row[(from - left) as usize..].iter_mut().zip(covered) {
+                *shows = over_255(u16::from(*shows) * u16::from(covered)) as u8;
+            }
+        }
+        (!row.is_empty()).then_some(row)
     }
 }
 
@@ -496,7 +607,7 @@ impl Filler {
 
 /// A shape's coverage, 0 to 255 per pixel, and where its top-left pixel is: for
 /// a letter from the pen position on the baseline.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct Mask {
     pub left: i64,
     pub top: i64,
@@ -827,16 +938,14 @@ impl Picture {
         }
     }
 
-    /// Fills the pixels between the left, top, right and bottom edges of `rect`,
-    /// whole pixel positions, as far as they are in `area`, blending when the
-    /// colour is not opaque.
-    fn fill_rect(&mut self, rect: [f32; 4], color: Color, area: Area) {
-        let [left, top, right, bottom] = rect.map(f32::round);
+    /// Fills the pixels between `edges`, rounded to whole ones, as far as they are in
+    /// `area` and `veil` leaves them, blending when the colour is not opaque.
+    fn fill_rect(&mut self, edges: Edges, color: Color, area: Area, veil: &Veil) {
         let edges = Edges {
-            left,
-            top,
-            right,
-            bottom,
+            left: edges.left.round(),
+            top: edges.top.round(),
+            right: edges.right.round(),
+            bottom: edges.bottom.round(),
         };
         let area = area.cut(edges, 0.0);
         if area.is_empty() || color.a == 0 {
@@ -844,9 +953,14 @@ impl Picture {
         }
         let source = [color.r, color.g, color.b, 255];
         let alpha = u16::from(color.a);
+        let mut veiled = Vec::new();
         for y in area.top..area.bottom {
             let pixels = self.row(y, area.left, area.right).as_chunks_mut::<4>().0;
-            if alpha == 255 {
+            if let Some(veiled) = veil.row(y, area.left, area.right, &mut veiled) {
+                for (pixel, &shows) in pixels.iter_mut().zip(veiled) {
+                    blend_pixel(pixel, source, over_255(alpha * u16::from(shows)));
+                }
+            } else if alpha == 255 {
                 pixels.fill(source);
             } else {
                 for pixel in pixels {
@@ -857,8 +971,8 @@ impl Picture {
     }
 
     /// Blends `color` through `mask`, whose origin is at (`x`, `y`), as far as
-    /// that is in `area`.
-    fn blend(&mut self, mask: &Mask, x: i64, y: i64, color: Color, area: Area) {
+    /// that is in `area` and `veil` leaves it.
+    fn blend(&mut self, mask: &Mask, (x, y): (i64, i64), color: Color, area: Area, veil: &Veil) {
         // Far enough out that nothing shows, and that nothing overflows.
         const FAR: i64 = 1 << 40;
         let (x, y) = (x.clamp(-FAR, FAR), y.clamp(-FAR, FAR));
@@ -871,18 +985,24 @@ impl Picture {
             return;
         }
         let source = [color.r, color.g, color.b, 255];
+        let mut veiled = Vec::new();
         for y in top..bottom {
+            let veiled = veil.row(y, left, right, &mut veiled);
             let start = (y - from_y) as usize * mask.width;
             let columns = (left - from_x) as usize..(right - from_x) as usize;
             let covered = mask
                 .coverage
                 .get(start + columns.start..start + columns.end);
             let pixels = self.row(y, left, right).as_chunks_mut::<4>().0;
-            for (pixel, &coverage) in pixels.iter_mut().zip(covered.unwrap_or_default()) {
+            let covered = pixels.iter_mut().zip(covered.unwrap_or_default());
+            for (at, (pixel, &coverage)) in covered.enumerate() {
                 if coverage == 0 {
                     continue;
                 }
-                let alpha = over_255(u16::from(coverage) * u16::from(color.a));
+                let mut alpha = over_255(u16::from(coverage) * u16::from(color.a));
+                if let Some(veiled) = veiled {
+                    alpha = over_255(alpha * u16::from(veiled[at]));
+                }
                 blend_pixel(pixel, source, alpha);
             }
         }
@@ -979,13 +1099,19 @@ mod tests {
             a: 128,
         };
         let all = picture.area();
-        picture.fill_rect([1.0, 1.0, 3.0, 2.0], half_red, all);
-        picture.fill_rect([-5.0, 3.0, 99.0, 99.0], Color::BLACK, all);
-        picture.fill_rect(
-            [f32::NAN, 0.0, 99.0, 99.0],
-            Color::BLACK,
-            Area { right: 0, ..all },
-        );
+        let mut fill = |[left, top, right, bottom]: [f32; 4], color, area| {
+            let edges = Edges {
+                left,
+                top,
+                right,
+                bottom,
+            };
+            picture.fill_rect(edges, color, area, &Veil::default());
+        };
+        fill([1.0, 1.0, 3.0, 2.0], half_red, all);
+        fill([-5.0, 3.0, 99.0, 99.0], Color::BLACK, all);
+        let none = Area { right: 0, ..all };
+        fill([f32::NAN, 0.0, 99.0, 99.0], Color::BLACK, none);
         let pixel = |x: usize, y: usize| &picture.pixels()[(y * 4 + x) * 4..(y * 4 + x) * 4 + 4];
         assert_eq!(pixel(0, 1), [255, 255, 255, 255]);
         assert_eq!(pixel(1, 1), [255, 127, 127, 255]);

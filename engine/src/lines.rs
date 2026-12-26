@@ -8,7 +8,9 @@
 //! descent and gap are whole screen pixels, and the space a line height adds
 //! above the letters is rounded down to one.
 
+use crate::corners::{Corners, Rounded};
 use crate::css::selector::PseudoElement;
+use crate::display;
 use crate::dom::NodeId;
 use crate::floats::Row;
 use crate::flow::{FlowTree, Paragraph, Run, Source, TextToken, Token};
@@ -66,6 +68,9 @@ pub struct InlineBox {
     /// By side; none on the left or right where the box goes on on another
     /// line.
     pub border: [Border; 4],
+    pub corners: Option<Arc<Corners>>,
+    /// Whether the element starts at its left edge and ends at its right one.
+    pub ends: [bool; 2],
     pub background: Color,
     pub background_image: BackgroundImage,
     /// What the background picture is placed in: its left edge from that of this
@@ -76,6 +81,14 @@ pub struct InlineBox {
     /// The innermost layer it is in or is itself, in [`FlowTree::layers`],
     /// inside its block container.
     pub layer: Option<usize>,
+}
+
+impl InlineBox {
+    /// The same as [`crate::layout::BlockBox::shape`].
+    pub fn shape(&self, edges: display::Edges, scale: f32) -> Option<Rounded> {
+        let corners = self.corners.as_ref()?;
+        corners.round((self.width, self.height), edges, scale, self.ends)
+    }
 }
 
 /// Text from one node on one line.
@@ -1267,6 +1280,7 @@ impl Maker<'_> {
                     {
                         shape.width = x - shape.x;
                         shape.border[RIGHT] = edges.border[RIGHT];
+                        shape.ends[1] = true;
                     }
                     x += edges.margin[1];
                 }
@@ -1386,6 +1400,8 @@ impl Maker<'_> {
                     + inline.edges.inner(TOP)
                     + inline.edges.inner(BOTTOM),
                 border,
+                corners: inline.style.corners.clone(),
+                ends: [starts && read.starts, false],
                 background: inline.style.background,
                 background_image: inline.style.background_image.clone(),
                 background_area: (0.0, 0.0),

@@ -39,7 +39,9 @@
 //! at the end.
 
 use crate::controls::{Mark, OwnHeight, OwnSize};
+use crate::corners::{Corners, Rounded};
 use crate::css::selector::PseudoElement;
+use crate::display::Edges;
 use crate::dom::{Document, Namespace, NodeId};
 use crate::floats::{FloatBox, Floats, Row};
 use crate::flow::{Containing, Content, FlowTree, Items, Paragraph, Picture, Source, Token};
@@ -80,6 +82,7 @@ pub struct BlockBox {
     pub height: f32,
     /// By side, with widths a whole number of screen pixels.
     pub border: [Border; 4],
+    pub corners: Option<Arc<Corners>>,
     pub background: Color,
     pub background_image: BackgroundImage,
     /// The picture it shows inside its border and padding.
@@ -111,6 +114,18 @@ impl BlockBox {
     fn place(&mut self, corner: (f32, f32), width: f64, height: f64) {
         (self.x, self.y) = corner;
         (self.width, self.height) = (width as f32, height as f32);
+    }
+
+    /// The shape of its border box, or of a table's without the captions, between `edges`,
+    /// which are `scale` times as far apart as in CSS pixels. `None` if that is a rectangle.
+    pub fn shape(&self, edges: Edges, scale: f32) -> Option<Rounded> {
+        let corners = self.corners.as_ref()?;
+        let inset = self.table.as_ref().map_or([0.0; 4], |part| part.inset);
+        let size = (
+            self.width - inset[LEFT] - inset[RIGHT],
+            self.height - inset[TOP] - inset[BOTTOM],
+        );
+        corners.round(size, edges, scale, [true; 2])
     }
 
     /// What only tables and their parts have, to set something there.
@@ -751,6 +766,7 @@ impl Layout {
             width: area.width,
             height: 0.0,
             border: [no_border; 4],
+            corners: None,
             background: Color::TRANSPARENT,
             background_image: BackgroundImage::NONE,
             picture: None,
@@ -2057,6 +2073,7 @@ impl Layout {
             width: width + sizing.horizontal,
             height: 0.0,
             border: sizing.border,
+            corners: style.corners.clone(),
             background,
             background_image,
             picture,

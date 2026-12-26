@@ -20,6 +20,7 @@ pub use values::{Color, Display};
 use crate::Viewport;
 use crate::address::Base;
 use crate::controls::{self, Control};
+use crate::corners::Corners;
 use crate::css::color as css_color;
 use crate::css::math::{self, Area, Math, Unit, Units};
 use crate::css::selector::{MissingPart, PseudoElement};
@@ -111,7 +112,7 @@ impl Size {
         matches!(self, Size::Percent(_) | Size::Math(_))
     }
 
-    fn bits(&self) -> [u32; 2] {
+    pub(crate) fn bits(&self) -> [u32; 2] {
         match self {
             Size::Px(px) => [0, bits(*px)],
             Size::Percent(p) => [1, bits(*p)],
@@ -359,6 +360,8 @@ pub struct ComputedStyle {
     pub max_width: Size,
     pub max_height: Size,
     pub box_sizing: BoxSizing,
+    /// `None` if all are square.
+    pub corners: Option<Arc<Corners>>,
     pub background: Color,
     /// The background colour computes to `currentcolor`, which inherits as
     /// itself.
@@ -402,6 +405,7 @@ impl PartialEq for ComputedStyle {
         self.generated() == other.generated()
             && self.key() == other.key()
             && grid(self) == grid(other)
+            && self.corners_key() == other.corners_key()
     }
 }
 
@@ -412,6 +416,7 @@ impl Hash for ComputedStyle {
         self.key().hash(state);
         self.generated().hash(state);
         self.grid.as_deref().map(GridStyle::key).hash(state);
+        self.corners_key().hash(state);
     }
 }
 
@@ -472,6 +477,7 @@ impl ComputedStyle {
             max_height: Size::Auto,
             box_sizing: BoxSizing::ContentBox,
             background: Color::TRANSPARENT,
+            corners: None,
             background_image: BackgroundImage::NONE,
             position: Position::Static,
             offset: [const { Size::Auto }; 4],
@@ -517,7 +523,11 @@ impl ComputedStyle {
         ]
     }
 
-    /// Every size in it.
+    fn corners_key(&self) -> Option<[[[u32; 2]; 2]; 4]> {
+        self.corners.as_deref().map(Corners::key)
+    }
+
+    /// Every size in it, but for those in [`ComputedStyle::corners`].
     fn sizes_mut(&mut self) -> impl Iterator<Item = &mut Size> {
         let boxes = self.margin.iter_mut().chain(&mut self.padding);
         let raised = match &mut self.vertical_align {
@@ -543,8 +553,8 @@ impl ComputedStyle {
             .chain(&mut self.flex.basis)
     }
 
-    /// Everything but [`ComputedStyle::generated`] and [`ComputedStyle::grid`], with lengths by their
-    /// bits: computed values are never NaN, and a negative zero is made
+    /// Everything but [`ComputedStyle::generated`], [`ComputedStyle::grid`] and
+    /// [`ComputedStyle::corners`], with lengths by their bits: computed values are never NaN, and a negative zero is made
     /// positive before it is kept.
     fn key(&self) -> [u32; KEY_LENGTH] {
         let mut key = [0u32; KEY_LENGTH];
@@ -856,6 +866,8 @@ impl MadeFor {
 /// made from say. One that says something about grids takes [`GRID_STYLE_MEMORY`] more.
 const STYLE_MEMORY: usize = 1900;
 const GRID_STYLE_MEMORY: usize = 800;
+/// The same for round corners.
+const CORNERS_MEMORY: usize = 300;
 /// The most that sizes to be worked out in the layout may take. One past that is `auto`.
 const MOST_MATH: usize = 64 << 20;
 
@@ -1210,12 +1222,22 @@ impl Styles {
     }
 
     fn intern(&mut self, mut style: ComputedStyle) -> Option<StyleId> {
-        for size in style.sizes_mut() {
+        let mut keep = |size: &mut Size| {
             if let Size::Math(math) = size
                 && math.number == 0
             {
                 *size = self.keep_math(&math.math).map_or(Size::Auto, Size::Math);
             }
+        };
+        style.sizes_mut().for_each(&mut keep);
+        if let Some(corners) = &mut style.corners
+            && corners
+                .0
+                .iter()
+                .flatten()
+                .any(|size| matches!(size, Size::Math(_)))
+        {
+            Arc::make_mut(corners).0.iter_mut().flatten().for_each(keep);
         }
         if let Some(&id) = self.interned.get(&style) {
             return Some(id);
@@ -1225,7 +1247,8 @@ impl Styles {
             .grid
             .as_ref()
             .map_or(0, |grid| GRID_STYLE_MEMORY + grid.memory());
-        self.memory = self.memory.saturating_add(STYLE_MEMORY + grid);
+        let corners = style.corners.as_ref().map_or(0, |_| CORNERS_MEMORY);
+        self.memory = self.memory.saturating_add(STYLE_MEMORY + grid + corners);
         self.shared.push(style.clone());
         self.interned.insert(style, id);
         Some(id)
@@ -2168,6 +2191,20 @@ fn compute_style(
         Source::Parent => (parent.background, false),
         _ => (Color::TRANSPARENT, false),
     };
+    let radii = values::RADII.map(&get);
+    let is_set = |radius: &Source<'_>| match radius {
+        Source::Own(Declared::Radius(radius)) => radius.iter().any(|l| *l != Length::Px(0.0)),
+        Source::Parent => parent.corners.is_some(),
+        _ => false,
+    };
+    style.corners = radii.iter().any(is_set).then(|| {
+        let corner = |at: usize| match (&radii[at], &parent.corners) {
+            (Source::Own(Declared::Radius(radius)), _) => radius.each_ref().map(length),
+            (Source::Parent, Some(corners)) => corners.0[at].clone(),
+            _ => [Size::Px(0.0), Size::Px(0.0)],
+        };
+        Arc::new(Corners(std::array::from_fn(corner)))
+    });
     let around = &parent.background_image;
     style.background_image = BackgroundImage {
         image: match get(Property::BackgroundImage) {
