@@ -19,13 +19,14 @@ struct Collected {
     left_out: Vec<LeftOut>,
 }
 
-/// Saves each page with everything the system engine wants for it in these views. They
-/// share one client, so that a file they have in common is asked for once.
+/// Saves each page with everything the system engine wants for it in these views, and
+/// gives those that are there now. A page that fails does not keep the others from being
+/// saved. They share one client, so that a file they have in common is asked for once.
 pub fn save<N: Network + 'static>(
     client: Client<N>,
     pages: &[(Folder, String, Vec<View>)],
     day: &str,
-) -> Result<()> {
+) -> Result<Vec<usize>> {
     save_in(&mut open(&profile("save"))?, client, pages, day)
 }
 
@@ -34,9 +35,10 @@ pub fn save_in<N: Network + 'static>(
     client: Client<N>,
     pages: &[(Folder, String, Vec<View>)],
     day: &str,
-) -> Result<()> {
+) -> Result<Vec<usize>> {
     let client = Rc::new(RefCell::new(client));
-    for (folder, address, views) in pages {
+    let mut saved = Vec::new();
+    for (number, (folder, address, views)) in pages.iter().enumerate() {
         eprintln!("  {address}");
         let collected = Rc::new(RefCell::new(Collected::default()));
         let (asking, kept) = (client.clone(), collected.clone());
@@ -61,19 +63,17 @@ pub fn save_in<N: Network + 'static>(
                 }
             }
         }));
-        for &view in views {
+        let opened = views.iter().try_for_each(|&view| {
             browser.set_view(view)?;
             browser.load(address, LONGEST)?;
-            settle(browser, address)?;
-        }
+            settle(browser, address)
+        });
         let Collected { files, left_out } = collected.take();
-        match files.first() {
-            Some(page) if page.address == *address && page.status == 200 => {}
-            _ => {
-                return Err(format!(
-                    "{address} did not answer with a page: {left_out:?}"
-                ));
-            }
+        let status = files.first().map(|page| page.status);
+        if status != Some(200) || opened.is_err() {
+            let said = status.map_or("nothing".to_owned(), |status| status.to_string());
+            eprintln!("  not saved: {address} answered {said}; {opened:?} {left_out:?}");
+            continue;
         }
         let page = SavedPage {
             address: address.clone(),
@@ -83,6 +83,7 @@ pub fn save_in<N: Network + 'static>(
             left_out,
         };
         folder.save(page, &files)?;
+        saved.push(number);
     }
-    Ok(())
+    Ok(saved)
 }
