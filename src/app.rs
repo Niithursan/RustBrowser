@@ -7,7 +7,7 @@ use crate::{
     own_looks::{OwnLooks, Sender},
     page_area::Listener,
     tab_engine::{self, TabEngine},
-    ui::{self, Command, Panel, State, TabState, ToolbarState},
+    ui::{self, Command, OtherEngine, Panel, State, TabState, ToolbarState},
 };
 use base64::Engine as _;
 use page_bridge::message::Opens;
@@ -21,7 +21,7 @@ use rust_browser::{
     },
     library::{Action, Data, Filter},
     navigation,
-    own_place::{PageMenu, Place},
+    own_place::{PageMenu, Place, WayOn},
     privacy::{self, ClearRequest, PrivateLease},
     security::{self, Decision},
     settings::{Settings, Theme},
@@ -126,6 +126,9 @@ pub enum Event {
     OwnPage(TabId),
     /// The network process that fetches for own-engine tabs sent something.
     OwnNetwork,
+    /// "Open link in own engine" or "Open page in own engine" was chosen in the menu of
+    /// this tab's website.
+    OpenInOwnEngine(TabId, Place),
     /// The login helper in a tab's page reported something.
     Forms(TabId, crate::native_forms::Helper),
 }
@@ -200,6 +203,8 @@ fn follow_own_page(tab: &mut rust_browser::tabs::Tab<Page>) {
         state.message = "Loading…".into();
     } else if std::mem::take(&mut state.loading) {
         state.message = "Stopped.".into();
+        // Nothing was received from the address the tab is at.
+        state.failed = !own.has_page();
     }
 }
 
@@ -680,6 +685,9 @@ struct WindowState {
     /// What the menu opened last over an own-engine page is about, and the tab it is of.
     /// Kept until an item is chosen or the next such menu opens.
     page_menu: Option<(TabId, PageMenu)>,
+    /// The own-engine page that Ctrl+P was last pressed on. The button beside the notice
+    /// about it is there only while its tab is selected and at that page.
+    not_printed: Option<(TabId, Place)>,
     /// An extension's own popup, open under the shield.
     extension_popup: Option<ExtensionPopup>,
     /// When focus leaving a popup closed it, and whose it was: the press on the
@@ -744,6 +752,8 @@ struct Session {
     engine_lost: bool,
     /// What own-engine tabs share, made when the first one opens.
     own_engine: Option<OwnEngine>,
+    /// [`Session::own_engine_on`], for the menus of the views that websites are in.
+    own_engine_offered: Rc<std::cell::Cell<bool>>,
     own_looks: OwnLooks,
     engine_restarts: Vec<Instant>,
     /// Receives links from later launches (normal windows only).
@@ -1952,6 +1962,7 @@ impl Session {
             menu_area: None,
             menu_opened_at: None,
             page_menu: None,
+            not_printed: None,
             extension_popup: None,
             popup_blurred: None,
             retired_popups: Vec::new(),
@@ -2096,6 +2107,7 @@ impl Session {
             | Event::ZoomChanged(tab)
             | Event::FindResult(tab, _)
             | Event::OwnPage(tab)
+            | Event::OpenInOwnEngine(tab, _)
             | Event::Forms(tab, _)
             | Event::Blocked(tab)
             | Event::DownloadRequested(_, tab)
@@ -2569,6 +2581,7 @@ impl Session {
             menu_area: None,
             menu_opened_at: None,
             page_menu: None,
+            not_printed: None,
             extension_popup: None,
             popup_blurred: None,
             retired_popups: Vec::new(),
@@ -2618,6 +2631,7 @@ impl Session {
             popups: Rc::new(RefCell::new(native_popup::Manager::default())),
             engine_lost: false,
             own_engine: None,
+            own_engine_offered: Rc::default(),
             own_looks: OwnLooks::default(),
             engine_restarts: Vec::new(),
             handoff: None,
@@ -3036,6 +3050,46 @@ impl Session {
         self.show_selected()
     }
 
+    /// The button beside the notice that a page cannot be printed: the system engine can.
+    fn way_to_print(&self) -> Option<WayOn> {
+        let (id, page) = self.not_printed.as_ref()?;
+        let tab = self.tabs.active().filter(|tab| tab.id == *id)?;
+        let own = tab.content.engine.own()?;
+        let is_there = own.goes_by_page() && own.place_shown() == *page;
+        (is_there && self.notice == crate::own_tab::NO_PRINT)
+            .then(|| own.way_to_system_engine())
+            .flatten()
+    }
+
+    /// The engine that `tab`'s page can be opened in instead, and what to open there: the
+    /// own engine for a website while the switch is on, the system engine for an own-engine
+    /// page that has a way there.
+    fn elsewhere(&self, tab: &Tab<Page>) -> Option<(OtherEngine, Place)> {
+        let Some(own) = tab.content.engine.own() else {
+            let place = Place::website(&tab.url).filter(|_| self.own_engine_on())?;
+            return Some((OtherEngine::Own, place));
+        };
+        let is_offered = own.way_to_system_engine() == Some(WayOn::OpenInSystemEngine);
+        is_offered.then(|| (OtherEngine::System, own.place_shown()))
+    }
+
+    /// Opens a website that a tab of the system engine shows or links to in a new
+    /// own-engine tab in front. That tab stays as it is.
+    fn open_in_own_engine(&mut self, place: Place) -> Result<(), Box<dyn std::error::Error>> {
+        self.notice.clear();
+        self.panel = None;
+        self.open_own_tab_beside(place, Opens::InFront)
+    }
+
+    /// Opens this address, which an own-engine tab is about or links to, in a new tab of the
+    /// system engine in front. The own-engine tab stays as it is.
+    fn open_in_system_engine(&mut self, url: String) -> Result<(), Box<dyn std::error::Error>> {
+        self.notice.clear();
+        self.panel = None;
+        self.open_tab(url)?;
+        self.activate()
+    }
+
     /// What the menu over the page is about, as long as the selected tab goes by that page.
     /// Once another page is there, or a refusal page or stopped page, whose buttons alone say
     /// what may be done, it is about nothing.
@@ -3202,6 +3256,12 @@ impl Session {
         )?;
         engine::accelerators(&engine.view, self.proxy.clone())?;
         native_popup::install(&engine.view, self.popups.clone(), self.proxy.clone(), id)?;
+        if !self.private {
+            // Asked again whenever a menu opens. Without its item the page still works.
+            self.own_engine_offered.set(self.own_engine_on());
+            let offered = self.own_engine_offered.clone();
+            let _ = crate::native_menu::install(&engine.view, offered, self.proxy.clone(), id);
+        }
         if self.counts_blocked() {
             // Without the count the shield says it is unavailable; the page still works.
             let _ =
@@ -4182,6 +4242,9 @@ impl Session {
         let source = page_url(&active.content.engine).unwrap_or_default();
         let indicator_url = if active.url == navigation::HOME && source == "about:blank" {
             navigation::HOME
+        } else if active.content.engine.own().is_some() {
+            // Its websites are always HTTPS, also where the address typed was not.
+            &active.url
         } else {
             source.as_str()
         };
@@ -4239,7 +4302,10 @@ impl Session {
                 Some(_) => "info",
                 None => ui::notice_kind(&self.notice, &self.info_notice),
             },
-            notice_way: own_warning.as_ref().and_then(|warning| warning.way),
+            notice_way: match &own_warning {
+                Some(warning) => warning.way,
+                None => self.way_to_print(),
+            },
             panel: self.effective_panel(),
             library: &self.library_data,
             library_folder: self.filter.folder,
@@ -4322,6 +4388,7 @@ impl Session {
                     phase: tab.content.lifecycle.phase,
                     loading: tab.content.state.loading,
                     favicon: &tab.content.state.favicon,
+                    other_engine: self.elsewhere(tab).map(|(engine, _)| engine),
                 })
                 .collect(),
         };
@@ -4465,7 +4532,12 @@ impl Session {
                         Command::ZoomIn => own.zoom_step(true)?,
                         Command::ZoomOut => own.zoom_step(false)?,
                         Command::ResetZoom => own.set_zoom(1.0)?,
-                        _ => return Err(crate::own_tab::NO_FIND_OR_PRINT.into()),
+                        Command::PrintPage => {
+                            let page = own.goes_by_page().then(|| own.place_shown());
+                            self.not_printed = page.map(|page| (tab.id, page));
+                            self.inform(crate::own_tab::NO_PRINT.into());
+                        }
+                        _ => return Err(crate::own_tab::NO_FIND.into()),
                     }
                     self.render();
                     return Ok(());
@@ -5328,6 +5400,7 @@ impl Session {
                 // Own-engine tabs already open stay until they are closed; the
                 // next start leaves them out while the switch is off.
                 self.settings.own_engine = on;
+                self.own_engine_offered.set(self.own_engine_on());
             }
             Command::NewOwnEngineTab => {
                 self.panel = None;
@@ -5336,17 +5409,24 @@ impl Session {
                 self.command(Command::FocusAddress)?;
             }
             Command::OpenInSystemEngine => {
+                let search = self.settings.search_engine;
                 let own = self.tabs.active().and_then(|tab| tab.content.engine.own());
-                let Some(own) = own.filter(|own| own.offers_system_engine()) else {
-                    return Ok(());
-                };
-                let url = own
-                    .place_shown()
-                    .in_system_engine(self.settings.search_engine)?;
-                self.notice.clear();
-                self.panel = None;
-                self.open_tab(url)?;
-                self.activate()?;
+                if let Some(own) = own.filter(|own| own.way_to_system_engine().is_some()) {
+                    let place = own.place_shown();
+                    self.open_in_system_engine(place.in_system_engine(search)?)?;
+                }
+            }
+            // Asked again, as the tab may have gone on since its menu opened.
+            Command::OpenInOtherEngine(id) => {
+                let search = self.settings.search_engine;
+                let tab = self.tabs.items.iter().find(|tab| tab.id == id);
+                match tab.and_then(|tab| self.elsewhere(tab)) {
+                    Some((OtherEngine::Own, place)) => self.open_in_own_engine(place)?,
+                    Some((OtherEngine::System, place)) => {
+                        self.open_in_system_engine(place.in_system_engine(search)?)?;
+                    }
+                    None => {}
+                }
             }
             Command::PageMenu(item) => {
                 let menu = self.page_menu_now().cloned();
@@ -5364,8 +5444,7 @@ impl Session {
                         }
                     }
                     ui::PageMenuItem::OpenInSystemEngine => {
-                        self.open_tab(menu.in_system_engine()?)?;
-                        self.activate()?;
+                        self.open_in_system_engine(menu.in_system_engine()?)?;
                     }
                 }
             }
@@ -6828,6 +6907,15 @@ impl ApplicationHandler<Event> for App {
                 if let Err(error) = session.command(command) {
                     session.diagnostics.record(DiagnosticCode::CommandFailed);
                     session.notice = format!("Error: {error}");
+                }
+            }
+            // The tab may have been closed since, also because data is being cleared.
+            Event::OpenInOwnEngine(id, place) => {
+                if session.tabs.items.iter().any(|tab| tab.id == id) {
+                    if let Err(error) = session.open_in_own_engine(place) {
+                        session.notice = error.to_string();
+                    }
+                    session.persist();
                 }
             }
             Event::Page(id, event) => session.page_event(id, event),

@@ -168,8 +168,8 @@ impl Place {
     }
 
     /// The website at an address that is written out with its scheme, also if it cannot
-    /// be opened there.
-    fn website(address: &str) -> Option<Place> {
+    /// be opened there. `None` for anything else, such as the new-tab page or a mail address.
+    pub fn website(address: &str) -> Option<Place> {
         if let Ok(address) = WebLocation::parse(address) {
             return Some(Place::Address(address));
         }

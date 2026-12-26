@@ -106,10 +106,14 @@ pub enum Command {
     /// Menu > "New own engine tab": the Start test page in a new tab, with the
     /// address field ready for typing.
     NewOwnEngineTab,
-    /// "Open in system engine" or "Search in system engine" on the selected
-    /// own-engine tab's refusal page: a new tab of the system engine. The browser
-    /// knows the address; the toolbar does not say one.
+    /// "Open in system engine" or "Search in system engine" for the selected own-engine
+    /// tab, from its refusal page, a notice, the site panel or the "This page isn't
+    /// responding" prompt: a new tab of the system engine. The browser knows the address;
+    /// the toolbar does not say one.
     OpenInSystemEngine,
+    /// A tab's right-click menu: open tab `id`'s page in a new tab of the engine it is
+    /// not in.
+    OpenInOtherEngine(#[cfg_attr(not(windows), allow(dead_code))] TabId),
     /// An item of the menu over an own-engine page. The browser knows which page or link the
     /// menu is about; the toolbar does not say.
     PageMenu(PageMenuItem),
@@ -318,6 +322,17 @@ pub struct TabState<'a> {
     pub loading: bool,
     /// PNG data URL of the page icon, or empty.
     pub favicon: &'a str,
+    /// The engine its page can be opened in instead, in a new tab.
+    pub other_engine: Option<OtherEngine>,
+}
+
+/// Where [`Command::OpenInOtherEngine`] leads for a tab.
+#[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(not(windows), allow(dead_code))]
+pub enum OtherEngine {
+    Own,
+    System,
 }
 
 /// One profile in the profile menu and Settings > Profiles.
@@ -1126,6 +1141,10 @@ mod tests {
             Command::OpenInSystemEngine
         ));
         assert!(matches!(
+            parse(r#"{"action":"open_in_other_engine","value":3}"#),
+            Command::OpenInOtherEngine(3)
+        ));
+        assert!(matches!(
             parse(r#"{"action":"wait_for_page"}"#),
             Command::WaitForPage
         ));
@@ -1148,6 +1167,7 @@ mod tests {
             "set_own_engine",
             "new_own_engine_tab",
             "open_in_system_engine",
+            "open_in_other_engine",
             "wait_for_page",
             "close_page",
         ] {
