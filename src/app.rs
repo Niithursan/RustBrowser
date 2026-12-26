@@ -509,13 +509,6 @@ fn kept_tab(tab: &Tab<Page>) -> KeptTab {
     }
 }
 
-/// The button beside `notice` if that says that `tab` cannot print: the system engine can.
-fn way_to_print(notice: &str, tab: &Tab<Page>) -> Option<WayOn> {
-    let own = tab.content.engine.own()?;
-    let way = own.way_to_system_engine()?;
-    (notice == crate::own_tab::NO_PRINT).then_some(way)
-}
-
 /// How a window is named in notices: its selected tab's title or address.
 fn window_label(window: &WindowState) -> String {
     let name = window
@@ -692,6 +685,9 @@ struct WindowState {
     /// What the menu opened last over an own-engine page is about, and the tab it is of.
     /// Kept until an item is chosen or the next such menu opens.
     page_menu: Option<(TabId, PageMenu)>,
+    /// The own-engine page that Ctrl+P was last pressed on. The button beside the notice
+    /// about it is there only while its tab is selected and at that page.
+    not_printed: Option<(TabId, Place)>,
     /// An extension's own popup, open under the shield.
     extension_popup: Option<ExtensionPopup>,
     /// When focus leaving a popup closed it, and whose it was: the press on the
@@ -1966,6 +1962,7 @@ impl Session {
             menu_area: None,
             menu_opened_at: None,
             page_menu: None,
+            not_printed: None,
             extension_popup: None,
             popup_blurred: None,
             retired_popups: Vec::new(),
@@ -2584,6 +2581,7 @@ impl Session {
             menu_area: None,
             menu_opened_at: None,
             page_menu: None,
+            not_printed: None,
             extension_popup: None,
             popup_blurred: None,
             retired_popups: Vec::new(),
@@ -3052,6 +3050,17 @@ impl Session {
         self.show_selected()
     }
 
+    /// The button beside the notice that a page cannot be printed: the system engine can.
+    fn way_to_print(&self) -> Option<WayOn> {
+        let (id, page) = self.not_printed.as_ref()?;
+        let tab = self.tabs.active().filter(|tab| tab.id == *id)?;
+        let own = tab.content.engine.own()?;
+        let is_there = own.goes_by_page() && own.place_shown() == *page;
+        (is_there && self.notice == crate::own_tab::NO_PRINT)
+            .then(|| own.way_to_system_engine())
+            .flatten()
+    }
+
     /// The engine that `tab`'s page can be opened in instead, and what to open there: the
     /// own engine for a website while the switch is on, the system engine for an own-engine
     /// page that has a way there.
@@ -3072,10 +3081,9 @@ impl Session {
         self.open_own_tab_beside(place, Opens::InFront)
     }
 
-    /// Opens what an own-engine tab is about in a new tab of the system engine, in front.
-    /// That tab stays as it is.
-    fn open_in_system_engine(&mut self, place: &Place) -> Result<(), Box<dyn std::error::Error>> {
-        let url = place.in_system_engine(self.settings.search_engine)?;
+    /// Opens this address, which an own-engine tab is about or links to, in a new tab of the
+    /// system engine in front. The own-engine tab stays as it is.
+    fn open_in_system_engine(&mut self, url: String) -> Result<(), Box<dyn std::error::Error>> {
         self.notice.clear();
         self.panel = None;
         self.open_tab(url)?;
@@ -4296,7 +4304,7 @@ impl Session {
             },
             notice_way: match &own_warning {
                 Some(warning) => warning.way,
-                None => way_to_print(&self.notice, active),
+                None => self.way_to_print(),
             },
             panel: self.effective_panel(),
             library: &self.library_data,
@@ -4524,7 +4532,11 @@ impl Session {
                         Command::ZoomIn => own.zoom_step(true)?,
                         Command::ZoomOut => own.zoom_step(false)?,
                         Command::ResetZoom => own.set_zoom(1.0)?,
-                        Command::PrintPage => self.inform(crate::own_tab::NO_PRINT.into()),
+                        Command::PrintPage => {
+                            let page = own.goes_by_page().then(|| own.place_shown());
+                            self.not_printed = page.map(|page| (tab.id, page));
+                            self.inform(crate::own_tab::NO_PRINT.into());
+                        }
                         _ => return Err(crate::own_tab::NO_FIND.into()),
                     }
                     self.render();
@@ -5397,17 +5409,22 @@ impl Session {
                 self.command(Command::FocusAddress)?;
             }
             Command::OpenInSystemEngine => {
+                let search = self.settings.search_engine;
                 let own = self.tabs.active().and_then(|tab| tab.content.engine.own());
                 if let Some(own) = own.filter(|own| own.way_to_system_engine().is_some()) {
-                    self.open_in_system_engine(&own.place_shown())?;
+                    let place = own.place_shown();
+                    self.open_in_system_engine(place.in_system_engine(search)?)?;
                 }
             }
             // Asked again, as the tab may have gone on since its menu opened.
             Command::OpenInOtherEngine(id) => {
+                let search = self.settings.search_engine;
                 let tab = self.tabs.items.iter().find(|tab| tab.id == id);
                 match tab.and_then(|tab| self.elsewhere(tab)) {
                     Some((OtherEngine::Own, place)) => self.open_in_own_engine(place)?,
-                    Some((OtherEngine::System, place)) => self.open_in_system_engine(&place)?,
+                    Some((OtherEngine::System, place)) => {
+                        self.open_in_system_engine(place.in_system_engine(search)?)?;
+                    }
                     None => {}
                 }
             }
@@ -5427,8 +5444,7 @@ impl Session {
                         }
                     }
                     ui::PageMenuItem::OpenInSystemEngine => {
-                        self.open_tab(menu.in_system_engine()?)?;
-                        self.activate()?;
+                        self.open_in_system_engine(menu.in_system_engine()?)?;
                     }
                 }
             }

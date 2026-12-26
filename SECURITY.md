@@ -530,8 +530,8 @@ How each page process is kept apart and held to its limits:
   to another page and back, when the two may have crossed. Why a file was not loaded
   stays in the browser. A page process that was taken over could at most show or keep back
   one of the notices, or the refusal page for a connection that broke off, whose texts and buttons are the browser's; **Open in system engine**
-  opens the address the browser itself knows for the tab, and only while such a notice or a
-  refusal page offers it.
+  opens the address the browser itself knows for the tab, and over a refusal or stopped page
+  only if that page offers it.
 - **Misbehaving mode (tests only).** The page program can crash, send text that is
   not UTF-8, a picture for a size never set or a message out of order, ask for a file on the
   computer, report a

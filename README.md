@@ -1073,6 +1073,7 @@ src/tabs.rs           Engine-independent tab IDs, ordering and selection
 src/background.rs     Engine-independent sleeping eligibility and callback generations
 src/native_background.rs Optional WebView2 suspend/resume/audio adapter
 src/native_activity.rs Native activity classification, fullscreen and process failures
+src/native_menu.rs    The own engine's item in WebView2's right-click menu
 src/native_popup.rs   Bounded UI-thread popup deferrals and linked native views
 src/settings.rs       Search provider settings and query encoding
 src/storage.rs        Validated snapshots, profile lock and background persistence

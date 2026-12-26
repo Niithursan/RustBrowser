@@ -212,6 +212,9 @@ pub struct OwnTab {
     refused: Cell<Option<Refusal>>,
     /// Where the site forwarded to that was refused, if it did.
     forwarded_to: RefCell<Option<String>>,
+    /// Where the last refusal page was that offered no way to the system engine, until a
+    /// site answers: trying there again, or stopping that, opens no way either.
+    no_way_from: RefCell<Option<Place>>,
     /// Not yet handed out by [`OwnTab::take_refusals`].
     refusals: RefCell<Vec<Refusal>>,
     /// What is missing from the page shown, for its warning.
@@ -349,6 +352,7 @@ impl OwnTab {
             stopped: Cell::new(None),
             refused: Cell::new(None),
             forwarded_to: RefCell::new(None),
+            no_way_from: RefCell::new(None),
             refusals: RefCell::new(Vec::new()),
             partial: RefCell::new(Partial::default()),
             pending: RefCell::new(Vec::new()),
@@ -561,13 +565,18 @@ impl OwnTab {
         })
     }
 
+    /// Whether the tab goes by the page it shows, not by a typed address that has not
+    /// answered.
+    pub fn goes_by_page(&self) -> bool {
+        let asking = self.asking.borrow();
+        asking.as_ref().is_none_or(|asking| asking.goes_by_page)
+    }
+
     /// What is missing from the page shown. Its button is about where the tab goes by, so
     /// there is none while that is another page: one opened that has not shown yet, or a
     /// typed address that has not answered.
     fn page_warning(&self) -> Option<Warning> {
-        let asking = self.asking.borrow();
-        let goes_by_page = asking.as_ref().is_none_or(|asking| asking.goes_by_page);
-        if !self.shows.get() || !goes_by_page {
+        if !self.shows.get() || !self.goes_by_page() {
             return None;
         }
         let is_test_page = matches!(self.place_shown(), Place::TestPage(_));
@@ -587,7 +596,7 @@ impl OwnTab {
     /// The way from here to the system engine, if there is one: from every website, but
     /// from a refusal page or stopped page only what that page offers itself. One for a bad
     /// certificate offers none, because the system engine may let a person go on past the
-    /// warning. No other engine can open a test page.
+    /// warning; nor does the tab while it tries there again. No other engine can open a test page.
     pub fn way_to_system_engine(&self) -> Option<WayOn> {
         use WayOn::{OpenInSystemEngine, SearchInSystemEngine};
         match self.instead() {
@@ -596,8 +605,10 @@ impl OwnTab {
                 ways.find(|way| matches!(way, OpenInSystemEngine | SearchInSystemEngine))
             }
             None => {
-                let is_website = !matches!(self.place_shown(), Place::TestPage(_));
-                is_website.then_some(OpenInSystemEngine)
+                let place = self.place_shown();
+                let is_open = !matches!(place, Place::TestPage(_))
+                    && self.no_way_from.borrow().as_ref() != Some(&place);
+                is_open.then_some(OpenInSystemEngine)
             }
         }
     }
@@ -706,6 +717,8 @@ impl OwnTab {
     fn refuse(&self, why: Refusal, forwarded_to: Option<String>) {
         self.show_nothing();
         self.refused.set(Some(why));
+        let is_shut = self.way_to_system_engine().is_none();
+        *self.no_way_from.borrow_mut() = is_shut.then(|| self.place());
         *self.forwarded_to.borrow_mut() = forwarded_to;
         self.refusals.borrow_mut().push(why);
         (self.wake)();
@@ -1242,6 +1255,7 @@ impl OwnTab {
             return self.refuse(Refusal::UnreadableAnswer, None);
         };
         self.history.borrow_mut().moved(location);
+        *self.no_way_from.borrow_mut() = None;
         // If its size cannot be sent, the next `set_area` tries again.
         let address = address.as_str().to_owned();
         let _ = self.open_page(address, sent, Holds::Site(site), load, list);

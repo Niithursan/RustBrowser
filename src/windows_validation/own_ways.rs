@@ -1,7 +1,7 @@
 //! The ways into the own engine and back out: WebView2's right-click menu, the tab menu, the
 //! site panel, the hang prompt and Ctrl+P. Each opens a new tab and leaves the one it is
 //! chosen in as it was.
-use super::*;
+use super::{beside::choose, *};
 use crate::native_menu::{OPEN_LINK, OPEN_PAGE};
 use rust_browser::own_place::Refusal;
 use std::{cell::RefCell, rc::Rc};
@@ -118,7 +118,8 @@ fn above(label: &str) -> Option<String> {
 }
 
 /// Whether the menu of the website's link was about to open. A page that just loaded may not
-/// take the mouse yet, so this clicks again every two seconds; nothing is chosen.
+/// take the mouse yet, so this clicks again every two seconds, each of which the log notes;
+/// nothing is chosen.
 fn link_menu_came(p: &mut Probe) -> Result<bool, String> {
     let of_link = MENUS.with(|menus| {
         let menus = menus.borrow();
@@ -164,10 +165,6 @@ fn answers(p: &mut Probe, script: &str, expected: serde_json::Value) -> Result<b
     p.log = vec![format!("the toolbar page last said {answer}")];
     ask_toolbar(p, script)?;
     Ok(false)
-}
-
-fn press(p: &mut Probe, id: &str) -> Result<(), String> {
-    eval_toolbar(p, &format!("document.getElementById('{id}').click()"))
 }
 
 /// The engine ("own" or "system") and address of every tab, and which is selected.
@@ -285,7 +282,7 @@ fn steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
             ask_toolbar(p, &tab_menu(0))?;
         }
         9 if answers(p, &tab_menu(0), "Open in own engine".into())? => {
-            press(p, "tab-menu-engine")?;
+            choose(p, "tab-menu-engine")?;
         }
         10 if opened(p, &alone, ("own", &url))? => {
             expect("Not refused", refused(p.s()?, Refusal::GateShut))?;
@@ -321,60 +318,76 @@ fn steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
             expect("A test page left its engine", p.s()?.tabs.items.len() == 2)?;
             p.command(el, 0, Command::Navigate(TALL.into()))?;
         }
+        // While another address is waited for, Ctrl+P offers neither.
         15 if is_shown(p.s()?) => {
+            p.command(el, 0, Command::Navigate(HELD.into()))?;
             p.command(el, 0, Command::PrintPage)?;
             ask_toolbar(p, NOTICE)?;
         }
-        16 if answers(
+        16 if answers(p, NOTICE, serde_json::json!([crate::own_tab::NO_PRINT, ""]))? => {
+            p.command(el, 0, Command::Stop)?;
+        }
+        17 if is_shown(p.s()?) => {
+            p.command(el, 0, Command::PrintPage)?;
+            // Beside another tab the notice has no button.
+            p.command(el, 0, Command::SelectIndex(0))?;
+            expect(
+                "Offered beside another tab",
+                p.s()?.way_to_print().is_none(),
+            )?;
+            p.command(el, 0, Command::SelectIndex(1))?;
+            ask_toolbar(p, NOTICE)?;
+        }
+        18 if answers(
             p,
             NOTICE,
             serde_json::json!([crate::own_tab::NO_PRINT, back_out]),
         )? =>
         {
-            press(p, "notice-way")?;
+            choose(p, "notice-way")?;
         }
-        17 if opened(p, &both, ("system", TALL))? => {
+        19 if opened(p, &both, ("system", TALL))? => {
             expect("The notice stayed", p.s()?.notice.is_empty())?;
             p.command(el, 0, Command::CloseActive)?;
             p.command(el, 0, Command::SelectIndex(1))?;
             ask_toolbar(p, SITE)?;
         }
-        18 if answers(
+        20 if answers(
             p,
             SITE,
             serde_json::json!(["Own engine", "Encrypted", true, [back_out]]),
         )? =>
         {
-            press(p, "site-system-engine")?;
+            choose(p, "site-system-engine")?;
         }
         // From the menu of a tab that is not the selected one.
-        19 if opened(p, &both, ("system", TALL))? => {
+        21 if opened(p, &both, ("system", TALL))? => {
             p.command(el, 0, Command::CloseActive)?;
             p.command(el, 0, Command::SelectIndex(0))?;
             ask_toolbar(p, &tab_menu(1))?;
         }
-        20 if answers(p, &tab_menu(1), back_out.into())? => press(p, "tab-menu-engine")?,
-        21 if opened(p, &both, ("system", TALL))? => {
+        22 if answers(p, &tab_menu(1), back_out.into())? => choose(p, "tab-menu-engine")?,
+        23 if opened(p, &both, ("system", TALL))? => {
             p.command(el, 0, Command::CloseActive)?;
             p.command(el, 0, Command::SelectIndex(1))?;
         }
-        22 if is_shown(p.s()?) => own(p.s()?, |own| own.suspend_for_tests(true))?,
-        23 if own(p.s()?, |own| own.hung())? => ask_toolbar(p, HANG)?,
-        24 if answers(
+        24 if is_shown(p.s()?) => own(p.s()?, |own| own.suspend_for_tests(true))?,
+        25 if own(p.s()?, |own| own.hung())? => ask_toolbar(p, HANG)?,
+        26 if answers(
             p,
             HANG,
             serde_json::json!([[back_out, "Close page", "Wait"], "hang-wait", true]),
         )? =>
         {
-            press(p, "hang-system")?;
+            choose(p, "hang-system")?;
         }
-        25 if opened(p, &both, ("system", TALL))? => {
+        27 if opened(p, &both, ("system", TALL))? => {
             p.command(el, 0, Command::CloseActive)?;
             p.command(el, 0, Command::SelectIndex(1))?;
             ask_toolbar(p, HANG)?;
         }
         // It was not told to wait, so it is still asked about.
-        26 if answers(
+        28 if answers(
             p,
             HANG,
             serde_json::json!([[back_out, "Close page", "Wait"], "hang-wait", true]),
@@ -382,12 +395,12 @@ fn steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
         {
             own(p.s()?, |own| own.suspend_for_tests(false))?;
         }
-        27 if is_shown(p.s()?) && !own(p.s()?, |own| own.hung())? => {
+        29 if is_shown(p.s()?) && !own(p.s()?, |own| own.hung())? => {
             p.command(el, 0, Command::Navigate(UNNAMED.into()))?;
         }
         // Nothing leads past a bad certificate.
-        28 if refused(p.s()?, Refusal::CertificateWrongName) => ask_toolbar(p, SITE)?,
-        29 if answers(
+        30 if refused(p.s()?, Refusal::CertificateWrongName) => ask_toolbar(p, SITE)?,
+        31 if answers(
             p,
             SITE,
             serde_json::json!(["Own engine", "Not connected", true, []]),
@@ -396,7 +409,7 @@ fn steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
             press_toolbar_key(p.s()?, "Escape", 27, "")?;
             ask_toolbar(p, &tab_menu(1))?;
         }
-        30 if answers(p, &tab_menu(1), "".into())? => {
+        32 if answers(p, &tab_menu(1), "".into())? => {
             let id = p.s()?.tabs.items[1].id;
             p.command(el, 0, Command::OpenInOtherEngine(id))?;
             // Turned off, there is no way in, but still the one out.
@@ -404,12 +417,26 @@ fn steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
             let id = p.s()?.tabs.items[0].id;
             p.command(el, 0, Command::OpenInOtherEngine(id))?;
             expect("A tab opened", p.s()?.tabs.items.len() == 2)?;
+            // Nor while the site is asked again, or once that is stopped.
+            p.command(el, 0, Command::Reload)?;
+            p.command(el, 0, Command::OpenInSystemEngine)?;
+            expect("A way past it", p.s()?.tabs.items.len() == 2)?;
+            p.command(el, 0, Command::Stop)?;
+            ask_toolbar(p, SITE)?;
+        }
+        33 if answers(
+            p,
+            SITE,
+            serde_json::json!(["Own engine", "Not connected", true, []]),
+        )? =>
+        {
+            press_toolbar_key(p.s()?, "Escape", 27, "")?;
             // Stopped before the site answers, so nothing came from it.
             p.command(el, 0, Command::Navigate(HELD.into()))?;
             p.command(el, 0, Command::Stop)?;
             ask_toolbar(p, SITE)?;
         }
-        31 if answers(
+        34 if answers(
             p,
             SITE,
             serde_json::json!(["Own engine", "Not connected", true, [back_out]]),
@@ -418,11 +445,11 @@ fn steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
             press_toolbar_key(p.s()?, "Escape", 27, "")?;
             p.command(el, 0, Command::Navigate(TALL.into()))?;
         }
-        32 if is_shown(p.s()?) => {
+        35 if is_shown(p.s()?) => {
             let id = p.s()?.tabs.items[1].id;
             p.command(el, 0, Command::OpenInOtherEngine(id))?;
         }
-        33 if opened(p, &both, ("system", TALL))? => {
+        36 if opened(p, &both, ("system", TALL))? => {
             p.log = vec!["own engine: ways in and out".into()];
             p.done = true;
             el.exit();
@@ -447,6 +474,13 @@ fn native_own_engine_ways_in_and_out() {
 
 fn private_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
     let (url, phase) = (p.url.clone(), p.phase);
+    if phase > 0 && p.at.elapsed() > STALLED {
+        let menu = MENUS.with(|menus| menus.borrow().last.clone());
+        return Err(format!(
+            "Phase {phase} did not finish: menu {menu:?}; {:?}",
+            p.log
+        ));
+    }
     match phase {
         0 => {
             p.command(el, 0, Command::SetOwnEngine(true))?;
