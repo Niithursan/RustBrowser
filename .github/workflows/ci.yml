@@ -414,9 +414,9 @@ jobs:
       - name: Install Rust tools
         run: rustup toolchain install 1.99.1 --profile minimal --component rustfmt --component clippy
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - run: cargo fmt -p own-engine -p own-engine-layout-tests -p page-bridge -p rust-browser-page -p web-address -p request-rules -p fetching -p rust-browser-network -- --check
-      - run: cargo clippy -p own-engine -p own-engine-layout-tests -p page-bridge -p rust-browser-page -p web-address -p request-rules -p fetching -p rust-browser-network --locked --all-targets -- -D warnings
-      - run: cargo test -p own-engine -p own-engine-layout-tests -p page-bridge -p rust-browser-page -p web-address -p request-rules -p fetching -p rust-browser-network --locked
+      - run: cargo fmt -p own-engine -p own-engine-layout-tests -p own-engine-saved-pages -p page-bridge -p rust-browser-page -p web-address -p request-rules -p fetching -p rust-browser-network -- --check
+      - run: cargo clippy -p own-engine -p own-engine-layout-tests -p own-engine-saved-pages -p page-bridge -p rust-browser-page -p web-address -p request-rules -p fetching -p rust-browser-network --locked --all-targets -- -D warnings
+      - run: cargo test -p own-engine -p own-engine-layout-tests -p own-engine-saved-pages -p page-bridge -p rust-browser-page -p web-address -p request-rules -p fetching -p rust-browser-network --locked
       # Another build of the library that fetches, and the only kind that may talk to
       # our own test server on this machine; the one above shows that it may not.
       - run: cargo clippy -p fetching --features test-server --locked --all-targets -- -D warnings
@@ -470,11 +470,11 @@ jobs:
       - name: Install Rust tools
         run: rustup toolchain install 1.99.1 --profile minimal --component rustfmt --component clippy
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - run: cargo fmt -p own-engine -p own-engine-layout-tests -p page-bridge -p rust-browser-page -p web-address -p request-rules -p fetching -p rust-browser-network -- --check
-      - run: cargo clippy -p own-engine -p own-engine-layout-tests -p page-bridge -p rust-browser-page -p web-address -p request-rules -p fetching -p rust-browser-network --locked --all-targets -- -D warnings
+      - run: cargo fmt -p own-engine -p own-engine-layout-tests -p own-engine-saved-pages -p page-bridge -p rust-browser-page -p web-address -p request-rules -p fetching -p rust-browser-network -- --check
+      - run: cargo clippy -p own-engine -p own-engine-layout-tests -p own-engine-saved-pages -p page-bridge -p rust-browser-page -p web-address -p request-rules -p fetching -p rust-browser-network --locked --all-targets -- -D warnings
       # Page and network processes start under a standard AppContainer here; LPAC is checked
       # on a real machine before each release (owner checklist).
-      - run: cargo test -p own-engine -p own-engine-layout-tests -p page-bridge -p rust-browser-page -p web-address -p request-rules -p fetching -p rust-browser-network --locked
+      - run: cargo test -p own-engine -p own-engine-layout-tests -p own-engine-saved-pages -p page-bridge -p rust-browser-page -p web-address -p request-rules -p fetching -p rust-browser-network --locked
         env:
           PAGE_LOCKDOWN: appcontainer
       # Another build of the library that fetches, and the only kind that may talk to

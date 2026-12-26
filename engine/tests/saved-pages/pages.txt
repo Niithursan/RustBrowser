@@ -1,0 +1,33 @@
+# The saved pages of real sites (README.md in this folder): the pages of the reading
+# tasks in issue #182, and the illustrated Pride and Prejudice for memory. Written by the
+# program saved-pages; only add or change names, views and addresses by hand.
+# name views day checksum address
+
+wikipedia-front wide 2026-12-26 682b1065103137d7f27812e454b1679ab5e4b17618b3ef26e2ab0bff64feff51 https://en.wikipedia.org/wiki/Main_Page
+wikipedia-web-browser wide,narrow,zoomed - - https://en.wikipedia.org/wiki/Web_browser
+wikipedia-linked wide - - https://en.wikipedia.org/wiki/World_Wide_Web
+wikipedia-japan wide - - https://en.wikipedia.org/wiki/Japan
+
+hacker-news-front wide,zoomed 2026-12-26 7af83ba8b55b0225bbbf2065e62ca6bc31550b01ef0fc99765b3eb5de2f0f2df https://news.ycombinator.com/
+hacker-news-next wide - - https://news.ycombinator.com/?p=2
+hacker-news-item wide,narrow - - https://news.ycombinator.com/item?id=51061881
+
+lwn-front wide,zoomed 2026-12-26 539b4309b7c144db7535c9f3926f3e59bec9205f8922eb39cd2ea7c9fef6cae8 https://lwn.net/
+lwn-eevdf wide,narrow - - https://lwn.net/Articles/925371/
+lwn-linked wide - - https://lwn.net/Articles/1113188/
+
+gutenberg-front wide - - https://www.gutenberg.org/
+gutenberg-details wide,narrow,zoomed - - https://www.gutenberg.org/ebooks/84
+gutenberg-frankenstein wide - - https://www.gutenberg.org/cache/epub/84/pg84-images.html
+gutenberg-pride wide - - https://www.gutenberg.org/cache/epub/1342/pg1342-images.html
+
+gov-uk-vat wide,narrow,zoomed - - https://www.gov.uk/vat-rates
+gov-uk-income-tax wide - - https://www.gov.uk/income-tax-rates
+
+rust-blog-front wide,narrow - - https://blog.rust-lang.org/
+rust-blog-post wide,zoomed - - https://blog.rust-lang.org/2026/11/12/Rust-1.100.0/
+
+cnn-front wide,narrow,zoomed - - https://lite.cnn.com/
+
+danluu-front wide,narrow - - https://danluu.com/
+danluu-slow-device wide,zoomed - - https://danluu.com/slow-device/

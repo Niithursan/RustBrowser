@@ -31,7 +31,8 @@ PROGRAMS = ("rust-browser-page", "rust-browser-network", "page-bridge", "request
 TARGETS = ("x86_64-pc-windows-msvc", "x86_64-unknown-linux-gnu")
 # All packages of this repository.
 OWN = frozenset({
-    "fetching", "own-engine", "own-engine-layout-tests", "page-bridge", "request-rules",
+    "fetching", "own-engine", "own-engine-layout-tests", "own-engine-saved-pages",
+    "page-bridge", "request-rules",
     "rust-browser", "rust-browser-network", "rust-browser-page", "web-address"})
 CRATES_IO = "registry+https://github.com/rust-lang/crates.io-index"
 PARTS = ("Who makes", "Why we trust", "`unsafe` and C", "Past flaws")
