@@ -24,6 +24,7 @@ was taken over.
 | Sites recognise the person or learn what else they read | No cookies, no referring page, the same few headers for everyone, though the browser's rare name is among them (see below). Connections and files kept for later belong to one tab and one site, and Windows' check of certificates remembers nothing a site could use as a mark | `a_page_arrives_and_its_request_says_only_what_the_spec_lists`, `tabs_and_sites_share_no_connection`, `files_are_kept_only_while_the_tab_stays_on_the_site`, `whatever_a_tab_found_the_next_one_asks_for_the_same_again` |
 | One site reads another's pages or files | A page process holds one exact site; another gets a new one. A file whose server keeps it to its own site is missing elsewhere | `native_own_engine_follows_links_across_sites`, `a_file_that_another_site_keeps_to_itself_is_missing` |
 | A page uses up memory or time, or never answers | Limits on every size and number; 1 GiB for a page process and 256 MiB for the network process, checked every 10 ms; a page that does not answer for 5 seconds can be closed, and the browser never waits for one. Some pages still load for minutes or take one tab down (#297 to #300) | `just_below_the_limit_a_page_process_stays_and_just_above_it_is_ended`, `past_256_mib_it_is_ended_whichever_memory_it_is`, `engine/tests/limits.rs`, `request-rules/tests/loader.rs`, `native_own_engine_flood_holds_nothing_up` |
+| A page puts something on the clipboard unasked | Text gets there only as the single answer to the person's own copy, from the tab being looked at, within 2 seconds and at most 8 MiB, without control characters | `text_that_a_page_process_must_not_send_is_never_copied`, `native_own_engine_copies_text` |
 | A page poses as the browser, or leads around a refusal | Refusal and stopped pages are the browser's own, with nothing from the page process on them. A link is only a request, judged like a typed address, and the tab goes by the address of the page it shows until the other site answers; a real site cannot open the browser's own pages, and nothing in the system engine by itself. The menus of a page and its links are the browser's own too | `native_own_engine_says_why_a_website_does_not_open`, `native_own_engine_stopped_page_and_reload`, `native_own_engine_follows_links_across_sites`, `native_own_engine_opens_links_beside_and_has_menus` |
 | What only tests may do reaches people | The way to our test server is left out when a build is compiled, and a release build with it fails. Packaging refuses programs with the test-only modes | `fetching/tests/shipped.rs`, `the_page_program_with_test_only_modes_says_so_to_the_packaging`, `the_network_program_with_test_only_modes_says_so_to_the_packaging` |
 | A library has a flaw or was tampered with | Exact versions with checksums in `Cargo.lock`; each library in the programs has a published review or a record of ours (`docs/library-records.md`), checked by `cargo vet`; known flaws are looked for every day, also in the newest published version | `security.yml`, `validation/test_library_records.py`, `validation/test_published_audit.py` |
@@ -583,6 +584,18 @@ How each page process is kept apart and held to its limits:
   therefore gives no more than a link to it on the page would: a new tab opens it under every rule above, the
   system engine opens only websites, and what is copied is a whole address without a
   username or password.
+- **Copying.** A page process cannot reach the clipboard, and nothing it sends gets there by
+  itself. When the person presses Ctrl+C or chooses Copy, the browser asks for the marked text in a
+  numbered question and takes one answer to the latest one, within 2 seconds, in pieces of at most
+  8 KiB and 8 MiB together, and only while that tab is selected and the person is still in the window they
+  copied in, so that a page cannot replace what they copy elsewhere meanwhile. Time in which the browser itself was
+  too busy to look is not counted. Hiding the tab or opening another page
+  ends the question, and so does asking again while the page does not answer. An answer that comes late or to an older question is dropped; one that nobody asked for,
+  a second one, one over the limit or one that is not UTF-8 ends the process. The browser removes control characters
+  but tabs and line feeds, and writes plain text only. When nothing comes or the text is too long, a notice says so
+  and the clipboard keeps what it had. What the text says is still the page's: it can differ
+  from what the page shows, as with any copied text. Page processes with a test-only mode try each of
+  these (`text_that_a_page_process_must_not_send_is_never_copied`).
 - **Input.** The page area has the keyboard while its tab is in use. Each key is
   offered to the browser's shortcuts first; those never reach the page. The page
   process gets only what is done in its own page area: keys, typed text (at most
@@ -592,7 +605,7 @@ How each page process is kept apart and held to its limits:
   positions outside its area, as text is marked past the edge and scrollbars are dragged
   there, at the pace of a timer; they stop when the button
   comes up, another window takes the pointer or the tab is hidden. Which text is marked
-  stays in the page process: the browser is only sent the picture. Nothing is sent before its lockdown is
+  stays in the page process until the person copies it: the browser is only sent the picture. Nothing is sent before its lockdown is
   confirmed. Pointer moves and wheel turns are merged until the last ones were
   answered, and once the page counts as hung only a change of focus is still sent,
   so little waits for a page that does not answer. What comes back is the

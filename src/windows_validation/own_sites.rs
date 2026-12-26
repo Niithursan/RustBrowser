@@ -286,7 +286,7 @@ fn toolbar_shows(p: &mut Probe, loading: bool, address: &str) -> Result<bool, St
     Ok(false)
 }
 
-fn expect(what: &str, is: bool) -> Result<(), String> {
+pub(super) fn expect(what: &str, is: bool) -> Result<(), String> {
     is.then_some(()).ok_or_else(|| what.to_owned())
 }
 

@@ -3675,6 +3675,8 @@ impl Browser {
             | Command::PageMenu(
                 ui::PageMenuItem::OpenLink
                 | ui::PageMenuItem::CopyLink
+                | ui::PageMenuItem::CopyText
+                | ui::PageMenuItem::SelectAll
                 | ui::PageMenuItem::OpenInSystemEngine,
             ) => {}
             Command::SetOwnEngine(true) | Command::NewOwnEngineTab => {

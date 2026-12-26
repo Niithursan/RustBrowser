@@ -7,6 +7,7 @@
 
 use crate::bars::{ACROSS, DOWN};
 use crate::controls::Control;
+use crate::copying::{self, TooLong};
 use crate::dom::{Document, Namespace, Node, NodeData, NodeId};
 use crate::layout::{BlockBox, LayoutTree};
 use crate::lines::{Line, Piece, TextPiece};
@@ -48,12 +49,12 @@ const PAST_EDGE: f32 = 4.0;
 /// A place between two letters of the page's text, or before or after what a node holds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Place {
-    node: NodeId,
-    at: At,
+    pub node: NodeId,
+    pub at: At,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum At {
+pub enum At {
     Start,
     /// This byte of the node's text.
     Byte(usize),
@@ -105,7 +106,7 @@ impl Order {
         Order(order)
     }
 
-    fn number(&self, node: NodeId) -> Option<u32> {
+    pub fn number(&self, node: NodeId) -> Option<u32> {
         self.0.get(node.index()).copied().filter(|&at| at > 0)
     }
 
@@ -127,7 +128,7 @@ impl Order {
 }
 
 /// The last node that starts before a node.
-fn before(document: &Document, id: NodeId) -> Option<NodeId> {
+pub fn before(document: &Document, id: NodeId) -> Option<NodeId> {
     let node = document.nodes.get(id)?;
     let Some(mut last) = node.previous_sibling else {
         return node.parent;
@@ -139,7 +140,7 @@ fn before(document: &Document, id: NodeId) -> Option<NodeId> {
 }
 
 /// The first node after a node and all it holds.
-fn after(document: &Document, id: NodeId) -> Option<NodeId> {
+pub fn after(document: &Document, id: NodeId) -> Option<NodeId> {
     let mut node = document.nodes.get(id)?;
     loop {
         if node.next_sibling.is_some() {
@@ -186,13 +187,28 @@ impl Selection {
         }
         let end = match document.text(last) {
             Some(text) => Place::byte(last, text.len()),
-            None => Place::start(last),
+            None => Place::end(last),
         };
         Selection {
             unit: Unit::Letter,
             first: [Place::start(document.root); 2],
             last: [end; 2],
         }
+    }
+
+    pub fn unit(&self) -> Unit {
+        self.unit
+    }
+
+    /// Where it starts and ends, as [`Selection::ends`].
+    pub fn places(&self, document: &Document, order: &Order) -> Option<[Place; 2]> {
+        let [start, end] = self.ends(document, order)?;
+        let places = [self.first, self.last].concat();
+        let at = |spot| {
+            let is_there = |place: &&Place| order.key(document, **place) == Some(spot);
+            places.iter().find(is_there).copied()
+        };
+        Some([at(start)?, at(end)?])
     }
 
     /// Where it starts and ends. `None` if it marks nothing, or a node is gone.
@@ -462,11 +478,7 @@ impl Places<'_> {
         if display.is_table() && !is_inside {
             return None;
         }
-        let is_beside = display.holds_items()
-            || display.is_table()
-            || display.is_row_group()
-            || display == Display::Row;
-        if is_beside {
+        if display.places_children() {
             let past =
                 |at: f32, from: f32, length: f32| (from - at).max(at - from - length).max(0.0);
             let far = |child: &BlockBox| {
@@ -923,6 +935,27 @@ impl Page {
         self.marking.drag = None;
         let is_shown = self.shows();
         is_shown.then(|| self.mark(Some(Selection::all(&self.document))))?
+    }
+
+    /// The text of what is marked, as other browsers put it on the clipboard.
+    pub fn selected_text(&mut self) -> Result<String, TooLong> {
+        if !self.shows() || self.marked_ends().is_none() {
+            return Ok(String::new());
+        }
+        self.lay_out();
+        let (Some(selection), Some(order), Some(drawing)) =
+            (&self.marking.selection, &self.marking.order, &self.drawing)
+        else {
+            return Ok(String::new());
+        };
+        let sources = copying::Sources {
+            document: &self.document,
+            base: &self.base,
+            styles: &self.styles,
+            flow: &self.flow,
+            tree: &drawing.tree,
+        };
+        copying::text(sources, selection, order)
     }
 
     /// The main button went down for the `clicks`th time at a point of the page area.

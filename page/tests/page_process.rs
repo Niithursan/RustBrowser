@@ -8,7 +8,10 @@
 
 use own_engine::{Fonts, Input, Page, PageFile, Picture, Resources, Viewport};
 use page_bridge::{
-    host::{Change, HANG, PageProcess, SharedFonts, Status, Stop, TICK, Wanted},
+    host::{
+        COPY_WAIT, Change, HANG, MenuAbout, NotCopied, PageProcess, SharedFonts, Status, Stop,
+        TICK, Wanted,
+    },
     message::{
         Button, FONT_FILES, FileKind, FilePart, Key, Modifiers, Notice, Opening, Opens, Press,
         Sent, SheetProblem,
@@ -673,8 +676,12 @@ fn a_menu_opens_for_the_latest_question_only() {
     signal.loaded(&mut process, (600, 450));
 
     let menu = |change: &Change| matches!(change, Change::MenuAt(_));
-    let link = Change::MenuAt(Some("rust-browser:test/boxes".into()));
-    for (y, about) in [(30.0, link.clone()), (300.0, Change::MenuAt(None))] {
+    let about = |marked, link: Option<&str>| {
+        let link = link.map(str::to_owned);
+        Change::MenuAt(MenuAbout { marked, link })
+    };
+    let link = about(false, Some("rust-browser:test/boxes"));
+    for (y, about) in [(30.0, link.clone()), (300.0, about(false, None))] {
         process.ask_menu(20.0, y);
         let changes = signal.until(&mut process, |_, changes| changes.iter().any(menu));
         assert_eq!(changes.into_iter().find(menu), Some(about));
@@ -701,6 +708,114 @@ fn a_menu_opens_for_the_latest_question_only() {
     let changes = signal.until(&mut process, |_, changes| changes.iter().any(behind));
     assert!(!changes.iter().any(menu), "{changes:?}");
     assert_eq!(process.status(), &Status::Running);
+}
+
+/// Shows a page with "one", "two" and nothing marked, 200 by 100.
+fn with_text(launcher: &Launcher, fonts: &SharedFonts, signal: &Arc<Signal>) -> PageProcess {
+    let mut process = PageProcess::start(launcher, fonts, signal.wake()).unwrap();
+    let page = Content {
+        html: b"<!DOCTYPE html><style>* { margin: 0 }</style><p>one<p>two".to_vec(),
+        ..content("start")
+    };
+    signal.load(&mut process, page, 0.0);
+    process.resize(200, 100, 1.0, 0).unwrap();
+    signal.loaded(&mut process, (200, 100));
+    process
+}
+
+fn is_about_copy(change: &Change) -> bool {
+    matches!(change, Change::Copied(_) | Change::NotCopied(_))
+}
+
+#[test]
+fn marked_text_is_copied_and_a_menu_knows_of_it() {
+    let launcher = launcher();
+    let fonts = shared_fonts();
+    let signal = Arc::new(Signal::default());
+    let mut process = with_text(&launcher, &fonts, &signal);
+    let copied = |text: &str| Change::Copied(text.into());
+
+    // Nothing is marked: the answer to the next question is the only one that shows.
+    process.copy();
+    process.select_all();
+    process.copy();
+    let changes = signal.until(&mut process, |_, changes| changes.iter().any(is_about_copy));
+    let copies: Vec<_> = changes.into_iter().filter(is_about_copy).collect();
+    assert_eq!(copies, [copied("one\n\ntwo")]);
+
+    process.ask_menu(5.0, 5.0);
+    let menu = |change: &Change| matches!(change, Change::MenuAt(_));
+    let changes = signal.until(&mut process, |_, changes| changes.iter().any(menu));
+    let (marked, link) = (true, None);
+    let about = Change::MenuAt(MenuAbout { marked, link });
+    assert_eq!(changes.into_iter().find(menu), Some(about));
+    assert_eq!(process.status(), &Status::Running);
+}
+
+#[test]
+fn a_page_process_that_does_not_answer_gives_no_text_after_two_seconds() {
+    let launcher = launcher();
+    let fonts = shared_fonts();
+    let signal = Arc::new(Signal::default());
+    let mut process = with_text(&launcher, &fonts, &signal);
+    process.select_all();
+    process.suspend_for_tests(true).unwrap();
+    // Before it counts as hung, and after.
+    for is_hung in [false, true] {
+        let asked = Instant::now();
+        process.copy();
+        let changes = signal.until(&mut process, |_, changes| changes.iter().any(is_about_copy));
+        let took = asked.elapsed();
+        let copies: Vec<_> = changes.into_iter().filter(is_about_copy).collect();
+        assert_eq!(copies, [Change::NotCopied(NotCopied::NoAnswer)]);
+        assert!(
+            (COPY_WAIT..COPY_WAIT + Duration::from_millis(700)).contains(&took),
+            "{took:?}"
+        );
+        if !is_hung {
+            signal.until(&mut process, |_, changes| changes.contains(&Change::Hung));
+        }
+    }
+}
+
+#[test]
+fn text_that_a_page_process_must_not_send_is_never_copied() {
+    let mut launcher = launcher();
+    launcher.misbehave(Misbehaviour::Attack.name());
+    let fonts = shared_fonts();
+    for order in ["unasked", "twice", "late", "too-long", "invalid"] {
+        let signal = Arc::new(Signal::default());
+        let mut process = with_text(&launcher, &fonts, &signal);
+        process.text(format!("copy {order}"));
+        if order != "unasked" {
+            process.copy();
+        }
+        let is_late = order == "late";
+        let mut changes = signal.until(&mut process, |process, changes| {
+            matches!(process.status(), Status::Stopped(_))
+                || is_late && changes.iter().any(is_about_copy)
+        });
+        if is_late {
+            // The text comes after this.
+            let since = Instant::now();
+            while since.elapsed() < Duration::from_millis(1500) {
+                changes.extend(process.pump());
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            assert_eq!(process.status(), &Status::Running);
+        } else {
+            let status = process.status();
+            let is_bad = matches!(status, Status::Stopped(Stop::BadMessage(_)));
+            assert!(is_bad, "{order}: {status:?}");
+        }
+        let copies: Vec<_> = changes.into_iter().filter(is_about_copy).collect();
+        let expected = match order {
+            "twice" => vec![Change::Copied("once".into())],
+            "late" => vec![Change::NotCopied(NotCopied::NoAnswer)],
+            _ => vec![],
+        };
+        assert_eq!(copies, expected, "{order}");
+    }
 }
 
 #[test]

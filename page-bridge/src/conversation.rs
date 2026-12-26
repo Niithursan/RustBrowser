@@ -4,7 +4,7 @@
 //! runs the browser never waits for what the process says. What was received waits in a
 //! queue, and `wake` is called so that somebody looks: once, however much arrives before
 //! somebody does. A third thread calls `wake` once a [`TICK`], for as long as the process
-//! runs.
+//! runs, and whenever else it was asked to.
 //!
 //! A process that sends without end harms only itself: the queue has a limit, past which
 //! the process has to wait, and one look handles at most [`MOST_AT_ONCE`] messages. So
@@ -24,7 +24,7 @@ use std::{
         mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender},
     },
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 /// How long a process may go without an answer to "are you still there?" before it
@@ -83,8 +83,8 @@ pub(crate) struct Conversation<M, T: Message> {
     child: Arc<Child>,
     /// Dropped to end the thread that reads, which may wait for room in the queue.
     incoming: Option<Received<M>>,
-    /// Asks the thread that calls `wake` to do so in [`A_MOMENT`]. Dropped to end it.
-    clock: Option<Sender<()>>,
+    /// Tells the thread that calls `wake` when else to do so. Dropped to end it.
+    clock: Option<Sender<Instant>>,
 }
 
 impl<M: Send + 'static, T: Message> Conversation<M, T> {
@@ -98,20 +98,24 @@ impl<M: Send + 'static, T: Message> Conversation<M, T> {
         written: impl FnMut(&T) -> Option<Vec<u8>> + Send + 'static,
     ) -> Result<(Arc<Child>, Conversation<M, T>), LockdownError> {
         let child = Arc::new(started.child);
-        let (clock, ticks) = mpsc::channel::<()>();
+        let (clock, asked) = mpsc::channel::<Instant>();
         let clock_wake = Arc::clone(&wake);
         let clock_thread = move || {
+            let mut tick = Instant::now() + TICK;
+            let mut others: Vec<Instant> = Vec::new();
             loop {
-                match ticks.recv_timeout(TICK) {
-                    Err(RecvTimeoutError::Timeout) => {}
-                    Ok(()) => {
-                        thread::sleep(A_MOMENT);
-                        // Asked for several times by now, it is still one.
-                        while ticks.try_recv().is_ok() {}
+                let next = others.iter().fold(tick, |next, &at| next.min(at));
+                match asked.recv_timeout(next.saturating_duration_since(Instant::now())) {
+                    Ok(at) => ask_for(&mut others, at),
+                    Err(RecvTimeoutError::Timeout) => {
+                        let now = Instant::now();
+                        asked.try_iter().for_each(|at| ask_for(&mut others, at));
+                        others.retain(|&at| at > now);
+                        tick = now + TICK;
+                        clock_wake();
                     }
                     Err(RecvTimeoutError::Disconnected) => return,
                 }
-                clock_wake();
             }
         };
         spawn("clock", "start the process's clock", clock_thread)?;
@@ -198,9 +202,14 @@ impl<M: Send + 'static, T: Message> Conversation<M, T> {
 
     /// Calls `wake` in a moment, for a look that is put off until then.
     pub(crate) fn wake_later(&self) {
+        self.wake_in(A_MOMENT);
+    }
+
+    /// Calls `wake` once this long has passed.
+    pub(crate) fn wake_in(&self, time: Duration) {
         if let Some(clock) = &self.clock {
             // Without a clock the process is gone.
-            let _ = clock.send(());
+            let _ = clock.send(Instant::now() + time);
         }
     }
 
@@ -216,6 +225,15 @@ impl<M, T: Message> Drop for Conversation<M, T> {
     fn drop(&mut self) {
         // Ends the thread that writes.
         self.outgoing.close();
+    }
+}
+
+/// Adds a time to call `wake` at. One that comes less than [`A_MOMENT`] earlier stands for it,
+/// so that however often somebody asks, `wake` is called at most once in that time.
+fn ask_for(times: &mut Vec<Instant>, at: Instant) {
+    let stands_for_it = |&other: &Instant| other <= at && at - other < A_MOMENT;
+    if !times.iter().any(stands_for_it) {
+        times.push(at);
     }
 }
 
@@ -278,5 +296,21 @@ fn write_messages<T: Message>(
             outgoing.drop_all();
             return;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn however_often_it_is_asked_the_clock_wakes_once_in_a_moment() {
+        let now = Instant::now();
+        let after = |millis| now + Duration::from_millis(millis);
+        let mut times = Vec::new();
+        for at in [2000, 10, 11, 15, 19, 2003, 10, 20, 5] {
+            ask_for(&mut times, after(at));
+        }
+        assert_eq!(times, [2000, 10, 20, 5].map(after));
     }
 }

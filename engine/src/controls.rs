@@ -333,6 +333,19 @@ fn options(document: &Document, list: NodeId) -> Vec<Choice> {
     found
 }
 
+/// What the options of a list that shows several say, one after the other.
+pub fn options_text(document: &Document, list: NodeId) -> String {
+    let options = options(document, list).into_iter();
+    options.map(|option| option.text).collect()
+}
+
+/// What is typed in the `<textarea>` at `area`.
+pub fn typed_text(document: &Document, area: NodeId) -> String {
+    let children = document.nodes.children(area);
+    let texts = children.filter_map(|child| document.text(child));
+    texts.collect()
+}
+
 /// Which elements are checked, disabled or enabled, by node slot, as the HTML says
 /// before anybody touches the page. Empty for a page without form controls.
 #[derive(Debug, Default)]

@@ -106,6 +106,12 @@ impl Display {
             || self.is_column()
     }
 
+    /// Whether it places what is directly in it itself, so that white space there does not
+    /// count.
+    pub fn places_children(self) -> bool {
+        self.holds_items() || self.is_table() || self.is_row_group() || self == Display::Row
+    }
+
     pub fn is_row_group(self) -> bool {
         matches!(
             self,
