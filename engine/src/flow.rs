@@ -1568,7 +1568,9 @@ impl Reading<'_> {
         self.tree.layers.push(Layer {
             source,
             flow,
-            stacks: style.opacity < 1.0 || style.position == Position::Fixed || ordered.is_some(),
+            stacks: style.opacity < 1.0
+                || matches!(style.position, Position::Fixed | Position::Sticky)
+                || ordered.is_some(),
             context: around.context,
             z: ordered.unwrap_or(0),
             opacity: style.opacity,
