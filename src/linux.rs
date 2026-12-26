@@ -3670,7 +3670,11 @@ impl Browser {
             | Command::WaitForPage
             | Command::ClosePage
             | Command::OpenInSystemEngine
-            | Command::PageMenu(_) => {}
+            | Command::PageMenu(
+                ui::PageMenuItem::OpenLink
+                | ui::PageMenuItem::CopyLink
+                | ui::PageMenuItem::OpenInSystemEngine,
+            ) => {}
             Command::SetOwnEngine(true) | Command::NewOwnEngineTab => {
                 return Err("The own engine is available only on Windows for now.".into());
             }
