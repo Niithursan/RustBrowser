@@ -851,7 +851,8 @@ impl Accumulator {
             for &cell in &row[..self.width] {
                 sum += cell;
                 let value = sum.abs().min(1.0);
-                out.push((value * 255.0 + 0.5).floor() as u8);
+                // Rounds down, as the value is never negative; `floor` is a call here.
+                out.push((value * 255.0 + 0.5) as u8);
             }
         }
     }
@@ -871,6 +872,28 @@ fn mix_two(under: u32, over: u32, alpha: u32) -> u32 {
     const TWO: u32 = 0x00FF_00FF;
     let mixed = (over & TWO) * alpha + (under & TWO) * (255 - alpha) + 0x0080_0080;
     ((mixed + ((mixed >> 8) & TWO)) >> 8) & TWO
+}
+
+/// Blends `source`, which is this opaque, into pixels as far as each is covered. Large
+/// shapes cover most of their pixels in full or not at all, so those go many at a time.
+fn blend_row(pixels: &mut [[u8; 4]], covered: &[u8], source: [u8; 4], alpha: u16) {
+    const MANY: usize = 16;
+    for (pixels, covered) in pixels.chunks_mut(MANY).zip(covered.chunks(MANY)) {
+        // Without an early end, so that the compiler looks at all of them at once.
+        let (all, any) = covered
+            .iter()
+            .fold((255, 0), |(all, any), &c| (all & c, any | c));
+        if any == 0 {
+            continue;
+        }
+        if all == 255 && alpha == 255 && pixels.len() == covered.len() {
+            pixels.fill(source);
+            continue;
+        }
+        for (pixel, &covered) in pixels.iter_mut().zip(covered) {
+            blend_pixel(pixel, source, over_255(alpha * u16::from(covered)));
+        }
+    }
 }
 
 /// `over` drawn on a pixel, `alpha` of 255 parts opaque. Pictures are opaque, and
@@ -957,9 +980,7 @@ impl Picture {
         for y in area.top..area.bottom {
             let pixels = self.row(y, area.left, area.right).as_chunks_mut::<4>().0;
             if let Some(veiled) = veil.row(y, area.left, area.right, &mut veiled) {
-                for (pixel, &shows) in pixels.iter_mut().zip(veiled) {
-                    blend_pixel(pixel, source, over_255(alpha * u16::from(shows)));
-                }
+                blend_row(pixels, veiled, source, alpha);
             } else if alpha == 255 {
                 pixels.fill(source);
             } else {
@@ -994,16 +1015,17 @@ impl Picture {
                 .coverage
                 .get(start + columns.start..start + columns.end);
             let pixels = self.row(y, left, right).as_chunks_mut::<4>().0;
-            let covered = pixels.iter_mut().zip(covered.unwrap_or_default());
-            for (at, (pixel, &coverage)) in covered.enumerate() {
+            let covered = covered.unwrap_or_default();
+            let Some(veiled) = veiled else {
+                blend_row(pixels, covered, source, u16::from(color.a));
+                continue;
+            };
+            for ((pixel, &coverage), &shows) in pixels.iter_mut().zip(covered).zip(veiled) {
                 if coverage == 0 {
                     continue;
                 }
-                let mut alpha = over_255(u16::from(coverage) * u16::from(color.a));
-                if let Some(veiled) = veiled {
-                    alpha = over_255(alpha * u16::from(veiled[at]));
-                }
-                blend_pixel(pixel, source, alpha);
+                let alpha = over_255(u16::from(coverage) * u16::from(color.a));
+                blend_pixel(pixel, source, over_255(alpha * u16::from(shows)));
             }
         }
     }
