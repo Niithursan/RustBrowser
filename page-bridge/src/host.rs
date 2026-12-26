@@ -33,7 +33,7 @@ use crate::{
         Sent, SheetProblem, Size, ToBrowser, ToPage, Writer,
     },
     outgoing::{Message, Waiting},
-    session::{Fault, Outcome, Session},
+    session::{Fault, Outcome, Session, TooLong},
     windows::{Child, Ending, Launcher, LockdownError, OUT_OF_MEMORY, Program, SharedMemory},
 };
 
@@ -46,7 +46,7 @@ use std::{
 };
 
 pub use crate::conversation::{HANG, TICK};
-pub use crate::session::{FileId, Wanted};
+pub use crate::session::{COPY_WAIT, FileId, MenuAbout, Wanted};
 
 /// The largest page area side, in screen pixels.
 pub const MAX_SIDE: u32 = 16_384;
@@ -123,6 +123,15 @@ pub enum Status {
     Stopped(Stop),
 }
 
+/// Why nothing was copied although the person asked for it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NotCopied {
+    /// The page process did not give the text within [`COPY_WAIT`].
+    NoAnswer,
+    /// It is longer than [`MAX_COPIED`](crate::message::MAX_COPIED).
+    TooLong,
+}
+
 /// What changed in one [`PageProcess::pump`].
 #[derive(Clone, Debug, PartialEq)]
 pub enum Change {
@@ -136,9 +145,12 @@ pub enum Change {
         address: String,
         opens: Opens,
     },
-    /// The menu asked for last ([`PageProcess::ask_menu`]) can open, and is about a link to
-    /// this address or about none. As with a link that is only what the page process says.
-    MenuAt(Option<String>),
+    /// The menu asked for last ([`PageProcess::ask_menu`]) can open, and is about this. As
+    /// with a link that is only what the page process says.
+    MenuAt(MenuAbout),
+    /// The text to copy, never empty ([`PageProcess::copy`]). It may hold any characters.
+    Copied(String),
+    NotCopied(NotCopied),
     /// The page needs this file: [`PageProcess::tell`] it what comes of it. Only a
     /// request, too; all that is checked is that the address is `https`, or belongs to
     /// the browser and is asked for by a page of the browser.
@@ -687,6 +699,23 @@ impl PageProcess {
         self.session.forget_menu();
     }
 
+    /// The person asked to copy what is marked: [`Change::Copied`] or [`Change::NotCopied`]
+    /// follows, unless nothing is marked or the page is hidden or another by then.
+    pub fn copy(&mut self) {
+        if !self.session.confirmed() || matches!(self.status, Status::Stopped(_)) {
+            return;
+        }
+        let now = Instant::now();
+        if self.hung {
+            // Input would only pile up there.
+            self.session.await_copy(now);
+        } else {
+            let number = self.session.ask_copy(now);
+            self.send_in_order(ToPage::CopyAsked { number });
+        }
+        self.conversation.wake_in(COPY_WAIT);
+    }
+
     /// Sends input after the moves and turns that came before it.
     fn send_in_order(&mut self, input: ToPage) {
         if self.takes_input() {
@@ -708,6 +737,7 @@ impl PageProcess {
     /// Handles what the page process sent since the last call. If that is more than one
     /// call handles, `wake` is called for the rest.
     pub fn pump(&mut self) -> Vec<Change> {
+        self.allow_for_absence(Instant::now());
         self.conversation.look();
         while !matches!(self.status, Status::Stopped(_)) {
             let Some(incoming) = self.conversation.next() else {
@@ -743,6 +773,18 @@ impl PageProcess {
         }
     }
 
+    /// Time in which the browser did not look is not held against the page process: its
+    /// answer may wait, or it may have to wait itself until the browser takes its messages.
+    fn allow_for_absence(&mut self, now: Instant) {
+        let not_looked = now.saturating_duration_since(self.last_look);
+        let not_looked = not_looked.saturating_sub(TICK);
+        self.last_look = now;
+        for since in self.awaited().into_iter().flatten() {
+            *since = (*since + not_looked).min(now);
+        }
+        self.session.not_looked(not_looked);
+    }
+
     /// Once a [`TICK`]: asks "are you still there?". Then decides whether the
     /// page process is hung. One the memory check ended is stopped here if its
     /// pipe has not told so yet.
@@ -762,15 +804,11 @@ impl PageProcess {
                 self.since_question = Some(now);
             }
         }
-        // Time in which the browser did not look is not held against it: its answer may
-        // wait, or it may have to wait itself until the browser takes its messages.
-        let not_looked = now.saturating_duration_since(self.last_look);
-        let not_looked = not_looked.saturating_sub(TICK);
-        self.last_look = now;
-        for since in self.awaited().into_iter().flatten() {
-            *since = (*since + not_looked).min(now);
+        if self.session.copy_is_over(now) {
+            self.changes.push(Change::NotCopied(NotCopied::NoAnswer));
+        } else if let Some(left) = self.session.copy_wait(now) {
+            self.conversation.wake_in(left);
         }
-        self.session.not_looked(not_looked);
         let hung = [self.since_start, self.since_question, self.since_picture]
             .into_iter()
             .flatten()
@@ -837,7 +875,7 @@ impl PageProcess {
                 self.changes.push(Change::Picture);
                 self.conversation.leave_the_rest();
             }
-            Outcome::Late | Outcome::Opened => {}
+            Outcome::Late | Outcome::Opened | Outcome::MoreText => {}
             Outcome::Ready => {
                 self.since_picture = self.area.is_some().then(Instant::now);
                 self.changes.push(Change::Ready);
@@ -864,10 +902,19 @@ impl PageProcess {
                     self.changes.push(Change::LinkFollowed { address, opens });
                 }
             }
-            Outcome::MenuAt(link) => {
+            Outcome::MenuAt(about) => {
                 if self.session.take_menu(Instant::now()) {
-                    self.changes.push(Change::MenuAt(link));
+                    self.changes.push(Change::MenuAt(about));
                 }
+            }
+            Outcome::Copied(copied) => {
+                let in_time = self.session.take_copy(Instant::now());
+                self.changes.extend(match copied {
+                    _ if !in_time => Some(Change::NotCopied(NotCopied::NoAnswer)),
+                    Ok(text) if text.is_empty() => None,
+                    Ok(text) => Some(Change::Copied(text)),
+                    Err(TooLong) => Some(Change::NotCopied(NotCopied::TooLong)),
+                });
             }
             Outcome::StillHere => self.since_question = None,
             Outcome::Scrolled(to) => {

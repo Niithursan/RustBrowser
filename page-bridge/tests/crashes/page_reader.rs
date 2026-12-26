@@ -5,9 +5,10 @@
 use crate::messages::{PROCESS, with_headers};
 use page_bridge::{
     message::{
-        FileKind, FilePart, HEADER, MAX_FILES, MAX_TITLE, Notice, ReadError, Reader, ToBrowser,
+        FileKind, FilePart, HEADER, MAX_COPIED, MAX_FILES, MAX_TITLE, Notice, ReadError, Reader,
+        ToBrowser,
     },
-    session::{ACCESS_DENIED, Outcome, Session, Wanted},
+    session::{ACCESS_DENIED, MenuAbout, Outcome, Session, Wanted},
 };
 
 /// Reads the bytes twice: as they are, and as short messages whose headers are right.
@@ -32,6 +33,8 @@ struct Page {
     own: bool,
     clicks: u32,
     asked_menu: bool,
+    /// It was asked for the marked text and has not answered.
+    asked_copy: bool,
     opened: bool,
     files: u32,
     waits_for_a_picture: bool,
@@ -67,6 +70,7 @@ impl Browser {
             own: address.starts_with("rust-browser:"),
             clicks: 1,
             asked_menu: true,
+            asked_copy: true,
             ..Page::default()
         };
         self.page.keeps_before = self.session.keeps_before();
@@ -77,6 +81,7 @@ impl Browser {
         self.page.stopped = self.page.own;
         self.session.clicked(std::time::Instant::now());
         self.session.ask_menu(std::time::Instant::now());
+        self.session.ask_copy(std::time::Instant::now());
     }
 
     fn hear(&mut self, mut said: &[u8]) {
@@ -137,10 +142,17 @@ impl Browser {
                 page.clicks -= 1;
             }
             // The one question it was asked.
-            Outcome::MenuAt(link) => {
+            Outcome::MenuAt(MenuAbout { marked, link }) => {
                 assert!(page.opened && page.asked_menu);
-                assert!(link.is_none() || page.ready);
+                assert!(link.is_none() && !marked || page.ready);
                 page.asked_menu = false;
+            }
+            Outcome::MoreText => assert!(page.opened && page.ready && page.asked_copy),
+            Outcome::Copied(copied) => {
+                assert!(page.opened && page.asked_copy);
+                let length = copied.map_or(0, |text| text.len());
+                assert!(length == 0 || page.ready && length <= MAX_COPIED);
+                page.asked_copy = false;
             }
             Outcome::Wanted(Wanted {
                 file,

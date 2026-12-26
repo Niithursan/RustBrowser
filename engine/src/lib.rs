@@ -15,6 +15,7 @@ mod address;
 mod bars;
 mod contents;
 mod controls;
+mod copying;
 mod corners;
 mod counters;
 mod css;
@@ -44,6 +45,7 @@ mod text;
 #[cfg(feature = "layout-tests")]
 mod tree;
 
+pub use copying::{MAX_COPIED, TooLong};
 pub use display::MAX_STEPS as MAX_DRAWING_STEPS;
 pub use dom::NodeId;
 pub use font::Fonts;
@@ -241,6 +243,8 @@ pub struct MenuAt {
     pub link: Option<String>,
     /// [`Event::Changed`] if something was marked that no longer is.
     pub changed: Option<Event>,
+    /// It is on text that is marked.
+    pub marked: bool,
 }
 
 /// Why a page cannot use a style sheet.
@@ -1082,9 +1086,11 @@ impl Page {
     /// What a menu opened at a point of the page area is about. As in other browsers that
     /// takes away what is marked elsewhere.
     pub fn menu_at(&mut self, x: f32, y: f32) -> MenuAt {
+        let changed = self.unmark_beside(x, y);
         MenuAt {
-            changed: self.unmark_beside(x, y),
+            changed,
             link: self.link_at(x, y).map(|link| link.address),
+            marked: self.marked_ends().is_some(),
         }
     }
 

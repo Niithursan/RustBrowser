@@ -1391,8 +1391,12 @@ past an edge scrolls and goes on marking, and a drag that starts on a link
 marks its text instead of following it. The colour behind marked text is light blue, or grey while the page
 does not have the keyboard, darker on a dark page, and pages cannot choose it; it stays marked when the
 page is scrolled, resized or zoomed and when another tab is shown, until you click other
-text, an empty place, a form field or a link, or another page opens. Copying it is not available yet, nor is marking with the
-arrow keys. Find and print are not
+text, an empty place, a form field or a link, or another page opens. Ctrl+C or Ctrl+Insert copies
+it as plain text, as does **Copy** in the menu of a right-click on it. The text is Edge's: cells of a table are
+separated by tabs, `pre` keeps its spaces, capitals are as the page wrote them, and descriptions of pictures and what
+is in form fields come along; only soft hyphens are left out and non-breaking spaces become ordinary ones. If the page
+does not answer within 2 seconds or the text is over 8 MB, a notice says that nothing was copied. Text cannot be marked with the
+arrow keys yet. Find and print are not
 available yet; Ctrl+P says so and offers **Open in system engine** for a website (on a stopped or refusal page, all three require a website page). An own-engine tab never sleeps: hidden, it keeps its page process and gives up
 the memory of its picture and of the decoded pictures on its page, which come back when the tab is shown. A click
 on a link opens that test page in the same tab, with its address and title, and Back and Forward return to where each page was scrolled to. A link to a
@@ -1404,7 +1408,7 @@ once the new one has answered, the address field shows its address and the page 
 no more input. Stop shows what has arrived, or stays on the page before if no text has. Ctrl and a click, or a middle-click, opens a link in a new own-engine tab behind the page,
 and a link that asks for a new window opens one in front. Right-click a link for **Open link
 in new tab** (behind the page), **Open link in system engine** and **Copy link address**, and
-anywhere else, or press Shift+F10 or the Menu key, for **Back**, **Forward**, **Reload** and **Open
+anywhere else, or press Shift+F10 or the Menu key, for **Back**, **Forward**, **Reload**, **Select all** and **Open
 page in system engine**. Test pages open only in the own engine, so their menus leave out the
 system engine. Links cannot be reached with the keyboard yet, and the list of pages is not
 saved with the session. A tab keeps its engine for its whole life, and Duplicate tab, Reopen closed tab and Reopen

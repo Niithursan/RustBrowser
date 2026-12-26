@@ -52,8 +52,8 @@ fn is_at(marked: Option<(u32, u32)>, (from, to): (u32, u32)) -> bool {
     marked.is_some_and(|marked| marked.0.abs_diff(from) <= 1 && marked.1.abs_diff(to) <= 1)
 }
 
-/// Presses `A` as if Ctrl were held.
-fn control_a(own: &OwnTab) {
+/// Presses this key as if Ctrl were held.
+pub(super) fn control(own: &OwnTab, key: u16) {
     let mut keys = [0u8; 256];
     // SAFETY: reads and changes this thread's own copy of the keyboard's state, and puts it
     // back.
@@ -62,7 +62,7 @@ fn control_a(own: &OwnTab) {
         let before = keys;
         keys[usize::from(VK_CONTROL.0)] = 0x80;
         let _ = SetKeyboardState(&keys);
-        send(own, 1.0, WM_KEYDOWN, usize::from(b'A'), (0.0, 0.0));
+        send(own, 1.0, WM_KEYDOWN, usize::from(key), (0.0, 0.0));
         let _ = SetKeyboardState(&before);
     }
 }
@@ -180,7 +180,7 @@ fn steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
             if marked.is_none_or(|(from, to)| from > 1 || to < 36) {
                 return Err(format!("While scrolling only {marked:?} was marked"));
             }
-            control_a(own);
+            control(own, u16::from(b'A'));
             send(own, scale, WM_KEYDOWN, 0x24, (0.0, 0.0));
         }
         8 if is_at(line(0.0, BLUE), (0, 96)) && scroll == 0.0 => {

@@ -48,8 +48,8 @@ use crate::{
     page_area::{Input, Listener, PageAreaWindow},
 };
 use page_bridge::{
-    host::{Change, PageProcess, Picture as PagePicture, SharedFonts, Stop, Wanted},
-    message::{FileKind, FilePart, Opening, Sent},
+    host::{Change, MenuAbout, PageProcess, Picture as PagePicture, SharedFonts, Stop, Wanted},
+    message::{FileKind, FilePart, Key, Modifiers, Opening, Sent},
     windows::Launcher,
 };
 use request_rules::Load;
@@ -69,11 +69,23 @@ use windows::Win32::Foundation::HWND;
 
 /// What the find command says in an own-engine tab.
 pub const NO_FIND: &str = "The own engine cannot find in a page yet";
+/// What a copy that brought nothing says, as the clipboard keeps what it had.
+pub const NOT_COPIED: &str = "The page did not answer, so nothing was copied.";
+pub const TOO_LONG_TO_COPY: &str = "The selected text is over 8 MB, so nothing was copied.";
 /// What the print command says there. "Open in system engine" stands beside it for a website.
 pub const NO_PRINT: &str = "Printing is not available in the own engine yet.";
 
 #[cfg(test)]
 use page_bridge::host::Status;
+
+/// Whether this key copies, as in every Windows program.
+fn copies(key: Key, modifiers: Modifiers) -> bool {
+    let control = Modifiers {
+        control: true,
+        ..Modifiers::default()
+    };
+    modifiers == control && matches!(key, Key::Character('c') | Key::Insert)
+}
 
 /// Where a menu opens that was asked for with the keyboard: just inside the page area.
 const KEYBOARD_MENU_AT: (f64, f64) = (8.0, 8.0);
@@ -908,9 +920,7 @@ impl OwnTab {
     pub fn pump(&self) -> Vec<Change> {
         let was_loading = self.loading.get();
         let has_shown = self.shows.get();
-        let asking = self.asking.borrow();
-        let takes_input = has_shown && asking.as_ref().is_none_or(|asking| asking.goes_by_page);
-        drop(asking);
+        let takes_input = self.takes_input();
         let mut changes = std::mem::take(&mut *self.pending.borrow_mut());
         let input = self.area.take_input();
         let mut opens_menu = false;
@@ -926,6 +936,9 @@ impl OwnTab {
                 // Meant for the picture of the page before: it must not
                 // move the next page from where it was left.
                 _ if !takes_input => {}
+                (Input::Key { key, modifiers }, Some(process)) if copies(key, modifiers) => {
+                    process.copy();
+                }
                 (Input::Key { key, modifiers }, Some(process)) => process.key(key, modifiers),
                 (Input::Text(text), Some(process)) => process.text(text),
                 (Input::PointerMoved { x, y, held }, Some(process)) => {
@@ -984,9 +997,28 @@ impl OwnTab {
         }
         self.give_up_picture();
         if opens_menu {
-            changes.push(Change::MenuAt(None));
+            changes.push(Change::MenuAt(MenuAbout::default()));
         }
         changes
+    }
+
+    /// Whether what the person does goes to the page shown.
+    fn takes_input(&self) -> bool {
+        self.shows.get() && self.goes_by_page()
+    }
+
+    /// Asks for the marked text, for the clipboard: [`Change::Copied`] brings it.
+    pub fn copy(&self) {
+        if self.takes_input() {
+            self.tell(PageProcess::copy);
+        }
+    }
+
+    /// Marks all text of the page.
+    pub fn select_all(&self) {
+        if self.takes_input() {
+            self.tell(PageProcess::select_all);
+        }
     }
 
     /// The person asked for a menu at this point, or with the keyboard. Whether the page
@@ -1188,7 +1220,10 @@ impl OwnTab {
         }
         changes.retain(|change| match change {
             Change::Complete | Change::Hung | Change::Responding => true,
-            Change::LinkFollowed { .. } | Change::MenuAt(_) => goes_by_page,
+            Change::LinkFollowed { .. }
+            | Change::MenuAt(_)
+            | Change::Copied(_)
+            | Change::NotCopied(_) => goes_by_page,
             _ => false,
         });
     }

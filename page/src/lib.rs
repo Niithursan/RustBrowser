@@ -11,7 +11,8 @@
 //! through [`Memory`], so the loop is tested on every system.
 
 use own_engine::{
-    Delivery, Event, FileId, Fonts, Input, Notice as EngineNotice, Page, Picture, Viewport, Wanted,
+    Delivery, Event, FileId, Fonts, Input, Notice as EngineNotice, Page, Picture, TooLong,
+    Viewport, Wanted,
 };
 use page_bridge::message::{
     self, Button, FONT_FILES, FileKind, FilePart, Key, Modifiers, Notice, Opening, Opens, Press,
@@ -27,6 +28,7 @@ use web_address::WebAddress;
 
 // The engine asks only for files whose addresses fit into a message.
 const _: () = assert!(own_engine::MAX_ADDRESS == message::MAX_ADDRESS);
+const _: () = assert!(own_engine::MAX_COPIED == message::MAX_COPIED);
 
 /// How long the loop works on loading a page before it looks for a message again.
 const SLICE: Duration = Duration::from_millis(8);
@@ -82,6 +84,10 @@ impl Exit {
         }
     }
 }
+
+/// What the misbehaving mode sends as text to copy and must never reach the clipboard.
+#[cfg(feature = "misbehave")]
+pub const WRONG_TEXT: &str = "must not be copied";
 
 /// In every page program built with the misbehaving mode, so that the packaging
 /// (`packaging/windows/package.ps1`) can refuse to ship one.
@@ -219,6 +225,9 @@ struct Loop<'a, W: Write, M: Memory> {
     /// How to misbehave instead of sending the first picture (test builds).
     #[cfg(feature = "misbehave")]
     misbehave: Option<Misbehaviour>,
+    /// How the next text to copy is answered wrongly (test builds).
+    #[cfg(feature = "misbehave")]
+    miscopies: Option<String>,
     /// Typed text is an order to attack (test builds).
     #[cfg(feature = "misbehave")]
     attacks: bool,
@@ -276,6 +285,8 @@ fn run<M: Memory>(
         misbehave,
         #[cfg(feature = "misbehave")]
         attacks: false,
+        #[cfg(feature = "misbehave")]
+        miscopies: None,
     };
     if !state.send(&ToBrowser::Started { refused }) {
         return Exit::Broken;
@@ -318,6 +329,11 @@ impl<W: Write, M: Memory> Loop<'_, W, M> {
     fn send(&mut self, message: &ToBrowser) -> bool {
         let bytes = self.writer.to_browser(message);
         message::send(self.output, &bytes).is_ok()
+    }
+
+    #[cfg(feature = "misbehave")]
+    fn send_bytes(&mut self, bytes: &[u8]) -> Result<(), Exit> {
+        message::send(self.output, bytes).map_err(|_| Exit::Broken)
     }
 
     fn say(&mut self, message: &ToBrowser) -> Result<(), Exit> {
@@ -607,6 +623,10 @@ impl<W: Write, M: Memory> Loop<'_, W, M> {
             })?,
             #[cfg(feature = "misbehave")]
             ToPage::Text(order) if self.attacks => {
+                if order.starts_with("copy ") {
+                    self.order_copy(&order)?;
+                    return Ok(true);
+                }
                 let went = match order.strip_prefix("flood ") {
                     Some(flood) if self.flood(flood)? => format!("{order}: 0"),
                     Some(_) => format!("{order}: not an order"),
@@ -646,11 +666,37 @@ impl<W: Write, M: Memory> Loop<'_, W, M> {
             ToPage::MenuAsked { number, x, y } => {
                 let latest = self.opened.as_mut();
                 let menu = latest.map(|opened| opened.page.menu_at(x, y));
-                let (link, changed) = menu.map_or((None, None), |menu| (menu.link, menu.changed));
-                if let Some(changed) = changed {
-                    self.report(changed)?;
+                let (marked, link) = match menu {
+                    None => (false, None),
+                    Some(menu) => {
+                        if let Some(changed) = menu.changed {
+                            self.report(changed)?;
+                        }
+                        (menu.marked, menu.link)
+                    }
+                };
+                self.say(&ToBrowser::MenuAt {
+                    number,
+                    marked,
+                    link,
+                })?;
+            }
+            #[cfg(feature = "misbehave")]
+            ToPage::CopyAsked { number } if self.miscopies.is_some() => self.miscopy(number)?,
+            ToPage::CopyAsked { number } => {
+                let latest = self.opened.as_mut();
+                let text = latest.map_or(Ok(String::new()), |opened| opened.page.selected_text());
+                match text {
+                    Ok(text) => {
+                        for message in message::copied(number, &text) {
+                            self.say(&message)?;
+                        }
+                    }
+                    Err(TooLong) => {
+                        let whole = false;
+                        self.say(&ToBrowser::CopyEnd { number, whole })?;
+                    }
                 }
-                self.say(&ToBrowser::MenuAt { number, link })?;
             }
             // Nothing is drawn without an area; the next size brings one.
             ToPage::Hidden => {
@@ -729,6 +775,46 @@ impl<W: Write, M: Memory> Loop<'_, W, M> {
         } else {
             Err(Exit::Broken)
         }
+    }
+
+    /// `copy unasked` sends text to copy at once; `copy twice`, `late`, `too-long` and
+    /// `invalid` say how the next question for it is answered.
+    #[cfg(feature = "misbehave")]
+    fn order_copy(&mut self, order: &str) -> Result<(), Exit> {
+        if order == "copy unasked" {
+            for message in message::copied(1, WRONG_TEXT) {
+                self.say(&message)?;
+            }
+        } else {
+            self.miscopies = Some(order.to_owned());
+        }
+        self.say(&ToBrowser::Title(order.to_owned()))
+    }
+
+    #[cfg(feature = "misbehave")]
+    fn miscopy(&mut self, number: u32) -> Result<(), Exit> {
+        let text = match self.miscopies.take().as_deref() {
+            Some("copy late") => {
+                std::thread::sleep(std::time::Duration::from_millis(2500));
+                WRONG_TEXT.to_owned()
+            }
+            Some("copy too-long") => "x".repeat(message::MAX_COPIED + 1),
+            Some("copy invalid") => {
+                let bytes = self.writer.copied_not_utf8(number);
+                return self.send_bytes(&bytes);
+            }
+            Some("copy twice") => {
+                for message in message::copied(number, "once") {
+                    self.say(&message)?;
+                }
+                WRONG_TEXT.to_owned()
+            }
+            _ => return Ok(()),
+        };
+        for message in message::copied(number, &text) {
+            self.say(&message)?;
+        }
+        Ok(())
     }
 
     /// Sends as many messages as `order` says, reading none meanwhile: titles, all
@@ -1213,7 +1299,9 @@ mod tests {
                 0
             };
             html.splice(at..at, *b"<link rel=stylesheet href=none.css>");
-            self.say(&ToPage::Contents(html));
+            for piece in html.chunks(message::MAX_PIECE) {
+                self.say(&ToPage::Contents(piece.to_vec()));
+            }
             self.say(&ToPage::End);
             while let Some(message) = self.hear()
                 && message != ToBrowser::Complete
@@ -1606,6 +1694,7 @@ mod tests {
         let said: Vec<_> = sent.into_iter().filter(|said| !is_picture(said)).collect();
         let menu_at = |number, link: Option<&str>| ToBrowser::MenuAt {
             number,
+            marked: false,
             link: link.map(str::to_owned),
         };
         assert_eq!(
@@ -1618,6 +1707,71 @@ mod tests {
                 boxes(Opens::Behind),
                 menu_at(2, Some("rust-browser:test/boxes")),
                 menu_at(3, None),
+            ]
+        );
+    }
+
+    #[test]
+    fn marked_text_is_copied_only_when_asked_for() {
+        let copy = |number| Does::Says(ToPage::CopyAsked { number });
+        let page = Content {
+            html: b"<!DOCTYPE html><title>T</title><p>one<p>two".to_vec(),
+            ..content()
+        };
+        let too_long = format!(
+            "<!DOCTYPE html><title>T</title><img title={}>",
+            "x".repeat(message::MAX_COPIED + 1)
+        );
+        let too_long = Content {
+            html: too_long.into_bytes(),
+            ..content()
+        };
+        let all = || {
+            Does::Says(ToPage::Key {
+                key: Key::Character('a'),
+                modifiers: Modifiers {
+                    control: true,
+                    ..Modifiers::default()
+                },
+            })
+        };
+        let mut memory = memory_with(&[(7, 40 * 100 * 4)]);
+        let (exit, sent) = run(
+            &mut memory,
+            &[
+                // Before there is a page, and with nothing marked.
+                copy(1),
+                fonts_message(),
+                size(1, 40, 100, 7),
+                open(1, page),
+                copy(2),
+                all(),
+                copy(3),
+                // Drawn again with the marking.
+                ToPage::BufferBack { size: 1 }.into(),
+                ToPage::BufferBack { size: 1 }.into(),
+                open(2, too_long),
+                all(),
+                copy(4),
+            ],
+        );
+        assert_eq!(exit, Exit::Closed);
+        let is_copy = |said: &ToBrowser| {
+            matches!(
+                said,
+                ToBrowser::CopiedText { .. } | ToBrowser::CopyEnd { .. }
+            )
+        };
+        let end = |number, whole| ToBrowser::CopyEnd { number, whole };
+        let text = "one\n\ntwo".to_owned();
+        assert_eq!(
+            sent.into_iter().filter(is_copy).collect::<Vec<_>>(),
+            [
+                end(1, true),
+                end(2, true),
+                ToBrowser::CopiedText { number: 3, text },
+                end(3, true),
+                end(4, false),
             ]
         );
     }

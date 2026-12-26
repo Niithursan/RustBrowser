@@ -6,7 +6,7 @@
 //! could send stops the session for good.
 
 use crate::message::{
-    FileKind, FilePart, MAX_FILES, Notice, Opens, SheetProblem, ToBrowser, ToPage,
+    FileKind, FilePart, MAX_COPIED, MAX_FILES, Notice, Opens, SheetProblem, ToBrowser, ToPage,
 };
 use std::{
     collections::VecDeque,
@@ -22,6 +22,8 @@ pub const ACCESS_DENIED: u32 = 5;
 /// may be busy before it counts as hung. Without an end, one that was taken over could
 /// keep a click and move its tab when nobody looks.
 const LONGEST_CLICK: Duration = Duration::from_secs(5);
+/// How long after the person asked to copy the text may still reach the clipboard.
+pub const COPY_WAIT: Duration = Duration::from_secs(2);
 
 /// The browser's "are you still there?". It asks again only once the last one was
 /// answered, so at most one is ever unanswered.
@@ -58,6 +60,18 @@ struct MenuQuestions {
     answered: u32,
     /// When the latest was asked, while its answer still opens a menu.
     since: Option<Instant>,
+}
+
+/// The browser's "what is marked?", for the clipboard. As with [`MenuQuestions`] the person may
+/// ask again before the last one was answered.
+#[derive(Debug, Default)]
+struct Copying {
+    asked: u32,
+    answered: u32,
+    /// When the person asked last, while the answer still counts.
+    since: Option<Instant>,
+    /// What came of the latest answer so far.
+    text: String,
 }
 
 /// Why a locked-down process was stopped by its messages.
@@ -112,9 +126,12 @@ pub enum Outcome {
         address: String,
         opens: Opens,
     },
-    /// Where the link leads that the latest menu is about, if it is about one. Only what the
-    /// page process says.
-    MenuAt(Option<String>),
+    /// The latest menu can open. Only what the page process says of it.
+    MenuAt(MenuAbout),
+    /// Some of the text to copy came; the rest follows.
+    MoreText,
+    /// All the text that is marked, or that it is too long.
+    Copied(Result<String, TooLong>),
     Title(String),
     Notice(Notice),
     /// The page does without this style sheet, named at its top. No file is one that the
@@ -132,6 +149,19 @@ pub enum Outcome {
     /// End the page process.
     Stop(Fault),
 }
+
+/// What a menu is about.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct MenuAbout {
+    /// It was opened on marked text.
+    pub marked: bool,
+    /// Where the link there leads, if there is one.
+    pub link: Option<String>,
+}
+
+/// The marked text is longer than [`MAX_COPIED`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TooLong;
 
 /// A file that a page asked for. No two files of one page process have the same.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -259,6 +289,7 @@ pub struct Session {
     /// leave the page where it is, so the person can go on to the next link at once.
     fresh_beside: VecDeque<Instant>,
     menus: MenuQuestions,
+    copying: Copying,
 }
 
 /// Pointer moves and wheel turns, which can come far faster than a page is
@@ -293,6 +324,7 @@ impl Session {
             fresh_click: None,
             fresh_beside: VecDeque::new(),
             menus: MenuQuestions::default(),
+            copying: Copying::default(),
         }
     }
 
@@ -330,6 +362,7 @@ impl Session {
         self.fresh_click = None;
         self.fresh_beside.clear();
         self.menus.since = None;
+        self.forget_copy();
         self.motion.pointer = None;
         self.motion.wheel = None;
         self.page
@@ -442,7 +475,11 @@ impl Session {
 
     /// The browser did not look for this long, in which a link may have waited for it.
     pub fn not_looked(&mut self, time: Duration) {
-        let waiting = [&mut self.fresh_click, &mut self.menus.since];
+        let waiting = [
+            &mut self.fresh_click,
+            &mut self.menus.since,
+            &mut self.copying.since,
+        ];
         for at in waiting.into_iter().flatten().chain(&mut self.fresh_beside) {
             *at += time;
         }
@@ -453,6 +490,7 @@ impl Session {
         self.fresh_click = None;
         self.fresh_beside.clear();
         self.forget_menu();
+        self.forget_copy();
     }
 
     /// Numbers a new question what a menu is about; only the latest one opens a menu.
@@ -472,6 +510,63 @@ impl Session {
     pub fn take_menu(&mut self, now: Instant) -> bool {
         let since = self.menus.since.take();
         since.is_some_and(|at| now.saturating_duration_since(at) <= LONGEST_CLICK)
+    }
+
+    /// Numbers a new question for the marked text; only the answer to the latest one counts.
+    pub fn ask_copy(&mut self, now: Instant) -> u32 {
+        self.await_copy(now);
+        self.copying.asked += 1;
+        self.copying.asked
+    }
+
+    /// The person asked to copy, but the page process is not asked, as it does not answer.
+    pub fn await_copy(&mut self, now: Instant) {
+        self.copying.since = Some(now);
+        self.copying.text = String::new();
+    }
+
+    /// No text that still comes reaches the clipboard.
+    fn forget_copy(&mut self) {
+        self.copying.since = None;
+        self.copying.text = String::new();
+    }
+
+    /// Whether the answer that came now still counts.
+    pub fn take_copy(&mut self, now: Instant) -> bool {
+        let left = self.copy_wait(now);
+        self.copying.since = None;
+        left.is_some_and(|left| !left.is_zero())
+    }
+
+    /// How much longer the answer still counts, if one is awaited.
+    pub fn copy_wait(&self, now: Instant) -> Option<Duration> {
+        let since = self.copying.since?;
+        Some(COPY_WAIT.saturating_sub(now.saturating_duration_since(since)))
+    }
+
+    /// Whether the person has waited too long for the text by now. Said once; whatever still
+    /// comes is late.
+    pub fn copy_is_over(&mut self, now: Instant) -> bool {
+        let is_over = self.copy_wait(now) == Some(Duration::ZERO);
+        if is_over {
+            self.forget_copy();
+        }
+        is_over
+    }
+
+    /// Whether a message about the marked text is about the latest question, or late. It is
+    /// neither if none like it can come now.
+    fn is_copy_awaited(&self, number: u32) -> Result<bool, Fault> {
+        let Copying {
+            asked,
+            answered,
+            since,
+            ..
+        } = self.copying;
+        if number != answered + 1 || number > asked {
+            return Err(Fault::BadMessage("text to copy that was not asked for"));
+        }
+        Ok(number == asked && since.is_some() && self.opened == self.page)
     }
 
     /// The pointer moved to this point, with its main button `held` down or not.
@@ -605,7 +700,14 @@ impl Session {
                 }
                 Outcome::BeforeGone
             }
-            (Phase::Running, ToBrowser::MenuAt { number, link }) => {
+            (
+                Phase::Running,
+                ToBrowser::MenuAt {
+                    number,
+                    marked,
+                    link,
+                },
+            ) => {
                 let MenuQuestions {
                     asked, answered, ..
                 } = self.menus;
@@ -617,14 +719,42 @@ impl Session {
                 if self.opened != self.page {
                     return Outcome::Late;
                 }
-                if link.is_some() && !self.loading.ready {
-                    let what = "a menu about a link of a page that is not ready";
+                if (link.is_some() || marked) && !self.loading.ready {
+                    let what = "a menu about something of a page that is not ready";
                     return Outcome::Stop(Fault::BadMessage(what));
                 }
                 if number < asked || self.menus.since.is_none() {
                     return Outcome::Late;
                 }
-                Outcome::MenuAt(link)
+                Outcome::MenuAt(MenuAbout { marked, link })
+            }
+            (Phase::Running, ToBrowser::CopiedText { number, text }) => {
+                match self.is_copy_awaited(number) {
+                    Err(fault) => Outcome::Stop(fault),
+                    Ok(false) => Outcome::Late,
+                    Ok(true) if !self.loading.ready => Outcome::Stop(Fault::BadMessage(
+                        "text to copy of a page that is not ready",
+                    )),
+                    Ok(true) if self.copying.text.len() + text.len() > MAX_COPIED => {
+                        Outcome::Stop(Fault::BadMessage("more text to copy than there may be"))
+                    }
+                    Ok(true) => {
+                        self.copying.text += &text;
+                        Outcome::MoreText
+                    }
+                }
+            }
+            (Phase::Running, ToBrowser::CopyEnd { number, whole }) => {
+                let is_awaited = match self.is_copy_awaited(number) {
+                    Err(fault) => return Outcome::Stop(fault),
+                    Ok(is_awaited) => is_awaited,
+                };
+                self.copying.answered = number;
+                let text = std::mem::take(&mut self.copying.text);
+                if !is_awaited {
+                    return Outcome::Late;
+                }
+                Outcome::Copied(whole.then_some(text).ok_or(TooLong))
             }
             (
                 Phase::Running,
@@ -1377,6 +1507,7 @@ mod tests {
     fn menu(number: u32) -> ToBrowser {
         ToBrowser::MenuAt {
             number,
+            marked: false,
             link: Some(PAGE.into()),
         }
     }
@@ -1385,7 +1516,12 @@ mod tests {
     fn a_menu_is_about_what_the_latest_question_asked() {
         let now = Instant::now();
         let after = |seconds| now + Duration::from_secs(seconds);
-        let opens = || Outcome::MenuAt(Some(PAGE.into()));
+        let opens = || {
+            Outcome::MenuAt(MenuAbout {
+                marked: false,
+                link: Some(PAGE.into()),
+            })
+        };
 
         let mut session = ready();
         assert!(stops(&mut session, menu(1)), "never asked");
@@ -1427,10 +1563,123 @@ mod tests {
         // Of a page that does not show there is no link to know of, but there is a menu.
         let mut session = opened(PAGE);
         let number = session.ask_menu(now);
-        let none = ToBrowser::MenuAt { number, link: None };
-        assert_eq!(session.receive(none), Outcome::MenuAt(None));
+        let on = |number, marked| ToBrowser::MenuAt {
+            number,
+            marked,
+            link: None,
+        };
+        let about = Outcome::MenuAt(MenuAbout::default());
+        assert_eq!(session.receive(on(number, false)), about);
+        let number = session.ask_menu(now);
+        assert!(stops(&mut session, on(number, true)));
+        let mut session = opened(PAGE);
         let number = session.ask_menu(now);
         assert!(stops(&mut session, menu(number)));
+    }
+
+    fn piece(number: u32, text: &str) -> ToBrowser {
+        ToBrowser::CopiedText {
+            number,
+            text: text.into(),
+        }
+    }
+
+    fn copy_end(number: u32) -> ToBrowser {
+        let whole = true;
+        ToBrowser::CopyEnd { number, whole }
+    }
+
+    #[test]
+    fn text_to_copy_is_the_one_answer_to_the_latest_question() {
+        let now = Instant::now();
+        let after = |millis| now + Duration::from_millis(millis);
+        let copied = |text: &str| Outcome::Copied(Ok(text.into()));
+
+        // Nobody asked.
+        assert!(stops(&mut ready(), piece(1, "a")));
+        assert!(stops(&mut ready(), copy_end(1)));
+
+        // Once, in time.
+        let mut session = ready();
+        let first = session.ask_copy(now);
+        assert_eq!(session.receive(piece(first, "one ")), Outcome::MoreText);
+        assert_eq!(session.receive(piece(first, "two")), Outcome::MoreText);
+        assert_eq!(session.receive(copy_end(first)), copied("one two"));
+        assert!(session.take_copy(after(1999)));
+        assert!(!session.copy_is_over(after(5000)));
+        assert!(stops(&mut session, piece(first, "again")));
+        let mut session = ready();
+        let first = session.ask_copy(now);
+        assert_eq!(session.receive(copy_end(first)), copied(""));
+        assert!(!session.take_copy(after(2000)));
+        assert!(stops(&mut session, copy_end(first)), "answered twice");
+
+        // The person asked again: only that answer counts.
+        let mut session = ready();
+        let first = session.ask_copy(now);
+        assert_eq!(session.receive(piece(first, "old")), Outcome::MoreText);
+        let second = session.ask_copy(after(1000));
+        assert_eq!(session.receive(piece(first, "old")), Outcome::Late);
+        assert_eq!(session.receive(copy_end(first)), Outcome::Late);
+        assert_eq!(session.receive(piece(second, "new")), Outcome::MoreText);
+        assert_eq!(session.receive(copy_end(second)), copied("new"));
+
+        // Too long to wait for, which is said once.
+        let mut session = ready();
+        let number = session.ask_copy(now);
+        assert!(!session.copy_is_over(after(1999)));
+        assert!(session.copy_is_over(after(2000)) && !session.copy_is_over(after(2001)));
+        assert_eq!(session.receive(piece(number, "late")), Outcome::Late);
+        assert_eq!(session.receive(copy_end(number)), Outcome::Late);
+        // It was the browser that was busy.
+        let mut session = ready();
+        session.ask_copy(now);
+        session.not_looked(Duration::from_secs(3));
+        assert!(!session.copy_is_over(after(4900)) && session.copy_is_over(after(5000)));
+        // Nor can the page process that does not answer be asked.
+        let mut session = ready();
+        session.await_copy(now);
+        assert!(session.copy_is_over(after(2000)));
+
+        // Nobody looks at the page any more, or it is another.
+        type Does = fn(&mut Session);
+        let others: [Does; 2] = [Session::hidden, |session| {
+            session.next_page(PAGE);
+        }];
+        for other in others {
+            let mut session = ready();
+            let number = session.ask_copy(now);
+            session.receive(piece(number, "one"));
+            other(&mut session);
+            assert_eq!(session.receive(piece(number, "two")), Outcome::Late);
+            assert_eq!(session.receive(copy_end(number)), Outcome::Late);
+            assert!(!session.copy_is_over(after(9000)));
+        }
+
+        // A page that does not show has nothing marked.
+        let mut session = opened(PAGE);
+        let number = session.ask_copy(now);
+        assert!(stops(&mut session, piece(number, "a")));
+        let mut session = opened(PAGE);
+        let number = session.ask_copy(now);
+        assert_eq!(session.receive(copy_end(number)), copied(""));
+    }
+
+    #[test]
+    fn text_to_copy_has_a_limit() {
+        let mut session = ready();
+        let number = session.ask_copy(Instant::now());
+        let long = "x".repeat(crate::message::COPIED_PIECE);
+        for _ in 0..MAX_COPIED / long.len() {
+            assert_eq!(session.receive(piece(number, &long)), Outcome::MoreText);
+        }
+        assert!(stops(&mut session, piece(number, "x")));
+
+        let mut session = ready();
+        let number = session.ask_copy(Instant::now());
+        let whole = false;
+        let too_long = ToBrowser::CopyEnd { number, whole };
+        assert_eq!(session.receive(too_long), Outcome::Copied(Err(TooLong)));
     }
 
     #[test]

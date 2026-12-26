@@ -38,6 +38,10 @@ pub enum PageMenuItem {
     /// In a new own-engine tab, behind the page.
     OpenLink,
     CopyLink,
+    /// What is marked.
+    CopyText,
+    /// Marks all text of the page.
+    SelectAll,
     /// The link, or the page if the menu is not about a link, in a new tab.
     OpenInSystemEngine,
 }
@@ -1125,6 +1129,8 @@ mod tests {
         for (item, wanted) in [
             ("open_link", PageMenuItem::OpenLink),
             ("copy_link", PageMenuItem::CopyLink),
+            ("copy_text", PageMenuItem::CopyText),
+            ("select_all", PageMenuItem::SelectAll),
             ("open_in_system_engine", PageMenuItem::OpenInSystemEngine),
         ] {
             assert!(matches!(

@@ -2871,8 +2871,8 @@ impl Session {
     /// title, warning or why it stopped. A stop writes only its code to the
     /// diagnostics record.
     fn own_page(&mut self, id: TabId) {
-        use crate::own_tab::Cause;
-        use page_bridge::host::Change;
+        use crate::own_tab::{self, Cause};
+        use page_bridge::host::{Change, NotCopied};
         let panel = self.effective_panel();
         let current = self.current;
         let window = &mut self.windows[current];
@@ -2887,6 +2887,7 @@ impl Session {
         let mut links = Vec::new();
         let mut beside = Vec::new();
         let mut menu = None;
+        let mut copied = None;
         let mut causes = Vec::new();
         let warning = own.warning();
         let changes = own.pump();
@@ -2942,9 +2943,15 @@ impl Session {
                         }
                     }
                 }
-                Change::MenuAt(link) => {
-                    menu = Some((PageMenu::new(place.clone(), link.as_deref()), own.menu_at()));
+                Change::MenuAt(about) => {
+                    let link = about.link.as_deref();
+                    let about = PageMenu::new(place.clone(), link, about.marked);
+                    menu = Some((about, own.menu_at()));
                 }
+                // Only from the tab being looked at.
+                Change::Copied(text) if is_selected => copied = Some(Ok(text)),
+                Change::NotCopied(why) if is_selected => copied = Some(Err(why)),
+                Change::Copied(_) | Change::NotCopied(_) => {}
                 // The tab warns of it as long as it shows the page.
                 Change::Notice(_) | Change::StyleSheetMissing { .. } => {}
                 // The page area dims itself; the toolbar asks whether to wait.
@@ -3014,6 +3021,16 @@ impl Session {
                 self.render();
                 let _ = self.toolbar.evaluate_script("window.startInstead()");
             }
+        }
+        match copied {
+            Some(Ok(text)) => {
+                if let Err(error) = crate::native_clipboard::write_page_text(&text) {
+                    self.notice = error.to_string();
+                }
+            }
+            Some(Err(NotCopied::NoAnswer)) => self.notice = own_tab::NOT_COPIED.into(),
+            Some(Err(NotCopied::TooLong)) => self.notice = own_tab::TOO_LONG_TO_COPY.into(),
+            None => {}
         }
         for (place, opens) in beside {
             if let Err(error) = self.open_own_tab_beside(place, opens) {
@@ -5441,6 +5458,15 @@ impl Session {
                     ui::PageMenuItem::CopyLink => {
                         if let Some(address) = menu.link_to_copy() {
                             crate::native_clipboard::write_text(address)?;
+                        }
+                    }
+                    ui::PageMenuItem::CopyText | ui::PageMenuItem::SelectAll => {
+                        let tab = self.tabs.active();
+                        if let Some(own) = tab.and_then(|tab| tab.content.engine.own()) {
+                            match item {
+                                ui::PageMenuItem::CopyText => own.copy(),
+                                _ => own.select_all(),
+                            }
                         }
                     }
                     ui::PageMenuItem::OpenInSystemEngine => {

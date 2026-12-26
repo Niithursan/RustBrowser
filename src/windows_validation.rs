@@ -11050,6 +11050,8 @@ fn own_engine_restart_child() {
     run_in(root, own_engine_restart_steps);
 }
 
+#[path = "windows_validation/own_copying.rs"]
+mod own_copying;
 #[path = "windows_validation/own_marking.rs"]
 mod own_marking;
 #[path = "windows_validation/own_scrollbars.rs"]
