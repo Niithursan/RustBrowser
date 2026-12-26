@@ -149,7 +149,7 @@ impl Work {
                 .map_err(|e| format!("the job summary: {e}"))?;
         }
         if updates {
-            let counting = judge::with_counting(&counting, &report.new());
+            let counting = judge::with_counting(&counting, &report.newly_passing());
             std::fs::write(list_at(COUNTING), counting).map_err(|e| format!("{COUNTING}: {e}"))?;
         }
         if report.is_good() {

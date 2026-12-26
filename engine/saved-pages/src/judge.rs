@@ -11,9 +11,9 @@ use crate::list::Entry;
 use crate::own;
 use crate::recording::{Recording, View};
 use std::fmt::Write;
-use std::sync::Mutex;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::mpsc::{RecvTimeoutError, channel};
+use std::sync::mpsc::channel;
 use std::thread;
 use std::time::Duration;
 
@@ -159,7 +159,7 @@ pub fn judge(
         .map(|(entry, _)| (entry.clone(), folder(entry)))
         .collect();
     let mut results: Vec<Option<Done>> = pages.iter().map(|_| None).collect();
-    let shared = std::sync::Arc::new((Mutex::new(work), AtomicUsize::new(0)));
+    let shared = Arc::new((work, AtomicUsize::new(0)));
     let (sender, receiver) = channel();
     for _ in 0..jobs.min(MOST_AT_ONCE).min(pages.len()) {
         let (shared, sender) = (shared.clone(), sender.clone());
@@ -168,8 +168,7 @@ pub fn judge(
         let _ = thread::Builder::new().stack_size(STACK).spawn(move || {
             loop {
                 let number = shared.1.fetch_add(1, Ordering::Relaxed);
-                let next = shared.0.lock().ok();
-                let next = next.and_then(|work| work.get(number).cloned());
+                let next = shared.0.get(number).cloned();
                 let Some((entry, folder)) = next else { break };
                 let done = thread::Builder::new()
                     .stack_size(STACK)
@@ -184,11 +183,9 @@ pub fn judge(
         });
     }
     drop(sender);
-    loop {
-        match receiver.recv_timeout(LIMIT) {
-            Ok((number, done)) => results[number] = Some(done),
-            Err(RecvTimeoutError::Timeout | RecvTimeoutError::Disconnected) => break,
-        }
+    // Ends when all are done, or when none was for too long.
+    while let Ok((number, done)) = receiver.recv_timeout(LIMIT) {
+        results[number] = Some(done);
     }
     let judged = pages.into_iter().zip(results);
     Report(
@@ -261,7 +258,7 @@ impl Report {
     }
 
     /// Those that pass and do not count yet.
-    pub fn new(&self) -> Vec<&str> {
+    pub fn newly_passing(&self) -> Vec<&str> {
         let new = self.0.iter().filter(|page| page.is_new());
         new.map(|page| page.name.as_str()).collect()
     }
@@ -295,11 +292,11 @@ impl Report {
                 );
             }
         }
-        if !self.new().is_empty() {
+        if !self.newly_passing().is_empty() {
             let _ = write!(
                 text,
                 "\nThese pages pass now; `--update-list` makes them count: {}.\n",
-                self.new().join(", ")
+                self.newly_passing().join(", ")
             );
         }
         text

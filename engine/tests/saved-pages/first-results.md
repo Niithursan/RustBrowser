@@ -57,7 +57,7 @@ later; the newest result is in the job summary of the last engine run on `main`.
 | All of Wikipedia | A logo in the footer: the system engine takes a wider one from `<picture>`, the own engine the `<img>` in it |
 | All of LWN | The logo is a WebP picture without a stated size, so its space is not known and its description stands there |
 | `rust-blog-front`, `rust-blog-post` | Two SVG logos without a stated size: one shows nowhere, the other is too high |
-| `rust-blog-post` | Seven words show that the system engine hides (0.3% of the text; this alone would not fail the page) |
+| `rust-blog-post` | Six words show that the system engine hides (0.3% of the text; this alone would not fail the page) |
 | `gutenberg-front` | `white-space: break-spaces` is not supported, so the titles of books stay on one line and run into each other |
 | `gutenberg-details` | The search form is centred with `transform`, which milestone 2 ignores. At 150% its button is under another one |
 
