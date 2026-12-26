@@ -18,7 +18,7 @@ use crate::dom::{
     QuirksMode,
 };
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use super::tokenizer::{Doctype, Start, Tag, Token, Tokenizer};
 use crate::pace::{Pace, Progress};
@@ -286,6 +286,9 @@ struct TreeBuilder {
     /// date as options are made, so closing an option never searches its
     /// select.
     selects: HashMap<NodeId, SelectState>,
+    /// The names of the attributes of `<html>` and `<body>`, once such a tag came
+    /// again, so that adding what is missing never searches the element.
+    attribute_names: HashMap<NodeId, HashSet<String>>,
     tokenizer_state: Option<Start>,
     /// See [`Reader::found`].
     found: Vec<NodeId>,
@@ -327,6 +330,7 @@ impl TreeBuilder {
             table_text_has_other: false,
             has_selected_content: false,
             selects: HashMap::new(),
+            attribute_names: HashMap::new(),
             tokenizer_state: None,
             found: Vec::new(),
         }
@@ -1919,12 +1923,18 @@ impl TreeBuilder {
         let Some(NodeData::Element(element)) = self.nodes.get_mut(id).map(|n| &mut n.data) else {
             return;
         };
+        if tag.attributes.is_empty() {
+            return;
+        }
+        let names = self.attribute_names.entry(id).or_insert_with(|| {
+            let own = element.attributes.iter();
+            own.filter(|a| a.namespace.is_none())
+                .map(|a| a.name.clone())
+                .collect()
+        });
         for attribute in &tag.attributes {
-            if !element
-                .attributes
-                .iter()
-                .any(|a| a.namespace.is_none() && a.name == attribute.name)
-            {
+            if !names.contains(&attribute.name) {
+                names.insert(attribute.name.clone());
                 element.attributes.push(Attribute {
                     name: attribute.name.clone(),
                     value: attribute.value.clone(),

@@ -31,7 +31,7 @@ use crate::font::{self, Face, Family, Fonts};
 use crate::image::{ImageId, Images, Missing, Seen};
 use crate::pace::{Pace, Progress};
 pub use grid::GridStyle;
-use matching::{Context, Positions};
+use matching::{Context, Positions, Siblings};
 use media::Sides;
 use sheets::{Block, RuleSet, Written};
 use std::collections::{BTreeSet, HashMap};
@@ -1340,6 +1340,7 @@ const STYLE_ATTRIBUTE: u32 = u32::MAX;
 pub struct Computing {
     styles: Styles,
     positions: Positions,
+    siblings: Siblings,
     quirks: bool,
     order: Vec<(NodeId, usize)>,
     at: usize,
@@ -1385,6 +1386,7 @@ impl Computing {
                 ..Styles::default()
             },
             positions: Positions::build(document),
+            siblings: Siblings::default(),
             quirks: document.in_quirks_mode(),
             order: document.in_order(),
             at: 0,
@@ -1465,6 +1467,7 @@ impl Computing {
         let Computing {
             styles,
             positions,
+            siblings,
             initial,
             root_font_size,
             ancestors,
@@ -1475,9 +1478,10 @@ impl Computing {
             variables,
             ..
         } = self;
-        let context = Context {
+        let mut context = Context {
             document,
             positions,
+            siblings,
             quirks: *quirks,
         };
         ancestors.leave_to(depth);
@@ -1499,7 +1503,7 @@ impl Computing {
                     .is_some_and(|p| matches!(p.data, NodeData::Document { .. }));
                 let picture = is_picture(element);
                 let media = &styles.made_for.media;
-                let mut cascade = Cascade::new(&context, ancestors, (page_rules, media), id);
+                let mut cascade = Cascade::new(&mut context, ancestors, (page_rules, media), id);
                 // The words in a header cell are in the middle unless something around
                 // it says where text goes.
                 if element.name == "th" && parent.text_align == TextAlign::Start {
@@ -1785,7 +1789,7 @@ struct Found<'a> {
 
 impl<'a> Cascade<'a> {
     fn new(
-        context: &Context,
+        context: &mut Context,
         ancestors: &Ancestors,
         (page_rules, media): (&'a RuleSet, &[bool]),
         id: NodeId,
@@ -2976,25 +2980,26 @@ mod tests {
         assert_eq!(style_of(&document, &styles, "p").color.a, 128);
     }
 
+    /// How the time grows, not how long it takes, so that a slow or busy
+    /// machine passes. Eight times the elements take about eight times as
+    /// long; comparing each with all the others would take 64 times.
+    fn check_growth(few: usize, page: impl Fn(usize) -> String) {
+        let time = |elements: usize| {
+            let page = page(elements);
+            let start = std::time::Instant::now();
+            let (_, styles, _) = styled(&page);
+            assert!(styles.distinct() < 10);
+            start.elapsed()
+        };
+        let least = (0..3).map(|_| time(few)).min().unwrap_or_default();
+        let many = time(few * 8);
+        assert!(many < least * 24, "{least:?} became {many:?}");
+    }
+
     #[test]
     fn many_elements_and_rules_style_in_reasonable_time() {
-        // How the time grows, not how long it takes, so that a slow or busy
-        // machine passes. Eight times the elements take about eight times as
-        // long; comparing each with all the others would take 64 times.
-        fn check(few: usize, page: impl Fn(usize) -> String) {
-            let time = |elements: usize| {
-                let page = page(elements);
-                let start = std::time::Instant::now();
-                let (_, styles, _) = styled(&page);
-                assert!(styles.distinct() < 10);
-                start.elapsed()
-            };
-            let least = (0..3).map(|_| time(few)).min().unwrap_or_default();
-            let many = time(few * 8);
-            assert!(many < least * 24, "{least:?} became {many:?}");
-        }
         // Many rules to try for each element.
-        check(1_250, |elements| {
+        check_growth(1_250, |elements| {
             let mut page = String::from("<!DOCTYPE html><style>");
             for n in 0..500 {
                 page.push_str(&format!(
@@ -3012,9 +3017,26 @@ mod tests {
             page
         });
         // Many siblings to count for each element.
-        check(5_000, |elements| {
+        check_growth(5_000, |elements| {
             let rule = "<!DOCTYPE html><style>p:nth-child(2n+1) { color: red }</style>";
             format!("{rule}{}", "<p>x</p>".repeat(elements))
+        });
+    }
+
+    #[test]
+    fn many_siblings_style_in_reasonable_time() {
+        // Many siblings to look for something among that is not there.
+        check_growth(500, |elements| {
+            let selector = "z".to_owned() + &" ~ .a".repeat(60);
+            let rule = format!("<!DOCTYPE html><style>{selector} {{ color: red }}</style>");
+            format!("{rule}{}", "<i class=a></i>".repeat(elements))
+        });
+        // Many comments between two siblings that many elements ask about.
+        check_growth(1_500, |elements| {
+            let rule = "<!DOCTYPE html><style>.a + .b i { color: red }</style><p class=c></p>";
+            let comments = "<!---->".repeat(elements);
+            let inside = "<i></i>".repeat(elements);
+            format!("{rule}{comments}<p class=b>{inside}</p>")
         });
     }
 }

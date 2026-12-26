@@ -6,7 +6,7 @@ use crate::Page;
 use crate::css::{parser, selector};
 use crate::dom::{Namespace, NodeId};
 use crate::lines::Piece;
-use crate::style::matching::{Context, Positions};
+use crate::style::matching::{Context, Positions, Siblings};
 use crate::style::{BOTTOM, LEFT, Position, RIGHT, TOP};
 use std::collections::HashMap;
 
@@ -69,9 +69,11 @@ impl Page {
         let shapes = self.shapes_by_node()?;
         let document = &self.document;
         let positions = Positions::build(document);
-        let context = Context {
+        let mut siblings = Siblings::default();
+        let mut context = Context {
             document,
             positions: &positions,
+            siblings: &mut siblings,
             quirks: document.in_quirks_mode(),
         };
         let order = document.in_order();
