@@ -10,9 +10,9 @@
 //! (`font-family`,
 //! `font-size`, `font-weight`, `font-style`, `line-height` and `font`), text
 //! (`text-align` with the `-webkit-` values that also move blocks, `text-indent`, `letter-spacing`, `word-spacing`,
-//! `text-transform`, solid `text-decoration` lines, `white-space`,
-//! `vertical-align`), the box model (`width`, `height` and their minimums and
-//! maximums, margins, padding, borders, `box-sizing`), positioning (`position`
+//! `text-transform`, solid `text-decoration` lines, `white-space`, `word-break`,
+//! `overflow-wrap`, `vertical-align`), the box model (`width`, `height` and their minimums and
+//! maximums, margins, padding, borders, `border-radius`, `box-sizing`), positioning (`position`
 //! with `sticky` as `static`, `top`, `right`, `bottom`, `left`, `z-index`, `float`,
 //! `clear`), `opacity`, `visibility`, `overflow` (`visible` and `hidden`),
 //! backgrounds with CSS 2's values (a colour and one picture, its repeat,
@@ -22,6 +22,10 @@
 //! parts, `order`, the `justify-` and `align-` properties and `gap`), grid ([`super::grid`])
 //! and, for `::before` and `::after`, `content`
 //! made of strings, counters, quotes and attributes.
+//!
+//! Names that go by the direction of the text, such as `margin-inline-start`, are other
+//! names of the physical ones, as all text runs from left to right in lines from top to
+//! bottom.
 //!
 //! Lengths, percentages and numbers may be worked out with `calc()` and its like
 //! ([`crate::css::math`]). What has a `var()` in it waits until the variables are known

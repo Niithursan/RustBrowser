@@ -24,7 +24,7 @@ fn load(contents: &str) -> Page {
         style_sheets: vec![],
         images: vec![PageFile {
             address: "rust-browser:test/blue.png".into(),
-            bytes: ball.into(),
+            bytes: ball,
         }],
     };
     let html = format!("{STYLE}{contents}");

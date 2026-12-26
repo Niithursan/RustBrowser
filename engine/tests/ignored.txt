@@ -1,6 +1,6 @@
 article: 0
 boxes: 0
-broken: 24
+broken: 23
     @container
     @layer
     @nonsense
@@ -12,7 +12,6 @@ broken: 24
     element ruby
     element svg
     element video
-    property border-radius
     property box-shadow
     property colour
     property transform

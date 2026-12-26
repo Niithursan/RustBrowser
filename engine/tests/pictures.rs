@@ -189,7 +189,7 @@ fn rules_page_at_scale_2() {
 }
 
 /// The Boxes page is longer than a screen: its pictures show all of it.
-const BOXES_HEIGHT: u32 = 2200;
+const BOXES_HEIGHT: u32 = 2490;
 
 #[test]
 fn boxes_page_at_scale_1() {
@@ -202,7 +202,7 @@ fn boxes_page_at_scale_2() {
 }
 
 /// So is the Article page.
-const ARTICLE_HEIGHT: u32 = 1280;
+const ARTICLE_HEIGHT: u32 = 1400;
 
 #[test]
 fn article_page_at_scale_1() {
