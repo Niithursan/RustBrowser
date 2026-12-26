@@ -265,6 +265,30 @@ pub fn link(document: &Document, node: NodeId) -> Option<(NodeId, &str)> {
     None
 }
 
+/// Whether the page wants this link opened in a window of its own: its `target`, or that of
+/// the first `<base>` with one, names any other than this. There are no others with names.
+pub fn wants_window(document: &Document, link: NodeId) -> bool {
+    let target = |id: NodeId, name: &str| {
+        let element = document.element(id)?;
+        let is_named = element.is(Namespace::Html, name);
+        element.attribute("target").filter(|_| is_named)
+    };
+    if document
+        .element(link)
+        .is_none_or(|element| !element.is(Namespace::Html, "a"))
+    {
+        return false;
+    }
+    let of_page = || {
+        let mut nodes = document.in_order().into_iter();
+        nodes.find_map(|(id, _)| target(id, "base"))
+    };
+    target(link, "a").or_else(of_page).is_some_and(|target| {
+        let this = ["", "_self", "_parent", "_top"];
+        !this.iter().any(|name| name.eq_ignore_ascii_case(target))
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use crate::{Hit, Page, Resources, Viewport};

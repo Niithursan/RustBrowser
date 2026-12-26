@@ -31,6 +31,7 @@ struct Page {
     number: u32,
     own: bool,
     clicks: u32,
+    asked_menu: bool,
     opened: bool,
     files: u32,
     waits_for_a_picture: bool,
@@ -65,6 +66,7 @@ impl Browser {
             number: self.session.next_page(address),
             own: address.starts_with("rust-browser:"),
             clicks: 1,
+            asked_menu: true,
             ..Page::default()
         };
         self.page.keeps_before = self.session.keeps_before();
@@ -74,6 +76,7 @@ impl Browser {
         }
         self.page.stopped = self.page.own;
         self.session.clicked(std::time::Instant::now());
+        self.session.ask_menu(std::time::Instant::now());
     }
 
     fn hear(&mut self, mut said: &[u8]) {
@@ -127,9 +130,15 @@ impl Browser {
                 assert!(file.is_none_or(|file| (1..=page.files).contains(&file.number())));
             }
             Outcome::Scrolled(y) => assert!(page.opened && y >= 0.0 && y.is_finite()),
-            Outcome::LinkFollowed(_) => {
+            Outcome::LinkFollowed { .. } => {
                 assert!(page.opened && page.ready && page.clicks > 0);
                 page.clicks -= 1;
+            }
+            // The one question it was asked.
+            Outcome::MenuAt(link) => {
+                assert!(page.opened && page.asked_menu);
+                assert!(link.is_none() || page.ready);
+                page.asked_menu = false;
             }
             Outcome::Wanted(Wanted {
                 file,

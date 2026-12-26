@@ -5,8 +5,13 @@
 //! checks, what the browser does with it. A message no correct page process
 //! could send stops the session for good.
 
-use crate::message::{FileKind, FilePart, MAX_FILES, Notice, SheetProblem, ToBrowser, ToPage};
-use std::time::{Duration, Instant};
+use crate::message::{
+    FileKind, FilePart, MAX_FILES, Notice, Opens, SheetProblem, ToBrowser, ToPage,
+};
+use std::{
+    collections::VecDeque,
+    time::{Duration, Instant},
+};
 use web_address::WebAddress;
 
 /// The Windows error for a refused file open (`ERROR_ACCESS_DENIED`). A locked-down
@@ -42,6 +47,17 @@ impl Questions {
     pub(crate) fn answered(&mut self, number: u32) -> bool {
         std::mem::take(&mut self.unanswered) && number == self.latest
     }
+}
+
+/// The browser's "what is at this point?" for a menu. Unlike [`Questions`] the person may
+/// ask again before the last one was answered.
+#[derive(Debug, Default)]
+struct MenuQuestions {
+    /// The numbers of the latest one asked and the latest one answered, 0 before the first.
+    asked: u32,
+    answered: u32,
+    /// When the latest was asked, while its answer still opens a menu.
+    since: Option<Instant>,
 }
 
 /// Why a locked-down process was stopped by its messages.
@@ -92,7 +108,13 @@ pub enum Outcome {
     /// The page needs this file: [`Session::may_tell`] what comes of it.
     Wanted(Wanted),
     /// A link to this address was clicked. Only a request.
-    LinkFollowed(String),
+    LinkFollowed {
+        address: String,
+        opens: Opens,
+    },
+    /// Where the link leads that the latest menu is about, if it is about one. Only what the
+    /// page process says.
+    MenuAt(Option<String>),
     Title(String),
     Notice(Notice),
     /// The page does without this style sheet, named at its top. No file is one that the
@@ -233,6 +255,10 @@ pub struct Session {
     /// When the latest was made, unless a link was followed with it or the page was hidden
     /// since.
     fresh_click: Option<Instant>,
+    /// The same of every click that opens a link behind the page, from the oldest: they
+    /// leave the page where it is, so the person can go on to the next link at once.
+    fresh_beside: VecDeque<Instant>,
+    menus: MenuQuestions,
 }
 
 /// Pointer moves and wheel turns, which can come far faster than a page is
@@ -265,6 +291,8 @@ impl Session {
             went_back: false,
             clicks: 0,
             fresh_click: None,
+            fresh_beside: VecDeque::new(),
+            menus: MenuQuestions::default(),
         }
     }
 
@@ -300,6 +328,8 @@ impl Session {
         self.page += 1;
         self.clicks = 0;
         self.fresh_click = None;
+        self.fresh_beside.clear();
+        self.menus.since = None;
         self.motion.pointer = None;
         self.motion.wheel = None;
         self.page
@@ -391,9 +421,29 @@ impl Session {
             .is_some_and(|at| now.saturating_duration_since(at) <= LONGEST_CLICK)
     }
 
+    /// As [`Session::clicked`], with a click that opens a link behind the page.
+    pub fn clicked_beside(&mut self, now: Instant) {
+        self.clicks = self.clicks.saturating_add(1);
+        self.drop_old_clicks(now);
+        self.fresh_beside.push_back(now);
+    }
+
+    /// As [`Session::take_click`], for a link that opens behind the page. Each click is
+    /// good for one.
+    pub fn take_click_beside(&mut self, now: Instant) -> bool {
+        self.drop_old_clicks(now);
+        self.fresh_beside.pop_front().is_some()
+    }
+
+    fn drop_old_clicks(&mut self, now: Instant) {
+        self.fresh_beside
+            .retain(|at| now.saturating_duration_since(*at) <= LONGEST_CLICK);
+    }
+
     /// The browser did not look for this long, in which a link may have waited for it.
     pub fn not_looked(&mut self, time: Duration) {
-        if let Some(at) = &mut self.fresh_click {
+        let waiting = [&mut self.fresh_click, &mut self.menus.since];
+        for at in waiting.into_iter().flatten().chain(&mut self.fresh_beside) {
             *at += time;
         }
     }
@@ -401,6 +451,27 @@ impl Session {
     /// The page is hidden: nobody clicks there any more.
     pub fn hidden(&mut self) {
         self.fresh_click = None;
+        self.fresh_beside.clear();
+        self.forget_menu();
+    }
+
+    /// Numbers a new question what a menu is about; only the latest one opens a menu.
+    pub fn ask_menu(&mut self, now: Instant) -> u32 {
+        self.menus.asked += 1;
+        self.menus.since = Some(now);
+        self.menus.asked
+    }
+
+    /// The person did something else: no menu opens for an answer that still comes.
+    pub fn forget_menu(&mut self) {
+        self.menus.since = None;
+    }
+
+    /// Whether the answer that came now still opens a menu: as with a link, not when the
+    /// person asked too long ago.
+    pub fn take_menu(&mut self, now: Instant) -> bool {
+        let since = self.menus.since.take();
+        since.is_some_and(|at| now.saturating_duration_since(at) <= LONGEST_CLICK)
     }
 
     /// The pointer moved to this point, with its main button `held` down or not.
@@ -532,12 +603,33 @@ impl Session {
                 }
                 Outcome::BeforeGone
             }
+            (Phase::Running, ToBrowser::MenuAt { number, link }) => {
+                let MenuQuestions {
+                    asked, answered, ..
+                } = self.menus;
+                if number != answered + 1 || number > asked {
+                    let what = "an answer about a menu never asked for";
+                    return Outcome::Stop(Fault::BadMessage(what));
+                }
+                self.menus.answered = number;
+                if self.opened != self.page {
+                    return Outcome::Late;
+                }
+                if link.is_some() && !self.loading.ready {
+                    let what = "a menu about a link of a page that is not ready";
+                    return Outcome::Stop(Fault::BadMessage(what));
+                }
+                if number < asked || self.menus.since.is_none() {
+                    return Outcome::Late;
+                }
+                Outcome::MenuAt(link)
+            }
             (
                 Phase::Running,
                 ToBrowser::Title(_)
                 | ToBrowser::Notice(_)
                 | ToBrowser::Scrolled { .. }
-                | ToBrowser::LinkFollowed(_)
+                | ToBrowser::LinkFollowed { .. }
                 | ToBrowser::Wanted { .. }
                 | ToBrowser::Ready
                 | ToBrowser::Complete
@@ -595,14 +687,14 @@ impl Session {
                 self.loading = before.unwrap_or_else(Loading::none);
                 Outcome::NoText
             }
-            (Phase::Running, ToBrowser::LinkFollowed(_)) if !self.loading.ready => {
+            (Phase::Running, ToBrowser::LinkFollowed { .. }) if !self.loading.ready => {
                 Outcome::Stop(Fault::BadMessage("a link of a page that is not ready"))
             }
-            (Phase::Running, ToBrowser::LinkFollowed(address)) => {
+            (Phase::Running, ToBrowser::LinkFollowed { address, opens }) => {
                 match self.clicks.checked_sub(1) {
                     Some(left) => {
                         self.clicks = left;
-                        Outcome::LinkFollowed(address)
+                        Outcome::LinkFollowed { address, opens }
                     }
                     None => Outcome::Stop(Fault::BadMessage("a link followed without a click")),
                 }
@@ -925,7 +1017,10 @@ mod tests {
         let scrolled = session.receive(ToBrowser::Scrolled { y: 1.0 });
         assert_eq!(scrolled, Outcome::Scrolled(1.0));
         session.clicked(Instant::now());
-        assert!(matches!(session.receive(link()), Outcome::LinkFollowed(_)));
+        assert!(matches!(
+            session.receive(link()),
+            Outcome::LinkFollowed { .. }
+        ));
         assert!(!session.stop_page());
         assert!(stops(&mut session, wanted(1, PAGE)));
 
@@ -1271,7 +1366,69 @@ mod tests {
     }
 
     fn link() -> ToBrowser {
-        ToBrowser::LinkFollowed("rust-browser:test/boxes".into())
+        ToBrowser::LinkFollowed {
+            address: "rust-browser:test/boxes".into(),
+            opens: Opens::Here,
+        }
+    }
+
+    fn menu(number: u32) -> ToBrowser {
+        ToBrowser::MenuAt {
+            number,
+            link: Some(PAGE.into()),
+        }
+    }
+
+    #[test]
+    fn a_menu_is_about_what_the_latest_question_asked() {
+        let now = Instant::now();
+        let after = |seconds| now + Duration::from_secs(seconds);
+        let opens = || Outcome::MenuAt(Some(PAGE.into()));
+
+        let mut session = ready();
+        assert!(stops(&mut session, menu(1)), "never asked");
+        let mut session = ready();
+        let first = session.ask_menu(now);
+        assert_eq!(session.receive(menu(first)), opens());
+        assert!(session.take_menu(after(5)) && !session.take_menu(after(5)));
+        assert!(stops(&mut session, menu(first)), "answered twice");
+
+        let mut session = ready();
+        let [first, second] = [0, 1].map(|seconds| session.ask_menu(after(seconds)));
+        assert_eq!(session.receive(menu(first)), Outcome::Late);
+        assert_eq!(session.receive(menu(second)), opens());
+        // The person went on meanwhile.
+        assert!(!session.take_menu(after(7)));
+        let mut session = ready();
+        session.ask_menu(now);
+        assert!(stops(&mut session, menu(2)), "not in order");
+
+        // Whatever else is done, and another page, make an answer late.
+        type Does = fn(&mut Session);
+        let others: [Does; 3] = [Session::forget_menu, Session::hidden, |session| {
+            session.next_page(PAGE);
+        }];
+        for other in others {
+            let mut session = ready();
+            let number = session.ask_menu(now);
+            other(&mut session);
+            assert_eq!(session.receive(menu(number)), Outcome::Late);
+            let next = session.ask_menu(now);
+            assert_eq!(next, number + 1);
+        }
+        // The browser was busy itself.
+        let mut session = ready();
+        session.ask_menu(now);
+        session.not_looked(Duration::from_secs(20));
+        assert!(session.take_menu(after(25)));
+
+        // Of a page that does not show there is no link to know of, but there is a menu.
+        let mut session = opened(PAGE);
+        let number = session.ask_menu(now);
+        let none = ToBrowser::MenuAt { number, link: None };
+        assert_eq!(session.receive(none), Outcome::MenuAt(None));
+        let number = session.ask_menu(now);
+        assert!(stops(&mut session, menu(number)));
     }
 
     #[test]
@@ -1284,7 +1441,10 @@ mod tests {
         session.clicked(Instant::now());
         assert_eq!(
             session.receive(link()),
-            Outcome::LinkFollowed("rust-browser:test/boxes".into())
+            Outcome::LinkFollowed {
+                address: "rust-browser:test/boxes".into(),
+                opens: Opens::Here,
+            }
         );
         assert!(matches!(
             session.receive(link()),
@@ -1304,6 +1464,16 @@ mod tests {
         session.clicked(clicked);
         session.clicked(clicked);
         assert!(session.take_click(after(5)) && !session.take_click(after(5)));
+        // Of links that open behind the page, several can be clicked before it answers.
+        session.clicked_beside(clicked);
+        session.clicked_beside(after(2));
+        session.clicked_beside(after(2));
+        assert!(!session.take_click(after(2)));
+        assert!(session.take_click_beside(after(5)) && session.take_click_beside(after(6)));
+        assert!(!session.take_click_beside(after(8)));
+        session.clicked_beside(clicked);
+        session.hidden();
+        assert!(!session.take_click_beside(clicked));
         session.clicked(clicked);
         session.not_looked(Duration::from_secs(20));
         assert!(session.take_click(after(25)));

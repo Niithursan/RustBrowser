@@ -3,7 +3,7 @@
 
 mod shipped;
 
-use own_engine::{Event, Fonts, Input, MAX_ADDRESS, Page, Picture, Resources, Viewport};
+use own_engine::{Event, Fonts, Input, MAX_ADDRESS, Opens, Page, Picture, Resources, Viewport};
 use std::path::Path;
 
 fn load(html: &[u8], base: &str) -> Page {
@@ -39,12 +39,23 @@ fn click(page: &mut Page, from: (f32, f32), to: (f32, f32)) -> Vec<Event> {
         clicks: 1,
         shift: false,
     });
-    events.extend(page.input(Input::PointerReleased { x: to.0, y: to.1 }));
+    events.extend(page.input(Input::PointerReleased {
+        x: to.0,
+        y: to.1,
+        control: false,
+    }));
     events
 }
 
 fn followed(address: &str) -> Vec<Event> {
-    vec![Event::LinkFollowed(address.into())]
+    opened(address, Opens::Here)
+}
+
+fn opened(address: &str, opens: Opens) -> Vec<Event> {
+    vec![Event::LinkFollowed {
+        address: address.into(),
+        opens,
+    }]
 }
 
 const AT: (f32, f32) = (5.0, 12.0);
@@ -64,7 +75,7 @@ fn the_start_pages_links_lead_to_every_other_test_page() {
     for y in 0..1200 {
         let at = (75.0, y as f32);
         for event in click(&mut page, at, at) {
-            let Event::LinkFollowed(address) = event else {
+            let Event::LinkFollowed { address, .. } = event else {
                 panic!("a click gave {event:?}");
             };
             if !found.contains(&address) {
@@ -112,12 +123,107 @@ fn a_click_inside_a_link_follows_it_and_one_beside_it_does_not() {
 #[test]
 fn a_release_without_a_press_follows_nothing() {
     let mut page = line("<a href=boxes>one</a>");
-    assert_eq!(page.input(Input::PointerReleased { x: AT.0, y: AT.1 }), []);
+    assert_eq!(
+        page.input(Input::PointerReleased {
+            x: AT.0,
+            y: AT.1,
+            control: false,
+        }),
+        []
+    );
     assert_eq!(
         click(&mut page, AT, AT),
         followed("rust-browser:test/boxes")
     );
-    assert_eq!(page.input(Input::PointerReleased { x: AT.0, y: AT.1 }), []);
+    assert_eq!(
+        page.input(Input::PointerReleased {
+            x: AT.0,
+            y: AT.1,
+            control: false,
+        }),
+        []
+    );
+}
+
+#[test]
+fn a_link_that_asks_for_a_window_of_its_own_opens_in_front() {
+    let asks = |html: &str| {
+        let events = click(&mut line(html), AT, AT);
+        let [Event::LinkFollowed { opens, .. }] = events[..] else {
+            panic!("{html}: {events:?}");
+        };
+        opens == Opens::InFront
+    };
+    for (target, own_window) in [
+        ("_blank", true),
+        ("_BLANK", true),
+        // There is no other window or frame with a name.
+        ("story", true),
+        ("", false),
+        ("_self", false),
+        ("_Parent", false),
+        ("_top", false),
+    ] {
+        let link = format!("<a href=boxes target='{target}'>one</a>");
+        assert_eq!(asks(&link), own_window, "{target:?}");
+        let by_base = format!("<base target='{target}'><a href=boxes>one</a>");
+        assert_eq!(asks(&by_base), own_window, "{target:?} of the page");
+    }
+    // The link's own word counts, and of several bases the first with one.
+    assert!(!asks(
+        "<base target=_blank><a href=boxes target=_self>one</a>"
+    ));
+    assert!(!asks(
+        "<base href=/><base target=_top><base target=_blank><a href=boxes>one</a>"
+    ));
+}
+
+#[test]
+fn a_click_with_control_or_the_middle_button_opens_a_link_behind() {
+    for link in [
+        "<a href=boxes>one</a>",
+        "<a href=boxes target=_blank>one</a>",
+    ] {
+        let mut page = line(&format!("{link} two"));
+        let behind = opened("rust-browser:test/boxes", Opens::Behind);
+        page.input(Input::PointerPressed {
+            x: AT.0,
+            y: AT.1,
+            clicks: 1,
+            shift: false,
+        });
+        let released = page.input(Input::PointerReleased {
+            x: AT.0,
+            y: AT.1,
+            control: true,
+        });
+        assert_eq!(released, behind);
+
+        let mut middle = |from: (f32, f32), to: (f32, f32)| {
+            let mut events = page.input(Input::MiddlePressed {
+                x: from.0,
+                y: from.1,
+            });
+            events.extend(page.input(Input::MiddleReleased { x: to.0, y: to.1 }));
+            events
+        };
+        assert_eq!(middle(AT, AT), behind);
+        let beside = (60.0, 12.0);
+        assert_eq!(middle(AT, beside), []);
+        assert_eq!(middle(beside, AT), []);
+        let released = page.input(Input::MiddleReleased { x: AT.0, y: AT.1 });
+        assert_eq!(released, []);
+    }
+}
+
+#[test]
+fn the_menu_is_told_the_link_at_its_point() {
+    let mut page = line("<a href=boxes target=_blank>one</a> two");
+    let link = page.menu_at(AT.0, AT.1).link;
+    assert_eq!(link.as_deref(), Some("rust-browser:test/boxes"));
+    for (x, y) in [(60.0, 12.0), (5.0, 200.0), (-1.0, 12.0)] {
+        assert_eq!(page.menu_at(x, y).link, None);
+    }
 }
 
 #[test]

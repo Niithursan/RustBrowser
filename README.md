@@ -1375,12 +1375,16 @@ only the memory of its picture, which is drawn again when the tab is shown. A cl
 on a link opens that test page in the same tab, with its address and title, and Back and Forward return to where each page was scrolled to. A link to a
 website is treated like a typed address, so for now it shows the refusal page. A link to
 anything else, such as a mail address, opens nowhere, and a notice says so; that includes a
-link to another part of the same page (`#part`). Until everything has arrived the tab shows
+click on a link to another part of the same page (`#part`), which opens only in another tab. Until everything has arrived the tab shows
 that it is loading. The page before stays in view until the new one has something to show;
 once the new one has answered, the address field shows its address and the page before takes
-no more input. Stop shows what has arrived, or stays on the page before if no text has. Links cannot be reached with
-the keyboard or opened in a new tab yet, and the list of pages is not saved with the
-session. A tab keeps its engine for its whole life, and Duplicate tab, Reopen closed tab and Reopen
+no more input. Stop shows what has arrived, or stays on the page before if no text has. Ctrl and a click, or a middle-click, opens a link in a new own-engine tab behind the page,
+and a link that asks for a new window opens one in front. Right-click a link for **Open link
+in new tab** (behind the page), **Open link in system engine** and **Copy link address**, and
+anywhere else, or press Shift+F10 or the Menu key, for **Back**, **Forward**, **Reload** and **Open
+page in system engine**. Test pages open only in the own engine, so their menus leave out the
+system engine. Links cannot be reached with the keyboard yet, and the list of pages is not
+saved with the session. A tab keeps its engine for its whole life, and Duplicate tab, Reopen closed tab and Reopen
 closed window keep it too. Own-engine tabs are saved with the
 session, website addresses included, and come back while the switch is on; turned off, they
 are left out at the next start (a version that does not know such a tab opens a new-tab page
@@ -1461,14 +1465,16 @@ Microsoft about an issuer of certificates it does not know, which a few tests sh
 `fetching/` runs in the network program (`network/`, `rust-browser-network.exe`), which the
 browser starts locked down for the first real site in an own-engine tab. It is packaged
 already, but no build opens real sites yet. On Windows its tests start it for real. In the
-browser itself five tests do, which open pages from the test server in a window. The first
-of these two follows links within a site and to another, goes back and forward and reloads;
-the second goes through refusal pages with each set of buttons:
+browser itself eight tests do, which open pages from the test server in a window. The first
+of these three follows links within a site and to another, goes back and forward and reloads;
+the second opens links in new tabs and goes through the menus of a link and of a page; the
+third goes through refusal pages with each set of buttons:
 
 ```powershell
 cargo build -p rust-browser-page
 cargo build -p rust-browser-network --features test-server
 cargo test --bin rust-browser native_own_engine_follows_links_across_sites -- --ignored
+cargo test --bin rust-browser native_own_engine_opens_links_beside_and_has_menus -- --ignored
 cargo test --bin rust-browser native_own_engine_says_why_a_website_does_not_open -- --ignored
 ```
 

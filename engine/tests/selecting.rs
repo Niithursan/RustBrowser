@@ -80,7 +80,11 @@ fn go(page: &mut Page, x: f32, y: f32) -> Vec<Event> {
 fn drag(page: &mut Page, from: (f32, f32), to: (f32, f32)) {
     press(page, from.0, from.1);
     assert_eq!(go(page, to.0, to.1), [Event::Changed]);
-    page.input(Input::PointerReleased { x: to.0, y: to.1 });
+    page.input(Input::PointerReleased {
+        x: to.0,
+        y: to.1,
+        control: false,
+    });
 }
 
 #[test]
@@ -202,7 +206,11 @@ fn a_drag_past_the_edge_scrolls_further_the_further_it_is_and_goes_on_marking() 
     // the first line.
     while step(&mut page, -300.0).is_some() {}
     assert_eq!(rows(&draw(&mut page, SIZE), 0, BLUE), Some((20, 100)));
-    page.input(Input::PointerReleased { x: 0.0, y: -300.0 });
+    page.input(Input::PointerReleased {
+        x: 0.0,
+        y: -300.0,
+        control: false,
+    });
     assert_eq!(go(&mut page, 0.0, 300.0), []);
 }
 
@@ -260,7 +268,11 @@ fn a_turn_of_the_wheel_during_a_drag_goes_on_marking() {
         [Event::Scrolled { y: 60.0 }, Event::Changed]
     );
     assert_eq!(rows(&draw(&mut page, SIZE), 0, BLUE), Some((0, 40)));
-    page.input(Input::PointerReleased { x: 0.0, y: 45.0 });
+    page.input(Input::PointerReleased {
+        x: 0.0,
+        y: 45.0,
+        control: false,
+    });
     assert_eq!(
         page.input(Input::Wheel { y: -60.0 }),
         [Event::Scrolled { y: 0.0 }]

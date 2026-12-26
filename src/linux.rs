@@ -3362,6 +3362,7 @@ impl Browser {
             own_page_hung: false,
             instead_page: None,
             instead_forwarded_to: None,
+            page_menu: false,
         };
         if let Ok(json) = serde_json::to_string(&state) {
             let sides = [&self.tabs_view, &self.library_view]
@@ -3668,7 +3669,12 @@ impl Browser {
             Command::SetOwnEngine(false)
             | Command::WaitForPage
             | Command::ClosePage
-            | Command::OpenInSystemEngine => {}
+            | Command::OpenInSystemEngine
+            | Command::PageMenu(
+                ui::PageMenuItem::OpenLink
+                | ui::PageMenuItem::CopyLink
+                | ui::PageMenuItem::OpenInSystemEngine,
+            ) => {}
             Command::SetOwnEngine(true) | Command::NewOwnEngineTab => {
                 return Err("The own engine is available only on Windows for now.".into());
             }

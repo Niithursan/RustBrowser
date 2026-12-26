@@ -16,7 +16,7 @@
 //! the browser's own calls.
 use page_bridge::{
     host::Picture,
-    message::{Key, Modifiers, Press},
+    message::{Button, Key, Modifiers, Press},
 };
 use std::{
     cell::{Cell, RefCell},
@@ -24,16 +24,18 @@ use std::{
 };
 use windows::{
     Win32::{
-        Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM},
+        Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
         Graphics::Gdi::{
             BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BeginPaint, CreateSolidBrush, DIB_RGB_COLORS,
-            DeleteObject, EndPaint, FillRect, InvalidateRect, PAINTSTRUCT, SetDIBitsToDevice,
+            DeleteObject, EndPaint, FillRect, InvalidateRect, PAINTSTRUCT, ScreenToClient,
+            SetDIBitsToDevice,
         },
         System::LibraryLoader::GetModuleHandleW,
         UI::{
             Input::KeyboardAndMouse::{
                 GetDoubleClickTime, GetFocus, GetKeyState, MAPVK_VK_TO_CHAR, MapVirtualKeyW,
-                ReleaseCapture, SetCapture, SetFocus, VK_CONTROL, VK_MENU, VK_SHIFT,
+                ReleaseCapture, SetCapture, SetFocus, VK_APPS, VK_CONTROL, VK_F10, VK_MENU,
+                VK_SHIFT,
             },
             WindowsAndMessaging::{
                 CreateWindowExW, DefWindowProcW, DestroyWindow, GA_ROOT, GWLP_USERDATA,
@@ -42,10 +44,10 @@ use windows::{
                 SM_CXDOUBLECLK, SM_CYDOUBLECLK, SPI_GETWHEELSCROLLLINES, SW_HIDE, SW_SHOWNA,
                 SWP_NOACTIVATE, SWP_NOZORDER, SetTimer, SetWindowLongPtrW, SetWindowPos,
                 ShowWindow, SystemParametersInfoW, WINDOW_EX_STYLE, WM_CAPTURECHANGED, WM_CHAR,
-                WM_ERASEBKGND, WM_KEYDOWN, WM_KILLFOCUS, WM_LBUTTONDOWN, WM_LBUTTONUP,
-                WM_MBUTTONDOWN, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCDESTROY, WM_PAINT,
-                WM_RBUTTONDOWN, WM_SETFOCUS, WM_SYSCHAR, WM_SYSKEYDOWN, WM_TIMER, WNDCLASSEXW,
-                WS_CHILD, WS_CLIPSIBLINGS, WS_POPUP,
+                WM_CONTEXTMENU, WM_ERASEBKGND, WM_KEYDOWN, WM_KEYUP, WM_KILLFOCUS, WM_LBUTTONDOWN,
+                WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL,
+                WM_NCDESTROY, WM_PAINT, WM_RBUTTONDOWN, WM_SETFOCUS, WM_SYSCHAR, WM_SYSKEYDOWN,
+                WM_TIMER, WNDCLASSEXW, WS_CHILD, WS_CLIPSIBLINGS, WS_POPUP,
             },
         },
     },
@@ -74,11 +76,15 @@ pub enum Input {
     Wheel {
         y: f32,
     },
-    /// The main button went down, or came up (`None`), at this point.
+    /// A button went down or came up at this point.
     PointerButton {
         x: f32,
         y: f32,
-        press: Option<Press>,
+        button: Button,
+    },
+    /// The person asked for a menu: with the pointer at this point, or with the keyboard.
+    Menu {
+        at: Option<(f32, f32)>,
     },
     Focus(bool),
 }
@@ -158,9 +164,10 @@ fn is_past_edge(y: i16, height: i32) -> bool {
     y < 1 || i32::from(y) >= height - 1
 }
 
-/// The bits of a mouse message that say that the main button and Shift are held.
+/// The bits of a mouse message that say that the main button, Shift and Ctrl are held.
 const MAIN_BUTTON: usize = 0x0001;
 const SHIFT: usize = 0x0004;
+const CONTROL: usize = 0x0008;
 
 impl Shared {
     fn push(&self, input: Input) {
@@ -691,6 +698,12 @@ unsafe extern "system" fn procedure(
             WM_LBUTTONDOWN | WM_MBUTTONDOWN | WM_RBUTTONDOWN => {
                 let _ = SetFocus(Some(hwnd));
                 if let Some(shared) = shared
+                    && message == WM_MBUTTONDOWN
+                {
+                    let (x, y) = shared.point(halves(lparam.0));
+                    let button = Button::MiddleDown;
+                    shared.push(Input::PointerButton { x, y, button });
+                } else if let Some(shared) = shared
                     && message == WM_LBUTTONDOWN
                 {
                     // Until it comes up, also outside the area.
@@ -712,7 +725,7 @@ unsafe extern "system" fn procedure(
                     shared.push(Input::PointerButton {
                         x,
                         y,
-                        press: Some(press),
+                        button: Button::Down(press),
                     });
                 }
                 LRESULT(0)
@@ -721,11 +734,39 @@ unsafe extern "system" fn procedure(
                 if let Some(shared) = shared {
                     shared.held_at.set(None);
                     let (x, y) = shared.point(halves(lparam.0));
-                    shared.push(Input::PointerButton { x, y, press: None });
+                    let control = wparam.0 & CONTROL != 0;
+                    let button = Button::Up { control };
+                    shared.push(Input::PointerButton { x, y, button });
                     shared.repeats.set(false);
                 }
                 let _ = KillTimer(Some(hwnd), PAST_EDGE_TIMER);
                 let _ = ReleaseCapture();
+                LRESULT(0)
+            }
+            WM_MBUTTONUP => {
+                if let Some(shared) = shared {
+                    let (x, y) = shared.point(halves(lparam.0));
+                    let button = Button::MiddleUp;
+                    shared.push(Input::PointerButton { x, y, button });
+                }
+                LRESULT(0)
+            }
+            // Windows sends it once the right button comes up.
+            WM_CONTEXTMENU => {
+                if let Some(shared) = shared
+                    && shared.held_at.get().is_none()
+                {
+                    let (x, y) = halves(lparam.0);
+                    let at = ((x, y) != (-1, -1)).then(|| {
+                        let mut at = POINT {
+                            x: x.into(),
+                            y: y.into(),
+                        };
+                        let _ = ScreenToClient(hwnd, &mut at);
+                        shared.point((at.x as i16, at.y as i16))
+                    });
+                    shared.push(Input::Menu { at });
+                }
                 LRESULT(0)
             }
             // Another window took the pointer, or it was given up: nobody hears of the button
@@ -782,6 +823,13 @@ unsafe extern "system" fn procedure(
                     if (shared.listener.shortcut)(code, modifiers, repeats) {
                         return LRESULT(0);
                     }
+                    // Left to Windows, F10 would go on to the window's own menu.
+                    if code == u32::from(VK_F10.0) && modifiers.shift {
+                        if !repeats {
+                            shared.push(Input::Menu { at: None });
+                        }
+                        return LRESULT(0);
+                    }
                     if let Some(key) = key(code) {
                         shared.push(Input::Key { key, modifiers });
                     }
@@ -789,6 +837,12 @@ unsafe extern "system" fn procedure(
                 // Windows' own keys with Alt, such as Alt+F4.
                 if message == WM_SYSKEYDOWN {
                     return DefWindowProcW(hwnd, message, wparam, lparam);
+                }
+                LRESULT(0)
+            }
+            WM_KEYUP if wparam.0 == usize::from(VK_APPS.0) => {
+                if let Some(shared) = shared {
+                    shared.push(Input::Menu { at: None });
                 }
                 LRESULT(0)
             }
@@ -837,11 +891,10 @@ unsafe extern "system" fn procedure(
             WM_MOUSEWHEEL => {
                 let (keys, turned) = halves(wparam.0 as isize);
                 // With Ctrl the wheel zooms: the browser's Ctrl and plus or minus.
-                const CONTROL: i16 = 0x0008;
                 const PLUS: u32 = 0xBB;
                 const MINUS: u32 = 0xBD;
                 if let Some(shared) = shared
-                    && keys & CONTROL != 0
+                    && keys as usize & CONTROL != 0
                 {
                     let control = Modifiers {
                         control: true,

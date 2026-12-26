@@ -14,8 +14,8 @@ use own_engine::{
     Delivery, Event, FileId, Fonts, Input, Notice as EngineNotice, Page, Picture, Viewport, Wanted,
 };
 use page_bridge::message::{
-    self, FONT_FILES, FileKind, FilePart, Key, Modifiers, Notice, Opening, Press, ReadError,
-    Reader, SheetProblem, Size, ToBrowser, ToPage, Writer,
+    self, Button, FONT_FILES, FileKind, FilePart, Key, Modifiers, Notice, Opening, Opens, Press,
+    ReadError, Reader, SheetProblem, Size, ToBrowser, ToPage, Writer,
 };
 use std::{
     collections::BTreeMap,
@@ -632,15 +632,26 @@ impl<W: Write, M: Memory> Loop<'_, W, M> {
                 self.input(Input::Wheel { y })?;
                 self.motion_handled()?;
             }
-            ToPage::PointerButton { x, y, press } => self.input(match press {
-                Some(Press { clicks, shift }) => Input::PointerPressed {
+            ToPage::PointerButton { x, y, button } => self.input(match button {
+                Button::Down(Press { clicks, shift }) => Input::PointerPressed {
                     x,
                     y,
                     clicks,
                     shift,
                 },
-                None => Input::PointerReleased { x, y },
+                Button::Up { control } => Input::PointerReleased { x, y, control },
+                Button::MiddleDown => Input::MiddlePressed { x, y },
+                Button::MiddleUp => Input::MiddleReleased { x, y },
             })?,
+            ToPage::MenuAsked { number, x, y } => {
+                let latest = self.opened.as_mut();
+                let menu = latest.map(|opened| opened.page.menu_at(x, y));
+                let (link, changed) = menu.map_or((None, None), |menu| (menu.link, menu.changed));
+                if let Some(changed) = changed {
+                    self.report(changed)?;
+                }
+                self.say(&ToBrowser::MenuAt { number, link })?;
+            }
             // Nothing is drawn without an area; the next size brings one.
             ToPage::Hidden => {
                 self.area = None;
@@ -816,7 +827,14 @@ impl<W: Write, M: Memory> Loop<'_, W, M> {
                 self.dirty = true;
                 ToBrowser::Scrolled { y }
             }
-            Event::LinkFollowed(address) => ToBrowser::LinkFollowed(address),
+            Event::LinkFollowed { address, opens } => ToBrowser::LinkFollowed {
+                address,
+                opens: match opens {
+                    own_engine::Opens::Here => Opens::Here,
+                    own_engine::Opens::InFront => Opens::InFront,
+                    own_engine::Opens::Behind => Opens::Behind,
+                },
+            },
             Event::Notice(EngineNotice::TooLarge) => ToBrowser::Notice(Notice::TooLarge),
             Event::Notice(EngineNotice::BrokenStructure) => {
                 ToBrowser::Notice(Notice::BrokenStructure)
@@ -1538,17 +1556,80 @@ mod tests {
         shift: false,
     };
 
+    fn boxes(opens: Opens) -> ToBrowser {
+        ToBrowser::LinkFollowed {
+            address: "rust-browser:test/boxes".into(),
+            opens,
+        }
+    }
+
+    #[test]
+    fn links_open_beside_the_page_and_menus_are_answered() {
+        let linked = Content {
+            html:
+                b"<style>body { margin: 0; font-size: 50px }</style><a href=boxes target=x>xx</a>"
+                    .to_vec(),
+            ..content()
+        };
+        let button = |button| {
+            Does::Says(ToPage::PointerButton {
+                x: 10.0,
+                y: 30.0,
+                button,
+            })
+        };
+        let menu = |number, y| Does::Says(ToPage::MenuAsked { number, x: 10.0, y });
+        let mut memory = memory_with(&[(7, 40 * 100 * 4)]);
+        let (exit, sent) = run(
+            &mut memory,
+            &[
+                // Every question is answered, also without a page.
+                menu(1, 30.0),
+                fonts_message(),
+                size(1, 40, 100, 7),
+                open(1, linked),
+                button(Button::Down(ONCE)),
+                button(Button::Up { control: false }),
+                button(Button::Down(ONCE)),
+                button(Button::Up { control: true }),
+                button(Button::MiddleDown),
+                button(Button::MiddleUp),
+                menu(2, 30.0),
+                menu(3, 90.0),
+            ],
+        );
+        assert_eq!(exit, Exit::Closed);
+        let is_picture = |said: &ToBrowser| matches!(said, ToBrowser::Picture { .. });
+        let said: Vec<_> = sent.into_iter().filter(|said| !is_picture(said)).collect();
+        let menu_at = |number, link: Option<&str>| ToBrowser::MenuAt {
+            number,
+            link: link.map(str::to_owned),
+        };
+        assert_eq!(
+            said[1..],
+            [
+                menu_at(1, None),
+                opened(1),
+                boxes(Opens::InFront),
+                boxes(Opens::Behind),
+                boxes(Opens::Behind),
+                menu_at(2, Some("rust-browser:test/boxes")),
+                menu_at(3, None),
+            ]
+        );
+    }
+
     #[test]
     fn a_clicked_link_is_reported_and_a_page_opens_where_it_was_left() {
         let linked = Content {
             html: b"<!DOCTYPE html><title>Links</title><style>body { margin: 0 } a { font-size: 50px }</style><a href=boxes>xxxx</a>".to_vec(),
             ..content()
         };
-        let button = |press| {
+        let button = |button| {
             Does::Says(ToPage::PointerButton {
                 x: 10.0,
                 y: 30.0,
-                press,
+                button,
             })
         };
         let mut memory = memory_with(&[(7, 40 * 100 * 4)]);
@@ -1558,8 +1639,8 @@ mod tests {
                 fonts_message(),
                 size(1, 40, 100, 7),
                 open(1, linked),
-                button(Some(ONCE)),
-                button(None),
+                button(Button::Down(ONCE)),
+                button(Button::Up { control: false }),
                 ToPage::BufferBack { size: 1 }.into(),
                 Does::Opens(
                     2,
@@ -1596,7 +1677,7 @@ mod tests {
                 opened(1),
                 ToBrowser::Title("Links".into()),
                 picture([255; 3]),
-                ToBrowser::LinkFollowed("rust-browser:test/boxes".into()),
+                boxes(Opens::Here),
                 opened(2),
                 picture([0x10, 0x20, 0x30]),
                 ToBrowser::Scrolled { y: 440.0 },

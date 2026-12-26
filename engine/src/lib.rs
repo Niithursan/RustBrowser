@@ -133,8 +133,13 @@ pub enum Input {
         shift: bool,
     },
     /// It came up again, anywhere: on the link it went down on, that link is
-    /// followed, unless it was dragged over the text.
-    PointerReleased { x: f32, y: f32 },
+    /// followed, unless it was dragged over the text. With `control` the link opens
+    /// [`Opens::Behind`].
+    PointerReleased { x: f32, y: f32, control: bool },
+    /// The pointer's middle button went down at this point of the page area.
+    MiddlePressed { x: f32, y: f32 },
+    /// It came up again: on the link it went down on, that opens [`Opens::Behind`].
+    MiddleReleased { x: f32, y: f32 },
     /// The page area gained or lost the keyboard, which the colour of a selection shows.
     Focus(bool),
 }
@@ -174,6 +179,11 @@ const LINE: f32 = 40.0;
 /// The share of the page area Page Down scrolls, so some lines stay in sight.
 const SCREEN: f32 = 0.875;
 
+struct LinkAt {
+    node: NodeId,
+    address: String,
+}
+
 /// Something the page reports to whoever shows it.
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
@@ -185,7 +195,7 @@ pub enum Event {
     /// A link was clicked. This is only a request: whoever shows the page
     /// decides whether to open the address. One that cannot be read, or is over
     /// [`MAX_ADDRESS`], comes as the page wrote it, so that they can say so.
-    LinkFollowed(String),
+    LinkFollowed { address: String, opens: Opens },
     /// Something the person should be told about the page.
     Notice(Notice),
     /// The page needs this file: [`Page::deliver`] it, or say that it is missing.
@@ -206,6 +216,26 @@ pub enum Event {
     /// The page is loaded: all its contents and files are in it, but for those that
     /// are missing.
     Complete,
+}
+
+/// Where a clicked link asks to be opened.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Opens {
+    /// In place of the page it is on.
+    Here,
+    /// Beside it, and shown at once: the page wants it in a window of its own.
+    InFront,
+    /// Beside it, while this page goes on being shown: the person asked for that.
+    Behind,
+}
+
+/// What a menu for a point of the page needs to know ([`Page::menu_at`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct MenuAt {
+    /// Where the link there leads, if one is there, as in [`Event::LinkFollowed`].
+    pub link: Option<String>,
+    /// [`Event::Changed`] if something was marked that no longer is.
+    pub changed: Option<Event>,
 }
 
 /// Why a page cannot use a style sheet.
@@ -367,6 +397,8 @@ pub struct Page {
     reported_y: f32,
     /// The link the pointer's button went down on.
     pressed: Option<NodeId>,
+    /// The same for the middle button.
+    middle_pressed: Option<NodeId>,
     marking: selection::Marking,
     /// The canvas colour of the last layout, opaque.
     background: [u8; 3],
@@ -490,6 +522,7 @@ impl Page {
             goal: None,
             reported_y: 0.0,
             pressed: None,
+            middle_pressed: None,
             marking: selection::Marking::default(),
             background: [255; 3],
             events: VecDeque::new(),
@@ -635,20 +668,25 @@ impl Page {
                 clicks,
                 shift,
             } => {
-                self.pressed = self.link_at(x, y).map(|(link, _)| link);
+                self.pressed = self.link_at(x, y).map(|link| link.node);
                 return self.press(x, y, clicks, shift).into_iter().collect();
             }
             Input::PointerMoved { x, y, held } => return self.drag_to(x, y, held),
-            Input::PointerReleased { x, y } => {
+            Input::PointerReleased { x, y, control } => {
                 self.release();
                 let pressed = self.pressed.take();
-                return match self.link_at(x, y) {
-                    Some((link, address)) if pressed == Some(link) => {
-                        let followed = Event::LinkFollowed(address);
-                        [followed].into_iter().chain(self.left_by_link()).collect()
-                    }
-                    _ => Vec::new(),
-                };
+                let followed = self.click_link(pressed, (x, y), control);
+                let left = followed.as_ref().and_then(|_| self.left_by_link());
+                return followed.into_iter().chain(left).collect();
+            }
+            Input::MiddlePressed { x, y } => {
+                self.middle_pressed = self.link_at(x, y).map(|link| link.node);
+                return Vec::new();
+            }
+            Input::MiddleReleased { x, y } => {
+                let pressed = self.middle_pressed.take();
+                let followed = self.click_link(pressed, (x, y), true);
+                return followed.into_iter().collect();
             }
             Input::Text(_) | Input::Focus(_) => return Vec::new(),
         };
@@ -836,10 +874,38 @@ impl Page {
         lookup::at(tree, &self.document, (x, y), scroll)
     }
 
-    /// The link at a point of the page area and the address it leads to.
-    fn link_at(&mut self, x: f32, y: f32) -> Option<(NodeId, String)> {
+    /// A button came up at a point after it went down on the link `pressed`, if on any.
+    fn click_link(
+        &mut self,
+        pressed: Option<NodeId>,
+        (x, y): (f32, f32),
+        behind: bool,
+    ) -> Option<Event> {
+        let link = self.link_at(x, y).filter(|l| pressed == Some(l.node))?;
+        let opens = if behind {
+            Opens::Behind
+        } else if lookup::wants_window(&self.document, link.node) {
+            Opens::InFront
+        } else {
+            Opens::Here
+        };
+        let address = link.address;
+        Some(Event::LinkFollowed { address, opens })
+    }
+
+    /// What a menu opened at a point of the page area is about. As in other browsers that
+    /// takes away what is marked elsewhere.
+    pub fn menu_at(&mut self, x: f32, y: f32) -> MenuAt {
+        MenuAt {
+            changed: self.unmark_beside(x, y),
+            link: self.link_at(x, y).map(|link| link.address),
+        }
+    }
+
+    /// The link at a point of the page area.
+    fn link_at(&mut self, x: f32, y: f32) -> Option<LinkAt> {
         let lookup::Found { hit, pseudo, .. } = self.find(x, y)?;
-        let (link, written) = match Embedded::of(&self.document, hit.node, &self.base) {
+        let (node, written) = match Embedded::of(&self.document, hit.node, &self.base) {
             // Its words are the link, not all of its box.
             Some(embedded) => {
                 let words = pseudo == Some(PseudoElement::Label);
@@ -851,7 +917,7 @@ impl Page {
             Ok(address) => address.as_str().to_owned(),
             Err(_) => written.to_owned(),
         };
-        Some((link, address))
+        Some(LinkAt { node, address })
     }
 
     /// The scroll position in whole screen pixels, so that boxes and letters
