@@ -30,6 +30,7 @@ fn draw(page: &mut Page, display_scale: f32, zoom_percent: f32) -> Picture {
         width: WIDTH,
         height: HEIGHT,
         scale: display_scale * (zoom_percent / 100.0),
+        scrollbar: 0
     }));
     let mut picture = Picture::new(WIDTH, HEIGHT).unwrap();
     page.draw(&mut picture).unwrap();
@@ -45,9 +46,9 @@ fn scale_1_at_zoom_200_and_scale_2_at_zoom_100_give_identical_pictures() {
         // Open and scrolled at 100% before it is zoomed.
         let mut zoomed = load(html);
         let before = draw(&mut zoomed, 1.0, 100.0);
-        let events = zoomed.input(Input::Wheel { y: 50.0 });
+        let events = zoomed.input(Input::Wheel { x: 0.0, y: 50.0 });
         let scroll = events.iter().find_map(|event| match event {
-            Event::Scrolled { y } => Some(*y),
+            Event::Scrolled { y, .. } => Some(*y),
             _ => None,
         });
         while zoomed.next_event().is_some() {}
@@ -57,7 +58,7 @@ fn scale_1_at_zoom_200_and_scale_2_at_zoom_100_give_identical_pictures() {
         scroll = scrolled(&mut zoomed, scroll);
 
         let mut dense = load(html);
-        dense.start_at(scroll);
+        dense.start_at(0.0, scroll);
         let dense = draw(&mut dense, 2.0, 100.0);
 
         assert!(
@@ -84,7 +85,7 @@ fn text(first: &str, paragraphs: u32) -> Vec<u8> {
 fn scrolled(page: &mut Page, before: f32) -> f32 {
     let mut y = before;
     while let Some(event) = page.next_event() {
-        if let Event::Scrolled { y: to } = event {
+        if let Event::Scrolled { x: 0.0, y: to, .. } = event {
             y = to;
         }
     }
@@ -92,8 +93,8 @@ fn scrolled(page: &mut Page, before: f32) -> f32 {
 }
 
 fn wheel(page: &mut Page, by: f32) -> f32 {
-    match page.input(Input::Wheel { y: by })[..] {
-        [Event::Scrolled { y }] => y,
+    match page.input(Input::Wheel { x: 0.0, y: by })[..] {
+        [Event::Scrolled { y, .. }] => y,
         ref other => panic!("{other:?}"),
     }
 }

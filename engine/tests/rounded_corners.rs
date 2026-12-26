@@ -32,7 +32,8 @@ fn load(contents: &str) -> Page {
     assert!(page.set_viewport(Viewport {
         width: 200,
         height: 100,
-        scale: 1.0
+        scale: 1.0,
+        scrollbar: 0
     }));
     assert_eq!(page.ignored(), [""; 0], "{contents}");
     page

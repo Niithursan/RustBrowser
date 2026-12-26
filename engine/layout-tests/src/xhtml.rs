@@ -165,7 +165,8 @@ mod tests {
         assert!(page.set_viewport(Viewport {
             width: 8,
             height: 8,
-            scale: 1.0
+            scale: 1.0,
+            scrollbar: 0
         }));
         let mut picture = Picture::new(8, 8).unwrap();
         assert_eq!(page.draw(&mut picture), Some(Drawn::Complete));

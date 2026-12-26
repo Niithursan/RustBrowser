@@ -107,7 +107,7 @@ fn engine_picture(content: &Content, width: u32, height: u32, scale: f32) -> Vec
 
 /// The same, scrolled `y` CSS pixels down.
 fn engine_picture_at(content: &Content, size: (u32, u32), scale: f32, y: f32) -> Vec<u8> {
-    engine_picture_after(content, size, scale, [Input::Wheel { y }])
+    engine_picture_after(content, size, scale, [Input::Wheel { x: 0.0, y }])
 }
 
 fn engine_picture_after(
@@ -116,21 +116,31 @@ fn engine_picture_after(
     scale: f32,
     inputs: impl IntoIterator<Item = Input>,
 ) -> Vec<u8> {
+    let area = Viewport {
+        width,
+        height,
+        scale,
+        scrollbar: 0,
+    };
+    engine_picture_in(content, area, inputs)
+}
+
+fn engine_picture_in(
+    content: &Content,
+    area: Viewport,
+    inputs: impl IntoIterator<Item = Input>,
+) -> Vec<u8> {
     let resources = Resources {
         fonts: fonts(),
         style_sheets: content.style_sheets.clone(),
         images: content.images.clone(),
     };
     let mut page = Page::load(&content.html, &content.address, resources);
-    assert!(page.set_viewport(Viewport {
-        width,
-        height,
-        scale
-    }));
+    assert!(page.set_viewport(area));
     for input in inputs {
         page.input(input);
     }
-    let mut picture = Picture::new(width, height).unwrap();
+    let mut picture = Picture::new(area.width, area.height).unwrap();
     page.draw(&mut picture).unwrap();
     picture.pixels().to_vec()
 }
@@ -165,7 +175,7 @@ impl Signal {
         process.open(Opening {
             address: page.address.clone(),
             sent: Sent::default(),
-            scroll: Some(scroll),
+            scroll: Some([0.0, scroll]),
         });
         process.add(&page.html);
         process.end();
@@ -270,7 +280,7 @@ fn a_test_page_comes_back_identical_to_the_engines_own_picture() {
         let mut process = PageProcess::start(&launcher, &fonts, signal.wake()).unwrap();
         let page = content(name);
         signal.load(&mut process, page.clone(), 0.0);
-        process.resize(1200, 820, 1.0).unwrap();
+        process.resize(1200, 820, 1.0, 0).unwrap();
         let changes = signal.loaded(&mut process, (1200, 820));
 
         assert_eq!(process.status(), &Status::Running);
@@ -318,7 +328,7 @@ fn every_test_page_stays_within_its_memory_limit() {
         let signal = Arc::new(Signal::default());
         let mut process = PageProcess::start(&launcher, &fonts, signal.wake()).unwrap();
         signal.load(&mut process, content(&name), 0.0);
-        process.resize(1200, 820, 1.0).unwrap();
+        process.resize(1200, 820, 1.0, 0).unwrap();
         signal.loaded(&mut process, (1200, 820));
         let memory = process.memory_for_tests().unwrap() as f64 / f64::from(1 << 20);
         let limit = most_memory(&name);
@@ -339,15 +349,15 @@ fn a_picture_for_an_old_size_is_ignored() {
     let mut process = PageProcess::start(&launcher, &fonts, signal.wake()).unwrap();
     let page = content("boxes");
     signal.load(&mut process, page.clone(), 0.0);
-    process.resize(400, 300, 1.0).unwrap();
-    process.resize(500, 320, 2.0).unwrap();
+    process.resize(400, 300, 1.0, 0).unwrap();
+    process.resize(500, 320, 2.0, 0).unwrap();
     signal.loaded(&mut process, (500, 320));
     let picture = process.picture().unwrap();
     assert_eq!(picture.size, 2);
     assert_eq!(picture.pixels, engine_picture(&page, 500, 320, 2.0));
 
     // After a picture, the next size still wins over any late one.
-    process.resize(300, 200, 1.0).unwrap();
+    process.resize(300, 200, 1.0, 0).unwrap();
     signal.until(&mut process, |p, _| picture_of(p, (300, 200)));
     assert_eq!(process.picture().unwrap().size, 3);
     assert_eq!(process.status(), &Status::Running);
@@ -362,13 +372,13 @@ fn wheel_and_keys_scroll_the_page_and_a_new_size_keeps_the_position() {
     let page = content("boxes");
     signal.load(&mut process, page.clone(), 0.0);
     process.set_focused(true);
-    process.resize(600, 450, 1.5).unwrap();
+    process.resize(600, 450, 1.5, 0).unwrap();
     signal.loaded(&mut process, (600, 450));
     assert_eq!(process.picture().unwrap().background, [0xF3, 0xF1, 0xEC]);
 
     // However the ten turns are merged, they add up.
     for _ in 0..10 {
-        process.wheel(30.0);
+        process.wheel(0.0, 30.0);
         process.pointer_moved(10.0, 20.0, false);
     }
     process.key(Key::Down, Modifiers::default());
@@ -377,15 +387,70 @@ fn wheel_and_keys_scroll_the_page_and_a_new_size_keeps_the_position() {
     let shown = |p: &PageProcess| p.picture().is_some_and(|p| p.pixels == wanted);
     let changes = signal.until(&mut process, |p, _| shown(p));
     let last = changes.iter().rev().find_map(|change| match change {
-        Change::Scrolled(y) => Some(*y),
+        Change::Scrolled([_, y]) => Some(*y),
         _ => None,
     });
     assert_eq!(last, Some(340.0));
 
-    process.resize(700, 300, 1.5).unwrap();
+    process.resize(700, 300, 1.5, 0).unwrap();
     signal.until(&mut process, |p, _| picture_of(p, (700, 300)));
     let wanted = engine_picture_at(&page, (700, 300), 1.5, 340.0);
     assert!(process.picture().unwrap().pixels == wanted);
+    assert_eq!(process.status(), &Status::Running);
+}
+
+#[test]
+fn scrollbars_scroll_the_page_both_ways() {
+    let launcher = launcher();
+    let fonts = shared_fonts();
+    let signal = Arc::new(Signal::default());
+    let mut process = PageProcess::start(&launcher, &fonts, signal.wake()).unwrap();
+    let page = content("boxes");
+    signal.load(&mut process, page.clone(), 0.0);
+    let area = Viewport {
+        width: 600,
+        height: 450,
+        scale: 1.5,
+        scrollbar: 23,
+    };
+    process.resize(600, 450, 1.5, 23).unwrap();
+    signal.loaded(&mut process, (600, 450));
+    let shows = |process: &PageProcess, x: f32, y: f32| {
+        let wanted = engine_picture_in(&page, area, [Input::Wheel { x, y }]);
+        process.picture().is_some_and(|p| p.pixels == wanted)
+    };
+    assert!(shows(&process, 0.0, 0.0));
+    process.wheel(20.0, 30.0);
+    process.wheel(10.0, 10.0);
+    signal.until(&mut process, |p, _| p.scroll() == [30.0, 40.0]);
+    signal.until(&mut process, |p, _| shows(p, 30.0, 40.0));
+
+    // Held below the thumb, at the lower end of the bar at the right, the page goes on for
+    // as long as it hears of that, a screen of 427 pixels at 150% at a time.
+    let [right, low] = [590.0 / 1.5, 420.0 / 1.5];
+    process.pointer_button(right, low, Button::Down(ONCE));
+    let screen = 427.0 / 1.5 * 0.875;
+    let start = Instant::now();
+    while process.scroll()[1] < 40.0 + 2.5 * screen {
+        assert!(start.elapsed() < WAIT, "{:?}", process.scroll());
+        process.pointer_moved(right, low, true);
+        std::thread::sleep(Duration::from_millis(10));
+        process.pump();
+    }
+    assert_eq!(process.scroll()[0], 30.0);
+    process.pointer_button(right, low, UP);
+
+    // The thumb goes with the pointer, also where that is out of the area.
+    process.key(Key::Home, Modifiers::default());
+    process.pointer_button(right, 5.0, Button::Down(ONCE));
+    process.pointer_moved(-500.0, 9000.0, true);
+    let changes = signal.until(&mut process, |p, _| p.scroll()[1] > 40.0 + 2.5 * screen);
+    process.pointer_moved(-500.0, -9000.0, true);
+    process.pointer_button(-500.0, -9000.0, UP);
+    signal.until(&mut process, |p, _| p.scroll() == [30.0, 0.0]);
+    signal.until(&mut process, |p, _| shows(p, 30.0, 0.0));
+    let is_link = |change: &Change| matches!(change, Change::LinkFollowed { .. });
+    assert!(!changes.iter().any(is_link));
     assert_eq!(process.status(), &Status::Running);
 }
 
@@ -399,7 +464,7 @@ fn text_is_marked_and_the_keyboard_is_known_to_every_page() {
     signal.load(&mut process, page.clone(), 0.0);
     process.set_focused(true);
     let size = (600, 450);
-    process.resize(size.0, size.1, 1.0).unwrap();
+    process.resize(size.0, size.1, 1.0, 0).unwrap();
     signal.loaded(&mut process, size);
     let plain = process.picture().unwrap().pixels.clone();
     let shows = |process: &PageProcess, wanted: &[u8]| {
@@ -474,28 +539,28 @@ fn a_zoomed_page_reports_where_it_is_and_comes_back_exactly() {
         page.html.extend(format!("<p>{text}").bytes());
     }
     signal.load(&mut process, page.clone(), 0.0);
-    process.resize(600, 450, 1.0).unwrap();
+    process.resize(600, 450, 1.0, 0).unwrap();
     signal.loaded(&mut process, (600, 450));
-    process.wheel(500.0);
-    signal.until(&mut process, |p, _| p.scroll() == 500.0);
+    process.wheel(0.0, 500.0);
+    signal.until(&mut process, |p, _| p.scroll()[1] == 500.0);
     let before = engine_picture_at(&page, (600, 450), 1.0, 500.0);
     signal.until(&mut process, |p, _| p.picture().unwrap().pixels == before);
 
     let zoomed_size = process.picture().unwrap().size + 1;
-    process.resize(600, 450, 1.5).unwrap();
+    process.resize(600, 450, 1.5, 0).unwrap();
     signal.until(&mut process, |p, _| {
         p.picture().unwrap().size == zoomed_size
     });
-    let y = process.scroll();
+    let y = process.scroll()[1];
     assert!(y > 500.0, "the text above wraps more often: {y}");
     let wanted = engine_picture_at(&page, (600, 450), 1.5, y);
     assert!(process.picture().unwrap().pixels == wanted);
 
-    process.resize(600, 450, 1.0).unwrap();
+    process.resize(600, 450, 1.0, 0).unwrap();
     signal.until(&mut process, |p, _| {
         p.picture().unwrap().size == zoomed_size + 1
     });
-    assert!((process.scroll() - 500.0).abs() < 0.1);
+    assert!((process.scroll()[1] - 500.0).abs() < 0.1);
     assert!(process.picture().unwrap().pixels == before);
     assert_eq!(process.status(), &Status::Running);
 }
@@ -510,7 +575,7 @@ fn a_hidden_page_gives_up_its_picture_memory_and_comes_back_as_it_was() {
     let mut process = PageProcess::start(&launcher, &fonts, signal.wake()).unwrap();
     let page = content("boxes");
     signal.load(&mut process, page.clone(), 100.0);
-    process.resize(2000, 1500, 2.0).unwrap();
+    process.resize(2000, 1500, 2.0, 0).unwrap();
     signal.loaded(&mut process, (2000, 1500));
     let wanted = engine_picture_at(&page, (2000, 1500), 2.0, 100.0);
     assert!(process.picture().unwrap().pixels == wanted);
@@ -529,9 +594,9 @@ fn a_hidden_page_gives_up_its_picture_memory_and_comes_back_as_it_was() {
     assert!(process.picture().is_none());
 
     // Hidden again before its picture came, then shown.
-    process.resize(2000, 1500, 2.0).unwrap();
+    process.resize(2000, 1500, 2.0, 0).unwrap();
     process.hide();
-    process.resize(2000, 1500, 2.0).unwrap();
+    process.resize(2000, 1500, 2.0, 0).unwrap();
     signal.until(&mut process, |p, _| picture_of(p, (2000, 1500)));
     assert!(process.picture().unwrap().pixels == wanted);
     assert_eq!(process.status(), &Status::Running);
@@ -583,7 +648,7 @@ fn a_loaded_page_gets_the_picture_that_a_new_size_needs() {
         .to_vec();
     signal.load(&mut process, page.clone(), 0.0);
     for size in [(400, 300), (600, 300), (400, 300)] {
-        process.resize(size.0, size.1, 1.0).unwrap();
+        process.resize(size.0, size.1, 1.0, 0).unwrap();
         let wanted = engine_picture(&page, size.0, size.1, 1.0);
         signal.until(&mut process, |process, _| {
             picture_of(process, size) && process.picture().unwrap().pixels == wanted
@@ -604,7 +669,7 @@ fn a_menu_opens_for_the_latest_question_only() {
         ..content("start")
     };
     signal.load(&mut process, page, 0.0);
-    process.resize(600, 450, 1.0).unwrap();
+    process.resize(600, 450, 1.0, 0).unwrap();
     signal.loaded(&mut process, (600, 450));
 
     let menu = |change: &Change| matches!(change, Change::MenuAt(_));
@@ -645,7 +710,7 @@ fn a_clicked_link_is_only_reported_and_the_browser_opens_pages_where_it_wants() 
     let signal = Arc::new(Signal::default());
     let mut process = PageProcess::start(&launcher, &fonts, signal.wake()).unwrap();
     signal.load(&mut process, content("start"), 0.0);
-    process.resize(600, 450, 1.0).unwrap();
+    process.resize(600, 450, 1.0, 0).unwrap();
     signal.loaded(&mut process, (600, 450));
 
     // A click on every few pixels down the links' first letters: the first
@@ -670,7 +735,7 @@ fn a_clicked_link_is_only_reported_and_the_browser_opens_pages_where_it_wants() 
     let boxes = content("boxes");
     signal.load(&mut process, boxes.clone(), 301.0);
     assert!(picture_of(&process, (600, 450)));
-    assert_eq!(process.scroll(), 301.0);
+    assert_eq!(process.scroll()[1], 301.0);
     let changes = signal.loaded(&mut process, (600, 450));
     assert!(process.picture().unwrap().pixels == engine_picture_at(&boxes, (600, 450), 1.0, 301.0));
     assert!(
@@ -695,7 +760,7 @@ fn a_page_process_keeps_the_page_before_until_the_next_shows() {
     let mut process = PageProcess::start(&launcher, &fonts, signal.wake()).unwrap();
     let boxes = content("boxes");
     signal.load(&mut process, boxes.clone(), 301.0);
-    process.resize(300, 200, 1.0).unwrap();
+    process.resize(300, 200, 1.0, 0).unwrap();
     signal.loaded(&mut process, (300, 200));
     let open = |process: &mut PageProcess, html: &str| {
         process.open(Opening {
@@ -711,22 +776,22 @@ fn a_page_process_keeps_the_page_before_until_the_next_shows() {
     };
 
     open(&mut process, "<!DOCTYPE html><title>Next</title>");
-    assert_eq!(process.scroll(), 0.0);
-    process.resize(400, 250, 1.0).unwrap();
+    assert_eq!(process.scroll()[1], 0.0);
+    process.resize(400, 250, 1.0, 0).unwrap();
     signal.until(&mut process, |p, _| picture_of(p, (400, 250)));
     assert!(shows_boxes(&process, (400, 250)));
     process.stop_page();
     let changes = signal.until(&mut process, |_, changes| changes.contains(&Change::NoText));
     assert!(!changes.contains(&Change::Ready), "{changes:?}");
-    assert_eq!(process.scroll(), 301.0);
+    assert_eq!(process.scroll()[1], 301.0);
 
     open(&mut process, "<!DOCTYPE html><title>Next</title><p>Text");
     process.end();
     assert!(process.go_back() && !process.go_back());
-    process.resize(300, 200, 1.0).unwrap();
+    process.resize(300, 200, 1.0, 0).unwrap();
     let changes = signal.until(&mut process, |p, _| picture_of(p, (300, 200)));
     assert!(shows_boxes(&process, (300, 200)));
-    assert_eq!(process.scroll(), 301.0);
+    assert_eq!(process.scroll()[1], 301.0);
     assert!(!changes.contains(&Change::Ready), "{changes:?}");
 
     // Stopped with text, it shows, and then there is no way back.
@@ -746,7 +811,7 @@ fn a_page_that_broke_off_shows_only_with_text_and_says_which_style_sheet_it_lack
     let fonts = shared_fonts();
     let signal = Arc::new(Signal::default());
     let mut process = PageProcess::start(&launcher, &fonts, signal.wake()).unwrap();
-    process.resize(300, 200, 1.0).unwrap();
+    process.resize(300, 200, 1.0, 0).unwrap();
     let mut broken_off = |text: &str| {
         process.open(Opening {
             address: "rust-browser:test/next".into(),
@@ -794,7 +859,7 @@ fn a_hole_in_the_lockdown_is_caught_and_nothing_is_sent() {
     let signal = Arc::new(Signal::default());
     let mut process = PageProcess::start(&launcher, &fonts, signal.wake()).unwrap();
     signal.load(&mut process, content("start"), 0.0);
-    process.resize(100, 100, 1.0).unwrap();
+    process.resize(100, 100, 1.0, 0).unwrap();
     let changes = signal.until(&mut process, |p, _| {
         matches!(p.status(), Status::Stopped(_))
     });
@@ -819,7 +884,7 @@ fn closing_ends_the_page_process() {
     let signal = Arc::new(Signal::default());
     let mut process = PageProcess::start(&launcher, &fonts, signal.wake()).unwrap();
     signal.load(&mut process, content("start"), 0.0);
-    process.resize(200, 100, 1.0).unwrap();
+    process.resize(200, 100, 1.0, 0).unwrap();
     signal.loaded(&mut process, (200, 100));
     process.close();
     assert_eq!(process.status(), &Status::Stopped(Stop::Closed));
@@ -838,7 +903,7 @@ fn stopped_by(how: Misbehaviour) -> (PageProcess, Vec<Change>) {
     let signal = Arc::new(Signal::default());
     let mut process = PageProcess::start(&launcher, &fonts, signal.wake()).unwrap();
     signal.load(&mut process, content("start"), 0.0);
-    process.resize(320, 200, 1.0).unwrap();
+    process.resize(320, 200, 1.0, 0).unwrap();
     let changes = signal.until(&mut process, |p, _| {
         matches!(p.status(), Status::Stopped(_))
     });
@@ -957,7 +1022,7 @@ fn first_picture_then(how: Misbehaviour) -> (Launcher, PageProcess, Arc<Signal>)
     let signal = Arc::new(Signal::default());
     let mut process = PageProcess::start(&launcher, &fonts, signal.wake()).unwrap();
     signal.load(&mut process, content("start"), 0.0);
-    process.resize(320, 200, 1.0).unwrap();
+    process.resize(320, 200, 1.0, 0).unwrap();
     signal.until(&mut process, |p, _| picture_of(p, (320, 200)));
     (launcher, process, signal)
 }
@@ -969,7 +1034,7 @@ fn a_page_process_that_answers_is_never_hung() {
     let signal = Arc::new(Signal::default());
     let mut process = PageProcess::start(&launcher, &fonts, signal.wake()).unwrap();
     signal.load(&mut process, content("start"), 0.0);
-    process.resize(200, 100, 1.0).unwrap();
+    process.resize(200, 100, 1.0, 0).unwrap();
     let started = Instant::now();
     let changes = signal.until(&mut process, |_, _| {
         started.elapsed() > HANG + Duration::from_secs(2)
@@ -987,7 +1052,7 @@ fn a_page_that_waits_for_a_file_is_not_hung_and_shows_without_it_after_a_while()
     let fonts = shared_fonts();
     let signal = Arc::new(Signal::default());
     let mut process = PageProcess::start(&launcher, &fonts, signal.wake()).unwrap();
-    process.resize(100, 50, 1.0).unwrap();
+    process.resize(100, 50, 1.0, 0).unwrap();
     process.open(Opening {
         address: "https://a.example/page".into(),
         sent: Sent {
@@ -1058,7 +1123,7 @@ fn a_packed_page_and_style_sheet_in_other_encodings_show_as_they_should() {
     let fonts = shared_fonts();
     let signal = Arc::new(Signal::default());
     let mut process = PageProcess::start(&launcher, &fonts, signal.wake()).unwrap();
-    process.resize(100, 50, 1.0).unwrap();
+    process.resize(100, 50, 1.0, 0).unwrap();
     process.open(Opening {
         address: "https://a.example/page".into(),
         sent: Sent {
@@ -1202,7 +1267,7 @@ fn opened_with(
         },
         0.0,
     );
-    process.resize(100, 50, 1.0).unwrap();
+    process.resize(100, 50, 1.0, 0).unwrap();
     let changes = signal.within(LONG_WAIT, &mut process, |p, changes| {
         let is_complete = changes.contains(&Change::Complete);
         (is_complete && picture_of(p, (100, 50))) || matches!(p.status(), Status::Stopped(_))
@@ -1434,7 +1499,7 @@ fn a_picture_that_takes_too_long_is_a_hang_even_if_the_page_process_answers() {
     let signal = Arc::new(Signal::default());
     let mut process = PageProcess::start(&launcher, &fonts, signal.wake()).unwrap();
     signal.load(&mut process, content("start"), 0.0);
-    process.resize(320, 200, 1.0).unwrap();
+    process.resize(320, 200, 1.0, 0).unwrap();
     let since = Instant::now();
     let changes = signal.until(&mut process, |p, _| p.hung());
     assert!(since.elapsed() >= HANG - Duration::from_millis(100));
@@ -1500,7 +1565,7 @@ fn attacker(launcher: &Launcher, fonts: &SharedFonts) -> (PageProcess, Arc<Signa
     let signal = Arc::new(Signal::default());
     let mut process = PageProcess::start(launcher, fonts, signal.wake()).unwrap();
     signal.load(&mut process, content("start"), 0.0);
-    process.resize(320, 200, 1.0).unwrap();
+    process.resize(320, 200, 1.0, 0).unwrap();
     signal.until(&mut process, |p, _| picture_of(p, (320, 200)));
     (process, signal)
 }
@@ -1675,7 +1740,7 @@ fn just_below_the_limit_a_page_process_stays_and_just_above_it_is_ended() {
             page.0.text(format!("{kind} 4"));
             assert!(page.0.has_ended(WAIT), "{kind}, {limit}: it still runs");
             // A size sent to it now fails, which must not pass for a crash.
-            page.0.resize(300, 100, 1.0).unwrap();
+            page.0.resize(300, 100, 1.0, 0).unwrap();
             let changes = page.0.pump();
             let stops = |change: &&Change| matches!(change, Change::Stopped(_));
             assert_eq!(
@@ -1797,7 +1862,7 @@ fn without_a_reading_of_shared_memory_the_check_says_so_and_test_pages_still_ope
     let signal = Arc::new(Signal::default());
     let mut process = PageProcess::start(&launcher, &fonts, signal.wake()).unwrap();
     signal.load(&mut process, content("start"), 0.0);
-    process.resize(320, 200, 1.0).unwrap();
+    process.resize(320, 200, 1.0, 0).unwrap();
     signal.loaded(&mut process, (320, 200));
     assert_eq!(process.status(), &Status::Running);
     assert_eq!(launcher.memory_reading(), Err(MissingReading::LeftOut));
@@ -1869,7 +1934,7 @@ fn how_long_a_page_process_takes_to_open_a_test_page() {
         let mut process = PageProcess::start(&launcher, &fonts, signal.wake()).unwrap();
         starts.push(since.elapsed());
         signal.load(&mut process, page.clone(), 0.0);
-        process.resize(1200, 820, 1.0).unwrap();
+        process.resize(1200, 820, 1.0, 0).unwrap();
         signal.loaded(&mut process, (1200, 820));
         pictures.push(since.elapsed());
     }

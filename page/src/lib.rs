@@ -430,8 +430,8 @@ impl<W: Write, M: Memory> Loop<'_, W, M> {
         self.opened = None;
         self.say(&ToBrowser::PageOpened { number })?;
         let mut page = Page::open(&opening.address, engine_sent(opening.sent), fonts);
-        if let Some(y) = opening.scroll {
-            page.start_at(y);
+        if let Some([x, y]) = opening.scroll {
+            page.start_at(x, y);
         }
         if let Some(area) = &self.area {
             set_viewport(&mut page, area.size)?;
@@ -628,8 +628,8 @@ impl<W: Write, M: Memory> Loop<'_, W, M> {
                 self.input(Input::PointerMoved { x, y, held })?;
                 self.motion_handled()?;
             }
-            ToPage::Wheel { y } => {
-                self.input(Input::Wheel { y })?;
+            ToPage::Wheel { x, y } => {
+                self.input(Input::Wheel { x, y })?;
                 self.motion_handled()?;
             }
             ToPage::PointerButton { x, y, button } => self.input(match button {
@@ -741,7 +741,7 @@ impl<W: Write, M: Memory> Loop<'_, W, M> {
         let (what, count) = order.split_once(' ').unwrap_or_default();
         let mut message = match (what, &self.area) {
             ("titles" | "titles-and-grow", _) => ToBrowser::Title("x".repeat(message::MAX_TITLE)),
-            ("scrolls", _) => ToBrowser::Scrolled { y: 1.0 },
+            ("scrolls", _) => ToBrowser::Scrolled { x: 0.0, y: 1.0 },
             ("pictures", Some(area)) => ToBrowser::Picture {
                 size: area.size.number,
                 complete: true,
@@ -823,9 +823,9 @@ impl<W: Write, M: Memory> Loop<'_, W, M> {
     fn report(&mut self, event: Event) -> Result<(), Exit> {
         let message = match event {
             Event::Title(title) => ToBrowser::Title(title),
-            Event::Scrolled { y } => {
+            Event::Scrolled { x, y } => {
                 self.dirty = true;
-                ToBrowser::Scrolled { y }
+                ToBrowser::Scrolled { x, y }
             }
             Event::LinkFollowed { address, opens } => ToBrowser::LinkFollowed {
                 address,
@@ -994,6 +994,7 @@ fn set_viewport(page: &mut Page, size: Size) -> Result<(), Exit> {
         width: size.width,
         height: size.height,
         scale: size.scale,
+        scrollbar: size.scrollbar,
     };
     if page.set_viewport(viewport) {
         Ok(())
@@ -1119,7 +1120,7 @@ mod tests {
                     encoding: Some("utf-8".into()),
                     gzip: false,
                 },
-                scroll: Some(scroll),
+                scroll: Some([0.0, scroll]),
             },
         }
     }
@@ -1138,6 +1139,7 @@ mod tests {
             width,
             height,
             scale: 1.0,
+            scrollbar: 0,
             buffer,
         }))
     }
@@ -1324,7 +1326,8 @@ mod tests {
         assert!(page.set_viewport(Viewport {
             width,
             height,
-            scale: 1.0
+            scale: 1.0,
+            scrollbar: 0
         }));
         let mut picture = Picture::new(width, height).unwrap();
         page.draw(&mut picture).unwrap();
@@ -1429,14 +1432,14 @@ mod tests {
                 size(1, 40, 100, 7),
                 tall(),
                 // The browser still has the first picture.
-                ToPage::Wheel { y: 120.0 }.into(),
+                ToPage::Wheel { x: 0.0, y: 120.0 }.into(),
                 key(Key::Down),
                 ToPage::BufferBack { size: 1 }.into(),
                 key(Key::End),
                 ToPage::BufferBack { size: 1 }.into(),
                 // Nothing further down, so nothing to draw.
                 key(Key::End),
-                ToPage::Wheel { y: 120.0 }.into(),
+                ToPage::Wheel { x: 0.0, y: 120.0 }.into(),
             ],
         );
         assert_eq!(exit, Exit::Closed);
@@ -1445,11 +1448,11 @@ mod tests {
             [
                 opened(1),
                 picture(),
-                ToBrowser::Scrolled { y: 120.0 },
+                ToBrowser::Scrolled { x: 0.0, y: 120.0 },
                 ToBrowser::MotionHandled,
-                ToBrowser::Scrolled { y: 160.0 },
+                ToBrowser::Scrolled { x: 0.0, y: 160.0 },
                 picture(),
-                ToBrowser::Scrolled { y: 900.0 },
+                ToBrowser::Scrolled { x: 0.0, y: 900.0 },
                 picture(),
                 ToBrowser::MotionHandled,
             ]
@@ -1473,7 +1476,7 @@ mod tests {
                 ToPage::Hidden.into(),
                 // Sent before it was hidden; there is no memory to draw into.
                 ToPage::BufferBack { size: 1 }.into(),
-                ToPage::Wheel { y: 120.0 }.into(),
+                ToPage::Wheel { x: 0.0, y: 120.0 }.into(),
                 ToPage::Ping { number: 1 }.into(),
                 size(2, 40, 100, 8),
             ],
@@ -1484,7 +1487,7 @@ mod tests {
             [
                 opened(1),
                 picture(1),
-                ToBrowser::Scrolled { y: 120.0 },
+                ToBrowser::Scrolled { x: 0.0, y: 120.0 },
                 ToBrowser::MotionHandled,
                 ToBrowser::StillHere { number: 1 },
                 picture(2),
@@ -1506,8 +1509,8 @@ mod tests {
                 ToPage::BufferBack { size: 2 }.into(),
             ],
         );
-        assert!(sent.contains(&ToBrowser::Scrolled { y: 900.0 }));
-        assert!(sent.contains(&ToBrowser::Scrolled { y: 600.0 }));
+        assert!(sent.contains(&ToBrowser::Scrolled { x: 0.0, y: 900.0 }));
+        assert!(sent.contains(&ToBrowser::Scrolled { x: 0.0, y: 600.0 }));
         // One picture already shows it.
         let drawn = |m: &&ToBrowser| matches!(m, ToBrowser::Picture { size: 2, .. });
         assert_eq!(sent.iter().filter(drawn).count(), 1);
@@ -1680,10 +1683,10 @@ mod tests {
                 boxes(Opens::Here),
                 opened(2),
                 picture([0x10, 0x20, 0x30]),
-                ToBrowser::Scrolled { y: 440.0 },
+                ToBrowser::Scrolled { x: 0.0, y: 440.0 },
                 picture([0x10, 0x20, 0x30]),
                 opened(3),
-                ToBrowser::Scrolled { y: 900.0 },
+                ToBrowser::Scrolled { x: 0.0, y: 900.0 },
                 picture([0x10, 0x20, 0x30]),
             ]
         );
@@ -2077,7 +2080,7 @@ mod tests {
                 browser.say(&ToPage::Ping { number });
                 browser.hear_until(&ToBrowser::StillHere { number });
             }
-            browser.say(&ToPage::Wheel { y: 100.0 });
+            browser.say(&ToPage::Wheel { x: 0.0, y: 100.0 });
             browser.hear_until(&ToBrowser::MotionHandled);
             browser.does(&size(2, 50, 30, 8));
             browser.say(&told(1, FilePart::Missing));
@@ -2174,8 +2177,8 @@ mod tests {
             assert_eq!(*first.lock().unwrap(), engine_picture(40, 30));
             // It takes input again, and another page can follow.
             browser.say(&ToPage::BufferBack { size: 3 });
-            browser.say(&ToPage::Wheel { y: 10.0 });
-            browser.hear_until(&ToBrowser::Scrolled { y: 10.0 });
+            browser.say(&ToPage::Wheel { x: 0.0, y: 10.0 });
+            browser.hear_until(&ToBrowser::Scrolled { x: 0.0, y: 10.0 });
             picture(browser);
             browser.say(&ToPage::BufferBack { size: 3 });
             browser.does(&open(3, content()));

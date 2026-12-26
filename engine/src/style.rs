@@ -19,6 +19,7 @@ pub use values::{Color, Display};
 
 use crate::Viewport;
 use crate::address::Base;
+use crate::bars::{ACROSS, DOWN};
 use crate::controls::{self, Control};
 use crate::corners::Corners;
 use crate::css::color as css_color;
@@ -39,8 +40,8 @@ use std::hash::{Hash, Hasher};
 use std::sync::{Arc, OnceLock};
 pub use values::{
     Align, AlignKeyword, Alignment, BorderStyle, BoxSizing, BulletShape, Clear, ContentPart,
-    CounterList, DecorationLines, FlexDirection, FlexWrap, Float, ListStyle, OverflowWrap,
-    Position, Quotes, Repeat, TextAlign, TextTransform, WhiteSpace, WordBreak,
+    CounterList, DecorationLines, FlexDirection, FlexWrap, Float, ListStyle, Overflow,
+    OverflowWrap, Position, Quotes, Repeat, TextAlign, TextTransform, WhiteSpace, WordBreak,
 };
 use values::{
     Content, Declared, FlexBasisValue, FontSize, FontWeight, Length, LengthOrAuto, LineHeightValue,
@@ -380,7 +381,10 @@ pub struct ComputedStyle {
     pub visible: bool,
     /// A person can mark its text: `user-select` is not `none`.
     pub selectable: bool,
-    /// `overflow: hidden`.
+    /// Across and down, as computed.
+    pub overflow: [Overflow; 2],
+    /// It cuts its contents: `overflow: hidden` or `clip` in both directions, or a control
+    /// does.
     pub clips: bool,
     /// The box would stand on a line if `position` or `float` had not made it
     /// a block.
@@ -435,6 +439,12 @@ fn packed(color: Color) -> u32 {
 impl ComputedStyle {
     pub const INITIAL_FONT_SIZE: f32 = 16.0;
 
+    /// `overflow: clip` cuts the contents and does nothing else: the box holds no floats and
+    /// is no smaller among flex items.
+    pub fn only_clips(&self) -> bool {
+        self.overflow == [Overflow::Clip; 2]
+    }
+
     pub fn initial() -> ComputedStyle {
         let border = Border {
             width: 0.0,
@@ -487,6 +497,7 @@ impl ComputedStyle {
             opacity: 1.0,
             visible: true,
             selectable: true,
+            overflow: [Overflow::Visible; 2],
             clips: false,
             from_line: false,
             list_style: ListStyle::Disc,
@@ -645,7 +656,9 @@ impl ComputedStyle {
         put(u32::from(self.clear.left) | u32::from(self.clear.right) << 1);
         put(bits(self.opacity));
         put(u32::from(self.visible) | u32::from(self.selectable) << 1);
-        put(u32::from(self.clips));
+        put(u32::from(self.clips)
+            | (self.overflow[0] as u32) << 1
+            | (self.overflow[1] as u32) << 4);
         put(u32::from(self.from_line));
         put(self.list_style as u32);
         put(u32::from(self.marker_inside));
@@ -1304,6 +1317,20 @@ impl Ignored {
     }
 }
 
+/// `overflow-x` and `overflow-y` as computed: next to one that makes a box scroll or hide,
+/// the other cannot let contents out.
+fn both_overflows(written: [Overflow; 2]) -> [Overflow; 2] {
+    let holds = |overflow| !matches!(overflow, Overflow::Visible | Overflow::Clip);
+    if !written.into_iter().any(holds) {
+        return written;
+    }
+    written.map(|overflow| match overflow {
+        Overflow::Visible => Overflow::Auto,
+        Overflow::Clip => Overflow::Hidden,
+        other => other,
+    })
+}
+
 /// HTML elements that need more than the styles the engine has: they show what
 /// is inside them, or nothing.
 const NOT_DRAWN: [&str; 10] = [
@@ -1561,6 +1588,16 @@ impl Computing {
                 let shown = !hidden[id.index()];
                 if shown && NOT_DRAWN.contains(&element.name.as_str()) {
                     ignored.note(format!("element {}", element.name));
+                }
+                // The page area may take what the body says from it.
+                let of_page = parent_is_document
+                    || (element.name == "body" && parent.overflow == [Overflow::Visible; 2]);
+                let is_drawn = [Overflow::Visible, Overflow::Hidden, Overflow::Clip]
+                    .iter()
+                    .any(|&both| style.overflow == [both; 2]);
+                if shown && !of_page && !is_drawn {
+                    let [across, down] = style.overflow.map(Overflow::name);
+                    ignored.note(format!("box with overflow {across} {down}"));
                 }
                 if let Some(image) = style.background_image.image.filter(|_| shown) {
                     images.want(image);
@@ -2271,11 +2308,16 @@ fn compute_style(
         _ => parent.selectable,
     };
     table_style(&mut style.table, &get, &parent.table, &length);
-    style.clips = match get(Property::Overflow) {
-        Source::Own(Declared::Overflow { hidden }) => *hidden,
-        Source::Parent => parent.clips,
-        _ => initial.clips,
+    let overflow = |property, side: usize| match get(property) {
+        Source::Own(Declared::Overflow(overflow)) => *overflow,
+        Source::Parent => parent.overflow[side],
+        _ => initial.overflow[side],
     };
+    style.overflow = both_overflows([
+        overflow(Property::OverflowX, ACROSS),
+        overflow(Property::OverflowY, DOWN),
+    ]);
+    style.clips = style.overflow == [Overflow::Hidden; 2] || style.only_clips();
     // CSS 2 section 9.7.
     if style.position.out_of_flow() {
         style.float = Float::None;

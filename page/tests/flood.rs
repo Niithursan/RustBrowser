@@ -65,7 +65,7 @@ impl Flooder {
         let process = PageProcess::start(launcher, fonts, wake).unwrap();
         let mut flooder = Flooder { process, woken };
         flooder.open();
-        flooder.process.resize(320, 200, 1.0).unwrap();
+        flooder.process.resize(320, 200, 1.0, 0).unwrap();
         flooder.until(|changes| changes.contains(&Change::Picture));
         flooder
     }

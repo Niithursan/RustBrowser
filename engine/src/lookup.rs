@@ -24,14 +24,15 @@ pub struct Found {
 }
 
 /// What is at (`x`, `y`) in the page area, in CSS pixels from its top-left
-/// corner, when the page is scrolled `scroll` down: the text or box painted last
-/// there, or else the root element.
+/// corner, when the page is scrolled `scroll` to the right and down: the text or box
+/// painted last there, or else the root element.
 pub fn at(
     tree: &LayoutTree,
     document: &Document,
-    (x, y): (f32, f32),
-    scroll: f32,
+    in_area: (f32, f32),
+    [right, down]: [f32; 2],
 ) -> Option<Found> {
+    let on_page = (in_area.0 + right, in_area.1 + down);
     let mut found = None;
     let rounds = tree.boxes.iter().any(|block| block.corners.is_some());
     let places = if rounds { tree.places() } else { Vec::new() };
@@ -54,7 +55,7 @@ pub fn at(
             fixed,
             holder,
         } = item;
-        let y = if fixed { y } else { y + scroll };
+        let (x, y) = if fixed { in_area } else { on_page };
         if clip.is_some_and(|clip| !clip.contains(x, y)) {
             continue;
         }
@@ -123,7 +124,7 @@ pub fn at(
             hit: Hit { node, offset: None },
             pseudo: None,
             holder: 0,
-            point: (x, y + scroll),
+            point: on_page,
         })
     })
 }
@@ -310,6 +311,7 @@ mod tests {
             width: 1200 * scale,
             height: 820 * scale,
             scale: scale as f32,
+            scrollbar: 0
         }));
         page
     }

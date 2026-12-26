@@ -10,6 +10,7 @@ const SCREEN: Viewport = Viewport {
     width: 400,
     height: 300,
     scale: 1.0,
+    scrollbar: 0,
 };
 
 fn address(name: &str) -> String {
@@ -88,7 +89,7 @@ fn rest(page: &mut Page) -> bool {
 }
 
 fn scroll(page: &mut Page, y: f32) {
-    page.input(Input::Wheel { y });
+    page.input(Input::Wheel { x: 0.0, y });
 }
 
 const BLOCKS: &str = "<!DOCTYPE html><style>body { margin: 0 } img { display: block }</style>";
@@ -260,4 +261,28 @@ fn a_picture_below_the_screen_is_scaled_to_its_exact_size_before_it_is_seen() {
     draw(&mut page, zoomed);
     assert!(!rest(&mut page));
     assert_eq!(page.picture_memory(), (300 * 200 + 252 * 168) * 4);
+}
+
+#[test]
+fn pictures_beside_the_screen_are_there_before_the_page_scrolls_to_them() {
+    let images: Vec<PageFile> = (0..12).map(|n| striped(n, 300, 200)).collect();
+    let img = |n: u32| {
+        format!(
+            "<img src={n}.png style='position: absolute; left: {}px'>",
+            n * 300
+        )
+    };
+    let html = BLOCKS.to_owned() + &(0..12).map(img).collect::<String>();
+    let mut page = open(&html, &images, SCREEN);
+    let mut same = whole(&html, &images);
+    assert!(same.set_viewport(SCREEN));
+    draw(&mut page, SCREEN);
+    for _ in 0..30 {
+        assert!(!rest(&mut page), "one came late");
+        assert!(page.picture_memory() <= 7 * 300 * 200 * 4);
+        for page in [&mut page, &mut same] {
+            page.input(Input::Wheel { x: 100.0, y: 0.0 });
+        }
+        assert!(draw(&mut page, SCREEN) == draw(&mut same, SCREEN));
+    }
 }

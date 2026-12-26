@@ -125,8 +125,8 @@ pub enum Outcome {
     },
     /// The answer to the latest "are you still there?".
     StillHere,
-    /// The page is scrolled this many CSS pixels down.
-    Scrolled(f32),
+    /// The page is scrolled this many CSS pixels to the right and down.
+    Scrolled([f32; 2]),
     /// A pointer move or wheel turn was handled; the ones merged since may go.
     MotionHandled,
     /// End the page process.
@@ -267,7 +267,7 @@ pub struct Session {
 #[derive(Debug, Default)]
 struct Motion {
     pointer: Option<(f32, f32, bool)>,
-    wheel: Option<f32>,
+    wheel: Option<[f32; 2]>,
     unanswered: u32,
 }
 
@@ -479,9 +479,11 @@ impl Session {
         self.motion.pointer = Some((x, y, held));
     }
 
-    /// The wheel turned, asking to go `y` CSS pixels down the page.
-    pub fn wheel(&mut self, y: f32) {
-        *self.motion.wheel.get_or_insert(0.0) += y;
+    /// The wheel turned, asking to go `x` CSS pixels to the right and `y` down the page.
+    pub fn wheel(&mut self, x: f32, y: f32) {
+        let sum = self.motion.wheel.get_or_insert_default();
+        sum[0] += x;
+        sum[1] += y;
     }
 
     /// The merged pointer move and wheel turn to send now: none while the last
@@ -500,7 +502,7 @@ impl Session {
         let due: Vec<ToPage> = pointer
             .map(|(x, y, held)| ToPage::PointerMoved { x, y, held })
             .into_iter()
-            .chain(wheel.map(|y| ToPage::Wheel { y }))
+            .chain(wheel.map(|[x, y]| ToPage::Wheel { x, y }))
             .collect();
         self.motion.unanswered += due.len() as u32;
         due
@@ -718,7 +720,7 @@ impl Session {
                     problem,
                 }
             }
-            (Phase::Running, ToBrowser::Scrolled { y }) => Outcome::Scrolled(y),
+            (Phase::Running, ToBrowser::Scrolled { x, y }) => Outcome::Scrolled([x, y]),
             (Phase::Running, ToBrowser::MotionHandled) => {
                 match self.motion.unanswered.checked_sub(1) {
                     Some(left) => {
@@ -1014,8 +1016,8 @@ mod tests {
         assert!(session.ready() && !session.takes_contents());
         let copied = session.receive(picture_for(1));
         assert!(matches!(copied, Outcome::Copy { .. }));
-        let scrolled = session.receive(ToBrowser::Scrolled { y: 1.0 });
-        assert_eq!(scrolled, Outcome::Scrolled(1.0));
+        let scrolled = session.receive(ToBrowser::Scrolled { x: 0.0, y: 1.0 });
+        assert_eq!(scrolled, Outcome::Scrolled([0.0, 1.0]));
         session.clicked(Instant::now());
         assert!(matches!(
             session.receive(link()),
@@ -1315,10 +1317,10 @@ mod tests {
     fn moves_and_wheel_turns_merge_until_the_last_ones_are_answered() {
         let mut session = running();
         assert_eq!(session.motion_due(), []);
-        session.wheel(100.0);
-        assert_eq!(session.motion_due(), [ToPage::Wheel { y: 100.0 }]);
-        session.wheel(100.0);
-        session.wheel(-30.0);
+        session.wheel(0.0, 100.0);
+        assert_eq!(session.motion_due(), [ToPage::Wheel { x: 0.0, y: 100.0 }]);
+        session.wheel(0.0, 100.0);
+        session.wheel(8.0, -30.0);
         session.pointer_moved(1.0, 2.0, false);
         session.pointer_moved(3.0, 4.0, true);
         assert_eq!(session.motion_due(), []);
@@ -1334,21 +1336,21 @@ mod tests {
                     y: 4.0,
                     held: true
                 },
-                ToPage::Wheel { y: 70.0 }
+                ToPage::Wheel { x: 8.0, y: 70.0 }
             ]
         );
         // Both have to be answered before the next.
-        session.wheel(5.0);
+        session.wheel(0.0, 5.0);
         session.receive(ToBrowser::MotionHandled);
         assert_eq!(session.motion_due(), []);
         // A key does not wait, nor does what came before it.
-        assert_eq!(session.motion_now(), [ToPage::Wheel { y: 5.0 }]);
+        assert_eq!(session.motion_now(), [ToPage::Wheel { x: 0.0, y: 5.0 }]);
     }
 
     #[test]
     fn an_answer_to_input_never_sent_stops_the_page() {
         let mut session = running();
-        session.wheel(1.0);
+        session.wheel(0.0, 1.0);
         session.motion_due();
         session.receive(ToBrowser::MotionHandled);
         assert!(matches!(
@@ -1360,8 +1362,8 @@ mod tests {
     #[test]
     fn the_scroll_position_passes_once_running() {
         assert_eq!(
-            running().receive(ToBrowser::Scrolled { y: 40.0 }),
-            Outcome::Scrolled(40.0)
+            running().receive(ToBrowser::Scrolled { x: 7.0, y: 40.0 }),
+            Outcome::Scrolled([7.0, 40.0])
         );
     }
 
@@ -1505,7 +1507,7 @@ mod tests {
         for late in [
             link(),
             ToBrowser::Title("Before".into()),
-            ToBrowser::Scrolled { y: 5.0 },
+            ToBrowser::Scrolled { x: 0.0, y: 5.0 },
             ToBrowser::Notice(Notice::BrokenStructure),
         ] {
             assert_eq!(session.receive(late), Outcome::Late);
@@ -1529,9 +1531,9 @@ mod tests {
     fn moves_and_turns_waiting_for_the_page_before_never_reach_the_next() {
         let mut session = running();
         session.next_page(PAGE);
-        session.wheel(10.0);
-        assert_eq!(session.motion_due(), [ToPage::Wheel { y: 10.0 }]);
-        session.wheel(100.0);
+        session.wheel(0.0, 10.0);
+        assert_eq!(session.motion_due(), [ToPage::Wheel { x: 0.0, y: 10.0 }]);
+        session.wheel(0.0, 100.0);
         session.pointer_moved(1.0, 2.0, false);
         session.next_page(PAGE);
         // The turn sent before is still answered.

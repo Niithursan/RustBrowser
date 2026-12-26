@@ -22,7 +22,7 @@ fn html(first: &str) -> Vec<u8> {
         .into_bytes()
 }
 
-fn send(own: &OwnTab, scale: f64, message: u32, wparam: usize, (x, y): (f64, f64)) {
+pub(super) fn send(own: &OwnTab, scale: f64, message: u32, wparam: usize, (x, y): (f64, f64)) {
     let [x, y] = [x, y].map(|at| (at * scale).round() as i16 as u16 as isize);
     let point = LPARAM(y << 16 | x);
     // SAFETY: sends a message to this thread's own window.

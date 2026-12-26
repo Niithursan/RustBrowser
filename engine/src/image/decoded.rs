@@ -7,7 +7,6 @@
 //! always made in the same way, so a picture looks the same whatever was shown before.
 
 use super::{Bitmap, File, Header, ImageId, Images, Scaled, ScaledKey, Side, Tile, scale};
-use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet, VecDeque};
 
 /// What the pixels of one page's pictures may take together, in bytes, those included that
@@ -20,11 +19,9 @@ const MOST_KEPT_EARLY: usize = 32 * 1024 * 1024;
 /// come after it, for the next drawing.
 const MOST_AT_ONCE: usize = 32 * 1024 * 1024;
 /// How far from the screen pictures are decoded before they are seen, and how far away they
-/// are dropped, in heights of the page area.
+/// are dropped, in heights of the page area, or sideways in widths of it.
 const NEAR: f32 = 1.0;
 const FAR: f32 = 2.0;
-/// How far away what is on the screen's height but beside it counts.
-const BESIDE: f32 = 0.5;
 
 /// Where a page shows a picture, and how large.
 #[derive(Clone, Copy, Debug)]
@@ -42,27 +39,30 @@ pub struct Use {
 /// The part of the page that is on the screen, in screen pixels.
 #[derive(Clone, Copy, Debug)]
 pub struct Screen {
-    pub scroll: f32,
-    pub width: f32,
-    pub height: f32,
+    /// How far right and down it starts.
+    pub scroll: [f32; 2],
+    /// Its width and height.
+    pub size: [f32; 2],
 }
 
 impl Use {
-    /// How far it is from being seen, in heights of the page area; 0 if it is.
+    /// How far it is from being seen, in heights of the page area, or in widths of it if it
+    /// is further away sideways; 0 if it is seen.
     fn distance(&self, screen: Screen) -> f32 {
-        let scroll = if self.fixed { 0.0 } else { screen.scroll };
+        let scroll = if self.fixed { [0.0; 2] } else { screen.scroll };
         let [left, top, right, bottom] = self.reach;
-        let (above, below) = (scroll - bottom, top - (scroll + screen.height));
-        let away = above.max(below);
-        if away >= 0.0 {
+        let away = |side: usize, start: f32, end: f32| {
+            let before = scroll[side] - end;
+            let after = start - (scroll[side] + screen.size[side]);
+            let away = before.max(after) / screen.size[side].max(1.0);
             // One that only touches the edge is not seen either.
-            return (away / screen.height).max(f32::MIN_POSITIVE);
-        }
-        if right <= 0.0 || left >= screen.width {
-            BESIDE
-        } else {
-            0.0
-        }
+            if away < 0.0 {
+                0.0
+            } else {
+                away.max(f32::MIN_POSITIVE)
+            }
+        };
+        away(0, left, right).max(away(1, top, bottom))
     }
 }
 
@@ -168,6 +168,8 @@ pub struct Decoded {
     to_scale: Vec<ScaledKey>,
     /// What there is for pixels, with what decoding takes.
     memory: usize,
+    /// The same as long as the page loads.
+    room: Option<usize>,
 }
 
 impl Decoded {
@@ -187,7 +189,10 @@ impl Decoded {
 
     /// Lets go of all pixels.
     pub fn clear(&mut self) {
-        *self = Decoded::default();
+        *self = Decoded {
+            room: self.room,
+            ..Decoded::default()
+        };
     }
 
     /// Decodes no more for what was drawn last: something else will be.
@@ -267,7 +272,7 @@ impl Decoded {
             if let Some(size) = self.to_scale.pop()
                 && let Some(bitmap) = self.held.get(&size.0)
             {
-                let most = MAX_DECODED.min(self.memory).saturating_sub(self.bytes);
+                let most = MAX_DECODED.min(self.memory()).saturating_sub(self.bytes);
                 self.scaled.make_early(size, bitmap, most);
             }
             return false;
@@ -316,30 +321,55 @@ impl Decoded {
     }
 
     /// Makes room for `bytes` more that take `working` until they are there: pictures that
-    /// are further away give way. Whether there is that much.
+    /// are further away give way. Whether there is that much; if not, none are dropped.
     fn make_room(&mut self, bytes: usize, working: usize, distance: f32) -> bool {
-        loop {
-            let most = MAX_DECODED.saturating_sub(bytes);
-            let most = most.min(self.memory.saturating_sub(working));
-            if self.bytes() <= most && bytes <= MAX_DECODED && working <= self.memory {
-                return true;
-            }
-            if self.scaled.used > 0 {
-                self.scaled = Scaled::default();
-                continue;
-            }
-            let distances = self.held.keys().map(|key| {
-                let away = self.needed.get(key).copied();
-                (away.unwrap_or(f32::INFINITY), *key)
-            });
-            let furthest = distances.max_by(|a, b| a.0.total_cmp(&b.0));
-            match furthest {
-                Some((away, key)) if away.total_cmp(&distance) == Ordering::Greater => {
-                    if let Some(gone) = self.held.remove(&key) {
-                        self.bytes -= gone.pixels.len();
-                    }
-                }
-                _ => return false,
+        let (Some(most), Some(memory)) = (
+            MAX_DECODED.checked_sub(bytes),
+            self.memory().checked_sub(working),
+        ) else {
+            return false;
+        };
+        let most = most.min(memory);
+        let stays = |key: &&Key| self.distance(key) <= distance;
+        let near = self.held.iter().filter(|(key, _)| stays(key));
+        if near.map(|(_, bitmap)| bitmap.pixels.len()).sum::<usize>() > most {
+            return false;
+        }
+        self.shrink_to(most);
+        true
+    }
+
+    /// What there is for pixels now, with what decoding takes.
+    fn memory(&self) -> usize {
+        self.memory.min(self.room.unwrap_or(usize::MAX))
+    }
+
+    /// While a page loads, it has less memory for what a draft of it shows: `None` for no
+    /// such limit. Pictures that do not fit go, also those on the screen.
+    pub fn set_room(&mut self, room: Option<usize>) {
+        self.room = room;
+        self.shrink_to(room.unwrap_or(usize::MAX));
+    }
+
+    /// How far away a picture that is here was in the last drawing.
+    fn distance(&self, key: &Key) -> f32 {
+        self.needed.get(key).copied().unwrap_or(f32::INFINITY)
+    }
+
+    /// Drops pixels until the rest takes at most so many bytes: first those that are quickly
+    /// made again, then the pictures that are furthest away.
+    fn shrink_to(&mut self, most: usize) {
+        if self.bytes() <= most {
+            return;
+        }
+        self.scaled = Scaled::default();
+        let mut keys: Vec<Key> = self.held.keys().copied().collect();
+        keys.sort_by(|a, b| self.distance(a).total_cmp(&self.distance(b)));
+        while self.bytes > most
+            && let Some(key) = keys.pop()
+        {
+            if let Some(gone) = self.held.remove(&key) {
+                self.bytes -= gone.pixels.len();
             }
         }
     }
@@ -373,7 +403,8 @@ impl Decoded {
         if let Some(width) = width {
             // Most are shown at most that wide.
             let level = level(header.size(), width, 1);
-            if self.bytes() + bytes_at(header.size(), level) <= MOST_KEPT_EARLY {
+            let most = MOST_KEPT_EARLY.min(self.room.unwrap_or(usize::MAX));
+            if self.bytes() + bytes_at(header.size(), level) <= most {
                 let file = file.number;
                 self.hold(Key { file, level }, bitmap.halved_times(level));
             }
@@ -403,7 +434,7 @@ impl Decoded {
             let mut smaller = smaller.filter(|key| self.held.contains_key(key));
             self.larger(exact).or_else(|| smaller.next())?
         };
-        let most = MAX_DECODED.min(self.memory).saturating_sub(self.bytes);
+        let most = MAX_DECODED.min(self.memory()).saturating_sub(self.bytes);
         let bitmap = self.held.get(&key)?;
         Some(self.scaled.tile(key, bitmap, sides, (columns, rows), most))
     }
@@ -459,5 +490,63 @@ mod tests {
         let halved = bitmap(3, &three).halved();
         assert_eq!(halved, bitmap(2, &[grey(30, 255), grey(50, 255)]));
         assert_eq!(bitmap(1, &three).halved().height, 2);
+    }
+
+    #[test]
+    fn far_pictures_give_way_to_near_ones_and_never_for_nothing() {
+        let key = |file: u64| Key { file, level: 0 };
+        let mut decoded = Decoded {
+            memory: 100,
+            ..Decoded::default()
+        };
+        // 16 bytes each, and one that was not in the last drawing.
+        for (file, distance) in [(1, 0.0), (2, 0.5), (3, 1.5), (4, f32::INFINITY)] {
+            decoded.hold(key(file), bitmap(2, &[[file as u8; 4]; 4]));
+            decoded.needed.insert(key(file), distance);
+        }
+        let files = |decoded: &Decoded| {
+            let mut files: Vec<u64> = decoded.held.keys().map(|key| key.file).collect();
+            files.sort();
+            files
+        };
+        assert!(decoded.make_room(16, 36, 0.0));
+        assert_eq!(files(&decoded), [1, 2, 3, 4]);
+        // Without those further away there would still not be enough.
+        assert!(!decoded.make_room(16, 80, 0.5));
+        assert_eq!(files(&decoded), [1, 2, 3, 4]);
+        assert!(decoded.make_room(16, 60, 0.5));
+        assert_eq!(files(&decoded), [1, 2]);
+        // The page needs the memory itself.
+        decoded.set_room(Some(20));
+        assert_eq!((files(&decoded), decoded.bytes()), (vec![1], 16));
+        decoded.clear();
+        assert_eq!(decoded.memory(), 0);
+    }
+
+    #[test]
+    fn a_picture_is_as_far_away_as_its_nearest_side() {
+        let screen = Screen {
+            scroll: [100.0, 1000.0],
+            size: [200.0, 500.0],
+        };
+        let distance = |reach: [f32; 4], fixed: bool| {
+            let shown = Use {
+                image: ImageId::BROKEN,
+                level: 0,
+                sides: [Side {
+                    length: 1,
+                    repeats: false,
+                }; 2],
+                reach,
+                fixed,
+            };
+            shown.distance(screen)
+        };
+        assert_eq!(distance([0.0, 900.0, 101.0, 1001.0], false), 0.0);
+        assert_eq!(distance([100.0, 2000.0, 200.0, 2100.0], false), 1.0);
+        assert_eq!(distance([100.0, 0.0, 200.0, 750.0], false), 0.5);
+        assert_eq!(distance([500.0, 1000.0, 600.0, 1100.0], false), 1.0);
+        assert!(distance([0.0, 0.0, 200.0, 1000.0], false) > 0.0);
+        assert_eq!(distance([0.0, 0.0, 10.0, 10.0], true), 0.0);
     }
 }

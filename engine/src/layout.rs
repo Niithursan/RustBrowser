@@ -53,13 +53,14 @@ use crate::paint::Clip;
 use crate::shapes::Quick;
 use crate::style::{
     Align, Alignment, BOTTOM, BackgroundImage, Border, BoxSizing, Clear, Color, ComputedStyle,
-    Display, Float, LEFT, Position, RIGHT, Size, Styles, TOP, TextAlign,
+    Display, Float, LEFT, Overflow, Position, RIGHT, Size, Styles, TOP, TextAlign,
 };
 use item::spread;
 use std::collections::{HashMap, hash_map::Entry};
 use std::sync::Arc;
 pub use table::borders::{SharedBorder, SharedBorders};
 
+pub mod beside_bars;
 mod flex;
 mod grid;
 mod item;
@@ -210,10 +211,10 @@ pub struct LayoutTree {
     pub canvas: Canvas,
     /// The width and height of the page area.
     pub area: (f32, f32),
-    /// How far down the page its contents reach, the margins at its end and
-    /// anything sticking out of its box included; 0 when the page does not
-    /// scroll (`overflow: hidden` on the root element).
-    pub height: f32,
+    /// How far to the right and down the page its contents reach, the margins at its
+    /// lower end and anything sticking out of its box included; 0 where the page does
+    /// not scroll (`overflow: hidden` on the root element).
+    pub reach: [f32; 2],
 }
 
 /// The size of the area the page is laid out in, and how many screen pixels
@@ -695,24 +696,36 @@ pub fn root_and_body(document: &Document) -> (Option<NodeId>, Option<NodeId>) {
     (root, body)
 }
 
-/// Lays the page out in `area`. `flow` is the page's boxes and text in order,
-/// as [`crate::flow::Building`] made them, and `cache` is what the last layout of the
-/// same page left.
-pub fn layout(
+/// The first of the root element and the body that `has` something the whole page then
+/// takes from it. Only an HTML page has a body.
+fn first_of_page(
     document: &Document,
-    styles: &Arc<Styles>,
-    flow: &Arc<FlowTree>,
-    fonts: &Fonts,
-    area: Area,
-    cache: &mut LayoutCache,
-) -> LayoutTree {
-    let (styles, flow) = (Arc::clone(styles), Arc::clone(flow));
-    let mut layout = Layout::new(document, styles, flow, fonts, area, std::mem::take(cache));
-    let done = layout.run(&mut Pace::unlimited());
-    debug_assert_eq!(done, Progress::Done);
-    let (tree, left) = layout.into_tree();
-    *cache = left;
-    tree
+    styles: &Styles,
+    has: &dyn Fn(&ComputedStyle) -> bool,
+) -> Option<NodeId> {
+    let (root, body) = root_and_body(document);
+    let root_element = root.and_then(|root| document.element(root));
+    let html = root_element.is_some_and(|e| e.is(Namespace::Html, "html"));
+    let shown = [root, body.filter(|_| html)].into_iter().flatten();
+    shown
+        .filter_map(|id| Some((id, styles.of(id)?)))
+        .find(|(_, style)| style.display != Display::None && has(style))
+        .map(|(id, _)| id)
+}
+
+/// What the page area does with what reaches out of it across and down: it hides that,
+/// always has a scrollbar, or has one when it is needed. With it comes the element that
+/// says so, if one does.
+pub fn page_overflow(document: &Document, styles: &Styles) -> (Option<NodeId>, [Overflow; 2]) {
+    let says = |style: &ComputedStyle| style.overflow != [Overflow::Visible; 2];
+    let of = first_of_page(document, styles, &says);
+    let written = of.and_then(|id| styles.of(id)).map(|style| style.overflow);
+    let overflow = written.unwrap_or([Overflow::Auto; 2]).map(|way| match way {
+        Overflow::Visible => Overflow::Auto,
+        Overflow::Clip => Overflow::Hidden,
+        other => other,
+    });
+    (of, overflow)
 }
 
 /// A layout of a page that is under way.
@@ -736,22 +749,10 @@ impl Layout {
         // came from then paints none of its own. The page area takes `overflow` the
         // same way.
         let (root, body) = root_and_body(document);
-        let html = root.is_some_and(|r| {
-            document
-                .element(r)
-                .is_some_and(|e| e.is(Namespace::Html, "html"))
+        let background = first_of_page(document, &styles, &|style| {
+            style.background.a != 0 || style.background_image.image.is_some()
         });
-        let first_with = |has: &dyn Fn(&ComputedStyle) -> bool| {
-            [root, body.filter(|_| html)]
-                .into_iter()
-                .flatten()
-                .filter_map(|id| Some((id, styles.of(id)?)))
-                .find(|(_, style)| style.display != Display::None && has(style))
-                .map(|(id, _)| id)
-        };
-        let background =
-            first_with(&|style| style.background.a != 0 || style.background_image.image.is_some());
-        let unscrolled = first_with(&|style| style.clips);
+        let (overflow_of, overflow) = page_overflow(document, &styles);
         let contents = flow.boxes.iter().flat_map(|holder| &holder.contents);
         let chunks = contents.map(|content| match content {
             Content::Lines(paragraph) => paragraph.chunks.len(),
@@ -855,7 +856,8 @@ impl Layout {
             body,
             quirks: document.in_quirks_mode(),
             propagated: background,
-            unscrolled,
+            overflow_of,
+            overflow,
         }
     }
 
@@ -935,10 +937,13 @@ impl Layout {
             boxes: self.boxes,
             canvas,
             area: (self.area.width, self.area.height),
-            height: 0.0,
+            reach: [0.0; 2],
         };
-        if self.unscrolled.is_none() {
-            tree.height = reach(&tree);
+        let reach = reach(&tree);
+        for ((of_tree, reach), overflow) in tree.reach.iter_mut().zip(reach).zip(self.overflow) {
+            if overflow != Overflow::Hidden {
+                *of_tree = reach;
+            }
         }
         let cache = LayoutCache {
             scale: self.area.scale.to_bits(),
@@ -953,37 +958,54 @@ impl Layout {
     }
 }
 
-/// The lowest edge of any box or line that scrolls with the page, as far as
-/// nothing cuts it.
-fn reach(tree: &LayoutTree) -> f32 {
-    let cut = |bottom: f32, clip: Option<Clip>| match clip {
-        // Nothing in it shows.
-        Some(clip) if clip.bottom <= clip.top || clip.right <= clip.left => None,
-        Some(clip) => Some(bottom.min(clip.bottom)),
-        None => Some(bottom),
-    };
+/// The furthest right and lowest edges of any box or line that scrolls with the page, as
+/// far as nothing cuts them.
+fn reach(tree: &LayoutTree) -> [f32; 2] {
     let boxes = tree.boxes.iter().zip(tree.places());
-    boxes
-        .filter(|(_, place)| !place.fixed)
-        .filter_map(|(block, place)| {
-            // Elements on a line can reach further down than it does.
-            let on_line = |line: &Line| {
-                let shapes = line.pieces.iter().filter_map(|piece| match piece {
-                    Piece::Inline(shape) if shape.width > 0.0 => Some(shape.y + shape.height),
-                    Piece::Inline(_) | Piece::Text(_) | Piece::Block { .. } => None,
-                });
-                line.y + shapes.fold(line.height, f32::max)
-            };
-            let lines = block.lines.iter().map(on_line).fold(0.0, f32::max);
-            let lines = cut(place.top + lines, place.inner_clip);
-            // One that takes no room is no reason to scroll.
-            let shows = block.width > 0.0 && block.height > 0.0;
-            let own = cut(place.top + block.height, place.clip).filter(|_| shows);
-            let on_lines = lines.filter(|_| !block.lines.is_empty());
-            [own, on_lines].into_iter().flatten().reduce(f32::max)
-        })
-        .filter(|bottom| bottom.is_finite())
-        .fold(0.0, f32::max)
+    let mut furthest = [0.0_f32; 2];
+    let mut add = |right: f32, bottom: f32, clip: Option<Clip>| {
+        let corner = match clip {
+            // Nothing in it shows.
+            Some(clip) if clip.bottom <= clip.top || clip.right <= clip.left => return,
+            Some(clip) => [right.min(clip.right), bottom.min(clip.bottom)],
+            None => [right, bottom],
+        };
+        for (furthest, edge) in furthest.iter_mut().zip(corner) {
+            if edge.is_finite() {
+                *furthest = furthest.max(edge);
+            }
+        }
+    };
+    for (block, place) in boxes.filter(|(_, place)| !place.fixed) {
+        // One that takes no room is no reason to scroll.
+        if block.width > 0.0 && block.height > 0.0 {
+            add(
+                place.left + block.width,
+                place.top + block.height,
+                place.clip,
+            );
+        }
+        for line in &block.lines {
+            let (mut right, mut height) = (0.0_f32, line.height);
+            for piece in line.pieces.iter() {
+                match piece {
+                    // Elements on a line can reach further down than it does.
+                    Piece::Inline(shape) if shape.width > 0.0 => {
+                        right = right.max(shape.x + shape.width);
+                        height = height.max(shape.y + shape.height);
+                    }
+                    Piece::Text(text) => right = right.max(text.x + text.width),
+                    Piece::Inline(_) | Piece::Block { .. } => {}
+                }
+            }
+            add(
+                place.left + line.x + right,
+                place.top + line.y + height,
+                place.inner_clip,
+            );
+        }
+    }
+    furthest
 }
 
 /// How far `position: relative` moves a box from its place in the flow, in a
@@ -1294,8 +1316,9 @@ pub struct Layout {
     quirks: bool,
     /// The element whose background the canvas took.
     propagated: Option<NodeId>,
-    /// The element whose `overflow: hidden` the page area took.
-    unscrolled: Option<NodeId>,
+    /// The element whose `overflow` the page area took, and what that makes of it.
+    overflow_of: Option<NodeId>,
+    overflow: [Overflow; 2],
 }
 
 /// What floats leave of a paragraph's block container.
@@ -1499,7 +1522,7 @@ impl Layout {
     /// for the element it took `overflow` from.
     fn clips(&self, flow: usize) -> bool {
         let source = self.tree.boxes.get(flow).map(|holder| holder.source);
-        let taken = |s: Source| s.pseudo.is_none() && self.unscrolled == Some(s.node);
+        let taken = |s: Source| s.pseudo.is_none() && self.overflow_of == Some(s.node);
         // There is nothing in a picture to cut.
         let shows = self
             .picture(flow)
@@ -1529,7 +1552,7 @@ impl Layout {
         display == Display::FlowRoot
             || display.holds_items()
             || display.is_table()
-            || self.clips(flow)
+            || (self.clips(flow) && !self.style(flow).only_clips())
             || self.picture(flow).is_some()
     }
 
@@ -3154,6 +3177,7 @@ mod tests {
             width,
             height,
             scale,
+            scrollbar: 0
         }));
         page.lay_out();
         let tree = page.drawing.take().unwrap().tree;
@@ -3581,7 +3605,7 @@ mod tests {
     }
 
     fn page_height(page: &str) -> f32 {
-        laid_out(&format!("{BARE}{page}"), 1.0).0.height
+        laid_out(&format!("{BARE}{page}"), 1.0).0.reach[1]
     }
 
     const BARE: &str = "<!DOCTYPE html><style>body { margin: 0 }\
@@ -4673,7 +4697,8 @@ mod tests {
         assert!(page.set_viewport(Viewport {
             width,
             height: 300,
-            scale
+            scale,
+            scrollbar: 0
         }));
         page.lay_out();
         (page.drawing.take().unwrap().tree, page.layout_cache.trial)

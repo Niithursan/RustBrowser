@@ -30,6 +30,7 @@ const SCREEN: Viewport = Viewport {
     width: 1920,
     height: 1080,
     scale: 1.0,
+    scrollbar: 15,
 };
 
 /// How many scroll, resize, zoom and marking steps are measured.
@@ -94,7 +95,7 @@ fn measured_page() {
     let scroll = (0..STEPS)
         .map(|_| {
             let start = Instant::now();
-            page.input(Input::Wheel { y: 100.0 });
+            page.input(Input::Wheel { x: 0.0, y: 100.0 });
             page.draw(&mut picture).unwrap();
             milliseconds(start.elapsed())
         })
@@ -232,7 +233,7 @@ fn load_while_scrolling() -> Loading {
         let unseen = milliseconds(piece.elapsed());
         if seen.first > 0.0 {
             // A turn of the wheel that came just when that piece began.
-            page.input(Input::Wheel { y: 100.0 });
+            page.input(Input::Wheel { x: 0.0, y: 100.0 });
             page.draw(&mut picture);
             seen.unseen = seen.unseen.max(unseen);
             seen.longest = seen.longest.max(milliseconds(piece.elapsed()));
@@ -324,9 +325,9 @@ fn measured_book() {
         assert_eq!(page.next_event(), None, "a plate came after it was seen");
         longest = longest.max(milliseconds(start.elapsed()));
         let start = Instant::now();
-        let events = page.input(Input::Wheel { y: 100.0 });
+        let events = page.input(Input::Wheel { x: 0.0, y: 100.0 });
         page.draw(&mut picture).unwrap();
-        let Some(Event::Scrolled { y: now }) = events.first() else {
+        let Some(Event::Scrolled { y: now, .. }) = events.first() else {
             break;
         };
         steps.push(milliseconds(start.elapsed()));

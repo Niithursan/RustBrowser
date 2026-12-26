@@ -9959,12 +9959,14 @@ use windows::Win32::{
 };
 
 /// The selected own-engine tab, once its picture fills the page area: the
-/// tab, how far the page is scrolled and a number for each row of the picture.
+/// tab, how far the page is scrolled and a number for each row of the picture beside where
+/// the scrollbars can be.
 fn own_page_rows(s: &Session) -> Option<(&crate::own_tab::OwnTab, f32, Vec<usize>)> {
     use std::hash::{DefaultHasher, Hash, Hasher};
     let tab = s.tabs.active()?;
     let own = tab.content.engine.own()?;
     let area = own.area();
+    let bar = crate::page_area::scrollbar(s.window.scale_factor());
     let mut client = RECT::default();
     // SAFETY: reads the size of this thread's own window.
     unsafe { GetClientRect(area.hwnd(), &mut client) }.ok()?;
@@ -9975,13 +9977,16 @@ fn own_page_rows(s: &Session) -> Option<(&crate::own_tab::OwnTab, f32, Vec<usize
     let rows = own.with_picture(|picture| {
         let picture = picture?;
         let rows = picture.pixels.chunks(picture.width as usize * 4);
+        // The scrollbars do not go with the page.
+        let beside_bar = picture.width.saturating_sub(bar) as usize * 4;
         Some(
-            rows.map(|row| {
-                let mut hasher = DefaultHasher::new();
-                row.hash(&mut hasher);
-                hasher.finish() as usize
-            })
-            .collect(),
+            rows.take(picture.height.saturating_sub(bar) as usize)
+                .map(|row| {
+                    let mut hasher = DefaultHasher::new();
+                    row[..beside_bar].hash(&mut hasher);
+                    hasher.finish() as usize
+                })
+                .collect(),
         )
     })?;
     Some((own, own.scroll(), rows))
@@ -11047,5 +11052,7 @@ fn own_engine_restart_child() {
 
 #[path = "windows_validation/own_marking.rs"]
 mod own_marking;
+#[path = "windows_validation/own_scrollbars.rs"]
+mod own_scrollbars;
 #[path = "windows_validation/own_sites.rs"]
 mod own_sites;

@@ -171,16 +171,16 @@ impl MessageKind for Kind {
         match self {
             Kind::Fonts => 8 + 4 * FONT_FILES.len(),
             // A page number, whether the page before is kept, whether this one was left and
-            // how far down, and how it was sent.
-            Kind::Open => 10 + ADDRESS_AND_SENT,
-            Kind::Size => 24,
+            // where it was scrolled to, and how it was sent.
+            Kind::Open => 14 + ADDRESS_AND_SENT,
+            Kind::Size => 28,
             Kind::BufferBack => 4,
             Kind::Close => 0,
             Kind::Ping => 4,
             Kind::Key => 6,
             Kind::Text => 4 + MAX_TEXT,
             Kind::PointerMoved => 9,
-            Kind::Wheel => 4,
+            Kind::Wheel => 8,
             Kind::Focus => 1,
             Kind::PointerButton => 10,
             Kind::Hidden => 0,
@@ -196,7 +196,7 @@ impl MessageKind for Kind {
             Kind::Title => 4 + MAX_TITLE,
             Kind::Notice => 1,
             Kind::StillHere => 4,
-            Kind::Scrolled => 4,
+            Kind::Scrolled => 8,
             Kind::MotionHandled => 0,
             Kind::PageOpened => 4,
             // How it opens, and its address.
@@ -226,9 +226,9 @@ pub struct Opening {
     /// The address it came from in the end.
     pub address: String,
     pub sent: Sent,
-    /// How far down the page was left, in CSS pixels. One that is new starts at its top, or
-    /// at the section that its address names.
-    pub scroll: Option<f32>,
+    /// How far to the right and down the page was left, in CSS pixels. One that is new
+    /// starts at its top, or at the section that its address names.
+    pub scroll: Option<[f32; 2]>,
 }
 
 /// What a page process is told of a file it asked for, in this order. Pictures are sent
@@ -257,6 +257,8 @@ pub struct Size {
     pub height: u32,
     /// Screen pixels per CSS pixel.
     pub scale: f32,
+    /// How wide the page's scrollbars are, in screen pixels.
+    pub scrollbar: u32,
     /// The page process's handle to memory of `width * height * 4` bytes.
     pub buffer: u64,
 }
@@ -455,8 +457,9 @@ pub enum ToPage {
         /// The main button is down, and went down in the page area.
         held: bool,
     },
-    /// Wheel turns, as how far down the page they ask to go.
+    /// Wheel turns, as how far to the right and down the page they ask to go.
     Wheel {
+        x: f32,
         y: f32,
     },
     /// The page area gained or lost the keyboard.
@@ -545,8 +548,9 @@ pub enum ToBrowser {
     StillHere {
         number: u32,
     },
-    /// The page is now scrolled this many CSS pixels down.
+    /// The page is now scrolled this many CSS pixels to the right and down.
     Scrolled {
+        x: f32,
         y: f32,
     },
     /// The answer to one [`ToPage::PointerMoved`] or [`ToPage::Wheel`].
@@ -622,7 +626,9 @@ impl Writer {
                 out.extend(number.to_le_bytes());
                 out.push(u8::from(*keeps_before));
                 out.push(u8::from(opening.scroll.is_some()));
-                out.extend(opening.scroll.unwrap_or(0.0).to_le_bytes());
+                for at in opening.scroll.unwrap_or_default() {
+                    out.extend(at.to_le_bytes());
+                }
                 put_text(&mut out, &opening.address);
                 put_sent(&mut out, &opening.sent);
                 Kind::Open
@@ -653,6 +659,7 @@ impl Writer {
                 out.extend(size.width.to_le_bytes());
                 out.extend(size.height.to_le_bytes());
                 out.extend(size.scale.to_le_bytes());
+                out.extend(size.scrollbar.to_le_bytes());
                 out.extend(size.buffer.to_le_bytes());
                 Kind::Size
             }
@@ -685,7 +692,8 @@ impl Writer {
                 out.push(u8::from(*held));
                 Kind::PointerMoved
             }
-            ToPage::Wheel { y } => {
+            ToPage::Wheel { x, y } => {
+                out.extend(x.to_le_bytes());
                 out.extend(y.to_le_bytes());
                 Kind::Wheel
             }
@@ -752,7 +760,8 @@ impl Writer {
                 out.extend(number.to_le_bytes());
                 Kind::StillHere
             }
-            ToBrowser::Scrolled { y } => {
+            ToBrowser::Scrolled { x, y } => {
+                out.extend(x.to_le_bytes());
                 out.extend(y.to_le_bytes());
                 Kind::Scrolled
             }
@@ -865,10 +874,12 @@ impl Fields<'_> {
         value.is_finite().then_some(value).ok_or(Refused::BadValue)
     }
 
-    /// How far down a page is scrolled: never above its top.
-    fn scroll(&mut self) -> Result<f32, Refused> {
-        self.length()
-            .and_then(|y| (y >= 0.0).then_some(y).ok_or(Refused::BadValue))
+    /// How far to the right and down a page is scrolled: never above its top or left of
+    /// its start.
+    fn scroll(&mut self) -> Result<[f32; 2], Refused> {
+        let to = [self.length()?, self.length()?];
+        let is_on_page = to.iter().all(|&at| at >= 0.0);
+        is_on_page.then_some(to).ok_or(Refused::BadValue)
     }
 
     fn sent(&mut self) -> Result<Sent, Refused> {
@@ -905,8 +916,8 @@ fn read_to_page(kind: Kind, contents: &[u8]) -> Result<ToPage, Refused> {
             let number = fields.word()?;
             let keeps_before = fields.flag()?;
             let was_left = fields.flag()?;
-            let y = fields.scroll()?;
-            let scroll = was_left.then_some(y);
+            let to = fields.scroll()?;
+            let scroll = was_left.then_some(to);
             let opening = Opening {
                 address: fields.text(MAX_ADDRESS)?,
                 sent: fields.sent()?,
@@ -939,6 +950,7 @@ fn read_to_page(kind: Kind, contents: &[u8]) -> Result<ToPage, Refused> {
             width: fields.word()?,
             height: fields.word()?,
             scale: f32::from_bits(fields.word()?),
+            scrollbar: fields.word()?,
             buffer: fields.long()?,
         }),
         Kind::BufferBack => ToPage::BufferBack {
@@ -969,6 +981,7 @@ fn read_to_page(kind: Kind, contents: &[u8]) -> Result<ToPage, Refused> {
             held: fields.flag()?,
         },
         Kind::Wheel => ToPage::Wheel {
+            x: fields.length()?,
             y: fields.length()?,
         },
         Kind::Focus => ToPage::Focus {
@@ -1021,9 +1034,10 @@ fn read_to_browser(kind: Kind, contents: &[u8]) -> Result<ToBrowser, Refused> {
         Kind::StillHere => ToBrowser::StillHere {
             number: fields.word()?,
         },
-        Kind::Scrolled => ToBrowser::Scrolled {
-            y: fields.scroll()?,
-        },
+        Kind::Scrolled => {
+            let [x, y] = fields.scroll()?;
+            ToBrowser::Scrolled { x, y }
+        }
         Kind::MotionHandled => ToBrowser::MotionHandled,
         Kind::PageOpened => ToBrowser::PageOpened {
             number: fields.word()?,
@@ -1076,7 +1090,7 @@ fn read_to_browser(kind: Kind, contents: &[u8]) -> Result<ToBrowser, Refused> {
 mod tests {
     use super::*;
 
-    fn opening(scroll: Option<f32>) -> ToPage {
+    fn opening(scroll: Option<[f32; 2]>) -> ToPage {
         ToPage::Open {
             number: 3,
             keeps_before: scroll.is_some(),
@@ -1154,7 +1168,7 @@ mod tests {
                 memory: 0x1234_5678_9abc,
                 lengths: std::array::from_fn(|at| at as u32 + 1),
             },
-            opening(Some(120.5)),
+            opening(Some([30.5, 120.5])),
             ToPage::Contents(b"<title>Start</title><p>Hello".to_vec()),
             ToPage::End,
             sheet(None),
@@ -1167,6 +1181,7 @@ mod tests {
                 width: 1200,
                 height: 820,
                 scale: 1.25,
+                scrollbar: 19,
                 buffer: 0x404,
             }),
             ToPage::BufferBack { size: 7 },
@@ -1175,7 +1190,7 @@ mod tests {
             key(Key::PageDown, true),
             ToPage::Text("ñ 漢字 🦀".into()),
             moved(12.5, 0.0),
-            ToPage::Wheel { y: -100.0 },
+            ToPage::Wheel { x: 40.0, y: -100.0 },
             ToPage::Focus { gained: true },
             ToPage::Focus { gained: false },
             down(1, false),
@@ -1221,7 +1236,7 @@ mod tests {
             ToBrowser::Notice(Notice::Incomplete),
             ToBrowser::Notice(Notice::FilesLeftOut),
             ToBrowser::StillHere { number: 12 },
-            ToBrowser::Scrolled { y: 1234.5 },
+            ToBrowser::Scrolled { x: 56.5, y: 1234.5 },
             ToBrowser::MotionHandled,
             ToBrowser::PageOpened { number: 3 },
             link("rust-browser:test/boxes".into(), Opens::Here),
@@ -1443,7 +1458,8 @@ mod tests {
     fn positions_are_numbers_and_flags_are_flags() {
         for value in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
             for message in [
-                ToPage::Wheel { y: value },
+                ToPage::Wheel { x: 0.0, y: value },
+                ToPage::Wheel { x: value, y: 0.0 },
                 moved(value, 0.0),
                 moved(0.0, value),
                 ToPage::PointerButton {
@@ -1456,19 +1472,24 @@ mod tests {
                     x: 0.0,
                     y: value,
                 },
-                opening(Some(value)),
+                opening(Some([0.0, value])),
+                opening(Some([value, 0.0])),
             ] {
                 assert_eq!(read_input(&message, |_| {}), Err(Refused::BadValue));
             }
-            let scrolled = ToBrowser::Scrolled { y: value };
-            assert_eq!(refused(read_changed(&scrolled, |_| {})), Refused::BadValue);
+            for (x, y) in [(value, 0.0), (0.0, value)] {
+                let scrolled = ToBrowser::Scrolled { x, y };
+                assert_eq!(refused(read_changed(&scrolled, |_| {})), Refused::BadValue);
+            }
         }
-        let above = ToBrowser::Scrolled { y: -1.0 };
-        assert_eq!(refused(read_changed(&above, |_| {})), Refused::BadValue);
-        assert_eq!(
-            read_input(&opening(Some(-1.0)), |_| {}),
-            Err(Refused::BadValue)
-        );
+        for [x, y] in [[0.0, -1.0], [-1.0, 0.0]] {
+            let outside = ToBrowser::Scrolled { x, y };
+            assert_eq!(refused(read_changed(&outside, |_| {})), Refused::BadValue);
+            assert_eq!(
+                read_input(&opening(Some([x, y])), |_| {}),
+                Err(Refused::BadValue)
+            );
+        }
         // The middle button goes down and comes up without Shift or Ctrl.
         let pressed = down(1, true);
         for (at, value) in [(8, 4), (8, 5), (8, 6), (9, 2)] {
