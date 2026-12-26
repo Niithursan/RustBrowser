@@ -90,7 +90,7 @@ fn bytes_at((width, height): (u32, u32), level: u8) -> usize {
 impl Bitmap {
     fn halved(&self) -> Bitmap {
         let (width, height) = (half(self.width), half(self.height));
-        let pixels = if self.width % 2 == 0 && self.height % 2 == 0 {
+        let pixels = if self.width.is_multiple_of(2) && self.height.is_multiple_of(2) {
             self.squares()
         } else {
             let sides = [width, height].map(|length| Side {
@@ -292,17 +292,18 @@ impl Decoded {
         let (file, header) = images.file(next.image)?;
         let level = next.key.level;
         let bytes = bytes_at(header.size(), level);
-        if let Some(from) = self.larger(next.key) {
-            let halved = self.held.get(&from)?.halved();
-            let halved = halved.halved_times(level - from.level - 1);
-            return self
-                .make_room(bytes, bytes, next.distance)
-                .then_some(halved);
-        }
-        if !self.make_room(bytes, header.takes(), next.distance) {
-            return None;
-        }
-        Some(file.decode(header)?.halved_times(level))
+        let from = self.larger(next.key);
+        // What the larger one takes is there already.
+        let working = from.map_or(header.takes(), |_| bytes);
+        let most = self.most_beside(bytes, working, next.distance)?;
+        let Some(from) = from else {
+            self.shrink_to(most);
+            return Some(file.decode(header)?.halved_times(level));
+        };
+        let halved = self.held.get(&from)?.halved();
+        // The larger one may go now.
+        self.shrink_to(most);
+        Some(halved.halved_times(level - from.level - 1))
     }
 
     /// The smallest one that is larger than this one and here.
@@ -320,23 +321,15 @@ impl Decoded {
         }
     }
 
-    /// Makes room for `bytes` more that take `working` until they are there: pictures that
-    /// are further away give way. Whether there is that much; if not, none are dropped.
-    fn make_room(&mut self, bytes: usize, working: usize, distance: f32) -> bool {
-        let (Some(most), Some(memory)) = (
-            MAX_DECODED.checked_sub(bytes),
-            self.memory().checked_sub(working),
-        ) else {
-            return false;
-        };
-        let most = most.min(memory);
-        let stays = |key: &&Key| self.distance(key) <= distance;
-        let near = self.held.iter().filter(|(key, _)| stays(key));
-        if near.map(|(_, bitmap)| bitmap.pixels.len()).sum::<usize>() > most {
-            return false;
-        }
-        self.shrink_to(most);
-        true
+    /// How much the others may take beside `bytes` more that take `working` until they are
+    /// there. `None` if that is not even enough when all that are further away give way.
+    fn most_beside(&self, bytes: usize, working: usize, distance: f32) -> Option<usize> {
+        let memory = self.memory().checked_sub(working)?;
+        let most = MAX_DECODED.checked_sub(bytes)?.min(memory);
+        let near = self.held.iter();
+        let near = near.filter(|(key, _)| self.distance(key) <= distance);
+        let near: usize = near.map(|(_, bitmap)| bitmap.pixels.len()).sum();
+        (near <= most).then_some(most)
     }
 
     /// What there is for pixels now, with what decoding takes.
@@ -509,12 +502,11 @@ mod tests {
             files.sort();
             files
         };
-        assert!(decoded.make_room(16, 36, 0.0));
-        assert_eq!(files(&decoded), [1, 2, 3, 4]);
+        assert_eq!(decoded.most_beside(16, 36, 0.0), Some(64));
         // Without those further away there would still not be enough.
-        assert!(!decoded.make_room(16, 80, 0.5));
-        assert_eq!(files(&decoded), [1, 2, 3, 4]);
-        assert!(decoded.make_room(16, 60, 0.5));
+        assert_eq!(decoded.most_beside(16, 80, 0.5), None);
+        let most = decoded.most_beside(16, 60, 0.5).unwrap();
+        decoded.shrink_to(most);
         assert_eq!(files(&decoded), [1, 2]);
         // The page needs the memory itself.
         decoded.set_room(Some(20));

@@ -1219,8 +1219,8 @@ impl Page {
 
     /// Works on loading the page for about this long, and on decoding the pictures around
     /// what was drawn last, also when it is complete: [`Event::Changed`] comes when that
-    /// shows. Returns whether there is more to do right away; if not, the page is complete, or waits for something to arrive or
-    /// for as long as [`Page::resumes_in`] says.
+    /// shows. Returns whether there is more to do right away; if not, the page is complete,
+    /// or waits for something to arrive or for as long as [`Page::resumes_in`] says.
     ///
     /// A few things are done in one go and can take longer: shaping or laying out one
     /// paragraph, unpacking and decoding one style sheet, reading one style rule,

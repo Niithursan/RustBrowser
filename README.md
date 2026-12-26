@@ -1317,10 +1317,17 @@ moves to another page (see "Notices about a page" below). Past 256 MiB of copies
 nested `opacity`, each thing fades on its own instead of as a group. Style sheets add
 at most 1 MiB of text to a page with `content`, and a `counter-reset` or
 `counter-increment` with more than 100 counters is ignored. A picture has at most 16,384
-pixels on a side and 64 megapixels, the decoded pictures of a page take at most 256 MiB and
-its scaled copies at most 64 MiB, and one is only decoded if the memory for that fits beside
+pixels on a side and 64 megapixels, and one is only decoded if the memory for that fits beside
 the page's text; a page uses at most 1,024 style sheets and
 shows at most its first 2,304 pictures.
+
+Only the pictures near the screen are decoded: those up to one screen away, before they are
+seen, and they are dropped when they are more than two screens away. The files stay in
+memory, so they come back when the page scrolls to them again. A picture that shows at half
+its size or smaller is kept at the smallest halving that is still as large as it shows, and
+decoded again when zooming or resizing needs more. All decoded pictures of a page and their
+copies at the exact size take at most 256 MiB together; one on the screen that does not fit
+leaves its space empty. After a jump to large pictures the page shows first and they follow.
 
 A page arrives in pieces of any size and always ends the same as when it is loaded at once
 (`Page::open`, `add`, `end`, `work`). The engine asks for each style sheet and picture

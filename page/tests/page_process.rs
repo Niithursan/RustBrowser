@@ -617,7 +617,7 @@ fn a_hidden_page_gives_up_its_decoded_pictures_and_comes_back_as_it_was() {
     page.html = b"<!DOCTYPE html><style>body { margin: 0 }</style><img src=largest.jpg>".to_vec();
     page.images = vec![square_jpeg(4096)];
     signal.load(&mut process, page.clone(), 0.0);
-    process.resize(AREA.0, AREA.1, 1.0).unwrap();
+    process.resize(AREA.0, AREA.1, 1.0, 0).unwrap();
     signal.loaded(&mut process, AREA);
     let wanted = engine_picture(&page, AREA.0, AREA.1, 1.0);
     signal.until(&mut process, |p, _| p.picture().unwrap().pixels == wanted);
@@ -628,7 +628,7 @@ fn a_hidden_page_gives_up_its_decoded_pictures_and_comes_back_as_it_was() {
         p.memory_for_tests().unwrap() + DECODED + SHOWN <= shown
     });
 
-    process.resize(AREA.0, AREA.1, 1.0).unwrap();
+    process.resize(AREA.0, AREA.1, 1.0, 0).unwrap();
     signal.until(&mut process, |p, _| {
         picture_of(p, AREA) && p.picture().unwrap().pixels == wanted
     });
