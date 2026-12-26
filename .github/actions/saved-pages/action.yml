@@ -1,0 +1,41 @@
+name: Check the saved pages
+description: >-
+  Opens the saved pages of real sites in the own engine and compares them with what the
+  system engine showed (engine/tests/saved-pages/README.md). The pages belong to their sites
+  and this run is public: only names and numbers may leave it (decision record 0013).
+inputs:
+  key:
+    description: The key that can read the private repository. Pull requests from forks have none.
+    required: false
+    default: ''
+  without-key:
+    description: skip, with a visible note, or fail
+    required: true
+runs:
+  using: composite
+  steps:
+    - if: inputs.key == ''
+      shell: bash
+      env:
+        WITHOUT_KEY: ${{ inputs.without-key }}
+      run: |
+        note='The saved pages were not checked: this run has no key for them. They run on main after merging.'
+        echo "::notice title=Saved pages skipped::$note"
+        echo "**$note**" >> "$GITHUB_STEP_SUMMARY"
+        if [ "$WITHOUT_KEY" != skip ]; then exit 1; fi
+    # Outside target/, which is cached: other pull requests can read caches.
+    - if: inputs.key != ''
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        repository: Niithursan/RustBrowser-saved-pages
+        ssh-key: ${{ inputs.key }}
+        persist-credentials: false
+        path: saved-pages-private
+    - if: inputs.key != ''
+      shell: bash
+      env:
+        SAVED_PAGES: ${{ github.workspace }}/saved-pages-private
+      run: cargo run --release --locked -p own-engine-saved-pages --no-default-features -- judge
+    - if: always() && inputs.key != ''
+      shell: bash
+      run: rm -rf saved-pages-private

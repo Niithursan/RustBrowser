@@ -117,7 +117,8 @@ class EngineJobTests(unittest.TestCase):
                      'fetching/src/connect.rs', 'fetching/tests/crashes/answer/two-lengths',
                      'network/src/main.rs', 'network/tests/processes.rs',
                      'Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml',
-                     '.github/workflows/ci.yml', '.github/scripts/ci_scope.py']:
+                     '.github/workflows/ci.yml', '.github/scripts/ci_scope.py',
+                     '.github/actions/saved-pages/action.yml']:
             self.assertTrue(SCOPE.touches_engine(['CI.md', path]), path)
 
     def test_browser_files_and_documentation_skip_the_engine_jobs(self):

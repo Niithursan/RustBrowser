@@ -1,0 +1,89 @@
+"""The saved pages of real sites are checked on every engine pull request, every night and
+before a release, and nothing of them gets out of the run (decision record 0013).
+
+These checks read the workflow files as text; they run nothing.
+"""
+from pathlib import Path
+import re
+import unittest
+
+REPO = Path(__file__).resolve().parents[1]
+WORKFLOWS = REPO / '.github' / 'workflows'
+ACTION = (REPO / '.github' / 'actions' / 'saved-pages' / 'action.yml').read_text(encoding='utf-8')
+STEPS = re.split(r'^    - ', ACTION, flags=re.M)[1:]
+FOLDER = 'saved-pages-private'
+
+
+def workflow(name):
+    return (WORKFLOWS / f'{name}.yml').read_text(encoding='utf-8')
+
+
+def job(text, name):
+    match = re.search(rf'^  {name}:\n(.*?)(?=^  [a-z-]+:\n|\Z)', text, re.M | re.S)
+    if match is None:
+        raise AssertionError(f'there is no {name} job')
+    return match.group(1)
+
+
+def step(words):
+    found = [step for step in STEPS if words in step]
+    if len(found) != 1:
+        raise AssertionError(f'{len(found)} steps have {words!r}')
+    return found[0]
+
+
+class SavedPagesTests(unittest.TestCase):
+    def test_every_job_that_needs_them_checks_them(self):
+        for name, jobs, without_key in [
+            # Only pull requests may do without it, as those from forks have to.
+            ('ci', ['engine-linux', 'engine-windows'],
+             "${{ github.event_name == 'pull_request' && 'skip' || 'fail' }}"),
+            ('engine-nightly', ['full'], 'fail'),
+            ('release', ['engine'], 'fail'),
+        ]:
+            text = workflow(name)
+            use = ('uses: ./.github/actions/saved-pages\n'
+                   '        with:\n'
+                   '          key: ${{ secrets.SAVED_PAGES_KEY }}\n'
+                   f'          without-key: {without_key}\n')
+            for each in jobs:
+                self.assertIn(use, job(text, each), f'{name}: {each}')
+            # And nothing else is given the key.
+            self.assertEqual(text.count('SAVED_PAGES_KEY'), len(jobs), name)
+
+    def test_without_the_key_there_is_a_note_and_nothing_else_runs(self):
+        note = step('::notice')
+        self.assertIn("if: inputs.key == ''", note)
+        self.assertIn('GITHUB_STEP_SUMMARY', note)
+        self.assertIn('exit 1', note)
+        for other in STEPS:
+            if other is not note:
+                self.assertIn("inputs.key != ''", other)
+
+    def test_the_pages_are_fetched_with_the_key_and_no_failure_is_passed_over(self):
+        fetch = step('actions/checkout@')
+        self.assertIn('repository: Niithursan/RustBrowser-saved-pages', fetch)
+        self.assertIn('ssh-key: ${{ inputs.key }}', fetch)
+        self.assertIn('persist-credentials: false', fetch)
+        self.assertIn(f'path: {FOLDER}\n', fetch)
+        self.assertIn(re.search(r'actions/checkout@\S+', fetch).group(0), workflow('ci'))
+        self.assertNotIn('continue-on-error', ACTION)
+
+    def test_the_program_reports_numbers_only(self):
+        judge = step('cargo run')
+        self.assertIn('cargo run --release --locked -p own-engine-saved-pages '
+                      '--no-default-features -- judge\n', judge)
+        self.assertIn(f'SAVED_PAGES: ${{{{ github.workspace }}}}/{FOLDER}\n', judge)
+
+    def test_nothing_of_them_is_kept(self):
+        """Caches can be read by pull requests from anywhere, artifacts by everybody."""
+        self.assertIn('if: always()', step(f'rm -rf {FOLDER}'))
+        self.assertIsNone(re.search(r'upload-artifact|actions/cache|rust-cache', ACTION))
+        for path in WORKFLOWS.glob('*.yml'):
+            self.assertNotIn(FOLDER, path.read_text(encoding='utf-8'), path.name)
+        # Build folders are cached.
+        self.assertFalse(FOLDER.startswith('target'))
+
+
+if __name__ == '__main__':
+    unittest.main()

@@ -1,0 +1,37 @@
+# Which saved pages count (README.md in this folder). One line for each page of pages.txt:
+#   NAME counts          it passes, and a change that makes it fail is held up
+#   NAME waits           it has never passed yet
+#   NAME left REASON     it had passed and no longer has to; needs a written reason
+# `judge --update-list` lets the pages that pass count.
+
+wikipedia-front waits
+wikipedia-web-browser waits
+wikipedia-linked waits
+wikipedia-article waits
+wikipedia-japan waits
+
+hacker-news-front counts
+hacker-news-next counts
+hacker-news-item counts
+
+lwn-front waits
+lwn-eevdf waits
+lwn-linked waits
+
+gutenberg-front waits
+gutenberg-details waits
+gutenberg-frankenstein counts
+gutenberg-pride counts
+
+gov-uk-vat counts
+gov-uk-income-tax counts
+gov-uk-goods counts
+
+rust-blog-front waits
+rust-blog-post waits
+
+cnn-front counts
+cnn-article counts
+
+danluu-front counts
+danluu-slow-device counts

@@ -4,13 +4,23 @@
 //!
 //! [`folder`] is how a page lies there and [`recording`] what the system engine showed for
 //! it with scripts off. Both are read on every system. Saving and recording need WebView2,
-//! so the program does them on Windows only.
+//! so the program does them on Windows only, with the feature `system-engine`.
+//!
+//! [`own`] opens a saved page in the own engine, and [`compare`] says how that differs from
+//! the recording. [`judge`] does both for every page, for pull requests: its report has
+//! numbers and never anything from a page.
 
+#[cfg(feature = "system-engine")]
 pub mod client;
+pub mod compare;
 pub mod folder;
+pub mod judge;
 pub mod list;
+pub mod own;
 pub mod recording;
+#[cfg(feature = "system-engine")]
 pub mod robots;
+#[cfg(feature = "system-engine")]
 pub mod trace;
-#[cfg(windows)]
+#[cfg(all(windows, feature = "system-engine"))]
 pub mod windows;

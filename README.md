@@ -1535,8 +1535,10 @@ Real sites are tested from saved pages, which lie in a private repository becaus
 belong to their sites; `engine/tests/saved-pages/pages.txt` has only their addresses, days
 and checksums. The program in `engine/saved-pages/` saves them on Windows, slowly and
 within each site's rules, and records what WebView2 shows for them with scripts off, with
-its memory and times. How is in `engine/tests/saved-pages/README.md`. The own engine is
-not compared with them yet.
+its memory and times. `cargo run --release -p own-engine-saved-pages --no-default-features
+-- judge` opens each page in the own engine and compares every word and picture with that
+(needs the private repository). CI does so for every change of the engine, and a page that
+passed once has to go on passing. How is in `engine/tests/saved-pages/README.md`.
 
 Every night a workflow on `main` also draws the other 14,982 public pages that run no
 script, and fuzzes the HTML, CSS, PNG, JPEG, GIF, `data:` and web address readers, the reader of servers'

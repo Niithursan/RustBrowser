@@ -1,9 +1,11 @@
 //! The system engine on pages of our own: what is saved, what is recorded, and that two
 //! recordings agree. One test, because a process can have only one window with it.
-#![cfg(windows)]
+#![cfg(all(windows, feature = "system-engine"))]
 
 use own_engine_saved_pages::client::{Client, Network};
+use own_engine_saved_pages::compare::compare;
 use own_engine_saved_pages::folder::{Folder, Wanted};
+use own_engine_saved_pages::own;
 use own_engine_saved_pages::recording::{PictureKind, Recording, Shown, Text, View, differences};
 use own_engine_saved_pages::windows::{Browser, Use, record_in, save_in};
 use request_rules::{Answer, Request};
@@ -184,6 +186,46 @@ fn a_page_is_saved_and_recorded_the_same_twice() {
         "{:?}",
         zoomed.layout.area
     );
+
+    // The own engine shows the same, and both sides are measured alike.
+    let files = folder.files().unwrap();
+    for recording in &first {
+        let own = own::open(&files, recording.view, own::fonts().unwrap()).unwrap();
+        for (theirs, ours) in recording.layout.texts.iter().zip(&own.layout.texts) {
+            // Closed there, and always open here.
+            if theirs.size.is_none() {
+                continue;
+            }
+            let sight = |text: &Text| -> Vec<(String, Option<Shown>)> {
+                let words = text.words.iter().cloned();
+                words
+                    .map(|(word, at)| (word, at.map(|at| at.shown)))
+                    .collect()
+            };
+            assert_eq!(sight(theirs), sight(ours));
+            assert_eq!(
+                (
+                    &theirs.element,
+                    &theirs.link,
+                    theirs.size,
+                    theirs.over_picture
+                ),
+                (&ours.element, &ours.link, ours.size, ours.over_picture)
+            );
+            let contrasts = [theirs.contrast, ours.contrast].map(Option::unwrap_or_default);
+            assert!((contrasts[0] - contrasts[1]).abs() < 0.02, "{contrasts:?}");
+        }
+        let address = "https://ours.example/";
+        let numbers = compare(address, &recording.layout, &own, &mut |line| {
+            println!("{line}");
+        });
+        assert!(numbers.passes() && own.is_whole, "{numbers:?}");
+        assert_eq!((numbers.out_of_place, numbers.excepted.details), (0, 2));
+        // Zoomed, WebView2 takes the sharper picture of a single pixel, which at that
+        // sharpness is less than a pixel wide and so has no size of its own.
+        let pictures = if recording.view == View::ZOOMED { 1 } else { 2 };
+        assert_eq!(numbers.pictures, pictures, "{:?}", recording.view);
+    }
 
     let old = Folder::new(&pages, "old");
     let wanted = ["gone", "broken", "old"].map(|name| wanted(name, name));

@@ -4,12 +4,14 @@ Real sites are tested from saved pages, never from the live web (decision record
 `docs/adr/0013-real-sites-are-tested-from-private-saved-pages.md`). The pages belong to
 their sites, so they are in the private repository `RustBrowser-saved-pages`. This folder
 has only `pages.txt`: for each page a name, the views it is recorded in, the day it was
-saved, a checksum and its address.
+saved, a checksum and its address; `counting.txt`: which pages have to pass; and
+`first-results.md`: how each did when it was first compared.
 
 The program in `engine/saved-pages/` saves the pages and records beside each what the
 system engine (WebView2) shows for it with scripts off. Saving and recording work on
-Windows only; reading and checking work everywhere. Nothing in CI saves a page or visits a
-site. CI tests the program with a page of our own.
+Windows only; reading, checking and comparing work everywhere. Nothing in CI saves a page
+or visits a site. CI tests the program with pages of our own, and compares the own engine
+with the recordings (below).
 
 ## Using it
 
@@ -19,6 +21,9 @@ git clone -c core.autocrlf=false https://github.com/Niithursan/RustBrowser-saved
 
 # Compare every page with its checksum in the list.
 cargo run --release -p own-engine-saved-pages -- check
+
+# Open every page in the own engine and compare it with what was recorded.
+cargo run --release -p own-engine-saved-pages --no-default-features -- judge
 
 # Save the pages that are in the list but not there yet, and record them.
 cargo run --release -p own-engine-saved-pages -- save
@@ -34,6 +39,57 @@ cargo run --release -p own-engine-saved-pages -- measure
 Every command also takes names from the list. Windows open on the second screen, if there
 is one, and stay in front. Afterwards commit the changed folders in `target/saved-pages`
 and `pages.txt` here.
+
+## Comparing the own engine
+
+`judge` checks the checksums, opens each page from its files alone in every view it is
+recorded in, and compares every word and picture with the recording. A page passes if it
+does in every view. It fails if any of this is true (issue #190):
+
+| What | In detail |
+| --- | --- |
+| More than 10% of the letters are out of place | A text is out of place if it moved sideways by more than 24 CSS pixels, if its width changed by more than a quarter and 40 pixels, or if only one engine shows it. The shift counts at its left edge, middle or right edge, whichever moved least, because other fonts make text wider. A text that goes on where the one before it ends, or that had to begin a new line, is where that one is. Up and down does not count, as in the research that chose the 10% |
+| More than 5% of the letters are hard to see | Their contrast is under 3 and at least a third less than the system engine's |
+| A word is missing | It has no place, is invisible or is covered. Also if it has empty boxes for letters that another shipped font has |
+| A word is cut off | By something around it, or because it is beside the page |
+| Words overlap | By more than 40% of their height, and not in the system engine |
+| Texts are out of order | A text is above the one before it in the HTML instead of below, or left instead of right |
+| A content picture is missing | An `<img>` that the system engine shows, with sides over 2 pixels |
+| A content picture is misplaced | More than 24 pixels sideways, more than 60 up or down from the text nearest to it, or a side that is off by more than 8 pixels and a tenth |
+
+Backgrounds, drawings (`<svg>`) and the title are not compared. A picture of a kind that
+the own engine does not have (SVG, WebP) only has to keep its place and size (issue #187).
+
+Accepted exceptions, counted in the column Excepted. A new one needs the owner's agreement
+and a written reason:
+
+- GOV.UK's footer may have its links in one column: what is in a `<footer>` there may be
+  out of place or out of order, but not missing.
+- Empty boxes may stand for letters that no shipped font has, and such a text may be wider
+  or narrower.
+- Text with Hebrew letters may be out of place or out of order.
+- What the system engine hides in a closed `<details>` may show.
+
+`counting.txt` has a line for every page. `counts` means that it passed once: a change that
+makes it fail is held up. `waits` means that it never passed yet; `judge` says when it does,
+and `judge --update-list` then lets it count. A page that counts may only leave with a
+written reason, as `left REASON`. Whatever the list says, a page that is missing, has
+another checksum, cannot be read or crashes the engine is always a failure.
+
+What `judge` prints is names, views and numbers, and errors are fixed texts, because CI's
+logs are public. `judge --details NAME` also says which words and pictures count, **with
+text of the page**. Use it only on your own computer, and paste nothing of it into an
+issue, a commit or a test: a bug found here gets a small page of our own. The program
+refuses it in CI.
+
+CI does this in both engine jobs of every pull request that touches the engine and on
+`main`, every night, and before a release (`.github/actions/saved-pages/action.yml`). It
+reads the private repository with the key `SAVED_PAGES_KEY`, keeps the pages out of caches
+and artifacts, and deletes them afterwards. A pull request from a fork has no key: it gets
+a visible note instead, and the pages are checked on `main` after merging. A failure there
+is fixed before the next change of the engine is merged. When a page was replaced, a branch
+from before that has another checksum than the private repository until `main` is merged
+into it.
 
 ## How pages are saved
 

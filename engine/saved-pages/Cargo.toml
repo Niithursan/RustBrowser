@@ -2,7 +2,7 @@
 name = "own-engine-saved-pages"
 version = "0.1.0"
 edition = "2024"
-description = "Saves pages of real sites into a private folder, and records what the system engine shows for them"
+description = "Saves pages of real sites into a private folder with what the system engine shows for them, and compares the own engine with that"
 license = "MIT"
 publish = false
 
@@ -10,23 +10,30 @@ publish = false
 name = "saved-pages"
 path = "src/main.rs"
 
+[features]
+default = ["system-engine"]
+# Saving pages and recording the system engine. Without it the program only checks the
+# pages, which pull requests do, and builds without the libraries for the rest.
+system-engine = ["dep:fetching", "dep:request-rules", "dep:winit", "dep:wry", "dep:webview2-com", "dep:windows"]
+
 [dependencies]
+own-engine = { path = "..", features = ["layout-tests"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
 # Files are kept packed as they were sent; WebView2 has to be given them unpacked.
 miniz_oxide = "0.9.1"
 # Fetching a page's files, one at a time.
-fetching = { path = "../../fetching" }
-request-rules = { path = "../../request-rules" }
+fetching = { path = "../../fetching", optional = true }
+request-rules = { path = "../../request-rules", optional = true }
 web-address = { path = "../../web-address" }
 
 # The system engine, in the releases the browser uses.
 [target.'cfg(windows)'.dependencies]
-winit = "0.30"
-wry = "0.57.1"
-webview2-com = "0.39.1"
-windows = { version = "0.62", features = ["Win32_Foundation", "Win32_System_Com", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Performance", "Win32_System_ProcessStatus", "Win32_System_Threading", "Win32_UI_Shell"] }
+winit = { version = "0.30", optional = true }
+wry = { version = "0.57.1", optional = true }
+webview2-com = { version = "0.39.1", optional = true }
+windows = { version = "0.62", optional = true, features = ["Win32_Foundation", "Win32_System_Com", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Performance", "Win32_System_ProcessStatus", "Win32_System_Threading", "Win32_UI_Shell"] }
 
 # Only the module that talks to Windows and WebView2 (src/windows.rs) allows unsafe code,
 # and every block there has to say why it is sound.
