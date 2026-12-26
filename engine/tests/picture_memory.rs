@@ -1,0 +1,242 @@
+//! How much memory the decoded pictures of a page take: only those near the screen are
+//! decoded, near the size they are shown at, and what a person sees stays the same.
+
+use own_engine::{
+    Delivery, Drawn, Event, Fonts, Input, Page, PageFile, Picture, Resources, Sent, Viewport,
+};
+use std::time::Duration;
+
+const SCREEN: Viewport = Viewport {
+    width: 400,
+    height: 300,
+    scale: 1.0,
+};
+
+fn address(name: &str) -> String {
+    format!("rust-browser:test/{name}")
+}
+
+fn png(width: u32, height: u32, pixel: impl Fn(u32, u32) -> [u8; 3]) -> Vec<u8> {
+    let mut file = Vec::new();
+    let mut encoder = png::Encoder::new(&mut file, width, height);
+    encoder.set_color(png::ColorType::Rgb);
+    encoder.set_compression(png::Compression::Fast);
+    let places = (0..height).flat_map(|y| (0..width).map(move |x| (x, y)));
+    let pixels: Vec<u8> = places.flat_map(|(x, y)| pixel(x, y)).collect();
+    let mut writer = encoder.write_header().unwrap();
+    writer.write_image_data(&pixels).unwrap();
+    writer.finish().unwrap();
+    file
+}
+
+/// A picture of its own for each number: stripes that become other colours when it is
+/// scaled wrongly or cut.
+fn striped(number: u32, width: u32, height: u32) -> PageFile {
+    let bytes = png(width, height, |x, y| {
+        [(x / 3 * 40) as u8, (y / 5 * 30) as u8, (number * 25) as u8]
+    });
+    let address = address(&format!("{number}.png"));
+    PageFile { address, bytes }
+}
+
+fn whole(html: &str, images: &[PageFile]) -> Page {
+    let resources = Resources {
+        images: images.to_vec(),
+        ..Resources::default()
+    };
+    Page::load(html.as_bytes(), &address("page"), resources)
+}
+
+/// Loads a page in pieces as the page process does, with `size` for its page area.
+fn open(html: &str, images: &[PageFile], size: Viewport) -> Page {
+    let mut page = Page::open(&address("page"), Sent::default(), Fonts::default());
+    assert!(page.set_viewport(size));
+    page.add(html.as_bytes());
+    page.end();
+    loop {
+        let more = page.work(Duration::from_secs(1));
+        let mut asked = false;
+        while let Some(event) = page.next_event() {
+            match event {
+                Event::Wanted(wanted) => {
+                    let file = images.iter().find(|file| file.address == wanted.address);
+                    let missing = Delivery::Missing;
+                    let delivery = file.map_or(missing, |f| Delivery::Picture(f.bytes.clone()));
+                    assert!(page.deliver(wanted.file, delivery));
+                    asked = true;
+                }
+                Event::Complete => return page,
+                _ => {}
+            }
+        }
+        assert!(more || asked, "it waits for nothing");
+    }
+}
+
+fn draw(page: &mut Page, size: Viewport) -> Picture {
+    let mut picture = Picture::new(size.width, size.height).unwrap();
+    assert_eq!(page.draw(&mut picture), Some(Drawn::Complete));
+    picture
+}
+
+/// Does what there is to do until the next input. Whether the page looks different now.
+fn rest(page: &mut Page) -> bool {
+    while page.resumes_in().is_some() {
+        page.work(Duration::ZERO);
+    }
+    std::iter::from_fn(|| page.next_event()).any(|event| event == Event::Changed)
+}
+
+fn scroll(page: &mut Page, y: f32) {
+    page.input(Input::Wheel { y });
+}
+
+const BLOCKS: &str = "<!DOCTYPE html><style>body { margin: 0 } img { display: block }</style>";
+
+#[test]
+fn only_pictures_near_the_screen_are_decoded_and_they_are_there_before_they_are_seen() {
+    let images: Vec<PageFile> = (0..20).map(|n| striped(n, 300, 200)).collect();
+    let tags: String = (0..20).map(|n| format!("<img src={n}.png>")).collect();
+    let html = format!("{BLOCKS}{tags}");
+    let mut page = open(&html, &images, SCREEN);
+    let mut same = whole(&html, &images);
+    assert!(same.set_viewport(SCREEN));
+    draw(&mut page, SCREEN);
+    let one = 300 * 200 * 4;
+    // Down to the end and up again, 4000 pixels, in steps of a turn of the wheel.
+    for y in [100.0; 40].into_iter().chain([-100.0; 40]) {
+        rest(&mut page);
+        scroll(&mut page, y);
+        scroll(&mut same, y);
+        // At once, not only after more work.
+        assert!(draw(&mut page, SCREEN) == draw(&mut same, SCREEN));
+        assert!(!rest(&mut page), "one came late");
+        // Two screens above and below, and those that are cut.
+        let most = 9 * one;
+        assert!((one..=most).contains(&page.picture_memory()));
+    }
+}
+
+#[test]
+fn a_picture_is_decoded_near_the_size_it_is_shown_at() {
+    let images = [striped(1, 1600, 1200)];
+    let html = format!("{BLOCKS}<img src=1.png width=160>");
+    let mut page = open(&html, &images, SCREEN);
+    // Whatever was shown before, it looks as if it always had this size.
+    for (scale, memory) in [
+        (1.0, 200 * 150 * 4 + 160 * 120 * 4),
+        (2.5, 400 * 300 * 4),
+        (4.0, 800 * 600 * 4 + 640 * 480 * 4),
+        (10.0, 1600 * 1200 * 4),
+        (2.5, 400 * 300 * 4),
+        (1.0, 200 * 150 * 4 + 160 * 120 * 4),
+    ] {
+        let size = Viewport { scale, ..SCREEN };
+        assert!(page.set_viewport(size));
+        let drawn = draw(&mut page, size);
+        let mut fresh = whole(&html, &images);
+        assert!(fresh.set_viewport(size));
+        assert!(drawn == draw(&mut fresh, size), "scale {scale}");
+        assert!(!rest(&mut page));
+        // The part that is near the exact size, and that size itself.
+        let most = memory + 640 * 480 * 4 * usize::from(scale == 4.0);
+        assert!(
+            page.picture_memory() <= most,
+            "scale {scale}: {}",
+            page.picture_memory()
+        );
+    }
+}
+
+#[test]
+fn a_hidden_page_gives_up_its_decoded_pictures_and_comes_back_as_it_was() {
+    let images: Vec<PageFile> = (0..6).map(|n| striped(n, 300, 200)).collect();
+    let tags: String = (0..6).map(|n| format!("<img src={n}.png>")).collect();
+    let mut page = open(&format!("{BLOCKS}{tags}"), &images, SCREEN);
+    scroll(&mut page, 250.0);
+    let before = draw(&mut page, SCREEN);
+    rest(&mut page);
+    page.set_hidden(true);
+    assert_eq!(page.picture_memory(), 0);
+    assert!(!rest(&mut page));
+    assert_eq!(page.picture_memory(), 0);
+    page.set_hidden(false);
+    assert!(draw(&mut page, SCREEN) == before);
+}
+
+/// A PNG file of this size in one colour, small however large that is.
+fn plain(name: &str, width: u32, height: u32, color: [u8; 3]) -> PageFile {
+    let mut bytes = Vec::new();
+    let mut encoder = png::Encoder::new(&mut bytes, width, height);
+    encoder.set_color(png::ColorType::Indexed);
+    encoder.set_depth(png::BitDepth::One);
+    encoder.set_palette(color.to_vec());
+    let mut writer = encoder.write_header().unwrap();
+    let pixels = vec![0; (width.div_ceil(8) * height) as usize];
+    writer.write_image_data(&pixels).unwrap();
+    writer.finish().unwrap();
+    let address = address(name);
+    PageFile { address, bytes }
+}
+
+fn colour(picture: &Picture, x: usize, y: usize) -> [u8; 3] {
+    let at = (y * picture.width() as usize + x) * 4;
+    picture.pixels()[at..at + 3].try_into().unwrap()
+}
+
+const RED: [u8; 3] = [255, 0, 0];
+const BLUE: [u8; 3] = [0, 0, 255];
+const WHITE: [u8; 3] = [255; 3];
+
+/// Pictures that would keep the page from being drawn for long come after it.
+#[test]
+fn a_jump_to_a_large_picture_shows_the_page_first_and_the_picture_soon() {
+    let images = [plain("large.png", 4000, 4000, RED)];
+    let html = format!("{BLOCKS}<div style='height: 5000px'></div><img src=large.png width=200>");
+    let mut page = open(&html, &images, SCREEN);
+    draw(&mut page, SCREEN);
+    assert!(!rest(&mut page));
+    assert_eq!(page.picture_memory(), 0);
+    scroll(&mut page, 1e6);
+    assert_eq!(colour(&draw(&mut page, SCREEN), 100, 250), WHITE);
+    assert!(rest(&mut page), "it says when to draw again");
+    assert_eq!(colour(&draw(&mut page, SCREEN), 100, 250), RED);
+    assert!(!rest(&mut page));
+}
+
+#[test]
+fn at_most_256_mib_are_held_at_once_and_what_does_not_fit_keeps_its_space() {
+    let images = [
+        plain("red.png", 8192, 4096, RED),
+        plain("blue.png", 8192, 4096, BLUE),
+        plain("third.png", 8192, 4096, WHITE),
+        plain("small.png", 40, 40, RED),
+    ];
+    let img = |name: &str, top: u32| {
+        format!("<img src={name}.png style='position: absolute; left: 0; top: {top}px'>")
+    };
+    // Exactly the limit; one more does not fit beside them, and has to when they are gone.
+    let html = [
+        img("red", 0),
+        img("blue", 100),
+        img("third", 200),
+        img("small", 9000),
+    ];
+    let mut page = open(&(BLOCKS.to_owned() + &html.concat()), &images, SCREEN);
+    let drawn = |page: &mut Page| {
+        draw(page, SCREEN);
+        rest(page);
+        assert!(page.picture_memory() <= 256 << 20);
+        draw(page, SCREEN)
+    };
+    let picture = drawn(&mut page);
+    assert_eq!(page.picture_memory(), 256 << 20);
+    assert_eq!(
+        [50, 150, 220].map(|y| colour(&picture, 10, y)),
+        [RED, BLUE, BLUE]
+    );
+    scroll(&mut page, 1e6);
+    let picture = drawn(&mut page);
+    assert_eq!(colour(&picture, 10, 280), RED);
+    assert!(page.picture_memory() < 1 << 20);
+}

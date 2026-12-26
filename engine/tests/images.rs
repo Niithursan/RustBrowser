@@ -746,9 +746,15 @@ fn pictures_in_hidden_elements_leave_the_room_to_the_others() {
     let unused = "<style>.none, .none::before { content: ''; background: url(one.png) }</style>\
         <img src=solid.png>";
     assert_eq!(found(unused), solid);
-    // One that shows does take it.
-    let shown = "<img src=one.png style='position: absolute; top: 500px'><img src=solid.png>";
-    assert_eq!(found(shown), None);
+    // So do those that are far from the screen. One on it does take it.
+    let after = |top: u32| {
+        found(&format!(
+            "<img src=one.png style='position: absolute; top: {top}px'>\
+             <img src=solid.png style='position: absolute; top: 0; left: 0'>"
+        ))
+    };
+    assert_eq!(after(500), solid);
+    assert_eq!(after(50), None);
 }
 
 #[test]

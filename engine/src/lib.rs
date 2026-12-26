@@ -58,6 +58,7 @@ pub use web_address::MAX_ADDRESS;
 
 use css::selector::PseudoElement;
 use embedded::Embedded;
+use image::decoded::{Decoded, Screen};
 use layout::LayoutTree;
 use loading::Made;
 use std::collections::VecDeque;
@@ -363,7 +364,6 @@ struct Before {
     _styles: Arc<style::Styles>,
     _flow: Arc<flow::FlowTree>,
     _images: image::Images,
-    _scaled: image::Scaled,
     _layout_cache: layout::LayoutCache,
 }
 
@@ -380,9 +380,10 @@ pub struct Page {
     layout_cache: layout::LayoutCache,
     fonts: Fonts,
     images: image::Images,
-    /// The letters and the scaled pictures drawn so far.
+    /// The letters drawn so far.
     shapes: shapes::Shapes,
-    scaled: image::Scaled,
+    /// The pictures decoded for what was drawn last.
+    decoded: Decoded,
     viewport: Option<Viewport>,
     /// Laid out for the current viewport; `None` until needed again.
     drawing: Option<Drawing>,
@@ -426,6 +427,8 @@ pub struct Page {
     restyling_took: Duration,
     /// All files there are for a page that was loaded whole, if it needs them again.
     resources: Option<Resources>,
+    /// It was loaded whole, and nobody works on it between two drawings.
+    is_whole: bool,
 }
 
 /// Where a page that is loading goes by itself, until the person scrolls.
@@ -514,7 +517,7 @@ impl Page {
             fonts,
             images: image::Images::default(),
             shapes: shapes::Shapes::default(),
-            scaled: image::Scaled::default(),
+            decoded: Decoded::default(),
             viewport: None,
             drawing: None,
             scroll_y: 0.0,
@@ -538,6 +541,7 @@ impl Page {
             kept: None,
             restyling_took: Duration::ZERO,
             resources: None,
+            is_whole: false,
         }
     }
 
@@ -594,6 +598,7 @@ impl Page {
             }
             self.viewport = Some(viewport);
             self.drawing = None;
+            self.decoded.stop();
             if self.follow_area()
                 && let Some(resources) = self.resources.take()
             {
@@ -605,11 +610,13 @@ impl Page {
 
     /// Says whether nobody sees the page. It goes on loading, but once it has something to
     /// show, no more is made ready to be seen until it is complete or seen again. Nobody
-    /// goes on marking text with the button held down meanwhile.
+    /// goes on marking text with the button held down meanwhile. Its decoded pictures are
+    /// given up; they come back when it is drawn again.
     pub fn set_hidden(&mut self, hidden: bool) {
         self.hidden = hidden;
         if hidden {
             self.release();
+            self.decoded.clear();
         }
     }
 
@@ -758,11 +765,11 @@ impl Page {
             _styles: std::mem::replace(&mut self.styles, made.styles),
             _flow: std::mem::replace(&mut self.flow, made.flow),
             _images: std::mem::replace(&mut self.images, made.images),
-            // Each numbers the pictures in its own order.
-            _scaled: std::mem::take(&mut self.scaled),
             _layout_cache: std::mem::take(&mut self.layout_cache),
         };
         self.given_up = false;
+        // Each numbers the pictures in its own order.
+        self.decoded.stop();
         self.renumber();
         self.base = made.base;
         if is_whole {
@@ -808,7 +815,7 @@ impl Page {
             self.styles = Arc::default();
             self.flow = Arc::default();
             self.images = image::Images::default();
-            self.scaled = image::Scaled::default();
+            self.decoded.clear();
             self.layout_cache = layout::LayoutCache::default();
         }
     }
@@ -926,10 +933,17 @@ impl Page {
         (self.scroll_y * viewport.scale).round()
     }
 
+    /// How many bytes the decoded pictures take that the page has now.
+    pub fn picture_memory(&self) -> usize {
+        self.decoded.bytes()
+    }
+
     /// Draws the page area into `picture`, which must have the viewport's size.
     /// Without a viewport, or with a picture of another size, nothing is drawn. A very
     /// large page that had to give up what it showed, to have room for the rest, is only
-    /// its background until it is complete.
+    /// its background until it is complete. Pictures that take long to decode are left out if
+    /// they were not near before, as after going to the end of the page; [`Page::work`] then
+    /// goes on with them.
     pub fn draw(&mut self, picture: &mut Picture) -> Option<Drawn> {
         if !self.shown || self.stopped {
             return None;
@@ -952,11 +966,18 @@ impl Page {
         let scroll = self.scroll_pixels(viewport);
         let ends = self.marked_ends();
         let list = &self.drawing.as_ref()?.list;
+        let screen = Screen {
+            scroll,
+            width: viewport.width as f32,
+            height: viewport.height as f32,
+        };
+        self.decoded
+            .prepare(&self.images, &list.pictures, screen, self.is_whole);
         let supplies = raster::Supplies {
             fonts: &self.fonts,
             images: &self.images,
             shapes: &mut self.shapes,
-            scaled: &mut self.scaled,
+            decoded: &mut self.decoded,
             marked: ends.and_then(|ends| self.marking.show(ends, &self.styles)),
         };
         let drawn = raster::draw(list, supplies, scroll, picture);

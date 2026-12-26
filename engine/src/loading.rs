@@ -3,8 +3,9 @@
 //!
 //! A page goes through these stages, one after the other: its contents are read into a
 //! tree, the rules of its style sheets are collected, its styles computed, the headers of
-//! its pictures read, its text shaped, its pictures decoded as far as there is memory left
-//! for them, and it is laid out. A stage waits for the files it needs, so what it makes
+//! its pictures read, its text shaped, its pictures checked for damage as far as there is
+//! memory left for them, and it is laid out. Which pictures are decoded then goes by what is
+//! on the screen ([`Decoded`]). A stage waits for the files it needs, so what it makes
 //! depends only on what the page and its files say, never on when they arrived or how the
 //! work was cut: a page ends the same however it was loaded.
 //!
@@ -22,7 +23,7 @@ use crate::address::Base;
 use crate::dom::{self, Document};
 use crate::flow::{self, FlowTree};
 use crate::html::{self, Parsed, tree_builder::Copy};
-use crate::image::{File, Images, Missing, Seen};
+use crate::image::{File, Images, Missing, Seen, decoded::Decoded};
 use crate::layout::{Layout, LayoutCache, LayoutTree};
 use crate::pace::{Pace, Progress};
 use crate::style::sheets::{Arrived, Collector, MOST_WANTED, RuleSet, Sheets};
@@ -256,8 +257,8 @@ enum Stage {
     /// Waiting for the pictures, then reading their headers.
     Pictures,
     Flow(Box<flow::Building>),
-    /// Decoding the pictures.
-    Decoding,
+    /// Finding out which pictures can be had.
+    Checking,
     /// Laying out for this viewport, once that has started.
     Layout(Option<Box<(Viewport, Layout)>>),
     /// Laid out, and what is drawn is not listed yet.
@@ -387,6 +388,10 @@ struct Around<'a> {
     all_here: bool,
     /// How many bytes the files take that stay for as long as the page does.
     kept_files: usize,
+    /// The pixels of what the page shows, which those of pictures being looked at join.
+    decoded: &'a mut Decoded,
+    /// Nobody sees the page.
+    hidden: bool,
 }
 
 impl Making {
@@ -409,7 +414,7 @@ impl Making {
             (
                 Stage::Pictures
                 | Stage::Flow(_)
-                | Stage::Decoding
+                | Stage::Checking
                 | Stage::Layout(_)
                 | Stage::Listing(_)
                 | Stage::Done,
@@ -445,7 +450,7 @@ impl Making {
         &mut self,
         stage: Stage,
         sheets: &mut Sheets,
-        around: &Around<'_>,
+        around: &mut Around<'_>,
         pace: &mut Pace,
     ) -> (Stage, Progress) {
         let made = &mut self.made;
@@ -532,26 +537,32 @@ impl Making {
                     return (Stage::Flow(building), progress);
                 }
                 made.flow = Arc::new(building.finish());
-                (Stage::Decoding, Progress::Done)
+                (Stage::Checking, Progress::Done)
             }
-            Stage::Decoding => {
+            Stage::Checking => {
                 if pace.ends_before_long_step() {
                     return (stage, Progress::More);
                 }
-                // Those that are not decoded yet count among the pictures.
+                // The files of the pictures that show count among those.
                 let kept = around.kept_files.saturating_sub(made.images.held());
                 let memory = made.flow.memory_left.saturating_sub(kept);
-                if made.images.decode_next(memory) {
+                // Pixels are kept only for a page that is about to be drawn.
+                let area = around.viewport.filter(|_| !around.hidden);
+                let width = area.map(|area| area.width);
+                if made.images.check_next(memory, around.decoded, width) {
                     return (stage, Progress::Done);
                 }
                 let lost = made.images.take_lost();
                 if lost.is_empty() {
+                    let left = memory.saturating_sub(made.images.held());
+                    made.images.set_memory(left);
                     return (Stage::Layout(None), Progress::Done);
                 }
                 // What stands for those is not in the flow yet. This happens once: there
-                // is nothing left to decode after it. The page's own text is there already,
+                // is nothing left to look at after it. The page's own text is there already,
                 // so an icon and words only get what it and the pictures leave.
-                let mut left = memory.saturating_sub(made.images.decoded());
+                let pictures = made.images.held() + made.images.working();
+                let mut left = memory.saturating_sub(pictures);
                 let styles = Arc::make_mut(&mut made.styles);
                 for picture in self.pictures.iter().filter(|p| lost.contains(&p.node)) {
                     let element = made.document.element(picture.node);
@@ -631,7 +642,7 @@ impl Making {
                 self.most_memory().saturating_sub(takes)
             }
             Stage::Flow(building) => building.memory_left(),
-            Stage::Decoding => {
+            Stage::Checking => {
                 let takes = self.made.images.takes();
                 self.made.flow.memory_left.saturating_sub(takes)
             }
@@ -642,7 +653,7 @@ impl Making {
     /// Whether there is any text or picture of the page's own to see in it.
     fn has_something(&self) -> bool {
         self.made.drawing.is_some()
-            && (self.made.images.decoded() > 0 || self.made.flow.has_text(&self.made.styles))
+            && (self.made.images.held() > 0 || self.made.flow.has_text(&self.made.styles))
     }
 }
 
@@ -807,9 +818,11 @@ impl Loading {
 
     /// Works on the page itself.
     fn step(&mut self, page: &mut Page, pace: &mut Pace) -> Progress {
-        let around = Around {
+        let mut around = Around {
             fonts: &page.fonts,
             viewport: page.viewport,
+            decoded: &mut page.decoded,
+            hidden: page.hidden,
             all_here: self.files.open == 0,
             kept_files: self.page.rules.as_ref().map_or(0, |_| self.files.size()),
         };
@@ -834,7 +847,7 @@ impl Loading {
                 let collector = Collector::new(&made.document);
                 (Stage::Rules(Box::new(collector)), Progress::Done)
             }
-            stage => self.page.after(stage, &mut self.sheets, &around, pace),
+            stage => self.page.after(stage, &mut self.sheets, &mut around, pace),
         };
         self.page.stage = stage;
         self.ask(page);
@@ -844,7 +857,7 @@ impl Loading {
                 self.say_missing_sheets(page);
                 self.missing = std::mem::take(&mut self.sheets).missing();
             }
-            Stage::Flow(_) | Stage::Decoding => {
+            Stage::Flow(_) | Stage::Checking => {
                 if progress == Progress::Done && self.page.rules.is_none() {
                     // All files are here, so there are no more drafts, and the page is not
                     // made again.
@@ -1084,13 +1097,15 @@ impl Loading {
                 (Stage::Rules(Box::new(collector)), Progress::Done)
             }
             stage => {
-                let around = Around {
+                let mut around = Around {
                     fonts: &page.fonts,
                     viewport: page.viewport,
+                    decoded: &mut page.decoded,
+                    hidden: page.hidden,
                     all_here: false,
                     kept_files: 0,
                 };
-                draft.after(stage, &mut self.sheets, &around, pace)
+                draft.after(stage, &mut self.sheets, &mut around, pace)
             }
         };
         draft.stage = stage;
@@ -1198,8 +1213,9 @@ impl Page {
         taken
     }
 
-    /// Works on loading the page for about this long. Returns whether there is more to
-    /// do right away; if not, the page is complete, or waits for something to arrive or
+    /// Works on loading the page for about this long, and on decoding the pictures around
+    /// what was drawn last, also when it is complete: [`Event::Changed`] comes when that
+    /// shows. Returns whether there is more to do right away; if not, the page is complete, or waits for something to arrive or
     /// for as long as [`Page::resumes_in`] says.
     ///
     /// A few things are done in one go and can take longer: shaping or laying out one
@@ -1208,12 +1224,34 @@ impl Page {
     /// one flex container or grid, and each walk over the whole tree, of which there are several
     /// between two stages. `Duration::ZERO` does the least there is to do at once.
     pub fn work(&mut self, at_most: Duration) -> bool {
-        self.go_on(&mut Pace::within(at_most)) == Progress::More
+        let pace = &mut Pace::within(at_most);
+        // What a person sees comes first, and what they may see soon last.
+        self.decode_pictures(true, pace);
+        let progress = self.go_on(pace);
+        if progress != Progress::More {
+            self.decode_pictures(false, pace);
+        }
+        progress == Progress::More || self.decoded.awaits(false)
+    }
+
+    /// Decodes the pictures that are still to come for what was drawn last, or only those
+    /// that are on the screen.
+    fn decode_pictures(&mut self, on_screen: bool, pace: &mut Pace) {
+        let mut changed = false;
+        while self.decoded.awaits(on_screen) && !pace.ends_before_long_step() {
+            changed |= self.decoded.decode_next(&self.images);
+        }
+        if changed && !self.events.contains(&Event::Changed) {
+            self.events.push_back(Event::Changed);
+        }
     }
 
     /// How long until there is something to do although nothing arrived: call
     /// [`Page::work`] again after that. `None` if there is nothing before then.
     pub fn resumes_in(&self) -> Option<Duration> {
+        if self.decoded.awaits(false) {
+            return Some(Duration::ZERO);
+        }
         self.loading.as_ref()?.draft_due(self)
     }
 
@@ -1230,7 +1268,8 @@ impl Page {
         match &self.loading {
             Some(loading) => loading.needs_room(),
             None => {
-                let left = self.flow.memory_left.saturating_sub(self.images.decoded());
+                let pictures = self.images.held() + self.decoded.bytes();
+                let left = self.flow.memory_left.saturating_sub(pictures);
                 left < flow::MOST_MEMORY - 2 * DRAFT_MEMORY
             }
         }
@@ -1314,11 +1353,12 @@ impl Page {
     /// About how much memory what it shows takes.
     fn takes(&self) -> usize {
         let boxes = flow::MOST_MEMORY.saturating_sub(self.flow.memory_left);
-        boxes.saturating_add(self.images.decoded())
+        boxes + self.images.held() + self.decoded.bytes()
     }
 
     /// Loads all the rest with these files and no others.
     pub(crate) fn finish_with(&mut self, resources: Resources) {
+        self.is_whole = true;
         // Nobody sees it before it is complete.
         if let Some(loading) = &mut self.loading {
             loading.drafts = None;
