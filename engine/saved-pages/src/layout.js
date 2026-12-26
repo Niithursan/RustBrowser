@@ -40,11 +40,11 @@
     return element;
   };
 
-  // Whether it has no place on the page. The engine still names one for what a closed
-  // `<details>` or `content-visibility: hidden` holds.
-  const isGone = (element, part) => {
-    if (!element.checkVisibility()) return true;
-    for (let box = element.closest("details"); box; box = box.parentElement?.closest("details")) {
+  // Whether it is in a closed `<details>`. The engine still names a place for that. Asking
+  // for the style of anything in there would make it load pictures that nobody sees.
+  const isClosed = (part) => {
+    const element = part.parentElement;
+    for (let box = element?.closest("details"); box; box = box.parentElement?.closest("details")) {
       const summary = [...box.children].find((child) => child.localName === "summary");
       if (!box.open && !summary?.contains(part)) return true;
     }
@@ -60,12 +60,13 @@
     const node = walker.currentNode;
     const element = node.parentElement;
     if (!element || unread.has(element.tagName) || !/[^ \t\n\r\f]/.test(node.data)) continue;
-    const box = boxed(element);
-    const gone = isGone(box, node);
+    const closed = isClosed(node);
+    const box = closed ? element : boxed(element);
+    const gone = closed || !box.checkVisibility();
     const text = {
       element: element.localName,
       link: element.closest("a[href]")?.href ?? null,
-      size: round(parseFloat(getComputedStyle(element).fontSize)),
+      size: closed ? null : round(parseFloat(getComputedStyle(element).fontSize)),
       contrast: null,
       over_picture: false,
       words: [],
@@ -91,13 +92,14 @@
   // Pictures of the contents, those behind elements, and drawings in the page itself.
   const pictures = [];
   for (const element of root.querySelectorAll("*")) {
+    if (isClosed(element)) continue;
     const style = getComputedStyle(element);
     const picture = element.matches("img, input[type=image]");
     const drawing = element.localName === "svg" && !element.parentElement?.closest("svg");
     const behind = [...style.backgroundImage.matchAll(/url\("(.*?)"\)/g)];
     if (!picture && !drawing && !behind.length) continue;
     const rect = element.getBoundingClientRect();
-    if (!element.getClientRects().length || isGone(element, element)) continue;
+    if (!element.getClientRects().length || !element.checkVisibility()) continue;
     const place = () => look(element, rect, () => element.getBoundingClientRect());
     if (picture) {
       const own = element.complete && element.naturalWidth > 0;

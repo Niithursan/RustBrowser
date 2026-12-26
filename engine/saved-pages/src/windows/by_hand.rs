@@ -62,6 +62,9 @@ pub fn by_hand(pages: &[Wanted], day: &str) -> Result<Vec<usize>> {
         let Some(number) = pages.iter().position(|page| page.address == shown) else {
             // On the way to a page, or the list.
             received.clear();
+            if shown.starts_with("http") {
+                browser.set_title(&format!("Saved pages: not in the list: {shown}"));
+            }
             continue;
         };
         browser.set_title("Saved pages: keeping this page, please wait");

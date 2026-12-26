@@ -73,8 +73,8 @@ pub struct Text {
     pub element: String,
     /// The address, if it is in a link.
     pub link: Option<String>,
-    /// The size of its letters.
-    pub size: f64,
+    /// The size of its letters. `None` in a closed `<details>`.
+    pub size: Option<f64>,
     /// How well its first visible word stands out from the colours behind it, from 1 to 21
     /// (WCAG). `None` if no word shows, or if a colour is not a plain one.
     pub contrast: Option<f64>,
@@ -298,7 +298,7 @@ mod tests {
         let text = Text {
             element: "p".into(),
             link: None,
-            size: 16.0,
+            size: Some(16.0),
             contrast: Some(21.0),
             over_picture: false,
             words: vec![("Word".into(), Some(place)), ("gone".into(), None)],

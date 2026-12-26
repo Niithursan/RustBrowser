@@ -14,7 +14,7 @@ const PAGE: &str = "<!doctype html><title>Ours</title><link rel=stylesheet href=
 <p id=first>Some <a href=/next#part>linked words</a> here</p>
 <p class=faint>Faint</p><p class=under>Under</p><div class=lid></div>
 <p class=cut>Cut</p><p class=beside>Beside</p><p style='visibility: hidden'>Hidden</p>
-<details><summary>More</summary>Closed</details>
+<details><summary>More</summary>Closed<p class=code>Code</p></details>
 <img src=/dot.gif width=40 height=30 alt=Dot><img src=/gone.png alt=Gone>
 <p class=edge>Edge</p><p class=icon>Icon</p><p class=lies><span>Contents</span></p>
 <svg width=9 height=9></svg><img src=/plain.gif srcset='/sharp.gif 2x' width=8 height=8>
@@ -24,6 +24,8 @@ const SHEET: &str = "body { margin: 0; font: 16px/20px sans-serif } p { margin: 
 background: #fff; position: relative } .cut { height: 0; overflow: hidden }
 /* Its middle is in the last half pixel of the window. */
 .edge { position: absolute; top: 1070.2px } .lies span { display: contents }
+/* Asked for only once its part is opened. */
+.code { background: url(/code.gif) }
 .icon { background: url(/dot.gif) no-repeat right }
 .beside { position: absolute; left: -999px } .low { margin-top: 3000px }
 @media (max-width: 1000px) { .wide-only { display: none } #first { background: url(/narrow.gif) } }";
@@ -134,7 +136,7 @@ fn a_page_is_saved_and_recorded_the_same_twice() {
     );
     assert_eq!(
         (text(wide, "here").contrast, text(wide, "here").size),
-        (Some(21.0), 16.0)
+        (Some(21.0), Some(16.0))
     );
     assert!(text(wide, "Faint").contrast.unwrap() < 2.0);
     for (word, seen) in [
@@ -143,6 +145,7 @@ fn a_page_is_saved_and_recorded_the_same_twice() {
         ("Beside", Some(Shown::Outside)),
         ("Hidden", Some(Shown::Invisible)),
         ("Closed", None),
+        ("Code", None),
         ("Low", Some(Shown::Yes)),
         ("Edge", Some(Shown::Yes)),
         ("Contents", Some(Shown::Yes)),
