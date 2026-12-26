@@ -7,7 +7,7 @@ wikipedia-front wide 2026-12-26 a0e5eabf106cd7465a629a601c08d8bc9228a32ca6df6179
 wikipedia-web-browser wide,narrow,zoomed 2026-12-26 e7ccbbc8449fbfa2a27e45bfdb8d7db5be7e8b372dfba39a0d9c55fba8f874e7 https://en.wikipedia.org/wiki/Web_browser
 wikipedia-linked wide 2026-12-26 4043e6ce36301fcdc3ec02260411bf15dcbb97cac7ad997be229030f1af07f2b https://en.wikipedia.org/wiki/World_Wide_Web
 wikipedia-article wide 2026-12-26 a5452a1e239849498d9a16d6ad48281b3a323922fb36533471bb1031fb72b66b https://en.wikipedia.org/wiki/Stevens_MRT_station
-wikipedia-japan wide 2026-12-26 213628ffc0d755999cbc466223b02be40f9e7006450729069568c2aba33ac718 https://en.wikipedia.org/wiki/Japan
+wikipedia-japan wide 2026-12-26 8559de6ca5139335f727509889bf5affb69f8547f1b453a2c609509b857f8baf https://en.wikipedia.org/wiki/Japan
 
 hacker-news-front wide,zoomed 2026-12-26 3c2fd467dd3e66b76a7b2b2e3ffa33c90ad2a28ca35499a31afe7971d587d5f8 https://news.ycombinator.com/
 hacker-news-next wide 2026-12-26 9096b4a9773c09fb5889879d5cee60f2e56fcf2de02aa80980a9eb46361f2cc7 https://news.ycombinator.com/?p=2
