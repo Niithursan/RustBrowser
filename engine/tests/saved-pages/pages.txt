@@ -17,19 +17,20 @@ lwn-front wide,zoomed 2026-12-26 66e65760f3a570569de2c22b0b2d3ee10a2b81f49c2696b
 lwn-eevdf wide,narrow 2026-12-26 559cd515b4288d3440fc298ae81fb4c30deecf7282f89e5272b003f6fd2fb390 https://lwn.net/Articles/925371/
 lwn-linked wide 2026-12-26 a2e1427707f67d55a14c59c906067c122e7b2454525526b07bb13f0747b631f3 https://lwn.net/Articles/1112333/
 
-gutenberg-front wide - - https://www.gutenberg.org/
-gutenberg-details wide,narrow,zoomed - - https://www.gutenberg.org/ebooks/84
-gutenberg-frankenstein wide - - https://www.gutenberg.org/cache/epub/84/pg84-images.html
-gutenberg-pride wide - - https://www.gutenberg.org/cache/epub/1342/pg1342-images.html
+gutenberg-front wide 2026-12-26 57165651c0e2725db6bc2534b642b521e47f1d7af441657820f030e8602b86fd https://www.gutenberg.org/
+gutenberg-details wide,narrow,zoomed 2026-12-26 034b2c60fb9f159440817ff6db9dcb642a71c7c6e694c5fd9b6de188148020de https://www.gutenberg.org/ebooks/84
+gutenberg-frankenstein wide 2026-12-26 212583d0895db35c7ca371c77b50c6a7ebdc7c0ab079583375642542fbe0ecb2 https://www.gutenberg.org/cache/epub/84/pg84-images.html
+gutenberg-pride wide 2026-12-26 608e9ac8e92cd39f8517628bde770e51b560443a8d8e7c84b3d25c67db46a3b2 https://www.gutenberg.org/cache/epub/1342/pg1342-images.html
 
 gov-uk-vat wide,narrow,zoomed 2026-12-26 37f2f2af7a4dc13a93f7197d3f4dfc2c6b9ada81616afb44067ac1ebe6db4b08 https://www.gov.uk/vat-rates
 gov-uk-income-tax wide 2026-12-26 0933c2ededbe7708dfcc2cb67dde752f816b898bae8d0bd237896cc99a71d9c0 https://www.gov.uk/income-tax-rates
-gov-uk-goods wide 2026-12-26 e02a3c0bd23f05e6ee344d46022981cbfe58f2ee2c65d0580cb0123696c225fd https://www.gov.uk/guidance/vat-rates-on-different-goods-and-services
+gov-uk-goods wide 2026-12-26 fc76680d9a19ed91736b7397e274e7080c274d0bd3420a997855ac53adb285cc https://www.gov.uk/guidance/vat-rates-on-different-goods-and-services
 
 rust-blog-front wide,narrow 2026-12-26 e03139d20dba9ed5041171e71154cb88025c9db6d9e24e7166a13be19a002dcf https://blog.rust-lang.org/
 rust-blog-post wide,zoomed 2026-12-26 6aacb8726dc65dc0a4bc7f0390cf4e52c7725b338ec3d8c3dcdd94156ee3e62a https://blog.rust-lang.org/2026/11/12/Rust-1.100.0/
 
-cnn-front wide,narrow,zoomed - - https://lite.cnn.com/
+cnn-front wide,narrow,zoomed 2026-12-26 02572c4912627bf0051af2faed39416b20bf341550d985e95807a374b5b590b5 https://lite.cnn.com/
+cnn-article wide - - https://lite.cnn.com/2026/12/26/economy/holiday-returns-gifts
 
 danluu-front wide,narrow 2026-12-26 70cbb4411971ad72949572e8a583989f418b69286e812c71d6d1bfb2ef1f5613 https://danluu.com/
 danluu-slow-device wide,zoomed 2026-12-26 abcb8f6af557d46b718151bbc334f22e645a0d746ff847f19d9b2d410f6b319c https://danluu.com/slow-device/
