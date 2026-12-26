@@ -9,9 +9,6 @@ use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 
-/// How many work at once.
-const AT_ONCE: usize = 4;
-
 /// Starts this program for one part of the work on one page. Those that run at once need
 /// different slots.
 pub fn start(part: &str, folder: &Folder, slot: &str, more: &[String]) -> Result<Child> {
@@ -33,9 +30,11 @@ pub fn answer<T: DeserializeOwned>(part: Child) -> Result<T> {
     serde_json::from_slice(&output.stdout).map_err(|e| e.to_string())
 }
 
-/// Starts a part for every job, a few at once, and gives what each says, in their order.
+/// Starts a part for every job, so many at once, and gives what each says, in their order.
+/// One that fails gets a second try.
 pub fn each<Job: Sync, T: DeserializeOwned + Send>(
     jobs: &[Job],
+    at_once: usize,
     begin: impl Fn(&Job, &str) -> Result<Child> + Sync,
 ) -> Result<Vec<T>> {
     let next = &AtomicUsize::new(0);
@@ -47,13 +46,16 @@ pub fn each<Job: Sync, T: DeserializeOwned + Send>(
             let Some(job) = jobs.get(number) else {
                 return Ok::<_, String>(done);
             };
-            done.push((number, answer(begin(job, &format!("slot-{slot}"))?)?));
+            let slot = format!("slot-{slot}");
+            let said = begin(job, &slot).and_then(answer);
+            let said = said.or_else(|_| begin(job, &slot).and_then(answer))?;
+            done.push((number, said));
             eprintln!("  {} of {}", number + 1, jobs.len());
         }
     };
     let mut done: Vec<(usize, T)> = Vec::new();
     thread::scope(|scope| {
-        let threads: Vec<_> = (0..AT_ONCE)
+        let threads: Vec<_> = (0..at_once)
             .map(|slot| scope.spawn(move || work(slot)))
             .collect();
         for thread in threads {
