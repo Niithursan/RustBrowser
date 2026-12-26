@@ -38,8 +38,8 @@ use std::hash::{Hash, Hasher};
 use std::sync::{Arc, OnceLock};
 pub use values::{
     Align, AlignKeyword, Alignment, BorderStyle, BoxSizing, BulletShape, Clear, ContentPart,
-    CounterList, DecorationLines, FlexDirection, FlexWrap, Float, ListStyle, Position, Quotes,
-    Repeat, TextAlign, TextTransform, WhiteSpace,
+    CounterList, DecorationLines, FlexDirection, FlexWrap, Float, ListStyle, OverflowWrap,
+    Position, Quotes, Repeat, TextAlign, TextTransform, WhiteSpace, WordBreak,
 };
 use values::{
     Content, Declared, FlexBasisValue, FontSize, FontWeight, Length, LengthOrAuto, LineHeightValue,
@@ -329,6 +329,8 @@ pub struct ComputedStyle {
     pub word_spacing: f32,
     pub text_transform: TextTransform,
     pub white_space: WhiteSpace,
+    pub word_break: WordBreak,
+    pub overflow_wrap: OverflowWrap,
     /// The lines this element draws along its text, and their colour. Not
     /// inherited: layout passes them on to what is inside.
     pub decoration: DecorationLines,
@@ -449,6 +451,8 @@ impl ComputedStyle {
             word_spacing: 0.0,
             text_transform: TextTransform::None,
             white_space: WhiteSpace::Normal,
+            word_break: WordBreak::Normal,
+            overflow_wrap: OverflowWrap::Normal,
             decoration: DecorationLines::default(),
             decoration_color: Color::BLACK,
             vertical_align: VerticalAlign::Keyword(AlignKeyword::Baseline),
@@ -574,7 +578,9 @@ impl ComputedStyle {
         put(bits(self.letter_spacing));
         put(bits(self.word_spacing));
         put(self.text_transform as u32);
-        put(self.white_space as u32);
+        put(self.white_space as u32
+            | (self.word_break as u32) << 8
+            | (self.overflow_wrap as u32) << 16);
         put(u32::from(self.decoration.underline)
             | u32::from(self.decoration.overline) << 1
             | u32::from(self.decoration.through) << 2);
@@ -655,6 +661,8 @@ impl ComputedStyle {
             word_spacing: parent.word_spacing,
             text_transform: parent.text_transform,
             white_space: parent.white_space,
+            word_break: parent.word_break,
+            overflow_wrap: parent.overflow_wrap,
             color: parent.color,
             visible: parent.visible,
             selectable: parent.selectable,
@@ -684,6 +692,17 @@ impl ComputedStyle {
     /// Is a list item with a marker.
     pub fn has_marker(&self) -> bool {
         self.display == Display::ListItem && self.list_style != ListStyle::None
+    }
+
+    /// Whether a word in it that a whole line is too short for is broken, and how.
+    pub fn breaks_words(&self) -> OverflowWrap {
+        if !self.white_space.wraps() {
+            OverflowWrap::Normal
+        } else if self.word_break == WordBreak::BreakWord {
+            OverflowWrap::Anywhere
+        } else {
+            self.overflow_wrap
+        }
     }
 
     /// Has a position other than `static`.
@@ -2093,6 +2112,16 @@ fn compute_style(
         Source::Own(Declared::WhiteSpace(white_space)) => *white_space,
         Source::Parent => parent.white_space,
         _ => initial.white_space,
+    };
+    style.word_break = match get(Property::WordBreak) {
+        Source::Own(Declared::WordBreak(word_break)) => *word_break,
+        Source::Parent => parent.word_break,
+        _ => initial.word_break,
+    };
+    style.overflow_wrap = match get(Property::OverflowWrap) {
+        Source::Own(Declared::OverflowWrap(overflow_wrap)) => *overflow_wrap,
+        Source::Parent => parent.overflow_wrap,
+        _ => initial.overflow_wrap,
     };
     style.decoration = match get(Property::TextDecorationLine) {
         Source::Own(Declared::DecorationLines(lines)) => *lines,

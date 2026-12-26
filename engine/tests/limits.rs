@@ -3,6 +3,7 @@
 
 use own_engine::{Drawn, Event, Fonts, Notice, Page, Picture, Resources, Viewport};
 use std::path::Path;
+use std::time::{Duration, Instant};
 
 const WIDTH: u32 = 200;
 const HEIGHT: u32 = 100;
@@ -92,6 +93,28 @@ fn a_page_that_does_not_fit_in_memory_says_so_and_shows_its_start() {
 
     let mut page = load(&(start + &text[..40_000]));
     assert_eq!(page.next_event(), None);
+
+    // A line may end after each of these letters, which takes more.
+    let letters = "a".repeat(4 << 20);
+    let page = |style: &str| load(&format!("<!DOCTYPE html><p style='{style}'>{letters}"));
+    assert_eq!(page("overflow-wrap: anywhere").next_event(), None);
+    let too_large = Some(Event::Notice(Notice::TooLarge));
+    assert_eq!(page("word-break: break-all").next_event(), too_large);
+}
+
+/// Each line of a word that is broken goes through its own letters only.
+#[test]
+fn a_very_long_word_is_broken_in_reasonable_time() {
+    let started = Instant::now();
+    for word in ["a".repeat(500_000), "a<b>b</b>".repeat(60_000)] {
+        for width in ["auto", "0"] {
+            let style = format!("width: {width}; overflow-wrap: anywhere");
+            draw(&mut load(&format!(
+                "<!DOCTYPE html><p style='{style}'>{word}"
+            )));
+        }
+    }
+    assert!(started.elapsed() < Duration::from_secs(40));
 }
 
 /// The parts of tables that a page leaves out take memory like those it has.

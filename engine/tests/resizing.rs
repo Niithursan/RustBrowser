@@ -111,7 +111,7 @@ impl Random {
 
 /// What can make lines depend on the size of the page area, on what is beside
 /// them and on what is in them.
-const STYLES: [&str; 46] = [
+const STYLES: [&str; 49] = [
     "width: 200px",
     "width: 50%",
     "width: 33.3%",
@@ -135,6 +135,9 @@ const STYLES: [&str; 46] = [
     "border: 4px dashed red; margin: 5px",
     "background: url(pictures-ring.png) 50% 0 #eee",
     "white-space: pre",
+    "overflow-wrap: anywhere; font-size: 40px",
+    "word-break: break-all",
+    "border-radius: 12px / 30%; overflow: hidden",
     "font-size: 22px; line-height: 1.1",
     "opacity: 0.5",
     "display: flex; gap: 2%",

@@ -220,6 +220,27 @@ impl WhiteSpace {
     }
 }
 
+/// Where a line may end inside words, and whether it may between them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum WordBreak {
+    Normal,
+    /// Between any two letters, as between Chinese ones.
+    BreakAll,
+    /// Not between Chinese, Japanese and Korean letters either.
+    KeepAll,
+    /// The old name for `overflow-wrap: anywhere`.
+    BreakWord,
+}
+
+/// Whether a word that a whole line is too short for is broken.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum OverflowWrap {
+    Normal,
+    /// It is, but boxes as wide as their contents make room for it if they can.
+    BreakWord,
+    Anywhere,
+}
+
 /// The lines `text-decoration` draws.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct DecorationLines {
@@ -532,6 +553,8 @@ pub enum Property {
     TextDecorationLine,
     TextDecorationColor,
     WhiteSpace,
+    WordBreak,
+    OverflowWrap,
     VerticalAlign,
     Position,
     Top,
@@ -636,7 +659,7 @@ pub const BORDER_COLORS: [Property; 4] = [
 ];
 
 impl Property {
-    pub const COUNT: usize = 95;
+    pub const COUNT: usize = 97;
 
     pub fn index(self) -> usize {
         self as usize
@@ -666,6 +689,8 @@ impl Property {
                 | Property::WordSpacing
                 | Property::TextTransform
                 | Property::WhiteSpace
+                | Property::WordBreak
+                | Property::OverflowWrap
                 | Property::Visibility
                 | Property::UserSelect
                 | Property::ListStyleType
@@ -825,6 +850,8 @@ pub enum Declared {
     TextTransform(TextTransform),
     DecorationLines(DecorationLines),
     WhiteSpace(WhiteSpace),
+    WordBreak(WordBreak),
+    OverflowWrap(OverflowWrap),
     VerticalAlign(VerticalAlignValue),
     BorderStyle(BorderStyle),
     BoxSizing(BoxSizing),
@@ -1054,6 +1081,8 @@ pub fn read(
         "text-decoration-line" => Property::TextDecorationLine,
         "text-decoration-color" => Property::TextDecorationColor,
         "white-space" => Property::WhiteSpace,
+        "word-break" => Property::WordBreak,
+        "overflow-wrap" | "word-wrap" => Property::OverflowWrap,
         "vertical-align" => Property::VerticalAlign,
         "position" => Property::Position,
         "top" => Property::Top,
@@ -1196,6 +1225,8 @@ pub fn read(
             .filter(|read| read.only_lines)
             .map(|read| Declared::DecorationLines(read.lines)),
         Property::WhiteSpace => single(&values).and_then(white_space),
+        Property::WordBreak => single(&values).and_then(word_break),
+        Property::OverflowWrap => single(&values).and_then(overflow_wrap),
         Property::VerticalAlign => one(&values).and_then(vertical_align),
         Property::Position => single(&values).and_then(position),
         Property::ZIndex => one(&values).and_then(z_index),
@@ -1386,6 +1417,25 @@ fn text_transform(value: &Value) -> Option<Declared> {
         "capitalize" => TextTransform::Capitalize,
         "uppercase" => TextTransform::Uppercase,
         "lowercase" => TextTransform::Lowercase,
+        _ => return None,
+    }))
+}
+
+fn word_break(value: &Value) -> Option<Declared> {
+    Some(Declared::WordBreak(match keyword(value).as_str() {
+        "normal" => WordBreak::Normal,
+        "break-all" => WordBreak::BreakAll,
+        "keep-all" => WordBreak::KeepAll,
+        "break-word" => WordBreak::BreakWord,
+        _ => return None,
+    }))
+}
+
+fn overflow_wrap(value: &Value) -> Option<Declared> {
+    Some(Declared::OverflowWrap(match keyword(value).as_str() {
+        "normal" => OverflowWrap::Normal,
+        "break-word" => OverflowWrap::BreakWord,
+        "anywhere" => OverflowWrap::Anywhere,
         _ => return None,
     }))
 }
@@ -2032,7 +2082,12 @@ fn two_sides(values: &[Value], sides: [Property; 2]) -> Option<Vec<(Property, De
         [start, end] => (start, end),
         _ => return None,
     };
-    Some(sides.into_iter().zip([start.clone(), end.clone()]).collect())
+    Some(
+        sides
+            .into_iter()
+            .zip([start.clone(), end.clone()])
+            .collect(),
+    )
 }
 
 /// `border` and its sides: a width, a style and a colour in any order, each

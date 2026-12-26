@@ -11,15 +11,16 @@
 use crate::css::selector::PseudoElement;
 use crate::dom::NodeId;
 use crate::floats::Row;
-use crate::flow::{Chunk, FlowTree, Paragraph, Run, Source, TextToken, Token};
+use crate::flow::{FlowTree, Paragraph, Run, Source, TextToken, Token};
 use crate::font::{self, Face, Fonts, LineMetrics};
 use crate::style::{
     AlignKeyword, BOTTOM, BackgroundImage, Border, BulletShape, Clear, Color, ComputedStyle, LEFT,
-    LineHeight, RIGHT, Styles, TOP, TextAlign, VerticalAlign,
+    LineHeight, OverflowWrap, RIGHT, Styles, TOP, TextAlign, VerticalAlign,
 };
 use crate::text::Glyph;
+use std::borrow::Cow;
 use std::collections::HashMap;
-use std::ops::Range;
+use std::ops::{ControlFlow, Range};
 use std::sync::Arc;
 
 /// Lengths are in CSS pixels. A copy shares what is on the line, so that a later
@@ -307,9 +308,34 @@ struct Inline<'a> {
     offset: (f32, f32),
 }
 
+/// Where a line starts: in a chunk, at one of its tokens. If a word is broken there, the
+/// lines before have `letters` of that token already.
+#[derive(Clone, Copy, Debug, Default)]
+struct Start {
+    chunk: usize,
+    token: usize,
+    letters: usize,
+}
+
+/// A place in a word that is too long for a line where that line may end.
+#[derive(Clone, Copy, Debug)]
+struct Cut {
+    /// Where the tokens end that are on the line at least in part.
+    end: usize,
+    /// How many letters of the last of them are on this line and those before, if
+    /// not all.
+    letters: Option<usize>,
+    /// How far the line reaches.
+    x: f32,
+}
+
 /// Which part of a paragraph one line shows.
 struct Span {
     tokens: Range<usize>,
+    /// The letters of the first token that are on the lines before.
+    from: usize,
+    /// How many letters of the last token are on this line and those before, if not all.
+    to: Option<usize>,
     /// The inline boxes that started on an earlier line, outermost first.
     open: Vec<usize>,
     /// Ends with a forced break, or is the last line.
@@ -373,6 +399,11 @@ pub fn extremes(setup: &Setup<'_>, mut beside: Row) -> (f32, f32) {
             Edges::of(inline, style, 0.0, setup.scale)
         })
         .collect();
+    // Whether a word that is broken where it does not fit counts by its letters.
+    let anywhere = |style: &ComputedStyle| style.breaks_words() == OverflowWrap::Anywhere;
+    let runs = 0..setup.paragraph.runs.len();
+    let mut styles = runs.filter_map(|run| Some(setup.run(run)?.1));
+    let breaks = styles.any(anywhere);
     let indent = setup.indent(0.0);
     let (mut narrowest, mut widest) = (0.0f32, 0.0f32);
     let mut x = indent;
@@ -385,8 +416,20 @@ pub fn extremes(setup: &Setup<'_>, mut beside: Row) -> (f32, f32) {
                 beside.add(setup.style_of(*flow).unwrap_or(&initial), width);
             }
         }
-        let measured = setup.measure(&chunk.tokens, x, &|inline| edges.get(inline));
-        narrowest = narrowest.max(std::mem::take(&mut first) + measured.trimmed());
+        let measured = setup.measure(&chunk.tokens, 0, x, &|inline| edges.get(inline));
+        // Where the last part starts that cannot be broken.
+        let mut from = -std::mem::take(&mut first);
+        if breaks {
+            let edges = |inline| edges.get(inline);
+            setup.each_cut(&chunk.tokens, 0, 0.0, &edges, &anywhere, &mut |cut, _| {
+                if let Some(cut) = cut {
+                    narrowest = narrowest.max(cut.x - from);
+                    from = cut.x;
+                }
+                ControlFlow::Continue(())
+            });
+        }
+        narrowest = narrowest.max(measured.trimmed() - from);
         widest = widest.max(beside.width() + x + measured.width - measured.spaces);
         (x, beside) = if chunk.forced {
             (0.0, Row::default())
@@ -465,19 +508,138 @@ impl<'a> Setup<'a> {
         }
     }
 
-    /// The width of `tokens` when they start at `x`. `edges` gives an inline
-    /// box's edges.
+    /// The width of `tokens`, without the first `from` letters, when they start at `x`.
+    /// `edges` gives an inline box's edges.
     fn measure<'e>(
         &self,
         tokens: &Range<usize>,
+        from: usize,
         x: f32,
         edges: &dyn Fn(usize) -> Option<&'e Edges>,
     ) -> Measured {
         let mut measured = Measured::default();
-        for token in self.tokens(tokens) {
+        for token in self.part(tokens, from, None).iter() {
             self.measure_one(&mut measured, token, x, edges);
         }
         measured
+    }
+
+    /// The tokens in `range` without the first `from` letters of the first one, and with
+    /// the last one ending after `to` letters, if that is given.
+    fn part(&self, range: &Range<usize>, from: usize, to: Option<usize>) -> Cow<'a, [Token]> {
+        let tokens = self.tokens(range);
+        if from == 0 && to.is_none() {
+            return Cow::Borrowed(tokens);
+        }
+        let mut tokens = tokens.to_vec();
+        let last = tokens.len().saturating_sub(1);
+        for at in [0, last] {
+            let Some(Token::Text(text)) = tokens.get_mut(at) else {
+                continue;
+            };
+            let start = text.letters.start;
+            if let Some(to) = to.filter(|_| at == last) {
+                text.letters.end = text.letters.end.min(start + to);
+                (text.spaces, text.spaces_width, text.hyphen) = (0, 0.0, None);
+            }
+            if at == 0 {
+                text.letters.start = text.letters.end.min(start + from);
+                text.spaces = text.spaces.min(text.letters.len());
+            }
+            let letters = self.paragraph.letters.get(text.letters.clone());
+            text.width = letters.unwrap_or(&[]).iter().map(|l| l.advance).sum();
+            if last == 0 {
+                break;
+            }
+        }
+        Cow::Owned(tokens)
+    }
+
+    /// Goes through the letters of `tokens`, without the first `from` of the first one, when
+    /// they start at `x`. Gives `see` each place where a word in an element that `breaks`
+    /// may be broken, once it is known that something of the word comes after it, and how
+    /// far each letter that is no space reaches.
+    fn each_cut<'e>(
+        &self,
+        tokens: &Range<usize>,
+        from: usize,
+        x: f32,
+        edges: &dyn Fn(usize) -> Option<&'e Edges>,
+        breaks: &dyn Fn(&ComputedStyle) -> bool,
+        see: &mut dyn FnMut(Option<Cut>, f32) -> ControlFlow<()>,
+    ) {
+        let mut measured = Measured::default();
+        // After the letter before, with the ends of the elements that end there.
+        let mut cut: Option<Cut> = None;
+        // The elements opened since.
+        let mut opened = 0usize;
+        for (at, token) in tokens.clone().zip(self.tokens(tokens)) {
+            let Token::Text(text) = token else {
+                if token.is_content()
+                    && !matches!(token, Token::Break(_))
+                    && see(cut.take(), x + measured.width).is_break()
+                {
+                    return;
+                }
+                self.measure_one(&mut measured, token, x, edges);
+                match (token, &mut cut) {
+                    (Token::Open(_), Some(_)) => opened += 1,
+                    (Token::Close(_), Some(_)) if opened > 0 => opened -= 1,
+                    (Token::Close(_), Some(cut)) => {
+                        (cut.end, cut.letters) = (at + 1, None);
+                        cut.x = x + measured.width;
+                    }
+                    _ => {}
+                }
+                continue;
+            };
+            let breaks = self.run(text.run).is_some_and(|(_, style)| breaks(style));
+            let skipped = if at == tokens.start { from } else { 0 };
+            let letters = self.paragraph.letters.get(text.letters.clone());
+            for (index, letter) in letters.unwrap_or(&[]).iter().enumerate().skip(skipped) {
+                // Chinese text has a space of its own, which hangs as well.
+                let here = self.paragraph.text.get(letter.at as usize..);
+                let is_space = here.is_some_and(|text| text.starts_with([' ', '\u{3000}']));
+                measured.width += letter.advance;
+                // Spaces go with what they are after.
+                let before = cut.take().filter(|_| !letter.joined && !is_space);
+                if !is_space && see(before, x + measured.width).is_break() {
+                    return;
+                }
+                if breaks {
+                    let letters = Some(index + 1).filter(|&n| n < text.letters.len());
+                    cut = Some(Cut {
+                        end: at + 1,
+                        letters,
+                        x: x + measured.width,
+                    });
+                    opened = 0;
+                }
+            }
+        }
+    }
+
+    /// How wide the spaces of Chinese text at the end of `tokens` are, which hang.
+    fn wide_spaces(&self, tokens: &Range<usize>, from: usize) -> f32 {
+        let mut width = 0.0;
+        for (at, token) in tokens.clone().zip(self.tokens(tokens)).rev() {
+            let text = match token {
+                Token::Text(text) => text,
+                Token::Close(_) => continue,
+                _ => break,
+            };
+            let letters = self.paragraph.letters.get(text.letters.clone());
+            let skipped = if at == tokens.start { from } else { 0 };
+            for letter in letters.unwrap_or(&[]).iter().skip(skipped).rev() {
+                let here = self.paragraph.text.get(letter.at as usize..);
+                match here.and_then(|text| text.chars().next()) {
+                    Some('\u{3000}') => width += letter.advance,
+                    Some(' ') => {}
+                    _ => return width,
+                }
+            }
+        }
+        width
     }
 
     /// Adds the next token to what is `measured` so far.
@@ -579,13 +741,13 @@ impl Maker<'_> {
         // The inline boxes open where the line starts.
         let mut open: Vec<usize> = Vec::new();
         let mut y = 0.0;
-        let mut at = 0;
+        let mut at = Start::default();
         let mut floats = Floats::default();
-        while at < chunks.len() {
+        while at.chunk < chunks.len() {
             let mut height = self.root.above + self.root.below;
             let mut tries = 0;
             let mut clear = Clear::default();
-            let (line, end, mut outs) = loop {
+            let (line, tokens, end, mut outs) = loop {
                 let (mut span, end) = self.fill(at, &mut y, height, &mut floats, room);
                 span.open.clone_from(&open);
                 let mut outs = Vec::new();
@@ -598,14 +760,9 @@ impl Maker<'_> {
                         continue;
                     }
                 }
-                break (line, end, outs);
+                break (line, span.tokens, end, outs);
             };
-            for token in chunks
-                .get(at..end)
-                .unwrap_or(&[])
-                .iter()
-                .flat_map(|chunk| self.setup.tokens(&chunk.tokens))
-            {
+            for token in self.setup.tokens(&tokens) {
                 match token {
                     Token::Open(inline) => open.push(*inline),
                     Token::Close(_) => {
@@ -680,20 +837,53 @@ impl Maker<'_> {
         }
     }
 
-    /// Decides what goes on the line that starts with the chunk `first` and
-    /// ends before the one returned, which is at least one more. `y` goes down
-    /// until something fits beside the floats in `height`.
+    /// Where a line that starts at `first` and has room up to `free` ends inside its
+    /// first word, and whether it fits there; `None` if it does not have to, or no element
+    /// lets it.
+    fn cut(&self, first: Start, tokens: &Range<usize>, x: f32, free: f32) -> Option<(Cut, bool)> {
+        let edges = |inline: usize| self.inlines.get(inline).map(|inline| &inline.edges);
+        let breaks = |style: &ComputedStyle| style.breaks_words() != OverflowWrap::Normal;
+        let mut best: Option<Cut> = None;
+        let mut over = false;
+        let see = &mut |cut: Option<Cut>, reached: f32| {
+            if let Some(cut) = cut
+                && (best.is_none() || cut.x <= free + SLACK)
+            {
+                best = Some(cut);
+            }
+            over |= reached > free + SLACK;
+            if over && best.is_some() {
+                ControlFlow::Break(())
+            } else {
+                ControlFlow::Continue(())
+            }
+        };
+        self.setup
+            .each_cut(tokens, first.letters, x, &edges, &breaks, see);
+        if !over {
+            // What makes it too long may come after its last letter.
+            let measured = self.setup.measure(tokens, first.letters, x, &edges);
+            let hanging = self.setup.wide_spaces(tokens, first.letters);
+            over = x + measured.trimmed() - hanging > free + SLACK;
+        }
+        best.filter(|_| over)
+            .map(|cut| (cut, cut.x <= free + SLACK))
+    }
+
+    /// Decides what goes on the line that starts at `first`, and where the next one starts,
+    /// which is at least a letter further on. `y` goes down until something fits beside the
+    /// floats in `height`.
     fn fill(
         &self,
-        first: usize,
+        first: Start,
         y: &mut f32,
         height: f32,
         floats: &mut Floats,
         room: &mut dyn Room,
-    ) -> (Span, usize) {
+    ) -> (Span, Start) {
         let chunks = &self.setup.paragraph.chunks;
         let edges = |inline: usize| self.inlines.get(inline).map(|inline| &inline.edges);
-        let indent = if first == 0 {
+        let indent = if first.token == 0 && first.letters == 0 {
             self.setup.indent(self.setup.width)
         } else {
             0.0
@@ -703,11 +893,36 @@ impl Maker<'_> {
             let mut x = indent;
             // Without the spaces at the end, or `None` while the line is empty.
             let mut used: Option<f32> = None;
-            let mut end = first;
+            let mut end = first.chunk;
             let mut forced = false;
             while let Some(chunk) = chunks.get(end).filter(|_| !forced) {
-                let tokens = self.setup.tokens(&chunk.tokens);
-                let content = tokens.iter().any(Token::is_content);
+                let start = if end == first.chunk {
+                    first
+                } else {
+                    Start {
+                        chunk: end,
+                        token: chunk.tokens.start,
+                        letters: 0,
+                    }
+                };
+                let rest = start.token..chunk.tokens.end;
+                let content = self.setup.tokens(&rest).iter().any(Token::is_content);
+                // Only the first word on a line is broken: another goes on to the next one.
+                let is_first = used.is_none();
+                let cut = |free: f32| {
+                    let free = free.max(0.0);
+                    self.cut(start, &rest, x, free).filter(|_| is_first)
+                };
+                // The floats after that go with what is on the next line.
+                let mut looks = rest.clone();
+                if is_first {
+                    if self.floats_from(floats.next, &rest).next().is_none() {
+                        // The next lines need not look through all of a long word again.
+                        floats.next = floats.next.max(rest.end);
+                    } else if let Some((cut, _)) = cut(sides.1 - sides.0) {
+                        looks.end = cut.end;
+                    }
+                }
                 // Floats that go beside the line if the chunk stays on it, and
                 // else on to the next line with it: those in one of its words or
                 // elements. One that comes before them stays on this line.
@@ -715,10 +930,15 @@ impl Maker<'_> {
                 let mut taken = 0.0;
                 // What is on the line before each of them.
                 let mut before = Measured::default();
-                let mut looked = chunk.tokens.start;
+                let mut looked = rest.start;
                 let (mut inside, mut opened, mut broken) = (false, false, false);
-                for (at, flow) in self.floats_from(floats.next, chunk) {
-                    for token in self.setup.tokens(&(looked..at)) {
+                for (at, flow) in self.floats_from(floats.next, &looks) {
+                    let skipped = if looked == rest.start {
+                        start.letters
+                    } else {
+                        0
+                    };
+                    for token in self.setup.part(&(looked..at), skipped, None).iter() {
                         self.setup.measure_one(&mut before, token, x, &edges);
                         inside |= token.is_content();
                         opened |= matches!(token, Token::Open(_));
@@ -750,22 +970,55 @@ impl Maker<'_> {
                     }
                     floats.next = at + 1;
                 }
-                let measured = self.setup.measure(&chunk.tokens, x, &edges);
                 let free = (sides.1 - sides.0 - taken).max(0.0);
-                let closed = used.is_none() && room.closed(*y, height);
-                if closed || x + measured.trimmed() > free + SLACK {
-                    if used.is_some() {
+                let closed = is_first && room.closed(*y, height);
+                // What is left of a word can be long, so it is measured only once it fits.
+                let mut broken = None;
+                if start.token > chunk.tokens.start || start.letters > 0 {
+                    broken = cut(free);
+                }
+                let mut measured = Measured::default();
+                if broken.is_none() {
+                    measured = self.setup.measure(&rest, start.letters, x, &edges);
+                }
+                let over = broken.is_some() || x + measured.trimmed() > free + SLACK;
+                if closed || over {
+                    if !is_first {
                         if let Some(&(at, _)) = beside.first() {
                             floats.next = at;
                         }
                         break;
                     }
-                    // Even the first word does not fit: look further down.
-                    if (sides.0 > 0.0 || sides.1 < self.setup.width)
+                    let broken = broken.or_else(|| cut(free));
+                    // Not even a letter of the first word fits: look further down.
+                    if (closed || !broken.is_some_and(|(_, fits)| fits))
+                        && (sides.0 > 0.0 || sides.1 < self.setup.width)
                         && let Some(next) = room.next(*y)
                     {
                         *y = next;
                         continue 'down;
+                    }
+                    if let Some((cut, _)) = broken {
+                        for (at, flow) in self.floats_from(floats.next, &(rest.start..cut.end)) {
+                            floats.below.push(flow);
+                            floats.next = at + 1;
+                        }
+                        let next = Start {
+                            chunk: end,
+                            token: cut.end - usize::from(cut.letters.is_some()),
+                            letters: cut.letters.unwrap_or(0),
+                        };
+                        let span = Span {
+                            tokens: first.token..cut.end,
+                            from: first.letters,
+                            to: cut.letters,
+                            open: Vec::new(),
+                            last: false,
+                            indent,
+                            left: sides.0,
+                            width: sides.1 - sides.0,
+                        };
+                        return (span, next);
                     }
                 }
                 for &(_, flow) in &beside {
@@ -778,30 +1031,40 @@ impl Maker<'_> {
                 }
                 end += 1;
                 forced = chunk.forced;
-                for (at, flow) in self.floats_from(floats.next, chunk) {
+                for (at, flow) in self.floats_from(floats.next, &rest) {
                     floats.below.push(flow);
                     floats.next = at + 1;
                 }
             }
-            let tokens = |at: usize| chunks.get(at).map(|chunk| chunk.tokens.clone());
-            let start = tokens(first).map_or(0, |t| t.start);
-            let stop = end.checked_sub(1).and_then(tokens).map_or(start, |t| t.end);
+            // The next chunk starts where the last one on the line ends.
+            let before = end.checked_sub(1).and_then(|at| chunks.get(at));
+            let stop = before.map_or(first.token, |chunk| chunk.tokens.end);
             let span = Span {
-                tokens: start..stop,
+                tokens: first.token..stop,
+                from: first.letters,
+                to: None,
                 open: Vec::new(),
                 last: forced || end >= chunks.len(),
                 indent,
                 left: sides.0,
                 width: sides.1 - sides.0,
             };
-            return (span, end);
+            let next = Start {
+                chunk: end,
+                token: stop,
+                letters: 0,
+            };
+            return (span, next);
         }
     }
 
-    /// The floats in `chunk` from the token `next` on, each with its place among
-    /// the tokens.
-    fn floats_from(&self, next: usize, chunk: &Chunk) -> impl Iterator<Item = (usize, usize)> {
-        let tokens = next.max(chunk.tokens.start)..chunk.tokens.end;
+    /// The floats among `tokens` from the token `next` on, each with its place.
+    fn floats_from(
+        &self,
+        next: usize,
+        tokens: &Range<usize>,
+    ) -> impl Iterator<Item = (usize, usize)> {
+        let tokens = next.max(tokens.start)..tokens.end;
         let floats = tokens.clone().zip(self.setup.tokens(&tokens));
         floats.filter_map(|(at, token)| match token {
             Token::Float(flow) => Some((at, *flow)),
@@ -824,7 +1087,7 @@ impl Maker<'_> {
     /// Lays out one line whose top is at `y`. `outs` takes where the boxes out
     /// of the flow would stand.
     fn line(&self, span: &Span, y: f32, outs: &mut Vec<Anchor>) -> Line {
-        let tokens = self.setup.tokens(&span.tokens);
+        let tokens = &*self.setup.part(&span.tokens, span.from, span.to);
         let mut shown = trim(tokens);
         if span.last {
             self.keep_spaces(tokens, &mut shown, span);
@@ -1590,6 +1853,219 @@ mod tests {
         );
         // Too long for its box: it sticks out on the right.
         assert_eq!(lefts("<p style='text-align: center'>aaaaaaaaaaaaaa"), [0.0]);
+    }
+
+    /// What each line shows.
+    fn line_texts(contents: &str) -> Vec<String> {
+        let page = page(contents);
+        let mut lines: Vec<(f32, String)> = Vec::new();
+        for (text, _, baseline, _) in pieces(&page) {
+            match lines.last_mut() {
+                Some((at, line)) if *at == baseline => line.push_str(text),
+                _ => lines.push((baseline, text.to_owned())),
+            }
+        }
+        lines.into_iter().map(|(_, line)| line).collect()
+    }
+
+    /// The lines are Edge's for the same text, 10 letters wide.
+    #[test]
+    fn a_word_that_does_not_fit_breaks_anywhere_if_it_may() {
+        let word = "cc aaaaaaaaaaaaaa bb";
+        assert_eq!(
+            line_texts(&format!("<p>{word}")),
+            ["cc", "aaaaaaaaaaaaaa", "bb"]
+        );
+        for style in [
+            "overflow-wrap: break-word",
+            "overflow-wrap: anywhere",
+            "word-wrap: break-word",
+            "word-break: break-word",
+        ] {
+            // Only a word that a line of its own is too short for, and the next word
+            // goes on after it.
+            assert_eq!(
+                line_texts(&format!("<p style='{style}'>{word}")),
+                ["cc", "aaaaaaaaaa", "aaaa bb"],
+                "{style}"
+            );
+        }
+        let broken = |style: &str, text: &str| {
+            line_texts(&format!(
+                "<p style='overflow-wrap: break-word; {style}'>{text}"
+            ))
+        };
+        // Where lines do not wrap, nothing breaks.
+        assert_eq!(broken("white-space: nowrap", word), [word]);
+        assert_eq!(
+            broken("white-space: pre-wrap", "aaaaaaaaaaaaaaaaa    bb"),
+            ["aaaaaaaaaa", "aaaaaaa", "bb"]
+        );
+        assert_eq!(broken("", "aaaaaaaaaa bb"), ["aaaaaaaaaa", "bb"]);
+        assert_eq!(broken("", "aaaaaaaaaa<br>bb"), ["aaaaaaaaaa", "bb"]);
+        assert_eq!(
+            broken("text-indent: 30px", "aaaaaaaaaaaaaa"),
+            ["aaaaa", "aaaaaaaaa"]
+        );
+        assert_eq!(
+            broken("", "aaa&nbsp;bbb&nbsp;ccc&nbsp;ddd"),
+            ["aaa\u{a0}bbb\u{a0}cc", "c\u{a0}ddd"]
+        );
+        // At least one letter is on each line, and none after the last.
+        assert_eq!(broken("width: 3px", "abc"), ["a", "b", "c"]);
+        assert_eq!(broken("width: 0", "ab<br>c<b></b> d"), ["a", "b", "c", "d"]);
+        // The wide space of Chinese text hangs, others do not.
+        assert_eq!(broken("width: 13px", "aa\u{3000}bb"), ["aa\u{3000}", "bb"]);
+        assert_eq!(
+            broken("width: 13px", "aa\u{2003}bb"),
+            ["aa", "\u{2003}", "bb"]
+        );
+        // An accent stays with its letter.
+        assert_eq!(broken("width: 0", "ae\u{301}o"), ["a", "e\u{301}", "o"]);
+    }
+
+    #[test]
+    fn a_broken_word_goes_beside_floats_if_a_letter_of_it_fits() {
+        let beside = |float: f32, text: &str| {
+            line_texts(&format!(
+                "<div style='float: left; width: {float}px; height: 15px'></div>\
+                 <p style='overflow-wrap: break-word'>{text}"
+            ))
+        };
+        assert_eq!(
+            beside(40.0, &"a".repeat(22)),
+            ["aaa", "aaa", &"a".repeat(10), "aaaaaa"]
+        );
+        assert_eq!(beside(40.0, "aaaaaa bb"), ["aaa", "aaa", "bb"]);
+        assert_eq!(beside(58.0, "aaaaaa bb"), ["aaaaaa bb"]);
+        // A float in the word goes beside the line that the word has come to.
+        let html = "<p style='overflow-wrap: break-word'>aaaaaaaaaaaa\
+            <i style='float: left; width: 20px; height: 5px'></i>aaaaaaaaaaaaaaaaa";
+        let page = page(html);
+        let found: Vec<_> = pieces(&page).iter().map(|p| (p.0.len(), p.1)).collect();
+        assert_eq!(
+            found,
+            [(10, 0.0), (2, 20.0), (4, 32.0), (10, 0.0), (3, 0.0)]
+        );
+    }
+
+    /// A line may end after a letter if the element that this letter is in allows it.
+    #[test]
+    fn each_element_decides_whether_its_letters_come_apart() {
+        let wrap = "overflow-wrap: break-word";
+        assert_eq!(
+            line_texts(&format!(
+                "<p>aaaaaaa<span style='{wrap}'>bbbbbbbbbbbbbbb</span>cc"
+            )),
+            ["aaaaaaabbb", "bbbbbbbbbb", "bbcc"]
+        );
+        assert_eq!(
+            line_texts(&format!(
+                "<p style='{wrap}'>aaaaaaaaaaaa<span style='overflow-wrap: normal'>bbbbbbb</span>cc"
+            )),
+            ["aaaaaaaaaa", "aabbbbbbbc", "c"]
+        );
+        assert_eq!(
+            line_texts(&format!(
+                "<p style='{wrap}'>aaaaaaa<span style='overflow-wrap: normal'>bbbbbbbbbbbbbbb</span>cc"
+            )),
+            ["aaaaaaa", "bbbbbbbbbbbbbbbc", "c"]
+        );
+    }
+
+    #[test]
+    fn the_edges_of_an_element_stay_with_its_first_and_last_letter() {
+        let page = page(
+            "<p style='overflow-wrap: break-word'>aaaaaaaa\
+             <b style='font-weight: 400; padding: 0 10px'>cccccccc</b>dd",
+        );
+        let found: Vec<_> = pieces(&page).iter().map(|p| (p.0, p.1)).collect();
+        assert_eq!(
+            found,
+            [
+                ("aaaaaaaa", 0.0),
+                ("ccccccc", 10.0),
+                ("c", 0.0),
+                ("dd", 16.0)
+            ]
+        );
+        let parts: Vec<_> = boxes(&page, "b").iter().map(|b| (b[0], b[2])).collect();
+        assert_eq!(parts, [(0.0, 52.0), (0.0, 16.0)]);
+    }
+
+    #[test]
+    fn word_break_says_which_letters_are_words() {
+        let lines = |style: &str, text: &str| line_texts(&format!("<p style='{style}'>{text}"));
+        let all = "word-break: break-all";
+        assert_eq!(
+            lines(all, "cc aaaaaaaaaaaaaa bb"),
+            ["cc aaaaaaa", "aaaaaaa bb"]
+        );
+        // Punctuation stays where it belongs.
+        assert_eq!(lines(all, "aaaaaaaaaa,b c"), ["aaaaaaaaa", "a,b c"]);
+        assert_eq!(lines(all, "a......... 'bcd'"), ["a.........", "'bcd'"]);
+        assert_eq!(
+            lines(
+                &format!("{all}; overflow-wrap: anywhere"),
+                "..................... a"
+            ),
+            ["..........", "..........", ". a"]
+        );
+        let keep = "word-break: keep-all";
+        let chinese = "\u{4e2d}\u{6587}".repeat(3);
+        assert_eq!(
+            lines("", &chinese).len(),
+            1,
+            "10 pixels each, or 6 as an empty box"
+        );
+        let text = format!("{chinese}{chinese} {chinese}");
+        assert!(
+            lines("", &text)[0].chars().count() > 7,
+            "{:?}",
+            lines("", &text)
+        );
+        assert_eq!(lines(keep, &text), [format!("{chinese}{chinese}"), chinese]);
+        // The element that the letter before the break is in decides.
+        let normal = "<span style='word-break: normal'>";
+        assert_eq!(
+            lines(all, &format!("aaaaaa{normal}bbbbbbbbbbb</span>ccc")),
+            ["aaaaaa", "bbbbbbbbbbbc", "cc"]
+        );
+        assert_eq!(
+            line_texts("<p>aaaaaa<span style='word-break: break-all'>bbbbbbbbbbb</span>ccc"),
+            ["aaaaaabbbb", "bbbbbbbccc"]
+        );
+    }
+
+    /// `anywhere` and `word-break` count for the smallest width; `break-word` does not.
+    #[test]
+    fn shrink_to_fit_widths_know_where_words_break() {
+        let width = |style: &str, text: &str| {
+            let html = format!("<i style='font-style: normal; float: left; {style}'>{text}</i>");
+            boxes(&page(&html), "i")[0][2]
+        };
+        let long = "aaaaaaaaaaaaa";
+        assert_eq!(width("overflow-wrap: break-word", long), 78.0);
+        assert_eq!(width("overflow-wrap: anywhere", long), 60.0);
+        assert_eq!(width("word-break: break-word", long), 60.0);
+        assert_eq!(width("word-break: break-all", long), 60.0);
+        let narrow = |style: &str, text: &str| {
+            let cells = format!(
+                "<div style='width: 0'><table cellspacing=0 cellpadding=0>\
+                 <td><i style='font-style: normal; display: block; {style}'>{text}</i></table></div>"
+            );
+            boxes(&page(&cells), "i")[0][2]
+        };
+        assert_eq!(narrow("overflow-wrap: break-word", "aaaaa bb"), 30.0);
+        assert_eq!(narrow("overflow-wrap: anywhere", "aaaaa bb"), 6.0);
+        assert_eq!(narrow("word-break: break-word", "aaaaa bb"), 6.0);
+        assert_eq!(narrow("word-break: break-all", "aaaaa bb,"), 12.0);
+        assert_eq!(
+            narrow("overflow-wrap: anywhere; white-space: nowrap", "aaaaa bb"),
+            48.0
+        );
+        let padded = "aa<b style='font-weight: 400; padding: 0 3px'>bb</b>cc";
+        assert_eq!(narrow("overflow-wrap: anywhere", padded), 9.0);
     }
 
     #[test]
