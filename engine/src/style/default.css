@@ -369,6 +369,7 @@ textarea {
   border: 1px solid #767676;
   background: white;
   white-space: pre-wrap;
+  overflow-wrap: break-word;
 }
 textarea[wrap=off i] {
   white-space: pre;

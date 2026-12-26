@@ -20,6 +20,7 @@ pub use values::{Color, Display};
 use crate::Viewport;
 use crate::address::Base;
 use crate::controls::{self, Control};
+use crate::corners::Corners;
 use crate::css::color as css_color;
 use crate::css::math::{self, Area, Math, Unit, Units};
 use crate::css::selector::{MissingPart, PseudoElement};
@@ -38,8 +39,8 @@ use std::hash::{Hash, Hasher};
 use std::sync::{Arc, OnceLock};
 pub use values::{
     Align, AlignKeyword, Alignment, BorderStyle, BoxSizing, BulletShape, Clear, ContentPart,
-    CounterList, DecorationLines, FlexDirection, FlexWrap, Float, ListStyle, Position, Quotes,
-    Repeat, TextAlign, TextTransform, WhiteSpace,
+    CounterList, DecorationLines, FlexDirection, FlexWrap, Float, ListStyle, OverflowWrap,
+    Position, Quotes, Repeat, TextAlign, TextTransform, WhiteSpace, WordBreak,
 };
 use values::{
     Content, Declared, FlexBasisValue, FontSize, FontWeight, Length, LengthOrAuto, LineHeightValue,
@@ -111,7 +112,7 @@ impl Size {
         matches!(self, Size::Percent(_) | Size::Math(_))
     }
 
-    fn bits(&self) -> [u32; 2] {
+    pub(crate) fn bits(&self) -> [u32; 2] {
         match self {
             Size::Px(px) => [0, bits(*px)],
             Size::Percent(p) => [1, bits(*p)],
@@ -329,6 +330,8 @@ pub struct ComputedStyle {
     pub word_spacing: f32,
     pub text_transform: TextTransform,
     pub white_space: WhiteSpace,
+    pub word_break: WordBreak,
+    pub overflow_wrap: OverflowWrap,
     /// The lines this element draws along its text, and their colour. Not
     /// inherited: layout passes them on to what is inside.
     pub decoration: DecorationLines,
@@ -357,6 +360,8 @@ pub struct ComputedStyle {
     pub max_width: Size,
     pub max_height: Size,
     pub box_sizing: BoxSizing,
+    /// `None` if all are square.
+    pub corners: Option<Arc<Corners>>,
     pub background: Color,
     /// The background colour computes to `currentcolor`, which inherits as
     /// itself.
@@ -400,6 +405,7 @@ impl PartialEq for ComputedStyle {
         self.generated() == other.generated()
             && self.key() == other.key()
             && grid(self) == grid(other)
+            && self.corners_key() == other.corners_key()
     }
 }
 
@@ -410,6 +416,7 @@ impl Hash for ComputedStyle {
         self.key().hash(state);
         self.generated().hash(state);
         self.grid.as_deref().map(GridStyle::key).hash(state);
+        self.corners_key().hash(state);
     }
 }
 
@@ -449,6 +456,8 @@ impl ComputedStyle {
             word_spacing: 0.0,
             text_transform: TextTransform::None,
             white_space: WhiteSpace::Normal,
+            word_break: WordBreak::Normal,
+            overflow_wrap: OverflowWrap::Normal,
             decoration: DecorationLines::default(),
             decoration_color: Color::BLACK,
             vertical_align: VerticalAlign::Keyword(AlignKeyword::Baseline),
@@ -468,6 +477,7 @@ impl ComputedStyle {
             max_height: Size::Auto,
             box_sizing: BoxSizing::ContentBox,
             background: Color::TRANSPARENT,
+            corners: None,
             background_image: BackgroundImage::NONE,
             position: Position::Static,
             offset: [const { Size::Auto }; 4],
@@ -513,7 +523,11 @@ impl ComputedStyle {
         ]
     }
 
-    /// Every size in it.
+    fn corners_key(&self) -> Option<[[[u32; 2]; 2]; 4]> {
+        self.corners.as_deref().map(Corners::key)
+    }
+
+    /// Every size in it, but for those in [`ComputedStyle::corners`].
     fn sizes_mut(&mut self) -> impl Iterator<Item = &mut Size> {
         let boxes = self.margin.iter_mut().chain(&mut self.padding);
         let raised = match &mut self.vertical_align {
@@ -539,8 +553,8 @@ impl ComputedStyle {
             .chain(&mut self.flex.basis)
     }
 
-    /// Everything but [`ComputedStyle::generated`] and [`ComputedStyle::grid`], with lengths by their
-    /// bits: computed values are never NaN, and a negative zero is made
+    /// Everything but [`ComputedStyle::generated`], [`ComputedStyle::grid`] and
+    /// [`ComputedStyle::corners`], with lengths by their bits: computed values are never NaN, and a negative zero is made
     /// positive before it is kept.
     fn key(&self) -> [u32; KEY_LENGTH] {
         let mut key = [0u32; KEY_LENGTH];
@@ -574,7 +588,9 @@ impl ComputedStyle {
         put(bits(self.letter_spacing));
         put(bits(self.word_spacing));
         put(self.text_transform as u32);
-        put(self.white_space as u32);
+        put(self.white_space as u32
+            | (self.word_break as u32) << 8
+            | (self.overflow_wrap as u32) << 16);
         put(u32::from(self.decoration.underline)
             | u32::from(self.decoration.overline) << 1
             | u32::from(self.decoration.through) << 2);
@@ -655,6 +671,8 @@ impl ComputedStyle {
             word_spacing: parent.word_spacing,
             text_transform: parent.text_transform,
             white_space: parent.white_space,
+            word_break: parent.word_break,
+            overflow_wrap: parent.overflow_wrap,
             color: parent.color,
             visible: parent.visible,
             selectable: parent.selectable,
@@ -684,6 +702,17 @@ impl ComputedStyle {
     /// Is a list item with a marker.
     pub fn has_marker(&self) -> bool {
         self.display == Display::ListItem && self.list_style != ListStyle::None
+    }
+
+    /// Whether a word in it that a whole line is too short for is broken, and how.
+    pub fn breaks_words(&self) -> OverflowWrap {
+        if !self.white_space.wraps() {
+            OverflowWrap::Normal
+        } else if self.word_break == WordBreak::BreakWord {
+            OverflowWrap::Anywhere
+        } else {
+            self.overflow_wrap
+        }
     }
 
     /// Has a position other than `static`.
@@ -837,6 +866,8 @@ impl MadeFor {
 /// made from say. One that says something about grids takes [`GRID_STYLE_MEMORY`] more.
 const STYLE_MEMORY: usize = 1900;
 const GRID_STYLE_MEMORY: usize = 800;
+/// The same for round corners.
+const CORNERS_MEMORY: usize = 300;
 /// The most that sizes to be worked out in the layout may take. One past that is `auto`.
 const MOST_MATH: usize = 64 << 20;
 
@@ -1191,12 +1222,22 @@ impl Styles {
     }
 
     fn intern(&mut self, mut style: ComputedStyle) -> Option<StyleId> {
-        for size in style.sizes_mut() {
+        let mut keep = |size: &mut Size| {
             if let Size::Math(math) = size
                 && math.number == 0
             {
                 *size = self.keep_math(&math.math).map_or(Size::Auto, Size::Math);
             }
+        };
+        style.sizes_mut().for_each(&mut keep);
+        if let Some(corners) = &mut style.corners
+            && corners
+                .0
+                .iter()
+                .flatten()
+                .any(|size| matches!(size, Size::Math(_)))
+        {
+            Arc::make_mut(corners).0.iter_mut().flatten().for_each(keep);
         }
         if let Some(&id) = self.interned.get(&style) {
             return Some(id);
@@ -1206,7 +1247,8 @@ impl Styles {
             .grid
             .as_ref()
             .map_or(0, |grid| GRID_STYLE_MEMORY + grid.memory());
-        self.memory = self.memory.saturating_add(STYLE_MEMORY + grid);
+        let corners = style.corners.as_ref().map_or(0, |_| CORNERS_MEMORY);
+        self.memory = self.memory.saturating_add(STYLE_MEMORY + grid + corners);
         self.shared.push(style.clone());
         self.interned.insert(style, id);
         Some(id)
@@ -2094,6 +2136,16 @@ fn compute_style(
         Source::Parent => parent.white_space,
         _ => initial.white_space,
     };
+    style.word_break = match get(Property::WordBreak) {
+        Source::Own(Declared::WordBreak(word_break)) => *word_break,
+        Source::Parent => parent.word_break,
+        _ => initial.word_break,
+    };
+    style.overflow_wrap = match get(Property::OverflowWrap) {
+        Source::Own(Declared::OverflowWrap(overflow_wrap)) => *overflow_wrap,
+        Source::Parent => parent.overflow_wrap,
+        _ => initial.overflow_wrap,
+    };
     style.decoration = match get(Property::TextDecorationLine) {
         Source::Own(Declared::DecorationLines(lines)) => *lines,
         Source::Parent => parent.decoration,
@@ -2139,6 +2191,20 @@ fn compute_style(
         Source::Parent => (parent.background, false),
         _ => (Color::TRANSPARENT, false),
     };
+    let radii = values::RADII.map(&get);
+    let is_set = |radius: &Source<'_>| match radius {
+        Source::Own(Declared::Radius(radius)) => radius.iter().any(|l| *l != Length::Px(0.0)),
+        Source::Parent => parent.corners.is_some(),
+        _ => false,
+    };
+    style.corners = radii.iter().any(is_set).then(|| {
+        let corner = |at: usize| match (&radii[at], &parent.corners) {
+            (Source::Own(Declared::Radius(radius)), _) => radius.each_ref().map(length),
+            (Source::Parent, Some(corners)) => corners.0[at].clone(),
+            _ => [Size::Px(0.0), Size::Px(0.0)],
+        };
+        Arc::new(Corners(std::array::from_fn(corner)))
+    });
     let around = &parent.background_image;
     style.background_image = BackgroundImage {
         image: match get(Property::BackgroundImage) {

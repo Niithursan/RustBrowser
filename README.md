@@ -1204,9 +1204,11 @@ other. Rules inside other rules, `@layer` and `@container` are ignored. Properti
 `justify-self`, which also moves blocks outside a grid), `color`, text (`font` and its family, size, weight,
 style and line height, `text-align` with `justify` and the `-webkit-` values that also move blocks, `text-indent`, `letter-spacing`,
 `word-spacing`, `text-transform`, `text-decoration` with its line and colour,
-`white-space`, `vertical-align`), the box model (`width`,
+`white-space`, `word-break`, `overflow-wrap`, `vertical-align`), the box model (`width`,
 `height`, their minimums and maximums, margins, padding, borders in every style,
-`box-sizing`), `position` (all but `sticky`) with its offsets and `z-index`, `float`,
+`border-radius`, `box-sizing`), all of these also by their logical names (such as
+`margin-inline-start`, `block-size` or `inset`), `position` with its offsets and `z-index`
+(`sticky` counts as `static`), `float`,
 `clear`, `overflow` (`visible` and `hidden`), `opacity`, `visibility`,
 `background` (its colour, and one picture with `background-repeat`,
 `background-position` and `background-attachment`), `list-style` (the types of CSS 2,
@@ -1227,7 +1229,11 @@ variables in the elements around one (about a million) and the memory of the lis
 from such values (64 MiB): what goes past them is ignored. The sizes of a page that mix
 percentages with lengths take at most 64 MiB, and one past that is `auto`.
 Block boxes follow the CSS 2 box model, vertical margins collapse where
-CSS 2 says they do, and border widths snap to whole screen pixels. Flexbox follows
+CSS 2 says they do, and border widths snap to whole screen pixels. Logical names stand for
+the sides of text that runs from left to right, whatever a page's `direction` says. Round
+corners cut backgrounds, borders in every style and, with `overflow: hidden`, what is in the
+box; clicks go by them too. In a nest of more than 16 such boxes, only the innermost 16 cut
+to their round shape and the others to their rectangle. Flexbox follows
 the standard, and Edge where the standard leaves something open; `visibility: collapse`
 only hides an item, and `safe` counts only across the row for a box out of the flow.
 Grids follow both in the same way: tracks of every kind with `minmax()`, `fit-content()`
@@ -1266,15 +1272,15 @@ address ends, so a WebP file whose address does not end in `.webp` shows as miss
 with HTML's `start`, `reversed`, `value` and `type`; quote marks are English ones unless
 the page sets others, whatever its language. Text is split into
 runs by node, font and script, shaped by `harfrust` (kerning and ligatures included)
-and broken into lines where `icu_segmenter` allows it; there is no hyphenation except
-at soft hyphens. A character the fonts do not have shows as an empty box (Armenian and
+and broken into lines where `icu_segmenter` allows it, and inside words as `word-break` and
+`overflow-wrap` say; there is no hyphenation except at soft hyphens. A character the fonts do not have shows as an empty box (Armenian and
 Georgian numbers do), and right-to-left text is drawn from left to right. The letter shapes a page has drawn are
 kept in at most 8 MiB. The test pages that ship
 with the browser are in `engine/pages/`: Start (`start.html`) lists the others, Rules
 (`rules.html`) shows each selector and cascade rule as a green line, Boxes
-(`boxes.html`) shows sizes, margins, margin collapsing, borders, padding, units and
-colours, Article (`article.html`) shows text: lines, alignment, styles, spacing,
-white space and inline blocks, Magazine (`magazine.html`) shows floats, positioned
+(`boxes.html`) shows sizes, margins, margin collapsing, borders, padding, units,
+colours, round corners and logical names, Article (`article.html`) shows text: lines, alignment, styles, spacing,
+white space, long words and inline blocks, Magazine (`magazine.html`) shows floats, positioned
 and overlapping boxes, opacity and a header that stays in place, Flexbox (`flexbox.html`) shows rows and
 columns that share their room, wrap and line up, Grid (`grid.html`) shows rows and columns
 that share their sizes, with names, spans and alignment, Tables (`tables.html`) shows column widths,

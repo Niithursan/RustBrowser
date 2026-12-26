@@ -43,10 +43,11 @@ use crate::image::{ImageId, Images, Missing, Seen};
 use crate::pace::{Pace, Progress};
 use crate::style::{
     self, Align, Alignment, BOTTOM, Clear, ComputedStyle, Display, Float, LEFT, Position, RIGHT,
-    Size, Styles, TOP, TextTransform, WhiteSpace,
+    Size, Styles, TOP, TextTransform, WhiteSpace, WordBreak,
 };
 use crate::text::{self, Glyph, Hyphen, Letter, Shaper};
-use icu_segmenter::{LineSegmenter, LineSegmenterBorrowed, options::LineBreakOptions};
+use icu_segmenter::options::{LineBreakOptions, LineBreakWordOption};
+use icu_segmenter::{LineSegmenter, LineSegmenterBorrowed};
 use std::borrow::Cow;
 use std::ops::Range;
 
@@ -143,6 +144,17 @@ const PLACE_MEMORY: usize = 250;
 /// About the most each byte of text takes in all of them, lists that grow
 /// included.
 const BYTE_MEMORY: usize = 130;
+/// The same where a line may end after every letter.
+const APART_MEMORY: usize = 230;
+
+/// About the most each byte of a text in `style` takes.
+fn byte_memory(style: &ComputedStyle) -> usize {
+    if style.word_break == WordBreak::BreakAll {
+        APART_MEMORY
+    } else {
+        BYTE_MEMORY
+    }
+}
 
 /// What is left of the memory a page may take.
 struct Room(usize);
@@ -170,17 +182,18 @@ impl Room {
     }
 
     /// Takes room for an element, or for as much of `text` as there is room
-    /// for. Returns that part; `None` if there is no room at all.
-    fn take<'a>(&mut self, text: &'a str) -> Option<&'a str> {
+    /// for, each byte of which takes `each`. Returns that part; `None` if there is no
+    /// room at all.
+    fn take<'a>(&mut self, text: &'a str, each: usize) -> Option<&'a str> {
         self.0 = self.0.checked_sub(SHOWN_MEMORY)?;
-        let mut end = text.len().min(self.0 / BYTE_MEMORY);
+        let mut end = text.len().min(self.0 / each);
         while !text.is_char_boundary(end) {
             end -= 1;
         }
         if end < text.len() {
             self.0 = 0;
         } else {
-            self.0 -= end * BYTE_MEMORY;
+            self.0 -= end * each;
         }
         text.get(..end)
     }
@@ -694,7 +707,7 @@ impl Building {
             shaper: Shaper::new(sources.fonts),
             tree: std::mem::take(&mut self.tree),
             containers: std::mem::take(&mut self.containers),
-            breaks: LineSegmenter::new_for_non_complex_scripts(LineBreakOptions::default()),
+            breaks: Breaks::new(),
             room: std::mem::replace(&mut self.room, Room(0)),
         };
         let progress = self.read(sources, &mut reading, pace);
@@ -773,7 +786,7 @@ impl Building {
                 };
                 counters.count(None, style);
                 let text = counters.text(parts, &style.quotes, document.element(source.node));
-                let Some(text) = reading.room.take(&text) else {
+                let Some(text) = reading.room.take(&text, byte_memory(style)) else {
                     reading.tree.too_large = true;
                     continue;
                 };
@@ -788,7 +801,7 @@ impl Building {
                 continue;
             };
             let text = document.text(source.node).unwrap_or_default();
-            let Some(fits) = reading.room.take(text) else {
+            let Some(fits) = reading.room.take(text, byte_memory(style)) else {
                 reading.tree.too_large = true;
                 continue;
             };
@@ -946,8 +959,117 @@ struct Reading<'a> {
     shaper: Shaper<'a>,
     tree: FlowTree,
     containers: Vec<Container>,
-    breaks: LineSegmenterBorrowed<'static>,
+    breaks: Breaks,
     room: Room,
+}
+
+/// Finds where a line may end, by the values of `word-break`.
+#[derive(Clone, Copy)]
+struct Breaks {
+    normal: LineSegmenterBorrowed<'static>,
+    all: LineSegmenterBorrowed<'static>,
+    keep: LineSegmenterBorrowed<'static>,
+}
+
+impl Breaks {
+    fn new() -> Breaks {
+        let with = |word: LineBreakWordOption| {
+            let mut options = LineBreakOptions::default();
+            options.word_option = Some(word);
+            LineSegmenter::new_for_non_complex_scripts(options)
+        };
+        Breaks {
+            normal: with(LineBreakWordOption::Normal),
+            all: with(LineBreakWordOption::BreakAll),
+            keep: with(LineBreakWordOption::KeepAll),
+        }
+    }
+
+    /// Whether a line may end at `at`, between two letters or signs of ASCII; `None` if
+    /// one of them is something else. `all` is for `break-all`. The Unicode standard has it
+    /// a little different; this is Edge's rule, which keeps addresses and file names whole.
+    fn between_ascii(text: &str, at: usize, all: bool) -> Option<bool> {
+        let sign = |at: usize| text.as_bytes().get(at).filter(|b| b.is_ascii_graphic());
+        let (before, after) = (*sign(at.checked_sub(1)?)?, *sign(at)?);
+        let is_one_of = |signs: &[u8]| signs.contains(&after);
+        Some(match before {
+            b'$' | b'\'' | b'(' | b'[' | b'{' => false,
+            b'"' => is_one_of(b"(<[{"),
+            b'\\' if all => is_one_of(b"%(<[{"),
+            b'-' if all => !is_one_of(b"!$),./:;?]}"),
+            b',' | b'.' | b':' | b';' if all => !is_one_of(b"!\"$%'),./:;?\\]}"),
+            b'!' | b'%' | b'?' if all => !is_one_of(b"!\"'),./:;?]}"),
+            _ if all => !is_one_of(b"!\"%'),./:;?]}"),
+            // It can be the sign of a number.
+            b'-' if after.is_ascii_digit() => at
+                .checked_sub(2)
+                .and_then(sign)
+                .is_some_and(u8::is_ascii_alphanumeric),
+            b'-' => !is_one_of(b"!),./:;?]}"),
+            b'?' => !is_one_of(b"!\"'),./:;?]}"),
+            b'/' | b'<' | b'@' | b'^' | b'_' | b'`' => false,
+            _ => !before.is_ascii_alphanumeric() && is_one_of(b"(<[{"),
+        })
+    }
+
+    /// The places in the paragraph's text where a line may end, in order. `joints` are
+    /// [`Builder::joints`].
+    fn places<'a>(
+        self,
+        paragraph: &Paragraph,
+        joints: &[(usize, bool)],
+        style_of: &dyn Fn(Source) -> &'a ComputedStyle,
+    ) -> Vec<usize> {
+        // `break-word` is about words that do not fit alone.
+        let kind = |run: &Run| match style_of(run.source).word_break {
+            WordBreak::BreakWord => WordBreak::Normal,
+            kind => kind,
+        };
+        let kinds = [
+            (WordBreak::Normal, self.normal),
+            (WordBreak::BreakAll, self.all),
+            (WordBreak::KeepAll, self.keep),
+        ];
+        let mut places = Vec::new();
+        for (wanted, segmenter) in kinds {
+            if wanted != WordBreak::Normal && !paragraph.runs.iter().any(|run| kind(run) == wanted)
+            {
+                continue;
+            }
+            let mut joints = joints.iter().peekable();
+            // The runs that a place is after or in, and those that what follows it is in.
+            let mut before = paragraph.runs.iter().peekable();
+            let mut after = paragraph.runs.iter().peekable();
+            let text = &paragraph.text;
+            let mut found: Vec<usize> = segmenter.segment_str(text).collect();
+            let all = wanted == WordBreak::BreakAll;
+            let between = |at: usize| Breaks::between_ascii(text, at, all);
+            found.retain(|&at| between(at).is_none());
+            found.extend((1..text.len()).filter(|&at| between(at) == Some(true)));
+            found.sort_unstable();
+            places.extend(found.into_iter().filter(|&at| {
+                if at == 0 || paragraph.text.as_bytes().get(at - 1) == Some(&b'\n') {
+                    return false;
+                }
+                let mut joint = None;
+                while let Some((place, wraps)) = joints.next_if(|(place, _)| *place <= at) {
+                    joint = (*place == at).then_some(*wraps || joint == Some(true));
+                }
+                while before.next_if(|run| run.text.end < at).is_some() {}
+                while after.next_if(|run| run.text.end <= at).is_some() {}
+                // The element that the letter before the place is in says how words break.
+                let holder = before.peek().filter(|run| run.text.start < at);
+                holder.map_or(WordBreak::Normal, |run| kind(run)) == wanted
+                    && joint.unwrap_or_else(|| {
+                        after
+                            .peek()
+                            .is_none_or(|run| style_of(run.source).white_space.wraps())
+                    })
+            }));
+        }
+        places.sort_unstable();
+        places
+    }
 }
 
 impl Reading<'_> {
@@ -1087,7 +1209,7 @@ impl Reading<'_> {
 
     /// As much of a text that the engine adds as there is room for.
     fn fits<'t>(&mut self, text: &'t str) -> &'t str {
-        let fits = self.room.take(text);
+        let fits = self.room.take(text, APART_MEMORY);
         self.tree.too_large |= fits.is_none_or(|fits| fits.len() < text.len());
         fits.unwrap_or_default()
     }
@@ -2078,12 +2200,7 @@ impl Builder {
     }
 
     /// Shapes the runs and cuts them where a line may end.
-    fn finish(
-        self,
-        styles: &Styles,
-        shaper: &mut Shaper<'_>,
-        breaks: LineSegmenterBorrowed<'static>,
-    ) -> Paragraph {
+    fn finish(self, styles: &Styles, shaper: &mut Shaper<'_>, breaks: Breaks) -> Paragraph {
         let mut paragraph = self.paragraph;
         let initial = ComputedStyle::initial();
         let style_of = |source: Source| source.style(styles).unwrap_or(&initial);
@@ -2103,27 +2220,7 @@ impl Builder {
             run.letters = start..paragraph.letters.len();
         }
 
-        // Where a line may end, in order.
-        let mut joints = self.joints.iter().peekable();
-        let mut runs = paragraph.runs.iter().peekable();
-        let opportunities: Vec<usize> = breaks
-            .segment_str(&paragraph.text)
-            .filter(|&at| {
-                if at == 0 || paragraph.text.as_bytes().get(at - 1) == Some(&b'\n') {
-                    return false;
-                }
-                let mut joint = None;
-                while let Some((place, wraps)) = joints.next_if(|(place, _)| *place <= at) {
-                    joint = (*place == at).then_some(*wraps || joint == Some(true));
-                }
-                while runs.next_if(|run| run.text.end <= at).is_some() {}
-                joint.unwrap_or_else(|| {
-                    runs.peek()
-                        .is_none_or(|run| style_of(run.source).white_space.wraps())
-                })
-            })
-            .collect();
-
+        let opportunities = breaks.places(&paragraph, &self.joints, &style_of);
         let mut cutter = Cutter {
             opportunities: opportunities.into_iter().peekable(),
             tokens: Vec::new(),
@@ -2431,7 +2528,25 @@ mod tests {
         assert_eq!(one("<p>a <nobr>b c</nobr> d"), "a |<b c> |d");
         assert_eq!(one("<p><nobr>a <span>b</span> </nobr>c"), "<a <b> >|c");
         assert_eq!(one("<p><nobr>ab<wbr>cd</nobr>"), "<ab|cd>");
-        assert_eq!(one("<p>well-known a/b x.y"), "well-|known |a/|b |x.y");
+        assert_eq!(one("<p>well-known a/b x.y"), "well-|known |a/b |x.y");
+    }
+
+    /// As Edge has it, measured for every pair of these letters and signs.
+    #[test]
+    fn an_address_ends_a_line_only_at_a_few_signs() {
+        let address = "http://a.example/b/c_d,e;f=g&amp;h?i=j-k#l%20m";
+        assert_eq!(
+            one(&format!("<p>{address}")),
+            "http://a.example/b/c_d,e;f=g&h?|i=j-|k#l%20m"
+        );
+        // A bracket starts a word of its own, except after a letter.
+        assert_eq!(one("<p>a.(b)[c] f(x)"), "a.|(b)|[c] |f(x)");
+        // The sign of a number stays with it.
+        assert_eq!(one("<p>-1 (-1) 3-4 a-1 --1"), "-1 |(-1) |3-|4 |a-|1 |-|-1");
+        let all = |text: &str| one(&format!("<p style='word-break: break-all'>{text}"));
+        assert_eq!(all("a-b.c 'd' $1/2"), "a|-|b.|c |'d' |$1/|2");
+        // Other letters go by the Unicode standard.
+        assert_eq!(one("<p>\u{e9}/\u{e9}"), "\u{e9}/|\u{e9}");
     }
 
     #[test]

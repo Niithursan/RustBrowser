@@ -39,7 +39,9 @@
 //! at the end.
 
 use crate::controls::{Mark, OwnHeight, OwnSize};
+use crate::corners::{Corners, Rounded};
 use crate::css::selector::PseudoElement;
+use crate::display::Edges;
 use crate::dom::{Document, Namespace, NodeId};
 use crate::floats::{FloatBox, Floats, Row};
 use crate::flow::{Containing, Content, FlowTree, Items, Paragraph, Picture, Source, Token};
@@ -80,6 +82,7 @@ pub struct BlockBox {
     pub height: f32,
     /// By side, with widths a whole number of screen pixels.
     pub border: [Border; 4],
+    pub corners: Option<Arc<Corners>>,
     pub background: Color,
     pub background_image: BackgroundImage,
     /// The picture it shows inside its border and padding.
@@ -113,6 +116,18 @@ impl BlockBox {
         (self.width, self.height) = (width as f32, height as f32);
     }
 
+    /// The shape of its border box, or of a table's without the captions, between `edges`,
+    /// which are `scale` times as far apart as in CSS pixels. `None` if that is a rectangle.
+    pub fn rounded(&self, edges: Edges, scale: f32) -> Option<Rounded> {
+        let corners = self.corners.as_ref()?;
+        let inset = self.table.as_ref().map_or([0.0; 4], |part| part.inset);
+        let size = (
+            self.width - inset[LEFT] - inset[RIGHT],
+            self.height - inset[TOP] - inset[BOTTOM],
+        );
+        corners.round(size, edges, scale, [true; 2])
+    }
+
     /// What only tables and their parts have, to set something there.
     fn table_part(&mut self) -> &mut TablePart {
         self.table.get_or_insert_default()
@@ -128,6 +143,9 @@ pub struct TablePart {
     /// How far the borders reach into a table or a cell that shares them. A background
     /// picture starts there, as it does inside of borders of its own.
     pub sharing: [f32; 4],
+    /// How wide the borders are that its style gives a table that shares them. One with
+    /// round corners cuts what is in it, shared borders too, that far inside, as in Edge.
+    pub own_border: [f32; 4],
     /// It is a row, a column or a group of a table, whose background its cells show.
     pub shows_nothing: bool,
     /// Those, for a cell, the lowest first.
@@ -751,6 +769,7 @@ impl Layout {
             width: area.width,
             height: 0.0,
             border: [no_border; 4],
+            corners: None,
             background: Color::TRANSPARENT,
             background_image: BackgroundImage::NONE,
             picture: None,
@@ -2057,6 +2076,7 @@ impl Layout {
             width: width + sizing.horizontal,
             height: 0.0,
             border: sizing.border,
+            corners: style.corners.clone(),
             background,
             background_image,
             picture,
@@ -2069,6 +2089,11 @@ impl Layout {
             table: self.collapsed.edges.get(&flow).map(|&sharing| {
                 Box::new(TablePart {
                     sharing,
+                    own_border: if self.is_table(flow) {
+                        snapped_borders(style, self.area.scale).map(|side| side.width)
+                    } else {
+                        [0.0; 4]
+                    },
                     ..TablePart::default()
                 })
             }),

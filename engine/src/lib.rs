@@ -14,6 +14,7 @@
 mod address;
 mod contents;
 mod controls;
+mod corners;
 mod counters;
 mod css;
 mod display;

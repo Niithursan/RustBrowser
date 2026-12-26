@@ -59,6 +59,18 @@ fn overlap(contents: &str) -> [u8; 3] {
     colours(contents, [(30, 30)])[0]
 }
 
+/// Neither its offsets nor its `z-index` hold, and nothing is placed in it.
+#[test]
+fn a_sticky_box_is_like_any_box_without_a_position() {
+    for sticky in ["sticky", "-webkit-sticky"] {
+        let style = format!("position: relative; position: {sticky}; top: 20px; z-index: 3");
+        let first = format!("<div class=r style='{style}'></div>");
+        assert_eq!(overlap(&format!("{first}<div class='g up'></div>")), GREEN);
+        let around = format!("<div class=r style='margin: 20px; {style}'><div class='b a'>");
+        assert_eq!(colours(&around, [(5, 5), (65, 25)]), [BLUE, WHITE]);
+    }
+}
+
 #[test]
 fn flex_items_are_painted_in_their_order_and_by_z_index() {
     let flex = |first: &str, second: &str| {

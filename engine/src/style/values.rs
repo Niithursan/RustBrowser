@@ -10,10 +10,10 @@
 //! (`font-family`,
 //! `font-size`, `font-weight`, `font-style`, `line-height` and `font`), text
 //! (`text-align` with the `-webkit-` values that also move blocks, `text-indent`, `letter-spacing`, `word-spacing`,
-//! `text-transform`, solid `text-decoration` lines, `white-space`,
-//! `vertical-align`), the box model (`width`, `height` and their minimums and
-//! maximums, margins, padding, borders, `box-sizing`), positioning (`position`
-//! except `sticky`, `top`, `right`, `bottom`, `left`, `z-index`, `float`,
+//! `text-transform`, solid `text-decoration` lines, `white-space`, `word-break`,
+//! `overflow-wrap`, `vertical-align`), the box model (`width`, `height` and their minimums and
+//! maximums, margins, padding, borders, `border-radius`, `box-sizing`), positioning (`position`
+//! with `sticky` as `static`, `top`, `right`, `bottom`, `left`, `z-index`, `float`,
 //! `clear`), `opacity`, `visibility`, `overflow` (`visible` and `hidden`),
 //! backgrounds with CSS 2's values (a colour and one picture, its repeat,
 //! position and attachment), lists
@@ -23,18 +23,24 @@
 //! and, for `::before` and `::after`, `content`
 //! made of strings, counters, quotes and attributes.
 //!
+//! Names that go by the direction of the text, such as `margin-inline-start`, are other
+//! names of the physical ones, as all text runs from left to right in lines from top to
+//! bottom.
+//!
 //! Lengths, percentages and numbers may be worked out with `calc()` and its like
 //! ([`crate::css::math`]). What has a `var()` in it waits until the variables are known
 //! ([`super::variables`]).
 
 use super::grid::{self, Areas, GridFlow, GridLine, TrackList, TrackSize};
 use super::variables::Pending;
+use super::{BOTTOM, LEFT, RIGHT, TOP};
 use crate::css::color;
 use crate::css::math::{self, Math, Read, Unit};
 use crate::css::parser::{Declaration, Sibling, Value, component_values, siblings, to_text};
 use crate::css::tokenizer::Token;
 use crate::font::Family;
 use crate::image::ImageId;
+use std::borrow::Cow;
 use std::sync::Arc;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -218,6 +224,27 @@ impl WhiteSpace {
     }
 }
 
+/// Where a line may end inside words, and whether it may between them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum WordBreak {
+    Normal,
+    /// Between any two letters, as between Chinese ones.
+    BreakAll,
+    /// Not between Chinese, Japanese and Korean letters either.
+    KeepAll,
+    /// The old name for `overflow-wrap: anywhere`.
+    BreakWord,
+}
+
+/// Whether a word that a whole line is too short for is broken.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum OverflowWrap {
+    Normal,
+    /// It is, but boxes as wide as their contents make room for it if they can.
+    BreakWord,
+    Anywhere,
+}
+
 /// The lines `text-decoration` draws.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct DecorationLines {
@@ -253,7 +280,7 @@ pub enum BoxSizing {
     BorderBox,
 }
 
-/// `sticky` is not supported.
+/// `sticky` acts as `static`: the box stays where it is in the page.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Position {
     Static,
@@ -513,6 +540,10 @@ pub enum Property {
     BorderRightColor,
     BorderBottomColor,
     BorderLeftColor,
+    BorderTopLeftRadius,
+    BorderTopRightRadius,
+    BorderBottomRightRadius,
+    BorderBottomLeftRadius,
     BoxSizing,
     BackgroundColor,
     BackgroundImage,
@@ -530,6 +561,8 @@ pub enum Property {
     TextDecorationLine,
     TextDecorationColor,
     WhiteSpace,
+    WordBreak,
+    OverflowWrap,
     VerticalAlign,
     Position,
     Top,
@@ -633,8 +666,16 @@ pub const BORDER_COLORS: [Property; 4] = [
     Property::BorderLeftColor,
 ];
 
+/// From the top left corner round to the bottom left one.
+pub const RADII: [Property; 4] = [
+    Property::BorderTopLeftRadius,
+    Property::BorderTopRightRadius,
+    Property::BorderBottomRightRadius,
+    Property::BorderBottomLeftRadius,
+];
+
 impl Property {
-    pub const COUNT: usize = 95;
+    pub const COUNT: usize = 101;
 
     pub fn index(self) -> usize {
         self as usize
@@ -664,6 +705,8 @@ impl Property {
                 | Property::WordSpacing
                 | Property::TextTransform
                 | Property::WhiteSpace
+                | Property::WordBreak
+                | Property::OverflowWrap
                 | Property::Visibility
                 | Property::UserSelect
                 | Property::ListStyleType
@@ -823,9 +866,13 @@ pub enum Declared {
     TextTransform(TextTransform),
     DecorationLines(DecorationLines),
     WhiteSpace(WhiteSpace),
+    WordBreak(WordBreak),
+    OverflowWrap(OverflowWrap),
     VerticalAlign(VerticalAlignValue),
     BorderStyle(BorderStyle),
     BoxSizing(BoxSizing),
+    /// How far a round corner goes across and down.
+    Radius([Length; 2]),
     /// `None` is `none`.
     BackgroundImage(Option<ImageId>),
     Repeat(Repeat),
@@ -923,6 +970,79 @@ const DROPPED_TEXT: usize = 80;
 /// Gives the picture at an address in a declaration its number.
 pub type ImageAt<'a> = &'a mut dyn FnMut(&str) -> ImageId;
 
+/// The name of a side or size for one that goes by the direction of the text, which is
+/// from left to right and down in every page: `margin-inline-start` is `margin-left`.
+/// What is no such name comes back as it is.
+fn physical(name: &str) -> Cow<'_, str> {
+    let corner = match name {
+        "border-start-start-radius" => "border-top-left-radius",
+        "border-start-end-radius" => "border-top-right-radius",
+        "border-end-end-radius" => "border-bottom-right-radius",
+        "border-end-start-radius" => "border-bottom-left-radius",
+        _ => "",
+    };
+    if !corner.is_empty() {
+        return Cow::Borrowed(corner);
+    }
+    // What they were called before the standard had them.
+    let old = ["-webkit-margin-", "-webkit-padding-", "-webkit-border-"];
+    let is_old = old.iter().any(|start| name.starts_with(start));
+    let sides: &[(&str, &str)] = if is_old {
+        &[
+            ("-before", "-top"),
+            ("-after", "-bottom"),
+            ("-start", "-left"),
+            ("-end", "-right"),
+        ]
+    } else {
+        &[
+            ("-block-start", "-top"),
+            ("-block-end", "-bottom"),
+            ("-inline-start", "-left"),
+            ("-inline-end", "-right"),
+        ]
+    };
+    let of_box = ["margin-", "padding-", "border-", "inset-"];
+    if is_old || of_box.iter().any(|start| name.starts_with(start)) {
+        let named = sides.iter().find(|(side, _)| name.contains(side));
+        return named.map_or(Cow::Borrowed(name), |(side, by)| {
+            let name = name.trim_start_matches("-webkit").replacen(side, by, 1);
+            let name = name.trim_start_matches('-').trim_start_matches("inset-");
+            Cow::Owned(name.to_owned())
+        });
+    }
+    Cow::Borrowed(match name {
+        "inline-size" | "-webkit-logical-width" => "width",
+        "block-size" | "-webkit-logical-height" => "height",
+        "min-inline-size" | "-webkit-min-logical-width" => "min-width",
+        "min-block-size" | "-webkit-min-logical-height" => "min-height",
+        "max-inline-size" | "-webkit-max-logical-width" => "max-width",
+        "max-block-size" | "-webkit-max-logical-height" => "max-height",
+        _ => name,
+    })
+}
+
+/// Reads the value of one side.
+type ReadSide = fn(&[Value]) -> Option<Declared>;
+
+/// The two properties that a shorthand such as `padding-inline` sets, and what reads each.
+fn logical_pair(name: &str) -> Option<([Property; 2], ReadSide)> {
+    let (of, axis) = match name.split_once("-block") {
+        Some((of, rest)) => ((of, rest), [TOP, BOTTOM]),
+        None => (name.split_once("-inline")?, [LEFT, RIGHT]),
+    };
+    let (sides, read): (_, ReadSide) = match of {
+        ("margin", "") => (MARGINS, margin_value),
+        ("padding", "") => (PADDINGS, padding),
+        ("inset", "") => (OFFSETS, margin_value),
+        ("border", "-width") => (BORDER_WIDTHS, border_width),
+        ("border", "-style") => (BORDER_STYLES, border_style),
+        ("border", "-color") => (BORDER_COLORS, border_color),
+        _ => return None,
+    };
+    Some((axis.map(|side| sides[side]), read))
+}
+
 /// Reads one declaration into the properties it sets: a shorthand sets
 /// several.
 pub fn read(
@@ -930,12 +1050,27 @@ pub fn read(
     image: ImageAt<'_>,
 ) -> Result<Vec<(Property, Declared)>, Dropped> {
     let name = declaration.name.to_ascii_lowercase();
-    // The names flexbox had at first, and the one most pages still use for `user-select`.
+    // The names flexbox and round corners had at first, and the one most pages still use
+    // for `user-select`.
     let name = match name.strip_prefix("-webkit-") {
         Some(
-            plain @ ("flex" | "flex-basis" | "flex-direction" | "flex-flow" | "flex-grow"
-            | "flex-shrink" | "flex-wrap" | "order" | "justify-content" | "align-content"
-            | "align-items" | "align-self" | "user-select"),
+            plain @ ("flex"
+            | "flex-basis"
+            | "flex-direction"
+            | "flex-flow"
+            | "flex-grow"
+            | "flex-shrink"
+            | "flex-wrap"
+            | "order"
+            | "justify-content"
+            | "align-content"
+            | "align-items"
+            | "align-self"
+            | "user-select"
+            | "border-top-left-radius"
+            | "border-top-right-radius"
+            | "border-bottom-right-radius"
+            | "border-bottom-left-radius"),
         ) => plain.to_owned(),
         _ => name,
     };
@@ -943,7 +1078,7 @@ pub fn read(
         .filter(|(v, _)| !v.is_whitespace())
         .collect();
     let dropped = || Dropped::of_value(&name, declaration);
-    let property = match name.as_str() {
+    let property = match &*physical(&name) {
         "display" => Property::Display,
         "color" => Property::Color,
         "font-family" => Property::FontFamily,
@@ -975,6 +1110,10 @@ pub fn read(
         "border-right-color" => Property::BorderRightColor,
         "border-bottom-color" => Property::BorderBottomColor,
         "border-left-color" => Property::BorderLeftColor,
+        "border-top-left-radius" => Property::BorderTopLeftRadius,
+        "border-top-right-radius" => Property::BorderTopRightRadius,
+        "border-bottom-right-radius" => Property::BorderBottomRightRadius,
+        "border-bottom-left-radius" => Property::BorderBottomLeftRadius,
         "box-sizing" => Property::BoxSizing,
         "background-color" => Property::BackgroundColor,
         "background-image" => Property::BackgroundImage,
@@ -992,6 +1131,8 @@ pub fn read(
         "text-decoration-line" => Property::TextDecorationLine,
         "text-decoration-color" => Property::TextDecorationColor,
         "white-space" => Property::WhiteSpace,
+        "word-break" => Property::WordBreak,
+        "overflow-wrap" | "word-wrap" => Property::OverflowWrap,
         "vertical-align" => Property::VerticalAlign,
         "position" => Property::Position,
         "top" => Property::Top,
@@ -1047,12 +1188,42 @@ pub fn read(
             return Ok(Vec::new());
         }
         "list-style-image" => return Err(dropped()),
-        "list-style" | "font" | "text-decoration" | "margin" | "padding" | "border-width"
-        | "border-style" | "border-color" | "border" | "border-top" | "border-right"
-        | "border-bottom" | "border-left" | "background" | "flex" | "flex-flow" | "gap"
-        | "grid-gap" | "place-content" | "place-items" | "place-self" | "grid" | "grid-area"
-        | "grid-row" | "grid-column" | "grid-template" => {
+        "list-style"
+        | "font"
+        | "text-decoration"
+        | "margin"
+        | "padding"
+        | "border-width"
+        | "border-style"
+        | "border-color"
+        | "border"
+        | "border-top"
+        | "border-right"
+        | "border-bottom"
+        | "border-left"
+        | "background"
+        | "flex"
+        | "flex-flow"
+        | "gap"
+        | "grid-gap"
+        | "place-content"
+        | "place-items"
+        | "place-self"
+        | "grid"
+        | "grid-area"
+        | "grid-row"
+        | "grid-column"
+        | "grid-template"
+        | "inset"
+        | "border-block"
+        | "border-inline"
+        | "border-radius"
+        | "-webkit-border-radius" => {
+            let name = physical(&name);
             return shorthand(&name, &declaration.value, image).ok_or_else(dropped);
+        }
+        pair if logical_pair(pair).is_some() => {
+            return shorthand(pair, &declaration.value, image).ok_or_else(dropped);
         }
         _ => return Err(Dropped::Property(name)),
     };
@@ -1104,6 +1275,10 @@ pub fn read(
         | Property::BorderLeftColor
         | Property::TextDecorationColor
         | Property::BackgroundColor => color::parse(&declaration.value).map(Declared::Color),
+        Property::BorderTopLeftRadius
+        | Property::BorderTopRightRadius
+        | Property::BorderBottomRightRadius
+        | Property::BorderBottomLeftRadius => radius(&values),
         Property::BackgroundImage => items(&declaration.value)
             .first()
             .filter(|_| values.len() == 1)
@@ -1129,6 +1304,8 @@ pub fn read(
             .filter(|read| read.only_lines)
             .map(|read| Declared::DecorationLines(read.lines)),
         Property::WhiteSpace => single(&values).and_then(white_space),
+        Property::WordBreak => single(&values).and_then(word_break),
+        Property::OverflowWrap => single(&values).and_then(overflow_wrap),
         Property::VerticalAlign => one(&values).and_then(vertical_align),
         Property::Position => single(&values).and_then(position),
         Property::ZIndex => one(&values).and_then(z_index),
@@ -1323,6 +1500,25 @@ fn text_transform(value: &Value) -> Option<Declared> {
     }))
 }
 
+fn word_break(value: &Value) -> Option<Declared> {
+    Some(Declared::WordBreak(match keyword(value).as_str() {
+        "normal" => WordBreak::Normal,
+        "break-all" => WordBreak::BreakAll,
+        "keep-all" => WordBreak::KeepAll,
+        "break-word" => WordBreak::BreakWord,
+        _ => return None,
+    }))
+}
+
+fn overflow_wrap(value: &Value) -> Option<Declared> {
+    Some(Declared::OverflowWrap(match keyword(value).as_str() {
+        "normal" => OverflowWrap::Normal,
+        "break-word" => OverflowWrap::BreakWord,
+        "anywhere" => OverflowWrap::Anywhere,
+        _ => return None,
+    }))
+}
+
 fn white_space(value: &Value) -> Option<Declared> {
     Some(Declared::WhiteSpace(match keyword(value).as_str() {
         "normal" => WhiteSpace::Normal,
@@ -1356,7 +1552,7 @@ fn vertical_align(item: Sibling<'_>) -> Option<Declared> {
 
 fn position(value: &Value) -> Option<Declared> {
     Some(Declared::Position(match keyword(value).as_str() {
-        "static" => Position::Static,
+        "static" | "sticky" | "-webkit-sticky" => Position::Static,
         "relative" => Position::Relative,
         "absolute" => Position::Absolute,
         "fixed" => Position::Fixed,
@@ -1585,8 +1781,8 @@ fn place_item(
 fn float(value: &Value) -> Option<Declared> {
     Some(Declared::Float(match keyword(value).as_str() {
         "none" => Float::None,
-        "left" => Float::Left,
-        "right" => Float::Right,
+        "left" | "inline-start" => Float::Left,
+        "right" | "inline-end" => Float::Right,
         _ => return None,
     }))
 }
@@ -1594,8 +1790,8 @@ fn float(value: &Value) -> Option<Declared> {
 fn clear(value: &Value) -> Option<Declared> {
     let (left, right) = match keyword(value).as_str() {
         "none" => (false, false),
-        "left" => (true, false),
-        "right" => (false, true),
+        "left" | "inline-start" => (true, false),
+        "right" | "inline-end" => (false, true),
         "both" => (true, true),
         _ => return None,
     };
@@ -1631,6 +1827,45 @@ fn user_select(value: &Value) -> Option<Declared> {
         "none" => Some(false),
         _ => return None,
     }))
+}
+
+/// How far one corner goes: both ways, or across and then down.
+fn radius(values: &[Sibling<'_>]) -> Option<Declared> {
+    let (across, down) = match values {
+        [both] => (*both, *both),
+        [across, down] => (*across, *down),
+        _ => return None,
+    };
+    let [across, down] = [across, down].map(length_from_zero);
+    Some(Declared::Radius([across?, down?]))
+}
+
+/// `border-radius`: one to four corners across and, after a `/`, down. The old name has
+/// one corner across and down without it.
+fn border_radius(values: &[Sibling<'_>], old: bool) -> Option<Vec<(Property, Declared)>> {
+    let four = |values: &[Sibling<'_>]| {
+        let read = |value: &Sibling<'_>| length_from_zero(*value);
+        let read: Vec<Length> = values.iter().map(read).collect::<Option<_>>()?;
+        let at = match read.len() {
+            1 => [0; 4],
+            2 => [0, 1, 0, 1],
+            3 => [0, 1, 2, 1],
+            4 => [0, 1, 2, 3],
+            _ => return None,
+        };
+        Some(at.map(|at| read[at].clone()))
+    };
+    let slash = values
+        .iter()
+        .position(|(v, _)| matches!(v, Value::Token(Token::Delim('/'))));
+    let (across, down) = match (slash, values) {
+        (Some(at), _) => (four(&values[..at])?, four(&values[at + 1..])?),
+        (None, [across, down]) if old => (four(&[*across])?, four(&[*down])?),
+        _ => (four(values)?, four(values)?),
+    };
+    let corners = across.into_iter().zip(down);
+    let corners = corners.map(|(across, down)| Declared::Radius([across, down]));
+    Some(RADII.into_iter().zip(corners).collect())
 }
 
 /// `border-spacing`: across and down, or one length for both.
@@ -1930,7 +2165,7 @@ fn margin_value(item: &[Value]) -> Option<Declared> {
 /// One to four values for the top, right, bottom and left sides.
 fn four_sides(
     values: &[Value],
-    read: fn(&[Value]) -> Option<Declared>,
+    read: ReadSide,
     sides: [Property; 4],
 ) -> Option<Vec<(Property, Declared)>> {
     let read: Vec<Declared> = items(values).into_iter().map(read).collect::<Option<_>>()?;
@@ -1946,6 +2181,26 @@ fn four_sides(
             .into_iter()
             .zip([top, right, bottom, left])
             .map(|(p, v)| (p, v.clone()))
+            .collect(),
+    )
+}
+
+/// One or two values for the sides of a shorthand such as `padding-inline`.
+fn two_sides(
+    values: &[Value],
+    read: ReadSide,
+    sides: [Property; 2],
+) -> Option<Vec<(Property, Declared)>> {
+    let read: Vec<Declared> = items(values).into_iter().map(read).collect::<Option<_>>()?;
+    let (start, end) = match read.as_slice() {
+        [both] => (both, both),
+        [start, end] => (start, end),
+        _ => return None,
+    };
+    Some(
+        sides
+            .into_iter()
+            .zip([start.clone(), end.clone()])
             .collect(),
     )
 }
@@ -2159,6 +2414,10 @@ fn shorthand(
         "border-bottom" => sides(2).to_vec(),
         "border-left" => sides(3).to_vec(),
         "border" => (0..4).flat_map(sides).collect(),
+        "border-block" => [TOP, BOTTOM].into_iter().flat_map(sides).collect(),
+        "border-inline" => [LEFT, RIGHT].into_iter().flat_map(sides).collect(),
+        "inset" => OFFSETS.to_vec(),
+        "border-radius" | "-webkit-border-radius" => RADII.to_vec(),
         "background" => BACKGROUNDS.to_vec(),
         "font" => vec![
             Property::FontStyle,
@@ -2175,7 +2434,10 @@ fn shorthand(
         "place-content" => vec![Property::AlignContent, Property::JustifyContent],
         "place-items" => PLACE_ITEMS.to_vec(),
         "place-self" => PLACE_SELF.to_vec(),
-        _ => grid::longhands(name)?,
+        _ => match logical_pair(name) {
+            Some((sides, _)) => sides.to_vec(),
+            None => grid::longhands(name)?,
+        },
     };
     let whole: Vec<(&Value, &[Value])> = siblings(values)
         .filter(|(v, _)| !v.is_whitespace())
@@ -2191,9 +2453,11 @@ fn shorthand(
     match name {
         "margin" => four_sides(values, margin_value, MARGINS),
         "padding" => four_sides(values, padding, PADDINGS),
+        "inset" => four_sides(values, margin_value, OFFSETS),
         "border-width" => four_sides(values, border_width, BORDER_WIDTHS),
         "border-style" => four_sides(values, border_style, BORDER_STYLES),
         "border-color" => four_sides(values, border_color, BORDER_COLORS),
+        "border-radius" | "-webkit-border-radius" => border_radius(&whole, name.starts_with('-')),
         "font" => font(values),
         "list-style" => list_style_shorthand(values),
         "text-decoration" => {
@@ -2228,6 +2492,7 @@ fn shorthand(
         "grid" | "grid-area" | "grid-row" | "grid-column" | "grid-template" => {
             grid::shorthand(name, values)
         }
+        _ if let Some((sides, read)) = logical_pair(name) => two_sides(values, read, sides),
         _ => {
             let read = border_side(values)?;
             Some(
@@ -2537,6 +2802,43 @@ mod tests {
         let mut read = parse(text).unwrap();
         assert_eq!(read.len(), 1, "{text}");
         read.remove(0).1
+    }
+
+    #[test]
+    fn corners_are_read_one_by_one_and_together() {
+        let corner = |across: f32, down: f32| Declared::Radius([across, down].map(Length::Px));
+        assert_eq!(one("border-top-left-radius: 3px"), corner(3.0, 3.0));
+        assert_eq!(one("border-end-start-radius: 3px 4px"), corner(3.0, 4.0));
+        let all = |text: &str| {
+            let read = parse(text).unwrap();
+            let (names, values): (Vec<_>, Vec<_>) = read.into_iter().unzip();
+            assert_eq!(names, RADII, "{text}");
+            values
+        };
+        let of = |corners: [(f32, f32); 4]| corners.map(|(across, down)| corner(across, down));
+        assert_eq!(all("border-radius: 1px"), of([(1.0, 1.0); 4]));
+        assert_eq!(
+            all("border-radius: 1px 2px 3px / 4px 5px"),
+            of([(1.0, 4.0), (2.0, 5.0), (3.0, 4.0), (2.0, 5.0)])
+        );
+        assert_eq!(
+            all("border-radius: 1px 2px"),
+            of([(1.0, 1.0), (2.0, 2.0), (1.0, 1.0), (2.0, 2.0)])
+        );
+        // The old name takes two as one corner's, as Edge does.
+        assert_eq!(all("-webkit-border-radius: 1px 2px"), of([(1.0, 2.0); 4]));
+        for wrong in [
+            "border-radius: -1px",
+            "border-radius: 1px /",
+            "border-radius: / 1px",
+            "border-radius: 1px / 2px / 3px",
+            "border-radius: 1px 1px 1px 1px 1px",
+            "border-radius: 3",
+            "border-top-left-radius: 1px / 2px",
+            "border-top-left-radius: auto",
+        ] {
+            assert!(parse(wrong).is_err(), "{wrong}");
+        }
     }
 
     #[test]
@@ -2987,7 +3289,6 @@ mod tests {
         );
         assert_eq!(one("overflow: hidden"), Declared::Overflow { hidden: true });
         for dropped in [
-            "position: sticky",
             "top: 3",
             "z-index: 1.5",
             "z-index: 1px",

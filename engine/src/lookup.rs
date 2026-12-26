@@ -1,11 +1,13 @@
 //! "What is here?": the node and character position at a point of the page.
 //! Links use it now; text selection, carets and screen readers can reuse it.
 
+use crate::corners::Rounded;
 use crate::css::selector::PseudoElement;
+use crate::display::Edges;
 use crate::dom::{Document, Namespace, NodeId};
 use crate::layout::LayoutTree;
 use crate::lines::TextPiece;
-use crate::paint::{Painted, Part};
+use crate::paint::{MOST_ROUND, Painted, Part, RoundNumber};
 use crate::{Hit, layout};
 use std::cmp::Ordering;
 use std::collections::HashSet;
@@ -31,12 +33,24 @@ pub fn at(
     scroll: f32,
 ) -> Option<Found> {
     let mut found = None;
+    let rounds = tree.boxes.iter().any(|block| block.corners.is_some());
+    let places = if rounds { tree.places() } else { Vec::new() };
+    // Whether the round corners of the boxes around something leave this point.
+    let left_by = |round: Option<RoundNumber>, x: f32, y: f32| {
+        let around = |number: &RoundNumber| places.get(number.index())?.round;
+        let boxes = std::iter::successors(round, around).take(MOST_ROUND);
+        let mut shapes = boxes
+            .map(RoundNumber::index)
+            .filter_map(|index| tree.cutting_shape(index, places.get(index)?, Edges::from, 1.0));
+        shapes.all(|shape| shape.contains(x, y))
+    };
     for item in tree.painted() {
         let Painted {
             part,
             left,
             top,
             clip,
+            round,
             fixed,
             holder,
         } = item;
@@ -47,21 +61,38 @@ pub fn at(
         let within = |width: f32, height: f32| {
             (left..left + width).contains(&x) && (top..top + height).contains(&y)
         };
+        let edges = |width: f32, height: f32| Edges {
+            left,
+            top,
+            right: left + width,
+            bottom: top + height,
+        };
+        // No round corner of its own leaves the point out.
+        let shows = |shape: Option<Rounded>| shape.is_none_or(|shape| shape.contains(x, y));
         let hit = match part {
             // The viewport's box is no element's.
             Part::Block(block) => (block.node != document.root
-                && within(block.width, block.height))
+                && within(block.width, block.height)
+                && shows(block.rounded(edges(block.width, block.height), 1.0)))
             .then_some((block.node, None, None)),
-            Part::Inline(shape) => {
-                within(shape.width, shape.height).then_some((shape.source.node, None, None))
-            }
+            Part::Inline(shape) => (within(shape.width, shape.height)
+                && shows(shape.rounded(edges(shape.width, shape.height), 1.0)))
+            .then_some((shape.source.node, None, None)),
             // They are part of the table and its cells.
             Part::Behind(_) | Part::Shared(_) => None,
             // Its box is there too, but other boxes can be painted in between.
             Part::Picture(picture) => {
                 let across = left + picture.left..left + picture.right;
                 let down = top + picture.top..top + picture.bottom;
-                (across.contains(&x) && down.contains(&y)).then_some((picture.node, None, None))
+                let shape = || {
+                    let block = tree.boxes.get(holder)?;
+                    block.rounded(edges(block.width, block.height), 1.0)
+                };
+                (across.contains(&x) && down.contains(&y) && shows(shape())).then_some((
+                    picture.node,
+                    None,
+                    None,
+                ))
             }
             Part::Text(piece, _) => {
                 let baseline = top + piece.baseline;
@@ -75,7 +106,9 @@ pub fn at(
                     .then(|| (piece.node, offset(), piece.pseudo))
             }
         };
-        if let Some((node, offset, pseudo)) = hit {
+        if let Some((node, offset, pseudo)) = hit
+            && left_by(round, x, y)
+        {
             found = Some(Found {
                 hit: Hit { node, offset },
                 pseudo,

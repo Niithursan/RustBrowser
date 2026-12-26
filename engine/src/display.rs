@@ -7,22 +7,27 @@
 //! borders and pictures are sharp; border widths already are whole screen pixels.
 
 use crate::controls::Mark;
+use crate::corners::Rounded;
 use crate::css::selector::PseudoElement;
 use crate::dom::NodeId;
 use crate::font::Face;
 use crate::image::{ImageId, Images};
 use crate::layout::{BlockBox, Canvas, LayoutTree, SharedBorder};
 use crate::lines::{Bullet, TextPiece};
-use crate::paint::{Clip, Paint, Painted, Part};
+use crate::paint::{Clip, Paint, Painted, Part, Place, RoundNumber};
 use crate::selection;
 use crate::style::{
     BOTTOM, BackgroundImage, Border, BorderStyle, BulletShape, CONTROL_LINE, Color, LEFT, RIGHT,
     Repeat, Size, TOP,
 };
 use crate::text::Glyph;
+use round::{Round, RoundBox};
 use skrifa::GlyphId;
+use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::Arc;
+
+pub mod round;
 
 #[derive(Debug)]
 pub enum Step {
@@ -43,6 +48,8 @@ pub enum Step {
     },
     /// Fill each dash or dot of a border side, one after the other.
     Pattern(Box<Pattern>),
+    /// Fill a box with round corners, or its border.
+    Round(Box<Round>),
     /// Draw letters from one node.
     #[cfg_attr(not(test), expect(dead_code, reason = "only tests read the range"))]
     Glyphs {
@@ -126,8 +133,86 @@ impl Glyphs {
 pub struct Window {
     /// On whole pixels. Nothing outside it is drawn.
     pub clip: Option<Edges>,
+    /// The innermost of [`DrawingList::rounds`] that cuts it.
+    pub round: Option<usize>,
     /// Positions are in the page area, not on the page.
     pub fixed: bool,
+}
+
+/// A shape with round corners that steps are cut to.
+#[derive(Clone, Copy, Debug)]
+pub struct RoundClip {
+    pub shape: Rounded,
+    /// The one around it, which comes before it in [`DrawingList::rounds`].
+    pub around: Option<usize>,
+}
+
+/// Collects the shapes with round corners that cut something.
+struct Rounds<'a> {
+    tree: &'a LayoutTree,
+    /// Empty when no box has round corners.
+    places: Vec<Place>,
+    scale: f32,
+    found: Vec<RoundClip>,
+    /// The innermost shape that cuts what is in these boxes.
+    of_box: HashMap<usize, Option<usize>>,
+}
+
+impl<'a> Rounds<'a> {
+    fn new(tree: &'a LayoutTree, scale: f32) -> Self {
+        let any = tree.boxes.iter().any(|block| block.corners.is_some());
+        Rounds {
+            tree,
+            places: if any { tree.places() } else { Vec::new() },
+            scale,
+            found: Vec::new(),
+            of_box: HashMap::new(),
+        }
+    }
+
+    fn add(&mut self, shape: Rounded, around: Option<usize>) -> Option<usize> {
+        self.found.push(RoundClip { shape, around });
+        Some(self.found.len() - 1)
+    }
+
+    /// The innermost shape for what the box at `round` cuts ([`Painted::round`]).
+    fn cutting(&mut self, round: Option<RoundNumber>) -> Option<usize> {
+        // The boxes that are not known yet, the innermost first.
+        let (mut new, mut next) = (Vec::new(), round.map(RoundNumber::index));
+        let mut around = loop {
+            let Some(index) = next else {
+                break None;
+            };
+            if let Some(&known) = self.of_box.get(&index) {
+                break known;
+            }
+            new.push(index);
+            let place = self.places.get(index);
+            next = place.and_then(|place| place.round).map(RoundNumber::index);
+        };
+        for index in new.into_iter().rev() {
+            let scale = self.scale;
+            let shape = self.places.get(index).and_then(|place| {
+                self.tree
+                    .cutting_shape(index, place, |clip| Edges::of(clip, scale), scale)
+            });
+            if let Some(shape) = shape {
+                around = self.add(shape, around);
+            }
+            self.of_box.insert(index, around);
+        }
+        around
+    }
+
+    /// Cuts the steps after `from` to `shape`, where `window` holds for those before and
+    /// after them.
+    fn cut(&mut self, steps: &mut Vec<Step>, from: usize, shape: Rounded, window: Window) {
+        if steps.len() > from {
+            let round = self.add(shape, window.round);
+            steps.insert(from, Step::Window(Window { round, ..window }));
+            steps.push(Step::Window(window));
+        }
+    }
 }
 
 /// At most this many steps are drawn into one picture; the rest is cut off.
@@ -138,9 +223,13 @@ pub const MAX_STEPS: usize = 1_000_000;
 pub struct DrawingList {
     /// At most [`MAX_STEPS`].
     pub steps: Vec<Step>,
+    pub rounds: Vec<RoundClip>,
     /// The page needed more.
     pub cut_short: bool,
 }
+
+/// The corner and size of a rectangle on the page, in CSS pixels.
+type Area = ((f32, f32), (f32, f32));
 
 /// What backgrounds are drawn with.
 struct Backgrounds<'a> {
@@ -161,6 +250,45 @@ impl Backgrounds<'_> {
         }
     }
 
+    /// Draws a box's background colour and picture and its border over them, between its
+    /// edges or in its shape if it has round corners. The background comes with the corner
+    /// and size of what its picture is placed in, and `window` is what holds here.
+    fn draw_box(
+        &self,
+        steps: &mut Vec<Step>,
+        (outer, shape): (Edges, Option<Rounded>),
+        ((color, image), within): ((Color, &BackgroundImage), Area),
+        border: &[Border; 4],
+        (rounds, window): (&mut Rounds<'_>, Window),
+    ) {
+        let Some(outline) = shape else {
+            fill_box(steps, outer, color);
+            self.draw(steps, image, outer, within);
+            borders(steps, outer, border, self.scale);
+            return;
+        };
+        let shape = RoundBox::new(outline, border, self.scale);
+        round::fill(steps, &shape, border, color);
+        let from = steps.len();
+        let background = round::background(&shape, border);
+        // Out to whole pixels: where that is more than the shape, the border covers it.
+        let Edges {
+            left,
+            top,
+            right,
+            bottom,
+        } = background.edges;
+        let area = Edges {
+            left: left.floor(),
+            top: top.floor(),
+            right: right.ceil(),
+            bottom: bottom.ceil(),
+        };
+        self.draw(steps, image, area, within);
+        rounds.cut(steps, from, background, window);
+        round::borders(steps, &shape, border);
+    }
+
     /// Draws a background picture over `area`, placed in the box with this corner
     /// and size in CSS pixels (CSS 2 section 14.2.1).
     fn draw(
@@ -168,7 +296,7 @@ impl Backgrounds<'_> {
         steps: &mut Vec<Step>,
         background: &BackgroundImage,
         area: Edges,
-        (mut corner, mut size): ((f32, f32), (f32, f32)),
+        (mut corner, mut size): Area,
     ) {
         let image = background.image;
         let Some((image, bitmap)) = image.and_then(|id| Some((id, self.images.get(id)?))) else {
@@ -267,6 +395,7 @@ pub fn build(tree: &LayoutTree, images: &Images, scale: f32) -> DrawingList {
     // How many steps there are, and how many of those in `steps` are counted.
     let (mut needed_steps, mut counted) = (0, 0);
     let mut window = Window::default();
+    let mut rounds = Rounds::new(tree, scale);
     for paint in painting {
         needed_steps += steps[counted..].iter().map(Step::count).sum::<usize>();
         counted = steps.len();
@@ -278,8 +407,9 @@ pub fn build(tree: &LayoutTree, images: &Images, scale: f32) -> DrawingList {
             left,
             top,
             clip,
+            round,
             fixed,
-            ..
+            holder,
         } = match paint {
             Paint::Item(item) => item,
             Paint::Fade(opacity) => {
@@ -298,6 +428,11 @@ pub fn build(tree: &LayoutTree, images: &Images, scale: f32) -> DrawingList {
             continue;
         }
         let before = steps.len();
+        let needed = Window {
+            clip: clip.map(|clip| Edges::of(clip, scale)),
+            round: rounds.cutting(round),
+            fixed,
+        };
         let outer = |width: f32, height: f32| Edges {
             left: (left * scale).round(),
             top: (top * scale).round(),
@@ -321,16 +456,21 @@ pub fn build(tree: &LayoutTree, images: &Images, scale: f32) -> DrawingList {
                 if block.layer.is_none() {
                     backgrounds.behind(&mut steps, block, (left, top), outer);
                 }
-                fill_box(&mut steps, outer, block.background);
+                let shape = block.rounded(outer, scale);
                 let edge = |side: usize| inset[side] + block.border[side].width + sharing[side];
                 let corner = (left + edge(LEFT), top + edge(TOP));
                 let size = (
                     block.width - edge(LEFT) - edge(RIGHT),
                     block.height - edge(TOP) - edge(BOTTOM),
                 );
-                let within = (corner, size);
-                backgrounds.draw(&mut steps, &block.background_image, outer, within);
-                borders(&mut steps, outer, &block.border, scale);
+                let background = (block.background, &block.background_image);
+                backgrounds.draw_box(
+                    &mut steps,
+                    (outer, shape),
+                    (background, (corner, size)),
+                    &block.border,
+                    (&mut rounds, needed),
+                );
                 if let Some((mark, color)) = block.mark {
                     draw_mark(&mut steps, mark, outer, color, scale);
                 }
@@ -353,13 +493,17 @@ pub fn build(tree: &LayoutTree, images: &Images, scale: f32) -> DrawingList {
             }
             Part::Inline(shape) => {
                 let outer = outer(shape.width, shape.height);
-                fill_box(&mut steps, outer, shape.background);
                 let ((_, y), (_, height)) =
                     padding_box((left, top), (shape.width, shape.height), &shape.border);
                 let (x, width) = shape.background_area;
-                let within = ((left + x, y), (width, height));
-                backgrounds.draw(&mut steps, &shape.background_image, outer, within);
-                borders(&mut steps, outer, &shape.border, scale);
+                let background = (shape.background, &shape.background_image);
+                backgrounds.draw_box(
+                    &mut steps,
+                    (outer, shape.rounded(outer, scale)),
+                    (background, ((left + x, y), (width, height))),
+                    &shape.border,
+                    (&mut rounds, needed),
+                );
             }
             Part::Picture(picture) => {
                 let tile = Edges::of(
@@ -385,14 +529,24 @@ pub fn build(tree: &LayoutTree, images: &Images, scale: f32) -> DrawingList {
                         },
                         pinned: false,
                     });
+                    let block = tree.boxes.get(holder);
+                    let shape = block.and_then(|block| {
+                        let by = [
+                            picture.top,
+                            block.width - picture.right,
+                            block.height - picture.bottom,
+                            picture.left,
+                        ];
+                        let shape = block.rounded(outer(block.width, block.height), scale)?;
+                        Some(shape.inside(tile, by.map(|by| by * scale)))
+                    });
+                    if let Some(shape) = shape.filter(Rounded::is_round) {
+                        rounds.cut(&mut steps, before, shape, needed);
+                    }
                 }
             }
             Part::Text(piece, height) => text(&mut steps, piece, (left, top), height, scale),
         }
-        let needed = Window {
-            clip: clip.map(|clip| Edges::of(clip, scale)),
-            fixed,
-        };
         // Only when it draws something, and something else held before.
         if steps.len() > before && needed != window {
             steps.insert(before, Step::Window(needed));
@@ -401,7 +555,11 @@ pub fn build(tree: &LayoutTree, images: &Images, scale: f32) -> DrawingList {
     }
     let cut_short = cut(&mut steps, MAX_STEPS);
     measure_fades(&mut steps);
-    DrawingList { steps, cut_short }
+    DrawingList {
+        steps,
+        rounds: rounds.found,
+        cut_short,
+    }
 }
 
 /// Keeps the first `most` steps and returns whether there were more.
@@ -418,14 +576,17 @@ fn cut(steps: &mut Vec<Step>, most: usize) -> bool {
     let Some(at) = past else {
         return false;
     };
-    if let Step::Pattern(pattern) = &mut steps[at]
-        && left > 0
-    {
-        pattern.count = left;
-        steps.truncate(at + 1);
-    } else {
-        steps.truncate(at);
+    let count = match &mut steps[at] {
+        Step::Pattern(pattern) => Some(&mut pattern.count),
+        Step::Round(round) => Some(&mut round.count),
+        _ => None,
+    };
+    let mut kept = at;
+    if let Some(count) = count.filter(|_| left > 0) {
+        *count = left;
+        kept += 1;
     }
+    steps.truncate(kept);
     true
 }
 
@@ -680,6 +841,7 @@ impl Step {
     fn count(&self) -> usize {
         match self {
             Step::Pattern(pattern) => pattern.count,
+            Step::Round(round) => round.count,
             _ => 1,
         }
     }
@@ -709,6 +871,7 @@ impl Step {
                 bottom: y + height,
             }),
             Step::Picture { area, .. } => Some(*area),
+            Step::Round(round) => Some(round.reach()),
             Step::Polygon { points, .. } => around(&mut points.iter().copied(), 0.0),
             Step::Pattern(pattern) => around(&mut pattern.shape.iter().copied(), 0.0),
             Step::Glyphs { size, glyphs, .. } => {
@@ -768,7 +931,7 @@ impl Edges {
     }
 
     /// Moved in by `by` on each side, never past the opposite edge.
-    fn inset(self, by: [f32; 4]) -> Edges {
+    pub fn inset(self, by: [f32; 4]) -> Edges {
         let left = (self.left + by[LEFT]).min(self.right);
         let top = (self.top + by[TOP]).min(self.bottom);
         Edges {

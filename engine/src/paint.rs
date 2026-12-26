@@ -4,6 +4,10 @@
 //! The walk uses a list of work, never recursion, because the page decides how
 //! deep its tree is.
 
+use std::num::NonZeroU32;
+
+use crate::corners::Rounded;
+use crate::display::Edges;
 use crate::layout::{BlockBox, LayoutTree, PlacedPicture};
 use crate::lines::{InlineBox, Piece, TextPiece};
 use crate::style::{BOTTOM, LEFT, RIGHT, TOP};
@@ -32,6 +36,40 @@ impl Clip {
     }
 }
 
+impl From<Clip> for Edges {
+    fn from(clip: Clip) -> Edges {
+        Edges {
+            left: clip.left,
+            top: clip.top,
+            right: clip.right,
+            bottom: clip.bottom,
+        }
+    }
+}
+
+/// At most this many boxes with round corners cut the same thing, the innermost ones.
+/// Those around them cut it to a rectangle.
+pub const MOST_ROUND: usize = 16;
+
+/// The number in [`LayoutTree::boxes`] of a box with round corners. It is small, because
+/// everything painted has one: larger ones made listing what is drawn slower.
+/// The first box is the viewport's, which has no corners.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RoundNumber(NonZeroU32);
+
+impl RoundNumber {
+    fn new(index: usize) -> Option<Self> {
+        u32::try_from(index)
+            .ok()
+            .and_then(NonZeroU32::new)
+            .map(Self)
+    }
+
+    pub fn index(self) -> usize {
+        self.0.get() as usize
+    }
+}
+
 /// Where a box is, and what cuts it.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Place {
@@ -41,6 +79,9 @@ pub struct Place {
     /// What cuts the box itself, and what cuts its contents.
     pub clip: Option<Clip>,
     pub inner_clip: Option<Clip>,
+    /// The innermost box with round corners that cut the box itself, and its contents.
+    pub round: Option<RoundNumber>,
+    pub inner_round: Option<RoundNumber>,
     /// It stays where it is when the page scrolls.
     pub fixed: bool,
 }
@@ -52,6 +93,8 @@ pub struct Painted<'a> {
     pub left: f32,
     pub top: f32,
     pub clip: Option<Clip>,
+    /// The innermost box whose round corners cut it, for [`LayoutTree::cutting_shape`].
+    pub round: Option<RoundNumber>,
     /// Its position is in the page area: it does not scroll.
     pub fixed: bool,
     /// The box it belongs to, or whose line it is on, in [`LayoutTree::boxes`].
@@ -111,6 +154,17 @@ enum Work {
     FadeEnd,
 }
 
+/// How far inside its edges a box cuts what is in it, by side.
+fn cut_inside(block: &BlockBox) -> [f32; 4] {
+    let own = block.border.map(|side| side.width);
+    match &block.table {
+        Some(part) if block.corners.is_some() => {
+            [0, 1, 2, 3].map(|side| own[side].max(part.own_border[side]))
+        }
+        _ => own,
+    }
+}
+
 impl LayoutTree {
     /// Where every box is. A box comes after the one it is placed in.
     pub fn places(&self) -> Vec<Place> {
@@ -119,12 +173,16 @@ impl LayoutTree {
             let around = places.get(block.parent).copied().unwrap_or_default();
             let (left, top) = (around.left + block.x, around.top + block.y);
             let clip = around.inner_clip;
-            let edge = |side: usize| block.border[side].width;
+            let edges = cut_inside(block);
+            let mut inner_round = around.inner_round;
             let inner_clip = if block.clips {
                 // As Chromium has it, a table with a caption is cut around both.
                 let inset = block.table.as_ref().map_or([0.0; 4], |part| part.inset);
                 let whole = inset.iter().any(|&inset| inset > 0.0);
-                let edge = |side: usize| if whole { 0.0 } else { edge(side) };
+                let edge = |side: usize| if whole { 0.0 } else { edges[side] };
+                if block.corners.is_some() && !whole {
+                    inner_round = RoundNumber::new(places.len());
+                }
                 let padding_box = Clip {
                     left: left + edge(LEFT),
                     top: top + edge(TOP),
@@ -140,10 +198,34 @@ impl LayoutTree {
                 top,
                 clip,
                 inner_clip,
+                round: around.inner_round,
+                inner_round,
                 fixed: around.fixed || block.fixed,
             });
         }
         places
+    }
+
+    /// The shape that the box at `index` cuts its contents to: that of its padding box.
+    /// `edges` gives those of a rectangle on the page, `scale` times as large. `None` if
+    /// that shape is a rectangle.
+    pub fn cutting_shape(
+        &self,
+        index: usize,
+        place: &Place,
+        edges: impl Fn(Clip) -> Edges,
+        scale: f32,
+    ) -> Option<Rounded> {
+        let block = self.boxes.get(index)?;
+        let outer = edges(Clip {
+            left: place.left,
+            top: place.top,
+            right: place.left + block.width,
+            bottom: place.top + block.height,
+        });
+        let border = cut_inside(block).map(|width| width * scale);
+        let inner = block.rounded(outer, scale)?.inset(border);
+        inner.is_round().then_some(inner)
     }
 
     /// Everything that shows, in the order it is painted.
@@ -348,7 +430,20 @@ impl LayoutTree {
                 }
                 Found::Shared(index) => {
                     let part = self.boxes.get(index).map(Part::Shared);
-                    painting.extend(part.and_then(|part| self.of_box(index, part, places)));
+                    let paint = part.and_then(|part| self.of_box(index, part, places));
+                    let place = places.get(index);
+                    // As in Edge, a table cuts them like its contents, but only if it has
+                    // round corners.
+                    let cut = place
+                        .filter(|place| place.inner_round.map(RoundNumber::index) == Some(index));
+                    painting.extend(paint.map(|paint| match (paint, cut) {
+                        (Paint::Item(item), Some(place)) => Paint::Item(Painted {
+                            clip: place.inner_clip,
+                            round: place.inner_round,
+                            ..item
+                        }),
+                        (paint, _) => paint,
+                    }));
                 }
                 Found::Box(index) if self.boxes.get(index).is_some_and(|b| b.floats) => {
                     floats.push(Work::Box(index));
@@ -384,6 +479,7 @@ impl LayoutTree {
                 left: place.left,
                 top: place.top,
                 clip: place.clip,
+                round: place.round,
                 fixed: place.fixed,
                 holder: index,
             }))
@@ -424,6 +520,7 @@ impl LayoutTree {
             left,
             top,
             clip: place.inner_clip,
+            round: place.inner_round,
             fixed: place.fixed,
             holder: index,
         }));

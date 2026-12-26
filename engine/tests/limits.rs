@@ -3,6 +3,7 @@
 
 use own_engine::{Drawn, Event, Fonts, Notice, Page, Picture, Resources, Viewport};
 use std::path::Path;
+use std::time::Instant;
 
 const WIDTH: u32 = 200;
 const HEIGHT: u32 = 100;
@@ -92,6 +93,42 @@ fn a_page_that_does_not_fit_in_memory_says_so_and_shows_its_start() {
 
     let mut page = load(&(start + &text[..40_000]));
     assert_eq!(page.next_event(), None);
+
+    // A line may end after each of these letters, which takes more.
+    let letters = "a".repeat(4 << 20);
+    let page = |style: &str| load(&format!("<!DOCTYPE html><p style='{style}'>{letters}"));
+    assert_eq!(page("overflow-wrap: anywhere").next_event(), None);
+    let too_large = Some(Event::Notice(Notice::TooLarge));
+    assert_eq!(page("word-break: break-all").next_event(), too_large);
+}
+
+/// Each line of a word that is broken goes through its own letters only, also when there is
+/// a float far behind them.
+#[test]
+fn a_very_long_word_is_broken_in_reasonable_time() {
+    // How the time grows, not how long it takes, so that a slow or busy machine passes.
+    // Eight times the letters take about eight times as long; going through the rest of the
+    // word for each line would take 64 times.
+    let check = |few: usize, word: &dyn Fn(usize) -> String| {
+        let time = |letters: usize| {
+            let style = "width: 0; overflow-wrap: anywhere";
+            let page = format!("<!DOCTYPE html><p style='{style}'>{}", word(letters));
+            let started = Instant::now();
+            draw(&mut load(&page));
+            started.elapsed()
+        };
+        let least = (0..3).map(|_| time(few)).min().unwrap_or_default();
+        let many = time(few * 8);
+        assert!(many < least * 24, "{least:?} became {many:?}");
+    };
+    check(20_000, &|letters| "a".repeat(letters));
+    check(4_000, &|letters| "a<b>b</b>".repeat(letters));
+    check(4_000, &|letters| {
+        format!(
+            "{}<i style='float: left'>c</i>",
+            "a<b>b</b>".repeat(letters)
+        )
+    });
 }
 
 /// The parts of tables that a page leaves out take memory like those it has.

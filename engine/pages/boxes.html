@@ -14,6 +14,9 @@ p { margin: 0 0 6px }
 .a, .b { background: #d6e6f5; border: 1px solid #3a6ea5; padding: 0 6px; width: 380px }
 .styles .box { border-width: 6px; border-color: #5b7fa8; width: 220px; padding: 4px 8px }
 .bar { height: 10px; background: #8a5a9e; margin: 0 0 3px }
+.round .box { float: left; box-sizing: border-box; width: 180px; height: 60px; margin: 0 12px 10px 0; padding: 8px 14px; border-width: 5px }
+.round { display: flow-root }
+.photo { background: #f7d9a8; margin: -8px -14px; height: 60px; padding: 8px 14px }
 </style>
 </head>
 <body>
@@ -109,5 +112,26 @@ p { margin: 0 0 6px }
 <div class="box" style="background: rgba(200, 40, 40, 0.3); width: 300px; height: 30px">translucent red</div>
 <div class="box" style="background: rgba(40, 40, 200, 0.3); width: 300px; height: 30px; margin: -20px 0 6px 100px">translucent blue over it</div>
 <p>The page's background is the root element's.</p>
+
+<h2>Round corners</h2>
+<div class="round">
+<div class="box" style="border-radius: 12px">12px</div>
+<div class="box" style="border-radius: 50%; text-align: center">50%: an ellipse</div>
+<div class="box" style="border-radius: 999px">999px: as round as it fits</div>
+<div class="box" style="border-radius: 40px 0">40px 0: two corners</div>
+<div class="box" style="border-radius: 50px / 15px">50px / 15px: wider than high</div>
+<div class="box" style="border-radius: 16px; border-width: 1px 1px 1px 12px">thin and thick sides</div>
+<div class="box" style="border-radius: 20px; border-style: dashed">dashed</div>
+<div class="box" style="border-radius: 20px; border-style: dotted">dotted</div>
+<div class="box" style="border-radius: 20px; border-style: double; border-width: 9px; padding: 4px 10px">double</div>
+<div class="box" style="border-radius: 20px; border-style: ridge; border-width: 9px; padding: 4px 10px">ridge</div>
+<div class="box" style="border-radius: 20px; border-color: #c43c3c #3c9c3c #3c5cc4 #d4a52c">four colours</div>
+<div class="box" style="border-radius: 24px; overflow: hidden"><div class="photo">overflow: hidden cuts what is inside</div></div>
+</div>
+
+<h2>Sides by the direction of the text</h2>
+<div class="box" style="inline-size: 300px; margin-inline: auto">inline-size: 300px, centred by margin-inline: auto</div>
+<div class="box" style="border-inline-start: 12px solid #c43c3c; padding-inline: 20px 0; width: 300px">border-inline-start and padding-inline: 20px 0</div>
+<div class="box" style="margin-left: 200px; margin-inline-start: 60px; width: 300px">margin-inline-start: 60px comes after margin-left</div>
 </body>
 </html>
