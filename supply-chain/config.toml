@@ -79,6 +79,10 @@ dev-criteria = "listed"
 criteria = "listed"
 dev-criteria = "listed"
 
+[policy.own-engine-saved-pages]
+criteria = "listed"
+dev-criteria = "listed"
+
 [policy.page-bridge]
 criteria = "known"
 dev-criteria = "listed"

@@ -16,7 +16,7 @@ repository = "https://github.com/Niithursan/RustBrowser"
 # request-rules/, is started in the same way with the first real site, which no build
 # opens before the opening gate is passed (src/own_place.rs).
 [workspace]
-members = ["engine", "engine/layout-tests", "fetching", "network", "page", "page-bridge", "request-rules", "web-address"]
+members = ["engine", "engine/layout-tests", "engine/saved-pages", "fetching", "network", "page", "page-bridge", "request-rules", "web-address"]
 
 [package.metadata.deb]
 maintainer = "Rust Browser developers"

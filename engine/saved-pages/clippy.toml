@@ -1,0 +1,2 @@
+# Nothing here is part of the engine, so its rule about types that stay on one thread
+# (engine/clippy.toml) does not hold: WebView2 calls back on the thread that made it.

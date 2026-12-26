@@ -2182,6 +2182,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "own-engine-saved-pages"
+version = "0.1.0"
+dependencies = [
+ "fetching",
+ "miniz_oxide 0.9.1",
+ "request-rules",
+ "serde",
+ "serde_json",
+ "sha2",
+ "web-address",
+ "webview2-com",
+ "windows",
+ "winit",
+ "wry",
+]
+
+[[package]]
 name = "owned_ttf_parser"
 version = "0.25.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
