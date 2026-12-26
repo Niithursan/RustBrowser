@@ -372,3 +372,22 @@ fn one_drawing_decodes_only_so_many_small_pictures() {
     draw(&mut page, SCREEN);
     assert_eq!(page.picture_memory(), 6000 * 4);
 }
+
+/// The page process gives up the page before for one that needs room.
+#[test]
+fn a_small_page_needs_no_room_at_any_moment_of_its_loading() {
+    let mut page = Page::open(&address("page"), Sent::default(), Fonts::default());
+    assert!(page.set_viewport(SCREEN));
+    page.add(b"<!DOCTYPE html><title>Small</title><p>Text");
+    page.end();
+    loop {
+        assert!(!page.needs_room());
+        page.work(Duration::ZERO);
+        while let Some(event) = page.next_event() {
+            if event == Event::Complete {
+                assert!(!page.needs_room());
+                return;
+            }
+        }
+    }
+}

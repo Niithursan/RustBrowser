@@ -642,7 +642,7 @@ impl Making {
                 self.most_memory().saturating_sub(takes)
             }
             Stage::Flow(building) => building.memory_left(),
-            Stage::Checking | Stage::Layout(_) | Stage::Listing(_) | Stage::Done => {
+            Stage::Checking | Stage::Layout(_) | Stage::Listing(_) => {
                 let takes = self.made.images.takes();
                 self.made.flow.memory_left.saturating_sub(takes)
             }
@@ -1275,8 +1275,9 @@ impl Page {
     /// it comes any more.
     pub fn needs_room(&self) -> bool {
         match &self.loading {
-            Some(loading) => loading.needs_room(),
-            None => {
+            Some(loading) if !loading.is_shown_whole => loading.needs_room(),
+            // What was made is the page's own by now.
+            _ => {
                 let pictures = self.images.held() + self.decoded.bytes();
                 let left = self.flow.memory_left.saturating_sub(pictures);
                 left < flow::MOST_MEMORY - 2 * DRAFT_MEMORY
