@@ -72,10 +72,10 @@ pub fn at(
             // The viewport's box is no element's.
             Part::Block(block) => (block.node != document.root
                 && within(block.width, block.height)
-                && shows(block.shape(edges(block.width, block.height), 1.0)))
+                && shows(block.rounded(edges(block.width, block.height), 1.0)))
             .then_some((block.node, None, None)),
             Part::Inline(shape) => (within(shape.width, shape.height)
-                && shows(shape.shape(edges(shape.width, shape.height), 1.0)))
+                && shows(shape.rounded(edges(shape.width, shape.height), 1.0)))
             .then_some((shape.source.node, None, None)),
             // They are part of the table and its cells.
             Part::Behind(_) | Part::Shared(_) => None,
@@ -85,7 +85,7 @@ pub fn at(
                 let down = top + picture.top..top + picture.bottom;
                 let shape = || {
                     let block = tree.boxes.get(holder)?;
-                    block.shape(edges(block.width, block.height), 1.0)
+                    block.rounded(edges(block.width, block.height), 1.0)
                 };
                 (across.contains(&x) && down.contains(&y) && shows(shape())).then_some((
                     picture.node,

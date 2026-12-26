@@ -133,6 +133,17 @@ enum Work {
     FadeEnd,
 }
 
+/// How far inside its edges a box cuts what is in it, by side.
+fn cut_inside(block: &BlockBox) -> [f32; 4] {
+    let own = block.border.map(|side| side.width);
+    match &block.table {
+        Some(part) if block.corners.is_some() => {
+            [0, 1, 2, 3].map(|side| own[side].max(part.own_border[side]))
+        }
+        _ => own,
+    }
+}
+
 impl LayoutTree {
     /// Where every box is. A box comes after the one it is placed in.
     pub fn places(&self) -> Vec<Place> {
@@ -141,13 +152,13 @@ impl LayoutTree {
             let around = places.get(block.parent).copied().unwrap_or_default();
             let (left, top) = (around.left + block.x, around.top + block.y);
             let clip = around.inner_clip;
-            let edge = |side: usize| block.border[side].width;
+            let edges = cut_inside(block);
             let mut inner_round = around.inner_round;
             let inner_clip = if block.clips {
                 // As Chromium has it, a table with a caption is cut around both.
                 let inset = block.table.as_ref().map_or([0.0; 4], |part| part.inset);
                 let whole = inset.iter().any(|&inset| inset > 0.0);
-                let edge = |side: usize| if whole { 0.0 } else { edge(side) };
+                let edge = |side: usize| if whole { 0.0 } else { edges[side] };
                 if block.corners.is_some() && !whole {
                     inner_round = Some(places.len());
                 }
@@ -191,8 +202,8 @@ impl LayoutTree {
             right: place.left + block.width,
             bottom: place.top + block.height,
         });
-        let border = [0, 1, 2, 3].map(|side| block.border[side].width * scale);
-        let inner = block.shape(outer, scale)?.inset(border);
+        let border = cut_inside(block).map(|width| width * scale);
+        let inner = block.rounded(outer, scale)?.inset(border);
         inner.is_round().then_some(inner)
     }
 
@@ -398,7 +409,19 @@ impl LayoutTree {
                 }
                 Found::Shared(index) => {
                     let part = self.boxes.get(index).map(Part::Shared);
-                    painting.extend(part.and_then(|part| self.of_box(index, part, places)));
+                    let paint = part.and_then(|part| self.of_box(index, part, places));
+                    let place = places.get(index);
+                    // As in Edge, a table cuts them like its contents, but only if it has
+                    // round corners.
+                    let cut = place.filter(|place| place.inner_round == Some(index));
+                    painting.extend(paint.map(|paint| match (paint, cut) {
+                        (Paint::Item(item), Some(place)) => Paint::Item(Painted {
+                            clip: place.inner_clip,
+                            round: place.inner_round,
+                            ..item
+                        }),
+                        (paint, _) => paint,
+                    }));
                 }
                 Found::Box(index) if self.boxes.get(index).is_some_and(|b| b.floats) => {
                     floats.push(Work::Box(index));

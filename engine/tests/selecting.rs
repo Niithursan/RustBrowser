@@ -345,3 +345,35 @@ fn a_selection_stays_on_its_text_while_more_of_the_page_arrives() {
         .collect();
     assert_eq!(marked, [true, false, true, true, false]);
 }
+
+#[test]
+fn a_mark_goes_on_after_the_place_where_a_long_word_is_broken() {
+    let word = "<p style='width: 60px; overflow-wrap: anywhere'>abcdefghijklmnopqrst";
+    let mut page = load(word);
+    // From the middle of the first line to the middle of the second.
+    press(&mut page, 30.0, 10.0);
+    go(&mut page, 30.0, 30.0);
+    let picture = draw(&mut page, SIZE);
+    // Before, after and past the end of the line.
+    assert_eq!(rows(&picture, 20, BLUE), Some((20, 40)));
+    assert_eq!(rows(&picture, 55, BLUE), Some((0, 20)));
+    assert_eq!(rows(&picture, 80, BLUE), None);
+}
+
+#[test]
+fn a_mark_is_cut_to_round_corners_like_its_text() {
+    let mut page = load(
+        "<div style='width: 60px; height: 20px; border-radius: 10px; overflow: hidden'>abcdefghij",
+    );
+    page.input(Input::Key {
+        key: Key::Character('a'),
+        modifiers: Modifiers {
+            control: true,
+            ..Modifiers::default()
+        },
+    });
+    let picture = draw(&mut page, SIZE);
+    assert_eq!(rows(&picture, 30, BLUE), Some((0, 20)));
+    assert_eq!(pixel(&picture, 0, 0), WHITE);
+    assert_eq!(pixel(&picture, 59, 19), WHITE);
+}

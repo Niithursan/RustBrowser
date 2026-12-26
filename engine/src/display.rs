@@ -21,7 +21,7 @@ use crate::style::{
     Repeat, Size, TOP,
 };
 use crate::text::Glyph;
-use round::{Round, Shape};
+use round::{Round, RoundBox};
 use skrifa::GlyphId;
 use std::collections::HashMap;
 use std::ops::Range;
@@ -266,7 +266,7 @@ impl Backgrounds<'_> {
             borders(steps, outer, border, self.scale);
             return;
         };
-        let shape = Shape::new(outline, border, self.scale);
+        let shape = RoundBox::new(outline, border, self.scale);
         round::fill(steps, &shape, border, color);
         let from = steps.len();
         let background = round::background(&shape, border);
@@ -455,7 +455,7 @@ pub fn build(tree: &LayoutTree, images: &Images, scale: f32) -> DrawingList {
                 if block.layer.is_none() {
                     backgrounds.behind(&mut steps, block, (left, top), outer);
                 }
-                let shape = block.shape(outer, scale);
+                let shape = block.rounded(outer, scale);
                 let edge = |side: usize| inset[side] + block.border[side].width + sharing[side];
                 let corner = (left + edge(LEFT), top + edge(TOP));
                 let size = (
@@ -498,7 +498,7 @@ pub fn build(tree: &LayoutTree, images: &Images, scale: f32) -> DrawingList {
                 let background = (shape.background, &shape.background_image);
                 backgrounds.draw_box(
                     &mut steps,
-                    (outer, shape.shape(outer, scale)),
+                    (outer, shape.rounded(outer, scale)),
                     (background, ((left + x, y), (width, height))),
                     &shape.border,
                     (&mut rounds, needed),
@@ -536,7 +536,7 @@ pub fn build(tree: &LayoutTree, images: &Images, scale: f32) -> DrawingList {
                             block.height - picture.bottom,
                             picture.left,
                         ];
-                        let shape = block.shape(outer(block.width, block.height), scale)?;
+                        let shape = block.rounded(outer(block.width, block.height), scale)?;
                         Some(shape.inside(tile, by.map(|by| by * scale)))
                     });
                     if let Some(shape) = shape.filter(Rounded::is_round) {

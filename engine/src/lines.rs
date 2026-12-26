@@ -85,7 +85,7 @@ pub struct InlineBox {
 
 impl InlineBox {
     /// The same as [`crate::layout::BlockBox::shape`].
-    pub fn shape(&self, edges: display::Edges, scale: f32) -> Option<Rounded> {
+    pub fn rounded(&self, edges: display::Edges, scale: f32) -> Option<Rounded> {
         let corners = self.corners.as_ref()?;
         corners.round((self.width, self.height), edges, scale, self.ends)
     }
@@ -389,8 +389,14 @@ pub fn lines(setup: &Setup<'_>, room: &mut dyn Room) -> Lines {
             offset: (x + own.0, y + own.1),
         });
     }
+    let floats = setup.paragraph.tokens.iter().enumerate();
+    let floats = floats.filter_map(|(at, token)| match token {
+        Token::Float(flow) => Some((at, *flow)),
+        _ => None,
+    });
     let maker = Maker {
         root: strut(setup.fonts, setup.style, setup.scale),
+        floats: floats.collect(),
         inlines,
         initial: &initial,
         setup,
@@ -571,7 +577,8 @@ impl<'a> Setup<'a> {
     /// Goes through the letters of `tokens`, without the first `from` of the first one, when
     /// they start at `x`. Gives `see` each place where a word in an element that `breaks`
     /// may be broken, once it is known that something of the word comes after it, and how
-    /// far each letter that is no space reaches.
+    /// far each letter that is no space reaches. The last is how far all of it reaches,
+    /// without what hangs: spaces at the end and the edges after them.
     fn each_cut<'e>(
         &self,
         tokens: &Range<usize>,
@@ -586,6 +593,8 @@ impl<'a> Setup<'a> {
         let mut cut: Option<Cut> = None;
         // The elements opened since.
         let mut opened = 0usize;
+        // How far it goes without what hangs, and whether a space was the last letter.
+        let (mut reached, mut hangs) = (0.0, false);
         for (at, token) in tokens.clone().zip(self.tokens(tokens)) {
             let Token::Text(text) = token else {
                 if token.is_content()
@@ -595,6 +604,10 @@ impl<'a> Setup<'a> {
                     return;
                 }
                 self.measure_one(&mut measured, token, x, edges);
+                hangs &= !token.is_content();
+                if !hangs {
+                    reached = measured.width;
+                }
                 match (token, &mut cut) {
                     (Token::Open(_), Some(_)) => opened += 1,
                     (Token::Close(_), Some(_)) if opened > 0 => opened -= 1,
@@ -610,12 +623,18 @@ impl<'a> Setup<'a> {
             let skipped = if at == tokens.start { from } else { 0 };
             let letters = self.paragraph.letters.get(text.letters.clone());
             for (index, letter) in letters.unwrap_or(&[]).iter().enumerate().skip(skipped) {
-                // Chinese text has a space of its own, which hangs as well.
                 let here = self.paragraph.text.get(letter.at as usize..);
-                let is_space = here.is_some_and(|text| text.starts_with([' ', '\u{3000}']));
+                let is = |letters: &[char]| here.is_some_and(|text| text.starts_with(letters));
+                // Chinese text has a space of its own, which hangs as well.
+                let is_space = is(&[' ', '\u{3000}']);
                 measured.width += letter.advance;
-                // Spaces go with what they are after.
-                let before = cut.take().filter(|_| !letter.joined && !is_space);
+                hangs = is_space;
+                if !is_space {
+                    reached = measured.width;
+                }
+                // Spaces and soft hyphens go with what they are after.
+                let goes_along = letter.joined || is_space || is(&['\u{ad}']);
+                let before = cut.take().filter(|_| !goes_along);
                 if !is_space && see(before, x + measured.width).is_break() {
                     return;
                 }
@@ -629,30 +648,9 @@ impl<'a> Setup<'a> {
                     opened = 0;
                 }
             }
+            measured.hyphen = text.hyphen.map_or(0.0, |hyphen| hyphen.advance);
         }
-    }
-
-    /// How wide the spaces of Chinese text at the end of `tokens` are, which hang.
-    fn wide_spaces(&self, tokens: &Range<usize>, from: usize) -> f32 {
-        let mut width = 0.0;
-        for (at, token) in tokens.clone().zip(self.tokens(tokens)).rev() {
-            let text = match token {
-                Token::Text(text) => text,
-                Token::Close(_) => continue,
-                _ => break,
-            };
-            let letters = self.paragraph.letters.get(text.letters.clone());
-            let skipped = if at == tokens.start { from } else { 0 };
-            for letter in letters.unwrap_or(&[]).iter().skip(skipped).rev() {
-                let here = self.paragraph.text.get(letter.at as usize..);
-                match here.and_then(|text| text.chars().next()) {
-                    Some('\u{3000}') => width += letter.advance,
-                    Some(' ') => {}
-                    _ => return width,
-                }
-            }
-        }
-        width
+        let _ = see(None, x + reached + measured.hyphen);
     }
 
     /// Adds the next token to what is `measured` so far.
@@ -708,6 +706,9 @@ struct Floats {
 struct Maker<'a> {
     setup: &'a Setup<'a>,
     root: Strut,
+    /// The paragraph's floats, each with its place among the tokens, in order. Lines look
+    /// for them here and not among the rest of a word that can be very long.
+    floats: Vec<(usize, usize)>,
     inlines: Vec<Inline<'a>>,
     initial: &'a ComputedStyle,
 }
@@ -873,12 +874,6 @@ impl Maker<'_> {
         };
         self.setup
             .each_cut(tokens, first.letters, x, &edges, &breaks, see);
-        if !over {
-            // What makes it too long may come after its last letter.
-            let measured = self.setup.measure(tokens, first.letters, x, &edges);
-            let hanging = self.setup.wide_spaces(tokens, first.letters);
-            over = x + measured.trimmed() - hanging > free + SLACK;
-        }
         best.filter(|_| over)
             .map(|cut| (cut, cut.x <= free + SLACK))
     }
@@ -922,19 +917,14 @@ impl Maker<'_> {
                 let content = self.setup.tokens(&rest).iter().any(Token::is_content);
                 // Only the first word on a line is broken: another goes on to the next one.
                 let is_first = used.is_none();
-                let cut = |free: f32| {
-                    let free = free.max(0.0);
-                    self.cut(start, &rest, x, free).filter(|_| is_first)
-                };
+                let cut = |free: f32| self.cut(start, &rest, x, free.max(0.0));
                 // The floats after that go with what is on the next line.
                 let mut looks = rest.clone();
-                if is_first {
-                    if self.floats_from(floats.next, &rest).next().is_none() {
-                        // The next lines need not look through all of a long word again.
-                        floats.next = floats.next.max(rest.end);
-                    } else if let Some((cut, _)) = cut(sides.1 - sides.0) {
-                        looks.end = cut.end;
-                    }
+                if is_first
+                    && self.floats_from(floats.next, &rest).next().is_some()
+                    && let Some((cut, _)) = cut(sides.1 - sides.0)
+                {
+                    looks.end = cut.end;
                 }
                 // Floats that go beside the line if the chunk stays on it, and
                 // else on to the next line with it: those in one of its words or
@@ -944,7 +934,7 @@ impl Maker<'_> {
                 // What is on the line before each of them.
                 let mut before = Measured::default();
                 let mut looked = rest.start;
-                let (mut inside, mut opened, mut broken) = (false, false, false);
+                let (mut inside, mut opened, mut ended) = (false, false, false);
                 for (at, flow) in self.floats_from(floats.next, &looks) {
                     let skipped = if looked == rest.start {
                         start.letters
@@ -955,7 +945,7 @@ impl Maker<'_> {
                         self.setup.measure_one(&mut before, token, x, &edges);
                         inside |= token.is_content();
                         opened |= matches!(token, Token::Open(_));
-                        broken |= matches!(token, Token::Break(_));
+                        ended |= matches!(token, Token::Break(_));
                     }
                     looked = at;
                     let on = if inside {
@@ -964,7 +954,7 @@ impl Maker<'_> {
                         used
                     };
                     let free = on.map(|on| sides.1 - sides.0 - taken - on);
-                    if broken {
+                    if ended {
                         floats.after_break.push(flow);
                     } else if floats.below.is_empty() && self.fits(flow, *y, free, room) {
                         if (inside || opened) && used.is_some() {
@@ -1012,26 +1002,7 @@ impl Maker<'_> {
                         continue 'down;
                     }
                     if let Some((cut, _)) = broken {
-                        for (at, flow) in self.floats_from(floats.next, &(rest.start..cut.end)) {
-                            floats.below.push(flow);
-                            floats.next = at + 1;
-                        }
-                        let next = Start {
-                            chunk: end,
-                            token: cut.end - usize::from(cut.letters.is_some()),
-                            letters: cut.letters.unwrap_or(0),
-                        };
-                        let span = Span {
-                            tokens: first.token..cut.end,
-                            from: first.letters,
-                            to: cut.letters,
-                            open: Vec::new(),
-                            last: false,
-                            indent,
-                            left: sides.0,
-                            width: sides.1 - sides.0,
-                        };
-                        return (span, next);
+                        return self.end_inside(first, (cut, end), indent, sides, floats);
                     }
                 }
                 for &(_, flow) in &beside {
@@ -1077,12 +1048,42 @@ impl Maker<'_> {
         next: usize,
         tokens: &Range<usize>,
     ) -> impl Iterator<Item = (usize, usize)> {
-        let tokens = next.max(tokens.start)..tokens.end;
-        let floats = tokens.clone().zip(self.setup.tokens(&tokens));
-        floats.filter_map(|(at, token)| match token {
-            Token::Float(flow) => Some((at, *flow)),
-            _ => None,
-        })
+        let (from, end) = (next.max(tokens.start), tokens.end);
+        let passed = self.floats.partition_point(|&(at, _)| at < from);
+        let left = self.floats.iter().skip(passed).copied();
+        left.take_while(move |&(at, _)| at < end)
+    }
+
+    /// The line that ends at `cut` inside a word, and where the next one starts. The
+    /// floats up to there go below it.
+    fn end_inside(
+        &self,
+        first: Start,
+        (cut, chunk): (Cut, usize),
+        indent: f32,
+        sides: (f32, f32),
+        floats: &mut Floats,
+    ) -> (Span, Start) {
+        for (at, flow) in self.floats_from(floats.next, &(first.token..cut.end)) {
+            floats.below.push(flow);
+            floats.next = at + 1;
+        }
+        let next = Start {
+            chunk,
+            token: cut.end - usize::from(cut.letters.is_some()),
+            letters: cut.letters.unwrap_or(0),
+        };
+        let span = Span {
+            tokens: first.token..cut.end,
+            from: first.letters,
+            to: cut.letters,
+            open: Vec::new(),
+            last: false,
+            indent,
+            left: sides.0,
+            width: sides.1 - sides.0,
+        };
+        (span, next)
     }
 
     /// The width of a float's margin box.
@@ -2029,17 +2030,10 @@ mod tests {
         );
         let keep = "word-break: keep-all";
         let chinese = "\u{4e2d}\u{6587}".repeat(3);
-        assert_eq!(
-            lines("", &chinese).len(),
-            1,
-            "10 pixels each, or 6 as an empty box"
-        );
         let text = format!("{chinese}{chinese} {chinese}");
-        assert!(
-            lines("", &text)[0].chars().count() > 7,
-            "{:?}",
-            lines("", &text)
-        );
+        // Usually Chinese breaks between any two letters.
+        let first = &text[..text.char_indices().nth(10).unwrap().0];
+        assert_eq!(lines("", &text), [first, &text[first.len()..]]);
         assert_eq!(lines(keep, &text), [format!("{chinese}{chinese}"), chinese]);
         // The element that the letter before the break is in decides.
         let normal = "<span style='word-break: normal'>";
@@ -2051,6 +2045,32 @@ mod tests {
             line_texts("<p>aaaaaa<span style='word-break: break-all'>bbbbbbbbbbb</span>ccc"),
             ["aaaaaabbbb", "bbbbbbbccc"]
         );
+    }
+
+    #[test]
+    fn what_hangs_at_the_end_of_a_line_does_not_break_a_word() {
+        // The padding comes after the space, so it hangs as well.
+        let html = |space: &str| {
+            format!(
+                "<p style='width: 63px; overflow-wrap: anywhere'>\
+                 <b style='font-weight: 400; padding: 0 5px'>abcdefghi{space}</b>x"
+            )
+        };
+        assert_eq!(line_texts(&html(" ")), ["abcdefghi", "x"]);
+        assert_eq!(line_texts(&html("")), ["abcdefgh", "ix"]);
+    }
+
+    #[test]
+    fn a_word_is_not_broken_right_before_its_soft_hyphen() {
+        let lines = |width: u32| {
+            line_texts(&format!(
+                "<p style='width: {width}px; overflow-wrap: anywhere'>super&shy;cali&shy;fra"
+            ))
+        };
+        // The hyphen needs room beside the letter before it.
+        assert_eq!(lines(36), ["super\u{ad}", "cali\u{ad}", "fra"]);
+        assert_eq!(lines(32), ["supe", "r\u{ad}", "cali\u{ad}", "fra"]);
+        assert_eq!(lines(26), ["supe", "r\u{ad}", "cal", "i\u{ad}fra"]);
     }
 
     /// `anywhere` and `word-break` count for the smallest width; `break-word` does not.

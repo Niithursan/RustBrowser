@@ -1,7 +1,7 @@
 //! Rectangles with round corners: how large the corners are, what is in the shape, and
 //! its outline. Drawing uses them in screen pixels and lookups in CSS pixels.
 //!
-//! Corners go round from the top left one to the bottom left one. Only `+ - * /`, `ceil`
+//! Corners go round from the top left one to the bottom left one. Only `+ - * /`
 //! and `sqrt` are used, as in the rasteriser, so every system finds the same points.
 
 use crate::display::Edges;
@@ -195,7 +195,7 @@ impl Rounded {
     }
 
     /// How many points the curve of each corner needs for no more than about a twentieth
-    /// of a pixel to be missing.
+    /// of a pixel to be missing. Corners of more than about 600 pixels miss a little more.
     pub fn fineness(&self) -> usize {
         let largest = self.radii.iter().flatten().fold(0.0f32, |a, b| a.max(*b));
         let mut points = 4;

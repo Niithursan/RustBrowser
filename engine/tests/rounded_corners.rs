@@ -204,6 +204,28 @@ fn a_background_picture_does_not_show_at_the_outer_edge_of_a_border() {
 }
 
 #[test]
+fn shared_borders_are_cut_only_to_corners_that_are_round() {
+    // The corner, and the middle of the border the cells share with the table's edge.
+    let table = |style: &str| {
+        let html = format!(
+            "<table style='border-collapse: collapse; margin: 10px; {style}'>\
+             <tr><td style='width: 60px; height: 40px; border: 8px solid blue'></table>"
+        );
+        let picture = draw(&mut load(&html));
+        [(1, 1), (40, 2)].map(|(x, y)| pixel(&picture, 10 + x, 10 + y))
+    };
+    assert_eq!(table("overflow: hidden"), [BLUE, BLUE]);
+    assert_eq!(table("border-radius: 16px"), [BLUE, BLUE]);
+    assert_eq!(
+        table("border-radius: 16px; overflow: hidden"),
+        [WHITE, BLUE]
+    );
+    // They are cut inside the table's own border, though the shared one stands for it.
+    let own = "border-radius: 16px; overflow: hidden; border: 6px solid red";
+    assert_eq!(table(own), [WHITE, WHITE]);
+}
+
+#[test]
 fn an_element_over_two_lines_is_round_only_where_it_starts_and_ends() {
     let html = "<p style='margin: 0; width: 60px; font: 20px/40px Arial'>\
         <span style='background: blue; color: blue; border-radius: 10px; padding: 8px 0'>aaaa bbbb";

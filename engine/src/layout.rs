@@ -118,7 +118,7 @@ impl BlockBox {
 
     /// The shape of its border box, or of a table's without the captions, between `edges`,
     /// which are `scale` times as far apart as in CSS pixels. `None` if that is a rectangle.
-    pub fn shape(&self, edges: Edges, scale: f32) -> Option<Rounded> {
+    pub fn rounded(&self, edges: Edges, scale: f32) -> Option<Rounded> {
         let corners = self.corners.as_ref()?;
         let inset = self.table.as_ref().map_or([0.0; 4], |part| part.inset);
         let size = (
@@ -143,6 +143,9 @@ pub struct TablePart {
     /// How far the borders reach into a table or a cell that shares them. A background
     /// picture starts there, as it does inside of borders of its own.
     pub sharing: [f32; 4],
+    /// How wide the borders are that its style gives a table that shares them. One with
+    /// round corners cuts what is in it, shared borders too, that far inside, as in Edge.
+    pub own_border: [f32; 4],
     /// It is a row, a column or a group of a table, whose background its cells show.
     pub shows_nothing: bool,
     /// Those, for a cell, the lowest first.
@@ -2086,6 +2089,11 @@ impl Layout {
             table: self.collapsed.edges.get(&flow).map(|&sharing| {
                 Box::new(TablePart {
                     sharing,
+                    own_border: if self.is_table(flow) {
+                        snapped_borders(style, self.area.scale).map(|side| side.width)
+                    } else {
+                        [0.0; 4]
+                    },
                     ..TablePart::default()
                 })
             }),

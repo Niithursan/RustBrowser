@@ -1022,22 +1022,25 @@ fn physical(name: &str) -> Cow<'_, str> {
     })
 }
 
-/// The two properties that a shorthand such as `padding-inline` sets.
-fn logical_pair(name: &str) -> Option<[Property; 2]> {
+/// Reads the value of one side.
+type ReadSide = fn(&[Value]) -> Option<Declared>;
+
+/// The two properties that a shorthand such as `padding-inline` sets, and what reads each.
+fn logical_pair(name: &str) -> Option<([Property; 2], ReadSide)> {
     let (of, axis) = match name.split_once("-block") {
         Some((of, rest)) => ((of, rest), [TOP, BOTTOM]),
         None => (name.split_once("-inline")?, [LEFT, RIGHT]),
     };
-    let sides = match of {
-        ("margin", "") => MARGINS,
-        ("padding", "") => PADDINGS,
-        ("inset", "") => OFFSETS,
-        ("border", "-width") => BORDER_WIDTHS,
-        ("border", "-style") => BORDER_STYLES,
-        ("border", "-color") => BORDER_COLORS,
+    let (sides, read): (_, ReadSide) = match of {
+        ("margin", "") => (MARGINS, margin_value),
+        ("padding", "") => (PADDINGS, padding),
+        ("inset", "") => (OFFSETS, margin_value),
+        ("border", "-width") => (BORDER_WIDTHS, border_width),
+        ("border", "-style") => (BORDER_STYLES, border_style),
+        ("border", "-color") => (BORDER_COLORS, border_color),
         _ => return None,
     };
-    Some(axis.map(|side| sides[side]))
+    Some((axis.map(|side| sides[side]), read))
 }
 
 /// Reads one declaration into the properties it sets: a shorthand sets
@@ -1826,7 +1829,6 @@ fn user_select(value: &Value) -> Option<Declared> {
     }))
 }
 
-/// `border-spacing`: across and down, or one length for both.
 /// How far one corner goes: both ways, or across and then down.
 fn radius(values: &[Sibling<'_>]) -> Option<Declared> {
     let (across, down) = match values {
@@ -1866,6 +1868,7 @@ fn border_radius(values: &[Sibling<'_>], old: bool) -> Option<Vec<(Property, Dec
     Some(RADII.into_iter().zip(corners).collect())
 }
 
+/// `border-spacing`: across and down, or one length for both.
 fn border_spacing(values: &[Sibling<'_>]) -> Option<Declared> {
     let read = |item: Sibling<'_>| length_from_zero(item).filter(|length| !length.has_percentage());
     let (across, down) = match values {
@@ -2162,7 +2165,7 @@ fn margin_value(item: &[Value]) -> Option<Declared> {
 /// One to four values for the top, right, bottom and left sides.
 fn four_sides(
     values: &[Value],
-    read: fn(&[Value]) -> Option<Declared>,
+    read: ReadSide,
     sides: [Property; 4],
 ) -> Option<Vec<(Property, Declared)>> {
     let read: Vec<Declared> = items(values).into_iter().map(read).collect::<Option<_>>()?;
@@ -2183,14 +2186,11 @@ fn four_sides(
 }
 
 /// One or two values for the sides of a shorthand such as `padding-inline`.
-fn two_sides(values: &[Value], sides: [Property; 2]) -> Option<Vec<(Property, Declared)>> {
-    let read = match sides[0] {
-        Property::PaddingTop | Property::PaddingLeft => padding,
-        Property::BorderTopWidth | Property::BorderLeftWidth => border_width,
-        Property::BorderTopStyle | Property::BorderLeftStyle => border_style,
-        Property::BorderTopColor | Property::BorderLeftColor => border_color,
-        _ => margin_value,
-    };
+fn two_sides(
+    values: &[Value],
+    read: ReadSide,
+    sides: [Property; 2],
+) -> Option<Vec<(Property, Declared)>> {
     let read: Vec<Declared> = items(values).into_iter().map(read).collect::<Option<_>>()?;
     let (start, end) = match read.as_slice() {
         [both] => (both, both),
@@ -2435,7 +2435,7 @@ fn shorthand(
         "place-items" => PLACE_ITEMS.to_vec(),
         "place-self" => PLACE_SELF.to_vec(),
         _ => match logical_pair(name) {
-            Some(pair) => pair.to_vec(),
+            Some((sides, _)) => sides.to_vec(),
             None => grid::longhands(name)?,
         },
     };
@@ -2492,7 +2492,7 @@ fn shorthand(
         "grid" | "grid-area" | "grid-row" | "grid-column" | "grid-template" => {
             grid::shorthand(name, values)
         }
-        _ if let Some(pair) = logical_pair(name) => two_sides(values, pair),
+        _ if let Some((sides, read)) = logical_pair(name) => two_sides(values, read, sides),
         _ => {
             let read = border_side(values)?;
             Some(

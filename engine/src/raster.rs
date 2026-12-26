@@ -139,7 +139,7 @@ struct Canvas<'a> {
     /// What the next step may draw on: `limits` and `window` together.
     cut: Area,
     rounds: &'a [RoundClip],
-    /// What the round corners of the window leave of `cut`.
+    /// What the round corners of the window leave of the picture.
     veil: Veil,
     filler: Filler,
     groups: Vec<Group>,
@@ -158,30 +158,46 @@ impl Canvas<'_> {
         };
         let clip = self.window.clip;
         self.cut = clip.map_or(self.limits, |clip| self.limits.cut(clip, self.scroll));
-        self.veil.0.clear();
         let around = |round: &usize| self.rounds.get(*round)?.around;
-        for round in std::iter::successors(self.window.round, around).take(MOST_ROUND) {
-            let Some(shape) = self.rounds.get(round).map(|round| round.shape) else {
-                break;
+        let rounds = std::iter::successors(self.window.round, around).take(MOST_ROUND);
+        // Boxes in the same box follow each other, so most of the corners stay the same.
+        let mut before = std::mem::take(&mut self.veil.0);
+        for round in rounds {
+            let place = (round, self.window.fixed);
+            let known = before.iter().position(|corners| corners.place == place);
+            let corners = match known {
+                Some(at) => before.swap_remove(at),
+                None => Corners {
+                    place,
+                    masks: self.corners(round),
+                },
             };
-            let areas = [0, 1, 2, 3].map(|corner| {
-                let area = shape.corner_area(corner);
-                area.map(|area| self.cut.cut(area, self.scroll))
-            });
-            let mut shown = areas
-                .into_iter()
-                .flatten()
-                .filter(|a| !a.is_empty())
-                .peekable();
-            if shown.peek().is_none() {
-                continue;
-            }
-            let outline = shape.outline(shape.fineness());
-            for area in shown {
-                let edges = edges(&outline, self.scroll);
-                self.veil.0.extend(self.filler.fill(edges, area).cloned());
-            }
+            self.veil.0.push(corners);
         }
+    }
+
+    /// The coverage of the corners of [`DrawingList::rounds`]' `round`, as far as they are
+    /// in the picture.
+    fn corners(&mut self, round: usize) -> Vec<Mask> {
+        let Some(shape) = self.rounds.get(round).map(|round| round.shape) else {
+            return Vec::new();
+        };
+        let picture = self.picture.area();
+        let areas = [0, 1, 2, 3].map(|corner| shape.corner_area(corner));
+        let areas = areas.into_iter().flatten();
+        let areas = areas.map(|area| picture.cut(area, self.scroll));
+        let mut shown = areas.filter(|area| !area.is_empty()).peekable();
+        if shown.peek().is_none() {
+            return Vec::new();
+        }
+        let outline = shape.outline(shape.fineness());
+        shown
+            .filter_map(|area| {
+                self.filler
+                    .fill(edges(&outline, self.scroll), area)
+                    .cloned()
+            })
+            .collect()
     }
 
     fn start_fade(&mut self, opacity: f32, [scrolled, fixed]: [Option<Edges>; 2]) {
@@ -503,13 +519,20 @@ fn edges(points: &[(f32, f32)], scroll: f32) -> impl Iterator<Item = [(f32, f32)
 /// What round corners leave: the coverage of each in the pixels of the picture it is in.
 /// Everything else shows in full.
 #[derive(Default)]
-struct Veil(Vec<Mask>);
+struct Veil(Vec<Corners>);
+
+/// Of one shape in [`DrawingList::rounds`].
+struct Corners {
+    /// Which it is, and whether it stays in place when the page scrolls.
+    place: (usize, bool),
+    masks: Vec<Mask>,
+}
 
 impl Veil {
     /// How much shows of the pixels in a row, or `None` if all of them do in full.
     fn row<'r>(&self, y: i64, left: i64, right: i64, row: &'r mut Vec<u8>) -> Option<&'r [u8]> {
         row.clear();
-        for mask in &self.0 {
+        for mask in self.0.iter().flat_map(|corners| &corners.masks) {
             let end = mask.left + mask.width as i64;
             let (from, to) = (left.max(mask.left), right.min(end));
             if from >= to || !(mask.top..mask.top + mask.height as i64).contains(&y) {

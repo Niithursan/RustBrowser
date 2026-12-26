@@ -13,7 +13,7 @@ type Point = (f32, f32);
 
 /// A box with round corners, shared by the steps that draw it.
 #[derive(Debug)]
-pub struct Shape {
+pub struct RoundBox {
     outer: Rounded,
     /// How wide its border is by side, in whole pixels.
     widths: [f32; 4],
@@ -22,7 +22,7 @@ pub struct Shape {
 /// Something to fill in a box with round corners.
 #[derive(Debug)]
 pub struct Round {
-    shape: Arc<Shape>,
+    shape: Arc<RoundBox>,
     part: Part,
     /// The border sides it is of.
     sides: [bool; 4],
@@ -71,16 +71,16 @@ pub enum Filled<'a> {
     Outline(&'a [Point], [f32; 2]),
 }
 
-impl Shape {
+impl RoundBox {
     /// The box, or what is left of it half way in the border.
     fn inside(&self, under_border: bool) -> Rounded {
         let part = if under_border { 0.5 } else { 0.0 };
         self.outer.inset(self.widths.map(|width| width * part))
     }
 
-    pub fn new(outer: Rounded, border: &[Border; 4], scale: f32) -> Arc<Shape> {
+    pub fn new(outer: Rounded, border: &[Border; 4], scale: f32) -> Arc<RoundBox> {
         let widths = border.map(|side| (side.width * scale).round());
-        Arc::new(Shape { outer, widths })
+        Arc::new(RoundBox { outer, widths })
     }
 
     /// The two shapes a band is between.
@@ -170,7 +170,7 @@ fn between(a: Point, b: Point, part: f32) -> Point {
 
 /// Whether nothing shows through the border, so that the background does not have to reach
 /// its outer edge, where it would show in the smoothed pixels.
-fn hides(border: &[Border; 4], shape: &Shape) -> bool {
+fn hides(border: &[Border; 4], shape: &RoundBox) -> bool {
     let covers = |(side, width): (&Border, &f32)| {
         let dense = !matches!(
             side.style,
@@ -182,12 +182,12 @@ fn hides(border: &[Border; 4], shape: &Shape) -> bool {
 }
 
 /// What the background of the box is cut to.
-pub fn background(shape: &Shape, border: &[Border; 4]) -> Rounded {
+pub fn background(shape: &RoundBox, border: &[Border; 4]) -> Rounded {
     shape.inside(hides(border, shape))
 }
 
 /// Fills the box, but for its border if that covers its edge.
-pub fn fill(steps: &mut Vec<Step>, shape: &Arc<Shape>, border: &[Border; 4], color: Color) {
+pub fn fill(steps: &mut Vec<Step>, shape: &Arc<RoundBox>, border: &[Border; 4], color: Color) {
     if color.a == 0 {
         return;
     }
@@ -203,7 +203,7 @@ pub fn fill(steps: &mut Vec<Step>, shape: &Arc<Shape>, border: &[Border; 4], col
 }
 
 /// Draws the border. Sides that look the same are one step, without a seam between them.
-pub fn borders(steps: &mut Vec<Step>, shape: &Arc<Shape>, border: &[Border; 4]) {
+pub fn borders(steps: &mut Vec<Step>, shape: &Arc<RoundBox>, border: &[Border; 4]) {
     let mut groups: Vec<(Look, Color, [bool; 4])> = Vec::new();
     for side in [TOP, RIGHT, BOTTOM, LEFT] {
         let (style, color, width) = (border[side].style, border[side].color, shape.widths[side]);
@@ -440,14 +440,24 @@ impl Round {
             }
             next
         };
+        let widest = self.shape.widths.iter().fold(0.0f32, |a, b| a.max(*b));
         let circle = if dots { circle(dash / 2.0) } else { Vec::new() };
         let mut next = 1;
         for index in 0..self.count {
             let start = index as f32 * pitch;
             next = step_to(next, start);
             let first = at(next, start);
+            let (x, y) = middle(first);
+            // It ends no further away than it is long, and is as wide as the widest side.
+            let reach = dash + widest + 1.0;
+            let away = x + reach < shown.left
+                || x - reach > shown.right
+                || y + reach < shown.top
+                || y - reach > shown.bottom;
+            if away {
+                continue;
+            }
             if dots {
-                let (x, y) = middle(first);
                 let dot: Vec<Point> = circle.iter().map(|p| (x + p.0, y + p.1)).collect();
                 draw(&dot);
                 continue;
