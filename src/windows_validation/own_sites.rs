@@ -25,6 +25,8 @@ mod beside;
 #[allow(dead_code, reason = "it can do more than this test needs")]
 #[path = "../../fetching/tests/server/mod.rs"]
 mod server;
+#[path = "own_ways.rs"]
+mod ways;
 
 /// In the page's and its style sheet's own text and nowhere else, so that a copy kept on disk shows.
 const MARK: &str = "marmalade-7f3e19";

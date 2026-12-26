@@ -48,6 +48,8 @@ mod native_handoff;
 #[cfg(windows)]
 mod native_installation;
 #[cfg(windows)]
+mod native_menu;
+#[cfg(windows)]
 mod native_picker;
 #[cfg(windows)]
 mod native_popup;

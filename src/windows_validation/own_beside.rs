@@ -100,7 +100,7 @@ fn has_closed(p: &mut Probe) -> Result<bool, String> {
     Ok(!is_open && own(p.s()?, |own| own.area().is_focused())?)
 }
 
-fn choose(p: &mut Probe, item: &str) -> Result<(), String> {
+pub(super) fn choose(p: &mut Probe, item: &str) -> Result<(), String> {
     eval_toolbar(p, &format!("document.getElementById('{item}').click()"))
 }
 
