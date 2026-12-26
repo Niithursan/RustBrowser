@@ -1208,7 +1208,7 @@ style and line height, `text-align` with `justify` and the `-webkit-` values tha
 `height`, their minimums and maximums, margins, padding, borders in every style,
 `border-radius`, `box-sizing`), all of these also by their logical names (such as
 `margin-inline-start`, `block-size` or `inset`), `position` with its offsets and `z-index`
-(`sticky` counts as `static`), `float`,
+(a `sticky` box stays in its place and never sticks), `float`,
 `clear`, `overflow` (`visible` and `hidden`), `opacity`, `visibility`,
 `background` (its colour, and one picture with `background-repeat`,
 `background-position` and `background-attachment`), `list-style` (the types of CSS 2,

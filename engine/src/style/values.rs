@@ -13,7 +13,7 @@
 //! `text-transform`, solid `text-decoration` lines, `white-space`, `word-break`,
 //! `overflow-wrap`, `vertical-align`), the box model (`width`, `height` and their minimums and
 //! maximums, margins, padding, borders, `border-radius`, `box-sizing`), positioning (`position`
-//! with `sticky` as `static`, `top`, `right`, `bottom`, `left`, `z-index`, `float`,
+//! with a `sticky` that never moves, `top`, `right`, `bottom`, `left`, `z-index`, `float`,
 //! `clear`), `opacity`, `visibility`, `overflow` (`visible` and `hidden`),
 //! backgrounds with CSS 2's values (a colour and one picture, its repeat,
 //! position and attachment), lists
@@ -280,13 +280,14 @@ pub enum BoxSizing {
     BorderBox,
 }
 
-/// `sticky` acts as `static`: the box stays where it is in the page.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Position {
     Static,
     Relative,
     Absolute,
     Fixed,
+    /// The box stays where it is in the page, whatever its offsets say.
+    Sticky,
 }
 
 impl Position {
@@ -1552,10 +1553,11 @@ fn vertical_align(item: Sibling<'_>) -> Option<Declared> {
 
 fn position(value: &Value) -> Option<Declared> {
     Some(Declared::Position(match keyword(value).as_str() {
-        "static" | "sticky" | "-webkit-sticky" => Position::Static,
+        "static" => Position::Static,
         "relative" => Position::Relative,
         "absolute" => Position::Absolute,
         "fixed" => Position::Fixed,
+        "sticky" | "-webkit-sticky" => Position::Sticky,
         _ => return None,
     }))
 }
