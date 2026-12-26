@@ -173,12 +173,13 @@ mod system_engine {
             if let Some(&number) = pages.iter().find(|&&number| self.entries[number].by_hand()) {
                 return Err(format!("{} is for by-hand", self.entries[number].name));
             }
-            let saved = windows::save(client, &wanted, &day);
-            // Those before one that failed are there.
-            let there = |number: &usize| self.folder(&self.entries[*number]).page().is_ok();
-            let there: Vec<usize> = pages.iter().copied().filter(there).collect();
-            self.record(&there)?;
-            saved
+            let saved = windows::save(client, &wanted, &day)?;
+            let saved: Vec<usize> = saved.into_iter().map(|number| pages[number]).collect();
+            self.record(&saved)?;
+            match pages.len() - saved.len() {
+                0 => Ok(()),
+                missing => Err(format!("{missing} pages could not be saved; see above")),
+            }
         }
 
         fn by_hand(&mut self, pages: &[usize]) -> Result<(), String> {

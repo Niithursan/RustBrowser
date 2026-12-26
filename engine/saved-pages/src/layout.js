@@ -150,9 +150,10 @@
   };
 
   // Once over the whole page, a screen at a time.
-  const [width, height] = [root.clientWidth, root.clientHeight || innerHeight];
-  const long = document.scrollingElement?.scrollHeight ?? root.scrollHeight;
-  const wide = document.scrollingElement?.scrollWidth ?? root.scrollWidth;
+  // In old pages (quirks mode) the body stands for the window, not the root element.
+  const view = document.scrollingElement ?? root;
+  const [width, height, wide, long] =
+    [view.clientWidth, view.clientHeight, view.scrollWidth, view.scrollHeight];
   looked.sort((a, b) => a.place.at[1] - b.place.at[1]);
   for (let top = 0; ; top += height / 2) {
     scrollTo({ left: 0, top, behavior: "instant" });

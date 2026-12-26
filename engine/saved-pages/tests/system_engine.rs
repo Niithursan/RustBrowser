@@ -24,6 +24,10 @@ background: #fff; position: relative } .cut { height: 0; overflow: hidden }
 @media (max-width: 1000px) { .wide-only { display: none } #first { background: url(/narrow.gif) } }";
 const DOT: &[u8] = b"GIF89a\x01\x00\x01\x00\x80\x00\x00\x00\x00\x00\xff\xff\xff,\x00\x00\x00\x00\x01\x00\x01\x00\x00\x02\x02D\x01\x00;";
 
+/// Without a doctype, as Hacker News is.
+const OLD: &str =
+    "<title>Old</title><body bgcolor=white><p>High</p><p style='margin-top: 3000px'>Low</p>";
+
 /// A site of our own, which nobody else can reach.
 struct Site;
 
@@ -32,6 +36,7 @@ impl Network for Site {
         assert_eq!(request.host, "ours.example");
         let (status, kind, contents) = match request.target.as_str() {
             "/" => (200, "text/html; charset=utf-8", PAGE.as_bytes()),
+            "/old" => (200, "text/html", OLD.as_bytes()),
             "/a.css" => (200, "text/css", SHEET.as_bytes()),
             "/dot.gif" | "/narrow.gif" => (200, "image/gif", DOT),
             _ => (404, "text/plain", &b""[..]),
@@ -141,6 +146,20 @@ fn a_page_is_saved_and_recorded_the_same_twice() {
         (zoomed.layout.area[1] - 720.0).abs() < 1.0,
         "{:?}",
         zoomed.layout.area
+    );
+
+    let old = Folder::new(&pages, "old");
+    let wanted = ["gone", "old"].map(|name| {
+        let address = format!("https://ours.example/{name}");
+        (Folder::new(&pages, name), address, vec![View::WIDE])
+    });
+    let saved = save_in(&mut browser, Client::new(Site), &wanted, "2026-12-26").unwrap();
+    assert_eq!(saved, [1], "a page that is not there holds up no other");
+    let recorded = &record_in(&mut browser, &old, &[View::WIDE]).unwrap()[0];
+    assert!(recorded.layout.quirks);
+    assert_eq!(
+        (recorded.layout.area[1], shown(recorded, "Low")),
+        (1080.0, Some(Shown::Yes))
     );
 
     // Nothing is fetched for a recording: what is not in the folder is an error.
