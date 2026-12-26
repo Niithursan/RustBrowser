@@ -29,12 +29,14 @@
 
 use super::grid::{self, Areas, GridFlow, GridLine, TrackList, TrackSize};
 use super::variables::Pending;
+use super::{BOTTOM, LEFT, RIGHT, TOP};
 use crate::css::color;
 use crate::css::math::{self, Math, Read, Unit};
 use crate::css::parser::{Declaration, Sibling, Value, component_values, siblings, to_text};
 use crate::css::tokenizer::Token;
 use crate::font::Family;
 use crate::image::ImageId;
+use std::borrow::Cow;
 use std::sync::Arc;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -923,6 +925,66 @@ const DROPPED_TEXT: usize = 80;
 /// Gives the picture at an address in a declaration its number.
 pub type ImageAt<'a> = &'a mut dyn FnMut(&str) -> ImageId;
 
+/// The name of a side or size for one that goes by the direction of the text, which is
+/// from left to right and down in every page: `margin-inline-start` is `margin-left`.
+/// What is no such name comes back as it is.
+fn physical(name: &str) -> Cow<'_, str> {
+    // What they were called before the standard had them.
+    let old = ["-webkit-margin-", "-webkit-padding-", "-webkit-border-"];
+    let is_old = old.iter().any(|start| name.starts_with(start));
+    let sides: &[(&str, &str)] = if is_old {
+        &[
+            ("-before", "-top"),
+            ("-after", "-bottom"),
+            ("-start", "-left"),
+            ("-end", "-right"),
+        ]
+    } else {
+        &[
+            ("-block-start", "-top"),
+            ("-block-end", "-bottom"),
+            ("-inline-start", "-left"),
+            ("-inline-end", "-right"),
+        ]
+    };
+    let of_box = ["margin-", "padding-", "border-", "inset-"];
+    if is_old || of_box.iter().any(|start| name.starts_with(start)) {
+        let named = sides.iter().find(|(side, _)| name.contains(side));
+        return named.map_or(Cow::Borrowed(name), |(side, by)| {
+            let name = name.trim_start_matches("-webkit").replacen(side, by, 1);
+            let name = name.trim_start_matches('-').trim_start_matches("inset-");
+            Cow::Owned(name.to_owned())
+        });
+    }
+    Cow::Borrowed(match name {
+        "inline-size" | "-webkit-logical-width" => "width",
+        "block-size" | "-webkit-logical-height" => "height",
+        "min-inline-size" | "-webkit-min-logical-width" => "min-width",
+        "min-block-size" | "-webkit-min-logical-height" => "min-height",
+        "max-inline-size" | "-webkit-max-logical-width" => "max-width",
+        "max-block-size" | "-webkit-max-logical-height" => "max-height",
+        _ => name,
+    })
+}
+
+/// The two properties that a shorthand such as `padding-inline` sets.
+fn logical_pair(name: &str) -> Option<[Property; 2]> {
+    let (of, axis) = match name.split_once("-block") {
+        Some((of, rest)) => ((of, rest), [TOP, BOTTOM]),
+        None => (name.split_once("-inline")?, [LEFT, RIGHT]),
+    };
+    let sides = match of {
+        ("margin", "") => MARGINS,
+        ("padding", "") => PADDINGS,
+        ("inset", "") => OFFSETS,
+        ("border", "-width") => BORDER_WIDTHS,
+        ("border", "-style") => BORDER_STYLES,
+        ("border", "-color") => BORDER_COLORS,
+        _ => return None,
+    };
+    Some(axis.map(|side| sides[side]))
+}
+
 /// Reads one declaration into the properties it sets: a shorthand sets
 /// several.
 pub fn read(
@@ -943,7 +1005,7 @@ pub fn read(
         .filter(|(v, _)| !v.is_whitespace())
         .collect();
     let dropped = || Dropped::of_value(&name, declaration);
-    let property = match name.as_str() {
+    let property = match &*physical(&name) {
         "display" => Property::Display,
         "color" => Property::Color,
         "font-family" => Property::FontFamily,
@@ -1051,8 +1113,13 @@ pub fn read(
         | "border-style" | "border-color" | "border" | "border-top" | "border-right"
         | "border-bottom" | "border-left" | "background" | "flex" | "flex-flow" | "gap"
         | "grid-gap" | "place-content" | "place-items" | "place-self" | "grid" | "grid-area"
-        | "grid-row" | "grid-column" | "grid-template" => {
+        | "grid-row" | "grid-column" | "grid-template" | "inset" | "border-block"
+        | "border-inline" => {
+            let name = physical(&name);
             return shorthand(&name, &declaration.value, image).ok_or_else(dropped);
+        }
+        pair if logical_pair(pair).is_some() => {
+            return shorthand(pair, &declaration.value, image).ok_or_else(dropped);
         }
         _ => return Err(Dropped::Property(name)),
     };
@@ -1585,8 +1652,8 @@ fn place_item(
 fn float(value: &Value) -> Option<Declared> {
     Some(Declared::Float(match keyword(value).as_str() {
         "none" => Float::None,
-        "left" => Float::Left,
-        "right" => Float::Right,
+        "left" | "inline-start" => Float::Left,
+        "right" | "inline-end" => Float::Right,
         _ => return None,
     }))
 }
@@ -1594,8 +1661,8 @@ fn float(value: &Value) -> Option<Declared> {
 fn clear(value: &Value) -> Option<Declared> {
     let (left, right) = match keyword(value).as_str() {
         "none" => (false, false),
-        "left" => (true, false),
-        "right" => (false, true),
+        "left" | "inline-start" => (true, false),
+        "right" | "inline-end" => (false, true),
         "both" => (true, true),
         _ => return None,
     };
@@ -1950,6 +2017,24 @@ fn four_sides(
     )
 }
 
+/// One or two values for the sides of a shorthand such as `padding-inline`.
+fn two_sides(values: &[Value], sides: [Property; 2]) -> Option<Vec<(Property, Declared)>> {
+    let read = match sides[0] {
+        Property::PaddingTop | Property::PaddingLeft => padding,
+        Property::BorderTopWidth | Property::BorderLeftWidth => border_width,
+        Property::BorderTopStyle | Property::BorderLeftStyle => border_style,
+        Property::BorderTopColor | Property::BorderLeftColor => border_color,
+        _ => margin_value,
+    };
+    let read: Vec<Declared> = items(values).into_iter().map(read).collect::<Option<_>>()?;
+    let (start, end) = match read.as_slice() {
+        [both] => (both, both),
+        [start, end] => (start, end),
+        _ => return None,
+    };
+    Some(sides.into_iter().zip([start.clone(), end.clone()]).collect())
+}
+
 /// `border` and its sides: a width, a style and a colour in any order, each
 /// at most once; the ones left out take their initial values.
 fn border_side(values: &[Value]) -> Option<[Declared; 3]> {
@@ -2159,6 +2244,9 @@ fn shorthand(
         "border-bottom" => sides(2).to_vec(),
         "border-left" => sides(3).to_vec(),
         "border" => (0..4).flat_map(sides).collect(),
+        "border-block" => [TOP, BOTTOM].into_iter().flat_map(sides).collect(),
+        "border-inline" => [LEFT, RIGHT].into_iter().flat_map(sides).collect(),
+        "inset" => OFFSETS.to_vec(),
         "background" => BACKGROUNDS.to_vec(),
         "font" => vec![
             Property::FontStyle,
@@ -2175,7 +2263,10 @@ fn shorthand(
         "place-content" => vec![Property::AlignContent, Property::JustifyContent],
         "place-items" => PLACE_ITEMS.to_vec(),
         "place-self" => PLACE_SELF.to_vec(),
-        _ => grid::longhands(name)?,
+        _ => match logical_pair(name) {
+            Some(pair) => pair.to_vec(),
+            None => grid::longhands(name)?,
+        },
     };
     let whole: Vec<(&Value, &[Value])> = siblings(values)
         .filter(|(v, _)| !v.is_whitespace())
@@ -2191,6 +2282,7 @@ fn shorthand(
     match name {
         "margin" => four_sides(values, margin_value, MARGINS),
         "padding" => four_sides(values, padding, PADDINGS),
+        "inset" => four_sides(values, margin_value, OFFSETS),
         "border-width" => four_sides(values, border_width, BORDER_WIDTHS),
         "border-style" => four_sides(values, border_style, BORDER_STYLES),
         "border-color" => four_sides(values, border_color, BORDER_COLORS),
@@ -2228,6 +2320,7 @@ fn shorthand(
         "grid" | "grid-area" | "grid-row" | "grid-column" | "grid-template" => {
             grid::shorthand(name, values)
         }
+        _ if let Some(pair) = logical_pair(name) => two_sides(values, pair),
         _ => {
             let read = border_side(values)?;
             Some(
