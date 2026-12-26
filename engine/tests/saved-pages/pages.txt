@@ -4,33 +4,33 @@
 # name views day checksum address
 
 wikipedia-front wide 2026-12-26 18404d68d65c5e4f35cffe0bf3517738681d4739f4de565aa7f979edfeef6106 https://en.wikipedia.org/wiki/Main_Page
-wikipedia-web-browser wide,narrow,zoomed 2026-12-26 fc7c105e335cdf1c469f282caaf9ad97f13d46f45b08de953b9345d23a27788a https://en.wikipedia.org/wiki/Web_browser
-wikipedia-linked wide 2026-12-26 a73e9acd5318d63506f86dcbc0d6f7d18bce5943fd0c75260a7f6b9075cf59db https://en.wikipedia.org/wiki/World_Wide_Web
-wikipedia-article wide 2026-12-26 d6e6f99263b4b593ef34d4851bea75273506095935c23b5d887ad7d89069e781 https://en.wikipedia.org/wiki/Stevens_MRT_station
+wikipedia-web-browser wide,narrow,zoomed 2026-12-26 e7ccbbc8449fbfa2a27e45bfdb8d7db5be7e8b372dfba39a0d9c55fba8f874e7 https://en.wikipedia.org/wiki/Web_browser
+wikipedia-linked wide 2026-12-26 4043e6ce36301fcdc3ec02260411bf15dcbb97cac7ad997be229030f1af07f2b https://en.wikipedia.org/wiki/World_Wide_Web
+wikipedia-article wide 2026-12-26 a5452a1e239849498d9a16d6ad48281b3a323922fb36533471bb1031fb72b66b https://en.wikipedia.org/wiki/Stevens_MRT_station
 wikipedia-japan wide 2026-12-26 213628ffc0d755999cbc466223b02be40f9e7006450729069568c2aba33ac718 https://en.wikipedia.org/wiki/Japan
 
-hacker-news-front wide,zoomed 2026-12-26 218f3eacd87d4fd75dbf7cbd72ea809e3a7845fdb299cbd173ecdd65d0073eca https://news.ycombinator.com/
-hacker-news-next wide 2026-12-26 01466ade689833de05c2375ee4485406d2ef95fbb121ce17febca77496111654 https://news.ycombinator.com/?p=2
-hacker-news-item wide,narrow 2026-12-26 9f198896585e7898fb08fc67eeea4285e9f49b4bdf91abc2b09d2609f9c165fd https://news.ycombinator.com/item?id=51061881
+hacker-news-front wide,zoomed 2026-12-26 3c2fd467dd3e66b76a7b2b2e3ffa33c90ad2a28ca35499a31afe7971d587d5f8 https://news.ycombinator.com/
+hacker-news-next wide 2026-12-26 9096b4a9773c09fb5889879d5cee60f2e56fcf2de02aa80980a9eb46361f2cc7 https://news.ycombinator.com/?p=2
+hacker-news-item wide,narrow 2026-12-26 b88d47d27c2516f4fbf37569d1100246cd695a2b0dbeea1c88c53125ae97c496 https://news.ycombinator.com/item?id=51061881
 
-lwn-front wide,zoomed 2026-12-26 66e65760f3a570569de2c22b0b2d3ee10a2b81f49c2696bb821cd03442b9c05d https://lwn.net/
-lwn-eevdf wide,narrow 2026-12-26 559cd515b4288d3440fc298ae81fb4c30deecf7282f89e5272b003f6fd2fb390 https://lwn.net/Articles/925371/
-lwn-linked wide 2026-12-26 a2e1427707f67d55a14c59c906067c122e7b2454525526b07bb13f0747b631f3 https://lwn.net/Articles/1112333/
+lwn-front wide,zoomed 2026-12-26 c117f7ed64af35a74a30db9137abd8d4e18a8ea905e249ed139a42b2b9dcfa1b https://lwn.net/
+lwn-eevdf wide,narrow 2026-12-26 d3d6b77aefa73f2b5b725e9464724f1c2d1a74543c65e24d61f1b496f6454ecc https://lwn.net/Articles/925371/
+lwn-linked wide 2026-12-26 86c1588d22c15ccc5f2d2b112af4745ab71bb1dfe2d0792dc48fd7f214d98264 https://lwn.net/Articles/1112333/
 
-gutenberg-front wide 2026-12-26 57165651c0e2725db6bc2534b642b521e47f1d7af441657820f030e8602b86fd https://www.gutenberg.org/
-gutenberg-details wide,narrow,zoomed 2026-12-26 034b2c60fb9f159440817ff6db9dcb642a71c7c6e694c5fd9b6de188148020de https://www.gutenberg.org/ebooks/84
-gutenberg-frankenstein wide 2026-12-26 212583d0895db35c7ca371c77b50c6a7ebdc7c0ab079583375642542fbe0ecb2 https://www.gutenberg.org/cache/epub/84/pg84-images.html
-gutenberg-pride wide 2026-12-26 608e9ac8e92cd39f8517628bde770e51b560443a8d8e7c84b3d25c67db46a3b2 https://www.gutenberg.org/cache/epub/1342/pg1342-images.html
+gutenberg-front wide 2026-12-26 b9be0cac64d01b7fc000492e4a238bbcc15392f2cf4aaa73888735fa8abe4f64 https://www.gutenberg.org/
+gutenberg-details wide,narrow,zoomed 2026-12-26 2d5850fd746fe461638de5840550e27876d7706bc90be4d27f2c2228ffa8bbc0 https://www.gutenberg.org/ebooks/84
+gutenberg-frankenstein wide 2026-12-26 a1a6a659bb440db60a398aca1efd4b609b55bb206a3c09d1c229b1e8af55b14c https://www.gutenberg.org/cache/epub/84/pg84-images.html
+gutenberg-pride wide 2026-12-26 23297b58081ea6b5658f496f1f13b5504b5a5f97f6dec06a1a671a8ad00d8351 https://www.gutenberg.org/cache/epub/1342/pg1342-images.html
 
-gov-uk-vat wide,narrow,zoomed 2026-12-26 37f2f2af7a4dc13a93f7197d3f4dfc2c6b9ada81616afb44067ac1ebe6db4b08 https://www.gov.uk/vat-rates
-gov-uk-income-tax wide 2026-12-26 0933c2ededbe7708dfcc2cb67dde752f816b898bae8d0bd237896cc99a71d9c0 https://www.gov.uk/income-tax-rates
-gov-uk-goods wide 2026-12-26 fc76680d9a19ed91736b7397e274e7080c274d0bd3420a997855ac53adb285cc https://www.gov.uk/guidance/vat-rates-on-different-goods-and-services
+gov-uk-vat wide,narrow,zoomed 2026-12-26 59445d107eada77af78bb9c1b07a94abba1d69ee4a0d7bdc738d496e2271e4a8 https://www.gov.uk/vat-rates
+gov-uk-income-tax wide 2026-12-26 15d90b93f651753b385f5f4e503ddab2b16a898fede6f148ef32a9fea81a18d7 https://www.gov.uk/income-tax-rates
+gov-uk-goods wide 2026-12-26 8c2de8609c4002ab70c0aa62fc3fa79445ae23ae979102bf6e108233479a2dc7 https://www.gov.uk/guidance/vat-rates-on-different-goods-and-services
 
-rust-blog-front wide,narrow 2026-12-26 e03139d20dba9ed5041171e71154cb88025c9db6d9e24e7166a13be19a002dcf https://blog.rust-lang.org/
-rust-blog-post wide,zoomed 2026-12-26 6aacb8726dc65dc0a4bc7f0390cf4e52c7725b338ec3d8c3dcdd94156ee3e62a https://blog.rust-lang.org/2026/11/12/Rust-1.100.0/
+rust-blog-front wide,narrow 2026-12-26 12fab3cc1ce187cf120e0605050cd39e4a1598502d25697b8a92dbe5251b58ba https://blog.rust-lang.org/
+rust-blog-post wide,zoomed 2026-12-26 7df92efab32f9187bd141c5bac5d115fd37cc806f2f0e5a28739cd44ec27d9d3 https://blog.rust-lang.org/2026/11/12/Rust-1.100.0/
 
-cnn-front wide,narrow,zoomed 2026-12-26 02572c4912627bf0051af2faed39416b20bf341550d985e95807a374b5b590b5 https://lite.cnn.com/
-cnn-article wide - - https://lite.cnn.com/2026/12/26/economy/holiday-returns-gifts
+cnn-front wide,narrow,zoomed 2026-12-26 9a188781f91bb210318372f9fbf00dcd43cf754598fb77ef6cc2139ab4091911 https://lite.cnn.com/
+cnn-article wide 2026-12-26 d90355cd93be0b42ad7da3845001739afbc7a7b3f10d4543f310cc7f5b12e7c3 https://lite.cnn.com/2026/12/26/economy/holiday-returns-gifts
 
-danluu-front wide,narrow 2026-12-26 70cbb4411971ad72949572e8a583989f418b69286e812c71d6d1bfb2ef1f5613 https://danluu.com/
-danluu-slow-device wide,zoomed 2026-12-26 abcb8f6af557d46b718151bbc334f22e645a0d746ff847f19d9b2d410f6b319c https://danluu.com/slow-device/
+danluu-front wide,narrow 2026-12-26 be24e35f4588754affeaadcc913274ecbe2c6e3d4d6f8476a07409e6f92651fd https://danluu.com/
+danluu-slow-device wide,zoomed 2026-12-26 d18dadb3c81498a3e4c679eb6d30f234438d41110d66a9c05ebc78dbf4174ca2 https://danluu.com/slow-device/
