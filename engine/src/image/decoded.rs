@@ -6,7 +6,7 @@
 //! it is shown, which is its *level*; from there it is scaled to the exact size. A level is
 //! always made in the same way, so a picture looks the same whatever was shown before.
 
-use super::{Bitmap, File, Header, ImageId, Images, Scaled, Side, Tile, scale};
+use super::{Bitmap, File, Header, ImageId, Images, Scaled, ScaledKey, Side, Tile, scale};
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet, VecDeque};
 
@@ -31,6 +31,8 @@ const BESIDE: f32 = 0.5;
 pub struct Use {
     pub image: ImageId,
     pub level: u8,
+    /// How large, exactly.
+    pub sides: [Side; 2],
     /// Left, top, right and bottom, in screen pixels.
     pub reach: [f32; 4],
     /// That is in the page area, not on the page.
@@ -160,6 +162,10 @@ pub struct Decoded {
     needed: HashMap<Key, f32>,
     /// Those of them that are to be decoded, the nearest first.
     awaited: VecDeque<Awaited>,
+    /// The exact sizes of those that are needed.
+    sizes: HashSet<ScaledKey>,
+    /// Those that are to be scaled to them once all are decoded, so that no drawing has to.
+    to_scale: Vec<ScaledKey>,
     /// What there is for pixels, with what decoding takes.
     memory: usize,
 }
@@ -170,10 +176,13 @@ impl Decoded {
         self.bytes + self.scaled.used
     }
 
-    /// Whether some are still to be decoded, or some that are on the screen.
+    /// Whether there is still something to do for [`Decoded::go_on`], or something that is
+    /// missing on the screen.
     pub fn awaits(&self, on_screen: bool) -> bool {
-        let next = self.awaited.front();
-        next.is_some_and(|next| !on_screen || next.distance == 0.0)
+        match self.awaited.front() {
+            Some(next) => !on_screen || next.distance == 0.0,
+            None => !on_screen && !self.to_scale.is_empty(),
+        }
     }
 
     /// Lets go of all pixels.
@@ -184,6 +193,7 @@ impl Decoded {
     /// Decodes no more for what was drawn last: something else will be.
     pub fn stop(&mut self) {
         self.awaited.clear();
+        self.to_scale.clear();
     }
 
     /// Finds out what is to be decoded for a drawing, and decodes what it shows: all of it,
@@ -191,7 +201,8 @@ impl Decoded {
     pub fn prepare(&mut self, images: &Images, uses: &[Use], screen: Screen, all: bool) {
         self.memory = images.memory();
         self.needed.clear();
-        self.awaited.clear();
+        self.sizes.clear();
+        self.stop();
         for shown in uses {
             let distance = shown.distance(screen);
             if distance > FAR {
@@ -204,6 +215,10 @@ impl Decoded {
                 file: file.number,
                 level: shown.level,
             };
+            let size = (key, shown.sides);
+            if self.sizes.insert(size) && distance <= NEAR && !self.scaled.has(size) {
+                self.to_scale.push(size);
+            }
             let nearest = self.needed.entry(key).or_insert(f32::INFINITY);
             if distance < *nearest {
                 if distance <= NEAR && !self.held.contains_key(&key) && !file.is_damaged() {
@@ -236,7 +251,7 @@ impl Decoded {
                 break;
             };
             left = after;
-            self.decode_next(images);
+            self.go_on(images);
         }
         if all {
             // Nobody works on such a page between two drawings.
@@ -245,9 +260,16 @@ impl Decoded {
         }
     }
 
-    /// Decodes the next one, if there is memory for it. Whether it is on the screen.
-    pub fn decode_next(&mut self, images: &Images) -> bool {
+    /// Decodes the next one, if there is memory for it, or scales one when all are decoded.
+    /// Whether the screen looks different with it.
+    pub fn go_on(&mut self, images: &Images) -> bool {
         let Some(next) = self.awaited.pop_front() else {
+            if let Some(size) = self.to_scale.pop()
+                && let Some(bitmap) = self.held.get(&size.0)
+            {
+                let most = MAX_DECODED.min(self.memory).saturating_sub(self.bytes);
+                self.scaled.make_early(size, bitmap, most);
+            }
             return false;
         };
         let bitmap = self.make(images, &next);
@@ -334,8 +356,9 @@ impl Decoded {
             stays
         });
         self.bytes = bytes;
-        let held = &self.held;
-        self.scaled.retain(|key| held.contains_key(&key));
+        let (held, sizes) = (&self.held, &self.sizes);
+        self.scaled
+            .retain(|size| sizes.contains(size) && held.contains_key(&size.0));
     }
 
     /// Whether the pixels of a file can be decoded. They are kept for the first drawing if

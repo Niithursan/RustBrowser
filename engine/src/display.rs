@@ -390,6 +390,7 @@ fn pictures(steps: &[Step], images: &Images) -> Vec<Use> {
                     found.push(Use {
                         image: *image,
                         level: decoded::level(size, across.length, down.length),
+                        sides: [across, down],
                         reach: [shown.left, shown.top, shown.right, shown.bottom],
                         fixed: window.fixed,
                     });

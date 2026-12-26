@@ -240,3 +240,24 @@ fn at_most_256_mib_are_held_at_once_and_what_does_not_fit_keeps_its_space() {
     assert_eq!(colour(&picture, 10, 280), RED);
     assert!(page.picture_memory() < 1 << 20);
 }
+
+/// Scaling one while the page scrolls would hold that up.
+#[test]
+fn a_picture_below_the_screen_is_scaled_to_its_exact_size_before_it_is_seen() {
+    let images = [striped(1, 300, 200)];
+    let html = format!("{BLOCKS}<div style='height: 400px'></div><img src=1.png width=210>");
+    let mut page = open(&html, &images, SCREEN);
+    draw(&mut page, SCREEN);
+    assert!(!rest(&mut page));
+    let ready = (300 * 200 + 210 * 140) * 4;
+    assert_eq!(page.picture_memory(), ready);
+    // At another size, the copy for the size before goes.
+    let zoomed = Viewport {
+        scale: 1.2,
+        ..SCREEN
+    };
+    assert!(page.set_viewport(zoomed));
+    draw(&mut page, zoomed);
+    assert!(!rest(&mut page));
+    assert_eq!(page.picture_memory(), (300 * 200 + 252 * 168) * 4);
+}

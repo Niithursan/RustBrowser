@@ -1239,7 +1239,7 @@ impl Page {
     fn decode_pictures(&mut self, on_screen: bool, pace: &mut Pace) {
         let mut changed = false;
         while self.decoded.awaits(on_screen) && !pace.ends_before_long_step() {
-            changed |= self.decoded.decode_next(&self.images);
+            changed |= self.decoded.go_on(&self.images);
         }
         if changed && !self.events.contains(&Event::Changed) {
             self.events.push_back(Event::Changed);

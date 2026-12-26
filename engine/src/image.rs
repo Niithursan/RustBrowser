@@ -720,8 +720,8 @@ fn scale(bitmap: &Bitmap, [across, down]: [Side; 2], columns: &[u32], rows: &[u3
 }
 
 /// What one page's scaled pictures may take, in bytes, and how many there are at
-/// most. One that takes more than half of that, which a 4K screen does not, or of which little shows,
-/// is made again for each drawing, only as far as it shows.
+/// most. One that takes more than half of that, which a 4K screen does not, or of which
+/// little shows and that was not made early, is made again for each drawing, only as far as it shows.
 const MAX_SCALED: usize = 64 * 1024 * 1024;
 const MOST_SCALED: usize = 256;
 
@@ -764,10 +764,32 @@ impl Tile<'_> {
 }
 
 impl Scaled {
-    /// Drops those of pictures that are not to stay.
-    fn retain(&mut self, stays: impl Fn(Key) -> bool) {
-        self.kept.retain(|((key, _), _)| stays(*key));
+    /// Drops those that are not to stay.
+    fn retain(&mut self, stays: impl Fn(&ScaledKey) -> bool) {
+        self.kept.retain(|(key, _)| stays(key));
         self.used = self.kept.iter().map(|(_, pixels)| pixels.len()).sum();
+    }
+
+    fn has(&self, key: ScaledKey) -> bool {
+        self.kept.iter().any(|(kept, _)| *kept == key)
+    }
+
+    /// Makes one before it is drawn, if there is room for it beside the others: all that
+    /// are kept take at most `most` bytes.
+    fn make_early(&mut self, key: ScaledKey, bitmap: &Bitmap, most: usize) {
+        let (_, sides) = key;
+        let [width, height] = sides.map(|side| side.length);
+        let cost = bytes_of(width, height);
+        let most = most.min(MAX_SCALED);
+        let is_exact = (width, height) == (bitmap.width, bitmap.height);
+        if is_exact || cost > most / 2 || cost > most.saturating_sub(self.used) {
+            return;
+        }
+        if self.kept.len() < MOST_SCALED && !self.has(key) {
+            let [columns, rows] = sides.map(|side| (0..side.length).collect::<Vec<u32>>());
+            self.used += cost;
+            self.kept.push((key, scale(bitmap, sides, &columns, &rows)));
+        }
     }
 
     /// The pixels of a picture scaled to `sides` that are in these columns and
@@ -795,7 +817,8 @@ impl Scaled {
         // The whole is worth making when most of it is drawn anyway.
         let shown = columns.len().saturating_mul(rows.len()).saturating_mul(4);
         let most = most.min(MAX_SCALED);
-        if cost > most / 2 || cost / 4 > shown {
+        let key = (key, sides);
+        if cost > most / 2 || (cost / 4 > shown && !self.has(key)) {
             let (wide, columns) = distinct(columns);
             let (high, rows) = distinct(rows);
             return Tile {
@@ -805,7 +828,6 @@ impl Scaled {
                 rows,
             };
         }
-        let key = (key, sides);
         let made = match self.kept.iter().position(|(kept, _)| *kept == key) {
             Some(at) => self.kept.remove(at).1,
             None => {
