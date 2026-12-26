@@ -32,6 +32,7 @@ pub fn pictures() -> Vec<PageFile> {
 
 /// A shipped page's name, such as `start`: its address without the folder and
 /// the `.html`.
+#[allow(dead_code, reason = "each test program compiles this file for itself")]
 pub fn name(page: &PageFile) -> &str {
     let file = page.address.strip_prefix(ADDRESS).unwrap();
     file.strip_suffix(".html").unwrap()

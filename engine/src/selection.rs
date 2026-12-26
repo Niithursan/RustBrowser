@@ -5,6 +5,7 @@
 //! goes by the order of the HTML, not by where things are on the screen, and is
 //! kept as places in the page's nodes, so that it survives a new layout.
 
+use crate::bars::{ACROSS, DOWN};
 use crate::controls::Control;
 use crate::dom::{Document, Namespace, Node, NodeData, NodeId};
 use crate::layout::{BlockBox, LayoutTree};
@@ -981,16 +982,31 @@ impl Page {
             return Vec::new();
         }
         let pixel = 1.0 / viewport.scale;
+        if drag.from == (x, y) && drag.to == (x, y) {
+            // It did not move yet, and is no drag, wherever it is.
+            return Vec::new();
+        }
         // The outermost pixels count as past the edge, as there is nothing beyond them on
-        // a full screen. Half a pixel makes up for rounding, as `y` was divided too.
-        let bottom = (viewport.height - 1) as f32 * pixel;
-        let past = if y >= bottom - pixel / 2.0 {
-            (y - bottom).max(0.0) + PAST_EDGE * pixel
-        } else if y < pixel {
-            y - pixel - PAST_EDGE * pixel
-        } else {
-            0.0
+        // a full screen. Half a pixel makes up for rounding, as `at` was divided too.
+        let past_edge = |at: f32, side: u32| {
+            let last = (side - 1) as f32 * pixel;
+            if at >= last - pixel / 2.0 {
+                (at - last).max(0.0) + PAST_EDGE * pixel
+            } else if at < pixel {
+                at - pixel - PAST_EDGE * pixel
+            } else {
+                0.0
+            }
         };
+        let Some(drawing) = &self.drawing else {
+            return Vec::new();
+        };
+        // The scrollbars are not the page any more.
+        let [width, height] = drawing.bars.pixels();
+        let past = [past_edge(x, width), past_edge(y, height)];
+        let scrolls = past.iter().zip(drawing.furthest);
+        let scrolls = scrolls.map(|(past, furthest)| *past != 0.0 && furthest > 0.0);
+        let scrolls = scrolls.fold(false, |any, scrolls| any | scrolls);
         drag.to = (x, y);
         if let Dragging::LeavesLink(selection) = drag.does {
             let moved = (x - drag.from.0).hypot(y - drag.from.1);
@@ -1007,7 +1023,8 @@ impl Page {
             drag.does = Dragging::Marks;
         }
         self.marking.drag = Some(drag);
-        let scrolled = (past != 0.0).then(|| self.scroll_by_hand(self.scroll_y + past));
+        let scrolled = scrolls
+            .then(|| self.scroll_by_hand([ACROSS, DOWN].map(|way| self.scroll[way] + past[way])));
         scrolled.flatten().into_iter().chain(self.reach()).collect()
     }
 

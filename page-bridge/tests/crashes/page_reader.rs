@@ -56,7 +56,7 @@ impl Browser {
         browser.size = browser.session.next_size();
         browser.open("https://a.example/");
         browser.session.next_ping();
-        browser.session.wheel(1.0);
+        browser.session.wheel(1.0, 1.0);
         browser.session.motion_due();
         browser
     }
@@ -129,7 +129,9 @@ impl Browser {
                 assert!(page.opened);
                 assert!(file.is_none_or(|file| (1..=page.files).contains(&file.number())));
             }
-            Outcome::Scrolled(y) => assert!(page.opened && y >= 0.0 && y.is_finite()),
+            Outcome::Scrolled(to) => {
+                assert!(page.opened && to.iter().all(|at| *at >= 0.0 && at.is_finite()));
+            }
             Outcome::LinkFollowed { .. } => {
                 assert!(page.opened && page.ready && page.clicks > 0);
                 page.clicks -= 1;

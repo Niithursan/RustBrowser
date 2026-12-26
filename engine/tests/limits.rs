@@ -20,6 +20,7 @@ fn load(html: &str) -> Page {
         width: WIDTH,
         height: HEIGHT,
         scale: 1.0,
+        scrollbar: 15
     }));
     page
 }

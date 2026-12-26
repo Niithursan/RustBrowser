@@ -24,7 +24,8 @@ fn drawn(style: &str) -> Vec<u8> {
     assert!(page.set_viewport(Viewport {
         width: SIZE,
         height: SIZE,
-        scale: 1.0
+        scale: 1.0,
+        scrollbar: 0
     }));
     let mut picture = Picture::new(SIZE, SIZE).unwrap();
     assert_eq!(page.draw(&mut picture), Some(Drawn::Complete));

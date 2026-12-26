@@ -374,7 +374,7 @@ impl Layout {
     pub(super) fn can_vanish(&self, flow: usize, column: bool) -> bool {
         let style = self.style(flow);
         match self.own(flow).map(|own| own.shrinks) {
-            None | Some(Shrinks::AsAnyBox) => style.clips,
+            None | Some(Shrinks::AsAnyBox) => style.clips && !style.only_clips(),
             Some(Shrinks::Never) => false,
             Some(Shrinks::WithPercentage) => !column && style.width.has_percentage(),
         }

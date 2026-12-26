@@ -22,7 +22,8 @@ fn load(contents: &str) -> Page {
     assert!(page.set_viewport(Viewport {
         width: WIDTH as u32,
         height: HEIGHT as u32,
-        scale: 1.0
+        scale: 1.0,
+        scrollbar: 0
     }));
     page
 }

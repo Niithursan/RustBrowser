@@ -14,7 +14,7 @@
 //! `overflow-wrap`, `vertical-align`), the box model (`width`, `height` and their minimums and
 //! maximums, margins, padding, borders, `border-radius`, `box-sizing`), positioning (`position`
 //! with a `sticky` that never moves, `top`, `right`, `bottom`, `left`, `z-index`, `float`,
-//! `clear`), `opacity`, `visibility`, `overflow` (`visible` and `hidden`),
+//! `clear`), `opacity`, `visibility`, `overflow` and its two longhands,
 //! backgrounds with CSS 2's values (a colour and one picture, its repeat,
 //! position and attachment), lists
 //! (`list-style` with CSS 2's types, but no picture), `counter-reset`,
@@ -224,6 +224,18 @@ impl WhiteSpace {
     }
 }
 
+impl Overflow {
+    pub fn name(self) -> &'static str {
+        match self {
+            Overflow::Visible => "visible",
+            Overflow::Hidden => "hidden",
+            Overflow::Clip => "clip",
+            Overflow::Scroll => "scroll",
+            Overflow::Auto => "auto",
+        }
+    }
+}
+
 /// Where a line may end inside words, and whether it may between them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum WordBreak {
@@ -234,6 +246,18 @@ pub enum WordBreak {
     KeepAll,
     /// The old name for `overflow-wrap: anywhere`.
     BreakWord,
+}
+
+/// What becomes of the contents that reach out of a box in one direction.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Overflow {
+    Visible,
+    Hidden,
+    /// As hidden, but the box does nothing else that one that hides does.
+    Clip,
+    Scroll,
+    /// They can be scrolled to if there are any.
+    Auto,
 }
 
 /// Whether a word that a whole line is too short for is broken.
@@ -576,7 +600,8 @@ pub enum Property {
     Opacity,
     Visibility,
     UserSelect,
-    Overflow,
+    OverflowX,
+    OverflowY,
     ListStyleType,
     ListStylePosition,
     Quotes,
@@ -650,6 +675,7 @@ const FLEX: [Property; 3] = [
     Property::FlexBasis,
 ];
 const FLEX_FLOW: [Property; 2] = [Property::FlexDirection, Property::FlexWrap];
+const OVERFLOWS: [Property; 2] = [Property::OverflowX, Property::OverflowY];
 const GAPS: [Property; 2] = [Property::RowGap, Property::ColumnGap];
 const PLACE_ITEMS: [Property; 2] = [Property::AlignItems, Property::JustifyItems];
 const PLACE_SELF: [Property; 2] = [Property::AlignSelf, Property::JustifySelf];
@@ -676,7 +702,7 @@ pub const RADII: [Property; 4] = [
 ];
 
 impl Property {
-    pub const COUNT: usize = 101;
+    pub const COUNT: usize = 102;
 
     pub fn index(self) -> usize {
         self as usize
@@ -895,9 +921,8 @@ pub enum Declared {
     },
     /// Whether a person can mark the text. `None` is `auto`: as around it.
     UserSelect(Option<bool>),
-    Overflow {
-        hidden: bool,
-    },
+    /// In one direction.
+    Overflow(Overflow),
     ListStyle(ListStyle),
     /// `list-style-position`.
     MarkerInside(bool),
@@ -975,15 +1000,17 @@ pub type ImageAt<'a> = &'a mut dyn FnMut(&str) -> ImageId;
 /// from left to right and down in every page: `margin-inline-start` is `margin-left`.
 /// What is no such name comes back as it is.
 fn physical(name: &str) -> Cow<'_, str> {
-    let corner = match name {
+    let other = match name {
         "border-start-start-radius" => "border-top-left-radius",
         "border-start-end-radius" => "border-top-right-radius",
         "border-end-end-radius" => "border-bottom-right-radius",
         "border-end-start-radius" => "border-bottom-left-radius",
+        "overflow-inline" => "overflow-x",
+        "overflow-block" => "overflow-y",
         _ => "",
     };
-    if !corner.is_empty() {
-        return Cow::Borrowed(corner);
+    if !other.is_empty() {
+        return Cow::Borrowed(other);
     }
     // What they were called before the standard had them.
     let old = ["-webkit-margin-", "-webkit-padding-", "-webkit-border-"];
@@ -1146,7 +1173,8 @@ pub fn read(
         "opacity" => Property::Opacity,
         "visibility" => Property::Visibility,
         "user-select" => Property::UserSelect,
-        "overflow" => Property::Overflow,
+        "overflow-x" => Property::OverflowX,
+        "overflow-y" => Property::OverflowY,
         "list-style-type" => Property::ListStyleType,
         "list-style-position" => Property::ListStylePosition,
         "quotes" => Property::Quotes,
@@ -1205,6 +1233,7 @@ pub fn read(
         | "background"
         | "flex"
         | "flex-flow"
+        | "overflow"
         | "gap"
         | "grid-gap"
         | "place-content"
@@ -1315,7 +1344,9 @@ pub fn read(
         Property::Opacity => one(&values).and_then(opacity),
         Property::Visibility => single(&values).and_then(visibility),
         Property::UserSelect => single(&values).and_then(user_select),
-        Property::Overflow => single(&values).and_then(overflow),
+        Property::OverflowX | Property::OverflowY => {
+            single(&values).and_then(overflow).map(Declared::Overflow)
+        }
         Property::ListStyleType => single(&values)
             .and_then(list_style)
             .map(Declared::ListStyle),
@@ -1896,14 +1927,16 @@ fn of_table(property: Property, keyword: &str) -> Option<Declared> {
     })
 }
 
-/// Boxes that scroll inside the page are not supported.
-fn overflow(value: &Value) -> Option<Declared> {
-    let hidden = match keyword(value).as_str() {
-        "visible" => false,
-        "hidden" => true,
+fn overflow(value: &Value) -> Option<Overflow> {
+    Some(match keyword(value).as_str() {
+        "visible" => Overflow::Visible,
+        "hidden" => Overflow::Hidden,
+        "clip" => Overflow::Clip,
+        "scroll" => Overflow::Scroll,
+        // The second is an old name for it.
+        "auto" | "overlay" => Overflow::Auto,
         _ => return None,
-    };
-    Some(Declared::Overflow { hidden })
+    })
 }
 
 fn list_style(value: &Value) -> Option<ListStyle> {
@@ -2432,6 +2465,7 @@ fn shorthand(
         "list-style" => vec![Property::ListStyleType, Property::ListStylePosition],
         "flex" => FLEX.to_vec(),
         "flex-flow" => FLEX_FLOW.to_vec(),
+        "overflow" => OVERFLOWS.to_vec(),
         "gap" | "grid-gap" => GAPS.to_vec(),
         "place-content" => vec![Property::AlignContent, Property::JustifyContent],
         "place-items" => PLACE_ITEMS.to_vec(),
@@ -2487,6 +2521,15 @@ fn shorthand(
                     .zip([row.clone(), column.clone()])
                     .collect(),
             )
+        }
+        "overflow" => {
+            let (across, down) = match whole[..] {
+                [(both, _)] => (both, both),
+                [(across, _), (down, _)] => (across, down),
+                _ => return None,
+            };
+            let values = [overflow(across)?, overflow(down)?].map(Declared::Overflow);
+            Some(OVERFLOWS.into_iter().zip(values).collect())
         }
         "place-content" => place_content(&whole),
         "place-items" => place_item(PLACE_ITEMS, &whole),
@@ -3289,7 +3332,6 @@ mod tests {
                 collapses: true
             }
         );
-        assert_eq!(one("overflow: hidden"), Declared::Overflow { hidden: true });
         for dropped in [
             "top: 3",
             "z-index: 1.5",
@@ -3297,12 +3339,29 @@ mod tests {
             "float: center",
             "clear: all",
             "opacity: half",
-            "overflow: scroll",
-            "overflow: auto",
-            "overflow: hidden visible",
+            "overflow: none",
+            "overflow: auto auto auto",
+            "overflow-x: auto hidden",
         ] {
             assert!(parse(dropped).is_err(), "{dropped}");
         }
+    }
+
+    #[test]
+    fn overflow_is_said_for_both_directions_or_each() {
+        let read = |text: &str| parse(text).unwrap();
+        let of = |x, y| {
+            let [x, y] = [x, y].map(Declared::Overflow);
+            vec![(Property::OverflowX, x), (Property::OverflowY, y)]
+        };
+        use Overflow::{Auto, Clip, Hidden, Scroll, Visible};
+        assert_eq!(read("overflow: hidden"), of(Hidden, Hidden));
+        assert_eq!(read("overflow: visible scroll"), of(Visible, Scroll));
+        assert_eq!(read("overflow: clip overlay"), of(Clip, Auto));
+        assert_eq!(read("overflow-x: auto"), of(Auto, Auto)[..1]);
+        assert_eq!(read("overflow-y: hidden"), of(Hidden, Hidden)[1..]);
+        assert_eq!(read("overflow-inline: auto"), read("overflow-x: auto"));
+        assert_eq!(read("overflow-block: clip"), read("overflow-y: clip"));
     }
 
     #[test]

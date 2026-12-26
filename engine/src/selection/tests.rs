@@ -26,6 +26,7 @@ fn page(html: &str) -> Page {
         width: 400,
         height: 300,
         scale: 1.0,
+        scrollbar: 0
     }));
     page
 }

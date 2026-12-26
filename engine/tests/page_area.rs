@@ -22,6 +22,7 @@ const fn size(width: u32, height: u32, scale: f32) -> Viewport {
         width,
         height,
         scale,
+        scrollbar: 0,
     }
 }
 
@@ -222,12 +223,12 @@ fn a_long_page_stays_where_it_was_scrolled_when_it_is_restyled() {
         @media (min-width: 400px) {{ p {{ color: green }} }}</style>{lines}"
     ));
     draw(&mut page, NARROW);
-    let scrolled = page.input(Input::Wheel { y: 400.0 });
-    assert_eq!(scrolled, [Event::Scrolled { y: 400.0 }]);
+    let scrolled = page.input(Input::Wheel { x: 0.0, y: 400.0 });
+    assert_eq!(scrolled, [Event::Scrolled { x: 0.0, y: 400.0 }]);
     draw(&mut page, WIDE);
     assert_eq!(page.next_event(), None);
-    let back = page.input(Input::Wheel { y: -400.0 });
-    assert_eq!(back, [Event::Scrolled { y: 0.0 }]);
+    let back = page.input(Input::Wheel { x: 0.0, y: -400.0 });
+    assert_eq!(back, [Event::Scrolled { x: 0.0, y: 0.0 }]);
 }
 
 /// A PNG file of one pixel.

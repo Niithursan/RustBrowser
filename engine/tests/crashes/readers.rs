@@ -63,6 +63,7 @@ pub fn html(bytes: &[u8]) {
         width: 200,
         height: 120,
         scale: 1.0,
+        scrollbar: 15,
     };
     assert!(page.set_viewport(size));
     let mut picture = Picture::new(size.width, size.height).expect("a size the engine draws");
@@ -84,7 +85,7 @@ pub fn html(bytes: &[u8]) {
                 }
             }
             let _ = page.draw(&mut picture);
-            let _ = page.input(Input::Wheel { y: 30.0 });
+            let _ = page.input(Input::Wheel { x: 0.0, y: 30.0 });
             // Fuzzing makes what there is show at once.
             match page.resumes_in() {
                 Some(wait) if wait <= Duration::from_millis(300) => std::thread::sleep(wait),
@@ -290,6 +291,7 @@ fn arriving(
         width: SIDE,
         height: SIDE,
         scale: 1.0,
+        scrollbar: 15,
     });
     assert!(usable);
     for piece in bytes.chunks(size) {
@@ -381,6 +383,7 @@ fn show(page: &[u8], style_sheet: Option<(&str, &[u8])>, image: Option<(&str, &[
         width: WIDTH,
         height: HEIGHT,
         scale: 1.25,
+        scrollbar: 19,
     });
     assert!(usable);
     let mut picture = Picture::new(WIDTH, HEIGHT).expect("a size the engine draws");

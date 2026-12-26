@@ -263,6 +263,7 @@ impl Worker {
             width: WIDTH,
             height: HEIGHT,
             scale: 1.0,
+            scrollbar: 0,
         });
         let picture = Picture::new(WIDTH, HEIGHT);
         let mut picture = picture.ok_or_else(|| gave_up("no picture of this size"))?;

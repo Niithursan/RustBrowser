@@ -57,6 +57,7 @@ const AREA: Viewport = Viewport {
     width: 200,
     height: 100,
     scale: 1.0,
+    scrollbar: 0,
 };
 
 fn fonts() -> Fonts {
@@ -585,7 +586,7 @@ fn a_fixed_background_stays_in_place_when_the_page_scrolls() {
         ] {
             let mut page = load(&place);
             assert_eq!(found(&draw(&mut page), BLUE), Some((before, 4)), "{place}");
-            page.input(Input::Wheel { y: 40.0 });
+            page.input(Input::Wheel { x: 0.0, y: 40.0 });
             assert_eq!(found(&draw(&mut page), BLUE), Some((after, 4)), "{place}");
         }
     }
@@ -775,7 +776,7 @@ fn many_and_huge_pictures_draw_what_shows_in_reasonable_time() {
         let mut page = load_with(&contents, files);
         for _ in 0..3 {
             draw(&mut page);
-            page.input(Input::Wheel { y: 30.0 });
+            page.input(Input::Wheel { x: 0.0, y: 30.0 });
         }
     }
     let took = start.elapsed();

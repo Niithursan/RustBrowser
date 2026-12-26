@@ -230,12 +230,23 @@ pub struct OwnTab {
     /// every page process. The page process is told only the scale it makes with the
     /// display's.
     zoom: Cell<f64>,
-    /// The page size (screen pixels) and scale, zoom included, last sent to the page
-    /// process.
-    sent: Cell<Option<(u32, u32, f64)>>,
+    /// The size last sent to the page process.
+    sent: Cell<Option<PageSize>>,
     showing: Cell<Showing>,
     /// The picture was given up while hidden, so showing asks for a new one.
     gave_up: Cell<bool>,
+}
+
+/// The size a page is drawn at, in screen pixels.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct PageSize {
+    width: u32,
+    height: u32,
+    /// With the tab's zoom.
+    scale: f64,
+    /// How wide its scrollbars are. They are the browser's as much as the page's, so
+    /// zooming does not change them.
+    scrollbar: u32,
 }
 
 /// Whose pages a page process holds. It never holds another's.
@@ -758,11 +769,11 @@ impl OwnTab {
     /// Sends the last size, if there was one, for a new picture. If that fails,
     /// the next `set_area` asks again.
     fn send_size(&self, process: &mut PageProcess) -> Result<(), String> {
-        let Some((width, height, scale)) = self.sent.get() else {
+        let Some(size) = self.sent.get() else {
             return Ok(());
         };
         process
-            .resize(width, height, scale as f32)
+            .resize(size.width, size.height, size.scale as f32, size.scrollbar)
             .map_err(|error| {
                 self.sent.set(None);
                 format!("The page could not be drawn ({error}).")
@@ -920,7 +931,7 @@ impl OwnTab {
                 (Input::PointerMoved { x, y, held }, Some(process)) => {
                     process.pointer_moved(x, y, held);
                 }
-                (Input::Wheel { y }, Some(process)) => process.wheel(y),
+                (Input::Wheel { x, y }, Some(process)) => process.wheel(x, y),
                 (Input::PointerButton { x, y, button }, Some(process)) => {
                     process.pointer_button(x, y, button);
                 }
@@ -1021,7 +1032,7 @@ impl OwnTab {
         let mut left = Vec::new();
         for change in changes {
             match &change {
-                Change::Scrolled(y) => self.history.borrow_mut().scrolled(*y),
+                Change::Scrolled(to) => self.history.borrow_mut().scrolled(*to),
                 Change::Title(title) => {
                     self.titled.set(true);
                     if self.before.borrow().is_some() {
@@ -1169,10 +1180,10 @@ impl OwnTab {
         }
         for change in changes.iter() {
             self.partial.borrow_mut().hear(change);
-            if let Change::Scrolled(y) = change
+            if let Change::Scrolled(to) = change
                 && goes_by_page
             {
-                self.scrolled_while_asking(*y);
+                self.scrolled_while_asking(*to);
             }
         }
         changes.retain(|change| match change {
@@ -1184,13 +1195,13 @@ impl OwnTab {
 
     /// The page still shown was scrolled, which both lists have to know: the one with it, and
     /// the one that goes on to the page asked for.
-    fn scrolled_while_asking(&self, y: f32) {
+    fn scrolled_while_asking(&self, to: [f32; 2]) {
         let mut asking = self.asking.borrow_mut();
         let Some(asking) = asking.as_mut() else {
             return;
         };
         let Some(list) = &mut asking.list else { return };
-        list.scrolled(y);
+        list.scrolled(to);
         let mut next = list.clone();
         if asking.load != Load::Reload {
             next.follow(self.place());
@@ -1409,10 +1420,14 @@ impl OwnTab {
     /// How far down the page is scrolled, in CSS pixels, for tests.
     #[cfg(test)]
     pub fn scroll(&self) -> f32 {
-        self.process
-            .borrow()
-            .as_ref()
-            .map_or(0.0, PageProcess::scroll)
+        self.scrolled()[1]
+    }
+
+    /// How far to the right and down, for tests.
+    #[cfg(test)]
+    pub fn scrolled(&self) -> [f32; 2] {
+        let process = self.process.borrow();
+        process.as_ref().map_or([0.0; 2], PageProcess::scroll)
     }
 
     /// The addresses in the tab's list, for tests.
@@ -1487,7 +1502,7 @@ impl OwnTab {
         self.zoom.set(zoom);
         self.area.set_zoom(zoom);
         match self.sent.get() {
-            Some((width, height, _)) => self.ask_for_size(width, height),
+            Some(size) => self.ask_for_size(size.width, size.height),
             None => Ok(()),
         }
     }
@@ -1499,7 +1514,12 @@ impl OwnTab {
     /// Has the page drawn at a size in screen pixels, unless it already is at the
     /// current scale and zoom.
     fn ask_for_size(&self, width: u32, height: u32) -> Result<(), String> {
-        let size = Some((width, height, self.scale.get() * self.zoom.get()));
+        let size = Some(PageSize {
+            width,
+            height,
+            scale: self.scale.get() * self.zoom.get(),
+            scrollbar: crate::page_area::scrollbar(self.scale.get()),
+        });
         if self.sent.get() == size {
             return Ok(());
         }
@@ -1829,7 +1849,7 @@ mod tests {
             tab.area().take_input();
             send(WM_MOUSEWHEEL, (-120i16 as u16 as usize) << 16);
             match tab.area().take_input()[..] {
-                [Input::Wheel { y }] => y,
+                [Input::Wheel { x: 0.0, y }] => y,
                 ref other => panic!("{other:?}"),
             }
         };

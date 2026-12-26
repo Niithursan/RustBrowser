@@ -19,11 +19,13 @@
 //! until that is done.
 
 use crate::address::Base;
+use crate::bars::Bars;
 use crate::dom::{self, Document};
 use crate::flow::{self, FlowTree};
 use crate::html::{self, Parsed, tree_builder::Copy};
 use crate::image::{File, Images, Missing, Seen};
-use crate::layout::{Layout, LayoutCache, LayoutTree};
+use crate::layout::beside_bars::{BesideBars, Sources};
+use crate::layout::{LayoutCache, LayoutTree};
 use crate::pace::{Pace, Progress};
 use crate::style::sheets::{Arrived, Collector, MOST_WANTED, RuleSet, Sheets};
 use crate::style::{self, Computing, Ignored, ShownPicture, Styles};
@@ -259,9 +261,9 @@ enum Stage {
     /// Decoding the pictures.
     Decoding,
     /// Laying out for this viewport, once that has started.
-    Layout(Option<Box<(Viewport, Layout)>>),
+    Layout(Option<Box<BesideBars>>),
     /// Laid out, and what is drawn is not listed yet.
-    Listing(Box<(Viewport, LayoutTree, LayoutCache)>),
+    Listing(Box<(Viewport, LayoutTree, LayoutCache, Bars)>),
     Done,
 }
 
@@ -322,8 +324,8 @@ pub struct Made {
     pub flow: Arc<FlowTree>,
     pub images: Images,
     pub ignored: Ignored,
-    /// For this viewport, if there was one.
-    pub drawing: Option<(Viewport, Drawing, LayoutCache)>,
+    /// `None` if there was no viewport.
+    pub drawing: Option<(Drawing, LayoutCache)>,
 }
 
 /// What a page shows while it loads.
@@ -571,25 +573,24 @@ impl Making {
                 let Some(viewport) = around.viewport else {
                     return (Stage::Done, Progress::Done);
                 };
-                let under_way = under_way.filter(|under_way| under_way.0 == viewport);
-                let mut under_way = under_way.unwrap_or_else(|| {
-                    let layout = Layout::new(
-                        &made.document,
-                        Arc::clone(&made.styles),
-                        Arc::clone(&made.flow),
-                        around.fonts,
-                        viewport.area(),
-                        LayoutCache::default(),
-                    );
-                    Box::new((viewport, layout))
+                let under_way = under_way.filter(|under_way| under_way.viewport == viewport);
+                let sources = Sources {
+                    document: &made.document,
+                    styles: &made.styles,
+                    flow: &made.flow,
+                    fonts: around.fonts,
+                };
+                let under_way = under_way.unwrap_or_else(|| {
+                    let cache = LayoutCache::default();
+                    Box::new(BesideBars::new(sources, viewport, cache))
                 });
-                let progress = under_way.1.run(pace);
-                if progress != Progress::Done {
-                    return (Stage::Layout(Some(under_way)), progress);
+                match under_way.run(sources, pace) {
+                    Ok((tree, cache, bars)) => {
+                        let laid_out = Box::new((viewport, tree, cache, bars));
+                        (Stage::Listing(laid_out), Progress::Done)
+                    }
+                    Err((under_way, progress)) => (Stage::Layout(Some(under_way)), progress),
                 }
-                let (tree, cache) = under_way.1.into_tree();
-                let listing = Stage::Listing(Box::new((viewport, tree, cache)));
-                (listing, Progress::Done)
             }
             // The page area has another size by now.
             Stage::Listing(of) if around.viewport != Some(of.0) => {
@@ -597,9 +598,8 @@ impl Making {
             }
             Stage::Listing(_) if pace.ends_before_long_step() => (stage, Progress::More),
             Stage::Listing(of) => {
-                let (viewport, tree, cache) = *of;
-                let drawing = Drawing::new(tree, &made.images, viewport);
-                made.drawing = Some((viewport, drawing, cache));
+                let (_, tree, cache, bars) = *of;
+                made.drawing = Some((Drawing::new(tree, bars, &made.images), cache));
                 (Stage::Done, Progress::Done)
             }
             stage => (stage, Progress::Done),

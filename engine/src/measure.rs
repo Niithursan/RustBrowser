@@ -250,6 +250,7 @@ mod tests {
             width: 800,
             height: 600,
             scale: 1.0,
+            scrollbar: 0,
         });
         let measured = page.measure(selectors)?.into_iter();
         Some(measured.map(|m| (m.data[0].1.clone(), m)).collect())
