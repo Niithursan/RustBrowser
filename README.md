@@ -1326,7 +1326,7 @@ seen, and they are dropped when they are more than two screens away. The files s
 memory, so they come back when the page scrolls to them again. A picture that shows at half
 its size or smaller is kept at the smallest halving that is still as large as it shows, and
 decoded again when zooming or resizing needs more. All decoded pictures of a page and their
-copies at the exact size take at most 256 MiB together; one on the screen that does not fit
+copies at the exact size take at most 256 MiB together, the copies at most 64 MiB of it; one on the screen that does not fit
 leaves its space empty. After a jump to large pictures the page shows first and they follow.
 
 A page arrives in pieces of any size and always ends the same as when it is loaded at once
@@ -1394,7 +1394,7 @@ page is scrolled, resized or zoomed and when another tab is shown, until you cli
 text, an empty place, a form field or a link, or another page opens. Copying it is not available yet, nor is marking with the
 arrow keys. Find and print are not
 available yet; Ctrl+P says so and offers **Open in system engine** for a website (on a stopped or refusal page, all three require a website page). An own-engine tab never sleeps: hidden, it keeps its page process and gives up
-only the memory of its picture, which is drawn again when the tab is shown. A click
+the memory of its picture and of the decoded pictures on its page, which come back when the tab is shown. A click
 on a link opens that test page in the same tab, with its address and title, and Back and Forward return to where each page was scrolled to. A link to a
 website is treated like a typed address, so for now it shows the refusal page. A link to
 anything else, such as a mail address, opens nowhere, and a notice says so; that includes a
@@ -1540,7 +1540,8 @@ how is in
 test page takes to open, draw, scroll and resize, and on Linux its peak memory, with a
 process for each page. CI adds that table to the job summary. A page over its memory limit
 (48 MiB, Long 96 MiB; on Windows 22 MiB, Long 64 MiB for a real page process) fails the test; times
-never do.
+never do. An optimised run also reads a book of our own with 164 large pictures
+(`engine/tests/book/`) to its end, which may take 160 MiB.
 
 Development uses feature branches and pull requests into `main`, with Conventional
 Commits. See [CONTRIBUTING.md](https://github.com/Niithursan/RustBrowser/blob/main/CONTRIBUTING.md) for the workflow and release steps.

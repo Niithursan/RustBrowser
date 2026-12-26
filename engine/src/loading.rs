@@ -642,9 +642,14 @@ impl Making {
                 self.most_memory().saturating_sub(takes)
             }
             Stage::Flow(building) => building.memory_left(),
-            Stage::Checking => {
+            Stage::Checking | Stage::Layout(_) | Stage::Listing(_) | Stage::Done => {
                 let takes = self.made.images.takes();
                 self.made.flow.memory_left.saturating_sub(takes)
+            }
+            Stage::Pictures => {
+                let styles = self.made.styles.memory();
+                let takes = flow::memory_before(&self.made.document, styles);
+                self.most_memory().saturating_sub(takes)
             }
             _ => usize::MAX,
         }

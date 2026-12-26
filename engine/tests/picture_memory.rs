@@ -286,3 +286,89 @@ fn pictures_beside_the_screen_are_there_before_the_page_scrolls_to_them() {
         assert!(draw(&mut page, SCREEN) == draw(&mut same, SCREEN));
     }
 }
+
+#[test]
+fn a_background_that_does_not_repeat_is_dropped_when_it_is_far_away() {
+    let images = [striped(1, 300, 200)];
+    let html = format!(
+        "{BLOCKS}<div style='height: 5000px; background: url(1.png) no-repeat'></div>\
+         <div style='height: 900px; width: 900px; background: url(1.png) repeat-x 0 700px'></div>"
+    );
+    let mut page = open(&html, &images, SCREEN);
+    draw(&mut page, SCREEN);
+    assert_eq!(page.picture_memory(), 300 * 200 * 4);
+    scroll(&mut page, 2000.0);
+    draw(&mut page, SCREEN);
+    assert!(!rest(&mut page));
+    assert_eq!(page.picture_memory(), 0);
+    scroll(&mut page, 1e6);
+    draw(&mut page, SCREEN);
+    assert_eq!(page.picture_memory(), 300 * 200 * 4);
+}
+
+#[test]
+fn a_page_shown_again_has_its_large_pictures_in_the_first_drawing() {
+    let images = [plain("large.png", 4000, 4000, RED)];
+    let html = format!("{BLOCKS}<img src=large.png width=200>");
+    let mut page = open(&html, &images, SCREEN);
+    draw(&mut page, SCREEN);
+    rest(&mut page);
+    page.set_hidden(true);
+    page.set_hidden(false);
+    assert_eq!(colour(&draw(&mut page, SCREEN), 100, 100), RED);
+    assert!(!rest(&mut page));
+}
+
+#[test]
+fn which_pictures_fit_does_not_depend_on_what_was_shown_before() {
+    let images = [
+        plain("red.png", 8192, 4096, RED),
+        plain("blue.png", 8192, 4096, BLUE),
+        plain("green.png", 8192, 4096, [0, 128, 0]),
+    ];
+    let img = |name: &str, top: u32| {
+        format!("<img src={name}.png style='position: absolute; left: 0; top: {top}px'>")
+    };
+    // Below, only the last two show; above, all three, and there is room for two.
+    let html = img("red", 0).replace("top: 0", "height: 300px; top: 0")
+        + &img("blue", 200)
+        + &img("green", 400)
+        + "<div style='height: 6000px'></div>";
+    let mut page = open(&(BLOCKS.to_owned() + &html), &images, SCREEN);
+    let tall = Viewport {
+        height: 500,
+        ..SCREEN
+    };
+    assert!(page.set_viewport(tall));
+    let shown = |page: &mut Page| {
+        draw(page, tall);
+        rest(page);
+        let picture = draw(page, tall);
+        [50, 250, 450].map(|y| colour(&picture, 10, y))
+    };
+    let first = shown(&mut page);
+    assert_eq!(first, [RED, BLUE, BLUE]);
+    scroll(&mut page, 350.0);
+    shown(&mut page);
+    scroll(&mut page, -350.0);
+    assert_eq!(shown(&mut page), first);
+}
+
+/// All of them would keep the page from answering for long.
+#[test]
+fn one_drawing_decodes_only_so_many_small_pictures() {
+    let dot = "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==";
+    let tags: String = (0..6000)
+        .map(|n| format!("<img src='{dot}#{n}' style='position: absolute; top: 5000px'>"))
+        .collect();
+    let mut page = open(&(BLOCKS.to_owned() + &tags), &[], SCREEN);
+    draw(&mut page, SCREEN);
+    assert_eq!(page.picture_memory(), 0);
+    scroll(&mut page, 1e6);
+    draw(&mut page, SCREEN);
+    let at_once = page.picture_memory() / 4;
+    assert!((1..6000).contains(&at_once), "{at_once}");
+    rest(&mut page);
+    draw(&mut page, SCREEN);
+    assert_eq!(page.picture_memory(), 6000 * 4);
+}

@@ -215,7 +215,8 @@ pub enum Event {
     /// The page can be shown for the first time. More of it may still arrive.
     Ready,
     /// The page looks different than before, because more of it arrived, its styles for a
-    /// new size of the page area are there or something else is marked: draw it again.
+    /// new size of the page area are there, something else is marked or a picture on the
+    /// screen was decoded late: draw it again. That can also come after `Complete`.
     Changed,
     /// The page is loaded: all its contents and files are in it, but for those that
     /// are missing.
@@ -662,7 +663,7 @@ impl Page {
         if hidden {
             self.hold = None;
             self.release();
-            self.decoded.clear();
+            self.decoded.hide();
         }
     }
 

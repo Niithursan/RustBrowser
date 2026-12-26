@@ -7,17 +7,22 @@
 //! always made in the same way, so a picture looks the same whatever was shown before.
 
 use super::{Bitmap, File, Header, ImageId, Images, Scaled, ScaledKey, Side, Tile, scale};
+use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet, VecDeque};
 
 /// What the pixels of one page's pictures may take together, in bytes, those included that
 /// are scaled to the exact size. Pictures on the screen that do not fit stay empty.
 pub const MAX_DECODED: usize = 256 * 1024 * 1024;
-/// What pictures may take that are kept from looking whether they are damaged until the page
-/// is first drawn, so that those at its beginning are not decoded twice.
+/// How many bytes of pixels are kept for the first drawing from finding out which pictures
+/// are damaged, so that those at the beginning of the page are not decoded twice.
 const MOST_KEPT_EARLY: usize = 32 * 1024 * 1024;
 /// How many bytes of pixels one drawing may decode before it is done. The others that show
 /// come after it, for the next drawing.
 const MOST_AT_ONCE: usize = 32 * 1024 * 1024;
+/// How many bytes a picture counts there at least, as very small ones take their time too.
+const LEAST_COUNTED: usize = 16 * 1024;
+/// No side is so long that it can be halved more often.
+const MOST_HALVED: u8 = super::MAX_SIDE.ilog2() as u8 + 1;
 /// How far from the screen pictures are decoded before they are seen, and how far away they
 /// are dropped, in heights of the page area, or sideways in widths of it.
 const NEAR: f32 = 1.0;
@@ -63,6 +68,27 @@ impl Use {
             }
         };
         away(0, left, right).max(away(1, top, bottom))
+    }
+}
+
+/// Which pictures come first when there is not room for all: the nearer ones, and of those
+/// on the screen the ones that are drawn first. So what shows goes by the position alone.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Rank {
+    distance: f32,
+    /// Its place among those that the page draws.
+    place: usize,
+}
+
+impl Rank {
+    const LAST: Rank = Rank {
+        distance: f32::INFINITY,
+        place: usize::MAX,
+    };
+
+    fn order(&self, other: &Rank) -> Ordering {
+        let nearer = self.distance.total_cmp(&other.distance);
+        nearer.then(self.place.cmp(&other.place))
     }
 }
 
@@ -148,7 +174,7 @@ pub struct Key {
 struct Awaited {
     image: ImageId,
     key: Key,
-    distance: f32,
+    rank: Rank,
 }
 
 /// The decoded pictures of a page.
@@ -158,8 +184,8 @@ pub struct Decoded {
     /// What those take.
     bytes: usize,
     scaled: Scaled,
-    /// The pictures that are not too far away from what was drawn last, and how far.
-    needed: HashMap<Key, f32>,
+    /// The pictures that are not too far away from what was drawn last.
+    needed: HashMap<Key, Rank>,
     /// Those of them that are to be decoded, the nearest first.
     awaited: VecDeque<Awaited>,
     /// The exact sizes of those that are needed.
@@ -170,6 +196,8 @@ pub struct Decoded {
     memory: usize,
     /// The same as long as the page loads.
     room: Option<usize>,
+    /// Nobody saw the page since they were given up for that: what shows comes back at once.
+    was_hidden: bool,
 }
 
 impl Decoded {
@@ -182,7 +210,7 @@ impl Decoded {
     /// missing on the screen.
     pub fn awaits(&self, on_screen: bool) -> bool {
         match self.awaited.front() {
-            Some(next) => !on_screen || next.distance == 0.0,
+            Some(next) => !on_screen || next.rank.distance == 0.0,
             None => !on_screen && !self.to_scale.is_empty(),
         }
     }
@@ -193,6 +221,12 @@ impl Decoded {
             room: self.room,
             ..Decoded::default()
         };
+    }
+
+    /// The same because nobody sees the page any more.
+    pub fn hide(&mut self) {
+        self.clear();
+        self.was_hidden = true;
     }
 
     /// Decodes no more for what was drawn last: something else will be.
@@ -208,7 +242,7 @@ impl Decoded {
         self.needed.clear();
         self.sizes.clear();
         self.stop();
-        for shown in uses {
+        for (place, shown) in uses.iter().enumerate() {
             let distance = shown.distance(screen);
             if distance > FAR {
                 continue;
@@ -224,27 +258,32 @@ impl Decoded {
             if self.sizes.insert(size) && distance <= NEAR && !self.scaled.has(size) {
                 self.to_scale.push(size);
             }
-            let nearest = self.needed.entry(key).or_insert(f32::INFINITY);
-            if distance < *nearest {
+            let rank = Rank { distance, place };
+            let first = self.needed.entry(key).or_insert(Rank::LAST);
+            if rank.order(first).is_lt() {
                 if distance <= NEAR && !self.held.contains_key(&key) && !file.is_damaged() {
                     self.awaited.push_back(Awaited {
                         image: shown.image,
                         key,
-                        distance,
+                        rank,
                     });
                 }
-                *nearest = distance;
+                *first = rank;
             }
         }
         // Only the nearest place of each counts.
         let needed = &self.needed;
         self.awaited
-            .retain(|next| needed.get(&next.key) == Some(&next.distance));
-        let nearest_first = |a: &Awaited, b: &Awaited| a.distance.total_cmp(&b.distance);
-        self.awaited.make_contiguous().sort_by(nearest_first);
+            .retain(|next| needed.get(&next.key) == Some(&next.rank));
+        let awaited = self.awaited.make_contiguous();
+        awaited.sort_by(|a, b| a.rank.order(&b.rank));
         self.drop_the_rest();
 
-        let mut left = if all { usize::MAX } else { MOST_AT_ONCE };
+        let mut left = match std::mem::take(&mut self.was_hidden) {
+            _ if all => usize::MAX,
+            true => MAX_DECODED,
+            false => MOST_AT_ONCE,
+        };
         while self.awaits(true)
             && let Some(next) = self.awaited.front()
         {
@@ -252,7 +291,7 @@ impl Decoded {
                 Some((_, header)) if self.larger(next.key).is_none() => header.bytes(),
                 _ => 0,
             };
-            let Some(after) = left.checked_sub(cost) else {
+            let Some(after) = left.checked_sub(cost.max(LEAST_COUNTED)) else {
                 break;
             };
             left = after;
@@ -272,13 +311,13 @@ impl Decoded {
             if let Some(size) = self.to_scale.pop()
                 && let Some(bitmap) = self.held.get(&size.0)
             {
-                let most = MAX_DECODED.min(self.memory()).saturating_sub(self.bytes);
+                let most = self.most_scaled();
                 self.scaled.make_early(size, bitmap, most);
             }
             return false;
         };
         let bitmap = self.make(images, &next);
-        let is_seen = bitmap.is_some() && next.distance == 0.0;
+        let is_seen = bitmap.is_some() && next.rank.distance == 0.0;
         if let Some(bitmap) = bitmap {
             self.hold(next.key, bitmap);
         }
@@ -295,7 +334,7 @@ impl Decoded {
         let from = self.larger(next.key);
         // What the larger one takes is there already.
         let working = from.map_or(header.takes(), |_| bytes);
-        let most = self.most_beside(bytes, working, next.distance)?;
+        let most = self.most_beside(bytes, working, next.rank)?;
         let Some(from) = from else {
             self.shrink_to(most);
             return Some(file.decode(header)?.halved_times(level));
@@ -322,18 +361,22 @@ impl Decoded {
     }
 
     /// How much the others may take beside `bytes` more that take `working` until they are
-    /// there. `None` if that is not even enough when all that are further away give way.
-    fn most_beside(&self, bytes: usize, working: usize, distance: f32) -> Option<usize> {
-        let memory = self.memory().checked_sub(working)?;
+    /// there. `None` if that is not even enough when all that come after it give way.
+    fn most_beside(&self, bytes: usize, working: usize, rank: Rank) -> Option<usize> {
+        let memory = self.memory_now().checked_sub(working)?;
         let most = MAX_DECODED.checked_sub(bytes)?.min(memory);
-        let near = self.held.iter();
-        let near = near.filter(|(key, _)| self.distance(key) <= distance);
-        let near: usize = near.map(|(_, bitmap)| bitmap.pixels.len()).sum();
-        (near <= most).then_some(most)
+        // Not to go through all of very many small ones for each.
+        if self.bytes() <= most {
+            return Some(most);
+        }
+        let first = self.held.iter();
+        let first = first.filter(|(key, _)| self.rank(key).order(&rank).is_le());
+        let first: usize = first.map(|(_, bitmap)| bitmap.pixels.len()).sum();
+        (first <= most).then_some(most)
     }
 
     /// What there is for pixels now, with what decoding takes.
-    fn memory(&self) -> usize {
+    fn memory_now(&self) -> usize {
         self.memory.min(self.room.unwrap_or(usize::MAX))
     }
 
@@ -344,20 +387,27 @@ impl Decoded {
         self.shrink_to(room.unwrap_or(usize::MAX));
     }
 
-    /// How far away a picture that is here was in the last drawing.
-    fn distance(&self, key: &Key) -> f32 {
-        self.needed.get(key).copied().unwrap_or(f32::INFINITY)
+    /// What the copies at the exact size may take beside the pictures they are made from.
+    fn most_scaled(&self) -> usize {
+        MAX_DECODED
+            .min(self.memory_now())
+            .saturating_sub(self.bytes)
+    }
+
+    /// Where a picture that is here came in the last drawing.
+    fn rank(&self, key: &Key) -> Rank {
+        self.needed.get(key).copied().unwrap_or(Rank::LAST)
     }
 
     /// Drops pixels until the rest takes at most so many bytes: first those that are quickly
-    /// made again, then the pictures that are furthest away.
+    /// made again, then the pictures that come last.
     fn shrink_to(&mut self, most: usize) {
         if self.bytes() <= most {
             return;
         }
         self.scaled = Scaled::default();
         let mut keys: Vec<Key> = self.held.keys().copied().collect();
-        keys.sort_by(|a, b| self.distance(a).total_cmp(&self.distance(b)));
+        keys.sort_by(|a, b| self.rank(a).order(&self.rank(b)));
         while self.bytes > most
             && let Some(key) = keys.pop()
         {
@@ -423,11 +473,11 @@ impl Decoded {
         let key = if self.held.contains_key(&exact) {
             exact
         } else {
-            let smaller = (level..32).map(|level| Key { file, level });
+            let smaller = (level..=MOST_HALVED).map(|level| Key { file, level });
             let mut smaller = smaller.filter(|key| self.held.contains_key(key));
             self.larger(exact).or_else(|| smaller.next())?
         };
-        let most = MAX_DECODED.min(self.memory()).saturating_sub(self.bytes);
+        let most = self.most_scaled();
         let bitmap = self.held.get(&key)?;
         Some(self.scaled.tile(key, bitmap, sides, (columns, rows), most))
     }
@@ -492,27 +542,28 @@ mod tests {
             memory: 100,
             ..Decoded::default()
         };
+        let rank = |distance: f32| Rank { distance, place: 0 };
         // 16 bytes each, and one that was not in the last drawing.
         for (file, distance) in [(1, 0.0), (2, 0.5), (3, 1.5), (4, f32::INFINITY)] {
             decoded.hold(key(file), bitmap(2, &[[file as u8; 4]; 4]));
-            decoded.needed.insert(key(file), distance);
+            decoded.needed.insert(key(file), rank(distance));
         }
         let files = |decoded: &Decoded| {
             let mut files: Vec<u64> = decoded.held.keys().map(|key| key.file).collect();
             files.sort();
             files
         };
-        assert_eq!(decoded.most_beside(16, 36, 0.0), Some(64));
+        assert_eq!(decoded.most_beside(16, 36, rank(0.0)), Some(64));
         // Without those further away there would still not be enough.
-        assert_eq!(decoded.most_beside(16, 80, 0.5), None);
-        let most = decoded.most_beside(16, 60, 0.5).unwrap();
+        assert_eq!(decoded.most_beside(16, 80, rank(0.5)), None);
+        let most = decoded.most_beside(16, 60, rank(0.5)).unwrap();
         decoded.shrink_to(most);
         assert_eq!(files(&decoded), [1, 2]);
         // The page needs the memory itself.
         decoded.set_room(Some(20));
         assert_eq!((files(&decoded), decoded.bytes()), (vec![1], 16));
         decoded.clear();
-        assert_eq!(decoded.memory(), 0);
+        assert_eq!(decoded.memory_now(), 0);
     }
 
     #[test]

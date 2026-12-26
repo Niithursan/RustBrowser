@@ -1,4 +1,5 @@
-//! How long each shipped test page takes and how much memory it needs at most.
+//! How long each shipped test page takes and how much memory it needs at most, and in an
+//! optimised build the same for a book with many large pictures.
 //!
 //! The memory limit is enforced; the times are only reported, because they
 //! depend on the machine. Each page is measured in a process of its own, with

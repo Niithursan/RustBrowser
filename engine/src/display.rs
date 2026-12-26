@@ -379,9 +379,24 @@ fn pictures(steps: &[Step], images: &Images) -> Vec<Use> {
                 area,
                 tile,
                 repeat,
-                ..
+                pinned,
             } => {
-                let shown = window.clip.map_or(*area, |clip| area.within(clip));
+                let mut shown = window.clip.map_or(*area, |clip| area.within(clip));
+                // A pinned one moves over the area while the page scrolls.
+                if !pinned && !repeat.across {
+                    shown = shown.within(Edges {
+                        left: tile.left,
+                        right: tile.right,
+                        ..shown
+                    });
+                }
+                if !pinned && !repeat.down {
+                    shown = shown.within(Edges {
+                        top: tile.top,
+                        bottom: tile.bottom,
+                        ..shown
+                    });
+                }
                 let [across, down] = tile.sides(*repeat);
                 if let Some(size) = images.size(*image)
                     && shown.left < shown.right
