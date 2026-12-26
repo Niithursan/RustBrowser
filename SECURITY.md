@@ -24,7 +24,7 @@ was taken over.
 | Sites recognise the person or learn what else they read | No cookies, no referring page, the same few headers for everyone, though the browser's rare name is among them (see below). Connections and files kept for later belong to one tab and one site, and Windows' check of certificates remembers nothing a site could use as a mark | `a_page_arrives_and_its_request_says_only_what_the_spec_lists`, `tabs_and_sites_share_no_connection`, `files_are_kept_only_while_the_tab_stays_on_the_site`, `whatever_a_tab_found_the_next_one_asks_for_the_same_again` |
 | One site reads another's pages or files | A page process holds one exact site; another gets a new one. A file whose server keeps it to its own site is missing elsewhere | `native_own_engine_follows_links_across_sites`, `a_file_that_another_site_keeps_to_itself_is_missing` |
 | A page uses up memory or time, or never answers | Limits on every size and number; 1 GiB for a page process and 256 MiB for the network process, checked every 10 ms; a page that does not answer for 5 seconds can be closed, and the browser never waits for one. Some pages still load for minutes or take one tab down (#297 to #300) | `just_below_the_limit_a_page_process_stays_and_just_above_it_is_ended`, `past_256_mib_it_is_ended_whichever_memory_it_is`, `engine/tests/limits.rs`, `request-rules/tests/loader.rs`, `native_own_engine_flood_holds_nothing_up` |
-| A page poses as the browser, or leads around a refusal | Refusal and stopped pages are the browser's own, with nothing from the page process on them. A link is only a request, judged like a typed address, and the tab goes by the address of the page it shows until the other site answers; a real site cannot open the browser's own pages or anything in the system engine | `native_own_engine_says_why_a_website_does_not_open`, `native_own_engine_stopped_page_and_reload`, `native_own_engine_follows_links_across_sites` |
+| A page poses as the browser, or leads around a refusal | Refusal and stopped pages are the browser's own, with nothing from the page process on them. A link is only a request, judged like a typed address, and the tab goes by the address of the page it shows until the other site answers; a real site cannot open the browser's own pages, and nothing in the system engine by itself. The menus of a page and its links are the browser's own too | `native_own_engine_says_why_a_website_does_not_open`, `native_own_engine_stopped_page_and_reload`, `native_own_engine_follows_links_across_sites`, `native_own_engine_opens_links_beside_and_has_menus` |
 | What only tests may do reaches people | The way to our test server is left out when a build is compiled, and a release build with it fails. Packaging refuses programs with the test-only modes | `fetching/tests/shipped.rs`, `the_page_program_with_test_only_modes_says_so_to_the_packaging`, `the_network_program_with_test_only_modes_says_so_to_the_packaging` |
 | A library has a flaw or was tampered with | Exact versions with checksums in `Cargo.lock`; each library in the programs has a published review or a record of ours (`docs/library-records.md`), checked by `cargo vet`; known flaws are looked for every day, also in the newest published version | `security.yml`, `validation/test_library_records.py`, `validation/test_published_audit.py` |
 | People go on using a version with a known flaw | A public build opens no website in the own engine from 60 days after it was built | `native_own_engine_stops_opening_websites_when_a_public_build_is_old` |
@@ -550,7 +550,9 @@ How each page process is kept apart and held to its limits:
   `https` or `http` address without a username or password is opened like a typed one, under every rule
   above, and gives a refusal page where one forbids it. Only a test page leads to test
   pages: a real site can open none of the browser's own pages, by a link or a redirect. Anything
-  else is refused with a notice, and nothing is ever handed to the system engine. A page
+  else is refused with a notice, and nothing is ever handed to the system engine unless the
+  person chooses that in a menu. With the address the page process says whether the link opens in the same tab,
+  in front of it or behind it; a wrong answer only puts the same page, under the same rules, in another tab. A page
   process may send one link for each click the browser sent it; one more ends it
   as a bad message. Only the latest click counts, for one link, for 5 seconds and while its
   tab is shown; any other link leads nowhere, also one of a page that was only slow. Until the site a link leads to has answered, the tab keeps the address
@@ -561,11 +563,21 @@ How each page process is kept apart and held to its limits:
   site answers, and a link followed then replaces the one that is waited for. The browser keeps the tab's back/forward list and numbers each
   page it sends; until the page process says that page is open, whatever it sends
   is about the page before and is ignored.
+- **Menus.** The menu of a page or a link is drawn by the toolbar page, never by the page
+  process. For a right-click the browser asks the page process, in a numbered question, which
+  link is at that point, and gets an address or none. The answer counts only for the latest
+  question, for 5 seconds, and not once the person has clicked or pressed a key, the tab is hidden or
+  another page opens; one that was never asked for ends the process. The browser keeps the
+  address with the tab it is about, and the toolbar page learns only which items to offer
+  (`PageMenu` in `src/own_place.rs`) and sends back only which was chosen. A false address
+  therefore gives no more than a link to it on the page would: a new tab opens it under every rule above, the
+  system engine opens only websites, and what is copied is a whole address without a
+  username or password.
 - **Input.** The page area has the keyboard while its tab is in use. Each key is
   offered to the browser's shortcuts first; those never reach the page. The page
   process gets only what is done in its own page area: keys, typed text (at most
   4,096 bytes of UTF-8), pointer positions, clicks (how many in a row, up to three, and
-  whether Shift is held), wheel turns and whether the area has the
+  whether Shift or Ctrl is held) and those of the middle button, where a menu was asked for, wheel turns and whether the area has the
   keyboard, each in a checked message. While the main button is held down it also gets
   positions outside its area, as text is marked past the edge; they stop when the button
   comes up, another window takes the pointer or the tab is hidden. Which text is marked

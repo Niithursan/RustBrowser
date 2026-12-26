@@ -20,7 +20,7 @@ use rust_browser::{
     },
     library::{Action, Data, Filter},
     navigation,
-    own_place::Place,
+    own_place::{PageMenu, Place},
     privacy::{self, ClearRequest, PrivateLease},
     security::{self, Decision},
     settings::{Settings, Theme},
@@ -676,6 +676,9 @@ struct WindowState {
     /// the page, and that page's focus event can arrive just after a new dropdown
     /// opened; it must not close the new one.
     menu_opened_at: Option<Instant>,
+    /// What the menu opened last over an own-engine page is about, and the tab it is of.
+    /// Kept until an item is chosen or the next such menu opens.
+    page_menu: Option<(TabId, PageMenu)>,
     /// An extension's own popup, open under the shield.
     extension_popup: Option<ExtensionPopup>,
     /// When focus leaving a popup closed it, and whose it was: the press on the
@@ -1947,6 +1950,7 @@ impl Session {
             menu_open: false,
             menu_area: None,
             menu_opened_at: None,
+            page_menu: None,
             extension_popup: None,
             popup_blurred: None,
             retired_popups: Vec::new(),
@@ -2563,6 +2567,7 @@ impl Session {
             menu_open: false,
             menu_area: None,
             menu_opened_at: None,
+            page_menu: None,
             extension_popup: None,
             popup_blurred: None,
             retired_popups: Vec::new(),
@@ -2852,7 +2857,7 @@ impl Session {
     /// diagnostics record.
     fn own_page(&mut self, id: TabId) {
         use crate::own_tab::Cause;
-        use page_bridge::host::Change;
+        use page_bridge::{host::Change, message::Opens};
         let panel = self.effective_panel();
         let current = self.current;
         let window = &mut self.windows[current];
@@ -2864,6 +2869,8 @@ impl Session {
         };
         let had_keyboard = own.area().is_focused();
         let mut links = Vec::new();
+        let mut beside = Vec::new();
+        let mut menu = None;
         let mut causes = Vec::new();
         let warning = own.warning();
         let changes = own.pump();
@@ -2908,7 +2915,23 @@ impl Session {
                 Change::Title(title) => {
                     tab.title = shown_title(&title, 120);
                 }
-                Change::LinkFollowed(address) => links.push(place.linked(&address)),
+                Change::LinkFollowed { address, opens } => {
+                    let in_front = match opens {
+                        Opens::Here => {
+                            links.push(place.linked(&address));
+                            continue;
+                        }
+                        Opens::InFront => true,
+                        Opens::Behind => false,
+                    };
+                    match place.linked_beside(&address) {
+                        Ok(place) => beside.push((place, in_front)),
+                        Err(refused) => links.push(Err(refused)),
+                    }
+                }
+                Change::MenuAt(link) => {
+                    menu = Some((PageMenu::new(place.clone(), link.as_deref()), own.menu_at()));
+                }
                 // The tab warns of it as long as it shows the page.
                 Change::Notice(_) | Change::StyleSheetMissing { .. } => {}
                 // The page area dims itself; the toolbar asks whether to wait.
@@ -2979,9 +3002,66 @@ impl Session {
                 let _ = self.toolbar.evaluate_script("window.startInstead()");
             }
         }
+        for (place, in_front) in beside {
+            if let Err(error) = self.open_own_tab_beside(place, in_front) {
+                self.notice = error.to_string();
+            }
+        }
+        if let Some((menu, at)) = menu {
+            self.open_page_menu(id, menu, at);
+        }
         // The title is saved with the session.
         self.persist();
         self.render();
+    }
+
+    /// Opens `place`, to which a link of the selected own-engine tab leads, in a new tab in
+    /// front of it, or behind it.
+    fn open_own_tab_beside(
+        &mut self,
+        place: Place,
+        in_front: bool,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let from = self.tabs.active().map(|tab| tab.id);
+        self.open_own_tab(place)?;
+        if in_front {
+            // Closing it leads back, as with a page's new window in the system engine.
+            if let Some(tab) = self.tabs.active_mut() {
+                tab.content.opener = from;
+            }
+            return self.activate();
+        }
+        if let Some(from) = from {
+            self.tabs.select(from);
+        }
+        self.show_selected()
+    }
+
+    /// Has the toolbar page open the menu over the page of own-engine tab `id`, at a point of
+    /// its page area. The toolbar learns only what the menu offers, not what it is about.
+    fn open_page_menu(&mut self, id: TabId, menu: PageMenu, (x, y): (f64, f64)) {
+        let Some(tab) = self.tabs.active().filter(|tab| tab.id == id) else {
+            return;
+        };
+        let (back, forward) = tab.content.engine.history();
+        let plan = self.current_layout();
+        // Something else is in the page area's place.
+        if self.effective_panel().is_some() {
+            return;
+        }
+        let Some(page) = plan.page else { return };
+        let script = ui::page_menu_script(&ui::OpenPageMenu {
+            x: page.0 + x - plan.toolbar.0,
+            y: page.1 + y - plan.toolbar.1,
+            bottom: page.1 + page.3 - plan.toolbar.1,
+            back,
+            forward,
+            offers: menu.offers(),
+        });
+        self.page_menu = Some((id, menu));
+        if self.toolbar.evaluate_script(&script).is_err() {
+            self.diagnostics.record(DiagnosticCode::CommandFailed);
+        }
     }
 
     /// Opens the tabs of a saved or closed window again and selects the one that was. A
@@ -5256,6 +5336,28 @@ impl Session {
                 self.panel = None;
                 self.open_tab(url)?;
                 self.activate()?;
+            }
+            Command::PageMenu(item) => {
+                let Some((tab, menu)) = self.page_menu.take() else {
+                    return Ok(());
+                };
+                if self.tabs.active().is_none_or(|active| active.id != tab) {
+                    return Ok(());
+                }
+                match item {
+                    ui::PageMenuItem::OpenLink => {
+                        self.open_own_tab_beside(menu.link()?, false)?;
+                    }
+                    ui::PageMenuItem::CopyLink => {
+                        if let Some(address) = menu.link_to_copy() {
+                            crate::native_clipboard::write_text(address)?;
+                        }
+                    }
+                    ui::PageMenuItem::OpenInSystemEngine => {
+                        self.open_tab(menu.in_system_engine()?)?;
+                        self.activate()?;
+                    }
+                }
             }
             // The prompt answers for the selected tab, which it was shown for.
             Command::WaitForPage => {

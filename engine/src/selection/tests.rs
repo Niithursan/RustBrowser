@@ -45,7 +45,11 @@ fn go(page: &mut Page, (x, y): (f32, f32)) -> Vec<Event> {
 }
 
 fn release(page: &mut Page, (x, y): (f32, f32)) -> Vec<Event> {
-    page.input(Input::PointerReleased { x, y })
+    page.input(Input::PointerReleased {
+        x,
+        y,
+        control: false,
+    })
 }
 
 /// Presses and releases the button `clicks` times.
@@ -522,7 +526,10 @@ fn a_link_is_followed_by_a_click_and_marked_by_a_drag() {
     // A hand is never quite still.
     press(&mut shown, (25.0, 5.0), 1, false);
     assert_eq!(go(&mut shown, (28.0, 6.0)), []);
-    let followed = Event::LinkFollowed("rust-browser:test/there".into());
+    let followed = Event::LinkFollowed {
+        address: "rust-browser:test/there".into(),
+        opens: crate::Opens::Here,
+    };
     assert_eq!(release(&mut shown, (28.0, 6.0)), [followed]);
     assert_eq!(marked(&mut shown), "");
 
@@ -612,4 +619,25 @@ fn very_long_words_and_paragraphs_are_marked_in_reasonable_time() {
     click(&mut shown, (100.0, 5.0), 3);
     let ends = shown.marked_ends().unwrap();
     assert_eq!(ends[1].1 - ends[0].1, word.len());
+}
+
+#[test]
+fn the_menu_takes_a_selection_away_unless_it_opens_on_it() {
+    let mut shown = page(TWO);
+    drag(&mut shown, 1, (37.0, 5.0), &[(61.0, 5.0)]);
+    assert_eq!(marked(&mut shown), "beta");
+    assert_eq!(shown.menu_at(45.0, 5.0).changed, None);
+    assert_eq!(marked(&mut shown), "beta");
+    assert_eq!(shown.menu_at(7.0, 5.0).changed, Some(Event::Changed));
+    assert_eq!(marked(&mut shown), "");
+    // It marks nothing itself.
+    assert_eq!(shown.menu_at(45.0, 5.0).changed, None);
+    assert_eq!(marked(&mut shown), "");
+
+    // Between two lines that are marked is on the selection too, and below all is not.
+    control_a(&mut shown);
+    assert_eq!(shown.menu_at(200.0, 18.0).changed, None);
+    drag(&mut shown, 1, (7.0, 5.0), &[(19.0, 5.0)]);
+    assert_eq!(shown.menu_at(200.0, 250.0).changed, Some(Event::Changed));
+    assert_eq!(marked(&mut shown), "");
 }

@@ -194,6 +194,12 @@ impl Place {
         if matches!(address.split_once('#'), Some((page, _)) if Some(page) == same_page) {
             return Err(NO_PARTS);
         }
+        self.linked_beside(address)
+    }
+
+    /// The same for a link that opens in another tab, where another part of this page is a
+    /// page like any other.
+    pub fn linked_beside(&self, address: &str) -> Result<Place, &'static str> {
         let test_page = test_pages::name(address).filter(|_| matches!(self, Place::TestPage(_)));
         match test_page {
             Some(name) => Ok(Place::TestPage(name)),
@@ -269,6 +275,78 @@ impl Place {
             Place::TestPage(_) => Err("Test pages open only in the own engine.".into()),
             _ => navigation::resolve(&self.text(), search),
         }
+    }
+}
+
+/// What the menu of an own-engine page is about: a link on it, or the page itself. The
+/// browser keeps this while the menu is open, and the toolbar only says which item was
+/// chosen.
+#[derive(Clone, Debug)]
+pub struct PageMenu {
+    page: Place,
+    link: Option<MenuLink>,
+}
+
+#[derive(Clone, Debug)]
+struct MenuLink {
+    place: Result<Place, &'static str>,
+    /// Its address as it is copied, unless that is too long.
+    copied: Option<String>,
+}
+
+/// What a [`PageMenu`] offers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub struct MenuOffers {
+    /// It is about a link.
+    pub link: bool,
+    pub opens_link: bool,
+    pub copies_link: bool,
+    /// The link, or the page, can open in the system engine.
+    pub system_engine: bool,
+}
+
+impl PageMenu {
+    /// `link` is what the page process says is under the pointer. It is only shown as a link
+    /// if it is an address at all.
+    pub fn new(page: Place, link: Option<&str>) -> PageMenu {
+        let link = link.and_then(|address| {
+            let read = without_login(address)?;
+            let is_whole = address.len() <= MAX_ADDRESS && read.len() <= MAX_ADDRESS;
+            Some(MenuLink {
+                place: page.linked_beside(address),
+                copied: is_whole.then_some(read),
+            })
+        });
+        PageMenu { page, link }
+    }
+
+    pub fn offers(&self) -> MenuOffers {
+        MenuOffers {
+            link: self.link.is_some(),
+            opens_link: self.link().is_ok(),
+            copies_link: self.link_to_copy().is_some(),
+            system_engine: self.in_system_engine().is_ok(),
+        }
+    }
+
+    /// Where its link leads, under the same rules as when it is followed.
+    pub fn link(&self) -> Result<Place, &'static str> {
+        let link = self.link.as_ref().ok_or(NO_SUCH_LINKS)?;
+        link.place.clone()
+    }
+
+    pub fn link_to_copy(&self) -> Option<&str> {
+        self.link.as_ref()?.copied.as_deref()
+    }
+
+    /// The address the system engine opens for its link, or for the page.
+    pub fn in_system_engine(&self) -> Result<String, String> {
+        let place = match &self.link {
+            Some(link) => link.place.as_ref().map_err(|&why| why.to_owned())?,
+            None => &self.page,
+        };
+        // Neither is ever words to search for.
+        place.in_system_engine(SearchEngine::default())
     }
 }
 
@@ -1028,6 +1106,83 @@ mod tests {
             "mailto:someone@a.example",
         ] {
             assert_eq!(start.linked(address), Err(NO_SUCH_LINKS), "{address}");
+        }
+    }
+
+    #[test]
+    fn a_link_opens_in_another_tab_also_to_a_part_of_the_same_page() {
+        let site = typed("https://a.example/page#here");
+        let part = "https://a.example/page#there";
+        assert_eq!(site.linked(part), Err(NO_PARTS));
+        assert_eq!(site.linked_beside(part), Ok(typed(part)));
+        for address in ["rust-browser:test/start", "javascript:alert(1)", ""] {
+            assert_eq!(site.linked_beside(address), Err(NO_SUCH_LINKS));
+        }
+    }
+
+    /// What the menu for `link` on a page offers: to open it, to copy it, and the system
+    /// engine.
+    fn offered(page: &Place, link: &str) -> [bool; 3] {
+        let offers = PageMenu::new(page.clone(), Some(link)).offers();
+        assert!(offers.link);
+        [offers.opens_link, offers.copies_link, offers.system_engine]
+    }
+
+    #[test]
+    fn the_menu_of_a_link_offers_what_the_rules_allow() {
+        let (site, start) = (typed("https://a.example/page"), Place::TestPage("start"));
+        for page in [&site, &start] {
+            assert_eq!(offered(page, "https://b.example/x"), [true; 3]);
+            assert_eq!(offered(page, "https://localhost/"), [true; 3]);
+            for address in ["mailto:someone@a.example", "javascript:alert(1)"] {
+                assert_eq!(offered(page, address), [false, true, false], "{address}");
+            }
+            let long = format!("https://a.example/{}", "x".repeat(9000));
+            assert_eq!(offered(page, &long), [true, false, false]);
+        }
+        assert_eq!(offered(&site, "https://a.example/page#part"), [true; 3]);
+        // A test page opens in no other engine, and from no website.
+        let boxes = "rust-browser:test/boxes";
+        assert_eq!(offered(&start, boxes), [true, true, false]);
+        assert_eq!(offered(&site, boxes), [false, true, false]);
+    }
+
+    #[test]
+    fn a_menu_acts_on_the_link_without_its_password() {
+        let link = Some("https://name:secret@b.example/x");
+        let menu = PageMenu::new(typed("https://a.example/"), link);
+        assert_eq!(menu.link_to_copy(), Some("https://b.example/x"));
+        assert_eq!(
+            menu.in_system_engine().as_deref(),
+            Ok("https://b.example/x")
+        );
+        let refusal = menu.link().unwrap().refusal(OPEN, NOW);
+        assert_eq!(refusal, Some(Refusal::Login));
+        assert!(!format!("{menu:?}").contains("secret"));
+    }
+
+    #[test]
+    fn the_menu_of_a_page_offers_the_system_engine_for_websites_only() {
+        for (page, system_engine) in [
+            (typed("https://a.example/page"), true),
+            (Place::TestPage("start"), false),
+        ] {
+            // A page process that names no address gets the page's menu.
+            for link in [None, Some("two words"), Some("")] {
+                let menu = PageMenu::new(page.clone(), link);
+                assert_eq!(
+                    menu.offers(),
+                    MenuOffers {
+                        link: false,
+                        opens_link: false,
+                        copies_link: false,
+                        system_engine,
+                    }
+                );
+                assert!(menu.link().is_err() && menu.link_to_copy().is_none());
+                let address = system_engine.then_some("https://a.example/page");
+                assert_eq!(menu.in_system_engine().ok().as_deref(), address);
+            }
         }
     }
 

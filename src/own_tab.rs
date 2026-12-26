@@ -73,6 +73,9 @@ pub const NO_FIND_OR_PRINT: &str = "The own engine cannot find in a page or prin
 #[cfg(test)]
 use page_bridge::host::Status;
 
+/// Where a menu opens that was asked for with the keyboard: just inside the page area.
+const KEYBOARD_MENU_AT: (f64, f64) = (8.0, 8.0);
+
 /// What starts page processes and fetches; every own-engine tab keeps it, so Reload can
 /// start a fresh one.
 pub struct Starter {
@@ -214,6 +217,7 @@ pub struct OwnTab {
     /// Changes not from a page process (a start that failed), handed out by
     /// the next [`OwnTab::pump`].
     pending: RefCell<Vec<Change>>,
+    menu_at: Cell<(f64, f64)>,
     area: PageAreaWindow,
     /// Screen pixels per logical pixel: the window's display scale.
     scale: Cell<f64>,
@@ -346,6 +350,7 @@ impl OwnTab {
             refusals: RefCell::new(Vec::new()),
             partial: RefCell::new(Partial::default()),
             pending: RefCell::new(Vec::new()),
+            menu_at: Cell::new(KEYBOARD_MENU_AT),
             area,
             scale: Cell::new(1.0),
             zoom: Cell::new(1.0),
@@ -571,8 +576,9 @@ impl OwnTab {
         }
     }
 
-    /// Whether the page shown, or the notice beside it, offers the system engine. Nothing
-    /// else leads there, so that nothing leads past a bad certificate.
+    /// Whether the page shown, or the notice beside it, offers the system engine. Besides the
+    /// menu of a page or link nothing else leads there, so that nothing leads past a bad
+    /// certificate.
     pub fn offers_system_engine(&self) -> bool {
         let is_offer = |way: &WayOn| *way != WayOn::TryAgain;
         match self.instead() {
@@ -872,20 +878,41 @@ impl OwnTab {
         drop(asking);
         let mut changes = std::mem::take(&mut *self.pending.borrow_mut());
         let input = self.area.take_input();
-        if let Some(process) = self.process.borrow_mut().as_mut() {
-            for input in input {
-                match input {
-                    Input::Focus(gained) => process.set_focused(gained),
-                    // Meant for the picture of the page before: it must not
-                    // move the next page from where it was left.
-                    _ if !takes_input => {}
-                    Input::Key { key, modifiers } => process.key(key, modifiers),
-                    Input::Text(text) => process.text(text),
-                    Input::PointerMoved { x, y, held } => process.pointer_moved(x, y, held),
-                    Input::Wheel { y } => process.wheel(y),
-                    Input::PointerButton { x, y, press } => process.pointer_button(x, y, press),
-                }
+        let mut opens_menu = false;
+        for input in input {
+            let mut process = self.process.borrow_mut();
+            if let Input::Menu { at } = input {
+                self.menu_at.set(at.map_or(KEYBOARD_MENU_AT, |(x, y)| {
+                    let zoom = self.zoom.get();
+                    (f64::from(x) * zoom, f64::from(y) * zoom)
+                }));
+                // Only a page that takes input can say what is there. Otherwise, and with the
+                // keyboard, the menu is the page's.
+                let asks = at.filter(|_| takes_input).is_some_and(|(x, y)| {
+                    process
+                        .as_mut()
+                        .is_some_and(|process| process.ask_menu(x, y))
+                });
+                opens_menu = !asks;
+                continue;
             }
+            let Some(process) = process.as_mut() else {
+                continue;
+            };
+            match input {
+                Input::Focus(gained) => process.set_focused(gained),
+                // Meant for the picture of the page before: it must not
+                // move the next page from where it was left.
+                _ if !takes_input => {}
+                Input::Key { key, modifiers } => process.key(key, modifiers),
+                Input::Text(text) => process.text(text),
+                Input::PointerMoved { x, y, held } => process.pointer_moved(x, y, held),
+                Input::Wheel { y } => process.wheel(y),
+                Input::PointerButton { x, y, button } => process.pointer_button(x, y, button),
+                Input::Menu { .. } => {}
+            }
+        }
+        if let Some(process) = self.process.borrow_mut().as_mut() {
             let mut loads = self.loads.borrow_mut();
             for change in process.pump() {
                 match change {
@@ -921,7 +948,9 @@ impl OwnTab {
         }
         self.dim(&changes);
         let asks = self.asking.borrow().is_some();
-        if !asks && self.shows.get() && self.complete.get() {
+        // A tab opened behind another draws nothing before it is shown for the first time.
+        let has_drawn = self.shows.get() || self.sent.get().is_none();
+        if !asks && has_drawn && self.complete.get() {
             self.loading.set(false);
         }
         let has_ended = was_loading && !self.loading.get();
@@ -929,7 +958,16 @@ impl OwnTab {
             changes.extend(self.missing_title());
         }
         self.give_up_picture();
+        if opens_menu {
+            changes.push(Change::MenuAt(None));
+        }
         changes
+    }
+
+    /// Where the menu asked for last opens ([`Change::MenuAt`]), in logical pixels from the
+    /// corner of the page area.
+    pub fn menu_at(&self) -> (f64, f64) {
+        self.menu_at.get()
     }
 
     /// Dims the picture of a page process that does not answer.
@@ -1105,7 +1143,7 @@ impl OwnTab {
         }
         changes.retain(|change| match change {
             Change::Complete | Change::Hung | Change::Responding => true,
-            Change::LinkFollowed(_) => goes_by_page,
+            Change::LinkFollowed { .. } | Change::MenuAt(_) => goes_by_page,
             _ => false,
         });
     }

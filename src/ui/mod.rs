@@ -31,6 +31,17 @@ pub enum ResizeEdge {
     NorthEast,
 }
 
+/// What the menu over an own-engine page can do besides moving through its tab's list.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum PageMenuItem {
+    /// In a new own-engine tab, behind the page.
+    OpenLink,
+    CopyLink,
+    /// The link, or the page if the menu is not about a link, in a new tab.
+    OpenInSystemEngine,
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(tag = "action", content = "value", rename_all = "snake_case")]
 pub enum Command {
@@ -99,6 +110,9 @@ pub enum Command {
     /// own-engine tab's refusal page: a new tab of the system engine. The browser
     /// knows the address; the toolbar does not say one.
     OpenInSystemEngine,
+    /// An item of the menu over an own-engine page. The browser knows which page or link the
+    /// menu is about; the toolbar does not say.
+    PageMenu(PageMenuItem),
     /// "This page isn't responding" > Wait, or closing that prompt: give the
     /// selected own-engine tab's page process another five seconds.
     WaitForPage,
@@ -563,6 +577,27 @@ pub fn repeatable(command: &Command) -> bool {
 pub fn suggestions_script(found: &rust_browser::suggestions::Suggestions) -> String {
     let json = serde_json::to_string(found).unwrap_or_else(|_| "null".into());
     format!("window.addressSuggestions&&addressSuggestions({json})")
+}
+
+/// The menu over an own-engine page, for the toolbar page: where it opens in the toolbar
+/// view, how far down it may reach, and what it offers.
+#[cfg_attr(not(windows), allow(dead_code))]
+#[derive(Serialize)]
+pub struct OpenPageMenu {
+    pub x: f64,
+    pub y: f64,
+    pub bottom: f64,
+    pub back: bool,
+    pub forward: bool,
+    #[serde(flatten)]
+    pub offers: rust_browser::own_place::MenuOffers,
+}
+
+/// The script that opens that menu.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn page_menu_script(menu: &OpenPageMenu) -> String {
+    let json = serde_json::to_string(menu).unwrap_or_else(|_| "null".into());
+    format!("window.openPageMenu&&openPageMenu({json})")
 }
 
 /// The script that gives an open Settings its Passwords list (each login's origin
@@ -1069,6 +1104,16 @@ mod tests {
             parse(r#"{"action":"set_own_engine","value":true}"#),
             Command::SetOwnEngine(true)
         ));
+        for (item, wanted) in [
+            ("open_link", PageMenuItem::OpenLink),
+            ("copy_link", PageMenuItem::CopyLink),
+            ("open_in_system_engine", PageMenuItem::OpenInSystemEngine),
+        ] {
+            assert!(matches!(
+                parse(&format!(r#"{{"action":"page_menu","value":"{item}"}}"#)),
+                Command::PageMenu(read) if read == wanted
+            ));
+        }
         assert!(matches!(
             parse(r#"{"action":"new_own_engine_tab"}"#),
             Command::NewOwnEngineTab

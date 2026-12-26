@@ -10,7 +10,8 @@ use own_engine::{Fonts, Input, Page, PageFile, Picture, Resources, Viewport};
 use page_bridge::{
     host::{Change, HANG, PageProcess, SharedFonts, Status, Stop, TICK, Wanted},
     message::{
-        FONT_FILES, FileKind, FilePart, Key, Modifiers, Notice, Opening, Press, Sent, SheetProblem,
+        Button, FONT_FILES, FileKind, FilePart, Key, Modifiers, Notice, Opening, Opens, Press,
+        Sent, SheetProblem,
     },
     windows::{Launcher, Lockdown, MissingReading, Program, SETTLE, attack},
 };
@@ -135,6 +136,7 @@ fn engine_picture_after(
 }
 
 /// The main button went down once, without Shift.
+const UP: Button = Button::Up { control: false };
 const ONCE: Press = Press {
     clicks: 1,
     shift: false,
@@ -406,12 +408,12 @@ fn text_is_marked_and_the_keyboard_is_known_to_every_page() {
 
     // By words, however the moves are merged.
     let twice = Press { clicks: 2, ..ONCE };
-    process.pointer_button(100.0, 200.0, Some(twice));
+    process.pointer_button(100.0, 200.0, Button::Down(twice));
     for x in 0..50 {
         process.pointer_moved(100.0 + x as f32, 200.0 + 2.0 * x as f32, true);
     }
     process.pointer_moved(200.0, 300.0, true);
-    process.pointer_button(200.0, 300.0, None);
+    process.pointer_button(200.0, 300.0, UP);
     let marked = [
         Input::Focus(true),
         Input::PointerPressed {
@@ -557,6 +559,52 @@ fn a_loaded_page_gets_the_picture_that_a_new_size_needs() {
 }
 
 #[test]
+fn a_menu_opens_for_the_latest_question_only() {
+    let launcher = launcher();
+    let fonts = shared_fonts();
+    let signal = Arc::new(Signal::default());
+    let mut process = PageProcess::start(&launcher, &fonts, signal.wake()).unwrap();
+    let page = Content {
+        html: b"<style>body { margin: 0 } a { font-size: 50px }</style><a href=boxes>xxxx</a>"
+            .to_vec(),
+        ..content("start")
+    };
+    signal.load(&mut process, page, 0.0);
+    process.resize(600, 450, 1.0).unwrap();
+    signal.loaded(&mut process, (600, 450));
+
+    let menu = |change: &Change| matches!(change, Change::MenuAt(_));
+    let link = Change::MenuAt(Some("rust-browser:test/boxes".into()));
+    for (y, about) in [(30.0, link.clone()), (300.0, Change::MenuAt(None))] {
+        process.ask_menu(20.0, y);
+        let changes = signal.until(&mut process, |_, changes| changes.iter().any(menu));
+        assert_eq!(changes.into_iter().find(menu), Some(about));
+    }
+    // Asked again before the answer came.
+    process.ask_menu(20.0, 300.0);
+    process.ask_menu(20.0, 30.0);
+    let changes = signal.until(&mut process, |_, changes| changes.iter().any(menu));
+    assert_eq!(changes.into_iter().filter(menu).collect::<Vec<_>>(), [link]);
+    // Something else was done after asking. The link tells that the answer is there too.
+    process.ask_menu(20.0, 30.0);
+    process.key(Key::Down, Modifiers::default());
+    process.pointer_button(20.0, 30.0, Button::MiddleDown);
+    process.pointer_button(20.0, 30.0, Button::MiddleUp);
+    let behind = |change: &Change| {
+        matches!(
+            change,
+            Change::LinkFollowed {
+                opens: Opens::Behind,
+                ..
+            }
+        )
+    };
+    let changes = signal.until(&mut process, |_, changes| changes.iter().any(behind));
+    assert!(!changes.iter().any(menu), "{changes:?}");
+    assert_eq!(process.status(), &Status::Running);
+}
+
+#[test]
 fn a_clicked_link_is_only_reported_and_the_browser_opens_pages_where_it_wants() {
     let launcher = launcher();
     let fonts = shared_fonts();
@@ -569,14 +617,17 @@ fn a_clicked_link_is_only_reported_and_the_browser_opens_pages_where_it_wants() 
     // A click on every few pixels down the links' first letters: the first
     // link is "Boxes".
     for y in (0..450).step_by(6) {
-        process.pointer_button(75.0, y as f32, Some(ONCE));
-        process.pointer_button(75.0, y as f32, None);
+        process.pointer_button(75.0, y as f32, Button::Down(ONCE));
+        process.pointer_button(75.0, y as f32, UP);
     }
-    let is_link = |change: &Change| matches!(change, Change::LinkFollowed(_));
+    let is_link = |change: &Change| matches!(change, Change::LinkFollowed { .. });
     let changes = signal.until(&mut process, |_, changes| changes.iter().any(is_link));
     assert_eq!(
         changes.into_iter().find(is_link),
-        Some(Change::LinkFollowed("rust-browser:test/boxes".into()))
+        Some(Change::LinkFollowed {
+            address: "rust-browser:test/boxes".into(),
+            opens: Opens::Here,
+        })
     );
 
     // The same page process opens the next page part way down; its last

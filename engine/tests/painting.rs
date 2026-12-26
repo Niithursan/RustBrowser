@@ -193,8 +193,15 @@ fn a_click_finds_what_is_in_a_cell() {
         clicks: 1,
         shift: false,
     });
-    let events = page.input(Input::PointerReleased { x: at.0, y: at.1 });
-    let followed = Event::LinkFollowed("rust-browser:test/y".to_owned());
+    let events = page.input(Input::PointerReleased {
+        x: at.0,
+        y: at.1,
+        control: false,
+    });
+    let followed = Event::LinkFollowed {
+        address: "rust-browser:test/y".to_owned(),
+        opens: own_engine::Opens::Here,
+    };
     assert_eq!(events, [followed]);
 }
 
@@ -365,9 +372,18 @@ fn clicks_find_what_shows_where_it_shows() {
             clicks: 1,
             shift: false,
         });
-        page.input(Input::PointerReleased { x, y })
+        page.input(Input::PointerReleased {
+            x,
+            y,
+            control: false,
+        })
     };
-    let followed = |address: &str| [Event::LinkFollowed(format!("rust-browser:test/{address}"))];
+    let followed = |address: &str| {
+        [Event::LinkFollowed {
+            address: format!("rust-browser:test/{address}"),
+            opens: own_engine::Opens::Here,
+        }]
+    };
     let link = |href: &str, style: &str| {
         format!("<a href={href} style='display: block; width: 40px; height: 40px; {style}'></a>")
     };
