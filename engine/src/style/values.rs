@@ -13,7 +13,7 @@
 //! `text-transform`, solid `text-decoration` lines, `white-space`,
 //! `vertical-align`), the box model (`width`, `height` and their minimums and
 //! maximums, margins, padding, borders, `box-sizing`), positioning (`position`
-//! except `sticky`, `top`, `right`, `bottom`, `left`, `z-index`, `float`,
+//! with `sticky` as `static`, `top`, `right`, `bottom`, `left`, `z-index`, `float`,
 //! `clear`), `opacity`, `visibility`, `overflow` (`visible` and `hidden`),
 //! backgrounds with CSS 2's values (a colour and one picture, its repeat,
 //! position and attachment), lists
@@ -276,7 +276,7 @@ pub enum BoxSizing {
     BorderBox,
 }
 
-/// `sticky` is not supported.
+/// `sticky` acts as `static`: the box stays where it is in the page.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Position {
     Static,
@@ -1473,7 +1473,7 @@ fn vertical_align(item: Sibling<'_>) -> Option<Declared> {
 
 fn position(value: &Value) -> Option<Declared> {
     Some(Declared::Position(match keyword(value).as_str() {
-        "static" => Position::Static,
+        "static" | "sticky" | "-webkit-sticky" => Position::Static,
         "relative" => Position::Relative,
         "absolute" => Position::Absolute,
         "fixed" => Position::Fixed,
@@ -3135,7 +3135,6 @@ mod tests {
         );
         assert_eq!(one("overflow: hidden"), Declared::Overflow { hidden: true });
         for dropped in [
-            "position: sticky",
             "top: 3",
             "z-index: 1.5",
             "z-index: 1px",
