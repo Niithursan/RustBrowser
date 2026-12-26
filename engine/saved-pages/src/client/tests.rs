@@ -228,3 +228,19 @@ fn what_should_have_come_is_told_from_what_may_not_be_asked_for() {
             .all(|asked| asked.starts_with("a."))
     );
 }
+
+#[test]
+fn only_wikimedia_is_told_where_to_complain() {
+    for (host, told) in [
+        ("en.wikipedia.org", true),
+        ("thumb.wikimedia.org", true),
+        ("wikipedia.org", true),
+        ("news.ycombinator.com", false),
+        ("notwikipedia.org", false),
+        ("wikipedia.org.a.example", false),
+    ] {
+        let name = name_for(host);
+        assert!(name.starts_with("GenericReader/"), "{name}");
+        assert_eq!(name.contains("https://github.com/"), told, "{host}");
+    }
+}

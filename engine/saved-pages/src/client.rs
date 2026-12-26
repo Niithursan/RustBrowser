@@ -12,8 +12,11 @@ use std::time::{Duration, Instant};
 use web_address::WebAddress;
 
 /// Honest, but without the names of this project and its owner: a person runs this a few
-/// times in the life of a page. Wikipedia refuses programs without any name.
+/// times in the life of a page.
 const NAME: &str = "GenericReader/1.0";
+/// Wikimedia asks programs to say where their people can be reached. The owner agreed to
+/// that for Wikimedia alone (2026-12-26).
+const NAME_FOR_WIKIMEDIA: &str = "GenericReader/1.0 (+https://github.com/Niithursan/RustBrowser)";
 /// Between two requests to one server, unless it asks for more.
 const PAUSE: Duration = Duration::from_secs(2);
 /// A server that asks for longer pauses than this is not asked at all.
@@ -258,7 +261,7 @@ fn request(host: &str, target: &str, kind: Kind) -> Request {
     };
     let headers = [
         ("Host", host),
-        ("User-Agent", NAME),
+        ("User-Agent", name_for(host)),
         ("Accept", accept),
         ("Accept-Language", "en-US,en;q=0.9"),
         ("Accept-Encoding", packing),
@@ -272,6 +275,18 @@ fn request(host: &str, target: &str, kind: Kind) -> Request {
             .collect(),
         // Pauses are longer than most servers keep one.
         new_connection: true,
+    }
+}
+
+fn name_for(host: &str) -> &'static str {
+    let theirs = |site: &str| {
+        let below = host.strip_suffix(site);
+        below.is_some_and(|below| below.is_empty() || below.ends_with('.'))
+    };
+    if ["wikipedia.org", "wikimedia.org"].into_iter().any(theirs) {
+        NAME_FOR_WIKIMEDIA
+    } else {
+        NAME
     }
 }
 

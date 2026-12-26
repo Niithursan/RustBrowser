@@ -48,6 +48,8 @@ and `pages.txt` here.
   programs is left out and named in the page's `page.json`. A page of which something else
   did not arrive is not saved, nor is one that has moved: its new address belongs in the
   list.
+- The program calls itself `GenericReader/1.0`. Only Wikimedia's servers, which ask programs
+  for a contact, are also given the address of this repository.
 - What was fetched for any page on the same day is not fetched again, so saving a page twice
   a day gives the same page.
 - Files are written byte for byte as they came, still packed with gzip if they were. Of the
