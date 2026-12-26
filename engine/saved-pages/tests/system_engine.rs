@@ -3,9 +3,9 @@
 #![cfg(windows)]
 
 use own_engine_saved_pages::client::{Client, Network};
-use own_engine_saved_pages::folder::Folder;
-use own_engine_saved_pages::recording::{Recording, Shown, Text, View, differences};
-use own_engine_saved_pages::windows::{open, record_in, save_in};
+use own_engine_saved_pages::folder::{Folder, Wanted};
+use own_engine_saved_pages::recording::{PictureKind, Recording, Shown, Text, View, differences};
+use own_engine_saved_pages::windows::{Browser, Use, record_in, save_in};
 use request_rules::{Answer, Request};
 use std::time::Duration;
 
@@ -16,10 +16,15 @@ const PAGE: &str = "<!doctype html><title>Ours</title><link rel=stylesheet href=
 <p class=cut>Cut</p><p class=beside>Beside</p><p style='visibility: hidden'>Hidden</p>
 <details><summary>More</summary>Closed</details>
 <img src=/dot.gif width=40 height=30 alt=Dot><img src=/gone.png alt=Gone>
+<p class=edge>Edge</p><p class=icon>Icon</p><p class=lies><span>Contents</span></p>
+<svg width=9 height=9></svg><img src=/plain.gif srcset='/sharp.gif 2x' width=8 height=8>
 <div class=wide-only>Only wide</div><p class=low>Low</p>";
 const SHEET: &str = "body { margin: 0; font: 16px/20px sans-serif } p { margin: 0 }
 .faint { color: #ccc } .under { height: 20px } .lid { height: 20px; margin-top: -20px;
 background: #fff; position: relative } .cut { height: 0; overflow: hidden }
+/* Its middle is in the last half pixel of the window. */
+.edge { position: absolute; top: 1070.2px } .lies span { display: contents }
+.icon { background: url(/dot.gif) no-repeat right }
 .beside { position: absolute; left: -999px } .low { margin-top: 3000px }
 @media (max-width: 1000px) { .wide-only { display: none } #first { background: url(/narrow.gif) } }";
 const DOT: &[u8] = b"GIF89a\x01\x00\x01\x00\x80\x00\x00\x00\x00\x00\xff\xff\xff,\x00\x00\x00\x00\x01\x00\x01\x00\x00\x02\x02D\x01\x00;";
@@ -36,9 +41,11 @@ impl Network for Site {
         assert_eq!(request.host, "ours.example");
         let (status, kind, contents) = match request.target.as_str() {
             "/" => (200, "text/html; charset=utf-8", PAGE.as_bytes()),
+            "/broken" => (200, "text/html", &b"<img src=/fails.gif>"[..]),
+            "/fails.gif" => return Err("no answer".to_owned()),
             "/old" => (200, "text/html", OLD.as_bytes()),
             "/a.css" => (200, "text/css", SHEET.as_bytes()),
-            "/dot.gif" | "/narrow.gif" => (200, "image/gif", DOT),
+            "/dot.gif" | "/narrow.gif" | "/plain.gif" | "/sharp.gif" => (200, "image/gif", DOT),
             _ => (404, "text/plain", &b""[..]),
         };
         let headers = vec![("content-type".to_owned(), kind.as_bytes().to_vec())];
@@ -65,13 +72,20 @@ fn a_page_is_saved_and_recorded_the_same_twice() {
     let pages = std::env::temp_dir().join(format!("rb-system-engine-{}", std::process::id()));
     let folder = Folder::new(&pages, "ours");
     let views = [View::WIDE, View::NARROW, View::ZOOMED];
-    let mut browser = open(&pages.join("profile")).unwrap();
-    let wanted = [(
-        folder.clone(),
-        "https://ours.example/".to_owned(),
-        views.to_vec(),
-    )];
-    save_in(&mut browser, Client::new(Site), &wanted, "2026-12-26").unwrap();
+    let mut browser = Browser::open(Use::Program).unwrap();
+    // Whatever views are recorded, the page is saved for all that is measured too.
+    let wanted = |name: &str, path: &str| Wanted {
+        folder: Folder::new(&pages, name),
+        address: format!("https://ours.example/{path}"),
+        views: vec![View::WIDE],
+    };
+    save_in(
+        &mut browser,
+        Client::new(Site),
+        &[wanted("ours", "")],
+        "2026-12-26",
+    )
+    .unwrap();
 
     let page = folder.page().unwrap();
     let mut saved: Vec<_> = page
@@ -87,13 +101,15 @@ fn a_page_is_saved_and_recorded_the_same_twice() {
         ("/dot.gif", 200),
         ("/gone.png", 404),
         ("/narrow.gif", 200),
+        ("/plain.gif", 200),
+        ("/sharp.gif", 200),
     ];
     let all = all.map(|(path, status)| (format!("{at}{path}"), status));
     let all: Vec<_> = all
         .iter()
         .map(|(address, status)| (address.as_str(), *status))
         .collect();
-    assert_eq!(saved, all, "with what only the narrow window needs");
+    assert_eq!(saved, all, "with what only a narrow or zoomed window needs");
     assert_eq!(folder.files().unwrap()[0].bytes, PAGE.as_bytes());
 
     let first = record_in(&mut browser, &folder, &views).unwrap();
@@ -128,18 +144,32 @@ fn a_page_is_saved_and_recorded_the_same_twice() {
         ("Hidden", Some(Shown::Invisible)),
         ("Closed", None),
         ("Low", Some(Shown::Yes)),
+        ("Edge", Some(Shown::Yes)),
+        ("Contents", Some(Shown::Yes)),
     ] {
         assert_eq!(shown(wide, word), seen, "{word}");
     }
+    let icon = text(wide, "Icon");
+    assert_eq!((icon.contrast, icon.over_picture), (Some(21.0), true));
+    assert!(!text(wide, "here").over_picture);
     let pictures = &wide.layout.pictures;
-    assert_eq!(pictures.len(), 2);
+    use PictureKind::{Background, Drawing, Image};
+    let kinds: Vec<_> = pictures.iter().map(|picture| picture.kind).collect();
+    assert_eq!(kinds, [Image, Image, Background, Drawing, Image]);
+    assert!(pictures[4].address.ends_with("/plain.gif"));
+    let sharp = zoomed
+        .layout
+        .pictures
+        .iter()
+        .any(|p| p.address.ends_with("/sharp.gif"));
+    assert!(sharp, "a zoomed page shows sharper pictures");
     assert_eq!(
         (pictures[0].own, &pictures[0].place.at[2..]),
         (Some([1.0, 1.0]), &[40.0, 30.0][..])
     );
     assert_eq!(pictures[1].own, None);
     assert_eq!(shown(narrow, "Only"), None);
-    assert!(narrow.layout.pictures[0].background);
+    assert_eq!(narrow.layout.pictures[0].kind, Background);
     // A scrollbar takes its room, and at 150% the page has two thirds of the area.
     assert!(wide.layout.area[0] > 1850.0 && wide.layout.area[0] < 1920.0);
     assert!(
@@ -149,12 +179,9 @@ fn a_page_is_saved_and_recorded_the_same_twice() {
     );
 
     let old = Folder::new(&pages, "old");
-    let wanted = ["gone", "old"].map(|name| {
-        let address = format!("https://ours.example/{name}");
-        (Folder::new(&pages, name), address, vec![View::WIDE])
-    });
+    let wanted = ["gone", "broken", "old"].map(|name| wanted(name, name));
     let saved = save_in(&mut browser, Client::new(Site), &wanted, "2026-12-26").unwrap();
-    assert_eq!(saved, [1], "a page that is not there holds up no other");
+    assert_eq!(saved, [2], "a page that is not there holds up no other");
     let recorded = &record_in(&mut browser, &old, &[View::WIDE]).unwrap()[0];
     assert!(recorded.layout.quirks);
     assert_eq!(

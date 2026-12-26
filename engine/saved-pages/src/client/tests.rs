@@ -76,10 +76,8 @@ fn a_site_is_asked_for_its_rules_first_and_then_slowly() {
     assert_eq!((got.status, &got.bytes[..]), (200, &b"Hello"[..]));
     // Nothing about whoever saved the page is kept.
     assert_eq!(got.headers, [("content-type".into(), "text/html".into())]);
-    let refused = client
-        .get("https://a.example/no.png", Kind::Picture)
-        .unwrap_err();
-    assert!(refused.reason.contains("robots.txt"));
+    let refused = client.get("https://a.example/no.png", Kind::Picture);
+    assert!(matches!(refused, Err(Missing::NotAsked(why)) if why.contains("robots.txt")));
     // Used again, without asking.
     assert_eq!(client.get("https://a.example/", Kind::Page).unwrap(), got);
     assert_eq!(client.network.asked, ["a.example/robots.txt", "a.example/"]);
@@ -117,8 +115,8 @@ fn redirects_are_followed_under_the_rules_of_where_they_lead() {
         ("b.example/in", 301, vec![("location", "/private")], ""),
         ("a.example/round", 302, vec![("location", "/round")], ""),
     ]);
-    let refused = client.get("https://a.example/", Kind::Page).unwrap_err();
-    assert_eq!(refused.address, "https://a.example/");
+    let refused = client.get("https://a.example/", Kind::Page);
+    assert!(matches!(refused, Err(Missing::NotAsked(_))));
     assert_eq!(
         client.network.asked,
         [
@@ -149,7 +147,7 @@ fn a_busy_site_is_asked_once_more_after_the_time_it_names() {
 }
 
 #[test]
-fn project_gutenberg_is_never_asked_by_a_program() {
+fn a_site_that_wants_no_programs_is_never_asked() {
     let mut client = client(vec![(
         "a.example/",
         302,
@@ -159,6 +157,7 @@ fn project_gutenberg_is_never_asked_by_a_program() {
     for address in [
         "https://www.gutenberg.org/",
         "https://gutenberg.org/x",
+        "https://lite.cnn.com/",
         "https://a.example/",
     ] {
         assert!(client.get(address, Kind::Page).is_err(), "{address}");
@@ -206,4 +205,26 @@ fn rules_that_moved_are_read_where_they_are() {
     );
     // One pause at `b.example`, and one at `a.example`.
     assert_eq!(client.network.paused.len(), 2);
+}
+
+#[test]
+fn what_should_have_come_is_told_from_what_may_not_be_asked_for() {
+    let mut client = client(vec![("a.example/broken", 500, vec![], "")]);
+    let broken = client.get("https://a.example/broken", Kind::Other);
+    assert!(matches!(broken, Err(Missing::Failed(_))), "{broken:?}");
+    for address in [
+        "https://b.example:8443/",
+        "https://me:secret@b.example/",
+        "ftp://b.example/",
+    ] {
+        let refused = client.get(address, Kind::Other);
+        assert!(matches!(refused, Err(Missing::NotAsked(_))), "{address}");
+    }
+    assert!(
+        client
+            .network
+            .asked
+            .iter()
+            .all(|asked| asked.starts_with("a."))
+    );
 }

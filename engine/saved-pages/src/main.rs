@@ -69,15 +69,15 @@ impl Work {
         for number in self.named(names, |_| true)? {
             let entry = &self.entries[number];
             let state = match &entry.saved {
-                None => "not saved yet".to_owned(),
+                None => Err("not saved yet".to_owned()),
                 Some((day, listed)) => match self.folder(entry).checksum() {
-                    Ok(sum) if sum == *listed => format!("saved on {day}"),
-                    Ok(_) => "is not the page in the list".to_owned(),
-                    Err(e) => e,
+                    Ok(sum) if sum == *listed => Ok(format!("saved on {day}")),
+                    Ok(_) => Err("is not the page in the list".to_owned()),
+                    Err(e) => Err(e),
                 },
             };
-            wrong += usize::from(!state.starts_with("saved on"));
-            println!("{:24} {state}", entry.name);
+            wrong += usize::from(state.is_err());
+            println!("{:24} {}", entry.name, state.unwrap_or_else(|why| why));
         }
         if wrong > 0 {
             return Err(format!("{wrong} pages are missing or wrong"));
@@ -90,126 +90,113 @@ impl Work {
 mod system_engine {
     use super::Work;
     use own_engine_saved_pages::client::{Client, Internet};
-    use own_engine_saved_pages::folder::Folder;
+    use own_engine_saved_pages::folder::{Folder, Wanted};
     use own_engine_saved_pages::list::{self, today};
-    use own_engine_saved_pages::recording::{MEASURES, Recording, View, differences};
+    use own_engine_saved_pages::recording::{MEASURES, View, differences};
     use own_engine_saved_pages::windows;
 
     impl Work {
-        /// Writes the page's checksum of now into the list.
-        fn list_it(&mut self, number: usize) -> Result<(), String> {
-            let folder = self.folder(&self.entries[number]);
-            let sum = (folder.page()?.saved, folder.checksum()?);
-            self.entries[number].saved = Some(sum);
-            // Another command may have written other pages meanwhile.
-            let path = list::path();
-            let list = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
-            let mut entries = list::read(&list)?;
-            let changed = &self.entries[number];
-            for entry in entries.iter_mut().filter(|e| e.name == changed.name) {
-                entry.saved.clone_from(&changed.saved);
-            }
-            std::fs::write(&path, list::write(&list, &entries)).map_err(|e| e.to_string())
-        }
-
-        fn recorded(&self, pages: &[usize]) -> Result<Vec<Vec<Recording>>, String> {
+        fn wanted(&self, pages: &[usize]) -> Vec<Wanted> {
             let entries = pages.iter().map(|&number| &self.entries[number]);
-            let wanted: Vec<_> = entries
-                .map(|entry| (self.folder(entry), entry.views()))
-                .collect();
-            windows::record_each(&wanted)
+            let wanted = entries.map(|entry| Wanted {
+                folder: self.folder(entry),
+                address: entry.address.clone(),
+                views: entry.views(),
+            });
+            wanted.collect()
         }
 
-        fn record(&mut self, pages: &[usize]) -> Result<(), String> {
-            let recorded = self.recorded(pages)?;
-            for (&number, recordings) in pages.iter().zip(recorded) {
-                let folder = self.folder(&self.entries[number]);
-                for recording in recordings {
-                    folder.write(&recording.view.file(), &recording)?;
+        /// Records these pages, and puts those that could be recorded into the list.
+        fn record(&self, pages: &[usize]) -> Result<(), String> {
+            let wanted = self.wanted(pages);
+            let mut failed = 0;
+            for (page, recordings) in wanted.iter().zip(windows::record_each(&wanted)) {
+                let name = page.folder.name();
+                match recordings {
+                    Ok(recordings) => {
+                        for recording in recordings {
+                            page.folder.write(&recording.view.file(), &recording)?;
+                        }
+                        println!("{name:24} recorded");
+                        list_it(&page.folder)?;
+                    }
+                    Err(why) => {
+                        failed += 1;
+                        println!("{name:24} not recorded: {why}");
+                    }
                 }
-                println!("{:24} recorded", self.entries[number].name);
-                self.list_it(number)?;
             }
-            Ok(())
+            all_well(failed)
         }
 
         fn compare(&self, pages: &[usize]) -> Result<(), String> {
+            let wanted = self.wanted(pages);
             let mut wrong = 0;
-            for (&number, recordings) in pages.iter().zip(self.recorded(pages)?) {
-                let entry = &self.entries[number];
+            for (page, recordings) in wanted.iter().zip(windows::record_each(&wanted)) {
                 let mut found = Vec::new();
-                for recording in recordings {
-                    let before = self.folder(entry).read(&recording.view.file())?;
+                for recording in recordings? {
+                    let before = page.folder.read(&recording.view.file())?;
                     found.extend(differences(&before, &recording));
                 }
                 wrong += usize::from(!found.is_empty());
-                let state = if found.is_empty() {
+                let same = if found.is_empty() {
                     "the same"
                 } else {
                     "differs"
                 };
-                println!("{:24} {state}", entry.name);
-                found
-                    .iter()
-                    .for_each(|difference| println!("    {difference}"));
+                println!("{:24} {same}", page.folder.name());
+                for difference in found {
+                    println!("    {difference}");
+                }
             }
-            if wrong > 0 {
-                return Err(format!("{wrong} pages are not shown as they were recorded"));
-            }
-            Ok(())
+            all_well(wrong)
         }
 
-        fn save(&mut self, pages: &[usize]) -> Result<(), String> {
+        fn save(&self, pages: &[usize]) -> Result<(), String> {
+            if let Some(&number) = pages.iter().find(|&&number| self.entries[number].by_hand()) {
+                return Err(format!("{} is for by-hand", self.entries[number].name));
+            }
             let day = today();
             let mut client = Client::new(Internet::default());
             for entry in &self.entries {
                 let folder = self.folder(entry);
-                let of_today = folder
-                    .page()
-                    .is_ok_and(|page| page.saved == day && !page.by_hand);
-                if of_today {
-                    // Pages themselves change by the minute.
-                    client.know(folder.files()?.into_iter().skip(1));
+                let page = folder.page();
+                if page.is_ok_and(|page| page.saved == day && !page.by_hand) {
+                    client.know(folder.files()?);
                 }
             }
-            let entries = pages.iter().map(|&number| &self.entries[number]);
-            let wanted: Vec<(Folder, String, Vec<View>)> = entries
-                .map(|entry| (self.folder(entry), entry.address.clone(), entry.views()))
-                .collect();
-            if let Some(&number) = pages.iter().find(|&&number| self.entries[number].by_hand()) {
-                return Err(format!("{} is for by-hand", self.entries[number].name));
-            }
-            let saved = windows::save(client, &wanted, &day)?;
-            let saved: Vec<usize> = saved.into_iter().map(|number| pages[number]).collect();
-            self.record(&saved)?;
-            match pages.len() - saved.len() {
-                0 => Ok(()),
-                missing => Err(format!("{missing} pages could not be saved; see above")),
-            }
+            let saved = windows::save(client, &self.wanted(pages), &day)?;
+            self.kept(pages, &saved)
         }
 
-        fn by_hand(&mut self, pages: &[usize]) -> Result<(), String> {
-            let entries = pages.iter().map(|&number| &self.entries[number]);
-            let wanted: Vec<_> = entries
-                .map(|entry| (self.folder(entry), entry.address.clone()))
-                .collect();
-            let mut done = Vec::new();
-            let saved = windows::by_hand(&wanted, &today(), "by-hand", |number| {
-                done.push(pages[number]);
-                Ok(())
-            });
-            self.record(&done)?;
-            saved
+        fn by_hand(&self, pages: &[usize]) -> Result<(), String> {
+            let saved = windows::by_hand(&self.wanted(pages), &today())?;
+            self.kept(pages, &saved)
         }
 
-        fn measure(&mut self, pages: &[usize]) -> Result<(), String> {
-            let folders: Vec<_> = pages
-                .iter()
-                .map(|&number| self.folder(&self.entries[number]))
-                .collect();
+        /// Records those of the pages that were saved.
+        fn kept(&self, pages: &[usize], saved: &[usize]) -> Result<(), String> {
+            let there: Vec<usize> = saved.iter().map(|&number| pages[number]).collect();
+            self.record(&there)?;
+            all_well(pages.len() - saved.len())
+        }
+
+        fn measure(&self, pages: &[usize]) -> Result<(), String> {
+            let wanted = self.wanted(pages);
+            let folders: Vec<Folder> = wanted.into_iter().map(|page| page.folder).collect();
+            let mut failed = 0;
             windows::measure(&folders, &today(), |page, measures| {
-                folders[page].write(MEASURES, &measures)?;
-                let name = &self.entries[pages[page]].name;
+                let folder = &folders[page];
+                let name = folder.name();
+                let measures = match measures {
+                    Ok(measures) => measures,
+                    Err(why) => {
+                        failed += 1;
+                        println!("{name:24} not measured: {why}");
+                        return Ok(());
+                    }
+                };
+                folder.write(MEASURES, &measures)?;
                 let added = |zoom: usize| measures.memory[zoom].added;
                 let times = &measures.times;
                 println!(
@@ -222,9 +209,29 @@ mod system_engine {
                     times.resize.most,
                     times.zoom.most
                 );
-                self.list_it(pages[page])
-            })
+                list_it(folder)
+            })?;
+            all_well(failed)
         }
+    }
+
+    fn all_well(failed: usize) -> Result<(), String> {
+        match failed {
+            0 => Ok(()),
+            _ => Err(format!("{failed} pages failed; the reasons are above")),
+        }
+    }
+
+    /// Writes the page's checksum of now into the list, which another command may have
+    /// changed meanwhile.
+    fn list_it(folder: &Folder) -> Result<(), String> {
+        let path = list::path();
+        let text = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
+        let mut entries = list::read(&text)?;
+        for entry in entries.iter_mut().filter(|e| e.name == folder.name()) {
+            entry.saved = Some((folder.page()?.saved, folder.checksum()?));
+        }
+        std::fs::write(&path, list::write(&text, &entries)).map_err(|e| e.to_string())
     }
 
     pub fn run(command: &str, names: &[String]) -> Result<bool, String> {
@@ -234,27 +241,27 @@ mod system_engine {
             Ok(true)
         };
         match (command, names) {
-            ("record-run", [path, slot, views @ ..]) => {
+            ("record-run", [path, views @ ..]) => {
                 let views: Result<Vec<View>, _> = views
                     .iter()
                     .map(|view| serde_json::from_str(view))
                     .collect();
                 let views = views.map_err(|e| e.to_string())?;
-                let recordings = windows::record(&Folder::at(path.as_ref()), &views, slot)?;
+                let recordings = windows::record(&Folder::at(path.as_ref()), &views)?;
                 return say(serde_json::to_string(&recordings));
             }
-            ("memory-run", [path, slot, zoom]) => {
+            ("memory-run", [path, zoom]) => {
                 let zoom = zoom.parse().map_err(|_| "no zoom")?;
-                let run = windows::memory_run(&Folder::at(path.as_ref()), zoom, slot)?;
+                let run = windows::memory_run(&Folder::at(path.as_ref()), zoom)?;
                 return say(serde_json::to_string(&run));
             }
-            ("times", [path, slot]) => {
-                let times = windows::times(&Folder::at(path.as_ref()), slot)?;
+            ("times", [path]) => {
+                let times = windows::times(&Folder::at(path.as_ref()))?;
                 return say(serde_json::to_string(&times));
             }
             _ => {}
         }
-        let mut work = Work::read()?;
+        let work = Work::read()?;
         let there = |entry: &list::Entry| entry.saved.is_some();
         match command {
             "save" => {

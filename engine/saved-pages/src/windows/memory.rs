@@ -1,5 +1,6 @@
 //! The private memory of the system engine's processes: all that descend from this one.
 
+use super::browser::{Result, text};
 use std::collections::HashMap;
 use windows::Win32::Foundation::{CloseHandle, FILETIME, HANDLE};
 use windows::Win32::System::Diagnostics::ToolHelp::{
@@ -11,7 +12,7 @@ use windows::Win32::System::Threading::{
 };
 
 /// Every process with the one that started it.
-fn processes() -> Vec<(u32, u32)> {
+fn processes() -> Result<Vec<(u32, u32)>> {
     let mut found = Vec::new();
     let mut entry = PROCESSENTRY32W {
         dwSize: size_of::<PROCESSENTRY32W>() as u32,
@@ -19,9 +20,7 @@ fn processes() -> Vec<(u32, u32)> {
     };
     // SAFETY: the snapshot is ours and closed once, and `entry` says its own size.
     unsafe {
-        let Ok(snapshot) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else {
-            return found;
-        };
+        let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0).map_err(text)?;
         let mut more = Process32FirstW(snapshot, &mut entry).is_ok();
         while more {
             found.push((entry.th32ProcessID, entry.th32ParentProcessID));
@@ -29,7 +28,7 @@ fn processes() -> Vec<(u32, u32)> {
         }
         let _ = CloseHandle(snapshot);
     }
-    found
+    Ok(found)
 }
 
 /// When a process started.
@@ -51,8 +50,8 @@ fn private(process: HANDLE) -> Option<usize> {
 }
 
 /// In MiB, without this process itself.
-pub fn engine_memory() -> f64 {
-    let all = processes();
+pub fn engine_memory() -> Result<f64> {
+    let all = processes()?;
     // SAFETY: a handle of this process for itself, which needs no closing.
     let own = born(unsafe { GetCurrentProcess() }).unwrap_or_default();
     let mut known = HashMap::from([(std::process::id(), own)]);
@@ -67,6 +66,7 @@ pub fn engine_memory() -> f64 {
             let Ok(handle) =
                 (unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, process) })
             else {
+                // It has just ended.
                 continue;
             };
             // Numbers are used again: a child is never older than its parent.
@@ -80,7 +80,10 @@ pub fn engine_memory() -> f64 {
             let _ = unsafe { CloseHandle(handle) };
         }
         if known.len() == before {
-            return total as f64 / (1024.0 * 1024.0);
+            if known.len() == 1 {
+                return Err("none of the system engine's processes was found".to_owned());
+            }
+            return Ok(total as f64 / (1024.0 * 1024.0));
         }
     }
 }

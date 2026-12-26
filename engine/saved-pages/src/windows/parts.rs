@@ -7,14 +7,14 @@ use crate::folder::Folder;
 use serde::de::DeserializeOwned;
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Mutex, PoisonError};
 use std::thread;
 
-/// Starts this program for one part of the work on one page. Those that run at once need
-/// different slots.
-pub fn start(part: &str, folder: &Folder, slot: &str, more: &[String]) -> Result<Child> {
+/// Starts this program for one part of the work on one page.
+pub fn start(part: &str, folder: &Folder, more: &[String]) -> Result<Child> {
     let program = std::env::current_exe().map_err(|e| e.to_string())?;
     let mut command = Command::new(program);
-    command.arg(part).arg(folder.path()).arg(slot).args(more);
+    command.arg(part).arg(folder.path()).args(more);
     command
         .stdout(Stdio::piped())
         .spawn()
@@ -35,34 +35,27 @@ pub fn answer<T: DeserializeOwned>(part: Child) -> Result<T> {
 pub fn each<Job: Sync, T: DeserializeOwned + Send>(
     jobs: &[Job],
     at_once: usize,
-    begin: impl Fn(&Job, &str) -> Result<Child> + Sync,
-) -> Result<Vec<T>> {
-    let next = &AtomicUsize::new(0);
-    let begin = &begin;
-    let work = move |slot: usize| {
-        let mut done = Vec::new();
-        loop {
-            let number = next.fetch_add(1, Ordering::Relaxed);
-            let Some(job) = jobs.get(number) else {
-                return Ok::<_, String>(done);
-            };
-            let slot = format!("slot-{slot}");
-            let said = begin(job, &slot).and_then(answer);
-            let said = said.or_else(|_| begin(job, &slot).and_then(answer))?;
-            done.push((number, said));
-            eprintln!("  {} of {}", number + 1, jobs.len());
-        }
-    };
-    let mut done: Vec<(usize, T)> = Vec::new();
+    begin: impl Fn(&Job) -> Result<Child> + Sync,
+) -> Vec<Result<T>> {
+    let next = AtomicUsize::new(0);
+    let done = Mutex::new(Vec::new());
     thread::scope(|scope| {
-        let threads: Vec<_> = (0..at_once)
-            .map(|slot| scope.spawn(move || work(slot)))
-            .collect();
-        for thread in threads {
-            done.extend(thread.join().map_err(|_| "a part of the work stopped")??);
+        for _ in 0..at_once {
+            scope.spawn(|| {
+                loop {
+                    let number = next.fetch_add(1, Ordering::Relaxed);
+                    let Some(job) = jobs.get(number) else { return };
+                    let said = begin(job).and_then(answer);
+                    let said = said.or_else(|_| begin(job).and_then(answer));
+                    eprintln!("  {} of {}", number + 1, jobs.len());
+                    done.lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .push((number, said));
+                }
+            });
         }
-        Ok::<_, String>(())
-    })?;
+    });
+    let mut done = done.into_inner().unwrap_or_else(PoisonError::into_inner);
     done.sort_by_key(|(number, _)| *number);
-    Ok(done.into_iter().map(|(_, said)| said).collect())
+    done.into_iter().map(|(_, said)| said).collect()
 }
