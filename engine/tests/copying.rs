@@ -486,7 +486,7 @@ fn a_text_that_is_too_long_is_not_copied() {
         page.selected_text().map(|text| text.len())
     };
     let text = paragraph(1);
-    let breaks = text.clone().unwrap_or_default().saturating_sub(1);
+    let breaks = text.unwrap_or_default().saturating_sub(1);
     assert!(breaks > 0, "{text:?}");
     assert_eq!(paragraph(MAX_COPIED - breaks), Ok(MAX_COPIED));
     assert_eq!(paragraph(MAX_COPIED + 1 - breaks), Err(TooLong));
