@@ -1031,6 +1031,20 @@ impl Page {
         self.mark(None)
     }
 
+    /// A menu opened at a point: what is marked stays only if it is there.
+    pub(crate) fn unmark_beside(&mut self, x: f32, y: f32) -> Option<Event> {
+        let [start, end] = self.marked_ends()?;
+        let found = self.find(x, y)?;
+        let there = self.places()?;
+        let there = there.select(Unit::Letter, found.holder, found.point);
+        let order = self.marking.order.as_ref()?;
+        let there = order.key(&self.document, there.first[0])?;
+        if (start..=end).contains(&there) {
+            return None;
+        }
+        self.mark(None)
+    }
+
     /// The page got or lost the keyboard.
     pub(crate) fn set_focused(&mut self, focused: bool) -> Option<Event> {
         let changed = std::mem::replace(&mut self.marking.focused, focused) != focused;

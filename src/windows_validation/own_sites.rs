@@ -20,6 +20,8 @@ use windows::Win32::{
     System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject},
 };
 
+#[path = "own_beside.rs"]
+mod beside;
 #[allow(dead_code, reason = "it can do more than this test needs")]
 #[path = "../../fetching/tests/server/mod.rs"]
 mod server;
@@ -143,6 +145,7 @@ fn start_site() -> Site {
             "/green.css" => answer("text/css", b"html{background:#208040}"),
             "/list" => page("List", "/kept.css", &list()),
             "/story" => page("Story", "/kept.css", ""),
+            "/beside" => page("Beside", "/kept.css", beside::html()),
             "/held-essay" => page("Essay", "green.css", ""),
             "/tall" => page("Tall", "/blue.css", "<div style=height:4000px></div>"),
             "/soon" => page("Soon", "/held-soon.css", ""),

@@ -322,7 +322,11 @@ fn controls_do_nothing() {
                 clicks: 1,
                 shift: false,
             });
-            events.extend(page.input(Input::PointerReleased { x, y }));
+            events.extend(page.input(Input::PointerReleased {
+                x,
+                y,
+                control: false,
+            }));
             events.extend(page.input(Input::Text("z".into())));
             assert_eq!(events, [], "at {x}, {y}");
         }
@@ -344,8 +348,12 @@ fn links(page: &mut Page) -> Vec<(String, [usize; 4])> {
                 clicks: 1,
                 shift: false,
             });
-            for event in page.input(Input::PointerReleased { x: across, y: down }) {
-                let Event::LinkFollowed(address) = event else {
+            for event in page.input(Input::PointerReleased {
+                x: across,
+                y: down,
+                control: false,
+            }) {
+                let Event::LinkFollowed { address, .. } = event else {
                     panic!("a click gave {event:?}");
                 };
                 match found.iter_mut().find(|(known, _)| *known == address) {

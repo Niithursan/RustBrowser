@@ -717,6 +717,19 @@ settings. In a checkout of the release's commit:
 **Pass:** the test passes in step 2 and fails in step 4 (`left: None`), also with
 **Automatically detect settings** on.
 
+## 57. The own engine's menus with Narrator (3 minutes, owner build only)
+
+Continue from item 49 with **Own engine (experimental)** on.
+
+1. Open Menu > **New own engine tab**, then right-click a link and an empty place.
+2. Middle-click a link, and click another with Ctrl held.
+3. Click an empty place, turn Narrator on (Ctrl+Win+Enter) and press the Menu key or
+   Shift+F10. Press Down a few times, then Escape, then Page Down. Turn Narrator off.
+
+**Pass:** each menu opens at the pointer; a link's offers to open it in a new tab and to copy
+its address, the page's Back, Forward and Reload. Step 2 opens two tabs behind the page.
+Narrator reads "Page menu" and each item, and after Escape the page scrolls.
+
 ## Reporting
 
 Report every item as pass, fail or not tested, with the exact version/commit

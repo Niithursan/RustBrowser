@@ -29,8 +29,8 @@ use crate::windows::ContainerDetails;
 use crate::{
     conversation::{Conversation, Incoming, Wake},
     message::{
-        FONT_FILES, FilePart, Key, MAX_PIECE, Modifiers, Notice, Opening, Press, Reader, Sent,
-        SheetProblem, Size, ToBrowser, ToPage, Writer,
+        Button, FONT_FILES, FilePart, Key, MAX_PIECE, Modifiers, Notice, Opening, Opens, Reader,
+        Sent, SheetProblem, Size, ToBrowser, ToPage, Writer,
     },
     outgoing::{Message, Waiting},
     session::{Fault, Outcome, Session},
@@ -132,7 +132,13 @@ pub enum Change {
     Title(String),
     /// A link to this address was clicked. Only a request: whoever shows the
     /// page checks the address and decides what opens.
-    LinkFollowed(String),
+    LinkFollowed {
+        address: String,
+        opens: Opens,
+    },
+    /// The menu asked for last ([`PageProcess::ask_menu`]) can open, and is about a link to
+    /// this address or about none. As with a link that is only what the page process says.
+    MenuAt(Option<String>),
     /// The page needs this file: [`PageProcess::tell`] it what comes of it. Only a
     /// request, too; all that is checked is that the address is `https`, or belongs to
     /// the browser and is asked for by a page of the browser.
@@ -623,6 +629,7 @@ impl PageProcess {
 
     /// A key went down that is not one of the browser's shortcuts.
     pub fn key(&mut self, key: Key, modifiers: Modifiers) {
+        self.session.forget_menu();
         self.send_in_order(ToPage::Key { key, modifiers });
     }
 
@@ -640,15 +647,35 @@ impl PageProcess {
         self.send_in_order(ToPage::Text(text));
     }
 
-    /// The pointer's main button went down (`press`) or came up at this point
-    /// of the page area, in CSS pixels.
-    pub fn pointer_button(&mut self, x: f32, y: f32, press: Option<Press>) {
+    /// A button of the pointer went down or came up at this point of the page area, in
+    /// CSS pixels.
+    pub fn pointer_button(&mut self, x: f32, y: f32, button: Button) {
         if self.takes_input() {
-            if press.is_none() {
+            self.session.forget_menu();
+            if button.opens_behind() {
+                self.session.clicked_beside(Instant::now());
+            } else if button.ends_click() {
                 self.session.clicked(Instant::now());
             }
-            self.send_in_order(ToPage::PointerButton { x, y, press });
+            self.send_in_order(ToPage::PointerButton { x, y, button });
         }
+    }
+
+    /// The person asked for the menu of what is at this point of the page area, in CSS
+    /// pixels: [`Change::MenuAt`] follows, unless they do something else first or it
+    /// takes too long. Whether the page could be asked.
+    pub fn ask_menu(&mut self, x: f32, y: f32) -> bool {
+        if !self.takes_input() {
+            return false;
+        }
+        let number = self.session.ask_menu(Instant::now());
+        self.send_in_order(ToPage::MenuAsked { number, x, y });
+        true
+    }
+
+    /// A menu opened that the page process was not asked about: no answer opens another.
+    pub fn forget_menu(&mut self) {
+        self.session.forget_menu();
     }
 
     /// Sends input after the moves and turns that came before it.
@@ -819,9 +846,18 @@ impl PageProcess {
             Outcome::Wanted(wanted) if self.cut_off => self.tell(wanted.file, FilePart::Missing),
             Outcome::Wanted(wanted) => self.changes.push(Change::Wanted(wanted)),
             Outcome::GiveBack { size } => self.give_back(size),
-            Outcome::LinkFollowed(address) => {
-                if self.session.take_click(Instant::now()) {
-                    self.changes.push(Change::LinkFollowed(address));
+            Outcome::LinkFollowed { address, opens } => {
+                let is_good = match opens {
+                    Opens::Behind => self.session.take_click_beside(Instant::now()),
+                    Opens::Here | Opens::InFront => self.session.take_click(Instant::now()),
+                };
+                if is_good {
+                    self.changes.push(Change::LinkFollowed { address, opens });
+                }
+            }
+            Outcome::MenuAt(link) => {
+                if self.session.take_menu(Instant::now()) {
+                    self.changes.push(Change::MenuAt(link));
                 }
             }
             Outcome::StillHere => self.since_question = None,

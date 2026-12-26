@@ -643,8 +643,15 @@ fn a_picture_in_a_link_is_part_of_the_link() {
             clicks: 1,
             shift: false,
         });
-        let events = page.input(Input::PointerReleased { x, y });
-        let followed = Event::LinkFollowed("rust-browser:test/next".into());
+        let events = page.input(Input::PointerReleased {
+            x,
+            y,
+            control: false,
+        });
+        let followed = Event::LinkFollowed {
+            address: "rust-browser:test/next".into(),
+            opens: own_engine::Opens::Here,
+        };
         assert_eq!(events, [followed], "{image}");
     }
 }

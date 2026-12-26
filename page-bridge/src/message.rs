@@ -81,6 +81,7 @@ pub enum Kind {
     DropBefore = 21,
     GoBack = 22,
     BrokeOff = 23,
+    MenuAsked = 24,
     Started = 101,
     Picture = 102,
     Title = 103,
@@ -96,10 +97,11 @@ pub enum Kind {
     NoText = 113,
     BeforeGone = 114,
     StyleSheetMissing = 115,
+    MenuAt = 116,
 }
 
 impl Kind {
-    const ALL: [Kind; 38] = [
+    const ALL: [Kind; 40] = [
         Kind::Fonts,
         Kind::Open,
         Kind::Size,
@@ -123,6 +125,7 @@ impl Kind {
         Kind::DropBefore,
         Kind::GoBack,
         Kind::BrokeOff,
+        Kind::MenuAsked,
         Kind::Started,
         Kind::Picture,
         Kind::Title,
@@ -138,6 +141,7 @@ impl Kind {
         Kind::NoText,
         Kind::BeforeGone,
         Kind::StyleSheetMissing,
+        Kind::MenuAt,
     ];
 
     /// The longest contents of any message to the browser.
@@ -186,6 +190,7 @@ impl MessageKind for Kind {
             Kind::FileContents => 8 + MAX_PIECE,
             Kind::FileWhole | Kind::FileMissing | Kind::GoBack => 4,
             Kind::Stopped | Kind::DropBefore | Kind::BrokeOff => 0,
+            Kind::MenuAsked => 12,
             Kind::Started => 4,
             Kind::Picture => 8,
             Kind::Title => 4 + MAX_TITLE,
@@ -194,11 +199,14 @@ impl MessageKind for Kind {
             Kind::Scrolled => 4,
             Kind::MotionHandled => 0,
             Kind::PageOpened => 4,
-            Kind::LinkFollowed => 4 + LINK_ADDRESS,
+            // How it opens, and its address.
+            Kind::LinkFollowed => 5 + LINK_ADDRESS,
             // A file's number, what it is for, and its address.
             Kind::Wanted => 9 + MAX_ADDRESS,
             Kind::Ready | Kind::Complete | Kind::NoText | Kind::BeforeGone => 0,
             Kind::StyleSheetMissing => 5,
+            // A question's number, whether there is a link, and its address.
+            Kind::MenuAt => 9 + LINK_ADDRESS,
         }
     }
 }
@@ -335,6 +343,62 @@ impl Press {
     pub const MOST_CLICKS: u8 = 3;
 }
 
+/// What a button of the pointer did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Button {
+    /// The main button went down.
+    Down(Press),
+    /// It came up. With Ctrl held (`control`) a link opens [`Opens::Behind`].
+    Up {
+        control: bool,
+    },
+    MiddleDown,
+    MiddleUp,
+}
+
+impl Button {
+    /// Whether it ends a click, which may follow a link.
+    pub fn ends_click(self) -> bool {
+        matches!(self, Button::Up { .. } | Button::MiddleUp)
+    }
+
+    /// Whether a link followed with that click opens [`Opens::Behind`], and no other does.
+    pub fn opens_behind(self) -> bool {
+        matches!(self, Button::Up { control: true } | Button::MiddleUp)
+    }
+
+    /// The numbers it is sent as.
+    fn numbers(self) -> (u8, bool) {
+        match self {
+            Button::Up { control } => (0, control),
+            Button::Down(Press { clicks, shift }) => (clicks, shift),
+            Button::MiddleDown => (4, false),
+            Button::MiddleUp => (5, false),
+        }
+    }
+
+    fn from_numbers(what: u8, held: bool) -> Option<Button> {
+        Some(match (what, held) {
+            (0, control) => Button::Up { control },
+            (clicks @ 1..=Press::MOST_CLICKS, shift) => Button::Down(Press { clicks, shift }),
+            (4, false) => Button::MiddleDown,
+            (5, false) => Button::MiddleUp,
+            _ => return None,
+        })
+    }
+}
+
+/// Where a clicked link asks to be opened.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Opens {
+    /// In place of the page it is on.
+    Here = 1,
+    /// In a new tab that is shown at once: the page wants a window of its own for it.
+    InFront = 2,
+    /// In a new tab, while this page goes on being shown: the person asked for that.
+    Behind = 3,
+}
+
 /// From the browser to a page process. Positions and distances in the page
 /// area are in CSS pixels.
 #[derive(Clone, Debug, PartialEq)]
@@ -399,11 +463,18 @@ pub enum ToPage {
     Focus {
         gained: bool,
     },
-    /// The pointer's main button went down, or came up (`None`), at this point.
+    /// A button of the pointer went down or came up at this point.
     PointerButton {
         x: f32,
         y: f32,
-        press: Option<Press>,
+        button: Button,
+    },
+    /// The person asked for the menu of what is at this point: answered with
+    /// [`ToBrowser::MenuAt`] and the same number. What is marked elsewhere no longer is.
+    MenuAsked {
+        number: u32,
+        x: f32,
+        y: f32,
     },
     /// The page area is hidden: the page process gives up the latest size's
     /// memory and its own picture, and draws nothing until the next
@@ -487,7 +558,10 @@ pub enum ToBrowser {
         number: u32,
     },
     /// A link to this address was clicked. Only a request: the browser decides.
-    LinkFollowed(String),
+    LinkFollowed {
+        address: String,
+        opens: Opens,
+    },
     /// The page needs the file at this address. Only a request, too. A page numbers its
     /// files from 1 on.
     Wanted {
@@ -510,6 +584,12 @@ pub enum ToBrowser {
     StyleSheetMissing {
         number: u32,
         problem: SheetProblem,
+    },
+    /// The answer to [`ToPage::MenuAsked`] with this number: where the link at that point
+    /// leads, if there is one.
+    MenuAt {
+        number: u32,
+        link: Option<String>,
     },
 }
 
@@ -613,12 +693,19 @@ impl Writer {
                 out.push(u8::from(*gained));
                 Kind::Focus
             }
-            ToPage::PointerButton { x, y, press } => {
+            ToPage::PointerButton { x, y, button } => {
                 out.extend(x.to_le_bytes());
                 out.extend(y.to_le_bytes());
-                out.push(press.map_or(0, |press| press.clicks));
-                out.push(u8::from(press.is_some_and(|press| press.shift)));
+                let (what, held) = button.numbers();
+                out.push(what);
+                out.push(u8::from(held));
                 Kind::PointerButton
+            }
+            ToPage::MenuAsked { number, x, y } => {
+                out.extend(number.to_le_bytes());
+                out.extend(x.to_le_bytes());
+                out.extend(y.to_le_bytes());
+                Kind::MenuAsked
             }
             ToPage::Hidden => Kind::Hidden,
             ToPage::Stopped => Kind::Stopped,
@@ -674,7 +761,8 @@ impl Writer {
                 out.extend(number.to_le_bytes());
                 Kind::PageOpened
             }
-            ToBrowser::LinkFollowed(address) => {
+            ToBrowser::LinkFollowed { address, opens } => {
+                out.push(*opens as u8);
                 put_text(&mut out, shortened(address, LINK_ADDRESS));
                 Kind::LinkFollowed
             }
@@ -699,6 +787,14 @@ impl Writer {
                 out.extend(number.to_le_bytes());
                 out.push(*problem as u8);
                 Kind::StyleSheetMissing
+            }
+            ToBrowser::MenuAt { number, link } => {
+                out.extend(number.to_le_bytes());
+                out.push(u8::from(link.is_some()));
+                if let Some(address) = link {
+                    put_text(&mut out, shortened(address, LINK_ADDRESS));
+                }
+                Kind::MenuAt
             }
         };
         self.0.write(kind, &out)
@@ -881,11 +977,13 @@ fn read_to_page(kind: Kind, contents: &[u8]) -> Result<ToPage, Refused> {
         Kind::PointerButton => ToPage::PointerButton {
             x: fields.length()?,
             y: fields.length()?,
-            press: match (fields.byte()?, fields.flag()?) {
-                (0, false) => None,
-                (clicks @ 1..=Press::MOST_CLICKS, shift) => Some(Press { clicks, shift }),
-                _ => return Err(Refused::BadValue),
-            },
+            button: Button::from_numbers(fields.byte()?, fields.flag()?)
+                .ok_or(Refused::BadValue)?,
+        },
+        Kind::MenuAsked => ToPage::MenuAsked {
+            number: fields.word()?,
+            x: fields.length()?,
+            y: fields.length()?,
         },
         Kind::Hidden => ToPage::Hidden,
         Kind::Stopped => ToPage::Stopped,
@@ -930,7 +1028,15 @@ fn read_to_browser(kind: Kind, contents: &[u8]) -> Result<ToBrowser, Refused> {
         Kind::PageOpened => ToBrowser::PageOpened {
             number: fields.word()?,
         },
-        Kind::LinkFollowed => ToBrowser::LinkFollowed(fields.text(LINK_ADDRESS)?),
+        Kind::LinkFollowed => ToBrowser::LinkFollowed {
+            opens: match fields.byte()? {
+                1 => Opens::Here,
+                2 => Opens::InFront,
+                3 => Opens::Behind,
+                _ => return Err(Refused::BadValue),
+            },
+            address: fields.text(LINK_ADDRESS)?,
+        },
         Kind::Wanted => ToBrowser::Wanted {
             number: fields.word()?,
             kind: match fields.byte()? {
@@ -952,6 +1058,13 @@ fn read_to_browser(kind: Kind, contents: &[u8]) -> Result<ToBrowser, Refused> {
                 3 => SheetProblem::TooLarge,
                 _ => return Err(Refused::BadValue),
             },
+        },
+        Kind::MenuAt => ToBrowser::MenuAt {
+            number: fields.word()?,
+            link: fields
+                .flag()?
+                .then(|| fields.text(LINK_ADDRESS))
+                .transpose()?,
         },
         _ => return Err(Refused::WrongDirection),
     };
@@ -1011,12 +1124,24 @@ mod tests {
         }
     }
 
-    fn button(press: Option<(u8, bool)>) -> ToPage {
+    fn button(button: Button) -> ToPage {
         ToPage::PointerButton {
             x: -2.5,
             y: 40.0,
-            press: press.map(|(clicks, shift)| Press { clicks, shift }),
+            button,
         }
+    }
+
+    fn down(clicks: u8, shift: bool) -> ToPage {
+        button(Button::Down(Press { clicks, shift }))
+    }
+
+    fn link(address: String, opens: Opens) -> ToBrowser {
+        ToBrowser::LinkFollowed { address, opens }
+    }
+
+    fn menu_at(link: Option<String>) -> ToBrowser {
+        ToBrowser::MenuAt { number: 7, link }
     }
 
     fn moved(x: f32, y: f32) -> ToPage {
@@ -1053,9 +1178,17 @@ mod tests {
             ToPage::Wheel { y: -100.0 },
             ToPage::Focus { gained: true },
             ToPage::Focus { gained: false },
-            button(Some((1, false))),
-            button(Some((3, true))),
-            button(None),
+            down(1, false),
+            down(3, true),
+            button(Button::Up { control: false }),
+            button(Button::Up { control: true }),
+            button(Button::MiddleDown),
+            button(Button::MiddleUp),
+            ToPage::MenuAsked {
+                number: 7,
+                x: 3.0,
+                y: 40.5,
+            },
             ToPage::Hidden,
             ToPage::Stopped,
             ToPage::BrokeOff,
@@ -1091,7 +1224,11 @@ mod tests {
             ToBrowser::Scrolled { y: 1234.5 },
             ToBrowser::MotionHandled,
             ToBrowser::PageOpened { number: 3 },
-            ToBrowser::LinkFollowed("rust-browser:test/boxes".into()),
+            link("rust-browser:test/boxes".into(), Opens::Here),
+            link("https://a.example/".into(), Opens::InFront),
+            link("https://a.example/".into(), Opens::Behind),
+            menu_at(Some("https://a.example/".into())),
+            menu_at(None),
             wanted(FileKind::StyleSheet),
             wanted(FileKind::Picture),
             ToBrowser::Ready,
@@ -1312,7 +1449,12 @@ mod tests {
                 ToPage::PointerButton {
                     x: value,
                     y: 0.0,
-                    press: None,
+                    button: Button::MiddleDown,
+                },
+                ToPage::MenuAsked {
+                    number: 1,
+                    x: 0.0,
+                    y: value,
                 },
                 opening(Some(value)),
             ] {
@@ -1327,9 +1469,9 @@ mod tests {
             read_input(&opening(Some(-1.0)), |_| {}),
             Err(Refused::BadValue)
         );
-        // The button went down for the first, second or third time, or came up, without Shift.
-        let pressed = button(Some((1, true)));
-        for (at, value) in [(8, 4), (8, 0), (9, 2)] {
+        // The middle button goes down and comes up without Shift or Ctrl.
+        let pressed = down(1, true);
+        for (at, value) in [(8, 4), (8, 5), (8, 6), (9, 2)] {
             let read = read_input(&pressed, |b| b[HEADER + at] = value);
             assert_eq!(read, Err(Refused::BadValue), "{at} {value}");
         }
@@ -1357,33 +1499,50 @@ mod tests {
 
     #[test]
     fn a_links_address_is_utf8_and_length_limited() {
-        let link = |address: String| ToBrowser::LinkFollowed(address);
-        assert_eq!(
-            refused(read_changed(&link("a:b".into()), |b| {
-                *b.last_mut().unwrap() = 0xFF
-            })),
-            Refused::BadText
-        );
-        assert_eq!(
-            refused(read_changed(&link("a:b".into()), |b| {
-                set_word(b, 16, 5 + LINK_ADDRESS as u32)
-            })),
-            Refused::TooLong
-        );
-        // The longest address arrives whole; a longer one is still too long, also
-        // when a character has to be left out whole.
-        let longest = link("a".repeat(MAX_ADDRESS));
-        assert_eq!(read_changed(&longest, |_| {}).unwrap(), longest);
-        for letter in ["a", "é", "€", "😀"] {
-            for before in 0..letter.len() {
-                let long = "a".repeat(before) + &letter.repeat(2 * MAX_ADDRESS);
-                let read = read_changed(&link(long), |_| {}).unwrap();
-                let ToBrowser::LinkFollowed(read) = read else {
-                    panic!("{read:?}")
-                };
-                assert!((MAX_ADDRESS + 1..=LINK_ADDRESS).contains(&read.len()));
+        let followed = |address| link(address, Opens::Here);
+        let menu = |address| menu_at(Some(address));
+        let makes: [(&dyn Fn(String) -> ToBrowser, u32); 2] = [(&followed, 5), (&menu, 9)];
+        for (link, before) in makes {
+            assert_eq!(
+                refused(read_changed(&link("a:b".into()), |b| {
+                    *b.last_mut().unwrap() = 0xFF
+                })),
+                Refused::BadText
+            );
+            assert_eq!(
+                refused(read_changed(&link("a:b".into()), |b| {
+                    set_word(b, 16, before + 1 + LINK_ADDRESS as u32)
+                })),
+                Refused::TooLong
+            );
+            // The longest address arrives whole; a longer one is still too long, also
+            // when a character has to be left out whole.
+            let longest = link("a".repeat(MAX_ADDRESS));
+            assert_eq!(read_changed(&longest, |_| {}).unwrap(), longest);
+            for letter in ["a", "é", "€", "😀"] {
+                for before in 0..letter.len() {
+                    let long = "a".repeat(before) + &letter.repeat(2 * MAX_ADDRESS);
+                    let read = match read_changed(&link(long), |_| {}).unwrap() {
+                        ToBrowser::LinkFollowed { address, .. } => address,
+                        ToBrowser::MenuAt { link, .. } => link.unwrap(),
+                        other => panic!("{other:?}"),
+                    };
+                    assert!((MAX_ADDRESS + 1..=LINK_ADDRESS).contains(&read.len()));
+                }
             }
         }
+    }
+
+    #[test]
+    fn a_link_opens_in_one_of_three_ways() {
+        let followed = link("a:b".into(), Opens::Behind);
+        for wrong in [0, 4] {
+            let read = read_changed(&followed, |b| b[HEADER] = wrong);
+            assert_eq!(refused(read), Refused::BadValue);
+        }
+        let menu = menu_at(None);
+        let read = read_changed(&menu, |b| b[HEADER + 4] = 2);
+        assert_eq!(refused(read), Refused::BadValue);
     }
 
     #[test]
