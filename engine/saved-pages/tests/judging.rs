@@ -201,6 +201,11 @@ fn a_page_joins_when_it_passes_and_leaves_only_with_a_reason() {
     let place = Place::new("joins");
     let pages = place.save("page", &html(""), &html(""));
     place.lists(&pages, "# Remark\npage waits\n");
+    let (is_content, said) = place.judge(&[], "true");
+    assert!(!is_content && said.contains("have to count"), "{said}");
+    place.lists(&pages, "page left the site changed its mind\n");
+    assert!(place.judge(&[], "true").0);
+    place.lists(&pages, "# Remark\npage waits\n");
     let (is_content, said) = place.judge(&["--update-list"], "");
     assert!(
         is_content && said.contains("These pages pass now"),

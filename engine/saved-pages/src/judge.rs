@@ -125,13 +125,14 @@ impl Judged {
         self.result.as_ref().is_ok_and(passes)
     }
 
-    /// It holds up the change: it no longer passes, or could not be compared.
-    fn is_bad(&self) -> bool {
-        self.result.is_err() || (self.standing == Standing::Counts && !self.passes())
+    /// It passed before and no longer does.
+    fn is_worse(&self) -> bool {
+        self.standing == Standing::Counts && !self.passes()
     }
 
+    /// It passes for the first time, and from now on it has to count.
     fn is_new(&self) -> bool {
-        self.standing != Standing::Counts && self.passes()
+        self.standing == Standing::Waits && self.passes()
     }
 }
 
@@ -254,10 +255,11 @@ fn named(view: View) -> String {
 impl Report {
     /// Every page that counts still passes, and every page could be compared.
     pub fn is_good(&self) -> bool {
-        !self.0.is_empty() && !self.0.iter().any(Judged::is_bad)
+        let is_bad = |page: &Judged| page.result.is_err() || page.is_worse();
+        !self.0.is_empty() && !self.0.iter().any(is_bad)
     }
 
-    /// Those that pass and do not count yet.
+    /// Those that pass and have to count now.
     pub fn newly_passing(&self) -> Vec<&str> {
         let new = self.0.iter().filter(|page| page.is_new());
         new.map(|page| page.name.as_str()).collect()
@@ -273,8 +275,8 @@ impl Report {
             self.0.iter().filter(count).count()
         );
         text += "| Page | View | Result | Out of place | Hard to see | Missing | Cut off | \
-                 Overlapping | Out of order | Pictures missing | Misplaced | Excepted |\n\
-                 | --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |\n";
+                 Overlapping | Out of order | Pictures missing | Misplaced | Excepted: footer | Empty boxes | Hebrew | Details |\n\
+                 | --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |\n";
         for page in &self.0 {
             let Ok(views) = &page.result else { continue };
             for seen in views {
@@ -284,7 +286,7 @@ impl Report {
         for page in &self.0 {
             if let Err(trouble) = page.result {
                 let _ = write!(text, "\n**{} {}.**\n", page.name, trouble.text());
-            } else if page.is_bad() {
+            } else if page.is_worse() {
                 let _ = write!(
                     text,
                     "\n**{} passed before and no longer does.**\n",
@@ -295,7 +297,7 @@ impl Report {
         if !self.newly_passing().is_empty() {
             let _ = write!(
                 text,
-                "\nThese pages pass now; `--update-list` makes them count: {}.\n",
+                "\nThese pages pass now and have to count (`judge --update-list`): {}.\n",
                 self.newly_passing().join(", ")
             );
         }
@@ -314,7 +316,7 @@ fn row(text: &mut String, name: &str, seen: &Seen) {
     let excepted = numbers.excepted;
     let _ = writeln!(
         text,
-        "| {name} | {} | {result} | {:.1}% | {:.1}% | {} | {} | {} | {} | {} of {} | {} | {} |",
+        "| {name} | {} | {result} | {:.1}% | {:.1}% | {} | {} | {} | {} | {} of {} | {} | {} | {} | {} | {} |",
         named(seen.view),
         share(numbers.out_of_place),
         share(numbers.hard_to_see),
@@ -325,6 +327,9 @@ fn row(text: &mut String, name: &str, seen: &Seen) {
         numbers.pictures_missing,
         numbers.pictures,
         numbers.pictures_misplaced,
-        excepted.footer + excepted.empty_boxes + excepted.hebrew + excepted.details,
+        excepted.footer,
+        excepted.empty_boxes,
+        excepted.hebrew,
+        excepted.details,
     );
 }

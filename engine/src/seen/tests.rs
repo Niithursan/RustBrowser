@@ -201,3 +201,14 @@ fn every_picture_has_its_place_and_its_own_size_if_it_is_there() {
     assert_eq!((gone.own, &gone.place.at[2..]), (None, &[50.0, 20.0][..]));
     assert_eq!(hidden.place.sight, Sight::Invisible);
 }
+
+#[test]
+fn a_place_says_how_much_of_it_is_cut_off() {
+    let page = seen(
+        "<p>Whole</p><div style='width: 18px; overflow: hidden'>Halved</div>\
+         <div style='width: 30px; overflow: hidden'><img src=a.png width=40 height=30></div>",
+    );
+    let cut = |word: &str| text(&page, word).words[0].place.unwrap().cut;
+    assert_eq!((cut("Whole"), cut("Halved")), (0.0, 0.5));
+    assert_eq!(page.pictures[0].place.cut, 0.25);
+}

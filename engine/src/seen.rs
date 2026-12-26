@@ -74,6 +74,8 @@ pub struct SeenPlace {
     /// Left, top, width and height.
     pub at: [f32; 4],
     pub sight: Sight,
+    /// How much of it something around it cuts off, from 0 to 1.
+    pub cut: f32,
 }
 
 /// What a person sees at the middle of a place.
@@ -463,6 +465,7 @@ impl<'a> Look<'a> {
                 place: Some(SeenPlace {
                     at: at.map(rounded),
                     sight,
+                    cut: cut(at, fragment.clip),
                 }),
                 boxes,
             });
@@ -526,6 +529,7 @@ impl<'a> Look<'a> {
         SeenPlace {
             at: at.map(rounded),
             sight,
+            cut: cut(at, shape.clip),
         }
     }
 
@@ -589,6 +593,16 @@ impl EmptyBoxes {
 /// To hundredths, as the system engine's side is.
 fn rounded(value: f32) -> f32 {
     (value * 100.0).round() / 100.0
+}
+
+/// How much of a place is outside of what cuts it. Round corners cut nothing here.
+fn cut(at: [f32; 4], clip: Option<Clip>) -> f32 {
+    let Some(clip) = clip.filter(|_| at[2] > 0.0 && at[3] > 0.0) else {
+        return 0.0;
+    };
+    let across = (at[0] + at[2]).min(clip.right) - at[0].max(clip.left);
+    let down = (at[1] + at[3]).min(clip.bottom) - at[1].max(clip.top);
+    rounded(1.0 - across.max(0.0) * down.max(0.0) / (at[2] * at[3]))
 }
 
 fn is_space(letter: char) -> bool {

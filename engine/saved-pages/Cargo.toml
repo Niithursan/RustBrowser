@@ -14,7 +14,7 @@ path = "src/main.rs"
 default = ["system-engine"]
 # Saving pages and recording the system engine. Without it the program only checks the
 # pages, which pull requests do, and builds without the libraries for the rest.
-system-engine = ["dep:fetching", "dep:request-rules", "dep:winit", "dep:wry", "dep:webview2-com", "dep:windows"]
+system-engine = ["dep:fetching", "dep:winit", "dep:wry", "dep:webview2-com", "dep:windows"]
 
 [dependencies]
 own-engine = { path = "..", features = ["layout-tests"] }
@@ -25,7 +25,8 @@ sha2 = "0.10"
 miniz_oxide = "0.9.1"
 # Fetching a page's files, one at a time.
 fetching = { path = "../../fetching", optional = true }
-request-rules = { path = "../../request-rules", optional = true }
+# What the browser takes for a style sheet and a picture.
+request-rules = { path = "../../request-rules" }
 web-address = { path = "../../web-address" }
 
 # The system engine, in the releases the browser uses.

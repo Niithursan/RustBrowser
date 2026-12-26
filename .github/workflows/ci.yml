@@ -39,6 +39,11 @@ jobs:
           BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
           HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
         run: python3 .github/scripts/ci_scope.py scope
+      - name: Let no saved page stop counting without a reason
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: python3 .github/scripts/counting_pages.py
 
   # The portable core (and, once it exists, the Linux build) on Ubuntu with WebKitGTK.
   linux:

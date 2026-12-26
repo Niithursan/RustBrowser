@@ -1479,6 +1479,7 @@ cargo clippy -p own-engine -p own-engine-layout-tests -p own-engine-saved-pages 
 cargo test -p own-engine -p own-engine-layout-tests -p own-engine-saved-pages -p web-address -p request-rules -p fetching -p rust-browser-network --locked
 cargo clippy -p fetching --features test-server --locked --all-targets -- -D warnings
 cargo test -p fetching --features test-server --locked
+cargo clippy -p own-engine-saved-pages --no-default-features --locked --all-targets -- -D warnings
 cargo clippy -p rust-browser-network --features test-server --locked --all-targets -- -D warnings
 cargo test -p rust-browser-network --features test-server --test loop --test certificates --test test_server --locked
 cargo test -p fetching --release --locked
@@ -1537,7 +1538,7 @@ and checksums. The program in `engine/saved-pages/` saves them on Windows, slowl
 within each site's rules, and records what WebView2 shows for them with scripts off, with
 its memory and times. `cargo run --release -p own-engine-saved-pages --no-default-features
 -- judge` opens each page in the own engine and compares every word and picture with that
-(needs the private repository). CI does so for every change of the engine, and a page that
+(needs the private repository). CI does so for every change of the own engine, and a page that
 passed once has to go on passing. How is in `engine/tests/saved-pages/README.md`.
 
 Every night a workflow on `main` also draws the other 14,982 public pages that run no

@@ -271,10 +271,13 @@ fn hebrew_may_be_in_the_wrong_order() {
     let words = ["\u{5d9}\u{5e8}\u{5d5}", "\u{5e9}\u{5dc}\u{5d9}\u{5dd}"];
     let row = |way: &str| {
         let [one, two] = words;
-        format!("<div style='display: flex; flex-direction: {way}'><b>{one}</b><b>{two}</b></div>")
+        format!(
+            "<p>Name <span style='display: inline-flex; flex-direction: {way}'><b>{one}</b>\
+             <b>{two}</b></span></p>"
+        )
     };
     let numbers = below_lines(&row("row-reverse"), &row("row"));
-    assert!(numbers.excepted.hebrew > 0, "{numbers:?}");
+    assert_eq!(numbers.excepted.hebrew, 1, "{numbers:?}");
     assert!(numbers.passes(), "{numbers:?}");
 }
 
@@ -292,4 +295,186 @@ fn a_closed_details_may_be_open() {
     let numbers = compared_at(ADDRESS, &system.layout, &own);
     assert_eq!((numbers.excepted.details, numbers.out_of_place), (1, 0));
     assert!(numbers.passes(), "{numbers:?}");
+}
+
+// Where a text goes on after another, neither hides what is wrong with the other.
+
+#[test]
+fn a_squeezed_column_beside_a_label_is_out_of_place() {
+    let page = |width: &str| {
+        format!(
+            "<div style='display: flex; gap: 10px'><b>Label</b>\
+             <div style='width: {width}'>{}</div></div>",
+            "wordsaway ".repeat(100)
+        )
+    };
+    let numbers = compared(&page("1500px"), &page("200px"));
+    assert!(numbers.out_of_place >= 900, "{numbers:?}");
+}
+
+#[test]
+fn a_word_that_begins_a_line_somewhere_else_is_out_of_place() {
+    let good = "<p>Label <b>value</b></p>";
+    for style in [
+        "display: block; margin-left: 1200px",
+        "position: relative; top: 24px; left: 900px",
+    ] {
+        let numbers = below_lines(good, &format!("<p>Label <b style='{style}'>value</b></p>"));
+        assert!(numbers.out_of_place >= 5, "{style}: {numbers:?}");
+    }
+}
+
+#[test]
+fn one_item_after_another_in_the_other_direction_is_out_of_order() {
+    let page = |direction: &str| {
+        format!(
+            "<div style='display: flex; flex-direction: {direction}'><p>One</p><p>Two</p></div>"
+        )
+    };
+    for (good, own) in [("row", "column-reverse"), ("column", "row-reverse")] {
+        assert_eq!(
+            below_lines(&page(good), &page(own)).out_of_order,
+            1,
+            "{own}"
+        );
+    }
+    for (good, own) in [("row", "column"), ("column", "row")] {
+        assert_eq!(
+            below_lines(&page(good), &page(own)).out_of_order,
+            0,
+            "{own}"
+        );
+    }
+}
+
+#[test]
+fn a_raised_word_on_the_next_line_is_in_order() {
+    let page = |spacing: &str| {
+        format!(
+            "<p style='width: 200px; line-height: 18px; letter-spacing: {spacing}'>\
+             Some words here<sup>12</sup> and <sup>3</sup> more</p>"
+        )
+    };
+    for spacing in ["1px", "2px", "3px", "4px", "5px"] {
+        let numbers = below_lines(&page("0"), &page(spacing));
+        assert_eq!(numbers.out_of_order, 0, "{spacing}: {numbers:?}");
+    }
+}
+
+#[test]
+fn a_word_cut_off_in_part_fails() {
+    for style in ["height: 11px", "width: 25px"] {
+        let own = format!("<div style='overflow: hidden; {style}'>Words</div>");
+        let numbers = below_lines("<div>Words</div>", &own);
+        assert_eq!(numbers.cut_off, 1, "{style}");
+    }
+    let whole = "<div style='overflow: hidden; height: 20px'>Words</div>";
+    assert_eq!(below_lines("<div>Words</div>", whole).cut_off, 0);
+}
+
+#[test]
+fn a_picture_cut_off_in_part_fails() {
+    let page = |width: u32| {
+        format!(
+            "<p>Above</p><div style='overflow: hidden; width: {width}px'>\
+             <img src=a.png width=200 height=60></div>"
+        )
+    };
+    assert_eq!(below_lines(&page(200), &page(110)).pictures_misplaced, 1);
+}
+
+#[test]
+fn text_over_a_picture_overlaps_it() {
+    let page = |margin: i32| {
+        format!(
+            "<img style='display: block' src=a.png width=300 height=100>\
+             <p style='position: relative; margin: {margin}px 0 0'>Caption</p>"
+        )
+    };
+    assert_eq!(below_lines(&page(0), &page(-50)).overlapping, 1);
+    assert_eq!(
+        below_lines(&page(-50), &page(-50)).overlapping,
+        0,
+        "wanted so"
+    );
+}
+
+#[test]
+fn lines_a_third_over_each_other_overlap() {
+    let good = "<div>First</div><div>Other</div>";
+    let own = "<div>First</div><div style='margin-top: -12px'>Other</div>";
+    assert_eq!(below_lines(good, own).overlapping, 2);
+}
+
+#[test]
+fn a_missing_picture_is_missing_even_if_the_system_engine_shows_another_kind() {
+    // As with a `<picture>` that has a WebP and a JPEG file.
+    let mut system = open("<p>Logo</p><img src=b.svg width=80 height=40>");
+    system.layout.pictures[0].own = Some([80.0, 40.0]);
+    let own = open("<p>Logo</p><img src=gone.png width=80 height=40>");
+    let numbers = compared_at(ADDRESS, &system.layout, &own);
+    assert_eq!(numbers.pictures_missing, 1);
+}
+
+// An exception is only for what was agreed.
+
+#[test]
+fn one_hebrew_word_excuses_nothing_else() {
+    let hebrew = "\u{5d9}\u{5e8}\u{5d5}";
+    let words = "wordsaway ".repeat(10);
+    let text = |left: u32| format!("<div style='margin-left: {left}px'>{words} {hebrew}</div>");
+    let numbers = compared(&text(0), &text(900));
+    assert!(
+        !numbers.passes() && numbers.out_of_place >= 90,
+        "{numbers:?}"
+    );
+    let page = |direction: &str| {
+        format!(
+            "<div style='display: flex; flex-direction: {direction}'><p>One</p><p>{hebrew}</p></div>"
+        )
+    };
+    let numbers = below_lines(&page("column"), &page("column-reverse"));
+    assert_eq!(numbers.out_of_order, 1);
+}
+
+#[test]
+fn one_empty_box_excuses_only_its_own_width() {
+    let text = |left: u32| {
+        let words = "wordsaway ".repeat(10);
+        format!("<div style='margin-left: {left}px'>{words} \u{65e5}\u{672c}</div>")
+    };
+    let numbers = compared(&text(0), &text(900));
+    assert!(numbers.out_of_place >= 90, "{numbers:?}");
+
+    let word = |spacing: u32| {
+        format!("<p><span style='letter-spacing: {spacing}px'>\u{65e5}\u{672c}\u{56fd}</span></p>")
+    };
+    assert_eq!(below_lines(&word(0), &word(40)).out_of_place, 0);
+}
+
+#[test]
+fn the_footer_of_gov_uk_may_only_be_in_its_first_column() {
+    let lines = LINES.repeat(2);
+    let links = "<p>Benefits</p><p>Business</p>";
+    let good =
+        format!("{lines}<footer><div style='display: flex; gap: 300px'>{links}</div></footer>");
+    let away = format!("{lines}<footer style='margin-left: 700px'>{links}</footer>");
+    let numbers = compared_at(
+        "https://www.gov.uk/vat-rates",
+        &open(&good).layout,
+        &open(&away),
+    );
+    assert_eq!((numbers.out_of_place, numbers.excepted.footer), (16, 0));
+}
+
+#[test]
+fn a_table_cell_is_in_order_when_the_one_before_takes_more_lines() {
+    let page = |spacing: &str| {
+        format!(
+            "<table><tr><td style='width: 150px; letter-spacing: {spacing}'>Some words here</td>\
+             <td>Rate</td></tr></table>"
+        )
+    };
+    let numbers = below_lines(&page("0"), &page("5px"));
+    assert_eq!(numbers.out_of_order, 0, "{numbers:?}");
 }

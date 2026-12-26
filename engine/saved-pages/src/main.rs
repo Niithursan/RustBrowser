@@ -152,11 +152,13 @@ impl Work {
             let counting = judge::with_counting(&counting, &report.newly_passing());
             std::fs::write(list_at(COUNTING), counting).map_err(|e| format!("{COUNTING}: {e}"))?;
         }
-        if report.is_good() {
-            Ok(())
-        } else {
-            Err("a page got worse or could not be compared; see above".to_owned())
+        if !report.is_good() {
+            return Err("a page got worse or could not be compared; see above".to_owned());
         }
+        if !updates && !report.newly_passing().is_empty() {
+            return Err(format!("{COUNTING} does not have every page that passes"));
+        }
+        Ok(())
     }
 }
 
