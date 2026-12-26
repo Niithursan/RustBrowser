@@ -505,6 +505,9 @@ pub struct ToolbarState<'a> {
     pub instead_page: Option<rust_browser::own_place::InsteadPage>,
     /// Where the address on that page forwarded to, if that is what was refused.
     pub instead_forwarded_to: Option<String>,
+    /// The page or link that the menu over an own-engine page is about is still there: the
+    /// toolbar closes that menu when it is not.
+    pub page_menu: bool,
 }
 
 /// One shortcut map for WebView2 controllers and the parent window's focus fallback.

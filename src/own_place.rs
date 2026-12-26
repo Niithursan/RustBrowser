@@ -320,6 +320,11 @@ impl PageMenu {
         PageMenu { page, link }
     }
 
+    /// Whether it is about this page, or a link on it.
+    pub fn is_of(&self, page: &Place) -> bool {
+        self.page == *page
+    }
+
     pub fn offers(&self) -> MenuOffers {
         MenuOffers {
             link: self.link.is_some(),

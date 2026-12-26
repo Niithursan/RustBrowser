@@ -362,6 +362,11 @@ impl Button {
         matches!(self, Button::Up { .. } | Button::MiddleUp)
     }
 
+    /// Whether a link followed with that click opens [`Opens::Behind`], and no other does.
+    pub fn opens_behind(self) -> bool {
+        matches!(self, Button::Up { control: true } | Button::MiddleUp)
+    }
+
     /// The numbers it is sent as.
     fn numbers(self) -> (u8, bool) {
         match self {

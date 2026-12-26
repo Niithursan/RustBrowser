@@ -328,7 +328,10 @@ Every website address that is not opened gives a refusal page with a reason of i
 (`Refusal` in `src/own_place.rs`, which also lists the buttons of each). The browser writes
 all of it; a site decides only which reason it is and, if it forwarded, the address shown as
 text, without a username or password. "Open in system engine" works only where the page shown
-offers it, so nothing leads past a bad certificate. A site that cannot be reached, also
+offers it, so a refusal page for a bad certificate leads nowhere else. The menu of a page or a
+link can open its address in the system engine too, before the own engine has asked that
+site for anything; the system engine then checks the certificate itself. That menu closes as soon as
+a refusal page shows. A site that cannot be reached, also
 because of a VPN, is never asked again with less protection. The diagnostics count reasons,
 never addresses.
 
@@ -545,8 +548,9 @@ How each page process is kept apart and held to its limits:
   its own (`src/page_area.rs`), placed and stacked like a website's view. The page
   process never receives that window or any other handle.
 - **Links.** A followed link is only a request: the page process sends an address,
-  and the browser alone decides where it leads (`Place::linked` in `src/own_place.rs`).
-  Another part of the same page is not gone to yet. Any other
+  and the browser alone decides where it leads (`Place::linked` in `src/own_place.rs`, and
+  `Place::linked_beside` for another tab). In the same tab another part of the page is not gone
+  to yet; in another tab it opens like any page. Any other
   `https` or `http` address without a username or password is opened like a typed one, under every rule
   above, and gives a refusal page where one forbids it. Only a test page leads to test
   pages: a real site can open none of the browser's own pages, by a link or a redirect. Anything
@@ -555,7 +559,10 @@ How each page process is kept apart and held to its limits:
   in front of it or behind it; a wrong answer only puts the same page, under the same rules, in another tab. A page
   process may send one link for each click the browser sent it; one more ends it
   as a bad message. Only the latest click counts, for one link, for 5 seconds and while its
-  tab is shown; any other link leads nowhere, also one of a page that was only slow. Until the site a link leads to has answered, the tab keeps the address
+  tab is shown; any other link leads nowhere, also one of a page that was only slow. Clicks
+  that open a link behind the page (with Ctrl or the middle button) count apart from the
+  others: each is good for one such link, so that several can be opened quickly, and for nothing
+  else. A page whose tab is no longer selected opens no tab. Until the site a link leads to has answered, the tab keeps the address
   of the page it still shows, in the address field, the session and everywhere else, because
   that page chose the other one and may look like it; Reload, Back and Forward start from it too. For a typed address, Back
   and Forward the new address shows at once, and the page before takes no more input and draws
@@ -566,10 +573,11 @@ How each page process is kept apart and held to its limits:
 - **Menus.** The menu of a page or a link is drawn by the toolbar page, never by the page
   process. For a right-click the browser asks the page process, in a numbered question, which
   link is at that point, and gets an address or none. The answer counts only for the latest
-  question, for 5 seconds, and not once the person has clicked or pressed a key, the tab is hidden or
-  another page opens; one that was never asked for ends the process. The browser keeps the
+  question, for 5 seconds, and not once the person has clicked, pressed a key or opened a menu with
+  the keyboard, the tab is hidden or another page opens; one that was never asked for ends the process. The browser keeps the
   address with the tab it is about, and the toolbar page learns only which items to offer
-  (`PageMenu` in `src/own_place.rs`) and sends back only which was chosen. A false address
+  (`PageMenu` in `src/own_place.rs`) and sends back only which was chosen. Once the tab goes by another page, or shows a refusal page or stopped page,
+  the menu closes and none of its items does anything. A false address
   therefore gives no more than a link to it on the page would: a new tab opens it under every rule above, the
   system engine opens only websites, and what is copied is a whole address without a
   username or password.

@@ -242,10 +242,65 @@ fn steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
             ask_toolbar(p, MENU)?;
         }
         23 if menu_open(p, |menu| menu.0 == "Page" && menu.5)?.is_some() => {
-            p.log = vec!["own engine: links beside the page and its menus".into()];
-            p.done = true;
-            el.exit();
+            press_toolbar_key(p.s()?, "Escape", 27, "")?;
         }
+        24 if has_closed(p)? => p.command(el, 0, Command::Navigate(BESIDE.into()))?,
+        // The keyboard's menu opens while the page is still asked about the pointer's.
+        25 if is_loaded(p.s()?, BESIDE) => {
+            right_click(p.s()?, row(0))?;
+            shift_f10(p.s()?)?;
+            ask_toolbar(p, MENU)?;
+        }
+        26 if offers(p, "Page", &PAGE_MENU, (8.0, 8.0))? => {}
+        27 if p.at.elapsed() > Duration::from_millis(500) => ask_toolbar(p, MENU)?,
+        28 if offers(p, "Page", &PAGE_MENU, (8.0, 8.0))? => {
+            press_toolbar_key(p.s()?, "Escape", 27, "")?;
+        }
+        // A page that the person has just left opens nothing.
+        29 if has_closed(p)? => {
+            let s = p.s()?;
+            send(s, WM_LBUTTONDOWN, 0x0001, row(1))?;
+            send(s, WM_LBUTTONUP, 0, row(1))?;
+            let (first, count) = (s.tabs.items[0].id, s.tabs.items.len());
+            p.marks = vec![p.marks[0], count, first as usize];
+            p.command(el, 0, Command::SelectTab(first))?;
+        }
+        30 if p.at.elapsed() > Duration::from_millis(700) => {
+            let [from, count, first] = p.marks[..] else {
+                return Err("No marks".into());
+            };
+            let s = p.s()?;
+            expect("It opened a tab", s.tabs.items.len() == count)?;
+            let selected = s.tabs.active().map(|tab| tab.id as usize);
+            expect("It changed the tab", selected == Some(first))?;
+            p.command(el, 0, Command::SelectTab(from as TabId))?;
+        }
+        // The menu goes with what it is about: here a file that turns out to be no page.
+        31 if is_loaded(p.s()?, BESIDE) => {
+            hold_back(true);
+            let file = "https://page.example/held-file".into();
+            p.command(el, 0, Command::Navigate(file))?;
+        }
+        32 if asked("GET /held-file ") == 1 => {
+            right_click(p.s()?, row(4))?;
+            ask_toolbar(p, MENU)?;
+        }
+        33 if menu_open(p, |menu| menu.0 == "Page")?.is_some() => hold_back(false),
+        34 if own(p.s()?, |own| own.refused().is_some())? && !p.s()?.menu_open => {
+            ask_toolbar(p, "document.activeElement.id")?;
+        }
+        35 => match toolbar_answer(p) {
+            Some(id) if id == "instead-title" => {
+                p.log = vec!["own engine: links beside the page and its menus".into()];
+                p.done = true;
+                el.exit();
+            }
+            Some(id) => {
+                p.log = vec![format!("the keyboard is on {id:?}")];
+                return ask_toolbar(p, "document.activeElement.id");
+            }
+            None => return Ok(()),
+        },
         _ => return Ok(()),
     }
     p.next();

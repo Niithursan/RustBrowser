@@ -8,7 +8,10 @@
 use crate::message::{
     FileKind, FilePart, MAX_FILES, Notice, Opens, SheetProblem, ToBrowser, ToPage,
 };
-use std::time::{Duration, Instant};
+use std::{
+    collections::VecDeque,
+    time::{Duration, Instant},
+};
 use web_address::WebAddress;
 
 /// The Windows error for a refused file open (`ERROR_ACCESS_DENIED`). A locked-down
@@ -252,6 +255,9 @@ pub struct Session {
     /// When the latest was made, unless a link was followed with it or the page was hidden
     /// since.
     fresh_click: Option<Instant>,
+    /// The same of every click that opens a link behind the page, from the oldest: they
+    /// leave the page where it is, so the person can go on to the next link at once.
+    fresh_beside: VecDeque<Instant>,
     menus: MenuQuestions,
 }
 
@@ -285,6 +291,7 @@ impl Session {
             went_back: false,
             clicks: 0,
             fresh_click: None,
+            fresh_beside: VecDeque::new(),
             menus: MenuQuestions::default(),
         }
     }
@@ -321,6 +328,7 @@ impl Session {
         self.page += 1;
         self.clicks = 0;
         self.fresh_click = None;
+        self.fresh_beside.clear();
         self.menus.since = None;
         self.motion.pointer = None;
         self.motion.wheel = None;
@@ -413,10 +421,29 @@ impl Session {
             .is_some_and(|at| now.saturating_duration_since(at) <= LONGEST_CLICK)
     }
 
+    /// As [`Session::clicked`], with a click that opens a link behind the page.
+    pub fn clicked_beside(&mut self, now: Instant) {
+        self.clicks = self.clicks.saturating_add(1);
+        self.drop_old_clicks(now);
+        self.fresh_beside.push_back(now);
+    }
+
+    /// As [`Session::take_click`], for a link that opens behind the page. Each click is
+    /// good for one.
+    pub fn take_click_beside(&mut self, now: Instant) -> bool {
+        self.drop_old_clicks(now);
+        self.fresh_beside.pop_front().is_some()
+    }
+
+    fn drop_old_clicks(&mut self, now: Instant) {
+        self.fresh_beside
+            .retain(|at| now.saturating_duration_since(*at) <= LONGEST_CLICK);
+    }
+
     /// The browser did not look for this long, in which a link may have waited for it.
     pub fn not_looked(&mut self, time: Duration) {
         let waiting = [&mut self.fresh_click, &mut self.menus.since];
-        for at in waiting.into_iter().flatten() {
+        for at in waiting.into_iter().flatten().chain(&mut self.fresh_beside) {
             *at += time;
         }
     }
@@ -424,6 +451,7 @@ impl Session {
     /// The page is hidden: nobody clicks there any more.
     pub fn hidden(&mut self) {
         self.fresh_click = None;
+        self.fresh_beside.clear();
         self.forget_menu();
     }
 
@@ -1436,6 +1464,16 @@ mod tests {
         session.clicked(clicked);
         session.clicked(clicked);
         assert!(session.take_click(after(5)) && !session.take_click(after(5)));
+        // Of links that open behind the page, several can be clicked before it answers.
+        session.clicked_beside(clicked);
+        session.clicked_beside(after(2));
+        session.clicked_beside(after(2));
+        assert!(!session.take_click(after(2)));
+        assert!(session.take_click_beside(after(5)) && session.take_click_beside(after(6)));
+        assert!(!session.take_click_beside(after(8)));
+        session.clicked_beside(clicked);
+        session.hidden();
+        assert!(!session.take_click_beside(clicked));
         session.clicked(clicked);
         session.not_looked(Duration::from_secs(20));
         assert!(session.take_click(after(25)));

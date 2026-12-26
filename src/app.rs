@@ -10,6 +10,7 @@ use crate::{
     ui::{self, Command, Panel, State, TabState, ToolbarState},
 };
 use base64::Engine as _;
+use page_bridge::message::Opens;
 use rust_browser::{
     background::{Lifecycle, Phase, Protection},
     diagnostics::{self, Code as DiagnosticCode},
@@ -2857,10 +2858,11 @@ impl Session {
     /// diagnostics record.
     fn own_page(&mut self, id: TabId) {
         use crate::own_tab::Cause;
-        use page_bridge::{host::Change, message::Opens};
+        use page_bridge::host::Change;
         let panel = self.effective_panel();
         let current = self.current;
         let window = &mut self.windows[current];
+        let is_selected = window.tabs.active().is_some_and(|tab| tab.id == id);
         let Some(tab) = window.tabs.get_mut(id) else {
             return;
         };
@@ -2916,17 +2918,14 @@ impl Session {
                     tab.title = shown_title(&title, 120);
                 }
                 Change::LinkFollowed { address, opens } => {
-                    let in_front = match opens {
-                        Opens::Here => {
-                            links.push(place.linked(&address));
-                            continue;
+                    if opens == Opens::Here {
+                        links.push(place.linked(&address));
+                    // The person has gone on to another tab, which nothing may push aside.
+                    } else if is_selected {
+                        match place.linked_beside(&address) {
+                            Ok(place) => beside.push((place, opens)),
+                            Err(refused) => links.push(Err(refused)),
                         }
-                        Opens::InFront => true,
-                        Opens::Behind => false,
-                    };
-                    match place.linked_beside(&address) {
-                        Ok(place) => beside.push((place, in_front)),
-                        Err(refused) => links.push(Err(refused)),
                     }
                 }
                 Change::MenuAt(link) => {
@@ -3002,8 +3001,8 @@ impl Session {
                 let _ = self.toolbar.evaluate_script("window.startInstead()");
             }
         }
-        for (place, in_front) in beside {
-            if let Err(error) = self.open_own_tab_beside(place, in_front) {
+        for (place, opens) in beside {
+            if let Err(error) = self.open_own_tab_beside(place, opens) {
                 self.notice = error.to_string();
             }
         }
@@ -3020,11 +3019,11 @@ impl Session {
     fn open_own_tab_beside(
         &mut self,
         place: Place,
-        in_front: bool,
+        opens: Opens,
     ) -> Result<(), Box<dyn std::error::Error>> {
         let from = self.tabs.active().map(|tab| tab.id);
         self.open_own_tab(place)?;
-        if in_front {
+        if opens == Opens::InFront {
             // Closing it leads back, as with a page's new window in the system engine.
             if let Some(tab) = self.tabs.active_mut() {
                 tab.content.opener = from;
@@ -3035,6 +3034,17 @@ impl Session {
             self.tabs.select(from);
         }
         self.show_selected()
+    }
+
+    /// What the menu over the page is about, as long as the selected tab goes by that page.
+    /// Once another page is there, or a refusal page or stopped page, whose buttons alone say
+    /// what may be done, it is about nothing.
+    fn page_menu_now(&self) -> Option<&PageMenu> {
+        let (id, menu) = self.page_menu.as_ref()?;
+        let own = self.tabs.active().filter(|tab| tab.id == *id)?;
+        let own = own.content.engine.own()?;
+        let is_there = own.instead().is_none() && menu.is_of(&own.place_shown());
+        is_there.then_some(menu)
     }
 
     /// Has the toolbar page open the menu over the page of own-engine tab `id`, at a point of
@@ -4256,6 +4266,7 @@ impl Session {
                 .engine
                 .own()
                 .and_then(crate::own_tab::OwnTab::forwarded_to),
+            page_menu: self.page_menu_now().is_some(),
             menu_open: self.windows[self.current].menu_open,
             library_panel: self.windows[self.current].library_panel,
             vertical_tabs: layout.tabs.is_some(),
@@ -5338,15 +5349,14 @@ impl Session {
                 self.activate()?;
             }
             Command::PageMenu(item) => {
-                let Some((tab, menu)) = self.page_menu.take() else {
+                let menu = self.page_menu_now().cloned();
+                self.page_menu = None;
+                let Some(menu) = menu else {
                     return Ok(());
                 };
-                if self.tabs.active().is_none_or(|active| active.id != tab) {
-                    return Ok(());
-                }
                 match item {
                     ui::PageMenuItem::OpenLink => {
-                        self.open_own_tab_beside(menu.link()?, false)?;
+                        self.open_own_tab_beside(menu.link()?, Opens::Behind)?;
                     }
                     ui::PageMenuItem::CopyLink => {
                         if let Some(address) = menu.link_to_copy() {

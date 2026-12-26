@@ -652,7 +652,9 @@ impl PageProcess {
     pub fn pointer_button(&mut self, x: f32, y: f32, button: Button) {
         if self.takes_input() {
             self.session.forget_menu();
-            if button.ends_click() {
+            if button.opens_behind() {
+                self.session.clicked_beside(Instant::now());
+            } else if button.ends_click() {
                 self.session.clicked(Instant::now());
             }
             self.send_in_order(ToPage::PointerButton { x, y, button });
@@ -669,6 +671,11 @@ impl PageProcess {
         let number = self.session.ask_menu(Instant::now());
         self.send_in_order(ToPage::MenuAsked { number, x, y });
         true
+    }
+
+    /// A menu opened that the page process was not asked about: no answer opens another.
+    pub fn forget_menu(&mut self) {
+        self.session.forget_menu();
     }
 
     /// Sends input after the moves and turns that came before it.
@@ -840,7 +847,11 @@ impl PageProcess {
             Outcome::Wanted(wanted) => self.changes.push(Change::Wanted(wanted)),
             Outcome::GiveBack { size } => self.give_back(size),
             Outcome::LinkFollowed { address, opens } => {
-                if self.session.take_click(Instant::now()) {
+                let is_good = match opens {
+                    Opens::Behind => self.session.take_click_beside(Instant::now()),
+                    Opens::Here | Opens::InFront => self.session.take_click(Instant::now()),
+                };
+                if is_good {
                     self.changes.push(Change::LinkFollowed { address, opens });
                 }
             }

@@ -145,10 +145,10 @@ html[data-role=toolbar] #wake-tab[hidden]~#window-controls{margin-left:auto}
 #star-form input,#star-form select{width:100%;color:var(--text)}
 #folder-panel{width:280px}
 /* A tab's right-click menu: quiet full-width rows, hairlines between its groups. */
-#tab-menu,#bm-menu,#link-menu,#page-menu{width:220px;min-width:0}
-#tab-menu button,#bm-menu button,#link-menu button,#page-menu button{display:flex;align-items:center;width:100%;height:32px;padding:0 12px;border:0;background:transparent;text-align:left}
-#tab-menu button:hover:not(:disabled),#bm-menu button:hover:not(:disabled),#link-menu button:hover:not(:disabled),#page-menu button:hover:not(:disabled){background:var(--hover)}
-#bm-menu [hidden],#link-menu [hidden],#page-menu [hidden]{display:none}
+:is(#tab-menu,#bm-menu,#link-menu,#page-menu){width:220px;min-width:0}
+:is(#tab-menu,#bm-menu,#link-menu,#page-menu) button{display:flex;align-items:center;width:100%;height:32px;padding:0 12px;border:0;background:transparent;text-align:left}
+:is(#tab-menu,#bm-menu,#link-menu,#page-menu) button:hover:not(:disabled){background:var(--hover)}
+:is(#tab-menu,#bm-menu,#link-menu,#page-menu) [hidden]{display:none}
 /* A bookmark's (or folder's) editor, opened from its menu: the star's form, its own fields. */
 #bm-editor{width:340px;padding:12px}
 #bm-editor-form{display:flex;flex-direction:column;gap:8px}
@@ -999,12 +999,14 @@ let dropdown=null,coveredPanel='';
 function dropdownFocus(panel){if(panel.getAttribute('role')!=='dialog')return panel.querySelector('button:not(:disabled),input,select');const heading=byId(panel.getAttribute('aria-labelledby'));if(heading&&!heading.hasAttribute('tabindex'))heading.setAttribute('tabindex','-1');return heading}
 // `at`, when given, places the panel at that point (a context menu) instead of
 // under its anchor.
+// A menu over a page belongs to no button.
+function setExpanded(anchor,on){if(anchor!==byId('menu-backdrop'))anchor.setAttribute('aria-expanded',String(on))}
 function openDropdown(anchor,panel,focus,at){
     if(dropdown){if(dropdown.panel===panel&&dropdown.anchor===anchor&&!at)return;hideDropdown()}else send('set_menu_open',true);
-    dropdown={anchor,panel,at};anchor.setAttribute('aria-expanded','true');panel.hidden=false;byId('menu-backdrop').hidden=false;placeDropdown();
+    dropdown={anchor,panel,at};setExpanded(anchor,true);panel.hidden=false;byId('menu-backdrop').hidden=false;placeDropdown();
     (focus||dropdownFocus(panel))?.focus({preventScroll:true});
 }
-function hideDropdown(){const {anchor,panel}=dropdown;dropdown=null;if(anchor.isConnected)anchor.setAttribute('aria-expanded','false');panel.hidden=true;byId('shortcut-list').hidden=true;byId('show-shortcuts').setAttribute('aria-expanded','false');if(panel===byId('site-panel'))answerPermission('deny',false);if(panel===byId('find-panel'))send('close_find');if(panel===byId('hang-panel')&&hangShown){hangShown=false;send('wait_for_page')}if(panel===byId('address-menu')&&document.activeElement!==input||panel===byId('suggest-panel')&&(document.activeElement!==input||!document.hasFocus())){editing=false;updateAddressView()}}
+function hideDropdown(){const {anchor,panel}=dropdown;dropdown=null;if(anchor.isConnected)setExpanded(anchor,false);panel.hidden=true;byId('shortcut-list').hidden=true;byId('show-shortcuts').setAttribute('aria-expanded','false');if(panel===byId('site-panel'))answerPermission('deny',false);if(panel===byId('find-panel'))send('close_find');if(panel===byId('hang-panel')&&hangShown){hangShown=false;send('wait_for_page')}if(panel===byId('address-menu')&&document.activeElement!==input||panel===byId('suggest-panel')&&(document.activeElement!==input||!document.hasFocus())){editing=false;updateAddressView()}}
 function closeDropdown(returnFocus){if(!dropdown)return;const anchor=dropdown.anchor;hideDropdown();byId('menu-backdrop').hidden=true;menuArea='';send('set_menu_open',false);if(returnFocus&&anchor.isConnected)anchor.focus()}
 function toggleDropdown(anchor,panel){if(dropdown&&dropdown.anchor===anchor)closeDropdown(false);else openDropdown(anchor,panel)}
 // Under the button, left-aligned, or right-aligned when it would leave the window.
@@ -1226,6 +1228,8 @@ window.startInstead=()=>{if(dropdown)closeDropdown(false);editing=false;input.va
 window.focusInstead=()=>(byId('instead-actions').querySelector('button:not([hidden])')||byId('instead-title')).focus();
 
 window.render=incoming=>{
+    // Before the page that took the other's place asks for the keyboard.
+    if(!incoming.page_menu&&[byId('link-menu'),byId('page-menu')].includes(dropdown?.panel))closeDropdown(false);
     // The library column renders its own panel; the toolbar never shows library panels.
     const s=ROLE==='library'?{...incoming,panel:incoming.library_panel}:incoming;
     document.documentElement.dataset.vertical=String(!!s.vertical_tabs);

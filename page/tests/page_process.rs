@@ -135,8 +135,9 @@ fn engine_picture_after(
     picture.pixels().to_vec()
 }
 
-/// The main button went down once, without Shift.
+/// The main button came up, without Ctrl.
 const UP: Button = Button::Up { control: false };
+/// It went down once, without Shift.
 const ONCE: Press = Press {
     clicks: 1,
     shift: false,

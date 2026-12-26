@@ -576,9 +576,9 @@ impl OwnTab {
         }
     }
 
-    /// Whether the page shown, or the notice beside it, offers the system engine. Besides the
-    /// menu of a page or link nothing else leads there, so that nothing leads past a bad
-    /// certificate.
+    /// Whether the page shown, or the notice beside it, offers the system engine: a refusal
+    /// page for a bad certificate does not. The menu of a page or link offers it too, but
+    /// never over a refusal page, and the system engine checks certificates itself.
     pub fn offers_system_engine(&self) -> bool {
         let is_offer = |way: &WayOn| *way != WayOn::TryAgain;
         match self.instead() {
@@ -881,35 +881,25 @@ impl OwnTab {
         let mut opens_menu = false;
         for input in input {
             let mut process = self.process.borrow_mut();
-            if let Input::Menu { at } = input {
-                self.menu_at.set(at.map_or(KEYBOARD_MENU_AT, |(x, y)| {
-                    let zoom = self.zoom.get();
-                    (f64::from(x) * zoom, f64::from(y) * zoom)
-                }));
-                // Only a page that takes input can say what is there. Otherwise, and with the
-                // keyboard, the menu is the page's.
-                let asks = at.filter(|_| takes_input).is_some_and(|(x, y)| {
-                    process
-                        .as_mut()
-                        .is_some_and(|process| process.ask_menu(x, y))
-                });
-                opens_menu = !asks;
-                continue;
-            }
-            let Some(process) = process.as_mut() else {
-                continue;
-            };
-            match input {
-                Input::Focus(gained) => process.set_focused(gained),
+            let process = process.as_mut();
+            match (input, process) {
+                (Input::Menu { at }, process) => {
+                    opens_menu = !self.ask_menu(process, at, takes_input);
+                }
+                (_, None) => {}
+                (Input::Focus(gained), Some(process)) => process.set_focused(gained),
                 // Meant for the picture of the page before: it must not
                 // move the next page from where it was left.
                 _ if !takes_input => {}
-                Input::Key { key, modifiers } => process.key(key, modifiers),
-                Input::Text(text) => process.text(text),
-                Input::PointerMoved { x, y, held } => process.pointer_moved(x, y, held),
-                Input::Wheel { y } => process.wheel(y),
-                Input::PointerButton { x, y, button } => process.pointer_button(x, y, button),
-                Input::Menu { .. } => {}
+                (Input::Key { key, modifiers }, Some(process)) => process.key(key, modifiers),
+                (Input::Text(text), Some(process)) => process.text(text),
+                (Input::PointerMoved { x, y, held }, Some(process)) => {
+                    process.pointer_moved(x, y, held);
+                }
+                (Input::Wheel { y }, Some(process)) => process.wheel(y),
+                (Input::PointerButton { x, y, button }, Some(process)) => {
+                    process.pointer_button(x, y, button);
+                }
             }
         }
         if let Some(process) = self.process.borrow_mut().as_mut() {
@@ -962,6 +952,26 @@ impl OwnTab {
             changes.push(Change::MenuAt(None));
         }
         changes
+    }
+
+    /// The person asked for a menu at this point, or with the keyboard. Whether the page
+    /// process is asked what is there; if not, the menu is the page's and opens at once.
+    fn ask_menu(
+        &self,
+        process: Option<&mut PageProcess>,
+        at: Option<(f32, f32)>,
+        takes_input: bool,
+    ) -> bool {
+        self.menu_at.set(at.map_or(KEYBOARD_MENU_AT, |(x, y)| {
+            let zoom = self.zoom.get();
+            (f64::from(x) * zoom, f64::from(y) * zoom)
+        }));
+        let Some(process) = process else {
+            return false;
+        };
+        // An answer about an earlier point must not open its menu over this one.
+        process.forget_menu();
+        at.is_some_and(|(x, y)| takes_input && process.ask_menu(x, y))
     }
 
     /// Where the menu asked for last opens ([`Change::MenuAt`]), in logical pixels from the

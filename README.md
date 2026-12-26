@@ -1369,7 +1369,7 @@ only the memory of its picture, which is drawn again when the tab is shown. A cl
 on a link opens that test page in the same tab, with its address and title, and Back and Forward return to where each page was scrolled to. A link to a
 website is treated like a typed address, so for now it shows the refusal page. A link to
 anything else, such as a mail address, opens nowhere, and a notice says so; that includes a
-link to another part of the same page (`#part`). Until everything has arrived the tab shows
+click on a link to another part of the same page (`#part`), which opens only in another tab. Until everything has arrived the tab shows
 that it is loading. The page before stays in view until the new one has something to show;
 once the new one has answered, the address field shows its address and the page before takes
 no more input. Stop shows what has arrived, or stays on the page before if no text has. Ctrl and a click, or a middle-click, opens a link in a new own-engine tab behind the page,

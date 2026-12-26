@@ -3362,6 +3362,7 @@ impl Browser {
             own_page_hung: false,
             instead_page: None,
             instead_forwarded_to: None,
+            page_menu: false,
         };
         if let Ok(json) = serde_json::to_string(&state) {
             let sides = [&self.tabs_view, &self.library_view]
