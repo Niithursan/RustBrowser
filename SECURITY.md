@@ -587,8 +587,10 @@ How each page process is kept apart and held to its limits:
 - **Copying.** A page process cannot reach the clipboard, and nothing it sends gets there by
   itself. When the person presses Ctrl+C or chooses Copy, the browser asks for the marked text in a
   numbered question and takes one answer to the latest one, within 2 seconds, in pieces of at most
-  8 KiB and 8 MiB together, and only while that tab is the one being looked at. Hiding the tab or opening another page
-  ends the question. An answer that comes late or to an older question is dropped; one that nobody asked for,
+  8 KiB and 8 MiB together, and only while that tab is selected and the person is still in the window they
+  copied in, so that a page cannot replace what they copy elsewhere meanwhile. Time in which the browser itself was
+  too busy to look is not counted. Hiding the tab or opening another page
+  ends the question, and so does asking again while the page does not answer. An answer that comes late or to an older question is dropped; one that nobody asked for,
   a second one, one over the limit or one that is not UTF-8 ends the process. The browser removes control characters
   but tabs and line feeds, and writes plain text only. When nothing comes or the text is too long, a notice says so
   and the clipboard keeps what it had. What the text says is still the page's: it can differ

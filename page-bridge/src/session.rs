@@ -51,24 +51,41 @@ impl Questions {
     }
 }
 
-/// The browser's "what is at this point?" for a menu. Unlike [`Questions`] the person may
-/// ask again before the last one was answered.
+/// The browser's questions for the person: "what is at this point?" for a menu, "what is
+/// marked?" for the clipboard. Unlike with [`Questions`] the person may ask again before the
+/// last one was answered; only the answer to the latest counts.
 #[derive(Debug, Default)]
-struct MenuQuestions {
+struct PersonsQuestions {
     /// The numbers of the latest one asked and the latest one answered, 0 before the first.
     asked: u32,
     answered: u32,
-    /// When the latest was asked, while its answer still opens a menu.
-    since: Option<Instant>,
+    /// The number and time of the latest, while its answer still counts.
+    awaited: Option<(u32, Instant)>,
 }
 
-/// The browser's "what is marked?", for the clipboard. As with [`MenuQuestions`] the person may
-/// ask again before the last one was answered.
+impl PersonsQuestions {
+    fn ask(&mut self, now: Instant) -> u32 {
+        self.asked += 1;
+        self.awaited = Some((self.asked, now));
+        self.asked
+    }
+
+    /// Whether an answer with this number can come now. They come in order, one to each.
+    fn is_next(&self, number: u32) -> bool {
+        number == self.answered + 1 && number <= self.asked
+    }
+
+    fn is_awaited(&self, number: u32) -> bool {
+        self.awaited.is_some_and(|(awaited, _)| awaited == number)
+    }
+}
+
+/// Text on its way to the clipboard.
 #[derive(Debug, Default)]
 struct Copying {
-    asked: u32,
-    answered: u32,
-    /// When the person asked last, while the answer still counts.
+    questions: PersonsQuestions,
+    /// When the person asked last, until the text came or they waited too long. They may
+    /// have asked without a question to a page process that does not answer.
     since: Option<Instant>,
     /// What came of the latest answer so far.
     text: String,
@@ -288,7 +305,7 @@ pub struct Session {
     /// The same of every click that opens a link behind the page, from the oldest: they
     /// leave the page where it is, so the person can go on to the next link at once.
     fresh_beside: VecDeque<Instant>,
-    menus: MenuQuestions,
+    menus: PersonsQuestions,
     copying: Copying,
 }
 
@@ -323,7 +340,7 @@ impl Session {
             clicks: 0,
             fresh_click: None,
             fresh_beside: VecDeque::new(),
-            menus: MenuQuestions::default(),
+            menus: PersonsQuestions::default(),
             copying: Copying::default(),
         }
     }
@@ -361,7 +378,7 @@ impl Session {
         self.clicks = 0;
         self.fresh_click = None;
         self.fresh_beside.clear();
-        self.menus.since = None;
+        self.menus.awaited = None;
         self.forget_copy();
         self.motion.pointer = None;
         self.motion.wheel = None;
@@ -474,14 +491,12 @@ impl Session {
     }
 
     /// The browser did not look for this long, in which a link may have waited for it.
-    pub fn not_looked(&mut self, time: Duration) {
-        let waiting = [
-            &mut self.fresh_click,
-            &mut self.menus.since,
-            &mut self.copying.since,
-        ];
+    pub fn not_looked(&mut self, time: Duration, now: Instant) {
+        let menu = self.menus.awaited.as_mut().map(|(_, at)| at);
+        let waiting = [self.fresh_click.as_mut(), menu, self.copying.since.as_mut()];
         for at in waiting.into_iter().flatten().chain(&mut self.fresh_beside) {
-            *at += time;
+            // What was asked only now did not wait.
+            *at = (*at + time).min(now);
         }
     }
 
@@ -495,38 +510,38 @@ impl Session {
 
     /// Numbers a new question what a menu is about; only the latest one opens a menu.
     pub fn ask_menu(&mut self, now: Instant) -> u32 {
-        self.menus.asked += 1;
-        self.menus.since = Some(now);
-        self.menus.asked
+        self.menus.ask(now)
     }
 
     /// The person did something else: no menu opens for an answer that still comes.
     pub fn forget_menu(&mut self) {
-        self.menus.since = None;
+        self.menus.awaited = None;
     }
 
     /// Whether the answer that came now still opens a menu: as with a link, not when the
     /// person asked too long ago.
     pub fn take_menu(&mut self, now: Instant) -> bool {
-        let since = self.menus.since.take();
-        since.is_some_and(|at| now.saturating_duration_since(at) <= LONGEST_CLICK)
+        let awaited = self.menus.awaited.take();
+        awaited.is_some_and(|(_, at)| now.saturating_duration_since(at) <= LONGEST_CLICK)
     }
 
     /// Numbers a new question for the marked text; only the answer to the latest one counts.
     pub fn ask_copy(&mut self, now: Instant) -> u32 {
+        self.forget_menu();
         self.await_copy(now);
-        self.copying.asked += 1;
-        self.copying.asked
+        self.copying.questions.ask(now)
     }
 
     /// The person asked to copy, but the page process is not asked, as it does not answer.
+    /// Answers to what it was asked before are late.
     pub fn await_copy(&mut self, now: Instant) {
+        self.forget_copy();
         self.copying.since = Some(now);
-        self.copying.text = String::new();
     }
 
     /// No text that still comes reaches the clipboard.
     fn forget_copy(&mut self) {
+        self.copying.questions.awaited = None;
         self.copying.since = None;
         self.copying.text = String::new();
     }
@@ -534,7 +549,7 @@ impl Session {
     /// Whether the answer that came now still counts.
     pub fn take_copy(&mut self, now: Instant) -> bool {
         let left = self.copy_wait(now);
-        self.copying.since = None;
+        self.forget_copy();
         left.is_some_and(|left| !left.is_zero())
     }
 
@@ -557,16 +572,11 @@ impl Session {
     /// Whether a message about the marked text is about the latest question, or late. It is
     /// neither if none like it can come now.
     fn is_copy_awaited(&self, number: u32) -> Result<bool, Fault> {
-        let Copying {
-            asked,
-            answered,
-            since,
-            ..
-        } = self.copying;
-        if number != answered + 1 || number > asked {
+        let questions = &self.copying.questions;
+        if !questions.is_next(number) {
             return Err(Fault::BadMessage("text to copy that was not asked for"));
         }
-        Ok(number == asked && since.is_some() && self.opened == self.page)
+        Ok(questions.is_awaited(number) && self.opened == self.page)
     }
 
     /// The pointer moved to this point, with its main button `held` down or not.
@@ -708,10 +718,7 @@ impl Session {
                     link,
                 },
             ) => {
-                let MenuQuestions {
-                    asked, answered, ..
-                } = self.menus;
-                if number != answered + 1 || number > asked {
+                if !self.menus.is_next(number) {
                     let what = "an answer about a menu never asked for";
                     return Outcome::Stop(Fault::BadMessage(what));
                 }
@@ -723,7 +730,7 @@ impl Session {
                     let what = "a menu about something of a page that is not ready";
                     return Outcome::Stop(Fault::BadMessage(what));
                 }
-                if number < asked || self.menus.since.is_none() {
+                if !self.menus.is_awaited(number) {
                     return Outcome::Late;
                 }
                 Outcome::MenuAt(MenuAbout { marked, link })
@@ -749,7 +756,7 @@ impl Session {
                     Err(fault) => return Outcome::Stop(fault),
                     Ok(is_awaited) => is_awaited,
                 };
-                self.copying.answered = number;
+                self.copying.questions.answered = number;
                 let text = std::mem::take(&mut self.copying.text);
                 if !is_awaited {
                     return Outcome::Late;
@@ -1557,7 +1564,7 @@ mod tests {
         // The browser was busy itself.
         let mut session = ready();
         session.ask_menu(now);
-        session.not_looked(Duration::from_secs(20));
+        session.not_looked(Duration::from_secs(20), after(20));
         assert!(session.take_menu(after(25)));
 
         // Of a page that does not show there is no link to know of, but there is a menu.
@@ -1634,12 +1641,26 @@ mod tests {
         // It was the browser that was busy.
         let mut session = ready();
         session.ask_copy(now);
-        session.not_looked(Duration::from_secs(3));
+        session.not_looked(Duration::from_secs(3), after(3500));
         assert!(!session.copy_is_over(after(4900)) && session.copy_is_over(after(5000)));
+        // Before the person asked.
+        let mut session = ready();
+        session.ask_copy(now);
+        session.not_looked(Duration::from_secs(3), now);
+        assert!(session.copy_is_over(after(2000)));
         // Nor can the page process that does not answer be asked.
         let mut session = ready();
         session.await_copy(now);
         assert!(session.copy_is_over(after(2000)));
+        // What it was asked before is late, even if the person asks again meanwhile.
+        let mut session = ready();
+        let number = session.ask_copy(now);
+        session.receive(piece(number, "old "));
+        assert!(session.copy_is_over(after(2000)));
+        session.await_copy(after(6000));
+        assert_eq!(session.receive(piece(number, "text")), Outcome::Late);
+        assert_eq!(session.receive(copy_end(number)), Outcome::Late);
+        assert!(session.copy_is_over(after(8000)));
 
         // Nobody looks at the page any more, or it is another.
         type Does = fn(&mut Session);
@@ -1726,7 +1747,7 @@ mod tests {
         session.hidden();
         assert!(!session.take_click_beside(clicked));
         session.clicked(clicked);
-        session.not_looked(Duration::from_secs(20));
+        session.not_looked(Duration::from_secs(20), after(20));
         assert!(session.take_click(after(25)));
         session.clicked(clicked);
         session.hidden();

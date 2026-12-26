@@ -782,7 +782,7 @@ impl PageProcess {
         for since in self.awaited().into_iter().flatten() {
             *since = (*since + not_looked).min(now);
         }
-        self.session.not_looked(not_looked);
+        self.session.not_looked(not_looked, now);
     }
 
     /// Once a [`TICK`]: asks "are you still there?". Then decides whether the

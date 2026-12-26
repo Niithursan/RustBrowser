@@ -106,11 +106,10 @@ impl<M: Send + 'static, T: Message> Conversation<M, T> {
             loop {
                 let next = others.iter().fold(tick, |next, &at| next.min(at));
                 match asked.recv_timeout(next.saturating_duration_since(Instant::now())) {
-                    Ok(at) => others.push(at),
+                    Ok(at) => ask_for(&mut others, at),
                     Err(RecvTimeoutError::Timeout) => {
                         let now = Instant::now();
-                        // Asked for several times by now, it is still one.
-                        others.extend(asked.try_iter());
+                        asked.try_iter().for_each(|at| ask_for(&mut others, at));
                         others.retain(|&at| at > now);
                         tick = now + TICK;
                         clock_wake();
@@ -229,6 +228,15 @@ impl<M, T: Message> Drop for Conversation<M, T> {
     }
 }
 
+/// Adds a time to call `wake` at. One that comes less than [`A_MOMENT`] earlier stands for it,
+/// so that however often somebody asks, `wake` is called at most once in that time.
+fn ask_for(times: &mut Vec<Instant>, at: Instant) {
+    let stands_for_it = |&other: &Instant| other <= at && at - other < A_MOMENT;
+    if !times.iter().any(stands_for_it) {
+        times.push(at);
+    }
+}
+
 fn spawn(
     name: &str,
     step: &'static str,
@@ -288,5 +296,21 @@ fn write_messages<T: Message>(
             outgoing.drop_all();
             return;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn however_often_it_is_asked_the_clock_wakes_once_in_a_moment() {
+        let now = Instant::now();
+        let after = |millis| now + Duration::from_millis(millis);
+        let mut times = Vec::new();
+        for at in [2000, 10, 11, 15, 19, 2003, 10, 20, 5] {
+            ask_for(&mut times, after(at));
+        }
+        assert_eq!(times, [2000, 10, 20, 5].map(after));
     }
 }

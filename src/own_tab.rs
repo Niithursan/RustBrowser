@@ -49,7 +49,7 @@ use crate::{
 };
 use page_bridge::{
     host::{Change, MenuAbout, PageProcess, Picture as PagePicture, SharedFonts, Stop, Wanted},
-    message::{FileKind, FilePart, Key, Modifiers, Opening, Sent},
+    message::{FileKind, FilePart, Opening, Sent},
     windows::Launcher,
 };
 use request_rules::Load;
@@ -65,7 +65,7 @@ use std::{
     time::UNIX_EPOCH,
 };
 use web_address::{Site, WebAddress};
-use windows::Win32::Foundation::HWND;
+use windows::Win32::{Foundation::HWND, UI::WindowsAndMessaging::GetForegroundWindow};
 
 /// What the find command says in an own-engine tab.
 pub const NO_FIND: &str = "The own engine cannot find in a page yet";
@@ -78,13 +78,10 @@ pub const NO_PRINT: &str = "Printing is not available in the own engine yet.";
 #[cfg(test)]
 use page_bridge::host::Status;
 
-/// Whether this key copies, as in every Windows program.
-fn copies(key: Key, modifiers: Modifiers) -> bool {
-    let control = Modifiers {
-        control: true,
-        ..Modifiers::default()
-    };
-    modifiers == control && matches!(key, Key::Character('c') | Key::Insert)
+/// The window the person is in, of any program.
+fn window_in_front() -> HWND {
+    // SAFETY: only asks which window it is; there may be none.
+    unsafe { GetForegroundWindow() }
 }
 
 /// Where a menu opens that was asked for with the keyboard: just inside the page area.
@@ -229,6 +226,8 @@ pub struct OwnTab {
     no_way_from: RefCell<Option<Place>>,
     /// Not yet handed out by [`OwnTab::take_refusals`].
     refusals: RefCell<Vec<Refusal>>,
+    /// The window the person was in when they last asked to copy.
+    copied_in: Cell<HWND>,
     /// What is missing from the page shown, for its warning.
     partial: RefCell<Partial>,
     /// Changes not from a page process (a start that failed), handed out by
@@ -377,6 +376,7 @@ impl OwnTab {
             forwarded_to: RefCell::new(None),
             no_way_from: RefCell::new(None),
             refusals: RefCell::new(Vec::new()),
+            copied_in: Cell::new(HWND::default()),
             partial: RefCell::new(Partial::default()),
             pending: RefCell::new(Vec::new()),
             menu_at: Cell::new(KEYBOARD_MENU_AT),
@@ -936,9 +936,7 @@ impl OwnTab {
                 // Meant for the picture of the page before: it must not
                 // move the next page from where it was left.
                 _ if !takes_input => {}
-                (Input::Key { key, modifiers }, Some(process)) if copies(key, modifiers) => {
-                    process.copy();
-                }
+                (Input::Copy, Some(process)) => self.ask_text(process),
                 (Input::Key { key, modifiers }, Some(process)) => process.key(key, modifiers),
                 (Input::Text(text), Some(process)) => process.text(text),
                 (Input::PointerMoved { x, y, held }, Some(process)) => {
@@ -964,6 +962,9 @@ impl OwnTab {
                         }
                         None => answer(process, &wanted),
                     },
+                    // The person is in another program or window by now, where they may have
+                    // copied something else.
+                    Change::Copied(_) if window_in_front() != self.copied_in.get() => {}
                     change => changes.push(change),
                 }
             }
@@ -1002,6 +1003,11 @@ impl OwnTab {
         changes
     }
 
+    /// Whether the page can do something now for the person.
+    pub fn is_ready(&self) -> bool {
+        self.process.borrow().is_some() && self.takes_input() && !self.hung()
+    }
+
     /// Whether what the person does goes to the page shown.
     fn takes_input(&self) -> bool {
         self.shows.get() && self.goes_by_page()
@@ -1010,8 +1016,13 @@ impl OwnTab {
     /// Asks for the marked text, for the clipboard: [`Change::Copied`] brings it.
     pub fn copy(&self) {
         if self.takes_input() {
-            self.tell(PageProcess::copy);
+            self.tell(|process| self.ask_text(process));
         }
+    }
+
+    fn ask_text(&self, process: &mut PageProcess) {
+        self.copied_in.set(window_in_front());
+        process.copy();
     }
 
     /// Marks all text of the page.

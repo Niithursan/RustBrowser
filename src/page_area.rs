@@ -66,6 +66,8 @@ pub enum Input {
         modifiers: Modifiers,
     },
     Text(String),
+    /// The person asked for what is marked. A key that is held down asks once.
+    Copy,
     /// Also outside the area while the main button is `held` down. Past its edges that comes
     /// again and again, so that the page goes on scrolling.
     PointerMoved {
@@ -89,6 +91,15 @@ pub enum Input {
         at: Option<(f32, f32)>,
     },
     Focus(bool),
+}
+
+/// Whether this key copies, as in every Windows program.
+fn copies(key: Key, modifiers: Modifiers) -> bool {
+    let control = Modifiers {
+        control: true,
+        ..Modifiers::default()
+    };
+    modifiers == control && matches!(key, Key::Character('c') | Key::Insert)
 }
 
 /// What the page area tells the browser as it happens, on the window's thread.
@@ -867,8 +878,14 @@ unsafe extern "system" fn procedure(
                         }
                         return LRESULT(0);
                     }
-                    if let Some(key) = key(code) {
-                        shared.push(Input::Key { key, modifiers });
+                    match key(code) {
+                        Some(key) if copies(key, modifiers) => {
+                            if !repeats {
+                                shared.push(Input::Copy);
+                            }
+                        }
+                        Some(key) => shared.push(Input::Key { key, modifiers }),
+                        None => {}
                     }
                 }
                 // Windows' own keys with Alt, such as Alt+F4.

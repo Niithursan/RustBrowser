@@ -1056,7 +1056,7 @@ for(const [button,step] of [['tab-menu-left',-1],['tab-menu-right',1]])byId(butt
 window.openPageMenu=m=>{
     if(ROLE!=='toolbar')return;const offer=(id,on)=>{byId(id).disabled=!on},show=(id,on)=>{byId(id).hidden=!on;byId(id).disabled=!on};
     offer('link-menu-open',m.opens_link);offer('link-menu-copy',m.copies_link);show('link-menu-system',m.system_engine);show('link-menu-text',m.copies_text);byId('link-menu-text-rule').hidden=!m.copies_text;
-    offer('page-menu-back',m.back);offer('page-menu-forward',m.forward);show('page-menu-system',m.system_engine);byId('page-menu-rule').hidden=!m.system_engine;
+    offer('page-menu-back',m.back);offer('page-menu-forward',m.forward);offer('page-menu-all',m.select_all);show('page-menu-system',m.system_engine);byId('page-menu-rule').hidden=!m.system_engine;
     const menu=byId(m.link?'link-menu':m.copies_text?'text-menu':'page-menu');
     openDropdown(byId('menu-backdrop'),menu,menu.querySelector('button:not(:disabled)'),{x:m.x,y:m.y,bottom:m.bottom})};
 for(const [id,item] of [['link-menu-open','open_link'],['link-menu-copy','copy_link'],['link-menu-text','copy_text'],['text-menu-copy','copy_text'],['page-menu-all','select_all'],['link-menu-system','open_in_system_engine'],['page-menu-system','open_in_system_engine']])byId(id).onclick=()=>{closeDropdown(false);send('page_menu',item)};

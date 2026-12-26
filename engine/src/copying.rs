@@ -48,7 +48,12 @@ pub fn text(sources: Sources<'_>, selection: &Selection, order: &Order) -> Resul
     if is_backwards || is_empty {
         return Ok(String::new());
     }
-    Writer::new(&page, &start).write(&start, &end)
+    let text = Writer::new(&page, &start).write(&start, &end)?;
+    // What ends with the start of the next block has its line breaks since the last check.
+    if text.len() > MAX_COPIED {
+        return Err(TooLong);
+    }
+    Ok(text)
 }
 
 /// Where the text starts.
@@ -184,13 +189,8 @@ impl<'a> Shown<'a> {
         let collapses = space.is_none_or(|space| space.collapses());
         // What the flow tree leaves out of a flex container, a grid or a table.
         let holder = self.parent(node).and_then(|parent| self.style(parent));
-        let is_left_out = holder.is_some_and(|holder| {
-            let display = holder.display;
-            display.holds_items()
-                || display.is_table()
-                || display.is_row_group()
-                || display == Display::Row
-        }) && written.chars().all(is_white_space);
+        let is_left_out = holder.is_some_and(|holder| holder.display.places_children())
+            && written.chars().all(is_white_space);
         let keeps_feeds = space.is_some_and(|space| space.keeps_line_feeds()) && !is_left_out;
         let slot = node.index() as u32;
         let from = self.runs.partition_point(|run| run.node < slot);
@@ -293,7 +293,20 @@ impl<'a> Shown<'a> {
             }
             _ => None,
         };
-        stop.filter(|_| !self.is_hidden(node))
+        stop.filter(|_| !self.is_hidden(node) && !self.is_passed_over(node))
+    }
+
+    /// Whether it is in an element that counts as a whole, such as a list. A page can make
+    /// the text in there one that can be marked.
+    fn is_passed_over(&self, node: NodeId) -> bool {
+        let mut around = self.parent(node);
+        while let Some(at) = around {
+            if !self.is_entered(at) {
+                return true;
+            }
+            around = self.parent(at);
+        }
+        false
     }
 
     fn embeds(&self, node: NodeId) -> bool {

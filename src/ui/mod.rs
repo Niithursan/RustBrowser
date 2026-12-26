@@ -611,6 +611,7 @@ pub struct OpenPageMenu {
     pub bottom: f64,
     pub back: bool,
     pub forward: bool,
+    pub select_all: bool,
     #[serde(flatten)]
     pub offers: rust_browser::own_place::MenuOffers,
 }

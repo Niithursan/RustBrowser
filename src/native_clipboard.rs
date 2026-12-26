@@ -27,9 +27,14 @@ pub fn write_text(text: &str) -> Result<(), Failed> {
 }
 
 /// Text that a page process gave. It is not trusted: only tabs and line feeds are left of
-/// its control characters. Lines end as Windows programs expect.
+/// its control characters. Lines end as Windows programs expect. If nothing is left, the
+/// clipboard keeps what it had.
 pub fn write_page_text(text: &str) -> Result<(), Failed> {
-    write_text(&plain(text))
+    let text = plain(text);
+    if text.is_empty() {
+        return Ok(());
+    }
+    write_text(&text)
 }
 
 fn plain(text: &str) -> String {
@@ -170,8 +175,12 @@ impl KeptClipboard {
         if !system::holds_only_text()? {
             return Err("The clipboard holds more than plain text, which this test would lose: copy some plain text first.".into());
         }
+        let text = system::read_text()?;
+        if text.encode_utf16().count() >= MAX_READ {
+            return Err("The text on the clipboard is too long for this test to keep.".into());
+        }
         USE_REAL.set(true);
-        Ok(KeptClipboard(read_text()?))
+        Ok(KeptClipboard(text))
     }
 }
 
@@ -190,6 +199,8 @@ mod tests {
     #[test]
     fn a_pages_text_reaches_the_clipboard_without_control_characters() {
         write_page_text("a\tb\n\0c\u{1b}[31m\r\u{7f}\u{85}\u{9b}d é\n").unwrap();
+        assert_eq!(read_text().unwrap(), "a\tb\r\nc[31md é\r\n");
+        write_page_text("\0\u{1}").unwrap();
         assert_eq!(read_text().unwrap(), "a\tb\r\nc[31md é\r\n");
     }
 }

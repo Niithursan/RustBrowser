@@ -478,11 +478,7 @@ impl Places<'_> {
         if display.is_table() && !is_inside {
             return None;
         }
-        let is_beside = display.holds_items()
-            || display.is_table()
-            || display.is_row_group()
-            || display == Display::Row;
-        if is_beside {
+        if display.places_children() {
             let past =
                 |at: f32, from: f32, length: f32| (from - at).max(at - from - length).max(0.0);
             let far = |child: &BlockBox| {

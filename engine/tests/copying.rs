@@ -464,6 +464,58 @@ fn a_text_that_is_too_long_is_not_copied() {
     };
     assert_eq!(copied(MAX_COPIED), Ok(MAX_COPIED));
     assert_eq!(copied(MAX_COPIED + 1), Err(TooLong));
+
+    // Marked up to the start of the text after a paragraph, whose line breaks come last.
+    let look = "body{line-height:400px}p{margin:0;line-height:12px}img{display:block;width:9px;height:9px}";
+    let paragraph = |length| {
+        let title = "a".repeat(length);
+        let mut page = load(&format!(
+            "<style>{look}</style><p>a<img src=x title='{title}'></p>b"
+        ));
+        page.input(Input::PointerPressed {
+            x: 0.0,
+            y: 5.0,
+            clicks: 1,
+            shift: false,
+        });
+        page.input(Input::PointerMoved {
+            x: 0.0,
+            y: 300.0,
+            held: true,
+        });
+        page.selected_text().map(|text| text.len())
+    };
+    let text = paragraph(1);
+    let breaks = text.clone().unwrap_or_default().saturating_sub(1);
+    assert!(breaks > 0, "{text:?}");
+    assert_eq!(paragraph(MAX_COPIED - breaks), Ok(MAX_COPIED));
+    assert_eq!(paragraph(MAX_COPIED + 1 - breaks), Err(TooLong));
+}
+
+#[test]
+fn what_a_list_holds_does_not_lead_past_the_end_of_what_is_marked() {
+    let look = "<style>*{user-select:text}p,select{margin:0;display:block}</style>";
+    let mut page = load(&format!(
+        "{look}<p>one</p><select size=3><option>two<option>three</select><p>rest</p>"
+    ));
+    page.input(Input::PointerPressed {
+        x: 1.0,
+        y: 5.0,
+        clicks: 1,
+        shift: false,
+    });
+    for y in [20.0, 30.0, 45.0] {
+        page.input(Input::PointerMoved {
+            x: 12.0,
+            y,
+            held: true,
+        });
+        let text = page.selected_text().unwrap();
+        assert!(
+            text.starts_with("one") && !text.contains("rest"),
+            "{text:?}"
+        );
+    }
 }
 
 #[test]
@@ -475,11 +527,29 @@ fn a_menu_knows_whether_it_is_on_marked_text() {
     let on_link = page.menu_at(30.0, 5.0);
     assert!(on_link.marked && on_link.link.is_some());
     // A click takes it away.
+    press(&mut page, 1);
+    assert!(!page.menu_at(3.0, 5.0).marked);
+
+    // A scrollbar is no marked text, and leaves it marked.
+    let mut page = load("<p>one</p><div style=height:5000px></div>");
+    page.set_viewport(Viewport {
+        width: 800,
+        height: 600,
+        scale: 1.0,
+        scrollbar: 15,
+    });
+    select_all(&mut page);
+    assert!(!page.menu_at(795.0, 300.0).marked);
+    assert!(page.selected_text().unwrap().contains("one"));
+}
+
+/// Clicks this many times in a row on the first letter.
+fn press(page: &mut Page, clicks: u8) {
     let (x, y) = (3.0, 5.0);
     page.input(Input::PointerPressed {
         x,
         y,
-        clicks: 1,
+        clicks,
         shift: false,
     });
     page.input(Input::PointerReleased {
@@ -487,7 +557,6 @@ fn a_menu_knows_whether_it_is_on_marked_text() {
         y,
         control: false,
     });
-    assert!(!page.menu_at(3.0, 5.0).marked);
 }
 
 #[test]

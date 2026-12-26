@@ -163,6 +163,28 @@ fn steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
         }
         14 if elapsed > Duration::from_millis(500) => {
             expect("The text came too late", clipboard()? == BEFORE)?;
+            own(p.s()?, copy)?;
+        }
+        // It copies again, and what was said before no longer holds.
+        15 if has_copied(TEXT)? => {
+            expect("The notice stayed", p.s()?.notice.is_empty())?;
+            put_before()?;
+            own(p.s()?, |own| {
+                own.suspend_for_tests(true);
+                copy(own);
+                own.pump();
+            })?;
+            p.marks = vec![p.s()?.windows.len()];
+            p.command(el, 0, Command::NewWindow)?;
+        }
+        // The answer comes once the person is in another window.
+        16 if p.s()?.windows.len() > p.marks[0] => {
+            let mut tabs = p.s()?.windows.iter().flat_map(|window| &window.tabs.items);
+            let tab = tabs.find_map(|tab| tab.content.engine.own());
+            tab.ok_or("No own-engine tab")?.suspend_for_tests(false);
+        }
+        17 if elapsed > Duration::from_millis(1000) => {
+            expect("Another window's text was copied", clipboard()? == BEFORE)?;
             p.log = vec!["own engine: copying text".into()];
             p.done = true;
             el.exit();

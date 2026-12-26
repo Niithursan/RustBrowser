@@ -1392,9 +1392,10 @@ marks its text instead of following it. The colour behind marked text is light b
 does not have the keyboard, darker on a dark page, and pages cannot choose it; it stays marked when the
 page is scrolled, resized or zoomed and when another tab is shown, until you click other
 text, an empty place, a form field or a link, or another page opens. Ctrl+C or Ctrl+Insert copies
-it as plain text, as does **Copy** in the menu of a right-click on it. The text is Edge's: cells of a table are
+it as plain text, as does **Copy** in the menu of a right-click on it. The text is as Edge copies it, but for a line
+break more or less at the start or end of a few pages: cells of a table are
 separated by tabs, `pre` keeps its spaces, capitals are as the page wrote them, and descriptions of pictures and what
-is in form fields come along; only soft hyphens are left out and non-breaking spaces become ordinary ones. If the page
+is in form fields come along. Unlike in Edge, soft hyphens are left out and non-breaking spaces become ordinary ones. If the page
 does not answer within 2 seconds or the text is over 8 MB, a notice says that nothing was copied. Text cannot be marked with the
 arrow keys yet. Find and print are not
 available yet; Ctrl+P says so and offers **Open in system engine** for a website (on a stopped or refusal page, all three require a website page). An own-engine tab never sleeps: hidden, it keeps its page process and gives up

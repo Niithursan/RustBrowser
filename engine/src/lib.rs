@@ -1090,7 +1090,8 @@ impl Page {
         MenuAt {
             changed,
             link: self.link_at(x, y).map(|link| link.address),
-            marked: self.marked_ends().is_some(),
+            // Not over a scrollbar.
+            marked: self.marked_ends().is_some() && self.find(x, y).is_some(),
         }
     }
 

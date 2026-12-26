@@ -2875,6 +2875,7 @@ impl Session {
         use page_bridge::host::{Change, NotCopied};
         let panel = self.effective_panel();
         let current = self.current;
+        let is_focused = self.is_focused();
         let window = &mut self.windows[current];
         let is_selected = window.tabs.active().is_some_and(|tab| tab.id == id);
         let Some(tab) = window.tabs.get_mut(id) else {
@@ -2949,7 +2950,7 @@ impl Session {
                     menu = Some((about, own.menu_at()));
                 }
                 // Only from the tab being looked at.
-                Change::Copied(text) if is_selected => copied = Some(Ok(text)),
+                Change::Copied(text) if is_selected && is_focused => copied = Some(Ok(text)),
                 Change::NotCopied(why) if is_selected => copied = Some(Err(why)),
                 Change::Copied(_) | Change::NotCopied(_) => {}
                 // The tab warns of it as long as it shows the page.
@@ -3023,11 +3024,16 @@ impl Session {
             }
         }
         match copied {
-            Some(Ok(text)) => {
-                if let Err(error) = crate::native_clipboard::write_page_text(&text) {
-                    self.notice = error.to_string();
+            Some(Ok(text)) => match crate::native_clipboard::write_page_text(&text) {
+                Ok(())
+                    if [own_tab::NOT_COPIED, own_tab::TOO_LONG_TO_COPY]
+                        .contains(&self.notice.as_str()) =>
+                {
+                    self.notice.clear();
                 }
-            }
+                Ok(()) => {}
+                Err(error) => self.notice = error.to_string(),
+            },
             Some(Err(NotCopied::NoAnswer)) => self.notice = own_tab::NOT_COPIED.into(),
             Some(Err(NotCopied::TooLong)) => self.notice = own_tab::TOO_LONG_TO_COPY.into(),
             None => {}
@@ -3137,6 +3143,11 @@ impl Session {
             bottom: page.1 + page.3 - plan.toolbar.1,
             back,
             forward,
+            select_all: tab
+                .content
+                .engine
+                .own()
+                .is_some_and(crate::own_tab::OwnTab::is_ready),
             offers: menu.offers(),
         });
         self.page_menu = Some((id, menu));
@@ -5460,13 +5471,14 @@ impl Session {
                             crate::native_clipboard::write_text(address)?;
                         }
                     }
-                    ui::PageMenuItem::CopyText | ui::PageMenuItem::SelectAll => {
-                        let tab = self.tabs.active();
-                        if let Some(own) = tab.and_then(|tab| tab.content.engine.own()) {
-                            match item {
-                                ui::PageMenuItem::CopyText => own.copy(),
-                                _ => own.select_all(),
-                            }
+                    ui::PageMenuItem::CopyText => {
+                        if let Some(own) = self.tabs.active().and_then(|t| t.content.engine.own()) {
+                            own.copy();
+                        }
+                    }
+                    ui::PageMenuItem::SelectAll => {
+                        if let Some(own) = self.tabs.active().and_then(|t| t.content.engine.own()) {
+                            own.select_all();
                         }
                     }
                     ui::PageMenuItem::OpenInSystemEngine => {
