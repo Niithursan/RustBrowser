@@ -3,7 +3,7 @@
 # program saved-pages; only add or change names, views and addresses by hand.
 # name views day checksum address
 
-wikipedia-front wide 2026-12-26 18404d68d65c5e4f35cffe0bf3517738681d4739f4de565aa7f979edfeef6106 https://en.wikipedia.org/wiki/Main_Page
+wikipedia-front wide 2026-12-26 a0e5eabf106cd7465a629a601c08d8bc9228a32ca6df6179c7603d26887783d3 https://en.wikipedia.org/wiki/Main_Page
 wikipedia-web-browser wide,narrow,zoomed 2026-12-26 e7ccbbc8449fbfa2a27e45bfdb8d7db5be7e8b372dfba39a0d9c55fba8f874e7 https://en.wikipedia.org/wiki/Web_browser
 wikipedia-linked wide 2026-12-26 4043e6ce36301fcdc3ec02260411bf15dcbb97cac7ad997be229030f1af07f2b https://en.wikipedia.org/wiki/World_Wide_Web
 wikipedia-article wide 2026-12-26 a5452a1e239849498d9a16d6ad48281b3a323922fb36533471bb1031fb72b66b https://en.wikipedia.org/wiki/Stevens_MRT_station

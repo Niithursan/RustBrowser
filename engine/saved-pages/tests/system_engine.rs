@@ -17,7 +17,8 @@ const PAGE: &str = "<!doctype html><title>Ours</title><link rel=stylesheet href=
 <details><summary>More</summary>Closed<p class=code>Code</p></details>
 <img src=/dot.gif width=40 height=30 alt=Dot><img src=/gone.png alt=Gone>
 <p class=edge>Edge</p><p class=icon>Icon</p><p class=lies><span>Contents</span></p>
-<svg width=9 height=9></svg><img src=/plain.gif srcset='/sharp.gif 2x' width=8 height=8>
+<svg width=9 height=9></svg><img src=/plain.gif width=8 height=8
+srcset='/sharp.gif 2x, /sharp.gif 3x, /between.gif 3.45x, /sharp.gif 4x'>
 <div class=wide-only>Only wide</div><p class=low>Low</p>";
 const SHEET: &str = "body { margin: 0; font: 16px/20px sans-serif } p { margin: 0 }
 .faint { color: #ccc } .under { height: 20px } .lid { height: 20px; margin-top: -20px;
@@ -47,7 +48,9 @@ impl Network for Site {
             "/fails.gif" => return Err("no answer".to_owned()),
             "/old" => (200, "text/html", OLD.as_bytes()),
             "/a.css" => (200, "text/css", SHEET.as_bytes()),
-            "/dot.gif" | "/narrow.gif" | "/plain.gif" | "/sharp.gif" => (200, "image/gif", DOT),
+            "/dot.gif" | "/narrow.gif" | "/plain.gif" | "/sharp.gif" | "/between.gif" => {
+                (200, "image/gif", DOT)
+            }
             _ => (404, "text/plain", &b""[..]),
         };
         let headers = vec![("content-type".to_owned(), kind.as_bytes().to_vec())];
@@ -100,6 +103,7 @@ fn a_page_is_saved_and_recorded_the_same_twice() {
     let all = [
         ("/", 200),
         ("/a.css", 200),
+        ("/between.gif", 200),
         ("/dot.gif", 200),
         ("/gone.png", 404),
         ("/narrow.gif", 200),

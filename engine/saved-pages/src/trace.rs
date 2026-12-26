@@ -30,6 +30,12 @@ pub struct Event {
 }
 
 impl Event {
+    fn frame(&self) -> Option<u64> {
+        let named = self.args.get("frameId");
+        let named = named.or_else(|| self.args.pointer("/data/frameId"));
+        named?.as_u64()
+    }
+
     /// Whether anything here needs it. A trace has many thousands of others.
     pub fn is_used(&self) -> bool {
         matches!(
@@ -48,14 +54,19 @@ impl Event {
 pub struct Span<'a> {
     events: Vec<&'a Event>,
     to: f64,
+    /// The frames that were taken in use only afterwards.
+    late: Vec<u64>,
 }
 
 impl<'a> Span<'a> {
     pub fn new(events: &'a [Event], from: f64, to: f64) -> Span<'a> {
+        let late = events.iter().filter(|event| event.ts >= to);
+        let late = late.filter(|event| event.name == "ActivateLayerTree");
+        let late = late.filter_map(Event::frame).collect();
         let inside = |event: &&Event| event.ts >= from && event.ts < to;
         let mut events: Vec<&Event> = events.iter().filter(inside).collect();
         events.sort_by(|a, b| a.ts.total_cmp(&b.ts));
-        Span { events, to }
+        Span { events, to, late }
     }
 
     fn all(&self, name: &'static str) -> impl DoubleEndedIterator<Item = &'a Event> {
@@ -71,15 +82,23 @@ impl<'a> Span<'a> {
     }
 
     /// When the last new picture was ready. Nothing, if the page was still at work on
-    /// another. A frame that looks like the one before is taken in use but not drawn.
+    /// another. A frame that looks like the one before is taken in use but not drawn, or
+    /// never even taken in use.
     pub fn last_show(&self) -> Option<f64> {
         let paint = self.all("Paint").next_back()?;
         let mut later = self.all("Layout").filter(|layout| layout.ts > paint.ts);
         if later.any(|layout| layout.dur >= REAL_LAYOUT) {
             return None;
         }
-        let in_use = self.in_use(paint)?;
-        if self.drawn(in_use).is_none() && self.to - in_use < SOON {
+        let in_use = self.in_use(paint);
+        let is_late = self
+            .frame_of(paint)
+            .is_some_and(|frame| self.late.contains(&frame));
+        if in_use.is_none() && is_late {
+            return None;
+        }
+        let drawn = in_use.and_then(|in_use| self.drawn(in_use));
+        if drawn.is_none() && self.to - in_use.unwrap_or(paint.ts) < SOON {
             return None;
         }
         let mut paints = self.all("Paint").rev();
@@ -96,17 +115,17 @@ impl<'a> Span<'a> {
     /// thread, which takes the frame in use (`ActivateLayerTree`) and then hands over the
     /// finished picture (`DrawFrame`).
     fn in_use(&self, paint: &Event) -> Option<f64> {
-        let frame = |event: &Event| {
-            let named = event.args.get("frameId");
-            let named = named.or_else(|| event.args.pointer("/data/frameId"));
-            named.and_then(serde_json::Value::as_u64)
-        };
-        let mut begun = self.all("BeginMainThreadFrame");
-        let begun = begun.rfind(|event| event.ts <= paint.ts).and_then(frame)?;
+        let begun = self.frame_of(paint)?;
         let mut later = self
             .all("ActivateLayerTree")
             .filter(|event| event.ts >= paint.ts);
-        Some(later.find(|event| frame(event) >= Some(begun))?.ts)
+        Some(later.find(|event| event.frame() >= Some(begun))?.ts)
+    }
+
+    /// The number of the frame that a `Paint` belongs to.
+    fn frame_of(&self, paint: &Event) -> Option<u64> {
+        let mut begun = self.all("BeginMainThreadFrame");
+        begun.rfind(|event| event.ts <= paint.ts)?.frame()
     }
 
     fn drawn(&self, in_use: f64) -> Option<f64> {
@@ -170,6 +189,26 @@ mod tests {
         let shown = |to| Span::new(&events, 0.0, to).last_show();
         assert_eq!(shown(100_000.0), Some(5.0));
         assert_eq!(shown(10.0), None, "it may still be drawn");
+    }
+
+    #[test]
+    fn a_frame_that_is_given_up_is_not_waited_for() {
+        let mut list = vec![
+            ("BeginMainThreadFrame", 1.0, 0.0, 5),
+            ("Paint", 2.0, 1.0, 0),
+            ("ActivateLayerTree", 4.0, 0.0, 5),
+            ("DrawFrame", 5.0, 0.0, 0),
+            ("BeginMainThreadFrame", 6.0, 0.0, 6),
+            ("Paint", 7.0, 1.0, 0),
+            // Of the next step.
+            ("BeginMainThreadFrame", 100_001.0, 0.0, 7),
+            ("ActivateLayerTree", 100_002.0, 0.0, 7),
+        ];
+        let shown = |list: &[_], to| Span::new(&events(list), 0.0, to).last_show();
+        assert_eq!(shown(&list, 100_000.0), Some(5.0));
+        assert_eq!(shown(&list, 10.0), None, "it may still be used");
+        list[7].3 = 6;
+        assert_eq!(shown(&list, 100_000.0), None, "it was only slow");
     }
 
     #[test]

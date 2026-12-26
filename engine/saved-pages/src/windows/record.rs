@@ -75,6 +75,17 @@ pub fn settle(browser: &mut Browser, address: &str) -> Result<()> {
     Err(format!("{address} did not come to rest: {last}"))
 }
 
+/// Has the page load each picture in every sharpness that it names. Which one it shows can
+/// go by what is there already, and so by which file arrives first.
+const ALL_SHARPNESSES: &str = "globalThis.everySharpness = [...document.images] \
+    .filter(image => image.srcset) \
+    .flatMap(image => [image.src, ...[...image.srcset.matchAll(/(\\S*[^\\s,])(\\s[^,]*)?(,|$)/g)] \
+        .map(found => found[1])]) \
+    .filter(address => address) \
+    .map(address => Object.assign(new Image(), { src: address })); \
+    0";
+const ARE_THERE: &str = "globalThis.everySharpness.every(image => image.complete)";
+
 /// Shows a page that has loaded in every size and at every zoom that it is recorded or
 /// measured in, so that it asks for the files it needs only there, such as sharper pictures.
 pub fn go_through(browser: &mut Browser, address: &str) -> Result<()> {
@@ -87,6 +98,14 @@ pub fn go_through(browser: &mut Browser, address: &str) -> Result<()> {
     for view in widths.chain(zooms).chain([View::WIDE]) {
         browser.set_view(view)?;
         settle(browser, address)?;
+    }
+    browser.ask(ALL_SHARPNESSES)?;
+    let start = Instant::now();
+    while browser.ask(ARE_THERE)? != "true" {
+        if start.elapsed() > LOADING {
+            return Err(format!("{address}: its pictures did not arrive"));
+        }
+        browser.wait(Duration::from_millis(100));
     }
     Ok(())
 }

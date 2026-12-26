@@ -40,8 +40,9 @@ and `pages.txt` here.
 - WebView2 opens the page with scripts off, and shows it in every window width and at every
   zoom that anything is recorded or measured in, as it may need other pictures there. It
   has no network: the program answers all its requests, and fetches a file when it is asked
-  for one that it does not have yet. So a page is saved with exactly what the system engine
-  needs for it.
+  for one that it does not have yet. A picture that comes in several sizes is asked for in
+  each, because WebView2 may show another one from run to run. So a page is saved with
+  exactly what the system engine needs for it.
 - One request at a time, with at least 2 seconds between two to the same server, or as long
   as its `robots.txt` asks (30 seconds for Hacker News). What `robots.txt` does not allow
   programs is left out and named in the page's `page.json`. A page of which something else
@@ -88,7 +89,8 @@ and `pages.txt` here.
   that shows it was ready, read from WebView2's own trace. Opening is the middle of five
   runs with every file in memory. Each file still goes through this program, which may take
   a little longer than WebView2's own cache would. Resizing and zooming are 100 steps each,
-  the same as the own engine's in `engine/tests/measure.rs`.
+  the same as the own engine's in `engine/tests/measure.rs`. A step ends with its last
+  picture: zooming a page that has sharper pictures includes loading them.
 
 The checksum is SHA-256 over one line for each file of the folder, sorted by name: the
 file's SHA-256, two spaces, its name with `/`, and a line feed. It covers the recordings.
