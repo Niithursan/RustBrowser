@@ -1,0 +1,319 @@
+//! Saves the pages of the reading list and records the system engine's result for them.
+//! `engine/tests/saved-pages/README.md` explains it.
+
+use own_engine_saved_pages::folder::Folder;
+use own_engine_saved_pages::list::{self, Entry};
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+
+const HELP: &str = "\
+saved-pages COMMAND [NAME...]
+
+  check     Compare the checksums of the pages with the list (every system)
+  save      Fetch pages slowly, and record what the system engine shows
+  by-hand   The same for pages that a person has to open, in a window
+  record    Record the system engine's layout again, of the pages as they are
+  compare   Record it again and compare with what was recorded, changing nothing
+  measure   Measure the system engine's memory and times; use the computer for nothing else
+
+Without names, `save` and `by-hand` take the pages that are not there yet, and the others
+all pages. The pages lie in target/saved-pages, a clone of the private repository, or in
+the folder that SAVED_PAGES names.";
+
+struct Work {
+    root: PathBuf,
+    entries: Vec<Entry>,
+}
+
+impl Work {
+    fn read() -> Result<Work, String> {
+        let root = std::env::var_os("SAVED_PAGES").map_or_else(
+            || Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/saved-pages"),
+            PathBuf::from,
+        );
+        let path = list::path();
+        let list = std::fs::read_to_string(&path).map_err(|e| format!("{path:?}: {e}"))?;
+        let entries = list::read(&list)?;
+        if !root.is_dir() {
+            return Err(format!("{} is not there; see the README", root.display()));
+        }
+        Ok(Work { root, entries })
+    }
+
+    fn folder(&self, entry: &Entry) -> Folder {
+        Folder::new(&self.root.join("pages"), &entry.name)
+    }
+
+    /// The places in the list of the pages named, or of all that `otherwise` picks.
+    fn named(
+        &self,
+        names: &[String],
+        otherwise: impl Fn(&Entry) -> bool,
+    ) -> Result<Vec<usize>, String> {
+        if names.is_empty() {
+            let entries = self.entries.iter().enumerate();
+            return Ok(entries
+                .filter(|(_, e)| otherwise(e))
+                .map(|(number, _)| number)
+                .collect());
+        }
+        let find = |name: &String| self.entries.iter().position(|entry| entry.name == *name);
+        let found = names
+            .iter()
+            .map(|name| find(name).ok_or(format!("{name} is not in the list")));
+        found.collect()
+    }
+
+    fn check(&self, names: &[String]) -> Result<(), String> {
+        let mut wrong = 0;
+        for number in self.named(names, |_| true)? {
+            let entry = &self.entries[number];
+            let state = match &entry.saved {
+                None => Err("not saved yet".to_owned()),
+                Some((day, listed)) => match self.folder(entry).checksum() {
+                    Ok(sum) if sum == *listed => Ok(format!("saved on {day}")),
+                    Ok(_) => Err("is not the page in the list".to_owned()),
+                    Err(e) => Err(e),
+                },
+            };
+            wrong += usize::from(state.is_err());
+            println!("{:24} {}", entry.name, state.unwrap_or_else(|why| why));
+        }
+        if wrong > 0 {
+            return Err(format!("{wrong} pages are missing or wrong"));
+        }
+        Ok(())
+    }
+}
+
+#[cfg(windows)]
+mod system_engine {
+    use super::Work;
+    use own_engine_saved_pages::client::{Client, Internet};
+    use own_engine_saved_pages::folder::{Folder, Wanted};
+    use own_engine_saved_pages::list::{self, today};
+    use own_engine_saved_pages::recording::{MEASURES, View, differences};
+    use own_engine_saved_pages::windows;
+
+    impl Work {
+        fn wanted(&self, pages: &[usize]) -> Vec<Wanted> {
+            let entries = pages.iter().map(|&number| &self.entries[number]);
+            let wanted = entries.map(|entry| Wanted {
+                folder: self.folder(entry),
+                address: entry.address.clone(),
+                views: entry.views(),
+            });
+            wanted.collect()
+        }
+
+        /// Records these pages, and puts those that could be recorded into the list.
+        fn record(&self, pages: &[usize]) -> Result<(), String> {
+            let wanted = self.wanted(pages);
+            let mut failed = 0;
+            for (page, recordings) in wanted.iter().zip(windows::record_each(&wanted)) {
+                let name = page.folder.name();
+                match recordings {
+                    Ok(recordings) => {
+                        for recording in recordings {
+                            page.folder.write(&recording.view.file(), &recording)?;
+                        }
+                        println!("{name:24} recorded");
+                        list_it(&page.folder)?;
+                    }
+                    Err(why) => {
+                        failed += 1;
+                        println!("{name:24} not recorded: {why}");
+                    }
+                }
+            }
+            all_well(failed)
+        }
+
+        fn compare(&self, pages: &[usize]) -> Result<(), String> {
+            let wanted = self.wanted(pages);
+            let mut wrong = 0;
+            for (page, recordings) in wanted.iter().zip(windows::record_each(&wanted)) {
+                let mut found = Vec::new();
+                for recording in recordings? {
+                    let before = page.folder.read(&recording.view.file())?;
+                    found.extend(differences(&before, &recording));
+                }
+                wrong += usize::from(!found.is_empty());
+                let same = if found.is_empty() {
+                    "the same"
+                } else {
+                    "differs"
+                };
+                println!("{:24} {same}", page.folder.name());
+                for difference in found {
+                    println!("    {difference}");
+                }
+            }
+            all_well(wrong)
+        }
+
+        fn save(&self, pages: &[usize]) -> Result<(), String> {
+            if let Some(&number) = pages.iter().find(|&&number| self.entries[number].by_hand()) {
+                return Err(format!("{} is for by-hand", self.entries[number].name));
+            }
+            let day = today();
+            let mut client = Client::new(Internet::default());
+            for entry in &self.entries {
+                let folder = self.folder(entry);
+                let page = folder.page();
+                if page.is_ok_and(|page| page.saved == day && !page.by_hand) {
+                    client.know(folder.files()?);
+                }
+            }
+            let saved = windows::save(client, &self.wanted(pages), &day)?;
+            self.kept(pages, &saved)
+        }
+
+        fn by_hand(&self, pages: &[usize]) -> Result<(), String> {
+            let saved = windows::by_hand(&self.wanted(pages), &today())?;
+            self.kept(pages, &saved)
+        }
+
+        /// Records those of the pages that were saved.
+        fn kept(&self, pages: &[usize], saved: &[usize]) -> Result<(), String> {
+            let there: Vec<usize> = saved.iter().map(|&number| pages[number]).collect();
+            self.record(&there)?;
+            all_well(pages.len() - saved.len())
+        }
+
+        fn measure(&self, pages: &[usize]) -> Result<(), String> {
+            let wanted = self.wanted(pages);
+            let folders: Vec<Folder> = wanted.into_iter().map(|page| page.folder).collect();
+            let mut failed = 0;
+            windows::measure(&folders, &today(), |page, measures| {
+                let folder = &folders[page];
+                let name = folder.name();
+                let measures = match measures {
+                    Ok(measures) => measures,
+                    Err(why) => {
+                        failed += 1;
+                        println!("{name:24} not measured: {why}");
+                        return Ok(());
+                    }
+                };
+                folder.write(MEASURES, &measures)?;
+                let added = |zoom: usize| measures.memory[zoom].added;
+                let times = &measures.times;
+                println!(
+                    "{name:24} {:6.1} and {:6.1} MiB, {:6.1} to {:6.1} ms, a resize {:5.1} ms, \
+                     a zoom {:5.1} ms",
+                    added(0),
+                    added(1),
+                    times.first_show,
+                    times.complete,
+                    times.resize.most,
+                    times.zoom.most
+                );
+                list_it(folder)
+            })?;
+            all_well(failed)
+        }
+    }
+
+    fn all_well(failed: usize) -> Result<(), String> {
+        match failed {
+            0 => Ok(()),
+            _ => Err(format!("{failed} pages failed; the reasons are above")),
+        }
+    }
+
+    /// Writes the page's checksum of now into the list, which another command may have
+    /// changed meanwhile.
+    fn list_it(folder: &Folder) -> Result<(), String> {
+        let path = list::path();
+        let text = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
+        let mut entries = list::read(&text)?;
+        for entry in entries.iter_mut().filter(|e| e.name == folder.name()) {
+            entry.saved = Some((folder.page()?.saved, folder.checksum()?));
+        }
+        std::fs::write(&path, list::write(&text, &entries)).map_err(|e| e.to_string())
+    }
+
+    pub fn run(command: &str, names: &[String]) -> Result<bool, String> {
+        // Parts of the commands below, each in a process of its own.
+        let say = |json: serde_json::Result<String>| {
+            println!("{}", json.map_err(|e| e.to_string())?);
+            Ok(true)
+        };
+        match (command, names) {
+            ("record-run", [path, views @ ..]) => {
+                let views: Result<Vec<View>, _> = views
+                    .iter()
+                    .map(|view| serde_json::from_str(view))
+                    .collect();
+                let views = views.map_err(|e| e.to_string())?;
+                let recordings = windows::record(&Folder::at(path.as_ref()), &views)?;
+                return say(serde_json::to_string(&recordings));
+            }
+            ("memory-run", [path, zoom]) => {
+                let zoom = zoom.parse().map_err(|_| "no zoom")?;
+                let run = windows::memory_run(&Folder::at(path.as_ref()), zoom)?;
+                return say(serde_json::to_string(&run));
+            }
+            ("times", [path]) => {
+                let times = windows::times(&Folder::at(path.as_ref()))?;
+                return say(serde_json::to_string(&times));
+            }
+            _ => {}
+        }
+        let work = Work::read()?;
+        let there = |entry: &list::Entry| entry.saved.is_some();
+        match command {
+            "save" => {
+                let pages = work.named(names, |entry| !there(entry) && !entry.by_hand())?;
+                work.save(&pages)?;
+            }
+            "by-hand" => {
+                let pages = work.named(names, |entry| !there(entry) && entry.by_hand())?;
+                work.by_hand(&pages)?;
+            }
+            "record" => work.record(&work.named(names, there)?)?,
+            "compare" => work.compare(&work.named(names, there)?)?,
+            "measure" => work.measure(&work.named(names, there)?)?,
+            _ => return Ok(false),
+        }
+        Ok(true)
+    }
+}
+
+#[cfg(not(windows))]
+mod system_engine {
+    pub fn run(command: &str, _: &[String]) -> Result<bool, String> {
+        match command {
+            "save" | "by-hand" | "record" | "compare" | "measure" => {
+                Err("the system engine is WebView2, which is only there on Windows".to_owned())
+            }
+            _ => Ok(false),
+        }
+    }
+}
+
+fn main() -> ExitCode {
+    let arguments: Vec<String> = std::env::args().skip(1).collect();
+    let Some((command, names)) = arguments.split_first() else {
+        println!("{HELP}");
+        return ExitCode::SUCCESS;
+    };
+    let done = match command.as_str() {
+        "check" => Work::read()
+            .and_then(|work| work.check(names))
+            .map(|()| true),
+        _ => system_engine::run(command, names),
+    };
+    match done {
+        Ok(true) => ExitCode::SUCCESS,
+        Ok(false) => {
+            println!("{HELP}");
+            ExitCode::FAILURE
+        }
+        Err(problem) => {
+            eprintln!("saved-pages: {problem}");
+            ExitCode::FAILURE
+        }
+    }
+}
