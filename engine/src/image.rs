@@ -424,6 +424,17 @@ impl Images {
         }
     }
 
+    /// A picture that was asked for did not come: it is broken even if its name says that
+    /// it is of a kind we do not support.
+    #[cfg(feature = "layout-tests")]
+    pub fn fail(&mut self, address: &str) {
+        if let Some(image) = self.ids.get(address).copied()
+            && let Some(image @ Image::Wanted { .. }) = self.images.get_mut(image.0 as usize)
+        {
+            *image = Image::Missing(Missing::Broken);
+        }
+    }
+
     /// Goes on without the pictures that are not here yet, for a draft.
     pub fn go_without_the_rest(&mut self) {
         for image in &mut self.images {
@@ -581,8 +592,13 @@ fn has_other_ending(address: &str) -> bool {
 
 /// The same for a file that says itself which type it is.
 fn is_other_type(kind: &str) -> bool {
+    kind.starts_with("image/") && !is_our_type(kind)
+}
+
+/// Whether a type, in small letters, is that of pictures we support.
+pub fn is_our_type(kind: &str) -> bool {
     let picture = kind.strip_prefix("image/");
-    picture.is_some_and(|kind| !matches!(kind, "png" | "jpeg" | "jpg" | "gif" | "apng"))
+    picture.is_some_and(|kind| matches!(kind, "png" | "jpeg" | "jpg" | "gif" | "apng"))
 }
 
 /// How a picture is scaled along one side.

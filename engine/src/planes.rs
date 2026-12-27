@@ -104,11 +104,14 @@ pub struct Moved {
 
 /// What cuts the contents of each plane while nothing is scrolled, in CSS pixels on the page.
 #[cfg(feature = "layout-tests")]
-pub struct Unscrolled(Vec<Option<Clip>>);
+pub struct Unscrolled<'a> {
+    boxes: &'a [ScrollBox],
+    cuts: Vec<Option<Clip>>,
+}
 
 #[cfg(feature = "layout-tests")]
-impl Unscrolled {
-    pub fn new(boxes: &[ScrollBox], scale: f32) -> Unscrolled {
+impl<'a> Unscrolled<'a> {
+    pub fn new(boxes: &'a [ScrollBox], scale: f32) -> Unscrolled<'a> {
         let scrolls = vec![[0.0; 2]; boxes.len()];
         let positions = Positions::new([0.0; 2], (boxes, &scrolls), scale, None);
         let cuts = positions.planes.iter().map(|plane| {
@@ -119,13 +122,53 @@ impl Unscrolled {
                 bottom: cut.bottom / scale,
             })
         });
-        Unscrolled(cuts.collect())
+        Unscrolled {
+            boxes,
+            cuts: cuts.collect(),
+        }
     }
 
     /// What cuts something on a plane that `clip` cuts there.
     pub fn cut(&self, plane: Plane, clip: Option<Clip>) -> Option<Clip> {
-        let cut = self.0.get(plane.index()).copied().flatten();
+        let cut = self.cuts.get(plane.index()).copied().flatten();
         cut.map_or(clip, |cut| Some(cut.within(clip)))
+    }
+
+    /// The part of an area on a plane that shows once a person has scrolled every box around
+    /// it as far toward it as each goes. `clip` cuts it on its own plane.
+    pub fn shown_by_scrolling(&self, plane: Plane, clip: Option<Clip>, area: Clip) -> Clip {
+        let mut area = area.within(clip);
+        let mut next = plane.scroll_box();
+        while let Some(shown) = next.and_then(|number| self.boxes.get(number)) {
+            let (room, scale) = (shown.room(), shown.bars.scale());
+            let way = |way: usize, (from, to): (f32, f32), (start, end): (f32, f32)| {
+                let furthest = if shown.ways[way] {
+                    shown.furthest[way]
+                } else {
+                    0.0
+                };
+                // To its start, if there is not room for all of it.
+                let by = (to - end / scale).min(from - start / scale);
+                by.clamp(0.0, furthest.max(0.0))
+            };
+            let x = way(ACROSS, (area.left, area.right), (room.left, room.right));
+            let y = way(DOWN, (area.top, area.bottom), (room.top, room.bottom));
+            let there = Clip {
+                left: room.left / scale,
+                top: room.top / scale,
+                right: room.right / scale,
+                bottom: room.bottom / scale,
+            };
+            area = Clip {
+                left: area.left - x,
+                top: area.top - y,
+                right: area.right - x,
+                bottom: area.bottom - y,
+            }
+            .within(Some(there.within(shown.cut)));
+            next = shown.plane.scroll_box();
+        }
+        area
     }
 }
 

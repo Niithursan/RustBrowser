@@ -32,6 +32,7 @@
 //! ([`super::variables`]).
 
 use super::grid::{self, Areas, GridFlow, GridLine, TrackList, TrackSize};
+use super::transform;
 use super::variables::Pending;
 use super::{BOTTOM, LEFT, RIGHT, TOP};
 use crate::css::color;
@@ -211,12 +212,18 @@ pub enum WhiteSpace {
     NoWrap,
     PreWrap,
     PreLine,
+    /// Like `PreWrap`, but spaces also take their room at the end of a line, and a line
+    /// may end after each of them.
+    BreakSpaces,
 }
 
 impl WhiteSpace {
     /// Runs of spaces and tabs show as one space.
     pub fn collapses(self) -> bool {
-        !matches!(self, WhiteSpace::Pre | WhiteSpace::PreWrap)
+        !matches!(
+            self,
+            WhiteSpace::Pre | WhiteSpace::PreWrap | WhiteSpace::BreakSpaces
+        )
     }
 
     /// A line feed in the text ends the line.
@@ -604,6 +611,9 @@ pub enum Property {
     Float,
     Clear,
     Opacity,
+    Transform,
+    BoxOrient,
+    LineClamp,
     Visibility,
     UserSelect,
     OverflowX,
@@ -708,7 +718,7 @@ pub const RADII: [Property; 4] = [
 ];
 
 impl Property {
-    pub const COUNT: usize = 102;
+    pub const COUNT: usize = 105;
 
     pub fn index(self) -> usize {
         self as usize
@@ -920,6 +930,18 @@ pub enum Declared {
     Clear(Clear),
     /// 0 to 1.
     Opacity(f32),
+    /// `display: -webkit-box` or `-webkit-inline-box`: what it is depends on other properties.
+    OldBox {
+        is_inline: bool,
+    },
+    /// `-webkit-box-orient`.
+    BoxOrient {
+        vertical: bool,
+    },
+    /// `-webkit-line-clamp`, `None` for `none`.
+    LineClamp(Option<u32>),
+    /// How far each function of a `transform` moves the box to the right and down.
+    Moves(Option<Vec<[Length; 2]>>),
     Visibility {
         visible: bool,
         /// `collapse`: a row or column takes no room.
@@ -1084,7 +1106,7 @@ pub fn read(
     image: ImageAt<'_>,
 ) -> Result<Vec<(Property, Declared)>, Dropped> {
     let name = declaration.name.to_ascii_lowercase();
-    // The names flexbox and round corners had at first, and the one most pages still use
+    // The names flexbox, round corners and `transform` had at first, and the one most pages still use
     // for `user-select`.
     let name = match name.strip_prefix("-webkit-") {
         Some(
@@ -1100,6 +1122,7 @@ pub fn read(
             | "align-content"
             | "align-items"
             | "align-self"
+            | "transform"
             | "user-select"
             | "border-top-left-radius"
             | "border-top-right-radius"
@@ -1177,6 +1200,9 @@ pub fn read(
         "float" => Property::Float,
         "clear" => Property::Clear,
         "opacity" => Property::Opacity,
+        "transform" => Property::Transform,
+        "-webkit-box-orient" => Property::BoxOrient,
+        "-webkit-line-clamp" => Property::LineClamp,
         "visibility" => Property::Visibility,
         "user-select" => Property::UserSelect,
         "overflow-x" => Property::OverflowX,
@@ -1348,6 +1374,9 @@ pub fn read(
         Property::Float => single(&values).and_then(float),
         Property::Clear => single(&values).and_then(clear),
         Property::Opacity => one(&values).and_then(opacity),
+        Property::Transform => transform::read(&values),
+        Property::BoxOrient => single(&values).and_then(box_orient),
+        Property::LineClamp => one(&values).and_then(line_clamp),
         Property::Visibility => single(&values).and_then(visibility),
         Property::UserSelect => single(&values).and_then(user_select),
         Property::OverflowX | Property::OverflowY => {
@@ -1564,6 +1593,7 @@ fn white_space(value: &Value) -> Option<Declared> {
         "nowrap" => WhiteSpace::NoWrap,
         "pre-wrap" => WhiteSpace::PreWrap,
         "pre-line" => WhiteSpace::PreLine,
+        "break-spaces" => WhiteSpace::BreakSpaces,
         _ => return None,
     }))
 }
@@ -1617,6 +1647,23 @@ pub fn integer((value, inner): Sibling<'_>) -> Option<i32> {
             _ => None,
         },
     }
+}
+
+fn box_orient(value: &Value) -> Option<Declared> {
+    let vertical = match keyword(value).as_str() {
+        "horizontal" | "inline-axis" => false,
+        "vertical" | "block-axis" => true,
+        _ => return None,
+    };
+    Some(Declared::BoxOrient { vertical })
+}
+
+fn line_clamp(value: Sibling<'_>) -> Option<Declared> {
+    if keyword(value.0) == "none" {
+        return Some(Declared::LineClamp(None));
+    }
+    let lines = u32::try_from(integer(value)?).ok()?;
+    (lines > 0).then_some(Declared::LineClamp(Some(lines)))
 }
 
 fn flex_direction(value: &Value) -> Option<Declared> {
@@ -2598,6 +2645,8 @@ fn display(values: &[Sibling<'_>]) -> Option<Declared> {
             "inline-block" => Display::InlineBlock,
             "flex" | "-webkit-flex" => Display::Flex,
             "inline-flex" | "-webkit-inline-flex" => Display::InlineFlex,
+            "-webkit-box" => return Some(Declared::OldBox { is_inline: false }),
+            "-webkit-inline-box" => return Some(Declared::OldBox { is_inline: true }),
             "grid" => Display::Grid,
             "inline-grid" => Display::InlineGrid,
             "table" => Display::Table,
@@ -3213,7 +3262,18 @@ mod tests {
             "text-indent: 1em hanging",
             "letter-spacing: 10%",
             "text-transform: full-width",
-            "white-space: break-spaces",
+            "white-space: break-words",
+            "transform: rotate(9deg)",
+            "transform: translate(5px) scale(2)",
+            "transform: translate(5px, 5px, 5px)",
+            "transform: translate(5px 5px)",
+            "transform: translate()",
+            "transform: translateX(5)",
+            "transform: translate(auto)",
+            "transform: 5px",
+            "-webkit-line-clamp: 0",
+            "-webkit-line-clamp: 2px",
+            "-webkit-box-orient: up",
             "vertical-align: upper",
         ] {
             assert!(parse(dropped).is_err(), "{dropped}");

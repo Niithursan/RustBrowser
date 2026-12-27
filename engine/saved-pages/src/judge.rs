@@ -283,8 +283,8 @@ impl Report {
             self.0.iter().filter(count).count()
         );
         text += "| Page | View | Result | Out of place | Hard to see | Missing | Cut off | \
-                 Overlapping | Out of order | Pictures missing | Misplaced | Excepted: footer | Empty boxes | Hebrew | Details |\n\
-                 | --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |\n";
+                 Overlapping | Out of order | Pictures missing | Misplaced | Excepted: footer | Empty boxes | Hebrew | Details | Scrolled | Logos |\n\
+                 | --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |\n";
         for page in &self.0 {
             let Ok(views) = &page.result else { continue };
             for seen in views {
@@ -324,7 +324,7 @@ fn row(text: &mut String, name: &str, seen: &Seen) {
     let excepted = numbers.excepted;
     let _ = writeln!(
         text,
-        "| {name} | {} | {result} | {:.1}% | {:.1}% | {} | {} | {} | {} | {} of {} | {} | {} | {} | {} | {} |",
+        "| {name} | {} | {result} | {:.1}% | {:.1}% | {} | {} | {} | {} | {} of {} | {} | {} | {} | {} | {} | {} | {} |",
         named(seen.view),
         share(numbers.out_of_place),
         share(numbers.hard_to_see),
@@ -339,5 +339,7 @@ fn row(text: &mut String, name: &str, seen: &Seen) {
         excepted.empty_boxes,
         excepted.hebrew,
         excepted.details,
+        excepted.scrolled,
+        excepted.unsized_pictures,
     );
 }

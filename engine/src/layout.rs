@@ -533,6 +533,8 @@ struct Frame {
     finds_height: bool,
     /// Its padding on the right and at the bottom.
     padding_end: [f32; 2],
+    /// Where its contents end, as it holds the last line that a clamp leaves.
+    cut: Option<f32>,
 }
 
 impl Frame {
@@ -662,6 +664,8 @@ struct Flow {
     /// The last box was empty and moved below floats: its margins do not
     /// collapse with the bottom margin of the box around it.
     after_clearance: bool,
+    /// How many more lines [`crate::style::ComputedStyle::clamp`] leaves in it.
+    lines_left: Option<usize>,
 }
 
 /// Where a block that holds its own floats goes.
@@ -843,6 +847,7 @@ impl Layout {
                 pushed: 0.0,
                 finds_height: false,
                 padding_end: [0.0; 2],
+                cut: None,
             }],
             flow: Flow::default(),
             outer: Vec::new(),
@@ -936,8 +941,30 @@ impl Layout {
         }
     }
 
+    /// Moves the boxes that have a `transform` from where they are laid out, each with all
+    /// that is in it. Nothing else goes by that, but for how far the page and boxes scroll:
+    /// to both places, so the shift is noted.
+    fn transform(&mut self) {
+        for layer in &self.tree.layers {
+            let style = layer.source.style(&self.styles);
+            let style = style.filter(|style| style.is_moved_box());
+            let Some(moves) = style.and_then(|style| style.moves.as_ref()) else {
+                continue;
+            };
+            let index = layer.flow.and_then(|flow| self.box_at(flow));
+            if let Some(block) = index.and_then(|index| self.boxes.get_mut(index)) {
+                let [right, down] = moves.of([block.width, block.height]);
+                (block.x, block.y) = (block.x + right, block.y + down);
+                if let Some(shift) = index.and_then(|index| self.shifts.get_mut(index)) {
+                    *shift = (shift.0 + right, shift.1 + down);
+                }
+            }
+        }
+    }
+
     /// The layout once it is done, and what it leaves for the next.
     pub fn into_tree(mut self) -> (LayoutTree, Needed, LayoutCache) {
+        self.transform();
         let scrolling = self.take_scrolling();
         let layers = self.tree.layers.iter().enumerate().map(|(index, layer)| {
             PaintLayer {
@@ -1481,7 +1508,7 @@ impl Layout {
                 }
                 Walk::Lines(flow, at) => {
                     if let Some(paragraph) = paragraph(&tree, flow, at) {
-                        self.add_lines(paragraph);
+                        self.add_lines(paragraph, &walk);
                     }
                 }
                 Walk::OpenShrunk(flow) => self.open_shrunk(flow, &mut walk),
@@ -1550,6 +1577,13 @@ impl Layout {
             sizing.fit(picture);
         }
         if let Some(own) = self.own(flow) {
+            if let (Some(width), Some(ratio)) = (own.width, own.ratio) {
+                sizing.fit(&Picture {
+                    image: None,
+                    width,
+                    height: width / ratio,
+                });
+            }
             sizing.width = sizing.width.or(own.width);
             let resolve = |height: OwnHeight| {
                 let style = self.style(flow);
@@ -1755,7 +1789,8 @@ impl Layout {
 
     /// Adds a paragraph's lines to the innermost box. Lines settle the margins
     /// above them.
-    fn add_lines(&mut self, paragraph: &Paragraph) {
+    /// `walk` is what is still to do after them.
+    fn add_lines(&mut self, paragraph: &Paragraph, walk: &[Walk]) {
         self.count(paragraph.chunks.len());
         let top = self.settle();
         let Some(frame) = self.frames.last() else {
@@ -1826,6 +1861,18 @@ impl Layout {
             line.after = block.children.len();
             line.x += left - block.x;
             line.y += top;
+        }
+        if let Some(left) = &mut self.flow.lines_left {
+            // Once none are left, nothing after them counts. The box ends as any other does
+            // if there is nothing.
+            if *left > 0
+                && let Some(last) = lines.get(*left - 1)
+                && (lines.len() > *left || a_block_follows(walk))
+                && let Some(frame) = self.frames.last_mut()
+            {
+                frame.cut = Some(last.y + last.height);
+            }
+            *left = left.saturating_sub(lines.len());
         }
         if let Some(last) = lines.last() {
             self.flow.cursor = top + end;
@@ -2138,6 +2185,7 @@ impl Layout {
             pushed: 0.0,
             finds_height: sizing.finds_height,
             padding_end: [sizing.padding[RIGHT], sizing.padding[BOTTOM]],
+            cut: None,
         });
         index
     }
@@ -2194,7 +2242,7 @@ impl Layout {
             mark: holder.mark.map(|mark| (mark, style.color)),
             visible: style.visible,
             clips: self.clips(flow),
-            fixed: style.position == Position::Fixed,
+            fixed: style.position == Position::Fixed && holder.containing == Containing::Page,
             floats: style.float != Float::None,
             item: holder.item,
             table: self.collapsed.edges.get(&flow).map(|&sharing| {
@@ -2339,6 +2387,7 @@ impl Layout {
         self.flow.repeats = repeats;
         self.flow.asked = again.then(|| (ask.flow, Measures::new(ask.sizing, ask.width)));
         self.flow.cursor = ask.sizing.edge(TOP);
+        self.flow.lines_left = self.style(ask.flow).clamp.map(|lines| lines as usize);
         self.flow.pending.drops_quirky = self.drops_quirky_margins(ask.flow);
         let corner = (0.0, Some(0.0));
         let index = self.open_box(ask.flow, ask.sizing, corner, ask.width, ask.containing);
@@ -2354,7 +2403,14 @@ impl Layout {
         let floats = self.flow.floats.bottom(Clear::BOTH);
         let quirky = self.drops_quirky_margins(frame.flow);
         let in_flow = self.flow.cursor + self.flow.pending.total_inside(quirky);
-        let bottom = in_flow.max(floats);
+        // One that ends after so many lines never grows for its floats.
+        let floats_count = self.flow.lines_left.is_none();
+        let bottom = if floats_count {
+            in_flow.max(floats)
+        } else {
+            in_flow
+        };
+        let bottom = frame.cut.unwrap_or(bottom);
         let used = frame.clamp(frame.height.unwrap_or(bottom - frame.above));
         let own = self.own(frame.flow).copied();
         // A flex container and a grid say themselves where their items go.
@@ -2375,7 +2431,7 @@ impl Layout {
             block.lines.push(marker);
         }
         let height = block.height;
-        let contents = bottom.max(frame.above) + frame.below;
+        let contents = in_flow.max(floats).max(frame.above) + frame.below;
         self.note_in_flow(&frame, in_flow);
         let inner = std::mem::replace(&mut self.flow, self.outer.pop().unwrap_or_default());
         // A control without a line stands on the bottom of its content box.
@@ -2796,11 +2852,14 @@ impl Layout {
             empty || (frame.below <= 0.0 && frame.height.is_none() && !self.flow.after_clearance);
         let quirky = self.drops_quirky_margins(frame.flow);
         let held = self.flow.cursor + self.flow.pending.total_inside(quirky) - content_top;
-        let inner = if collapses {
+        let mut inner = if collapses {
             (self.flow.cursor - content_top).max(0.0)
         } else {
             held
         };
+        if let Some(cut) = frame.cut {
+            (collapses, inner) = (false, (cut - content_top).max(0.0));
+        }
         let used = frame.clamp(frame.height.unwrap_or(inner));
         // Past a minimum or maximum height the margin is lost, as browsers have
         // it.
@@ -2822,6 +2881,13 @@ impl Layout {
         self.flow.cursor = top + height + frame.pushed;
         if let Some(baseline) = &mut self.flow.baseline {
             *baseline += frame.pushed;
+        }
+        if frame.cut.is_some() {
+            // The box around it ends right there too, without its margin.
+            let cut = Some(self.flow.cursor);
+            if let Some(around) = self.frames.last_mut() {
+                around.cut = cut;
+            }
         }
         self.flow.pending.add(frame.margin_bottom);
     }
@@ -3069,6 +3135,25 @@ impl Layout {
             }
         }
     }
+}
+
+/// Whether a block or more text comes next in the same box. What floats or is out of the
+/// flow does not count.
+fn a_block_follows(walk: &[Walk]) -> bool {
+    let next = walk.iter().rev().find(|step| {
+        let skipped = matches!(
+            step,
+            Walk::Close | Walk::Out(_) | Walk::Float(_) | Walk::OpenShrunk(_)
+        );
+        !skipped
+    });
+    let follows = |step: &Walk| {
+        matches!(
+            step,
+            Walk::Open(_) | Walk::OpenAlone(_) | Walk::Paragraph(..) | Walk::Lines(..)
+        )
+    };
+    next.is_some_and(follows)
 }
 
 /// How wide a block's content box is and how far its border box is from the
@@ -3702,6 +3787,424 @@ mod tests {
         let page = "<img src=wide.png width=60 height=20 align=left><i id=x></i>";
         assert_rects(page, &[("x", [60.0, 0.0, 100.0, 10.0])]);
         assert_quirks_rects(page, &[("x", [63.0, 0.0, 100.0, 10.0])]);
+    }
+
+    /// The numbers are Edge's.
+    #[test]
+    fn a_clamped_box_ends_after_so_many_lines() {
+        let old = "display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; \
+            overflow: hidden; width: 30px";
+        // What the box says besides, what is in it, and the top and height of each element.
+        type Place<'a> = (&'a str, [f32; 2]);
+        let cases: [(&str, &str, &[Place]); 38] = [
+            ("", "aaa bbb ccc ddd", &[("x", [0.0, 20.0])]),
+            ("", "aaa bbb", &[("x", [0.0, 20.0])]),
+            ("", "aaa", &[("x", [0.0, 10.0])]),
+            (
+                "overflow: visible",
+                "aaa bbb ccc",
+                &[("x", [0.0, 20.0]), ("y", [20.0, 10.0])],
+            ),
+            (
+                "padding: 3px; border: 1px solid",
+                "aaa bbb ccc",
+                &[("x", [0.0, 28.0])],
+            ),
+            ("height: 35px", "aaa bbb ccc", &[("x", [0.0, 35.0])]),
+            ("min-height: 33px", "aaa bbb ccc", &[("x", [0.0, 33.0])]),
+            ("max-height: 13px", "aaa bbb ccc", &[("x", [0.0, 13.0])]),
+            (
+                "-webkit-line-clamp: none",
+                "aaa bbb ccc ddd",
+                &[("x", [0.0, 40.0])],
+            ),
+            ("display: block", "aaa bbb ccc ddd", &[("x", [0.0, 40.0])]),
+            // The lines of all blocks in it count, and each of those ends there too.
+            (
+                "",
+                "<p id=a>aaa</p><p id=b>bbb ccc</p><p id=c>ddd</p>",
+                &[
+                    ("x", [0.0, 20.0]),
+                    ("a", [0.0, 10.0]),
+                    ("b", [10.0, 10.0]),
+                    ("c", [20.0, 10.0]),
+                ],
+            ),
+            (
+                "",
+                "<p id=a style='padding-bottom: 4px'>aaa bbb ccc</p><p id=b>ddd</p>",
+                &[("x", [0.0, 24.0]), ("a", [0.0, 24.0]), ("b", [24.0, 10.0])],
+            ),
+            (
+                "",
+                "<div id=a><p id=b style='margin-bottom: 6px; border-bottom: 2px solid'>aaa bbb</p>\
+                 </div><p id=c>ddd</p>",
+                &[
+                    ("x", [0.0, 22.0]),
+                    ("a", [0.0, 22.0]),
+                    ("b", [0.0, 22.0]),
+                    ("c", [22.0, 10.0]),
+                ],
+            ),
+            (
+                "",
+                "<p id=a style='margin: 5px 0'>aaa</p><p id=b style='margin: 5px 0'>bbb ccc</p>",
+                &[("x", [0.0, 30.0]), ("a", [5.0, 10.0]), ("b", [20.0, 10.0])],
+            ),
+            ("", "aaa<br><br>bbb", &[("x", [0.0, 20.0])]),
+            // It never grows for its floats.
+            (
+                "",
+                "<div style='float: left; width: 5px; height: 50px'></div>aa",
+                &[("x", [0.0, 10.0])],
+            ),
+            // The last margin only goes away if another block follows.
+            (
+                "",
+                "<p id=a style='margin: 7px 0'>aaa bbb</p>",
+                &[("x", [0.0, 34.0]), ("a", [7.0, 20.0])],
+            ),
+            (
+                "",
+                "<p id=a style='margin-bottom: 9px'>aaa bbb</p><p id=b></p>",
+                &[("x", [0.0, 20.0]), ("a", [0.0, 20.0]), ("b", [29.0, 0.0])],
+            ),
+            (
+                "",
+                "<p style='margin-bottom: 9px'>aaa bbb</p><p style='float: left'>q</p>",
+                &[("x", [0.0, 29.0])],
+            ),
+            (
+                "",
+                "<p style='margin-bottom: 9px'>aaa bbb</p><p style='position: absolute'>q</p>",
+                &[("x", [0.0, 29.0])],
+            ),
+            (
+                "",
+                "<div id=a style='padding-bottom: 3px'><p style='margin-bottom: 9px'>aaa bbb</p>\
+                 </div>",
+                &[("x", [0.0, 32.0]), ("a", [0.0, 32.0])],
+            ),
+            (
+                "",
+                "<p style='margin-bottom: 9px'>aaa bbb</p><div style='display: flow-root'>q</div>",
+                &[("x", [0.0, 20.0])],
+            ),
+            (
+                "",
+                "<p style='margin-bottom: 9px'>aaa bbb</p><div style='display: flex'></div>",
+                &[("x", [0.0, 20.0])],
+            ),
+            (
+                "",
+                "<div style='padding-bottom: 3px'><p style='margin-bottom: 9px'>aaa bbb</p></div><p>q</p>",
+                &[("x", [0.0, 23.0])],
+            ),
+            (
+                "",
+                "<p style='margin-bottom: 9px'>aaa bbb</p> <!-- --> ",
+                &[("x", [0.0, 29.0])],
+            ),
+            ("", "aaa<br>bbb<br>", &[("x", [0.0, 20.0])]),
+            (
+                "",
+                "aaa bbb<p style='margin: 9px 0'></p>",
+                &[("x", [0.0, 20.0])],
+            ),
+            (
+                "",
+                "<p style='margin-bottom: 9px'>aaa bbb</p><p style='float: left'>q</p><p>q</p>",
+                &[("x", [0.0, 20.0])],
+            ),
+            (
+                "",
+                "<p style='margin-bottom: 9px'>aaa bbb</p><p style='float: left'>q</p>q",
+                &[("x", [0.0, 20.0])],
+            ),
+            (
+                "",
+                "<p style='margin-bottom: 9px'>aaa bbb</p><p style='position: absolute'>q</p><p>q</p>",
+                &[("x", [0.0, 20.0])],
+            ),
+            (
+                "",
+                "<div><p style='margin-bottom: 9px'>aaa bbb</p><p style='float: left'>q</p></div><p>q</p>",
+                &[("x", [0.0, 20.0])],
+            ),
+            (
+                "",
+                "<p style='margin-bottom: 9px'>aaa bbb</p><table><td>q</table>",
+                &[("x", [0.0, 20.0])],
+            ),
+            // Not those of a box that is laid out on its own.
+            (
+                "",
+                "<p id=a style='overflow: hidden'>aaa bbb ccc</p>ddd",
+                &[("x", [0.0, 40.0]), ("a", [0.0, 30.0])],
+            ),
+            (
+                "",
+                "<p id=a style='display: flex'>aaa</p>bbb ccc ddd",
+                &[("x", [0.0, 30.0]), ("a", [0.0, 10.0])],
+            ),
+            (
+                "",
+                "aaa bbb ccc <b id=a style='position: absolute; font: inherit'>zz</b>",
+                &[("x", [0.0, 20.0]), ("a", [20.0, 10.0])],
+            ),
+            (
+                "display: -webkit-inline-box; vertical-align: top",
+                "aaa bbb ccc",
+                &[("x", [0.0, 20.0])],
+            ),
+            // Without a clamp its contents are flex items, one below the other.
+            (
+                "-webkit-line-clamp: none",
+                "aaa bbb<p id=a style='margin: 3px 0'>d</p>",
+                &[("x", [0.0, 36.0]), ("a", [23.0, 10.0])],
+            ),
+            // Or beside each other.
+            (
+                "-webkit-box-orient: horizontal; width: 90px",
+                "aaa bbb<p id=a style='margin: 3px'>d</p>",
+                &[("x", [0.0, 16.0]), ("a", [3.0, 10.0])],
+            ),
+        ];
+        for (more, contents, places) in cases {
+            let page = format!(
+                "{BARE}<style>p {{ margin: 0 }} #x {{ font: 10px/10px monospace; {old}; {more} }}\
+                 </style><div id=x>{contents}</div><div id=y style='height: 10px'></div>"
+            );
+            for (id, place) in places {
+                let [_, top, _, height] = rect(&page, id);
+                assert_eq!([top, height], *place, "#{id} of {more} {contents}");
+            }
+        }
+    }
+
+    /// The sizes are Edge's.
+    #[test]
+    fn a_film_has_a_box_of_its_own_size() {
+        let cases = [
+            ("", [300.0, 150.0]),
+            ("width=100", [100.0, 150.0]),
+            ("width=50% height=100", [150.0, 100.0]),
+            ("width=20 height=20 hspace=4 border=3", [20.0, 20.0]),
+            ("style='width: 100px'", [100.0, 150.0]),
+            ("style='height: 75px'", [300.0, 75.0]),
+            ("style='max-width: 100px'", [100.0, 150.0]),
+            ("style='min-height: 200px'", [300.0, 200.0]),
+            (
+                "width=5 height=7 style='display: block; width: 100px'",
+                [100.0, 7.0],
+            ),
+            // One side follows from the other only by what both attributes say.
+            (
+                "width=100 height=50 style='width: 200px; height: auto'",
+                [200.0, 100.0],
+            ),
+            (
+                "width=200 height=50 style='max-width: 100px; height: auto'",
+                [100.0, 25.0],
+            ),
+            ("width=200 height=50 style='width: auto'", [200.0, 50.0]),
+            (
+                "width=200 height=50 style='width: auto; height: auto'",
+                [300.0, 75.0],
+            ),
+            ("width=50% height=50 style='height: auto'", [150.0, 150.0]),
+            (
+                "width=200 height=50 style='height: auto; padding: 3px; border: 1px solid'",
+                [208.0, 58.0],
+            ),
+        ];
+        for (attributes, size) in cases {
+            for contents in ["", "<source src=a><p>words in its place</p>"] {
+                let page = format!(
+                    "{BARE}<div style='width: 300px'><video id=x {attributes}>{contents}</video>"
+                );
+                let [_, _, width, height] = rect(&page, "x");
+                assert_eq!([width, height], size, "{attributes} {contents}");
+            }
+        }
+        let flex = format!("{BARE}<div style='display: flex; width: 100px'><video id=x>");
+        assert_eq!(rect(&flex, "x")[2..], [300.0, 150.0]);
+    }
+
+    /// The places are Edge's.
+    #[test]
+    fn a_transform_moves_a_box_and_all_in_it() {
+        let size = "width: 100px; height: 20px";
+        let small = "margin: 0; width: 5px; height: 5px; left: 0; top: 0";
+        for (page, id, place) in [
+            (
+                format!("<p id=x style='{size}; transform: translateX(-50%)'>"),
+                "x",
+                [-50.0, 0.0, 100.0, 20.0],
+            ),
+            (
+                format!(
+                    "<p id=x style='{size}; padding: 5px; border: 1px solid; transform: translate(10%, 50%)'>"
+                ),
+                "x",
+                [11.2, 16.0, 112.0, 32.0],
+            ),
+            (
+                format!(
+                    "<p id=x style='{size}; transform: translate(10px) translateY(4px) translateX(1em)'>"
+                ),
+                "x",
+                [20.0, 4.0, 100.0, 20.0],
+            ),
+            // What follows it stays where it is.
+            (
+                format!(
+                    "<p style='{size}; transform: translate(9px, 9px)'></p><p id=x style='{size}'>"
+                ),
+                "x",
+                [0.0, 20.0, 100.0, 20.0],
+            ),
+            (
+                format!("<p id=x style='{size}; transform: translate(calc(50% + 3px), 0)'>"),
+                "x",
+                [53.0, 0.0, 100.0, 20.0],
+            ),
+            (
+                format!(
+                    "<p id=x style='{size}; position: relative; left: 5px; transform: translate(7px)'>"
+                ),
+                "x",
+                [12.0, 0.0, 100.0, 20.0],
+            ),
+            (
+                format!("<p id=x style='{size}; transform: translate3d(7px, 8px, 0)'>"),
+                "x",
+                [7.0, 8.0, 100.0, 20.0],
+            ),
+            (
+                "<p id=x style='position: absolute; left: 50%; width: 100px; margin: 0 auto; \
+                  height: 9px; transform: translateX(-50%)'>"
+                    .to_owned(),
+                "x",
+                [100.0, 0.0, 100.0, 9.0],
+            ),
+            // It contains the boxes in it that are out of the flow, fixed ones too.
+            (
+                format!(
+                    "<p style='transform: translate(10px, 12px); height: 50px'><b id=x style='position: absolute; {small}'>"
+                ),
+                "x",
+                [10.0, 12.0, 5.0, 5.0],
+            ),
+            (
+                format!(
+                    "<p style='transform: translate(10px, 12px); height: 50px'><b id=x style='position: fixed; {small}'>"
+                ),
+                "x",
+                [10.0, 12.0, 5.0, 5.0],
+            ),
+            (
+                format!(
+                    "<p style='transform: translate(0); height: 50px; margin-left: 20px'><b id=x style='position: absolute; {small}'>"
+                ),
+                "x",
+                [20.0, 0.0, 5.0, 5.0],
+            ),
+            (
+                "<i id=x style='transform: translate(10px, 10px)'></i>".to_owned(),
+                "x",
+                [10.0, 10.0, 100.0, 10.0],
+            ),
+            // An element in text is not moved, and contains nothing.
+            (
+                format!(
+                    "<p style='margin-left: 9px'><s style='transform: translate(9px)'>a<b id=x style='position: absolute; {small}'>"
+                ),
+                "x",
+                [0.0, 0.0, 5.0, 5.0],
+            ),
+        ] {
+            let page = format!(
+                "{BARE}<style>p {{ margin: 0 }}</style>\
+                 <div style='position: relative; width: 300px; font-size: 10px'>{page}"
+            );
+            let found = rect(&page, id);
+            let is_near = found.iter().zip(place).all(|(a, b)| (a - b).abs() < 0.02);
+            assert!(is_near, "{found:?} and not {place:?} in {page}");
+        }
+    }
+
+    #[test]
+    fn the_page_scrolls_to_a_moved_box() {
+        let moved = "<p style='margin: 0; height: 10px; transform: translateY(300px)'></p>";
+        assert_eq!(page_height(moved), 310.0);
+        assert_eq!(page_height(&moved.replace("300", "-300")), 10.0);
+    }
+
+    /// Every space takes its room, also at the end of a line, and a line may end after each.
+    /// The heights, widths and places are Edge's.
+    #[test]
+    fn break_spaces_gives_every_space_its_room() {
+        let mono = "font: 10px/10px monospace; white-space: break-spaces";
+        for (width, text, height) in [
+            (21, "aaa bbbc", 20.0),
+            (27, "aaa   bbbc", 30.0),
+            (27, "aaa      c", 30.0),
+            (27, "aa aaa c", 30.0),
+            (21, "aaa \nbc", 20.0),
+            (21, "aaa  \nbc", 30.0),
+            (27, "aaa   ", 20.0),
+            (27, "aaa \n", 10.0),
+            (33, "a\tbc", 20.0),
+            (63, "a\tbc", 10.0),
+            (27, "  aaac", 20.0),
+            (27, "aaa <br>bc", 20.0),
+            (27, "aaa &nbsp; bc", 20.0),
+        ] {
+            let page = format!("{BARE}<div id=x style='{mono}; width: {width}px'>{text}</div>");
+            assert_eq!(rect(&page, "x")[3], height, "{text:?} in {width}");
+        }
+        for (style, text, width, height) in [
+            ("width: min-content", "aaa bb", 24.02, 20.0),
+            ("width: min-content", "aaa  ", 24.02, 20.0),
+            ("width: min-content", "  a", 6.02, 30.0),
+            ("float: left", "aaa bb  ", 48.02, 10.0),
+        ] {
+            // The least width is that of a cell without room.
+            let page = if style == "float: left" {
+                format!("{BARE}<div id=x style='{mono}; {style}'>{text}</div>")
+            } else {
+                format!(
+                    "{BARE}<table cellspacing=0 style='width: 0'><td id=x \
+                     style='{mono}; padding: 0'>{text}</table>"
+                )
+            };
+            let [_, _, right, down] = rect(&page, "x");
+            assert!((right - width).abs() < 0.05, "{text:?}: {right}");
+            assert_eq!(down, height, "{text:?}");
+        }
+        for (width, text, left) in [
+            (27, "aaa <u id=y>b</u>", 20.98),
+            (39, "aaa <u id=y>b</u>  c", 26.97),
+        ] {
+            let page = format!(
+                "{BARE}<style>u {{ display: inline-block }}</style>\
+                 <div style='{mono}; text-align: right; width: {width}px'>{text}</div>"
+            );
+            let x = rect(&page, "y")[0];
+            assert!((x - left).abs() < 0.05, "{text:?}: {x}");
+        }
+    }
+
+    /// Menus that open with a click stand on pages like this.
+    #[test]
+    fn a_closed_menu_makes_the_page_no_longer() {
+        let menu = "<div style='position: absolute; height: 0; visibility: hidden; \
+                    overflow: hidden auto'><div style='height: 9000px'>a</div></div>";
+        assert_eq!(
+            page_height(&format!("<div style='height: 50px'></div>{menu}")),
+            50.0
+        );
     }
 
     fn page_height(page: &str) -> f32 {

@@ -503,6 +503,39 @@ mod tests {
     }
 
     #[test]
+    fn a_moved_box_is_scrolled_to_from_both_its_places() {
+        let page = |padding: &str, child: &str| {
+            format!(
+                "<div id=a class=auto style='width: 100px; height: 50px; padding: {padding}'>\
+                 <p style='margin: 0; height: 10px; {child}'></div>"
+            )
+        };
+        for (padding, child, room, reach) in [
+            (
+                "0",
+                "width: 200px; transform: translateX(-50px)",
+                [100.0, 35.0],
+                [100.0, 0.0],
+            ),
+            // The room after what is in the flow is not moved with it.
+            (
+                "10px",
+                "width: 50px; transform: translateX(60px)",
+                [120.0, 70.0],
+                [0.0, 0.0],
+            ),
+            (
+                "0",
+                "width: 50px; margin-right: 20px; transform: translateX(60px)",
+                [100.0, 35.0],
+                [10.0, 0.0],
+            ),
+        ] {
+            assert_boxes(&[(&page(padding, child), &[], room, reach)]);
+        }
+    }
+
+    #[test]
     fn how_far_a_box_scrolls_goes_by_everything_in_it() {
         assert_boxes(&[
             (

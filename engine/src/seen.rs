@@ -5,7 +5,7 @@
 
 use crate::Page;
 use crate::address::Base;
-use crate::dom::{Document, Namespace, NodeId};
+use crate::dom::{Document, Element, Namespace, NodeId};
 use crate::font::{Face, Family, Fonts};
 use crate::image::{self, Images};
 use crate::layout::LayoutTree;
@@ -13,11 +13,11 @@ use crate::lines::{Piece, TextPiece};
 use crate::lookup;
 use crate::measure::Shape;
 use crate::paint::{Clip, Painted, Part};
-use crate::planes::Unscrolled;
+use crate::planes::{Plane, Unscrolled};
 use crate::style::values::Color;
-use crate::style::{Styles, is_picture};
+use crate::style::{Size, Styles, is_picture};
 use skrifa::MetadataProvider;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
 /// A page in one view. Every place is in CSS pixels from the page's top left corner.
@@ -31,6 +31,9 @@ pub struct SeenPage {
     pub texts: Vec<SeenText>,
     /// Every `<img>` that has a place, in the same order.
     pub pictures: Vec<SeenPicture>,
+    /// The addresses of pictures for which the page gives no width, no height or neither,
+    /// wherever it has them, also of those without a place.
+    pub unsized_pictures: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -77,6 +80,9 @@ pub struct SeenPlace {
     pub sight: Sight,
     /// How much of it something around it cuts off, from 0 to 1.
     pub cut: f32,
+    /// How much of it is still cut off once the boxes around it are scrolled to it. Only
+    /// known for text: for a picture it is the same as `cut`.
+    pub cut_for_good: f32,
 }
 
 /// What a person sees at the middle of a place.
@@ -124,6 +130,7 @@ impl Page {
             page: page.map(rounded),
             texts,
             pictures,
+            unsized_pictures: look.unsized_pictures(),
         })
     }
 }
@@ -151,6 +158,9 @@ struct Fragment<'a> {
     left: f32,
     top: f32,
     clip: Option<Clip>,
+    /// What it is on, and what cuts it there.
+    plane: Plane,
+    plane_clip: Option<Clip>,
     /// Its place in the order of painting, if it is painted.
     order: Option<usize>,
 }
@@ -161,6 +171,7 @@ struct Look<'a> {
     fonts: &'a Fonts,
     images: &'a Images,
     base: &'a Base,
+    unscrolled: &'a Unscrolled<'a>,
     page: [f32; 2],
     /// By text node, in the order of its text.
     fragments: HashMap<NodeId, Vec<Fragment<'a>>>,
@@ -175,7 +186,7 @@ impl<'a> Look<'a> {
     fn new(
         page: &'a Page,
         tree: &'a LayoutTree,
-        unscrolled: &Unscrolled,
+        unscrolled: &'a Unscrolled<'a>,
         size: [f32; 2],
     ) -> Look<'a> {
         let mut look = Look {
@@ -184,6 +195,7 @@ impl<'a> Look<'a> {
             fonts: &page.fonts,
             images: &page.images,
             base: &page.base,
+            unscrolled,
             page: size,
             fragments: HashMap::new(),
             surfaces: Vec::new(),
@@ -230,6 +242,8 @@ impl<'a> Look<'a> {
                         left: place.left + line.x + piece.x,
                         top: place.top + line.y + piece.baseline - piece.ascent,
                         clip,
+                        plane: inner_plane,
+                        plane_clip: place.inner_clip,
                         order: painted_at.get(&std::ptr::from_ref(piece)).copied(),
                     };
                     look.fragments.entry(piece.node).or_default().push(fragment);
@@ -351,11 +365,9 @@ impl<'a> Look<'a> {
                 if is_picture(element)
                     && let Some(shape) = shapes.get(&node)
                 {
-                    let written = element.attribute("src").unwrap_or_default();
-                    let address = self.base.resolve(written);
                     let opacity = self.opacity(node, &mut opacities);
                     pictures.push(SeenPicture {
-                        address: address.map_or(written.to_owned(), |a| a.as_str().to_owned()),
+                        address: self.picture_address(node, element),
                         alt: element.attribute("alt").map(str::to_owned),
                         own: match self.images.of_element(node) {
                             image::Seen::Picture(_, (width, height)) => {
@@ -476,6 +488,7 @@ impl<'a> Look<'a> {
                     at: at.map(rounded),
                     sight,
                     cut: cut(at, fragment.clip),
+                    cut_for_good: self.cut_for_good(at, fragment),
                 }),
                 boxes,
             });
@@ -540,7 +553,46 @@ impl<'a> Look<'a> {
             at: at.map(rounded),
             sight,
             cut: cut(at, shape.clip),
+            cut_for_good: cut(at, shape.clip),
         }
+    }
+
+    fn cut_for_good(&self, at: [f32; 4], fragment: &Fragment<'_>) -> f32 {
+        let (plane, clip) = (fragment.plane, fragment.plane_clip);
+        let area = Clip {
+            left: at[0],
+            top: at[1],
+            right: at[0] + at[2],
+            bottom: at[1] + at[3],
+        };
+        let shown = self.unscrolled.shown_by_scrolling(plane, clip, area);
+        share_gone(at, shown)
+    }
+
+    fn unsized_pictures(&self) -> Vec<String> {
+        let (mut without, mut with) = (Vec::new(), HashSet::new());
+        for (node, _) in self.document.in_order() {
+            let element = self.document.element(node);
+            let Some(element) = element.filter(|element| is_picture(element)) else {
+                continue;
+            };
+            let address = self.picture_address(node, element);
+            let style = self.styles.of(node);
+            if style.is_some_and(|s| s.width != Size::Auto && s.height != Size::Auto) {
+                with.insert(address);
+            } else {
+                without.push(address);
+            }
+        }
+        without.retain(|address| !with.contains(address));
+        without
+    }
+
+    fn picture_address(&self, node: NodeId, element: &Element) -> String {
+        let written = self.styles.picture_address(self.document, node, element);
+        let written = written.unwrap_or_default();
+        let address = self.base.resolve(written);
+        address.map_or(written.to_owned(), |a| a.as_str().to_owned())
     }
 
     /// Finds how text of this colour stands out from what is behind it.
@@ -610,8 +662,21 @@ fn cut(at: [f32; 4], clip: Option<Clip>) -> f32 {
     let Some(clip) = clip.filter(|_| at[2] > 0.0 && at[3] > 0.0) else {
         return 0.0;
     };
-    let across = (at[0] + at[2]).min(clip.right) - at[0].max(clip.left);
-    let down = (at[1] + at[3]).min(clip.bottom) - at[1].max(clip.top);
+    let shown = Clip {
+        left: at[0].max(clip.left),
+        top: at[1].max(clip.top),
+        right: (at[0] + at[2]).min(clip.right),
+        bottom: (at[1] + at[3]).min(clip.bottom),
+    };
+    share_gone(at, shown)
+}
+
+/// How much smaller the part of a place that shows is.
+fn share_gone(at: [f32; 4], shown: Clip) -> f32 {
+    if at[2] <= 0.0 || at[3] <= 0.0 {
+        return 0.0;
+    }
+    let (across, down) = (shown.right - shown.left, shown.bottom - shown.top);
     rounded(1.0 - across.max(0.0) * down.max(0.0) / (at[2] * at[3]))
 }
 

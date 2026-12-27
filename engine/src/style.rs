@@ -11,7 +11,9 @@ pub mod grid;
 pub(crate) mod matching;
 pub mod media;
 pub mod sheets;
+mod sources;
 mod supports;
+pub mod transform;
 pub mod values;
 pub mod variables;
 
@@ -26,7 +28,7 @@ use crate::css::color as css_color;
 use crate::css::math::{self, Area, Math, Unit, Units};
 use crate::css::selector::{MissingPart, PseudoElement};
 use crate::dom::{Document, Element, Namespace, NodeData, NodeId};
-use crate::embedded::Embedded;
+use crate::embedded::{self, Embedded};
 use crate::flow::table::{self, Kind};
 use crate::font::{self, Face, Family, Fonts};
 use crate::image::{ImageId, Images, Missing, Seen};
@@ -35,9 +37,11 @@ pub use grid::GridStyle;
 use matching::{Context, Positions};
 use media::Sides;
 use sheets::{Block, RuleSet, Written};
+use sources::SourceMedia;
 use std::collections::{BTreeSet, HashMap};
 use std::hash::{Hash, Hasher};
 use std::sync::{Arc, OnceLock};
+use transform::Moves;
 pub use values::{
     Align, AlignKeyword, Alignment, BorderStyle, BoxSizing, BulletShape, Clear, ContentPart,
     CounterList, DecorationLines, FlexDirection, FlexWrap, Float, ListStyle, Overflow,
@@ -363,6 +367,11 @@ pub struct ComputedStyle {
     pub box_sizing: BoxSizing,
     /// `None` if all are square.
     pub corners: Option<Arc<Corners>>,
+    /// `None` where it has no `transform`; one that moves the box by nothing is not the
+    /// same.
+    pub moves: Option<Arc<Moves>>,
+    /// After how many lines the box ends, where `-webkit-line-clamp` says so.
+    pub clamp: Option<u32>,
     pub background: Color,
     /// The background colour computes to `currentcolor`, which inherits as
     /// itself.
@@ -410,6 +419,7 @@ impl PartialEq for ComputedStyle {
             && self.key() == other.key()
             && grid(self) == grid(other)
             && self.corners_key() == other.corners_key()
+            && self.moves_key() == other.moves_key()
     }
 }
 
@@ -421,11 +431,12 @@ impl Hash for ComputedStyle {
         self.generated().hash(state);
         self.grid.as_deref().map(GridStyle::key).hash(state);
         self.corners_key().hash(state);
+        self.moves_key().hash(state);
     }
 }
 
 /// How many numbers [`ComputedStyle::key`] gives.
-const KEY_LENGTH: usize = 115;
+const KEY_LENGTH: usize = 116;
 
 /// A length's bits, with a negative zero made positive.
 fn bits(value: f32) -> u32 {
@@ -494,6 +505,8 @@ impl ComputedStyle {
             box_sizing: BoxSizing::ContentBox,
             background: Color::TRANSPARENT,
             corners: None,
+            moves: None,
+            clamp: None,
             background_image: BackgroundImage::NONE,
             position: Position::Static,
             offset: [const { Size::Auto }; 4],
@@ -544,7 +557,12 @@ impl ComputedStyle {
         self.corners.as_deref().map(Corners::key)
     }
 
-    /// Every size in it, but for those in [`ComputedStyle::corners`].
+    fn moves_key(&self) -> Option<Vec<[[u32; 2]; 2]>> {
+        self.moves.as_deref().map(Moves::key)
+    }
+
+    /// Every size in it, but for those in [`ComputedStyle::corners`] and
+    /// [`ComputedStyle::moves`].
     fn sizes_mut(&mut self) -> impl Iterator<Item = &mut Size> {
         let boxes = self.margin.iter_mut().chain(&mut self.padding);
         let raised = match &mut self.vertical_align {
@@ -570,8 +588,8 @@ impl ComputedStyle {
             .chain(&mut self.flex.basis)
     }
 
-    /// Everything but [`ComputedStyle::generated`], [`ComputedStyle::grid`] and
-    /// [`ComputedStyle::corners`], with lengths by their bits: computed values are never NaN, and a negative zero is made
+    /// Everything but [`ComputedStyle::generated`], [`ComputedStyle::grid`],
+    /// [`ComputedStyle::corners`] and [`ComputedStyle::moves`], with lengths by their bits: computed values are never NaN, and a negative zero is made
     /// positive before it is kept.
     fn key(&self) -> [u32; KEY_LENGTH] {
         let mut key = [0u32; KEY_LENGTH];
@@ -584,6 +602,7 @@ impl ComputedStyle {
             at += 1;
         };
         put(self.display as u32);
+        put(self.clamp.unwrap_or(0));
         put(self.family as u32);
         put(u32::from(self.monospace_only));
         put(bits(self.font_size));
@@ -739,6 +758,12 @@ impl ComputedStyle {
         self.position != Position::Static
     }
 
+    /// Has a `transform`, which a column of a table and an element in text ignore. The
+    /// caller knows whether it has a box of its own.
+    pub fn is_moved_box(&self) -> bool {
+        self.moves.is_some() && !self.display.is_column()
+    }
+
     /// The font its text is drawn in. Each family comes regular and bold: CSS
     /// picks the bold one for weights over 500.
     pub fn face(&self) -> Face {
@@ -839,6 +864,8 @@ pub struct Styles {
     /// The `::before`, `::after` and markers of elements that have them, and what
     /// stands for pictures that are not there.
     pseudo: HashMap<(NodeId, PseudoElement), StyleId>,
+    /// The `<source>` of each picture that does not show its own file.
+    sources: HashMap<NodeId, NodeId>,
     /// See [`Styles::memory`].
     memory: usize,
     made_for: MadeFor,
@@ -852,6 +879,8 @@ struct MadeFor {
     media: Vec<bool>,
     /// The sides that units in what counted for any element go by.
     sides: Sides,
+    /// What the sources of pictures go by.
+    sources: SourceMedia,
 }
 
 impl Default for MadeFor {
@@ -860,6 +889,7 @@ impl Default for MadeFor {
             viewport: Viewport::ASSUMED,
             media: Vec::new(),
             sides: Sides::default(),
+            sources: SourceMedia::default(),
         }
     }
 }
@@ -870,6 +900,7 @@ impl MadeFor {
             viewport,
             media: rules.media_in(viewport),
             sides: Sides::default(),
+            sources: SourceMedia::default(),
         }
     }
 
@@ -877,6 +908,7 @@ impl MadeFor {
     fn suits(&self, rules: &RuleSet, viewport: Viewport) -> bool {
         viewport == self.viewport
             || (self.sides.same_in(self.viewport, viewport)
+                && self.sources.same_in(viewport)
                 && rules.media_in(viewport) == self.media)
     }
 }
@@ -887,13 +919,15 @@ const STYLE_MEMORY: usize = 1900;
 const GRID_STYLE_MEMORY: usize = 800;
 /// The same for round corners.
 const CORNERS_MEMORY: usize = 300;
+/// The same for the longest `transform`.
+const MOVES_MEMORY: usize = 1200;
 /// The most that sizes to be worked out in the layout may take. One past that is `auto`.
 const MOST_MATH: usize = 64 << 20;
 
 impl Styles {
     /// About the most that the different styles take.
     pub fn memory(&self) -> usize {
-        self.memory
+        self.memory + self.made_for.sources.memory()
     }
 
     pub fn of(&self, node: NodeId) -> Option<&ComputedStyle> {
@@ -919,7 +953,55 @@ impl Styles {
 
     /// Whether another page area can make them different.
     pub fn go_by_area(&self) -> bool {
-        self.made_for.sides != Sides::default() || !self.made_for.media.is_empty()
+        self.made_for.sides != Sides::default()
+            || !self.made_for.media.is_empty()
+            || self.made_for.sources.go_by_area()
+    }
+
+    /// The `<source>` whose file the picture at `node` shows.
+    fn source<'a>(&self, document: &'a Document, node: NodeId) -> Option<&'a Element> {
+        document.element(*self.sources.get(&node)?)
+    }
+
+    /// The address of the file that the picture `element` at `node` shows, as written.
+    pub fn picture_address<'a>(
+        &self,
+        document: &'a Document,
+        node: NodeId,
+        element: &'a Element,
+    ) -> Option<&'a str> {
+        let source = self.source(document, node);
+        let own = || {
+            element
+                .attribute("src")
+                .filter(|src| !src.trim().is_empty())
+        };
+        source.and_then(sources::address).or_else(own)
+    }
+
+    /// The width and height of the picture `element` at `node` in pixels, if the page says
+    /// both in attributes.
+    pub fn stated_size(
+        &self,
+        document: &Document,
+        node: NodeId,
+        element: &Element,
+    ) -> Option<(f32, f32)> {
+        stated_size(self.sized_by(document, node, element))
+    }
+
+    /// The element whose `width` and `height` are the picture's.
+    fn sized_by<'a>(
+        &self,
+        document: &'a Document,
+        node: NodeId,
+        element: &'a Element,
+    ) -> &'a Element {
+        let source = self.source(document, node);
+        let has_size = |source: &&Element| {
+            source.attribute("width").is_some() || source.attribute("height").is_some()
+        };
+        source.filter(has_size).unwrap_or(element)
     }
 
     #[cfg(test)]
@@ -1009,7 +1091,10 @@ impl Styles {
             Seen::Picture(..) => style.display = on_its_own_without_items(style.display),
             Seen::Awaited => style.display = on_its_own_without_items(style.display),
             _ if stands_empty => style.display = on_its_own_without_items(style.display),
-            Seen::Missing(Missing::Space(_)) => self.keep_space(id, &mut style, element),
+            Seen::Missing(Missing::Space(_)) => {
+                let sized = self.stated_size(document, id, element).is_some();
+                self.keep_space(id, &mut style, element, sized);
+            }
             Seen::Missing(Missing::Broken) => {
                 self.break_picture(id, &mut style, element, picture.named);
             }
@@ -1019,12 +1104,16 @@ impl Styles {
 
     /// The same as [`Styles::break_picture`] for a picture that keeps the space it would
     /// have: nothing stands in it but the words that the page has for it, with an icon.
-    fn keep_space(&mut self, node: NodeId, style: &mut ComputedStyle, element: &Element) {
+    fn keep_space(
+        &mut self,
+        node: NodeId,
+        style: &mut ComputedStyle,
+        element: &Element,
+        sized: bool,
+    ) {
         style.display = on_its_own_without_items(style.display);
         if picture_text(element).is_some_and(|text| !text.is_empty()) {
-            style.clips |= style.width != Size::Auto
-                || style.height != Size::Auto
-                || stated_size(element).is_some();
+            style.clips |= style.width != Size::Auto || style.height != Size::Auto || sized;
             self.add_icon_and_words(node, style, true);
         }
     }
@@ -1256,7 +1345,14 @@ impl Styles {
                 .flatten()
                 .any(|size| matches!(size, Size::Math(_)))
         {
-            Arc::make_mut(corners).0.iter_mut().flatten().for_each(keep);
+            Arc::make_mut(corners)
+                .0
+                .iter_mut()
+                .flatten()
+                .for_each(&mut keep);
+        }
+        if let Some(moves) = &mut style.moves {
+            Arc::make_mut(moves).0.iter_mut().flatten().for_each(keep);
         }
         if let Some(&id) = self.interned.get(&style) {
             return Some(id);
@@ -1267,7 +1363,9 @@ impl Styles {
             .as_ref()
             .map_or(0, |grid| GRID_STYLE_MEMORY + grid.memory());
         let corners = style.corners.as_ref().map_or(0, |_| CORNERS_MEMORY);
-        self.memory = self.memory.saturating_add(STYLE_MEMORY + grid + corners);
+        let moves = style.moves.as_ref().map_or(0, |_| MOVES_MEMORY);
+        let more = grid + corners + moves;
+        self.memory = self.memory.saturating_add(STYLE_MEMORY + more);
         self.shared.push(style.clone());
         self.interned.insert(style, id);
         Some(id)
@@ -1531,6 +1629,12 @@ impl Computing {
                     .and_then(|p| document.nodes.get(p))
                     .is_some_and(|p| matches!(p.data, NodeData::Document { .. }));
                 let picture = is_picture(element);
+                if picture {
+                    let made_for = &mut styles.made_for;
+                    let (area, media) = (made_for.viewport, &mut made_for.sources);
+                    let source = sources::chosen(document, id, area, media, ignored);
+                    styles.sources.extend(source.map(|source| (id, source)));
+                }
                 let media = &styles.made_for.media;
                 let mut cascade = Cascade::new(&context, ancestors, (page_rules, media), id);
                 // The words in a header cell are in the middle unless something around
@@ -1547,6 +1651,7 @@ impl Computing {
                     quirks: *quirks,
                     body: *body,
                     tables,
+                    sized_by: styles.sized_by(document, id, element),
                 };
                 let written = attributes::hints(&mut page, id, element, base, images);
                 cascade.hints.properties.extend(written);
@@ -1646,6 +1751,10 @@ impl Computing {
                     // What is in it only shows in browsers that know no such boxes.
                     hidden[id.index()] = true;
                 }
+                if shown && embedded::is_film(element) {
+                    style.display = on_its_own_without_items(style.display);
+                    style.clips = true;
+                }
                 if controls::option_label(element).is_some() {
                     let label = ComputedStyle::inherited_from(&style);
                     styles.add_pseudo(id, PseudoElement::Label, label);
@@ -1653,9 +1762,7 @@ impl Computing {
                 styles.add_marker(id, None, &style);
                 styles.add_text_item(id, None, &style);
                 if picture && shown {
-                    let source = element
-                        .attribute("src")
-                        .filter(|src| !src.trim().is_empty());
+                    let source = styles.picture_address(document, id, element);
                     if let Some(source) = source {
                         images.want_for(id, base, source);
                     }
@@ -1744,7 +1851,7 @@ pub fn picture_text(element: &Element) -> Option<&str> {
 }
 
 /// The width and height of a picture in pixels, if its attributes say both.
-pub fn stated_size(element: &Element) -> Option<(f32, f32)> {
+fn stated_size(element: &Element) -> Option<(f32, f32)> {
     let side = |name| match attributes::dimension(element.attribute(name)?)? {
         Length::Px(px) if px > 0.0 => Some(px),
         _ => None,
@@ -2100,6 +2207,10 @@ fn compute_style(
         Source::Parent => parent.display,
         _ => initial.display,
     };
+    let old_box = OldBox::of(parent, &get);
+    if let Some(old_box) = &old_box {
+        (style.display, style.clamp) = (old_box.display, old_box.clamp);
+    }
     let own_font = style.clone();
     // Lengths in the element's own font; percentages are kept for layout.
     let length = |length: &Length| resolve(length, of, &own_font, fonts);
@@ -2248,6 +2359,14 @@ fn compute_style(
         };
         Arc::new(Corners(std::array::from_fn(corner)))
     });
+    style.moves = match get(Property::Transform) {
+        Source::Own(Declared::Moves(Some(moves))) => {
+            let one = |by: &[Length; 2]| by.each_ref().map(length);
+            Some(Arc::new(Moves(moves.iter().map(one).collect())))
+        }
+        Source::Parent => parent.moves.clone(),
+        _ => None,
+    };
     let around = &parent.background_image;
     style.background_image = BackgroundImage {
         image: match get(Property::BackgroundImage) {
@@ -2374,11 +2493,54 @@ fn compute_style(
         _ => None,
     };
     style.flex = flex_style(&get, &parent.flex, &length);
+    if let Some(old_box) = old_box {
+        (style.flex.direction, style.flex.wrap) = (old_box.direction, FlexStyle::INITIAL.wrap);
+    }
     let units = || units(of, &style, fonts);
     style.grid = grid::computed(&get, parent.grid.as_deref(), &units);
     style.counter_reset = counters(Property::CounterReset, &parent.counter_reset);
     style.counter_increment = counters(Property::CounterIncrement, &parent.counter_increment);
     style
+}
+
+/// What `display: -webkit-box` makes of a box: with `-webkit-line-clamp` and vertical, one
+/// that ends after so many lines, as pages still ask for it. Otherwise a flex container.
+struct OldBox {
+    display: Display,
+    clamp: Option<u32>,
+    direction: FlexDirection,
+}
+
+impl OldBox {
+    fn of<'d>(parent: &ComputedStyle, get: &impl Fn(Property) -> Source<'d>) -> Option<OldBox> {
+        let Source::Own(&Declared::OldBox { is_inline }) = get(Property::Display) else {
+            return None;
+        };
+        let column = match get(Property::BoxOrient) {
+            Source::Own(Declared::BoxOrient { vertical }) => *vertical,
+            Source::Parent => parent.flex.direction.column,
+            _ => false,
+        };
+        let clamp = match get(Property::LineClamp) {
+            Source::Own(Declared::LineClamp(clamp)) => *clamp,
+            Source::Parent => parent.clamp,
+            _ => None,
+        };
+        let clamp = clamp.filter(|_| column);
+        Some(OldBox {
+            display: match (clamp, is_inline) {
+                (Some(_), false) => Display::FlowRoot,
+                (Some(_), true) => Display::InlineBlock,
+                (None, false) => Display::Flex,
+                (None, true) => Display::InlineFlex,
+            },
+            clamp,
+            direction: FlexDirection {
+                column,
+                reverse: false,
+            },
+        })
+    }
 }
 
 /// What the winning declarations say about flexbox. Nothing of it is inherited unless
@@ -3026,6 +3188,25 @@ mod tests {
     fn colours_with_transparency_compute_to_bytes() {
         let (document, styles, _) = styled("<p id=p style='color: rgba(0, 128, 0, 0.5)'>");
         assert_eq!(style_of(&document, &styles, "p").color.a, 128);
+    }
+
+    #[test]
+    fn sources_are_not_read_again_for_every_picture() {
+        // Pictures and what the source says both grow: reading all of it for each picture
+        // would take 64 times as long.
+        let time = |many: usize| {
+            let source = |srcset: &str, media: &str| {
+                let picture = "<img>".repeat(many);
+                format!("<picture><source srcset='{srcset}' media='{media}'>{picture}</picture>")
+            };
+            let page = source(&"a 2x, ".repeat(many), "") + &source("a", &"print, ".repeat(many));
+            let start = std::time::Instant::now();
+            styled(&page);
+            start.elapsed()
+        };
+        let least = (0..3).map(|_| time(1000)).min().unwrap_or_default();
+        let many = time(8000);
+        assert!(many < least * 24, "{least:?} became {many:?}");
     }
 
     #[test]

@@ -96,6 +96,10 @@ pub enum Delivery {
     },
     Picture(Vec<u8>),
     Missing,
+    /// It was asked for and did not come, whatever its name says of its kind. Only the check
+    /// of the saved pages knows that: the browser never says why a file is missing.
+    #[cfg(feature = "layout-tests")]
+    Failed,
 }
 
 /// The files a page asked for.
@@ -1147,6 +1151,12 @@ impl Loading {
         if !matches!(asked.state, State::Open) {
             return false;
         }
+        // Only a picture shows why it is missing.
+        #[cfg(feature = "layout-tests")]
+        let delivery = match (asked.kind, delivery) {
+            (FileKind::StyleSheet, Delivery::Failed) => Delivery::Missing,
+            (_, delivery) => delivery,
+        };
         match (asked.kind, delivery) {
             (kind, Delivery::Missing) => {
                 asked.state = State::Missing;
@@ -1154,6 +1164,11 @@ impl Loading {
                     FileKind::StyleSheet => self.sheets.deliver(&asked.address, None),
                     FileKind::Picture => self.page.made.images.deliver_at(&asked.address, None),
                 }
+            }
+            #[cfg(feature = "layout-tests")]
+            (FileKind::Picture, Delivery::Failed) => {
+                asked.state = State::Missing;
+                self.page.made.images.fail(&asked.address);
             }
             (
                 FileKind::StyleSheet,
@@ -1179,6 +1194,8 @@ impl Loading {
             }
             (FileKind::StyleSheet, Delivery::Picture(_))
             | (FileKind::Picture, Delivery::StyleSheet { .. }) => return false,
+            #[cfg(feature = "layout-tests")]
+            (FileKind::StyleSheet, Delivery::Failed) => return false,
         }
         self.files.open -= 1;
         self.arrived();

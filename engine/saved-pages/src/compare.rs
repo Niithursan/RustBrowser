@@ -63,8 +63,8 @@ pub struct Numbers {
     pub excepted: Excepted,
 }
 
-/// The accepted exceptions (issue #187), by the words that would have counted. A new one
-/// needs the owner's agreement and a reason.
+/// The accepted exceptions (issues #187 and #254), by the words or pictures that would have
+/// counted. A new one needs the owner's agreement and a reason.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Excepted {
     /// GOV.UK's footer has its links in one column: there are no CSS columns yet.
@@ -75,6 +75,13 @@ pub struct Excepted {
     pub hebrew: usize,
     /// `<details>` is always open.
     pub details: usize,
+    /// Only a box that a person can scroll cuts them off: the shipped fonts are wider than
+    /// many others, so other words are at the edge of such a box.
+    pub scrolled: usize,
+    /// Pictures of a kind that the own engine does not have, for which the page does not
+    /// give both a width and a height: the size is only in the file, which never reaches a
+    /// page process (issue #185).
+    pub unsized_pictures: usize,
 }
 
 impl Numbers {
@@ -149,6 +156,13 @@ impl Word<'_> {
         self.pieces.iter().map(|piece| piece[2]).sum()
     }
 
+    /// Whether it is cut off, but only until a person scrolls the boxes around it.
+    fn shows_by_scrolling(&self) -> bool {
+        matches!(self.shown, Some(Shown::Yes | Shown::Cut))
+            && self.note.cut > MOST_CUT
+            && self.note.cut_for_good <= MOST_CUT
+    }
+
     /// Whether all its letters are Hebrew.
     fn is_hebrew(&self) -> bool {
         let is_hebrew = |c| matches!(c, '\u{590}'..='\u{5ff}' | '\u{fb1d}'..='\u{fb4f}');
@@ -176,6 +190,7 @@ fn words<'a>(layout: &'a Layout, text: usize, notes: &[WordNote]) -> Vec<Word<'a
         word.pieces.extend(place.map(|place| place.at));
         let piece = notes.get(number).copied().unwrap_or_default();
         word.note.cut = word.note.cut.max(piece.cut);
+        word.note.cut_for_good = word.note.cut_for_good.max(piece.cut_for_good);
         if word.note.boxes == EmptyBoxes::None {
             word.note.boxes = piece.boxes;
         }
@@ -281,6 +296,10 @@ fn count_words<'a>(texts: &'a [Pair<'a>], numbers: &mut Numbers, tell: Tell<'_>)
                     tell(format!("only the own engine shows {:?}", word.text));
                     numbers.out_of_place += letters;
                 }
+                (true, false) if own.is_some_and(Word::shows_by_scrolling) => {
+                    numbers.excepted.scrolled += 1;
+                    continue;
+                }
                 (true, false) => {
                     let why = own.and_then(|own| own.shown);
                     tell(format!("{:?} does not show: {why:?}", word.text));
@@ -294,7 +313,9 @@ fn count_words<'a>(texts: &'a [Pair<'a>], numbers: &mut Numbers, tell: Tell<'_>)
                     let (Some(system), Some(own)) = (system, own) else {
                         continue;
                     };
-                    if own.note.cut > MOST_CUT {
+                    if own.shows_by_scrolling() {
+                        numbers.excepted.scrolled += 1;
+                    } else if own.note.cut > MOST_CUT {
                         tell(format!("{:?} is cut off: {}", word.text, own.note.cut));
                         numbers.cut_off += 1;
                     }
@@ -679,23 +700,40 @@ fn judge_pictures(
         }
         numbers.pictures += 1;
         let address = &system.address;
+        let is_unsized = |address: &String| {
+            own.other_pictures.contains(address) && own.unsized_pictures.contains(address)
+        };
         // One of a kind that the own engine does not have only keeps its space.
         let ours = b.map(|b| ours[b]).filter(|(picture, _)| {
             let is_there = picture.own.is_some() || own.other_pictures.contains(&picture.address);
             picture.place.shown == Shown::Yes && is_there
         });
         let Some((picture, cut)) = ours else {
+            // It is not in the list, so it is known by the address alone.
+            if is_unsized(address) {
+                numbers.excepted.unsized_pictures += 1;
+                continue;
+            }
             numbers.pictures_missing += 1;
             tell(format!("the picture {address} is missing"));
             continue;
         };
+        let is_unsized = is_unsized(&picture.address);
         let (system, own) = (system.place.at, picture.place.at);
         let is_sized = |side: usize| {
             let apart = (own[side] - system[side]).abs();
             apart <= 8.0 || apart <= system[side] / 10.0
         };
         let is_placed = sideways(system, own) <= MOVED && drift(system, own, both) <= PICTURE_MOVED;
-        if !is_sized(2) || !is_sized(3) || !is_placed || cut > MOST_CUT {
+        let is_sized = is_sized(2) && is_sized(3);
+        // Another size moves its left edge if it stands on the right, and its top on a line.
+        let end = |place: Rect| [place[0], place[1] + place[3], place[2], 0.0];
+        let is_beside = is_placed
+            || (sideways(system, own) <= MOVED
+                && drift(end(system), end(own), both) <= PICTURE_MOVED);
+        if is_unsized && !is_sized && is_beside && cut <= MOST_CUT {
+            numbers.excepted.unsized_pictures += 1;
+        } else if !is_sized || !is_placed || cut > MOST_CUT {
             numbers.pictures_misplaced += 1;
             tell(format!(
                 "the picture {address} is at {own:.0?}, not {system:.0?}, and {cut} of it cut off"

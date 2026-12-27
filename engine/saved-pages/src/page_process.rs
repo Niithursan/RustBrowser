@@ -175,7 +175,7 @@ impl Tab<'_> {
             return Err(Failed::NotSaved);
         }
         let bytes = match file.map_or(Delivery::Missing, |file| own::deliver(file, kind)) {
-            Delivery::Missing => {
+            Delivery::Missing | Delivery::Failed => {
                 self.process.tell(wanted.file, FilePart::Missing);
                 return Ok(());
             }
