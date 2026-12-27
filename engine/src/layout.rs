@@ -57,13 +57,15 @@ use crate::style::{
     Align, Alignment, BOTTOM, BackgroundImage, Border, BoxSizing, Clear, Color, ComputedStyle,
     Display, Float, LEFT, Overflow, Position, RIGHT, Size, Styles, TOP, TextAlign,
 };
+use columns::{Rules, Slice};
 use item::spread;
 use scroll_boxes::{BoxBars, Needed};
 use std::collections::{HashMap, hash_map::Entry};
 use std::sync::Arc;
-pub use table::borders::{SharedBorder, SharedBorders};
+pub use table::borders::SharedBorders;
 
 pub mod beside_bars;
+pub mod columns;
 mod flex;
 mod grid;
 mod item;
@@ -104,6 +106,10 @@ pub struct BlockBox {
     pub item: bool,
     /// Set for tables and their parts where one of its fields says something.
     pub table: Option<Box<TablePart>>,
+    /// Set for a box that is divided between columns, and for one with lines between its
+    /// own. Of the first, `height` is that of all parts together, and what is in it is where
+    /// it is on the page, whichever part that is in.
+    pub columns: Option<Box<InColumns>>,
     /// In [`LayoutTree::layers`], if it paints on its own.
     pub layer: Option<usize>,
     /// The layer of the inline element it is in, if that paints on its own.
@@ -119,6 +125,69 @@ impl BlockBox {
     fn place(&mut self, corner: (f32, f32), width: f64, height: f64) {
         (self.x, self.y) = corner;
         (self.width, self.height) = (width as f32, height as f32);
+    }
+
+    /// Its parts, one unless it is divided between columns.
+    pub fn parts(&self) -> impl DoubleEndedIterator<Item = Slice> + '_ {
+        let slices = self.columns.as_ref().map_or(&[][..], |c| &c.slices);
+        let whole = slices.is_empty().then_some(Slice {
+            x: 0.0,
+            y: 0.0,
+            from: 0.0,
+            to: self.height,
+        });
+        slices.iter().copied().chain(whole)
+    }
+
+    /// The lines between its columns.
+    pub fn rules(&self) -> Option<&columns::Rules> {
+        self.columns.as_ref()?.rules.as_ref()
+    }
+
+    /// Where the columns are that what is in it is divided between, from its corner: its own,
+    /// or those that it is divided between itself.
+    pub fn spread(&self) -> Option<columns::Spread> {
+        let columns = self.columns.as_ref()?;
+        let around = || match columns.slices[..] {
+            [first, second, ..] => Some(columns::Spread {
+                left: first.x,
+                width: self.width,
+                apart: second.x - first.x,
+            }),
+            _ => None,
+        };
+        columns.spread.or_else(around)
+    }
+
+    /// Whether it is divided between columns.
+    pub fn is_divided(&self) -> bool {
+        self.columns.as_ref().is_some_and(|c| !c.slices.is_empty())
+    }
+
+    /// How far right and down from its corner any part of it reaches.
+    pub fn extent(&self) -> (f32, f32) {
+        self.parts()
+            .fold((self.width, 0.0), |(right, bottom), part| {
+                (right.max(part.x + self.width), bottom.max(part.y + part.to))
+            })
+    }
+
+    /// Where a place is, from the corner of the box, that is so far from the top of all its
+    /// parts together.
+    fn from_whole(&self, (x, y): (f32, f32)) -> (f32, f32) {
+        let part = self.parts().take_while(|part| part.from <= y).last();
+        part.map_or((x, y), |part| (x + part.x, y + part.y))
+    }
+
+    /// The reverse of that.
+    fn to_whole(&self, (x, y): (f32, f32)) -> (f32, f32) {
+        let part = self.parts().take_while(|part| part.x <= x + SLACK).last();
+        part.map_or((x, y), |part| (x - part.x, y - part.y))
+    }
+
+    /// What only boxes in columns and with columns have, to set something there.
+    fn in_columns(&mut self) -> &mut InColumns {
+        self.columns.get_or_insert_default()
     }
 
     /// The shape of its border box, or of a table's without the captions, between `edges`,
@@ -137,6 +206,16 @@ impl BlockBox {
     fn table_part(&mut self) -> &mut TablePart {
         self.table.get_or_insert_default()
     }
+}
+
+/// What only boxes in columns and boxes with columns have.
+#[derive(Clone, Debug, Default)]
+pub struct InColumns {
+    /// Its parts, if it is divided: at least two.
+    pub slices: Box<[Slice]>,
+    /// Where its columns are, if what is in it is divided.
+    pub spread: Option<columns::Spread>,
+    pub rules: Option<Rules>,
 }
 
 /// What only the boxes of tables and of their parts have.
@@ -666,6 +745,8 @@ struct Flow {
     after_clearance: bool,
     /// How many more lines [`crate::style::ComputedStyle::clamp`] leaves in it.
     lines_left: Option<usize>,
+    /// What is in it, if it is to be divided into columns.
+    strip: Option<Box<columns::Strip>>,
 }
 
 /// Where a block that holds its own floats goes.
@@ -808,6 +889,7 @@ impl Layout {
             floats: false,
             item: false,
             table: None,
+            columns: None,
             layer: Some(0),
             inside: None,
             children: Vec::new(),
@@ -892,6 +974,7 @@ impl Layout {
             scrolling: Vec::new(),
             in_flow: HashMap::with_hasher(Quick::new()),
             tracks_end: None,
+            with_columns: None,
         }
     }
 
@@ -1041,10 +1124,11 @@ fn reach(tree: &LayoutTree, places: &[Place], furthest: &mut [[f32; 2]]) {
     for ((index, block), place) in boxes {
         // One that takes no room is no reason to scroll.
         if block.width > 0.0 && block.height > 0.0 {
+            let (right, bottom) = block.extent();
             add(
                 place.plane,
-                place.left + block.width,
-                place.top + block.height,
+                place.left + right,
+                place.top + bottom,
                 place.clip,
             );
         }
@@ -1423,6 +1507,8 @@ pub struct Layout {
     in_flow: HashMap<usize, scroll_boxes::InFlow, Quick>,
     /// Where the tracks of the grid that was laid out last end, until its box is closed.
     tracks_end: Option<[f32; 2]>,
+    /// How many boxes of the page have columns, once that is known.
+    with_columns: Option<usize>,
 }
 
 /// What floats leave of a paragraph's block container.
@@ -1674,6 +1760,7 @@ impl Layout {
             || display.is_table()
             || (self.clips(flow) && !self.style(flow).only_clips())
             || self.picture(flow).is_some()
+            || self.has_columns(flow)
     }
 
     /// Works out [`Layout::extremes`] of a box, for which those of the boxes in it
@@ -1730,7 +1817,8 @@ impl Layout {
                 narrowest = narrowest.max(least);
                 widest = widest.max(most);
             }
-            self.extremes[flow] = (narrowest, widest.max(narrowest));
+            let extremes = (narrowest, widest.max(narrowest));
+            self.extremes[flow] = self.columns_extremes(flow, extremes);
         }
     }
 
@@ -1846,13 +1934,14 @@ impl Layout {
         }
         for anchor in anchors {
             let shift = self.inline_shift(anchor.flow, containing);
-            self.note_out(Out {
+            let at = self.note_out(Out {
                 flow: anchor.flow,
                 parent,
                 x: left + anchor.x + shift.0,
                 y: top + anchor.y + shift.1,
                 room: Default::default(),
             });
+            self.note_static_place(at, true);
         }
         let Some(block) = self.boxes.get_mut(parent) else {
             return;
@@ -1878,10 +1967,14 @@ impl Layout {
             self.flow.cursor = top + end;
             self.flow.baseline = Some(last.y + last.baseline);
         }
+        let from = block.lines.len();
         if block.lines.is_empty() {
             block.lines = lines;
         } else {
             block.lines.extend(lines);
+        }
+        if let Some(flow) = self.frames.last().map(|frame| frame.flow) {
+            self.note_lines(parent, flow, from);
         }
     }
 
@@ -1991,6 +2084,7 @@ impl Layout {
             let left = self.frames[at].content_left;
             line.x += self.flow.floats.start(marker.floats, left, line.y) - left;
             self.boxes[marker.index].lines.push(line);
+            self.note_marker(marker.index);
         }
         self.flow.first_baseline.get_or_insert(baseline);
         moved
@@ -2057,11 +2151,12 @@ impl Layout {
                         let (from, to) = floats.between(line.left, line.right, y, 0.0);
                         from + (to - from) * line.share
                     });
-                    self.note_out(Out {
+                    let at = self.note_out(Out {
                         x: out.x + x,
                         y: out.y + y,
                         ..out
                     });
+                    self.note_static_place(at, false);
                 }
                 Waiting::Empty(index) => {
                     if let Some(block) = self.boxes.get_mut(index) {
@@ -2095,8 +2190,9 @@ impl Layout {
     }
 
     /// Notes where a box out of the flow would stand, instead of where it would
-    /// have stood when what it is in was laid out before.
-    fn note_out(&mut self, out: Out) {
+    /// have stood when what it is in was laid out before. Gives its place in
+    /// [`Layout::outs`].
+    fn note_out(&mut self, out: Out) -> usize {
         let next = self.outs.len();
         let at = if self.may_be_asked_for_again() {
             *self.out_of.entry(out.flow).or_insert(next)
@@ -2107,6 +2203,7 @@ impl Layout {
             Some(before) => *before = out,
             None => self.outs.push(out),
         }
+        at
     }
 
     /// Notes a box out of the flow that stands between blocks.
@@ -2256,6 +2353,7 @@ impl Layout {
                     ..TablePart::default()
                 })
             }),
+            columns: None,
             layer: holder.layer,
             inside: holder.inside,
             children: Vec::new(),
@@ -2391,6 +2489,13 @@ impl Layout {
         self.flow.pending.drops_quirky = self.drops_quirky_margins(ask.flow);
         let corner = (0.0, Some(0.0));
         let index = self.open_box(ask.flow, ask.sizing, corner, ask.width, ask.containing);
+        if let Some(columns) = self.columns(ask.flow, ask.width) {
+            // Everything in it is laid out in one column first.
+            if let Some(frame) = self.frames.last_mut() {
+                frame.content_width = columns.width;
+            }
+            self.start_strip(columns);
+        }
         self.open_marker(ask.flow, index);
         index
     }
@@ -2411,6 +2516,16 @@ impl Layout {
             in_flow
         };
         let bottom = frame.cut.unwrap_or(bottom);
+        let divided = self.divide(&frame, bottom);
+        let (in_flow, floats, bottom) = match &divided {
+            Some(divided) => (divided.bottom, 0.0, divided.bottom),
+            None => (in_flow, floats, bottom),
+        };
+        if let Some(divided) = divided
+            && let Some(right) = divided.right
+        {
+            self.tracks_end = Some([right, divided.bottom]);
+        }
         let used = frame.clamp(frame.height.unwrap_or(bottom - frame.above));
         let own = self.own(frame.flow).copied();
         // A flex container and a grid say themselves where their items go.
@@ -2506,6 +2621,7 @@ impl Layout {
         let x = parent_left + margin_left;
         let index = self.open_box(flow, &sizing, (x, None), width, containing);
         self.boxes[parent_index].children.push(index);
+        self.note_open(index, flow, margin_top.size);
         if let Some(frame) = self.frames.last_mut() {
             frame.cleared = cleared;
             // A border or padding above the contents keeps the first child's
@@ -2739,6 +2855,8 @@ impl Layout {
         if let Some(block) = self.boxes.get_mut(index) {
             (block.x, block.y) = (spot.x, spot.y);
         }
+        let margin_top = self.style(spot.flow).margin[TOP].resolve(containing);
+        self.note_whole(index, spot.flow, margin_top);
         self.flow.cursor = spot.y + height;
         let margin_bottom = self.margin_bottom(spot.flow, containing);
         // Lines that are items count with the first of them, and those in a table
@@ -2815,6 +2933,7 @@ impl Layout {
         }
         if block.floats {
             self.boxes[parent.box_index].children.push(index);
+            self.note_whole(index, flow, 0.0);
         }
     }
 
@@ -2869,15 +2988,21 @@ impl Layout {
             self.flow.after_clearance = false;
         }
         let mut height = frame.above + used.max(0.0) + frame.below;
+        let mut has_marker = false;
         if let Some(block) = self.boxes.get_mut(frame.box_index) {
             if let Some(mut marker) = marker {
                 height = height.max(marker.height);
                 marker.y = top;
                 block.lines.push(marker);
+                has_marker = true;
             }
             block.y = top;
             block.height = height;
         }
+        if has_marker {
+            self.note_marker(frame.box_index);
+        }
+        self.note_close(&frame, used - inner);
         self.flow.cursor = top + height + frame.pushed;
         if let Some(baseline) = &mut self.flow.baseline {
             *baseline += frame.pushed;
@@ -2907,6 +3032,7 @@ impl Layout {
             self.flow.cursor = y - margins;
             self.flow.after_clearance = true;
         }
+        self.note_close(&frame, 0.0);
         self.flow.waiting.push(Waiting::Empty(frame.box_index));
         if self.frames.last().is_none_or(|around| around.top.is_some()) {
             self.place_waiting(y);
@@ -2963,6 +3089,11 @@ impl Layout {
             let block = self.boxes.get(at)?;
             (x, y) = (x + block.x, y + block.y);
             at = block.parent;
+        }
+        // Its area is that of all parts of a box that is divided, as if it was not.
+        if let Some(block) = self.boxes.get(parent).filter(|block| block.is_divided()) {
+            (x, y) = block.to_whole((x + left, y + top));
+            (x, y) = (x - left, y - top);
         }
 
         let style = self.style(out.flow);
@@ -3046,6 +3177,10 @@ impl Layout {
                 top + open.down.start(block.height),
             )
         });
+        // In a box that is divided it goes into the part that it is at.
+        let around = self.boxes.get(open.parent);
+        let around = around.filter(|around| around.is_divided());
+        let corner = corner.map(|at| around.map_or(at, |around| around.from_whole(at)));
         self.finish(open.first, open.outs);
         if let Some(block) = self.boxes.get_mut(open.first)
             && let Some(corner) = corner

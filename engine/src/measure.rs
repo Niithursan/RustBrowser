@@ -129,12 +129,14 @@ impl Page {
             let inner_plane = tree.inner_plane(index, place.plane);
             let inner_clip = unscrolled.cut(inner_plane, place.inner_clip);
             if block.pseudo.is_none() {
+                let (right, bottom) = block.extent();
+                let highest = block.parts().map(|part| part.y + part.from);
                 let shape = Shape {
                     first: (place.left, place.top),
                     left: place.left,
-                    top: place.top,
-                    right: place.left + block.width,
-                    bottom: place.top + block.height,
+                    top: place.top + highest.fold(0.0, f32::min),
+                    right: place.left + right,
+                    bottom: place.top + bottom,
                     border: block.border.map(|side| side.width),
                     inline: false,
                     clip: unscrolled.cut(place.plane, place.clip),

@@ -8,6 +8,7 @@ use std::num::NonZeroU32;
 
 use crate::corners::Rounded;
 use crate::display::Edges;
+use crate::layout::columns::Rules;
 use crate::layout::{BlockBox, LayoutTree, PlacedPicture};
 use crate::lines::{InlineBox, Piece, TextPiece};
 use crate::planes::Plane;
@@ -112,6 +113,8 @@ pub enum Part<'a> {
     Behind(&'a BlockBox),
     /// The borders that the cells of this table share.
     Shared(&'a BlockBox),
+    /// The lines between the columns of a box, from its corner.
+    Rules(&'a Rules),
     Inline(&'a InlineBox),
     /// From the left edge of its piece and the top of its line, whose height comes with it.
     Text(&'a TextPiece, f32),
@@ -489,8 +492,51 @@ impl LayoutTree {
     }
 
     fn paint_box<'a>(&'a self, index: usize, places: &[Place], painting: &mut Vec<Paint<'a>>) {
-        let part = self.boxes.get(index).map(Part::Block);
-        painting.extend(part.and_then(|part| self.of_box(index, part, places)));
+        let (Some(block), Some(place)) = (self.boxes.get(index), places.get(index)) else {
+            return;
+        };
+        if !block.visible {
+            return;
+        }
+        let painted = |part: Part<'a>| Painted {
+            part,
+            left: place.left,
+            top: place.top,
+            clip: place.clip,
+            round: place.round,
+            plane: place.plane,
+            holder: index,
+        };
+        if block.is_divided() {
+            // All of it is painted in each column, cut to the part that is there.
+            painting.extend(block.parts().map(|slice| {
+                let whole = painted(Part::Block(block));
+                let (left, top) = (whole.left + slice.x, whole.top + slice.y);
+                let part = Clip {
+                    left: f32::NEG_INFINITY,
+                    top: top + slice.from,
+                    right: f32::INFINITY,
+                    bottom: top + slice.to,
+                };
+                Paint::Item(Painted {
+                    left,
+                    top,
+                    clip: Some(part.within(whole.clip)),
+                    ..whole
+                })
+            }));
+        } else {
+            painting.push(Paint::Item(painted(Part::Block(block))));
+        }
+        if let Some(rules) = block.rules() {
+            // They scroll with what is in the box, and are cut like that.
+            painting.push(Paint::Item(Painted {
+                clip: place.inner_clip,
+                round: place.inner_round,
+                plane: self.inner_plane(index, place.plane),
+                ..painted(Part::Rules(rules))
+            }));
+        }
     }
 
     /// Something of a box that is painted at its corner, if the box shows.

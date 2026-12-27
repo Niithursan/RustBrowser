@@ -189,10 +189,10 @@ impl Layout {
                 let style = source.style(&self.styles);
                 style.map_or(0.0, |s| s.margin[side].resolve(in_flow.content_width))
             };
-            end[ACROSS] = end[ACROSS].max(inner.x - shift.0 + inner.width + margin(RIGHT));
+            end[ACROSS] = end[ACROSS].max(inner.x - shift.0 + inner.extent().0 + margin(RIGHT));
             // The margins of blocks are in it already, as far as they do not collapse.
             if inner.item || inner.floats {
-                end[DOWN] = end[DOWN].max(inner.y - shift.1 + inner.height + margin(BOTTOM));
+                end[DOWN] = end[DOWN].max(inner.y - shift.1 + inner.extent().1 + margin(BOTTOM));
             }
         }
         for line in lines {

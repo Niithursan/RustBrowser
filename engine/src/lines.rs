@@ -1840,7 +1840,11 @@ mod tests {
                 let (node, width, height) = match p.part {
                     Part::Block(b) => (b.node, b.width, b.height),
                     Part::Inline(b) => (b.source.node, b.width, b.height),
-                    Part::Text(..) | Part::Picture(_) | Part::Behind(_) | Part::Shared(_) => {
+                    Part::Text(..)
+                    | Part::Picture(_)
+                    | Part::Behind(_)
+                    | Part::Rules(_)
+                    | Part::Shared(_) => {
                         return None;
                     }
                 };

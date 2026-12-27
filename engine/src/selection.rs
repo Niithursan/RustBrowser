@@ -10,6 +10,7 @@ use crate::controls::Control;
 use crate::copying::{self, TooLong};
 use crate::dom::{Document, Namespace, Node, NodeData, NodeId};
 use crate::flow::Source;
+use crate::layout::columns::Spread;
 use crate::layout::{BlockBox, LayoutTree};
 use crate::lines::{Line, Piece, TextPiece};
 use crate::planes::{Plane, Positions};
@@ -344,6 +345,19 @@ enum Next<'a> {
 const BEFORE: (f32, f32) = (-1e6, -1e6);
 const AFTER: (f32, f32) = (1e6, 1e6);
 
+/// The left and right edge of what is on a line, from the box it is in.
+fn ends(line: &Line, boxes: &[BlockBox]) -> (f32, f32) {
+    let ends = line.pieces.iter().map(|piece| match piece {
+        Piece::Text(text) => (text.x, text.width),
+        Piece::Inline(shape) => (shape.x, shape.width),
+        Piece::Block { index, x, .. } => (*x, boxes.get(*index).map_or(0.0, |b| b.width)),
+    });
+    let ends = ends.map(|(x, width)| (x, x + width));
+    let ends = ends.reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)));
+    let (left, right) = ends.unwrap_or_default();
+    (line.x + left, line.x + right)
+}
+
 impl Places<'_> {
     /// A selection that begins at a point of the page area.
     pub fn select(&self, unit: Unit, holder: usize, point: (f32, f32)) -> Selection {
@@ -510,6 +524,10 @@ impl Places<'_> {
             let nearest = children.min_by(|(_, a, _), (_, b, _)| far(a).total_cmp(&far(b)));
             return nearest.map(|(index, _, _)| (Next::Box(index), point));
         }
+        let column = self.nearest_column(block, x);
+        let is_near = |left: f32, width: f32| {
+            column.is_none_or(|(spread, column)| spread.of(left, width) == column)
+        };
         // The first that ends below the point, or else the last. On a line with nothing but a
         // `<br>` it is before the next, or after the last. Lines of generated text are passed over.
         let mut last = None;
@@ -533,7 +551,8 @@ impl Places<'_> {
                 .pieces
                 .iter()
                 .all(|piece| matches!(piece, Piece::Inline(_)));
-            if !has_places && !is_empty {
+            let (left, right) = ends(line, &self.tree.boxes);
+            if (!has_places && !is_empty) || !is_near(left, right - left) {
                 return None;
             }
             look(Next::Line(line), line.y + line.height, has_places)
@@ -544,7 +563,10 @@ impl Places<'_> {
                     return Some(found);
                 }
             }
-            if counts && let Some(found) = look(Next::Box(index), child.y + child.height, true) {
+            let mut parts = child.parts().filter(|_| counts);
+            if let Some(part) = parts.find(|part| is_near(child.x + part.x, child.width))
+                && let Some(found) = look(Next::Box(index), child.y + part.y + part.to, true)
+            {
                 return Some(found);
             }
         }
@@ -554,6 +576,30 @@ impl Places<'_> {
             }
         }
         Some((last?, if on_empty_line { AFTER } else { point }))
+    }
+
+    /// Of the columns that hold the contents of a box, the nearest to a place that has any
+    /// in it, by its number.
+    fn nearest_column(&self, block: &BlockBox, x: f32) -> Option<(Spread, usize)> {
+        let spread = block.spread()?;
+        let wanted = spread.nearest(x);
+        let children = block.children.iter().filter_map(|&at| {
+            let child = self.tree.boxes.get(at)?;
+            (child.visible && !child.floats && child.height > 0.0).then_some(child)
+        });
+        let children = children.flat_map(|child| {
+            let parts = child.parts();
+            parts.map(|part| spread.of(child.x + part.x, child.width))
+        });
+        let lines = block.lines.iter();
+        let lines = lines.filter(|line| line.pieces.iter().any(is_place));
+        let lines = lines.map(|line| {
+            let (left, right) = ends(line, &self.tree.boxes);
+            spread.of(left, right - left)
+        });
+        let nearest = children.chain(lines);
+        let nearest = nearest.min_by_key(|column| column.abs_diff(wanted))?;
+        Some((spread, nearest))
     }
 
     /// The piece of a line nearest to a point, by how far from its box that is.

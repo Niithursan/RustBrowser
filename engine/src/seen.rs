@@ -326,7 +326,7 @@ impl<'a> Look<'a> {
                 let shows = picture.image.is_some();
                 add(picture.node, corner, size, Color::TRANSPARENT, shows, shows);
             }
-            Part::Shared(_) | Part::Text(..) => {}
+            Part::Shared(_) | Part::Rules(_) | Part::Text(..) => {}
         }
     }
 

@@ -7,6 +7,7 @@
 //! order.
 
 mod attributes;
+pub mod columns;
 pub mod grid;
 pub(crate) mod matching;
 pub mod media;
@@ -33,6 +34,7 @@ use crate::flow::table::{self, Kind};
 use crate::font::{self, Face, Family, Fonts};
 use crate::image::{ImageId, Images, Missing, Seen};
 use crate::pace::{Pace, Progress};
+use columns::ColumnStyle;
 pub use grid::GridStyle;
 use matching::{Context, Positions, Siblings};
 use media::Sides;
@@ -83,7 +85,7 @@ pub struct MathSize {
 
 /// No size is larger than this many CSS pixels, about what other browsers
 /// keep: percentages of percentages grow without end otherwise.
-const LARGEST_SIZE: f32 = 33_554_432.0;
+pub const LARGEST_SIZE: f32 = 33_554_432.0;
 
 fn percentage(p: f32, of: f32) -> f32 {
     (of * p / 100.0).clamp(-LARGEST_SIZE, LARGEST_SIZE)
@@ -197,7 +199,7 @@ pub struct FlexStyle {
     /// Never [`Align::Auto`].
     pub align_items: Alignment,
     /// Between items, or lines of them, above each other, and between those side by
-    /// side; never `Auto`.
+    /// side. `Auto` is `normal`: nothing here, and 1em between columns of text.
     pub row_gap: Size,
     pub column_gap: Size,
     pub grow: f32,
@@ -224,8 +226,8 @@ impl FlexStyle {
         justify_content: Alignment::NORMAL,
         align_content: Alignment::NORMAL,
         align_items: Alignment::NORMAL,
-        row_gap: Size::Px(0.0),
-        column_gap: Size::Px(0.0),
+        row_gap: Size::Auto,
+        column_gap: Size::Auto,
         grow: 0.0,
         shrink: 1.0,
         basis: Some(Size::Auto),
@@ -410,6 +412,7 @@ pub struct ComputedStyle {
     /// `None` where it says nothing about grids.
     pub grid: Option<Arc<GridStyle>>,
     pub table: TableStyle,
+    pub columns: ColumnStyle,
 }
 
 impl PartialEq for ComputedStyle {
@@ -436,7 +439,7 @@ impl Hash for ComputedStyle {
 }
 
 /// How many numbers [`ComputedStyle::key`] gives.
-const KEY_LENGTH: usize = 116;
+const KEY_LENGTH: usize = 123;
 
 /// A length's bits, with a negative zero made positive.
 fn bits(value: f32) -> u32 {
@@ -528,6 +531,7 @@ impl ComputedStyle {
             flex: FlexStyle::INITIAL,
             grid: None,
             table: TableStyle::INITIAL,
+            columns: ColumnStyle::INITIAL,
         }
     }
 
@@ -687,7 +691,8 @@ impl ComputedStyle {
         put(u32::from(self.from_line));
         put(self.list_style as u32);
         put(u32::from(self.marker_inside));
-        for value in self.flex.key().into_iter().chain(self.table.key()) {
+        let flex = self.flex.key().into_iter();
+        for value in flex.chain(self.table.key()).chain(self.columns.key()) {
             put(value);
         }
         key
@@ -721,6 +726,7 @@ impl ComputedStyle {
                 fixed: false,
                 ..parent.table
             },
+            columns: parent.columns.inherited(),
             ..ComputedStyle::initial()
         }
     }
@@ -2441,6 +2447,7 @@ fn compute_style(
         _ => parent.selectable,
     };
     table_style(&mut style.table, &get, &parent.table, &length);
+    style.columns = columns::computed(&get, &parent.columns, style.color, &length);
     let overflow = |property, side: usize| match get(property) {
         Source::Own(Declared::Overflow(overflow)) => *overflow,
         Source::Parent => parent.overflow[side],
@@ -2565,9 +2572,9 @@ fn flex_style<'d>(
         _ => initial,
     };
     let gap = |property, parent: &Size| match get(property) {
-        Source::Own(Declared::Length(gap)) => length(gap),
+        Source::Own(Declared::Margin(LengthOrAuto::Length(gap))) => length(gap),
         Source::Parent => parent.clone(),
-        _ => Size::Px(0.0),
+        _ => Size::Auto,
     };
     let factor = |property, parent: f32, initial: f32| match get(property) {
         Source::Own(Declared::Factor(factor)) => *factor,
