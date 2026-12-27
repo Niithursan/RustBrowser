@@ -1473,10 +1473,10 @@ page again, and **Open in system engine** (websites only) opens it in a new tab.
 picture gives no notice, and neither does what is missing because you pressed Stop. A page
 that broke off before anything readable had arrived shows a refusal page.
 A page that wants to forward you by itself, with `<meta http-equiv="refresh">` or a `Refresh`
-header, stays where it is, however long it would wait. Before any other notice one says where
-to, by the host or within the same site by the address, and **Go to** opens that as a link on
-the page would. Dismissing it leaves you on the page. There is no button if the own engine
-cannot open the address, and no notice for a page that only loads itself again, which it does
+header, stays where it is, however long it would wait. Of the notices about the page the first says
+where to, by the host or within the same site by the address, and **Go to** opens that as a link on
+the page would. Dismissing it leaves you on the page. There is no button for an
+address that a link could not open either, such as `mailto:`, and no notice for a page that only loads itself again, which it does
 not do either. Redirects by the server's answer (such as 301 and 302) are followed as before.
 When its page process does not answer for 5 seconds (it is asked once a second), or takes
 longer than that for a picture once its page is ready to be shown, the

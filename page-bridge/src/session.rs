@@ -977,9 +977,9 @@ impl Session {
                 Outcome::Notice(notice)
             }
             (Phase::Running, ToBrowser::Forwards { address }) => {
-                // It is found while the page is read.
+                // It is found while the page is read, which one that was left still may be.
                 let again = std::mem::replace(&mut self.loading.forwards, true);
-                if again || self.loading.complete {
+                if again || self.loading.complete && !self.loading.was_left {
                     let what = "a page forwarding twice, or once it is complete";
                     return Outcome::Stop(Fault::BadMessage(what));
                 }
@@ -1464,6 +1464,23 @@ mod tests {
             };
             assert_eq!(file.map(FileId::number), (number == 1).then_some(1));
         }
+    }
+
+    /// It reads on what had arrived of it, so it can find where it forwards to only then.
+    #[test]
+    fn a_page_that_was_left_may_still_forward_once() {
+        let to = || ToBrowser::Forwards {
+            address: PAGE.into(),
+        };
+        let mut session = opened(PAGE);
+        session.next_size();
+        assert_eq!(session.receive(ToBrowser::Ready), Outcome::Ready);
+        let number = session.next_page(PAGE);
+        session.receive(ToBrowser::PageOpened { number });
+        let number = session.go_back().unwrap();
+        session.receive(ToBrowser::PageOpened { number });
+        assert_eq!(session.receive(to()), Outcome::Forwards(PAGE.into()));
+        assert!(stops(&mut session, to()));
     }
 
     #[test]

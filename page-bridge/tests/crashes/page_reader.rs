@@ -151,7 +151,8 @@ impl Browser {
                 assert!(file.is_none_or(|file| (1..=page.files).contains(&file.number())));
             }
             Outcome::Forwards(address) => {
-                assert!(page.opened && !page.complete && address.len() <= MAX_ADDRESS);
+                assert!(page.opened && address.len() <= MAX_ADDRESS);
+                assert!(!page.complete || page.went_back);
                 assert!(!std::mem::replace(&mut page.forwards, true));
             }
             Outcome::Scrolled(to) | Outcome::ScrolledBefore { to, .. } => {
@@ -208,6 +209,7 @@ impl Browser {
                 assert!(page.stopped && page.opened && !page.ready && !page.went_back);
                 assert!(!page.waits_for_a_picture);
                 page.went_back = true;
+                page.forwards = false;
                 (page.ready, page.complete) = (page.keeps_before, true);
                 page.keeps_before = false;
             }

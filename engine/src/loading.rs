@@ -913,7 +913,6 @@ impl Loading {
             forwards,
             ..
         } = &mut *reading;
-        let address = Base::at(&self.address);
         reader.found(|element, in_head| match element.name.as_str() {
             "base" => {
                 if let Some(written) = element.attribute("href")
@@ -924,7 +923,7 @@ impl Loading {
             }
             "meta" if *forwards => {}
             "meta" => {
-                if let Some(to) = base.forward(element, &address) {
+                if let Some(to) = base.forward(element, &self.address) {
                     *forwards = true;
                     page.events.push_back(Event::Forwards(to));
                 }

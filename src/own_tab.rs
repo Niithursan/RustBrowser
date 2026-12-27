@@ -627,9 +627,9 @@ impl OwnTab {
         asking.as_ref().is_none_or(|asking| asking.goes_by_page)
     }
 
-    /// What is missing from the page shown, or where that wants to forward to. Its button is about where the tab goes by, so
-    /// there is none while that is another page: one opened that has not shown yet, or a
-    /// typed address that has not answered.
+    /// What is missing from the page shown, or where that wants to forward to. Its button is
+    /// about where the tab goes by, so there is none while that is another page: one opened
+    /// that has not shown yet, or a typed address that has not answered.
     fn page_warning(&self) -> Option<Warning> {
         if !self.shows.get() || !self.goes_by_page() {
             return None;

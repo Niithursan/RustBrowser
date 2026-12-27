@@ -48,17 +48,17 @@ impl Base {
         }
     }
 
-    /// Where this `<meta>` would forward the page at `page` to. `None` if it is for
+    /// Where this `<meta>` would forward the page at the address `page` to. `None` if it is for
     /// something else, only loads the page again or names no address that can be read.
-    pub fn forward(&self, meta: &Element, page: &Base) -> Option<String> {
+    pub fn forward(&self, meta: &Element, page: &str) -> Option<String> {
         let kind = meta.attribute("http-equiv")?;
         if !kind.eq_ignore_ascii_case("refresh") {
             return None;
         }
         let address = refresh::address_in(meta.attribute("content")?)?;
         let address = self.resolve(address).ok()?;
-        let is_page = |page: &Arc<WebAddress>| address.is_same_page(page);
-        (!page.0.as_ref().is_some_and(is_page)).then(|| address.as_str().to_owned())
+        let is_page = WebAddress::parse(page).is_ok_and(|page| address.is_same_page(&page));
+        (!is_page).then(|| address.as_str().to_owned())
     }
 
     /// The address of a style sheet or picture to ask for. `None` if there can be no such

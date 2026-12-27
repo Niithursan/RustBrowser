@@ -82,7 +82,7 @@ fn steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
         4 => {
             let text = "This page wants to forward you to https://page.example/second.";
             if !stayed_for(p, 1) || !notice_reads(p, "By header", text, "Go to")? {
-                return Ok(());
+                return gave_up(p);
             }
             expect("The header was followed", asked("GET /second ") == 0)?;
             p.command(el, 0, Command::DismissNotice)?;
@@ -114,7 +114,7 @@ fn steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
         11 => {
             let text = "This page wants to forward you to localhost.";
             if !notice_reads(p, "Local", text, "Go to")? {
-                return Ok(());
+                return gave_up(p);
             }
             ask_toolbar(p, PRESS)?;
         }
@@ -125,7 +125,7 @@ fn steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
         13 => {
             let to = "https://localhost/";
             if !refusal_page_reads(p, Refusal::NotPublic, to, "instead-title", 0)? {
-                return Ok(());
+                return gave_up(p);
             }
             p.command(el, 0, Command::Back)?;
         }
