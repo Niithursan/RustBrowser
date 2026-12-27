@@ -472,7 +472,8 @@ pub enum ToPage {
         /// The main button is down, and went down in the page area.
         held: bool,
     },
-    /// Wheel turns, as how far to the right and down the page they ask to go.
+    /// Wheel turns, as how far to the right and down they ask to go: the page, or a box of it
+    /// where the pointer is.
     Wheel {
         x: f32,
         y: f32,

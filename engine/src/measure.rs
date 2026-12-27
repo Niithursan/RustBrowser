@@ -168,7 +168,7 @@ impl Page {
     fn bars_of(&self, node: NodeId) -> [f32; 2] {
         let boxes = self.drawing.iter().flat_map(|d| &d.tree.scroll_boxes);
         let mut own = boxes.filter(|shown| shown.source == Source { node, pseudo: None });
-        own.next().map_or([0.0; 2], ScrollBox::bar_room)
+        own.next().map_or([0.0; 2], ScrollBox::right_and_bottom_bar)
     }
 
     fn measured(&self, node: NodeId, shapes: &HashMap<NodeId, Shape>) -> Option<Measured> {

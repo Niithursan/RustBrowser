@@ -1081,7 +1081,7 @@ impl Page {
         }
         // The outermost pixels count as past the edge, as there is nothing beyond them on
         // a full screen. Half a pixel makes up for rounding, as `at` was divided too.
-        let past_edge = |at: f32, side: u32| {
+        let past_page_edge = |at: f32, side: u32| {
             let last = (side - 1) as f32 * pixel;
             if at >= last - pixel / 2.0 {
                 (at - last).max(0.0) + PAST_EDGE * pixel
@@ -1096,7 +1096,7 @@ impl Page {
         };
         // The scrollbars are not the page any more.
         let [width, height] = drawing.bars.pixels();
-        let past = [past_edge(x, width), past_edge(y, height)];
+        let past = [past_page_edge(x, width), past_page_edge(y, height)];
         let scrolls = past.iter().zip(drawing.furthest);
         let scrolls = scrolls.map(|(past, furthest)| *past != 0.0 && furthest > 0.0);
         let scrolls = scrolls.fold(false, |any, scrolls| any | scrolls);

@@ -518,7 +518,7 @@ fn a_box_at_a_fraction_of_a_pixel_needs_no_other_bar() {
     let (across, down) = ([92, 50], [50, 92]);
     for (left, width) in [(0.0, 100.0), (0.25, 100.25), (0.5, 100.5), (0.75, 100.5)] {
         let place = format!("margin-left: {left}px; width: {width}px; height: 100px");
-        let mut shown = |inside: &str| {
+        let shown = |inside: &str| {
             let html = format!("<div class=box style='{place}'><p style='{inside}'></p></div>");
             let picture = draw(&mut load(&html), SIZE);
             [across, down].map(|[x, y]| pixel(&picture, x, y) != [255; 3])

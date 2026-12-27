@@ -50,8 +50,9 @@ impl Sources<'_> {
 }
 
 /// How often a page is laid out for the bars of its boxes, beside the same bars of its own.
-/// Each time but the first is for boxes that others around or in them made to need one, and
-/// ordinary pages have few of those in each other. Those left over scroll without one.
+/// The second time is for all boxes that something reaches out of, the others for those that
+/// need one only because of the bars of others around or in them, of which ordinary pages
+/// have few. Those left over scroll without one.
 const MOST_TIMES: usize = 6;
 
 /// A page laid out, what that leaves for the next time, and the bars beside it.

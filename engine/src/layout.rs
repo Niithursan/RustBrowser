@@ -432,7 +432,8 @@ struct Measures {
     height: Option<u32>,
     /// Percentages in it are of that height.
     definite: bool,
-    measures: bool,
+    /// [`Sizing::finds_height`].
+    finds_height: bool,
     min_height: u32,
     max_height: u32,
 }
@@ -444,7 +445,7 @@ impl Measures {
             padding: sizing.padding.map(f32::to_bits),
             height: sizing.height.map(f32::to_bits),
             definite: sizing.definite,
-            measures: sizing.measures,
+            finds_height: sizing.finds_height,
             min_height: sizing.min_height.to_bits(),
             max_height: sizing.max_height.to_bits(),
         }
@@ -528,8 +529,8 @@ struct Frame {
     margin_bottom: Margin,
     /// How far the marker of the list item it is in moves it down.
     pushed: f32,
-    /// [`Sizing::measures`].
-    measures: bool,
+    /// [`Sizing::finds_height`].
+    finds_height: bool,
     /// Its padding on the right and at the bottom.
     padding_end: [f32; 2],
 }
@@ -840,7 +841,7 @@ impl Layout {
                 max_height: f32::INFINITY,
                 margin_bottom: Margin::default(),
                 pushed: 0.0,
-                measures: false,
+                finds_height: false,
                 padding_end: [0.0; 2],
             }],
             flow: Flow::default(),
@@ -1110,7 +1111,7 @@ struct Sizing {
     /// A cell that is laid out to see how tall it is, before it gets its height. As the
     /// standard for tables has it, what scrolls in it says nothing about that if it is a
     /// part of that height itself.
-    measures: bool,
+    finds_height: bool,
     min_height: f32,
     max_height: f32,
 }
@@ -1161,16 +1162,17 @@ impl Sizing {
             BoxSizing::ContentBox => (0.0, 0.0),
             BoxSizing::BorderBox => (horizontal, edge(TOP) + edge(BOTTOM)),
         };
-        let across = |size: &Size| limit(size, containing).map(|w| (w - less_width).max(0.0));
-        let down = |size: &Size| limit(size, containing_height).map(|h| (h - less_height).max(0.0));
+        let most = |size: &Size, of: Option<f32>, less: f32| {
+            limit(size, of).map(|length| (length - less).max(0.0))
+        };
+        let own_width = most(&style.width, containing, less_width);
+        let own_height = most(&style.height, containing_height, less_height);
         // A bar takes its room from the contents, and no more than they have.
-        for (way, size) in [(DOWN, across(&style.width)), (ACROSS, down(&style.height))] {
+        for (way, size) in [(DOWN, own_width), (ACROSS, own_height)] {
             bars[way] = size.map_or(bars[way], |size| size.min(bars[way]));
         }
         let (less_width, less_height) = (less_width + bars[DOWN], less_height + bars[ACROSS]);
         let horizontal = horizontal + bars[DOWN];
-        let across = |size: &Size| limit(size, containing).map(|w| (w - less_width).max(0.0));
-        let down = |size: &Size| limit(size, containing_height).map(|h| (h - less_height).max(0.0));
         let least = |size: &Size, of: Option<f32>, less: f32| {
             (size.resolve(of.unwrap_or(0.0)) - less).max(0.0)
         };
@@ -1179,14 +1181,15 @@ impl Sizing {
             padding,
             bars,
             horizontal,
-            width: across(&style.width),
+            width: most(&style.width, containing, less_width),
             min_width: least(&style.min_width, containing, less_width),
-            max_width: across(&style.max_width).unwrap_or(f32::INFINITY),
-            height: down(&style.height),
+            max_width: most(&style.max_width, containing, less_width).unwrap_or(f32::INFINITY),
+            height: most(&style.height, containing_height, less_height),
             definite: true,
-            measures: false,
+            finds_height: false,
             min_height: least(&style.min_height, containing_height, less_height),
-            max_height: down(&style.max_height).unwrap_or(f32::INFINITY),
+            max_height: most(&style.max_height, containing_height, less_height)
+                .unwrap_or(f32::INFINITY),
         }
     }
 
@@ -1592,7 +1595,7 @@ impl Layout {
     fn child_sizing(&self, flow: usize, parent: &Frame) -> Sizing {
         let style = self.style(flow);
         let (width, height) = parent.containing();
-        let scrolls = parent.measures && style.scrolls()[DOWN] && style.height.has_percentage();
+        let scrolls = parent.finds_height && style.scrolls()[DOWN] && style.height.has_percentage();
         self.block_sizing(flow, (width, height.or(scrolls.then_some(0.0))))
     }
 
@@ -2133,7 +2136,7 @@ impl Layout {
             max_height: sizing.max_height,
             margin_bottom: self.margin_bottom(flow, containing.0),
             pushed: 0.0,
-            measures: sizing.measures,
+            finds_height: sizing.finds_height,
             padding_end: [sizing.padding[RIGHT], sizing.padding[BOTTOM]],
         });
         index

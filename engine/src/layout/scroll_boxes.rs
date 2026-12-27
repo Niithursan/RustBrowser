@@ -49,6 +49,13 @@ impl BoxBars {
         }
     }
 
+    /// Whether a box has a bar for each way it scrolls.
+    fn has(&self, flow: usize, overflow: [Overflow; 2]) -> [bool; 2] {
+        let found = self.found.get(&flow).copied().unwrap_or_default();
+        [ACROSS, DOWN]
+            .map(|way| self.scrollbar > 0 && (found[way] || overflow[way] == Overflow::Scroll))
+    }
+
     /// How wide one is in CSS pixels.
     fn width(&self) -> f32 {
         self.scrollbar as f32 / self.scale
@@ -99,18 +106,11 @@ impl Layout {
     /// How much room the scrollbars of a box take of its height and of its width, each at
     /// the place of the way it scrolls.
     pub(super) fn bar_room(&self, flow: usize) -> [f32; 2] {
-        if self.bars.scrollbar == 0 || self.scrolls(flow).is_none() {
+        if self.scrolls(flow).is_none() {
             return [0.0; 2];
         }
-        let found = self.bars.found.get(&flow).copied().unwrap_or_default();
-        let overflow = self.style(flow).overflow;
-        [ACROSS, DOWN].map(|way| {
-            if found[way] || overflow[way] == Overflow::Scroll {
-                self.bars.width()
-            } else {
-                0.0
-            }
-        })
+        let has = self.bars.has(flow, self.style(flow).overflow);
+        has.map(|has| if has { self.bars.width() } else { 0.0 })
     }
 
     /// Notes what is in the flow of a box that was laid out on its own, down to `bottom`,
@@ -256,9 +256,7 @@ pub fn settle(
             (out[ACROSS] - outer.left).max(of.reach[ACROSS] - (outer.left - place.left)),
             (out[DOWN] - outer.top).max(of.reach[DOWN] - (outer.top - place.top)),
         ];
-        let found = bars.found.get(&of.flow).copied().unwrap_or_default();
-        let has = [ACROSS, DOWN]
-            .map(|way| bars.scrollbar > 0 && (found[way] || of.overflow[way] == Overflow::Scroll));
+        let has = bars.has(of.flow, of.overflow);
         let pixels = Edges::of(outer, bars.scale);
         // On the screen the box can be a pixel larger or smaller than its size says, by where
         // its edges are. As in Edge that makes no difference to how far it scrolls.

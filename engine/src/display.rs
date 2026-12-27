@@ -683,7 +683,8 @@ fn measure_fades(steps: &mut [Step], boxes: &[ScrollBox]) {
     // it: the outermost box around it that scrolls.
     let mut outermost: Vec<(bool, Option<Edges>)> = vec![(false, None), (true, None)];
     for shown in boxes {
-        let (fixed, around) = outermost[shown.plane.index()];
+        let around = outermost.get(shown.plane.index());
+        let (fixed, around) = around.copied().unwrap_or_default();
         outermost.push((fixed, around.or_else(|| Some(shown.outer_pixels()))));
     }
     // The fades that are open, with what they hold so far.
@@ -707,7 +708,8 @@ fn measure_fades(steps: &mut [Step], boxes: &[ScrollBox]) {
             _ => None,
         };
         if let (Some(reach), Some((_, held))) = (reach, open.last_mut()) {
-            let (fixed, outermost) = outermost[window.plane.index()];
+            let outermost = outermost.get(window.plane.index());
+            let (fixed, outermost) = outermost.copied().unwrap_or_default();
             let cut =
                 outermost.unwrap_or_else(|| window.clip.map_or(reach, |clip| reach.cut(clip)));
             let held = &mut held[usize::from(fixed)];
@@ -993,6 +995,10 @@ pub struct Edges {
 }
 
 impl Edges {
+    pub fn contains(self, x: f32, y: f32) -> bool {
+        (self.left..self.right).contains(&x) && (self.top..self.bottom).contains(&y)
+    }
+
     /// How a picture is scaled that fills them once.
     pub fn sides(self, repeat: Repeat) -> [Side; 2] {
         let side = |length: f32, repeats: bool| Side {

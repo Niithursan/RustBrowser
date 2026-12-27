@@ -40,7 +40,7 @@ pub struct Use {
     pub sides: [Side; 2],
     /// Left, top, right and bottom, in screen pixels.
     pub reach: [f32; 4],
-    /// That is in the page area, not on the page.
+    /// What it scrolls with, which says where on the screen it is.
     pub plane: Plane,
 }
 

@@ -95,7 +95,7 @@ impl Bars {
         }
     }
 
-    /// How far a page scrolls whose contents reach this far. What reaches out of its area by
+    /// How far a page or a box scrolls whose contents reach this far. What reaches out of its area by
     /// less than half a screen pixel is no reason to.
     pub fn furthest(&self, reach: [f32; 2]) -> [f32; 2] {
         let (area, pixels) = (self.room(), self.pixels());
@@ -109,7 +109,7 @@ impl Bars {
         ]
     }
 
-    /// The bars that a page needs whose contents reach this far beside these. Once there, a
+    /// The bars that a page or a box needs whose contents reach this far beside these. Once there, a
     /// bar stays, but for the vertical one if it was only `tried`.
     pub fn needed(&self, reach: [f32; 2], tried: bool) -> [bool; 2] {
         if self.viewport.scrollbar == 0 {

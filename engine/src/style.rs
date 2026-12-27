@@ -383,8 +383,8 @@ pub struct ComputedStyle {
     pub selectable: bool,
     /// Across and down, as computed.
     pub overflow: [Overflow; 2],
-    /// It cuts its contents: `overflow` is anything but `visible` in both directions, or a
-    /// control does.
+    /// It cuts its contents, in both directions: by its `overflow` or because it is a control.
+    /// Tables do only with `hidden`, and `clip` beside `visible` cuts nothing.
     pub clips: bool,
     /// The box would stand on a line if `position` or `float` had not made it
     /// a block.
@@ -2323,8 +2323,8 @@ fn compute_style(
         overflow(Property::OverflowX, ACROSS),
         overflow(Property::OverflowY, DOWN),
     ]);
-    // One that is not `visible` leaves the other one no other than those that hold too. A
-    // table never scrolls, whatever it says.
+    // Where one direction scrolls or is `hidden`, the other one is no longer `visible`, so
+    // both cut. A table never scrolls, whatever it says.
     let holds = style.overflow == [Overflow::Hidden; 2]
         || (style.scrolls() != [false; 2] && !style.display.is_table());
     style.clips = holds || style.only_clips();

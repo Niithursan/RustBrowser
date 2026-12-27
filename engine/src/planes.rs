@@ -69,7 +69,7 @@ impl ScrollBox {
 
     /// How much of its padding box its bars take on the right and at the bottom, in CSS pixels.
     #[cfg(feature = "layout-tests")]
-    pub fn bar_room(&self) -> [f32; 2] {
+    pub fn right_and_bottom_bar(&self) -> [f32; 2] {
         let (outer, room) = (self.outer_pixels(), self.room());
         let scale = self.bars.scale();
         [
@@ -202,9 +202,7 @@ impl<'a> Positions<'a> {
     pub fn shows(&self, plane: Plane, (x, y): (f32, f32)) -> bool {
         let (x, y) = (x * self.scale, y * self.scale);
         let cut = self.of(plane).cut;
-        cut.is_none_or(|cut| {
-            (cut.left..cut.right).contains(&x) && (cut.top..cut.bottom).contains(&y)
-        })
+        cut.is_none_or(|cut| cut.contains(x, y))
     }
 
     /// The part of the page area where the contents of a box are, also if something around
@@ -228,9 +226,7 @@ impl<'a> Positions<'a> {
             let [right, down] = self.of(shown.plane).by;
             let (x, y) = (at.0 * self.scale + right, at.1 * self.scale + down);
             let (outer, room) = (shown.outer_pixels(), shown.room());
-            let is_in =
-                (outer.left..outer.right).contains(&x) && (outer.top..outer.bottom).contains(&y);
-            is_in && (x >= room.right || y >= room.bottom)
+            outer.contains(x, y) && (x >= room.right || y >= room.bottom)
         })
     }
 
@@ -251,7 +247,7 @@ impl<'a> Positions<'a> {
         parts.into_iter().flatten()
     }
 
-    /// The box around a plane that contents of are in it, and then those around that one.
+    /// The boxes that scroll what is in a plane, the innermost first.
     pub fn around(&self, plane: Plane) -> impl Iterator<Item = usize> + use<'a> {
         let boxes = self.boxes;
         let next = move |&number: &usize| boxes.get(number)?.plane.scroll_box();
