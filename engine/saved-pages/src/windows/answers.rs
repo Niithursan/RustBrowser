@@ -117,7 +117,8 @@ pub fn answer(folder: &Folder) -> Result<Answers> {
     answer_in(&mut Browser::open(Use::Program)?, folder)
 }
 
-fn answer_in(browser: &mut Browser, folder: &Folder) -> Result<Answers> {
+/// The same in a view that is there already, as a process can have only one.
+pub fn answer_in(browser: &mut Browser, folder: &Folder) -> Result<Answers> {
     let layout = folder.read::<Recording>(&View::WIDE.file())?.layout;
     browser.without_cache()?;
     let unknown = answer_from(browser, folder)?;

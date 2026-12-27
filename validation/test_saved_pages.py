@@ -89,10 +89,15 @@ class SavedPagesTests(unittest.TestCase):
         self.assertNotIn('continue-on-error', ACTION)
 
     def test_the_program_reports_numbers_only(self):
-        judge = step('-- judge')
-        self.assertIn('cargo run --release --locked -p own-engine-saved-pages '
-                      '--no-default-features -- judge\n', judge)
-        self.assertIn(f'SAVED_PAGES: ${{{{ github.workspace }}}}/{FOLDER}\n', judge)
+        for command in ['judge', 'tasks']:
+            check = step(f'-- {command}')
+            self.assertIn('cargo run --release --locked -p own-engine-saved-pages '
+                          f'--no-default-features -- {command}\n', check)
+            self.assertIn(f'SAVED_PAGES: ${{{{ github.workspace }}}}/{FOLDER}\n', check)
+            # Both systems do it.
+            self.assertNotIn('runner.os', check)
+        # Also when a page looks wrong, so that one run says all there is to say.
+        self.assertIn('!cancelled()', step('-- tasks'))
 
     def test_nothing_of_them_is_kept(self):
         """Caches can be read by pull requests from anywhere, artifacts by everybody."""

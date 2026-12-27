@@ -73,7 +73,7 @@ pub struct Found {
     /// In the page as the system engine shows it.
     pub count: usize,
     /// Also in every closed `<details>`, and in text that cannot be marked: the system
-    /// engine's find bar counts that, but the script that asked passes over it.
+    /// engine's find bar counts that, but the script that asked can pass over it.
     pub of_all: usize,
 }
 

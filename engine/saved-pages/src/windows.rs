@@ -10,7 +10,7 @@ mod parts;
 mod record;
 mod save;
 
-pub use answers::{answer, answer_each};
+pub use answers::{answer, answer_each, answer_in};
 pub use browser::{Browser, Use};
 pub use by_hand::by_hand;
 pub use measure::{measure, memory_run, times};

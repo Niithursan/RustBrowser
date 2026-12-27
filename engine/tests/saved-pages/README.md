@@ -5,8 +5,9 @@ Real sites are tested from saved pages, never from the live web (decision record
 their sites, so they are in the private repository `RustBrowser-saved-pages`. This folder
 has only `pages.txt`: for each page a name, the views it is recorded in, the day it was
 saved, a checksum and its address; `counting.txt`: which pages have to pass; `memory.txt`:
-which have to meet their memory budget; and `first-results.md`: how each did when it was
-first compared.
+which have to meet their memory budget; `tasks.txt`: which reading tasks have to go well;
+`answers.txt`: a checksum of what the system engine answers to those tasks on each page; and
+`first-results.md`: how each did when it was first compared.
 
 The program in `engine/saved-pages/` saves the pages and records beside each what the
 system engine (WebView2) shows for it with scripts off. Saving and recording work on
@@ -26,6 +27,9 @@ cargo run --release -p own-engine-saved-pages -- check
 # Open every page in the own engine and compare it with what was recorded.
 cargo run --release -p own-engine-saved-pages --no-default-features -- judge
 
+# Do the reading tasks on every page in the own engine and compare with the answers.
+cargo run --release -p own-engine-saved-pages --no-default-features -- tasks
+
 # Open every page in a page process and compare the memory it takes with its budget
 # (Windows only; the first command builds the program that is started for each page).
 cargo build --release -p rust-browser-page
@@ -34,6 +38,9 @@ cargo run --release -p own-engine-saved-pages --no-default-features -- memory --
 # Save the pages that are in the list but not there yet, and record them.
 cargo run --release -p own-engine-saved-pages -- save
 cargo run --release -p own-engine-saved-pages -- by-hand
+
+# Ask the system engine about the reading tasks (after saving or recording a page).
+cargo run --release -p own-engine-saved-pages -- answers
 
 # Record all pages again and compare: nothing may differ. Changes nothing.
 cargo run --release -p own-engine-saved-pages -- compare
@@ -44,7 +51,7 @@ cargo run --release -p own-engine-saved-pages -- measure
 
 Every command also takes names from the list. Windows open on the second screen, if there
 is one, and stay in front. Afterwards commit the changed folders in `target/saved-pages`
-and `pages.txt` here.
+and `pages.txt` and `answers.txt` here.
 
 ## Comparing the own engine
 
@@ -96,7 +103,7 @@ text of the page**. Use it only on your own computer, and paste nothing of it in
 issue, a commit or a test: a bug found here gets a small page of our own. The program
 refuses it in CI.
 
-CI does this, and on Windows measures the memory too (below), in both engine jobs of every pull request that touches the engine and on
+CI does this and the reading tasks, and on Windows measures the memory too (both below), in both engine jobs of every pull request that touches the engine and on
 `main`, every night, and before a release (`.github/actions/saved-pages/action.yml`). It
 reads the private repository with the key `SAVED_PAGES_KEY`, keeps the pages out of caches
 and artifacts, and deletes them afterwards. A pull request from a fork or from Dependabot has no key: it gets
@@ -104,6 +111,76 @@ a visible note instead, and the pages are checked on `main` after merging. A fai
 is fixed before the next change of the own engine is merged. When a page was replaced, a branch
 from before that has another checksum than the private repository until `main` is merged
 into it.
+
+## Reading tasks
+
+`tasks` does the reading tasks of issue #182 on the saved pages with clicks and keys, as a
+person would, at 1920x1080 and 100% zoom, and compares with what the system engine did
+(issue #250). Each page has up to seven tasks:
+
+| Task | What is done | It goes well if |
+| --- | --- | --- |
+| `links` | The address of every link that the system engine shows is compared. Up to 400 a page, spread evenly, are clicked, and so are those that lead on to another saved page | Each leads to the same address, and one leads to each page that the task goes on to |
+| `sections` | Every link to a part of the page is followed from 600 pixels down | The part is as far below the top of the window as in the system engine, within 12 pixels, less than a line. At the end of a page, where the part cannot reach the top, it only has to be in the window. `#top` leads to the top, and a part that is not there leaves the page where it is |
+| `back` | A link further down is clicked. If the page has a link to a part of itself, that is followed and the page scrolled back; and the page is opened anew where it was left | The page is exactly where it was, and a click at the same place hits the same link |
+| `find` | Up to four words or phrases from the page are searched | The number of matches is the same |
+| `copy-paragraphs` | Up to six paragraphs are marked with a triple-click | The text is the same |
+| `copy-page` | Ctrl+A | The text is the same |
+| `zoom` | 110, 125, 150, 125, 110 and 100% | The word at the top stays there, within 12 pixels, and at the end the page is exactly where it began |
+
+A page has no line for a task that it gives no occasion for: no links to a part, a page that
+is no higher than the window, no paragraph of the length that is looked for.
+
+This is what the page process does. The tab's list of pages, which remembers where each was
+left, the address field, the find bar and the clipboard are the browser's and are tested with
+pages of our own (`src/own_place.rs`, `src/windows_validation/`). So `back` hands the page its
+old position as the browser would, and copied text is compared as it leaves the engine.
+Whether a page can be read is what `judge` says.
+
+What each site's task in issue #182 is replayed with:
+
+| Site | Replayed | Not replayed |
+| --- | --- | --- |
+| Wikipedia | From the front page to an article (`wikipedia-front`). In the long article (`wikipedia-web-browser`) every link of the contents list and every footnote, a link to another article (`wikipedia-linked`) and back. The article about Japan with all its links and parts | |
+| Hacker News | From the front page to a story's comments and to the next page. The links between comments | Zoom and copying a paragraph on the two lists: they have no paragraphs and hardly scroll |
+| LWN | From the front page to an open article (`lwn-linked`), its comments and those of `lwn-eevdf` | The link to `lwn-eevdf`: the saved front page is from another day and has none |
+| Project Gutenberg | From the front page to a book's details and on to Frankenstein, every chapter of its contents list. Pride and Prejudice too, which is there for its memory | |
+| GOV.UK | All links of the three pages. A link from one to a related page (`gov-uk-goods` to `gov-uk-vat`) | From `gov-uk-vat` to a related page: it links to none that is saved |
+| Rust blog | From the list to a post, the parts of the post | |
+| lite.cnn.com | From the list to an article and back to the list | |
+| danluu.com | From the list to a post with a wide table, its footnote there and back | |
+| Every site | Finding words, copying a paragraph and the page, 150% zoom and back | Pasting elsewhere (the browser's clipboard) |
+
+**The answers** are in the folder `answers/` of the private repository, beside `pages/` and
+not in it, one file a page, because they have text of the pages. So the checksums in
+`pages.txt` stay as they are, and a version of this program that knows nothing of answers
+passes over them. `answers.txt` has their checksums, and each says which copy of the page it
+is for: answers of another copy, or none, are always a failure. WebView2 gave them with
+scripts off and without a network. Copied text is what it would drag to another program,
+which is what it puts on the clipboard, read without touching the clipboard of whoever
+records.
+
+Copied text may differ from the system engine's in two agreed ways (issue #198): soft hyphens
+are left out, and non-breaking spaces are ordinary ones. Three more things differ on purpose,
+and each has a column in the report that counts it:
+
+- What is in a closed `<details>` is open in the own engine. So it is compared with the
+  system engine's answer after opening them all: links to a part inside one ("In closed
+  details"), words found in one, and lines copied from one.
+- Words in text that cannot be marked are found, as Edge's own find bar counts them too. The
+  script that asks the system engine can pass over them, so it asks again with all text
+  markable ("Words found", together with those in closed `<details>`).
+- A page's paragraph in the heading of a `<details>` is not copied: a triple-click opens and
+  closes it in the system engine.
+
+`tasks.txt` has a line for each task of each page, `PAGE/TASK`, with the words of
+`counting.txt` and the same rules: one that went well once holds up a change that makes it
+fail, and `tasks --update-list` lets one count that goes well for the first time. Three
+`waits`: copying the whole page on GOV.UK, where a space is missing after a drawing that the
+own engine gives no room (issue #338).
+
+As with `judge`, the report has names and numbers only, and `tasks --details NAME` says more,
+**with text of the page**, on your own computer only.
 
 ## Memory budgets
 
@@ -209,11 +286,14 @@ without them it takes as much.
   the same as the own engine's in `engine/tests/measure.rs`. A step ends with its last
   picture: zooming a page that has sharper pictures includes loading them.
 
+Beside `pages/`, `answers/NAME.json` has what the system engine answers to the reading tasks
+(`engine/saved-pages/src/answers.rs`).
+
 The checksum is SHA-256 over one line for each file of the folder, sorted by name: the
 file's SHA-256, two spaces, its name with `/`, and a line feed. It covers the recordings.
 
 ## Replacing a page
 
 Only on purpose (issue #190): a redesign that affects a reading task, or a page that is
-gone. Saving a page removes its old recordings, so record and measure it in the same
-change, with the reason, and never together with a change of the engine.
+gone. Saving a page removes its old recordings, so record and measure it and ask for its
+answers in the same change, with the reason, and never together with a change of the engine.

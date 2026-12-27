@@ -1,9 +1,10 @@
 """Refuse a change that takes a saved page off the pages that count without a reason.
 
-In `engine/tests/saved-pages/`, `counting.txt` says which saved pages have to pass and
-`memory.txt` which have to meet their memory budget, as `NAME@ZOOM`. A page that counts
-leaves only with a written reason, `left REASON` (issues #248 and #251), and the checks
-themselves see only the new lists. This compares them with those the change started from:
+In `engine/tests/saved-pages/`, `counting.txt` says which saved pages have to pass,
+`memory.txt` which have to meet their memory budget, as `NAME@ZOOM`, and `tasks.txt` which
+reading tasks have to go well, as `NAME/TASK`. A page or task that counts leaves only with a
+written reason, `left REASON` (issues #248, #250 and #251), and the checks themselves see only
+the new lists. This compares them with those the change started from:
 
     BASE=<commit> HEAD=<commit> python3 .github/scripts/counting_pages.py
 
@@ -14,7 +15,7 @@ import os
 import subprocess
 import sys
 
-LISTS = [f"engine/tests/saved-pages/{name}.txt" for name in ("counting", "memory")]
+LISTS = [f"engine/tests/saved-pages/{name}.txt" for name in ("counting", "memory", "tasks")]
 
 
 def standings(text):

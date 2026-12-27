@@ -1,7 +1,8 @@
 name: Check the saved pages
 description: >-
   Opens the saved pages of real sites in the own engine and compares them with what the
-  system engine showed, and on Windows the memory they take with their budgets
+  system engine showed, does the reading tasks on them and compares with what it answered,
+  and on Windows compares the memory they take with their budgets
   (engine/tests/saved-pages/README.md). The pages belong to their sites
   and this run is public: only names and numbers may leave it (decision record 0013).
 inputs:
@@ -42,6 +43,12 @@ runs:
       env:
         SAVED_PAGES: ${{ github.workspace }}/saved-pages-private
       run: cargo run --release --locked -p own-engine-saved-pages --no-default-features -- judge
+    # Also done if a page looks wrong above.
+    - if: ${{ !cancelled() && inputs.key != '' }}
+      shell: bash
+      env:
+        SAVED_PAGES: ${{ github.workspace }}/saved-pages-private
+      run: cargo run --release --locked -p own-engine-saved-pages --no-default-features -- tasks
     # Page processes, whose memory this is, are only there on Windows. Also done if a page
     # looks wrong above.
     - if: ${{ !cancelled() && inputs.key != '' && runner.os == 'Windows' }}
