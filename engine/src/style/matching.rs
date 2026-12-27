@@ -733,6 +733,7 @@ mod tests {
             ("z ~ p b".to_owned(), &inside),
             ("z ~ .a ~ p > b".to_owned(), &inside),
             // It is only at the very start.
+            (":first-child ~ .a:not(.a)".to_owned(), &siblings),
             (":first-child ~ .a".to_owned(), &siblings),
             (":first-child ~ p b".to_owned(), &inside),
             // Each sibling looks at its own siblings.
@@ -764,6 +765,7 @@ mod tests {
             + &"<i></i>".repeat(9)
             + "<i id=x class=last></i>";
         assert_eq!(select(&page, "i:not(.b ~ i).b ~ .last"), ["x"]);
+        assert!(select(&page, "i:not(.b ~ i).c ~ .last").is_empty());
     }
 
     #[test]
