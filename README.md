@@ -1579,7 +1579,9 @@ within each site's rules, and records what WebView2 shows for them with scripts 
 its memory and times. `cargo run --release -p own-engine-saved-pages --no-default-features
 -- judge` opens each page in the own engine and compares every word and picture with that
 (needs the private repository). CI does so for every change of the own engine, and a page that
-passed once has to go on passing. On Windows `memory` in place of `judge` opens the pages in
+passed once has to go on passing. `tasks` in place of `judge` does the reading tasks on the
+pages, following links, finding, copying and zooming, and compares with what WebView2
+answered. On Windows `memory` in place of `judge` opens the pages in
 page processes, after `cargo build --release -p rust-browser-page`, and compares the most
 memory each takes with its budget: what WebView2 needs for the same page. How is in
 `engine/tests/saved-pages/README.md`.

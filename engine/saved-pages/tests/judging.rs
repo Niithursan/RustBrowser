@@ -7,6 +7,7 @@ use own_engine_saved_pages::folder::Got;
 use own_engine_saved_pages::own;
 use own_engine_saved_pages::recording::{Recording, View};
 use place::{ADDRESS, Place, SECRET, got};
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
 
@@ -176,4 +177,10 @@ fn every_saved_page_is_in_every_list() {
     let names: Vec<String> = entries.iter().map(|entry| entry.name.clone()).collect();
     own_engine_saved_pages::judge::standings(&read("counting.txt"), &names).unwrap();
     own_engine_saved_pages::budget::listed(&read("memory.txt"), &entries, true).unwrap();
+    own_engine_saved_pages::tasks::check_list(&read("tasks.txt"), &names).unwrap();
+    let answers = own_engine_saved_pages::answers::read_list(&read("answers.txt"));
+    assert_eq!(
+        answers.keys().collect::<BTreeSet<_>>(),
+        names.iter().collect()
+    );
 }

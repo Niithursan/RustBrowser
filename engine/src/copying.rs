@@ -14,7 +14,7 @@ use crate::embedded::Embedded;
 use crate::flow::{Content, FlowTree, Paragraph, is_white_space};
 use crate::layout::LayoutTree;
 use crate::selection::{At, Order, Place, Selection, Unit, after, before};
-use crate::style::{ComputedStyle, Display, Float, Position, Styles};
+use crate::style::{ComputedStyle, Display, Float, Position, Styles, is_picture, picture_text};
 
 /// The longest text that is copied, in bytes.
 pub const MAX_COPIED: usize = 8 << 20;
@@ -187,7 +187,8 @@ impl<'a> Shown<'a> {
         let written = self.sources.document.text(node).unwrap_or_default();
         let space = self.sources.styles.of(node).map(|style| style.white_space);
         let collapses = space.is_none_or(|space| space.collapses());
-        // What the flow tree leaves out of a flex container, a grid or a table.
+        // White space directly in a flex container, a grid or a table is no text, even where
+        // it shows between two things in a table.
         let holder = self.parent(node).and_then(|parent| self.style(parent));
         let is_left_out = holder.is_some_and(|holder| holder.display.places_children())
             && written.chars().all(is_white_space);
@@ -207,7 +208,7 @@ impl<'a> Shown<'a> {
             let shows = kept.peek() == Some(&at);
             match letter {
                 '\n' | '\r' if keeps_feeds => Some((at, '\n')),
-                _ if !shows => None,
+                _ if !shows || is_left_out => None,
                 _ if collapses && is_white_space(letter) => Some((at, ' ')),
                 _ => Some((at, letter)),
             }
@@ -224,21 +225,23 @@ impl<'a> Shown<'a> {
 
     /// Whether an element stands on lines of its own.
     fn is_block(&self, node: NodeId, style: &ComputedStyle) -> bool {
-        let display = style.display;
-        let is_block = matches!(
-            display,
-            Display::Block
-                | Display::FlowRoot
-                | Display::ListItem
-                | Display::Flex
-                | Display::Grid
-                | Display::Table
-                | Display::Row
-                | Display::Caption
-        ) || display.is_row_group();
         let is_aside = style.float != Float::None
             || matches!(style.position, Position::Absolute | Position::Fixed);
-        is_block && !is_aside && !self.is_html(node, "body")
+        is_block_level(style.display) && !is_aside && !self.is_html(node, "body")
+    }
+
+    /// Whether Edge leaves out the line break after a block: the last thing in it has no box,
+    /// such as a comment, and what is around it is no block.
+    fn joins_next(&self, node: NodeId) -> bool {
+        let nodes = &self.sources.document.nodes;
+        let last = nodes.get(node).and_then(|node| node.last_child);
+        let has_box =
+            |last: NodeId| self.sources.document.text(last).is_some() || self.style(last).is_some();
+        let around = self.parent(node).and_then(|around| self.style(around));
+        last.is_some_and(|last| !has_box(last))
+            && around.is_some_and(|around| {
+                around.display != Display::Cell && !is_block_level(around.display)
+            })
     }
 
     fn is_html(&self, node: NodeId, name: &str) -> bool {
@@ -385,7 +388,8 @@ impl<'a> Shown<'a> {
         let document = self.sources.document;
         let mut from = match place.at {
             At::Byte(byte) if self.stop(place.node) == Some(Stop::Text) => {
-                if byte > 0
+                let is_at_feed = || self.letters(place.node).next() == Some((0, '\n'));
+                if (byte > 0 || is_at_feed())
                     && unit == Unit::Paragraph
                     && let Some(end) = self.after_paragraph(place.node, byte)
                 {
@@ -410,6 +414,14 @@ impl<'a> Shown<'a> {
         };
         loop {
             if let Some(stop) = self.stop(from) {
+                // White space that does not show is between the paragraph and the next.
+                if stop == Stop::Text
+                    && unit == Unit::Paragraph
+                    && matches!(place.at, At::Byte(_))
+                    && let Some(end) = self.after_paragraph(from, document.text(from)?.len())
+                {
+                    return Some(end);
+                }
                 return Some(End {
                     node: from,
                     upto: match stop {
@@ -444,9 +456,12 @@ impl<'a> Shown<'a> {
     }
 
     /// Where a selection of whole paragraphs ends that reaches to `byte` of this text, the
-    /// end of a paragraph: with the line break after it, if anything follows. In a table it
-    /// does not leave the cell.
+    /// end of a paragraph: with the line break after it, if anything follows, but never in a
+    /// cell of a table.
     fn after_paragraph(&self, node: NodeId, byte: usize) -> Option<End> {
+        if self.around(node, |at| self.is_cell(at)).is_some() {
+            return None;
+        }
         let text = self.sources.document.text(node)?;
         let style = self.sources.styles.of(node)?;
         let feeds = style.white_space.keeps_line_feeds() && text.get(byte..)?.starts_with('\n');
@@ -458,15 +473,17 @@ impl<'a> Shown<'a> {
         }
         let next = |from| self.first_stop(after(self.sources.document, from)?, false);
         let (found, stop) = next(node)?;
-        let is_cell = |at| self.is_cell(at);
-        let cell = self.around(node, is_cell);
-        if cell.is_some() && cell != self.around(found, is_cell) {
-            return None;
-        }
         let ends_line =
             stop == Some(Stop::Break) && self.line_holder(found) == self.line_holder(node);
         if ends_line {
-            next(found)?;
+            let (after_break, _) = next(found)?;
+            // The end of the block counts too if the line break is the last in it.
+            if self.line_holder(after_break) != self.line_holder(found) {
+                return Some(End {
+                    node: after_break,
+                    upto: Upto::Before,
+                });
+            }
         }
         let is_whole = ends_line || stop == Some(Stop::EmptyBlock);
         let upto = if is_whole { Upto::Whole } else { Upto::Before };
@@ -628,11 +645,8 @@ impl<'a> Writer<'a> {
         };
         let control = Control::of(element);
         if let Some(control) = control
-            && let Control::Field
-            | Control::Password
-            | Control::TextArea
-            | Control::DropDown
-            | Control::Blank = control
+            && let Control::Field | Control::Password | Control::TextArea | Control::DropDown =
+                control
         {
             return self.field(node, element, control, style, is_end);
         }
@@ -642,6 +656,9 @@ impl<'a> Writer<'a> {
         let shows = style.visible && !self.is_cut();
         if element.is(Namespace::Html, "br") {
             self.push('\n');
+        } else if control == Some(Control::Push) {
+            // Its words are not copied, and a line or cell goes on after it.
+            self.has_begun = true;
         } else if control.is_some() || stands_alone(element) || page.embeds(node) {
             if !shows {
                 return;
@@ -655,9 +672,12 @@ impl<'a> Writer<'a> {
                     let label = control.label(document, node, element);
                     self.push_all(&label.map(|label| label.text).unwrap_or_default());
                 }
-                None if element.is(Namespace::Html, "img") => {
-                    let written = |name| element.attribute(name);
-                    let words = written("alt").or_else(|| written("title"));
+                None if is_picture(element) => {
+                    // A button without words says what it does.
+                    let is_button = !element.is(Namespace::Html, "img");
+                    let button = || element.attribute("value").or(Some("Submit"));
+                    let words = picture_text(element);
+                    let words = words.or_else(|| button().filter(|_| is_button));
                     self.push_all(words.unwrap_or_default());
                 }
                 _ => {}
@@ -732,7 +752,7 @@ impl<'a> Writer<'a> {
         let Some(style) = self.page.style(node).filter(|_| self.has_begun) else {
             return;
         };
-        if self.had_text && self.page.is_block(node, style) {
+        if self.had_text && self.page.is_block(node, style) && !self.page.joins_next(node) {
             if self.last != Some('\n') {
                 self.push('\n');
             }
@@ -745,9 +765,25 @@ impl<'a> Writer<'a> {
     }
 }
 
+fn is_block_level(display: Display) -> bool {
+    let is_block = matches!(
+        display,
+        Display::Block
+            | Display::FlowRoot
+            | Display::ListItem
+            | Display::Flex
+            | Display::Grid
+            | Display::Table
+            | Display::Row
+            | Display::Caption
+    );
+    is_block || display.is_row_group()
+}
+
 /// Elements that Edge takes for a thing on the line like a picture, although some hold
 /// text: no new line stands before them.
 fn stands_alone(element: &Element) -> bool {
-    const NAMES: [&str; 4] = ["img", "fieldset", "legend", "output"];
-    element.namespace == Namespace::Html && NAMES.contains(&element.name.as_str())
+    const NAMES: [&str; 3] = ["fieldset", "legend", "output"];
+    let is_named = element.namespace == Namespace::Html && NAMES.contains(&element.name.as_str());
+    is_named || is_picture(element)
 }

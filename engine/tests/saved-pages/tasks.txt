@@ -1,0 +1,179 @@
+# Which reading tasks on the saved pages count (README.md in this folder). One line for each
+# task of a page, `PAGE/TASK`, with the words and rules of counting.txt:
+#   PAGE/TASK counts          it goes well, and a change that makes it fail is held up
+#   PAGE/TASK waits           it has never gone well yet
+#   PAGE/TASK left REASON     it had and no longer has to; needs a written reason
+# `tasks --update-list` adds what is missing and lets the tasks that go well count.
+
+wikipedia-front/links counts
+wikipedia-front/back counts
+wikipedia-front/find counts
+wikipedia-front/copy-paragraphs counts
+wikipedia-front/copy-page counts
+wikipedia-front/zoom counts
+
+wikipedia-web-browser/links counts
+wikipedia-web-browser/sections counts
+wikipedia-web-browser/back counts
+wikipedia-web-browser/find counts
+wikipedia-web-browser/copy-paragraphs counts
+wikipedia-web-browser/copy-page counts
+wikipedia-web-browser/zoom counts
+
+wikipedia-linked/links counts
+wikipedia-linked/sections counts
+wikipedia-linked/back counts
+wikipedia-linked/find counts
+wikipedia-linked/copy-paragraphs counts
+wikipedia-linked/copy-page counts
+wikipedia-linked/zoom counts
+
+wikipedia-article/links counts
+wikipedia-article/sections counts
+wikipedia-article/back counts
+wikipedia-article/find counts
+wikipedia-article/copy-paragraphs counts
+wikipedia-article/copy-page counts
+wikipedia-article/zoom counts
+
+wikipedia-japan/links counts
+wikipedia-japan/sections counts
+wikipedia-japan/back counts
+wikipedia-japan/find counts
+wikipedia-japan/copy-paragraphs counts
+wikipedia-japan/copy-page counts
+wikipedia-japan/zoom counts
+
+hacker-news-front/links counts
+hacker-news-front/find counts
+hacker-news-front/copy-page counts
+
+hacker-news-next/links counts
+hacker-news-next/find counts
+hacker-news-next/copy-page counts
+
+hacker-news-item/links counts
+hacker-news-item/sections counts
+hacker-news-item/back counts
+hacker-news-item/find counts
+hacker-news-item/copy-paragraphs counts
+hacker-news-item/copy-page counts
+hacker-news-item/zoom counts
+
+lwn-front/links counts
+lwn-front/sections counts
+lwn-front/back counts
+lwn-front/find counts
+lwn-front/copy-paragraphs counts
+lwn-front/copy-page counts
+lwn-front/zoom counts
+
+lwn-eevdf/links counts
+lwn-eevdf/sections counts
+lwn-eevdf/back counts
+lwn-eevdf/find counts
+lwn-eevdf/copy-paragraphs counts
+lwn-eevdf/copy-page counts
+lwn-eevdf/zoom counts
+
+lwn-linked/links counts
+lwn-linked/sections counts
+lwn-linked/back counts
+lwn-linked/find counts
+lwn-linked/copy-paragraphs counts
+lwn-linked/copy-page counts
+lwn-linked/zoom counts
+
+gutenberg-front/links counts
+gutenberg-front/back counts
+gutenberg-front/find counts
+gutenberg-front/copy-paragraphs counts
+gutenberg-front/copy-page counts
+gutenberg-front/zoom counts
+
+gutenberg-details/links counts
+gutenberg-details/find counts
+gutenberg-details/copy-paragraphs counts
+gutenberg-details/copy-page counts
+gutenberg-details/zoom counts
+
+gutenberg-frankenstein/links counts
+gutenberg-frankenstein/sections counts
+gutenberg-frankenstein/back counts
+gutenberg-frankenstein/find counts
+gutenberg-frankenstein/copy-paragraphs counts
+gutenberg-frankenstein/copy-page counts
+gutenberg-frankenstein/zoom counts
+
+gutenberg-pride/links counts
+gutenberg-pride/sections counts
+gutenberg-pride/back counts
+gutenberg-pride/find counts
+gutenberg-pride/copy-paragraphs counts
+gutenberg-pride/copy-page counts
+gutenberg-pride/zoom counts
+
+gov-uk-vat/links counts
+gov-uk-vat/back counts
+gov-uk-vat/find counts
+gov-uk-vat/copy-paragraphs counts
+gov-uk-vat/copy-page waits
+gov-uk-vat/zoom counts
+
+gov-uk-income-tax/links counts
+gov-uk-income-tax/back counts
+gov-uk-income-tax/find counts
+gov-uk-income-tax/copy-paragraphs counts
+gov-uk-income-tax/copy-page waits
+gov-uk-income-tax/zoom counts
+
+gov-uk-goods/links counts
+gov-uk-goods/sections counts
+gov-uk-goods/back counts
+gov-uk-goods/find counts
+gov-uk-goods/copy-paragraphs counts
+gov-uk-goods/copy-page waits
+gov-uk-goods/zoom counts
+
+rust-blog-front/links counts
+rust-blog-front/back counts
+rust-blog-front/find counts
+rust-blog-front/copy-paragraphs counts
+rust-blog-front/copy-page counts
+rust-blog-front/zoom counts
+
+rust-blog-post/links counts
+rust-blog-post/sections counts
+rust-blog-post/back counts
+rust-blog-post/find counts
+rust-blog-post/copy-paragraphs counts
+rust-blog-post/copy-page counts
+rust-blog-post/zoom counts
+
+cnn-front/links counts
+cnn-front/back counts
+cnn-front/find counts
+cnn-front/copy-paragraphs counts
+cnn-front/copy-page counts
+cnn-front/zoom counts
+
+cnn-article/links counts
+cnn-article/find counts
+cnn-article/copy-paragraphs counts
+cnn-article/copy-page counts
+cnn-article/zoom counts
+
+danluu-front/links counts
+danluu-front/sections counts
+danluu-front/back counts
+danluu-front/find counts
+danluu-front/copy-page counts
+danluu-front/zoom counts
+
+danluu-slow-device/links counts
+danluu-slow-device/sections counts
+danluu-slow-device/back counts
+danluu-slow-device/find counts
+danluu-slow-device/copy-paragraphs counts
+danluu-slow-device/copy-page counts
+danluu-slow-device/zoom counts

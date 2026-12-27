@@ -246,7 +246,7 @@ fn list(folder: &Path, before: &str, names: &mut Vec<String>) -> Result<(), Stri
     Ok(())
 }
 
-fn hex(bytes: &[u8]) -> String {
+pub(crate) fn hex(bytes: &[u8]) -> String {
     let mut text = String::new();
     for byte in bytes {
         let _ = write!(text, "{byte:02x}");

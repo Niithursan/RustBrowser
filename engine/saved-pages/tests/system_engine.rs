@@ -2,12 +2,13 @@
 //! recordings agree. One test, because a process can have only one window with it.
 #![cfg(all(windows, feature = "system-engine"))]
 
+use own_engine_saved_pages::answers::{Answers, Landing, Word};
 use own_engine_saved_pages::client::{Client, Network};
 use own_engine_saved_pages::compare::compare;
 use own_engine_saved_pages::folder::{Folder, Wanted};
 use own_engine_saved_pages::own;
 use own_engine_saved_pages::recording::{PictureKind, Recording, Shown, Text, View, differences};
-use own_engine_saved_pages::windows::{Browser, Use, record_in, save_in};
+use own_engine_saved_pages::windows::{Browser, Use, answer_in, record_in, save_in};
 use request_rules::{Answer, Request};
 use std::time::Duration;
 
@@ -38,6 +39,16 @@ const DOT: &[u8] = b"GIF89a\x01\x00\x01\x00\x80\x00\x00\x00\x00\x00\xff\xff\xff,
 const OLD: &str =
     "<title>Old</title><body bgcolor=white><p>High</p><p style='margin-top: 3000px'>Low</p>";
 
+/// For the reading tasks. The texts are numbered from 0, that in the closed part included.
+const TASKS: &str =
+    "<!doctype html><title>Tasks</title><style>body { margin: 0; font: 16px/20px sans-serif }
+p { margin: 0 } .high { height: 3000px } .not { user-select: none }</style>
+<p><a href=#part>To the part</a></p><p><a href=#in>To the closed</a></p><p><a href=#top>Up</a></p>
+<p><a href=#none>To nothing</a></p><p class=not>Word unmarked</p>
+<p>Word one two three four five&nbsp;six se&shy;ven eight</p><div class=high></div><p id=part>Part here</p>
+<details><summary>Word one two three four five six seven eight</summary><p>Inside</p>
+<p id=in>Word closed</p></details><div class=high></div><p>Word end</p>";
+
 /// A site of our own, which nobody else can reach.
 struct Site;
 
@@ -48,6 +59,7 @@ impl Network for Site {
             "/" => (200, "text/html; charset=utf-8", PAGE.as_bytes()),
             "/broken" => (200, "text/html", &b"<img src=/fails.gif>"[..]),
             "/fails.gif" => return Err("no answer".to_owned()),
+            "/tasks" => (200, "text/html", TASKS.as_bytes()),
             "/old" => (200, "text/html", OLD.as_bytes()),
             "/a.css" => (200, "text/css", SHEET.as_bytes()),
             "/dot.gif" | "/narrow.gif" | "/plain.gif" | "/sharp.gif" | "/between.gif" => {
@@ -72,6 +84,66 @@ fn shown(recording: &Recording, word: &str) -> Option<Shown> {
     let words = &text(recording, word).words;
     let (_, place) = words.iter().find(|(other, _)| other == word).unwrap();
     place.map(|place| place.shown)
+}
+
+fn check_answers(answers: &Answers) {
+    let to = |text, below| Landing::Word {
+        at: Word { text, word: 0 },
+        below,
+        at_end: false,
+    };
+    let sections: Vec<_> = answers.sections.iter().collect();
+    let part = |landing: &Landing| match *landing {
+        // Where in its line a word is goes by the fonts of the computer.
+        Landing::Word { at, below, at_end } => {
+            assert!((-2.0..4.0).contains(&below), "{below}");
+            Landing::Word {
+                at,
+                below: 0.0,
+                at_end,
+            }
+        }
+        other => other,
+    };
+    let landings: Vec<_> = sections
+        .iter()
+        .map(|s| (part(&s.to), s.in_closed))
+        .collect();
+    // The part in the closed `<details>` was opened to look, and only for that.
+    let expected = [
+        (to(6, 0.0), false),
+        (to(9, 0.0), true),
+        (Landing::Top, false),
+        (Landing::Nowhere, false),
+    ];
+    assert_eq!(landings, expected);
+
+    let line = "Word one two three four five six se\u{ad}ven eight\n\n";
+    let copied: Vec<_> = answers
+        .paragraphs
+        .iter()
+        .map(|p| p.text.as_deref())
+        .collect();
+    assert_eq!(
+        copied,
+        [Some(line), None],
+        "a click on a summary would open it"
+    );
+    // The paragraph that cannot be marked leaves its line break.
+    let links = "To the part\n\nTo the closed\n\nUp\n\nTo nothing\n\n\n";
+    let summary = "Word one two three four five six seven eight";
+    let start = format!("{links}{line}Part here\n\n{summary}\n");
+    assert_eq!(answers.whole.text, format!("{start}Word end"));
+    let opened = format!("{start}Inside\n\nWord closed\n\nWord end");
+    assert_eq!(answers.whole.opened.as_deref(), Some(opened.as_str()));
+
+    // Also in the closed part, and in what cannot be marked.
+    let word = answers
+        .found
+        .iter()
+        .find(|found| found.words == "word")
+        .unwrap();
+    assert_eq!(word.count, 5);
 }
 
 #[test]
@@ -228,8 +300,8 @@ fn a_page_is_saved_and_recorded_the_same_twice() {
     }
 
     let old = Folder::new(&pages, "old");
-    let wanted = ["gone", "broken", "old"].map(|name| wanted(name, name));
-    let saved = save_in(&mut browser, Client::new(Site), &wanted, "2026-12-26").unwrap();
+    let few = ["gone", "broken", "old"].map(|name| wanted(name, name));
+    let saved = save_in(&mut browser, Client::new(Site), &few, "2026-12-26").unwrap();
     assert_eq!(saved, [2], "a page that is not there holds up no other");
     let recorded = &record_in(&mut browser, &old, &[View::WIDE]).unwrap()[0];
     assert!(recorded.layout.quirks);
@@ -237,6 +309,19 @@ fn a_page_is_saved_and_recorded_the_same_twice() {
         (recorded.layout.area[1], shown(recorded, "Low")),
         (1080.0, Some(Shown::Yes))
     );
+
+    // Saved with nothing left out, so asking about it needs no network either.
+    save_in(
+        &mut browser,
+        Client::new(Site),
+        &[wanted("tasks", "tasks")],
+        "2026-12-26",
+    )
+    .unwrap();
+    let tasks = Folder::new(&pages, "tasks");
+    let recorded = record_in(&mut browser, &tasks, &[View::WIDE]).unwrap();
+    tasks.write(&View::WIDE.file(), &recorded[0]).unwrap();
+    check_answers(&answer_in(&mut browser, &tasks).unwrap());
 
     // Nothing is fetched for a recording: what is not in the folder is an error.
     let mut without = folder.page().unwrap();

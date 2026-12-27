@@ -67,7 +67,7 @@ impl Drawing {
         }
         let page = (plane != Plane::FIXED).then(|| {
             let across = scrolled_into_view(left, width, across, self.bars.room().width);
-            Target::both([across, top.min(self.furthest[DOWN])])
+            Target::both([across, top.min(self.furthest[DOWN]).max(0.0)])
         });
         Reached { page, boxes }
     }

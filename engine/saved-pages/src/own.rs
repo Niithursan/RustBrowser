@@ -4,7 +4,7 @@
 use crate::folder::Got;
 use crate::recording::{Layout, Picture, PictureKind, Place, Shown, Text, View};
 use own_engine::{
-    Delivery, Drawn, EmptyBoxes, Event, FileKind, Fonts, Notice, Page, SeenPage, SeenPlace,
+    Delivery, Drawn, EmptyBoxes, Event, FileKind, Fonts, Input, Notice, Page, SeenPage, SeenPlace,
     SeenWord, Sent, Sight, Viewport,
 };
 use request_rules::content_type::{self, Declared};
@@ -60,59 +60,137 @@ pub fn fonts() -> Result<Fonts, String> {
 /// Opens the page whose files these are, the page itself first. `None` if there is no page
 /// or nothing of it is drawn.
 pub fn open(files: &[Got], view: View, fonts: Fonts) -> Option<Opened> {
-    let first = files.first()?;
-    let by_address: HashMap<&str, &Got> = files.iter().map(|f| (f.address.as_str(), f)).collect();
-    let mut page = Page::open(address(first), sent(first, "text/html"), fonts);
-    page.set_viewport(Viewport {
-        width: view.width,
-        height: view.height,
-        scale: view.zoom as f32 / 100.0,
-        scrollbar: SCROLLBAR,
-    });
-    // Nobody looks while it loads, so there are no drafts.
-    page.set_hidden(true);
-    page.add(&first.bytes);
-    page.end();
-    let mut is_whole = work(&mut page, &by_address);
-    page.set_hidden(false);
-    let mut picture = own_engine::Picture::new(view.width, view.height)?;
-    is_whole &= page.draw(&mut picture)? == Drawn::Complete;
-    is_whole &= work(&mut page, &by_address);
+    let mut live = Live::open(files, view, fonts, [0.0; 2])?;
     let other_pictures = files.iter().filter(|file| is_other_picture(file));
     let other_pictures = other_pictures.map(|file| file.address.clone()).collect();
     Some(Opened {
         other_pictures,
-        is_whole,
-        ..opened(page.seen()?)
+        ..live.look()?
     })
 }
 
-/// Lets the page do all there is to do. False if it could not take in all that came.
-fn work(page: &mut Page, files: &HashMap<&str, &Got>) -> bool {
-    let mut is_whole = true;
-    loop {
-        let has_more = page.work(Duration::from_secs(1));
-        let mut is_quiet = true;
-        while let Some(event) = page.next_event() {
-            is_quiet = false;
-            match event {
-                Event::Wanted(wanted) => {
-                    let file = files.get(wanted.address.as_str());
-                    // The system engine was told that one which is not there failed.
-                    let delivery = file.map_or(Delivery::Failed, |file| deliver(file, wanted.kind));
-                    page.deliver(wanted.file, delivery);
-                }
-                Event::Notice(
-                    Notice::TooLarge
-                    | Notice::BrokenStructure
-                    | Notice::Incomplete
-                    | Notice::FilesLeftOut,
-                ) => is_whole = false,
-                _ => {}
-            }
+/// A saved page that is open in the own engine and can be used.
+pub(crate) struct Live<'a> {
+    pub page: Page,
+    files: HashMap<&'a str, &'a Got>,
+    view: View,
+    picture: own_engine::Picture,
+    is_whole: bool,
+    /// How far to the right and down it is scrolled, as the browser hears it.
+    pub scroll: [f32; 2],
+}
+
+impl<'a> Live<'a> {
+    /// Opens the page where it was left, once all of it is there.
+    pub fn open(files: &'a [Got], view: View, fonts: Fonts, scroll: [f32; 2]) -> Option<Live<'a>> {
+        let first = files.first()?;
+        let mut live = Live {
+            page: Page::open(address(first), sent(first, "text/html"), fonts),
+            files: files.iter().map(|f| (f.address.as_str(), f)).collect(),
+            view,
+            picture: own_engine::Picture::new(view.width, view.height)?,
+            is_whole: true,
+            scroll,
+        };
+        live.page.start_at(scroll[0], scroll[1]);
+        live.set_view();
+        // Nobody looks while it loads, so there are no drafts.
+        live.page.set_hidden(true);
+        live.page.add(&first.bytes);
+        live.page.end();
+        live.work();
+        live.page.set_hidden(false);
+        live.draw()?;
+        Some(live)
+    }
+
+    fn set_view(&mut self) {
+        self.page.set_viewport(Viewport {
+            width: self.view.width,
+            height: self.view.height,
+            scale: self.view.zoom as f32 / 100.0,
+            scrollbar: SCROLLBAR,
+        });
+    }
+
+    /// Zooms the page as the browser does.
+    pub fn zoom(&mut self, zoom: u32) -> Option<()> {
+        self.view.zoom = zoom;
+        self.set_view();
+        self.draw()
+    }
+
+    /// Draws the page and lets it finish what that leaves to do.
+    pub fn draw(&mut self) -> Option<()> {
+        self.is_whole &= self.page.draw(&mut self.picture)? == Drawn::Complete;
+        self.work();
+        Some(())
+    }
+
+    /// Gives the page input and returns what it asks of the browser.
+    pub fn input(&mut self, input: Input) -> Vec<Event> {
+        let events = self.page.input(input);
+        for event in &events {
+            self.hear(event);
         }
-        if !has_more && is_quiet {
-            return is_whole;
+        events
+    }
+
+    /// Goes to a part of the page, or back to where it was, as the browser asks for it.
+    pub fn go(&mut self, address: &str, to: Option<f32>) {
+        if let Some(to) = self.page.go_to(address, to.map(|y| [0.0, y])) {
+            self.scroll = to;
+        }
+        // It reports this if it does not reach that far.
+        self.input(Input::Focus(true));
+        while let Some(event) = self.page.next_event() {
+            self.hear(&event);
+        }
+    }
+
+    /// What a person sees of the page, whatever it is scrolled to.
+    pub fn look(&mut self) -> Option<Opened> {
+        let seen = self.page.seen()?;
+        Some(Opened {
+            is_whole: self.is_whole,
+            ..opened(seen)
+        })
+    }
+
+    fn hear(&mut self, event: &Event) {
+        if let Event::Scrolled { x, y } = *event {
+            self.scroll = [x, y];
+        }
+    }
+
+    /// Lets the page do all there is to do.
+    fn work(&mut self) {
+        loop {
+            let has_more = self.page.work(Duration::from_secs(1));
+            let mut is_quiet = true;
+            while let Some(event) = self.page.next_event() {
+                is_quiet = false;
+                self.hear(&event);
+                match event {
+                    Event::Wanted(wanted) => {
+                        let file = self.files.get(wanted.address.as_str());
+                        // The system engine was told that one which is not there failed.
+                        let delivery =
+                            file.map_or(Delivery::Failed, |file| deliver(file, wanted.kind));
+                        self.page.deliver(wanted.file, delivery);
+                    }
+                    Event::Notice(
+                        Notice::TooLarge
+                        | Notice::BrokenStructure
+                        | Notice::Incomplete
+                        | Notice::FilesLeftOut,
+                    ) => self.is_whole = false,
+                    _ => {}
+                }
+            }
+            if !has_more && is_quiet {
+                return;
+            }
         }
     }
 }

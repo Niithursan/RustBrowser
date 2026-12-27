@@ -70,6 +70,13 @@ class CountingPagesTests(unittest.TestCase):
             self.assertIn('one@100 left REASON', refused.stdout)
             self.assertNotIn('one@150', refused.stdout)
 
+            # And for the reading tasks.
+            well = commit('one/links counts\none/zoom waits\n', 'tasks.txt')
+            worse = commit('one/links waits\none/zoom waits\n', 'tasks.txt')
+            refused = run(well, worse)
+            self.assertEqual(refused.returncode, 1)
+            self.assertIn('one/links left REASON', refused.stdout)
+
     def test_ci_runs_it_where_the_base_is_known(self):
         text = (REPO / '.github' / 'workflows' / 'ci.yml').read_text(encoding='utf-8')
         scope = text[text.index('  scope:\n'):text.index('  linux:\n')]

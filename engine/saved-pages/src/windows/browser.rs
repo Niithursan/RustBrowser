@@ -108,6 +108,8 @@ struct Shared {
     loaded: Cell<Option<bool>>,
     trace: RefCell<Vec<trace::Event>>,
     trace_ended: Cell<bool>,
+    /// What was dragged last.
+    dragged: RefCell<Option<Value>>,
 }
 
 /// A new folder for WebView2's own files, cookies included, which is gone afterwards. Two
@@ -189,6 +191,7 @@ impl Browser {
         if for_whom == Use::Program {
             browser.answer().map_err(text)?;
             browser.hear_traces()?;
+            browser.hear_drags()?;
         }
         Ok(browser)
     }
@@ -401,6 +404,77 @@ impl Browser {
             return Err("the system engine did not end its trace".to_owned());
         }
         Ok(shared.trace.take())
+    }
+
+    /// Has the page be told of a mouse at this point of its area, with its main button held
+    /// or not.
+    fn mouse(&mut self, what: &str, [x, y]: [f64; 2], clicks: u8, held: bool) -> Result<()> {
+        let how = json!({"type": what, "x": x, "y": y, "button": "left",
+            "buttons": u8::from(held), "clickCount": clicks});
+        self.call("Input.dispatchMouseEvent", &how)
+    }
+
+    /// Clicks so many times in a row at a point of the page area.
+    pub fn click(&mut self, at: [f64; 2], clicks: u8) -> Result<()> {
+        for click in 1..=clicks {
+            self.mouse("mousePressed", at, click, true)?;
+            self.mouse("mouseReleased", at, click, false)?;
+        }
+        Ok(())
+    }
+
+    /// The text that is marked, as Ctrl+C would copy it. Whoever records may be using this
+    /// computer, so it does not go over the clipboard: `at` is on marked text, which is
+    /// dragged from there a little, and what is dragged has the same text.
+    pub fn marked_text(&mut self, at: [f64; 2]) -> Result<String> {
+        self.call("Input.setInterceptDrags", &json!({"enabled": true}))?;
+        // A page that has only just been drawn can miss the first press.
+        let mut dragged = None;
+        for _ in 0..3 {
+            dragged = self.drag(at)?;
+            if dragged.is_some() {
+                break;
+            }
+        }
+        self.call("Input.setInterceptDrags", &json!({"enabled": false}))?;
+        let data = dragged.ok_or("nothing marked could be dragged")?;
+        let items = data["items"].as_array().into_iter().flatten();
+        let mut texts = items.filter(|item| item["mimeType"] == "text/plain");
+        let text = texts.next().and_then(|item| item["data"].as_str());
+        let text = text.ok_or("what was dragged has no text")?;
+        Ok(text.replace("\r\n", "\n"))
+    }
+
+    /// Drags what is marked at this point a little, and gives what Edge would drag.
+    fn drag(&mut self, at: [f64; 2]) -> Result<Option<Value>> {
+        let shared = self.shared.clone();
+        shared.dragged.take();
+        self.mouse("mousePressed", at, 1, true)?;
+        for step in 1..=5 {
+            let to = [at[0] + 5.0 * f64::from(step), at[1]];
+            self.mouse("mouseMoved", to, 0, true)?;
+        }
+        self.run(Duration::from_millis(500), || {
+            shared.dragged.borrow().is_some()
+        });
+        let data = shared.dragged.take();
+        if let Some(data) = &data {
+            // Only a drag that was cancelled over the page lets another start.
+            for what in ["dragEnter", "dragCancel"] {
+                let how = json!({"type": what, "x": at[0], "y": at[1], "data": data});
+                self.call("Input.dispatchDragEvent", &how)?;
+            }
+        }
+        self.mouse("mouseReleased", at, 1, false)?;
+        Ok(data)
+    }
+
+    /// Keeps what is dragged.
+    fn hear_drags(&self) -> Result<()> {
+        let shared = self.shared.clone();
+        self.on("Input.dragIntercepted", move |parameters| {
+            *shared.dragged.borrow_mut() = Some(parameters["data"].take());
+        })
     }
 
     /// Keeps what traces say.

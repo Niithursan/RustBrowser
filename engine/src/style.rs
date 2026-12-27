@@ -384,6 +384,8 @@ pub struct ComputedStyle {
     pub offset: [Size; 4],
     /// `None` is `auto`.
     pub z_index: Option<i32>,
+    /// The room above it when a link leads to it.
+    pub scroll_margin: f32,
     /// Never set together with a position that takes the box out of the flow.
     pub float: Float,
     pub clear: Clear,
@@ -439,7 +441,7 @@ impl Hash for ComputedStyle {
 }
 
 /// How many numbers [`ComputedStyle::key`] gives.
-const KEY_LENGTH: usize = 123;
+const KEY_LENGTH: usize = 124;
 
 /// A length's bits, with a negative zero made positive.
 fn bits(value: f32) -> u32 {
@@ -514,6 +516,7 @@ impl ComputedStyle {
             position: Position::Static,
             offset: [const { Size::Auto }; 4],
             z_index: None,
+            scroll_margin: 0.0,
             float: Float::None,
             clear: Clear::default(),
             opacity: 1.0,
@@ -681,6 +684,7 @@ impl ComputedStyle {
         put(self.position as u32);
         put(u32::from(self.z_index.is_some()));
         put(self.z_index.unwrap_or(0).cast_unsigned());
+        put(bits(self.scroll_margin));
         put(self.float as u32);
         put(u32::from(self.clear.left) | u32::from(self.clear.right) << 1);
         put(bits(self.opacity));
@@ -2420,6 +2424,11 @@ fn compute_style(
         Source::Own(Declared::ZIndex(index)) => *index,
         Source::Parent => parent.z_index,
         _ => initial.z_index,
+    };
+    style.scroll_margin = match get(Property::ScrollMarginTop) {
+        Source::Own(Declared::Margin(LengthOrAuto::Length(l))) => length(l).resolve(0.0),
+        Source::Parent => parent.scroll_margin,
+        _ => initial.scroll_margin,
     };
     style.float = match get(Property::Float) {
         Source::Own(Declared::Float(float)) => *float,
