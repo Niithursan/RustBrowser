@@ -34,7 +34,7 @@ use crate::font::{self, Face, Family, Fonts};
 use crate::image::{ImageId, Images, Missing, Seen};
 use crate::pace::{Pace, Progress};
 pub use grid::GridStyle;
-use matching::{Context, Positions};
+use matching::{Context, Positions, Siblings};
 use media::Sides;
 use sheets::{Block, RuleSet, Written};
 use sources::SourceMedia;
@@ -1471,6 +1471,7 @@ const STYLE_ATTRIBUTE: u32 = u32::MAX;
 pub struct Computing {
     styles: Styles,
     positions: Positions,
+    siblings: Siblings,
     quirks: bool,
     order: Vec<(NodeId, usize)>,
     at: usize,
@@ -1516,6 +1517,7 @@ impl Computing {
                 ..Styles::default()
             },
             positions: Positions::build(document),
+            siblings: Siblings::default(),
             quirks: document.in_quirks_mode(),
             order: document.in_order(),
             at: 0,
@@ -1530,7 +1532,8 @@ impl Computing {
         }
     }
 
-    /// Computes as far as the pace allows.
+    /// Computes as far as the pace allows. The sources are the same ones every time, where
+    /// they were before: what matching remembers goes by the place of the rules.
     pub fn compute(
         &mut self,
         sources: Sources<'_>,
@@ -1596,6 +1599,7 @@ impl Computing {
         let Computing {
             styles,
             positions,
+            siblings,
             initial,
             root_font_size,
             ancestors,
@@ -1606,9 +1610,10 @@ impl Computing {
             variables,
             ..
         } = self;
-        let context = Context {
+        let mut context = Context {
             document,
             positions,
+            siblings,
             quirks: *quirks,
         };
         ancestors.leave_to(depth);
@@ -1636,7 +1641,7 @@ impl Computing {
                     styles.sources.extend(source.map(|source| (id, source)));
                 }
                 let media = &styles.made_for.media;
-                let mut cascade = Cascade::new(&context, ancestors, (page_rules, media), id);
+                let mut cascade = Cascade::new(&mut context, ancestors, (page_rules, media), id);
                 // The words in a header cell are in the middle unless something around
                 // it says where text goes.
                 if element.name == "th" && parent.text_align == TextAlign::Start {
@@ -1803,6 +1808,9 @@ impl Computing {
         if std::mem::take(&mut styles.math_left_out) {
             ignored.note("sizes to work out past the limit".to_owned());
         }
+        if self.siblings.gave_up() {
+            ignored.note("searches among siblings past the limit".to_owned());
+        }
         if let Some(element) = document.element(id) {
             ancestors.enter(depth, element);
         }
@@ -1935,7 +1943,7 @@ struct Found<'a> {
 
 impl<'a> Cascade<'a> {
     fn new(
-        context: &Context,
+        context: &mut Context,
         ancestors: &Ancestors,
         (page_rules, media): (&'a RuleSet, &[bool]),
         id: NodeId,
@@ -2728,6 +2736,7 @@ fn resolve(length: &Length, of: Basis, font_of: &ComputedStyle, fonts: &Fonts) -
 mod tests {
     use super::*;
     use crate::html;
+    use crate::pace::grows_with;
 
     pub(super) fn styled(page: &str) -> (Document, Styles, Ignored) {
         let document = html::read(page.as_bytes()).document;
@@ -3190,6 +3199,17 @@ mod tests {
         assert_eq!(style_of(&document, &styles, "p").color.a, 128);
     }
 
+    /// See [`grows_with`].
+    fn check_growth(few: usize, page: impl Fn(usize) -> String) {
+        grows_with(few, |elements| {
+            let page = page(elements);
+            let start = std::time::Instant::now();
+            let (_, styles, _) = styled(&page);
+            assert!(styles.distinct() < 10);
+            start.elapsed()
+        });
+    }
+
     #[test]
     fn sources_are_not_read_again_for_every_picture() {
         // Pictures and what the source says both grow: reading all of it for each picture
@@ -3211,23 +3231,8 @@ mod tests {
 
     #[test]
     fn many_elements_and_rules_style_in_reasonable_time() {
-        // How the time grows, not how long it takes, so that a slow or busy
-        // machine passes. Eight times the elements take about eight times as
-        // long; comparing each with all the others would take 64 times.
-        fn check(few: usize, page: impl Fn(usize) -> String) {
-            let time = |elements: usize| {
-                let page = page(elements);
-                let start = std::time::Instant::now();
-                let (_, styles, _) = styled(&page);
-                assert!(styles.distinct() < 10);
-                start.elapsed()
-            };
-            let least = (0..3).map(|_| time(few)).min().unwrap_or_default();
-            let many = time(few * 8);
-            assert!(many < least * 24, "{least:?} became {many:?}");
-        }
         // Many rules to try for each element.
-        check(1_250, |elements| {
+        check_growth(1_250, |elements| {
             let mut page = String::from("<!DOCTYPE html><style>");
             for n in 0..500 {
                 page.push_str(&format!(
@@ -3245,9 +3250,26 @@ mod tests {
             page
         });
         // Many siblings to count for each element.
-        check(5_000, |elements| {
+        check_growth(5_000, |elements| {
             let rule = "<!DOCTYPE html><style>p:nth-child(2n+1) { color: red }</style>";
             format!("{rule}{}", "<p>x</p>".repeat(elements))
+        });
+    }
+
+    #[test]
+    fn many_siblings_style_in_reasonable_time() {
+        // Many siblings to look for something among that is not there.
+        check_growth(500, |elements| {
+            let selector = "z".to_owned() + &" ~ .a".repeat(60);
+            let rule = format!("<!DOCTYPE html><style>{selector} {{ color: red }}</style>");
+            format!("{rule}{}", "<i class=a></i>".repeat(elements))
+        });
+        // Many comments between two siblings that many elements ask about.
+        check_growth(1_500, |elements| {
+            let rule = "<!DOCTYPE html><style>.a + .b i { color: red }</style><p class=c></p>";
+            let comments = "<!---->".repeat(elements);
+            let inside = "<i></i>".repeat(elements);
+            format!("{rule}{comments}<p class=b>{inside}</p>")
         });
     }
 }
