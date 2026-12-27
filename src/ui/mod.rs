@@ -305,10 +305,12 @@ pub enum Command {
         forward: bool,
     },
     /// Own-engine tabs: move to the next match, or the one before. F3 on the page too.
+    #[cfg_attr(not(windows), allow(dead_code))]
     FindNext(bool),
     /// The find bar closed: stop highlighting matches.
     CloseFind,
     /// Where an own-engine tab's find bar is drawn, in logical pixels of the toolbar view.
+    #[cfg_attr(not(windows), allow(dead_code))]
     SetFindArea {
         x: f64,
         y: f64,
