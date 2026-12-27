@@ -612,6 +612,8 @@ pub enum Property {
     Clear,
     Opacity,
     Transform,
+    BoxOrient,
+    LineClamp,
     Visibility,
     UserSelect,
     OverflowX,
@@ -716,7 +718,7 @@ pub const RADII: [Property; 4] = [
 ];
 
 impl Property {
-    pub const COUNT: usize = 103;
+    pub const COUNT: usize = 105;
 
     pub fn index(self) -> usize {
         self as usize
@@ -928,6 +930,16 @@ pub enum Declared {
     Clear(Clear),
     /// 0 to 1.
     Opacity(f32),
+    /// `display: -webkit-box` or `-webkit-inline-box`: what it is depends on other properties.
+    OldBox {
+        is_inline: bool,
+    },
+    /// `-webkit-box-orient`.
+    BoxOrient {
+        vertical: bool,
+    },
+    /// `-webkit-line-clamp`, `None` for `none`.
+    LineClamp(Option<u32>),
     /// How far each function of a `transform` moves the box to the right and down.
     Moves(Option<Vec<[Length; 2]>>),
     Visibility {
@@ -1189,6 +1201,8 @@ pub fn read(
         "clear" => Property::Clear,
         "opacity" => Property::Opacity,
         "transform" => Property::Transform,
+        "-webkit-box-orient" => Property::BoxOrient,
+        "-webkit-line-clamp" => Property::LineClamp,
         "visibility" => Property::Visibility,
         "user-select" => Property::UserSelect,
         "overflow-x" => Property::OverflowX,
@@ -1361,6 +1375,8 @@ pub fn read(
         Property::Clear => single(&values).and_then(clear),
         Property::Opacity => one(&values).and_then(opacity),
         Property::Transform => transform::read(&values),
+        Property::BoxOrient => single(&values).and_then(box_orient),
+        Property::LineClamp => one(&values).and_then(line_clamp),
         Property::Visibility => single(&values).and_then(visibility),
         Property::UserSelect => single(&values).and_then(user_select),
         Property::OverflowX | Property::OverflowY => {
@@ -1631,6 +1647,23 @@ pub fn integer((value, inner): Sibling<'_>) -> Option<i32> {
             _ => None,
         },
     }
+}
+
+fn box_orient(value: &Value) -> Option<Declared> {
+    let vertical = match keyword(value).as_str() {
+        "horizontal" | "inline-axis" => false,
+        "vertical" | "block-axis" => true,
+        _ => return None,
+    };
+    Some(Declared::BoxOrient { vertical })
+}
+
+fn line_clamp(value: Sibling<'_>) -> Option<Declared> {
+    if keyword(value.0) == "none" {
+        return Some(Declared::LineClamp(None));
+    }
+    let lines = u32::try_from(integer(value)?).ok()?;
+    (lines > 0).then_some(Declared::LineClamp(Some(lines)))
 }
 
 fn flex_direction(value: &Value) -> Option<Declared> {
@@ -2612,6 +2645,8 @@ fn display(values: &[Sibling<'_>]) -> Option<Declared> {
             "inline-block" => Display::InlineBlock,
             "flex" | "-webkit-flex" => Display::Flex,
             "inline-flex" | "-webkit-inline-flex" => Display::InlineFlex,
+            "-webkit-box" => return Some(Declared::OldBox { is_inline: false }),
+            "-webkit-inline-box" => return Some(Declared::OldBox { is_inline: true }),
             "grid" => Display::Grid,
             "inline-grid" => Display::InlineGrid,
             "table" => Display::Table,
@@ -3236,6 +3271,9 @@ mod tests {
             "transform: translateX(5)",
             "transform: translate(auto)",
             "transform: 5px",
+            "-webkit-line-clamp: 0",
+            "-webkit-line-clamp: 2px",
+            "-webkit-box-orient: up",
             "vertical-align: upper",
         ] {
             assert!(parse(dropped).is_err(), "{dropped}");

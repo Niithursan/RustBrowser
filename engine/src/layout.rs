@@ -533,6 +533,8 @@ struct Frame {
     finds_height: bool,
     /// Its padding on the right and at the bottom.
     padding_end: [f32; 2],
+    /// Where its contents end, as it holds the last line that a clamp leaves.
+    cut: Option<f32>,
 }
 
 impl Frame {
@@ -662,6 +664,8 @@ struct Flow {
     /// The last box was empty and moved below floats: its margins do not
     /// collapse with the bottom margin of the box around it.
     after_clearance: bool,
+    /// How many more lines [`crate::style::ComputedStyle::clamp`] leaves in it.
+    lines_left: Option<usize>,
 }
 
 /// Where a block that holds its own floats goes.
@@ -843,6 +847,7 @@ impl Layout {
                 pushed: 0.0,
                 finds_height: false,
                 padding_end: [0.0; 2],
+                cut: None,
             }],
             flow: Flow::default(),
             outer: Vec::new(),
@@ -1852,6 +1857,16 @@ impl Layout {
             line.x += left - block.x;
             line.y += top;
         }
+        if let Some(left) = &mut self.flow.lines_left {
+            // Once none are left, nothing after them counts.
+            if *left > 0
+                && let Some(last) = lines.get(*left - 1)
+                && let Some(frame) = self.frames.last_mut()
+            {
+                frame.cut = Some(last.y + last.height);
+            }
+            *left = left.saturating_sub(lines.len());
+        }
         if let Some(last) = lines.last() {
             self.flow.cursor = top + end;
             self.flow.baseline = Some(last.y + last.baseline);
@@ -2163,6 +2178,7 @@ impl Layout {
             pushed: 0.0,
             finds_height: sizing.finds_height,
             padding_end: [sizing.padding[RIGHT], sizing.padding[BOTTOM]],
+            cut: None,
         });
         index
     }
@@ -2364,6 +2380,7 @@ impl Layout {
         self.flow.repeats = repeats;
         self.flow.asked = again.then(|| (ask.flow, Measures::new(ask.sizing, ask.width)));
         self.flow.cursor = ask.sizing.edge(TOP);
+        self.flow.lines_left = self.style(ask.flow).clamp.map(|lines| lines as usize);
         self.flow.pending.drops_quirky = self.drops_quirky_margins(ask.flow);
         let corner = (0.0, Some(0.0));
         let index = self.open_box(ask.flow, ask.sizing, corner, ask.width, ask.containing);
@@ -2379,7 +2396,7 @@ impl Layout {
         let floats = self.flow.floats.bottom(Clear::BOTH);
         let quirky = self.drops_quirky_margins(frame.flow);
         let in_flow = self.flow.cursor + self.flow.pending.total_inside(quirky);
-        let bottom = in_flow.max(floats);
+        let bottom = frame.cut.unwrap_or(in_flow.max(floats));
         let used = frame.clamp(frame.height.unwrap_or(bottom - frame.above));
         let own = self.own(frame.flow).copied();
         // A flex container and a grid say themselves where their items go.
@@ -2400,7 +2417,7 @@ impl Layout {
             block.lines.push(marker);
         }
         let height = block.height;
-        let contents = bottom.max(frame.above) + frame.below;
+        let contents = in_flow.max(floats).max(frame.above) + frame.below;
         self.note_in_flow(&frame, in_flow);
         let inner = std::mem::replace(&mut self.flow, self.outer.pop().unwrap_or_default());
         // A control without a line stands on the bottom of its content box.
@@ -2821,11 +2838,14 @@ impl Layout {
             empty || (frame.below <= 0.0 && frame.height.is_none() && !self.flow.after_clearance);
         let quirky = self.drops_quirky_margins(frame.flow);
         let held = self.flow.cursor + self.flow.pending.total_inside(quirky) - content_top;
-        let inner = if collapses {
+        let mut inner = if collapses {
             (self.flow.cursor - content_top).max(0.0)
         } else {
             held
         };
+        if let Some(cut) = frame.cut {
+            (collapses, inner) = (false, (cut - content_top).max(0.0));
+        }
         let used = frame.clamp(frame.height.unwrap_or(inner));
         // Past a minimum or maximum height the margin is lost, as browsers have
         // it.
@@ -2847,6 +2867,14 @@ impl Layout {
         self.flow.cursor = top + height + frame.pushed;
         if let Some(baseline) = &mut self.flow.baseline {
             *baseline += frame.pushed;
+        }
+        if frame.cut.is_some() {
+            // The box around it ends right there too, without its margin.
+            let cut = Some(self.flow.cursor);
+            if let Some(around) = self.frames.last_mut() {
+                around.cut = cut;
+            }
+            return;
         }
         self.flow.pending.add(frame.margin_bottom);
     }
@@ -3727,6 +3755,115 @@ mod tests {
         let page = "<img src=wide.png width=60 height=20 align=left><i id=x></i>";
         assert_rects(page, &[("x", [60.0, 0.0, 100.0, 10.0])]);
         assert_quirks_rects(page, &[("x", [63.0, 0.0, 100.0, 10.0])]);
+    }
+
+    /// The numbers are Edge's.
+    #[test]
+    fn a_clamped_box_ends_after_so_many_lines() {
+        let old = "display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; \
+            overflow: hidden; width: 30px";
+        // What the box says besides, what is in it, and the top and height of each element.
+        type Place<'a> = (&'a str, [f32; 2]);
+        let cases: [(&str, &str, &[Place]); 21] = [
+            ("", "aaa bbb ccc ddd", &[("x", [0.0, 20.0])]),
+            ("", "aaa bbb", &[("x", [0.0, 20.0])]),
+            ("", "aaa", &[("x", [0.0, 10.0])]),
+            (
+                "overflow: visible",
+                "aaa bbb ccc",
+                &[("x", [0.0, 20.0]), ("y", [20.0, 10.0])],
+            ),
+            (
+                "padding: 3px; border: 1px solid",
+                "aaa bbb ccc",
+                &[("x", [0.0, 28.0])],
+            ),
+            ("height: 35px", "aaa bbb ccc", &[("x", [0.0, 35.0])]),
+            ("min-height: 33px", "aaa bbb ccc", &[("x", [0.0, 33.0])]),
+            ("max-height: 13px", "aaa bbb ccc", &[("x", [0.0, 13.0])]),
+            (
+                "-webkit-line-clamp: none",
+                "aaa bbb ccc ddd",
+                &[("x", [0.0, 40.0])],
+            ),
+            ("display: block", "aaa bbb ccc ddd", &[("x", [0.0, 40.0])]),
+            // The lines of all blocks in it count, and each of those ends there too.
+            (
+                "",
+                "<p id=a>aaa</p><p id=b>bbb ccc</p><p id=c>ddd</p>",
+                &[
+                    ("x", [0.0, 20.0]),
+                    ("a", [0.0, 10.0]),
+                    ("b", [10.0, 10.0]),
+                    ("c", [20.0, 10.0]),
+                ],
+            ),
+            (
+                "",
+                "<p id=a style='padding-bottom: 4px'>aaa bbb ccc</p><p id=b>ddd</p>",
+                &[("x", [0.0, 24.0]), ("a", [0.0, 24.0]), ("b", [24.0, 10.0])],
+            ),
+            (
+                "",
+                "<div id=a><p id=b style='margin-bottom: 6px; border-bottom: 2px solid'>aaa bbb</p>\
+                 </div><p id=c>ddd</p>",
+                &[
+                    ("x", [0.0, 22.0]),
+                    ("a", [0.0, 22.0]),
+                    ("b", [0.0, 22.0]),
+                    ("c", [22.0, 10.0]),
+                ],
+            ),
+            (
+                "",
+                "<p id=a style='margin: 5px 0'>aaa</p><p id=b style='margin: 5px 0'>bbb ccc</p>",
+                &[("x", [0.0, 30.0]), ("a", [5.0, 10.0]), ("b", [20.0, 10.0])],
+            ),
+            ("", "aaa<br><br>bbb", &[("x", [0.0, 20.0])]),
+            // Not those of a box that is laid out on its own.
+            (
+                "",
+                "<p id=a style='overflow: hidden'>aaa bbb ccc</p>ddd",
+                &[("x", [0.0, 40.0]), ("a", [0.0, 30.0])],
+            ),
+            (
+                "",
+                "<p id=a style='display: flex'>aaa</p>bbb ccc ddd",
+                &[("x", [0.0, 30.0]), ("a", [0.0, 10.0])],
+            ),
+            (
+                "",
+                "aaa bbb ccc <b id=a style='position: absolute; font: inherit'>zz</b>",
+                &[("x", [0.0, 20.0]), ("a", [20.0, 10.0])],
+            ),
+            (
+                "display: -webkit-inline-box; vertical-align: top",
+                "aaa bbb ccc",
+                &[("x", [0.0, 20.0])],
+            ),
+            // Without a clamp its contents are flex items, one below the other.
+            (
+                "-webkit-line-clamp: none",
+                "aaa bbb<p id=a style='margin: 3px 0'>d</p>",
+                &[("x", [0.0, 36.0]), ("a", [23.0, 10.0])],
+            ),
+            // Or beside each other.
+            (
+                "-webkit-box-orient: horizontal; width: 90px",
+                "aaa bbb<p id=a style='margin: 3px'>d</p>",
+                &[("x", [0.0, 16.0]), ("a", [3.0, 10.0])],
+            ),
+        ];
+        for (more, contents, places) in cases {
+            let page = format!(
+                "{BARE}<style>p {{ margin: 0 }} #x {{ font: 10px/10px monospace; {old}; {more} }}\
+                 </style><div id=x>{contents}</div><div id=y style='height: 10px'></div>"
+            );
+            for (id, place) in places {
+                let [_, top, _, height] = rect(&page, id);
+                assert_eq!([top, height], *place, "#{id} of {more} {contents}");
+            }
+        }
     }
 
     /// The sizes are Edge's.

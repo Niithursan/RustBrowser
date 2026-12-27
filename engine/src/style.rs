@@ -370,6 +370,8 @@ pub struct ComputedStyle {
     /// `None` where it has no `transform`; one that moves the box by nothing is not the
     /// same.
     pub moves: Option<Arc<Moves>>,
+    /// After how many lines the box ends, where `-webkit-line-clamp` says so.
+    pub clamp: Option<u32>,
     pub background: Color,
     /// The background colour computes to `currentcolor`, which inherits as
     /// itself.
@@ -434,7 +436,7 @@ impl Hash for ComputedStyle {
 }
 
 /// How many numbers [`ComputedStyle::key`] gives.
-const KEY_LENGTH: usize = 115;
+const KEY_LENGTH: usize = 116;
 
 /// A length's bits, with a negative zero made positive.
 fn bits(value: f32) -> u32 {
@@ -504,6 +506,7 @@ impl ComputedStyle {
             background: Color::TRANSPARENT,
             corners: None,
             moves: None,
+            clamp: None,
             background_image: BackgroundImage::NONE,
             position: Position::Static,
             offset: [const { Size::Auto }; 4],
@@ -599,6 +602,7 @@ impl ComputedStyle {
             at += 1;
         };
         put(self.display as u32);
+        put(self.clamp.unwrap_or(0));
         put(self.family as u32);
         put(u32::from(self.monospace_only));
         put(bits(self.font_size));
@@ -2198,6 +2202,10 @@ fn compute_style(
         Source::Parent => parent.display,
         _ => initial.display,
     };
+    let old_box = OldBox::of(parent, &get);
+    if let Some(old_box) = &old_box {
+        (style.display, style.clamp) = (old_box.display, old_box.clamp);
+    }
     let own_font = style.clone();
     // Lengths in the element's own font; percentages are kept for layout.
     let length = |length: &Length| resolve(length, of, &own_font, fonts);
@@ -2480,11 +2488,54 @@ fn compute_style(
         _ => None,
     };
     style.flex = flex_style(&get, &parent.flex, &length);
+    if let Some(old_box) = old_box {
+        (style.flex.direction, style.flex.wrap) = (old_box.direction, FlexStyle::INITIAL.wrap);
+    }
     let units = || units(of, &style, fonts);
     style.grid = grid::computed(&get, parent.grid.as_deref(), &units);
     style.counter_reset = counters(Property::CounterReset, &parent.counter_reset);
     style.counter_increment = counters(Property::CounterIncrement, &parent.counter_increment);
     style
+}
+
+/// What `display: -webkit-box` makes of a box: with `-webkit-line-clamp` and vertical, one
+/// that ends after so many lines, as pages still ask for it. Otherwise a flex container.
+struct OldBox {
+    display: Display,
+    clamp: Option<u32>,
+    direction: FlexDirection,
+}
+
+impl OldBox {
+    fn of<'d>(parent: &ComputedStyle, get: &impl Fn(Property) -> Source<'d>) -> Option<OldBox> {
+        let Source::Own(&Declared::OldBox { is_inline }) = get(Property::Display) else {
+            return None;
+        };
+        let column = match get(Property::BoxOrient) {
+            Source::Own(Declared::BoxOrient { vertical }) => *vertical,
+            Source::Parent => parent.flex.direction.column,
+            _ => false,
+        };
+        let clamp = match get(Property::LineClamp) {
+            Source::Own(Declared::LineClamp(clamp)) => *clamp,
+            Source::Parent => parent.clamp,
+            _ => None,
+        };
+        let clamp = clamp.filter(|_| column);
+        Some(OldBox {
+            display: match (clamp, is_inline) {
+                (Some(_), false) => Display::FlowRoot,
+                (Some(_), true) => Display::InlineBlock,
+                (None, false) => Display::Flex,
+                (None, true) => Display::InlineFlex,
+            },
+            clamp,
+            direction: FlexDirection {
+                column,
+                reverse: false,
+            },
+        })
+    }
 }
 
 /// What the winning declarations say about flexbox. Nothing of it is inherited unless
