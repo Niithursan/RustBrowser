@@ -88,6 +88,8 @@ class SavedPagesTests(unittest.TestCase):
         self.assertEqual(measure.count('--report-only'), 2)
         self.assertLess(measure.index('--save='), measure.index('--before='))
         self.assertIn('HEAD^1', measure)
+        # In one target folder for both, Cargo takes the programs from before for the new ones.
+        self.assertNotIn('CARGO_TARGET_DIR:', measure)
         # Nothing else runs in that job, and it runs in no other.
         for command in ['judge', 'tasks', 'memory $ZOOMS']:
             self.assertIn("inputs.only-speed != 'true'", step(f'-- {command}'))

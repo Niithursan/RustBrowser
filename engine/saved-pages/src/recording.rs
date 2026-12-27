@@ -189,6 +189,11 @@ pub struct Steps {
     pub most: f64,
 }
 
+/// A time as precisely as it says anything.
+pub fn tenths(number: f64) -> f64 {
+    (number * 10.0).round() / 10.0
+}
+
 /// The middle one by size, or the larger of the two in the middle.
 pub fn middle(values: impl IntoIterator<Item = f64>) -> f64 {
     let mut values: Vec<f64> = values.into_iter().collect();

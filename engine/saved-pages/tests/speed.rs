@@ -1,5 +1,5 @@
-//! The `speed` command as CI runs it, on pages of our own in real page processes. No test
-//! here goes by how fast this computer is: goals are either far away or out of reach.
+//! The `speed` command as CI runs it, on pages of our own in real page processes. Goals
+//! are far away here or out of reach, so that no test goes by how fast this computer is.
 //!
 //! It starts the page program that lies beside it: `cargo build -p rust-browser-page` first,
 //! if only this package is tested.
@@ -8,10 +8,14 @@
 mod place;
 
 use own_engine_saved_pages::recording::{MEASURES, Measures, Steps, Times};
+use own_engine_saved_pages::speed::IS_OPTIMISED;
 use place::{ADDRESS, Place, SECRET, got};
 use std::fs;
 
 const SMALL: &str = "<!DOCTYPE html><title>Zebrafish</title><p>Zebrafish";
+/// The page fits into its window, but what is in it does not.
+const BOX: &str = "<!DOCTYPE html><style>body { margin: 0 } div { height: 900px; overflow: auto }\
+                   p { height: 9000px }</style><div><p>Zebrafish</div>";
 /// So long that every page is faster, on any computer.
 const FOR_EVER: f64 = 60_000.0;
 
@@ -89,11 +93,15 @@ fn every_moment_of_a_page_is_timed_and_has_its_goal() {
 }
 
 #[test]
-fn a_missed_goal_fails_here_but_not_a_pull_request() {
+fn a_missed_goal_fails_unless_goals_are_only_reported() {
     let place = Place::new("missed");
-    // No page process scrolls, sizes and shows a page in no time, but the fixed goals might
-    // be met on some computer: so that a page misses one for certain, it is a slow one.
-    let slow = format!("{SMALL}{}", "<p>Some words <b>to</b> read".repeat(1_000));
+    // The fixed goals hold however fast the system engine was, so the page has to be one that
+    // no computer lays out and draws within 16.7 ms at each new zoom.
+    let paragraphs = if IS_OPTIMISED { 50_000 } else { 1_000 };
+    let slow = format!(
+        "{SMALL}{}",
+        "<p>Some words <b>to</b> read".repeat(paragraphs)
+    );
     place.lists(&save(&place, "slow", &slow, 1.0), "");
     let (is_content, said) = speed(&place, &[]);
     assert!(!is_content, "{said}");
@@ -122,9 +130,10 @@ fn the_times_are_kept_and_shown_beside_the_next() {
 }
 
 #[test]
-fn a_page_that_cannot_be_timed_fails_a_pull_request_too() {
+fn a_page_that_cannot_be_timed_fails_even_when_goals_are_only_reported() {
     let place = Place::new("untimed");
     let pages = save(&place, "lacks", "<p>Zebrafish<img src=other.png>", 1.0)
+        + &save(&place, "boxed", BOX, 1.0)
         + &save(&place, "other", SMALL, 1.0)
         + &save(&place, "unmeasured", SMALL, 1.0)
         + &save(&place, "good", SMALL, 1.0);
@@ -136,6 +145,7 @@ fn a_page_that_cannot_be_timed_fails_a_pull_request_too() {
     assert!(!is_content, "{said}");
     for why in [
         "lacks asks for a file that was not saved",
+        "boxed has a box under the pointer that scrolls",
         "other is not the page in the list",
         "unmeasured was not measured in the system engine",
     ] {

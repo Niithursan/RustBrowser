@@ -6,6 +6,7 @@
 //! As with [`crate::judge`], CI runs this and its logs are public, so a [`Report`] has names
 //! from the public list, numbers and fixed texts.
 
+use crate::failed::{Failed, twice_if_it_may_pass};
 use crate::folder::{Folder, Got, SavedPage};
 use crate::judge::{Standing, measured_page, standings};
 use crate::list::Entry;
@@ -29,46 +30,6 @@ const PRIDE_BUDGET: f64 = 114.0;
 /// A figure this far from its budget, in MiB, is on the same side of it in every run: more
 /// than twice what runs differ by (README.md of the lists).
 const CLEAR: f64 = 10.0;
-
-/// Why there is no figure for a page.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Failed {
-    /// No page process could be started and given its page area.
-    NotStarted,
-    /// The page process crashed, or was ended for what it sent.
-    Ended,
-    /// It took more than its hard limit.
-    OverLimit,
-    /// Windows was running out of memory, which says nothing about the page.
-    LowMemory,
-    /// Not all of the page was taken in and drawn.
-    Incomplete,
-    /// It asked for a file that nobody saved, without which it would take less memory.
-    NotSaved,
-    TooSlow,
-}
-
-impl Failed {
-    pub(crate) fn text(self) -> &'static str {
-        match self {
-            Failed::NotStarted => "could not be opened in a page process",
-            Failed::Ended => "ends its page process",
-            Failed::OverLimit => "takes more than the hard limit of a page process",
-            Failed::LowMemory => "was ended because this computer ran low on memory",
-            Failed::Incomplete => "is not taken in and drawn whole",
-            Failed::NotSaved => "asks for a file that was not saved with it",
-            Failed::TooSlow => "is not opened or scrolled in time",
-        }
-    }
-
-    /// It may be this computer's fault and not the page's, so it is worth another try.
-    pub(crate) fn may_pass(self) -> bool {
-        matches!(
-            self,
-            Failed::NotStarted | Failed::LowMemory | Failed::TooSlow
-        )
-    }
-}
 
 /// What the list says of a page at one zoom goes by this name, `NAME@ZOOM`.
 fn name_at(page: &str, view: View) -> String {
@@ -159,10 +120,7 @@ fn measured(
     budget: f64,
     mut measure: impl FnMut() -> Result<f64, Failed>,
 ) -> Result<f64, Failed> {
-    let mut measure = || match measure() {
-        Err(why) if why.may_pass() => measure(),
-        result => result,
-    };
+    let mut measure = || twice_if_it_may_pass(&mut measure);
     let first = measure()?;
     let is_as_listed = match standing {
         Standing::Counts => first <= budget - CLEAR,

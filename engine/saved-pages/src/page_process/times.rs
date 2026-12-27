@@ -3,7 +3,7 @@
 //! that shows it. The steps are the system engine's (`windows/measure.rs`).
 
 use super::{AFTER_OPENING, PageProcesses, Tab};
-use crate::budget::Failed;
+use crate::failed::Failed;
 use crate::folder::{Got, SavedPage};
 use crate::own;
 use crate::recording::{self, Steps, View, ZOOMS, middle};
@@ -24,6 +24,8 @@ const TURN: f32 = 100.0;
 const POINTER: (f32, f32) = (2.0, 540.0);
 /// A page process that did nothing for this long, and sent nothing, is done with a step.
 const AT_REST: Duration = Duration::from_millis(10);
+/// A page that is complete with its first picture says so within this time after it.
+const SAID_BY: Duration = Duration::from_millis(2);
 
 /// When a page's first picture was there, and when it was complete, in milliseconds.
 struct Opening {
@@ -127,8 +129,8 @@ impl Tab<'_> {
     /// that there was nothing to scroll, which is what a click waits for too.
     fn longest_wait(&mut self, page: &Got) -> Result<Option<f64>, Failed> {
         self.open(page);
-        // A page that is complete at once says so right after its picture.
         self.until(|change| *change == Change::Picture)?;
+        self.rest(SAID_BY)?;
         let mut longest = None;
         let mut by = TURN;
         while !self.is_complete {
@@ -155,6 +157,7 @@ impl Tab<'_> {
         let mut times = Vec::new();
         let (mut by, mut is_at_end) = (TURN, false);
         while times.len() < STEPS as usize {
+            let pictures = self.pictures;
             let start = Instant::now();
             match self.turn(by)? {
                 Some(shown) => {
@@ -162,6 +165,8 @@ impl Tab<'_> {
                     let last = self.settle()?.unwrap_or(shown);
                     times.push(since(start, last));
                 }
+                // Something moved, but not the page: its steps would go untimed.
+                None if self.pictures > pictures => return Err(Failed::BoxScrolled),
                 None if is_at_end => return Ok(None),
                 None => {
                     is_at_end = true;

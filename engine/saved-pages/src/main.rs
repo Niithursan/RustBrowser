@@ -50,6 +50,8 @@ const TASKS: &str = "tasks.txt";
 const ANSWERS: &str = "answers.txt";
 #[cfg(windows)]
 const MEMORY: &str = "memory.txt";
+#[cfg(not(windows))]
+const ONLY_ON_WINDOWS: &str = "page processes are only there on Windows";
 
 /// A list in this public repository.
 fn list_at(name: &str) -> PathBuf {
@@ -300,12 +302,12 @@ impl Work {
 
     #[cfg(not(windows))]
     fn memory(&self, _: &[String]) -> Result<(), String> {
-        Err("page processes are only there on Windows".to_owned())
+        Err(ONLY_ON_WINDOWS.to_owned())
     }
 
     #[cfg(not(windows))]
     fn speed(&self, _: &[String]) -> Result<(), String> {
-        self.memory(&[])
+        Err(ONLY_ON_WINDOWS.to_owned())
     }
 }
 

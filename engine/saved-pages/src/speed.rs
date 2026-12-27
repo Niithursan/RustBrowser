@@ -4,11 +4,11 @@
 //! As with [`crate::judge`], CI runs this and its logs are public, so a [`Report`] has names
 //! from the public list, numbers and fixed texts.
 
-use crate::budget::Failed;
+use crate::failed::{Failed, twice_if_it_may_pass};
 use crate::folder::{Folder, Got, SavedPage};
 use crate::judge::measured_page;
 use crate::list::Entry;
-use crate::recording::Times;
+use crate::recording::{Times, tenths};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fmt::Write;
@@ -95,10 +95,6 @@ impl Moment {
     }
 }
 
-fn tenths(number: f64) -> f64 {
-    (number * 10.0).round() / 10.0
-}
-
 /// A time as the table has it.
 fn shown(took: Option<f64>) -> String {
     took.map_or("none".to_owned(), |took| format!("{:.1}", tenths(took)))
@@ -112,6 +108,7 @@ pub struct Checked {
 }
 
 impl Checked {
+    /// The goals it misses. None for a page without figures, which `result` tells apart.
     fn missed(&self) -> Vec<&'static str> {
         let Ok((own, system_engine)) = &self.result else {
             return Vec::new();
@@ -146,7 +143,7 @@ impl Before {
         match self {
             Before::Known(kept) => match kept.get(page) {
                 Some(before) => format!(" (was {})", shown(took(before))),
-                None => " (new)".to_owned(),
+                None => " (not timed before)".to_owned(),
             },
             Before::NotAsked | Before::Unknown => String::new(),
         }
@@ -166,10 +163,7 @@ pub fn check(
     let mut look_at = |entry: &Entry| {
         let (page, files, measures) = measured_page(entry, &folder(entry))?;
         let measures = measures.ok_or("was not measured in the system engine")?;
-        let own = match measure(&page, &files) {
-            Err(why) if why.may_pass() => measure(&page, &files),
-            result => result,
-        };
+        let own = twice_if_it_may_pass(|| measure(&page, &files));
         Ok((own.map_err(Failed::text)?, measures.times))
     };
     let checked = pages.iter().map(|entry| {
@@ -351,7 +345,10 @@ mod tests {
                     | **20.0** (was 16.7) / 16.7 | 16.7 (was 16.7) / 16.7 \
                     | none (was 100.0) / 100 | 1 missed |";
         assert!(text.contains(line), "{text}");
-        assert!(text.contains("| added | 100.0 (new) / 100 |"), "{text}");
+        assert!(
+            text.contains("| added | 100.0 (not timed before) / 100 |"),
+            "{text}"
+        );
         assert!(text.contains("1 of 2 meet every goal"), "{text}");
         for unreadable in [None, Some("other")] {
             let text = report.text(&Before::read(unreadable));

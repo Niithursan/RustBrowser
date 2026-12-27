@@ -7,7 +7,7 @@ use super::parts;
 use super::record::{answer_from, engine_version, settle};
 use crate::folder::Folder;
 use crate::recording::{
-    Measures, Memory, MemoryRun, OPENINGS, STEPS, Steps, Times, View, ZOOMS, middle,
+    Measures, Memory, MemoryRun, OPENINGS, STEPS, Steps, Times, View, ZOOMS, middle, tenths,
 };
 use crate::trace::Span;
 use std::time::{Duration, Instant};
@@ -174,10 +174,6 @@ fn steps(
         gap *= 2;
     }
     Err("a step has no picture in the trace".to_owned())
-}
-
-fn tenths(number: f64) -> f64 {
-    (number * 10.0).round() / 10.0
 }
 
 /// Measures each of these pages, and calls `then` with what was found. The memory of all is

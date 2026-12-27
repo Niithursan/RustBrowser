@@ -3,7 +3,7 @@
 
 mod times;
 
-use crate::budget::Failed;
+use crate::failed::Failed;
 use crate::folder::{Got, SavedPage};
 use crate::own;
 use crate::recording::View;
@@ -89,6 +89,7 @@ impl PageProcesses {
             left_out: page.left_out.iter().map(|l| l.address.as_str()).collect(),
             bell,
             is_complete: false,
+            pictures: 0,
         };
         tab.process.set_shown(true);
         tab.size(view)?;
@@ -109,6 +110,8 @@ struct Tab<'a> {
     bell: Arc<Bell>,
     /// The page has said that it is.
     is_complete: bool,
+    /// How many have come.
+    pictures: usize,
 }
 
 impl Tab<'_> {
@@ -184,6 +187,7 @@ impl Tab<'_> {
         for change in self.process.pump() {
             found |= is_it(&change);
             self.is_complete |= change == Change::Complete;
+            self.pictures += usize::from(change == Change::Picture);
             match change {
                 Change::Wanted(wanted) => self.give(&wanted)?,
                 Change::Stopped(Stop::OverMemory) => return Err(Failed::OverLimit),

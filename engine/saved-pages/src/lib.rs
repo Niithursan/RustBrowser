@@ -16,6 +16,7 @@ pub mod budget;
 #[cfg(feature = "system-engine")]
 pub mod client;
 pub mod compare;
+pub mod failed;
 pub mod folder;
 pub mod judge;
 pub mod list;

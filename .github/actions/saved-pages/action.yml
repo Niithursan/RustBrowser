@@ -67,7 +67,8 @@ runs:
         cargo build --release --locked -p rust-browser-page
         cargo run --release --locked -p own-engine-saved-pages --no-default-features -- memory $ZOOMS
     # Both one after the other on this machine, as machines differ more than changes do. The
-    # programs from before write their own times into a file, as the messages between the two
+    # programs from before are built in a folder of their own: in a shared one Cargo takes them
+    # for those of this checkout, as only the crates' places within it count. They write their times into a file, as the messages between the two
     # programs may have changed since; they may also be too old to do that. Both read the list
     # of pages of this checkout, which is the one that fits the pages.
     - if: inputs.key != '' && inputs.only-speed == 'true'
@@ -76,7 +77,6 @@ runs:
         SAVED_PAGES: ${{ github.workspace }}/saved-pages-private
         SAVED_PAGES_LISTS: ${{ github.workspace }}/engine/tests/saved-pages
         PAGE_LOCKDOWN: appcontainer
-        CARGO_TARGET_DIR: ${{ github.workspace }}/target
       run: |
         kept="$(cygpath -m "$RUNNER_TEMP")/speed-before.json"
         before="$(cygpath -m "$RUNNER_TEMP")/before"
@@ -87,7 +87,7 @@ runs:
         git worktree add --detach "$before" HEAD^1
         # Without a summary, so that only the table with both is in it.
         if ! (cd "$before" && build &&
-              env -u GITHUB_STEP_SUMMARY "$CARGO_TARGET_DIR/release/saved-pages" \
+              env -u GITHUB_STEP_SUMMARY target/release/saved-pages \
                 speed --report-only "--save=$kept" > /dev/null); then
           echo 'The commit before could not be timed whole.'
         fi

@@ -267,7 +267,7 @@ averaged across pages.
 - **In pull requests** the job "Engine speed (reported only)" times the pages with the
   programs of `main` and then with those of the change, on the same machine, and shows both in
   its summary. It never fails, as GitHub's machines differ too much. If `main` cannot do this
-  yet, or not every page could be timed there, it says so or leaves those times out.
+  yet, or not every page could be timed there, it says so.
   `--save=FILE` and `--before=FILE` do the same by hand.
 
 ## How pages are saved
