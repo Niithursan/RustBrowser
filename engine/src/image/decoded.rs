@@ -262,7 +262,7 @@ impl Decoded {
         self.sizes.clear();
         self.stop();
         for (place, shown) in uses.iter().enumerate() {
-            let distance = shown.distance(&screen);
+            let distance = shown.distance(screen);
             if distance > FAR {
                 continue;
             }

@@ -84,7 +84,8 @@ fetch, and bring the list up to date with it.
 - The engine cannot say scrolled sizes (`data-expected-scroll-...`), paddings, margins
   and `display` yet. A check that asks for one fails as "not measured": 9 of the 578 do.
 - Pages are drawn without the page area's scrollbars, whatever their `overflow` says: the
-  bars are the browser's and take room, on a test and its reference alike.
+  bars are the browser's and take room, on a test and its reference alike. Boxes that scroll
+  on their own scroll there too, with bars that have no width.
 - 10 seconds for a test and its references together count as a hang (`LIMIT` in
   `engine/layout-tests/src/main.rs`; change it only with a written reason). Tests run in
   processes of their own, so a crash or a hang costs only that test.
