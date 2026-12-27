@@ -225,6 +225,74 @@ fn a_picture_has_the_size_it_is_given_and_keeps_its_shape() {
 
 /// Edge's numbers, for this picture's shape.
 #[test]
+fn a_picture_shows_the_first_source_that_suits() {
+    // 40 by 24 or 20 by 12 in green is the source, 10 by 6 in red its own file.
+    let picture = |sources: &str, img: &str| format!("<picture>{sources}{img}</picture>");
+    let own = "<img src=tile.png>";
+    for sources in [
+        "<source srcset=solid.png>",
+        "<source srcset=tile.png media='(min-width: 5000px)'><source srcset=solid.png>",
+        "<source srcset=solid.png media='(min-width: 50px)'><source srcset=tile.png>",
+        "<source srcset=tile.png type=image/webp><source srcset=solid.png type=image/png>",
+        "<source srcset=solid.png type='IMAGE/PNG; a=b'>",
+        "<source srcset=solid.png type=''>",
+        "<source srcset='solid.png 1x, tile.png 2x'>",
+        "<source srcset='tile.png 2x, solid.png'>",
+        "<source srcset=',solid.png,'>",
+        "<source srcset=''><source srcset=solid.png>",
+        "<source src=tile.png><source srcset=solid.png>",
+        "<source srcset=tile.png media=print><source srcset=solid.png>",
+    ] {
+        for img in [own, "<img>"] {
+            let page = picture(sources, img);
+            check(&[(&page, GREEN, [0, 0, 20, 12], 240)]);
+        }
+    }
+    for page in [
+        picture("", "<img src=solid.png><source srcset=tile.png>"),
+        picture(
+            "<source srcset=tile.png>",
+            "<span><img src=solid.png></span>",
+        ),
+        picture("<p style='margin: 0'><source srcset=tile.png></p>", "<img src=solid.png>"),
+        "<source srcset=tile.png><img src=solid.png>".to_owned(),
+    ] {
+        check(&[(&page, GREEN, [0, 0, 20, 12], 240)]);
+    }
+}
+
+#[test]
+fn a_source_that_states_a_size_gives_the_picture_that_size() {
+    let source = "<source srcset=solid.png";
+    check(&[
+        (
+            &format!("<picture>{source} width=40 height=6><img src=tile.png width=9 height=9>"),
+            GREEN,
+            [0, 1, 40, 7],
+            240,
+        ),
+        (
+            &format!("<picture>{source} width=40><img src=tile.png width=9 height=9>"),
+            GREEN,
+            [0, 0, 40, 24],
+            960,
+        ),
+        (
+            &format!("<picture>{source}><img src=tile.png width=40 height=24>"),
+            GREEN,
+            [0, 0, 40, 24],
+            960,
+        ),
+        (
+            &format!("<picture>{source} width=9 height=24><img src=tile.png style='width: 40px'>"),
+            GREEN,
+            [0, 0, 40, 24],
+            960,
+        ),
+    ]);
+}
+
+#[test]
 fn a_picture_keeps_its_shape_in_a_flex_container() {
     let flex = |style: &str, picture: &str| {
         format!("<div style='display: flex; {style}'><img src=solid.png {picture}></div>")

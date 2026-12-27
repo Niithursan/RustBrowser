@@ -827,7 +827,8 @@ impl Building {
                                 reading.picture(source, style, picture);
                             }
                             Seen::Awaited => {
-                                let (width, height) = style::stated_size(e).unwrap_or_default();
+                                let stated = styles.stated_size(document, source.node, e);
+                                let (width, height) = stated.unwrap_or_default();
                                 let space = Picture {
                                     image: None,
                                     width,
@@ -840,7 +841,8 @@ impl Building {
                                     Missing::Broken => None,
                                     Missing::Space(Some(size)) => Some(Picture::new(None, size)),
                                     Missing::Space(None) => {
-                                        style::stated_size(e).map(|(width, height)| Picture {
+                                        let stated = styles.stated_size(document, source.node, e);
+                                        stated.map(|(width, height)| Picture {
                                             image: None,
                                             width,
                                             height,

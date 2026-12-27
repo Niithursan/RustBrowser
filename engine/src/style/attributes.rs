@@ -36,6 +36,8 @@ pub struct Surroundings<'a> {
     pub quirks: bool,
     pub body: BodyColors,
     pub tables: &'a mut Tables,
+    /// Whose `width` and `height` say how large the element is, if it is a picture.
+    pub sized_by: &'a Element,
 }
 
 /// What each table with a row or column in it says about them and its cells: read once,
@@ -113,7 +115,9 @@ pub fn hints(
         }
         "br" => hints.clear(),
         "hr" => hints.horizontal_rule(),
-        "img" | "input" | "iframe" | "embed" | "object" => hints.embedded(page.quirks),
+        "img" | "input" | "iframe" | "embed" | "object" => {
+            hints.embedded(page.quirks, page.sized_by);
+        }
         "table" => {
             // In quirks mode a table takes no colour from what is around it (the Quirks
             // Mode standard).
@@ -324,13 +328,16 @@ impl Hints<'_> {
     }
 
     /// A picture, an embedded page, or what stands for one.
-    fn embedded(&mut self, quirks: bool) {
+    fn embedded(&mut self, quirks: bool, sized_by: &Element) {
         let name = self.element.name.as_str();
         if name == "input" && !super::is_picture(self.element) {
             return;
         }
-        self.size("width", Property::Width);
-        self.size("height", Property::Height);
+        for (name, property) in [("width", Property::Width), ("height", Property::Height)] {
+            if let Some(length) = sized_by.attribute(name).and_then(dimension) {
+                self.set(property, Declared::Size(SizeValue::Length(length)));
+            }
+        }
         let align = self.lower("align");
         match align.as_deref() {
             Some("left") => self.float(Float::Left),

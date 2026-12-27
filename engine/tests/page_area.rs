@@ -265,6 +265,27 @@ fn a_picture_that_only_another_size_needs_is_shown_there() {
     assert_eq!(page.missing_files(), ["https://a.example/wide.png"]);
 }
 
+#[test]
+fn a_source_of_a_picture_is_chosen_again_for_another_size() {
+    let image = |name: &str, colour| PageFile {
+        address: format!("https://a.example/{name}.png"),
+        bytes: pixel(colour),
+    };
+    let html = "<picture><source media='(min-width: 400px)' srcset=wide.png width=30 height=30>\
+                <img src=narrow.png width=20 height=20></picture>";
+    let mut page = load_with(html, &[], vec![image("narrow", RED), image("wide", GREEN)]);
+    for (size, colour, inside) in [(NARROW, RED, 19), (WIDE, GREEN, 29), (NARROW, RED, 19)] {
+        let picture = draw(&mut page, size);
+        assert_eq!(at(&picture, inside, 5), colour);
+        assert_eq!(at(&picture, inside + 1, 5), WHITE);
+    }
+    let mut page = load(html);
+    draw(&mut page, NARROW);
+    assert_eq!(page.missing_files(), ["https://a.example/narrow.png"]);
+    draw(&mut page, WIDE);
+    assert_eq!(page.missing_files(), ["https://a.example/wide.png"]);
+}
+
 /// A page that arrives in pieces, with what it reported.
 struct Tab {
     page: Page,

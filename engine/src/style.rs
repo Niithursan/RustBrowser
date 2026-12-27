@@ -11,6 +11,7 @@ pub mod grid;
 pub(crate) mod matching;
 pub mod media;
 pub mod sheets;
+mod sources;
 mod supports;
 pub mod values;
 pub mod variables;
@@ -35,6 +36,7 @@ pub use grid::GridStyle;
 use matching::{Context, Positions};
 use media::Sides;
 use sheets::{Block, RuleSet, Written};
+use sources::SourceMedia;
 use std::collections::{BTreeSet, HashMap};
 use std::hash::{Hash, Hasher};
 use std::sync::{Arc, OnceLock};
@@ -839,6 +841,8 @@ pub struct Styles {
     /// The `::before`, `::after` and markers of elements that have them, and what
     /// stands for pictures that are not there.
     pseudo: HashMap<(NodeId, PseudoElement), StyleId>,
+    /// The `<source>` of each picture that does not show its own file.
+    sources: HashMap<NodeId, NodeId>,
     /// See [`Styles::memory`].
     memory: usize,
     made_for: MadeFor,
@@ -852,6 +856,8 @@ struct MadeFor {
     media: Vec<bool>,
     /// The sides that units in what counted for any element go by.
     sides: Sides,
+    /// What the sources of pictures go by.
+    sources: SourceMedia,
 }
 
 impl Default for MadeFor {
@@ -860,6 +866,7 @@ impl Default for MadeFor {
             viewport: Viewport::ASSUMED,
             media: Vec::new(),
             sides: Sides::default(),
+            sources: SourceMedia::default(),
         }
     }
 }
@@ -870,6 +877,7 @@ impl MadeFor {
             viewport,
             media: rules.media_in(viewport),
             sides: Sides::default(),
+            sources: SourceMedia::default(),
         }
     }
 
@@ -877,6 +885,7 @@ impl MadeFor {
     fn suits(&self, rules: &RuleSet, viewport: Viewport) -> bool {
         viewport == self.viewport
             || (self.sides.same_in(self.viewport, viewport)
+                && self.sources.same_in(viewport)
                 && rules.media_in(viewport) == self.media)
     }
 }
@@ -893,7 +902,7 @@ const MOST_MATH: usize = 64 << 20;
 impl Styles {
     /// About the most that the different styles take.
     pub fn memory(&self) -> usize {
-        self.memory
+        self.memory + self.made_for.sources.memory()
     }
 
     pub fn of(&self, node: NodeId) -> Option<&ComputedStyle> {
@@ -919,7 +928,50 @@ impl Styles {
 
     /// Whether another page area can make them different.
     pub fn go_by_area(&self) -> bool {
-        self.made_for.sides != Sides::default() || !self.made_for.media.is_empty()
+        self.made_for.sides != Sides::default()
+            || !self.made_for.media.is_empty()
+            || !self.made_for.sources.is_empty()
+    }
+
+    /// The address of the file that the picture `element` at `node` shows, as written.
+    pub fn picture_address<'a>(
+        &self,
+        document: &'a Document,
+        node: NodeId,
+        element: &'a Element,
+    ) -> Option<&'a str> {
+        let source = self.sources.get(&node).and_then(|at| document.element(*at));
+        let own = || {
+            element
+                .attribute("src")
+                .filter(|src| !src.trim().is_empty())
+        };
+        source.and_then(sources::address).or_else(own)
+    }
+
+    /// The width and height of the picture `element` at `node` in pixels, if the page says
+    /// both in attributes.
+    pub fn stated_size(
+        &self,
+        document: &Document,
+        node: NodeId,
+        element: &Element,
+    ) -> Option<(f32, f32)> {
+        stated_size(self.sized_by(document, node, element))
+    }
+
+    /// The element whose `width` and `height` are the picture's.
+    fn sized_by<'a>(
+        &self,
+        document: &'a Document,
+        node: NodeId,
+        element: &'a Element,
+    ) -> &'a Element {
+        let source = self.sources.get(&node).and_then(|at| document.element(*at));
+        let has_size = |source: &&Element| {
+            source.attribute("width").is_some() || source.attribute("height").is_some()
+        };
+        source.filter(has_size).unwrap_or(element)
     }
 
     #[cfg(test)]
@@ -1009,7 +1061,10 @@ impl Styles {
             Seen::Picture(..) => style.display = on_its_own_without_items(style.display),
             Seen::Awaited => style.display = on_its_own_without_items(style.display),
             _ if stands_empty => style.display = on_its_own_without_items(style.display),
-            Seen::Missing(Missing::Space(_)) => self.keep_space(id, &mut style, element),
+            Seen::Missing(Missing::Space(_)) => {
+                let sized = self.stated_size(document, id, element).is_some();
+                self.keep_space(id, &mut style, element, sized);
+            }
             Seen::Missing(Missing::Broken) => {
                 self.break_picture(id, &mut style, element, picture.named);
             }
@@ -1019,12 +1074,16 @@ impl Styles {
 
     /// The same as [`Styles::break_picture`] for a picture that keeps the space it would
     /// have: nothing stands in it but the words that the page has for it, with an icon.
-    fn keep_space(&mut self, node: NodeId, style: &mut ComputedStyle, element: &Element) {
+    fn keep_space(
+        &mut self,
+        node: NodeId,
+        style: &mut ComputedStyle,
+        element: &Element,
+        sized: bool,
+    ) {
         style.display = on_its_own_without_items(style.display);
         if picture_text(element).is_some_and(|text| !text.is_empty()) {
-            style.clips |= style.width != Size::Auto
-                || style.height != Size::Auto
-                || stated_size(element).is_some();
+            style.clips |= style.width != Size::Auto || style.height != Size::Auto || sized;
             self.add_icon_and_words(node, style, true);
         }
     }
@@ -1531,6 +1590,12 @@ impl Computing {
                     .and_then(|p| document.nodes.get(p))
                     .is_some_and(|p| matches!(p.data, NodeData::Document { .. }));
                 let picture = is_picture(element);
+                if picture {
+                    let made_for = &mut styles.made_for;
+                    let (area, media) = (made_for.viewport, &mut made_for.sources);
+                    let source = sources::chosen(document, id, area, media, ignored);
+                    styles.sources.extend(source.map(|source| (id, source)));
+                }
                 let media = &styles.made_for.media;
                 let mut cascade = Cascade::new(&context, ancestors, (page_rules, media), id);
                 // The words in a header cell are in the middle unless something around
@@ -1547,6 +1612,7 @@ impl Computing {
                     quirks: *quirks,
                     body: *body,
                     tables,
+                    sized_by: styles.sized_by(document, id, element),
                 };
                 let written = attributes::hints(&mut page, id, element, base, images);
                 cascade.hints.properties.extend(written);
@@ -1653,9 +1719,7 @@ impl Computing {
                 styles.add_marker(id, None, &style);
                 styles.add_text_item(id, None, &style);
                 if picture && shown {
-                    let source = element
-                        .attribute("src")
-                        .filter(|src| !src.trim().is_empty());
+                    let source = styles.picture_address(document, id, element);
                     if let Some(source) = source {
                         images.want_for(id, base, source);
                     }
@@ -1744,7 +1808,7 @@ pub fn picture_text(element: &Element) -> Option<&str> {
 }
 
 /// The width and height of a picture in pixels, if its attributes say both.
-pub fn stated_size(element: &Element) -> Option<(f32, f32)> {
+fn stated_size(element: &Element) -> Option<(f32, f32)> {
     let side = |name| match attributes::dimension(element.attribute(name)?)? {
         Length::Px(px) if px > 0.0 => Some(px),
         _ => None,

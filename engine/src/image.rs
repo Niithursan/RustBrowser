@@ -581,8 +581,13 @@ fn has_other_ending(address: &str) -> bool {
 
 /// The same for a file that says itself which type it is.
 fn is_other_type(kind: &str) -> bool {
+    kind.starts_with("image/") && !is_our_type(kind)
+}
+
+/// Whether a type, in small letters, is that of pictures we support.
+pub fn is_our_type(kind: &str) -> bool {
     let picture = kind.strip_prefix("image/");
-    picture.is_some_and(|kind| !matches!(kind, "png" | "jpeg" | "jpg" | "gif" | "apng"))
+    picture.is_some_and(|kind| matches!(kind, "png" | "jpeg" | "jpg" | "gif" | "apng"))
 }
 
 /// How a picture is scaled along one side.

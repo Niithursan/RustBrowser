@@ -366,7 +366,7 @@ impl<'a> Look<'a> {
                 {
                     let opacity = self.opacity(node, &mut opacities);
                     pictures.push(SeenPicture {
-                        address: self.picture_address(element),
+                        address: self.picture_address(node, element),
                         alt: element.attribute("alt").map(str::to_owned),
                         own: match self.images.of_element(node) {
                             image::Seen::Picture(_, (width, height)) => {
@@ -575,7 +575,7 @@ impl<'a> Look<'a> {
             let Some(element) = element.filter(|element| is_picture(element)) else {
                 continue;
             };
-            let address = self.picture_address(element);
+            let address = self.picture_address(node, element);
             let style = self.styles.of(node);
             if style.is_some_and(|s| s.width != Size::Auto && s.height != Size::Auto) {
                 with.insert(address);
@@ -587,8 +587,9 @@ impl<'a> Look<'a> {
         without
     }
 
-    fn picture_address(&self, element: &Element) -> String {
-        let written = element.attribute("src").unwrap_or_default();
+    fn picture_address(&self, node: NodeId, element: &Element) -> String {
+        let written = self.styles.picture_address(self.document, node, element);
+        let written = written.unwrap_or_default();
         let address = self.base.resolve(written);
         address.map_or(written.to_owned(), |a| a.as_str().to_owned())
     }
