@@ -739,6 +739,33 @@ fn the_most_memory_a_page_process_used_is_known_after_it_gave_it_up() {
 }
 
 #[test]
+fn a_page_process_uses_no_cycles_once_it_has_nothing_to_do() {
+    let launcher = launcher();
+    let fonts = shared_fonts();
+    let signal = Arc::new(Signal::default());
+    let mut process = PageProcess::start(&launcher, &fonts, signal.wake()).unwrap();
+    signal.load(&mut process, content("boxes"), 0.0);
+    process.resize(800, 600, 1.0, 0).unwrap();
+    signal.loaded(&mut process, (800, 600));
+    // Nobody pumps meanwhile, so it is not even asked whether it is there.
+    let comes_to_rest = |process: &PageProcess| {
+        let end = Instant::now() + WAIT;
+        loop {
+            let before = process.cycles().unwrap();
+            std::thread::sleep(Duration::from_millis(50));
+            if process.cycles().unwrap() == before {
+                return before;
+            }
+            assert!(Instant::now() < end, "it never rests");
+        }
+    };
+    let at_rest = comes_to_rest(&process);
+    process.resize(900, 600, 1.0, 0).unwrap();
+    signal.until(&mut process, |p, _| picture_of(p, (900, 600)));
+    assert!(comes_to_rest(&process) > at_rest);
+}
+
+#[test]
 fn a_hidden_page_gives_up_its_decoded_pictures_and_comes_back_as_it_was() {
     let _turn = much_memory();
     const AREA: (u32, u32) = (800, 600);

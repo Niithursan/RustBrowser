@@ -1338,6 +1338,18 @@ impl Child {
         self.process.most_memory()
     }
 
+    /// How many processor cycles its threads have used so far. It is at rest for as long as
+    /// that stays the same. `None` if Windows does not say.
+    pub fn cycles(&self) -> Option<u64> {
+        use windows_sys::Win32::System::WindowsProgramming::QueryProcessCycleTime;
+        let mut cycles = 0;
+        // SAFETY: the process handle is open for as long as `self`, and Windows writes the
+        // number that it is given.
+        let is_known =
+            unsafe { QueryProcessCycleTime(self.process.handle.as_raw_handle(), &mut cycles) };
+        (is_known != 0).then_some(cycles)
+    }
+
     /// The memory the page process uses, its own and shared, for tests.
     #[cfg(feature = "misbehave")]
     pub fn memory_for_tests(&self) -> Option<u64> {

@@ -6,10 +6,10 @@
 //! wrong is one of the fixed texts here: an error's own text may quote the page.
 
 use crate::compare::{Numbers, compare};
-use crate::folder::{Folder, Got};
+use crate::folder::{Folder, Got, SavedPage};
 use crate::list::Entry;
 use crate::own;
-use crate::recording::{Recording, View};
+use crate::recording::{MEASURES, Measures, Recording, View};
 use std::fmt::Write;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -258,6 +258,20 @@ pub fn saved_files(entry: &Entry, folder: &Folder) -> Result<Vec<Got>, Trouble> 
         return Err(Trouble::WrongChecksum);
     }
     folder.files().map_err(unreadable)
+}
+
+/// A page that is as the list says with its files, and what the system engine needed for it
+/// if that was measured. Otherwise a fixed text says what is wrong.
+pub(crate) fn measured_page(
+    entry: &Entry,
+    folder: &Folder,
+) -> Result<(SavedPage, Vec<Got>, Option<Measures>), &'static str> {
+    let files = saved_files(entry, folder).map_err(Trouble::text)?;
+    let unreadable = |_| Trouble::Unreadable.text();
+    let page = folder.page().map_err(unreadable)?;
+    let is_measured = folder.path().join(MEASURES).exists();
+    let measures = is_measured.then(|| folder.read(MEASURES));
+    Ok((page, files, measures.transpose().map_err(unreadable)?))
 }
 
 fn compare_views(
