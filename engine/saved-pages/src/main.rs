@@ -174,22 +174,25 @@ impl Work {
         }
         let list = read_list(TASKS)?;
         let sums = answers::read_list(&read_list(ANSWERS)?);
-        let jobs = self.named(&names, |_| true)?.into_iter().map(|page| {
+        let address = |name: &str| {
+            let to = self.entries.iter().find(|entry| entry.name == name);
+            to.map(|entry| entry.address.clone())
+                .ok_or_else(|| format!("a task goes on to {name}, which is not in the list"))
+        };
+        let mut jobs = Vec::new();
+        for page in self.named(&names, |_| true)? {
             let entry = &self.entries[page];
-            let to = tasks::WAYS.iter().filter(|(from, _)| *from == entry.name);
-            let address = |name: &str| self.entries.iter().find(|e| e.name == name);
-            tasks::Job {
+            let ways = tasks::WAYS.iter().filter(|(from, _)| *from == entry.name);
+            jobs.push(tasks::Job {
                 entry: entry.clone(),
                 folder: self.folder(entry),
                 answers: answers::path(&self.root, &entry.name),
                 listed: sums.get(&entry.name).cloned(),
-                ways: to
-                    .filter_map(|(_, to)| address(to).map(|e| e.address.clone()))
-                    .collect(),
-            }
-        });
-        let report = tasks::check(jobs.collect(), &list, with_details)
-            .map_err(|why| format!("{TASKS}: {why}"))?;
+                ways: ways.map(|(_, to)| address(to)).collect::<Result<_, _>>()?,
+            });
+        }
+        let report =
+            tasks::check(jobs, &list, with_details).map_err(|why| format!("{TASKS}: {why}"))?;
         for line in report.0.iter().flat_map(|page| &page.details) {
             say(line);
         }

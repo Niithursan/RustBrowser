@@ -136,6 +136,18 @@ impl<'a> Live<'a> {
         events
     }
 
+    /// Goes to a part of the page, or back to where it was, as the browser asks for it.
+    pub fn go(&mut self, address: &str, to: Option<f32>) {
+        if let Some(to) = self.page.go_to(address, to.map(|y| [0.0, y])) {
+            self.scroll = to;
+        }
+        // It reports this if it does not reach that far.
+        self.input(Input::Focus(true));
+        while let Some(event) = self.page.next_event() {
+            self.hear(&event);
+        }
+    }
+
     /// What a person sees of the page, whatever it is scrolled to.
     pub fn look(&mut self) -> Option<Opened> {
         let seen = self.page.seen()?;

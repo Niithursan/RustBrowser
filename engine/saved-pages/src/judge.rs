@@ -102,8 +102,12 @@ impl Trouble {
             Trouble::OtherAnswers => {
                 "has other answers than the list: their checksum is another one"
             }
-            Trouble::OldAnswers => "has answers for another copy of the page",
-            Trouble::OtherText => "has other texts in the own engine than in the recording",
+            Trouble::OldAnswers => {
+                "has answers for another copy of the page, or to other questions"
+            }
+            Trouble::OtherText => {
+                "has other texts in the own engine than in the recording, or not all"
+            }
         }
     }
 }
@@ -190,13 +194,13 @@ pub fn judge(
 
 /// Does something with each of these, several at once, and gives the results in their order,
 /// or that it crashed or took too long.
-pub(crate) fn each<Job: Send + Sync + 'static, Done: Send + 'static>(
-    jobs: Vec<Job>,
-    work: impl Fn(&Job) -> Done + Send + Sync + 'static,
-) -> Vec<Result<Done, Trouble>> {
+pub(crate) fn each<One: Send + Sync + 'static, Given: Send + 'static>(
+    jobs: Vec<One>,
+    work: impl Fn(&One) -> Given + Send + Sync + 'static,
+) -> Vec<Result<Given, Trouble>> {
     let cores = thread::available_parallelism().map_or(1, usize::from);
     let count = jobs.len();
-    let mut results: Vec<Result<Done, Trouble>> = Vec::new();
+    let mut results: Vec<Result<Given, Trouble>> = Vec::new();
     results.resize_with(count, || Err(Trouble::TooSlow));
     let shared = Arc::new((jobs, work, AtomicUsize::new(0)));
     let (sender, receiver) = channel();
@@ -231,9 +235,9 @@ pub(crate) fn each<Job: Send + Sync + 'static, Done: Send + 'static>(
     results
 }
 
-type Done = (Result<Vec<Seen>, Trouble>, Vec<String>);
+type Given = (Result<Vec<Seen>, Trouble>, Vec<String>);
 
-fn look_at(entry: &Entry, folder: &Folder, with_details: bool) -> Done {
+fn look_at(entry: &Entry, folder: &Folder, with_details: bool) -> Given {
     let mut details = Vec::new();
     let result = compare_views(entry, folder, &mut |line| {
         if with_details {

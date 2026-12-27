@@ -117,7 +117,6 @@ fn check_answers(answers: &Answers) {
         (Landing::Nowhere, false),
     ];
     assert_eq!(landings, expected);
-    assert_eq!(answers.closed_details, 1);
 
     let line = "Word one two three four five six se\u{ad}ven eight\n\n";
     let copied: Vec<_> = answers
@@ -144,7 +143,7 @@ fn check_answers(answers: &Answers) {
         .iter()
         .find(|found| found.words == "word")
         .unwrap();
-    assert_eq!((word.count, word.of_all), (5, 5));
+    assert_eq!(word.count, 5);
 }
 
 #[test]

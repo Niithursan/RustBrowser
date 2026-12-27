@@ -13,6 +13,17 @@ use serde::de::DeserializeOwned;
 use serde_json::json;
 use std::time::Duration;
 
+/// Every text of the page, numbered as in `layout.js`.
+const TEXTS: &str = r"
+  const unread = new Set(['SCRIPT', 'STYLE', 'TEMPLATE', 'TEXTAREA', 'OPTION', 'TITLE']);
+  function* texts() {
+    const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+    while (walker.nextNode()) {
+      const [node, element] = [walker.currentNode, walker.currentNode.parentElement];
+      if (element && !unread.has(element.tagName) && /[^ \t\n\r\f]/.test(node.data)) yield node;
+    }
+  }";
+
 /// Goes to a part of the page, and gives how far down the window is then, the furthest it
 /// can be, the number of the first text from the part on, if there is a part, and whether
 /// that is in a closed `<details>`. Texts are numbered as in `layout.js`. `null` if it did
@@ -26,12 +37,8 @@ const GO: &str = r"((address, start) => {
   if (name) location.hash = name; else location.href = address;
   if (location.href !== address) return null;
   const from = document.querySelector(':target');
-  const unread = new Set(['SCRIPT', 'STYLE', 'TEMPLATE', 'TEXTAREA', 'OPTION', 'TITLE']);
-  const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
   let text = 0;
-  while (from && walker.nextNode()) {
-    const [node, element] = [walker.currentNode, walker.currentNode.parentElement];
-    if (!element || unread.has(element.tagName) || !/[^ \t\n\r\f]/.test(node.data)) continue;
+  for (const node of from ? texts() : []) {
     if (!(from.compareDocumentPosition(node) & Node.DOCUMENT_POSITION_PRECEDING)) break;
     text += 1;
   }
@@ -54,12 +61,8 @@ const COUNT: &str = r"((words) => {
 
 /// How far down the page the first word of this text is, if it shows.
 const TOP: &str = r"((number) => {
-  const unread = new Set(['SCRIPT', 'STYLE', 'TEMPLATE', 'TEXTAREA', 'OPTION', 'TITLE']);
-  const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
   let text = 0;
-  while (walker.nextNode()) {
-    const [node, element] = [walker.currentNode, walker.currentNode.parentElement];
-    if (!element || unread.has(element.tagName) || !/[^ \t\n\r\f]/.test(node.data)) continue;
+  for (const node of texts()) {
     if (text++ < number) continue;
     const word = node.data.match(/[^ \t\n\r\f]+/);
     const range = document.createRange();
@@ -138,8 +141,6 @@ pub fn answer_in(browser: &mut Browser, folder: &Folder) -> Result<Answers> {
         "document.querySelectorAll('details:not([open])').length",
     )?;
     let whole = whole(browser)?;
-    // This opens those in which it finds something.
-    let found_as_shown = counts(browser, &layout)?;
     browser.ask(OPEN)?;
     let opened = match closed_details {
         0 => None,
@@ -149,22 +150,15 @@ pub fn answer_in(browser: &mut Browser, folder: &Folder) -> Result<Answers> {
         section.to = opened_section(browser, &section.address)?;
     }
     add_style(browser, ALL_CAN_BE_MARKED)?;
-    let of_all = counts(browser, &layout)?;
     let found = words_to_find(&layout)
         .into_iter()
-        .zip(found_as_shown.into_iter().zip(of_all));
+        .zip(counts(browser, &layout)?)
+        .map(|(words, count)| Found { words, count });
     Ok(Answers {
         engine: engine_version()?,
         page: folder.checksum()?,
-        closed_details,
         sections,
-        found: found
-            .map(|(words, (count, of_all))| Found {
-                words,
-                count,
-                of_all,
-            })
-            .collect(),
+        found: found.collect(),
         whole: Copied {
             text: whole,
             opened,
@@ -258,7 +252,13 @@ fn sections(browser: &mut Browser, layout: &Layout, address: &str) -> Result<Vec
 
 /// See [`GO`].
 fn go(browser: &mut Browser, address: &str) -> Result<(f64, f64, Option<usize>, bool)> {
-    let went: Option<_> = ask(browser, &format!("{GO}({}, {START})", json!(address)))?;
+    let went: Option<_> = ask(
+        browser,
+        &format!(
+            "(() => {{ {TEXTS}; return {GO}({}, {START}) }})()",
+            json!(address)
+        ),
+    )?;
     went.ok_or_else(|| "the system engine did not follow a link".to_owned())
 }
 
@@ -267,7 +267,10 @@ fn opened_section(browser: &mut Browser, address: &str) -> Result<Landing> {
     browser.ask("getSelection().empty()")?;
     let (scroll, furthest, text, _) = go(browser, address)?;
     let text = text.ok_or("a part of the page is gone")?;
-    let top: Option<f64> = ask(browser, &format!("{TOP}({text})"))?;
+    let top: Option<f64> = ask(
+        browser,
+        &format!("(() => {{ {TEXTS}; return {TOP}({text}) }})()"),
+    )?;
     let top = top.ok_or("a link leads to a word that does not show")?;
     Ok(Landing::Word {
         at: Word { text, word: 0 },

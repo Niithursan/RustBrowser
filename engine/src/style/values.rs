@@ -1819,8 +1819,7 @@ fn flex_flow(values: &[Sibling<'_>]) -> Option<Vec<(Property, Declared)>> {
 
 fn scroll_margin(item: Sibling<'_>) -> Option<Declared> {
     let length = length(item)?;
-    (!matches!(length, Length::Percent(_)))
-        .then_some(Declared::Margin(LengthOrAuto::Length(length)))
+    (!length.has_percentage()).then_some(Declared::Margin(LengthOrAuto::Length(length)))
 }
 
 /// `scroll-margin` and `scroll-margin-block`: only the top one counts here, but all have to

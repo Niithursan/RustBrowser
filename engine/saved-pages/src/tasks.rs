@@ -93,11 +93,21 @@ pub struct Tally {
     pub tried: usize,
     pub right: usize,
     /// What the accepted difference in a closed `<details>` explains: links to a part in
-    /// there, matches found there, or lines copied from there.
+    /// there, lines copied from there, or paragraphs in the heading of one, which are not
+    /// tried.
     pub excepted: usize,
 }
 
 impl Tally {
+    fn new(kind: Kind) -> Tally {
+        Tally {
+            kind,
+            tried: 0,
+            right: 0,
+            excepted: 0,
+        }
+    }
+
     fn passes(&self) -> bool {
         self.right == self.tried
     }
@@ -132,9 +142,20 @@ pub fn check(jobs: Vec<Job>, list: &str, with_details: bool) -> Result<Report, S
         let (result, details) = done.unwrap_or_else(|why| (Err(why), Vec::new()));
         let result = match result {
             Err(why) => Err(why),
-            Ok(tallies) => {
+            Ok(mut tallies) => {
+                let own = of_page(list, &name);
+                let is_listed = |kind| own.lines().any(|line| is_about(line, &task(&name, kind)));
+                // One in the list that the page gives no occasion for any more went wrong.
+                for kind in Kind::ALL.into_iter().filter(|kind| is_listed(*kind)) {
+                    if !tallies.iter().any(|tally| tally.kind == kind) {
+                        tallies.push(Tally {
+                            tried: 1,
+                            ..Tally::new(kind)
+                        });
+                    }
+                }
                 let tasks: Vec<String> = tallies.iter().map(|t| task(&name, t.kind)).collect();
-                let own = with_missing(&of_page(list, &name), &name, &tasks);
+                let own = with_missing(&own, &name, &tasks);
                 let standings = standings(&own, &tasks)?;
                 Ok(tallies.into_iter().zip(standings).collect())
             }
@@ -160,25 +181,27 @@ fn of_page(list: &str, page: &str) -> String {
     own.map(|line| format!("{line}\n")).collect()
 }
 
+/// Whether this line of the list is about this task.
+fn is_about(line: &str, task: &str) -> bool {
+    line.split_whitespace().next() == Some(task)
+}
+
 /// The list with a line for each of these tasks of a page: those it does not have wait.
 fn with_missing(list: &str, page: &str, tasks: &[String]) -> String {
-    let own = of_page(list, page);
-    let is_there = |task: &&String| {
-        own.lines()
-            .any(|line| line.split(' ').next() == Some(task.as_str()))
-    };
-    let missing = tasks.iter().filter(|task| !is_there(task));
-    let missing: String = missing.map(|task| format!("{task} waits\n")).collect();
-    let last = own.lines().last();
-    match last.and_then(|last| {
-        list.find(&format!("{last}\n"))
-            .map(|at| at + last.len() + 1)
-    }) {
-        Some(end) => format!("{}{missing}{}", &list[..end], &list[end..]),
-        None if missing.is_empty() => list.to_owned(),
-        None if list.is_empty() => missing,
-        None => format!("{list}\n{missing}"),
-    }
+    let mut lines: Vec<String> = list.lines().map(str::to_owned).collect();
+    let is_there = |task: &&String| lines.iter().any(|line| is_about(line, task));
+    let missing: Vec<String> = tasks
+        .iter()
+        .filter(|task| !is_there(task))
+        .map(|task| format!("{task} waits"))
+        .collect();
+    let own = |line: &String| line.trim().split('/').next() == Some(page);
+    let after = lines
+        .iter()
+        .rposition(own)
+        .map_or(lines.len(), |last| last + 1);
+    lines.splice(after..after, missing);
+    lines.iter().map(|line| format!("{line}\n")).collect()
 }
 
 /// Every line of the list is about a task on one of these pages, and every page has some.
@@ -221,39 +244,23 @@ fn look_at(job: &Job, tell: &mut dyn FnMut(String)) -> Result<Vec<Tally>, Troubl
     };
     let mut live = open([0.0; 2])?;
     let own = live.look().ok_or(Trouble::NothingShown)?;
-    let edge = &recording.layout;
+    let recorded = &recording.layout;
     let is_same =
         |(a, b): (&crate::recording::Text, &crate::recording::Text)| words(a).eq(words(b));
-    let has_same = edge.texts.len() == own.layout.texts.len()
-        && edge.texts.iter().zip(&own.layout.texts).all(is_same);
+    let has_same = recorded.texts.len() == own.layout.texts.len()
+        && recorded.texts.iter().zip(&own.layout.texts).all(is_same);
     // Its texts are known by their numbers.
     if !has_same || !own.is_whole {
         return Err(Trouble::OtherText);
     }
     let address = own::address(&files[0]);
-    // What was chosen when the answers were recorded is chosen in the same way now.
-    let is_complete = answers
-        .sections
-        .iter()
-        .map(|s| &s.address)
-        .eq(&section_links(edge, address))
-        && answers
-            .found
-            .iter()
-            .map(|f| &f.words)
-            .eq(&words_to_find(edge))
-        && answers
-            .paragraphs
-            .iter()
-            .map(|p| &p.at)
-            .eq(&paragraphs_to_copy(edge));
-    if !is_complete {
+    if !are_asked(&answers, recorded, address) {
         return Err(Trouble::OldAnswers);
     }
     let mut reader = Reader {
         live: &mut live,
         own: &own,
-        edge,
+        recorded,
         address,
         tell,
     };
@@ -272,6 +279,16 @@ fn look_at(job: &Job, tell: &mut dyn FnMut(String)) -> Result<Vec<Tally>, Troubl
     Ok(tallies)
 }
 
+/// What was chosen when the answers were recorded is chosen in the same way now.
+fn are_asked(answers: &Answers, recorded: &Layout, address: &str) -> bool {
+    let sections = answers.sections.iter().map(|section| &section.address);
+    let found = answers.found.iter().map(|found| &found.words);
+    let paragraphs = answers.paragraphs.iter().map(|paragraph| &paragraph.at);
+    sections.eq(&section_links(recorded, address))
+        && found.eq(&words_to_find(recorded))
+        && paragraphs.eq(&paragraphs_to_copy(recorded))
+}
+
 /// The words of a text, however they are broken over lines.
 fn words(text: &crate::recording::Text) -> impl Iterator<Item = &str> {
     let words = text.words.iter().map(|(word, _)| word.as_str());
@@ -281,7 +298,7 @@ fn words(text: &crate::recording::Text) -> impl Iterator<Item = &str> {
 struct Reader<'a, 'b> {
     live: &'a mut Live<'b>,
     own: &'a Opened,
-    edge: &'a Layout,
+    recorded: &'a Layout,
     address: &'a str,
     /// Told of everything that goes wrong, with text of the page.
     tell: &'a mut dyn FnMut(String),
@@ -290,7 +307,7 @@ struct Reader<'a, 'b> {
 impl Reader<'_, '_> {
     /// Where the own engine has a word of the recording, as far as it shows.
     fn place(&self, at: Word) -> Option<Place> {
-        let before = &self.edge.texts.get(at.text)?.words[..=at.word];
+        let before = &self.recorded.texts.get(at.text)?.words[..=at.word];
         let number = before.iter().filter(|(word, _)| !word.is_empty()).count();
         let own = self.own.layout.texts.get(at.text)?.words.iter();
         let (_, place) = own.filter(|(word, _)| !word.is_empty()).nth(number - 1)?;
@@ -299,7 +316,7 @@ impl Reader<'_, '_> {
 
     /// Scrolls to a place, and gives the middle of it in the window.
     fn bring(&mut self, place: &Place) -> (f32, f32) {
-        let top = scroll_to(place, self.edge.area[1]);
+        let top = scroll_to(place, self.recorded.area[1]);
         self.go(None, Some(top as f32));
         let [x, y, width, height] = place.at.map(|n| n as f32);
         (x + width / 2.0, y + height / 2.0 - self.live.scroll[1])
@@ -307,17 +324,7 @@ impl Reader<'_, '_> {
 
     /// Goes to a part of the page, or back to where it was, as the browser asks for it.
     fn go(&mut self, part: Option<&str>, to: Option<f32>) {
-        let to = to.map(|y| [0.0, y]);
-        if let Some(to) = self.live.page.go_to(part.unwrap_or(self.address), to) {
-            self.live.scroll = to;
-        }
-        // It reports this if it does not reach that far.
-        self.live.input(Input::Focus(true));
-        while let Some(event) = self.live.page.next_event() {
-            if let Event::Scrolled { x, y } = event {
-                self.live.scroll = [x, y];
-            }
-        }
+        self.live.go(part.unwrap_or(self.address), to);
     }
 
     /// Clicks, and gives where the link there leads.
@@ -359,7 +366,7 @@ impl Reader<'_, '_> {
         let place = self.own.layout.texts[text].words[word].1?;
         let [x, y, width, height] = place.at.map(|n| n as f32);
         let top = y - self.live.scroll[1];
-        if top < 0.0 || top + height > self.edge.area[1] as f32 - 20.0 {
+        if top < 0.0 || top + height > self.recorded.area[1] as f32 - 20.0 {
             return self.click_text(text);
         }
         self.click((x + width / 2.0, top + height / 2.0), 1)
@@ -369,13 +376,8 @@ impl Reader<'_, '_> {
     /// each page that a task goes on to. All addresses are compared, and [`MOST_CLICKED`]
     /// links, spread evenly, and those of the tasks are clicked.
     fn links(&mut self, ways: &[String]) -> Tally {
-        let mut tally = Tally {
-            kind: Kind::Links,
-            tried: 0,
-            right: 0,
-            excepted: 0,
-        };
-        let texts = self.edge.texts.iter().enumerate();
+        let mut tally = Tally::new(Kind::Links);
+        let texts = self.recorded.texts.iter().enumerate();
         let links = texts.filter(|(_, text)| first_piece(text).is_some());
         let links: Vec<(usize, &String)> = links
             .filter_map(|(number, text)| Some((number, text.link.as_ref()?)))
@@ -386,10 +388,12 @@ impl Reader<'_, '_> {
             tally.tried += 1;
             let to = without_part(link);
             let is_way = ways.iter().any(|way| way == to) && !led.contains(to);
+            let clicked;
             let leads = if at % step == 0 || is_way {
-                self.click_near(number)
+                clicked = self.click_near(number);
+                &clicked
             } else {
-                self.own.layout.texts[number].link.clone()
+                &self.own.layout.texts[number].link
             };
             if leads.as_ref() == Some(link) {
                 tally.right += 1;
@@ -400,6 +404,19 @@ impl Reader<'_, '_> {
                 (self.tell)(format!(
                     "links: text {number} led to {leads:?} and not {link}"
                 ));
+            }
+        }
+        // Nor is anything a link that is none there.
+        for (number, (recorded, own)) in self
+            .recorded
+            .texts
+            .iter()
+            .zip(&self.own.layout.texts)
+            .enumerate()
+        {
+            if recorded.link.is_none() && own.link.is_some() {
+                tally.tried += 1;
+                (self.tell)(format!("links: text {number} is a link only here"));
             }
         }
         for way in ways {
@@ -415,12 +432,7 @@ impl Reader<'_, '_> {
 
     /// Links to a part of the page land where they do in the system engine.
     fn sections(&mut self, answers: &Answers) -> Tally {
-        let mut tally = Tally {
-            kind: Kind::Sections,
-            tried: 0,
-            right: 0,
-            excepted: 0,
-        };
+        let mut tally = Tally::new(Kind::Sections);
         for section in &answers.sections {
             tally.tried += 1;
             self.go(None, Some(answers::START as f32));
@@ -434,11 +446,16 @@ impl Reader<'_, '_> {
                     self.place(at).map(|place| place.at[1] - f64::from(scroll))
                 }
             };
-            let height = self.edge.area[1];
+            let height = self.recorded.area[1];
             let is_right = landed.is_some_and(|below| match section.to {
-                // The lines above differ in height, so it only has to be in the window.
-                Landing::Word { at_end: true, .. } => (0.0..height).contains(&below),
-                Landing::Word { below: edge, .. } => (below - edge).abs() <= SAME_PLACE,
+                // The lines above differ in height, so it can be anywhere in the last window.
+                Landing::Word { at_end: true, .. } => {
+                    let furthest = self.own.layout.page[1] - height;
+                    (0.0..height).contains(&below) && (f64::from(scroll) - furthest).abs() <= 1.0
+                }
+                Landing::Word {
+                    below: recorded, ..
+                } => (below - recorded).abs() <= SAME_PLACE,
                 Landing::Top | Landing::Nowhere => true,
             });
             tally.right += usize::from(is_right);
@@ -460,27 +477,24 @@ impl Reader<'_, '_> {
         &mut self,
         open: &dyn Fn([f32; 2]) -> Result<Live<'f>, Trouble>,
     ) -> Result<Tally, Trouble> {
-        let mut tally = Tally {
-            kind: Kind::Back,
-            tried: 0,
-            right: 0,
-            excepted: 0,
-        };
-        let links = self.edge.texts.iter().enumerate();
+        let mut tally = Tally::new(Kind::Back);
+        let links = self.recorded.texts.iter().enumerate();
         let links = links.filter(|(_, text)| text.link.is_some() && first_piece(text).is_some());
         // One that the page is scrolled for, as a page left at its top comes back there anyway.
         let mut below = links.filter(|(number, _)| {
             let text = &self.own.layout.texts[*number];
             let place = first_piece(text).and_then(|word| text.words[word].1);
             place.is_some_and(|place| {
-                let to = scroll_to(&place, self.edge.area[1]);
-                0.0 < to && to < self.edge.page[1] - self.edge.area[1]
+                let to = scroll_to(&place, self.recorded.area[1]);
+                0.0 < to && to < self.recorded.page[1] - self.recorded.area[1]
             })
         });
         let Some((number, _)) = below.next() else {
             return Ok(tally);
         };
-        let section = section_links(self.edge, self.address).into_iter().next();
+        let section = section_links(self.recorded, self.address)
+            .into_iter()
+            .next();
         let link = self.click_text(number);
         let left = self.live.scroll;
         let word = first_piece(&self.own.layout.texts[number]);
@@ -511,7 +525,7 @@ impl Reader<'_, '_> {
         let mut there = Reader {
             live: &mut again,
             own: self.own,
-            edge: self.edge,
+            recorded: self.recorded,
             address: self.address,
             tell: &mut |_| {},
         };
@@ -526,20 +540,14 @@ impl Reader<'_, '_> {
 
     /// Words are found as often as in the system engine.
     fn find(&mut self, answers: &Answers) -> Tally {
-        let mut tally = Tally {
-            kind: Kind::Find,
-            tried: 0,
-            right: 0,
-            excepted: 0,
-        };
+        let mut tally = Tally::new(Kind::Find);
         for asked in &answers.found {
             tally.tried += 1;
             self.live.page.find_text(&asked.words);
             let found = self.live.page.found().unwrap_or_default();
-            let expected = (asked.of_all.min(MOST_FOUND), asked.of_all > MOST_FOUND);
+            let expected = (asked.count.min(MOST_FOUND), asked.count > MOST_FOUND);
             if (found.count, found.more) == expected {
                 tally.right += 1;
-                tally.excepted += asked.of_all - asked.count.min(asked.of_all);
             } else {
                 (self.tell)(format!("find: {found:?} of {asked:?}"));
             }
@@ -550,14 +558,10 @@ impl Reader<'_, '_> {
 
     /// A triple-click marks the same text, and that is copied.
     fn copy_paragraphs(&mut self, answers: &Answers) -> Tally {
-        let mut tally = Tally {
-            kind: Kind::CopyParagraphs,
-            tried: 0,
-            right: 0,
-            excepted: 0,
-        };
+        let mut tally = Tally::new(Kind::CopyParagraphs);
         for paragraph in &answers.paragraphs {
             let Some(expected) = paragraph.text.as_deref().map(as_copied) else {
+                tally.excepted += 1;
                 continue;
             };
             tally.tried += 1;
@@ -609,13 +613,8 @@ impl Reader<'_, '_> {
 
     /// Zooming to 150% keeps the text at the top, and zooming back ends where it began.
     fn zoom(&mut self) -> Tally {
-        let mut tally = Tally {
-            kind: Kind::Zoom,
-            tried: 0,
-            right: 0,
-            excepted: 0,
-        };
-        if self.edge.page[1] < self.edge.area[1] + 200.0 {
+        let mut tally = Tally::new(Kind::Zoom);
+        if self.recorded.page[1] < self.recorded.area[1] + 200.0 {
             return tally;
         }
         tally.tried = 1;
@@ -702,8 +701,8 @@ fn as_copied(text: &str) -> String {
 }
 
 /// The first lines in which two texts differ.
-fn different_lines(own: &str, edge: &str) -> Vec<String> {
-    let lines = own.lines().zip(edge.lines()).enumerate();
+fn different_lines(own: &str, expected: &str) -> Vec<String> {
+    let lines = own.lines().zip(expected.lines()).enumerate();
     let different = lines.filter(|(_, (a, b))| a != b).take(5);
     let mut said: Vec<String> = different
         .map(|(number, (a, b))| format!("line {number}: {a:?} and not {b:?}"))
@@ -711,7 +710,7 @@ fn different_lines(own: &str, edge: &str) -> Vec<String> {
     said.push(format!(
         "{} lines and not {}",
         own.lines().count(),
-        edge.lines().count()
+        expected.lines().count()
     ));
     said
 }
@@ -786,7 +785,7 @@ impl Report {
         for kind in Kind::ALL {
             let _ = write!(text, " {} |", kind.name());
         }
-        text += " In closed details: sections | Words found | Lines copied |\n| --- |";
+        text += " In closed details: sections | Lines copied | Their headings |\n| --- |";
         text += &" ---: |".repeat(Kind::ALL.len() + 3);
         text.push('\n');
         for page in &self.0 {
@@ -800,8 +799,9 @@ impl Report {
                 };
             }
             let excepted = |kind| by_kind.get(&kind).map_or(0, |tally| tally.excepted);
-            let [parts, found, copied] = [Kind::Sections, Kind::Find, Kind::CopyPage].map(excepted);
-            let _ = writeln!(text, " {parts} | {found} | {copied} |");
+            let [parts, copied, headings] =
+                [Kind::Sections, Kind::CopyPage, Kind::CopyParagraphs].map(excepted);
+            let _ = writeln!(text, " {parts} | {copied} | {headings} |");
         }
         for page in &self.0 {
             if let Err(trouble) = &page.result {

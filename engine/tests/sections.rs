@@ -259,6 +259,8 @@ fn a_section_says_how_much_room_it_has_above() {
         ),
         ("#x { scroll-margin-top: -30px }", 1030.0),
         ("#x { scroll-margin-top: 10% }", 1000.0),
+        ("#x { scroll-margin-top: calc(10% + 75px) }", 1000.0),
+        ("#x { scroll-margin-top: calc(70px + 5px) }", 925.0),
         ("#x { scroll-margin-top: 1100px }", 0.0),
         ("div { scroll-margin-top: 75px }", 1000.0),
     ];

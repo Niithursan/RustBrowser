@@ -125,20 +125,19 @@ impl Spot {
             places[node.index()] = at;
         }
         let place_of = |node: NodeId| places.get(node.index()).copied().unwrap_or(usize::MAX);
-        // It, or something around it that comes after what is looked for, is out of the flow.
-        let is_apart = |node: NodeId| {
-            let parent = |node: &NodeId| document.nodes.get(*node)?.parent;
-            std::iter::successors(Some(node), parent)
-                .take_while(|&node| place_of(node) != usize::MAX)
-                .any(|node| {
-                    let position = styles.of(node).map(|style| style.position);
-                    matches!(position, Some(Position::Absolute | Position::Fixed))
-                })
-        };
+        // Whether each, or something around it that comes after what is looked for, is out
+        // of the flow. What is around it comes before it.
+        let mut is_apart = vec![false; order.len()];
+        for (at, &(node, _)) in order.iter().enumerate().skip(found) {
+            let parent = document.nodes.get(node).and_then(|node| node.parent);
+            let position = styles.of(node).map(|style| style.position);
+            is_apart[at] = matches!(position, Some(Position::Absolute | Position::Fixed))
+                || parent.is_some_and(|parent| is_apart.get(place_of(parent)) == Some(&true));
+        }
         let mut nearest = (usize::MAX, None);
         let mut look = |node: NodeId, spot: Spot| {
             let at = place_of(node);
-            if at < nearest.0 && (at == found || !is_apart(node)) {
+            if at < nearest.0 && (at == found || !is_apart[at]) {
                 nearest = (at, Some(spot));
             }
         };

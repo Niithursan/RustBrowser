@@ -55,7 +55,6 @@ fn answers(layout: &Layout) -> Answers {
     let count = |words: &String| whole.to_lowercase().matches(&words.to_lowercase()).count();
     let found = words_to_find(layout).into_iter().map(|words| Found {
         count: count(&words),
-        of_all: count(&words),
         words,
     });
     let paragraphs = paragraphs_to_copy(layout).into_iter().map(|at| Paragraph {
@@ -65,7 +64,6 @@ fn answers(layout: &Layout) -> Answers {
     Answers {
         engine: "1".into(),
         page: String::new(),
-        closed_details: 0,
         sections: vec![Section {
             address: format!("{ADDRESS}#{s}"),
             to: Landing::Word {
@@ -165,6 +163,12 @@ fn each_kind_of_task_can_fail_and_says_nothing_of_the_page() {
             ),
             same,
         ),
+        // One that should be none.
+        (
+            "links",
+            other("<p>After</p>", "<p><a href=/x>After</a></p>"),
+            same,
+        ),
         // The wrong place: another part, one 15 pixels off, and one that is not there.
         (
             "sections",
@@ -179,9 +183,16 @@ fn each_kind_of_task_can_fail_and_says_nothing_of_the_page() {
         ("sections", other(&format!("<h2 id={s}>"), "<h2>"), same),
         ("sections", html(), |a| a.sections[0].to = Landing::Top),
         ("sections", html(), |a| a.sections[0].to = Landing::Nowhere),
+        // In the window, but not as far down as the page goes.
+        ("sections", html(), |a| {
+            let Landing::Word { at_end, .. } = &mut a.sections[0].to else {
+                unreachable!()
+            };
+            *at_end = true;
+        }),
         // The wrong count.
-        ("find", html(), |a| a.found[0].of_all += 1),
-        ("find", html(), |a| a.found[1].of_all -= 1),
+        ("find", html(), |a| a.found[0].count += 1),
+        ("find", html(), |a| a.found[1].count -= 1),
         // The wrong text: a letter, a line break, and a space that is no agreed difference.
         ("copy-paragraphs", html(), |a| edit(a, "eight", "eighth")),
         ("copy-paragraphs", html(), |a| edit(a, "\n\n", "\n")),
@@ -264,11 +275,7 @@ fn answers_that_are_not_those_of_the_list_and_the_page_fail() {
 
     // The reader's own message would have the word it did not expect.
     let text = fs::read_to_string(&file).unwrap();
-    let odd = text.replacen(
-        "\"closed_details\": 0",
-        &format!("\"closed_details\": \"{SECRET}\""),
-        1,
-    );
+    let odd = text.replacen("\"at_end\": false", &format!("\"at_end\": \"{SECRET}\""), 1);
     assert_ne!(odd, text);
     fs::write(&file, odd).unwrap();
     refused("has no answers of the system engine that can be read");
@@ -320,4 +327,29 @@ fn a_task_joins_when_it_goes_well() {
 
     fs::write(&tasks, updated + &format!("{NAME}/dance counts\n")).unwrap();
     assert!(!run(&place, &[], "true").0);
+}
+
+/// If the engine gets so much worse that there is nothing to try, that is no way out either.
+#[test]
+fn a_task_that_can_no_longer_be_tried_fails() {
+    let place = Place::new("tasks-gone");
+    // Its links are gone from below the first window.
+    let own = html().replace("<a href", "<a style='position: absolute; top: 0' href");
+    save(&place, &own, |_| {});
+    list(&place, "counts");
+    let (is_content, said) = run(&place, &[], "true");
+    assert!(!is_content && worse(&said).contains(&"back"), "{said}");
+}
+
+#[test]
+fn a_task_cannot_go_on_to_a_page_that_is_not_there() {
+    let place = Place::new("tasks-way");
+    save(&place, &html(), |_| {});
+    list(&place, "counts");
+    fs::write(place.path().join("pages.txt"), place.line(NAME)).unwrap();
+    let (is_content, said) = run(&place, &[], "true");
+    assert!(
+        !is_content && said.contains("which is not in the list"),
+        "{said}"
+    );
 }

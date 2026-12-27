@@ -20,9 +20,6 @@ pub struct Answers {
     pub engine: String,
     /// The checksum of the page's folder that it was asked about.
     pub page: String,
-    /// How many `<details>` were closed. The own engine shows what is in them, so whatever
-    /// goes by the text was asked again with all of them opened.
-    pub closed_details: usize,
     pub sections: Vec<Section>,
     pub found: Vec<Found>,
     pub whole: Copied,
@@ -70,11 +67,10 @@ pub enum Landing {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Found {
     pub words: String,
-    /// In the page as the system engine shows it.
+    /// With every `<details>` open, which the system engine opens by itself to show what it
+    /// found, and with text that cannot be marked. Its find bar counts that too, but the
+    /// script that asked could pass over it.
     pub count: usize,
-    /// Also in every closed `<details>`, and in text that cannot be marked: the system
-    /// engine's find bar counts that, but the script that asked can pass over it.
-    pub of_all: usize,
 }
 
 /// Text as it is on the clipboard, but with `\n` at the end of a line.

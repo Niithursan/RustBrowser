@@ -114,22 +114,26 @@ into it.
 
 ## Reading tasks
 
-`tasks` does the reading tasks of issue #182 on the saved pages with clicks and keys, as a
-person would, at 1920x1080 and 100% zoom, and compares with what the system engine did
+`tasks` does the reading tasks of issue #182 on the saved pages through the engine's own
+input, with clicks and keys as a person would, at 1920x1080 and 100% zoom, and compares with what the system engine did
 (issue #250). Each page has up to seven tasks:
 
 | Task | What is done | It goes well if |
 | --- | --- | --- |
-| `links` | The address of every link that the system engine shows is compared. Up to 400 a page, spread evenly, are clicked, and so are those that lead on to another saved page | Each leads to the same address, and one leads to each page that the task goes on to |
-| `sections` | Every link to a part of the page is followed from 600 pixels down | The part is as far below the top of the window as in the system engine, within 12 pixels, less than a line. At the end of a page, where the part cannot reach the top, it only has to be in the window. `#top` leads to the top, and a part that is not there leaves the page where it is |
+| `links` | The address of every link with text that the system engine shows is compared. Up to 400 a page, spread evenly, are clicked, and so are those that lead on to another saved page | Each leads to the same address, nothing else is a link, and one leads to each page that the task goes on to. Links that hold only a picture are not looked at, as the recordings do not name them |
+| `sections` | The page goes to the address of every link to a part of itself, from 600 pixels down, as the browser asks for it after such a click | The part is as far below the top of the window as in the system engine, within 12 pixels, less than a line. At the end of a page, where the part cannot reach the top, the page has to go as far down as it can and the part has to be in the window. `#top` leads to the top, and a part that is not there leaves the page where it is |
 | `back` | A link further down is clicked. If the page has a link to a part of itself, that is followed and the page scrolled back; and the page is opened anew where it was left | The page is exactly where it was, and a click at the same place hits the same link |
-| `find` | Up to four words or phrases from the page are searched | The number of matches is the same |
+| `find` | Up to four words or phrases from the page are searched | The number of matches is the same. The own engine counts to 1,000, and past that only says that there are more, as for the most frequent word of the two novels |
 | `copy-paragraphs` | Up to six paragraphs are marked with a triple-click | The text is the same |
 | `copy-page` | Ctrl+A | The text is the same |
 | `zoom` | 110, 125, 150, 125, 110 and 100% | The word at the top stays there, within 12 pixels, and at the end the page is exactly where it began |
 
-A page has no line for a task that it gives no occasion for: no links to a part, a page that
-is no higher than the window, no paragraph of the length that is looked for.
+A page has no line for a task that it gives no occasion for: `sections` without links to a
+part; `back` without a link between the first screen and the last (both lists of Hacker News,
+`gutenberg-details`, `cnn-article`); `copy-paragraphs` without a paragraph of the length that
+is looked for (the lists of Hacker News, `danluu-front`); `zoom` on a page less than 200
+pixels higher than the window (the lists of Hacker News). A task that is in `tasks.txt` and
+finds no occasion any more fails.
 
 This is what the page process does. The tab's list of pages, which remembers where each was
 left, the address field, the find bar and the clipboard are the browser's and are tested with
@@ -157,27 +161,32 @@ not in it, one file a page, because they have text of the pages. So the checksum
 passes over them. `answers.txt` has their checksums, and each says which copy of the page it
 is for: answers of another copy, or none, are always a failure. WebView2 gave them with
 scripts off and without a network. Copied text is what it would drag to another program,
-which is what it puts on the clipboard, read without touching the clipboard of whoever
-records.
+read without touching the clipboard of whoever records. It is the text of its clipboard: for
+the small pages in `engine/tests/copying.rs`, whose texts were read from Edge's clipboard,
+it gave the same.
 
 Copied text may differ from the system engine's in two agreed ways (issue #198): soft hyphens
-are left out, and non-breaking spaces are ordinary ones. Three more things differ on purpose,
-and each has a column in the report that counts it:
+are left out, and non-breaking spaces are ordinary ones. Beside that, what is in a closed
+`<details>` is open in the own engine. Three columns of the report count what that explains:
 
-- What is in a closed `<details>` is open in the own engine. So it is compared with the
-  system engine's answer after opening them all: links to a part inside one ("In closed
-  details"), words found in one, and lines copied from one.
-- Words in text that cannot be marked are found, as Edge's own find bar counts them too. The
-  script that asks the system engine can pass over them, so it asks again with all text
-  markable ("Words found", together with those in closed `<details>`).
-- A page's paragraph in the heading of a `<details>` is not copied: a triple-click opens and
+- Links to a part inside one, and lines copied from one: both are compared with the system
+  engine's answer after opening them all.
+- Paragraphs in the heading of a `<details>`, which are not tried: a triple-click opens and
   closes it in the system engine.
+
+Finding words has no exception. The system engine opens a closed `<details>` itself if it
+finds something there. Its find bar also counts text that cannot be marked, which the script
+that asks (`window.find()`) could pass over, so all text can be marked while it asks.
 
 `tasks.txt` has a line for each task of each page, `PAGE/TASK`, with the words of
 `counting.txt` and the same rules: one that went well once holds up a change that makes it
 fail, and `tasks --update-list` lets one count that goes well for the first time. Three
 `waits`: copying the whole page on GOV.UK, where a space is missing after a drawing that the
 own engine gives no room (issue #338).
+
+Each kind of task has failed on purpose: the tests in `engine/saved-pages/tests/replaying.rs`
+do it with pages of our own, and `back` and the way back from 150% were seen to fail with
+`tasks.rs` changed to return to another place.
 
 As with `judge`, the report has names and numbers only, and `tasks --details NAME` says more,
 **with text of the page**, on your own computer only.
