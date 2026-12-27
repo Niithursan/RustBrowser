@@ -220,6 +220,7 @@ pub fn settle(
         source: of.source,
         plane: Plane::PAGE,
         ways: of.overflow.map(|way| way != Overflow::Hidden),
+        whole: Clip::default(),
         outer: Clip::default(),
         cut: None,
         bars: Bars::new(no_area, [false; 2]),
@@ -236,6 +237,12 @@ pub fn settle(
         let border = |side: usize| block.border[side].width;
         shown.plane = place.plane;
         shown.cut = place.clip;
+        shown.whole = Clip {
+            left: place.left,
+            top: place.top,
+            right: place.left + block.width,
+            bottom: place.top + block.height,
+        };
         shown.outer = Clip {
             left: place.left + border(LEFT),
             top: place.top + border(TOP),

@@ -995,7 +995,12 @@ impl Page {
         self.whatever_is_at(x, y)
     }
 
-    /// The same also outside the page area, for what is there of the page.
+    /// The same, but nothing where a scrollbar is, of the page or of a box.
+    fn find_beside_bars(&mut self, x: f32, y: f32) -> Option<lookup::Found> {
+        self.find(x, y).filter(|found| found.bar.is_none())
+    }
+
+    /// What is at a point also outside the page area, if it is there on the page.
     fn whatever_is_at(&mut self, x: f32, y: f32) -> Option<lookup::Found> {
         self.lay_out();
         let tree = &self.drawing.as_ref()?.tree;
@@ -1029,13 +1034,13 @@ impl Page {
             changed,
             link: self.link_at(x, y).map(|link| link.address),
             // Not over a scrollbar.
-            marked: self.marked_ends().is_some() && self.find(x, y).is_some(),
+            marked: self.marked_ends().is_some() && self.find_beside_bars(x, y).is_some(),
         }
     }
 
     /// The link at a point of the page area.
     fn link_at(&mut self, x: f32, y: f32) -> Option<LinkAt> {
-        let lookup::Found { hit, pseudo, .. } = self.find(x, y)?;
+        let lookup::Found { hit, pseudo, .. } = self.find_beside_bars(x, y)?;
         let (node, written) = match Embedded::of(&self.document, hit.node, &self.base) {
             // Its words are the link, not all of its box.
             Some(embedded) => {

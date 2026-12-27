@@ -922,8 +922,14 @@ struct Drag {
 }
 
 /// How far a drag scrolls whose pointer is `at` a place, in screen pixels: nothing between
-/// the edges.
-pub(crate) fn past_edge(at: f32, start: f32, end: f32) -> f32 {
+/// `start` and `end`. The outermost pixels of the page area, which is `side` long, count as
+/// past what reaches up to them, as there is nothing beyond them on a full screen.
+pub(crate) fn past_edge(at: f32, [start, end]: [f32; 2], side: u32) -> f32 {
+    // It was divided by the scale and is a whole pixel again.
+    let at = at.round();
+    let (first, last, side) = (1.0, side as f32 - 1.0, side as f32);
+    let start = if start == 0.0 { first } else { start };
+    let end = if end == side { last } else { end };
     if at >= end {
         at - end + PAST_EDGE
     } else if at < start {
@@ -1079,24 +1085,13 @@ impl Page {
             // It did not move yet, and is no drag, wherever it is.
             return Vec::new();
         }
-        // The outermost pixels count as past the edge, as there is nothing beyond them on
-        // a full screen. Half a pixel makes up for rounding, as `at` was divided too.
-        let past_page_edge = |at: f32, side: u32| {
-            let last = (side - 1) as f32 * pixel;
-            if at >= last - pixel / 2.0 {
-                (at - last).max(0.0) + PAST_EDGE * pixel
-            } else if at < pixel {
-                at - pixel - PAST_EDGE * pixel
-            } else {
-                0.0
-            }
-        };
         let Some(drawing) = &self.drawing else {
             return Vec::new();
         };
         // The scrollbars are not the page any more.
         let [width, height] = drawing.bars.pixels();
-        let past = [past_page_edge(x, width), past_page_edge(y, height)];
+        let past = [(x, width), (y, height)]
+            .map(|(at, side)| past_edge(at * viewport.scale, [0.0, side as f32], side) * pixel);
         let scrolls = past.iter().zip(drawing.furthest);
         let scrolls = scrolls.map(|(past, furthest)| *past != 0.0 && furthest > 0.0);
         let scrolls = scrolls.fold(false, |any, scrolls| any | scrolls);
@@ -1150,7 +1145,7 @@ impl Page {
     /// A menu opened at a point: what is marked stays only if it is there.
     pub(crate) fn unmark_beside(&mut self, x: f32, y: f32) -> Option<Event> {
         let [start, end] = self.marked_ends()?;
-        let found = self.find(x, y)?;
+        let found = self.find_beside_bars(x, y)?;
         let there = self.places()?;
         let there = there.select(Unit::Letter, found.holder, (x, y));
         let order = self.marking.order.as_ref()?;

@@ -49,7 +49,7 @@ use crate::{
 };
 use page_bridge::{
     host::{Change, MenuAbout, PageProcess, Picture as PagePicture, SharedFonts, Stop, Wanted},
-    message::{FileKind, FilePart, Opening, Sent},
+    message::{Button, FileKind, FilePart, Opening, Sent},
     windows::Launcher,
 };
 use request_rules::Load;
@@ -933,6 +933,15 @@ impl OwnTab {
                 }
                 (_, None) => {}
                 (Input::Focus(gained), Some(process)) => process.set_focused(gained),
+                // A box would go on scrolling by itself if the page did not hear of this.
+                (
+                    Input::PointerButton {
+                        x,
+                        y,
+                        button: Button::Up { .. },
+                    },
+                    Some(process),
+                ) if !takes_input => process.pointer_moved(x, y, false),
                 // Meant for the picture of the page before: it must not
                 // move the next page from where it was left.
                 _ if !takes_input => {}

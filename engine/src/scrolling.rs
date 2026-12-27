@@ -7,6 +7,7 @@ use crate::flow::Source;
 use crate::layout::BlockBox;
 use crate::paint::Place;
 use crate::planes::{Plane, Positions};
+use crate::selection::past_edge;
 use crate::{Drawing, Event, Page, SCREEN};
 use std::time::{Duration, Instant};
 
@@ -310,7 +311,7 @@ impl Page {
     }
 
     /// Where the bar scrolls to next that is held beside its thumb, unless the thumb is at
-    /// the pointer.
+    /// the pointer or at the end of the bar.
     fn next_beside_thumb(&self) -> Option<f32> {
         let Held { on, hold } = self.hold?;
         let Hold::Beside { way, back, at, .. } = hold else {
@@ -326,7 +327,9 @@ impl Page {
         let room = bars.room();
         let screen = [room.width, room.height][way] * SCREEN;
         let by = if back { -screen } else { screen };
-        (!is_there).then(|| scrolled[way].to + by)
+        let Scrolled { to, furthest } = scrolled[way];
+        let next = (to + by).clamp(0.0, furthest);
+        (!is_there && next != to).then_some(next)
     }
 
     /// Goes a screen towards the pointer that is held beside a thumb, unless the thumb is
@@ -348,13 +351,14 @@ impl Page {
         let (inside, (x, y)) = self.marking.marks_from()?;
         let drawing = self.drawing.as_ref()?;
         let scale = drawing.bars.scale();
+        let [width, height] = drawing.bars.pixels();
         let positions = self.positions()?;
         let mut boxes = positions.around(Plane::inside(drawing.box_number(inside)?));
         boxes.find_map(|number| {
             let room = positions.room_of(number)?;
             let past = [
-                crate::selection::past_edge(x * scale, room.left, room.right),
-                crate::selection::past_edge(y * scale, room.top, room.bottom),
+                past_edge(x * scale, [room.left, room.right], width),
+                past_edge(y * scale, [room.top, room.bottom], height),
             ];
             let past = past.map(|past| past / scale);
             let goes = self.goes(number, past);

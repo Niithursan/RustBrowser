@@ -548,3 +548,81 @@ fn only_what_is_cut_in_one_direction_without_scrolling_is_named_as_ignored() {
     }
     assert_eq!(ignored("clip visible"), ["box with overflow clip visible"]);
 }
+
+/// There is nothing beyond the outermost pixels on a full screen, so for a box that reaches up
+/// to them they are past its edge, as they are for the page.
+#[test]
+fn the_outermost_pixels_are_past_the_edge_of_a_box_that_reaches_them() {
+    let lines = "<p>line".repeat(30);
+    for (after, scale) in [("", 1.0), ("<div style='height: 900px'></div>", 1.5)] {
+        let html = format!("<div class=box style='height: 200px'>{lines}</div>{after}");
+        let size = Viewport {
+            width: (300.0 * scale) as u32,
+            height: (200.0 * scale) as u32,
+            scale,
+            scrollbar: 15,
+        };
+        let mut page = load_at(&html, "rust-browser:test/x", size);
+        press(&mut page, 20.0, 100.0);
+        let last = (200.0 * scale - 1.0) / scale;
+        assert_eq!(go(&mut page, 20.0, last - 1.0 / scale), [Event::Changed]);
+        assert_eq!(page.resumes_in(), None, "{scale}: not there yet");
+        assert_eq!(go(&mut page, 20.0, last), [Event::Changed], "{scale}");
+        assert!(page.resumes_in().is_some(), "{scale}");
+    }
+}
+
+/// Neither its link nor what is marked has to do with a press on a scrollbar.
+#[test]
+fn a_bar_of_a_box_in_a_link_is_not_the_link() {
+    let html = format!(
+        "<a href=other><div class=box style='width: 100px; height: 60px'>{}</div></a><p>keep",
+        lines("a")
+    );
+    let mut page = load(&html);
+    let (on_link, on_bar) = ((20.0, 10.0), (92.0, 30.0));
+    let middle_click = |page: &mut Page, (x, y): (f32, f32)| {
+        page.input(Input::MiddlePressed { x, y });
+        page.input(Input::MiddleReleased { x, y })
+    };
+    assert_eq!(middle_click(&mut page, on_link).len(), 1);
+    assert_eq!(middle_click(&mut page, on_bar), []);
+    assert!(page.menu_at(on_link.0, on_link.1).link.is_some());
+    // Marks the word below the box.
+    press(&mut page, 1.0, 70.0);
+    go(&mut page, 24.0, 70.0);
+    release(&mut page, 24.0, 70.0);
+    let menu = page.menu_at(on_bar.0, on_bar.1);
+    assert_eq!((menu.link, menu.marked), (None, false));
+    assert!(menu.changed.is_none(), "what is marked stays");
+    assert!(page.menu_at(10.0, 70.0).marked);
+}
+
+#[test]
+fn the_wheel_over_the_border_of_a_box_scrolls_it() {
+    let look = "width: 100px; height: 60px; border: 20px solid";
+    let html = format!(
+        "<div class=box style='{look}'>{}</div><div style='height: 900px'></div>",
+        lines("a")
+    );
+    let mut page = load(&html);
+    assert_eq!(
+        wheel(&mut page, (10.0, 50.0), [0.0, 30.0]),
+        [Event::Changed]
+    );
+    let beside = wheel(&mut page, (150.0, 50.0), [0.0, 30.0]);
+    assert_eq!(beside, [Event::Scrolled { x: 0.0, y: 30.0 }]);
+}
+
+/// A bar that is held where it cannot scroll any further has nothing to wait for.
+#[test]
+fn a_bar_held_past_its_end_goes_to_sleep_there() {
+    let html = format!(
+        "<div class=box style='width: 100px; height: 60px'>{}</div>",
+        "<p>line".repeat(4)
+    );
+    let mut page = load(&html);
+    press(&mut page, 92.0, 57.0);
+    go(&mut page, 92.0, 150.0);
+    assert_eq!(page.resumes_in(), None);
+}

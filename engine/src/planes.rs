@@ -43,6 +43,8 @@ pub struct ScrollBox {
     pub plane: Plane,
     /// Whether it scrolls across and down, if there is anything to scroll to.
     pub ways: [bool; 2],
+    /// Its border box.
+    pub whole: Clip,
     /// Its padding box, which has the bars in it, and what cuts the box itself.
     pub outer: Clip,
     pub cut: Option<Clip>,
@@ -212,11 +214,13 @@ impl<'a> Positions<'a> {
         Some(shown.room().moved(self.of(shown.plane).by))
     }
 
-    /// Whether a point of the page area, in CSS pixels, is where any box shows its contents
-    /// or its bars, even if something else is in front of it.
+    /// Whether a point of the page area, in CSS pixels, is on any of these boxes, even if
+    /// something else is in front of it.
     pub fn is_on_box(&self, at: (f32, f32)) -> bool {
-        (0..self.boxes.len())
-            .any(|number| self.shows(Plane::inside(number), at) || self.is_on_bar(number, at))
+        self.boxes.iter().any(|shown| {
+            let [right, down] = self.of(shown.plane).by.map(|by| by / self.scale);
+            shown.whole.contains(at.0 + right, at.1 + down) && self.shows(shown.plane, at)
+        })
     }
 
     /// Whether a point of the page area, in CSS pixels, is on a bar of a box or where they
