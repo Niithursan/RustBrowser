@@ -734,13 +734,15 @@ pub struct InsteadPage {
     pub ways: &'static [WayOn],
 }
 
-/// A button on an [`InsteadPage`].
+/// A button on an [`InsteadPage`] or beside a notice.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum WayOn {
     TryAgain,
     OpenInSystemEngine,
     SearchInSystemEngine,
+    /// Only beside the notice of a page that wants to forward the person: there.
+    GoTo,
 }
 
 /// The most entries one tab's list holds; the oldest go first.

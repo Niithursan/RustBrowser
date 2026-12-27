@@ -1,8 +1,8 @@
 //! What the addresses written on a page or in a style sheet lead to.
 
-use crate::dom::{Document, Namespace};
+use crate::dom::{Document, Element, Namespace};
 use std::sync::Arc;
-use web_address::{Refused, WebAddress};
+use web_address::{Refused, WebAddress, refresh};
 
 /// What addresses are resolved against. Without one, as for the browser's own
 /// style sheet, only absolute addresses lead anywhere.
@@ -46,6 +46,19 @@ impl Base {
             Some(base) => base.resolve(written),
             None => WebAddress::parse(written),
         }
+    }
+
+    /// Where this `<meta>` would forward the page at `page` to. `None` if it is for
+    /// something else, only loads the page again or names no address that can be read.
+    pub fn forward(&self, meta: &Element, page: &Base) -> Option<String> {
+        let kind = meta.attribute("http-equiv")?;
+        if !kind.eq_ignore_ascii_case("refresh") {
+            return None;
+        }
+        let address = refresh::address_in(meta.attribute("content")?)?;
+        let address = self.resolve(address).ok()?;
+        let is_page = |page: &Arc<WebAddress>| address.is_same_page(page);
+        (!page.0.as_ref().is_some_and(is_page)).then(|| address.as_str().to_owned())
     }
 
     /// The address of a style sheet or picture to ask for. `None` if there can be no such

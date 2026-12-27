@@ -1438,7 +1438,8 @@ available yet; Ctrl+P says so and offers **Open in system engine** for a website
 the memory of its picture and of the decoded pictures on its page, which come back when the tab is shown. A click
 on a link opens that test page in the same tab, with its address and title, and Back and Forward return to where each page was scrolled to. A link to a
 website is treated like a typed address, so for now it shows the refusal page. A link to
-anything else, such as a mail address, opens nowhere, and a notice says so. A link to a part of
+anything else, such as a mail address (`mailto:`), `javascript:`, `data:` or from a website one
+of the browser's own pages, opens nowhere, and a notice says so. A link to a part of
 the same page (`#part`, an `id` or an old `<a name>`) goes there without loading the page again,
 as in Edge, and Back returns to where the page was left; `#` and `#top` lead to the top, and a
 part that the page does not have leaves it where it is. Unlike in Edge, an empty `<a name>` before a
@@ -1471,6 +1472,12 @@ named at its top is missing. A button beside it does what can help: **Try again*
 page again, and **Open in system engine** (websites only) opens it in a new tab. A missing
 picture gives no notice, and neither does what is missing because you pressed Stop. A page
 that broke off before anything readable had arrived shows a refusal page.
+A page that wants to forward you by itself, with `<meta http-equiv="refresh">` or a `Refresh`
+header, stays where it is, however long it would wait. Before any other notice one says where
+to, by the host or within the same site by the address, and **Go to** opens that as a link on
+the page would. Dismissing it leaves you on the page. There is no button if the own engine
+cannot open the address, and no notice for a page that only loads itself again, which it does
+not do either. Redirects by the server's answer (such as 301 and 302) are followed as before.
 When its page process does not answer for 5 seconds (it is asked once a second), or takes
 longer than that for a picture once its page is ready to be shown, the
 picture is dimmed and the toolbar asks "This page isn't responding" with **Wait**

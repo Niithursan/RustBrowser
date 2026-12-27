@@ -24,6 +24,8 @@ use windows::Win32::{
 mod beside;
 #[path = "own_finding.rs"]
 mod finding;
+#[path = "own_forwards.rs"]
+mod forwards;
 #[allow(dead_code, reason = "it can do more than this test needs")]
 #[path = "../../fetching/tests/server/mod.rs"]
 mod server;
@@ -166,6 +168,7 @@ fn start_site() -> Site {
                 Reply::Stall([head, html].concat().into_bytes())
             }
             "/find" => finding::answer(),
+            _ if target.starts_with("/forward-") => forwards::answer(target),
             "/words" => answer("text/plain", b"Only words"),
             "/to-quince" => moved(REMEMBERED),
             "/quince-4c81d2" => page("Quince 4c81d2", "/blue.css", ""),
@@ -629,7 +632,11 @@ const SCROLLED: f32 = 40.0;
 /// Presses and releases the main button on this link of the scrolled list.
 fn click_link(s: &Session, link: &str) -> Result<(), String> {
     let number = LINKS.iter().position(|other| *other == link);
-    let number = number.ok_or("No such link")?;
+    click_row(s, number.ok_or("No such link")?)
+}
+
+/// The same for the link that is this many of [`LINK_HEIGHT`] below the top of the page area.
+fn click_row(s: &Session, number: usize) -> Result<(), String> {
     let scale = s.window.scale_factor();
     let y = (number as f64 + 0.5) * LINK_HEIGHT * scale;
     let point = LPARAM((y as isize) << 16 | (20.0 * scale) as isize);

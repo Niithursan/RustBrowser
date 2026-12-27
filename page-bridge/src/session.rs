@@ -187,6 +187,8 @@ pub enum Outcome {
         file: Option<FileId>,
         problem: SheetProblem,
     },
+    /// The page would go to this address by itself. Only what the page process says.
+    Forwards(String),
     /// The answer to the latest "are you still there?".
     StillHere,
     /// The page is scrolled this many CSS pixels to the right and down.
@@ -257,6 +259,8 @@ struct Loading {
     stopped: bool,
     /// Its contents were damaged or ended too early: it was told so, or found out itself.
     broke_off: bool,
+    /// It said where it forwards to.
+    forwards: bool,
     /// Another page was opened after it, so the last files it asked for may have crossed with
     /// that and are not known here.
     was_left: bool,
@@ -277,6 +281,7 @@ impl Loading {
             ended: true,
             complete: true,
             none: true,
+            forwards: true,
             ..Loading::default()
         }
     }
@@ -899,7 +904,8 @@ impl Session {
                 | ToBrowser::Ready
                 | ToBrowser::Complete
                 | ToBrowser::NoText
-                | ToBrowser::StyleSheetMissing { .. },
+                | ToBrowser::StyleSheetMissing { .. }
+                | ToBrowser::Forwards { .. },
             ) if self.opened != self.page => Outcome::Late,
             (
                 Phase::Running,
@@ -907,7 +913,8 @@ impl Session {
                 | ToBrowser::Ready
                 | ToBrowser::Complete
                 | ToBrowser::NoText
-                | ToBrowser::StyleSheetMissing { .. },
+                | ToBrowser::StyleSheetMissing { .. }
+                | ToBrowser::Forwards { .. },
             ) if self.page == 0 => Outcome::Stop(Fault::BadMessage("about a page before any")),
             (
                 Phase::Running,
@@ -968,6 +975,15 @@ impl Session {
             (Phase::Running, ToBrowser::Notice(notice)) => {
                 self.loading.broke_off |= notice == Notice::Incomplete;
                 Outcome::Notice(notice)
+            }
+            (Phase::Running, ToBrowser::Forwards { address }) => {
+                // It is found while the page is read.
+                let again = std::mem::replace(&mut self.loading.forwards, true);
+                if again || self.loading.complete {
+                    let what = "a page forwarding twice, or once it is complete";
+                    return Outcome::Stop(Fault::BadMessage(what));
+                }
+                Outcome::Forwards(address)
             }
             (Phase::Running, ToBrowser::StyleSheetMissing { number, problem }) => {
                 let at = (number as usize).checked_sub(1);
@@ -1368,6 +1384,33 @@ mod tests {
         let number = session.page;
         session.receive(ToBrowser::PageOpened { number });
         assert!(stops(&mut session, ToBrowser::NoText));
+    }
+
+    #[test]
+    fn a_page_forwards_once_and_only_while_it_loads() {
+        let to = |address: &str| ToBrowser::Forwards {
+            address: address.into(),
+        };
+        let mut session = opened(PAGE);
+        // Nobody has to click for it, and it is any text: the browser reads it later.
+        let said = session.receive(to("mailto:x"));
+        assert_eq!(said, Outcome::Forwards("mailto:x".into()));
+        assert!(stops(&mut session, to(PAGE)), "twice");
+
+        let mut session = opened(PAGE);
+        session.end();
+        session.receive(ToBrowser::Ready);
+        session.receive(ToBrowser::Complete);
+        assert!(stops(&mut session, to(PAGE)), "complete");
+        assert!(stops(&mut running(), to(PAGE)), "before any page");
+
+        // What the page before said crossed with the next page, which has one of its own.
+        let mut session = opened(PAGE);
+        session.receive(to(PAGE));
+        let number = session.next_page(PAGE);
+        assert_eq!(session.receive(to(PAGE)), Outcome::Late);
+        session.receive(ToBrowser::PageOpened { number });
+        assert_eq!(session.receive(to(PAGE)), Outcome::Forwards(PAGE.into()));
     }
 
     #[test]

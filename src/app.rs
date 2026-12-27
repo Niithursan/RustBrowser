@@ -2990,7 +2990,7 @@ impl Session {
                 // The find bar tells what was found, as long as it is open.
                 Change::MarkedLine(_) | Change::Found(_) => {}
                 // The tab warns of it as long as it shows the page.
-                Change::Notice(_) | Change::StyleSheetMissing { .. } => {}
+                Change::Notice(_) | Change::StyleSheetMissing { .. } | Change::Forwards(_) => {}
                 // The page area dims itself; the toolbar asks whether to wait.
                 Change::Hung | Change::Responding => {}
                 Change::Stopped(stop) => {
@@ -5596,6 +5596,25 @@ impl Session {
                 if let Some(own) = own.filter(|own| own.way_to_system_engine().is_some()) {
                     let place = own.place_shown();
                     self.open_in_system_engine(place.in_system_engine(search)?)?;
+                }
+            }
+            // Only what the notice shown offers, by the rules for a link of the page.
+            Command::FollowForward => {
+                let Some(place) = self.own_warning().and_then(|(own, _)| own.way_forward()) else {
+                    return Ok(());
+                };
+                self.panel = None;
+                if let Some(tab) = self.tabs.active_mut()
+                    && let Some(own) = tab.content.engine.own()
+                {
+                    let followed = own.follow(place);
+                    follow_own_page(tab);
+                    followed?;
+                }
+                self.activate()?;
+                if self.effective_panel() == Some(Panel::Instead) {
+                    self.render();
+                    self.toolbar.evaluate_script("window.startInstead()")?;
                 }
             }
             // Asked again, as the tab may have gone on since its menu opened.

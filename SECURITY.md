@@ -534,6 +534,15 @@ How each page process is kept apart and held to its limits:
   one of the notices, or the refusal page for a connection that broke off, whose texts and buttons are the browser's; **Open in system engine**
   opens the address the browser itself knows for the tab, and over a refusal or stopped page
   only if that page offers it.
+- **Pages that forward by themselves.** `<meta http-equiv="refresh">` and the `Refresh` header
+  are never followed: nothing is asked for until the person presses **Go to** beside the
+  notice. The page process sends the address of the first, once for each page and only while
+  that loads (anything more ends it); the header's is read by the browser's own rules and kept from the
+  page process. Either is no more than a link: `Place::linked` judges it when the notice is
+  made and again when the button is pressed, and it is then opened like one, under every rule above. The toolbar
+  sends no address with the button. The notice names the host as the browser reads it, never a
+  username or password in front of it. A page process that was taken over could name another
+  address, as it could with any link.
 - **Misbehaving mode (tests only).** The page program can crash, send text that is
   not UTF-8, a picture for a size never set or a message out of order, ask for a file on the
   computer, report a

@@ -229,6 +229,10 @@ pub enum Event {
     /// decides whether to open the address. One that cannot be read, or is over
     /// [`MAX_ADDRESS`], comes as the page wrote it, so that they can say so.
     LinkFollowed { address: String, opens: Opens },
+    /// The page would go to this address by itself, by its first
+    /// `<meta http-equiv="refresh">` that leads to another page. The engine never does;
+    /// this comes once at most, for the person to be asked.
+    Forwards(String),
     /// Something the person should be told about the page.
     Notice(Notice),
     /// The page needs this file: [`Page::deliver`] it, or say that it is missing.

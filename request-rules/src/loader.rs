@@ -3,6 +3,7 @@
 use crate::first_bytes::is_picture;
 use crate::kept::{KeptFile, KeptFiles};
 use crate::question::{Next, Purpose, Question};
+use crate::redirect;
 use crate::{Answer, Failure, FileKind, Load, Refusal, Request, Rules, Text};
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -82,6 +83,9 @@ pub enum Step {
         text: Text,
         /// For the browser alone. An error page of the site is a page too.
         status: u16,
+        /// Where the server's `Refresh` header would forward the page to. For the browser
+        /// alone, too: nobody is forwarded without asking.
+        forwards_to: Option<WebAddress>,
     },
     PageContents(Vec<u8>),
     PageEnd(End),
@@ -156,6 +160,8 @@ struct PageLoad {
     opened: Instant,
     /// The status it was answered with; zero until then, when nobody is told.
     status: u16,
+    /// Where that answer forwards it to.
+    forwards_to: Option<WebAddress>,
     /// Its site, once it is there and may want files.
     site: Option<Site>,
     running: BTreeMap<RequestId, Running>,
@@ -183,6 +189,7 @@ impl PageLoad {
             load,
             opened,
             status: 0,
+            forwards_to: None,
             site: None,
             running: BTreeMap::new(),
             waiting: BTreeMap::new(),
@@ -465,6 +472,7 @@ impl Loader {
         if let Ok(Next::PassOn(text)) = next {
             if let (Whose::Page, Ok(answer)) = (running.whose, answer) {
                 page.status = answer.status;
+                page.forwards_to = redirect::forwards_to(running.question.address(), answer);
             }
             let keep = match (running.whose, answer) {
                 (Whose::File(kind, _), Ok(answer)) => {
@@ -713,8 +721,11 @@ impl Loader {
                     return;
                 };
                 page.site = text.address.site();
-                let status = page.status;
-                Step::Page { text, status }
+                Step::Page {
+                    text,
+                    status: page.status,
+                    forwards_to: page.forwards_to.take(),
+                }
             }
             Whose::File(_, file) => Step::File(file, Part::StyleSheet(text)),
         });

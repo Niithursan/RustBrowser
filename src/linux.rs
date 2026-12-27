@@ -3673,6 +3673,7 @@ impl Browser {
             | Command::WaitForPage
             | Command::ClosePage
             | Command::OpenInSystemEngine
+            | Command::FollowForward
             | Command::OpenInOtherEngine(_)
             | Command::FindNext(_)
             | Command::SetFindArea { .. }
