@@ -478,3 +478,97 @@ fn a_table_cell_is_in_order_when_the_one_before_takes_more_lines() {
     let numbers = below_lines(&page("0"), &page("5px"));
     assert_eq!(numbers.out_of_order, 0, "{numbers:?}");
 }
+
+#[test]
+fn a_word_that_scrolling_a_box_shows_is_not_cut_off() {
+    let good = "<div>Some words</div>";
+    let boxed = |style: &str, inside: &str| {
+        let own = format!("<div style='width: 60px; height: 50px; {style}'>{inside}</div>");
+        let numbers = below_lines(good, &own);
+        assert_eq!(numbers.missing + numbers.out_of_place, 0, "{style}");
+        (numbers.cut_off, numbers.excepted.scrolled)
+    };
+    let line = "<div style='white-space: nowrap'>Some words</div>";
+    assert_eq!(boxed("overflow: auto", line), (0, 1));
+    // One box in the other: both can be scrolled.
+    let nested = format!("<div style='overflow: auto; width: 200px'>{line}</div>");
+    assert_eq!(boxed("overflow: auto", &nested), (0, 1));
+}
+
+#[test]
+fn a_word_that_no_scrolling_shows_is_cut_off() {
+    let good = "<div>Some words</div>";
+    let line = "<div style='white-space: nowrap'>Some words</div>";
+    let wide = "<div style='width: 60px; height: 50px; overflow: ";
+    for own in [
+        // Nobody can scroll it.
+        format!("{wide}hidden'>{line}</div>"),
+        // It scrolls down, and the word is on its right.
+        format!("{wide}hidden auto'>{line}<div style='height: 90px'></div></div>"),
+        // Something inside it cuts the word.
+        format!("{wide}auto'><div style='overflow: hidden; width: 60px'>{line}</div></div>"),
+        // Something around it does.
+        format!("<div style='overflow: hidden; width: 20px'>{wide}auto'>{line}</div></div>"),
+        // It is too low to show any line.
+        format!("<div style='overflow: auto; width: 60px; height: 5px'>{line}</div>"),
+    ] {
+        let numbers = below_lines(good, &own);
+        assert!(numbers.cut_off > 0, "{own}: {numbers:?}");
+        assert!(!numbers.passes(), "{own}");
+    }
+}
+
+/// A logo that the system engine shows at 80 by 40.
+fn with_logo(own: &str) -> Numbers {
+    let lines = LINES.repeat(10);
+    let mut system = open(&format!(
+        "{lines}<p>Logo</p><img alt=L src=b.svg width=80 height=40>"
+    ));
+    system.layout.pictures[0].own = Some([80.0, 40.0]);
+    let own = open(&format!("{lines}<p>Logo</p>{own}"));
+    compared_at(ADDRESS, &system.layout, &own)
+}
+
+#[test]
+fn a_picture_of_a_kind_we_do_not_have_may_be_any_size_if_the_page_gives_none() {
+    for own in [
+        "<img alt=L src=b.svg>",
+        "<img alt=L src=b.svg style='width: 200px'>",
+        "<img alt=L src=b.svg height=9>",
+        "<img alt='' src=b.svg>",
+    ] {
+        let numbers = with_logo(own);
+        assert!(numbers.passes(), "{own}: {numbers:?}");
+        assert_eq!(numbers.excepted.unsized_pictures, 1, "{own}");
+    }
+}
+
+#[test]
+fn a_logo_of_the_right_size_is_judged_like_any_picture() {
+    let own = "<img alt=L src=b.svg style='width: 80px; max-height: 40px";
+    let same = with_logo("<img alt=L src=b.svg width=80 height=40>");
+    assert!(same.passes(), "{same:?}");
+    assert_eq!(same.excepted.unsized_pictures, 0);
+    let moved = with_logo(&format!(
+        "{own}; padding: 20px 0; box-sizing: border-box; position: relative; left: 200px'>"
+    ));
+    assert_eq!(moved.excepted.unsized_pictures, 0, "{moved:?}");
+    assert_eq!(moved.pictures_misplaced, 1);
+}
+
+#[test]
+fn a_logo_without_a_size_excuses_no_other_picture() {
+    for own in [
+        "<img alt=L src=b.svg width=9 height=9>",
+        "<img alt=L src=b.svg style='width: 9px; height: 9px'>",
+        // Kinds that we do have.
+        "<img alt=L src=a.png>",
+        "<img alt=L src=gone.png>",
+        // Not in the page at all.
+        "",
+    ] {
+        let numbers = with_logo(own);
+        assert!(!numbers.passes(), "{own}: {numbers:?}");
+        assert_eq!(numbers.excepted.unsized_pictures, 0, "{own}");
+    }
+}

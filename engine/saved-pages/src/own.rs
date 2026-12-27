@@ -29,6 +29,8 @@ pub struct Opened {
     /// The addresses of pictures of a kind the own engine does not have, such as SVG. They only
     /// keep their space (issue #187).
     pub other_pictures: HashSet<String>,
+    /// The addresses of pictures for which the page does not give both a width and a height.
+    pub unsized_pictures: HashSet<String>,
     /// All of the page was read, laid out and drawn.
     pub is_whole: bool,
 }
@@ -46,6 +48,8 @@ pub struct WordNote {
     pub boxes: EmptyBoxes,
     /// How much of it is cut off, from 0 to 1.
     pub cut: f64,
+    /// How much of it is still cut off once the boxes around it are scrolled to it.
+    pub cut_for_good: f64,
 }
 
 /// The shipped fonts, from `engine/fonts/`.
@@ -199,6 +203,7 @@ fn opened(seen: SeenPage) -> Opened {
         notes,
         cut_pictures,
         other_pictures: HashSet::new(),
+        unsized_pictures: seen.unsized_pictures.into_iter().collect(),
         is_whole: true,
     }
 }
@@ -207,6 +212,7 @@ fn note(word: &SeenWord) -> WordNote {
     WordNote {
         boxes: word.boxes,
         cut: word.place.map_or(0.0, |place| place.cut.into()),
+        cut_for_good: word.place.map_or(0.0, |place| place.cut_for_good.into()),
     }
 }
 
