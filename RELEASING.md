@@ -59,7 +59,8 @@ everything but does not publish.
    - **engine** (Windows and Linux, limit 40 minutes each) runs the own engine's tests and
      draws every public test page that runs no script. The share of layout tests that pass
      is in the run's summary. It also compares the saved pages of real sites with the
-     system engine, for which the repository needs the secret `SAVED_PAGES_KEY`.
+     system engine, for which the repository needs the secret `SAVED_PAGES_KEY`, and on
+     Windows the memory they take with their budgets, at 100% and at 150% zoom.
 
    If a job hits its limit or fails, report the run ID; do not publish.
 3. Open the run's **Summary**, then **Artifacts**, and download all three:

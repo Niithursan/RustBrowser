@@ -4,8 +4,9 @@ Real sites are tested from saved pages, never from the live web (decision record
 `docs/adr/0013-real-sites-are-tested-from-private-saved-pages.md`). The pages belong to
 their sites, so they are in the private repository `RustBrowser-saved-pages`. This folder
 has only `pages.txt`: for each page a name, the views it is recorded in, the day it was
-saved, a checksum and its address; `counting.txt`: which pages have to pass; and
-`first-results.md`: how each did when it was first compared.
+saved, a checksum and its address; `counting.txt`: which pages have to pass; `memory.txt`:
+which have to meet their memory budget; and `first-results.md`: how each did when it was
+first compared.
 
 The program in `engine/saved-pages/` saves the pages and records beside each what the
 system engine (WebView2) shows for it with scripts off. Saving and recording work on
@@ -24,6 +25,11 @@ cargo run --release -p own-engine-saved-pages -- check
 
 # Open every page in the own engine and compare it with what was recorded.
 cargo run --release -p own-engine-saved-pages --no-default-features -- judge
+
+# Open every page in a page process and compare the memory it takes with its budget
+# (Windows only; the first command builds the program that is started for each page).
+cargo build --release -p rust-browser-page
+cargo run --release -p own-engine-saved-pages --no-default-features -- memory --both-zooms
 
 # Save the pages that are in the list but not there yet, and record them.
 cargo run --release -p own-engine-saved-pages -- save
@@ -83,7 +89,7 @@ text of the page**. Use it only on your own computer, and paste nothing of it in
 issue, a commit or a test: a bug found here gets a small page of our own. The program
 refuses it in CI.
 
-CI does this in both engine jobs of every pull request that touches the engine and on
+CI does this, and measures the memory (below), in both engine jobs of every pull request that touches the engine and on
 `main`, every night, and before a release (`.github/actions/saved-pages/action.yml`). It
 reads the private repository with the key `SAVED_PAGES_KEY`, keeps the pages out of caches
 and artifacts, and deletes them afterwards. A pull request from a fork or from Dependabot has no key: it gets
@@ -91,6 +97,42 @@ a visible note instead, and the pages are checked on `main` after merging. A fai
 is fixed before the next change of the own engine is merged. When a page was replaced, a branch
 from before that has another checksum than the private repository until `main` is merged
 into it.
+
+## Memory budgets
+
+`memory` opens each page in a real page process, locked down as in the browser, with a page
+area of 1920x1080 and all its files at hand. It waits a second, scrolls a screen at a time to
+the end with a tenth of a second at each, and compares the most memory that took with the
+page's budget (decision record 0011, issue #188). There is no margin.
+
+- **What counts:** the page process's own memory at its highest, which Windows keeps, however
+  short that was; its shared memory at its highest, read every 10 ms by the check that also
+  enforces the hard limit; and the browser's copy of the page's picture (7.9 MiB). The first
+  two need not have been at the same time, so the figure is never too low for that.
+- **The budget:** what the page adds to the system engine's first tab, `added` in the page's
+  `measures.json`, at the same zoom. A page saved anew has to be measured there first
+  (`measure`), or it has no budget and fails. The illustrated Pride and Prejudice keeps the
+  114 MiB that issue #188 gave it from a smaller window, at both zooms.
+- **Which pages have to meet it:** `memory.txt` has a line for every page at each zoom, with
+  the words of `counting.txt` and the same rules: a page that met its budget once holds up a
+  change that takes it over, one that `waits` is only reported, and `memory --update-list`
+  lets a page count that meets it for the first time.
+- **When:** pull requests and `main` at 100% zoom; the nightly run and releases at 150% too.
+
+Runs differ a little. Of three runs in a row on four processor cores at 100%, 20 of the 24
+pages were within 0.5 MiB of each other, and four took about 4 MiB more in some runs. Two runs
+at 150% differed in the same way. The computer matters more: the linked Wikipedia page took
+60 MiB with all cores of the owner's PC and 70 with four, and Frankenstein between 70 and 74.
+The page closest to its budget has 13 MiB to spare.
+So that one odd run decides nothing, a page that would go over its budget, or meet it for the
+first time, is measured twice more and the middle figure counts.
+
+On 2026-12-26 every page met its budget at both zooms, most of them with less than half of it,
+except the illustrated Pride and Prejudice, which took 167 MiB at 100% and 170 at 150%. Its
+pictures' files alone are 24 MiB. The page process holds about 130 MiB once the page is open
+and up to 142 while it is scrolled, and 29 MiB more for a moment as the page completes; the
+browser's copy comes on top. The drafts that show while a page loads are not the reason:
+without them it takes as much.
 
 ## How pages are saved
 
