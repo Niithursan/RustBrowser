@@ -5,10 +5,10 @@
 # `judge --update-list` lets the pages that pass count.
 
 wikipedia-front counts
-wikipedia-web-browser waits
-wikipedia-linked waits
-wikipedia-article waits
-wikipedia-japan waits
+wikipedia-web-browser counts
+wikipedia-linked counts
+wikipedia-article counts
+wikipedia-japan counts
 
 hacker-news-front counts
 hacker-news-next counts

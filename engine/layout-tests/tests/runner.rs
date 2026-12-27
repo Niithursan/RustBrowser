@@ -47,8 +47,13 @@ impl Checkout {
                 html(same, &format!("<div style='display: flex'>{square}")),
             ),
             (
+                "css/a/filter.html",
+                html(same, &format!("<div style='filter: none'>{square}")),
+            ),
+            // Counted apart from the others.
+            (
                 "css/a/columns.html",
-                html(same, &format!("<div style='columns: 2'>{square}")),
+                html(same, &format!("<div style='columns: 1'>{square}")),
             ),
             (
                 "css/a/script.html",
@@ -145,7 +150,8 @@ fn each_test_is_judged_by_its_references() {
         // Counts for milestone 2 only.
         ("css/a/flex.html", Some("passed")),
         // These do not count: one needs more than milestone 2, one a script.
-        ("css/a/columns.html", None),
+        ("css/a/filter.html", None),
+        ("css/a/columns.html", Some("passed")),
         ("css/a/script.html", None),
     ] {
         assert_eq!(checkout.result(test).as_deref(), result, "{test}");
@@ -252,7 +258,7 @@ fn update_list_adds_what_newly_passes_and_removes_nothing() {
     assert_eq!(output.status.code(), Some(1));
     assert_eq!(
         checkout.read("must-pass.txt"),
-        "css/a/flex.html\ncss/a/nearly.html\ncss/a/right.html\ncss/a/wrong.html\ncss/b/page.xht\n"
+        "css/a/columns.html\ncss/a/flex.html\ncss/a/nearly.html\ncss/a/right.html\ncss/a/wrong.html\ncss/b/page.xht\n"
     );
 }
 
@@ -264,8 +270,8 @@ fn a_path_keeps_the_tests_and_the_list_to_itself() {
     assert!(output.status.success(), "{output:?}");
     assert!(printed(&output).contains("1 of 1 picture tests pass"));
     // Asking for a test that does not count says why.
-    let output = checkout.run(&["columns"]);
-    assert!(printed(&output).contains("css/a/columns.html needs prop:columns"));
+    let output = checkout.run(&["filter"]);
+    assert!(printed(&output).contains("css/a/filter.html needs prop:filter"));
     assert!(!output.status.success());
 }
 
@@ -275,9 +281,10 @@ fn a_full_run_also_draws_pages_that_do_not_count() {
     let output = checkout.run(&["--full"]);
     assert!(output.status.success(), "{output:?}");
     assert!(printed(&output).contains("4 of 7 picture tests pass"));
+    assert!(printed(&output).contains("1 of 1 picture tests that need columns too pass"));
     assert!(printed(&output).contains("1 crash tests and 1 other pages drawn"));
     assert_eq!(
-        checkout.result("css/a/columns.html").as_deref(),
+        checkout.result("css/a/filter.html").as_deref(),
         Some("drawn")
     );
 }

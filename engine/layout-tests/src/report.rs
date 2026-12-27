@@ -80,6 +80,8 @@ pub struct Report {
     /// already counted.
     pub pictures: Share,
     pub in_milestone_1: Share,
+    /// The picture tests that need columns too, which are no part of milestone 2.
+    pub of_columns: Share,
     /// The size and position checks, and those among them that need only what
     /// milestone 2 supports.
     pub checks: Share,
@@ -87,6 +89,7 @@ pub struct Report {
     /// The names of all that passed.
     pub passing: BTreeSet<String>,
     pub picture_areas: BTreeMap<String, Area>,
+    pub column_areas: BTreeMap<String, Area>,
     pub check_areas: BTreeMap<String, Area>,
     pub crash_tests: usize,
     /// Pages that were only drawn.
@@ -127,6 +130,9 @@ impl Report {
                     report.supported_checks.add(passed);
                 }
                 &mut report.check_areas
+            } else if test.is_of_columns() {
+                report.of_columns.add(passed);
+                &mut report.column_areas
             } else {
                 report.pictures.add(passed);
                 if test.in_milestone_1 {
@@ -181,6 +187,7 @@ impl Report {
             "## Layout tests\n\n\
              - {}\n\
              - {}\n\
+             - {}, apart from the others\n\
              - {}, apart from the picture tests\n\
              - {}\n\
              - {} crash tests and {} other pages drawn\n\
@@ -189,6 +196,7 @@ impl Report {
              - {} tests pass that are not on it yet",
             line(self.pictures, "picture tests pass"),
             line(self.in_milestone_1, "of milestone 1's picture tests pass"),
+            line(self.of_columns, "picture tests that need columns too pass"),
             line(self.checks, "size and position checks pass"),
             line(
                 self.supported_checks,
@@ -227,6 +235,12 @@ impl Report {
             &self.new,
         );
         table(&mut out, "Failures by area", "Blank", &self.picture_areas);
+        table(
+            &mut out,
+            "Tests that need columns too that fail, by area",
+            "Blank",
+            &self.column_areas,
+        );
         table(
             &mut out,
             "Size and position checks that fail, by area",

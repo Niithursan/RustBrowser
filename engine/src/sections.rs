@@ -135,8 +135,9 @@ impl Spot {
             if block.pseudo.is_none() {
                 let spot = Spot {
                     left: place.left,
-                    top: place.top,
-                    width: block.width,
+                    // As in Edge, one in several columns counts with all its parts.
+                    top: place.top + block.highest(),
+                    width: block.extent().0,
                     plane: place.plane,
                 };
                 look(block.node, spot);

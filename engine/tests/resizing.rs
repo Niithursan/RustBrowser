@@ -117,7 +117,7 @@ impl Random {
 
 /// What can make lines depend on the size of the page area, on what is beside
 /// them and on what is in them.
-const STYLES: [&str; 53] = [
+const STYLES: [&str; 58] = [
     "width: 200px",
     "width: 50%",
     "width: 33.3%",
@@ -171,6 +171,11 @@ const STYLES: [&str; 53] = [
     "margin: 1vmin calc(3vw - 4px)",
     "display: grid; grid-template-columns: 20vw 1fr; gap: 1dvh",
     "padding: var(--space); --space: 1.5svw",
+    "columns: 3; column-gap: 2%; column-rule: 2px dashed blue",
+    "columns: 90px; padding: 5px; border: 1px solid",
+    "columns: 2; height: 70px; column-fill: auto; overflow: auto",
+    "columns: 20vw 4; orphans: 1",
+    "break-inside: avoid; break-before: column",
 ];
 
 /// Rules that hold at some of [`SIZES`] only.

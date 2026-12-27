@@ -30,7 +30,7 @@ cargo run --release -p own-engine-layout-tests -- --full
 Run the release build: the time limit is meant for it. `--help` lists every option.
 
 The report gives the share of milestone 2's picture tests that passes, milestone 1's
-share beside it, the size and position checks apart from both, what crashed or hung, what was lost from the
+share beside it, the tests that also need columns and the size and position checks apart from both, what crashed or hung, what was lost from the
 must-pass list, what newly passes, and the failures by area. In CI it is also in the job
 summary. `target/layout-tests/` then holds `results.tsv`, with each test's result and
 what the engine ignored on its page, and `pictures/`, with the test, its reference and
@@ -120,6 +120,14 @@ and `border-radius`. The list here differs from it in four ways:
 | The four corners of `border-radius`, such as `border-top-left-radius` | +34 | 7,685 |
 | Logical borders, and logical smallest and largest sizes | +8 | 7,693 |
 | `<nobr>` and the `background` attribute, from the ticket for old attributes (#240) | +2 | 7,695 |
+
+**Columns** (#330) came later than #187's choice, so their tests do not count toward the 80%
+either. 949 more tests need only `columns` and the properties beside it (`COLUMNS` in
+`features.rs`) on top of milestone 2's features; #187 estimated 950. The report has a line of
+their own for them, and those that pass are on the must-pass list. At first 317 passed
+(33.4%). Most of the others divide what the own engine keeps whole, such as flex containers,
+tables, grids and floats, or use `column-span`
+(`engine/tests/edge-columns/README.md` says what was decided).
 
 `position: sticky`, form controls, `<details>` and `fit-content()` do not count, because
 only a part of each was chosen and names alone do not tell that part apart.

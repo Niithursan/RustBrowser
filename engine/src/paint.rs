@@ -89,6 +89,21 @@ pub struct Place {
     pub plane: Plane,
 }
 
+impl Place {
+    /// Something of the box that is there, in its corner.
+    fn painted<'a>(&self, index: usize, part: Part<'a>) -> Painted<'a> {
+        Painted {
+            part,
+            left: self.left,
+            top: self.top,
+            clip: self.clip,
+            round: self.round,
+            plane: self.plane,
+            holder: index,
+        }
+    }
+}
+
 /// Something to paint, and where its top-left corner is.
 #[derive(Debug)]
 pub struct Painted<'a> {
@@ -112,6 +127,8 @@ pub enum Part<'a> {
     Behind(&'a BlockBox),
     /// The borders that the cells of this table share.
     Shared(&'a BlockBox),
+    /// The lines between the columns of a box, from its corner.
+    Rules(&'a BlockBox),
     Inline(&'a InlineBox),
     /// From the left edge of its piece and the top of its line, whose height comes with it.
     Text(&'a TextPiece, f32),
@@ -188,7 +205,7 @@ impl LayoutTree {
                 let inset = block.table.as_ref().map_or([0.0; 4], |part| part.inset);
                 let whole = inset.iter().any(|&inset| inset > 0.0);
                 let edge = |side: usize| if whole { 0.0 } else { edges[side] };
-                if block.corners.is_some() && !whole {
+                if block.corners.is_some() && !whole && !block.is_divided() {
                     inner_round = RoundNumber::new(places.len());
                 }
                 let padding_box = Clip {
@@ -196,6 +213,18 @@ impl LayoutTree {
                     top: top + edge(TOP),
                     right: left + block.width - edge(RIGHT),
                     bottom: top + block.height - edge(BOTTOM),
+                };
+                // `overflow: clip` lets a box be divided: what is in it is in any of its parts.
+                let padding_box = if block.is_divided() {
+                    let (right, bottom) = block.extent();
+                    Clip {
+                        top: top + block.highest(),
+                        right: left + right - edge(RIGHT),
+                        bottom: top + bottom,
+                        ..padding_box
+                    }
+                } else {
+                    padding_box
                 };
                 let scrolls = self.scroll_box_at(places.len()).is_some();
                 (!scrolls).then(|| padding_box.within(clip))
@@ -489,8 +518,43 @@ impl LayoutTree {
     }
 
     fn paint_box<'a>(&'a self, index: usize, places: &[Place], painting: &mut Vec<Paint<'a>>) {
-        let part = self.boxes.get(index).map(Part::Block);
-        painting.extend(part.and_then(|part| self.of_box(index, part, places)));
+        let (Some(block), Some(place)) = (self.boxes.get(index), places.get(index)) else {
+            return;
+        };
+        if !block.visible {
+            return;
+        }
+        let painted = |part: Part<'a>| place.painted(index, part);
+        if block.is_divided() {
+            // All of it is painted in each column, cut to the part that is there.
+            painting.extend(block.parts().map(|slice| {
+                let whole = painted(Part::Block(block));
+                let (left, top) = (whole.left + slice.x, whole.top + slice.y);
+                let part = Clip {
+                    left: f32::NEG_INFINITY,
+                    top: top + slice.from,
+                    right: f32::INFINITY,
+                    bottom: top + slice.to,
+                };
+                Paint::Item(Painted {
+                    left,
+                    top,
+                    clip: Some(part.within(whole.clip)),
+                    ..whole
+                })
+            }));
+        } else {
+            painting.push(Paint::Item(painted(Part::Block(block))));
+        }
+        if block.rules().is_some() {
+            // They scroll with what is in the box, and are cut like that.
+            painting.push(Paint::Item(Painted {
+                clip: place.inner_clip,
+                round: place.inner_round,
+                plane: self.inner_plane(index, place.plane),
+                ..painted(Part::Rules(block))
+            }));
+        }
     }
 
     /// Something of a box that is painted at its corner, if the box shows.
@@ -499,15 +563,7 @@ impl LayoutTree {
         self.boxes
             .get(index)?
             .visible
-            .then_some(Paint::Item(Painted {
-                part,
-                left: place.left,
-                top: place.top,
-                clip: place.clip,
-                round: place.round,
-                plane: place.plane,
-                holder: index,
-            }))
+            .then(|| Paint::Item(place.painted(index, part)))
     }
 
     fn paint_piece<'a>(

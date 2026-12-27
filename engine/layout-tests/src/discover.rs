@@ -61,10 +61,16 @@ pub struct Test {
 }
 
 impl Test {
+    /// Whether all it needs beside what milestone 2 supports are columns.
+    pub fn is_of_columns(&self) -> bool {
+        let mut needs = self.unsupported.iter();
+        !self.unsupported.is_empty() && needs.all(|feature| features::is_of_columns(feature))
+    }
+
     /// Whether it is judged, and not only drawn.
     pub fn counts(&self) -> bool {
         match self.kind {
-            Kind::Layout => self.unsupported.is_empty(),
+            Kind::Layout => self.unsupported.is_empty() || self.is_of_columns(),
             Kind::Check => CHECKED.iter().any(|folder| self.path.starts_with(folder)),
             Kind::Crash => false,
         }

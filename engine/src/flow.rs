@@ -94,6 +94,8 @@ pub struct FlowTree {
     border_places: usize,
     /// What is left of [`MOST_MEMORY`], for the page's pictures: its text comes first.
     pub memory_left: usize,
+    /// Whether any box divides its contents into columns.
+    pub has_columns: bool,
 }
 
 impl FlowTree {
@@ -142,6 +144,10 @@ const MISSING_PART_MEMORY: usize = 3000;
 const CELL_MEMORY: usize = 1300;
 /// About the most a box that scrolls on its own takes on top of any other element.
 const SCROLL_BOX_MEMORY: usize = 500;
+/// About the most that all parts of divided boxes of a page take together: the layout
+/// has a limit for them, past which each box with columns has two at most, which are small
+/// beside the box.
+const COLUMNS_MEMORY: usize = 80 << 20;
 /// The most places ([`Grid::places`]) in all tables of a page together that share their
 /// borders; a table of ordinary cells has two for each. The borders of a table past it, or
 /// of one that they do not fit in memory for, stand beside each other.
@@ -653,6 +659,7 @@ impl Building {
             tree: FlowTree {
                 border_places: MOST_BORDER_PLACES,
                 memory_left: 0,
+                has_columns: false,
                 boxes: vec![FlowBox {
                     source: root,
                     contents: Vec::new(),
@@ -1126,6 +1133,10 @@ impl Reading<'_> {
         if style.scrolls() != [false; 2] {
             self.room.take_made(SCROLL_BOX_MEMORY);
         }
+        if style.columns.divides() && !self.tree.has_columns {
+            self.tree.has_columns = true;
+            self.room.take_made(COLUMNS_MEMORY);
+        }
         if let Some(grid) = style.grid.as_ref().filter(|_| style.display.is_grid()) {
             self.room.take_made(grid.memory());
         }
@@ -1394,7 +1405,9 @@ impl Reading<'_> {
             aligned,
             table: None,
             places_outs: false,
-            height_matters: style.flex.row_gap.has_percentage()
+            // How tall it is made decides how its columns are filled.
+            height_matters: style.columns.divides()
+                || style.flex.row_gap.has_percentage()
                 || style
                     .grid
                     .as_ref()

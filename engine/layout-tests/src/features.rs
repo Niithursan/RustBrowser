@@ -199,6 +199,16 @@ const MILESTONE_2: Groups = &[
     ("overflow-y:", "auto scroll hidden visible"),
 ];
 
+/// CSS columns, which were built for a few saved pages (#330) and are no part of what was
+/// chosen for milestone 2. The tests that need them too are counted apart, `column-span`
+/// included, which the engine does not have.
+const COLUMNS: Groups = &[(
+    "prop:",
+    "columns column-count column-width column-fill column-rule column-rule-width \
+     column-rule-style column-rule-color column-span break-before break-after break-inside \
+     page-break-before page-break-after page-break-inside orphans widows",
+)];
+
 /// A milestone of the own engine, whose tests count for its share.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Milestone {
@@ -209,6 +219,7 @@ pub enum Milestone {
 
 static FIRST: LazyLock<HashSet<String>> = LazyLock::new(|| names_of(MILESTONE_1));
 static SECOND: LazyLock<HashSet<String>> = LazyLock::new(|| names_of(MILESTONE_2));
+static OF_COLUMNS: LazyLock<HashSet<String>> = LazyLock::new(|| names_of(COLUMNS));
 
 fn names_of(groups: Groups) -> HashSet<String> {
     let mut all = HashSet::new();
@@ -278,6 +289,11 @@ const PRESENTATIONAL: &[&str] = &[
 /// Whether a milestone supports a feature that [`of_page`] found.
 pub fn is_supported(feature: &str, by: Milestone) -> bool {
     FIRST.contains(feature) || (by == Milestone::Two && SECOND.contains(feature))
+}
+
+/// Whether a feature that [`of_page`] found is one of CSS columns.
+pub fn is_of_columns(feature: &str) -> bool {
+    OF_COLUMNS.contains(feature)
 }
 
 /// What one page uses and leads to.
@@ -940,6 +956,16 @@ mod tests {
                 "txt:rtl",
             ]
         );
+    }
+
+    #[test]
+    fn columns_are_apart_from_the_milestones() {
+        let page = "<style>p { columns: 2; column-gap: 1px; column-rule-style: solid; \
+                    break-inside: avoid }</style>";
+        let lacking = unsupported_by(Milestone::Two, page);
+        assert_eq!(lacking.len(), 3, "{lacking:?}");
+        assert!(lacking.iter().all(|feature| is_of_columns(feature)));
+        assert!(!is_of_columns("prop:column-gap") && !is_of_columns("pseudo:first-letter"));
     }
 
     #[test]

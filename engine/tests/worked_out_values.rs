@@ -1248,7 +1248,7 @@ fn the_list_of_what_was_ignored_says_what_a_variable_became() {
         ignored(".x { width: calc(var(--w) + var(--v, 1px)) }"),
         ["value width: calc(var(--w) + var(--v, 1px))"]
     );
-    assert_eq!(ignored(".x { columns: var(--w) }"), ["property columns"]);
+    assert_eq!(ignored(".x { filter: var(--w) }"), ["property filter"]);
 }
 
 /// What the page ignored, without drawing it.

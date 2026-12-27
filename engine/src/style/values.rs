@@ -31,6 +31,7 @@
 //! ([`crate::css::math`]). What has a `var()` in it waits until the variables are known
 //! ([`super::variables`]).
 
+use super::columns::{self, Break};
 use super::grid::{self, Areas, GridFlow, GridLine, TrackList, TrackSize};
 use super::transform;
 use super::variables::Pending;
@@ -652,6 +653,17 @@ pub enum Property {
     CaptionSide,
     EmptyCells,
     TableLayout,
+    ColumnCount,
+    ColumnWidth,
+    ColumnFill,
+    ColumnRuleWidth,
+    ColumnRuleStyle,
+    ColumnRuleColor,
+    BreakBefore,
+    BreakAfter,
+    BreakInside,
+    Orphans,
+    Widows,
 }
 
 /// `top`, `right`, `bottom` and `left`, by side.
@@ -718,7 +730,7 @@ pub const RADII: [Property; 4] = [
 ];
 
 impl Property {
-    pub const COUNT: usize = 105;
+    pub const COUNT: usize = 116;
 
     pub fn index(self) -> usize {
         self as usize
@@ -759,6 +771,8 @@ impl Property {
                 | Property::BorderSpacing
                 | Property::CaptionSide
                 | Property::EmptyCells
+                | Property::Orphans
+                | Property::Widows
         )
     }
 }
@@ -893,7 +907,8 @@ pub enum Declared {
     Color(color::Color),
     FontFamily(FontFamily),
     FontSize(FontSize),
-    /// A margin, or how far a positioned box is from an edge.
+    /// A margin, how far a positioned box is from an edge, or a gap, `auto` being its
+    /// `normal`.
     Margin(LengthOrAuto),
     Content(Content),
     Size(SizeValue),
@@ -982,6 +997,17 @@ pub enum Declared {
     TableLayout {
         fixed: bool,
     },
+    /// `None` is `auto`.
+    ColumnCount(Option<u32>),
+    ColumnWidth(Option<Length>),
+    /// `column-fill`, `auto` where it fills one column after the other.
+    ColumnFill {
+        fills: bool,
+    },
+    /// `break-before`, `break-after` and `break-inside`.
+    Break(Break),
+    /// `orphans` and `widows`.
+    Lines(u32),
 }
 
 impl Declared {
@@ -1106,7 +1132,7 @@ pub fn read(
     image: ImageAt<'_>,
 ) -> Result<Vec<(Property, Declared)>, Dropped> {
     let name = declaration.name.to_ascii_lowercase();
-    // The names flexbox, round corners and `transform` had at first, and the one most pages still use
+    // The names flexbox, columns, round corners and `transform` had at first, and the one most pages still use
     // for `user-select`.
     let name = match name.strip_prefix("-webkit-") {
         Some(
@@ -1127,7 +1153,15 @@ pub fn read(
             | "border-top-left-radius"
             | "border-top-right-radius"
             | "border-bottom-right-radius"
-            | "border-bottom-left-radius"),
+            | "border-bottom-left-radius"
+            | "columns"
+            | "column-count"
+            | "column-width"
+            | "column-gap"
+            | "column-rule"
+            | "column-rule-width"
+            | "column-rule-style"
+            | "column-rule-color"),
         ) => plain.to_owned(),
         _ => name,
     };
@@ -1241,6 +1275,21 @@ pub fn read(
         "caption-side" => Property::CaptionSide,
         "empty-cells" => Property::EmptyCells,
         "table-layout" => Property::TableLayout,
+        "column-count" => Property::ColumnCount,
+        "column-width" => Property::ColumnWidth,
+        "column-fill" => Property::ColumnFill,
+        "column-rule-width" => Property::ColumnRuleWidth,
+        "column-rule-style" => Property::ColumnRuleStyle,
+        "column-rule-color" => Property::ColumnRuleColor,
+        "break-before" | "page-break-before" | "-webkit-column-break-before" => {
+            Property::BreakBefore
+        }
+        "break-after" | "page-break-after" | "-webkit-column-break-after" => Property::BreakAfter,
+        "break-inside" | "page-break-inside" | "-webkit-column-break-inside" => {
+            Property::BreakInside
+        }
+        "orphans" => Property::Orphans,
+        "widows" => Property::Widows,
         // Pictures for markers are not supported, so there is nothing to set.
         "list-style-image"
             if global_keyword(&values).is_some()
@@ -1280,6 +1329,8 @@ pub fn read(
         | "border-block"
         | "border-inline"
         | "border-radius"
+        | "columns"
+        | "column-rule"
         | "-webkit-border-radius" => {
             let name = physical(&name);
             return shorthand(&name, &declaration.value, image).ok_or_else(dropped);
@@ -1320,14 +1371,16 @@ pub fn read(
         Property::BorderTopWidth
         | Property::BorderRightWidth
         | Property::BorderBottomWidth
-        | Property::BorderLeftWidth => items(&declaration.value)
+        | Property::BorderLeftWidth
+        | Property::ColumnRuleWidth => items(&declaration.value)
             .first()
             .filter(|_| values.len() == 1)
             .and_then(|v| border_width(v)),
         Property::BorderTopStyle
         | Property::BorderRightStyle
         | Property::BorderBottomStyle
-        | Property::BorderLeftStyle => items(&declaration.value)
+        | Property::BorderLeftStyle
+        | Property::ColumnRuleStyle => items(&declaration.value)
             .first()
             .filter(|_| values.len() == 1)
             .and_then(|v| border_style(v)),
@@ -1335,6 +1388,7 @@ pub fn read(
         | Property::BorderRightColor
         | Property::BorderBottomColor
         | Property::BorderLeftColor
+        | Property::ColumnRuleColor
         | Property::TextDecorationColor
         | Property::BackgroundColor => color::parse(&declaration.value).map(Declared::Color),
         Property::BorderTopLeftRadius
@@ -1418,6 +1472,14 @@ pub fn read(
         | Property::CaptionSide
         | Property::EmptyCells
         | Property::TableLayout => single(&values).and_then(|v| of_table(property, &keyword(v))),
+        Property::ColumnCount
+        | Property::ColumnWidth
+        | Property::ColumnFill
+        | Property::BreakBefore
+        | Property::BreakAfter
+        | Property::BreakInside
+        | Property::Orphans
+        | Property::Widows => columns::read(property, &name, &values),
     };
     value.map(|v| vec![(property, v)]).ok_or_else(dropped)
 }
@@ -1484,7 +1546,7 @@ fn size(item: Sibling<'_>, keyword: &str) -> Option<Declared> {
 }
 
 /// The value's keyword in lower case, or nothing.
-fn keyword(value: &Value) -> String {
+pub fn keyword(value: &Value) -> String {
     ident(value)
         .map(str::to_ascii_lowercase)
         .unwrap_or_default()
@@ -1753,9 +1815,11 @@ fn flex_flow(values: &[Sibling<'_>]) -> Option<Vec<(Property, Declared)>> {
 /// `normal` is no gap between flex or grid items.
 fn gap(item: Sibling<'_>) -> Option<Declared> {
     if keyword(item.0) == "normal" {
-        return Some(Declared::Length(Length::Px(0.0)));
+        return Some(Declared::Margin(LengthOrAuto::Auto));
     }
-    Some(Declared::Length(length_from_zero(item)?))
+    Some(Declared::Margin(LengthOrAuto::Length(length_from_zero(
+        item,
+    )?)))
 }
 
 /// Reads one of the alignment properties by its own list of keywords.
@@ -2520,6 +2584,8 @@ fn shorthand(
         "flex-flow" => FLEX_FLOW.to_vec(),
         "overflow" => OVERFLOWS.to_vec(),
         "gap" | "grid-gap" => GAPS.to_vec(),
+        "columns" => columns::COLUMNS.to_vec(),
+        "column-rule" => columns::RULE.to_vec(),
         "place-content" => vec![Property::AlignContent, Property::JustifyContent],
         "place-items" => PLACE_ITEMS.to_vec(),
         "place-self" => PLACE_SELF.to_vec(),
@@ -2562,6 +2628,7 @@ fn shorthand(
         "background" => background(values, image),
         "flex" => flex(&whole),
         "flex-flow" => flex_flow(&whole),
+        "columns" => columns::shorthand(&whole),
         "gap" | "grid-gap" => {
             let read: Vec<Declared> = whole.iter().map(|v| gap(*v)).collect::<Option<_>>()?;
             let (row, column) = match read.as_slice() {
@@ -3483,6 +3550,69 @@ mod tests {
         }
     }
 
+    /// As `CSS.supports` answers in Edge, but for what is not built: `column-span`.
+    #[test]
+    fn values_for_columns_are_those_that_edge_reads() {
+        for (name, kept, dropped) in [
+            (
+                "column-count",
+                "1|auto|calc(2)|calc(1.6)|calc(0)",
+                "0|2.5|-1",
+            ),
+            ("column-width", "0|0px|auto|3em", "10%|-1px|3"),
+            (
+                "columns",
+                "auto|0|2|3em|2 3em|3em 2|auto 3em|auto auto",
+                "2 2|3em 3em|2 3em auto",
+            ),
+            ("column-fill", "auto|balance", "none"),
+            (
+                "column-rule",
+                "solid|1px solid red|red|thin red dotted|none|0",
+                "solid solid|1px 2px",
+            ),
+            ("column-gap", "normal|2em|10%", "auto|-1px"),
+            (
+                "break-before",
+                "auto|avoid|avoid-page|page|left|right|recto|verso|avoid-column|column",
+                "always",
+            ),
+            (
+                "break-inside",
+                "auto|avoid|avoid-page|avoid-column",
+                "column|always",
+            ),
+            (
+                "page-break-after",
+                "auto|avoid|always|left|right",
+                "column|page",
+            ),
+            ("page-break-inside", "auto|avoid", "always"),
+            ("-webkit-column-break-after", "auto|avoid|always", "column"),
+            ("-webkit-column-break-inside", "auto|avoid", "always"),
+            ("-webkit-columns", "3|3em", "2 2"),
+            ("-webkit-column-count", "3", "0"),
+            ("-webkit-column-rule", "1px solid", "1px 2px"),
+            ("orphans", "1|3", "0|-1|1.5|auto"),
+            ("widows", "1|3", "0|-1|1.5|auto"),
+            ("column-span", "", "all|none"),
+            ("-webkit-column-fill", "", "auto"),
+        ] {
+            for value in kept.split('|').filter(|value| !value.is_empty()) {
+                assert!(
+                    parse(&format!("{name}: {value}")).is_ok(),
+                    "{name}: {value}"
+                );
+            }
+            for value in dropped.split('|') {
+                assert!(
+                    parse(&format!("{name}: {value}")).is_err(),
+                    "{name}: {value}"
+                );
+            }
+        }
+    }
+
     #[test]
     fn flex_values_that_do_not_exist_are_dropped() {
         for kept in [
@@ -3672,8 +3802,8 @@ mod tests {
     #[test]
     fn unsupported_properties_and_values_say_what_they_were() {
         assert_eq!(
-            parse("columns: 2"),
-            Err(Dropped::Property("columns".into()))
+            parse("column-span: all"),
+            Err(Dropped::Property("column-span".into()))
         );
         assert_eq!(
             parse("display: ruby"),

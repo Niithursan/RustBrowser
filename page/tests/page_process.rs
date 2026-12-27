@@ -325,7 +325,7 @@ fn every_test_page_stays_within_its_memory_limit() {
         .filter(|path| path.extension().is_some_and(|e| e == "html"))
         .map(|path| path.file_stem().unwrap().to_str().unwrap().to_owned())
         .collect();
-    assert_eq!(names.len(), 16);
+    assert_eq!(names.len(), 17);
     let mut over = Vec::new();
     for name in names {
         let signal = Arc::new(Signal::default());
@@ -1739,6 +1739,29 @@ fn countless_grids_with_columns_of_their_own_stay_within_the_memory_limit() {
         .to_owned()
         + &(0..200_000).map(grid).collect::<String>();
     let (_launcher, process, changes) = opened(page);
+    assert_eq!(process.status(), &Status::Running);
+    assert!(
+        changes.contains(&Change::Notice(Notice::TooLarge)),
+        "{changes:?}"
+    );
+    assert_eq!(process.picture().unwrap().pixels[..4], [0, 0, 255, 255]);
+}
+
+#[test]
+fn columns_in_countless_parts_stay_within_the_memory_limit() {
+    // As many parts as there can be, and as many paragraphs as take the most.
+    let page = "<!DOCTYPE html><style>body { margin: 0; background: blue } p { margin: 0 }\
+        #c { columns: 1px; column-gap: 0; height: 60px }</style><div id=c>"
+        .to_owned()
+        + &"<div style='border: 1px solid blue'>".repeat(20)
+        + "<div style='height: 9000000px'></div>"
+        + &"</div>".repeat(21)
+        + &"<p>x</p>".repeat(350_000);
+    let (_launcher, process, changes) = opened(page);
+    // About 790 MiB: without the room kept for columns it is about 970, under the limit too but
+    // too near it.
+    let most = process.most_memory().unwrap() >> 20;
+    assert!(most < 880, "{most} MiB");
     assert_eq!(process.status(), &Status::Running);
     assert!(
         changes.contains(&Change::Notice(Notice::TooLarge)),

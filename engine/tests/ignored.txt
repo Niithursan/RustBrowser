@@ -24,6 +24,7 @@ broken: 23
     value grid-template-rows: masonry
     value transform: rotate(-3deg)
     value width: calc(50% * sin(0.5))
+columns: 0
 discussion: 0
 flexbox: 0
 forms: 2

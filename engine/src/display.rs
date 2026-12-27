@@ -13,7 +13,7 @@ use crate::dom::NodeId;
 use crate::font::Face;
 use crate::image::decoded::{self, Use};
 use crate::image::{ImageId, Images, Side};
-use crate::layout::{BlockBox, Canvas, LayoutTree, SharedBorder};
+use crate::layout::{BlockBox, Canvas, LayoutTree};
 use crate::lines::{Bullet, TextPiece};
 use crate::paint::{Clip, Paint, Painted, Part, Place, RoundNumber};
 use crate::planes::{Plane, ScrollBox};
@@ -579,7 +579,33 @@ pub fn build(tree: &LayoutTree, images: &Images, scale: f32) -> DrawingList {
                         right: ((x + shared.size.0) * scale).round(),
                         bottom: ((y + shared.size.1) * scale).round(),
                     };
-                    shared_border(&mut steps, area, &shared);
+                    line_between(&mut steps, area, shared.border, shared.across);
+                }
+            }
+            Part::Rules(block) => {
+                let Some(rules) = block.rules() else {
+                    continue;
+                };
+                for column in 0..rules.count.min(MAX_STEPS) {
+                    let middle = left + rules.middle + column as f32 * rules.apart;
+                    let half = rules.border.width / 2.0;
+                    let area = Edges {
+                        left: ((middle - half) * scale).round(),
+                        top: ((top + rules.above) * scale).round(),
+                        right: ((middle + half) * scale).round(),
+                        bottom: ((top + block.height - rules.below) * scale).round(),
+                    };
+                    // As between the cells of a table that share their borders.
+                    let style = match rules.border.style {
+                        BorderStyle::Inset => BorderStyle::Ridge,
+                        BorderStyle::Outset => BorderStyle::Groove,
+                        style => style,
+                    };
+                    let border = Border {
+                        style,
+                        ..rules.border
+                    };
+                    line_between(&mut steps, area, border, false);
                 }
             }
             Part::Inline(shape) => {
@@ -1323,13 +1349,13 @@ fn borders(steps: &mut Vec<Step>, outer: Edges, border: &[Border; 4], scale: f32
     }
 }
 
-/// Draws a border that cells of a table share. It has no corners.
-fn shared_border(steps: &mut Vec<Step>, area: Edges, shared: &SharedBorder) {
-    let Border { style, color, .. } = shared.border;
+/// Draws a border that cells of a table share, or a line between columns. It has no corners.
+fn line_between(steps: &mut Vec<Step>, area: Edges, border: Border, across: bool) {
+    let Border { style, color, .. } = border;
     if color.a == 0 || area.right <= area.left || area.bottom <= area.top {
         return;
     }
-    let (across, side) = (shared.across, if shared.across { TOP } else { LEFT });
+    let side = if across { TOP } else { LEFT };
     let width = if across {
         area.bottom - area.top
     } else {
