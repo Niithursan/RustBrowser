@@ -67,6 +67,17 @@ impl ScrollBox {
         }
     }
 
+    /// How much of its padding box its bars take on the right and at the bottom, in CSS pixels.
+    #[cfg(feature = "layout-tests")]
+    pub fn bar_room(&self) -> [f32; 2] {
+        let (outer, room) = (self.outer_pixels(), self.room());
+        let scale = self.bars.scale();
+        [
+            (outer.right - room.right) / scale,
+            (outer.bottom - room.bottom) / scale,
+        ]
+    }
+
     /// How far it is scrolled when it should be scrolled `to` a place.
     pub fn clamp(&self, to: [f32; 2]) -> [f32; 2] {
         [ACROSS, DOWN].map(|way| to[way].clamp(0.0, self.furthest[way]))
@@ -87,6 +98,33 @@ pub struct Moved {
     pub by: [f32; 2],
     /// The part of the page area where it shows, if that is not all of it.
     pub cut: Option<Edges>,
+}
+
+/// What cuts the contents of each plane while nothing is scrolled, in CSS pixels on the page.
+#[cfg(feature = "layout-tests")]
+pub struct Unscrolled(Vec<Option<Clip>>);
+
+#[cfg(feature = "layout-tests")]
+impl Unscrolled {
+    pub fn new(boxes: &[ScrollBox], scale: f32) -> Unscrolled {
+        let scrolls = vec![[0.0; 2]; boxes.len()];
+        let positions = Positions::new([0.0; 2], (boxes, &scrolls), scale, None);
+        let cuts = positions.planes.iter().map(|plane| {
+            plane.cut.map(|cut| Clip {
+                left: cut.left / scale,
+                top: cut.top / scale,
+                right: cut.right / scale,
+                bottom: cut.bottom / scale,
+            })
+        });
+        Unscrolled(cuts.collect())
+    }
+
+    /// What cuts something on a plane that `clip` cuts there.
+    pub fn cut(&self, plane: Plane, clip: Option<Clip>) -> Option<Clip> {
+        let cut = self.0.get(plane.index()).copied().flatten();
+        cut.map_or(clip, |cut| Some(cut.within(clip)))
+    }
 }
 
 /// Where everything is once the page and its boxes are scrolled.
@@ -174,6 +212,13 @@ impl<'a> Positions<'a> {
     pub fn room_of(&self, number: usize) -> Option<Edges> {
         let shown = self.boxes.get(number)?;
         Some(shown.room().moved(self.of(shown.plane).by))
+    }
+
+    /// Whether a point of the page area, in CSS pixels, is where any box shows its contents
+    /// or its bars, even if something else is in front of it.
+    pub fn is_on_box(&self, at: (f32, f32)) -> bool {
+        (0..self.boxes.len())
+            .any(|number| self.shows(Plane::inside(number), at) || self.is_on_bar(number, at))
     }
 
     /// Whether a point of the page area, in CSS pixels, is on a bar of a box or where they

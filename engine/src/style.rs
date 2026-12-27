@@ -1598,9 +1598,9 @@ impl Computing {
                 // The page area may take what the body says from it.
                 let of_page = parent_is_document
                     || (element.name == "body" && parent.overflow == [Overflow::Visible; 2]);
-                let is_drawn = [Overflow::Visible, Overflow::Hidden, Overflow::Clip]
-                    .iter()
-                    .any(|&both| style.overflow == [both; 2]);
+                // What is cut in one direction only and never scrolls.
+                let [across, down] = style.overflow;
+                let is_drawn = across == down || style.scrolls() != [false; 2];
                 if shown && !of_page && !is_drawn {
                     let [across, down] = style.overflow.map(Overflow::name);
                     ignored.note(format!("box with overflow {across} {down}"));

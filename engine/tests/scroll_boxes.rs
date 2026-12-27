@@ -319,6 +319,11 @@ fn a_box_is_scrolled_by_its_bars() {
     assert_eq!(page.next_event(), Some(Event::Changed));
     assert_eq!(first_line(&mut page, &nodes), 0);
     release(&mut page, 92.0, 5.0);
+    // The wheel turns the box also on its bar.
+    assert_eq!(
+        wheel(&mut page, (92.0, 50.0), [0.0, 40.0]),
+        [Event::Changed]
+    );
     // Nothing on a bar is a link or text.
     assert_eq!(page.next_event(), None);
     assert_eq!(page.selected_text().unwrap(), "");
@@ -504,4 +509,20 @@ fn a_drag_past_the_page_area_scrolls_the_box_before_the_page() {
         go(&mut page, 50.0, 241.0)[0],
         Event::Scrolled { x: 0.0, y: 46.0 }
     );
+}
+
+#[test]
+fn only_what_is_cut_in_one_direction_without_scrolling_is_named_as_ignored() {
+    let ignored =
+        |overflow: &str| load(&format!("<div style='overflow: {overflow}'>x</div>")).ignored();
+    for overflow in [
+        "auto",
+        "scroll",
+        "hidden auto",
+        "scroll visible",
+        "clip auto",
+    ] {
+        assert_eq!(ignored(overflow), [""; 0], "{overflow}");
+    }
+    assert_eq!(ignored("clip visible"), ["box with overflow clip visible"]);
 }

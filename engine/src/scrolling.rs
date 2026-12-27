@@ -132,7 +132,10 @@ impl Page {
     /// The wheel turned: scrolls the innermost box at the pointer that still goes that way,
     /// or else the page.
     pub(crate) fn turn_wheel(&mut self, by: [f32; 2]) -> Vec<Event> {
-        let plane = self.pointer.and_then(|(x, y)| self.find(x, y));
+        // Looking up what is there goes through the whole page.
+        let on_box = |at: &(f32, f32)| self.positions().is_some_and(|p| p.is_on_box(*at));
+        let pointer = self.pointer.filter(on_box);
+        let plane = pointer.and_then(|(x, y)| self.find(x, y));
         let plane = plane.map_or(Plane::PAGE, |found| found.plane);
         let numbers = match self.positions() {
             Some(positions) => positions.around(plane).collect(),

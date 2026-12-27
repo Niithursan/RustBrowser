@@ -117,7 +117,7 @@ impl Random {
 
 /// What can make lines depend on the size of the page area, on what is beside
 /// them and on what is in them.
-const STYLES: [&str; 49] = [
+const STYLES: [&str; 53] = [
     "width: 200px",
     "width: 50%",
     "width: 33.3%",
@@ -131,6 +131,10 @@ const STYLES: [&str; 49] = [
     "display: inline-block; vertical-align: top",
     "display: flow-root",
     "overflow: hidden; height: 40px",
+    "overflow: auto; height: 60px",
+    "overflow: auto; max-height: 70px; width: 40%",
+    "overflow: scroll hidden; max-width: 50%",
+    "overflow: auto; float: left; height: 90px",
     "position: relative; top: 10%; left: 5%",
     "position: absolute; right: 5px",
     "height: 50%",
@@ -261,6 +265,7 @@ fn nested_page(seed: u64, levels: usize) -> String {
             "display: flow-root; max-width: 300px",
             "overflow: hidden; margin-top: 4px",
             "overflow: hidden; min-width: 70%",
+            "overflow: auto; min-width: 70%; height: 30px",
         ]);
         let text = random.one_of(&[
             "a",
