@@ -9,6 +9,7 @@
 use crate::Drawing;
 use crate::bars::DOWN;
 use crate::dom::{Document, Namespace, NodeId};
+use crate::image::data;
 use crate::lines::Piece;
 use crate::planes::Plane;
 use crate::style::{Display, Styles};
@@ -200,7 +201,7 @@ fn is_on_page(document: &Document, styles: &Styles, node: NodeId) -> bool {
 
 /// Where something of this width has to be scrolled to sideways to be seen, by the rules of
 /// `scrollIntoView` for "nearest": not at all if it fills the room already.
-pub fn nearest(start: f32, width: f32, scrolled: f32, room: f32) -> f32 {
+pub fn scrolled_into_view(start: f32, width: f32, scrolled: f32, room: f32) -> f32 {
     let end = start + width;
     let (before, after) = (start < scrolled, end > scrolled + room);
     match (before, after) {
@@ -240,25 +241,7 @@ fn named(document: &Document, order: &[(NodeId, usize)], fragment: &str) -> Opti
 /// What a part of an address stands for once its `%` codes are read. What is no text then
 /// has replacement characters in it.
 fn percent_decoded(part: &str) -> String {
-    let mut bytes = Vec::with_capacity(part.len());
-    let mut rest = part.as_bytes();
-    let digit = |byte: u8| char::from(byte).to_digit(16);
-    while let Some((&first, after)) = rest.split_first() {
-        let code = match after {
-            [high, low, ..] if first == b'%' => digit(*high).zip(digit(*low)),
-            _ => None,
-        };
-        match code {
-            Some((high, low)) => {
-                bytes.push((high * 16 + low) as u8);
-                rest = &after[2..];
-            }
-            None => {
-                bytes.push(first);
-                rest = after;
-            }
-        }
-    }
+    let bytes: Vec<u8> = data::percent_decoded(part.bytes()).collect();
     String::from_utf8_lossy(&bytes).into_owned()
 }
 

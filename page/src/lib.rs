@@ -738,10 +738,12 @@ impl<W: Write, M: Memory> Loop<'_, W, M> {
             } => {
                 self.jump = number;
                 let opened = self.opened()?;
-                let [x, y] = opened.page.go_to(&address, scroll);
+                let to = opened.page.go_to(&address, scroll);
                 // What comes near then may have to be made ready.
                 opened.busy = true;
-                self.report(Event::Scrolled { x, y })?;
+                if let Some([x, y]) = to {
+                    self.report(Event::Scrolled { x, y })?;
+                }
             }
             // Nothing is drawn without an area; the next size brings one.
             ToPage::Hidden => {

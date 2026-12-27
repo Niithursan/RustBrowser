@@ -686,7 +686,7 @@ fn a_link_followed_while_the_page_loads_leads_to_a_part_that_comes_later() {
         "<body style='margin: 0'><img src=above.png style='display: block'>{}<p>text</p>",
         block("green", 400)
     ));
-    assert_eq!(tab.page.go_to("https://a.example/#part", None), [0.0; 2]);
+    assert_eq!(tab.page.go_to("https://a.example/#part", None), None);
     assert_eq!(tab.rows(GREEN), Some((0, 200)), "it is not there yet");
     tab.add(&format!("{RED_PART}{}", paragraphs(40)));
     assert_eq!(tab.rows(RED), Some((0, 30)));
@@ -710,4 +710,43 @@ fn a_person_who_scrolls_is_not_taken_to_the_part_that_comes_later() {
     assert_eq!(tab.rows(RED), None);
     let to_top = tab.page.input(Input::Wheel { x: 0.0, y: -50.0 });
     assert_eq!(to_top, [Event::Scrolled { x: 0.0, y: 0.0 }]);
+}
+
+#[test]
+fn a_part_that_has_not_come_yet_has_no_position_to_remember() {
+    let page = format!(
+        "<body style='margin: 0'><a href='#part'>part</a>{}",
+        paragraphs(40)
+    );
+    let mut tab = Tab::with(&page);
+    assert_eq!(tab.page.go_to("https://a.example/#late", None), None);
+    // Whoever leaves it by a link comes back to where it is now.
+    let at = [Event::Scrolled { x: 0.0, y: 0.0 }];
+    let press = Input::PointerPressed {
+        x: 5.0,
+        y: 8.0,
+        clicks: 1,
+        shift: false,
+    };
+    tab.page.input(press);
+    let release = Input::PointerReleased {
+        x: 5.0,
+        y: 8.0,
+        control: false,
+    };
+    let events = tab.page.input(release);
+    assert_eq!(events[..1], at);
+    assert!(matches!(events[1], Event::LinkFollowed { .. }));
+    // Once the page is complete it is known that the part never comes.
+    tab.page.go_to("https://a.example/#late", None);
+    tab.events.clear();
+    tab.end();
+    assert!(tab.has(&at[0]) && tab.has(&Event::Complete));
+
+    // The same for a page that was opened at one.
+    let mut tab = Tab::open("https://a.example/#late");
+    tab.add(&page);
+    assert!(!tab.has(&at[0]));
+    tab.end();
+    assert!(tab.has(&at[0]));
 }

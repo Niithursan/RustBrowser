@@ -161,9 +161,14 @@ impl Place {
         if std::mem::discriminant(self) != std::mem::discriminant(shown) {
             return false;
         }
-        let (address, shown) = (self.address(), shown.address());
-        let page = address.split_once('#').map(|(page, _)| page);
-        page.is_some() && page == shown.split('#').next()
+        self.address().contains('#') && self.page_address() == shown.page_address()
+    }
+
+    /// Its address without the part that it names.
+    fn page_address(&self) -> String {
+        let address = self.address();
+        let page = address.split_once('#').map(|(page, _)| page.to_owned());
+        page.unwrap_or(address)
     }
 
     /// What was typed into the address field. Anything that is neither a website's
@@ -747,7 +752,7 @@ const MAX_ENTRIES: usize = 50;
 pub struct Entry {
     pub place: Place,
     pub scroll: Option<[f32; 2]>,
-    /// The same for entries that are parts of one loaded page.
+    /// A number for the page, the same for all entries that are parts of it.
     page: u32,
 }
 
@@ -765,7 +770,7 @@ pub struct History {
 
 /// How a tab gets to where its list is after a step.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Way {
+pub enum Step {
     /// The page has to be loaded, also if it is the one shown.
     Load,
     /// It is a part of the page that was current before, which only has to go there.
@@ -804,9 +809,8 @@ impl History {
     /// The current page turned out to be at this address.
     pub fn moved(&mut self, address: WebLocation) {
         let place = Place::Address(address);
-        let page = |place: &Place| place.address().split('#').next().map(str::to_owned);
         // Entries that are parts of the page asked for are none of the page that came.
-        if page(&place) != page(&self.current().place) {
+        if place.page_address() != self.current().place.page_address() {
             self.pages += 1;
             self.entries[self.at].page = self.pages;
         }
@@ -815,9 +819,9 @@ impl History {
 
     /// Goes to `place`, at its top or at the part it names. The entries forward of this one
     /// are forgotten; going to the place already shown adds nothing to the list.
-    pub fn follow(&mut self, place: Place) -> Way {
+    pub fn follow(&mut self, place: Place) -> Step {
         let is_part = place.is_part_of(&self.current().place);
-        let way = if is_part { Way::Jump } else { Way::Load };
+        let way = if is_part { Step::Jump } else { Step::Load };
         if self.current().place == place {
             self.entries[self.at].scroll = None;
             return way;
@@ -849,19 +853,19 @@ impl History {
     }
 
     /// Goes one entry back, if there is one.
-    pub fn back(&mut self) -> Option<Way> {
+    pub fn back(&mut self) -> Option<Step> {
         self.go(self.at.checked_sub(1)?)
     }
 
     /// Goes one entry forward, if there is one.
-    pub fn forward(&mut self) -> Option<Way> {
+    pub fn forward(&mut self) -> Option<Step> {
         self.go(self.at + 1)
     }
 
-    fn go(&mut self, to: usize) -> Option<Way> {
+    fn go(&mut self, to: usize) -> Option<Step> {
         let is_same_page = self.entries.get(to)?.page == self.current().page;
         self.at = to;
-        Some(if is_same_page { Way::Jump } else { Way::Load })
+        Some(if is_same_page { Step::Jump } else { Step::Load })
     }
 }
 
@@ -900,25 +904,25 @@ mod tests {
     fn a_part_of_the_page_shown_is_jumped_to() {
         let mut history = History::new(typed("https://a.example/page"));
         for (address, way) in [
-            ("https://a.example/page#x", Way::Jump),
-            ("https://a.example/page#", Way::Jump),
+            ("https://a.example/page#x", Step::Jump),
+            ("https://a.example/page#", Step::Jump),
             // Jumped to again, which adds nothing.
-            ("https://a.example/page#", Way::Jump),
-            ("https://a.example/page#%C3%BC", Way::Jump),
-            ("https://a.example/page", Way::Load),
-            ("https://a.example/page?y#x", Way::Load),
-            ("https://b.example/page#x", Way::Load),
-            ("rust-browser:test/lists#x", Way::Load),
-            ("rust-browser:test/lists#y", Way::Jump),
-            ("rust-browser:test/rules#y", Way::Load),
+            ("https://a.example/page#", Step::Jump),
+            ("https://a.example/page#%C3%BC", Step::Jump),
+            ("https://a.example/page", Step::Load),
+            ("https://a.example/page?y#x", Step::Load),
+            ("https://b.example/page#x", Step::Load),
+            ("rust-browser:test/lists#x", Step::Load),
+            ("rust-browser:test/lists#y", Step::Jump),
+            ("rust-browser:test/rules#y", Step::Load),
         ] {
             let place = typed(address);
             assert_eq!(place.address(), address);
             assert_eq!(history.follow(place), way, "{address}");
         }
         assert_eq!(history.addresses().len(), 10);
-        let ways: Vec<Way> = std::iter::from_fn(|| history.back()).collect();
-        use Way::{Jump, Load};
+        let ways: Vec<Step> = std::iter::from_fn(|| history.back()).collect();
+        use Step::{Jump, Load};
         assert_eq!(ways, [Load, Jump, Load, Load, Load, Load, Jump, Jump, Jump]);
         assert_eq!(history.forward(), Some(Jump));
     }
@@ -927,7 +931,7 @@ mod tests {
     fn an_address_with_a_login_is_no_part_of_the_page_shown() {
         let mut history = History::new(typed("https://a.example/page"));
         let login = typed("https://me:secret@a.example/page#x");
-        assert_eq!(history.follow(login), Way::Load);
+        assert_eq!(history.follow(login), Step::Load);
     }
 
     #[test]
@@ -937,10 +941,10 @@ mod tests {
         history.back();
         let moved = |address| WebLocation::parse(address).unwrap();
         history.moved(moved("https://a.example/page"));
-        assert_eq!(history.forward(), Some(Way::Jump));
+        assert_eq!(history.forward(), Some(Step::Jump));
         history.back();
         history.moved(moved("https://a.example/new"));
-        assert_eq!(history.forward(), Some(Way::Load));
+        assert_eq!(history.forward(), Some(Step::Load));
     }
 
     #[test]

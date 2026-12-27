@@ -455,7 +455,9 @@ pub struct Page {
     held_across: f32,
     goal: Option<Goal>,
     /// The scroll position that whoever shows the page knows of.
-    reported: [f32; 2],
+    reported: Option<[f32; 2]>,
+    /// Whether it is where it goes by itself, or goes nowhere.
+    is_there: bool,
     /// The link the pointer's button went down on.
     pressed: Option<NodeId>,
     /// The same for the middle button.
@@ -532,7 +534,8 @@ impl Page {
             held: None,
             held_across: 0.0,
             goal: None,
-            reported: [0.0; 2],
+            reported: Some([0.0; 2]),
+            is_there: false,
             pressed: None,
             middle_pressed: None,
             marking: selection::Marking::default(),
@@ -637,13 +640,13 @@ impl Page {
     /// Opens a page where it was left: `x` CSS pixels to the right and `y` down, once it
     /// reaches that far. One that ends before goes as far as it reaches, which [`Event::Scrolled`] then
     /// reports. It counts more than the section that the address names. Call it before the
-    /// page is first drawn. The person scrolling meanwhile ends it.
+    /// page is first drawn; later, [`Page::go_to`] does this. The person scrolling meanwhile ends it.
     pub fn start_at(&mut self, x: f32, y: f32) {
         if x.is_finite() && y.is_finite() {
             let to = [x.max(0.0), y.max(0.0)];
             self.goal = Some(Goal::Position(to));
             self.held_across = to[ACROSS];
-            self.reported = to;
+            self.reported = Some(to);
         }
     }
 
@@ -654,9 +657,11 @@ impl Page {
     /// where it was left instead, as with [`Page::start_at`].
     ///
     /// Gives the scroll position to remember for the page, which no [`Event::Scrolled`]
-    /// reports then. The page has to be drawn again.
-    pub fn go_to(&mut self, address: &str, scroll: Option<[f32; 2]>) -> [f32; 2] {
+    /// reports then: none while the part has not arrived, so that the page opened again later
+    /// still goes there. The page has to be drawn again.
+    pub fn go_to(&mut self, address: &str, scroll: Option<[f32; 2]>) -> Option<[f32; 2]> {
         self.goal = Some(Goal::section_or_top(address));
+        self.is_there = false;
         self.held = None;
         if let Some([x, y]) = scroll {
             self.start_at(x, y);
@@ -665,12 +670,13 @@ impl Page {
             self.lay_out();
             self.go(None, self.is_shown_whole());
         }
+        self.events.retain(|e| !matches!(e, Event::Scrolled { .. }));
         // Until it is where it was left, that is still where it goes.
         self.reported = match self.goal {
-            Some(Goal::Position(to)) => to,
-            _ => self.scroll,
+            Some(Goal::Position(to)) => Some(to),
+            Some(Goal::Section(_)) if !self.is_there => None,
+            _ => Some(self.scroll),
         };
-        self.events.retain(|e| !matches!(e, Event::Scrolled { .. }));
         self.reported
     }
 
@@ -744,7 +750,10 @@ impl Page {
                 let pressed = self.pressed.take();
                 let followed = self.click_link(pressed, (x, y), control);
                 let left = followed.as_ref().and_then(|_| self.left_by_link());
-                return followed.into_iter().chain(left).collect();
+                // If it still waits for a part, this is where it is left.
+                let waits = followed.is_some() && self.reported.is_none();
+                let at = if waits { self.moved() } else { None };
+                return at.into_iter().chain(followed).chain(left).collect();
             }
             Input::MiddlePressed { x, y } => {
                 self.middle_pressed = self.link_at(x, y).map(|link| link.node);
@@ -781,8 +790,8 @@ impl Page {
     /// The scroll position, if whoever shows the page knows of another.
     fn moved(&mut self) -> Option<Event> {
         let [x, y] = self.scroll;
-        let before = std::mem::replace(&mut self.reported, self.scroll);
-        (before != self.scroll).then_some(Event::Scrolled { x, y })
+        let before = self.reported.replace(self.scroll);
+        (before != Some(self.scroll)).then_some(Event::Scrolled { x, y })
     }
 
     /// Scrolls to a place, or as near as the page reaches. Needs a layout.
@@ -906,22 +915,26 @@ impl Page {
         self.background = [canvas.r, canvas.g, canvas.b];
         self.drawing = Some(drawing);
         self.scroll_boxes_back();
-        if self.go(held, is_whole) {
+        self.go(held, is_whole);
+        if self.is_there {
             let moved = self.moved();
             self.events.extend(moved);
         }
     }
 
-    /// Scrolls to where the page goes by itself, else to `held`, else it stays. Gives whether
-    /// it is where it is going, as far as anybody knows.
-    fn go(&mut self, held: Option<f32>, is_whole: bool) -> bool {
+    /// Scrolls to where the page goes by itself, else to `held`, else it stays.
+    fn go(&mut self, held: Option<f32>, is_whole: bool) {
         let reached = match (&self.goal, &self.drawing) {
             (Some(goal), Some(drawing)) => {
                 goal.reached(drawing, &self.document, &self.styles, self.held_across)
             }
             _ => None,
         };
-        let is_there = reached.is_some() || !self.goes_back();
+        self.is_there = reached.is_some() || self.goal.is_none() || is_whole;
+        if reached.is_none() && matches!(self.goal, Some(Goal::Section(_))) {
+            // Nobody has been told where a page is that lacks the part it was to go to.
+            self.reported = None;
+        }
         let to = match (reached, &self.goal) {
             (Some(reached), _) => {
                 self.held = None;
@@ -939,7 +952,6 @@ impl Page {
         if is_whole && self.goal.take().is_some() {
             self.held_across = self.scroll[ACROSS];
         }
-        is_there || is_whole
     }
 
     /// The colour behind the page, for what the last drawing does not cover: white

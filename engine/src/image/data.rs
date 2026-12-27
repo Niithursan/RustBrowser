@@ -56,7 +56,8 @@ fn is_base64(head: &str) -> bool {
     word.eq_ignore_ascii_case("base64") && before.trim_end_matches(' ').ends_with(';')
 }
 
-fn percent_decoded(bytes: impl Iterator<Item = u8> + Clone) -> impl Iterator<Item = u8> {
+/// These bytes with their `%` codes read; a `%` without two digits after it stays.
+pub fn percent_decoded(bytes: impl Iterator<Item = u8> + Clone) -> impl Iterator<Item = u8> {
     let mut rest = bytes;
     std::iter::from_fn(move || {
         let byte = rest.next()?;

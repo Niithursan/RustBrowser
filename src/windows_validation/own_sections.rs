@@ -5,11 +5,12 @@
 //! `PAGE_LOCKDOWN=appcontainer`.
 use super::own_marking::send;
 use super::*;
-use windows::Win32::UI::WindowsAndMessaging::{WM_LBUTTONDOWN, WM_LBUTTONUP};
+use windows::Win32::UI::WindowsAndMessaging::{WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP};
 
 const SECTIONS: &str = "rust-browser:test/sections";
 /// How wide the contents of the page are; they are in the middle of the page area.
 const WIDTH: f64 = 720.0;
+const BY_HAND: f32 = 40.0;
 
 /// Links of the page and where Edge has their middle, from the left edge of the contents and
 /// from the top of the page.
@@ -30,17 +31,19 @@ fn click(s: &Session, (x, y): (f64, f64)) -> Result<(), String> {
     Ok(())
 }
 
-/// What is done at each step below. Before that the page has to be at a part, as far down as in
-/// Edge; only for the old anchor `moon` Edge stops 18 pixels above its heading.
+/// What is done at a step once the page is where it has to be.
 enum Next {
+    /// The Down key, which scrolls by [`BY_HAND`].
+    Down,
     Click((f64, f64)),
     Do(Command),
     End,
 }
 
-/// Marks: the page process, then the rows of the picture at the top.
+/// Marks: the page process, then the rows of the picture at the top, and from
+/// step 3 on of the one scrolled by hand.
 fn steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
-    use Next::{Click, Do, End};
+    use Next::{Click, Do, Down, End};
     let phase = p.phase as usize;
     if phase == 0 {
         p.command(el, 0, Command::SetOwnEngine(true))?;
@@ -66,23 +69,27 @@ fn steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
         return Ok(());
     }
     let cafe = "#caf%C3%A9%20%E6%BD%AE";
+    // The part in the address and how far down it is in Edge; only for the old anchor `moon`
+    // Edge stops 18 pixels above its heading.
     let (part, y, next) = match phase {
-        2 => ("", 0.0, Click(MOON)),
-        3 => ("#moon", 593.0, Click(FOOTNOTE)),
-        4 => ("#note-2", 1139.0, Do(Command::Back)),
-        5 => ("#moon", 593.0, Do(Command::Back)),
-        6 => ("", 0.0, Click(CAFE)),
+        2 => ("", 0.0, Down),
+        3 => ("", BY_HAND, Click(MOON)),
+        4 => ("#moon", 593.0, Click(FOOTNOTE)),
+        5 => ("#note-2", 1139.0, Do(Command::Back)),
+        6 => ("#moon", 593.0, Do(Command::Back)),
+        7 => ("", BY_HAND, Click(CAFE)),
         // The new address replaced the two that were ahead.
-        7 => (cafe, 802.0, Do(Command::Reload)),
-        8 => (cafe, 802.0, Do(Command::Back)),
-        9 => ("", 0.0, Click(NOWHERE)),
-        10 => (
+        8 => (cafe, 802.0, Do(Command::Reload)),
+        9 => (cafe, 802.0, Do(Command::Back)),
+        10 => ("", BY_HAND, Click(NOWHERE)),
+        // The address field leads to parts too.
+        11 => (
             "#nowhere",
-            0.0,
+            BY_HAND,
             Do(Command::Navigate(format!("{SECTIONS}#moon"))),
         ),
-        // The address field leads to parts too.
-        11 => ("#moon", 593.0, End),
+        12 => ("#moon", 593.0, Do(Command::Back)),
+        13 => ("#nowhere", BY_HAND, End),
         _ => return Err("Too many steps".into()),
     };
     let marks = p.marks.clone();
@@ -91,7 +98,7 @@ fn steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
     if tab.url != format!("{SECTIONS}{part}") || tab.title != "Sections" {
         return Ok(());
     }
-    let is_jump = !matches!(phase, 2 | 8);
+    let is_jump = !matches!(phase, 2 | 9);
     if is_jump && tab.content.state.loading {
         return Err(format!("Phase {phase} loaded the page again"));
     }
@@ -102,27 +109,36 @@ fn steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
     if (scroll - y).abs() > 1.0 {
         return Ok(());
     }
-    if y == 0.0 && phase > 2 && marks.get(1..) != Some(&rows[..]) {
-        // The picture comes a moment after the position.
+    // The picture comes a moment after the position.
+    let scale = s.window.scale_factor();
+    if phase == 3 && !rows_moved(&marks[1..], &rows, BY_HAND, scale) {
+        return Ok(());
+    }
+    if y == BY_HAND && phase > 3 && marks.get(1..) != Some(&rows[..]) {
         return Ok(());
     }
     let process = own.process_number().ok_or("No page process")? as usize;
-    if phase > 2 && (process == marks[0]) != is_jump {
+    if phase > 3 && (process == marks[0]) != is_jump {
         return Err(format!("Phase {phase}: the page process is wrong"));
     }
     let list = own.list_for_tests();
-    if phase == 11 {
+    if phase == 13 {
         let parts = ["", "#nowhere", "#moon"].map(|part| format!("{SECTIONS}{part}"));
         if list[1..] != parts {
             return Err(format!("The list is {list:?}"));
         }
     }
     match phase {
-        2 => p.marks = std::iter::once(process).chain(rows).collect(),
-        8 => p.marks[0] = process,
+        2 | 3 => p.marks = std::iter::once(process).chain(rows).collect(),
+        9 => p.marks[0] = process,
         _ => {}
     }
     match next {
+        Down => {
+            let s = p.s()?;
+            let (own, ..) = own_page_rows(s).ok_or("No page")?;
+            send(own, 1.0, WM_KEYDOWN, 0x28, (0.0, 0.0));
+        }
         Click(link) => click(p.s()?, link)?,
         Do(command) => p.command(el, 0, command)?,
         End => {

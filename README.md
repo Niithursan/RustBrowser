@@ -1431,7 +1431,9 @@ website is treated like a typed address, so for now it shows the refusal page. A
 anything else, such as a mail address, opens nowhere, and a notice says so. A link to a part of
 the same page (`#part`, an `id` or an old `<a name>`) goes there without loading the page again,
 as in Edge, and Back returns to where the page was left; `#` and `#top` lead to the top, and a
-part that the page does not have leaves it where it is. Until everything has arrived the tab shows
+part that the page does not have leaves it where it is. Unlike in Edge, an empty `<a name>` before a
+heading leads to the heading itself and not to the space above it, `scroll-margin` and
+`scroll-padding` are ignored, and the keyboard does not follow to the part. Until everything has arrived the tab shows
 that it is loading. The page before stays in view until the new one has something to show;
 once the new one has answered, the address field shows its address and the page before takes
 no more input. Stop shows what has arrived, or stays on the page before if no text has. Ctrl and a click, or a middle-click, opens a link in a new own-engine tab behind the page,

@@ -22,8 +22,9 @@
 //!
 //! The tab keeps its own back/forward list ([`History`]): a followed link is
 //! only a request the browser checks ([`Place::linked`]) before it calls
-//! [`OwnTab::open`], and going back or forward sends the page process that page
-//! and where it was scrolled to. A page process holds one site only, and all test
+//! [`OwnTab::follow`], and going back or forward sends the page process that page
+//! and where it was scrolled to. If that is a part of the page shown, or that page from one of
+//! its parts ([`Step::Jump`]), the page process only goes there: nothing is loaded. A page process holds one site only, and all test
 //! pages are one, so they share theirs. Reload always starts a new one.
 //!
 //! A page is sent in pieces, and asks for its style sheets and pictures. For test pages
@@ -58,7 +59,7 @@ use rust_browser::engine_api::{
     PageArea, Presentation, WebLocation, is_error_page,
 };
 use rust_browser::own_place::{
-    Entry, History, InsteadPage, Place, Proxy, Refusal, Sites, Way, WayOn,
+    Entry, History, InsteadPage, Place, Proxy, Refusal, Sites, Step, WayOn,
 };
 use std::{
     cell::{Cell, RefCell},
@@ -849,7 +850,7 @@ impl OwnTab {
             match asking {
                 Some(None) => {
                     *history = History::new(place);
-                    return Some(Way::Load);
+                    return Some(Step::Load);
                 }
                 Some(Some(list)) => *history = list,
                 None => {}
@@ -857,7 +858,7 @@ impl OwnTab {
             // Typed once more, the address of the page shown loads it once more.
             let is_there = who == Who::Person && history.current().place == place;
             let way = history.follow(place);
-            Some(if is_there { Way::Load } else { way })
+            Some(if is_there { Step::Load } else { way })
         })
     }
 
@@ -866,12 +867,12 @@ impl OwnTab {
         &self,
         load: Load,
         who: Who,
-        step: impl FnOnce(&mut History) -> Option<Way>,
+        step: impl FnOnce(&mut History) -> Option<Step>,
     ) -> Result<(), String> {
         let before = self.list_shown();
         let mut list = before.clone();
         match step(&mut list) {
-            Some(Way::Jump) if self.shows_page() && self.goes_by_page() => {
+            Some(Step::Jump) if self.shows_page() && self.goes_by_page() => {
                 if let Some(asking) = self.asking.take() {
                     self.stop_asking(asking);
                 }
@@ -1810,7 +1811,9 @@ impl ContentEngine for OwnTab {
                     (self.wake)();
                 }
             }
-            NavigationCommand::Reload => self.go(Load::Reload, Who::Person, |_| Some(Way::Load))?,
+            NavigationCommand::Reload => {
+                self.go(Load::Reload, Who::Person, |_| Some(Step::Load))?
+            }
             NavigationCommand::Back => self.go(Load::Open, Who::Person, History::back)?,
             NavigationCommand::Forward => self.go(Load::Open, Who::Person, History::forward)?,
         }

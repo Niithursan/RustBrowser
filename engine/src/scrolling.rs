@@ -5,7 +5,7 @@
 use crate::bars::{self, ACROSS, Bars, DOWN, Hold, Scrolled};
 use crate::flow::Source;
 use crate::planes::{Plane, Positions};
-use crate::sections::{Reached, Spot, Target, nearest};
+use crate::sections::{Reached, Spot, Target, scrolled_into_view};
 use crate::selection::past_edge;
 use crate::{Drawing, Event, Page, SCREEN};
 use std::time::{Duration, Instant};
@@ -59,14 +59,14 @@ impl Drawing {
             && let Some(&[across, _]) = self.box_scrolls.get(number)
         {
             let (start, room) = (left - around.outer.left, around.bars.room().width);
-            let across = nearest(start, width, across, room);
+            let across = scrolled_into_view(start, width, across, room);
             let to = around.clamp([across, top - around.outer.top]);
             boxes.push((number, to));
             (left, top) = (left - to[ACROSS], top - to[DOWN]);
             plane = around.plane;
         }
         let page = (plane != Plane::FIXED).then(|| {
-            let across = nearest(left, width, across, self.bars.room().width);
+            let across = scrolled_into_view(left, width, across, self.bars.room().width);
             Target::both([across, top.min(self.furthest[DOWN])])
         });
         Reached { page, boxes }

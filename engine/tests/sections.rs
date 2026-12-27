@@ -41,6 +41,7 @@ fn went(html: &str, fragment: &str, from: [f32; 2]) -> [f32; 2] {
     let [x, y] = from;
     page.input(Input::Wheel { x, y });
     page.go_to(&format!("https://a.example/page{fragment}"), None)
+        .unwrap()
 }
 
 #[test]
@@ -154,7 +155,7 @@ fn an_empty_anchor_between_margins_is_where_the_next_block_is() {
 #[test]
 fn an_empty_anchor_at_the_end_is_the_end_of_the_page() {
     let mut page = load("<div style='height: 2000px'></div><a name=x></a>");
-    let there = page.go_to("https://a.example/page#x", None);
+    let there = page.go_to("https://a.example/page#x", None).unwrap();
     assert_eq!(there, [0.0, 1400.0]);
 }
 
@@ -226,12 +227,12 @@ fn a_page_goes_back_to_a_position_and_says_where_it_is_only_once() {
     let mut page =
         load("<div style='height: 1000px'></div><p id=x>t</p><div style='height: 3000px'></div>");
     let section = "https://a.example/page#x";
-    assert_eq!(page.go_to(section, None), [0.0, 1016.0]);
+    assert_eq!(page.go_to(section, None), Some([0.0, 1016.0]));
     assert_eq!(page.next_event(), None);
     // The position counts more than the section.
-    assert_eq!(page.go_to(section, Some([0.0, 300.0])), [0.0, 300.0]);
+    assert_eq!(page.go_to(section, Some([0.0, 300.0])), Some([0.0, 300.0]));
     // As far as the page reaches.
-    let [_, end] = page.go_to(section, Some([0.0, 90000.0]));
+    let [_, end] = page.go_to(section, Some([0.0, 90000.0])).unwrap();
     assert!((3000.0..5000.0).contains(&end), "{end}");
     assert_eq!(page.next_event(), None);
     let up = page.input(Input::Wheel { x: 0.0, y: -10.0 });

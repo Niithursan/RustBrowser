@@ -10,7 +10,7 @@
 //! Scaling uses only `+ - * /` and `floor`, which IEEE 754 defines exactly, and the
 //! decoders only whole numbers, so the same picture gives the same pixels on every system.
 
-mod data;
+pub mod data;
 pub mod decoded;
 mod gif;
 mod jpeg;
