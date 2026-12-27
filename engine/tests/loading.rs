@@ -677,3 +677,37 @@ fn what_is_at_the_top_does_not_depend_on_what_arrives_first() {
         assert_eq!(missing_at_top(&tab), [expected], "{top_last}");
     }
 }
+
+const RED_PART: &str = "<div id=part style='background: red; height: 30px'></div>";
+
+#[test]
+fn a_link_followed_while_the_page_loads_leads_to_a_part_that_comes_later() {
+    let mut tab = Tab::with(&format!(
+        "<body style='margin: 0'><img src=above.png style='display: block'>{}<p>text</p>",
+        block("green", 400)
+    ));
+    assert_eq!(tab.page.go_to("https://a.example/#part", None), [0.0; 2]);
+    assert_eq!(tab.rows(GREEN), Some((0, 200)), "it is not there yet");
+    tab.add(&format!("{RED_PART}{}", paragraphs(40)));
+    assert_eq!(tab.rows(RED), Some((0, 30)));
+    tab.picture("above.png", (10, 50), [0, 0, 255]);
+    assert_eq!(tab.rows(RED), Some((0, 30)));
+    tab.end();
+    assert_eq!(tab.rows(RED), Some((0, 30)));
+}
+
+#[test]
+fn a_person_who_scrolls_is_not_taken_to_the_part_that_comes_later() {
+    let mut tab = Tab::with(&format!(
+        "<body style='margin: 0'>{}{}",
+        block("green", 400),
+        paragraphs(20)
+    ));
+    tab.page.go_to("https://a.example/#part", None);
+    tab.page.input(Input::Wheel { x: 0.0, y: 50.0 });
+    tab.add(&format!("{RED_PART}{}", paragraphs(40)));
+    tab.end();
+    assert_eq!(tab.rows(RED), None);
+    let to_top = tab.page.input(Input::Wheel { x: 0.0, y: -50.0 });
+    assert_eq!(to_top, [Event::Scrolled { x: 0.0, y: 0.0 }]);
+}

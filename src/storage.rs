@@ -63,7 +63,7 @@ impl WindowSnapshot {
                 (url.unwrap_or(navigation::HOME), None, None)
             }
             KeptTab::Own(place) => match place.saved() {
-                Place::TestPage(name) => (navigation::HOME, Some(name.to_owned()), None),
+                Place::TestPage { name, .. } => (navigation::HOME, Some(name.to_owned()), None),
                 place => (navigation::HOME, None, Some(place.address())),
             },
         };
@@ -174,7 +174,7 @@ fn named(list: &[Option<String>], index: usize) -> Option<&str> {
 
 /// The test page of this name, if it ships.
 fn test_page(name: &str) -> Option<Place> {
-    test_pages::name(&test_pages::address(name)).map(Place::TestPage)
+    test_pages::name(&test_pages::address(name)).map(Place::test_page)
 }
 
 /// The website at this address, if it is written as it was saved.

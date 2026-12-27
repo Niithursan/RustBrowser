@@ -101,6 +101,7 @@ pub enum Kind {
     Find = 27,
     FindNext = 28,
     FindClosed = 29,
+    GoTo = 30,
     Started = 101,
     Picture = 102,
     Title = 103,
@@ -124,7 +125,7 @@ pub enum Kind {
 }
 
 impl Kind {
-    const ALL: [Kind; 49] = [
+    const ALL: [Kind; 50] = [
         Kind::Fonts,
         Kind::Open,
         Kind::Size,
@@ -154,6 +155,7 @@ impl Kind {
         Kind::Find,
         Kind::FindNext,
         Kind::FindClosed,
+        Kind::GoTo,
         Kind::Started,
         Kind::Picture,
         Kind::Title,
@@ -227,12 +229,14 @@ impl MessageKind for Kind {
             Kind::Find => 8 + MAX_FIND,
             Kind::FindNext => 5,
             Kind::FindClosed => 0,
+            // Its number, whether it was left and where it was scrolled to, and the address.
+            Kind::GoTo => 17 + MAX_ADDRESS,
             Kind::Started => 4,
             Kind::Picture => 8,
             Kind::Title => 4 + MAX_TITLE,
             Kind::Notice => 1,
             Kind::StillHere => 4,
-            Kind::Scrolled => 8,
+            Kind::Scrolled => 12,
             Kind::MotionHandled => 0,
             Kind::PageOpened => 4,
             // How it opens, and its address.
@@ -543,6 +547,14 @@ pub enum ToPage {
     },
     /// The find bar was closed: the page process forgets the words.
     FindClosed,
+    /// The latest page goes to another part of itself, without loading anything: to what
+    /// its address names, or back to `scroll`. It is answered with
+    /// [`ToBrowser::Scrolled`], also if the page stays where it is.
+    GoTo {
+        number: u32,
+        address: String,
+        scroll: Option<[f32; 2]>,
+    },
     /// The page area is hidden: the page process gives up the latest size's
     /// memory and its own picture, and draws nothing until the next
     /// [`ToPage::Size`], which is sent when the page is shown again.
@@ -612,8 +624,10 @@ pub enum ToBrowser {
     StillHere {
         number: u32,
     },
-    /// The page is now scrolled this many CSS pixels to the right and down.
+    /// The page is now scrolled this many CSS pixels to the right and down. `after` is the
+    /// number of the latest [`ToPage::GoTo`] handled, 0 before the first.
     Scrolled {
+        after: u32,
         x: f32,
         y: f32,
     },
@@ -733,10 +747,7 @@ impl Writer {
             } => {
                 out.extend(number.to_le_bytes());
                 out.push(u8::from(*keeps_before));
-                out.push(u8::from(opening.scroll.is_some()));
-                for at in opening.scroll.unwrap_or_default() {
-                    out.extend(at.to_le_bytes());
-                }
+                put_scroll(&mut out, opening.scroll);
                 put_text(&mut out, &opening.address);
                 put_sent(&mut out, &opening.sent);
                 Kind::Open
@@ -842,6 +853,16 @@ impl Writer {
                 Kind::FindNext
             }
             ToPage::FindClosed => Kind::FindClosed,
+            ToPage::GoTo {
+                number,
+                address,
+                scroll,
+            } => {
+                out.extend(number.to_le_bytes());
+                put_scroll(&mut out, *scroll);
+                put_text(&mut out, address);
+                Kind::GoTo
+            }
             ToPage::Hidden => Kind::Hidden,
             ToPage::Stopped => Kind::Stopped,
             ToPage::BrokeOff => Kind::BrokeOff,
@@ -887,7 +908,8 @@ impl Writer {
                 out.extend(number.to_le_bytes());
                 Kind::StillHere
             }
-            ToBrowser::Scrolled { x, y } => {
+            ToBrowser::Scrolled { after, x, y } => {
+                out.extend(after.to_le_bytes());
                 out.extend(x.to_le_bytes());
                 out.extend(y.to_le_bytes());
                 Kind::Scrolled
@@ -1007,6 +1029,13 @@ impl Reader {
     pub fn from_page(&mut self, input: &mut impl Read) -> Result<ToBrowser, ReadError> {
         let (kind, contents) = self.0.read(input, false)?;
         Ok(read_to_browser(kind, &contents)?)
+    }
+}
+
+fn put_scroll(out: &mut Vec<u8>, scroll: Option<[f32; 2]>) {
+    out.push(u8::from(scroll.is_some()));
+    for at in scroll.unwrap_or_default() {
+        out.extend(at.to_le_bytes());
     }
 }
 
@@ -1187,6 +1216,16 @@ fn read_to_page(kind: Kind, contents: &[u8]) -> Result<ToPage, Refused> {
             forward: fields.flag()?,
         },
         Kind::FindClosed => ToPage::FindClosed,
+        Kind::GoTo => {
+            let number = fields.word()?;
+            let was_left = fields.flag()?;
+            let to = fields.scroll()?;
+            ToPage::GoTo {
+                number,
+                address: fields.text(MAX_ADDRESS)?,
+                scroll: was_left.then_some(to),
+            }
+        }
         Kind::Hidden => ToPage::Hidden,
         Kind::Stopped => ToPage::Stopped,
         Kind::BrokeOff => ToPage::BrokeOff,
@@ -1224,8 +1263,9 @@ fn read_to_browser(kind: Kind, contents: &[u8]) -> Result<ToBrowser, Refused> {
             number: fields.word()?,
         },
         Kind::Scrolled => {
+            let after = fields.word()?;
             let [x, y] = fields.scroll()?;
-            ToBrowser::Scrolled { x, y }
+            ToBrowser::Scrolled { after, x, y }
         }
         Kind::MotionHandled => ToBrowser::MotionHandled,
         Kind::PageOpened => ToBrowser::PageOpened {
@@ -1318,6 +1358,14 @@ mod tests {
                 },
                 scroll,
             },
+        }
+    }
+
+    fn go_to(scroll: Option<[f32; 2]>) -> ToPage {
+        ToPage::GoTo {
+            number: 9,
+            address: "https://a.example/page#%C3%BC".into(),
+            scroll,
         }
     }
 
@@ -1435,6 +1483,8 @@ mod tests {
                 forward: false,
             },
             ToPage::FindClosed,
+            go_to(None),
+            go_to(Some([5.0, 600.25])),
             ToPage::Hidden,
             ToPage::Stopped,
             ToPage::BrokeOff,
@@ -1467,7 +1517,11 @@ mod tests {
             ToBrowser::Notice(Notice::Incomplete),
             ToBrowser::Notice(Notice::FilesLeftOut),
             ToBrowser::StillHere { number: 12 },
-            ToBrowser::Scrolled { x: 56.5, y: 1234.5 },
+            ToBrowser::Scrolled {
+                after: 2,
+                x: 56.5,
+                y: 1234.5,
+            },
             ToBrowser::MotionHandled,
             ToBrowser::PageOpened { number: 3 },
             link("rust-browser:test/boxes".into(), Opens::Here),
@@ -1709,15 +1763,19 @@ mod tests {
                 assert_eq!(read_input(&message, |_| {}), Err(Refused::BadValue));
             }
             for (x, y) in [(value, 0.0), (0.0, value)] {
-                let scrolled = ToBrowser::Scrolled { x, y };
+                let scrolled = ToBrowser::Scrolled { after: 0, x, y };
                 assert_eq!(refused(read_changed(&scrolled, |_| {})), Refused::BadValue);
             }
         }
         for [x, y] in [[0.0, -1.0], [-1.0, 0.0]] {
-            let outside = ToBrowser::Scrolled { x, y };
+            let outside = ToBrowser::Scrolled { after: 0, x, y };
             assert_eq!(refused(read_changed(&outside, |_| {})), Refused::BadValue);
             assert_eq!(
                 read_input(&opening(Some([x, y])), |_| {}),
+                Err(Refused::BadValue)
+            );
+            assert_eq!(
+                read_input(&go_to(Some([x, y])), |_| {}),
                 Err(Refused::BadValue)
             );
         }

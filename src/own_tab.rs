@@ -57,7 +57,9 @@ use rust_browser::engine_api::{
     ContentEngine, EngineResult, HostIntegration, InputRouting, LoadTarget, NavigationCommand,
     PageArea, Presentation, WebLocation, is_error_page,
 };
-use rust_browser::own_place::{History, InsteadPage, Place, Proxy, Refusal, Sites, WayOn};
+use rust_browser::own_place::{
+    Entry, History, InsteadPage, Place, Proxy, Refusal, Sites, Way, WayOn,
+};
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
@@ -631,7 +633,7 @@ impl OwnTab {
         if !self.shows.get() || !self.goes_by_page() {
             return None;
         }
-        let is_test_page = matches!(self.place_shown(), Place::TestPage(_));
+        let is_test_page = matches!(self.place_shown(), Place::TestPage { .. });
         self.partial.borrow().warning(is_test_page)
     }
 
@@ -658,7 +660,7 @@ impl OwnTab {
             }
             None => {
                 let place = self.place_shown();
-                let is_open = !matches!(place, Place::TestPage(_))
+                let is_open = !matches!(place, Place::TestPage { .. })
                     && self.no_way_from.borrow().as_ref() != Some(&place);
                 is_open.then_some(OpenInSystemEngine)
             }
@@ -684,7 +686,7 @@ impl OwnTab {
                 self.ask_for(&address, before, load, who);
                 return Ok(());
             }
-            Place::TestPage(name) => name,
+            Place::TestPage { name, .. } => name,
             Place::WithLogin(_) | Place::TooLong(_) | Place::Words(_) => {
                 return Err("This is no page.".into());
             }
@@ -845,14 +847,17 @@ impl OwnTab {
             .map(|asking| asking.list.clone());
         self.go(Load::Open, who, |history| {
             match asking {
-                Some(None) => *history = History::new(place),
-                Some(Some(list)) => {
-                    *history = list;
-                    history.follow(place);
+                Some(None) => {
+                    *history = History::new(place);
+                    return Some(Way::Load);
                 }
-                None => history.follow(place),
+                Some(Some(list)) => *history = list,
+                None => {}
             }
-            true
+            // Typed once more, the address of the page shown loads it once more.
+            let is_there = who == Who::Person && history.current().place == place;
+            let way = history.follow(place);
+            Some(if is_there { Way::Load } else { way })
         })
     }
 
@@ -861,15 +866,36 @@ impl OwnTab {
         &self,
         load: Load,
         who: Who,
-        step: impl FnOnce(&mut History) -> bool,
+        step: impl FnOnce(&mut History) -> Option<Way>,
     ) -> Result<(), String> {
         let before = self.list_shown();
         let mut list = before.clone();
-        if step(&mut list) {
-            *self.history.borrow_mut() = list;
-            self.open_current(Some(before), load, who)?;
+        match step(&mut list) {
+            Some(Way::Jump) if self.shows_page() && self.goes_by_page() => {
+                if let Some(asking) = self.asking.take() {
+                    self.stop_asking(asking);
+                }
+                *self.history.borrow_mut() = list;
+                self.jump();
+            }
+            Some(_) => {
+                *self.history.borrow_mut() = list;
+                self.open_current(Some(before), load, who)?;
+            }
+            None => {}
         }
         Ok(())
+    }
+
+    /// Has the page shown go to the part of it that the list is at now, or back to where that
+    /// was scrolled to. Whatever still loads of it goes on, and the find bar stays.
+    fn jump(&self) {
+        let (address, scroll) = {
+            let history = self.history.borrow();
+            let Entry { place, scroll, .. } = history.current();
+            (place.address(), *scroll)
+        };
+        self.tell(|process| process.go_to(address, scroll));
     }
 
     /// The list, or while a link of the page shown or that page again is waited for, the list
@@ -922,7 +948,7 @@ impl OwnTab {
         if let Some(refusal) = self.refused.get() {
             return Some(refusal.page());
         }
-        let is_test_page = matches!(self.place(), Place::TestPage(_));
+        let is_test_page = matches!(self.place(), Place::TestPage { .. });
         Some(self.stopped.get()?.page(is_test_page))
     }
 
@@ -1784,7 +1810,7 @@ impl ContentEngine for OwnTab {
                     (self.wake)();
                 }
             }
-            NavigationCommand::Reload => self.go(Load::Reload, Who::Person, |_| true)?,
+            NavigationCommand::Reload => self.go(Load::Reload, Who::Person, |_| Some(Way::Load))?,
             NavigationCommand::Back => self.go(Load::Open, Who::Person, History::back)?,
             NavigationCommand::Forward => self.go(Load::Open, Who::Person, History::forward)?,
         }
@@ -1933,7 +1959,7 @@ mod tests {
             focused: Box::new(|| {}),
             wake,
         };
-        let tab = OwnTab::start(starter, Place::TestPage("rules"), None, listener).unwrap();
+        let tab = OwnTab::start(starter, Place::test_page("rules"), None, listener).unwrap();
         tab.set_scale(1.5);
 
         let integration = tab.integration();
@@ -2040,7 +2066,7 @@ mod tests {
         assert!(!tab.loading());
         tab.navigate(NavigationCommand::Stop).unwrap();
         assert_eq!(tab.status(), Some(Status::Running));
-        tab.open(Place::TestPage("start")).unwrap();
+        tab.open(Place::test_page("start")).unwrap();
         assert!(tab.loading());
         assert_eq!(tab.address(), "rust-browser:test/start");
         assert_eq!(tab.history(), (true, false));
@@ -2052,7 +2078,7 @@ mod tests {
         assert_eq!(tab.address(), "rust-browser:test/start");
         // Without a page before, Stop ends the load, its page process with it.
         tab.close();
-        tab.open(Place::TestPage("start")).unwrap();
+        tab.open(Place::test_page("start")).unwrap();
         tab.navigate(NavigationCommand::Stop).unwrap();
         assert!(!tab.loading());
         assert_eq!(tab.status(), None);

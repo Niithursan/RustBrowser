@@ -1216,8 +1216,37 @@ fn link_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
                 let process = page_process(p.s()?)?;
                 expect("A link not waited for ended it", process == p.marks[0])?;
                 click_link(p.s()?, "https://other.example/held-essay")?;
+                p.next();
+                p.phase = 110;
+            }
+        }
+        // A part of the page still shown is gone to at once, and the other site forgotten.
+        110 => {
+            if asked("GET /held-essay ") == 2 {
+                expect("Nothing loads", own(p.s()?, |own| own.loading())?)?;
+                click_link(p.s()?, "#part")?;
+                p.next();
+            }
+        }
+        111 => {
+            let url = p.s()?.tabs.active().map(|tab| tab.url.clone());
+            let is_there = url.is_some_and(|url| url == format!("{LIST}#part"));
+            if is_there && own(p.s()?, |own| own.scroll())? == SCROLLED {
+                let s = p.s()?;
+                expect("The other site still loads", !own(s, |own| own.loading())?)?;
+                expect("The ways are wrong", ways(s) == Some((true, false)))?;
+                let process = page_process(s)?;
+                expect("The part got another process", process == p.marks[0])?;
+                p.command(el, 0, Command::Back)?;
+                p.next();
+            }
+        }
+        112 => {
+            if list_is_back(p)? {
+                click_link(p.s()?, "https://other.example/held-essay")?;
                 hold_back(false);
                 p.next();
+                p.phase = 11;
             }
         }
         11 => {
@@ -1290,11 +1319,10 @@ fn link_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
                 p.next();
             }
         }
-        18..=20 => {
+        18 | 19 => {
             let (refused, next) = [
                 (own_place::NO_SUCH_LINKS, "mailto:someone@page.example"),
                 (own_place::NO_SUCH_LINKS, "#part"),
-                (own_place::NO_PARTS, "https://localhost/"),
             ][phase as usize - 18];
             if p.s()?.notice == refused {
                 // Not what it looks like: the notice's bar is taking room from the page.
@@ -1310,6 +1338,22 @@ fn link_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
                 p.next();
             }
         }
+        // The page has no such part, so it stays where it is, one step further in the list.
+        20 => {
+            let list = own(p.s()?, |own| own.list_for_tests())?;
+            let is_there = list
+                .last()
+                .is_some_and(|last| *last == format!("{LIST}#part"));
+            if is_there && own(p.s()?, |own| own.scroll())? == SCROLLED {
+                let s = p.s()?;
+                expect("The part was loaded", has_loaded(s, "List"))?;
+                expect("The part gave a notice", s.notice.is_empty())?;
+                let process = page_process(s)?;
+                expect("The part got another process", process == p.marks[0])?;
+                click_link(p.s()?, "https://localhost/")?;
+                p.next();
+            }
+        }
         21 | 23 => {
             if own(p.s()?, |own| own.refused())? == Some(Refusal::NotPublic) {
                 let s = p.s()?;
@@ -1320,7 +1364,8 @@ fn link_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
                 expect("A page process stayed", page_process(s).is_err())?;
                 expect("The ways are wrong", ways(s) == Some((true, false)))?;
                 let list = own(s, |own| own.list_for_tests())?;
-                if list != ["rust-browser:test/start", LIST, "https://localhost/"] {
+                let part = format!("{LIST}#part");
+                if list != ["rust-browser:test/start", LIST, &part, "https://localhost/"] {
                     return Err(format!("The list is {list:?}"));
                 }
                 p.command(el, 0, Command::Back)?;
@@ -1339,6 +1384,18 @@ fn link_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
                 p.marks[0] = page_process(p.s()?)?;
                 p.command(el, 0, Command::Back)?;
                 p.next();
+                p.phase = 120;
+            }
+        }
+        // From the part to the page as it was before.
+        120 => {
+            let url = p.s()?.tabs.active().map(|tab| tab.url.clone());
+            if url.as_deref() == Some(LIST) && list_is_back(p)? {
+                let process = page_process(p.s()?)?;
+                expect("Back loaded the page again", process == p.marks[0])?;
+                p.command(el, 0, Command::Back)?;
+                p.next();
+                p.phase = 25;
             }
         }
         25 => {

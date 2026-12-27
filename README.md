@@ -1295,7 +1295,8 @@ cells over several rows and columns, captions and shared borders, Scrolling boxe
 (`scrolling.html`) shows boxes that scroll on their own, in each other and sideways too, Discussion
 (`discussion.html`) shows replies in nested tables, laid out by old attributes, Lists
 (`lists.html`) shows nested lists, numbers and bullets, counters, quotes and text that
-only the style sheet adds, Pictures (`pictures.html`) shows PNG, JPEG and GIF
+only the style sheet adds, Sections (`sections.html`) shows a contents list, footnotes and other links to
+a part of the same page, Pictures (`pictures.html`) shows PNG, JPEG and GIF
 pictures and backgrounds with their sizes, transparency, repeating and positions, and
 missing ones,
 Forms (`forms.html`) shows form controls, `<details>`, embedded pages and what is there
@@ -1427,8 +1428,10 @@ available yet; Ctrl+P says so and offers **Open in system engine** for a website
 the memory of its picture and of the decoded pictures on its page, which come back when the tab is shown. A click
 on a link opens that test page in the same tab, with its address and title, and Back and Forward return to where each page was scrolled to. A link to a
 website is treated like a typed address, so for now it shows the refusal page. A link to
-anything else, such as a mail address, opens nowhere, and a notice says so; that includes a
-click on a link to another part of the same page (`#part`), which opens only in another tab. Until everything has arrived the tab shows
+anything else, such as a mail address, opens nowhere, and a notice says so. A link to a part of
+the same page (`#part`, an `id` or an old `<a name>`) goes there without loading the page again,
+as in Edge, and Back returns to where the page was left; `#` and `#top` lead to the top, and a
+part that the page does not have leaves it where it is. Until everything has arrived the tab shows
 that it is loading. The page before stays in view until the new one has something to show;
 once the new one has answered, the address field shows its address and the page before takes
 no more input. Stop shows what has arrived, or stays on the page before if no text has. Ctrl and a click, or a middle-click, opens a link in a new own-engine tab behind the page,

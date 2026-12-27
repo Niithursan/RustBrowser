@@ -224,6 +224,8 @@ struct Loop<'a, W: Write, M: Memory> {
     /// The number of the latest question about words in the latest page, 0 if the person
     /// looks for none.
     looks_for: u32,
+    /// The number of the latest jump within a page, 0 before the first.
+    jump: u32,
     /// The page area has the keyboard.
     focused: bool,
     area: Option<Area<M::Picture>>,
@@ -286,6 +288,7 @@ fn run<M: Memory>(
         before: None,
         gave_up_before: false,
         looks_for: 0,
+        jump: 0,
         focused: false,
         area: None,
         dirty: false,
@@ -728,6 +731,18 @@ impl<W: Write, M: Memory> Loop<'_, W, M> {
                     self.report(event)?;
                 }
             }
+            ToPage::GoTo {
+                number,
+                address,
+                scroll,
+            } => {
+                self.jump = number;
+                let opened = self.opened()?;
+                let [x, y] = opened.page.go_to(&address, scroll);
+                // What comes near then may have to be made ready.
+                opened.busy = true;
+                self.report(Event::Scrolled { x, y })?;
+            }
             // Nothing is drawn without an area; the next size brings one.
             ToPage::Hidden => {
                 self.area = None;
@@ -885,7 +900,11 @@ impl<W: Write, M: Memory> Loop<'_, W, M> {
         let (what, count) = order.split_once(' ').unwrap_or_default();
         let mut message = match (what, &self.area) {
             ("titles" | "titles-and-grow", _) => ToBrowser::Title("x".repeat(message::MAX_TITLE)),
-            ("scrolls", _) => ToBrowser::Scrolled { x: 0.0, y: 1.0 },
+            ("scrolls", _) => ToBrowser::Scrolled {
+                after: self.jump,
+                x: 0.0,
+                y: 1.0,
+            },
             ("pictures", Some(area)) => ToBrowser::Picture {
                 size: area.size.number,
                 complete: true,
@@ -969,7 +988,8 @@ impl<W: Write, M: Memory> Loop<'_, W, M> {
             Event::Title(title) => ToBrowser::Title(title),
             Event::Scrolled { x, y } => {
                 self.dirty = true;
-                ToBrowser::Scrolled { x, y }
+                let after = self.jump;
+                ToBrowser::Scrolled { after, x, y }
             }
             Event::LinkFollowed { address, opens } => ToBrowser::LinkFollowed {
                 address,
@@ -1565,6 +1585,70 @@ mod tests {
         })
     }
 
+    fn scrolled(y: f32) -> ToBrowser {
+        scrolled_after(0, y)
+    }
+
+    fn scrolled_after(after: u32, y: f32) -> ToBrowser {
+        ToBrowser::Scrolled { after, x: 0.0, y }
+    }
+
+    #[test]
+    fn a_jump_is_answered_with_its_number_and_drawn() {
+        let go_to = |number, part: &str, scroll| {
+            Does::Says(ToPage::GoTo {
+                number,
+                address: format!("rust-browser:test/x{part}"),
+                scroll,
+            })
+        };
+        let picture = || ToBrowser::Picture {
+            size: 1,
+            complete: true,
+            background: [0x10, 0x20, 0x30],
+        };
+        let html = b"<!DOCTYPE html><style>html { background: #102030 } body { margin: 0 }
+            div { height: 500px }</style><div></div><div id=x></div>";
+        let mut memory = memory_with(&[(7, 40 * 100 * 4)]);
+        let (exit, sent) = run(
+            &mut memory,
+            &[
+                fonts_message(),
+                size(1, 40, 100, 7),
+                open(
+                    1,
+                    Content {
+                        html: html.to_vec(),
+                        ..content()
+                    },
+                ),
+                ToPage::BufferBack { size: 1 }.into(),
+                go_to(1, "#x", None),
+                ToPage::BufferBack { size: 1 }.into(),
+                // Answered also if the page stays where it is.
+                go_to(2, "#nothing", None),
+                ToPage::BufferBack { size: 1 }.into(),
+                key(Key::Down),
+                ToPage::BufferBack { size: 1 }.into(),
+                go_to(3, "", Some([0.0, 30.0])),
+            ],
+        );
+        assert_eq!(exit, Exit::Closed);
+        let positions = sent
+            .iter()
+            .filter(|m| matches!(m, ToBrowser::Scrolled { .. }));
+        assert_eq!(
+            positions.cloned().collect::<Vec<_>>(),
+            [
+                scrolled_after(1, 500.0),
+                scrolled_after(2, 500.0),
+                scrolled_after(2, 540.0),
+                scrolled_after(3, 30.0),
+            ]
+        );
+        assert_eq!(sent.last(), Some(&picture()));
+    }
+
     #[test]
     fn scrolling_reports_the_position_and_draws_once_for_everything_handled_meanwhile() {
         let picture = || ToBrowser::Picture {
@@ -1596,11 +1680,11 @@ mod tests {
             [
                 opened(1),
                 picture(),
-                ToBrowser::Scrolled { x: 0.0, y: 120.0 },
+                scrolled(120.0),
                 ToBrowser::MotionHandled,
-                ToBrowser::Scrolled { x: 0.0, y: 160.0 },
+                scrolled(160.0),
                 picture(),
-                ToBrowser::Scrolled { x: 0.0, y: 900.0 },
+                scrolled(900.0),
                 picture(),
                 ToBrowser::MotionHandled,
             ]
@@ -1635,7 +1719,7 @@ mod tests {
             [
                 opened(1),
                 picture(1),
-                ToBrowser::Scrolled { x: 0.0, y: 120.0 },
+                scrolled(120.0),
                 ToBrowser::MotionHandled,
                 ToBrowser::StillHere { number: 1 },
                 picture(2),
@@ -1657,8 +1741,8 @@ mod tests {
                 ToPage::BufferBack { size: 2 }.into(),
             ],
         );
-        assert!(sent.contains(&ToBrowser::Scrolled { x: 0.0, y: 900.0 }));
-        assert!(sent.contains(&ToBrowser::Scrolled { x: 0.0, y: 600.0 }));
+        assert!(sent.contains(&scrolled(900.0)));
+        assert!(sent.contains(&scrolled(600.0)));
         // One picture already shows it.
         let drawn = |m: &&ToBrowser| matches!(m, ToBrowser::Picture { size: 2, .. });
         assert_eq!(sent.iter().filter(drawn).count(), 1);
@@ -1969,10 +2053,10 @@ mod tests {
                 boxes(Opens::Here),
                 opened(2),
                 picture([0x10, 0x20, 0x30]),
-                ToBrowser::Scrolled { x: 0.0, y: 440.0 },
+                scrolled(440.0),
                 picture([0x10, 0x20, 0x30]),
                 opened(3),
-                ToBrowser::Scrolled { x: 0.0, y: 900.0 },
+                scrolled(900.0),
                 picture([0x10, 0x20, 0x30]),
             ]
         );
@@ -2468,7 +2552,7 @@ mod tests {
             // It takes input again, and another page can follow.
             browser.say(&ToPage::BufferBack { size: 3 });
             browser.say(&ToPage::Wheel { x: 0.0, y: 10.0 });
-            browser.hear_until(&ToBrowser::Scrolled { x: 0.0, y: 10.0 });
+            browser.hear_until(&scrolled(10.0));
             picture(browser);
             browser.say(&ToPage::BufferBack { size: 3 });
             browser.does(&open(3, content()));

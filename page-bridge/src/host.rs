@@ -462,9 +462,28 @@ impl PageProcess {
         });
     }
 
+    /// Goes to another part of the latest page, without loading anything: to what `address`
+    /// names after a `#`, or its top without that, or back to `scroll` where it was left.
+    /// [`Change::Scrolled`] follows, and nothing is heard any more of where it was before.
+    pub fn go_to(&mut self, address: String, scroll: Option<[f32; 2]>) {
+        // What the person did before was about the place that is left.
+        if self.takes_input() {
+            for message in self.session.motion_now() {
+                self.send(message);
+            }
+        }
+        let number = self.session.next_jump();
+        self.send_or_keep(ToPage::GoTo {
+            number,
+            address,
+            scroll,
+        });
+    }
+
     /// Drops what was not sent yet of the pages so far.
     fn drop_unsent(&mut self) {
         // Every page is opened, in order, but nothing more of an earlier one is of use.
+        // Jumps stay, as positions on later pages come with the number of the latest.
         let of_use = |message: &ToPage| {
             let of_a_page = matches!(
                 message,

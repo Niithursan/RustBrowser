@@ -18,7 +18,7 @@ pub const PREFIX: &str = "rust-browser:test/";
 pub const START: &str = "start";
 
 /// Every test page that ships, by name.
-pub const NAMES: [&str; 15] = [
+pub const NAMES: [&str; 16] = [
     START,
     "article",
     "boxes",
@@ -33,6 +33,7 @@ pub const NAMES: [&str; 15] = [
     "pictures",
     "rules",
     "scrolling",
+    "sections",
     "tables",
 ];
 
@@ -46,6 +47,18 @@ pub fn address(name: &str) -> String {
 pub fn name(address: &str) -> Option<&'static str> {
     let wanted = address.strip_prefix(PREFIX)?;
     NAMES.into_iter().find(|name| *name == wanted)
+}
+
+/// The test page at `address` and the part of it named after a `#`, written as in the
+/// addresses of websites.
+pub fn page_and_part(address: &str) -> Option<(&'static str, Option<String>)> {
+    let Some((page, _)) = address.split_once('#') else {
+        return Some((name(address)?, None));
+    };
+    let name = name(page)?;
+    let read = url::Url::parse(address).ok()?;
+    let part = read.fragment()?;
+    (read.as_str().len() <= crate::navigation::MAX_ADDRESS).then(|| (name, Some(part.to_owned())))
 }
 
 #[cfg(test)]
@@ -69,6 +82,19 @@ mod tests {
         ] {
             assert_eq!(name(other), None, "{other}");
         }
+    }
+
+    #[test]
+    fn a_part_of_a_test_page_is_written_as_in_other_addresses() {
+        let part = |address: &str| page_and_part(&format!("rust-browser:test/{address}"));
+        let start = |part: &str| Some((START, Some(part.to_owned())));
+        assert_eq!(part("start"), Some((START, None)));
+        assert_eq!(part("start#x"), start("x"));
+        assert_eq!(part("start#"), start(""));
+        assert_eq!(part("start#a b#\u{fc}"), start("a%20b#%C3%BC"));
+        assert_eq!(part("start?x#y"), None);
+        assert_eq!(part("first#x"), None);
+        assert_eq!(part(&format!("start#{}", "x".repeat(9000))), None);
     }
 
     #[test]

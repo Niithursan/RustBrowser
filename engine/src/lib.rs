@@ -41,6 +41,7 @@ mod paint;
 mod planes;
 mod raster;
 mod scrolling;
+mod sections;
 #[cfg(feature = "layout-tests")]
 mod seen;
 mod selection;
@@ -77,6 +78,7 @@ use layout::beside_bars::{BesideBars, Sources};
 use loading::Made;
 use pace::Pace;
 use scrolling::Held;
+use sections::{Goal, Target};
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -493,92 +495,6 @@ pub struct Page {
     is_whole: bool,
 }
 
-/// Where a page that is loading goes by itself, until the person scrolls.
-#[derive(Clone, Debug)]
-enum Goal {
-    /// Where it was left, once it is that long.
-    Position([f32; 2]),
-    /// The element with this ID, once it is there.
-    Section(String),
-}
-
-impl Goal {
-    /// The section that an address names.
-    fn section(address: &str) -> Option<Goal> {
-        let (_, fragment) = address.split_once('#')?;
-        (!fragment.is_empty()).then(|| Goal::Section(percent_decoded(fragment)))
-    }
-
-    /// The scroll position, if there is one yet in what is drawn of the page, and how far
-    /// boxes are scrolled then, by their place in [`LayoutTree::scroll_boxes`].
-    fn position(&self, drawing: &Drawing, page: &dom::Document) -> Option<Reached> {
-        let (tree, furthest) = (&drawing.tree, drawing.furthest);
-        match self {
-            Goal::Position(to) => {
-                // Sideways as far as it goes: the page may never be as wide again.
-                let is_there = to[DOWN] <= furthest[DOWN];
-                is_there.then(|| (Target::both(*to), Vec::new()))
-            }
-            Goal::Section(id) => {
-                let named = |node| {
-                    let element = page.element(node);
-                    element.and_then(|e| e.attribute("id")) == Some(id)
-                };
-                let mut boxes = tree.boxes.iter().zip(tree.places());
-                let found = boxes.find(|(shown, _)| shown.pseudo.is_none() && named(shown.node));
-                let (shown, place) = found?;
-                let (top, boxes) = drawing.bring_into_view(shown, &place);
-                Some((Target::down(top.min(furthest[DOWN])), boxes))
-            }
-        }
-    }
-}
-
-/// Where a goal is: for the page, and for boxes on it.
-type Reached = (Target, Vec<(usize, [f32; 2])>);
-
-/// Where to scroll to.
-#[derive(Clone, Copy, Debug)]
-struct Target {
-    /// `None` stays where it is sideways, or goes back to where it was.
-    x: Option<f32>,
-    y: f32,
-}
-
-impl Target {
-    fn both([x, y]: [f32; 2]) -> Target {
-        Target { x: Some(x), y }
-    }
-
-    fn down(y: f32) -> Target {
-        Target { x: None, y }
-    }
-}
-
-/// What a part of an address stands for once its `%` codes are read, if that is text.
-fn percent_decoded(part: &str) -> String {
-    let mut bytes = Vec::with_capacity(part.len());
-    let mut rest = part.as_bytes();
-    let digit = |byte: u8| char::from(byte).to_digit(16);
-    while let Some((&first, after)) = rest.split_first() {
-        let code = match (first, after) {
-            (b'%', [high, low, ..]) => digit(*high).zip(digit(*low)),
-            _ => None,
-        };
-        match code {
-            Some((high, low)) => {
-                bytes.push((high * 16 + low) as u8);
-                rest = &after[2..];
-            }
-            None => {
-                bytes.push(first);
-                rest = after;
-            }
-        }
-    }
-    String::from_utf8(bytes).unwrap_or_else(|_| part.to_owned())
-}
-
 impl Page {
     /// Opens a page that arrives in pieces. Links, style sheets and pictures are
     /// resolved against its address, which is the one it came from in the end, or its
@@ -731,6 +647,33 @@ impl Page {
         }
     }
 
+    /// Goes to a part of the page that is there already, which `address` names after a `#`,
+    /// without loading anything: to the top without a name, and nowhere if the page does not
+    /// have the part. One that is still loading goes there once the part arrives, and stays
+    /// with it until the page is complete or the person scrolls. With `scroll` it goes back to
+    /// where it was left instead, as with [`Page::start_at`].
+    ///
+    /// Gives the scroll position to remember for the page, which no [`Event::Scrolled`]
+    /// reports then. The page has to be drawn again.
+    pub fn go_to(&mut self, address: &str, scroll: Option<[f32; 2]>) -> [f32; 2] {
+        self.goal = Some(Goal::section_or_top(address));
+        self.held = None;
+        if let Some([x, y]) = scroll {
+            self.start_at(x, y);
+        }
+        if self.shows() && self.viewport.is_some() {
+            self.lay_out();
+            self.go(None, self.is_shown_whole());
+        }
+        // Until it is where it was left, that is still where it goes.
+        self.reported = match self.goal {
+            Some(Goal::Position(to)) => to,
+            _ => self.scroll,
+        };
+        self.events.retain(|e| !matches!(e, Event::Scrolled { .. }));
+        self.reported
+    }
+
     /// Handles input and returns what it caused: after [`Event::Scrolled`]
     /// and [`Event::Changed`] the page has to be drawn again.
     pub fn input(&mut self, input: Input) -> Vec<Event> {
@@ -878,8 +821,17 @@ impl Page {
         let held = self.held.as_ref();
         let held = held.and_then(|held| held.scroll_position(&tree));
         let drawing = Drawing::new(tree, bars, &self.images);
-        let is_whole = self.loading.as_ref().is_none_or(|l| l.is_shown_whole());
-        self.show(drawing, held, is_whole);
+        self.show(drawing, held, self.is_shown_whole());
+    }
+
+    /// Whether what it shows is all of the page.
+    fn is_shown_whole(&self) -> bool {
+        self.loading.as_ref().is_none_or(|l| l.is_shown_whole())
+    }
+
+    /// Whether it still goes back to where it was left, so that nothing on it is held.
+    fn goes_back(&self) -> bool {
+        self.goal.as_ref().is_some_and(Goal::is_position)
     }
 
     /// Shows what was made of the page: a draft, or the page itself if it `is_whole`.
@@ -906,7 +858,7 @@ impl Page {
             let after = &drawing.tree;
             let held = match (&before.drawing, self.held.take()) {
                 // At the very top there is nothing above that could move it.
-                _ if self.goal.is_some() || self.scroll[DOWN] == 0.0 => None,
+                _ if self.goes_back() || self.scroll[DOWN] == 0.0 => None,
                 (Some(before), held) => {
                     let height = drawing.bars.room().height;
                     lookup::stay(held, &before.tree, self.scroll[DOWN], height, after)
@@ -933,7 +885,7 @@ impl Page {
     /// Gives up what a draft shows, to have its memory for the page itself.
     fn give_up_draft(&mut self) {
         if let Some(drawing) = self.drawing.take() {
-            if self.goal.is_none() && self.held.is_none() && self.scroll[DOWN] > 0.0 {
+            if !self.goes_back() && self.held.is_none() && self.scroll[DOWN] > 0.0 {
                 self.held = lookup::text_at_top(&drawing.tree, self.scroll[DOWN]);
             }
             self.given_up = true;
@@ -950,33 +902,44 @@ impl Page {
     /// Shows a drawing for the current viewport, of a draft or of the page itself if it
     /// `is_whole`. `held` is how far down the page is scrolled if the text that is held stays.
     fn show(&mut self, drawing: Drawing, held: Option<f32>, is_whole: bool) {
-        let goal = self.goal.as_ref();
-        let reached = goal.and_then(|goal| goal.position(&drawing, &self.document));
-        let (reached, boxes) = reached.unzip();
-        // A whole page that is shorter than it was goes as far as it reaches.
-        let nearest = match goal {
-            Some(Goal::Position(to)) if is_whole => Some(Target::both(*to)),
-            _ => None,
-        };
-        let held = held.map(Target::down);
-        let to = reached.or(nearest).or(held);
         let canvas = display::over_white(drawing.tree.canvas.color);
         self.background = [canvas.r, canvas.g, canvas.b];
         self.drawing = Some(drawing);
         self.scroll_boxes_back();
-        for (number, to) in boxes.unwrap_or_default() {
-            self.scroll_box(number, to);
-        }
-        // A page that got shorter may no longer reach the scroll position.
-        self.scroll_to(to.unwrap_or(Target::down(self.scroll[DOWN])));
-        if is_whole {
-            self.goal = None;
-        }
-        // Until it is where it was left, that is still where it goes.
-        if self.goal.is_none() || reached.is_some() {
+        if self.go(held, is_whole) {
             let moved = self.moved();
             self.events.extend(moved);
         }
+    }
+
+    /// Scrolls to where the page goes by itself, else to `held`, else it stays. Gives whether
+    /// it is where it is going, as far as anybody knows.
+    fn go(&mut self, held: Option<f32>, is_whole: bool) -> bool {
+        let reached = match (&self.goal, &self.drawing) {
+            (Some(goal), Some(drawing)) => {
+                goal.reached(drawing, &self.document, &self.styles, self.held_across)
+            }
+            _ => None,
+        };
+        let is_there = reached.is_some() || !self.goes_back();
+        let to = match (reached, &self.goal) {
+            (Some(reached), _) => {
+                self.held = None;
+                for (number, to) in reached.boxes {
+                    self.scroll_box(number, to);
+                }
+                reached.page
+            }
+            // A whole page that is shorter than it was goes as far as it reaches.
+            (None, Some(Goal::Position(to))) if is_whole => Some(Target::both(*to)),
+            _ => held.map(Target::down),
+        };
+        // A page that got shorter may no longer reach the scroll position.
+        self.scroll_to(to.unwrap_or(Target::down(self.scroll[DOWN])));
+        if is_whole && self.goal.take().is_some() {
+            self.held_across = self.scroll[ACROSS];
+        }
+        is_there || is_whole
     }
 
     /// The colour behind the page, for what the last drawing does not cover: white
@@ -1209,15 +1172,6 @@ mod tests {
         // Once it is there, it is known how long the next takes.
         while page.work(Duration::from_secs(60)) {}
         assert!(page.restyling_took > Duration::ZERO && page.restyling_took < Duration::MAX);
-    }
-
-    #[test]
-    fn codes_in_a_section_name_are_read_if_they_make_text() {
-        assert_eq!(percent_decoded("hello%20world"), "hello world");
-        assert_eq!(percent_decoded("%C3%A9"), "\u{e9}");
-        for as_written in ["%ZZ", "%", "%4", "%FF"] {
-            assert_eq!(percent_decoded(as_written), as_written);
-        }
     }
 
     /// Fails to build if page data could not be shared between threads.

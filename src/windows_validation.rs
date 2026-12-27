@@ -10051,7 +10051,7 @@ fn own_engine_scroll_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), St
         0 => {
             p.command(el, 0, Command::SetOwnEngine(true))?;
             let s = p.s()?;
-            s.open_own_tab(Place::TestPage("boxes"))
+            s.open_own_tab(Place::test_page("boxes"))
                 .map_err(|e| e.to_string())?;
             s.activate().map_err(|e| e.to_string())?;
             p.next();
@@ -10454,7 +10454,7 @@ fn own_engine_pictures_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), 
         0 => {
             p.command(el, 0, Command::SetOwnEngine(true))?;
             let s = p.s()?;
-            s.open_own_tab(Place::TestPage("pictures"))
+            s.open_own_tab(Place::test_page("pictures"))
                 .map_err(|e| e.to_string())?;
             s.activate().map_err(|e| e.to_string())?;
             p.next();
@@ -10728,7 +10728,7 @@ fn own_engine_life_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), Stri
         0 => {
             p.command(el, 0, Command::SetOwnEngine(true))?;
             let s = p.s()?;
-            s.open_own_tab(Place::TestPage("boxes"))
+            s.open_own_tab(Place::test_page("boxes"))
                 .map_err(|e| e.to_string())?;
             s.activate().map_err(|e| e.to_string())?;
             p.next();
@@ -10948,7 +10948,7 @@ fn own_engine_life_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), Stri
                     p.next();
                 } else {
                     // Another own-engine tab, then the website again.
-                    s.open_own_tab(Place::TestPage("start"))
+                    s.open_own_tab(Place::test_page("start"))
                         .map_err(|e| e.to_string())?;
                     s.activate().map_err(|e| e.to_string())?;
                     p.next();
@@ -11058,5 +11058,7 @@ mod own_marking;
 mod own_scroll_boxes;
 #[path = "windows_validation/own_scrollbars.rs"]
 mod own_scrollbars;
+#[path = "windows_validation/own_sections.rs"]
+mod own_sections;
 #[path = "windows_validation/own_sites.rs"]
 mod own_sites;

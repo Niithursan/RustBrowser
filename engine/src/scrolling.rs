@@ -4,9 +4,8 @@
 
 use crate::bars::{self, ACROSS, Bars, DOWN, Hold, Scrolled};
 use crate::flow::Source;
-use crate::layout::BlockBox;
-use crate::paint::Place;
 use crate::planes::{Plane, Positions};
+use crate::sections::{Reached, Spot, Target, nearest};
 use crate::selection::past_edge;
 use crate::{Drawing, Event, Page, SCREEN};
 use std::time::{Duration, Instant};
@@ -45,33 +44,32 @@ impl Drawing {
         Positions::new(page, boxes, self.bars.scale(), held)
     }
 
-    /// How far down the page a box is once the boxes around it are scrolled so that it is at
-    /// the top of each, and how far they are scrolled for that. Sideways they go only as far
-    /// as it takes to see it.
-    pub fn bring_into_view(
-        &self,
-        shown: &BlockBox,
-        place: &Place,
-    ) -> (f32, Vec<(usize, [f32; 2])>) {
-        let (mut left, mut top) = (place.left, place.top);
-        let mut plane = place.plane;
+    /// Scrolls so that something is at the top of the page area and of each box around it.
+    /// Sideways they go only as far as it takes to see it, the page from `across`.
+    pub fn bring_into_view(&self, spot: &Spot, across: f32) -> Reached {
+        let Spot {
+            mut left,
+            mut top,
+            width,
+            mut plane,
+        } = *spot;
         let mut boxes = Vec::new();
         while let Some(number) = plane.scroll_box()
             && let Some(around) = self.tree.scroll_boxes.get(number)
             && let Some(&[across, _]) = self.box_scrolls.get(number)
         {
             let (start, room) = (left - around.outer.left, around.bars.room().width);
-            let across = if start < across {
-                start
-            } else {
-                across.max((start + shown.width - room).min(start))
-            };
+            let across = nearest(start, width, across, room);
             let to = around.clamp([across, top - around.outer.top]);
             boxes.push((number, to));
             (left, top) = (left - to[ACROSS], top - to[DOWN]);
             plane = around.plane;
         }
-        (top, boxes)
+        let page = (plane != Plane::FIXED).then(|| {
+            let across = nearest(left, width, across, self.bars.room().width);
+            Target::both([across, top.min(self.furthest[DOWN])])
+        });
+        Reached { page, boxes }
     }
 }
 

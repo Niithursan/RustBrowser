@@ -325,7 +325,7 @@ fn every_test_page_stays_within_its_memory_limit() {
         .filter(|path| path.extension().is_some_and(|e| e == "html"))
         .map(|path| path.file_stem().unwrap().to_str().unwrap().to_owned())
         .collect();
-    assert_eq!(names.len(), 15);
+    assert_eq!(names.len(), 16);
     let mut over = Vec::new();
     for name in names {
         let signal = Arc::new(Signal::default());
@@ -399,6 +399,45 @@ fn wheel_and_keys_scroll_the_page_and_a_new_size_keeps_the_position() {
     signal.until(&mut process, |p, _| picture_of(p, (700, 300)));
     let wanted = engine_picture_at(&page, (700, 300), 1.5, 340.0);
     assert!(process.picture().unwrap().pixels == wanted);
+    assert_eq!(process.status(), &Status::Running);
+}
+
+/// The numbers are Edge's, to a pixel, for a page area of 1200 by 820 with scrollbars.
+#[test]
+fn a_page_goes_to_its_parts_and_back_without_being_opened_again() {
+    let launcher = launcher();
+    let fonts = shared_fonts();
+    let signal = Arc::new(Signal::default());
+    let mut process = PageProcess::start(&launcher, &fonts, signal.wake()).unwrap();
+    let page = content("sections");
+    signal.load(&mut process, page.clone(), 0.0);
+    process.resize(1200, 820, 1.0, 15).unwrap();
+    signal.loaded(&mut process, (1200, 820));
+    let area = Viewport {
+        width: 1200,
+        height: 820,
+        scale: 1.0,
+        scrollbar: 15,
+    };
+    let mut go = |part: &str, left_at: Option<[f32; 2]>, y: f32| {
+        process.go_to(format!("rust-browser:test/sections{part}"), left_at);
+        let changes = signal.until(&mut process, |p, _| (p.scroll()[1] - y).abs() < 1.0);
+        let [_, y] = process.scroll();
+        let turn = Input::Wheel { x: 0.0, y };
+        let wanted = engine_picture_in(&page, area, std::iter::once(turn));
+        let shows = |p: &PageProcess| p.picture().is_some_and(|p| p.pixels == wanted);
+        if !shows(&process) {
+            signal.until(&mut process, |p, _| shows(p));
+        }
+        let is_opened = |change: &Change| matches!(change, Change::Ready | Change::Complete);
+        assert!(!changes.iter().any(is_opened), "{part}: {changes:?}");
+    };
+    go("#tides", None, 384.0);
+    go("#notes", None, 1072.0);
+    go("#tides", Some([0.0, 400.0]), 400.0);
+    go("#caf%C3%A9%20%E6%BD%AE", None, 802.0);
+    go("#nowhere", None, 802.0);
+    go("#", None, 0.0);
     assert_eq!(process.status(), &Status::Running);
 }
 

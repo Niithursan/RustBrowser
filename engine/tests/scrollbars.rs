@@ -722,7 +722,8 @@ fn the_shipped_pages_scroll_as_far_as_in_edge() {
         ("pictures", [1185, 1292]),
         ("rules", [1185, 1051]),
         ("scrolling", [1185, 1019]),
-        ("start", [1185, 1285]),
+        ("sections", [1185, 2080]),
+        ("start", [1185, 1365]),
         ("tables", [1185, 1166]),
     ];
     let dir = Path::new(env!("CARGO_MANIFEST_DIR"));

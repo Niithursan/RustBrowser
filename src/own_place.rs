@@ -127,8 +127,11 @@ impl Sites {
 /// Where an own-engine tab was asked to go.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Place {
-    /// A shipped test page, by name.
-    TestPage(&'static str),
+    /// A shipped test page, by name, and the part of it that its address names.
+    TestPage {
+        name: &'static str,
+        part: Option<String>,
+    },
     Address(WebLocation),
     /// The address of a website that had a username or password in it, without them.
     WithLogin(WebLocation),
@@ -140,11 +143,34 @@ pub enum Place {
 }
 
 impl Place {
+    /// A shipped test page as a whole.
+    pub fn test_page(name: &'static str) -> Place {
+        Place::TestPage { name, part: None }
+    }
+
+    /// The test page at `address`, or a part of it.
+    fn any_test_page(address: &str) -> Option<Place> {
+        let (name, part) = test_pages::page_and_part(address)?;
+        Some(Place::TestPage { name, part })
+    }
+
+    /// Whether this is a part of the page at `shown`, or its top named as one, so that the
+    /// page only has to go there.
+    fn is_part_of(&self, shown: &Place) -> bool {
+        // An address with a login is refused, also when it leads to the page shown.
+        if std::mem::discriminant(self) != std::mem::discriminant(shown) {
+            return false;
+        }
+        let (address, shown) = (self.address(), shown.address());
+        let page = address.split_once('#').map(|(page, _)| page);
+        page.is_some() && page == shown.split('#').next()
+    }
+
     /// What was typed into the address field. Anything that is neither a website's
     /// address nor words, such as `file:`, is an error.
     pub fn typed(input: &str) -> Result<Place, String> {
-        if let Some(name) = test_pages::name(input.trim()) {
-            return Ok(Place::TestPage(name));
+        if let Some(page) = Place::any_test_page(input.trim()) {
+            return Ok(page);
         }
         let input = input.trim();
         let (address, wrong) = match navigation::typed(input) {
@@ -189,28 +215,21 @@ impl Place {
     /// Only a test page leads to test pages: a website opens none of the browser's own
     /// pages. A website it leads to is still asked for under every rule, like a typed one.
     pub fn linked(&self, address: &str) -> Result<Place, &'static str> {
-        let same_page = self.address();
-        let same_page = same_page.split('#').next();
-        if matches!(address.split_once('#'), Some((page, _)) if Some(page) == same_page) {
-            return Err(NO_PARTS);
-        }
-        self.linked_beside(address)
-    }
-
-    /// The same for a link that opens in another tab, where another part of this page is a
-    /// page like any other.
-    pub fn linked_beside(&self, address: &str) -> Result<Place, &'static str> {
-        let test_page = test_pages::name(address).filter(|_| matches!(self, Place::TestPage(_)));
-        match test_page {
-            Some(name) => Ok(Place::TestPage(name)),
-            None => Place::website(address).ok_or(NO_SUCH_LINKS),
-        }
+        let test_page =
+            Place::any_test_page(address).filter(|_| matches!(self, Place::TestPage { .. }));
+        test_page
+            .or_else(|| Place::website(address))
+            .ok_or(NO_SUCH_LINKS)
     }
 
     /// What the address field shows for it.
     pub fn text(&self) -> String {
         match self {
-            Place::TestPage(name) => test_pages::address(name),
+            Place::TestPage { name, part: None } => test_pages::address(name),
+            Place::TestPage {
+                name,
+                part: Some(part),
+            } => format!("{}#{part}", test_pages::address(name)),
             Place::Address(address) | Place::WithLogin(address) => address.as_str().into(),
             Place::TooLong(text) | Place::Words(text) => text.clone(),
         }
@@ -229,8 +248,8 @@ impl Place {
     /// username or password or is too long, are not written down.
     pub fn saved(&self) -> Place {
         match self {
-            Place::TestPage(_) | Place::Address(_) => self.clone(),
-            _ => Place::TestPage(test_pages::START),
+            Place::TestPage { .. } | Place::Address(_) => self.clone(),
+            _ => Place::test_page(test_pages::START),
         }
     }
 
@@ -245,7 +264,7 @@ impl Place {
     /// Why the own engine does not open it at `now` (seconds since 1970), if it does not.
     pub fn refusal(&self, sites: Sites, now: u64) -> Option<Refusal> {
         match self {
-            Place::TestPage(_) => None,
+            Place::TestPage { .. } => None,
             Place::Address(_) => sites.refusal(now),
             Place::WithLogin(_) => Some(Refusal::Login),
             Place::TooLong(_) => Some(Refusal::TooLong),
@@ -272,7 +291,7 @@ impl Place {
     /// has none, because no other engine can open one.
     pub fn in_system_engine(&self, search: SearchEngine) -> Result<String, String> {
         match self {
-            Place::TestPage(_) => Err("Test pages open only in the own engine.".into()),
+            Place::TestPage { .. } => Err("Test pages open only in the own engine.".into()),
             _ => navigation::resolve(&self.text(), search),
         }
     }
@@ -317,7 +336,7 @@ impl PageMenu {
             let read = without_login(address)?;
             let is_whole = address.len() <= MAX_ADDRESS && read.len() <= MAX_ADDRESS;
             Some(MenuLink {
-                place: page.linked_beside(address),
+                place: page.linked(address),
                 copied: is_whole.then_some(read),
             })
         });
@@ -373,8 +392,6 @@ pub fn without_login(address: &str) -> Option<String> {
     Some(address.into())
 }
 
-/// What the browser says of a link to another part of the page it is on (issue #228).
-pub const NO_PARTS: &str = "The own engine cannot jump to a part of a page yet";
 /// What it says of a link to anything but a page the own engine may open from there.
 pub const NO_SUCH_LINKS: &str = "The own engine cannot open this link";
 
@@ -730,6 +747,8 @@ const MAX_ENTRIES: usize = 50;
 pub struct Entry {
     pub place: Place,
     pub scroll: Option<[f32; 2]>,
+    /// The same for entries that are parts of one loaded page.
+    page: u32,
 }
 
 /// An own-engine tab's back/forward list. The browser keeps it; a page process
@@ -740,6 +759,17 @@ pub struct History {
     /// Never empty.
     entries: Vec<Entry>,
     at: usize,
+    /// The number of the page added last.
+    pages: u32,
+}
+
+/// How a tab gets to where its list is after a step.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Way {
+    /// The page has to be loaded, also if it is the one shown.
+    Load,
+    /// It is a part of the page that was current before, which only has to go there.
+    Jump,
 }
 
 impl History {
@@ -749,8 +779,10 @@ impl History {
             entries: vec![Entry {
                 place,
                 scroll: None,
+                page: 0,
             }],
             at: 0,
+            pages: 0,
         }
     }
 
@@ -771,25 +803,44 @@ impl History {
 
     /// The current page turned out to be at this address.
     pub fn moved(&mut self, address: WebLocation) {
-        self.entries[self.at].place = Place::Address(address);
+        let place = Place::Address(address);
+        let page = |place: &Place| place.address().split('#').next().map(str::to_owned);
+        // Entries that are parts of the page asked for are none of the page that came.
+        if page(&place) != page(&self.current().place) {
+            self.pages += 1;
+            self.entries[self.at].page = self.pages;
+        }
+        self.entries[self.at].place = place;
     }
 
-    /// Goes to `place` at its top. The entries forward of this one are
-    /// forgotten; going to the place already shown adds nothing to the list.
-    pub fn follow(&mut self, place: Place) {
+    /// Goes to `place`, at its top or at the part it names. The entries forward of this one
+    /// are forgotten; going to the place already shown adds nothing to the list.
+    pub fn follow(&mut self, place: Place) -> Way {
+        let is_part = place.is_part_of(&self.current().place);
+        let way = if is_part { Way::Jump } else { Way::Load };
         if self.current().place == place {
             self.entries[self.at].scroll = None;
-            return;
+            return way;
         }
+        if !is_part {
+            self.pages += 1;
+        }
+        let page = if is_part {
+            self.current().page
+        } else {
+            self.pages
+        };
         self.entries.truncate(self.at + 1);
         self.entries.push(Entry {
             place,
             scroll: None,
+            page,
         });
         if self.entries.len() > MAX_ENTRIES {
             self.entries.remove(0);
         }
         self.at = self.entries.len() - 1;
+        way
     }
 
     /// Whether there is an entry to go back to, and one to go forward to.
@@ -798,17 +849,19 @@ impl History {
     }
 
     /// Goes one entry back, if there is one.
-    pub fn back(&mut self) -> bool {
-        let (back, _) = self.ways();
-        self.at -= usize::from(back);
-        back
+    pub fn back(&mut self) -> Option<Way> {
+        self.go(self.at.checked_sub(1)?)
     }
 
     /// Goes one entry forward, if there is one.
-    pub fn forward(&mut self) -> bool {
-        let (_, forward) = self.ways();
-        self.at += usize::from(forward);
-        forward
+    pub fn forward(&mut self) -> Option<Way> {
+        self.go(self.at + 1)
+    }
+
+    fn go(&mut self, to: usize) -> Option<Way> {
+        let is_same_page = self.entries.get(to)?.page == self.current().page;
+        self.at = to;
+        Some(if is_same_page { Way::Jump } else { Way::Load })
     }
 }
 
@@ -832,10 +885,62 @@ mod tests {
         reads_memory: true,
     };
 
-    fn at(name: &'static str, scroll: impl Into<Option<[f32; 2]>>) -> Entry {
-        let scroll = scroll.into();
-        let place = Place::TestPage(name);
-        Entry { place, scroll }
+    /// A test page scrolled this far, as [`now`] gives it.
+    fn at(name: &'static str, scroll: impl Into<Option<[f32; 2]>>) -> (Place, Option<[f32; 2]>) {
+        (Place::test_page(name), scroll.into())
+    }
+
+    fn now(history: &History) -> (Place, Option<[f32; 2]>) {
+        let Entry { place, scroll, .. } = history.current().clone();
+        (place, scroll)
+    }
+
+    /// What typing or following each of these gives, one after the other.
+    #[test]
+    fn a_part_of_the_page_shown_is_jumped_to() {
+        let mut history = History::new(typed("https://a.example/page"));
+        for (address, way) in [
+            ("https://a.example/page#x", Way::Jump),
+            ("https://a.example/page#", Way::Jump),
+            // Jumped to again, which adds nothing.
+            ("https://a.example/page#", Way::Jump),
+            ("https://a.example/page#%C3%BC", Way::Jump),
+            ("https://a.example/page", Way::Load),
+            ("https://a.example/page?y#x", Way::Load),
+            ("https://b.example/page#x", Way::Load),
+            ("rust-browser:test/lists#x", Way::Load),
+            ("rust-browser:test/lists#y", Way::Jump),
+            ("rust-browser:test/rules#y", Way::Load),
+        ] {
+            let place = typed(address);
+            assert_eq!(place.address(), address);
+            assert_eq!(history.follow(place), way, "{address}");
+        }
+        assert_eq!(history.addresses().len(), 10);
+        let ways: Vec<Way> = std::iter::from_fn(|| history.back()).collect();
+        use Way::{Jump, Load};
+        assert_eq!(ways, [Load, Jump, Load, Load, Load, Load, Jump, Jump, Jump]);
+        assert_eq!(history.forward(), Some(Jump));
+    }
+
+    #[test]
+    fn an_address_with_a_login_is_no_part_of_the_page_shown() {
+        let mut history = History::new(typed("https://a.example/page"));
+        let login = typed("https://me:secret@a.example/page#x");
+        assert_eq!(history.follow(login), Way::Load);
+    }
+
+    #[test]
+    fn a_page_that_moved_shares_no_entries_with_the_one_asked_for() {
+        let mut history = History::new(typed("https://a.example/page"));
+        history.follow(typed("https://a.example/page#x"));
+        history.back();
+        let moved = |address| WebLocation::parse(address).unwrap();
+        history.moved(moved("https://a.example/page"));
+        assert_eq!(history.forward(), Some(Way::Jump));
+        history.back();
+        history.moved(moved("https://a.example/new"));
+        assert_eq!(history.forward(), Some(Way::Load));
     }
 
     #[test]
@@ -1042,7 +1147,7 @@ mod tests {
     #[test]
     fn a_typed_test_page_opens() {
         let place = typed(" rust-browser:test/boxes ");
-        assert_eq!(place, Place::TestPage("boxes"));
+        assert_eq!(place, Place::test_page("boxes"));
         // Whatever keeps websites shut.
         for sites in [
             Sites::of_this_build(None),
@@ -1066,8 +1171,9 @@ mod tests {
             "https://a.example/next",
             "https://b.example/",
             "http://b.example/",
-            // The same page without a part of it is opened again.
             "https://a.example/page?x",
+            "https://a.example/page?x#",
+            "https://a.example/page?x#there",
             "https://a.example/page?y#here",
             // Refused later, with a page that says so.
             "https://localhost/",
@@ -1093,40 +1199,34 @@ mod tests {
         ] {
             assert_eq!(site.linked(address), Err(NO_SUCH_LINKS), "{address}");
         }
-        for address in [
-            "https://a.example/page?x#",
-            "https://a.example/page?x#there",
-        ] {
-            assert_eq!(site.linked(address), Err(NO_PARTS), "{address}");
-        }
     }
 
     #[test]
     fn a_link_on_a_test_page_leads_to_test_pages_too() {
-        let start = Place::TestPage("start");
+        let start = Place::test_page("start");
         let boxes = start.linked("rust-browser:test/boxes");
-        assert_eq!(boxes, Ok(Place::TestPage("boxes")));
+        assert_eq!(boxes, Ok(Place::test_page("boxes")));
         let website = start.linked("https://a.example/");
         assert_eq!(website, Ok(typed("https://a.example/")));
-        assert_eq!(start.linked("rust-browser:test/start#x"), Err(NO_PARTS));
+        let part = |name, part: &str| {
+            let part = Some(part.to_owned());
+            Ok(Place::TestPage { name, part })
+        };
+        assert_eq!(
+            start.linked("rust-browser:test/start#x"),
+            part("start", "x")
+        );
+        assert_eq!(
+            start.linked("rust-browser:test/boxes#x"),
+            part("boxes", "x")
+        );
         for address in [
             "rust-browser:test/first",
-            "rust-browser:test/boxes#x",
+            "rust-browser:test/first#x",
             "rust-browser:new-tab",
             "mailto:someone@a.example",
         ] {
             assert_eq!(start.linked(address), Err(NO_SUCH_LINKS), "{address}");
-        }
-    }
-
-    #[test]
-    fn a_link_opens_in_another_tab_also_to_a_part_of_the_same_page() {
-        let site = typed("https://a.example/page#here");
-        let part = "https://a.example/page#there";
-        assert_eq!(site.linked(part), Err(NO_PARTS));
-        assert_eq!(site.linked_beside(part), Ok(typed(part)));
-        for address in ["rust-browser:test/start", "javascript:alert(1)", ""] {
-            assert_eq!(site.linked_beside(address), Err(NO_SUCH_LINKS));
         }
     }
 
@@ -1140,7 +1240,7 @@ mod tests {
 
     #[test]
     fn the_menu_of_a_link_offers_what_the_rules_allow() {
-        let (site, start) = (typed("https://a.example/page"), Place::TestPage("start"));
+        let (site, start) = (typed("https://a.example/page"), Place::test_page("start"));
         for page in [&site, &start] {
             assert_eq!(offered(page, "https://b.example/x"), [true; 3]);
             assert_eq!(offered(page, "https://localhost/"), [true; 3]);
@@ -1175,7 +1275,7 @@ mod tests {
     fn the_menu_of_a_page_offers_the_system_engine_for_websites_only() {
         for (page, system_engine) in [
             (typed("https://a.example/page"), true),
-            (Place::TestPage("start"), false),
+            (Place::test_page("start"), false),
         ] {
             // A page process that names no address gets the page's menu.
             for (link, marked) in [(None, false), (Some("two words"), true), (Some(""), false)] {
@@ -1199,10 +1299,10 @@ mod tests {
 
     #[test]
     fn the_list_holds_websites_and_test_pages_together() {
-        let mut history = History::new(Place::TestPage("start"));
+        let mut history = History::new(Place::test_page("start"));
         for number in 0..30 {
             history.follow(typed(&format!("https://a.example/{number}")));
-            history.follow(Place::TestPage("boxes"));
+            history.follow(Place::test_page("boxes"));
         }
         let addresses = history.addresses();
         assert_eq!(addresses.len(), 50);
@@ -1328,7 +1428,7 @@ mod tests {
                 ..OPEN
             };
             assert_eq!(website.refusal(sites, NOW), refusal);
-            assert_eq!(Place::TestPage("boxes").refusal(sites, NOW), None);
+            assert_eq!(Place::test_page("boxes").refusal(sites, NOW), None);
         }
         // Until somebody has looked, none does.
         let not_looked = Sites {
@@ -1411,7 +1511,7 @@ mod tests {
             assert_eq!(place.refusal(OPEN, NOW), Some(Refusal::TooLong));
             assert!(place.text().len() > 8192);
             assert!(place.in_system_engine(SearchEngine::Google).is_err());
-            let link = Place::TestPage("start").linked(&address);
+            let link = Place::test_page("start").linked(&address);
             assert!(matches!(link, Ok(Place::TooLong(_))));
         }
         // Neither is the password of one kept, wherever its length comes from.
@@ -1421,7 +1521,7 @@ mod tests {
         for address in [long_login, long_path, grows] {
             for place in [
                 typed(&address),
-                Place::TestPage("start").linked(&address).unwrap(),
+                Place::test_page("start").linked(&address).unwrap(),
             ] {
                 assert!(!format!("{place:?}").contains("secret"));
                 assert!(place.text().starts_with("https://a.example/"));
@@ -1434,75 +1534,75 @@ mod tests {
 
     #[test]
     fn a_refused_place_has_its_entry_in_the_list() {
-        let mut history = History::new(Place::TestPage("start"));
+        let mut history = History::new(Place::test_page("start"));
         history.scrolled([15.0, 120.0]);
         history.follow(typed("example.com"));
         assert_eq!(history.ways(), (true, false));
         // Typed again, the same address adds nothing.
         history.follow(typed("https://example.com"));
         history.follow(typed("two words"));
-        assert!(history.back());
+        assert!(history.back().is_some());
         assert_eq!(history.current().place, typed("example.com"));
-        assert!(history.back());
-        assert_eq!(*history.current(), at("start", [15.0, 120.0]));
-        assert!(!history.back());
-        assert!(history.forward());
+        assert!(history.back().is_some());
+        assert_eq!(now(&history), at("start", [15.0, 120.0]));
+        assert!(history.back().is_none());
+        assert!(history.forward().is_some());
         assert_eq!(history.current().place, typed("example.com"));
     }
 
     #[test]
     fn back_and_forward_return_to_the_last_scroll_position() {
-        let mut history = History::new(Place::TestPage("start"));
+        let mut history = History::new(Place::test_page("start"));
         assert_eq!(history.ways(), (false, false));
-        assert!(!history.back() && !history.forward());
+        assert!(history.back().is_none() && history.forward().is_none());
         history.scrolled([15.0, 120.0]);
-        history.follow(Place::TestPage("boxes"));
-        assert_eq!(*history.current(), at("boxes", None));
+        history.follow(Place::test_page("boxes"));
+        assert_eq!(now(&history), at("boxes", None));
         history.scrolled([0.0, 300.0]);
-        assert!(history.back());
-        assert_eq!(*history.current(), at("start", [15.0, 120.0]));
+        assert!(history.back().is_some());
+        assert_eq!(now(&history), at("start", [15.0, 120.0]));
         assert_eq!(history.ways(), (false, true));
         history.scrolled([0.0, 40.0]);
-        assert!(history.forward());
-        assert_eq!(*history.current(), at("boxes", [0.0, 300.0]));
-        assert!(history.back());
-        assert_eq!(*history.current(), at("start", [0.0, 40.0]));
+        assert!(history.forward().is_some());
+        assert_eq!(now(&history), at("boxes", [0.0, 300.0]));
+        assert!(history.back().is_some());
+        assert_eq!(now(&history), at("start", [0.0, 40.0]));
     }
 
     #[test]
     fn following_a_link_forgets_the_pages_forward() {
-        let mut history = History::new(Place::TestPage("start"));
-        history.follow(Place::TestPage("boxes"));
+        let mut history = History::new(Place::test_page("start"));
+        history.follow(Place::test_page("boxes"));
         history.back();
-        history.follow(Place::TestPage("rules"));
+        history.follow(Place::test_page("rules"));
         assert_eq!(history.ways(), (true, false));
         history.back();
-        assert_eq!(history.current().place, Place::TestPage("start"));
+        assert_eq!(history.current().place, Place::test_page("start"));
     }
 
     #[test]
     fn a_link_to_the_same_page_goes_to_its_top_and_adds_nothing() {
-        let mut history = History::new(Place::TestPage("start"));
-        history.follow(Place::TestPage("boxes"));
+        let mut history = History::new(Place::test_page("start"));
+        history.follow(Place::test_page("boxes"));
         history.back();
         history.scrolled([0.0, 90.0]);
-        history.follow(Place::TestPage("start"));
-        assert_eq!(*history.current(), at("start", None));
+        history.follow(Place::test_page("start"));
+        assert_eq!(now(&history), at("start", None));
         assert_eq!(history.ways(), (false, true));
     }
 
     #[test]
     fn the_list_keeps_the_latest_fifty_pages() {
-        let mut history = History::new(Place::TestPage("rules"));
+        let mut history = History::new(Place::test_page("rules"));
         for _ in 0..60 {
-            history.follow(Place::TestPage("boxes"));
-            history.follow(Place::TestPage("start"));
+            history.follow(Place::test_page("boxes"));
+            history.follow(Place::test_page("start"));
         }
         let mut steps = 0;
-        while history.back() {
+        while history.back().is_some() {
             steps += 1;
         }
         assert_eq!(steps, 49);
-        assert_eq!(history.current().place, Place::TestPage("boxes"));
+        assert_eq!(history.current().place, Place::test_page("boxes"));
     }
 }
