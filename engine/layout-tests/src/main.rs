@@ -170,13 +170,18 @@ fn run(options: &Options) -> Result<bool, String> {
         });
         (count, supported)
     };
-    let (free, supported) = counts(Kind::Layout);
+    let (free, counted) = counts(Kind::Layout);
+    let columns = found.tests.iter();
+    let columns = columns.filter(|t| t.kind == Kind::Layout && t.is_of_columns());
+    let columns = columns.count();
+    let supported = counted - columns;
     let first = found.tests.iter();
     let first = first.filter(|t| t.kind == Kind::Layout && t.in_milestone_1);
     let (checks, checked) = counts(Kind::Check);
     say!(
         "Found {} picture tests: {free} run no script. Milestone 2 supports all that \
-         {supported} of them use, and milestone 1 all that {} use. Found {} crash tests: {} run \
+         {supported} of them use, and milestone 1 all that {} use; {columns} more need only \
+         columns beside that. Found {} crash tests: {} run \
          no script. Found {checks} size and position checks that need no script: {checked} are \
          in the chosen areas. ({:.1} s)",
         found.layout_tests,

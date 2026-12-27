@@ -80,6 +80,8 @@ pub struct Report {
     /// already counted.
     pub pictures: Share,
     pub in_milestone_1: Share,
+    /// The picture tests that need columns too, which are no part of milestone 2.
+    pub of_columns: Share,
     /// The size and position checks, and those among them that need only what
     /// milestone 2 supports.
     pub checks: Share,
@@ -128,7 +130,11 @@ impl Report {
                 }
                 &mut report.check_areas
             } else {
-                report.pictures.add(passed);
+                if test.is_of_columns() {
+                    report.of_columns.add(passed);
+                } else {
+                    report.pictures.add(passed);
+                }
                 if test.in_milestone_1 {
                     report.in_milestone_1.add(passed);
                 }
@@ -181,6 +187,7 @@ impl Report {
             "## Layout tests\n\n\
              - {}\n\
              - {}\n\
+             - {}, apart from the others\n\
              - {}, apart from the picture tests\n\
              - {}\n\
              - {} crash tests and {} other pages drawn\n\
@@ -189,6 +196,7 @@ impl Report {
              - {} tests pass that are not on it yet",
             line(self.pictures, "picture tests pass"),
             line(self.in_milestone_1, "of milestone 1's picture tests pass"),
+            line(self.of_columns, "picture tests that need columns too pass"),
             line(self.checks, "size and position checks pass"),
             line(
                 self.supported_checks,

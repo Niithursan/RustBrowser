@@ -1030,3 +1030,175 @@ c 0 0 320 50
 s 0 0 100 90
 d 110 0 100 40
 text 110 4; 110 24
+
+# border at end
+<div id=c style='width:320px;columns:3;column-gap:10px;height:100px;column-fill:auto;'><div style='height:95px'></div><div id=d style='border:10px solid;height:80px'></div></div>
+c 0 0 320 100
+d 110 0 100 100
+text 
+
+# padding at end
+<div id=c style='width:320px;columns:3;column-gap:10px;height:100px;column-fill:auto;'><div style='height:95px'></div><div id=d style='padding:10px;height:80px'></div></div>
+c 0 0 320 100
+d 110 0 100 100
+text 
+
+# border fits
+<div id=c style='width:320px;columns:3;column-gap:10px;height:100px;column-fill:auto;'><div style='height:90px'></div><div id=d style='border:10px solid;height:80px'></div></div>
+c 0 0 320 100
+d 0 90 100 10; 110 0 100 90
+text 
+
+# border fits and line not
+<div id=c style='width:320px;columns:3;column-gap:10px;height:100px;column-fill:auto;'><div style='height:75px'></div><div id=d style='border:10px solid'>a<br>b<br>c<br></div></div>
+c 0 0 320 100
+d 110 0 100 80
+text 120 14; 120 34; 120 54
+
+# border and one line fit
+<div id=c style='width:320px;columns:3;column-gap:10px;height:100px;column-fill:auto;'><div style='height:65px'></div><div id=d style='border:10px solid'>a<br></div></div>
+c 0 0 320 100
+d 110 0 100 40
+text 120 14
+
+# border and one line of four
+<div id=c style='width:320px;columns:3;column-gap:10px;height:100px;column-fill:auto;'><div style='height:65px'></div><div id=d style='border:10px solid'>a<br>b<br>c<br>d<br></div></div>
+c 0 0 320 100
+d 110 0 100 100
+text 120 14; 120 34; 120 54; 120 74
+
+# borders nested
+<div id=c style='width:320px;columns:3;column-gap:10px;height:100px;column-fill:auto;'><div style='height:85px'></div><div id=d style='border:10px solid'><div id=e style='border:10px solid;height:50px'></div></div></div>
+c 0 0 320 100
+d 110 0 100 90
+e 120 10 80 70
+text 
+
+# empty with break after
+<div id=c style='width:320px;columns:3;column-gap:10px;height:100px;column-fill:auto;'><div style='break-after:column'></div><div id=d style='height:99px'></div></div>
+c 0 0 320 100
+d 110 0 100 99
+text 
+
+# empty with break before
+<div id=c style='width:320px;columns:3;column-gap:10px;height:100px;column-fill:auto;'><div style='break-before:column'></div><div id=d style='height:99px'></div></div>
+c 0 0 320 100
+d 0 0 100 99
+text 
+
+# empty between with break
+<div id=c style='width:320px;columns:3;column-gap:10px;height:100px;column-fill:auto;'><div id=e style='height:20px'></div><div style='break-after:column'></div><div id=d style='height:59px'></div></div>
+c 0 0 320 100
+e 0 0 100 20
+d 110 0 100 59
+text 
+
+# empty between with break before
+<div id=c style='width:320px;columns:3;column-gap:10px;height:100px;column-fill:auto;'><div id=e style='height:20px'></div><div style='break-before:column'></div><div id=d style='height:59px'></div></div>
+c 0 0 320 100
+e 0 0 100 20
+d 110 0 100 59
+text 
+
+# widows 3 of 9
+<div id=c style='width:430px;columns:4;column-gap:10px;height:80px;column-fill:auto;'><p style='orphans:3;widows:3'>a<br>b<br>c<br>d<br>e<br>f<br>g<br>h<br>i<br></p></div>
+c 0 0 430 80
+text 0 4; 0 24; 0 44; 0 64; 110 4; 110 24; 110 44; 220 4; 220 24
+
+# widows 3 of 8
+<div id=c style='width:430px;columns:4;column-gap:10px;height:100px;column-fill:auto;'><p style='orphans:2;widows:3'>a<br>b<br>c<br>d<br>e<br>f<br></p></div>
+c 0 0 430 100
+text 0 4; 0 24; 0 44; 110 4; 110 24; 110 44
+
+# widows 4 of 6
+<div id=c style='width:430px;columns:4;column-gap:10px;height:100px;column-fill:auto;'><p style='orphans:3;widows:4'>a<br>b<br>c<br>d<br>e<br>f<br></p></div>
+c 0 0 430 100
+text 0 4; 0 24; 0 44; 110 4; 110 24; 110 44
+
+# widows 4 after two
+<div id=c style='width:430px;columns:4;column-gap:10px;height:80px;column-fill:auto;'><p>a<br>b<br></p><p style='orphans:2;widows:4'>a<br>b<br>c<br>d<br></p></div>
+c 0 0 430 80
+text 0 4; 0 24; 0 44; 0 64; 110 4; 110 24
+
+# widows 5 after two
+<div id=c style='width:430px;columns:4;column-gap:10px;height:80px;column-fill:auto;'><p>a<br></p><p style='orphans:2;widows:4'>a<br>b<br>c<br>d<br></p></div>
+c 0 0 430 80
+text 0 4; 0 24; 0 44; 110 4; 110 24
+
+# tall lines
+<div id=c style='width:210px;columns:2;column-gap:10px;height:50px;column-fill:auto;'><div id=d style='height:100px;line-height:200px'>a</div><div id=e style='break-before:column;line-height:100px'>b</div></div>
+c 0 0 210 50
+d 0 0 100 100
+e 110 0 100 100
+text 0 94; 110 44
+
+# tall first
+<div id=c style='width:210px;columns:2;column-gap:10px;height:50px;column-fill:auto;'><div id=d style='line-height:200px'>a</div><p id=p>b</p></div>
+c 0 0 210 50
+d 0 0 100 200
+p 110 0 100 20
+text 0 94; 110 4
+
+# avoid with border
+<div id=c style='width:320px;columns:3;column-gap:10px;height:100px;column-fill:auto;'><div style='height:60px'></div><div id=d style='border:5px solid;break-inside:avoid;height:50px'></div></div>
+c 0 0 320 100
+d 110 0 100 60
+text 
+
+# blank then lines
+<div id=c style='width:320px;columns:3;column-gap:10px;height:100px;column-fill:auto;'><div id=d style='height:130px'></div><p id=p>a<br>b<br>c<br></p></div>
+c 0 0 320 100
+d 0 0 100 100; 110 0 100 30
+p 110 30 100 60
+text 110 34; 110 54; 110 74
+
+# margin alone at end
+<div id=c style='width:320px;columns:3;column-gap:10px;height:100px;column-fill:auto;'><div style='height:70px;margin-bottom:50px'></div><p id=p>a<br>b<br></p></div>
+c 0 0 320 100
+p 110 0 100 40
+text 110 4; 110 24
+
+# margin over a column
+<div id=c style='width:320px;columns:3;column-gap:10px;height:100px;column-fill:auto;'><div style='height:70px;margin-bottom:150px'></div><p id=p>a<br>b<br></p></div>
+c 0 0 320 100
+p 110 0 100 40
+text 110 4; 110 24
+
+# collapse through
+<div id=c style='width:320px;columns:3;column-gap:10px;height:100px;column-fill:auto;'><div style='height:90px'></div><div id=e style='margin:20px 0'></div><p id=p>a<br>b<br></p></div>
+c 0 0 320 100
+e 110 0 100 0
+p 110 0 100 40
+text 110 4; 110 24
+
+# margin in parent
+<div id=c style='width:320px;columns:3;column-gap:10px;height:100px;column-fill:auto;'><div style='height:90px'></div><div id=e><div id=d style='margin-top:20px;height:20px'></div></div></div>
+c 0 0 320 100
+e 110 0 100 20
+d 110 0 100 20
+text 
+
+# border bottom two
+<div id=c style='width:320px;columns:3;column-gap:10px;height:100px;column-fill:auto;'><div id=d style='border:10px solid'>a<br>b<br>c<br>d<br>e<br></div></div>
+c 0 0 320 100
+d 0 0 100 100; 110 0 100 50
+text 10 14; 10 34; 10 54; 120 4; 120 24
+
+# border bottom four
+<div id=c style='width:320px;columns:3;column-gap:10px;height:100px;column-fill:auto;'><div id=d style='border:10px solid'>a<br>b<br>c<br>d<br></div></div>
+c 0 0 320 100
+d 0 0 100 100
+text 10 14; 10 34; 10 54; 10 74
+
+# padding bottom four
+<div id=c style='width:320px;columns:3;column-gap:10px;height:100px;column-fill:auto;'><div id=d style='padding:15px 0'>a<br>b<br>c<br>d<br></div></div>
+c 0 0 320 100
+d 0 0 100 100; 110 0 100 55
+text 0 19; 0 39; 110 4; 110 24
+
+# tick
+<div id=c style='width:320px;columns:3;column-gap:10px;height:100px;column-fill:auto;'><div style='height:85px'></div><hr id=h style='margin:0'><p id=p>a<br></p></div>
+c 0 0 320 100
+h 0 85 100 2
+p 110 0 100 20
+text 110 4

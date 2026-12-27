@@ -95,11 +95,13 @@ pub(super) struct Columns {
 /// What is in a box with columns, in the order of the page.
 #[derive(Clone, Copy, Debug)]
 enum Part {
-    /// A box starts that can be divided, with its margin above.
+    /// A box starts that can be divided, with its margin above, and with so much border and
+    /// padding at its top.
     Open {
         index: usize,
         flow: usize,
         margin: f32,
+        above: f32,
     },
     /// It ends: with so much border and padding, below so much that nothing is in.
     Close {
@@ -168,7 +170,8 @@ enum Rule {
     All,
     /// The latter two.
     Lines,
-    /// The border and padding below the last thing in a box stay with it.
+    /// The border and padding below the last thing in a box stay with it, and those at its
+    /// top are not cut.
     Edges,
     /// Lines and whole boxes are never cut.
     Whole,
@@ -180,7 +183,8 @@ struct Contents {
     /// What cannot be cut, and below that the same with more that should not be. Nothing in a
     /// list overlaps anything else in it.
     whole: Vec<Interval>,
-    /// The same with the edges below it of the boxes that end with it.
+    /// The same with the edges below it of the boxes that end with it, and edges at the top of
+    /// boxes.
     edged: Vec<Interval>,
     kept: Vec<Interval>,
     /// Everything that is not a margin, by its top, with the lowest end so far.
@@ -279,8 +283,15 @@ impl Reading {
         };
     }
 
-    fn open(&mut self, top: f32, margin: f32) {
-        let (_, before) = self.opened.get_or_insert((top, 0.0));
+    fn open(&mut self, top: f32, margin: f32, above: f32) {
+        let (first, before) = self.opened.get_or_insert((top, 0.0));
+        if above > 0.0 {
+            // With those of the boxes that it is first in.
+            self.edged.push(Interval {
+                top: first.min(top),
+                bottom: top + above,
+            });
+        }
         // Margins of boxes that start together are one.
         *before = before.max(margin);
     }
@@ -412,8 +423,8 @@ impl Contents {
         }
         if left < text.widows {
             // As many as can go to the next column with the rest.
-            let fewer = (here + left).checked_sub(text.widows)?;
-            if fewer >= text.orphans {
+            let fewer = (here + left).saturating_sub(text.widows).max(text.orphans);
+            if fewer < here {
                 return lines.get(first + fewer).map(|line| line.top);
             }
         }
@@ -468,18 +479,23 @@ impl Contents {
                 cuts.push(Cut { start, end });
                 return Some(cuts);
             }
-            while forced.next_if(|forced| forced.start <= start).is_some() {}
+            while forced
+                .next_if(|forced| forced.start < start - slack(start))
+                .is_some()
+            {}
             let limit = start + height;
             let near = limit + slack(limit);
             let (at, next) = match forced.peek() {
-                Some(forced) if forced.end <= near => (forced.end.max(start), Some(forced.start)),
+                Some(forced) if forced.end <= near => (forced.end.max(start), None),
                 _ if end <= near => (end, None),
                 _ => {
                     let at = self.cut(start, limit);
-                    // One that was moved past a forced one, as a whole box is there, is next to it.
                     (at, self.after(at))
                 }
             };
+            // What cannot be cut can reach further than the column.
+            let is_there = |forced: &&Forced| forced.end <= at + slack(at);
+            let next = forced.next_if(is_there).map(|f| f.start).or(next);
             cuts.push(Cut { start, end: at });
             match next {
                 Some(next) => start = next.max(start),
@@ -708,11 +724,13 @@ impl Layout {
         }));
     }
 
+    /// The innermost box starts.
     pub(super) fn note_open(&mut self, index: usize, flow: usize, margin: f32) {
-        self.note(|_| Part::Open {
+        self.note(|layout| Part::Open {
             index,
             flow,
             margin,
+            above: layout.frames.last().map_or(0.0, |frame| frame.above),
         });
     }
 
@@ -783,9 +801,10 @@ impl Layout {
                     index,
                     flow,
                     margin,
+                    above,
                 } => {
                     reading.says(self.style(flow).columns.before);
-                    reading.open(edges(index).top, margin);
+                    reading.open(edges(index).top, margin, above);
                     open.push(reading.count);
                 }
                 Part::Close {
@@ -799,7 +818,10 @@ impl Layout {
                     let is_empty = open.pop() == Some(reading.count);
                     if !is_empty {
                         reading.close(at.bottom, below, blank);
-                    } else if at.bottom > at.top {
+                    } else if at.bottom > at.top
+                        // One without any height is enough for a column to end after it.
+                        || (reading.last.is_none() && style.after == Break::Column)
+                    {
                         reading.next(at, true);
                     }
                     if style.inside == Break::Avoid {
@@ -849,7 +871,7 @@ impl Layout {
                     }
                     let style = &self.style(flow).columns;
                     reading.says(style.before);
-                    reading.open(at.top, margin);
+                    reading.open(at.top, margin, 0.0);
                     reading.next(at, false);
                     reading.says(style.after);
                 }
