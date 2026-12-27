@@ -161,6 +161,7 @@ pub(crate) fn read_with(bytes: &[u8], limits: tree_builder::Limits) -> Parsed {
 mod tests {
     use super::*;
     use crate::dom::{Document, NodeData, NodeId, QuirksMode};
+    use crate::pace::grows_with;
 
     fn names(document: &Document) -> Vec<String> {
         document
@@ -417,11 +418,8 @@ mod tests {
 
     #[test]
     fn repeated_html_and_body_tags_are_read_in_reasonable_time() {
-        // How the time grows, not how long it takes, so that a slow or busy machine
-        // passes. Eight times the tags take about eight times as long; comparing each
-        // with all those before it would take 64 times.
         for name in ["html", "body"] {
-            let time = |tags: usize| {
+            grows_with(4_000, |tags| {
                 let page: String = (0..tags).map(|n| format!("<{name} a{n}=b>")).collect();
                 let start = std::time::Instant::now();
                 let parsed = read(page.as_bytes());
@@ -433,10 +431,7 @@ mod tests {
                     .find(|element| element.name == name);
                 assert_eq!(element.unwrap().attributes.len(), tags);
                 took
-            };
-            let least = (0..3).map(|_| time(4_000)).min().unwrap_or_default();
-            let many = time(32_000);
-            assert!(many < least * 24, "{name}: {least:?} became {many:?}");
+            });
         }
     }
 

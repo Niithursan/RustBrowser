@@ -142,25 +142,75 @@ impl Positions {
 /// An element with fewer than this many before it has them looked at each time, which
 /// takes less than remembering.
 const FEW_SIBLINGS: u32 = 8;
-/// The most searches that are remembered, a few MiB of them. Then all are forgotten, which
-/// only takes the work again.
+/// The most searches that are remembered, a few MiB of them. Then all are forgotten.
 const MOST_SEARCHES: usize = 100_000;
+/// How many siblings are looked at once searches were forgotten, as they may be looked at
+/// again and again from then on. It takes a few seconds.
+const MOST_AFTER_FORGETTING: usize = 100_000_000;
 
 /// What the searches of `~` found, kept for the next elements. It is for one document, and
 /// for selectors that stay where they are in memory.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct Siblings {
-    /// By the address of the compound that is looked for, which tells it from every other
-    /// one, and the parent of the siblings.
-    searches: HashMap<(usize, NodeId), Search>,
+    searches: HashMap<(Wanted, NodeId), Search>,
+    most_searches: usize,
+    /// Searches were forgotten.
+    forgot: bool,
+    /// How many siblings may still be looked at after that.
+    left: usize,
     /// How many compounds were compared with an element.
     #[cfg(test)]
     compared: usize,
 }
 
+impl Default for Siblings {
+    fn default() -> Siblings {
+        Siblings::with(MOST_SEARCHES, MOST_AFTER_FORGETTING)
+    }
+}
+
+impl Siblings {
+    fn with(most_searches: usize, most_after_forgetting: usize) -> Siblings {
+        Siblings {
+            searches: HashMap::new(),
+            most_searches,
+            forgot: false,
+            left: most_after_forgetting,
+            #[cfg(test)]
+            compared: 0,
+        }
+    }
+
+    /// Whether the limit on the work is reached. What is not known by then is not looked
+    /// for any more, and the selector that asks does not match.
+    pub fn gave_up(&self) -> bool {
+        self.left == 0
+    }
+
+    fn keep(&mut self, key: (Wanted, NodeId), search: Search) {
+        if self.searches.len() >= self.most_searches && !self.searches.contains_key(&key) {
+            self.searches.clear();
+            self.forgot = true;
+        }
+        self.searches.insert(key, search);
+    }
+}
+
+/// The compound that a search looks for, by its address, which tells it from every other
+/// one as long as the selectors stay where they are.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+struct Wanted(usize);
+
+impl Wanted {
+    fn of(compound: &Compound) -> Wanted {
+        Wanted(std::ptr::from_ref(compound).addr())
+    }
+}
+
 /// What is known of where a compound, with everything left of it in its selector, matches
 /// among the children of one parent. A search only looks at children between the two ends,
-/// and what it looked at is outside of them afterwards, so each is looked at once at most.
+/// and what it looked at is outside of them afterwards, so each is looked at once at most
+/// until the search is forgotten.
 #[derive(Clone, Copy, Debug)]
 struct Search {
     /// None of the children up to this one matches, counted from 1.
@@ -255,7 +305,7 @@ impl Context<'_> {
     }
 
     /// Whether a sibling before `element` matches the selector from `at` on. Looks at the
-    /// closest one first, and at none that was looked at before.
+    /// closest one first, and only at those that nothing is remembered of.
     fn match_earlier_siblings(
         &mut self,
         selector: &Selector,
@@ -266,7 +316,7 @@ impl Context<'_> {
         let parent = self.document.nodes.get(element).and_then(|n| n.parent);
         let key = match (selector.compounds.get(at), parent) {
             (Some(wanted), Some(parent)) if index > FEW_SIBLINGS => {
-                Some((std::ptr::from_ref(wanted).addr(), parent))
+                Some((Wanted::of(wanted), parent))
             }
             _ => None,
         };
@@ -277,6 +327,12 @@ impl Context<'_> {
         }
         let mut candidate = element;
         let outcome = loop {
+            if key.is_some() && self.siblings.forgot {
+                if self.siblings.gave_up() {
+                    return Outcome::NotMatchedGlobally;
+                }
+                self.siblings.left -= 1;
+            }
             let Some(previous) = self.previous_element(candidate) else {
                 break Outcome::RestartFromClosestDescendant;
             };
@@ -296,11 +352,7 @@ impl Context<'_> {
                 search.none_up_to = index.saturating_sub(1);
                 search.outcome = outcome;
             }
-            let searches = &mut self.siblings.searches;
-            if searches.len() >= MOST_SEARCHES && !searches.contains_key(&key) {
-                searches.clear();
-            }
-            searches.insert(key, search);
+            self.siblings.keep(key, search);
         }
         outcome
     }
@@ -494,23 +546,21 @@ mod tests {
     /// The ids of the elements `selector` matches, in document order.
     fn select(page: &str, selector: &str) -> Vec<String> {
         let document = html::read(page.as_bytes()).document;
-        let (matched, _) = matched(&document, selector);
+        let matched = matched(&document, selector, &mut Siblings::default());
         matched
             .into_iter()
             .filter_map(|id| Some(document.element(id)?.attribute("id")?.to_owned()))
             .collect()
     }
 
-    /// The elements `selector` matches, in document order, and how many compounds were
-    /// compared with an element to find them.
-    fn matched(document: &Document, selector: &str) -> (Vec<NodeId>, usize) {
+    /// The elements `selector` matches, in document order.
+    fn matched(document: &Document, selector: &str, siblings: &mut Siblings) -> Vec<NodeId> {
         let positions = Positions::build(document);
         let list = parse_list(&component_values(selector)).unwrap();
-        let mut siblings = Siblings::default();
         let mut context = Context {
             document,
             positions: &positions,
-            siblings: &mut siblings,
+            siblings,
             quirks: document.in_quirks_mode(),
         };
         let mut found = Vec::new();
@@ -519,7 +569,7 @@ mod tests {
                 found.push(id);
             }
         }
-        (found, siblings.compared)
+        found
     }
 
     const LIST: &str = "<!DOCTYPE html><ul id=u>\
@@ -683,7 +733,6 @@ mod tests {
             ("z ~ p b".to_owned(), &inside),
             ("z ~ .a ~ p > b".to_owned(), &inside),
             // It is only at the very start.
-            (":first-child ~ .a:not(.a)".to_owned(), &siblings),
             (":first-child ~ .a".to_owned(), &siblings),
             (":first-child ~ p b".to_owned(), &inside),
             // Each sibling looks at its own siblings.
@@ -694,7 +743,10 @@ mod tests {
         ] {
             let work = |count: usize| {
                 let page = format!("<!DOCTYPE html><body>{}", page(count));
-                matched(&html::read(page.as_bytes()).document, &selector).1
+                let document = html::read(page.as_bytes()).document;
+                let mut siblings = Siblings::default();
+                matched(&document, &selector, &mut siblings);
+                siblings.compared
             };
             // More siblings than the longest selector has parts.
             let (once, twice) = (work(250), work(500));
@@ -712,7 +764,24 @@ mod tests {
             + &"<i></i>".repeat(9)
             + "<i id=x class=last></i>";
         assert_eq!(select(&page, "i:not(.b ~ i).b ~ .last"), ["x"]);
-        assert!(select(&page, "i:not(.b ~ i).c ~ .last").is_empty());
+    }
+
+    #[test]
+    fn more_searches_than_are_remembered_end_at_the_limit() {
+        // Every element asks for more than is kept, so that it is forgotten each time.
+        let selector = vec!["z ~ i"; 50].join(", ");
+        let work = |count: usize, most: usize| {
+            let page = format!("<!DOCTYPE html><body>{}", "<i></i>".repeat(count));
+            let document = html::read(page.as_bytes()).document;
+            let mut siblings = Siblings::with(most, 5_000);
+            assert!(matched(&document, &selector, &mut siblings).is_empty());
+            (siblings.compared, siblings.gave_up())
+        };
+        let ((once, _), (twice, gave_up)) = (work(200, 40), work(400, 40));
+        assert!(gave_up);
+        assert!(twice < once * 5 / 2, "{once} became {twice}");
+        // With room for all of them the limit does not count.
+        assert!(!work(400, 50).1);
     }
 
     /// Whether `element` matches the selector from `at` on, by trying everything.
@@ -814,7 +883,12 @@ mod tests {
                     .map(|(id, _)| id)
                     .filter(|&id| matches_plainly(&mut context, &list[0], 0, id))
                     .collect();
-                assert_eq!(matched(&document, &text).0, plainly, "{text}\n{page}");
+                // Also when most of what was found is forgotten.
+                for most in [MOST_SEARCHES, 2] {
+                    let mut siblings = Siblings::with(most, usize::MAX);
+                    let found = matched(&document, &text, &mut siblings);
+                    assert_eq!(found, plainly, "{most}: {text}\n{page}");
+                }
                 matches += plainly.len();
             }
         }

@@ -1401,7 +1401,8 @@ impl Computing {
         }
     }
 
-    /// Computes as far as the pace allows.
+    /// Computes as far as the pace allows. The sources are the same ones every time, where
+    /// they were before: what matching remembers goes by the place of the rules.
     pub fn compute(
         &mut self,
         sources: Sources<'_>,
@@ -1656,6 +1657,9 @@ impl Computing {
         styles.by_node[id.index()] = styles.intern(style);
         if std::mem::take(&mut styles.math_left_out) {
             ignored.note("sizes to work out past the limit".to_owned());
+        }
+        if self.siblings.gave_up() {
+            ignored.note("searches among siblings past the limit".to_owned());
         }
         if let Some(element) = document.element(id) {
             ancestors.enter(depth, element);
@@ -2518,6 +2522,7 @@ fn resolve(length: &Length, of: Basis, font_of: &ComputedStyle, fonts: &Fonts) -
 mod tests {
     use super::*;
     use crate::html;
+    use crate::pace::grows_with;
 
     pub(super) fn styled(page: &str) -> (Document, Styles, Ignored) {
         let document = html::read(page.as_bytes()).document;
@@ -2980,20 +2985,15 @@ mod tests {
         assert_eq!(style_of(&document, &styles, "p").color.a, 128);
     }
 
-    /// How the time grows, not how long it takes, so that a slow or busy
-    /// machine passes. Eight times the elements take about eight times as
-    /// long; comparing each with all the others would take 64 times.
+    /// See [`grows_with`].
     fn check_growth(few: usize, page: impl Fn(usize) -> String) {
-        let time = |elements: usize| {
+        grows_with(few, |elements| {
             let page = page(elements);
             let start = std::time::Instant::now();
             let (_, styles, _) = styled(&page);
             assert!(styles.distinct() < 10);
             start.elapsed()
-        };
-        let least = (0..3).map(|_| time(few)).min().unwrap_or_default();
-        let many = time(few * 8);
-        assert!(many < least * 24, "{least:?} became {many:?}");
+        });
     }
 
     #[test]
