@@ -56,7 +56,7 @@ pub mod table;
 use table::{Grid, Kind};
 
 /// An element, or what its `::before`, `::after` or marker generates.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Source {
     pub node: NodeId,
     pub pseudo: Option<PseudoElement>,

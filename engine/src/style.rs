@@ -383,8 +383,8 @@ pub struct ComputedStyle {
     pub selectable: bool,
     /// Across and down, as computed.
     pub overflow: [Overflow; 2],
-    /// It cuts its contents: `overflow: hidden` or `clip` in both directions, or a control
-    /// does.
+    /// It cuts its contents: `overflow` is anything but `visible` in both directions, or a
+    /// control does.
     pub clips: bool,
     /// The box would stand on a line if `position` or `float` had not made it
     /// a block.
@@ -443,6 +443,12 @@ impl ComputedStyle {
     /// is no smaller among flex items.
     pub fn only_clips(&self) -> bool {
         self.overflow == [Overflow::Clip; 2]
+    }
+
+    /// Whether a person may scroll its contents across and down.
+    pub fn scrolls(&self) -> [bool; 2] {
+        let scrolls = |way| matches!(way, Overflow::Auto | Overflow::Scroll);
+        self.overflow.map(scrolls)
     }
 
     pub fn initial() -> ComputedStyle {
@@ -2317,7 +2323,11 @@ fn compute_style(
         overflow(Property::OverflowX, ACROSS),
         overflow(Property::OverflowY, DOWN),
     ]);
-    style.clips = style.overflow == [Overflow::Hidden; 2] || style.only_clips();
+    // One that is not `visible` leaves the other one no other than those that hold too. A
+    // table never scrolls, whatever it says.
+    let holds = style.overflow == [Overflow::Hidden; 2]
+        || (style.scrolls() != [false; 2] && !style.display.is_table());
+    style.clips = holds || style.only_clips();
     // CSS 2 section 9.7.
     if style.position.out_of_flow() {
         style.float = Float::None;

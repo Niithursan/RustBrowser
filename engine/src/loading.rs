@@ -1234,6 +1234,7 @@ impl Page {
     /// between two stages. `Duration::ZERO` does the least there is to do at once.
     pub fn work(&mut self, at_most: Duration) -> bool {
         let pace = &mut Pace::within(at_most);
+        self.go_on_in_box();
         // What a person sees comes first, and what they may see soon last.
         self.decode_pictures(true, pace);
         let progress = self.go_on(pace);
@@ -1261,7 +1262,10 @@ impl Page {
         if self.decoded.awaits(false) {
             return Some(Duration::ZERO);
         }
-        self.loading.as_ref()?.draft_due(self)
+        let draft = self.loading.as_ref().and_then(|l| l.draft_due(self));
+        let in_box = self.box_goes_on_at();
+        let in_box = in_box.map(|at| at.saturating_duration_since(Instant::now()));
+        draft.into_iter().chain(in_box).min()
     }
 
     /// Whether there is any text to see in what the page shows, which it does from

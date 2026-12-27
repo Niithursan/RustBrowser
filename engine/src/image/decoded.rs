@@ -6,6 +6,9 @@
 //! it is shown, which is its *level*; from there it is scaled to the exact size. A level is
 //! always made in the same way, so a picture looks the same whatever was shown before.
 
+use crate::display::Edges;
+use crate::planes::{Plane, Positions};
+
 use super::{Bitmap, File, Header, ImageId, Images, Scaled, ScaledKey, Side, Tile, scale};
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -38,27 +41,43 @@ pub struct Use {
     /// Left, top, right and bottom, in screen pixels.
     pub reach: [f32; 4],
     /// That is in the page area, not on the page.
-    pub fixed: bool,
+    pub plane: Plane,
 }
 
 /// The part of the page that is on the screen, in screen pixels.
-#[derive(Clone, Copy, Debug)]
-pub struct Screen {
-    /// How far right and down it starts.
-    pub scroll: [f32; 2],
+pub struct Screen<'a> {
+    /// Where everything is on it.
+    pub positions: &'a Positions<'a>,
     /// Its width and height.
     pub size: [f32; 2],
 }
 
 impl Use {
     /// How far it is from being seen, in heights of the page area, or in widths of it if it
-    /// is further away sideways; 0 if it is seen.
-    fn distance(&self, screen: Screen) -> f32 {
-        let scroll = if self.fixed { [0.0; 2] } else { screen.scroll };
+    /// is further away sideways; 0 if it is seen. In a box that scrolls it is at least as far
+    /// away as it is from what shows of the box.
+    fn distance(&self, screen: &Screen<'_>) -> f32 {
+        let moved = screen.positions.of(self.plane);
+        let whole = Edges {
+            left: 0.0,
+            top: 0.0,
+            right: screen.size[0],
+            bottom: screen.size[1],
+        };
+        let cut = moved
+            .cut
+            .map_or(0.0, |cut| self.away(moved.by, cut, screen));
+        self.away(moved.by, whole, screen).max(cut)
+    }
+
+    /// The same from an area of the screen, for one that is scrolled `by`.
+    fn away(&self, by: [f32; 2], area: Edges, screen: &Screen<'_>) -> f32 {
         let [left, top, right, bottom] = self.reach;
+        let from = [area.left, area.top];
+        let to = [area.right, area.bottom];
         let away = |side: usize, start: f32, end: f32| {
-            let before = scroll[side] - end;
-            let after = start - (scroll[side] + screen.size[side]);
+            let before = from[side] - (end - by[side]);
+            let after = start - by[side] - to[side];
             let away = before.max(after) / screen.size[side].max(1.0);
             // One that only touches the edge is not seen either.
             if away < 0.0 {
@@ -237,13 +256,13 @@ impl Decoded {
 
     /// Finds out what is to be decoded for a drawing, and decodes what it shows: all of it,
     /// or as much as can be done at once.
-    pub fn prepare(&mut self, images: &Images, uses: &[Use], screen: Screen, all: bool) {
+    pub fn prepare(&mut self, images: &Images, uses: &[Use], screen: &Screen<'_>, all: bool) {
         self.memory = images.memory();
         self.needed.clear();
         self.sizes.clear();
         self.stop();
         for (place, shown) in uses.iter().enumerate() {
-            let distance = shown.distance(screen);
+            let distance = shown.distance(&screen);
             if distance > FAR {
                 continue;
             }
@@ -568,8 +587,9 @@ mod tests {
 
     #[test]
     fn a_picture_is_as_far_away_as_its_nearest_side() {
+        let positions = Positions::new([100.0, 1000.0], (&[], &[]), 1.0, None);
         let screen = Screen {
-            scroll: [100.0, 1000.0],
+            positions: &positions,
             size: [200.0, 500.0],
         };
         let distance = |reach: [f32; 4], fixed: bool| {
@@ -581,9 +601,9 @@ mod tests {
                     repeats: false,
                 }; 2],
                 reach,
-                fixed,
+                plane: if fixed { Plane::FIXED } else { Plane::PAGE },
             };
-            shown.distance(screen)
+            shown.distance(&screen)
         };
         assert_eq!(distance([0.0, 900.0, 101.0, 1001.0], false), 0.0);
         assert_eq!(distance([100.0, 2000.0, 200.0, 2100.0], false), 1.0);

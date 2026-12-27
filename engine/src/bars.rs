@@ -1,6 +1,8 @@
-//! The page area's scrollbars: where they are, how much room they leave, and how they look.
-//! They have one plain style, which pages cannot change.
+//! The scrollbars of the page area and of the boxes that scroll on their own: where they
+//! are, how much room they leave, and how they look. They have one plain style, which pages
+//! cannot change.
 
+use crate::display::Edges;
 use crate::layout::Area;
 use crate::{Picture, Viewport};
 use std::ops::Range;
@@ -47,7 +49,7 @@ pub enum Hold {
     Nothing,
 }
 
-/// Which scrollbars a page has in its area.
+/// Which scrollbars a page has in its area, or a box in its own.
 #[derive(Clone, Copy, Debug)]
 pub struct Bars {
     viewport: Viewport,
@@ -181,31 +183,69 @@ impl Bars {
         Some(start.clamp(0.0, free) * scrolled.furthest / free)
     }
 
-    /// Draws the bars over what the picture shows there.
-    pub fn draw(&self, scrolled: [Scrolled; 2], hold: Option<Hold>, picture: &mut Picture) {
-        let [width, height] = self.pixels();
-        let whole = [self.viewport.width, self.viewport.height];
+    /// Screen pixels in a CSS pixel.
+    pub fn scale(&self) -> f32 {
+        self.viewport.scale
+    }
+
+    /// Everything there is to draw of the bars, each over the one before, in whole screen
+    /// pixels from the corner of the area.
+    pub fn parts(&self, scrolled: [Scrolled; 2], hold: Option<Hold>) -> Vec<BarPart> {
+        let [width, height] = self.pixels().map(|side| side as f32);
+        let whole = [self.viewport.width as f32, self.viewport.height as f32];
+        let mut parts = Vec::new();
+        let mut add = |[across, down]: [Range<f32>; 2], color: [u8; 3]| {
+            let area = Edges {
+                left: across.start,
+                top: down.start,
+                right: across.end,
+                bottom: down.end,
+            };
+            if area.left < area.right && area.top < area.bottom {
+                parts.push(BarPart { area, color });
+            }
+        };
         if self.shown[DOWN] {
-            fill(picture, [width..whole[0], 0..whole[1]], TRACK);
+            add([width..whole[0], 0.0..whole[1]], TRACK);
         }
         if self.shown[ACROSS] {
-            fill(picture, [0..whole[0], height..whole[1]], TRACK);
+            add([0.0..whole[0], height..whole[1]], TRACK);
         }
-        let margin = self.viewport.scrollbar / MARGIN;
-        let inside = |from: u32, to: u32| from + margin..to.saturating_sub(margin);
+        let margin = (self.viewport.scrollbar / MARGIN) as f32;
+        let inside = |from: f32, to: f32| from + margin..to - margin;
         for way in [ACROSS, DOWN] {
             let Some(thumb) = self.thumb(way, scrolled[way]) else {
                 continue;
             };
-            let along = thumb.start.round() as u32..thumb.end.round() as u32;
+            let along = thumb.start.round()..thumb.end.round();
             let area = match way {
                 ACROSS => [along, inside(height, whole[1])],
                 _ => [inside(width, whole[0]), along],
             };
             let is_held = matches!(hold, Some(Hold::Thumb { way: held, .. }) if held == way);
-            fill(picture, area, if is_held { HELD } else { THUMB });
+            add(area, if is_held { HELD } else { THUMB });
+        }
+        parts
+    }
+
+    /// Draws the page's bars over what the picture shows there.
+    pub fn draw(&self, scrolled: [Scrolled; 2], hold: Option<Hold>, picture: &mut Picture) {
+        for BarPart { area, color } in self.parts(scrolled, hold) {
+            let columns = area.left as u32..area.right as u32;
+            fill(
+                picture,
+                [columns, area.top as u32..area.bottom as u32],
+                color,
+            );
         }
     }
+}
+
+/// A rectangle of a scrollbar, on whole screen pixels.
+#[derive(Clone, Copy, Debug)]
+pub struct BarPart {
+    pub area: Edges,
+    pub color: [u8; 3],
 }
 
 /// Fills the pixels in these columns and rows, as far as the picture has them.

@@ -662,6 +662,7 @@ impl Layout {
         let sizing = Sizing {
             border: [no_border; 4],
             padding: [0.0; 4],
+            bars: [0.0; 2],
             horizontal: 0.0,
             width: None,
             min_width: 0.0,
