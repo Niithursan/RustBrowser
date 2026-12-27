@@ -582,15 +582,18 @@ pub fn build(tree: &LayoutTree, images: &Images, scale: f32) -> DrawingList {
                     line_between(&mut steps, area, shared.border, shared.across);
                 }
             }
-            Part::Rules(rules) => {
+            Part::Rules(block) => {
+                let Some(rules) = block.rules() else {
+                    continue;
+                };
                 for column in 0..rules.count.min(MAX_STEPS) {
                     let middle = left + rules.middle + column as f32 * rules.apart;
                     let half = rules.border.width / 2.0;
                     let area = Edges {
                         left: ((middle - half) * scale).round(),
-                        top: ((top + rules.top) * scale).round(),
+                        top: ((top + rules.above) * scale).round(),
                         right: ((middle + half) * scale).round(),
-                        bottom: ((top + rules.top + rules.height) * scale).round(),
+                        bottom: ((top + block.height - rules.below) * scale).round(),
                     };
                     // As between the cells of a table that share their borders.
                     let style = match rules.border.style {

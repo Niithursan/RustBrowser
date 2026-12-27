@@ -49,6 +49,60 @@ fn pixel(picture: &Picture, x: usize, y: usize) -> [u8; 3] {
     [red, green, blue]
 }
 
+/// A box with columns that is made taller by what is beside it.
+#[test]
+fn lines_between_columns_are_as_tall_as_the_box_in_the_end() {
+    const COLUMNS: &str = "width: 210px; columns: 2; column-gap: 10px; column-rule: 4px solid red";
+    let filling = "<b style='display: block; height: 20px; background: #0f0'></b>".repeat(4);
+    let beside = "<div style='height: 70px'></div>";
+    let cell = |style: &str| {
+        format!(
+            "<table cellspacing=0 style='width: 220px; table-layout: fixed'><tr>
+             <td style='padding: 0; {COLUMNS}; {style}'>{filling}
+             <td style='padding: 0; width: 10px; height: 70px'></table>"
+        )
+    };
+    let item = |display: &str| {
+        format!("<div style='{display}'><div style='{COLUMNS}'>{filling}</div>{beside}</div>")
+    };
+    // Where Edge has the contents beside the line, which covers all 70 rows.
+    for (html, contents) in [
+        (item("display: flex"), 0..40),
+        (
+            item("display: grid; grid-template-columns: 210px 9px"),
+            0..40,
+        ),
+        (cell("vertical-align: top"), 0..40),
+        (cell(""), 15..55),
+    ] {
+        let picture = draw(&mut load(&html));
+        for y in 0..80 {
+            let is = |x, color| pixel(&picture, x, y) == color;
+            assert_eq!(is(105, [255, 0, 0]), y < 70, "{html} row {y}");
+            assert_eq!(is(10, [0, 255, 0]), contents.contains(&y), "{html} row {y}");
+        }
+    }
+}
+
+#[test]
+fn a_box_that_clips_shows_what_is_in_its_later_columns() {
+    let one = |color: &str| {
+        format!("<b style='display: block; height: 20px; width: 130px; background: {color}'></b>")
+    };
+    let mut page = load(&format!(
+        "<div style='width: 210px; columns: 2; column-gap: 10px'>
+         <div style='overflow: clip'>{}{}</div></div>",
+        one("#00f"),
+        one("#0f0")
+    ));
+    let picture = draw(&mut page);
+    assert_eq!(pixel(&picture, 50, 10), [0, 0, 255]);
+    assert_eq!(pixel(&picture, 150, 10), [0, 255, 0]);
+    assert_eq!(pixel(&picture, 215, 10), [255; 3]);
+    let blue = page.lookup(50.0, 10.0).unwrap().node;
+    assert_ne!(page.lookup(150.0, 10.0).unwrap().node, blue);
+}
+
 /// Lines of two letters each: `aa`, `bb` and so on.
 fn lines(which: std::ops::Range<u8>) -> String {
     let line = |at| String::from_utf8(vec![b'a' + at; 2]).unwrap();

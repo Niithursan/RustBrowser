@@ -3802,8 +3802,8 @@ mod tests {
     #[test]
     fn unsupported_properties_and_values_say_what_they_were() {
         assert_eq!(
-            parse("columns: 2"),
-            Err(Dropped::Property("columns".into()))
+            parse("column-span: all"),
+            Err(Dropped::Property("column-span".into()))
         );
         assert_eq!(
             parse("display: ruby"),

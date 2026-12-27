@@ -112,7 +112,7 @@ fn time(html: String) -> std::time::Duration {
 #[test]
 fn the_time_for_columns_grows_with_the_page() {
     type Make = fn(usize) -> String;
-    let pages: [(&str, usize, Make); 6] = [
+    let pages: [(&str, usize, Make); 7] = [
         ("thousands of columns", 500, |n| {
             let lines = "<p>x</p>".repeat(n);
             format!("<div style='columns: 1px; column-gap: 0; height: 1px'>{lines}</div>")
@@ -131,6 +131,14 @@ fn the_time_for_columns_grows_with_the_page() {
         }),
         ("many boxes with columns", 200, |n| {
             "<div style='columns: 99999; height: 20px'>a<br>b<br>c</div>".repeat(n)
+        }),
+        ("boxes out of the flow in many parts", 500, |n| {
+            let boxes = "<i style='position: absolute; right: 0'></i>".repeat(n);
+            format!(
+                "<div style='columns: 1px; column-gap: 0; height: 1px; column-fill: auto'>
+                 <div style='position: relative'><div style='height: {}px'></div>{boxes}</div></div>",
+                n * 10
+            )
         }),
         ("columns in columns", 20, |n| {
             let inner = "<div style='columns: 2'>".repeat(40) + "word word" + &"</div>".repeat(40);

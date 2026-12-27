@@ -9,7 +9,7 @@
 //! What the standard leaves open follows Edge, measured, as do the numbers in the tests:
 //!
 //! - Lines are never cut, and neither is what is laid out on its own: floats, flex containers,
-//!   grids, tables, boxes out of the flow, boxes that cut or scroll what is in them, pictures
+//!   grids, tables, boxes out of the flow, boxes that scroll or cut with `hidden`, pictures
 //!   and boxes with columns of their own. Edge divides some of those, which this does not. All
 //!   that is different on purpose is in `engine/tests/edge-columns/README.md`.
 //! - A cut leaves out the margins it falls into, but for the margin after a forced break.
@@ -19,7 +19,7 @@
 //!
 //! A box that was divided stays one box ([`super::BlockBox::parts`]).
 
-use super::{Frame, Layout};
+use super::{BlockBox, Frame, Layout};
 use crate::lines::SLACK;
 use crate::style::Border;
 use crate::style::columns::Break;
@@ -27,7 +27,7 @@ use crate::style::{ComputedStyle, Display};
 
 /// How many columns all boxes of a page together can have something in, and into how many
 /// parts their contents can be divided. Each box with columns has its share, whatever the
-/// others need, so that how it looks goes by the page alone. In the last column that a box
+/// others need, so that how it looks goes by the page alone, and can have two whatever its share. In the last column that a box
 /// can have is all that is left, and a box past the parts is drawn only where it starts.
 const MOST_COLUMNS: usize = 100_000;
 const MOST_PARTS: usize = 200_000;
@@ -81,8 +81,10 @@ pub struct Rules {
     pub middle: f32,
     pub apart: f32,
     pub count: usize,
-    pub top: f32,
-    pub height: f32,
+    /// How far from the upper and the lower edge of the box they stay: as its contents do, however
+    /// tall it is made afterwards.
+    pub above: f32,
+    pub below: f32,
 }
 
 /// The columns that a box has room for.
@@ -609,6 +611,12 @@ impl Division {
         (column as f32 * self.apart, self.top - start)
     }
 
+    /// Moves a box to its column.
+    fn shift_box(&self, block: &mut BlockBox) {
+        let shift = self.shift_at(block.y);
+        (block.x, block.y) = (block.x + shift.0, block.y + shift.1);
+    }
+
     /// Where what is at `y` goes.
     fn shift_at(&self, y: f32) -> (f32, f32) {
         self.shift(self.column(y))
@@ -884,8 +892,8 @@ impl Layout {
         reading.done()
     }
 
-    /// Each box's share of what all boxes with columns can have together.
-    fn columns_share(&mut self) -> usize {
+    /// How many boxes have columns, at least one.
+    fn boxes_with_columns(&mut self) -> usize {
         if let Some(boxes) = self.with_columns {
             return boxes;
         }
@@ -905,8 +913,8 @@ impl Layout {
         let set = frame.height.map(|height| frame.clamp(height));
         let limit = set.unwrap_or(frame.max_height.max(frame.min_height));
         let fills = self.style(frame.flow).columns.fills;
-        let share = self.columns_share();
-        let most = (MOST_COLUMNS / share).max(2);
+        let boxes = self.boxes_with_columns();
+        let most = (MOST_COLUMNS / boxes).max(2);
         let count = strip.columns.count.max(1) as usize;
         let count = count.max(contents.forced.len() + 1);
         let height = if fills {
@@ -936,7 +944,7 @@ impl Layout {
             apart: strip.columns.width + strip.columns.gap,
         };
         let mut lowest: Option<f32> = None;
-        let mut parts_left = (MOST_PARTS / share).max(2);
+        let mut parts_left = (MOST_PARTS / boxes).max(2);
         for part in &strip.parts {
             let baseline = self.move_part(part, &division, &mut parts_left);
             // The lowest of any column is that of the box.
@@ -944,8 +952,7 @@ impl Layout {
         }
         self.flow.baseline = lowest.or(self.flow.baseline);
         let count = division.cuts.len();
-        let used = set.unwrap_or_else(|| frame.clamp(height));
-        self.add_rules(frame, &strip.columns, count, used);
+        self.add_rules(frame, &strip.columns, count);
         if let Some(block) = self.boxes.get_mut(frame.box_index) {
             block.in_columns().spread = Some(Spread {
                 left: frame.content_left,
@@ -972,8 +979,7 @@ impl Layout {
             Part::Close { index, .. } => {
                 let block = self.boxes.get_mut(index)?;
                 let slices = division.slices(block.y, block.height, *parts_left);
-                let shift = division.shift_at(block.y);
-                (block.x, block.y) = (block.x + shift.0, block.y + shift.1);
+                division.shift_box(block);
                 let slices = slices?;
                 block.height = slices.last()?.to;
                 if slices.len() < 2 {
@@ -989,9 +995,7 @@ impl Layout {
                 self.move_lines(index, line..line + 1, division);
             }
             Part::Whole { index, .. } => {
-                let block = self.boxes.get_mut(index)?;
-                let shift = division.shift_at(block.y);
-                (block.x, block.y) = (block.x + shift.0, block.y + shift.1);
+                division.shift_box(self.boxes.get_mut(index)?);
             }
             Part::Out { at, on_line } => {
                 let out = self.outs.get_mut(at)?;
@@ -1024,7 +1028,7 @@ impl Layout {
     }
 
     /// The lines between `count` columns with something in them, as tall as the content box.
-    fn add_rules(&mut self, frame: &Frame, columns: &Columns, count: usize, height: f32) {
+    fn add_rules(&mut self, frame: &Frame, columns: &Columns, count: usize) {
         let mut border = self.style(frame.flow).columns.rule;
         border.width = super::snap_border(border.width, self.area.scale);
         if border.width <= 0.0 || count < 2 {
@@ -1036,8 +1040,8 @@ impl Layout {
                 middle: frame.content_left + columns.width + columns.gap / 2.0,
                 apart: columns.width + columns.gap,
                 count: count - 1,
-                top: frame.above,
-                height,
+                above: frame.above,
+                below: frame.below,
             });
         }
     }

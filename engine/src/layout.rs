@@ -182,14 +182,22 @@ impl BlockBox {
     /// Where a place is, from the corner of the box, that is so far from the top of all its
     /// parts together.
     fn place_in_parts(&self, (x, y): (f32, f32)) -> (f32, f32) {
-        let part = self.parts().take_while(|part| part.from <= y).last();
+        let part = self.last_part(|part| part.from <= y);
         part.map_or((x, y), |part| (x + part.x, y + part.y))
     }
 
     /// The reverse of that.
     fn place_in_whole(&self, (x, y): (f32, f32)) -> (f32, f32) {
-        let part = self.parts().take_while(|part| part.x <= x + SLACK).last();
+        let part = self.last_part(|part| part.x <= x + SLACK);
         part.map_or((x, y), |part| (x - part.x, y - part.y))
+    }
+
+    /// The last of its parts for which this holds, as it does for all before that. `None` if
+    /// it is not divided. Each box out of the flow asks, so it must not go through them all.
+    fn last_part(&self, holds: impl Fn(&Slice) -> bool) -> Option<Slice> {
+        let slices = &self.columns.as_ref()?.slices;
+        let after = slices.partition_point(holds);
+        slices.get(after.checked_sub(1)?).copied()
     }
 
     /// What only boxes in columns and with columns have, to set something there.

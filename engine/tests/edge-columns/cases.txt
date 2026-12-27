@@ -1202,3 +1202,16 @@ c 0 0 320 100
 h 0 85 100 2
 p 110 0 100 20
 text 110 4
+
+a flex item that is shorter than its lines
+<div style='display:flex;flex-direction:column;height:40px'><div id=c style='width:210px;min-height:0;columns:2;column-gap:10px'>aa<br>bb<br>cc<br>dd<br>ee<br>ff<br>gg<br>hh<br></div></div>
+c 0 0 210 40
+text 0 4; 0 24; 110 4; 110 24; 220 4; 220 24; 330 4; 330 24
+
+moved down by a part of its height
+<div id=c style='width:210px;columns:2;column-gap:10px'><div id=x style='transform:translate(0,50%)'>aa<br>bb<br>cc<br>dd</div></div>
+text 0 44; 0 64; 110 44; 110 64
+
+moved across by a part of its width
+<div id=c style='width:210px;columns:2;column-gap:10px'><div id=x style='transform:translate(50%,0)'>aa<br>bb<br>cc<br>dd</div></div>
+text 50 4; 50 24; 160 4; 160 24

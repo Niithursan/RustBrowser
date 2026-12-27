@@ -1259,7 +1259,7 @@ with `column-fill: auto` in a box of a set height, and lines, list items and blo
 the next one. A divided box shows its upper edge in its first column and its lower edge in its
 last. Tables, floats, flex containers, grids, boxes that scroll and boxes with columns of their
 own stay whole, where Edge divides some of them. All boxes of a page together have at most
-100,000 columns, and divided boxes at most 200,000 parts.
+100,000 columns, and divided boxes at most 200,000 parts, in equal shares but at least two for each.
 Tables follow the standard and Edge too: parts that the page leaves out are
 made up, a column that is not shown (`visibility: collapse`) takes no room, and pages in
 quirks mode get the cell heights and margins that Edge gives them. A cell spans at most
@@ -1563,8 +1563,8 @@ The picture tests compare exact pixels with the stored pictures in
 pictures in the pull request; a mismatch leaves the expected, actual and
 difference pictures in `target/picture-failures/`.
 
-The last command runs the layout tests: 7,695 picture tests, 578 size and position
-checks and 654 crash tests from web-platform-tests, fetched into `target/wpt` at a
+The last command runs the layout tests: 7,695 picture tests, 949 more
+that need CSS columns too, 578 size and position checks and 654 crash tests from web-platform-tests, fetched into `target/wpt` at a
 pinned commit (about 300 MB, once).
 Tests on the must-pass list (`engine/tests/wpt-layout/must-pass.txt`) have to pass, and
 no page may crash the engine or take longer than 10 seconds. How to run one area, see

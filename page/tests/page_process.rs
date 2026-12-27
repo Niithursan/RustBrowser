@@ -1748,6 +1748,25 @@ fn countless_grids_with_columns_of_their_own_stay_within_the_memory_limit() {
 }
 
 #[test]
+fn columns_in_countless_parts_stay_within_the_memory_limit() {
+    // As many parts as there can be, and as many paragraphs as take the most.
+    let page = "<!DOCTYPE html><style>body { margin: 0; background: blue } p { margin: 0 }\
+        #c { columns: 1px; column-gap: 0; height: 60px }</style><div id=c>"
+        .to_owned()
+        + &"<div style='border: 1px solid blue'>".repeat(20)
+        + "<div style='height: 9000000px'></div>"
+        + &"</div>".repeat(21)
+        + &"<p>x</p>".repeat(350_000);
+    let (_launcher, process, changes) = opened(page);
+    assert_eq!(process.status(), &Status::Running);
+    assert!(
+        changes.contains(&Change::Notice(Notice::TooLarge)),
+        "{changes:?}"
+    );
+    assert_eq!(process.picture().unwrap().pixels[..4], [0, 0, 255, 255]);
+}
+
+#[test]
 fn a_table_of_countless_cells_is_cut_short_within_the_memory_limit() {
     // About as many as take the most, with a background behind each from every part.
     let row = "<tr>".to_owned() + &"<td>a".repeat(10);
