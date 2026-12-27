@@ -936,8 +936,26 @@ impl Layout {
         }
     }
 
+    /// Moves the boxes that have a `transform` from where they are laid out, each with all
+    /// that is in it. Nothing else goes by that, but for how far the page scrolls.
+    fn transform(&mut self) {
+        for layer in &self.tree.layers {
+            let style = layer.source.style(&self.styles);
+            let style = style.filter(|style| style.is_moved_box());
+            let Some(moves) = style.and_then(|style| style.moves.as_ref()) else {
+                continue;
+            };
+            let index = layer.flow.and_then(|flow| self.box_at(flow));
+            if let Some(block) = index.and_then(|index| self.boxes.get_mut(index)) {
+                let [right, down] = moves.of([block.width, block.height]);
+                (block.x, block.y) = (block.x + right, block.y + down);
+            }
+        }
+    }
+
     /// The layout once it is done, and what it leaves for the next.
     pub fn into_tree(mut self) -> (LayoutTree, Needed, LayoutCache) {
+        self.transform();
         let scrolling = self.take_scrolling();
         let layers = self.tree.layers.iter().enumerate().map(|(index, layer)| {
             PaintLayer {
@@ -2194,7 +2212,7 @@ impl Layout {
             mark: holder.mark.map(|mark| (mark, style.color)),
             visible: style.visible,
             clips: self.clips(flow),
-            fixed: style.position == Position::Fixed,
+            fixed: style.position == Position::Fixed && holder.containing == Containing::Page,
             floats: style.float != Float::None,
             item: holder.item,
             table: self.collapsed.edges.get(&flow).map(|&sharing| {
@@ -3702,6 +3720,116 @@ mod tests {
         let page = "<img src=wide.png width=60 height=20 align=left><i id=x></i>";
         assert_rects(page, &[("x", [60.0, 0.0, 100.0, 10.0])]);
         assert_quirks_rects(page, &[("x", [63.0, 0.0, 100.0, 10.0])]);
+    }
+
+    /// The places are Edge's.
+    #[test]
+    fn a_transform_moves_a_box_and_all_in_it() {
+        let size = "width: 100px; height: 20px";
+        let small = "margin: 0; width: 5px; height: 5px; left: 0; top: 0";
+        for (page, id, place) in [
+            (
+                format!("<p id=x style='{size}; transform: translateX(-50%)'>"),
+                "x",
+                [-50.0, 0.0, 100.0, 20.0],
+            ),
+            (
+                format!(
+                    "<p id=x style='{size}; padding: 5px; border: 1px solid; transform: translate(10%, 50%)'>"
+                ),
+                "x",
+                [11.2, 16.0, 112.0, 32.0],
+            ),
+            (
+                format!(
+                    "<p id=x style='{size}; transform: translate(10px) translateY(4px) translateX(1em)'>"
+                ),
+                "x",
+                [20.0, 4.0, 100.0, 20.0],
+            ),
+            // What follows it stays where it is.
+            (
+                format!(
+                    "<p style='{size}; transform: translate(9px, 9px)'></p><p id=x style='{size}'>"
+                ),
+                "x",
+                [0.0, 20.0, 100.0, 20.0],
+            ),
+            (
+                format!("<p id=x style='{size}; transform: translate(calc(50% + 3px), 0)'>"),
+                "x",
+                [53.0, 0.0, 100.0, 20.0],
+            ),
+            (
+                format!(
+                    "<p id=x style='{size}; position: relative; left: 5px; transform: translate(7px)'>"
+                ),
+                "x",
+                [12.0, 0.0, 100.0, 20.0],
+            ),
+            (
+                format!("<p id=x style='{size}; transform: translate3d(7px, 8px, 0)'>"),
+                "x",
+                [7.0, 8.0, 100.0, 20.0],
+            ),
+            (
+                "<p id=x style='position: absolute; left: 50%; width: 100px; margin: 0 auto; \
+                  height: 9px; transform: translateX(-50%)'>"
+                    .to_owned(),
+                "x",
+                [100.0, 0.0, 100.0, 9.0],
+            ),
+            // It contains the boxes in it that are out of the flow, fixed ones too.
+            (
+                format!(
+                    "<p style='transform: translate(10px, 12px); height: 50px'><b id=x style='position: absolute; {small}'>"
+                ),
+                "x",
+                [10.0, 12.0, 5.0, 5.0],
+            ),
+            (
+                format!(
+                    "<p style='transform: translate(10px, 12px); height: 50px'><b id=x style='position: fixed; {small}'>"
+                ),
+                "x",
+                [10.0, 12.0, 5.0, 5.0],
+            ),
+            (
+                format!(
+                    "<p style='transform: translate(0); height: 50px; margin-left: 20px'><b id=x style='position: absolute; {small}'>"
+                ),
+                "x",
+                [20.0, 0.0, 5.0, 5.0],
+            ),
+            (
+                "<i id=x style='transform: translate(10px, 10px)'></i>".to_owned(),
+                "x",
+                [10.0, 10.0, 100.0, 10.0],
+            ),
+            // An element in text is not moved, and contains nothing.
+            (
+                format!(
+                    "<p style='margin-left: 9px'><s style='transform: translate(9px)'>a<b id=x style='position: absolute; {small}'>"
+                ),
+                "x",
+                [0.0, 0.0, 5.0, 5.0],
+            ),
+        ] {
+            let page = format!(
+                "{BARE}<style>p {{ margin: 0 }}</style>\
+                 <div style='position: relative; width: 300px; font-size: 10px'>{page}"
+            );
+            let found = rect(&page, id);
+            let is_near = found.iter().zip(place).all(|(a, b)| (a - b).abs() < 0.02);
+            assert!(is_near, "{found:?} and not {place:?} in {page}");
+        }
+    }
+
+    #[test]
+    fn the_page_scrolls_to_a_moved_box() {
+        let moved = "<p style='margin: 0; height: 10px; transform: translateY(300px)'></p>";
+        assert_eq!(page_height(moved), 310.0);
+        assert_eq!(page_height(&moved.replace("300", "-300")), 10.0);
     }
 
     /// Every space takes its room, also at the end of a line, and a line may end after each.

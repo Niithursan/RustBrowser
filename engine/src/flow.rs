@@ -295,7 +295,7 @@ pub enum Containing {
 }
 
 /// An element that paints on its own, over what is around it in the page: a
-/// positioned or translucent one.
+/// positioned or translucent one, or one with a `transform`.
 #[derive(Clone, Debug)]
 pub struct Layer {
     pub source: Source,
@@ -551,6 +551,9 @@ struct Around {
     context: usize,
     /// What contains the boxes `position: absolute` takes out of the flow.
     containing: Containing,
+    /// The same for `position: fixed`: the page area, but for what is in a box with a
+    /// `transform`.
+    fixed: Containing,
     /// The innermost layer among the inline elements, inside the block
     /// container.
     layer: Option<usize>,
@@ -689,6 +692,7 @@ impl Building {
                 around: Around {
                     context: 0,
                     containing: Containing::Page,
+                    fixed: Containing::Page,
                     layer: None,
                 },
                 added: Added::No,
@@ -1320,6 +1324,7 @@ impl Reading<'_> {
             Around {
                 context: 0,
                 containing: Containing::Page,
+                fixed: Containing::Page,
                 layer: None,
             },
             |container| {
@@ -1363,7 +1368,7 @@ impl Reading<'_> {
             layer,
             inside: around.layer,
             containing: match style.position {
-                Position::Fixed => Containing::Page,
+                Position::Fixed => around.fixed,
                 _ => around.containing,
             },
             marker: None,
@@ -1586,13 +1591,15 @@ impl Reading<'_> {
         let positioned = style.positioned();
         // A flex or grid item has a `z-index` also without a position.
         let ordered = style.z_index.filter(|_| positioned || item);
-        if !positioned && ordered.is_none() && style.opacity >= 1.0 {
+        let moves = flow.is_some() && style.is_moved_box();
+        if !positioned && !moves && ordered.is_none() && style.opacity >= 1.0 {
             return None;
         }
         self.tree.layers.push(Layer {
             source,
             flow,
             stacks: style.opacity < 1.0
+                || moves
                 || matches!(style.position, Position::Fixed | Position::Sticky)
                 || ordered.is_some(),
             context: around.context,
@@ -1614,11 +1621,13 @@ impl Reading<'_> {
         own: Option<Containing>,
     ) -> Around {
         let stacks = |at: &usize| self.tree.layers.get(*at).is_some_and(|l| l.stacks);
+        let moves = matches!(own, Some(Containing::Box(_))) && style.is_moved_box();
         Around {
             context: layer.filter(stacks).unwrap_or(around.context),
             containing: own
-                .filter(|_| style.positioned())
+                .filter(|_| style.positioned() || moves)
                 .unwrap_or(around.containing),
+            fixed: own.filter(|_| moves).unwrap_or(around.fixed),
             layer: layer.or(around.layer),
         }
     }

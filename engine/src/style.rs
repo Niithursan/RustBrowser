@@ -13,6 +13,7 @@ pub mod media;
 pub mod sheets;
 mod sources;
 mod supports;
+pub mod transform;
 pub mod values;
 pub mod variables;
 
@@ -40,6 +41,7 @@ use sources::SourceMedia;
 use std::collections::{BTreeSet, HashMap};
 use std::hash::{Hash, Hasher};
 use std::sync::{Arc, OnceLock};
+use transform::Moves;
 pub use values::{
     Align, AlignKeyword, Alignment, BorderStyle, BoxSizing, BulletShape, Clear, ContentPart,
     CounterList, DecorationLines, FlexDirection, FlexWrap, Float, ListStyle, Overflow,
@@ -365,6 +367,9 @@ pub struct ComputedStyle {
     pub box_sizing: BoxSizing,
     /// `None` if all are square.
     pub corners: Option<Arc<Corners>>,
+    /// `None` where it has no `transform`; one that moves the box by nothing is not the
+    /// same.
+    pub moves: Option<Arc<Moves>>,
     pub background: Color,
     /// The background colour computes to `currentcolor`, which inherits as
     /// itself.
@@ -412,6 +417,7 @@ impl PartialEq for ComputedStyle {
             && self.key() == other.key()
             && grid(self) == grid(other)
             && self.corners_key() == other.corners_key()
+            && self.moves_key() == other.moves_key()
     }
 }
 
@@ -423,6 +429,7 @@ impl Hash for ComputedStyle {
         self.generated().hash(state);
         self.grid.as_deref().map(GridStyle::key).hash(state);
         self.corners_key().hash(state);
+        self.moves_key().hash(state);
     }
 }
 
@@ -496,6 +503,7 @@ impl ComputedStyle {
             box_sizing: BoxSizing::ContentBox,
             background: Color::TRANSPARENT,
             corners: None,
+            moves: None,
             background_image: BackgroundImage::NONE,
             position: Position::Static,
             offset: [const { Size::Auto }; 4],
@@ -546,7 +554,12 @@ impl ComputedStyle {
         self.corners.as_deref().map(Corners::key)
     }
 
-    /// Every size in it, but for those in [`ComputedStyle::corners`].
+    fn moves_key(&self) -> Option<Vec<[[u32; 2]; 2]>> {
+        self.moves.as_deref().map(Moves::key)
+    }
+
+    /// Every size in it, but for those in [`ComputedStyle::corners`] and
+    /// [`ComputedStyle::moves`].
     fn sizes_mut(&mut self) -> impl Iterator<Item = &mut Size> {
         let boxes = self.margin.iter_mut().chain(&mut self.padding);
         let raised = match &mut self.vertical_align {
@@ -572,8 +585,8 @@ impl ComputedStyle {
             .chain(&mut self.flex.basis)
     }
 
-    /// Everything but [`ComputedStyle::generated`], [`ComputedStyle::grid`] and
-    /// [`ComputedStyle::corners`], with lengths by their bits: computed values are never NaN, and a negative zero is made
+    /// Everything but [`ComputedStyle::generated`], [`ComputedStyle::grid`],
+    /// [`ComputedStyle::corners`] and [`ComputedStyle::moves`], with lengths by their bits: computed values are never NaN, and a negative zero is made
     /// positive before it is kept.
     fn key(&self) -> [u32; KEY_LENGTH] {
         let mut key = [0u32; KEY_LENGTH];
@@ -741,6 +754,12 @@ impl ComputedStyle {
         self.position != Position::Static
     }
 
+    /// Has a `transform`, which a column of a table and an element in text ignore. The
+    /// caller knows whether it has a box of its own.
+    pub fn is_moved_box(&self) -> bool {
+        self.moves.is_some() && !self.display.is_column()
+    }
+
     /// The font its text is drawn in. Each family comes regular and bold: CSS
     /// picks the bold one for weights over 500.
     pub fn face(&self) -> Face {
@@ -896,6 +915,8 @@ const STYLE_MEMORY: usize = 1900;
 const GRID_STYLE_MEMORY: usize = 800;
 /// The same for round corners.
 const CORNERS_MEMORY: usize = 300;
+/// The same for the longest `transform`.
+const MOVES_MEMORY: usize = 1200;
 /// The most that sizes to be worked out in the layout may take. One past that is `auto`.
 const MOST_MATH: usize = 64 << 20;
 
@@ -1315,7 +1336,14 @@ impl Styles {
                 .flatten()
                 .any(|size| matches!(size, Size::Math(_)))
         {
-            Arc::make_mut(corners).0.iter_mut().flatten().for_each(keep);
+            Arc::make_mut(corners)
+                .0
+                .iter_mut()
+                .flatten()
+                .for_each(&mut keep);
+        }
+        if let Some(moves) = &mut style.moves {
+            Arc::make_mut(moves).0.iter_mut().flatten().for_each(keep);
         }
         if let Some(&id) = self.interned.get(&style) {
             return Some(id);
@@ -1326,7 +1354,9 @@ impl Styles {
             .as_ref()
             .map_or(0, |grid| GRID_STYLE_MEMORY + grid.memory());
         let corners = style.corners.as_ref().map_or(0, |_| CORNERS_MEMORY);
-        self.memory = self.memory.saturating_add(STYLE_MEMORY + grid + corners);
+        let moves = style.moves.as_ref().map_or(0, |_| MOVES_MEMORY);
+        let more = grid + corners + moves;
+        self.memory = self.memory.saturating_add(STYLE_MEMORY + more);
         self.shared.push(style.clone());
         self.interned.insert(style, id);
         Some(id)
@@ -2312,6 +2342,14 @@ fn compute_style(
         };
         Arc::new(Corners(std::array::from_fn(corner)))
     });
+    style.moves = match get(Property::Transform) {
+        Source::Own(Declared::Moves(Some(moves))) => {
+            let one = |by: &[Length; 2]| by.each_ref().map(length);
+            Some(Arc::new(Moves(moves.iter().map(one).collect())))
+        }
+        Source::Parent => parent.moves.clone(),
+        _ => None,
+    };
     let around = &parent.background_image;
     style.background_image = BackgroundImage {
         image: match get(Property::BackgroundImage) {

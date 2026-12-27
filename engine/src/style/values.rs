@@ -32,6 +32,7 @@
 //! ([`super::variables`]).
 
 use super::grid::{self, Areas, GridFlow, GridLine, TrackList, TrackSize};
+use super::transform;
 use super::variables::Pending;
 use super::{BOTTOM, LEFT, RIGHT, TOP};
 use crate::css::color;
@@ -610,6 +611,7 @@ pub enum Property {
     Float,
     Clear,
     Opacity,
+    Transform,
     Visibility,
     UserSelect,
     OverflowX,
@@ -714,7 +716,7 @@ pub const RADII: [Property; 4] = [
 ];
 
 impl Property {
-    pub const COUNT: usize = 102;
+    pub const COUNT: usize = 103;
 
     pub fn index(self) -> usize {
         self as usize
@@ -926,6 +928,8 @@ pub enum Declared {
     Clear(Clear),
     /// 0 to 1.
     Opacity(f32),
+    /// How far each function of a `transform` moves the box to the right and down.
+    Moves(Option<Vec<[Length; 2]>>),
     Visibility {
         visible: bool,
         /// `collapse`: a row or column takes no room.
@@ -1090,7 +1094,7 @@ pub fn read(
     image: ImageAt<'_>,
 ) -> Result<Vec<(Property, Declared)>, Dropped> {
     let name = declaration.name.to_ascii_lowercase();
-    // The names flexbox and round corners had at first, and the one most pages still use
+    // The names flexbox, round corners and `transform` had at first, and the one most pages still use
     // for `user-select`.
     let name = match name.strip_prefix("-webkit-") {
         Some(
@@ -1106,6 +1110,7 @@ pub fn read(
             | "align-content"
             | "align-items"
             | "align-self"
+            | "transform"
             | "user-select"
             | "border-top-left-radius"
             | "border-top-right-radius"
@@ -1183,6 +1188,7 @@ pub fn read(
         "float" => Property::Float,
         "clear" => Property::Clear,
         "opacity" => Property::Opacity,
+        "transform" => Property::Transform,
         "visibility" => Property::Visibility,
         "user-select" => Property::UserSelect,
         "overflow-x" => Property::OverflowX,
@@ -1354,6 +1360,7 @@ pub fn read(
         Property::Float => single(&values).and_then(float),
         Property::Clear => single(&values).and_then(clear),
         Property::Opacity => one(&values).and_then(opacity),
+        Property::Transform => transform::read(&values),
         Property::Visibility => single(&values).and_then(visibility),
         Property::UserSelect => single(&values).and_then(user_select),
         Property::OverflowX | Property::OverflowY => {
@@ -3221,6 +3228,14 @@ mod tests {
             "letter-spacing: 10%",
             "text-transform: full-width",
             "white-space: break-words",
+            "transform: rotate(9deg)",
+            "transform: translate(5px) scale(2)",
+            "transform: translate(5px, 5px, 5px)",
+            "transform: translate(5px 5px)",
+            "transform: translate()",
+            "transform: translateX(5)",
+            "transform: translate(auto)",
+            "transform: 5px",
             "vertical-align: upper",
         ] {
             assert!(parse(dropped).is_err(), "{dropped}");

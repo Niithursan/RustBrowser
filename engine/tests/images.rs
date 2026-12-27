@@ -254,7 +254,10 @@ fn a_picture_shows_the_first_source_that_suits() {
             "<source srcset=tile.png>",
             "<span><img src=solid.png></span>",
         ),
-        picture("<p style='margin: 0'><source srcset=tile.png></p>", "<img src=solid.png>"),
+        picture(
+            "<p style='margin: 0'><source srcset=tile.png></p>",
+            "<img src=solid.png>",
+        ),
         "<source srcset=tile.png><img src=solid.png>".to_owned(),
     ] {
         check(&[(&page, GREEN, [0, 0, 20, 12], 240)]);
