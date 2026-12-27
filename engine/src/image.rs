@@ -424,6 +424,17 @@ impl Images {
         }
     }
 
+    /// A picture that was asked for did not come: it is broken even if its name says that
+    /// it is of a kind we do not support.
+    #[cfg(feature = "layout-tests")]
+    pub fn fail(&mut self, address: &str) {
+        if let Some(image) = self.ids.get(address).copied()
+            && let Some(image @ Image::Wanted { .. }) = self.images.get_mut(image.0 as usize)
+        {
+            *image = Image::Missing(Missing::Broken);
+        }
+    }
+
     /// Goes on without the pictures that are not here yet, for a draft.
     pub fn go_without_the_rest(&mut self) {
         for image in &mut self.images {

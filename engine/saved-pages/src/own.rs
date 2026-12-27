@@ -98,7 +98,12 @@ fn work(page: &mut Page, files: &HashMap<&str, &Got>) -> bool {
             match event {
                 Event::Wanted(wanted) => {
                     let file = files.get(wanted.address.as_str());
-                    let delivery = file.map_or(Delivery::Missing, |f| deliver(f, wanted.kind));
+                    // The system engine was told that one which is not there failed.
+                    let failed = match wanted.kind {
+                        FileKind::Picture => Delivery::Failed,
+                        FileKind::StyleSheet => Delivery::Missing,
+                    };
+                    let delivery = file.map_or(failed, |file| deliver(file, wanted.kind));
                     page.deliver(wanted.file, delivery);
                 }
                 Event::Notice(

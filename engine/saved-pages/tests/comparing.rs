@@ -556,6 +556,19 @@ fn a_logo_of_the_right_size_is_judged_like_any_picture() {
     assert_eq!(moved.pictures_misplaced, 1);
 }
 
+/// The system engine was told that a file which is not in the folder failed. It shows the
+/// icon and words of a broken picture then, whatever the name of the file.
+#[test]
+fn a_file_that_was_not_saved_failed_for_the_own_engine_too() {
+    let page = |name: &str| {
+        let gone = format!("<img src={name} alt='Some words' width=90 height=60>");
+        open(&format!("<p>{gone}<img src=a.png width=90 height=60>")).layout
+    };
+    let left = |layout: &Layout| layout.pictures.last().unwrap().place.at[0];
+    assert_eq!(left(&page("gone.svg")), left(&page("gone.png")));
+    assert!(left(&page("b.svg")) != left(&page("gone.svg")));
+}
+
 #[test]
 fn a_logo_without_a_size_excuses_no_other_picture() {
     for own in [
