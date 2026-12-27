@@ -111,6 +111,15 @@ fn a_page_counts_at_each_zoom_once_it_met_its_budget_there() {
     let list = fs::read_to_string(place.path().join("memory.txt")).unwrap();
     assert_eq!(list, "# Remark\npage@100 counts\npage@150 waits\n");
 
+    // No pull request can have seen this one, so it holds up neither the night nor a release.
+    let other = save(&place, "other", SMALL, [PLENTY; 2]);
+    place.lists(&other, "other@100 counts\nother@150 waits\n");
+    let (is_content, said) = memory(&place, &["--both-zooms"]);
+    assert!(
+        is_content && said.contains("--update-list`): other@150."),
+        "{said}"
+    );
+
     place.lists(&pages, "page@100 counts\npage@150 counts\n");
     assert!(memory(&place, &[]).0);
     let (is_content, said) = memory(&place, &["--both-zooms"]);
@@ -122,17 +131,19 @@ fn a_page_counts_at_each_zoom_once_it_met_its_budget_there() {
 }
 
 /// A long page of pictures needs more than a short one, and more only once it was scrolled:
-/// the picture is far below the first screen.
+/// the pictures are far below the first screen.
 #[test]
 fn the_whole_page_is_opened_with_its_files_and_scrolled_to_its_end() {
     let place = Place::new("whole");
     let at_the_end = |end: &str| {
         format!("<!DOCTYPE html><style>div {{ height: 9000px }}</style><div></div>{end}")
     };
-    // Shown at its largest, it takes 1,900 by 1,000 pixels of four bytes.
-    let picture = format!("<img src={SECRET}.png style='width: 1900px; height: 1000px'>");
+    // Each takes about 7 MiB as it is shown, and several are near the last screen.
+    let pictures = [1900, 1890, 1880, 1870]
+        .map(|width| format!("<img src={SECRET}.png style='width: {width}px; height: 1000px'>"))
+        .concat();
     let pages = save(&place, "without", &at_the_end(""), [PLENTY; 2])
-        + &save(&place, "with", &at_the_end(&picture), [PLENTY; 2]);
+        + &save(&place, "with", &at_the_end(&pictures), [PLENTY; 2]);
     place.lists(
         &pages,
         "without@100 counts\nwithout@150 counts\nwith@100 counts\nwith@150 counts\n",
@@ -140,7 +151,8 @@ fn the_whole_page_is_opened_with_its_files_and_scrolled_to_its_end() {
     let (is_content, said) = memory(&place, &[]);
     assert!(is_content, "{said}");
     let (without, with) = (most(&said, "without"), most(&said, "with"));
-    assert!(with > without + 5.0, "{with} and {without}");
+    // Runs differ by about 4 MiB.
+    assert!(with > without + 10.0, "{with} and {without}");
 }
 
 #[test]
@@ -149,12 +161,15 @@ fn a_larger_page_area_costs_three_pictures_of_it() {
     let program = program.with_file_name("rust-browser-page.exe");
     let processes = PageProcesses::new(&program).unwrap();
     let files = [got(ADDRESS, "text/html", SMALL.as_bytes())];
+    let place = Place::new("area");
+    save(&place, "page", SMALL, [PLENTY; 2]);
+    let page = place.folder("page").page().unwrap();
     let most = |height| {
         let view = View {
             height,
             ..View::WIDE
         };
-        processes.most_memory(&files, view).unwrap() as f64
+        processes.most_memory(&page, &files, view).unwrap() as f64
     };
     let more = most(1080 * 5) - most(1080);
     // The page process's own, the shared one and the browser's.
@@ -176,4 +191,19 @@ fn a_page_that_cannot_be_measured_fails_whether_it_counts_or_not() {
     place.lists(&place.line("page"), "page@100 waits\npage@150 waits\n");
     let (is_content, said) = memory(&place, &[]);
     assert!(!is_content && said.contains("page has no budget"), "{said}");
+
+    // Without its picture a page takes less, which says nothing.
+    let pages = save(&place, "lacks", "<p>Zebrafish<img src=other.png>", [PLENTY; 2])
+        // This one was left out on purpose.
+        + &save(&place, "without", "<p>Zebrafish<img src=Zebrafish>", [PLENTY; 2]);
+    place.lists(
+        &pages,
+        "lacks@100 waits\nlacks@150 waits\nwithout@100 counts\nwithout@150 waits\n",
+    );
+    let (is_content, said) = memory(&place, &[]);
+    assert!(
+        !is_content && said.contains("lacks asks for a file"),
+        "{said}"
+    );
+    assert!(memory(&place, &["without"]).0);
 }

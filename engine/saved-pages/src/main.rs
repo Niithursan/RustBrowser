@@ -163,17 +163,14 @@ impl Work {
         let ([both_zooms, updates], names) = options(arguments, ["--both-zooms", "--update-list"])?;
         judge::keep_crashes_quiet();
         let list = read_list(MEMORY)?;
-        let standings = judge::standings(&list, &budget::names(&self.entries))
+        let mut pages = budget::listed(&list, &self.entries, both_zooms)
             .map_err(|why| format!("{MEMORY}: {why}"))?;
-        let zooms = budget::VIEWS.len();
-        let mut pages = Vec::new();
-        for page in self.named(&names, |_| true)? {
-            let views = budget::VIEWS.iter().zip(&standings[page * zooms..]);
-            let views = views.take(if both_zooms { zooms } else { 1 });
-            pages.extend(
-                views.map(|(view, standing)| (self.entries[page].clone(), *view, standing.clone())),
-            );
-        }
+        let chosen = self.named(&names, |_| true)?;
+        let chosen: Vec<&str> = chosen
+            .into_iter()
+            .map(|page| self.entries[page].name.as_str())
+            .collect();
+        pages.retain(|page| chosen.contains(&page.page()));
         let program = std::env::current_exe().map_err(|e| e.to_string())?;
         let program = program.with_file_name("rust-browser-page.exe");
         if !program.is_file() {
@@ -184,19 +181,18 @@ impl Work {
             |entry| self.folder(entry),
             || {
                 let processes = PageProcesses::new(&program)?;
-                Ok(move |files: &[_], view| processes.most_memory(files, view))
+                Ok(move |page: &_, files: &[_], view| processes.most_memory(page, files, view))
             },
         )?;
         publish(&report.text())?;
-        let new = report.newly_within();
         if updates {
-            let list = judge::with_counting(&list, &new);
+            let list = judge::with_counting(&list, &report.newly_within());
             std::fs::write(list_at(MEMORY), list).map_err(|e| format!("{MEMORY}: {e}"))?;
         }
         if !report.is_good() {
             return Err("a page is over its budget or could not be measured; see above".to_owned());
         }
-        if !updates && !new.is_empty() {
+        if !updates && report.is_list_behind() {
             return Err(format!(
                 "{MEMORY} does not have every page that meets its budget"
             ));

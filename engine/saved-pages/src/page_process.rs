@@ -2,20 +2,24 @@
 //! that took at most.
 
 use crate::budget::Failed;
-use crate::folder::Got;
+use crate::folder::{Got, SavedPage};
 use crate::own;
 use crate::recording::View;
 use own_engine::{Delivery, FileKind, Sent};
 use page_bridge::host::{Change, PageProcess, SharedFonts, Stop, Wanted};
 use page_bridge::message::{self, FONT_FILES, FilePart, Opening};
 use page_bridge::windows::{Launcher, Lockdown, Program};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-/// How long opening a page, or one step through it, may take.
+/// How long a page may take to open. While it is scrolled, one that does not answer for a
+/// few seconds counts as hung before that.
 const LIMIT: Duration = Duration::from_secs(60);
+/// Files that a page asks for although nobody saved them, because the system engine does not:
+/// a small picture of Frankenstein's.
+const KNOWN_NOT_SAVED: [&str; 1] = ["https://www.gutenberg.org/cache/epub/84/pg84.qrcode.png"];
 /// How long a page rests once it is open, and after each step: the times of the system
 /// engine's measuring (`windows/measure.rs`), in which pictures near the screen are decoded.
 const AFTER_OPENING: Duration = Duration::from_secs(1);
@@ -48,10 +52,10 @@ impl PageProcesses {
         Ok(PageProcesses { launcher, fonts })
     }
 
-    /// Opens the page of these files, the page itself first, and scrolls it from start to
+    /// Opens a saved page with its files, the page itself first, and scrolls it from start to
     /// end. Gives the most memory in bytes that its page process used meanwhile, its own and
     /// shared, with the browser's copy of the page's picture.
-    pub fn most_memory(&self, files: &[Got], view: View) -> Result<u64, Failed> {
+    pub fn most_memory(&self, page: &SavedPage, files: &[Got], view: View) -> Result<u64, Failed> {
         let first = files.first().ok_or(Failed::Incomplete)?;
         let bell = Arc::new(Bell::default());
         let rings = Arc::clone(&bell);
@@ -60,6 +64,7 @@ impl PageProcesses {
         let mut tab = Tab {
             process: process.map_err(|_| Failed::NotStarted)?,
             files: files.iter().map(|f| (f.address.as_str(), f)).collect(),
+            left_out: page.left_out.iter().map(|l| l.address.as_str()).collect(),
             bell,
         };
         let scale = view.zoom as f32 / 100.0;
@@ -90,6 +95,8 @@ impl PageProcesses {
 struct Tab<'a> {
     process: PageProcess,
     files: HashMap<&'a str, &'a Got>,
+    /// What was not saved on purpose and is missing to the page.
+    left_out: HashSet<&'a str>,
     bell: Arc<Bell>,
 }
 
@@ -140,7 +147,7 @@ impl Tab<'_> {
         for change in self.process.pump() {
             found |= is_it(&change);
             match change {
-                Change::Wanted(wanted) => self.give(&wanted),
+                Change::Wanted(wanted) => self.give(&wanted)?,
                 Change::Stopped(Stop::OverMemory) => return Err(Failed::OverLimit),
                 Change::Stopped(Stop::LowMemory) => return Err(Failed::LowMemory),
                 Change::Stopped(_) => return Err(Failed::Ended),
@@ -156,14 +163,22 @@ impl Tab<'_> {
     }
 
     /// Hands over a file as the browser does, or says that it is missing.
-    fn give(&mut self, wanted: &Wanted) {
+    fn give(&mut self, wanted: &Wanted) -> Result<(), Failed> {
         let kind = match wanted.kind {
             message::FileKind::StyleSheet => FileKind::StyleSheet,
             message::FileKind::Picture => FileKind::Picture,
         };
-        let file = self.files.get(wanted.address.as_str());
+        let address = wanted.address.as_str();
+        let file = self.files.get(address);
+        if file.is_none() && !self.left_out.contains(address) && !KNOWN_NOT_SAVED.contains(&address)
+        {
+            return Err(Failed::NotSaved);
+        }
         let bytes = match file.map_or(Delivery::Missing, |file| own::deliver(file, kind)) {
-            Delivery::Missing => return self.process.tell(wanted.file, FilePart::Missing),
+            Delivery::Missing => {
+                self.process.tell(wanted.file, FilePart::Missing);
+                return Ok(());
+            }
             Delivery::Picture(bytes) => bytes,
             Delivery::StyleSheet {
                 address,
@@ -178,6 +193,7 @@ impl Tab<'_> {
         };
         self.process.tell(wanted.file, FilePart::Contents(bytes));
         self.process.tell(wanted.file, FilePart::Whole);
+        Ok(())
     }
 }
 

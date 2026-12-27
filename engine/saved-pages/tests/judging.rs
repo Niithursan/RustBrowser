@@ -175,6 +175,5 @@ fn every_saved_page_is_in_every_list() {
     let entries = own_engine_saved_pages::list::read(&read("pages.txt")).unwrap();
     let names: Vec<String> = entries.iter().map(|entry| entry.name.clone()).collect();
     own_engine_saved_pages::judge::standings(&read("counting.txt"), &names).unwrap();
-    let names = own_engine_saved_pages::budget::names(&entries);
-    own_engine_saved_pages::judge::standings(&read("memory.txt"), &names).unwrap();
+    own_engine_saved_pages::budget::listed(&read("memory.txt"), &entries, true).unwrap();
 }

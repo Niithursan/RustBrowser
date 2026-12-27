@@ -348,7 +348,8 @@ impl PageProcess {
     }
 
     /// The most memory the page process has used so far, shared memory included, in bytes.
-    /// `None` once it has ended.
+    /// `None` once it has ended. Only the check of the saved pages asks this: the browser
+    /// never does, and no budget ends a page.
     pub fn most_memory(&self) -> Option<u64> {
         self.child.most_memory()
     }
