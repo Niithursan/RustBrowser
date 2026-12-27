@@ -89,7 +89,7 @@ text of the page**. Use it only on your own computer, and paste nothing of it in
 issue, a commit or a test: a bug found here gets a small page of our own. The program
 refuses it in CI.
 
-CI does this, and measures the memory (below), in both engine jobs of every pull request that touches the engine and on
+CI does this, and on Windows measures the memory too (below), in both engine jobs of every pull request that touches the engine and on
 `main`, every night, and before a release (`.github/actions/saved-pages/action.yml`). It
 reads the private repository with the key `SAVED_PAGES_KEY`, keeps the pages out of caches
 and artifacts, and deletes them afterwards. A pull request from a fork or from Dependabot has no key: it gets
@@ -115,8 +115,13 @@ page's budget (decision record 0011, issue #188). There is no margin.
   114 MiB that issue #188 gave it from a smaller window, at both zooms.
 - **Which pages have to meet it:** `memory.txt` has a line for every page at each zoom, with
   the words of `counting.txt` and the same rules: a page that met its budget once holds up a
-  change that takes it over, one that `waits` is only reported, and `memory --update-list`
-  lets a page count that meets it for the first time.
+  change that takes it over, one that `waits` is only reported when it is over, and
+  `memory --both-zooms --update-list` lets a page count that meets it for the first time. A
+  page that meets it for the first time at 150% only is reported, as pull requests do not
+  measure that.
+- **What always fails:** a page without a figure, whether it counts or not. That includes one
+  that asks for a file which was neither saved nor left out on purpose, as it would take less
+  memory without it.
 - **When:** pull requests and `main` at 100% zoom; the nightly run and releases at 150% too.
 
 Runs differ a little. Of three runs in a row on four processor cores at 100%, 20 of the 24
@@ -124,8 +129,10 @@ pages were within 0.5 MiB of each other, and four took about 4 MiB more in some 
 at 150% differed in the same way. The computer matters more: the linked Wikipedia page took
 60 MiB with all cores of the owner's PC and 70 with four, and Frankenstein between 70 and 74.
 The page closest to its budget has 13 MiB to spare.
-So that one odd run decides nothing, a page that would go over its budget, or meet it for the
-first time, is measured twice more and the middle figure counts.
+So that one odd run decides nothing, a page is measured twice more, and the middle figure
+counts, unless the first one says what the list says and is at least 10 MiB away from the
+budget. A page process that could not start, was too slow or was ended because the computer
+ran low on memory gets one more try.
 
 On 2026-12-26 every page met its budget at both zooms, most of them with less than half of it,
 except the illustrated Pride and Prejudice, which took 167 MiB at 100% and 170 at 150%. Its
