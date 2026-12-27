@@ -149,7 +149,7 @@ impl Browser {
                 assert!(page.opened);
                 assert!(file.is_none_or(|file| (1..=page.files).contains(&file.number())));
             }
-            Outcome::Scrolled(to) => {
+            Outcome::Scrolled(to) | Outcome::ScrolledBefore { to, .. } => {
                 assert!(page.opened && to.iter().all(|at| *at >= 0.0 && at.is_finite()));
             }
             Outcome::LinkFollowed { .. } => {

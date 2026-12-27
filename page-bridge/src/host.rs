@@ -138,6 +138,12 @@ pub enum Change {
     Picture,
     /// The page is scrolled this many CSS pixels to the right and down.
     Scrolled([f32; 2]),
+    /// A place of the page that was left with a later jump was scrolled to here: the one that
+    /// the jump with this number ([`PageProcess::jump`]) had led to.
+    ScrolledBefore {
+        jump: u32,
+        to: [f32; 2],
+    },
     Title(String),
     /// A link to this address was clicked. Only a request: whoever shows the
     /// page checks the address and decides what opens.
@@ -464,7 +470,8 @@ impl PageProcess {
 
     /// Goes to another part of the latest page, without loading anything: to what `address`
     /// names after a `#`, or its top without that, or back to `scroll` where it was left.
-    /// [`Change::Scrolled`] follows, and nothing is heard any more of where it was before.
+    /// [`Change::Scrolled`] follows; what is heard later of where it was before is
+    /// [`Change::ScrolledBefore`].
     pub fn go_to(&mut self, address: String, scroll: Option<[f32; 2]>) {
         // What the person did before was about the place that is left.
         if self.takes_input() {
@@ -478,6 +485,11 @@ impl PageProcess {
             address,
             scroll,
         });
+    }
+
+    /// The number of the latest jump, 0 before the first.
+    pub fn jump(&self) -> u32 {
+        self.session.jump()
     }
 
     /// Drops what was not sent yet of the pages so far.
@@ -998,6 +1010,9 @@ impl PageProcess {
             Outcome::Scrolled(to) => {
                 self.scroll = to;
                 self.changes.push(Change::Scrolled(to));
+            }
+            Outcome::ScrolledBefore { jump, to } => {
+                self.changes.push(Change::ScrolledBefore { jump, to });
             }
             Outcome::MotionHandled => self.send_motion(),
             Outcome::Title(title) => self.changes.push(Change::Title(title)),
