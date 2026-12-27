@@ -75,3 +75,19 @@ impl Pace {
         self.over
     }
 }
+
+/// Checks that the time for work grows with its size: eight times as much takes about eight
+/// times as long, and comparing each thing with all the others would take 64 times. How long
+/// it takes does not count, so that a slow machine passes, nor does one slow run.
+#[cfg(test)]
+pub fn grows_with(few: usize, time: impl Fn(usize) -> Duration) {
+    let least = (0..3).map(|_| time(few)).min().unwrap_or_default();
+    let mut many = Vec::new();
+    for _ in 0..3 {
+        many.push(time(few * 8));
+        if many.last().is_some_and(|many| *many < least * 24) {
+            return;
+        }
+    }
+    panic!("{least:?} became {many:?}");
+}

@@ -161,6 +161,7 @@ pub(crate) fn read_with(bytes: &[u8], limits: tree_builder::Limits) -> Parsed {
 mod tests {
     use super::*;
     use crate::dom::{Document, NodeData, NodeId, QuirksMode};
+    use crate::pace::grows_with;
 
     fn names(document: &Document) -> Vec<String> {
         document
@@ -396,6 +397,42 @@ mod tests {
             reader.size()
         });
         assert_eq!(sizes, [contents::LARGEST; 3]);
+    }
+
+    #[test]
+    fn repeated_html_and_body_tags_add_the_attributes_that_are_missing() {
+        let parsed =
+            read(b"<html a=1><body b=1><html a=2 c=1><body d=1 b=2><html c=2 e=1><body d=2 f=1>");
+        let attributes = |name: &str| {
+            let document = &parsed.document;
+            let mut order = document.in_order().into_iter();
+            let element = order.find_map(|(id, _)| document.element(id).filter(|e| e.name == name));
+            let written = element.unwrap().attributes.iter();
+            written
+                .map(|a| format!("{}={}", a.name, a.value))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(attributes("html"), ["a=1", "c=1", "e=1"]);
+        assert_eq!(attributes("body"), ["b=1", "d=1", "f=1"]);
+    }
+
+    #[test]
+    fn repeated_html_and_body_tags_are_read_in_reasonable_time() {
+        for name in ["html", "body"] {
+            grows_with(4_000, |tags| {
+                let page: String = (0..tags).map(|n| format!("<{name} a{n}=b>")).collect();
+                let start = std::time::Instant::now();
+                let parsed = read(page.as_bytes());
+                let took = start.elapsed();
+                let document = &parsed.document;
+                let elements = document.in_order().into_iter();
+                let element = elements
+                    .filter_map(|(id, _)| document.element(id))
+                    .find(|element| element.name == name);
+                assert_eq!(element.unwrap().attributes.len(), tags);
+                took
+            });
+        }
     }
 
     #[test]
