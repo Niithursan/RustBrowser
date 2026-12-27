@@ -38,7 +38,7 @@ class SavedPagesTests(unittest.TestCase):
             # Only pull requests may do without it, as those from forks have to.
             ('ci', ['engine-linux', 'engine-windows'],
              "${{ github.event_name == 'pull_request' && 'skip' || 'fail' }}"),
-            ('engine-nightly', ['full'], 'fail'),
+            ('engine-nightly', ['full', 'memory'], 'fail'),
             ('release', ['engine'], 'fail'),
         ]:
             text = workflow(name)
@@ -50,6 +50,25 @@ class SavedPagesTests(unittest.TestCase):
                 self.assertIn(use, job(text, each), f'{name}: {each}')
             # And nothing else is given the key.
             self.assertEqual(text.count('SAVED_PAGES_KEY'), len(jobs), name)
+
+    def test_memory_is_measured_on_windows_at_both_zooms_but_for_pull_requests(self):
+        measure = step('-- memory')
+        self.assertIn("runner.os == 'Windows'", measure)
+        # Also when a page looks wrong, so that one run says all there is to say.
+        self.assertIn('!cancelled()', measure)
+        self.assertIn("inputs.both-zooms == 'true' && '--both-zooms' || ''", measure)
+        # The page program as people get it, without the ways in for tests.
+        self.assertIn('cargo build --release --locked -p rust-browser-page\n', measure)
+        self.assertIn('cargo run --release --locked -p own-engine-saved-pages '
+                      '--no-default-features -- memory $ZOOMS\n', measure)
+        self.assertIn(f'SAVED_PAGES: ${{{{ github.workspace }}}}/{FOLDER}\n', measure)
+        self.assertIn("default: 'false'", ACTION)
+        both = "          both-zooms: 'true'\n"
+        nightly = job(workflow('engine-nightly'), 'memory')
+        self.assertIn('runs-on: windows-latest', nightly)
+        self.assertIn(both, nightly)
+        self.assertIn(both, job(workflow('release'), 'engine'))
+        self.assertNotIn('both-zooms', workflow('ci'))
 
     def test_without_the_key_there_is_a_note_and_nothing_else_runs(self):
         note = step('::notice')
@@ -70,7 +89,7 @@ class SavedPagesTests(unittest.TestCase):
         self.assertNotIn('continue-on-error', ACTION)
 
     def test_the_program_reports_numbers_only(self):
-        judge = step('cargo run')
+        judge = step('-- judge')
         self.assertIn('cargo run --release --locked -p own-engine-saved-pages '
                       '--no-default-features -- judge\n', judge)
         self.assertIn(f'SAVED_PAGES: ${{{{ github.workspace }}}}/{FOLDER}\n', judge)

@@ -6,7 +6,7 @@
 //! wrong is one of the fixed texts here: an error's own text may quote the page.
 
 use crate::compare::{Numbers, compare};
-use crate::folder::Folder;
+use crate::folder::{Folder, Got};
 use crate::list::Entry;
 use crate::own;
 use crate::recording::{Recording, View};
@@ -35,15 +35,15 @@ pub enum Standing {
     Left(String),
 }
 
-/// Reads `counting.txt`: a line for each page of the list, in its order.
-pub fn standings(text: &str, entries: &[Entry]) -> Result<Vec<Standing>, String> {
+/// Reads a list of what counts: a line for each of these names, in their order.
+pub fn standings(text: &str, names: &[String]) -> Result<Vec<Standing>, String> {
     let lines = text.lines().map(str::trim);
     let lines = lines.filter(|line| !line.is_empty() && !line.starts_with('#'));
-    let mut found: Vec<Option<Standing>> = vec![None; entries.len()];
+    let mut found: Vec<Option<Standing>> = vec![None; names.len()];
     for line in lines {
         let (name, rest) = line.split_once(' ').unwrap_or((line, ""));
         let (word, reason) = rest.trim().split_once(' ').unwrap_or((rest.trim(), ""));
-        let place = entries.iter().position(|entry| entry.name == name);
+        let place = names.iter().position(|other| other == name);
         let place = place.ok_or_else(|| format!("{name} is not a page of the list"))?;
         let standing = match (word, reason.trim()) {
             ("counts", "") => Standing::Counts,
@@ -56,15 +56,17 @@ pub fn standings(text: &str, entries: &[Entry]) -> Result<Vec<Standing>, String>
             return Err(format!("{name} is there twice"));
         }
     }
-    let all = found.into_iter().zip(entries);
-    all.map(|(standing, entry)| standing.ok_or(format!("{} is not there", entry.name)))
+    let all = found.into_iter().zip(names);
+    all.map(|(standing, name)| standing.ok_or(format!("{name} is not there")))
         .collect()
 }
 
-/// The same text, in which these pages count.
-pub fn with_counting(text: &str, names: &[&str]) -> String {
+/// The same text, in which these names count.
+pub fn with_counting(text: &str, names: &[impl AsRef<str>]) -> String {
     let line = |line: &str| match line.split_whitespace().next() {
-        Some(name) if names.contains(&name) => format!("{name} counts\n"),
+        Some(name) if names.iter().any(|other| other.as_ref() == name) => {
+            format!("{name} counts\n")
+        }
         _ => format!("{line}\n"),
     };
     text.lines().map(line).collect()
@@ -83,7 +85,7 @@ pub enum Trouble {
 }
 
 impl Trouble {
-    fn text(self) -> &'static str {
+    pub fn text(self) -> &'static str {
         match self {
             Trouble::NotSaved => "is not saved yet",
             Trouble::Missing => "is not in the folder of the pages",
@@ -216,11 +218,8 @@ fn look_at(entry: &Entry, folder: &Folder, with_details: bool) -> Done {
     (result, details)
 }
 
-fn compare_views(
-    entry: &Entry,
-    folder: &Folder,
-    tell: &mut dyn FnMut(String),
-) -> Result<Vec<Seen>, Trouble> {
+/// The files of a page that is as the list says.
+pub fn saved_files(entry: &Entry, folder: &Folder) -> Result<Vec<Got>, Trouble> {
     let (_, listed) = entry.saved.as_ref().ok_or(Trouble::NotSaved)?;
     if !folder.path().is_dir() {
         return Err(Trouble::Missing);
@@ -229,7 +228,16 @@ fn compare_views(
     if folder.checksum().map_err(unreadable)? != *listed {
         return Err(Trouble::WrongChecksum);
     }
-    let files = folder.files().map_err(unreadable)?;
+    folder.files().map_err(unreadable)
+}
+
+fn compare_views(
+    entry: &Entry,
+    folder: &Folder,
+    tell: &mut dyn FnMut(String),
+) -> Result<Vec<Seen>, Trouble> {
+    let files = saved_files(entry, folder)?;
+    let unreadable = |_| Trouble::Unreadable;
     let fonts = own::fonts().map_err(unreadable)?;
     let mut seen = Vec::new();
     for view in entry.views() {

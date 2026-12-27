@@ -1539,7 +1539,10 @@ within each site's rules, and records what WebView2 shows for them with scripts 
 its memory and times. `cargo run --release -p own-engine-saved-pages --no-default-features
 -- judge` opens each page in the own engine and compares every word and picture with that
 (needs the private repository). CI does so for every change of the own engine, and a page that
-passed once has to go on passing. How is in `engine/tests/saved-pages/README.md`.
+passed once has to go on passing. On Windows `memory` in place of `judge` opens the pages in
+page processes, after `cargo build --release -p rust-browser-page`, and compares the most
+memory each takes with its budget: what WebView2 needs for the same page. How is in
+`engine/tests/saved-pages/README.md`.
 
 Every night a workflow on `main` also draws the other 14,982 public pages that run no
 script, and fuzzes the HTML, CSS, PNG, JPEG, GIF, `data:` and web address readers, the reader of servers'

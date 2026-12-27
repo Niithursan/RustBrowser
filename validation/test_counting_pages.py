@@ -35,8 +35,8 @@ class CountingPagesTests(unittest.TestCase):
                                         capture_output=True, text=True)
                 return result.stdout.strip()
 
-            def commit(text):
-                file = Path(folder, counting_pages.LIST)
+            def commit(text, name='counting.txt'):
+                file = Path(folder, 'engine/tests/saved-pages', name)
                 file.parent.mkdir(parents=True, exist_ok=True)
                 file.write_text(text, encoding='utf-8')
                 git('add', '.')
@@ -59,6 +59,16 @@ class CountingPagesTests(unittest.TestCase):
             refused = run(counts, waits)
             self.assertEqual(refused.returncode, 1)
             self.assertIn('one left REASON', refused.stdout)
+
+            # The same for the list of pages that have to meet their memory budget.
+            start = git('rev-parse', 'HEAD')
+            within = commit('one@100 counts\none@150 waits\n', 'memory.txt')
+            over = commit('one@100 waits\none@150 counts\n', 'memory.txt')
+            self.assertEqual(run(start, over).returncode, 0)
+            refused = run(within, over)
+            self.assertEqual(refused.returncode, 1)
+            self.assertIn('one@100 left REASON', refused.stdout)
+            self.assertNotIn('one@150', refused.stdout)
 
     def test_ci_runs_it_where_the_base_is_known(self):
         text = (REPO / '.github' / 'workflows' / 'ci.yml').read_text(encoding='utf-8')

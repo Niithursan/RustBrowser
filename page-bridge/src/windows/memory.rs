@@ -14,6 +14,9 @@
 //! goes on with the next as long as that does not help. The network process is left
 //! out of that choice ([`Program::makes_room`](super::Program::makes_room)).
 //!
+//! It also remembers the most shared memory each used, for the memory budgets that tests
+//! check ([`Process::most_memory`]). A budget never ends a process.
+//!
 //! The thread keeps each process's handles open until the process has ended, so
 //! a handle or process number that Windows uses again can never make it read or
 //! end another program. It waits for no lock the browser's threads hold. Without
@@ -27,7 +30,7 @@ use std::{
     ptr,
     sync::{
         Arc, OnceLock,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         mpsc::{self, Receiver, Sender},
     },
     thread,
@@ -108,6 +111,8 @@ pub(super) struct Process {
     leaving: AtomicBool,
     /// Why the check ended it, if it did.
     ended: OnceLock<Ending>,
+    /// The most shared memory that any reading found.
+    most_shared: AtomicU64,
 }
 
 impl Process {
@@ -126,6 +131,7 @@ impl Process {
             shown: AtomicBool::new(false),
             leaving: AtomicBool::new(false),
             ended: OnceLock::new(),
+            most_shared: AtomicU64::new(0),
         }
     }
 
@@ -149,6 +155,16 @@ impl Process {
         self.shown.store(shown, Ordering::Relaxed);
     }
 
+    /// The most memory it has used so far, its own and shared: what its memory budget is
+    /// checked against. Windows keeps the most of its own itself, however short that was; the
+    /// most shared memory is that of the check's readings and of one now. The two need not
+    /// have been at the same time, so this is never too low for that. `None` once it has ended.
+    pub(super) fn most_memory(&self) -> Option<u64> {
+        let now = read(self.handle.as_raw_handle()).filter(|_| !self.has_ended())?;
+        let shared = self.most_shared.fetch_max(now.shared, Ordering::Relaxed);
+        Some(now.most_own.saturating_add(shared.max(now.shared)))
+    }
+
     /// Its own memory and shared memory together, for tests.
     #[cfg(feature = "misbehave")]
     pub(super) fn memory_for_tests(&self) -> Option<u64> {
@@ -165,6 +181,8 @@ impl Process {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Memory {
     own: u64,
+    /// The most it has had of its own since it started.
+    most_own: u64,
     /// The shared memory it holds, mapped or not: the browser's pictures and
     /// fonts, and any it made itself.
     shared: u64,
@@ -216,6 +234,7 @@ fn read_into(process: HANDLE, older: bool) -> Option<Memory> {
         unsafe { K32GetProcessMemoryInfo(process, (&raw mut counters).cast(), counters.cb) } != 0;
     ok.then_some(Memory {
         own: counters.PrivateUsage as u64,
+        most_own: counters.PeakPagefileUsage as u64,
         shared: counters.SharedCommitUsage,
     })
 }
@@ -474,6 +493,9 @@ impl Watcher {
                 failing |= !process.has_ended();
                 continue;
             };
+            process
+                .most_shared
+                .fetch_max(memory.shared, Ordering::Relaxed);
             *used = memory.total();
             if *used > process.memory_limit {
                 process.end(Ending::OverLimit);

@@ -1,0 +1,59 @@
+# Which saved pages have to stay within their memory budget, at 100% and at 150% zoom
+# (README.md in this folder). The words mean the same as in counting.txt.
+# `memory --both-zooms --update-list` lets the pages that meet their budget count.
+
+wikipedia-front@100 counts
+wikipedia-front@150 counts
+wikipedia-web-browser@100 counts
+wikipedia-web-browser@150 counts
+wikipedia-linked@100 counts
+wikipedia-linked@150 counts
+wikipedia-article@100 counts
+wikipedia-article@150 counts
+wikipedia-japan@100 counts
+wikipedia-japan@150 counts
+
+hacker-news-front@100 counts
+hacker-news-front@150 counts
+hacker-news-next@100 counts
+hacker-news-next@150 counts
+hacker-news-item@100 counts
+hacker-news-item@150 counts
+
+lwn-front@100 counts
+lwn-front@150 counts
+lwn-eevdf@100 counts
+lwn-eevdf@150 counts
+lwn-linked@100 counts
+lwn-linked@150 counts
+
+gutenberg-front@100 counts
+gutenberg-front@150 counts
+gutenberg-details@100 counts
+gutenberg-details@150 counts
+gutenberg-frankenstein@100 counts
+gutenberg-frankenstein@150 counts
+gutenberg-pride@100 waits
+gutenberg-pride@150 waits
+
+gov-uk-vat@100 counts
+gov-uk-vat@150 counts
+gov-uk-income-tax@100 counts
+gov-uk-income-tax@150 counts
+gov-uk-goods@100 counts
+gov-uk-goods@150 counts
+
+rust-blog-front@100 counts
+rust-blog-front@150 counts
+rust-blog-post@100 counts
+rust-blog-post@150 counts
+
+cnn-front@100 counts
+cnn-front@150 counts
+cnn-article@100 counts
+cnn-article@150 counts
+
+danluu-front@100 counts
+danluu-front@150 counts
+danluu-slow-device@100 counts
+danluu-slow-device@150 counts

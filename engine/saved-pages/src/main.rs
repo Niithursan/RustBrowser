@@ -16,6 +16,11 @@ saved-pages COMMAND [NAME...]
             (every system). Prints names and numbers only
       --details      also say what counts, with text of the pages: only on your computer
       --update-list  let the pages that pass count from now on
+  memory    Open the pages in page processes and compare the most memory they take with
+            their budgets (Windows, after `cargo build --release -p rust-browser-page`).
+            Prints names and numbers only
+      --both-zooms   at 150% zoom too, not only at 100%
+      --update-list  let the pages that meet their budget count from now on
   save      Fetch pages slowly, and record what the system engine shows
   by-hand   The same for pages that a person has to open, in a window
   record    Record the system engine's layout again, of the pages as they are
@@ -27,8 +32,10 @@ all pages. The pages lie in target/saved-pages, a clone of the private repositor
 the folder that SAVED_PAGES names. The lists are in engine/tests/saved-pages, or in the
 folder that SAVED_PAGES_LISTS names.";
 
-/// Which pages count.
+/// Which pages count, and which have to meet their memory budget.
 const COUNTING: &str = "counting.txt";
+#[cfg(windows)]
+const MEMORY: &str = "memory.txt";
 
 /// A list in this public repository.
 fn list_at(name: &str) -> PathBuf {
@@ -110,18 +117,7 @@ impl Work {
 
     /// Compares the own engine with the recordings.
     fn judge(&self, arguments: &[String]) -> Result<(), String> {
-        let (options, names): (Vec<String>, Vec<String>) = arguments
-            .iter()
-            .cloned()
-            .partition(|argument| argument.starts_with("--"));
-        let (mut with_details, mut updates) = (false, false);
-        for option in &options {
-            match option.as_str() {
-                "--details" => with_details = true,
-                "--update-list" => updates = true,
-                _ => return Err(format!("unknown option {option}")),
-            }
-        }
+        let ([with_details, updates], names) = options(arguments, ["--details", "--update-list"])?;
         if with_details && is_public() {
             return Err("--details shows text of the pages, and CI's logs are public".to_owned());
         }
@@ -129,8 +125,13 @@ impl Work {
             judge::keep_crashes_quiet();
         }
         let counting = read_list(COUNTING)?;
-        let standings = judge::standings(&counting, &self.entries)
-            .map_err(|why| format!("{COUNTING}: {why}"))?;
+        let all: Vec<String> = self
+            .entries
+            .iter()
+            .map(|entry| entry.name.clone())
+            .collect();
+        let standings =
+            judge::standings(&counting, &all).map_err(|why| format!("{COUNTING}: {why}"))?;
         let numbers = self.named(&names, |_| true)?;
         let pages = numbers.into_iter();
         let pages = pages.map(|page| (self.entries[page].clone(), standings[page].clone()));
@@ -138,16 +139,8 @@ impl Work {
         for line in report.0.iter().flat_map(|page| &page.details) {
             say(line);
         }
-        let text = report.text();
-        say(&text);
-        if let Some(summary) = std::env::var_os("GITHUB_STEP_SUMMARY") {
-            let file = std::fs::File::options()
-                .append(true)
-                .create(true)
-                .open(summary);
-            file.and_then(|mut file| writeln!(file, "{text}"))
-                .map_err(|e| format!("the job summary: {e}"))?;
-        }
+        publish(&report.text())?;
+        let is_new = !report.newly_passing().is_empty();
         if updates {
             let counting = judge::with_counting(&counting, &report.newly_passing());
             std::fs::write(list_at(COUNTING), counting).map_err(|e| format!("{COUNTING}: {e}"))?;
@@ -155,11 +148,92 @@ impl Work {
         if !report.is_good() {
             return Err("a page got worse or could not be compared; see above".to_owned());
         }
-        if !updates && !report.newly_passing().is_empty() {
+        if !updates && is_new {
             return Err(format!("{COUNTING} does not have every page that passes"));
         }
         Ok(())
     }
+
+    /// Compares the memory that the pages take in page processes with their budgets.
+    #[cfg(windows)]
+    fn memory(&self, arguments: &[String]) -> Result<(), String> {
+        use own_engine_saved_pages::budget;
+        use own_engine_saved_pages::page_process::PageProcesses;
+
+        let ([both_zooms, updates], names) = options(arguments, ["--both-zooms", "--update-list"])?;
+        judge::keep_crashes_quiet();
+        let list = read_list(MEMORY)?;
+        let mut pages = budget::listed(&list, &self.entries, both_zooms)
+            .map_err(|why| format!("{MEMORY}: {why}"))?;
+        let chosen = self.named(&names, |_| true)?;
+        let chosen: Vec<&str> = chosen
+            .into_iter()
+            .map(|page| self.entries[page].name.as_str())
+            .collect();
+        pages.retain(|page| chosen.contains(&page.page()));
+        let program = std::env::current_exe().map_err(|e| e.to_string())?;
+        let program = program.with_file_name("rust-browser-page.exe");
+        if !program.is_file() {
+            return Err("the page program is not beside this one: build rust-browser-page".into());
+        }
+        let report = budget::check(
+            &pages,
+            |entry| self.folder(entry),
+            || {
+                let processes = PageProcesses::new(&program)?;
+                Ok(move |page: &_, files: &[_], view| processes.most_memory(page, files, view))
+            },
+        )?;
+        publish(&report.text())?;
+        if updates {
+            let list = judge::with_counting(&list, &report.newly_within());
+            std::fs::write(list_at(MEMORY), list).map_err(|e| format!("{MEMORY}: {e}"))?;
+        }
+        if !report.is_good() {
+            return Err("a page is over its budget or could not be measured; see above".to_owned());
+        }
+        if !updates && report.is_list_behind() {
+            return Err(format!(
+                "{MEMORY} does not have every page that meets its budget"
+            ));
+        }
+        Ok(())
+    }
+
+    #[cfg(not(windows))]
+    fn memory(&self, _: &[String]) -> Result<(), String> {
+        Err("page processes are only there on Windows".to_owned())
+    }
+}
+
+/// Which of these options are among the arguments, and the names that are the rest.
+fn options<const N: usize>(
+    arguments: &[String],
+    known: [&str; N],
+) -> Result<([bool; N], Vec<String>), String> {
+    let (options, names): (Vec<String>, Vec<String>) = arguments
+        .iter()
+        .cloned()
+        .partition(|argument| argument.starts_with("--"));
+    if let Some(unknown) = options.iter().find(|o| !known.contains(&o.as_str())) {
+        return Err(format!("unknown option {unknown}"));
+    }
+    let given = known.map(|option| options.iter().any(|other| other == option));
+    Ok((given, names))
+}
+
+/// Prints a report, and adds it to the summary of CI's job.
+fn publish(report: &str) -> Result<(), String> {
+    say(report);
+    let Some(summary) = std::env::var_os("GITHUB_STEP_SUMMARY") else {
+        return Ok(());
+    };
+    let file = std::fs::File::options()
+        .append(true)
+        .create(true)
+        .open(summary);
+    file.and_then(|mut file| writeln!(file, "{report}"))
+        .map_err(|e| format!("the job summary: {e}"))
 }
 
 /// Whether strangers can read what this prints.
@@ -393,6 +467,9 @@ fn main() -> ExitCode {
             .map(|()| true),
         "judge" => Work::read()
             .and_then(|work| work.judge(names))
+            .map(|()| true),
+        "memory" => Work::read()
+            .and_then(|work| work.memory(names))
             .map(|()| true),
         _ => system_engine::run(command, names),
     };
