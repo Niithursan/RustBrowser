@@ -75,6 +75,13 @@ owner's agreement and a written reason:
   or narrower by as much as those words are.
 - Hebrew words that follow each other on a line may be in the wrong order.
 - What the system engine hides in a closed `<details>` may show.
+- A word that is cut off only by boxes a person can scroll to show it does not count (owner
+  decision 2026-12-26). Our fonts are wider, so other words lie at such a box's edge than in
+  the system engine, and all of them can be reached. A word cut by any other box still fails.
+- A picture of a kind the own engine does not have may be missing or have another size if the
+  page does not give both its width and height (owner decision 2026-12-26). Its size is only in
+  the file, which a page process never gets for such kinds (issue #185). The text around it
+  is compared as ever.
 
 `counting.txt` has a line for every page. `counts` means that it passed once: a change that
 makes it fail is held up. `waits` means that it never passed yet; once it does, `judge` fails
@@ -151,7 +158,9 @@ without them it takes as much.
   exactly what the system engine needs for it.
 - One request at a time, with at least 2 seconds between two to the same server, or as long
   as its `robots.txt` asks (30 seconds for Hacker News). What `robots.txt` does not allow
-  programs is left out and named in the page's `page.json`. A page of which something else
+  programs is left out and named in the page's `page.json`. The system engine was told that
+  such a file failed, so `judge` tells the own engine the same, which then shows a missing
+  picture as broken also if its name says that it is of a kind we do not have. A page of which something else
   did not arrive is not saved, nor is one that has moved: its new address belongs in the
   list.
 - The program calls itself `GenericReader/1.0`. Only Wikimedia's servers, which ask programs

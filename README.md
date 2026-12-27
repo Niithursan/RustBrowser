@@ -1205,7 +1205,7 @@ other. Rules inside other rules, `@layer` and `@container` are ignored. Properti
 `justify-self`, which also moves blocks outside a grid), `color`, text (`font` and its family, size, weight,
 style and line height, `text-align` with `justify` and the `-webkit-` values that also move blocks, `text-indent`, `letter-spacing`,
 `word-spacing`, `text-transform`, `text-decoration` with its line and colour,
-`white-space`, `word-break`, `overflow-wrap`, `vertical-align`), the box model (`width`,
+`white-space` (with `break-spaces`), `word-break`, `overflow-wrap`, `vertical-align`), the box model (`width`,
 `height`, their minimums and maximums, margins, padding, borders in every style,
 `border-radius`, `box-sizing`), all of these also by their logical names (such as
 `margin-inline-start`, `block-size` or `inset`), `position` with its offsets and `z-index`
@@ -1213,7 +1213,9 @@ style and line height, `text-align` with `justify` and the `-webkit-` values tha
 `clear`, `overflow` with `overflow-x`, `overflow-y` and their logical names (on the root
 element or the body every value, which goes to the page area; other boxes scroll on their
 own with `auto` and `scroll` and cut with `hidden`, each direction by itself, but `clip` in
-one direction beside `visible` in the other cuts nothing), `opacity`, `visibility`,
+one direction beside `visible` in the other cuts nothing), `transform` where it only moves
+(`translate` and its like; with anything else in it, it is ignored), `-webkit-line-clamp`
+in a vertical `-webkit-box` (without the ellipsis), `opacity`, `visibility`,
 `background` (its colour, and one picture with `background-repeat`,
 `background-position` and `background-attachment`), `list-style` (the types of CSS 2,
 but no pictures), and generated text (`content` with strings, `counter()`, `counters()`, `attr()` and quote
@@ -1308,7 +1310,10 @@ not show, and a range or colour field is an empty box. A page in an `<iframe>`,
 `<object>` or `<embed>` is never loaded: its box stays in its place and holds a link to
 it, "Embedded page:" with its title or address (only the words when it is written into the
 page itself). An `<object>` that is not a page shows
-what stands in for it, as `<video>` and `<audio>` do.
+what stands in for it, as `<audio>` does. A `<video>` has a box of the size it has in Edge,
+with what stands in for it inside. `<picture>` shows the first `<source>` whose `media` and
+`type` suit, chosen again when the page area changes; pictures for denser screens (`2x`, `100w`)
+are not looked at.
 Elements with a drawing of their own, such as `<progress>`, show only what is in them,
 SVG, MathML and templates are read but not drawn yet, and each such element on a page is
 named in the same list. Elements nest at most
