@@ -1758,6 +1758,10 @@ fn columns_in_countless_parts_stay_within_the_memory_limit() {
         + &"</div>".repeat(21)
         + &"<p>x</p>".repeat(350_000);
     let (_launcher, process, changes) = opened(page);
+    // About 790 MiB: without the room kept for columns it is about 970, under the limit too but
+    // too near it.
+    let most = process.most_memory().unwrap() >> 20;
+    assert!(most < 880, "{most} MiB");
     assert_eq!(process.status(), &Status::Running);
     assert!(
         changes.contains(&Change::Notice(Notice::TooLarge)),
