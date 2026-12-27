@@ -609,6 +609,7 @@ pub enum Property {
     Bottom,
     Left,
     ZIndex,
+    ScrollMarginTop,
     Float,
     Clear,
     Opacity,
@@ -730,7 +731,7 @@ pub const RADII: [Property; 4] = [
 ];
 
 impl Property {
-    pub const COUNT: usize = 116;
+    pub const COUNT: usize = 117;
 
     pub fn index(self) -> usize {
         self as usize
@@ -1084,7 +1085,7 @@ fn physical(name: &str) -> Cow<'_, str> {
             ("-inline-end", "-right"),
         ]
     };
-    let of_box = ["margin-", "padding-", "border-", "inset-"];
+    let of_box = ["margin-", "padding-", "border-", "inset-", "scroll-margin-"];
     if is_old || of_box.iter().any(|start| name.starts_with(start)) {
         let named = sides.iter().find(|(side, _)| name.contains(side));
         return named.map_or(Cow::Borrowed(name), |(side, by)| {
@@ -1231,6 +1232,7 @@ pub fn read(
         "bottom" => Property::Bottom,
         "left" => Property::Left,
         "z-index" => Property::ZIndex,
+        "scroll-margin-top" => Property::ScrollMarginTop,
         "float" => Property::Float,
         "clear" => Property::Clear,
         "opacity" => Property::Opacity,
@@ -1326,6 +1328,8 @@ pub fn read(
         | "grid-column"
         | "grid-template"
         | "inset"
+        | "scroll-margin"
+        | "scroll-margin-block"
         | "border-block"
         | "border-inline"
         | "border-radius"
@@ -1425,6 +1429,7 @@ pub fn read(
         Property::VerticalAlign => one(&values).and_then(vertical_align),
         Property::Position => single(&values).and_then(position),
         Property::ZIndex => one(&values).and_then(z_index),
+        Property::ScrollMarginTop => one(&values).and_then(scroll_margin),
         Property::Float => single(&values).and_then(float),
         Property::Clear => single(&values).and_then(clear),
         Property::Opacity => one(&values).and_then(opacity),
@@ -1810,6 +1815,22 @@ fn flex_flow(values: &[Sibling<'_>]) -> Option<Vec<(Property, Declared)>> {
     let direction = direction.unwrap_or(Declared::FlexDirection(FlexDirection::default()));
     let wrap = wrap.unwrap_or(Declared::FlexWrap(FlexWrap::default()));
     Some(FLEX_FLOW.into_iter().zip([direction, wrap]).collect())
+}
+
+fn scroll_margin(item: Sibling<'_>) -> Option<Declared> {
+    let length = length(item)?;
+    (!matches!(length, Length::Percent(_)))
+        .then_some(Declared::Margin(LengthOrAuto::Length(length)))
+}
+
+/// `scroll-margin` and `scroll-margin-block`: only the top one counts here, but all have to
+/// be right.
+fn scroll_margins(name: &str, values: &[Value]) -> Option<Vec<(Property, Declared)>> {
+    let most = if name.ends_with("-block") { 2 } else { 4 };
+    let values = siblings(values).filter(|(value, _)| !value.is_whitespace());
+    let read: Vec<Declared> = values.map(scroll_margin).collect::<Option<_>>()?;
+    let top = read.first().filter(|_| read.len() <= most)?;
+    Some(vec![(Property::ScrollMarginTop, top.clone())])
 }
 
 /// `normal` is no gap between flex or grid items.
@@ -2569,6 +2590,7 @@ fn shorthand(
         "border-block" => [TOP, BOTTOM].into_iter().flat_map(sides).collect(),
         "border-inline" => [LEFT, RIGHT].into_iter().flat_map(sides).collect(),
         "inset" => OFFSETS.to_vec(),
+        "scroll-margin" | "scroll-margin-block" => vec![Property::ScrollMarginTop],
         "border-radius" | "-webkit-border-radius" => RADII.to_vec(),
         "background" => BACKGROUNDS.to_vec(),
         "font" => vec![
@@ -2609,6 +2631,7 @@ fn shorthand(
         "margin" => four_sides(values, margin_value, MARGINS),
         "padding" => four_sides(values, padding, PADDINGS),
         "inset" => four_sides(values, margin_value, OFFSETS),
+        "scroll-margin" | "scroll-margin-block" => scroll_margins(name, values),
         "border-width" => four_sides(values, border_width, BORDER_WIDTHS),
         "border-style" => four_sides(values, border_style, BORDER_STYLES),
         "border-color" => four_sides(values, border_color, BORDER_COLORS),

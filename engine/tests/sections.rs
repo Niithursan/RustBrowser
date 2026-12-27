@@ -244,3 +244,37 @@ fn a_page_goes_back_to_a_position_and_says_where_it_is_only_once() {
         }]
     );
 }
+
+/// `scroll-margin-top` keeps room above a section, as Wikipedia does for a header that stays
+/// at the top. Edge gave these with the block at 1000.
+#[test]
+fn a_section_says_how_much_room_it_has_above() {
+    let cases = [
+        ("#x { scroll-margin-top: 75px }", 925.0),
+        ("#x { scroll-margin: 75px 9px }", 925.0),
+        ("#x { scroll-margin-block: 75px 9px }", 925.0),
+        (
+            "#x { scroll-margin-block-start: 2em; font-size: 20px }",
+            960.0,
+        ),
+        ("#x { scroll-margin-top: -30px }", 1030.0),
+        ("#x { scroll-margin-top: 10% }", 1000.0),
+        ("#x { scroll-margin-top: 1100px }", 0.0),
+        ("div { scroll-margin-top: 75px }", 1000.0),
+    ];
+    for (rules, edge) in cases {
+        let html = format!("<style>{rules}</style><h2 id=x style='margin: 0'>t</h2>");
+        assert_eq!(went(&html, "#x", [0.0; 2]), [0.0, edge], "{rules}");
+    }
+}
+
+/// A menu that stays at the top, as lwn.net has after its first anchor.
+#[test]
+fn an_empty_anchor_is_not_where_a_box_out_of_the_flow_is() {
+    for menu in ["fixed; top: 0", "absolute; top: 1900px", "absolute"] {
+        let html = format!(
+            "<a name=x></a><div style='position: {menu}'><p>menu</div><p style='margin: 0'>t"
+        );
+        assert_eq!(went(&html, "#x", [0.0, 300.0]), [0.0, 1000.0], "{menu}");
+    }
+}

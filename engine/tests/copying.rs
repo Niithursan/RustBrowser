@@ -323,11 +323,55 @@ const WHOLE: &[(&str, &str)] = &[
     ("<ol><li></li>\n<li></li></ol>\n<blockquote><table><tr><th rowspan=2>a  btwo words<img alt='pic' src=x></th>\n<th>three four<!-- c -->one </th>\n</tr></table>\n<table><tr><td colspan=2>so&shy;fttwo  <i> it </i> </td></tr>\n<tr><th colspan=2></th></tr>\n<tr><td>three four<span style='position:absolute'>abs</span><br>\nthree four</td></tr></table><p>one<img src=x>one </p></blockquote>\n", "\na btwo wordspic\tthree fourone\nsofttwo it\nthree fourabs\nthree four\noneone"),
     ("<blockquote><p>three four<textarea>ta</textarea>two</p> lead <fieldset><legend><br>\nx\nyonethree four</legend><div style=user-select:none><span style='display:none'>hid</span>fiveone</div><table><tr><th>two</th>\n<th colspan=2><br>\n</th>\n<td><a href=q>link</a>two</td>\n</tr>\n</table><ol><li><button>push</button> onetwo</li><li>x\nytwo<!-- c --></li>\n</ol></fieldset></blockquote>\n<p>trail two</p>\n<hr>\n", "three four\nta\ntwo\n\nlead\nx yonethree four\ntwo\t\nlinktwo\npush onetwo\nx ytwo\ntrail two\n\n"),
     ("<p><br>oneso&shy;ft<span style='float:left'>fl</span></p><div style=user-select:none><h2><select><option>o1<option>o2</select>x\nytrail <span style='float:left'>fl</span></h2><table><tr><th colspan=2><p><a href=q>link</a><sup>2</sup> two</p> </th></tr></table><ul><li><br>\n<sup>2</sup>it&nbsp;is</li><li>trail </li>\n<li></li>\n</ul> </div>\n<p>x\ny </p> ", "\nonesoftfl\n\n\no1\n\nx y"),
+    ("<div>a</div><div><input type=submit value=R></div><div>b</div>", "a\nb"),
+    ("<div>a</div><input type=reset><div>b</div>", "a\nb"),
+    ("<p>a</p><p><input type=button value=R></p><p>b</p>", "a\n\n\nb"),
+    ("<table><tr><td>a<td><input type=submit><td>c</table>", "a\t\tc"),
+    ("<table><tr><td>a<tr><td><input type=submit><tr><td>c</table>", "a\nc"),
+    ("<div>a</div><div><input type=range></div><div>b</div>", "a\n\nb"),
+    ("<div>a</div><div><input type=color></div><div>b</div>", "a\n\nb"),
+    // Edge copies the words twice if the picture is missing; that is left out here.
+    ("a<input type=image alt=Alt title=T src='data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7'>b", "aAltb"),
+    ("a<input type=image title=T value=V src='data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7'>b", "aTb"),
+    ("a<input type=image value=V src='data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7'>b", "aVb"),
+    ("a<input type=image src='data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7'>b", "aSubmitb"),
+    // What is last in a block has no box, and what is around the block is no block.
+    ("q<b><p>a<link></p></b>zz", "q\nazz"),
+    ("q<b><div><b>a</b><!--x--></div></b>zz", "q\nazz"),
+    ("q<div style='display:inline-block'><p>a<!--x--></p>k</div>zz", "q\nakzz"),
+    ("q<div><p>a<link></p></div>zz", "q\na\n\nzz"),
+    ("q<table><tr><td><p>a<link></p><td>b</table>zz", "q\na\n\nb\nzz"),
+    // White space directly in a table.
+    ("<ul style='display:inline-table'> <li style='display:inline-block'>a</li> <li style='display:inline-block'>b</li></ul>", "ab"),
 ];
 
 /// Paragraphs, blocks and a table, and another page of lists, line breaks and `<pre>`.
 const BLOCKS: &str = "<p>one two three</p><p>four <b>bold</b> five</p><div>six</div><div>seven</div><table cellspacing=0 cellpadding=0><tr><td>aa<td>bb<tr><td>cc<td>dd</table>";
 const LINES: &str = "<p style='margin:0 0 12px'>one two</p> <ul style='margin:0;padding:0'><li>li one<li>li two</ul><p style='margin:0 0 12px'>x<br>line two<br><br>end</p><pre style='margin:0;font:inherit'>a b\nc d\n</pre>";
+
+/// A triple-click on the first letter, and what is copied then: paragraphs in cells of a
+/// table, ones with white space after them, and lines of a `<pre>` made of elements.
+#[rustfmt::skip]
+const PARAGRAPHS: &[(&str, &str)] = &[
+    ("<table><tr><td><div>one<p>two<p>three</div></td></tr></table>", "one"),
+    ("<table><tr><td><p>one<p>two<tr><td>x</table>", "one"),
+    ("<table><tr><td>one<br>two<tr><td>x</table>", "one"),
+    ("<table><tr><td>one<p></p>two<tr><td>x</table>", "one"),
+    ("<table><tr><td><pre>one\ntwo</pre><tr><td>x</table>", "one"),
+    ("<div style='display:table-cell'><p>one<p>two</div><p>x", "one"),
+    ("<table><caption>one<p>two</caption><tr><td>x</table>", "one\n"),
+    ("<div>one<p>two</div>", "one\n"),
+    ("<div><span>one</span>\n<p>two</div>", "one\n"),
+    ("<div><span>one</span>\n<p>\n<p>two</div>", "one\n\n"),
+    ("<span>one</span><p><p>two", "one\n"),
+    ("<pre><span>one</span>\n<span>two</span></pre>", "one\n"),
+    ("<pre><span>one</span>\ntwo</pre>", "one\n"),
+    ("<pre><code><span><span>one</span></span>\n<span>two</span>\n</code></pre>", "one\n"),
+    ("<p>one<br><p>two", "one\n\n"),
+    ("<div><p>one<br></div>two", "one\n\n"),
+    ("<p>one<br>x<p>two", "one\n"),
+    ("<div>one<br><p>two</div>", "one\n"),
+];
 
 /// Points where the letters of Edge's font, which are narrower, are the same ones as ours.
 /// Where the button went down, for how many clicks, where it came up if it was dragged, and
@@ -449,6 +493,21 @@ fn what_the_pointer_marked_is_copied_as_edge_copies_it() {
                     (x, y)
                 );
             }
+        }
+    }
+    assert!(wrong.is_empty(), "\n{wrong}");
+}
+
+#[test]
+fn a_paragraph_is_copied_as_edge_copies_it() {
+    let mut wrong = String::new();
+    for (html, expected) in PARAGRAPHS {
+        // Its first line is at the top.
+        let mut page = load(&format!("<style>p, pre {{ margin: 0 }}</style>{html}"));
+        press(&mut page, 3);
+        let copied = page.selected_text().unwrap();
+        if copied != *expected {
+            wrong += &format!("{html:?}\n  Edge {expected:?}\n  ours {copied:?}\n");
         }
     }
     assert!(wrong.is_empty(), "\n{wrong}");

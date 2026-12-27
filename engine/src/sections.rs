@@ -12,7 +12,7 @@ use crate::dom::{Document, Namespace, NodeId};
 use crate::image::data;
 use crate::lines::Piece;
 use crate::planes::Plane;
-use crate::style::{Display, Styles};
+use crate::style::{Display, Position, Styles};
 
 /// Where a page goes by itself: as long as it loads and the person does not scroll.
 #[derive(Clone, Debug)]
@@ -65,7 +65,9 @@ impl Goal {
             let is_top = percent_decoded(fragment).eq_ignore_ascii_case("top");
             return is_top.then(|| page(Target::both([0.0; 2])));
         };
-        let spot = Spot::of(drawing, (document, styles), &order, found)?;
+        let mut spot = Spot::of(drawing, (document, styles), &order, found)?;
+        let (node, _) = order[found];
+        spot.top -= styles.of(node).map_or(0.0, |style| style.scroll_margin);
         Some(drawing.bring_into_view(&spot, across))
     }
 }
@@ -123,10 +125,20 @@ impl Spot {
             places[node.index()] = at;
         }
         let place_of = |node: NodeId| places.get(node.index()).copied().unwrap_or(usize::MAX);
+        // It, or something around it that comes after what is looked for, is out of the flow.
+        let is_apart = |node: NodeId| {
+            let parent = |node: &NodeId| document.nodes.get(*node)?.parent;
+            std::iter::successors(Some(node), parent)
+                .take_while(|&node| place_of(node) != usize::MAX)
+                .any(|node| {
+                    let position = styles.of(node).map(|style| style.position);
+                    matches!(position, Some(Position::Absolute | Position::Fixed))
+                })
+        };
         let mut nearest = (usize::MAX, None);
         let mut look = |node: NodeId, spot: Spot| {
             let at = place_of(node);
-            if at < nearest.0 {
+            if at < nearest.0 && (at == found || !is_apart(node)) {
                 nearest = (at, Some(spot));
             }
         };
