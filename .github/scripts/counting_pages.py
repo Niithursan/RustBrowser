@@ -1,8 +1,9 @@
 """Refuse a change that takes a saved page off the pages that count without a reason.
 
-`engine/tests/saved-pages/counting.txt` says which saved pages have to pass. A page that
-counts leaves only with a written reason, `left REASON` (issue #248), and the check itself
-sees only the new list. This compares it with the list the change started from:
+In `engine/tests/saved-pages/`, `counting.txt` says which saved pages have to pass and
+`memory.txt` which have to meet their memory budget, as `NAME@ZOOM`. A page that counts
+leaves only with a written reason, `left REASON` (issues #248 and #251), and the checks
+themselves see only the new lists. This compares them with those the change started from:
 
     BASE=<commit> HEAD=<commit> python3 .github/scripts/counting_pages.py
 
@@ -13,7 +14,7 @@ import os
 import subprocess
 import sys
 
-LIST = "engine/tests/saved-pages/counting.txt"
+LISTS = [f"engine/tests/saved-pages/{name}.txt" for name in ("counting", "memory")]
 
 
 def standings(text):
@@ -44,14 +45,16 @@ def main():
         print("There is no commit to compare the list with.")
         return 0
     start = git("merge-base", base, head).strip()
-    if not git("ls-tree", "--name-only", start, "--", LIST):
-        print("There was no list before.")
-        return 0
-    quietly = gone_quietly(git("show", f"{start}:{LIST}"), git("show", f"{head}:{LIST}"))
-    for name in quietly:
-        print(f"::error file={LIST}::{name} counted. It may only leave with a written "
-              f"reason: {name} left REASON")
-    return 1 if quietly else 0
+    is_fine = True
+    for path in LISTS:
+        if not git("ls-tree", "--name-only", start, "--", path):
+            print(f"There was no {path} before.")
+            continue
+        for name in gone_quietly(git("show", f"{start}:{path}"), git("show", f"{head}:{path}")):
+            is_fine = False
+            print(f"::error file={path}::{name} counted. It may only leave with a written "
+                  f"reason: {name} left REASON")
+    return 0 if is_fine else 1
 
 
 if __name__ == "__main__":

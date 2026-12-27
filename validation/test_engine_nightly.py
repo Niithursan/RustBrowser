@@ -41,7 +41,7 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(re.findall(r'^ *permissions:.*\n((?: +[a-z-]+: \w+\n)+)', NIGHTLY, re.M),
                          ['  contents: read\n'])
         # The key that reads the saved pages, and nothing else (test_saved_pages.py).
-        self.assertEqual(re.findall(r'secrets\.(\w+)', NIGHTLY), ['SAVED_PAGES_KEY'])
+        self.assertEqual(set(re.findall(r'secrets\.(\w+)', NIGHTLY)), {'SAVED_PAGES_KEY'})
         self.assertNotIn('github.token', NIGHTLY)
         self.assertEqual(NIGHTLY.count('actions/checkout@'), NIGHTLY.count('persist-credentials: false'))
 

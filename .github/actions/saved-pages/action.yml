@@ -1,7 +1,8 @@
 name: Check the saved pages
 description: >-
   Opens the saved pages of real sites in the own engine and compares them with what the
-  system engine showed (engine/tests/saved-pages/README.md). The pages belong to their sites
+  system engine showed, and on Windows the memory they take with their budgets
+  (engine/tests/saved-pages/README.md). The pages belong to their sites
   and this run is public: only names and numbers may leave it (decision record 0013).
 inputs:
   key:
@@ -11,6 +12,10 @@ inputs:
   without-key:
     description: skip, with a visible note, or fail
     required: true
+  both-zooms:
+    description: "'true' to measure the memory at 150% zoom too, not only at 100%"
+    required: false
+    default: 'false'
 runs:
   using: composite
   steps:
@@ -37,6 +42,17 @@ runs:
       env:
         SAVED_PAGES: ${{ github.workspace }}/saved-pages-private
       run: cargo run --release --locked -p own-engine-saved-pages --no-default-features -- judge
+    # Page processes, whose memory this is, are only there on Windows. Also done if a page
+    # looks wrong above.
+    - if: ${{ !cancelled() && inputs.key != '' && runner.os == 'Windows' }}
+      shell: bash
+      env:
+        SAVED_PAGES: ${{ github.workspace }}/saved-pages-private
+        PAGE_LOCKDOWN: appcontainer
+        ZOOMS: ${{ inputs.both-zooms == 'true' && '--both-zooms' || '' }}
+      run: |
+        cargo build --release --locked -p rust-browser-page
+        cargo run --release --locked -p own-engine-saved-pages --no-default-features -- memory $ZOOMS
     - if: always() && inputs.key != ''
       shell: bash
       run: rm -rf saved-pages-private
