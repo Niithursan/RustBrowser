@@ -1584,7 +1584,8 @@ pages, following links, finding, copying and zooming, and compares with what Web
 answered. On Windows `memory` in place of `judge` opens the pages in
 page processes, after `cargo build --release -p rust-browser-page`, and compares the most
 memory each takes with its budget: what WebView2 needs for the same page. How is in
-`engine/tests/saved-pages/README.md`.
+`engine/tests/saved-pages/README.md`. `speed` times each page on Windows and compares with
+the goals; pull requests show the times before and after the change and never fail for them.
 
 Every night a workflow on `main` also draws the other 14,982 public pages that run no
 script, and fuzzes the HTML, CSS, PNG, JPEG, GIF, `data:` and web address readers, the reader of servers'

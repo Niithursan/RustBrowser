@@ -25,6 +25,11 @@ saved-pages COMMAND [NAME...]
             Prints names and numbers only
       --both-zooms   at 150% zoom too, not only at 100%
       --update-list  let the pages that meet their budget count from now on
+  speed     Time the pages in page processes and compare with the goals (Windows, after
+            the same build; use the computer for nothing else). Prints names and numbers only
+      --report-only  do not fail for a goal that is missed
+      --save=FILE    keep the times in this file
+      --before=FILE  show the times kept there beside these
   save      Fetch pages slowly, and record what the system engine shows
   by-hand   The same for pages that a person has to open, in a window
   record    Record the system engine's layout again, of the pages as they are
@@ -45,6 +50,8 @@ const TASKS: &str = "tasks.txt";
 const ANSWERS: &str = "answers.txt";
 #[cfg(windows)]
 const MEMORY: &str = "memory.txt";
+#[cfg(not(windows))]
+const ONLY_ON_WINDOWS: &str = "page processes are only there on Windows";
 
 /// A list in this public repository.
 fn list_at(name: &str) -> PathBuf {
@@ -229,11 +236,7 @@ impl Work {
             .map(|page| self.entries[page].name.as_str())
             .collect();
         pages.retain(|page| chosen.contains(&page.page()));
-        let program = std::env::current_exe().map_err(|e| e.to_string())?;
-        let program = program.with_file_name("rust-browser-page.exe");
-        if !program.is_file() {
-            return Err("the page program is not beside this one: build rust-browser-page".into());
-        }
+        let program = page_program()?;
         let report = budget::check(
             &pages,
             |entry| self.folder(entry),
@@ -258,10 +261,78 @@ impl Work {
         Ok(())
     }
 
+    /// Compares how long the pages take in page processes with the goals.
+    #[cfg(windows)]
+    fn speed(&self, arguments: &[String]) -> Result<(), String> {
+        use own_engine_saved_pages::page_process::PageProcesses;
+        use own_engine_saved_pages::speed::{self, Before};
+
+        let (save, arguments) = file_option(arguments, "--save=");
+        let (before, arguments) = file_option(&arguments, "--before=");
+        let ([report_only], names) = options(&arguments, ["--report-only"])?;
+        judge::keep_crashes_quiet();
+        let pages = self.named(&names, |_| true)?;
+        let pages: Vec<Entry> = pages
+            .into_iter()
+            .map(|page| self.entries[page].clone())
+            .collect();
+        let processes = PageProcesses::new(&page_program()?)?;
+        let report = speed::check(
+            &pages,
+            |entry| self.folder(entry),
+            |name| eprintln!("{name}"),
+            |page, files| processes.times(page, files),
+        );
+        let before = before.map_or(Before::NotAsked, |file| {
+            Before::read(std::fs::read_to_string(file).ok().as_deref())
+        });
+        publish(&report.text(&before))?;
+        if let Some(file) = save {
+            let kept = serde_json::to_string_pretty(&report.kept()).map_err(|e| e.to_string())?;
+            std::fs::write(&file, kept).map_err(|e| format!("{}: {e}", file.display()))?;
+        }
+        if !report.is_whole() {
+            return Err("a page could not be timed; see above".to_owned());
+        }
+        if !report_only && !report.meets_every_goal() {
+            return Err("a page misses a goal; see above".to_owned());
+        }
+        Ok(())
+    }
+
     #[cfg(not(windows))]
     fn memory(&self, _: &[String]) -> Result<(), String> {
-        Err("page processes are only there on Windows".to_owned())
+        Err(ONLY_ON_WINDOWS.to_owned())
     }
+
+    #[cfg(not(windows))]
+    fn speed(&self, _: &[String]) -> Result<(), String> {
+        Err(ONLY_ON_WINDOWS.to_owned())
+    }
+}
+
+/// The page program, which has to lie beside this one.
+#[cfg(windows)]
+fn page_program() -> Result<PathBuf, String> {
+    let program = std::env::current_exe().map_err(|e| e.to_string())?;
+    let program = program.with_file_name("rust-browser-page.exe");
+    if !program.is_file() {
+        return Err("the page program is not beside this one: build rust-browser-page".into());
+    }
+    Ok(program)
+}
+
+/// The file that this option names, and the other arguments.
+#[cfg(windows)]
+fn file_option(arguments: &[String], option: &str) -> (Option<PathBuf>, Vec<String>) {
+    let (given, others): (Vec<String>, Vec<String>) = arguments
+        .iter()
+        .cloned()
+        .partition(|argument| argument.starts_with(option));
+    let file = given
+        .last()
+        .map(|given| PathBuf::from(&given[option.len()..]));
+    (file, others)
 }
 
 /// Which of these options are among the arguments, and the names that are the rest.
@@ -561,6 +632,9 @@ fn main() -> ExitCode {
             .map(|()| true),
         "memory" => Work::read()
             .and_then(|work| work.memory(names))
+            .map(|()| true),
+        "speed" => Work::read()
+            .and_then(|work| work.speed(names))
             .map(|()| true),
         _ => system_engine::run(command, names),
     };

@@ -35,6 +35,10 @@ cargo run --release -p own-engine-saved-pages --no-default-features -- tasks
 cargo build --release -p rust-browser-page
 cargo run --release -p own-engine-saved-pages --no-default-features -- memory --both-zooms
 
+# Time every page in a page process and compare with the goals (Windows only, after the
+# same build). Use the computer for nothing else meanwhile.
+cargo run --release -p own-engine-saved-pages --no-default-features -- speed
+
 # Save the pages that are in the list but not there yet, and record them.
 cargo run --release -p own-engine-saved-pages -- save
 cargo run --release -p own-engine-saved-pages -- by-hand
@@ -233,6 +237,38 @@ pictures' files alone are 24 MiB. The page process holds about 130 MiB once the 
 and up to 142 while it is scrolled, and 29 MiB more for a moment as the page completes; the
 browser's copy comes on top. The drafts that show while a page loads are not the reason:
 without them it takes as much.
+
+## Speed
+
+`speed` opens each page in a real page process, locked down as in the browser, at 1920x1080
+and scale 1 with all its files at hand, one page after the other. The table it prints has a
+time and a goal for each of these, and what misses its goal in bold (issue #195). Nothing is
+averaged across pages.
+
+| Moment | Goal | Judged by |
+| --- | --- | --- |
+| First show, page complete | 100 ms, or the system engine's time on that page if longer | The middle of five openings, each in a new page process, after one that does not count |
+| Scroll step | 7 ms | What 95 of 100 turns of the wheel stayed within, 100 CSS pixels each, from the top and back from the end |
+| Resize step, zoom step | 16.7 ms, or the system engine's time on that page if longer | The same of 100 steps, from three screens down |
+| Longest wait while loading | 100 ms | The longest in five more openings, in which the wheel turns again as soon as the last turn is answered |
+
+- **From and to:** from handing the page over, or from the turn of the wheel or the new size,
+  until the browser has its own copy of the new picture. The page process is started and
+  locked down before that, which takes about 18 ms more when a page needs a new one.
+- **A step ends with its last picture,** as the system engine's do: a page that is slow to
+  make its styles for a new size shows with the old ones first. The program waits until the
+  page process uses no processor cycles any more before it takes the next step.
+- **The system engine's time** is the one in the page's `measures.json`. Nothing measures it
+  here again.
+- **`none`** means that there was nothing to time: the page fits into its window and has no
+  scroll step, or it was complete before the wheel could turn. That misses no goal.
+- **On your own computer** the command fails if a page misses a goal. Close other programs
+  first: a build beside it makes first shows twice as long.
+- **In pull requests** the job "Engine speed (reported only)" times the pages with the
+  programs of `main` and then with those of the change, on the same machine, and shows both in
+  its summary. It never fails, as GitHub's machines differ too much. If `main` cannot do this
+  yet, or not every page could be timed there, it says so.
+  `--save=FILE` and `--before=FILE` do the same by hand.
 
 ## How pages are saved
 

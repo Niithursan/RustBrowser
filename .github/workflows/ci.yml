@@ -531,6 +531,32 @@ jobs:
             target/layout-tests/
           if-no-files-found: ignore
 
+  # How long the saved pages take before and after a pull request, for whoever reviews it.
+  # Machines here differ too much to judge by, so this holds nothing up: it is not among what
+  # CI result needs, and it does not fail. The goals are checked on the owner's computer
+  # (issue #195).
+  engine-speed:
+    name: Engine speed (reported only)
+    needs: scope
+    if: github.event_name == 'pull_request' && needs.scope.outputs.engine == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2 # the merge of the pull request, and main before it
+      - name: Install Rust tools
+        run: rustup toolchain install 1.99.1 --profile minimal
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Time the saved pages before and after
+        continue-on-error: true
+        uses: ./.github/actions/saved-pages
+        with:
+          key: ${{ secrets.SAVED_PAGES_KEY }}
+          without-key: skip
+          only-speed: 'true'
+
   result:
     name: CI result
     needs: [scope, windows, release, linux, arch, engine-linux, engine-windows]

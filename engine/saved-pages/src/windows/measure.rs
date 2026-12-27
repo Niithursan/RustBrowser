@@ -6,7 +6,9 @@ use super::memory::engine_memory;
 use super::parts;
 use super::record::{answer_from, engine_version, settle};
 use crate::folder::Folder;
-use crate::recording::{Measures, Memory, MemoryRun, Steps, Times, View, middle};
+use crate::recording::{
+    Measures, Memory, MemoryRun, OPENINGS, STEPS, Steps, Times, View, ZOOMS, middle, tenths,
+};
 use crate::trace::Span;
 use std::time::{Duration, Instant};
 
@@ -19,15 +21,8 @@ const MOST: Duration = Duration::from_secs(75);
 const MEMORY_RUNS: usize = 3;
 /// Two give the same as one alone; with four, Wikipedia's front page read 8% more.
 const MEMORY_AT_ONCE: usize = 2;
-/// How often a page is opened for its times; the first does not count.
-const OPENINGS: usize = 6;
-const STEPS: u32 = 100;
 /// How often the steps are taken until each has its picture.
 const TRIES: usize = 4;
-/// The same steps as the own engine's (`engine/tests/measure.rs`).
-const ZOOMS: [f64; 18] = [
-    1.0, 1.1, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0, 4.0, 5.0, 4.0, 3.0, 2.5, 2.0, 1.75, 1.5, 1.25, 1.1,
-];
 
 /// Reads the memory once a second until it no longer changes.
 fn settled(browser: &mut Browser) -> Result<f64> {
@@ -179,10 +174,6 @@ fn steps(
         gap *= 2;
     }
     Err("a step has no picture in the trace".to_owned())
-}
-
-fn tenths(number: f64) -> f64 {
-    (number * 10.0).round() / 10.0
 }
 
 /// Measures each of these pages, and calls `then` with what was found. The memory of all is

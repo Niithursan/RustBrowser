@@ -162,6 +162,15 @@ pub struct MemoryRun {
     pub most: f64,
 }
 
+/// How often a page is opened for its times; the first does not count.
+pub const OPENINGS: usize = 6;
+/// How many steps are taken of each kind.
+pub const STEPS: u32 = 100;
+/// The zooms of the zoom steps, in both engines, as in `engine/tests/measure.rs`.
+pub const ZOOMS: [f64; 18] = [
+    1.0, 1.1, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0, 4.0, 5.0, 4.0, 3.0, 2.5, 2.0, 1.75, 1.5, 1.25, 1.1,
+];
+
 /// In milliseconds, until the picture that shows it is ready (issue #195).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Times {
@@ -178,6 +187,11 @@ pub struct Steps {
     /// What half of the steps stayed within, and what 95 of 100 did.
     pub half: f64,
     pub most: f64,
+}
+
+/// A time as precisely as it says anything.
+pub fn tenths(number: f64) -> f64 {
+    (number * 10.0).round() / 10.0
 }
 
 /// The middle one by size, or the larger of the two in the middle.

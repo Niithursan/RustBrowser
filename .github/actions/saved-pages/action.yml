@@ -2,8 +2,8 @@ name: Check the saved pages
 description: >-
   Opens the saved pages of real sites in the own engine and compares them with what the
   system engine showed, does the reading tasks on them and compares with what it answered,
-  and on Windows compares the memory they take with their budgets
-  (engine/tests/saved-pages/README.md). The pages belong to their sites
+  and on Windows compares the memory they take with their budgets. Or only times them, before
+  and after a change (engine/tests/saved-pages/README.md). The pages belong to their sites
   and this run is public: only names and numbers may leave it (decision record 0013).
 inputs:
   key:
@@ -15,6 +15,12 @@ inputs:
     required: true
   both-zooms:
     description: "'true' to measure the memory at 150% zoom too, not only at 100%"
+    required: false
+    default: 'false'
+  only-speed:
+    description: >-
+      'true' to do nothing but time the pages on Windows, first with the programs of the
+      commit before the last (a checkout with fetch-depth 2), then with these. Never fails for a goal
     required: false
     default: 'false'
 runs:
@@ -38,20 +44,20 @@ runs:
         ssh-key: ${{ inputs.key }}
         persist-credentials: false
         path: saved-pages-private
-    - if: inputs.key != ''
+    - if: inputs.key != '' && inputs.only-speed != 'true'
       shell: bash
       env:
         SAVED_PAGES: ${{ github.workspace }}/saved-pages-private
       run: cargo run --release --locked -p own-engine-saved-pages --no-default-features -- judge
     # Also done if a page looks wrong above.
-    - if: ${{ !cancelled() && inputs.key != '' }}
+    - if: ${{ !cancelled() && inputs.key != '' && inputs.only-speed != 'true' }}
       shell: bash
       env:
         SAVED_PAGES: ${{ github.workspace }}/saved-pages-private
       run: cargo run --release --locked -p own-engine-saved-pages --no-default-features -- tasks
     # Page processes, whose memory this is, are only there on Windows. Also done if a page
     # looks wrong above.
-    - if: ${{ !cancelled() && inputs.key != '' && runner.os == 'Windows' }}
+    - if: ${{ !cancelled() && inputs.key != '' && inputs.only-speed != 'true' && runner.os == 'Windows' }}
       shell: bash
       env:
         SAVED_PAGES: ${{ github.workspace }}/saved-pages-private
@@ -60,6 +66,33 @@ runs:
       run: |
         cargo build --release --locked -p rust-browser-page
         cargo run --release --locked -p own-engine-saved-pages --no-default-features -- memory $ZOOMS
+    # Both one after the other on this machine, as machines differ more than changes do. The
+    # programs from before are built in a folder of their own: in a shared one Cargo takes them
+    # for those of this checkout, as only the crates' places within it count. They write their times into a file, as the messages between the two
+    # programs may have changed since; they may also be too old to do that. Both read the list
+    # of pages of this checkout, which is the one that fits the pages.
+    - if: inputs.key != '' && inputs.only-speed == 'true'
+      shell: bash
+      env:
+        SAVED_PAGES: ${{ github.workspace }}/saved-pages-private
+        SAVED_PAGES_LISTS: ${{ github.workspace }}/engine/tests/saved-pages
+        PAGE_LOCKDOWN: appcontainer
+      run: |
+        kept="$(cygpath -m "$RUNNER_TEMP")/speed-before.json"
+        before="$(cygpath -m "$RUNNER_TEMP")/before"
+        build() {
+          cargo build --release --locked -p rust-browser-page &&
+            cargo build --release --locked -p own-engine-saved-pages --no-default-features
+        }
+        git worktree add --detach "$before" HEAD^1
+        # Without a summary, so that only the table with both is in it.
+        if ! (cd "$before" && build &&
+              env -u GITHUB_STEP_SUMMARY target/release/saved-pages \
+                speed --report-only "--save=$kept" > /dev/null); then
+          echo 'The commit before could not be timed whole.'
+        fi
+        build
+        target/release/saved-pages speed --report-only "--before=$kept"
     - if: always() && inputs.key != ''
       shell: bash
       run: rm -rf saved-pages-private
