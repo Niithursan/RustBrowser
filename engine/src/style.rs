@@ -955,7 +955,12 @@ impl Styles {
     pub fn go_by_area(&self) -> bool {
         self.made_for.sides != Sides::default()
             || !self.made_for.media.is_empty()
-            || !self.made_for.sources.is_empty()
+            || self.made_for.sources.go_by_area()
+    }
+
+    /// The `<source>` whose file the picture at `node` shows.
+    fn source<'a>(&self, document: &'a Document, node: NodeId) -> Option<&'a Element> {
+        document.element(*self.sources.get(&node)?)
     }
 
     /// The address of the file that the picture `element` at `node` shows, as written.
@@ -965,7 +970,7 @@ impl Styles {
         node: NodeId,
         element: &'a Element,
     ) -> Option<&'a str> {
-        let source = self.sources.get(&node).and_then(|at| document.element(*at));
+        let source = self.source(document, node);
         let own = || {
             element
                 .attribute("src")
@@ -992,7 +997,7 @@ impl Styles {
         node: NodeId,
         element: &'a Element,
     ) -> &'a Element {
-        let source = self.sources.get(&node).and_then(|at| document.element(*at));
+        let source = self.source(document, node);
         let has_size = |source: &&Element| {
             source.attribute("width").is_some() || source.attribute("height").is_some()
         };
@@ -3183,6 +3188,25 @@ mod tests {
     fn colours_with_transparency_compute_to_bytes() {
         let (document, styles, _) = styled("<p id=p style='color: rgba(0, 128, 0, 0.5)'>");
         assert_eq!(style_of(&document, &styles, "p").color.a, 128);
+    }
+
+    #[test]
+    fn sources_are_not_read_again_for_every_picture() {
+        // Pictures and what the source says both grow: reading all of it for each picture
+        // would take 64 times as long.
+        let time = |many: usize| {
+            let source = |srcset: &str, media: &str| {
+                let picture = "<img>".repeat(many);
+                format!("<picture><source srcset='{srcset}' media='{media}'>{picture}</picture>")
+            };
+            let page = source(&"a 2x, ".repeat(many), "") + &source("a", &"print, ".repeat(many));
+            let start = std::time::Instant::now();
+            styled(&page);
+            start.elapsed()
+        };
+        let least = (0..3).map(|_| time(1000)).min().unwrap_or_default();
+        let many = time(8000);
+        assert!(many < least * 24, "{least:?} became {many:?}");
     }
 
     #[test]

@@ -223,7 +223,6 @@ fn a_picture_has_the_size_it_is_given_and_keeps_its_shape() {
     ]);
 }
 
-/// Edge's numbers, for this picture's shape.
 #[test]
 fn a_picture_shows_the_first_source_that_suits() {
     // 40 by 24 or 20 by 12 in green is the source, 10 by 6 in red its own file.
@@ -295,6 +294,7 @@ fn a_source_that_states_a_size_gives_the_picture_that_size() {
     ]);
 }
 
+/// Edge's numbers, for this picture's shape.
 #[test]
 fn a_picture_keeps_its_shape_in_a_flex_container() {
     let flex = |style: &str, picture: &str| {

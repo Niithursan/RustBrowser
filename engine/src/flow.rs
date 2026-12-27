@@ -287,7 +287,7 @@ impl Picture {
 pub enum Containing {
     /// The page area.
     Page,
-    /// The padding box of a positioned box, by its place in
+    /// The padding box of a positioned box or one with a `transform`, by its place in
     /// [`FlowTree::boxes`].
     Box(usize),
     /// A positioned inline element, by its place in [`FlowTree::layers`].

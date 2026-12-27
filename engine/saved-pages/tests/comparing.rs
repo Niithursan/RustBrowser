@@ -544,6 +544,20 @@ fn a_picture_of_a_kind_we_do_not_have_may_be_any_size_if_the_page_gives_none() {
 }
 
 #[test]
+fn a_logo_of_another_size_still_has_to_be_in_its_place() {
+    for style in [
+        "position: relative; left: 200px",
+        "position: relative; top: 200px",
+    ] {
+        let numbers = with_logo(&format!(
+            "<img alt=L src=b.svg style='width: 20px; {style}'>"
+        ));
+        assert_eq!(numbers.excepted.unsized_pictures, 0, "{style}: {numbers:?}");
+        assert_eq!(numbers.pictures_misplaced, 1, "{style}");
+    }
+}
+
+#[test]
 fn a_logo_of_the_right_size_is_judged_like_any_picture() {
     let own = "<img alt=L src=b.svg style='width: 80px; max-height: 40px";
     let same = with_logo("<img alt=L src=b.svg width=80 height=40>");

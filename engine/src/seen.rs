@@ -80,7 +80,8 @@ pub struct SeenPlace {
     pub sight: Sight,
     /// How much of it something around it cuts off, from 0 to 1.
     pub cut: f32,
-    /// How much of it is still cut off once the boxes around it are scrolled to it.
+    /// How much of it is still cut off once the boxes around it are scrolled to it. Only
+    /// known for text: for a picture it is the same as `cut`.
     pub cut_for_good: f32,
 }
 

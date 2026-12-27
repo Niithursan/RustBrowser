@@ -726,8 +726,12 @@ fn judge_pictures(
         };
         let is_placed = sideways(system, own) <= MOVED && drift(system, own, both) <= PICTURE_MOVED;
         let is_sized = is_sized(2) && is_sized(3);
-        if is_unsized && !is_sized {
-            // Another size also moves it, such as one that stands on the right.
+        // Another size moves its left edge if it stands on the right, and its top on a line.
+        let end = |place: Rect| [place[0], place[1] + place[3], place[2], 0.0];
+        let is_beside = is_placed
+            || (sideways(system, own) <= MOVED
+                && drift(end(system), end(own), both) <= PICTURE_MOVED);
+        if is_unsized && !is_sized && is_beside && cut <= MOST_CUT {
             numbers.excepted.unsized_pictures += 1;
         } else if !is_sized || !is_placed || cut > MOST_CUT {
             numbers.pictures_misplaced += 1;

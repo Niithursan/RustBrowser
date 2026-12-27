@@ -10,18 +10,20 @@ use crate::dom::{Document, Element, Namespace, NodeId};
 use crate::image;
 use std::collections::HashMap;
 
-/// How many children of a `<picture>` before the `<img>` are looked at. Without a limit,
-/// one with as many pictures as sources would take a time that grows with both.
+/// How many children of a `<picture>` are looked at: an `<img>` after them shows its own
+/// file. Without a limit, one with as many pictures as sources, or with a long `srcset`,
+/// would take a time that grows with both.
 const MOST_LOOKED_AT: usize = 64;
 
-/// What the `media` attributes that go by the page area said when the styles were made,
-/// by what is written in them.
+/// What the `media` attributes said when the styles were made, by what is written in them.
 #[derive(Clone, Debug, Default)]
 pub struct SourceMedia(HashMap<String, (MediaList, bool)>);
 
 impl SourceMedia {
-    pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
+    /// Whether another page area can make a difference to any.
+    pub fn go_by_area(&self) -> bool {
+        let mut all = self.0.values();
+        all.any(|(list, _)| matches!(list, MediaList::GoesByArea(_)))
     }
 
     /// Whether each says the same in another page area.
@@ -44,9 +46,7 @@ impl SourceMedia {
         }
         let list = MediaList::read(&parser::component_values(written), ignored);
         let held = list.holds(viewport);
-        if matches!(list, MediaList::GoesByArea(_)) {
-            self.0.insert(written.to_owned(), (list, held));
-        }
+        self.0.insert(written.to_owned(), (list, held));
         held
     }
 }
@@ -66,10 +66,9 @@ pub fn chosen(
     if !document.element(holder)?.is(Namespace::Html, "picture") {
         return None;
     }
-    let mut next = document.nodes.get(holder)?.first_child;
-    for _ in 0..MOST_LOOKED_AT {
-        let at = next.filter(|at| *at != node)?;
-        next = document.nodes.get(at)?.next_sibling;
+    let children = || document.nodes.children(holder).take(MOST_LOOKED_AT);
+    let before = children().position(|child| child == node)?;
+    for at in children().take(before) {
         let Some(source) = document.element(at) else {
             continue;
         };

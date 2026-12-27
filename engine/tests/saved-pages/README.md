@@ -66,7 +66,7 @@ does in every view. It fails if any of this is true (issue #190):
 Backgrounds, drawings (`<svg>`) and the title are not compared. A picture of a kind that
 the own engine does not have (SVG, WebP) only has to keep its place and size (issue #187).
 
-Accepted exceptions, each counted in words in a column of its own. A new one needs the
+Accepted exceptions, each counted in a column of its own, in words but for the last. A new one needs the
 owner's agreement and a written reason:
 
 - GOV.UK's footer may have its links in one column: what is in a `<footer>` there may stand

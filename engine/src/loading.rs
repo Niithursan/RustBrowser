@@ -1151,6 +1151,12 @@ impl Loading {
         if !matches!(asked.state, State::Open) {
             return false;
         }
+        // Only a picture shows why it is missing.
+        #[cfg(feature = "layout-tests")]
+        let delivery = match (asked.kind, delivery) {
+            (FileKind::StyleSheet, Delivery::Failed) => Delivery::Missing,
+            (_, delivery) => delivery,
+        };
         match (asked.kind, delivery) {
             (kind, Delivery::Missing) => {
                 asked.state = State::Missing;

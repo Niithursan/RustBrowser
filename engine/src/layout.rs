@@ -942,7 +942,8 @@ impl Layout {
     }
 
     /// Moves the boxes that have a `transform` from where they are laid out, each with all
-    /// that is in it. Nothing else goes by that, but for how far the page scrolls.
+    /// that is in it. Nothing else goes by that, but for how far the page and boxes scroll:
+    /// to both places, so the shift is noted.
     fn transform(&mut self) {
         for layer in &self.tree.layers {
             let style = layer.source.style(&self.styles);
@@ -954,6 +955,9 @@ impl Layout {
             if let Some(block) = index.and_then(|index| self.boxes.get_mut(index)) {
                 let [right, down] = moves.of([block.width, block.height]);
                 (block.x, block.y) = (block.x + right, block.y + down);
+                if let Some(shift) = index.and_then(|index| self.shifts.get_mut(index)) {
+                    *shift = (shift.0 + right, shift.1 + down);
+                }
             }
         }
     }
@@ -1504,7 +1508,7 @@ impl Layout {
                 }
                 Walk::Lines(flow, at) => {
                     if let Some(paragraph) = paragraph(&tree, flow, at) {
-                        self.add_lines(paragraph);
+                        self.add_lines(paragraph, &walk);
                     }
                 }
                 Walk::OpenShrunk(flow) => self.open_shrunk(flow, &mut walk),
@@ -1785,7 +1789,8 @@ impl Layout {
 
     /// Adds a paragraph's lines to the innermost box. Lines settle the margins
     /// above them.
-    fn add_lines(&mut self, paragraph: &Paragraph) {
+    /// `walk` is what is still to do after them.
+    fn add_lines(&mut self, paragraph: &Paragraph, walk: &[Walk]) {
         self.count(paragraph.chunks.len());
         let top = self.settle();
         let Some(frame) = self.frames.last() else {
@@ -1858,9 +1863,11 @@ impl Layout {
             line.y += top;
         }
         if let Some(left) = &mut self.flow.lines_left {
-            // Once none are left, nothing after them counts.
+            // Once none are left, nothing after them counts. The box ends as any other does
+            // if there is nothing.
             if *left > 0
                 && let Some(last) = lines.get(*left - 1)
+                && (lines.len() > *left || a_block_follows(walk))
                 && let Some(frame) = self.frames.last_mut()
             {
                 frame.cut = Some(last.y + last.height);
@@ -2396,7 +2403,14 @@ impl Layout {
         let floats = self.flow.floats.bottom(Clear::BOTH);
         let quirky = self.drops_quirky_margins(frame.flow);
         let in_flow = self.flow.cursor + self.flow.pending.total_inside(quirky);
-        let bottom = frame.cut.unwrap_or(in_flow.max(floats));
+        // One that ends after so many lines never grows for its floats.
+        let floats_count = self.flow.lines_left.is_none();
+        let bottom = if floats_count {
+            in_flow.max(floats)
+        } else {
+            in_flow
+        };
+        let bottom = frame.cut.unwrap_or(bottom);
         let used = frame.clamp(frame.height.unwrap_or(bottom - frame.above));
         let own = self.own(frame.flow).copied();
         // A flex container and a grid say themselves where their items go.
@@ -2874,7 +2888,6 @@ impl Layout {
             if let Some(around) = self.frames.last_mut() {
                 around.cut = cut;
             }
-            return;
         }
         self.flow.pending.add(frame.margin_bottom);
     }
@@ -3122,6 +3135,25 @@ impl Layout {
             }
         }
     }
+}
+
+/// Whether a block or more text comes next in the same box. What floats or is out of the
+/// flow does not count.
+fn a_block_follows(walk: &[Walk]) -> bool {
+    let next = walk.iter().rev().find(|step| {
+        let skipped = matches!(
+            step,
+            Walk::Close | Walk::Out(_) | Walk::Float(_) | Walk::OpenShrunk(_)
+        );
+        !skipped
+    });
+    let follows = |step: &Walk| {
+        matches!(
+            step,
+            Walk::Open(_) | Walk::OpenAlone(_) | Walk::Paragraph(..) | Walk::Lines(..)
+        )
+    };
+    next.is_some_and(follows)
 }
 
 /// How wide a block's content box is and how far its border box is from the
@@ -3764,7 +3796,7 @@ mod tests {
             overflow: hidden; width: 30px";
         // What the box says besides, what is in it, and the top and height of each element.
         type Place<'a> = (&'a str, [f32; 2]);
-        let cases: [(&str, &str, &[Place]); 21] = [
+        let cases: [(&str, &str, &[Place]); 27] = [
             ("", "aaa bbb ccc ddd", &[("x", [0.0, 20.0])]),
             ("", "aaa bbb", &[("x", [0.0, 20.0])]),
             ("", "aaa", &[("x", [0.0, 10.0])]),
@@ -3820,6 +3852,39 @@ mod tests {
                 &[("x", [0.0, 30.0]), ("a", [5.0, 10.0]), ("b", [20.0, 10.0])],
             ),
             ("", "aaa<br><br>bbb", &[("x", [0.0, 20.0])]),
+            // It never grows for its floats.
+            (
+                "",
+                "<div style='float: left; width: 5px; height: 50px'></div>aa",
+                &[("x", [0.0, 10.0])],
+            ),
+            // The last margin only goes away if another block follows.
+            (
+                "",
+                "<p id=a style='margin: 7px 0'>aaa bbb</p>",
+                &[("x", [0.0, 34.0]), ("a", [7.0, 20.0])],
+            ),
+            (
+                "",
+                "<p id=a style='margin-bottom: 9px'>aaa bbb</p><p id=b></p>",
+                &[("x", [0.0, 20.0]), ("a", [0.0, 20.0]), ("b", [29.0, 0.0])],
+            ),
+            (
+                "",
+                "<p style='margin-bottom: 9px'>aaa bbb</p><p style='float: left'>q</p>",
+                &[("x", [0.0, 29.0])],
+            ),
+            (
+                "",
+                "<p style='margin-bottom: 9px'>aaa bbb</p><p style='position: absolute'>q</p>",
+                &[("x", [0.0, 29.0])],
+            ),
+            (
+                "",
+                "<div id=a style='padding-bottom: 3px'><p style='margin-bottom: 9px'>aaa bbb</p>\
+                 </div>",
+                &[("x", [0.0, 32.0]), ("a", [0.0, 32.0])],
+            ),
             // Not those of a box that is laid out on its own.
             (
                 "",
