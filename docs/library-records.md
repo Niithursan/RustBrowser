@@ -46,7 +46,9 @@ already used the same release for its own addresses.
 
 **What it does here.** It reads and resolves every address on a page and in its style
 sheets, and gives the host and port that decide which site an address belongs to. All of
-this is text written by strangers.
+this is text written by strangers. Since 2026-12-26 the engine also uses `icu_normalizer`
+directly, to take the accents off a page's text when the person looks for words in it
+(issue #232).
 
 **Who makes it.** The Servo project (<https://github.com/servo/rust-url>). On crates.io
 its team and three people can publish it. `idna_adapter` is by Henri Sivonen (Mozilla),
@@ -436,7 +438,7 @@ for many bytes at a time.
 **Past flaws.** None of the three had an entry in the RustSec database on 2026-12-23.
 
 **Limits we add.** The size a file claims is checked before room is made for its pixels:
-16,384 a side, 64 megapixels, and 256 MiB for all of a page's pictures. Compressed text and
+16,384 a side, 64 megapixels, and 256 MiB for all pictures of a page that are decoded at once. Compressed text and
 colour profiles are skipped. If it panics, only that picture is missing (`engine/src/image.rs`). It is fuzzed
 every night.
 

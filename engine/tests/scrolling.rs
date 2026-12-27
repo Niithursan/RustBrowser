@@ -32,7 +32,8 @@ fn draw(page: &mut Page, width: u32, height: u32, scale: f32) -> Picture {
     assert!(page.set_viewport(Viewport {
         width,
         height,
-        scale
+        scale,
+        scrollbar: 0
     }));
     let mut picture = Picture::new(width, height).unwrap();
     page.draw(&mut picture).unwrap();
@@ -47,7 +48,7 @@ fn press(page: &mut Page, key: Key) -> Vec<Event> {
 }
 
 fn scrolled(y: f32) -> Vec<Event> {
-    vec![Event::Scrolled { y }]
+    vec![Event::Scrolled { x: 0.0, y }]
 }
 
 #[test]
@@ -58,7 +59,10 @@ fn a_scrolled_page_shows_what_a_taller_picture_shows_lower_down() {
         let mut page = boxes();
         let top = draw(&mut page, width, 400 * scale, scale as f32);
         assert!(top.pixels() == &whole.pixels()[..top.pixels().len()]);
-        assert_eq!(page.input(Input::Wheel { y: 301.0 }), scrolled(301.0));
+        assert_eq!(
+            page.input(Input::Wheel { x: 0.0, y: 301.0 }),
+            scrolled(301.0)
+        );
         let lower = draw(&mut page, width, 400 * scale, scale as f32);
         let from = (301 * scale) as usize * row;
         assert!(
@@ -73,12 +77,27 @@ fn scroll_positions_are_css_pixels_and_stop_at_the_ends_of_the_page() {
     let mut page = tall();
     draw(&mut page, 200, 800, 2.0);
     // 800 screen pixels at scale 2 show 400 CSS pixels.
-    assert_eq!(page.input(Input::Wheel { y: -10.0 }), []);
-    assert_eq!(page.input(Input::Wheel { y: 100.0 }), scrolled(100.0));
-    assert_eq!(page.input(Input::Wheel { y: 1e9 }), scrolled(2600.0));
-    assert_eq!(page.input(Input::Wheel { y: 10.0 }), []);
-    assert_eq!(page.input(Input::Wheel { y: f32::NAN }), []);
-    assert_eq!(page.input(Input::Wheel { y: -600.0 }), scrolled(2000.0));
+    assert_eq!(page.input(Input::Wheel { x: 0.0, y: -10.0 }), []);
+    assert_eq!(
+        page.input(Input::Wheel { x: 0.0, y: 100.0 }),
+        scrolled(100.0)
+    );
+    assert_eq!(
+        page.input(Input::Wheel { x: 0.0, y: 1e9 }),
+        scrolled(2600.0)
+    );
+    assert_eq!(page.input(Input::Wheel { x: 0.0, y: 10.0 }), []);
+    assert_eq!(
+        page.input(Input::Wheel {
+            x: 0.0,
+            y: f32::NAN
+        }),
+        []
+    );
+    assert_eq!(
+        page.input(Input::Wheel { x: 0.0, y: -600.0 }),
+        scrolled(2000.0)
+    );
 }
 
 #[test]
@@ -120,7 +139,7 @@ fn scroll_keys_move_by_lines_screens_and_to_the_ends() {
 fn input_that_scrolls_nothing_changes_nothing() {
     let mut page = tall();
     // No page area yet.
-    assert_eq!(page.input(Input::Wheel { y: 50.0 }), []);
+    assert_eq!(page.input(Input::Wheel { x: 0.0, y: 50.0 }), []);
     draw(&mut page, 200, 400, 1.0);
     assert_eq!(press(&mut page, Key::Character('a')), []);
     assert_eq!(press(&mut page, Key::Enter), []);
@@ -154,14 +173,17 @@ fn a_page_scrolls_to_contents_that_stick_out_of_their_box() {
 fn a_new_size_keeps_the_scroll_position_while_the_page_is_long_enough() {
     let mut page = tall();
     draw(&mut page, 200, 400, 1.0);
-    page.input(Input::Wheel { y: 2000.0 });
+    page.input(Input::Wheel { x: 0.0, y: 2000.0 });
     draw(&mut page, 300, 500, 1.0);
     assert_eq!(page.next_event(), None);
     // The same area at twice the scale shows half as much of the page.
     draw(&mut page, 300, 500, 2.0);
     assert_eq!(page.next_event(), None);
     draw(&mut page, 300, 1800, 1.0);
-    assert_eq!(page.next_event(), Some(Event::Scrolled { y: 1200.0 }));
+    assert_eq!(
+        page.next_event(),
+        Some(Event::Scrolled { x: 0.0, y: 1200.0 })
+    );
     assert_eq!(page.next_event(), None);
 }
 
@@ -174,7 +196,8 @@ fn scrolling_right_after_a_new_size_starts_from_where_the_page_then_is() {
     assert!(page.set_viewport(Viewport {
         width: 200,
         height: 1800,
-        scale: 1.0
+        scale: 1.0,
+        scrollbar: 0
     }));
     assert_eq!(press(&mut page, Key::Up), scrolled(1160.0));
     // Nothing older is reported after it.

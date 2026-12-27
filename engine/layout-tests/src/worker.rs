@@ -139,13 +139,8 @@ pub fn serve(checkout: Checkout, fonts: &Path) -> Result<(), String> {
 
 /// The shipped fonts and, from the checkout, Ahem.
 fn load_fonts(checkout: &Checkout, folder: &Path) -> Result<Fonts, String> {
-    let mut files = Fonts::NAMES.map(|_| Vec::new());
-    for (file, name) in files.iter_mut().zip(Fonts::NAMES) {
-        let path = folder.join(name);
-        *file = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-    }
     let ahem = checkout.bytes("fonts/Ahem.ttf").unwrap_or_default();
-    Ok(Fonts::new(files).with_ahem(ahem))
+    Ok(Fonts::from_folder(folder)?.with_ahem(ahem))
 }
 
 /// A page, drawn.
@@ -263,6 +258,7 @@ impl Worker {
             width: WIDTH,
             height: HEIGHT,
             scale: 1.0,
+            scrollbar: 0,
         });
         let picture = Picture::new(WIDTH, HEIGHT);
         let mut picture = picture.ok_or_else(|| gave_up("no picture of this size"))?;

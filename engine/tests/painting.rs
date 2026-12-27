@@ -29,7 +29,8 @@ fn load(contents: &str) -> Page {
     assert!(page.set_viewport(Viewport {
         width: 200,
         height: 100,
-        scale: 1.0
+        scale: 1.0,
+        scrollbar: 0
     }));
     page
 }
@@ -59,15 +60,26 @@ fn overlap(contents: &str) -> [u8; 3] {
     colours(contents, [(30, 30)])[0]
 }
 
-/// Neither its offsets nor its `z-index` hold, and nothing is placed in it.
+/// It stays where it is in the page, so its offsets say nothing, but the rest of what a
+/// position does it does, as in Edge.
 #[test]
-fn a_sticky_box_is_like_any_box_without_a_position() {
+fn a_sticky_box_does_not_move_but_holds_and_orders_what_is_in_it() {
     for sticky in ["sticky", "-webkit-sticky"] {
-        let style = format!("position: relative; position: {sticky}; top: 20px; z-index: 3");
-        let first = format!("<div class=r style='{style}'></div>");
-        assert_eq!(overlap(&format!("{first}<div class='g up'></div>")), GREEN);
+        let style = format!("position: {sticky}; top: 20px; left: 20px");
+        let red = |more: &str| format!("<div class=r style='{style}; {more}'></div>");
+        let below = "<div class='g up'></div>";
+        // It is over what has no position, and `z-index` holds.
+        assert_eq!(overlap(&format!("{}{below}", red(""))), RED);
+        let below = "<div class='g up' style='position: relative; z-index: 1'></div>";
+        assert_eq!(overlap(&format!("{}{below}", red(""))), GREEN);
+        assert_eq!(overlap(&format!("{}{below}", red("z-index: 2"))), RED);
+        // What is in it never gets over something above it.
+        let within = "<div class=r style='position: relative; z-index: 9'></div>";
+        let around = format!("<div style='height: 40px; {style}'>{within}</div>");
+        assert_eq!(overlap(&format!("{around}{below}")), GREEN);
+        // Its own place is what `absolute` counts from.
         let around = format!("<div class=r style='margin: 20px; {style}'><div class='b a'>");
-        assert_eq!(colours(&around, [(5, 5), (65, 25)]), [BLUE, WHITE]);
+        assert_eq!(colours(&around, [(5, 5), (25, 25)]), [WHITE, BLUE]);
     }
 }
 
@@ -336,7 +348,8 @@ fn opacity_without_room_for_copies_fades_each_thing_instead() {
     assert!(page.set_viewport(Viewport {
         width: 4000,
         height: 4000,
-        scale: 1.0
+        scale: 1.0,
+        scrollbar: 0
     }));
     let mut picture = Picture::new(4000, 4000).unwrap();
     assert_eq!(page.draw(&mut picture), Some(Drawn::Complete));
@@ -366,8 +379,8 @@ fn a_fixed_box_stays_in_place_and_over_the_page_when_it_scrolls() {
     assert_eq!(pixel(&before, 10, 2), RED);
     assert_eq!(pixel(&before, 10, 20), GREEN);
     assert_eq!(
-        page.input(Input::Wheel { y: 60.0 }),
-        [Event::Scrolled { y: 60.0 }]
+        page.input(Input::Wheel { x: 0.0, y: 60.0 }),
+        [Event::Scrolled { x: 0.0, y: 60.0 }]
     );
     let after = draw(&mut page);
     assert_eq!(pixel(&after, 10, 2), BLUE);
@@ -405,7 +418,7 @@ fn clicks_find_what_shows_where_it_shows() {
         link("bar", "position: fixed; top: 5px")
     ));
     assert_eq!(click(&mut page, 10.0, 10.0), followed("bar"));
-    page.input(Input::Wheel { y: 300.0 });
+    page.input(Input::Wheel { x: 0.0, y: 300.0 });
     assert_eq!(click(&mut page, 10.0, 10.0), followed("bar"));
     assert_eq!(click(&mut page, 10.0, 60.0), []);
     // What is cut off or hidden is not there.

@@ -59,6 +59,7 @@ fn show(file: &str, bytes: Vec<u8>) -> Vec<[u8; 3]> {
         width: AREA as u32,
         height: AREA as u32,
         scale: 1.0,
+        scrollbar: 0,
     });
     let mut picture = Picture::new(AREA as u32, AREA as u32).unwrap();
     page.draw(&mut picture);

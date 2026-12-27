@@ -40,7 +40,8 @@ class WorkflowTests(unittest.TestCase):
     def test_it_can_only_read_the_repository(self):
         self.assertEqual(re.findall(r'^ *permissions:.*\n((?: +[a-z-]+: \w+\n)+)', NIGHTLY, re.M),
                          ['  contents: read\n'])
-        self.assertNotIn('secrets.', NIGHTLY)
+        # The key that reads the saved pages, and nothing else (test_saved_pages.py).
+        self.assertEqual(set(re.findall(r'secrets\.(\w+)', NIGHTLY)), {'SAVED_PAGES_KEY'})
         self.assertNotIn('github.token', NIGHTLY)
         self.assertEqual(NIGHTLY.count('actions/checkout@'), NIGHTLY.count('persist-credentials: false'))
 

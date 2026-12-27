@@ -1,0 +1,219 @@
+# Saved pages
+
+Real sites are tested from saved pages, never from the live web (decision record
+`docs/adr/0013-real-sites-are-tested-from-private-saved-pages.md`). The pages belong to
+their sites, so they are in the private repository `RustBrowser-saved-pages`. This folder
+has only `pages.txt`: for each page a name, the views it is recorded in, the day it was
+saved, a checksum and its address; `counting.txt`: which pages have to pass; `memory.txt`:
+which have to meet their memory budget; and `first-results.md`: how each did when it was
+first compared.
+
+The program in `engine/saved-pages/` saves the pages and records beside each what the
+system engine (WebView2) shows for it with scripts off. Saving and recording work on
+Windows only; reading, checking and comparing work everywhere. Nothing in CI saves a page
+or visits a site. CI tests the program with pages of our own, and compares the own engine
+with the recordings (below).
+
+## Using it
+
+```powershell
+# Once: the pages, as a clone of the private repository.
+git clone -c core.autocrlf=false https://github.com/Niithursan/RustBrowser-saved-pages target/saved-pages
+
+# Compare every page with its checksum in the list.
+cargo run --release -p own-engine-saved-pages -- check
+
+# Open every page in the own engine and compare it with what was recorded.
+cargo run --release -p own-engine-saved-pages --no-default-features -- judge
+
+# Open every page in a page process and compare the memory it takes with its budget
+# (Windows only; the first command builds the program that is started for each page).
+cargo build --release -p rust-browser-page
+cargo run --release -p own-engine-saved-pages --no-default-features -- memory --both-zooms
+
+# Save the pages that are in the list but not there yet, and record them.
+cargo run --release -p own-engine-saved-pages -- save
+cargo run --release -p own-engine-saved-pages -- by-hand
+
+# Record all pages again and compare: nothing may differ. Changes nothing.
+cargo run --release -p own-engine-saved-pages -- compare
+
+# Memory and times. Use the computer for nothing else meanwhile.
+cargo run --release -p own-engine-saved-pages -- measure
+```
+
+Every command also takes names from the list. Windows open on the second screen, if there
+is one, and stay in front. Afterwards commit the changed folders in `target/saved-pages`
+and `pages.txt` here.
+
+## Comparing the own engine
+
+`judge` checks the checksums, opens each page from its files alone in every view it is
+recorded in, and compares every word and picture with the recording. A page passes if it
+does in every view. It fails if any of this is true (issue #190):
+
+| What | In detail |
+| --- | --- |
+| More than 10% of the letters are out of place | A text is out of place if it moved sideways by more than 24 CSS pixels, if its width changed by more than a quarter and 40 pixels, or if only one engine shows it. The shift counts at its left edge, middle or right edge, whichever moved least, because other fonts make text wider. Texts that go on where the one before ends, as around a link, are judged as one, by the outline of all their lines; so is a text that had to begin the next line because it had no room. Up and down does not count, as in the research that chose the 10% |
+| More than 5% of the letters are hard to see | Their contrast is under 3 and at least a third less than the system engine's, or than nothing known, or the picture behind them is not there |
+| A word is missing | It has no place, is invisible or is covered. Also if it has empty boxes for letters that another shipped font has |
+| A word is cut off | Its middle, or more than a quarter of it, by something around it, or because it is beside the page. The recordings say only whether a word's middle is cut, so a page that cuts part of a word on purpose fails too |
+| Words overlap | Each other by more than a quarter of their height, and by 15% more than in the system engine; or a word's middle lies on an `<img>` and does not there |
+| Texts are out of order | A text comes after the one before it in the HTML (right of it or below it) in one engine and not in the other |
+| A content picture is missing | An `<img>` that the system engine shows, with sides over 2 pixels |
+| A content picture is misplaced | More than 24 pixels sideways, more than 60 up or down from the text nearest to it, a side that is off by more than 8 pixels and a tenth, or more than a quarter of it cut off |
+
+Backgrounds, drawings (`<svg>`) and the title are not compared. A picture of a kind that
+the own engine does not have (SVG, WebP) only has to keep its place and size (issue #187).
+
+Accepted exceptions, each counted in a column of its own, in words but for the last. A new
+one needs the owner's agreement and a written reason:
+
+- GOV.UK's footer may have its links in one column: what is in a `<footer>` there may stand
+  at the left edge of its first column and below the text before it, but not be missing.
+- Empty boxes may stand for letters that no shipped font has. A text with some may be wider
+  or narrower by as much as those words are.
+- Hebrew words that follow each other on a line may be in the wrong order.
+- What the system engine hides in a closed `<details>` may show.
+- A word that is cut off only by boxes a person can scroll to show it does not count (owner
+  decision 2026-12-26). Our fonts are wider, so other words lie at such a box's edge than in
+  the system engine, and all of them can be reached. A word cut by any other box still fails.
+- A picture of a kind the own engine does not have may be missing or have another size if the
+  page does not give both its width and height (owner decision 2026-12-26). Its size is only in
+  the file, which a page process never gets for such kinds (issue #185). If it shows, it
+  still has to be in its place and not be cut. The text around it is compared as ever.
+
+`counting.txt` has a line for every page. `counts` means that it passed once: a change that
+makes it fail is held up. `waits` means that it never passed yet; once it does, `judge` fails
+until `judge --update-list` has let it count. A page that counts may only leave with a
+written reason, as `left REASON`: `.github/scripts/counting_pages.py` compares the list
+with the one a change started from. Whatever the list says, a page that is missing, has
+another checksum, cannot be read or crashes the own engine is always a failure.
+
+What `judge` prints is names, views and numbers, and errors are fixed texts, because CI's
+logs are public. `judge --details NAME` also says which words and pictures count, **with
+text of the page**. Use it only on your own computer, and paste nothing of it into an
+issue, a commit or a test: a bug found here gets a small page of our own. The program
+refuses it in CI.
+
+CI does this, and on Windows measures the memory too (below), in both engine jobs of every pull request that touches the engine and on
+`main`, every night, and before a release (`.github/actions/saved-pages/action.yml`). It
+reads the private repository with the key `SAVED_PAGES_KEY`, keeps the pages out of caches
+and artifacts, and deletes them afterwards. A pull request from a fork or from Dependabot has no key: it gets
+a visible note instead, and the pages are checked on `main` after merging. A failure there
+is fixed before the next change of the own engine is merged. When a page was replaced, a branch
+from before that has another checksum than the private repository until `main` is merged
+into it.
+
+## Memory budgets
+
+`memory` opens each page in a real page process, locked down as in the browser, with a page
+area of 1920x1080 and all its files at hand. It waits a second, scrolls a screen at a time to
+the end with a tenth of a second at each, and compares the most memory that took with the
+page's budget (decision record 0011, issue #188). There is no margin.
+
+- **What counts:** the page process's own memory at its highest, which Windows keeps, however
+  short that was; its shared memory at its highest, read every 10 ms by the check that also
+  enforces the hard limit; and the browser's copy of the page's picture (7.9 MiB). The first
+  two need not have been at the same time, so the figure is never too low for that.
+- **The budget:** what the page adds to the system engine's first tab, `added` in the page's
+  `measures.json`, at the same zoom. A page saved anew has to be measured there first
+  (`measure`), or it has no budget and fails. The illustrated Pride and Prejudice keeps the
+  114 MiB that issue #188 gave it from a smaller window, at both zooms.
+- **Which pages have to meet it:** `memory.txt` has a line for every page at each zoom, with
+  the words of `counting.txt` and the same rules: a page that met its budget once holds up a
+  change that takes it over, one that `waits` is only reported when it is over, and
+  `memory --both-zooms --update-list` lets a page count that meets it for the first time. A
+  page that meets it for the first time at 150% only is reported, as pull requests do not
+  measure that.
+- **What always fails:** a page without a figure, whether it counts or not. That includes one
+  that asks for a file which was neither saved nor left out on purpose, as it would take less
+  memory without it.
+- **When:** pull requests and `main` at 100% zoom; the nightly run and releases at 150% too.
+
+Runs differ a little. Of three runs in a row on four processor cores at 100%, 20 of the 24
+pages were within 0.5 MiB of each other, and four took about 4 MiB more in some runs. Two runs
+at 150% differed in the same way. The computer matters more: the linked Wikipedia page took
+60 MiB with all cores of the owner's PC and 70 with four, and Frankenstein between 70 and 74.
+The page closest to its budget has 13 MiB to spare.
+So that one odd run decides nothing, a page is measured twice more, and the middle figure
+counts, unless the first one says what the list says and is at least 10 MiB away from the
+budget. A page process that could not start, was too slow or was ended because the computer
+ran low on memory gets one more try.
+
+On 2026-12-26 every page met its budget at both zooms, most of them with less than half of it,
+except the illustrated Pride and Prejudice, which took 167 MiB at 100% and 170 at 150%. Its
+pictures' files alone are 24 MiB. The page process holds about 130 MiB once the page is open
+and up to 142 while it is scrolled, and 29 MiB more for a moment as the page completes; the
+browser's copy comes on top. The drafts that show while a page loads are not the reason:
+without them it takes as much.
+
+## How pages are saved
+
+- WebView2 opens the page with scripts off, and shows it in every window width and at every
+  zoom that anything is recorded or measured in, as it may need other pictures there. It
+  has no network: the program answers all its requests, and fetches a file when it is asked
+  for one that it does not have yet. A picture that comes in several sizes is asked for in
+  each, because WebView2 may show another one from run to run. So a page is saved with
+  exactly what the system engine needs for it.
+- One request at a time, with at least 2 seconds between two to the same server, or as long
+  as its `robots.txt` asks (30 seconds for Hacker News). What `robots.txt` does not allow
+  programs is left out and named in the page's `page.json`. The system engine was told that
+  such a file failed, so `judge` tells the own engine the same (owner decision 2026-12-27).
+  It then shows a missing picture as broken also if its name says that it is of a kind we do
+  not have, for which the browser leaves an empty space. A page of which something else did
+  not arrive is not saved, nor is one that has moved: its new address belongs in the list.
+- The program calls itself `GenericReader/1.0`. Only Wikimedia's servers, which ask programs
+  for a contact, are also given the address of this repository.
+- What was fetched for any page on the same day is not fetched again, so saving a page twice
+  a day gives the same page.
+- Files are written byte for byte as they came, still packed with gzip if they were. Of the
+  headers only those that matter for showing a page are kept, and no cookies: some sites
+  send each visitor's own network address back.
+- The program never asks Project Gutenberg or lite.cnn.com for anything: the first is for
+  people only, and the `robots.txt` of the second allows programs nothing. `by-hand` opens
+  a window with a list of their pages. A person opens each one, and WebView2 loads it as any
+  browser does. The program then makes the page narrower and zooms it, and keeps what
+  arrived, which WebView2 hands over unpacked. The list comes back when a page is kept.
+
+## What lies in a page's folder
+
+| File | What it is |
+| --- | --- |
+| `page.json` | The address, the day, and each file with its own address, status and headers |
+| `files/` | The files |
+| `system-engine/1920x1080-100.json` | The layout at 1920x1080, scale 1 and 100% zoom |
+| `system-engine/960x1080-100.json` | The same in a window half as wide, for one page of each site |
+| `system-engine/1920x1080-150.json` | The same at 150% zoom, for one page of each site |
+| `system-engine/measures.json` | Memory and times |
+
+`engine/saved-pages/src/recording.rs` says what each number means. In short:
+
+- **Layout:** every word in the order of the page's HTML with its place in CSS pixels,
+  whether a person can see it (or why not: invisible, cut off, covered, beside the page, or
+  without a place, as in a closed `<details>`), its link and its size, and how well it
+  stands out from the colours behind it, with a remark if a picture is there too. What only
+  shows once someone scrolls inside a box counts as cut off. Every `<img>`, background and
+  `<svg>` with its place, and an `<img>` with its own size or that it is missing.
+- **Not in it:** text that the engine makes itself, such as list bullets and `content`; the
+  text of fields and lists to choose from; pictures of `::before`, `::after`, lists, masks,
+  `<object>` and `<video>`.
+- **Memory:** what the page adds to the private memory of all of WebView2's processes, once
+  it no longer changes, at 100% and at 150% zoom, in the middle of three runs, each with a
+  new WebView2. Measured as in issue #181 but with a page area of 1920x1080. The most it
+  added while it opened and was scrolled from start to end is beside it.
+- **Times:** from handing over the page, or from the new size or zoom, until the picture
+  that shows it was ready, read from WebView2's own trace. Opening is the middle of five
+  runs with every file in memory. Each file still goes through this program, which may take
+  a little longer than WebView2's own cache would. Resizing and zooming are 100 steps each,
+  the same as the own engine's in `engine/tests/measure.rs`. A step ends with its last
+  picture: zooming a page that has sharper pictures includes loading them.
+
+The checksum is SHA-256 over one line for each file of the folder, sorted by name: the
+file's SHA-256, two spaces, its name with `/`, and a line feed. It covers the recordings.
+
+## Replacing a page
+
+Only on purpose (issue #190): a redesign that affects a reading task, or a page that is
+gone. Saving a page removes its old recordings, so record and measure it in the same
+change, with the reason, and never together with a change of the engine.

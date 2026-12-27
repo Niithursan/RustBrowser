@@ -42,6 +42,20 @@ pub const MAX_ADDRESS: usize = 8192;
 /// What a page process sends of a link's longer address: too much for the browser
 /// to take it for a whole one, which it could open.
 const LINK_ADDRESS: usize = MAX_ADDRESS + 4;
+/// The longest text the browser takes to the clipboard, in bytes (`own_engine::MAX_COPIED`;
+/// the page program's tests check that they agree).
+pub const MAX_COPIED: usize = 8 << 20;
+/// The most of it in one message, about as long as the longest others.
+pub const COPIED_PIECE: usize = 8 << 10;
+/// The longest words to look for in a page, in bytes: longer ones are cut. A page process
+/// takes them all (`own_engine::MOST_LOOKED_FOR` letters).
+pub const MAX_FIND: usize = 4000;
+/// The most matches that are counted (`own_engine::MOST_FOUND`; the page program's tests
+/// check that they agree).
+pub const MOST_FOUND: u32 = 1000;
+/// The longest marked line that the find bar takes, in bytes (`own_engine::LONGEST_LINE`,
+/// checked in the same way).
+pub const MARKED_LINE: usize = 200;
 /// The most files one page asks for (`own_engine::MOST_FILES`; the page program's tests
 /// check that they agree).
 pub const MAX_FILES: usize = 4096;
@@ -82,6 +96,11 @@ pub enum Kind {
     GoBack = 22,
     BrokeOff = 23,
     MenuAsked = 24,
+    CopyAsked = 25,
+    MarkedLineAsked = 26,
+    Find = 27,
+    FindNext = 28,
+    FindClosed = 29,
     Started = 101,
     Picture = 102,
     Title = 103,
@@ -98,10 +117,14 @@ pub enum Kind {
     BeforeGone = 114,
     StyleSheetMissing = 115,
     MenuAt = 116,
+    CopiedText = 117,
+    CopyEnd = 118,
+    MarkedLine = 119,
+    Found = 120,
 }
 
 impl Kind {
-    const ALL: [Kind; 40] = [
+    const ALL: [Kind; 49] = [
         Kind::Fonts,
         Kind::Open,
         Kind::Size,
@@ -126,6 +149,11 @@ impl Kind {
         Kind::GoBack,
         Kind::BrokeOff,
         Kind::MenuAsked,
+        Kind::CopyAsked,
+        Kind::MarkedLineAsked,
+        Kind::Find,
+        Kind::FindNext,
+        Kind::FindClosed,
         Kind::Started,
         Kind::Picture,
         Kind::Title,
@@ -142,6 +170,10 @@ impl Kind {
         Kind::BeforeGone,
         Kind::StyleSheetMissing,
         Kind::MenuAt,
+        Kind::CopiedText,
+        Kind::CopyEnd,
+        Kind::MarkedLine,
+        Kind::Found,
     ];
 
     /// The longest contents of any message to the browser.
@@ -171,16 +203,16 @@ impl MessageKind for Kind {
         match self {
             Kind::Fonts => 8 + 4 * FONT_FILES.len(),
             // A page number, whether the page before is kept, whether this one was left and
-            // how far down, and how it was sent.
-            Kind::Open => 10 + ADDRESS_AND_SENT,
-            Kind::Size => 24,
+            // where it was scrolled to, and how it was sent.
+            Kind::Open => 14 + ADDRESS_AND_SENT,
+            Kind::Size => 28,
             Kind::BufferBack => 4,
             Kind::Close => 0,
             Kind::Ping => 4,
             Kind::Key => 6,
             Kind::Text => 4 + MAX_TEXT,
             Kind::PointerMoved => 9,
-            Kind::Wheel => 4,
+            Kind::Wheel => 8,
             Kind::Focus => 1,
             Kind::PointerButton => 10,
             Kind::Hidden => 0,
@@ -191,12 +223,16 @@ impl MessageKind for Kind {
             Kind::FileWhole | Kind::FileMissing | Kind::GoBack => 4,
             Kind::Stopped | Kind::DropBefore | Kind::BrokeOff => 0,
             Kind::MenuAsked => 12,
+            Kind::CopyAsked | Kind::MarkedLineAsked => 4,
+            Kind::Find => 8 + MAX_FIND,
+            Kind::FindNext => 5,
+            Kind::FindClosed => 0,
             Kind::Started => 4,
             Kind::Picture => 8,
             Kind::Title => 4 + MAX_TITLE,
             Kind::Notice => 1,
             Kind::StillHere => 4,
-            Kind::Scrolled => 4,
+            Kind::Scrolled => 8,
             Kind::MotionHandled => 0,
             Kind::PageOpened => 4,
             // How it opens, and its address.
@@ -205,8 +241,13 @@ impl MessageKind for Kind {
             Kind::Wanted => 9 + MAX_ADDRESS,
             Kind::Ready | Kind::Complete | Kind::NoText | Kind::BeforeGone => 0,
             Kind::StyleSheetMissing => 5,
-            // A question's number, whether there is a link, and its address.
-            Kind::MenuAt => 9 + LINK_ADDRESS,
+            // A question's number, whether it is on marked text, whether there is a link, and
+            // its address.
+            Kind::MenuAt => 10 + LINK_ADDRESS,
+            Kind::CopiedText => 8 + COPIED_PIECE,
+            Kind::CopyEnd => 5,
+            Kind::MarkedLine => 8 + MARKED_LINE,
+            Kind::Found => 13,
         }
     }
 }
@@ -226,9 +267,9 @@ pub struct Opening {
     /// The address it came from in the end.
     pub address: String,
     pub sent: Sent,
-    /// How far down the page was left, in CSS pixels. One that is new starts at its top, or
-    /// at the section that its address names.
-    pub scroll: Option<f32>,
+    /// How far to the right and down the page was left, in CSS pixels. One that is new
+    /// starts at its top, or at the section that its address names.
+    pub scroll: Option<[f32; 2]>,
 }
 
 /// What a page process is told of a file it asked for, in this order. Pictures are sent
@@ -257,6 +298,8 @@ pub struct Size {
     pub height: u32,
     /// Screen pixels per CSS pixel.
     pub scale: f32,
+    /// How wide the page's scrollbars are, in screen pixels.
+    pub scrollbar: u32,
     /// The page process's handle to memory of `width * height * 4` bytes.
     pub buffer: u64,
 }
@@ -455,8 +498,10 @@ pub enum ToPage {
         /// The main button is down, and went down in the page area.
         held: bool,
     },
-    /// Wheel turns, as how far down the page they ask to go.
+    /// Wheel turns, as how far to the right and down they ask to go: the page, or a box of it
+    /// where the pointer is.
     Wheel {
+        x: f32,
         y: f32,
     },
     /// The page area gained or lost the keyboard.
@@ -476,6 +521,28 @@ pub enum ToPage {
         x: f32,
         y: f32,
     },
+    /// The person asked to copy what is marked: answered with its text in pieces
+    /// ([`ToBrowser::CopiedText`]) and [`ToBrowser::CopyEnd`], all with the same number.
+    CopyAsked {
+        number: u32,
+    },
+    /// The find bar opens: answered with [`ToBrowser::MarkedLine`], to look for that.
+    MarkedLineAsked {
+        number: u32,
+    },
+    /// The person looks for these words, at most [`MAX_FIND`] bytes. Answered with
+    /// [`ToBrowser::Found`], as is [`ToPage::FindNext`].
+    Find {
+        number: u32,
+        words: String,
+    },
+    /// On to the next match, or back to the one before.
+    FindNext {
+        number: u32,
+        forward: bool,
+    },
+    /// The find bar was closed: the page process forgets the words.
+    FindClosed,
     /// The page area is hidden: the page process gives up the latest size's
     /// memory and its own picture, and draws nothing until the next
     /// [`ToPage::Size`], which is sent when the page is shown again.
@@ -545,8 +612,9 @@ pub enum ToBrowser {
     StillHere {
         number: u32,
     },
-    /// The page is now scrolled this many CSS pixels down.
+    /// The page is now scrolled this many CSS pixels to the right and down.
     Scrolled {
+        x: f32,
         y: f32,
     },
     /// The answer to one [`ToPage::PointerMoved`] or [`ToPage::Wheel`].
@@ -585,12 +653,56 @@ pub enum ToBrowser {
         number: u32,
         problem: SheetProblem,
     },
-    /// The answer to [`ToPage::MenuAsked`] with this number: where the link at that point
-    /// leads, if there is one.
+    /// The answer to [`ToPage::MenuAsked`] with this number: whether that point is on marked
+    /// text, and where the link there leads, if there is one.
     MenuAt {
         number: u32,
+        marked: bool,
         link: Option<String>,
     },
+    /// The next piece of the text asked for with [`ToPage::CopyAsked`] and this number, at
+    /// most [`COPIED_PIECE`] bytes and never empty.
+    CopiedText {
+        number: u32,
+        text: String,
+    },
+    /// That was all of it, which is nothing if nothing is marked. If it is not `whole` it is
+    /// longer than [`MAX_COPIED`] and no piece of it was sent.
+    CopyEnd {
+        number: u32,
+        whole: bool,
+    },
+    /// The answer to [`ToPage::MarkedLineAsked`] with this number: what is marked, if that is
+    /// a short text in one line, or else nothing.
+    MarkedLine {
+        number: u32,
+        text: String,
+    },
+    /// How often the words looked for are in what there is of the page. The answer to the
+    /// question with this number, and again when it changes because more of the page came.
+    Found {
+        number: u32,
+        found: Found,
+    },
+}
+
+/// How often words were found.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Found {
+    /// Which of them is the current match, counted from 1, or 0 if there is none or it
+    /// comes after those that are counted.
+    pub current: u32,
+    /// At most [`MOST_FOUND`].
+    pub count: u32,
+    /// There are more than that.
+    pub more: bool,
+}
+
+impl Found {
+    fn is_possible(self) -> bool {
+        let is_full = self.count == MOST_FOUND;
+        self.count <= MOST_FOUND && self.current <= self.count && (is_full || !self.more)
+    }
 }
 
 /// Writes messages from one side, numbering them.
@@ -622,7 +734,9 @@ impl Writer {
                 out.extend(number.to_le_bytes());
                 out.push(u8::from(*keeps_before));
                 out.push(u8::from(opening.scroll.is_some()));
-                out.extend(opening.scroll.unwrap_or(0.0).to_le_bytes());
+                for at in opening.scroll.unwrap_or_default() {
+                    out.extend(at.to_le_bytes());
+                }
                 put_text(&mut out, &opening.address);
                 put_sent(&mut out, &opening.sent);
                 Kind::Open
@@ -653,6 +767,7 @@ impl Writer {
                 out.extend(size.width.to_le_bytes());
                 out.extend(size.height.to_le_bytes());
                 out.extend(size.scale.to_le_bytes());
+                out.extend(size.scrollbar.to_le_bytes());
                 out.extend(size.buffer.to_le_bytes());
                 Kind::Size
             }
@@ -685,7 +800,8 @@ impl Writer {
                 out.push(u8::from(*held));
                 Kind::PointerMoved
             }
-            ToPage::Wheel { y } => {
+            ToPage::Wheel { x, y } => {
+                out.extend(x.to_le_bytes());
                 out.extend(y.to_le_bytes());
                 Kind::Wheel
             }
@@ -707,6 +823,25 @@ impl Writer {
                 out.extend(y.to_le_bytes());
                 Kind::MenuAsked
             }
+            ToPage::CopyAsked { number } => {
+                out.extend(number.to_le_bytes());
+                Kind::CopyAsked
+            }
+            ToPage::MarkedLineAsked { number } => {
+                out.extend(number.to_le_bytes());
+                Kind::MarkedLineAsked
+            }
+            ToPage::Find { number, words } => {
+                out.extend(number.to_le_bytes());
+                put_text(&mut out, shortened(words, MAX_FIND));
+                Kind::Find
+            }
+            ToPage::FindNext { number, forward } => {
+                out.extend(number.to_le_bytes());
+                out.push(u8::from(*forward));
+                Kind::FindNext
+            }
+            ToPage::FindClosed => Kind::FindClosed,
             ToPage::Hidden => Kind::Hidden,
             ToPage::Stopped => Kind::Stopped,
             ToPage::BrokeOff => Kind::BrokeOff,
@@ -752,7 +887,8 @@ impl Writer {
                 out.extend(number.to_le_bytes());
                 Kind::StillHere
             }
-            ToBrowser::Scrolled { y } => {
+            ToBrowser::Scrolled { x, y } => {
+                out.extend(x.to_le_bytes());
                 out.extend(y.to_le_bytes());
                 Kind::Scrolled
             }
@@ -788,13 +924,40 @@ impl Writer {
                 out.push(*problem as u8);
                 Kind::StyleSheetMissing
             }
-            ToBrowser::MenuAt { number, link } => {
+            ToBrowser::MenuAt {
+                number,
+                marked,
+                link,
+            } => {
                 out.extend(number.to_le_bytes());
+                out.push(u8::from(*marked));
                 out.push(u8::from(link.is_some()));
                 if let Some(address) = link {
                     put_text(&mut out, shortened(address, LINK_ADDRESS));
                 }
                 Kind::MenuAt
+            }
+            ToBrowser::CopiedText { number, text } => {
+                out.extend(number.to_le_bytes());
+                put_text(&mut out, shortened(text, COPIED_PIECE));
+                Kind::CopiedText
+            }
+            ToBrowser::CopyEnd { number, whole } => {
+                out.extend(number.to_le_bytes());
+                out.push(u8::from(*whole));
+                Kind::CopyEnd
+            }
+            ToBrowser::MarkedLine { number, text } => {
+                out.extend(number.to_le_bytes());
+                put_text(&mut out, shortened(text, MARKED_LINE));
+                Kind::MarkedLine
+            }
+            ToBrowser::Found { number, found } => {
+                for word in [*number, found.current, found.count] {
+                    out.extend(word.to_le_bytes());
+                }
+                out.push(u8::from(found.more));
+                Kind::Found
             }
         };
         self.0.write(kind, &out)
@@ -810,6 +973,13 @@ impl Writer {
         let mut out = Vec::new();
         put_bytes(&mut out, &[b'T', 0xFF, 0xFE]);
         self.0.write(Kind::Title, &out)
+    }
+
+    /// A piece of text to copy that is not UTF-8.
+    pub fn copied_not_utf8(&mut self, number: u32) -> Vec<u8> {
+        let mut out = number.to_le_bytes().to_vec();
+        put_bytes(&mut out, &[b'T', 0xFF, 0xFE]);
+        self.0.write(Kind::CopiedText, &out)
     }
 
     /// Skips a message number, so the next message arrives out of order.
@@ -848,6 +1018,19 @@ fn put_sent(out: &mut Vec<u8>, sent: &Sent) {
     out.push(u8::from(sent.gzip));
 }
 
+/// The answer to [`ToPage::CopyAsked`] that gives this text.
+pub fn copied(number: u32, text: &str) -> impl Iterator<Item = ToBrowser> + '_ {
+    let mut rest = text;
+    let pieces = std::iter::from_fn(move || {
+        let piece = shortened(rest, COPIED_PIECE);
+        rest = &rest[piece.len()..];
+        let text = piece.to_owned();
+        (!text.is_empty()).then_some(ToBrowser::CopiedText { number, text })
+    });
+    let whole = true;
+    pieces.chain(std::iter::once(ToBrowser::CopyEnd { number, whole }))
+}
+
 /// The start of `text` that fits in `limit` bytes, whole characters only.
 fn shortened(text: &str, limit: usize) -> &str {
     let mut end = text.len().min(limit);
@@ -865,10 +1048,12 @@ impl Fields<'_> {
         value.is_finite().then_some(value).ok_or(Refused::BadValue)
     }
 
-    /// How far down a page is scrolled: never above its top.
-    fn scroll(&mut self) -> Result<f32, Refused> {
-        self.length()
-            .and_then(|y| (y >= 0.0).then_some(y).ok_or(Refused::BadValue))
+    /// How far to the right and down a page is scrolled: never above its top or left of
+    /// its start.
+    fn scroll(&mut self) -> Result<[f32; 2], Refused> {
+        let to = [self.length()?, self.length()?];
+        let is_on_page = to.iter().all(|&at| at >= 0.0);
+        is_on_page.then_some(to).ok_or(Refused::BadValue)
     }
 
     fn sent(&mut self) -> Result<Sent, Refused> {
@@ -905,8 +1090,8 @@ fn read_to_page(kind: Kind, contents: &[u8]) -> Result<ToPage, Refused> {
             let number = fields.word()?;
             let keeps_before = fields.flag()?;
             let was_left = fields.flag()?;
-            let y = fields.scroll()?;
-            let scroll = was_left.then_some(y);
+            let to = fields.scroll()?;
+            let scroll = was_left.then_some(to);
             let opening = Opening {
                 address: fields.text(MAX_ADDRESS)?,
                 sent: fields.sent()?,
@@ -939,6 +1124,7 @@ fn read_to_page(kind: Kind, contents: &[u8]) -> Result<ToPage, Refused> {
             width: fields.word()?,
             height: fields.word()?,
             scale: f32::from_bits(fields.word()?),
+            scrollbar: fields.word()?,
             buffer: fields.long()?,
         }),
         Kind::BufferBack => ToPage::BufferBack {
@@ -969,6 +1155,7 @@ fn read_to_page(kind: Kind, contents: &[u8]) -> Result<ToPage, Refused> {
             held: fields.flag()?,
         },
         Kind::Wheel => ToPage::Wheel {
+            x: fields.length()?,
             y: fields.length()?,
         },
         Kind::Focus => ToPage::Focus {
@@ -985,6 +1172,21 @@ fn read_to_page(kind: Kind, contents: &[u8]) -> Result<ToPage, Refused> {
             x: fields.length()?,
             y: fields.length()?,
         },
+        Kind::CopyAsked => ToPage::CopyAsked {
+            number: fields.word()?,
+        },
+        Kind::MarkedLineAsked => ToPage::MarkedLineAsked {
+            number: fields.word()?,
+        },
+        Kind::Find => ToPage::Find {
+            number: fields.word()?,
+            words: fields.text(MAX_FIND)?,
+        },
+        Kind::FindNext => ToPage::FindNext {
+            number: fields.word()?,
+            forward: fields.flag()?,
+        },
+        Kind::FindClosed => ToPage::FindClosed,
         Kind::Hidden => ToPage::Hidden,
         Kind::Stopped => ToPage::Stopped,
         Kind::BrokeOff => ToPage::BrokeOff,
@@ -1021,9 +1223,10 @@ fn read_to_browser(kind: Kind, contents: &[u8]) -> Result<ToBrowser, Refused> {
         Kind::StillHere => ToBrowser::StillHere {
             number: fields.word()?,
         },
-        Kind::Scrolled => ToBrowser::Scrolled {
-            y: fields.scroll()?,
-        },
+        Kind::Scrolled => {
+            let [x, y] = fields.scroll()?;
+            ToBrowser::Scrolled { x, y }
+        }
         Kind::MotionHandled => ToBrowser::MotionHandled,
         Kind::PageOpened => ToBrowser::PageOpened {
             number: fields.word()?,
@@ -1061,10 +1264,37 @@ fn read_to_browser(kind: Kind, contents: &[u8]) -> Result<ToBrowser, Refused> {
         },
         Kind::MenuAt => ToBrowser::MenuAt {
             number: fields.word()?,
+            marked: fields.flag()?,
             link: fields
                 .flag()?
                 .then(|| fields.text(LINK_ADDRESS))
                 .transpose()?,
+        },
+        Kind::CopiedText => ToBrowser::CopiedText {
+            number: fields.word()?,
+            text: Some(fields.text(COPIED_PIECE)?)
+                .filter(|text| !text.is_empty())
+                .ok_or(Refused::BadValue)?,
+        },
+        Kind::CopyEnd => ToBrowser::CopyEnd {
+            number: fields.word()?,
+            whole: fields.flag()?,
+        },
+        Kind::MarkedLine => ToBrowser::MarkedLine {
+            number: fields.word()?,
+            text: Some(fields.text(MARKED_LINE)?)
+                .filter(|text| !text.chars().any(char::is_control))
+                .ok_or(Refused::BadValue)?,
+        },
+        Kind::Found => ToBrowser::Found {
+            number: fields.word()?,
+            found: Some(Found {
+                current: fields.word()?,
+                count: fields.word()?,
+                more: fields.flag()?,
+            })
+            .filter(|found| found.is_possible())
+            .ok_or(Refused::BadValue)?,
         },
         _ => return Err(Refused::WrongDirection),
     };
@@ -1076,7 +1306,7 @@ fn read_to_browser(kind: Kind, contents: &[u8]) -> Result<ToBrowser, Refused> {
 mod tests {
     use super::*;
 
-    fn opening(scroll: Option<f32>) -> ToPage {
+    fn opening(scroll: Option<[f32; 2]>) -> ToPage {
         ToPage::Open {
             number: 3,
             keeps_before: scroll.is_some(),
@@ -1141,7 +1371,11 @@ mod tests {
     }
 
     fn menu_at(link: Option<String>) -> ToBrowser {
-        ToBrowser::MenuAt { number: 7, link }
+        ToBrowser::MenuAt {
+            number: 7,
+            marked: true,
+            link,
+        }
     }
 
     fn moved(x: f32, y: f32) -> ToPage {
@@ -1154,7 +1388,7 @@ mod tests {
                 memory: 0x1234_5678_9abc,
                 lengths: std::array::from_fn(|at| at as u32 + 1),
             },
-            opening(Some(120.5)),
+            opening(Some([30.5, 120.5])),
             ToPage::Contents(b"<title>Start</title><p>Hello".to_vec()),
             ToPage::End,
             sheet(None),
@@ -1167,6 +1401,7 @@ mod tests {
                 width: 1200,
                 height: 820,
                 scale: 1.25,
+                scrollbar: 19,
                 buffer: 0x404,
             }),
             ToPage::BufferBack { size: 7 },
@@ -1175,7 +1410,7 @@ mod tests {
             key(Key::PageDown, true),
             ToPage::Text("ñ 漢字 🦀".into()),
             moved(12.5, 0.0),
-            ToPage::Wheel { y: -100.0 },
+            ToPage::Wheel { x: 40.0, y: -100.0 },
             ToPage::Focus { gained: true },
             ToPage::Focus { gained: false },
             down(1, false),
@@ -1189,6 +1424,17 @@ mod tests {
                 x: 3.0,
                 y: 40.5,
             },
+            ToPage::CopyAsked { number: 7 },
+            ToPage::MarkedLineAsked { number: 7 },
+            ToPage::Find {
+                number: 7,
+                words: "straße".into(),
+            },
+            ToPage::FindNext {
+                number: 8,
+                forward: false,
+            },
+            ToPage::FindClosed,
             ToPage::Hidden,
             ToPage::Stopped,
             ToPage::BrokeOff,
@@ -1221,7 +1467,7 @@ mod tests {
             ToBrowser::Notice(Notice::Incomplete),
             ToBrowser::Notice(Notice::FilesLeftOut),
             ToBrowser::StillHere { number: 12 },
-            ToBrowser::Scrolled { y: 1234.5 },
+            ToBrowser::Scrolled { x: 56.5, y: 1234.5 },
             ToBrowser::MotionHandled,
             ToBrowser::PageOpened { number: 3 },
             link("rust-browser:test/boxes".into(), Opens::Here),
@@ -1443,7 +1689,8 @@ mod tests {
     fn positions_are_numbers_and_flags_are_flags() {
         for value in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
             for message in [
-                ToPage::Wheel { y: value },
+                ToPage::Wheel { x: 0.0, y: value },
+                ToPage::Wheel { x: value, y: 0.0 },
                 moved(value, 0.0),
                 moved(0.0, value),
                 ToPage::PointerButton {
@@ -1456,19 +1703,24 @@ mod tests {
                     x: 0.0,
                     y: value,
                 },
-                opening(Some(value)),
+                opening(Some([0.0, value])),
+                opening(Some([value, 0.0])),
             ] {
                 assert_eq!(read_input(&message, |_| {}), Err(Refused::BadValue));
             }
-            let scrolled = ToBrowser::Scrolled { y: value };
-            assert_eq!(refused(read_changed(&scrolled, |_| {})), Refused::BadValue);
+            for (x, y) in [(value, 0.0), (0.0, value)] {
+                let scrolled = ToBrowser::Scrolled { x, y };
+                assert_eq!(refused(read_changed(&scrolled, |_| {})), Refused::BadValue);
+            }
         }
-        let above = ToBrowser::Scrolled { y: -1.0 };
-        assert_eq!(refused(read_changed(&above, |_| {})), Refused::BadValue);
-        assert_eq!(
-            read_input(&opening(Some(-1.0)), |_| {}),
-            Err(Refused::BadValue)
-        );
+        for [x, y] in [[0.0, -1.0], [-1.0, 0.0]] {
+            let outside = ToBrowser::Scrolled { x, y };
+            assert_eq!(refused(read_changed(&outside, |_| {})), Refused::BadValue);
+            assert_eq!(
+                read_input(&opening(Some([x, y])), |_| {}),
+                Err(Refused::BadValue)
+            );
+        }
         // The middle button goes down and comes up without Shift or Ctrl.
         let pressed = down(1, true);
         for (at, value) in [(8, 4), (8, 5), (8, 6), (9, 2)] {
@@ -1501,7 +1753,7 @@ mod tests {
     fn a_links_address_is_utf8_and_length_limited() {
         let followed = |address| link(address, Opens::Here);
         let menu = |address| menu_at(Some(address));
-        let makes: [(&dyn Fn(String) -> ToBrowser, u32); 2] = [(&followed, 5), (&menu, 9)];
+        let makes: [(&dyn Fn(String) -> ToBrowser, u32); 2] = [(&followed, 5), (&menu, 10)];
         for (link, before) in makes {
             assert_eq!(
                 refused(read_changed(&link("a:b".into()), |b| {
@@ -1534,6 +1786,82 @@ mod tests {
     }
 
     #[test]
+    fn an_impossible_answer_to_finding_is_refused() {
+        let found = |current, count, more| {
+            let found = Found {
+                current,
+                count,
+                more,
+            };
+            read_changed(&ToBrowser::Found { number: 1, found }, |_| {})
+        };
+        for (current, count, more) in [(0, 0, false), (3, 3, false), (0, MOST_FOUND, true)] {
+            assert!(found(current, count, more).is_ok());
+        }
+        for (current, count, more) in [
+            (4, 3, false),
+            (1, 3, true),
+            (0, MOST_FOUND + 1, true),
+            (u32::MAX, u32::MAX, false),
+        ] {
+            assert_eq!(refused(found(current, count, more)), Refused::BadValue);
+        }
+
+        let line = |text: &str| ToBrowser::MarkedLine {
+            number: 1,
+            text: text.into(),
+        };
+        assert!(read_changed(&line(""), |_| {}).is_ok());
+        for text in ["two\nlines", "a\tb", "\0"] {
+            assert_eq!(
+                refused(read_changed(&line(text), |_| {})),
+                Refused::BadValue
+            );
+        }
+        let too_long = |b: &mut Vec<u8>| set_word(b, 16, 9 + MARKED_LINE as u32);
+        assert_eq!(
+            refused(read_changed(&line("ab"), too_long)),
+            Refused::TooLong
+        );
+    }
+
+    #[test]
+    fn text_to_copy_comes_in_pieces_of_whole_letters() {
+        for letter in ["a", "é", "€", "😀"] {
+            let text = format!("x{}", letter.repeat(COPIED_PIECE));
+            let mut read = String::new();
+            let mut messages: Vec<_> = copied(3, &text).collect();
+            let whole = true;
+            let end = ToBrowser::CopyEnd { number: 3, whole };
+            assert_eq!(messages.pop(), Some(end));
+            for message in messages {
+                let ToBrowser::CopiedText { number: 3, text } =
+                    read_changed(&message, |_| {}).unwrap()
+                else {
+                    panic!("{message:?}");
+                };
+                assert!(text.len() <= COPIED_PIECE);
+                read += &text;
+            }
+            assert_eq!(read, text);
+        }
+        assert_eq!(copied(3, "").count(), 1);
+
+        let piece = |text: &str| ToBrowser::CopiedText {
+            number: 3,
+            text: text.into(),
+        };
+        let not_text = read_changed(&piece("ab"), |b| *b.last_mut().unwrap() = 0xFF);
+        assert_eq!(refused(not_text), Refused::BadText);
+        assert_eq!(refused(read_changed(&piece(""), |_| {})), Refused::BadValue);
+        let too_long = |b: &mut Vec<u8>| set_word(b, 16, 9 + COPIED_PIECE as u32);
+        assert_eq!(
+            refused(read_changed(&piece("ab"), too_long)),
+            Refused::TooLong
+        );
+    }
+
+    #[test]
     fn a_link_opens_in_one_of_three_ways() {
         let followed = link("a:b".into(), Opens::Behind);
         for wrong in [0, 4] {
@@ -1541,6 +1869,8 @@ mod tests {
             assert_eq!(refused(read), Refused::BadValue);
         }
         let menu = menu_at(None);
+        let read = read_changed(&menu, |b| b[HEADER + 5] = 2);
+        assert_eq!(refused(read), Refused::BadValue);
         let read = read_changed(&menu, |b| b[HEADER + 4] = 2);
         assert_eq!(refused(read), Refused::BadValue);
     }

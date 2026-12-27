@@ -22,6 +22,7 @@ const fn size(width: u32, height: u32, scale: f32) -> Viewport {
         width,
         height,
         scale,
+        scrollbar: 0,
     }
 }
 
@@ -222,12 +223,12 @@ fn a_long_page_stays_where_it_was_scrolled_when_it_is_restyled() {
         @media (min-width: 400px) {{ p {{ color: green }} }}</style>{lines}"
     ));
     draw(&mut page, NARROW);
-    let scrolled = page.input(Input::Wheel { y: 400.0 });
-    assert_eq!(scrolled, [Event::Scrolled { y: 400.0 }]);
+    let scrolled = page.input(Input::Wheel { x: 0.0, y: 400.0 });
+    assert_eq!(scrolled, [Event::Scrolled { x: 0.0, y: 400.0 }]);
     draw(&mut page, WIDE);
     assert_eq!(page.next_event(), None);
-    let back = page.input(Input::Wheel { y: -400.0 });
-    assert_eq!(back, [Event::Scrolled { y: 0.0 }]);
+    let back = page.input(Input::Wheel { x: 0.0, y: -400.0 });
+    assert_eq!(back, [Event::Scrolled { x: 0.0, y: 0.0 }]);
 }
 
 /// A PNG file of one pixel.
@@ -258,6 +259,27 @@ fn a_picture_that_only_another_size_needs_is_shown_there() {
     assert_eq!(at(&draw(&mut page, NARROW), 0, 0), RED);
     // Without the files, the one that the size needs is missing.
     let mut page = load(BY_PICTURE);
+    draw(&mut page, NARROW);
+    assert_eq!(page.missing_files(), ["https://a.example/narrow.png"]);
+    draw(&mut page, WIDE);
+    assert_eq!(page.missing_files(), ["https://a.example/wide.png"]);
+}
+
+#[test]
+fn a_source_of_a_picture_is_chosen_again_for_another_size() {
+    let image = |name: &str, colour| PageFile {
+        address: format!("https://a.example/{name}.png"),
+        bytes: pixel(colour),
+    };
+    let html = "<picture><source media='(min-width: 400px)' srcset=wide.png width=30 height=30>\
+                <img src=narrow.png width=20 height=20></picture>";
+    let mut page = load_with(html, &[], vec![image("narrow", RED), image("wide", GREEN)]);
+    for (size, colour, inside) in [(NARROW, RED, 19), (WIDE, GREEN, 29), (NARROW, RED, 19)] {
+        let picture = draw(&mut page, size);
+        assert_eq!(at(&picture, inside, 5), colour);
+        assert_eq!(at(&picture, inside + 1, 5), WHITE);
+    }
+    let mut page = load(html);
     draw(&mut page, NARROW);
     assert_eq!(page.missing_files(), ["https://a.example/narrow.png"]);
     draw(&mut page, WIDE);

@@ -38,6 +38,10 @@ pub enum PageMenuItem {
     /// In a new own-engine tab, behind the page.
     OpenLink,
     CopyLink,
+    /// What is marked.
+    CopyText,
+    /// Marks all text of the page.
+    SelectAll,
     /// The link, or the page if the menu is not about a link, in a new tab.
     OpenInSystemEngine,
 }
@@ -106,10 +110,14 @@ pub enum Command {
     /// Menu > "New own engine tab": the Start test page in a new tab, with the
     /// address field ready for typing.
     NewOwnEngineTab,
-    /// "Open in system engine" or "Search in system engine" on the selected
-    /// own-engine tab's refusal page: a new tab of the system engine. The browser
-    /// knows the address; the toolbar does not say one.
+    /// "Open in system engine" or "Search in system engine" for the selected own-engine
+    /// tab, from its refusal page, a notice, the site panel or the "This page isn't
+    /// responding" prompt: a new tab of the system engine. The browser knows the address;
+    /// the toolbar does not say one.
     OpenInSystemEngine,
+    /// A tab's right-click menu: open tab `id`'s page in a new tab of the engine it is
+    /// not in.
+    OpenInOtherEngine(#[cfg_attr(not(windows), allow(dead_code))] TabId),
     /// An item of the menu over an own-engine page. The browser knows which page or link the
     /// menu is about; the toolbar does not say.
     PageMenu(PageMenuItem),
@@ -238,6 +246,8 @@ pub enum Command {
     Forward,
     Reload,
     Stop,
+    /// The Escape key: closes an own-engine tab's find bar, or else stops loading.
+    Escape,
     FocusAddress,
     FocusTabs,
     FocusPage,
@@ -282,16 +292,32 @@ pub enum Command {
     SetHistoryEnabled(bool),
     CancelDownload(u64),
     OpenDownloadFolder(u64),
-    /// The find bar (Linux; WebView2 has its own): find `text` in the page, or
-    /// move to the next (`forward`) or previous match of the same text.
-    #[cfg(target_os = "linux")]
+    /// The find bar (Linux and own-engine tabs; WebView2 has its own): find `text` in the
+    /// page. On Linux the same text again moves to the next (`forward`) or previous match.
     FindText {
         text: String,
+        /// The own-engine tab whose bar has the words: another can be selected by the time
+        /// this arrives. The selected tab on Linux.
+        #[serde(default)]
+        #[cfg_attr(not(windows), allow(dead_code))]
+        tab: Option<TabId>,
+        #[cfg_attr(windows, allow(dead_code))]
         forward: bool,
     },
+    /// Own-engine tabs: move to the next match, or the one before. F3 on the page too.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    FindNext(bool),
     /// The find bar closed: stop highlighting matches.
-    #[cfg(target_os = "linux")]
     CloseFind,
+    /// Where an own-engine tab's find bar is drawn, in logical pixels of the toolbar view.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    SetFindArea {
+        x: f64,
+        y: f64,
+        width: f64,
+        height: f64,
+        radius: f64,
+    },
 }
 
 #[derive(Default, Serialize)]
@@ -318,6 +344,17 @@ pub struct TabState<'a> {
     pub loading: bool,
     /// PNG data URL of the page icon, or empty.
     pub favicon: &'a str,
+    /// The engine its page can be opened in instead, in a new tab.
+    pub other_engine: Option<OtherEngine>,
+}
+
+/// Where [`Command::OpenInOtherEngine`] leads for a tab.
+#[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(not(windows), allow(dead_code))]
+pub enum OtherEngine {
+    Own,
+    System,
 }
 
 /// One profile in the profile menu and Settings > Profiles.
@@ -508,6 +545,56 @@ pub struct ToolbarState<'a> {
     /// The page or link that the menu over an own-engine page is about is still there: the
     /// toolbar closes that menu when it is not.
     pub page_menu: bool,
+    /// The selected own-engine tab's page can be searched.
+    pub can_find: bool,
+    /// Its find bar, if that is open. The words are not in it: this goes to every view of the
+    /// window and is kept.
+    pub find: Option<FindBar>,
+}
+
+/// The most letters the find bar takes: what its field takes, and what a page looks for.
+pub const MOST_FIND_LETTERS: usize = 1000;
+
+/// An own-engine tab's open find bar.
+#[cfg_attr(not(windows), allow(dead_code))]
+#[derive(Serialize)]
+pub struct FindBar {
+    pub tab: TabId,
+    /// The top and right edge of the page area in the toolbar view.
+    pub top: f64,
+    pub right: f64,
+    /// The page process was given the words.
+    pub searched: bool,
+    /// Which match is the current one, counted from 1; 0 for none, or for one past those that
+    /// are counted.
+    pub current: u32,
+    /// `None` until the page process answered.
+    pub count: Option<u32>,
+    /// There are more matches than are counted.
+    pub more: bool,
+    /// More of the page is still to come.
+    pub loading: bool,
+    /// Some of the page is missing.
+    pub part: bool,
+}
+
+/// The script that puts a tab's words into its find bar.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn find_words_script(words: &str) -> String {
+    call_with("findWords", words)
+}
+
+/// The script that offers the marked line to a find bar that was just opened. It is the
+/// page's text: the toolbar only ever takes it as the value of its field.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn marked_line_script(line: &str) -> String {
+    call_with("fillFind", line)
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+fn call_with(function: &str, text: &str) -> String {
+    let json = serde_json::to_string(text).unwrap_or_else(|_| "\"\"".into());
+    format!("window.{function}&&{function}({json})")
 }
 
 /// One shortcut map for WebView2 controllers and the parent window's focus fallback.
@@ -554,7 +641,7 @@ pub fn shortcut(key: u32, ctrl: bool, alt: bool, shift: bool) -> Option<Command>
         (0x52, true, _) | (0x74, _, _) => Some(Command::Reload),
         (0x25, _, true) => Some(Command::Back),
         (0x27, _, true) => Some(Command::Forward),
-        (0x1b, _, _) => Some(Command::Stop),
+        (0x1b, _, _) => Some(Command::Escape),
         (0x54, true, _) => Some(Command::NewTab),
         (0x57, true, _) => Some(Command::CloseActive),
         (0x09, true, _) => Some(Command::CycleTab(shift)),
@@ -592,6 +679,8 @@ pub struct OpenPageMenu {
     pub bottom: f64,
     pub back: bool,
     pub forward: bool,
+    pub select_all: bool,
+    pub find: bool,
     #[serde(flatten)]
     pub offers: rust_browser::own_place::MenuOffers,
 }
@@ -1110,6 +1199,8 @@ mod tests {
         for (item, wanted) in [
             ("open_link", PageMenuItem::OpenLink),
             ("copy_link", PageMenuItem::CopyLink),
+            ("copy_text", PageMenuItem::CopyText),
+            ("select_all", PageMenuItem::SelectAll),
             ("open_in_system_engine", PageMenuItem::OpenInSystemEngine),
         ] {
             assert!(matches!(
@@ -1124,6 +1215,10 @@ mod tests {
         assert!(matches!(
             parse(r#"{"action":"open_in_system_engine"}"#),
             Command::OpenInSystemEngine
+        ));
+        assert!(matches!(
+            parse(r#"{"action":"open_in_other_engine","value":3}"#),
+            Command::OpenInOtherEngine(3)
         ));
         assert!(matches!(
             parse(r#"{"action":"wait_for_page"}"#),
@@ -1148,6 +1243,7 @@ mod tests {
             "set_own_engine",
             "new_own_engine_tab",
             "open_in_system_engine",
+            "open_in_other_engine",
             "wait_for_page",
             "close_page",
         ] {

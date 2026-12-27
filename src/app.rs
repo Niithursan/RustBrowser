@@ -7,7 +7,7 @@ use crate::{
     own_looks::{OwnLooks, Sender},
     page_area::Listener,
     tab_engine::{self, TabEngine},
-    ui::{self, Command, Panel, State, TabState, ToolbarState},
+    ui::{self, Command, OtherEngine, Panel, State, TabState, ToolbarState},
 };
 use base64::Engine as _;
 use page_bridge::message::Opens;
@@ -21,7 +21,7 @@ use rust_browser::{
     },
     library::{Action, Data, Filter},
     navigation,
-    own_place::{PageMenu, Place},
+    own_place::{PageMenu, Place, WayOn},
     privacy::{self, ClearRequest, PrivateLease},
     security::{self, Decision},
     settings::{Settings, Theme},
@@ -126,6 +126,9 @@ pub enum Event {
     OwnPage(TabId),
     /// The network process that fetches for own-engine tabs sent something.
     OwnNetwork,
+    /// "Open link in own engine" or "Open page in own engine" was chosen in the menu of
+    /// this tab's website.
+    OpenInOwnEngine(TabId, Place),
     /// The login helper in a tab's page reported something.
     Forms(TabId, crate::native_forms::Helper),
 }
@@ -164,8 +167,22 @@ const NO_SYSTEM_TAB: &str = "This needs a tab showing a website.";
 /// The saved title of an own-engine tab that comes back on another page than it shows.
 const OWN_ENGINE_TAB: &str = "Own engine";
 
+const VK_F3: u32 = 0x72;
+
 /// What find, zoom and print say where there is no website page to act on.
 const NEEDS_WEBSITE_PAGE: &str = "Find, zoom and print require a website page.";
+
+/// Where the toolbar page says that a dropdown or the find bar is, if that can be.
+fn clip_area([x, y, width, height]: [f64; 4], radius: f64) -> Option<engine::ClipArea> {
+    let is_finite = [x, y, width, height, radius].iter().all(|v| v.is_finite());
+    (is_finite && width > 0.0 && height > 0.0).then(|| engine::ClipArea {
+        x,
+        y,
+        width,
+        height,
+        radius: radius.clamp(0.0, 32.0),
+    })
+}
 
 /// The address the page's engine reports for it.
 fn page_url(engine: &TabEngine) -> Option<String> {
@@ -200,6 +217,8 @@ fn follow_own_page(tab: &mut rust_browser::tabs::Tab<Page>) {
         state.message = "Loading…".into();
     } else if std::mem::take(&mut state.loading) {
         state.message = "Stopped.".into();
+        // Nothing was received from the address the tab is at.
+        state.failed = !own.has_page();
     }
 }
 
@@ -673,6 +692,10 @@ struct WindowState {
     /// Where the open dropdown is drawn (logical pixels in the toolbar view),
     /// once the toolbar has placed it.
     menu_area: Option<engine::ClipArea>,
+    /// The tab whose find bar the toolbar page was last told to show.
+    find_shown: Cell<Option<TabId>>,
+    /// Where it is drawn, once the toolbar has placed it.
+    find_area: Cell<Option<engine::ClipArea>>,
     /// When the open dropdown opened. Closing the previous one hands focus back to
     /// the page, and that page's focus event can arrive just after a new dropdown
     /// opened; it must not close the new one.
@@ -680,6 +703,9 @@ struct WindowState {
     /// What the menu opened last over an own-engine page is about, and the tab it is of.
     /// Kept until an item is chosen or the next such menu opens.
     page_menu: Option<(TabId, PageMenu)>,
+    /// The own-engine page that Ctrl+P was last pressed on. The button beside the notice
+    /// about it is there only while its tab is selected and at that page.
+    not_printed: Option<(TabId, Place)>,
     /// An extension's own popup, open under the shield.
     extension_popup: Option<ExtensionPopup>,
     /// When focus leaving a popup closed it, and whose it was: the press on the
@@ -744,6 +770,8 @@ struct Session {
     engine_lost: bool,
     /// What own-engine tabs share, made when the first one opens.
     own_engine: Option<OwnEngine>,
+    /// [`Session::own_engine_on`], for the menus of the views that websites are in.
+    own_engine_offered: Rc<std::cell::Cell<bool>>,
     own_looks: OwnLooks,
     engine_restarts: Vec<Instant>,
     /// Receives links from later launches (normal windows only).
@@ -1950,8 +1978,11 @@ impl Session {
             focus_pending: false,
             menu_open: false,
             menu_area: None,
+            find_shown: Cell::new(None),
+            find_area: Cell::new(None),
             menu_opened_at: None,
             page_menu: None,
+            not_printed: None,
             extension_popup: None,
             popup_blurred: None,
             retired_popups: Vec::new(),
@@ -2096,6 +2127,7 @@ impl Session {
             | Event::ZoomChanged(tab)
             | Event::FindResult(tab, _)
             | Event::OwnPage(tab)
+            | Event::OpenInOwnEngine(tab, _)
             | Event::Forms(tab, _)
             | Event::Blocked(tab)
             | Event::DownloadRequested(_, tab)
@@ -2567,8 +2599,11 @@ impl Session {
             focus_pending: false,
             menu_open: false,
             menu_area: None,
+            find_shown: Cell::new(None),
+            find_area: Cell::new(None),
             menu_opened_at: None,
             page_menu: None,
+            not_printed: None,
             extension_popup: None,
             popup_blurred: None,
             retired_popups: Vec::new(),
@@ -2618,6 +2653,7 @@ impl Session {
             popups: Rc::new(RefCell::new(native_popup::Manager::default())),
             engine_lost: false,
             own_engine: None,
+            own_engine_offered: Rc::default(),
             own_looks: OwnLooks::default(),
             engine_restarts: Vec::new(),
             handoff: None,
@@ -2761,10 +2797,17 @@ impl Session {
         let listener = Listener {
             // The same shortcuts as in a website's view, Escape included.
             shortcut: Box::new(move |key, held, repeats| {
-                let Some(command) = ui::shortcut(key, held.control, held.alt, held.shift) else {
+                // Only here: in a website's view the system engine has its own F3.
+                let finds = key == VK_F3 && !held.control && !held.alt;
+                let command = if finds {
+                    Some(Command::FindNext(!held.shift))
+                } else {
+                    ui::shortcut(key, held.control, held.alt, held.shift)
+                };
+                let Some(command) = command else {
                     return false;
                 };
-                if !repeats || ui::repeatable(&command) {
+                if finds || !repeats || ui::repeatable(&command) {
                     let _ = keys.send_event(Event::Command(command));
                 }
                 true
@@ -2857,10 +2900,11 @@ impl Session {
     /// title, warning or why it stopped. A stop writes only its code to the
     /// diagnostics record.
     fn own_page(&mut self, id: TabId) {
-        use crate::own_tab::Cause;
-        use page_bridge::host::Change;
+        use crate::own_tab::{self, Cause};
+        use page_bridge::host::{Change, NotCopied};
         let panel = self.effective_panel();
         let current = self.current;
+        let is_focused = self.is_focused();
         let window = &mut self.windows[current];
         let is_selected = window.tabs.active().is_some_and(|tab| tab.id == id);
         let Some(tab) = window.tabs.get_mut(id) else {
@@ -2873,6 +2917,8 @@ impl Session {
         let mut links = Vec::new();
         let mut beside = Vec::new();
         let mut menu = None;
+        let mut copied = None;
+        let mut marked_line = None;
         let mut causes = Vec::new();
         let warning = own.warning();
         let changes = own.pump();
@@ -2928,9 +2974,18 @@ impl Session {
                         }
                     }
                 }
-                Change::MenuAt(link) => {
-                    menu = Some((PageMenu::new(place.clone(), link.as_deref()), own.menu_at()));
+                Change::MenuAt(about) => {
+                    let link = about.link.as_deref();
+                    let about = PageMenu::new(place.clone(), link, about.marked);
+                    menu = Some((about, own.menu_at()));
                 }
+                // Only from the tab being looked at.
+                Change::Copied(text) if is_selected && is_focused => copied = Some(Ok(text)),
+                Change::NotCopied(why) if is_selected => copied = Some(Err(why)),
+                Change::Copied(_) | Change::NotCopied(_) => {}
+                Change::MarkedLine(line) if is_selected => marked_line = Some(line),
+                // The find bar tells what was found, as long as it is open.
+                Change::MarkedLine(_) | Change::Found(_) => {}
                 // The tab warns of it as long as it shows the page.
                 Change::Notice(_) | Change::StyleSheetMissing { .. } => {}
                 // The page area dims itself; the toolbar asks whether to wait.
@@ -3001,6 +3056,21 @@ impl Session {
                 let _ = self.toolbar.evaluate_script("window.startInstead()");
             }
         }
+        match copied {
+            Some(Ok(text)) => match crate::native_clipboard::write_page_text(&text) {
+                Ok(())
+                    if [own_tab::NOT_COPIED, own_tab::TOO_LONG_TO_COPY]
+                        .contains(&self.notice.as_str()) =>
+                {
+                    self.notice.clear();
+                }
+                Ok(()) => {}
+                Err(error) => self.notice = error.to_string(),
+            },
+            Some(Err(NotCopied::NoAnswer)) => self.notice = own_tab::NOT_COPIED.into(),
+            Some(Err(NotCopied::TooLong)) => self.notice = own_tab::TOO_LONG_TO_COPY.into(),
+            None => {}
+        }
         for (place, opens) in beside {
             if let Err(error) = self.open_own_tab_beside(place, opens) {
                 self.notice = error.to_string();
@@ -3008,6 +3078,9 @@ impl Session {
         }
         if let Some((menu, at)) = menu {
             self.open_page_menu(id, menu, at);
+        }
+        if let Some(line) = marked_line {
+            let _ = self.toolbar.evaluate_script(&ui::marked_line_script(&line));
         }
         // The title is saved with the session.
         self.persist();
@@ -3036,6 +3109,46 @@ impl Session {
         self.show_selected()
     }
 
+    /// The button beside the notice that a page cannot be printed: the system engine can.
+    fn way_to_print(&self) -> Option<WayOn> {
+        let (id, page) = self.not_printed.as_ref()?;
+        let tab = self.tabs.active().filter(|tab| tab.id == *id)?;
+        let own = tab.content.engine.own()?;
+        let is_there = own.goes_by_page() && own.place_shown() == *page;
+        (is_there && self.notice == crate::own_tab::NO_PRINT)
+            .then(|| own.way_to_system_engine())
+            .flatten()
+    }
+
+    /// The engine that `tab`'s page can be opened in instead, and what to open there: the
+    /// own engine for a website while the switch is on, the system engine for an own-engine
+    /// page that has a way there.
+    fn elsewhere(&self, tab: &Tab<Page>) -> Option<(OtherEngine, Place)> {
+        let Some(own) = tab.content.engine.own() else {
+            let place = Place::website(&tab.url).filter(|_| self.own_engine_on())?;
+            return Some((OtherEngine::Own, place));
+        };
+        let is_offered = own.way_to_system_engine() == Some(WayOn::OpenInSystemEngine);
+        is_offered.then(|| (OtherEngine::System, own.place_shown()))
+    }
+
+    /// Opens a website that a tab of the system engine shows or links to in a new
+    /// own-engine tab in front. That tab stays as it is.
+    fn open_in_own_engine(&mut self, place: Place) -> Result<(), Box<dyn std::error::Error>> {
+        self.notice.clear();
+        self.panel = None;
+        self.open_own_tab_beside(place, Opens::InFront)
+    }
+
+    /// Opens this address, which an own-engine tab is about or links to, in a new tab of the
+    /// system engine in front. The own-engine tab stays as it is.
+    fn open_in_system_engine(&mut self, url: String) -> Result<(), Box<dyn std::error::Error>> {
+        self.notice.clear();
+        self.panel = None;
+        self.open_tab(url)?;
+        self.activate()
+    }
+
     /// What the menu over the page is about, as long as the selected tab goes by that page.
     /// Once another page is there, or a refusal page or stopped page, whose buttons alone say
     /// what may be done, it is about nothing.
@@ -3054,6 +3167,7 @@ impl Session {
             return;
         };
         let (back, forward) = tab.content.engine.history();
+        let own = tab.content.engine.own();
         let plan = self.current_layout();
         // Something else is in the page area's place.
         if self.effective_panel().is_some() {
@@ -3066,6 +3180,8 @@ impl Session {
             bottom: page.1 + page.3 - plan.toolbar.1,
             back,
             forward,
+            select_all: own.is_some_and(crate::own_tab::OwnTab::is_ready),
+            find: own.is_some_and(crate::own_tab::OwnTab::can_find),
             offers: menu.offers(),
         });
         self.page_menu = Some((id, menu));
@@ -3202,6 +3318,12 @@ impl Session {
         )?;
         engine::accelerators(&engine.view, self.proxy.clone())?;
         native_popup::install(&engine.view, self.popups.clone(), self.proxy.clone(), id)?;
+        if !self.private {
+            // Asked again whenever a menu opens. Without its item the page still works.
+            self.own_engine_offered.set(self.own_engine_on());
+            let offered = self.own_engine_offered.clone();
+            let _ = crate::native_menu::install(&engine.view, offered, self.proxy.clone(), id);
+        }
         if self.counts_blocked() {
             // Without the count the shield says it is unavailable; the page still works.
             let _ =
@@ -3771,6 +3893,8 @@ impl Session {
             Full::Dropdown
         } else if matches!(panel, Some(Panel::NewTab | Panel::Instead)) {
             Full::NewTab
+        } else if self.find_bar().is_some() {
+            Full::Dropdown
         } else if fullscreen {
             Full::Bare
         } else {
@@ -3787,6 +3911,40 @@ impl Session {
                 .map(|_| window.library_width),
             full,
         )
+    }
+
+    /// The selected own-engine tab whose find bar shows. One of another tab waits there, and
+    /// one behind a panel comes back with the page.
+    fn find_bar(&self) -> Option<(TabId, &crate::own_tab::OwnTab)> {
+        if self.effective_panel().is_some() || self.fullscreen.is_some() {
+            return None;
+        }
+        let tab = self.tabs.active()?;
+        let own = tab.content.engine.own()?;
+        own.finding().map(|_| (tab.id, own))
+    }
+
+    /// Lays the window out again if the find bar came or went, and gives the toolbar page the
+    /// words of a tab whose bar it did not show before.
+    fn show_find_bar(&self) {
+        let window = &self.windows[self.current];
+        let bar = self.find_bar();
+        let id = bar.map(|(id, _)| id);
+        let before = window.find_shown.replace(id);
+        if before == id {
+            return;
+        }
+        if id.is_none() {
+            window.find_area.set(None);
+        }
+        let mut worked = before.is_some() == id.is_some() || self.resize().is_ok();
+        if let Some((_, own)) = bar {
+            let words = ui::find_words_script(&own.last_words());
+            worked &= self.toolbar.evaluate_script(&words).is_ok();
+        }
+        if !worked {
+            self.diagnostics.record(DiagnosticCode::CommandFailed);
+        }
     }
 
     fn resize(&self) -> Result<(), Box<dyn std::error::Error>> {
@@ -3924,7 +4082,11 @@ impl Session {
     /// dropdown (in its rounded shape); anywhere else it is unclipped.
     fn clip_toolbar(&self, plan: &Layout) {
         let window = &self.windows[self.current];
-        let clip = window.menu_open && plan.page.is_some() && plan.toolbar.3 > self.chrome_height;
+        let finds = self.find_bar().is_some();
+        let clip = (window.menu_open || finds)
+            && plan.page.is_some()
+            && plan.toolbar.3 > self.chrome_height;
+        let find_area = window.find_area.get().filter(|_| finds);
         let notice = self.fullscreen_notice_shown(plan);
         let areas = notice.map(|area| vec![area]).or_else(|| {
             clip.then(|| {
@@ -3935,7 +4097,7 @@ impl Session {
                     height: self.chrome_height,
                     radius: 0.0,
                 };
-                [Some(chrome), window.menu_area]
+                [Some(chrome), window.menu_area, find_area]
                     .into_iter()
                     .flatten()
                     .collect::<Vec<_>>()
@@ -4182,6 +4344,9 @@ impl Session {
         let source = page_url(&active.content.engine).unwrap_or_default();
         let indicator_url = if active.url == navigation::HOME && source == "about:blank" {
             navigation::HOME
+        } else if active.content.engine.own().is_some() {
+            // Its websites are always HTTPS, also where the address typed was not.
+            &active.url
         } else {
             source.as_str()
         };
@@ -4239,7 +4404,10 @@ impl Session {
                 Some(_) => "info",
                 None => ui::notice_kind(&self.notice, &self.info_notice),
             },
-            notice_way: own_warning.as_ref().and_then(|warning| warning.way),
+            notice_way: match &own_warning {
+                Some(warning) => warning.way,
+                None => self.way_to_print(),
+            },
             panel: self.effective_panel(),
             library: &self.library_data,
             library_folder: self.filter.folder,
@@ -4267,6 +4435,28 @@ impl Session {
                 .own()
                 .and_then(crate::own_tab::OwnTab::forwarded_to),
             page_menu: self.page_menu_now().is_some(),
+            can_find: self.effective_panel().is_none()
+                && active
+                    .content
+                    .engine
+                    .own()
+                    .is_some_and(crate::own_tab::OwnTab::can_find),
+            find: self.find_bar().and_then(|(tab, own)| {
+                let page = layout.page?;
+                let finding = own.finding()?;
+                let found = finding.found.unwrap_or_default();
+                Some(ui::FindBar {
+                    tab,
+                    top: page.1 - layout.toolbar.1,
+                    right: page.0 + page.2 - layout.toolbar.0,
+                    searched: finding.is_asked,
+                    current: found.current,
+                    count: finding.found.map(|found| found.count),
+                    more: found.more,
+                    loading: finding.is_loading,
+                    part: finding.is_only_part,
+                })
+            }),
             menu_open: self.windows[self.current].menu_open,
             library_panel: self.windows[self.current].library_panel,
             vertical_tabs: layout.tabs.is_some(),
@@ -4322,6 +4512,7 @@ impl Session {
                     phase: tab.content.lifecycle.phase,
                     loading: tab.content.state.loading,
                     favicon: &tab.content.state.favicon,
+                    other_engine: self.elsewhere(tab).map(|(engine, _)| engine),
                 })
                 .collect(),
         };
@@ -4358,6 +4549,7 @@ impl Session {
             }
             Err(_) => self.diagnostics.record(DiagnosticCode::ToolbarFailed),
         }
+        self.show_find_bar();
         let prefix = if self.private {
             "Private - "
         } else if active.content.state.loading {
@@ -4429,6 +4621,20 @@ impl Session {
         Ok(())
     }
 
+    /// Opens the selected own-engine tab's find bar, or gives the keyboard back to it.
+    fn open_find(&mut self) -> Result<(), Box<dyn std::error::Error>> {
+        let own = self.tabs.active().and_then(|tab| tab.content.engine.own());
+        let Some(is_asked) = own.and_then(crate::own_tab::OwnTab::open_find) else {
+            return Err(crate::own_tab::NOTHING_TO_SEARCH.into());
+        };
+        // Only a field shown can take the keyboard.
+        self.render();
+        self.toolbar.focus()?;
+        self.toolbar
+            .evaluate_script(&format!("window.openFindBar&&openFindBar({is_asked})"))?;
+        Ok(())
+    }
+
     fn command(&mut self, command: Command) -> Result<(), Box<dyn std::error::Error>> {
         if self.clearing.is_some() {
             return Err("Data clearing is in progress; wait for its result.".into());
@@ -4465,7 +4671,12 @@ impl Session {
                         Command::ZoomIn => own.zoom_step(true)?,
                         Command::ZoomOut => own.zoom_step(false)?,
                         Command::ResetZoom => own.set_zoom(1.0)?,
-                        _ => return Err(crate::own_tab::NO_FIND_OR_PRINT.into()),
+                        Command::PrintPage => {
+                            let page = own.goes_by_page().then(|| own.place_shown());
+                            self.not_printed = page.map(|page| (tab.id, page));
+                            self.inform(crate::own_tab::NO_PRINT.into());
+                        }
+                        _ => return self.open_find(),
                     }
                     self.render();
                     return Ok(());
@@ -4877,6 +5088,56 @@ impl Session {
             Command::OpenExtensionPopup { id, right, top } => {
                 self.open_extension_popup(id, right, top);
             }
+            Command::FindText { text, tab, .. } => {
+                if text.chars().count() > ui::MOST_FIND_LETTERS {
+                    return Err("Find takes at most 1000 characters.".into());
+                }
+                let searched = self.tabs.items.iter().find(|open| Some(open.id) == tab);
+                if let Some(own) = searched.and_then(|tab| tab.content.engine.own()) {
+                    own.look_for(text);
+                }
+                return Ok(());
+            }
+            Command::FindNext(forward) => {
+                let searches = self
+                    .find_bar()
+                    .is_some_and(|(_, own)| own.find_next(forward));
+                let is_own = |tab: &Tab<Page>| tab.content.engine.own().is_some();
+                if !searches && self.tabs.active().is_some_and(is_own) {
+                    return self.command(Command::FindInPage);
+                }
+                return Ok(());
+            }
+            Command::CloseFind => {
+                if self.find_bar().is_some_and(|(_, own)| own.close_find()) {
+                    self.focus_active()?;
+                }
+                return Ok(());
+            }
+            Command::Escape => {
+                if self.find_bar().is_none() {
+                    return self.command(Command::Stop);
+                }
+                // An open dropdown closes first, which its page does by itself.
+                if !self.menu_open {
+                    return self.command(Command::CloseFind);
+                }
+                return Ok(());
+            }
+            Command::SetFindArea {
+                x,
+                y,
+                width,
+                height,
+                radius,
+            } => {
+                let area = clip_area([x, y, width, height], radius);
+                let shown = &self.windows[self.current].find_area;
+                if area.is_some() && self.find_bar().is_some() && shown.replace(area) != area {
+                    self.resize()?;
+                }
+                return Ok(());
+            }
             Command::SetMenuOpen(open) => {
                 // A dropdown and an extension popup are never open together.
                 if open {
@@ -4899,22 +5160,12 @@ impl Session {
                 height,
                 radius,
             } => {
-                let area = engine::ClipArea {
-                    x,
-                    y,
-                    width,
-                    height,
-                    radius: radius.clamp(0.0, 32.0),
-                };
-                if !self.menu_open
-                    || ![x, y, width, height, radius].iter().all(|v| v.is_finite())
-                    || width <= 0.0
-                    || height <= 0.0
-                {
+                let area = clip_area([x, y, width, height], radius);
+                if !self.menu_open || area.is_none() {
                     return Ok(());
                 }
-                if self.menu_area != Some(area) {
-                    self.menu_area = Some(area);
+                if self.menu_area != area {
+                    self.menu_area = area;
                     self.resize()?;
                 }
             }
@@ -5328,6 +5579,7 @@ impl Session {
                 // Own-engine tabs already open stay until they are closed; the
                 // next start leaves them out while the switch is off.
                 self.settings.own_engine = on;
+                self.own_engine_offered.set(self.own_engine_on());
             }
             Command::NewOwnEngineTab => {
                 self.panel = None;
@@ -5336,17 +5588,24 @@ impl Session {
                 self.command(Command::FocusAddress)?;
             }
             Command::OpenInSystemEngine => {
+                let search = self.settings.search_engine;
                 let own = self.tabs.active().and_then(|tab| tab.content.engine.own());
-                let Some(own) = own.filter(|own| own.offers_system_engine()) else {
-                    return Ok(());
-                };
-                let url = own
-                    .place_shown()
-                    .in_system_engine(self.settings.search_engine)?;
-                self.notice.clear();
-                self.panel = None;
-                self.open_tab(url)?;
-                self.activate()?;
+                if let Some(own) = own.filter(|own| own.way_to_system_engine().is_some()) {
+                    let place = own.place_shown();
+                    self.open_in_system_engine(place.in_system_engine(search)?)?;
+                }
+            }
+            // Asked again, as the tab may have gone on since its menu opened.
+            Command::OpenInOtherEngine(id) => {
+                let search = self.settings.search_engine;
+                let tab = self.tabs.items.iter().find(|tab| tab.id == id);
+                match tab.and_then(|tab| self.elsewhere(tab)) {
+                    Some((OtherEngine::Own, place)) => self.open_in_own_engine(place)?,
+                    Some((OtherEngine::System, place)) => {
+                        self.open_in_system_engine(place.in_system_engine(search)?)?;
+                    }
+                    None => {}
+                }
             }
             Command::PageMenu(item) => {
                 let menu = self.page_menu_now().cloned();
@@ -5363,9 +5622,18 @@ impl Session {
                             crate::native_clipboard::write_text(address)?;
                         }
                     }
+                    ui::PageMenuItem::CopyText => {
+                        if let Some(own) = self.tabs.active().and_then(|t| t.content.engine.own()) {
+                            own.copy();
+                        }
+                    }
+                    ui::PageMenuItem::SelectAll => {
+                        if let Some(own) = self.tabs.active().and_then(|t| t.content.engine.own()) {
+                            own.select_all();
+                        }
+                    }
                     ui::PageMenuItem::OpenInSystemEngine => {
-                        self.open_tab(menu.in_system_engine()?)?;
-                        self.activate()?;
+                        self.open_in_system_engine(menu.in_system_engine()?)?;
                     }
                 }
             }
@@ -5470,6 +5738,7 @@ impl Session {
             }
             Command::Ready => {
                 self.last_render.borrow_mut().clear();
+                self.find_shown.set(None);
                 let window = &self.windows[self.current];
                 for side in [&window.tabs_view, &window.library_view]
                     .into_iter()
@@ -6828,6 +7097,15 @@ impl ApplicationHandler<Event> for App {
                 if let Err(error) = session.command(command) {
                     session.diagnostics.record(DiagnosticCode::CommandFailed);
                     session.notice = format!("Error: {error}");
+                }
+            }
+            // The tab may have been closed since, also because data is being cleared.
+            Event::OpenInOwnEngine(id, place) => {
+                if session.tabs.items.iter().any(|tab| tab.id == id) {
+                    if let Err(error) = session.open_in_own_engine(place) {
+                        session.notice = error.to_string();
+                    }
+                    session.persist();
                 }
             }
             Event::Page(id, event) => session.page_event(id, event),

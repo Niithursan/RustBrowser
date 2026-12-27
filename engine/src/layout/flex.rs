@@ -19,6 +19,7 @@
 
 use super::item::{Body, spread, within};
 use super::{Alone, Cost, Layout, Out, Picture, Sizing, Space, Walk};
+use crate::bars::{ACROSS, DOWN};
 use crate::controls::Shrinks;
 use crate::flow::Content;
 use crate::lines::SLACK;
@@ -60,15 +61,24 @@ struct Own {
 
 /// The size of the content box that `flex-basis` gives, if that does not depend on the
 /// contents. Percentages are `of` that length, `size` is what `width` or `height` says,
-/// and `edges` are the padding and border on both sides.
-fn wanted(style: &ComputedStyle, of: Option<f32>, size: Option<f32>, edges: f32) -> Option<f32> {
+/// and `edges` are the padding, border and scrollbar on both sides, with the latter also on
+/// its own. As in Edge, the scrollbar is a part of the size asked for, so one that is
+/// smaller gives less than nothing: the room is shared out as if there was no bar.
+fn wanted(
+    style: &ComputedStyle,
+    of: Option<f32>,
+    size: Option<f32>,
+    (edges, bar): (f32, f32),
+) -> Option<f32> {
     let less = match style.box_sizing {
         BoxSizing::ContentBox => 0.0,
-        BoxSizing::BorderBox => edges,
+        BoxSizing::BorderBox => edges - bar,
     };
     match style.flex.basis.as_ref()? {
         Size::Auto => size,
-        basis => basis.definite(of).map(|basis| (basis - less).max(0.0)),
+        basis => basis
+            .definite(of)
+            .map(|basis| (basis - less).max(0.0) - bar),
     }
 }
 
@@ -133,6 +143,8 @@ struct Item {
     base: f32,
     min: f32,
     max: f32,
+    /// How much of that length a scrollbar takes from its contents.
+    bar: f32,
     /// What of those waits for the height of its contents.
     waits: Waits,
     /// The proportion of its picture that its width or height follows, if any.
@@ -222,8 +234,9 @@ fn share_out(items: &[Item], room: f32, gap: f32, column: bool) -> Vec<f32> {
         if factors < 1.0 && (first_free * factors).abs() < free.abs() {
             free = first_free * factors;
         }
-        // An item shrinks by its factor and by how long it is.
-        let part = |item: &Item| factor(item) * if grows { 1.0 } else { f64::from(item.base) };
+        // An item shrinks by its factor and by how long it is, in Edge with its scrollbar.
+        let length = |item: &Item| f64::from(item.base + item.bar);
+        let part = |item: &Item| factor(item) * if grows { 1.0 } else { length(item) };
         let parts: f64 = open.iter().map(|&at| part(&items[at])).sum();
         let mut past = 0.0;
         let mut wanted = Vec::with_capacity(open.len());
@@ -374,7 +387,7 @@ impl Layout {
     pub(super) fn can_vanish(&self, flow: usize, column: bool) -> bool {
         let style = self.style(flow);
         match self.own(flow).map(|own| own.shrinks) {
-            None | Some(Shrinks::AsAnyBox) => style.clips,
+            None | Some(Shrinks::AsAnyBox) => style.clips && !style.only_clips(),
             Some(Shrinks::Never) => false,
             Some(Shrinks::WithPercentage) => !column && style.width.has_percentage(),
         }
@@ -404,7 +417,10 @@ impl Layout {
         let around = sizing.horizontal + margin(LEFT) + margin(RIGHT);
         let asked = match style.flex.basis {
             None => None,
-            _ => wanted(style, None, sizing.width, sizing.horizontal).or(sizing.width),
+            _ => {
+                let edges = (sizing.horizontal, sizing.bars[DOWN]);
+                wanted(style, None, sizing.width, edges).or(sizing.width)
+            }
         };
         let base = asked?;
         let min = self.smallest_width(flow, &sizing, least);
@@ -533,6 +549,7 @@ impl Layout {
             base: 0.0,
             min: if flex.column { down.0 } else { across.0 },
             max: if flex.column { down.1 } else { across.1 },
+            bar: sizing.bars[if flex.column { ACROSS } else { DOWN }],
             waits: Waits::default(),
             ratio: None,
             can_vanish: self.can_vanish(flow, flex.column),
@@ -574,7 +591,12 @@ impl Layout {
             (None, Some(width)) => (width, width),
             (None, None) => self.contents_width(item.body.flow),
         };
-        let wanted = wanted(style, Some(flex.width), sizing.width, item.body.edges.0);
+        let wanted = wanted(
+            style,
+            Some(flex.width),
+            sizing.width,
+            (item.body.edges.0, sizing.bars[DOWN]),
+        );
         item.base = wanted.unwrap_or(most);
         item.min = self.smallest_width(item.body.flow, sizing, least);
         if item.body.height.is_none() {
@@ -617,7 +639,12 @@ impl Layout {
             ),
             None => own.height,
         };
-        let base = wanted(style, flex.percent_height, sizing.height, item.body.edges.1);
+        let base = wanted(
+            style,
+            flex.percent_height,
+            sizing.height,
+            (item.body.edges.1, sizing.bars[ACROSS]),
+        );
         // One that starts from a known height counts as having one.
         item.body.definite = flex.percent_height.is_some() || base.is_some();
         match base.or(shown) {

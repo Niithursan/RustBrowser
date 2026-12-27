@@ -17,7 +17,8 @@ The engine jobs run when a change touches the own engine's package, the page
 program (page/), the package it shares with the browser (page-bridge/), the reader
 of web addresses (web-address/), the request rules (request-rules/), the library that
 fetches (fetching/), the network program (network/) or anything that builds them (the workspace manifest and lock
-file, the toolchain, Cargo configuration, this script or the CI workflow), and on
+file, the toolchain, Cargo configuration, this script, the CI workflow or the action that
+checks the saved pages), and on
 every run that is not diffed.
 
 Standard library only. Unit tests: validation/test_ci_scope.py.
@@ -61,7 +62,7 @@ DEPENDENCY_FILES = frozenset({"Cargo.toml", "Cargo.lock"})
 DEPENDENCY_PREFIXES = (".cargo/", "rust-toolchain", "supply-chain/")
 ENGINE_SETUP = frozenset(
     {"Cargo.toml", "Cargo.lock", "rust-toolchain.toml", ".github/workflows/ci.yml",
-     ".github/scripts/ci_scope.py"}
+     ".github/scripts/ci_scope.py", ".github/actions/saved-pages/action.yml"}
 )
 AUDIT_SETUP = frozenset(
     {".github/workflows/security.yml", ".github/scripts/ci_scope.py",

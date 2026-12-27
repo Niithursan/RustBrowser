@@ -14,7 +14,6 @@ broken: 23
     element video
     property box-shadow
     property colour
-    property transform
     selector ::first-line
     value background: linear-gradient(90deg, #b00020, #1f4f82)
     value border-color: ?
@@ -23,6 +22,7 @@ broken: 23
     value color: oklch(48% 0.19 23)
     value grid-template-columns: subgrid
     value grid-template-rows: masonry
+    value transform: rotate(-3deg)
     value width: calc(50% * sin(0.5))
 discussion: 0
 flexbox: 0
@@ -38,5 +38,6 @@ rules: 3
     @import after other rules
     selector ::nonsense
     value color: greem
+scrolling: 0
 start: 0
 tables: 0

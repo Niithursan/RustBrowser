@@ -11,10 +11,12 @@ use crate::corners::Rounded;
 use crate::css::selector::PseudoElement;
 use crate::dom::NodeId;
 use crate::font::Face;
-use crate::image::{ImageId, Images};
+use crate::image::decoded::{self, Use};
+use crate::image::{ImageId, Images, Side};
 use crate::layout::{BlockBox, Canvas, LayoutTree, SharedBorder};
 use crate::lines::{Bullet, TextPiece};
 use crate::paint::{Clip, Paint, Painted, Part, Place, RoundNumber};
+use crate::planes::{Plane, ScrollBox};
 use crate::selection;
 use crate::style::{
     BOTTOM, BackgroundImage, Border, BorderStyle, BulletShape, CONTROL_LINE, Color, LEFT, RIGHT,
@@ -77,6 +79,12 @@ pub enum Step {
         /// The tile's place is in the page area, whatever scrolls.
         pinned: bool,
     },
+    /// Draw the scrollbars of the box at this place in
+    /// [`crate::layout::LayoutTree::scroll_boxes`], in its padding box.
+    Bars {
+        number: usize,
+        area: Edges,
+    },
     /// What holds for the steps after it, until the next one.
     Window(Window),
     /// Draw the steps until the matching [`Step::FadeEnd`] as one picture, and
@@ -116,6 +124,12 @@ impl Glyphs {
         })
     }
 
+    /// The bytes of the node's text that the letters start at, from the first to past the last.
+    pub fn bytes(&self) -> Option<Range<usize>> {
+        let (first, last) = (self.letters.first()?, self.letters.last()?);
+        Some(first.0..last.0 + 1)
+    }
+
     /// The top and bottom of their line, in whole screen pixels.
     pub fn line(&self) -> [f32; 2] {
         self.line.map(|y| (y * self.scale).round())
@@ -128,21 +142,23 @@ impl Glyphs {
     }
 }
 
-/// Where steps may draw, and whether they scroll.
+/// Where steps may draw, and what they scroll with.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Window {
     /// On whole pixels. Nothing outside it is drawn.
     pub clip: Option<Edges>,
     /// The innermost of [`DrawingList::rounds`] that cuts it.
     pub round: Option<usize>,
-    /// Positions are in the page area, not on the page.
-    pub fixed: bool,
+    /// What positions are on.
+    pub plane: Plane,
 }
 
 /// A shape with round corners that steps are cut to.
 #[derive(Clone, Copy, Debug)]
 pub struct RoundClip {
     pub shape: Rounded,
+    /// What it scrolls with.
+    pub plane: Plane,
     /// The one around it, which comes before it in [`DrawingList::rounds`].
     pub around: Option<usize>,
 }
@@ -170,8 +186,12 @@ impl<'a> Rounds<'a> {
         }
     }
 
-    fn add(&mut self, shape: Rounded, around: Option<usize>) -> Option<usize> {
-        self.found.push(RoundClip { shape, around });
+    fn add(&mut self, shape: Rounded, plane: Plane, around: Option<usize>) -> Option<usize> {
+        self.found.push(RoundClip {
+            shape,
+            plane,
+            around,
+        });
         Some(self.found.len() - 1)
     }
 
@@ -193,11 +213,12 @@ impl<'a> Rounds<'a> {
         for index in new.into_iter().rev() {
             let scale = self.scale;
             let shape = self.places.get(index).and_then(|place| {
-                self.tree
-                    .cutting_shape(index, place, |clip| Edges::of(clip, scale), scale)
+                let edges = |clip| Edges::of(clip, scale);
+                let shape = self.tree.cutting_shape(index, place, edges, scale)?;
+                Some((shape, place.plane))
             });
-            if let Some(shape) = shape {
-                around = self.add(shape, around);
+            if let Some((shape, plane)) = shape {
+                around = self.add(shape, plane, around);
             }
             self.of_box.insert(index, around);
         }
@@ -208,7 +229,7 @@ impl<'a> Rounds<'a> {
     /// after them.
     fn cut(&mut self, steps: &mut Vec<Step>, from: usize, shape: Rounded, window: Window) {
         if steps.len() > from {
-            let round = self.add(shape, window.round);
+            let round = self.add(shape, window.plane, window.round);
             steps.insert(from, Step::Window(Window { round, ..window }));
             steps.push(Step::Window(window));
         }
@@ -224,6 +245,8 @@ pub struct DrawingList {
     /// At most [`MAX_STEPS`].
     pub steps: Vec<Step>,
     pub rounds: Vec<RoundClip>,
+    /// Where its pictures are.
+    pub pictures: Vec<Use>,
     /// The page needed more.
     pub cut_short: bool,
 }
@@ -299,7 +322,8 @@ impl Backgrounds<'_> {
         (mut corner, mut size): Area,
     ) {
         let image = background.image;
-        let Some((image, bitmap)) = image.and_then(|id| Some((id, self.images.get(id)?))) else {
+        let own = image.and_then(|id| Some((id, self.images.size(id)?)));
+        let Some((image, own)) = own else {
             return;
         };
         if area.right <= area.left || area.bottom <= area.top {
@@ -310,7 +334,7 @@ impl Backgrounds<'_> {
         }
         // At least a pixel, or it would never cover anything.
         let side = |own: u32| (own as f32 * self.scale).round().max(1.0);
-        let (width, height) = (side(bitmap.width()), side(bitmap.height()));
+        let (width, height) = (side(own.0), side(own.1));
         let place = |start: f32, length: f32, tile: f32, by: &Size| {
             let free = length * self.scale - tile;
             let by = match by {
@@ -363,6 +387,56 @@ impl Backgrounds<'_> {
     }
 }
 
+/// Where the pictures are that these steps draw.
+fn pictures(steps: &[Step], images: &Images) -> Vec<Use> {
+    let mut window = Window::default();
+    let mut found = Vec::new();
+    for step in steps {
+        match step {
+            Step::Window(next) => window = *next,
+            Step::Picture {
+                image,
+                area,
+                tile,
+                repeat,
+                pinned,
+            } => {
+                let mut shown = window.clip.map_or(*area, |clip| area.within(clip));
+                // A pinned one moves over the area while the page scrolls.
+                if !pinned && !repeat.across {
+                    shown = shown.within(Edges {
+                        left: tile.left,
+                        right: tile.right,
+                        ..shown
+                    });
+                }
+                if !pinned && !repeat.down {
+                    shown = shown.within(Edges {
+                        top: tile.top,
+                        bottom: tile.bottom,
+                        ..shown
+                    });
+                }
+                let [across, down] = tile.sides(*repeat);
+                if let Some(size) = images.size(*image)
+                    && shown.left < shown.right
+                    && shown.top < shown.bottom
+                {
+                    found.push(Use {
+                        image: *image,
+                        level: decoded::level(size, across.length, down.length),
+                        sides: [across, down],
+                        reach: [shown.left, shown.top, shown.right, shown.bottom],
+                        plane: window.plane,
+                    });
+                }
+            }
+            _ => {}
+        }
+    }
+    found
+}
+
 /// The corner and size of a box's padding box, from those of its border box.
 fn padding_box(
     (left, top): (f32, f32),
@@ -408,7 +482,7 @@ pub fn build(tree: &LayoutTree, images: &Images, scale: f32) -> DrawingList {
             top,
             clip,
             round,
-            fixed,
+            plane,
             holder,
         } = match paint {
             Paint::Item(item) => item,
@@ -431,7 +505,7 @@ pub fn build(tree: &LayoutTree, images: &Images, scale: f32) -> DrawingList {
         let needed = Window {
             clip: clip.map(|clip| Edges::of(clip, scale)),
             round: rounds.cutting(round),
-            fixed,
+            plane,
         };
         let outer = |width: f32, height: f32| Edges {
             left: (left * scale).round(),
@@ -473,6 +547,23 @@ pub fn build(tree: &LayoutTree, images: &Images, scale: f32) -> DrawingList {
                 );
                 if let Some((mark, color)) = block.mark {
                     draw_mark(&mut steps, mark, outer, color, scale);
+                }
+                if let Some(number) = tree.scroll_box_at(holder)
+                    && let Some(shown) = tree.scroll_boxes.get(number)
+                    && shown.bars.shown != [false; 2]
+                {
+                    let area = shown.outer_pixels();
+                    let own = block
+                        .corners
+                        .as_ref()
+                        .and_then(|_| RoundNumber::new(holder));
+                    steps.push(Step::Window(Window {
+                        clip: Some(needed.clip.map_or(area, |clip| area.within(clip))),
+                        round: rounds.cutting(own.or(round)),
+                        plane,
+                    }));
+                    steps.push(Step::Bars { number, area });
+                    steps.push(Step::Window(needed));
                 }
             }
             Part::Behind(cell) => {
@@ -554,8 +645,9 @@ pub fn build(tree: &LayoutTree, images: &Images, scale: f32) -> DrawingList {
         }
     }
     let cut_short = cut(&mut steps, MAX_STEPS);
-    measure_fades(&mut steps);
+    measure_fades(&mut steps, &tree.scroll_boxes);
     DrawingList {
+        pictures: pictures(&steps, images),
         steps,
         rounds: rounds.found,
         cut_short,
@@ -592,7 +684,15 @@ fn cut(steps: &mut Vec<Step>, most: usize) -> bool {
 
 /// Works out how far what each [`Step::Fade`] holds reaches. One that is cut
 /// short has no end; it holds what is there.
-fn measure_fades(steps: &mut [Step]) {
+fn measure_fades(steps: &mut [Step], boxes: &[ScrollBox]) {
+    // For each plane, whether it stays when the page scrolls, and what cuts all that is on
+    // it: the outermost box around it that scrolls.
+    let mut outermost: Vec<(bool, Option<Edges>)> = vec![(false, None), (true, None)];
+    for shown in boxes {
+        let around = outermost.get(shown.plane.index());
+        let (fixed, around) = around.copied().unwrap_or_default();
+        outermost.push((fixed, around.or_else(|| Some(shown.outer_pixels()))));
+    }
     // The fades that are open, with what they hold so far.
     let mut open: Vec<(usize, [Option<Edges>; 2])> = Vec::new();
     let mut window = Window::default();
@@ -614,8 +714,11 @@ fn measure_fades(steps: &mut [Step]) {
             _ => None,
         };
         if let (Some(reach), Some((_, held))) = (reach, open.last_mut()) {
-            let cut = window.clip.map_or(reach, |clip| reach.cut(clip));
-            let held = &mut held[usize::from(window.fixed)];
+            let outermost = outermost.get(window.plane.index());
+            let (fixed, outermost) = outermost.copied().unwrap_or_default();
+            let cut =
+                outermost.unwrap_or_else(|| window.clip.map_or(reach, |clip| reach.cut(clip)));
+            let held = &mut held[usize::from(fixed)];
             *held = Edges::around(*held, Some(cut));
         }
     }
@@ -872,6 +975,7 @@ impl Step {
             }),
             Step::Picture { area, .. } => Some(*area),
             Step::Round(round) => Some(round.reach()),
+            Step::Bars { area, .. } => Some(*area),
             Step::Polygon { points, .. } => around(&mut points.iter().copied(), 0.0),
             Step::Pattern(pattern) => around(&mut pattern.shape.iter().copied(), 0.0),
             Step::Glyphs { size, glyphs, .. } => {
@@ -897,8 +1001,42 @@ pub struct Edges {
 }
 
 impl Edges {
+    pub fn contains(self, x: f32, y: f32) -> bool {
+        (self.left..self.right).contains(&x) && (self.top..self.bottom).contains(&y)
+    }
+
+    /// How a picture is scaled that fills them once.
+    pub fn sides(self, repeat: Repeat) -> [Side; 2] {
+        let side = |length: f32, repeats: bool| Side {
+            length: length as u32,
+            repeats,
+        };
+        let (width, height) = (self.right - self.left, self.bottom - self.top);
+        [side(width, repeat.across), side(height, repeat.down)]
+    }
+
+    /// The part of them that is within others.
+    pub fn within(self, others: Edges) -> Edges {
+        Edges {
+            left: self.left.max(others.left),
+            top: self.top.max(others.top),
+            right: self.right.min(others.right),
+            bottom: self.bottom.min(others.bottom),
+        }
+    }
+
+    /// Where they are once what they are in is scrolled `right` and `down`.
+    pub fn moved(self, [right, down]: [f32; 2]) -> Edges {
+        Edges {
+            left: self.left - right,
+            top: self.top - down,
+            right: self.right - right,
+            bottom: self.bottom - down,
+        }
+    }
+
     /// The whole screen pixels of a rectangle on the page.
-    fn of(clip: Clip, scale: f32) -> Edges {
+    pub fn of(clip: Clip, scale: f32) -> Edges {
         Edges {
             left: (clip.left * scale).round(),
             top: (clip.top * scale).round(),

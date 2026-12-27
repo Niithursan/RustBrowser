@@ -18,7 +18,8 @@ fn load(html: &[u8], base: &str) -> Page {
     assert!(page.set_viewport(Viewport {
         width: 400,
         height: 300,
-        scale: 1.0
+        scale: 1.0,
+        scrollbar: 0
     }));
     while page.next_event().is_some() {}
     page
@@ -68,7 +69,8 @@ fn the_start_pages_links_lead_to_every_other_test_page() {
     assert!(page.set_viewport(Viewport {
         width: 1200,
         height: 1200,
-        scale: 1.0
+        scale: 1.0,
+        scrollbar: 0
     }));
     // Every point of one column through the links' first letters.
     let mut found = Vec::new();
@@ -91,7 +93,7 @@ fn the_start_pages_links_lead_to_every_other_test_page() {
         .map(|name| format!("rust-browser:test/{name}"))
         .collect();
     others.sort();
-    assert_eq!(others.len(), 13);
+    assert_eq!(others.len(), 14);
     assert_eq!(found, others);
 }
 
@@ -282,7 +284,7 @@ fn a_link_is_found_where_scrolling_left_it() {
     let mut page =
         line("<div style='height: 500px'></div><a href=boxes>one</a><div style='height: 900px'>");
     assert_eq!(click(&mut page, AT, AT), []);
-    page.input(Input::Wheel { y: 500.0 });
+    page.input(Input::Wheel { x: 0.0, y: 500.0 });
     assert_eq!(
         click(&mut page, AT, AT),
         followed("rust-browser:test/boxes")
@@ -298,17 +300,20 @@ fn a_page_opened_part_way_down_starts_there_as_far_as_it_reaches() {
         page.draw(&mut picture).unwrap();
     };
     let mut page = load(tall, "");
-    page.start_at(700.0);
+    page.start_at(0.0, 700.0);
     draw(&mut page);
     // The position asked for is not news.
     assert_eq!(page.next_event(), None);
     assert_eq!(
-        page.input(Input::Wheel { y: 1.0 }),
-        [Event::Scrolled { y: 701.0 }]
+        page.input(Input::Wheel { x: 0.0, y: 1.0 }),
+        [Event::Scrolled { x: 0.0, y: 701.0 }]
     );
 
     let mut page = load(tall, "");
-    page.start_at(9000.0);
+    page.start_at(0.0, 9000.0);
     draw(&mut page);
-    assert_eq!(page.next_event(), Some(Event::Scrolled { y: 2700.0 }));
+    assert_eq!(
+        page.next_event(),
+        Some(Event::Scrolled { x: 0.0, y: 2700.0 })
+    );
 }

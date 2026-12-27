@@ -11,11 +11,12 @@
 //! through [`Memory`], so the loop is tested on every system.
 
 use own_engine::{
-    Delivery, Event, FileId, Fonts, Input, Notice as EngineNotice, Page, Picture, Viewport, Wanted,
+    Delivery, Event, FileId, Fonts, Input, Notice as EngineNotice, Page, Picture, TooLong,
+    Viewport, Wanted,
 };
 use page_bridge::message::{
-    self, Button, FONT_FILES, FileKind, FilePart, Key, Modifiers, Notice, Opening, Opens, Press,
-    ReadError, Reader, SheetProblem, Size, ToBrowser, ToPage, Writer,
+    self, Button, FONT_FILES, FileKind, FilePart, Found, Key, Modifiers, Notice, Opening, Opens,
+    Press, ReadError, Reader, SheetProblem, Size, ToBrowser, ToPage, Writer,
 };
 use std::{
     collections::BTreeMap,
@@ -27,6 +28,11 @@ use web_address::WebAddress;
 
 // The engine asks only for files whose addresses fit into a message.
 const _: () = assert!(own_engine::MAX_ADDRESS == message::MAX_ADDRESS);
+const _: () = assert!(own_engine::MAX_COPIED == message::MAX_COPIED);
+const _: () = assert!(own_engine::MOST_FOUND == message::MOST_FOUND as usize);
+const _: () = assert!(own_engine::LONGEST_LINE == message::MARKED_LINE);
+// A letter takes at most 4 bytes.
+const _: () = assert!(own_engine::MOST_LOOKED_FOR * 4 <= message::MAX_FIND);
 
 /// How long the loop works on loading a page before it looks for a message again.
 const SLICE: Duration = Duration::from_millis(8);
@@ -82,6 +88,10 @@ impl Exit {
         }
     }
 }
+
+/// What the misbehaving mode sends as text to copy and must never reach the clipboard.
+#[cfg(feature = "misbehave")]
+pub const WRONG_TEXT: &str = "must not be copied";
 
 /// In every page program built with the misbehaving mode, so that the packaging
 /// (`packaging/windows/package.ps1`) can refuse to ship one.
@@ -211,6 +221,9 @@ struct Loop<'a, W: Write, M: Memory> {
     before: Option<Opened>,
     /// The page before was given up early, for its memory: there is no way back to it.
     gave_up_before: bool,
+    /// The number of the latest question about words in the latest page, 0 if the person
+    /// looks for none.
+    looks_for: u32,
     /// The page area has the keyboard.
     focused: bool,
     area: Option<Area<M::Picture>>,
@@ -219,6 +232,9 @@ struct Loop<'a, W: Write, M: Memory> {
     /// How to misbehave instead of sending the first picture (test builds).
     #[cfg(feature = "misbehave")]
     misbehave: Option<Misbehaviour>,
+    /// How the next text to copy is answered wrongly (test builds).
+    #[cfg(feature = "misbehave")]
+    miscopies: Option<String>,
     /// Typed text is an order to attack (test builds).
     #[cfg(feature = "misbehave")]
     attacks: bool,
@@ -269,6 +285,7 @@ fn run<M: Memory>(
         opened: None,
         before: None,
         gave_up_before: false,
+        looks_for: 0,
         focused: false,
         area: None,
         dirty: false,
@@ -276,6 +293,8 @@ fn run<M: Memory>(
         misbehave,
         #[cfg(feature = "misbehave")]
         attacks: false,
+        #[cfg(feature = "misbehave")]
+        miscopies: None,
     };
     if !state.send(&ToBrowser::Started { refused }) {
         return Exit::Broken;
@@ -318,6 +337,11 @@ impl<W: Write, M: Memory> Loop<'_, W, M> {
     fn send(&mut self, message: &ToBrowser) -> bool {
         let bytes = self.writer.to_browser(message);
         message::send(self.output, &bytes).is_ok()
+    }
+
+    #[cfg(feature = "misbehave")]
+    fn send_bytes(&mut self, bytes: &[u8]) -> Result<(), Exit> {
+        message::send(self.output, bytes).map_err(|_| Exit::Broken)
     }
 
     fn say(&mut self, message: &ToBrowser) -> Result<(), Exit> {
@@ -380,7 +404,7 @@ impl<W: Write, M: Memory> Loop<'_, W, M> {
         }
     }
 
-    /// Works on loading the page for a moment.
+    /// Works on loading the page and on decoding its pictures for a moment.
     fn load(&mut self) -> Result<(), Exit> {
         if let Some(opened) = &mut self.opened {
             opened.busy = opened.page.work(SLICE);
@@ -426,12 +450,13 @@ impl<W: Write, M: Memory> Loop<'_, W, M> {
         } else {
             self.drop_before();
         }
+        self.looks_for = 0;
         // A latest page that is not kept gives up its memory first.
         self.opened = None;
         self.say(&ToBrowser::PageOpened { number })?;
         let mut page = Page::open(&opening.address, engine_sent(opening.sent), fonts);
-        if let Some(y) = opening.scroll {
-            page.start_at(y);
+        if let Some([x, y]) = opening.scroll {
+            page.start_at(x, y);
         }
         if let Some(area) = &self.area {
             set_viewport(&mut page, area.size)?;
@@ -475,6 +500,7 @@ impl<W: Write, M: Memory> Loop<'_, W, M> {
     }
 
     fn go_back(&mut self) {
+        self.looks_for = 0;
         self.opened = self.before.take();
         self.gave_up_before = false;
         self.dirty = true;
@@ -607,6 +633,10 @@ impl<W: Write, M: Memory> Loop<'_, W, M> {
             })?,
             #[cfg(feature = "misbehave")]
             ToPage::Text(order) if self.attacks => {
+                if order.starts_with("copy ") {
+                    self.order_copy(&order)?;
+                    return Ok(true);
+                }
                 let went = match order.strip_prefix("flood ") {
                     Some(flood) if self.flood(flood)? => format!("{order}: 0"),
                     Some(_) => format!("{order}: not an order"),
@@ -628,8 +658,8 @@ impl<W: Write, M: Memory> Loop<'_, W, M> {
                 self.input(Input::PointerMoved { x, y, held })?;
                 self.motion_handled()?;
             }
-            ToPage::Wheel { y } => {
-                self.input(Input::Wheel { y })?;
+            ToPage::Wheel { x, y } => {
+                self.input(Input::Wheel { x, y })?;
                 self.motion_handled()?;
             }
             ToPage::PointerButton { x, y, button } => self.input(match button {
@@ -646,11 +676,57 @@ impl<W: Write, M: Memory> Loop<'_, W, M> {
             ToPage::MenuAsked { number, x, y } => {
                 let latest = self.opened.as_mut();
                 let menu = latest.map(|opened| opened.page.menu_at(x, y));
-                let (link, changed) = menu.map_or((None, None), |menu| (menu.link, menu.changed));
-                if let Some(changed) = changed {
-                    self.report(changed)?;
+                let (marked, link) = match menu {
+                    None => (false, None),
+                    Some(menu) => {
+                        if let Some(changed) = menu.changed {
+                            self.report(changed)?;
+                        }
+                        (menu.marked, menu.link)
+                    }
+                };
+                self.say(&ToBrowser::MenuAt {
+                    number,
+                    marked,
+                    link,
+                })?;
+            }
+            #[cfg(feature = "misbehave")]
+            ToPage::CopyAsked { number } if self.miscopies.is_some() => self.miscopy(number)?,
+            ToPage::CopyAsked { number } => {
+                let latest = self.opened.as_mut();
+                let text = latest.map_or(Ok(String::new()), |opened| opened.page.selected_text());
+                match text {
+                    Ok(text) => {
+                        for message in message::copied(number, &text) {
+                            self.say(&message)?;
+                        }
+                    }
+                    Err(TooLong) => {
+                        let whole = false;
+                        self.say(&ToBrowser::CopyEnd { number, whole })?;
+                    }
                 }
-                self.say(&ToBrowser::MenuAt { number, link })?;
+            }
+            ToPage::MarkedLineAsked { number } => {
+                let latest = self.opened.as_mut();
+                let line = latest.and_then(|opened| opened.page.marked_line());
+                let text = line.unwrap_or_default();
+                self.say(&ToBrowser::MarkedLine { number, text })?;
+            }
+            ToPage::Find { number, words } => {
+                self.find(number, |page| page.find_text(&words))?;
+            }
+            ToPage::FindNext { number, forward } => {
+                self.find(number, |page| page.find_next(forward))?;
+            }
+            ToPage::FindClosed => {
+                self.looks_for = 0;
+                let latest = self.opened.as_mut();
+                let events = latest.map(|opened| opened.page.close_find());
+                for event in events.unwrap_or_default() {
+                    self.report(event)?;
+                }
             }
             // Nothing is drawn without an area; the next size brings one.
             ToPage::Hidden => {
@@ -676,6 +752,34 @@ impl<W: Write, M: Memory> Loop<'_, W, M> {
             ToPage::Close => return Ok(false),
         }
         Ok(true)
+    }
+
+    /// Looks for something in the latest page and answers the question with this number.
+    fn find(
+        &mut self,
+        number: u32,
+        look: impl FnOnce(&mut Page) -> Vec<Event>,
+    ) -> Result<(), Exit> {
+        self.looks_for = number;
+        let events = self.opened.as_mut().map(|opened| look(&mut opened.page));
+        for event in events.unwrap_or_default() {
+            self.report(event)?;
+        }
+        self.say_found()
+    }
+
+    /// Says how often the words looked for last are in the page.
+    fn say_found(&mut self) -> Result<(), Exit> {
+        let latest = self.opened.as_ref();
+        let found = latest.and_then(|opened| opened.page.found());
+        let found = found.unwrap_or_default();
+        let found = Found {
+            current: found.current.map_or(0, |at| at as u32 + 1),
+            count: found.count as u32,
+            more: found.more,
+        };
+        let number = self.looks_for;
+        self.say(&ToBrowser::Found { number, found })
     }
 
     /// Gives input to the page, if there is one, and reports what it caused.
@@ -731,6 +835,46 @@ impl<W: Write, M: Memory> Loop<'_, W, M> {
         }
     }
 
+    /// `copy unasked` sends text to copy at once; `copy twice`, `late`, `too-long` and
+    /// `invalid` say how the next question for it is answered.
+    #[cfg(feature = "misbehave")]
+    fn order_copy(&mut self, order: &str) -> Result<(), Exit> {
+        if order == "copy unasked" {
+            for message in message::copied(1, WRONG_TEXT) {
+                self.say(&message)?;
+            }
+        } else {
+            self.miscopies = Some(order.to_owned());
+        }
+        self.say(&ToBrowser::Title(order.to_owned()))
+    }
+
+    #[cfg(feature = "misbehave")]
+    fn miscopy(&mut self, number: u32) -> Result<(), Exit> {
+        let text = match self.miscopies.take().as_deref() {
+            Some("copy late") => {
+                std::thread::sleep(std::time::Duration::from_millis(2500));
+                WRONG_TEXT.to_owned()
+            }
+            Some("copy too-long") => "x".repeat(message::MAX_COPIED + 1),
+            Some("copy invalid") => {
+                let bytes = self.writer.copied_not_utf8(number);
+                return self.send_bytes(&bytes);
+            }
+            Some("copy twice") => {
+                for message in message::copied(number, "once") {
+                    self.say(&message)?;
+                }
+                WRONG_TEXT.to_owned()
+            }
+            _ => return Ok(()),
+        };
+        for message in message::copied(number, &text) {
+            self.say(&message)?;
+        }
+        Ok(())
+    }
+
     /// Sends as many messages as `order` says, reading none meanwhile: titles, all
     /// different and as long as may be, scroll positions, which are among the shortest
     /// messages, or pictures for the latest size, whether or not the browser gave their
@@ -741,7 +885,7 @@ impl<W: Write, M: Memory> Loop<'_, W, M> {
         let (what, count) = order.split_once(' ').unwrap_or_default();
         let mut message = match (what, &self.area) {
             ("titles" | "titles-and-grow", _) => ToBrowser::Title("x".repeat(message::MAX_TITLE)),
-            ("scrolls", _) => ToBrowser::Scrolled { y: 1.0 },
+            ("scrolls", _) => ToBrowser::Scrolled { x: 0.0, y: 1.0 },
             ("pictures", Some(area)) => ToBrowser::Picture {
                 size: area.size.number,
                 complete: true,
@@ -823,9 +967,9 @@ impl<W: Write, M: Memory> Loop<'_, W, M> {
     fn report(&mut self, event: Event) -> Result<(), Exit> {
         let message = match event {
             Event::Title(title) => ToBrowser::Title(title),
-            Event::Scrolled { y } => {
+            Event::Scrolled { x, y } => {
                 self.dirty = true;
-                ToBrowser::Scrolled { y }
+                ToBrowser::Scrolled { x, y }
             }
             Event::LinkFollowed { address, opens } => ToBrowser::LinkFollowed {
                 address,
@@ -861,6 +1005,8 @@ impl<W: Write, M: Memory> Loop<'_, W, M> {
             Event::Wanted(wanted) => return self.want(&wanted),
             Event::Ready if self.stays_hidden() => return Ok(()),
             Event::Ready => return self.ready(),
+            Event::Found if self.looks_for > 0 => return self.say_found(),
+            Event::Found => return Ok(()),
             Event::Changed => {
                 let is_ready = self.opened.as_ref().is_some_and(|opened| opened.ready);
                 if !is_ready && !self.stays_hidden() {
@@ -994,6 +1140,7 @@ fn set_viewport(page: &mut Page, size: Size) -> Result<(), Exit> {
         width: size.width,
         height: size.height,
         scale: size.scale,
+        scrollbar: size.scrollbar,
     };
     if page.set_viewport(viewport) {
         Ok(())
@@ -1119,7 +1266,7 @@ mod tests {
                     encoding: Some("utf-8".into()),
                     gzip: false,
                 },
-                scroll: Some(scroll),
+                scroll: Some([0.0, scroll]),
             },
         }
     }
@@ -1138,6 +1285,7 @@ mod tests {
             width,
             height,
             scale: 1.0,
+            scrollbar: 0,
             buffer,
         }))
     }
@@ -1211,7 +1359,9 @@ mod tests {
                 0
             };
             html.splice(at..at, *b"<link rel=stylesheet href=none.css>");
-            self.say(&ToPage::Contents(html));
+            for piece in html.chunks(message::MAX_PIECE) {
+                self.say(&ToPage::Contents(piece.to_vec()));
+            }
             self.say(&ToPage::End);
             while let Some(message) = self.hear()
                 && message != ToBrowser::Complete
@@ -1324,7 +1474,8 @@ mod tests {
         assert!(page.set_viewport(Viewport {
             width,
             height,
-            scale: 1.0
+            scale: 1.0,
+            scrollbar: 0
         }));
         let mut picture = Picture::new(width, height).unwrap();
         page.draw(&mut picture).unwrap();
@@ -1429,14 +1580,14 @@ mod tests {
                 size(1, 40, 100, 7),
                 tall(),
                 // The browser still has the first picture.
-                ToPage::Wheel { y: 120.0 }.into(),
+                ToPage::Wheel { x: 0.0, y: 120.0 }.into(),
                 key(Key::Down),
                 ToPage::BufferBack { size: 1 }.into(),
                 key(Key::End),
                 ToPage::BufferBack { size: 1 }.into(),
                 // Nothing further down, so nothing to draw.
                 key(Key::End),
-                ToPage::Wheel { y: 120.0 }.into(),
+                ToPage::Wheel { x: 0.0, y: 120.0 }.into(),
             ],
         );
         assert_eq!(exit, Exit::Closed);
@@ -1445,11 +1596,11 @@ mod tests {
             [
                 opened(1),
                 picture(),
-                ToBrowser::Scrolled { y: 120.0 },
+                ToBrowser::Scrolled { x: 0.0, y: 120.0 },
                 ToBrowser::MotionHandled,
-                ToBrowser::Scrolled { y: 160.0 },
+                ToBrowser::Scrolled { x: 0.0, y: 160.0 },
                 picture(),
-                ToBrowser::Scrolled { y: 900.0 },
+                ToBrowser::Scrolled { x: 0.0, y: 900.0 },
                 picture(),
                 ToBrowser::MotionHandled,
             ]
@@ -1473,7 +1624,7 @@ mod tests {
                 ToPage::Hidden.into(),
                 // Sent before it was hidden; there is no memory to draw into.
                 ToPage::BufferBack { size: 1 }.into(),
-                ToPage::Wheel { y: 120.0 }.into(),
+                ToPage::Wheel { x: 0.0, y: 120.0 }.into(),
                 ToPage::Ping { number: 1 }.into(),
                 size(2, 40, 100, 8),
             ],
@@ -1484,7 +1635,7 @@ mod tests {
             [
                 opened(1),
                 picture(1),
-                ToBrowser::Scrolled { y: 120.0 },
+                ToBrowser::Scrolled { x: 0.0, y: 120.0 },
                 ToBrowser::MotionHandled,
                 ToBrowser::StillHere { number: 1 },
                 picture(2),
@@ -1506,8 +1657,8 @@ mod tests {
                 ToPage::BufferBack { size: 2 }.into(),
             ],
         );
-        assert!(sent.contains(&ToBrowser::Scrolled { y: 900.0 }));
-        assert!(sent.contains(&ToBrowser::Scrolled { y: 600.0 }));
+        assert!(sent.contains(&ToBrowser::Scrolled { x: 0.0, y: 900.0 }));
+        assert!(sent.contains(&ToBrowser::Scrolled { x: 0.0, y: 600.0 }));
         // One picture already shows it.
         let drawn = |m: &&ToBrowser| matches!(m, ToBrowser::Picture { size: 2, .. });
         assert_eq!(sent.iter().filter(drawn).count(), 1);
@@ -1603,6 +1754,7 @@ mod tests {
         let said: Vec<_> = sent.into_iter().filter(|said| !is_picture(said)).collect();
         let menu_at = |number, link: Option<&str>| ToBrowser::MenuAt {
             number,
+            marked: false,
             link: link.map(str::to_owned),
         };
         assert_eq!(
@@ -1615,6 +1767,143 @@ mod tests {
                 boxes(Opens::Behind),
                 menu_at(2, Some("rust-browser:test/boxes")),
                 menu_at(3, None),
+            ]
+        );
+    }
+
+    #[test]
+    fn words_are_looked_for_until_the_bar_closes_or_another_page_opens() {
+        let find = |number, words: &str| {
+            let words = words.into();
+            Does::Says(ToPage::Find { number, words })
+        };
+        let next = |number| {
+            Does::Says(ToPage::FindNext {
+                number,
+                forward: true,
+            })
+        };
+        let line = |number| Does::Says(ToPage::MarkedLineAsked { number });
+        let page = Content {
+            html: b"<!DOCTYPE html><title>T</title><p>one two one".to_vec(),
+            ..content()
+        };
+        let mut memory = memory_with(&[(7, 40 * 100 * 4)]);
+        let (exit, sent) = run(
+            &mut memory,
+            &[
+                // Every question is answered, also without a page.
+                find(1, "one"),
+                line(1),
+                fonts_message(),
+                size(1, 40, 100, 7),
+                open(1, page.clone()),
+                find(2, "one"),
+                next(3),
+                ToPage::FindClosed.into(),
+                next(4),
+                line(2),
+                find(5, "one"),
+                // Drawn again with the matches.
+                ToPage::BufferBack { size: 1 }.into(),
+                ToPage::BufferBack { size: 1 }.into(),
+                open(2, page),
+                next(6),
+            ],
+        );
+        assert_eq!(exit, Exit::Closed);
+        let is_answer = |said: &ToBrowser| {
+            matches!(said, ToBrowser::Found { .. } | ToBrowser::MarkedLine { .. })
+        };
+        let said: Vec<_> = sent.into_iter().filter(is_answer).collect();
+        let found = |number, current, count| {
+            let found = Found {
+                current,
+                count,
+                more: false,
+            };
+            ToBrowser::Found { number, found }
+        };
+        let marked = |number, text: &str| ToBrowser::MarkedLine {
+            number,
+            text: text.into(),
+        };
+        assert_eq!(
+            said,
+            [
+                found(1, 0, 0),
+                marked(1, ""),
+                found(2, 1, 2),
+                found(3, 2, 2),
+                found(4, 0, 0),
+                marked(2, "one"),
+                found(5, 1, 2),
+                found(6, 0, 0),
+            ]
+        );
+    }
+
+    #[test]
+    fn marked_text_is_copied_only_when_asked_for() {
+        let copy = |number| Does::Says(ToPage::CopyAsked { number });
+        let page = Content {
+            html: b"<!DOCTYPE html><title>T</title><p>one<p>two".to_vec(),
+            ..content()
+        };
+        let too_long = format!(
+            "<!DOCTYPE html><title>T</title><img title={}>",
+            "x".repeat(message::MAX_COPIED + 1)
+        );
+        let too_long = Content {
+            html: too_long.into_bytes(),
+            ..content()
+        };
+        let all = || {
+            Does::Says(ToPage::Key {
+                key: Key::Character('a'),
+                modifiers: Modifiers {
+                    control: true,
+                    ..Modifiers::default()
+                },
+            })
+        };
+        let mut memory = memory_with(&[(7, 40 * 100 * 4)]);
+        let (exit, sent) = run(
+            &mut memory,
+            &[
+                // Before there is a page, and with nothing marked.
+                copy(1),
+                fonts_message(),
+                size(1, 40, 100, 7),
+                open(1, page),
+                copy(2),
+                all(),
+                copy(3),
+                // Drawn again with the marking.
+                ToPage::BufferBack { size: 1 }.into(),
+                ToPage::BufferBack { size: 1 }.into(),
+                open(2, too_long),
+                all(),
+                copy(4),
+            ],
+        );
+        assert_eq!(exit, Exit::Closed);
+        let is_copy = |said: &ToBrowser| {
+            matches!(
+                said,
+                ToBrowser::CopiedText { .. } | ToBrowser::CopyEnd { .. }
+            )
+        };
+        let end = |number, whole| ToBrowser::CopyEnd { number, whole };
+        let text = "one\n\ntwo".to_owned();
+        assert_eq!(
+            sent.into_iter().filter(is_copy).collect::<Vec<_>>(),
+            [
+                end(1, true),
+                end(2, true),
+                ToBrowser::CopiedText { number: 3, text },
+                end(3, true),
+                end(4, false),
             ]
         );
     }
@@ -1680,10 +1969,10 @@ mod tests {
                 boxes(Opens::Here),
                 opened(2),
                 picture([0x10, 0x20, 0x30]),
-                ToBrowser::Scrolled { y: 440.0 },
+                ToBrowser::Scrolled { x: 0.0, y: 440.0 },
                 picture([0x10, 0x20, 0x30]),
                 opened(3),
-                ToBrowser::Scrolled { y: 900.0 },
+                ToBrowser::Scrolled { x: 0.0, y: 900.0 },
                 picture([0x10, 0x20, 0x30]),
             ]
         );
@@ -2077,9 +2366,13 @@ mod tests {
                 browser.say(&ToPage::Ping { number });
                 browser.hear_until(&ToBrowser::StillHere { number });
             }
-            browser.say(&ToPage::Wheel { y: 100.0 });
+            browser.say(&ToPage::Wheel { x: 0.0, y: 100.0 });
             browser.hear_until(&ToBrowser::MotionHandled);
             browser.does(&size(2, 50, 30, 8));
+            // A slow computer may not have come to the style sheet yet, and an answer to
+            // no request ends the page process.
+            let asks = |message: &ToBrowser| matches!(message, ToBrowser::Wanted { .. });
+            while !browser.heard.iter().any(asks) && browser.hear().is_some() {}
             browser.say(&told(1, FilePart::Missing));
             browser.say(&ToPage::Ping { number: 4 });
             browser.hear_until(&ToBrowser::Complete);
@@ -2174,8 +2467,8 @@ mod tests {
             assert_eq!(*first.lock().unwrap(), engine_picture(40, 30));
             // It takes input again, and another page can follow.
             browser.say(&ToPage::BufferBack { size: 3 });
-            browser.say(&ToPage::Wheel { y: 10.0 });
-            browser.hear_until(&ToBrowser::Scrolled { y: 10.0 });
+            browser.say(&ToPage::Wheel { x: 0.0, y: 10.0 });
+            browser.hear_until(&ToBrowser::Scrolled { x: 0.0, y: 10.0 });
             picture(browser);
             browser.say(&ToPage::BufferBack { size: 3 });
             browser.does(&open(3, content()));

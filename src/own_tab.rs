@@ -48,8 +48,8 @@ use crate::{
     page_area::{Input, Listener, PageAreaWindow},
 };
 use page_bridge::{
-    host::{Change, PageProcess, Picture as PagePicture, SharedFonts, Stop, Wanted},
-    message::{FileKind, FilePart, Opening, Sent},
+    host::{Change, MenuAbout, PageProcess, Picture as PagePicture, SharedFonts, Stop, Wanted},
+    message::{Button, FileKind, FilePart, Found, Opening, Sent},
     windows::Launcher,
 };
 use request_rules::Load;
@@ -65,13 +65,25 @@ use std::{
     time::UNIX_EPOCH,
 };
 use web_address::{Site, WebAddress};
-use windows::Win32::Foundation::HWND;
+use windows::Win32::{Foundation::HWND, UI::WindowsAndMessaging::GetForegroundWindow};
 
-/// What the find and print commands say in an own-engine tab.
-pub const NO_FIND_OR_PRINT: &str = "The own engine cannot find in a page or print yet";
+/// What the find command says while no page shows, it does not answer, or the tab goes by the
+/// next one already.
+pub const NOTHING_TO_SEARCH: &str = "This page cannot be searched right now.";
+/// What a copy that brought nothing says, as the clipboard keeps what it had.
+pub const NOT_COPIED: &str = "The page did not answer, so nothing was copied.";
+pub const TOO_LONG_TO_COPY: &str = "The selected text is over 8 MB, so nothing was copied.";
+/// What the print command says there. "Open in system engine" stands beside it for a website.
+pub const NO_PRINT: &str = "Printing is not available in the own engine yet.";
 
 #[cfg(test)]
 use page_bridge::host::Status;
+
+/// The window the person is in, of any program.
+fn window_in_front() -> HWND {
+    // SAFETY: only asks which window it is; there may be none.
+    unsafe { GetForegroundWindow() }
+}
 
 /// Where a menu opens that was asked for with the keyboard: just inside the page area.
 const KEYBOARD_MENU_AT: (f64, f64) = (8.0, 8.0);
@@ -210,14 +222,20 @@ pub struct OwnTab {
     refused: Cell<Option<Refusal>>,
     /// Where the site forwarded to that was refused, if it did.
     forwarded_to: RefCell<Option<String>>,
+    /// Where the last refusal page was that offered no way to the system engine, until a
+    /// site answers: trying there again, or stopping that, opens no way either.
+    no_way_from: RefCell<Option<Place>>,
     /// Not yet handed out by [`OwnTab::take_refusals`].
     refusals: RefCell<Vec<Refusal>>,
+    /// The window the person was in when they last asked to copy.
+    copied_in: Cell<HWND>,
     /// What is missing from the page shown, for its warning.
     partial: RefCell<Partial>,
     /// Changes not from a page process (a start that failed), handed out by
     /// the next [`OwnTab::pump`].
     pending: RefCell<Vec<Change>>,
     menu_at: Cell<(f64, f64)>,
+    find: RefCell<FindBar>,
     area: PageAreaWindow,
     /// Screen pixels per logical pixel: the window's display scale.
     scale: Cell<f64>,
@@ -225,12 +243,23 @@ pub struct OwnTab {
     /// every page process. The page process is told only the scale it makes with the
     /// display's.
     zoom: Cell<f64>,
-    /// The page size (screen pixels) and scale, zoom included, last sent to the page
-    /// process.
-    sent: Cell<Option<(u32, u32, f64)>>,
+    /// The size last sent to the page process.
+    sent: Cell<Option<PageSize>>,
     showing: Cell<Showing>,
     /// The picture was given up while hidden, so showing asks for a new one.
     gave_up: Cell<bool>,
+}
+
+/// The size a page is drawn at, in screen pixels.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct PageSize {
+    width: u32,
+    height: u32,
+    /// With the tab's zoom.
+    scale: f64,
+    /// How wide its scrollbars are. They are the browser's as much as the page's, so
+    /// zooming does not change them.
+    scrollbar: u32,
 }
 
 /// Whose pages a page process holds. It never holds another's.
@@ -298,6 +327,30 @@ enum Who {
     Page,
 }
 
+/// The find bar of a tab. Its words stay in memory, for the next time it opens.
+#[derive(Default)]
+struct FindBar {
+    is_open: bool,
+    words: String,
+    /// The page process was given the words since the bar opened.
+    is_asked: bool,
+    /// What it said last of them.
+    found: Option<Found>,
+}
+
+/// What an open find bar says beside its words.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FindStatus {
+    /// The page process was given the words.
+    pub is_asked: bool,
+    /// `None` until it answered.
+    pub found: Option<Found>,
+    /// More of the page is still to come.
+    pub is_loading: bool,
+    /// Some of the page is missing from what is searched.
+    pub is_only_part: bool,
+}
+
 /// Whether the browser shows a tab's page area. When memory runs low, page
 /// processes of tabs that are not shown are ended first.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -347,10 +400,13 @@ impl OwnTab {
             stopped: Cell::new(None),
             refused: Cell::new(None),
             forwarded_to: RefCell::new(None),
+            no_way_from: RefCell::new(None),
             refusals: RefCell::new(Vec::new()),
+            copied_in: Cell::new(HWND::default()),
             partial: RefCell::new(Partial::default()),
             pending: RefCell::new(Vec::new()),
             menu_at: Cell::new(KEYBOARD_MENU_AT),
+            find: RefCell::new(FindBar::default()),
             area,
             scale: Cell::new(1.0),
             zoom: Cell::new(1.0),
@@ -406,6 +462,7 @@ impl OwnTab {
         load: Load,
         list: Option<History>,
     ) -> Result<(), String> {
+        self.close_find();
         let opening = Opening {
             address,
             sent,
@@ -453,6 +510,12 @@ impl OwnTab {
         Ok(())
     }
 
+    /// Whether a site or test page answered with the page this tab is at. After Stop before
+    /// that, or a refusal, there is none.
+    pub fn has_page(&self) -> bool {
+        self.process.borrow().is_some()
+    }
+
     /// Whether a page process runs that answers.
     fn works(&self) -> bool {
         self.process.borrow().is_some() && self.stopped.get().is_none() && !self.hung()
@@ -474,6 +537,7 @@ impl OwnTab {
     /// again, whose list this returns.
     fn give_up_opened(&self) -> Option<History> {
         let before = self.before.take()?;
+        self.close_find();
         let is_there = match self.process.borrow_mut().as_mut() {
             Some(process) if before.process.is_none() => process.go_back(),
             _ => before.process.is_some(),
@@ -553,13 +617,18 @@ impl OwnTab {
         })
     }
 
+    /// Whether the tab goes by the page it shows, not by a typed address that has not
+    /// answered.
+    pub fn goes_by_page(&self) -> bool {
+        let asking = self.asking.borrow();
+        asking.as_ref().is_none_or(|asking| asking.goes_by_page)
+    }
+
     /// What is missing from the page shown. Its button is about where the tab goes by, so
     /// there is none while that is another page: one opened that has not shown yet, or a
     /// typed address that has not answered.
     fn page_warning(&self) -> Option<Warning> {
-        let asking = self.asking.borrow();
-        let goes_by_page = asking.as_ref().is_none_or(|asking| asking.goes_by_page);
-        if !self.shows.get() || !goes_by_page {
+        if !self.shows.get() || !self.goes_by_page() {
             return None;
         }
         let is_test_page = matches!(self.place_shown(), Place::TestPage(_));
@@ -576,18 +645,23 @@ impl OwnTab {
         }
     }
 
-    /// Whether the page shown, or the notice beside it, offers the system engine: a refusal
-    /// page for a bad certificate does not. The menu of a page or link offers it too, but
-    /// never over a refusal page, and the system engine checks certificates itself.
-    pub fn offers_system_engine(&self) -> bool {
-        let is_offer = |way: &WayOn| *way != WayOn::TryAgain;
+    /// The way from here to the system engine, if there is one: from every website, but
+    /// from a refusal page or stopped page only what that page offers itself. One for a bad
+    /// certificate offers none, because the system engine may let a person go on past the
+    /// warning; nor does the tab while it tries there again. No other engine can open a test page.
+    pub fn way_to_system_engine(&self) -> Option<WayOn> {
+        use WayOn::{OpenInSystemEngine, SearchInSystemEngine};
         match self.instead() {
-            Some(page) => page.ways.iter().any(is_offer),
-            None => self
-                .warning()
-                .and_then(|warning| warning.way)
-                .as_ref()
-                .is_some_and(is_offer),
+            Some(page) => {
+                let mut ways = page.ways.iter().copied();
+                ways.find(|way| matches!(way, OpenInSystemEngine | SearchInSystemEngine))
+            }
+            None => {
+                let place = self.place_shown();
+                let is_open = !matches!(place, Place::TestPage(_))
+                    && self.no_way_from.borrow().as_ref() != Some(&place);
+                is_open.then_some(OpenInSystemEngine)
+            }
         }
     }
 
@@ -664,6 +738,9 @@ impl OwnTab {
         let is_reload = load == Load::Reload;
         let is_there = |list: &History| list.current().place == self.place();
         let goes_by_page = who == Who::Page || is_reload && list.as_ref().is_some_and(is_there);
+        if !goes_by_page {
+            self.close_find();
+        }
         if !keeps_page {
             self.leave_page();
         } else if !self.complete.get() {
@@ -695,6 +772,8 @@ impl OwnTab {
     fn refuse(&self, why: Refusal, forwarded_to: Option<String>) {
         self.show_nothing();
         self.refused.set(Some(why));
+        let is_shut = self.way_to_system_engine().is_none();
+        *self.no_way_from.borrow_mut() = is_shut.then(|| self.place());
         *self.forwarded_to.borrow_mut() = forwarded_to;
         self.refusals.borrow_mut().push(why);
         (self.wake)();
@@ -712,6 +791,7 @@ impl OwnTab {
     }
 
     fn leave_page(&self) {
+        self.close_find();
         self.end_process();
         self.close_before();
         // Nothing about the page before is left to tell.
@@ -734,11 +814,11 @@ impl OwnTab {
     /// Sends the last size, if there was one, for a new picture. If that fails,
     /// the next `set_area` asks again.
     fn send_size(&self, process: &mut PageProcess) -> Result<(), String> {
-        let Some((width, height, scale)) = self.sent.get() else {
+        let Some(size) = self.sent.get() else {
             return Ok(());
         };
         process
-            .resize(width, height, scale as f32)
+            .resize(size.width, size.height, size.scale as f32, size.scrollbar)
             .map_err(|error| {
                 self.sent.set(None);
                 format!("The page could not be drawn ({error}).")
@@ -873,9 +953,7 @@ impl OwnTab {
     pub fn pump(&self) -> Vec<Change> {
         let was_loading = self.loading.get();
         let has_shown = self.shows.get();
-        let asking = self.asking.borrow();
-        let takes_input = has_shown && asking.as_ref().is_none_or(|asking| asking.goes_by_page);
-        drop(asking);
+        let takes_input = self.takes_input();
         let mut changes = std::mem::take(&mut *self.pending.borrow_mut());
         let input = self.area.take_input();
         let mut opens_menu = false;
@@ -888,15 +966,25 @@ impl OwnTab {
                 }
                 (_, None) => {}
                 (Input::Focus(gained), Some(process)) => process.set_focused(gained),
+                // A box would go on scrolling by itself if the page did not hear of this.
+                (
+                    Input::PointerButton {
+                        x,
+                        y,
+                        button: Button::Up { .. },
+                    },
+                    Some(process),
+                ) if !takes_input => process.pointer_moved(x, y, false),
                 // Meant for the picture of the page before: it must not
                 // move the next page from where it was left.
                 _ if !takes_input => {}
+                (Input::Copy, Some(process)) => self.ask_text(process),
                 (Input::Key { key, modifiers }, Some(process)) => process.key(key, modifiers),
                 (Input::Text(text), Some(process)) => process.text(text),
                 (Input::PointerMoved { x, y, held }, Some(process)) => {
                     process.pointer_moved(x, y, held);
                 }
-                (Input::Wheel { y }, Some(process)) => process.wheel(y),
+                (Input::Wheel { x, y }, Some(process)) => process.wheel(x, y),
                 (Input::PointerButton { x, y, button }, Some(process)) => {
                     process.pointer_button(x, y, button);
                 }
@@ -916,6 +1004,16 @@ impl OwnTab {
                         }
                         None => answer(process, &wanted),
                     },
+                    // The person is in another program or window by now, where they may have
+                    // copied something else.
+                    Change::Copied(_) if window_in_front() != self.copied_in.get() => {}
+                    Change::Found(found) => {
+                        let mut find = self.find.borrow_mut();
+                        if find.is_open {
+                            find.found = Some(found);
+                            changes.push(change);
+                        }
+                    }
                     change => changes.push(change),
                 }
             }
@@ -949,9 +1047,108 @@ impl OwnTab {
         }
         self.give_up_picture();
         if opens_menu {
-            changes.push(Change::MenuAt(None));
+            changes.push(Change::MenuAt(MenuAbout::default()));
         }
         changes
+    }
+
+    /// Whether the page can do something now for the person.
+    pub fn is_ready(&self) -> bool {
+        self.process.borrow().is_some() && self.takes_input() && !self.hung()
+    }
+
+    /// Whether what the person does goes to the page shown.
+    fn takes_input(&self) -> bool {
+        self.shows.get() && self.goes_by_page()
+    }
+
+    /// Asks for the marked text, for the clipboard: [`Change::Copied`] brings it.
+    pub fn copy(&self) {
+        if self.takes_input() {
+            self.tell(|process| self.ask_text(process));
+        }
+    }
+
+    fn ask_text(&self, process: &mut PageProcess) {
+        self.copied_in.set(window_in_front());
+        process.copy();
+    }
+
+    /// Marks all text of the page.
+    pub fn select_all(&self) {
+        if self.takes_input() {
+            self.tell(PageProcess::select_all);
+        }
+    }
+
+    /// Whether the find bar can open: something of the page shows, and the tab goes by it.
+    pub fn can_find(&self) -> bool {
+        self.process.borrow().is_some() && self.takes_input()
+    }
+
+    /// Opens the find bar, or stays with the open one. Returns whether the page process was
+    /// asked what is marked, which is what to look for next ([`Change::MarkedLine`]).
+    /// Without a page to search it opens none.
+    pub fn open_find(&self) -> Option<bool> {
+        if !self.can_find() {
+            return None;
+        }
+        self.find.borrow_mut().is_open = true;
+        let mut process = self.process.borrow_mut();
+        Some(process.as_mut().is_some_and(PageProcess::ask_marked_line))
+    }
+
+    /// The words in the find bar: the page process gets them while the bar is open, and at
+    /// no other time.
+    pub fn look_for(&self, words: String) {
+        let mut find = self.find.borrow_mut();
+        if find.is_open {
+            find.words.clone_from(&words);
+            find.is_asked = true;
+            // What it said was about other words.
+            find.found = None;
+            self.tell(|process| process.find(words));
+        }
+    }
+
+    /// Goes to the next match, or the one before. False if nothing is looked for.
+    pub fn find_next(&self, forward: bool) -> bool {
+        let find = self.find.borrow();
+        let looks = find.is_open && find.is_asked && !find.words.is_empty();
+        if looks {
+            self.tell(|process| process.find_next(forward));
+        }
+        looks
+    }
+
+    /// Closes the find bar, if it is open: the current match becomes marked text. Whatever has
+    /// the tab go by another page must call this first, so that no page gets words that were
+    /// meant for the one before.
+    pub fn close_find(&self) -> bool {
+        let mut find = self.find.borrow_mut();
+        find.is_asked = false;
+        find.found = None;
+        let was_open = std::mem::take(&mut find.is_open);
+        if was_open {
+            self.tell(PageProcess::close_find);
+        }
+        was_open
+    }
+
+    /// What was looked for last in this tab.
+    pub fn last_words(&self) -> String {
+        self.find.borrow().words.clone()
+    }
+
+    /// What the find bar says, if it is open.
+    pub fn finding(&self) -> Option<FindStatus> {
+        let find = self.find.borrow();
+        find.is_open.then(|| FindStatus {
+            is_asked: find.is_asked,
+            found: find.found,
+            is_loading: !self.complete.get(),
+            is_only_part: self.partial.borrow().is_only_part(),
+        })
     }
 
     /// The person asked for a menu at this point, or with the keyboard. Whether the page
@@ -997,7 +1194,7 @@ impl OwnTab {
         let mut left = Vec::new();
         for change in changes {
             match &change {
-                Change::Scrolled(y) => self.history.borrow_mut().scrolled(*y),
+                Change::Scrolled(to) => self.history.borrow_mut().scrolled(*to),
                 Change::Title(title) => {
                     self.titled.set(true);
                     if self.before.borrow().is_some() {
@@ -1044,6 +1241,7 @@ impl OwnTab {
                     self.loading.set(false);
                     self.shows.set(false);
                     if let Some(cause) = Cause::of(stop) {
+                        self.close_find();
                         self.close_before();
                         self.stopped.set(Some(cause));
                         self.forget_loads();
@@ -1085,6 +1283,7 @@ impl OwnTab {
     /// The page opened last was stopped and has no text: the page before is the tab's again.
     /// Whether the page process that said so has ended with this.
     fn return_to_before(&self) -> bool {
+        self.close_find();
         let before = self.before.take();
         let has_ended = before.as_ref().is_none_or(|b| b.process.is_some());
         match before {
@@ -1145,28 +1344,33 @@ impl OwnTab {
         }
         for change in changes.iter() {
             self.partial.borrow_mut().hear(change);
-            if let Change::Scrolled(y) = change
+            if let Change::Scrolled(to) = change
                 && goes_by_page
             {
-                self.scrolled_while_asking(*y);
+                self.scrolled_while_asking(*to);
             }
         }
         changes.retain(|change| match change {
             Change::Complete | Change::Hung | Change::Responding => true,
-            Change::LinkFollowed { .. } | Change::MenuAt(_) => goes_by_page,
+            Change::LinkFollowed { .. }
+            | Change::MenuAt(_)
+            | Change::Copied(_)
+            | Change::NotCopied(_)
+            | Change::Found(_)
+            | Change::MarkedLine(_) => goes_by_page,
             _ => false,
         });
     }
 
     /// The page still shown was scrolled, which both lists have to know: the one with it, and
     /// the one that goes on to the page asked for.
-    fn scrolled_while_asking(&self, y: f32) {
+    fn scrolled_while_asking(&self, to: [f32; 2]) {
         let mut asking = self.asking.borrow_mut();
         let Some(asking) = asking.as_mut() else {
             return;
         };
         let Some(list) = &mut asking.list else { return };
-        list.scrolled(y);
+        list.scrolled(to);
         let mut next = list.clone();
         if asking.load != Load::Reload {
             next.follow(self.place());
@@ -1231,6 +1435,7 @@ impl OwnTab {
             return self.refuse(Refusal::UnreadableAnswer, None);
         };
         self.history.borrow_mut().moved(location);
+        *self.no_way_from.borrow_mut() = None;
         // If its size cannot be sent, the next `set_area` tries again.
         let address = address.as_str().to_owned();
         let _ = self.open_page(address, sent, Holds::Site(site), load, list);
@@ -1384,10 +1589,14 @@ impl OwnTab {
     /// How far down the page is scrolled, in CSS pixels, for tests.
     #[cfg(test)]
     pub fn scroll(&self) -> f32 {
-        self.process
-            .borrow()
-            .as_ref()
-            .map_or(0.0, PageProcess::scroll)
+        self.scrolled()[1]
+    }
+
+    /// How far to the right and down, for tests.
+    #[cfg(test)]
+    pub fn scrolled(&self) -> [f32; 2] {
+        let process = self.process.borrow();
+        process.as_ref().map_or([0.0; 2], PageProcess::scroll)
     }
 
     /// The addresses in the tab's list, for tests.
@@ -1462,7 +1671,7 @@ impl OwnTab {
         self.zoom.set(zoom);
         self.area.set_zoom(zoom);
         match self.sent.get() {
-            Some((width, height, _)) => self.ask_for_size(width, height),
+            Some(size) => self.ask_for_size(size.width, size.height),
             None => Ok(()),
         }
     }
@@ -1474,7 +1683,12 @@ impl OwnTab {
     /// Has the page drawn at a size in screen pixels, unless it already is at the
     /// current scale and zoom.
     fn ask_for_size(&self, width: u32, height: u32) -> Result<(), String> {
-        let size = Some((width, height, self.scale.get() * self.zoom.get()));
+        let size = Some(PageSize {
+            width,
+            height,
+            scale: self.scale.get() * self.zoom.get(),
+            scrollbar: crate::page_area::scrollbar(self.scale.get()),
+        });
         if self.sent.get() == size {
             return Ok(());
         }
@@ -1804,12 +2018,21 @@ mod tests {
             tab.area().take_input();
             send(WM_MOUSEWHEEL, (-120i16 as u16 as usize) << 16);
             match tab.area().take_input()[..] {
-                [Input::Wheel { y }] => y,
+                // The box where the pointer is scrolls.
+                [
+                    Input::PointerMoved {
+                        x: 0.0,
+                        y: pointer,
+                        held: false,
+                    },
+                    Input::Wheel { x: 0.0, y },
+                ] => [pointer, y],
                 ref other => panic!("{other:?}"),
             }
         };
         let (near, far) = (turned(2.0), turned(1.0));
-        assert_eq!(near * 2.0, far);
+        assert_eq!(near.map(|y| y * 2.0), far);
+        assert!(far[0] < 0.0, "the screen's corner is above the area");
         tab.set_zoom(2.0).unwrap();
 
         // Stopped before it shows, a page with text shows what there is of it; after that

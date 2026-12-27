@@ -1,4 +1,4 @@
-# Owner checklist (about 186 minutes)
+# Owner checklist (about 192 minutes)
 
 Checks only a person can do. Automated tests cover the rest (see
 [VALIDATION.md](../VALIDATION.md)). Do them on the build under review, note
@@ -729,6 +729,34 @@ Continue from item 49 with **Own engine (experimental)** on.
 **Pass:** each menu opens at the pointer; a link's offers to open it in a new tab and to copy
 its address, the page's Back, Forward and Reload. Step 2 opens two tabs behind the page.
 Narrator reads "Page menu" and each item, and after Escape the page scrolls.
+
+## 58. Into the own engine and back out (3 minutes, owner build only)
+
+Continue from item 57. The automated test chooses from WebView2's menu without opening it.
+
+1. Open `https://example.com` in an ordinary tab. Right-click its link, then an empty place,
+   then the tab itself, and choose the own engine's item each time.
+2. In one of the new tabs, click **Own engine** beside the lock and choose **Open in system
+   engine**.
+3. Press Ctrl+P in an own-engine tab that shows a test page.
+
+**Pass:** the items read "Open link in own engine", "Open page in own engine" and "Open in own
+engine", and each opens a new tab in front that says the own engine does not open websites yet.
+Step 2 opens the page in a new ordinary tab. Step 3 says that printing is not available yet.
+The first tab never changes.
+
+## 59. Find in an own-engine page (3 minutes, owner build only)
+
+Continue from item 58, on the Article test page, with Narrator on for step 2.
+
+1. Press Ctrl+F, type `the`, and press Enter a few times and Shift+Enter once.
+2. Listen to what Narrator says while you type and after Enter.
+3. Click the page, scroll with the wheel, press F3, look at another tab and come back.
+4. Press Escape.
+
+**Pass:** every match is yellow and the current one orange, and the page scrolls to it. Narrator
+names the field and reads the count. The bar stays open through step 3 and is there again
+with its words. Escape closes it and leaves the last match marked.
 
 ## Reporting
 

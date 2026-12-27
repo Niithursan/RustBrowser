@@ -44,6 +44,10 @@ pub struct Partial {
     files_left_out: bool,
     /// Its contents ended too early.
     broke_off: bool,
+    /// Its contents were not all there when they ended, also because the person stopped them.
+    ends_early: bool,
+    /// Its site answered, and its contents have not ended yet. Never so for a test page.
+    awaits_end: bool,
     /// The status with which its site refused it, and sent this page instead.
     refused_with: Option<u16>,
     /// What is wrong with the style sheets named at its top.
@@ -62,10 +66,13 @@ impl Partial {
     /// The site answered with this status.
     pub fn answered(&mut self, status: u16) {
         self.refused_with = REFUSALS.contains(&status).then_some(status);
+        self.awaits_end = true;
     }
 
     /// The page's contents ended like this. Returns whether they broke off.
     pub fn ended(&mut self, end: End) -> bool {
+        self.awaits_end = false;
+        self.ends_early = end != End::Whole;
         match end {
             End::Whole | End::Incomplete(Failure::Ended) => {}
             End::TooLong => self.only_beginning = true,
@@ -121,6 +128,8 @@ impl Partial {
     /// The person stopped the page while it was loading, or went on to another.
     pub fn stop(&mut self) {
         self.stopped = true;
+        // Nobody says how the contents of a page that was left ended.
+        self.ends_early |= self.awaits_end;
     }
 
     /// A picture came, whole or cut short.
@@ -135,6 +144,11 @@ impl Partial {
 
     pub fn broke_off(&self) -> bool {
         self.broke_off
+    }
+
+    /// Whether some of the page's text may be missing from what it shows.
+    pub fn is_only_part(&self) -> bool {
+        self.ends_early || self.broke_off || self.only_beginning || self.drawing_cut_short
     }
 
     pub fn is_stopped(&self) -> bool {
@@ -277,8 +291,14 @@ mod tests {
     #[test]
     fn what_never_came_because_the_person_stopped_is_no_news() {
         let mut partial = Partial::default();
+        // A test page is always there as a whole.
         partial.stop();
+        assert!(!partial.is_only_part());
+        partial.answered(200);
+        partial.stop();
+        assert!(partial.is_only_part());
         assert!(!partial.ended(End::Incomplete(Failure::Ended)));
+        assert!(partial.is_only_part());
         partial.noticed(Notice::Incomplete);
         partial.lacks_sheet(None, SheetProblem::Missing);
         assert_eq!(partial.warning(false), None);

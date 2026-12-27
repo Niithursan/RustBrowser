@@ -348,8 +348,9 @@ thin strip at the top of the tab strip.
 | Focus/select address | Ctrl+L, Alt+D, F6 |
 | Back / forward | Buttons or Alt+Left / Alt+Right |
 | Reload | Button, Ctrl+R or F5 |
-| Stop | × button or Escape |
-| Find in the visible website | Ctrl+F or Menu (⋮) → Find in page; uses WebView2's native find bar |
+| Stop | × button or Escape (in an own-engine tab Escape closes an open find bar first) |
+| Find in the visible website | Ctrl+F or Menu (⋮) → Find in page; uses WebView2's native find bar, or in an own-engine tab the browser's own |
+| Next / previous match in an own-engine tab | F3 or Enter / Shift+F3 or Shift+Enter |
 | Zoom in / out | Ctrl+plus (or Ctrl+equals) / Ctrl+minus, Ctrl+wheel over content, or Menu (⋮) → Zoom + / Zoom - |
 | Reset zoom | Ctrl+0, Menu (⋮) → Reset zoom (100%), or the percentage/reset button shown away from 100% |
 | Print preview | Ctrl+P or Menu (⋮) → Print; choose output and confirm in WebView2's preview, or cancel |
@@ -1073,6 +1074,7 @@ src/tabs.rs           Engine-independent tab IDs, ordering and selection
 src/background.rs     Engine-independent sleeping eligibility and callback generations
 src/native_background.rs Optional WebView2 suspend/resume/audio adapter
 src/native_activity.rs Native activity classification, fullscreen and process failures
+src/native_menu.rs    The own engine's item in WebView2's right-click menu
 src/native_popup.rs   Bounded UI-thread popup deferrals and linked native views
 src/settings.rs       Search provider settings and query encoding
 src/storage.rs        Validated snapshots, profile lock and background persistence
@@ -1204,12 +1206,17 @@ other. Rules inside other rules, `@layer` and `@container` are ignored. Properti
 `justify-self`, which also moves blocks outside a grid), `color`, text (`font` and its family, size, weight,
 style and line height, `text-align` with `justify` and the `-webkit-` values that also move blocks, `text-indent`, `letter-spacing`,
 `word-spacing`, `text-transform`, `text-decoration` with its line and colour,
-`white-space`, `word-break`, `overflow-wrap`, `vertical-align`), the box model (`width`,
+`white-space` (with `break-spaces`), `word-break`, `overflow-wrap`, `vertical-align`), the box model (`width`,
 `height`, their minimums and maximums, margins, padding, borders in every style,
 `border-radius`, `box-sizing`), all of these also by their logical names (such as
 `margin-inline-start`, `block-size` or `inset`), `position` with its offsets and `z-index`
-(`sticky` counts as `static`), `float`,
-`clear`, `overflow` (`visible` and `hidden`), `opacity`, `visibility`,
+(a `sticky` box stays in its place and never sticks), `float`,
+`clear`, `overflow` with `overflow-x`, `overflow-y` and their logical names (on the root
+element or the body every value, which goes to the page area; other boxes scroll on their
+own with `auto` and `scroll` and cut with `hidden`, each direction by itself, but `clip` in
+one direction beside `visible` in the other cuts nothing), `transform` where it only moves
+(`translate` and its like; with anything else in it, it is ignored), `-webkit-line-clamp`
+in a vertical `-webkit-box` (without the ellipsis), `opacity`, `visibility`,
 `background` (its colour, and one picture with `background-repeat`,
 `background-position` and `background-attachment`), `list-style` (the types of CSS 2,
 but no pictures), and generated text (`content` with strings, `counter()`, `counters()`, `attr()` and quote
@@ -1284,7 +1291,8 @@ white space, long words and inline blocks, Magazine (`magazine.html`) shows floa
 and overlapping boxes, opacity and a header that stays in place, Flexbox (`flexbox.html`) shows rows and
 columns that share their room, wrap and line up, Grid (`grid.html`) shows rows and columns
 that share their sizes, with names, spans and alignment, Tables (`tables.html`) shows column widths,
-cells over several rows and columns, captions and shared borders, Discussion
+cells over several rows and columns, captions and shared borders, Scrolling boxes
+(`scrolling.html`) shows boxes that scroll on their own, in each other and sideways too, Discussion
 (`discussion.html`) shows replies in nested tables, laid out by old attributes, Lists
 (`lists.html`) shows nested lists, numbers and bullets, counters, quotes and text that
 only the style sheet adds, Pictures (`pictures.html`) shows PNG, JPEG and GIF
@@ -1303,7 +1311,10 @@ not show, and a range or colour field is an empty box. A page in an `<iframe>`,
 `<object>` or `<embed>` is never loaded: its box stays in its place and holds a link to
 it, "Embedded page:" with its title or address (only the words when it is written into the
 page itself). An `<object>` that is not a page shows
-what stands in for it, as `<video>` and `<audio>` do.
+what stands in for it, as `<audio>` does. A `<video>` has a box of the size it has in Edge,
+with what stands in for it inside. `<picture>` shows the first `<source>` whose `media` and
+`type` suit, chosen again when the page area changes; pictures for denser screens (`2x`, `100w`)
+are not looked at.
 Elements with a drawing of their own, such as `<progress>`, show only what is in them,
 SVG, MathML and templates are read but not drawn yet, and each such element on a page is
 named in the same list. Elements nest at most
@@ -1314,10 +1325,17 @@ moves to another page (see "Notices about a page" below). Past 256 MiB of copies
 nested `opacity`, each thing fades on its own instead of as a group. Style sheets add
 at most 1 MiB of text to a page with `content`, and a `counter-reset` or
 `counter-increment` with more than 100 counters is ignored. A picture has at most 16,384
-pixels on a side and 64 megapixels, the decoded pictures of a page take at most 256 MiB and
-its scaled copies at most 64 MiB, and one is only decoded if the memory for that fits beside
+pixels on a side and 64 megapixels, and one is only decoded if the memory for that fits beside
 the page's text; a page uses at most 1,024 style sheets and
 shows at most its first 2,304 pictures.
+
+Only the pictures near the screen are decoded: those up to one screen away, before they are
+seen, and they are dropped when they are more than two screens away. The files stay in
+memory, so they come back when the page scrolls to them again. A picture that shows at half
+its size or smaller is kept at the smallest halving that is still as large as it shows, and
+decoded again when zooming or resizing needs more. All decoded pictures of a page and their
+copies at the exact size take at most 256 MiB together, the copies at most 64 MiB of it; one on the screen that does not fit
+leaves its space empty. After a jump to large pictures the page shows first and they follow.
 
 A page arrives in pieces of any size and always ends the same as when it is loaded at once
 (`Page::open`, `add`, `end`, `work`). The engine asks for each style sheet and picture
@@ -1339,6 +1357,14 @@ longer: one paragraph or style rule of megabytes, one large picture, sharing out
 in one flex container, grid or table of very many items, the list of up to
 1 million drawing steps, and each walk over all of a large page.
 
+Ways between the engines, all in a new tab in front, while the tab they start from stays as it
+is (no tab ever changes its engine, and nothing moves by itself): with the own engine turned
+on, right-click a website for **Open link in own engine** or **Open page in own engine**, or its
+tab for **Open in own engine**. An own-engine tab says **Own engine** beside the connection lock;
+click either for the site panel, which has the usual connection words, says that scripts are off
+and no cookies are kept, and offers **Open in system engine**, as the tab's menu does. Test pages
+and refusal pages for a bad certificate do not offer it, and private windows have no way in.
+
 Own-engine tabs (Windows, development builds only): Settings > System >
 **Own engine (experimental)**, off by default, adds **New own engine tab** to the
 Menu's New group in normal windows. It opens a tab, its address field ready for typing,
@@ -1357,21 +1383,48 @@ has its place in the tab's Back list, and Reload checks the address again. A tes
 page's address, such as `rust-browser:test/boxes`, opens that page. Bookmarks, history
 entries and Home open a new tab with the system engine. The page scrolls with the wheel, the arrow keys, Page Up, Page Down, Space,
 Shift+Space, Home and End once it has the keyboard (click it or select its tab); the
-browser's shortcuts still come first. Resizing lays the page out again and keeps its
-scroll position; pages do not scroll sideways yet. Zoom works as in website tabs, in the
+browser's shortcuts still come first. A page that is higher or wider than its area has a
+scrollbar for that, as wide as Edge's at every display scale and zoom, in one plain style
+that pages cannot change. Drag its thumb, also with the pointer outside the page, or press
+beside the thumb and hold to go on a screen at a time. Sideways a page also scrolls with
+Shift and the wheel, a wheel that turns sideways, and the Left and Right keys. Boxes inside
+a page that scroll on their own (`overflow: auto` and `scroll`) have the same bars. The wheel
+scrolls the innermost box under the pointer that can still go that way, then the box around
+it and at last the page. Marking text past the edge of a box scrolls it too, and a page
+opened at a `#section` scrolls the boxes around that section. The keys scroll only the page,
+so such boxes cannot be scrolled with the keyboard yet, and Back returns to the page's
+position but not to that of its boxes. Resizing lays the page out again and keeps its scroll position. Zoom works as in website tabs, in the
 same steps from 25% to 500%, with the keys, Ctrl with the wheel and the Menu. The text at
 the top of the window stays in place, and the zoom belongs to the tab: it stays through
 links, Back and Reload, and is 100% again after a restart.
 Text can be marked as in Edge: drag over it, double-click a word, triple-click a
 paragraph, reach further with Shift and a click, or mark everything with Ctrl+A. Dragging
-past the upper or lower edge scrolls and goes on marking, and a drag that starts on a link
+past an edge scrolls and goes on marking, and a drag that starts on a link
 marks its text instead of following it. The colour behind marked text is light blue, or grey while the page
 does not have the keyboard, darker on a dark page, and pages cannot choose it; it stays marked when the
 page is scrolled, resized or zoomed and when another tab is shown, until you click other
-text, an empty place, a form field or a link, or another page opens. Copying it is not available yet, nor is marking with the
-arrow keys. Find and print are not
-available yet (on a stopped or refusal page, all three require a website page). An own-engine tab never sleeps: hidden, it keeps its page process and gives up
-only the memory of its picture, which is drawn again when the tab is shown. A click
+text, an empty place, a form field or a link, or another page opens. Ctrl+C or Ctrl+Insert copies
+it as plain text, as does **Copy** in the menu of a right-click on it. The text is as Edge copies it, but for a line
+break more or less at the start or end of a few pages: cells of a table are
+separated by tabs, `pre` keeps its spaces, capitals are as the page wrote them, and descriptions of pictures and what
+is in form fields come along. Unlike in Edge, soft hyphens are left out and non-breaking spaces become ordinary ones. If the page
+does not answer within 2 seconds or the text is over 8 MB, a notice says that nothing was copied. Text cannot be marked with the
+arrow keys yet.
+
+Ctrl+F, the Menu and **Find in page** in the menu of a right-click on the page open a find bar at the
+top right of the page, with the marked text if that is one short line, or else what was last looked for in that
+tab. Matches are yellow and the current one orange, and the bar says which of how many it is. The search ignores
+capitals and accents ("cafe" finds "café", "strasse" finds "straße"), goes on over the ends of lines but not of
+paragraphs, and finds what Edge finds; text that a page keeps from being marked is found and
+coloured too. Enter and F3 go to the next match, with Shift to the one before, round and round. More than 1,000
+matches are not counted ("1,000+") or coloured, but Next still reaches them. While a page loads, the bar
+searches what has arrived and says "Searching…" as long as that has no match; when part of the page is missing, the
+count says "in the part shown". The bar stays open while you scroll, click, zoom or look at another tab. Escape, its × or another
+page close it, and the current match is then marked. The words are kept in memory only, for that tab.
+
+Printing is not
+available yet; Ctrl+P says so and offers **Open in system engine** for a website (on a stopped or refusal page, find, zoom and print all require a website page). An own-engine tab never sleeps: hidden, it keeps its page process and gives up
+the memory of its picture and of the decoded pictures on its page, which come back when the tab is shown. A click
 on a link opens that test page in the same tab, with its address and title, and Back and Forward return to where each page was scrolled to. A link to a
 website is treated like a typed address, so for now it shows the refusal page. A link to
 anything else, such as a mail address, opens nowhere, and a notice says so; that includes a
@@ -1381,7 +1434,7 @@ once the new one has answered, the address field shows its address and the page 
 no more input. Stop shows what has arrived, or stays on the page before if no text has. Ctrl and a click, or a middle-click, opens a link in a new own-engine tab behind the page,
 and a link that asks for a new window opens one in front. Right-click a link for **Open link
 in new tab** (behind the page), **Open link in system engine** and **Copy link address**, and
-anywhere else, or press Shift+F10 or the Menu key, for **Back**, **Forward**, **Reload** and **Open
+anywhere else, or press Shift+F10 or the Menu key, for **Back**, **Forward**, **Reload**, **Select all** and **Open
 page in system engine**. Test pages open only in the own engine, so their menus leave out the
 system engine. Links cannot be reached with the keyboard yet, and the list of pages is not
 saved with the session. A tab keeps its engine for its whole life, and Duplicate tab, Reopen closed tab and Reopen
@@ -1406,7 +1459,7 @@ that broke off before anything readable had arrived shows a refusal page.
 When its page process does not answer for 5 seconds (it is asked once a second), or takes
 longer than that for a picture once its page is ready to be shown, the
 picture is dimmed and the toolbar asks "This page isn't responding" with **Wait**
-(another 5 seconds) and **Close page**. The browser reads the memory of every page
+(another 5 seconds), **Close page** and, for a website, **Open in system engine**. The browser reads the memory of every page
 process about every 10 ms, on a thread of its own, and ends one that uses more than
 1 GiB, shared memory included. When Windows reports that the computer is running low on
 memory, it ends the page process that uses the most, those of hidden tabs before those of
@@ -1446,11 +1499,12 @@ Its own checks, which CI runs on Windows and Linux when `engine/`, `web-address/
 `request-rules/`, `fetching/` or `network/` changes:
 
 ```powershell
-cargo fmt -p own-engine -p own-engine-layout-tests -p web-address -p request-rules -p fetching -p rust-browser-network -- --check
-cargo clippy -p own-engine -p own-engine-layout-tests -p web-address -p request-rules -p fetching -p rust-browser-network --locked --all-targets -- -D warnings
-cargo test -p own-engine -p own-engine-layout-tests -p web-address -p request-rules -p fetching -p rust-browser-network --locked
+cargo fmt -p own-engine -p own-engine-layout-tests -p own-engine-saved-pages -p web-address -p request-rules -p fetching -p rust-browser-network -- --check
+cargo clippy -p own-engine -p own-engine-layout-tests -p own-engine-saved-pages -p web-address -p request-rules -p fetching -p rust-browser-network --locked --all-targets -- -D warnings
+cargo test -p own-engine -p own-engine-layout-tests -p own-engine-saved-pages -p web-address -p request-rules -p fetching -p rust-browser-network --locked
 cargo clippy -p fetching --features test-server --locked --all-targets -- -D warnings
 cargo test -p fetching --features test-server --locked
+cargo clippy -p own-engine-saved-pages --no-default-features --locked --all-targets -- -D warnings
 cargo clippy -p rust-browser-network --features test-server --locked --all-targets -- -D warnings
 cargo test -p rust-browser-network --features test-server --test loop --test certificates --test test_server --locked
 cargo test -p fetching --release --locked
@@ -1475,6 +1529,8 @@ cargo build -p rust-browser-page
 cargo build -p rust-browser-network --features test-server
 cargo test --bin rust-browser native_own_engine_follows_links_across_sites -- --ignored
 cargo test --bin rust-browser native_own_engine_opens_links_beside_and_has_menus -- --ignored
+cargo test --bin rust-browser native_own_engine_ways_in_and_out -- --ignored
+cargo test --bin rust-browser native_private_windows_have_no_way_into_the_own_engine -- --ignored
 cargo test --bin rust-browser native_own_engine_says_why_a_website_does_not_open -- --ignored
 ```
 
@@ -1501,6 +1557,18 @@ the pictures of a failing test and add tests to the list is in
 `engine/tests/wpt-layout/README.md`. What each engine milestone reached, beside Edge's
 result, is recorded in `docs/engine-milestones.md`.
 
+Real sites are tested from saved pages, which lie in a private repository because they
+belong to their sites; `engine/tests/saved-pages/pages.txt` has only their addresses, days
+and checksums. The program in `engine/saved-pages/` saves them on Windows, slowly and
+within each site's rules, and records what WebView2 shows for them with scripts off, with
+its memory and times. `cargo run --release -p own-engine-saved-pages --no-default-features
+-- judge` opens each page in the own engine and compares every word and picture with that
+(needs the private repository). CI does so for every change of the own engine, and a page that
+passed once has to go on passing. On Windows `memory` in place of `judge` opens the pages in
+page processes, after `cargo build --release -p rust-browser-page`, and compares the most
+memory each takes with its budget: what WebView2 needs for the same page. How is in
+`engine/tests/saved-pages/README.md`.
+
 Every night a workflow on `main` also draws the other 14,982 public pages that run no
 script, and fuzzes the HTML, CSS, PNG, JPEG, GIF, `data:` and web address readers, the reader of servers'
 answers, the check that knows a picture by its first bytes and what the browser hears from
@@ -1515,7 +1583,8 @@ how is in
 test page takes to open, draw, scroll and resize, and on Linux its peak memory, with a
 process for each page. CI adds that table to the job summary. A page over its memory limit
 (48 MiB, Long 96 MiB; on Windows 22 MiB, Long 64 MiB for a real page process) fails the test; times
-never do.
+never do. An optimised run also reads a book of our own with 164 large pictures
+(`engine/tests/book/`) to its end, which may take 160 MiB.
 
 Development uses feature branches and pull requests into `main`, with Conventional
 Commits. See [CONTRIBUTING.md](https://github.com/Niithursan/RustBrowser/blob/main/CONTRIBUTING.md) for the workflow and release steps.

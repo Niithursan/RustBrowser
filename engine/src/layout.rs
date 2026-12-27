@@ -38,6 +38,7 @@
 //! collapse through it are settled; they are made relative to the parent box
 //! at the end.
 
+use crate::bars::{ACROSS, DOWN};
 use crate::controls::{Mark, OwnHeight, OwnSize};
 use crate::corners::{Corners, Rounded};
 use crate::css::selector::PseudoElement;
@@ -49,20 +50,24 @@ use crate::font::Fonts;
 use crate::image::ImageId;
 use crate::lines::{self, InlineBlock, Line, Piece, Room, SLACK, Setup};
 use crate::pace::{Pace, Progress};
-use crate::paint::Clip;
+use crate::paint::{Clip, Place};
+use crate::planes::{Plane, ScrollBox};
 use crate::shapes::Quick;
 use crate::style::{
     Align, Alignment, BOTTOM, BackgroundImage, Border, BoxSizing, Clear, Color, ComputedStyle,
-    Display, Float, LEFT, Position, RIGHT, Size, Styles, TOP, TextAlign,
+    Display, Float, LEFT, Overflow, Position, RIGHT, Size, Styles, TOP, TextAlign,
 };
 use item::spread;
+use scroll_boxes::{BoxBars, Needed};
 use std::collections::{HashMap, hash_map::Entry};
 use std::sync::Arc;
 pub use table::borders::{SharedBorder, SharedBorders};
 
+pub mod beside_bars;
 mod flex;
 mod grid;
 mod item;
+pub mod scroll_boxes;
 mod table;
 
 /// Lengths are in CSS pixels.
@@ -210,10 +215,12 @@ pub struct LayoutTree {
     pub canvas: Canvas,
     /// The width and height of the page area.
     pub area: (f32, f32),
-    /// How far down the page its contents reach, the margins at its end and
-    /// anything sticking out of its box included; 0 when the page does not
-    /// scroll (`overflow: hidden` on the root element).
-    pub height: f32,
+    /// How far to the right and down the page its contents reach, the margins at its
+    /// lower end and anything sticking out of its box included; 0 where the page does
+    /// not scroll (`overflow: hidden` on the root element).
+    pub reach: [f32; 2],
+    /// The boxes that scroll on their own, in the order of `boxes`.
+    pub scroll_boxes: Vec<ScrollBox>,
 }
 
 /// The size of the area the page is laid out in, and how many screen pixels
@@ -232,7 +239,10 @@ pub struct Area {
 pub struct LayoutCache {
     /// The scale it was all made at, as bits.
     scale: u32,
-    /// [`Layout::extremes`]. They depend on nothing but the page and the scale.
+    /// The bars of boxes that take room beside their contents: `extremes`, `widest` and
+    /// `collapsed` were made with them.
+    beside: scroll_boxes::Beside,
+    /// [`Layout::extremes`]. They depend on nothing else but the page and the scale.
     extremes: Vec<(f32, f32)>,
     /// [`Layout::widest`] and [`Layout::collapsed`], the same.
     widest: HashMap<usize, f32>,
@@ -283,7 +293,7 @@ impl Trial {
 
 impl LayoutCache {
     /// Drops what does not hold for a layout at `scale`.
-    fn start(&mut self, flow: &FlowTree, scale: f32) {
+    fn start(&mut self, flow: &FlowTree, scale: f32, bars: &BoxBars) {
         if self.scale != scale.to_bits() {
             *self = LayoutCache {
                 scale: scale.to_bits(),
@@ -293,6 +303,13 @@ impl LayoutCache {
             };
         }
         self.lines.resize_with(flow.paragraphs, || None);
+        let beside = bars.beside();
+        if self.beside != beside {
+            self.beside = beside;
+            self.extremes = Vec::new();
+            self.widest = HashMap::new();
+            self.collapsed = table::AllCollapsed::default();
+        }
     }
 }
 
@@ -415,6 +432,8 @@ struct Measures {
     height: Option<u32>,
     /// Percentages in it are of that height.
     definite: bool,
+    /// [`Sizing::finds_height`].
+    finds_height: bool,
     min_height: u32,
     max_height: u32,
 }
@@ -426,6 +445,7 @@ impl Measures {
             padding: sizing.padding.map(f32::to_bits),
             height: sizing.height.map(f32::to_bits),
             definite: sizing.definite,
+            finds_height: sizing.finds_height,
             min_height: sizing.min_height.to_bits(),
             max_height: sizing.max_height.to_bits(),
         }
@@ -509,6 +529,12 @@ struct Frame {
     margin_bottom: Margin,
     /// How far the marker of the list item it is in moves it down.
     pushed: f32,
+    /// [`Sizing::finds_height`].
+    finds_height: bool,
+    /// Its padding on the right and at the bottom.
+    padding_end: [f32; 2],
+    /// Where its contents end, as it holds the last line that a clamp leaves.
+    cut: Option<f32>,
 }
 
 impl Frame {
@@ -638,6 +664,8 @@ struct Flow {
     /// The last box was empty and moved below floats: its margins do not
     /// collapse with the bottom margin of the box around it.
     after_clearance: bool,
+    /// How many more lines [`crate::style::ComputedStyle::clamp`] leaves in it.
+    lines_left: Option<usize>,
 }
 
 /// Where a block that holds its own floats goes.
@@ -695,24 +723,36 @@ pub fn root_and_body(document: &Document) -> (Option<NodeId>, Option<NodeId>) {
     (root, body)
 }
 
-/// Lays the page out in `area`. `flow` is the page's boxes and text in order,
-/// as [`crate::flow::Building`] made them, and `cache` is what the last layout of the
-/// same page left.
-pub fn layout(
+/// The first of the root element and the body that `has` something the whole page then
+/// takes from it. Only an HTML page has a body.
+fn first_of_page(
     document: &Document,
-    styles: &Arc<Styles>,
-    flow: &Arc<FlowTree>,
-    fonts: &Fonts,
-    area: Area,
-    cache: &mut LayoutCache,
-) -> LayoutTree {
-    let (styles, flow) = (Arc::clone(styles), Arc::clone(flow));
-    let mut layout = Layout::new(document, styles, flow, fonts, area, std::mem::take(cache));
-    let done = layout.run(&mut Pace::unlimited());
-    debug_assert_eq!(done, Progress::Done);
-    let (tree, left) = layout.into_tree();
-    *cache = left;
-    tree
+    styles: &Styles,
+    has: &dyn Fn(&ComputedStyle) -> bool,
+) -> Option<NodeId> {
+    let (root, body) = root_and_body(document);
+    let root_element = root.and_then(|root| document.element(root));
+    let html = root_element.is_some_and(|e| e.is(Namespace::Html, "html"));
+    let shown = [root, body.filter(|_| html)].into_iter().flatten();
+    shown
+        .filter_map(|id| Some((id, styles.of(id)?)))
+        .find(|(_, style)| style.display != Display::None && has(style))
+        .map(|(id, _)| id)
+}
+
+/// What the page area does with what reaches out of it across and down: it hides that,
+/// always has a scrollbar, or has one when it is needed. With it comes the element that
+/// says so, if one does.
+pub fn page_overflow(document: &Document, styles: &Styles) -> (Option<NodeId>, [Overflow; 2]) {
+    let says = |style: &ComputedStyle| style.overflow != [Overflow::Visible; 2];
+    let of = first_of_page(document, styles, &says);
+    let written = of.and_then(|id| styles.of(id)).map(|style| style.overflow);
+    let overflow = written.unwrap_or([Overflow::Auto; 2]).map(|way| match way {
+        Overflow::Visible => Overflow::Auto,
+        Overflow::Clip => Overflow::Hidden,
+        other => other,
+    });
+    (of, overflow)
 }
 
 /// A layout of a page that is under way.
@@ -723,10 +763,10 @@ impl Layout {
         styles: Arc<Styles>,
         flow: Arc<FlowTree>,
         fonts: &Fonts,
-        area: Area,
+        (area, bars): (Area, BoxBars),
         mut cache: LayoutCache,
     ) -> Layout {
-        cache.start(&flow, area.scale);
+        cache.start(&flow, area.scale, &bars);
         let no_border = Border {
             width: 0.0,
             style: crate::style::BorderStyle::None,
@@ -736,22 +776,10 @@ impl Layout {
         // came from then paints none of its own. The page area takes `overflow` the
         // same way.
         let (root, body) = root_and_body(document);
-        let html = root.is_some_and(|r| {
-            document
-                .element(r)
-                .is_some_and(|e| e.is(Namespace::Html, "html"))
+        let background = first_of_page(document, &styles, &|style| {
+            style.background.a != 0 || style.background_image.image.is_some()
         });
-        let first_with = |has: &dyn Fn(&ComputedStyle) -> bool| {
-            [root, body.filter(|_| html)]
-                .into_iter()
-                .flatten()
-                .filter_map(|id| Some((id, styles.of(id)?)))
-                .find(|(_, style)| style.display != Display::None && has(style))
-                .map(|(id, _)| id)
-        };
-        let background =
-            first_with(&|style| style.background.a != 0 || style.background_image.image.is_some());
-        let unscrolled = first_with(&|style| style.clips);
+        let (overflow_of, overflow) = page_overflow(document, &styles);
         let contents = flow.boxes.iter().flat_map(|holder| &holder.contents);
         let chunks = contents.map(|content| match content {
             Content::Lines(paragraph) => paragraph.chunks.len(),
@@ -817,6 +845,9 @@ impl Layout {
                 max_height: f32::INFINITY,
                 margin_bottom: Margin::default(),
                 pushed: 0.0,
+                finds_height: false,
+                padding_end: [0.0; 2],
+                cut: None,
             }],
             flow: Flow::default(),
             outer: Vec::new(),
@@ -855,7 +886,12 @@ impl Layout {
             body,
             quirks: document.in_quirks_mode(),
             propagated: background,
-            unscrolled,
+            overflow_of,
+            overflow,
+            bars,
+            scrolling: Vec::new(),
+            in_flow: HashMap::with_hasher(Quick::new()),
+            tracks_end: None,
         }
     }
 
@@ -905,8 +941,31 @@ impl Layout {
         }
     }
 
+    /// Moves the boxes that have a `transform` from where they are laid out, each with all
+    /// that is in it. Nothing else goes by that, but for how far the page and boxes scroll:
+    /// to both places, so the shift is noted.
+    fn transform(&mut self) {
+        for layer in &self.tree.layers {
+            let style = layer.source.style(&self.styles);
+            let style = style.filter(|style| style.is_moved_box());
+            let Some(moves) = style.and_then(|style| style.moves.as_ref()) else {
+                continue;
+            };
+            let index = layer.flow.and_then(|flow| self.box_at(flow));
+            if let Some(block) = index.and_then(|index| self.boxes.get_mut(index)) {
+                let [right, down] = moves.of([block.width, block.height]);
+                (block.x, block.y) = (block.x + right, block.y + down);
+                if let Some(shift) = index.and_then(|index| self.shifts.get_mut(index)) {
+                    *shift = (shift.0 + right, shift.1 + down);
+                }
+            }
+        }
+    }
+
     /// The layout once it is done, and what it leaves for the next.
-    pub fn into_tree(self) -> (LayoutTree, LayoutCache) {
+    pub fn into_tree(mut self) -> (LayoutTree, Needed, LayoutCache) {
+        self.transform();
+        let scrolling = self.take_scrolling();
         let layers = self.tree.layers.iter().enumerate().map(|(index, layer)| {
             PaintLayer {
                 // The page's own layer is the page's root box.
@@ -935,13 +994,19 @@ impl Layout {
             boxes: self.boxes,
             canvas,
             area: (self.area.width, self.area.height),
-            height: 0.0,
+            reach: [0.0; 2],
+            scroll_boxes: Vec::new(),
         };
-        if self.unscrolled.is_none() {
-            tree.height = reach(&tree);
+        let beside = self.bars.beside();
+        let (reach, needed) = scroll_boxes::settle(&mut tree, scrolling, self.bars);
+        for ((of_tree, reach), overflow) in tree.reach.iter_mut().zip(reach).zip(self.overflow) {
+            if overflow != Overflow::Hidden {
+                *of_tree = reach;
+            }
         }
         let cache = LayoutCache {
             scale: self.area.scale.to_bits(),
+            beside,
             extremes: self.extremes,
             widest: self.widest,
             collapsed: self.collapsed,
@@ -949,41 +1014,68 @@ impl Layout {
             #[cfg(test)]
             trial: self.trial,
         };
-        (tree, cache)
+        (tree, needed, cache)
     }
 }
 
-/// The lowest edge of any box or line that scrolls with the page, as far as
-/// nothing cuts it.
-fn reach(tree: &LayoutTree) -> f32 {
-    let cut = |bottom: f32, clip: Option<Clip>| match clip {
-        // Nothing in it shows.
-        Some(clip) if clip.bottom <= clip.top || clip.right <= clip.left => None,
-        Some(clip) => Some(bottom.min(clip.bottom)),
-        None => Some(bottom),
+/// Moves `furthest`, which each plane has, out to the furthest right and lowest edges of any
+/// box or line on it, as far as nothing on it cuts them.
+fn reach(tree: &LayoutTree, places: &[Place], furthest: &mut [[f32; 2]]) {
+    let boxes = tree.boxes.iter().enumerate().zip(places);
+    let mut add = |plane: Plane, right: f32, bottom: f32, clip: Option<Clip>| {
+        let Some(furthest) = furthest.get_mut(plane.index()) else {
+            return;
+        };
+        let corner = match clip {
+            // Nothing in it shows.
+            Some(clip) if clip.bottom <= clip.top || clip.right <= clip.left => return,
+            Some(clip) => [right.min(clip.right), bottom.min(clip.bottom)],
+            None => [right, bottom],
+        };
+        for (furthest, edge) in furthest.iter_mut().zip(corner) {
+            if edge.is_finite() {
+                *furthest = furthest.max(edge);
+            }
+        }
     };
-    let boxes = tree.boxes.iter().zip(tree.places());
-    boxes
-        .filter(|(_, place)| !place.fixed)
-        .filter_map(|(block, place)| {
+    for ((index, block), place) in boxes {
+        // One that takes no room is no reason to scroll.
+        if block.width > 0.0 && block.height > 0.0 {
+            add(
+                place.plane,
+                place.left + block.width,
+                place.top + block.height,
+                place.clip,
+            );
+        }
+        for line in &block.lines {
+            let (right, height) = line_reach(line);
+            add(
+                tree.inner_plane(index, place.plane),
+                place.left + line.x + right,
+                place.top + line.y + height,
+                place.inner_clip,
+            );
+        }
+    }
+}
+
+/// How far what is on a line reaches from its corner.
+fn line_reach(line: &Line) -> (f32, f32) {
+    let (mut right, mut height) = (0.0_f32, line.height);
+    for piece in line.pieces.iter() {
+        match piece {
             // Elements on a line can reach further down than it does.
-            let on_line = |line: &Line| {
-                let shapes = line.pieces.iter().filter_map(|piece| match piece {
-                    Piece::Inline(shape) if shape.width > 0.0 => Some(shape.y + shape.height),
-                    Piece::Inline(_) | Piece::Text(_) | Piece::Block { .. } => None,
-                });
-                line.y + shapes.fold(line.height, f32::max)
-            };
-            let lines = block.lines.iter().map(on_line).fold(0.0, f32::max);
-            let lines = cut(place.top + lines, place.inner_clip);
-            // One that takes no room is no reason to scroll.
-            let shows = block.width > 0.0 && block.height > 0.0;
-            let own = cut(place.top + block.height, place.clip).filter(|_| shows);
-            let on_lines = lines.filter(|_| !block.lines.is_empty());
-            [own, on_lines].into_iter().flatten().reduce(f32::max)
-        })
-        .filter(|bottom| bottom.is_finite())
-        .fold(0.0, f32::max)
+            Piece::Inline(shape) if shape.width > 0.0 => {
+                right = right.max(shape.x + shape.width);
+                height = height.max(shape.y + shape.height);
+            }
+            Piece::Text(text) => right = right.max(text.x + text.width),
+            Piece::Block { end, .. } => right = right.max(*end),
+            Piece::Inline(_) => {}
+        }
+    }
+    (right, height)
 }
 
 /// How far `position: relative` moves a box from its place in the flow, in a
@@ -1032,7 +1124,9 @@ fn limit(size: &Size, of: Option<f32>) -> Option<f32> {
 struct Sizing {
     border: [Border; 4],
     padding: [f32; 4],
-    /// The borders and padding on the left and right together.
+    /// What its scrollbars take of its right and bottom sides, by the way they scroll.
+    bars: [f32; 2],
+    /// The borders, the padding and any scrollbar on the left and right together.
     horizontal: f32,
     width: Option<f32>,
     min_width: f32,
@@ -1041,6 +1135,10 @@ struct Sizing {
     /// Percentages in it are of that height. An item can be made as tall as this
     /// and still count as one that is as tall as its contents.
     definite: bool,
+    /// A cell that is laid out to see how tall it is, before it gets its height. As the
+    /// standard for tables has it, what scrolls in it says nothing about that if it is a
+    /// part of that height itself.
+    finds_height: bool,
     min_height: f32,
     max_height: f32,
 }
@@ -1057,13 +1155,15 @@ impl Sizing {
     /// Percentages are of the containing block's width, or of its height, where
     /// those are known. Elsewhere they are of 0 in a minimum and an edge, and make
     /// any other size `auto`. `shared` is what the
-    /// borders take that a table shares with its cells.
+    /// borders take that a table shares with its cells, and `bars` how wide the scrollbars
+    /// are that it has.
     fn of(
         style: &ComputedStyle,
         containing: Option<f32>,
         containing_height: Option<f32>,
         scale: f32,
         shared: Option<&[f32; 4]>,
+        mut bars: [f32; 2],
     ) -> Sizing {
         let mut border = snapped_borders(style, scale);
         let mut padding = style
@@ -1089,22 +1189,34 @@ impl Sizing {
             BoxSizing::ContentBox => (0.0, 0.0),
             BoxSizing::BorderBox => (horizontal, edge(TOP) + edge(BOTTOM)),
         };
-        let across = |size: &Size| limit(size, containing).map(|w| (w - less_width).max(0.0));
-        let down = |size: &Size| limit(size, containing_height).map(|h| (h - less_height).max(0.0));
+        let most = |size: &Size, of: Option<f32>, less: f32| {
+            limit(size, of).map(|length| (length - less).max(0.0))
+        };
+        let own_width = most(&style.width, containing, less_width);
+        let own_height = most(&style.height, containing_height, less_height);
+        // A bar takes its room from the contents, and no more than they have.
+        for (way, size) in [(DOWN, own_width), (ACROSS, own_height)] {
+            bars[way] = size.map_or(bars[way], |size| size.min(bars[way]));
+        }
+        let (less_width, less_height) = (less_width + bars[DOWN], less_height + bars[ACROSS]);
+        let horizontal = horizontal + bars[DOWN];
         let least = |size: &Size, of: Option<f32>, less: f32| {
             (size.resolve(of.unwrap_or(0.0)) - less).max(0.0)
         };
         Sizing {
             border,
             padding,
+            bars,
             horizontal,
-            width: across(&style.width),
+            width: most(&style.width, containing, less_width),
             min_width: least(&style.min_width, containing, less_width),
-            max_width: across(&style.max_width).unwrap_or(f32::INFINITY),
-            height: down(&style.height),
+            max_width: most(&style.max_width, containing, less_width).unwrap_or(f32::INFINITY),
+            height: most(&style.height, containing_height, less_height),
             definite: true,
+            finds_height: false,
             min_height: least(&style.min_height, containing_height, less_height),
-            max_height: down(&style.max_height).unwrap_or(f32::INFINITY),
+            max_height: most(&style.max_height, containing_height, less_height)
+                .unwrap_or(f32::INFINITY),
         }
     }
 
@@ -1162,9 +1274,14 @@ impl Sizing {
         }
     }
 
-    /// The border and padding on one side.
+    /// The border, padding and scrollbar on one side.
     fn edge(&self, side: usize) -> f32 {
-        self.border[side].width + self.padding[side]
+        let bar = match side {
+            RIGHT => self.bars[DOWN],
+            BOTTOM => self.bars[ACROSS],
+            _ => 0.0,
+        };
+        self.border[side].width + self.padding[side] + bar
     }
 
     fn clamp_width(&self, width: f32) -> f32 {
@@ -1294,8 +1411,18 @@ pub struct Layout {
     quirks: bool,
     /// The element whose background the canvas took.
     propagated: Option<NodeId>,
-    /// The element whose `overflow: hidden` the page area took.
-    unscrolled: Option<NodeId>,
+    /// The element whose `overflow` the page area took, and what that makes of it.
+    overflow_of: Option<NodeId>,
+    overflow: [Overflow; 2],
+    /// The scrollbars of boxes, which take room beside their contents.
+    bars: BoxBars,
+    /// The boxes laid out so far that scroll on their own, by their place in the flow tree
+    /// and in the order of `boxes`.
+    scrolling: Vec<usize>,
+    /// Of each of those, by its place in `boxes`, what in it is in the flow.
+    in_flow: HashMap<usize, scroll_boxes::InFlow, Quick>,
+    /// Where the tracks of the grid that was laid out last end, until its box is closed.
+    tracks_end: Option<[f32; 2]>,
 }
 
 /// What floats leave of a paragraph's block container.
@@ -1381,7 +1508,7 @@ impl Layout {
                 }
                 Walk::Lines(flow, at) => {
                     if let Some(paragraph) = paragraph(&tree, flow, at) {
-                        self.add_lines(paragraph);
+                        self.add_lines(paragraph, &walk);
                     }
                 }
                 Walk::OpenShrunk(flow) => self.open_shrunk(flow, &mut walk),
@@ -1450,6 +1577,13 @@ impl Layout {
             sizing.fit(picture);
         }
         if let Some(own) = self.own(flow) {
+            if let (Some(width), Some(ratio)) = (own.width, own.ratio) {
+                sizing.fit(&Picture {
+                    image: None,
+                    width,
+                    height: width / ratio,
+                });
+            }
             sizing.width = sizing.width.or(own.width);
             let resolve = |height: OwnHeight| {
                 let style = self.style(flow);
@@ -1465,7 +1599,8 @@ impl Layout {
     fn plain_sizing(&self, flow: usize, width: Option<f32>, height: Option<f32>) -> Sizing {
         let shared = self.collapsed.edges.get(&flow);
         let style = self.style(flow);
-        let mut sizing = Sizing::of(style, width, height, self.area.scale, shared);
+        let bars = self.bar_room(flow);
+        let mut sizing = Sizing::of(style, width, height, self.area.scale, shared, bars);
         let content = style.box_sizing == BoxSizing::ContentBox;
         if self.quirks && content && style.display == Display::Cell {
             // The height of a cell is of its border box in quirks mode.
@@ -1490,6 +1625,14 @@ impl Layout {
         sizing
     }
 
+    /// The same for a block in this box.
+    fn child_sizing(&self, flow: usize, parent: &Frame) -> Sizing {
+        let style = self.style(flow);
+        let (width, height) = parent.containing();
+        let scrolls = parent.finds_height && style.scrolls()[DOWN] && style.height.has_percentage();
+        self.block_sizing(flow, (width, height.or(scrolls.then_some(0.0))))
+    }
+
     /// [`FlowBox::aligned`] of a box of the flow tree.
     fn aligned(&self, flow: usize) -> Option<Alignment> {
         self.tree.boxes.get(flow)?.aligned
@@ -1499,7 +1642,7 @@ impl Layout {
     /// for the element it took `overflow` from.
     fn clips(&self, flow: usize) -> bool {
         let source = self.tree.boxes.get(flow).map(|holder| holder.source);
-        let taken = |s: Source| s.pseudo.is_none() && self.unscrolled == Some(s.node);
+        let taken = |s: Source| s.pseudo.is_none() && self.overflow_of == Some(s.node);
         // There is nothing in a picture to cut.
         let shows = self
             .picture(flow)
@@ -1529,7 +1672,7 @@ impl Layout {
         display == Display::FlowRoot
             || display.holds_items()
             || display.is_table()
-            || self.clips(flow)
+            || (self.clips(flow) && !self.style(flow).only_clips())
             || self.picture(flow).is_some()
     }
 
@@ -1646,7 +1789,8 @@ impl Layout {
 
     /// Adds a paragraph's lines to the innermost box. Lines settle the margins
     /// above them.
-    fn add_lines(&mut self, paragraph: &Paragraph) {
+    /// `walk` is what is still to do after them.
+    fn add_lines(&mut self, paragraph: &Paragraph, walk: &[Walk]) {
         self.count(paragraph.chunks.len());
         let top = self.settle();
         let Some(frame) = self.frames.last() else {
@@ -1717,6 +1861,18 @@ impl Layout {
             line.after = block.children.len();
             line.x += left - block.x;
             line.y += top;
+        }
+        if let Some(left) = &mut self.flow.lines_left {
+            // Once none are left, nothing after them counts. The box ends as any other does
+            // if there is nothing.
+            if *left > 0
+                && let Some(last) = lines.get(*left - 1)
+                && (lines.len() > *left || a_block_follows(walk))
+                && let Some(frame) = self.frames.last_mut()
+            {
+                frame.cut = Some(last.y + last.height);
+            }
+            *left = left.saturating_sub(lines.len());
         }
         if let Some(last) = lines.last() {
             self.flow.cursor = top + end;
@@ -2027,6 +2183,9 @@ impl Layout {
             max_height: sizing.max_height,
             margin_bottom: self.margin_bottom(flow, containing.0),
             pushed: 0.0,
+            finds_height: sizing.finds_height,
+            padding_end: [sizing.padding[RIGHT], sizing.padding[BOTTOM]],
+            cut: None,
         });
         index
     }
@@ -2083,7 +2242,7 @@ impl Layout {
             mark: holder.mark.map(|mark| (mark, style.color)),
             visible: style.visible,
             clips: self.clips(flow),
-            fixed: style.position == Position::Fixed,
+            fixed: style.position == Position::Fixed && holder.containing == Containing::Page,
             floats: style.float != Float::None,
             item: holder.item,
             table: self.collapsed.edges.get(&flow).map(|&sharing| {
@@ -2111,6 +2270,9 @@ impl Layout {
             self.alone.push(alone);
             self.shifts.push(shift);
             self.box_of[flow] = Some(index);
+            if self.scrolls(flow).is_some() {
+                self.scrolling.push(flow);
+            }
         }
         index
     }
@@ -2225,6 +2387,7 @@ impl Layout {
         self.flow.repeats = repeats;
         self.flow.asked = again.then(|| (ask.flow, Measures::new(ask.sizing, ask.width)));
         self.flow.cursor = ask.sizing.edge(TOP);
+        self.flow.lines_left = self.style(ask.flow).clamp.map(|lines| lines as usize);
         self.flow.pending.drops_quirky = self.drops_quirky_margins(ask.flow);
         let corner = (0.0, Some(0.0));
         let index = self.open_box(ask.flow, ask.sizing, corner, ask.width, ask.containing);
@@ -2239,7 +2402,15 @@ impl Layout {
         let frame = self.frames.pop()?;
         let floats = self.flow.floats.bottom(Clear::BOTH);
         let quirky = self.drops_quirky_margins(frame.flow);
-        let bottom = (self.flow.cursor + self.flow.pending.total_inside(quirky)).max(floats);
+        let in_flow = self.flow.cursor + self.flow.pending.total_inside(quirky);
+        // One that ends after so many lines never grows for its floats.
+        let floats_count = self.flow.lines_left.is_none();
+        let bottom = if floats_count {
+            in_flow.max(floats)
+        } else {
+            in_flow
+        };
+        let bottom = frame.cut.unwrap_or(bottom);
         let used = frame.clamp(frame.height.unwrap_or(bottom - frame.above));
         let own = self.own(frame.flow).copied();
         // A flex container and a grid say themselves where their items go.
@@ -2260,7 +2431,8 @@ impl Layout {
             block.lines.push(marker);
         }
         let height = block.height;
-        let contents = bottom.max(frame.above) + frame.below;
+        let contents = in_flow.max(floats).max(frame.above) + frame.below;
+        self.note_in_flow(&frame, in_flow);
         let inner = std::mem::replace(&mut self.flow, self.outer.pop().unwrap_or_default());
         // A control without a line stands on the bottom of its content box.
         let bare = own.map(|_| frame.above + used.max(0.0));
@@ -2378,7 +2550,7 @@ impl Layout {
                 floats.add(&float, left, right, y);
             }
         }
-        let sizing = self.block_sizing(flow, parent.containing());
+        let sizing = self.child_sizing(flow, parent);
         matches!(self.beside(&floats, flow, &sizing, y, 0.0), Fit::Lower(_))
     }
 
@@ -2422,7 +2594,7 @@ impl Layout {
             return;
         };
         let containing = parent.containing();
-        let sizing = self.block_sizing(spot.flow, containing);
+        let sizing = self.child_sizing(spot.flow, parent);
         let height = spot.height.unwrap_or(0.0);
         let (x, width) = loop {
             match self.beside(&self.flow.floats, spot.flow, &sizing, spot.y, height) {
@@ -2680,11 +2852,14 @@ impl Layout {
             empty || (frame.below <= 0.0 && frame.height.is_none() && !self.flow.after_clearance);
         let quirky = self.drops_quirky_margins(frame.flow);
         let held = self.flow.cursor + self.flow.pending.total_inside(quirky) - content_top;
-        let inner = if collapses {
+        let mut inner = if collapses {
             (self.flow.cursor - content_top).max(0.0)
         } else {
             held
         };
+        if let Some(cut) = frame.cut {
+            (collapses, inner) = (false, (cut - content_top).max(0.0));
+        }
         let used = frame.clamp(frame.height.unwrap_or(inner));
         // Past a minimum or maximum height the margin is lost, as browsers have
         // it.
@@ -2706,6 +2881,13 @@ impl Layout {
         self.flow.cursor = top + height + frame.pushed;
         if let Some(baseline) = &mut self.flow.baseline {
             *baseline += frame.pushed;
+        }
+        if frame.cut.is_some() {
+            // The box around it ends right there too, without its margin.
+            let cut = Some(self.flow.cursor);
+            if let Some(around) = self.frames.last_mut() {
+                around.cut = cut;
+            }
         }
         self.flow.pending.add(frame.margin_bottom);
     }
@@ -2750,8 +2932,9 @@ impl Layout {
                 let index = self.box_at(flow)?;
                 let block = self.boxes.get(index)?;
                 let edge = |side: usize| block.border[side].width;
-                let right = block.width - edge(RIGHT);
-                let bottom = block.height - edge(BOTTOM);
+                let bars = self.bar_room(flow);
+                let right = (block.width - edge(RIGHT) - bars[DOWN]).max(edge(LEFT));
+                let bottom = (block.height - edge(BOTTOM) - bars[ACROSS]).max(edge(TOP));
                 let padding = [edge(LEFT), edge(TOP), right, bottom];
                 Some((index, self.grid_area(flow, out.flow, padding), padding))
             }
@@ -2901,6 +3084,7 @@ impl Layout {
                         index,
                         x: left,
                         y: top,
+                        ..
                     } = piece
                         && let Some(block) = self.boxes.get_mut(*index)
                     {
@@ -2951,6 +3135,25 @@ impl Layout {
             }
         }
     }
+}
+
+/// Whether a block or more text comes next in the same box. What floats or is out of the
+/// flow does not count.
+fn a_block_follows(walk: &[Walk]) -> bool {
+    let next = walk.iter().rev().find(|step| {
+        let skipped = matches!(
+            step,
+            Walk::Close | Walk::Out(_) | Walk::Float(_) | Walk::OpenShrunk(_)
+        );
+        !skipped
+    });
+    let follows = |step: &Walk| {
+        matches!(
+            step,
+            Walk::Open(_) | Walk::OpenAlone(_) | Walk::Paragraph(..) | Walk::Lines(..)
+        )
+    };
+    next.is_some_and(follows)
 }
 
 /// How wide a block's content box is and how far its border box is from the
@@ -3140,6 +3343,17 @@ mod tests {
     /// Each element box with an `id`: its border box on the page. `wide.png` is
     /// a picture of 40 by 20 pixels.
     pub(super) fn laid_out(page: &str, scale: f32) -> (LayoutTree, Vec<(String, [f32; 4])>) {
+        let [width, height] = [800.0, 600.0].map(|side: f32| (side * scale) as u32);
+        let area = Viewport {
+            width,
+            height,
+            scale,
+            scrollbar: 0,
+        };
+        laid_out_in(page, area)
+    }
+
+    pub(super) fn laid_out_in(page: &str, area: Viewport) -> (LayoutTree, Vec<(String, [f32; 4])>) {
         let wide = PageFile {
             address: "rust-browser:test/wide.png".into(),
             bytes: opaque(40, 20),
@@ -3149,12 +3363,7 @@ mod tests {
             ..resources()
         };
         let mut page = Page::load(page.as_bytes(), "rust-browser:test/t", resources);
-        let [width, height] = [800.0, 600.0].map(|side: f32| (side * scale) as u32);
-        assert!(page.set_viewport(Viewport {
-            width,
-            height,
-            scale,
-        }));
+        assert!(page.set_viewport(area));
         page.lay_out();
         let tree = page.drawing.take().unwrap().tree;
         let document = page.document;
@@ -3580,11 +3789,429 @@ mod tests {
         assert_quirks_rects(page, &[("x", [63.0, 0.0, 100.0, 10.0])]);
     }
 
-    fn page_height(page: &str) -> f32 {
-        laid_out(&format!("{BARE}{page}"), 1.0).0.height
+    /// The numbers are Edge's.
+    #[test]
+    fn a_clamped_box_ends_after_so_many_lines() {
+        let old = "display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; \
+            overflow: hidden; width: 30px";
+        // What the box says besides, what is in it, and the top and height of each element.
+        type Place<'a> = (&'a str, [f32; 2]);
+        let cases: [(&str, &str, &[Place]); 38] = [
+            ("", "aaa bbb ccc ddd", &[("x", [0.0, 20.0])]),
+            ("", "aaa bbb", &[("x", [0.0, 20.0])]),
+            ("", "aaa", &[("x", [0.0, 10.0])]),
+            (
+                "overflow: visible",
+                "aaa bbb ccc",
+                &[("x", [0.0, 20.0]), ("y", [20.0, 10.0])],
+            ),
+            (
+                "padding: 3px; border: 1px solid",
+                "aaa bbb ccc",
+                &[("x", [0.0, 28.0])],
+            ),
+            ("height: 35px", "aaa bbb ccc", &[("x", [0.0, 35.0])]),
+            ("min-height: 33px", "aaa bbb ccc", &[("x", [0.0, 33.0])]),
+            ("max-height: 13px", "aaa bbb ccc", &[("x", [0.0, 13.0])]),
+            (
+                "-webkit-line-clamp: none",
+                "aaa bbb ccc ddd",
+                &[("x", [0.0, 40.0])],
+            ),
+            ("display: block", "aaa bbb ccc ddd", &[("x", [0.0, 40.0])]),
+            // The lines of all blocks in it count, and each of those ends there too.
+            (
+                "",
+                "<p id=a>aaa</p><p id=b>bbb ccc</p><p id=c>ddd</p>",
+                &[
+                    ("x", [0.0, 20.0]),
+                    ("a", [0.0, 10.0]),
+                    ("b", [10.0, 10.0]),
+                    ("c", [20.0, 10.0]),
+                ],
+            ),
+            (
+                "",
+                "<p id=a style='padding-bottom: 4px'>aaa bbb ccc</p><p id=b>ddd</p>",
+                &[("x", [0.0, 24.0]), ("a", [0.0, 24.0]), ("b", [24.0, 10.0])],
+            ),
+            (
+                "",
+                "<div id=a><p id=b style='margin-bottom: 6px; border-bottom: 2px solid'>aaa bbb</p>\
+                 </div><p id=c>ddd</p>",
+                &[
+                    ("x", [0.0, 22.0]),
+                    ("a", [0.0, 22.0]),
+                    ("b", [0.0, 22.0]),
+                    ("c", [22.0, 10.0]),
+                ],
+            ),
+            (
+                "",
+                "<p id=a style='margin: 5px 0'>aaa</p><p id=b style='margin: 5px 0'>bbb ccc</p>",
+                &[("x", [0.0, 30.0]), ("a", [5.0, 10.0]), ("b", [20.0, 10.0])],
+            ),
+            ("", "aaa<br><br>bbb", &[("x", [0.0, 20.0])]),
+            // It never grows for its floats.
+            (
+                "",
+                "<div style='float: left; width: 5px; height: 50px'></div>aa",
+                &[("x", [0.0, 10.0])],
+            ),
+            // The last margin only goes away if another block follows.
+            (
+                "",
+                "<p id=a style='margin: 7px 0'>aaa bbb</p>",
+                &[("x", [0.0, 34.0]), ("a", [7.0, 20.0])],
+            ),
+            (
+                "",
+                "<p id=a style='margin-bottom: 9px'>aaa bbb</p><p id=b></p>",
+                &[("x", [0.0, 20.0]), ("a", [0.0, 20.0]), ("b", [29.0, 0.0])],
+            ),
+            (
+                "",
+                "<p style='margin-bottom: 9px'>aaa bbb</p><p style='float: left'>q</p>",
+                &[("x", [0.0, 29.0])],
+            ),
+            (
+                "",
+                "<p style='margin-bottom: 9px'>aaa bbb</p><p style='position: absolute'>q</p>",
+                &[("x", [0.0, 29.0])],
+            ),
+            (
+                "",
+                "<div id=a style='padding-bottom: 3px'><p style='margin-bottom: 9px'>aaa bbb</p>\
+                 </div>",
+                &[("x", [0.0, 32.0]), ("a", [0.0, 32.0])],
+            ),
+            (
+                "",
+                "<p style='margin-bottom: 9px'>aaa bbb</p><div style='display: flow-root'>q</div>",
+                &[("x", [0.0, 20.0])],
+            ),
+            (
+                "",
+                "<p style='margin-bottom: 9px'>aaa bbb</p><div style='display: flex'></div>",
+                &[("x", [0.0, 20.0])],
+            ),
+            (
+                "",
+                "<div style='padding-bottom: 3px'><p style='margin-bottom: 9px'>aaa bbb</p></div><p>q</p>",
+                &[("x", [0.0, 23.0])],
+            ),
+            (
+                "",
+                "<p style='margin-bottom: 9px'>aaa bbb</p> <!-- --> ",
+                &[("x", [0.0, 29.0])],
+            ),
+            ("", "aaa<br>bbb<br>", &[("x", [0.0, 20.0])]),
+            (
+                "",
+                "aaa bbb<p style='margin: 9px 0'></p>",
+                &[("x", [0.0, 20.0])],
+            ),
+            (
+                "",
+                "<p style='margin-bottom: 9px'>aaa bbb</p><p style='float: left'>q</p><p>q</p>",
+                &[("x", [0.0, 20.0])],
+            ),
+            (
+                "",
+                "<p style='margin-bottom: 9px'>aaa bbb</p><p style='float: left'>q</p>q",
+                &[("x", [0.0, 20.0])],
+            ),
+            (
+                "",
+                "<p style='margin-bottom: 9px'>aaa bbb</p><p style='position: absolute'>q</p><p>q</p>",
+                &[("x", [0.0, 20.0])],
+            ),
+            (
+                "",
+                "<div><p style='margin-bottom: 9px'>aaa bbb</p><p style='float: left'>q</p></div><p>q</p>",
+                &[("x", [0.0, 20.0])],
+            ),
+            (
+                "",
+                "<p style='margin-bottom: 9px'>aaa bbb</p><table><td>q</table>",
+                &[("x", [0.0, 20.0])],
+            ),
+            // Not those of a box that is laid out on its own.
+            (
+                "",
+                "<p id=a style='overflow: hidden'>aaa bbb ccc</p>ddd",
+                &[("x", [0.0, 40.0]), ("a", [0.0, 30.0])],
+            ),
+            (
+                "",
+                "<p id=a style='display: flex'>aaa</p>bbb ccc ddd",
+                &[("x", [0.0, 30.0]), ("a", [0.0, 10.0])],
+            ),
+            (
+                "",
+                "aaa bbb ccc <b id=a style='position: absolute; font: inherit'>zz</b>",
+                &[("x", [0.0, 20.0]), ("a", [20.0, 10.0])],
+            ),
+            (
+                "display: -webkit-inline-box; vertical-align: top",
+                "aaa bbb ccc",
+                &[("x", [0.0, 20.0])],
+            ),
+            // Without a clamp its contents are flex items, one below the other.
+            (
+                "-webkit-line-clamp: none",
+                "aaa bbb<p id=a style='margin: 3px 0'>d</p>",
+                &[("x", [0.0, 36.0]), ("a", [23.0, 10.0])],
+            ),
+            // Or beside each other.
+            (
+                "-webkit-box-orient: horizontal; width: 90px",
+                "aaa bbb<p id=a style='margin: 3px'>d</p>",
+                &[("x", [0.0, 16.0]), ("a", [3.0, 10.0])],
+            ),
+        ];
+        for (more, contents, places) in cases {
+            let page = format!(
+                "{BARE}<style>p {{ margin: 0 }} #x {{ font: 10px/10px monospace; {old}; {more} }}\
+                 </style><div id=x>{contents}</div><div id=y style='height: 10px'></div>"
+            );
+            for (id, place) in places {
+                let [_, top, _, height] = rect(&page, id);
+                assert_eq!([top, height], *place, "#{id} of {more} {contents}");
+            }
+        }
     }
 
-    const BARE: &str = "<!DOCTYPE html><style>body { margin: 0 }\
+    /// The sizes are Edge's.
+    #[test]
+    fn a_film_has_a_box_of_its_own_size() {
+        let cases = [
+            ("", [300.0, 150.0]),
+            ("width=100", [100.0, 150.0]),
+            ("width=50% height=100", [150.0, 100.0]),
+            ("width=20 height=20 hspace=4 border=3", [20.0, 20.0]),
+            ("style='width: 100px'", [100.0, 150.0]),
+            ("style='height: 75px'", [300.0, 75.0]),
+            ("style='max-width: 100px'", [100.0, 150.0]),
+            ("style='min-height: 200px'", [300.0, 200.0]),
+            (
+                "width=5 height=7 style='display: block; width: 100px'",
+                [100.0, 7.0],
+            ),
+            // One side follows from the other only by what both attributes say.
+            (
+                "width=100 height=50 style='width: 200px; height: auto'",
+                [200.0, 100.0],
+            ),
+            (
+                "width=200 height=50 style='max-width: 100px; height: auto'",
+                [100.0, 25.0],
+            ),
+            ("width=200 height=50 style='width: auto'", [200.0, 50.0]),
+            (
+                "width=200 height=50 style='width: auto; height: auto'",
+                [300.0, 75.0],
+            ),
+            ("width=50% height=50 style='height: auto'", [150.0, 150.0]),
+            (
+                "width=200 height=50 style='height: auto; padding: 3px; border: 1px solid'",
+                [208.0, 58.0],
+            ),
+        ];
+        for (attributes, size) in cases {
+            for contents in ["", "<source src=a><p>words in its place</p>"] {
+                let page = format!(
+                    "{BARE}<div style='width: 300px'><video id=x {attributes}>{contents}</video>"
+                );
+                let [_, _, width, height] = rect(&page, "x");
+                assert_eq!([width, height], size, "{attributes} {contents}");
+            }
+        }
+        let flex = format!("{BARE}<div style='display: flex; width: 100px'><video id=x>");
+        assert_eq!(rect(&flex, "x")[2..], [300.0, 150.0]);
+    }
+
+    /// The places are Edge's.
+    #[test]
+    fn a_transform_moves_a_box_and_all_in_it() {
+        let size = "width: 100px; height: 20px";
+        let small = "margin: 0; width: 5px; height: 5px; left: 0; top: 0";
+        for (page, id, place) in [
+            (
+                format!("<p id=x style='{size}; transform: translateX(-50%)'>"),
+                "x",
+                [-50.0, 0.0, 100.0, 20.0],
+            ),
+            (
+                format!(
+                    "<p id=x style='{size}; padding: 5px; border: 1px solid; transform: translate(10%, 50%)'>"
+                ),
+                "x",
+                [11.2, 16.0, 112.0, 32.0],
+            ),
+            (
+                format!(
+                    "<p id=x style='{size}; transform: translate(10px) translateY(4px) translateX(1em)'>"
+                ),
+                "x",
+                [20.0, 4.0, 100.0, 20.0],
+            ),
+            // What follows it stays where it is.
+            (
+                format!(
+                    "<p style='{size}; transform: translate(9px, 9px)'></p><p id=x style='{size}'>"
+                ),
+                "x",
+                [0.0, 20.0, 100.0, 20.0],
+            ),
+            (
+                format!("<p id=x style='{size}; transform: translate(calc(50% + 3px), 0)'>"),
+                "x",
+                [53.0, 0.0, 100.0, 20.0],
+            ),
+            (
+                format!(
+                    "<p id=x style='{size}; position: relative; left: 5px; transform: translate(7px)'>"
+                ),
+                "x",
+                [12.0, 0.0, 100.0, 20.0],
+            ),
+            (
+                format!("<p id=x style='{size}; transform: translate3d(7px, 8px, 0)'>"),
+                "x",
+                [7.0, 8.0, 100.0, 20.0],
+            ),
+            (
+                "<p id=x style='position: absolute; left: 50%; width: 100px; margin: 0 auto; \
+                  height: 9px; transform: translateX(-50%)'>"
+                    .to_owned(),
+                "x",
+                [100.0, 0.0, 100.0, 9.0],
+            ),
+            // It contains the boxes in it that are out of the flow, fixed ones too.
+            (
+                format!(
+                    "<p style='transform: translate(10px, 12px); height: 50px'><b id=x style='position: absolute; {small}'>"
+                ),
+                "x",
+                [10.0, 12.0, 5.0, 5.0],
+            ),
+            (
+                format!(
+                    "<p style='transform: translate(10px, 12px); height: 50px'><b id=x style='position: fixed; {small}'>"
+                ),
+                "x",
+                [10.0, 12.0, 5.0, 5.0],
+            ),
+            (
+                format!(
+                    "<p style='transform: translate(0); height: 50px; margin-left: 20px'><b id=x style='position: absolute; {small}'>"
+                ),
+                "x",
+                [20.0, 0.0, 5.0, 5.0],
+            ),
+            (
+                "<i id=x style='transform: translate(10px, 10px)'></i>".to_owned(),
+                "x",
+                [10.0, 10.0, 100.0, 10.0],
+            ),
+            // An element in text is not moved, and contains nothing.
+            (
+                format!(
+                    "<p style='margin-left: 9px'><s style='transform: translate(9px)'>a<b id=x style='position: absolute; {small}'>"
+                ),
+                "x",
+                [0.0, 0.0, 5.0, 5.0],
+            ),
+        ] {
+            let page = format!(
+                "{BARE}<style>p {{ margin: 0 }}</style>\
+                 <div style='position: relative; width: 300px; font-size: 10px'>{page}"
+            );
+            let found = rect(&page, id);
+            let is_near = found.iter().zip(place).all(|(a, b)| (a - b).abs() < 0.02);
+            assert!(is_near, "{found:?} and not {place:?} in {page}");
+        }
+    }
+
+    #[test]
+    fn the_page_scrolls_to_a_moved_box() {
+        let moved = "<p style='margin: 0; height: 10px; transform: translateY(300px)'></p>";
+        assert_eq!(page_height(moved), 310.0);
+        assert_eq!(page_height(&moved.replace("300", "-300")), 10.0);
+    }
+
+    /// Every space takes its room, also at the end of a line, and a line may end after each.
+    /// The heights, widths and places are Edge's.
+    #[test]
+    fn break_spaces_gives_every_space_its_room() {
+        let mono = "font: 10px/10px monospace; white-space: break-spaces";
+        for (width, text, height) in [
+            (21, "aaa bbbc", 20.0),
+            (27, "aaa   bbbc", 30.0),
+            (27, "aaa      c", 30.0),
+            (27, "aa aaa c", 30.0),
+            (21, "aaa \nbc", 20.0),
+            (21, "aaa  \nbc", 30.0),
+            (27, "aaa   ", 20.0),
+            (27, "aaa \n", 10.0),
+            (33, "a\tbc", 20.0),
+            (63, "a\tbc", 10.0),
+            (27, "  aaac", 20.0),
+            (27, "aaa <br>bc", 20.0),
+            (27, "aaa &nbsp; bc", 20.0),
+        ] {
+            let page = format!("{BARE}<div id=x style='{mono}; width: {width}px'>{text}</div>");
+            assert_eq!(rect(&page, "x")[3], height, "{text:?} in {width}");
+        }
+        for (style, text, width, height) in [
+            ("width: min-content", "aaa bb", 24.02, 20.0),
+            ("width: min-content", "aaa  ", 24.02, 20.0),
+            ("width: min-content", "  a", 6.02, 30.0),
+            ("float: left", "aaa bb  ", 48.02, 10.0),
+        ] {
+            // The least width is that of a cell without room.
+            let page = if style == "float: left" {
+                format!("{BARE}<div id=x style='{mono}; {style}'>{text}</div>")
+            } else {
+                format!(
+                    "{BARE}<table cellspacing=0 style='width: 0'><td id=x \
+                     style='{mono}; padding: 0'>{text}</table>"
+                )
+            };
+            let [_, _, right, down] = rect(&page, "x");
+            assert!((right - width).abs() < 0.05, "{text:?}: {right}");
+            assert_eq!(down, height, "{text:?}");
+        }
+        for (width, text, left) in [
+            (27, "aaa <u id=y>b</u>", 20.98),
+            (39, "aaa <u id=y>b</u>  c", 26.97),
+        ] {
+            let page = format!(
+                "{BARE}<style>u {{ display: inline-block }}</style>\
+                 <div style='{mono}; text-align: right; width: {width}px'>{text}</div>"
+            );
+            let x = rect(&page, "y")[0];
+            assert!((x - left).abs() < 0.05, "{text:?}: {x}");
+        }
+    }
+
+    /// Menus that open with a click stand on pages like this.
+    #[test]
+    fn a_closed_menu_makes_the_page_no_longer() {
+        let menu = "<div style='position: absolute; height: 0; visibility: hidden; \
+                    overflow: hidden auto'><div style='height: 9000px'>a</div></div>";
+        assert_eq!(
+            page_height(&format!("<div style='height: 50px'></div>{menu}")),
+            50.0
+        );
+    }
+
+    fn page_height(page: &str) -> f32 {
+        laid_out(&format!("{BARE}{page}"), 1.0).0.reach[1]
+    }
+
+    pub(super) const BARE: &str = "<!DOCTYPE html><style>body { margin: 0 }\
         .l { float: left } .r { float: right } .a { position: absolute }\
         .s { width: 60px; height: 20px } .t { width: 10px; height: 10px }\
         i { display: inline-block; width: 100px; height: 10px; vertical-align: top }</style>";
@@ -4656,8 +5283,9 @@ mod tests {
         style.height = Size::Percent(0.5);
         style.min_height = Size::Percent(0.25);
         style.max_height = Size::Percent(0.75);
-        let at =
-            |height: Option<f32>| Measures::new(&Sizing::of(&style, None, height, 1.0, None), 10.0);
+        let at = |height: Option<f32>| {
+            Measures::new(&Sizing::of(&style, None, height, 1.0, None, [0.0; 2]), 10.0)
+        };
         let (one, other) = (at(Some(100.0)), at(Some(200.0)));
         assert_eq!(one, at(Some(100.0)));
         assert_ne!(one.height, other.height);
@@ -4673,7 +5301,8 @@ mod tests {
         assert!(page.set_viewport(Viewport {
             width,
             height: 300,
-            scale
+            scale,
+            scrollbar: 0
         }));
         page.lay_out();
         (page.drawing.take().unwrap().tree, page.layout_cache.trial)

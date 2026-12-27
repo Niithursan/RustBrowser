@@ -57,6 +57,7 @@ const AREA: Viewport = Viewport {
     width: 200,
     height: 100,
     scale: 1.0,
+    scrollbar: 0,
 };
 
 fn fonts() -> Fonts {
@@ -218,6 +219,77 @@ fn a_picture_has_the_size_it_is_given_and_keeps_its_shape() {
             GREEN,
             [4, 1, 14, 7],
             60,
+        ),
+    ]);
+}
+
+#[test]
+fn a_picture_shows_the_first_source_that_suits() {
+    // 40 by 24 or 20 by 12 in green is the source, 10 by 6 in red its own file.
+    let picture = |sources: &str, img: &str| format!("<picture>{sources}{img}</picture>");
+    let own = "<img src=tile.png>";
+    for sources in [
+        "<source srcset=solid.png>",
+        "<source srcset=tile.png media='(min-width: 5000px)'><source srcset=solid.png>",
+        "<source srcset=solid.png media='(min-width: 50px)'><source srcset=tile.png>",
+        "<source srcset=tile.png type=image/webp><source srcset=solid.png type=image/png>",
+        "<source srcset=solid.png type='IMAGE/PNG; a=b'>",
+        "<source srcset=solid.png type=''>",
+        "<source srcset='solid.png 1x, tile.png 2x'>",
+        "<source srcset='tile.png 2x, solid.png'>",
+        "<source srcset=',solid.png,'>",
+        "<source srcset=''><source srcset=solid.png>",
+        "<source src=tile.png><source srcset=solid.png>",
+        "<source srcset=tile.png media=print><source srcset=solid.png>",
+    ] {
+        for img in [own, "<img>"] {
+            let page = picture(sources, img);
+            check(&[(&page, GREEN, [0, 0, 20, 12], 240)]);
+        }
+    }
+    for page in [
+        picture("", "<img src=solid.png><source srcset=tile.png>"),
+        picture(
+            "<source srcset=tile.png>",
+            "<span><img src=solid.png></span>",
+        ),
+        picture(
+            "<p style='margin: 0'><source srcset=tile.png></p>",
+            "<img src=solid.png>",
+        ),
+        "<source srcset=tile.png><img src=solid.png>".to_owned(),
+    ] {
+        check(&[(&page, GREEN, [0, 0, 20, 12], 240)]);
+    }
+}
+
+#[test]
+fn a_source_that_states_a_size_gives_the_picture_that_size() {
+    let source = "<source srcset=solid.png";
+    check(&[
+        (
+            &format!("<picture>{source} width=40 height=6><img src=tile.png width=9 height=9>"),
+            GREEN,
+            [0, 1, 40, 7],
+            240,
+        ),
+        (
+            &format!("<picture>{source} width=40><img src=tile.png width=9 height=9>"),
+            GREEN,
+            [0, 0, 40, 24],
+            960,
+        ),
+        (
+            &format!("<picture>{source}><img src=tile.png width=40 height=24>"),
+            GREEN,
+            [0, 0, 40, 24],
+            960,
+        ),
+        (
+            &format!("<picture>{source} width=9 height=24><img src=tile.png style='width: 40px'>"),
+            GREEN,
+            [0, 0, 40, 24],
+            960,
         ),
     ]);
 }
@@ -585,7 +657,7 @@ fn a_fixed_background_stays_in_place_when_the_page_scrolls() {
         ] {
             let mut page = load(&place);
             assert_eq!(found(&draw(&mut page), BLUE), Some((before, 4)), "{place}");
-            page.input(Input::Wheel { y: 40.0 });
+            page.input(Input::Wheel { x: 0.0, y: 40.0 });
             assert_eq!(found(&draw(&mut page), BLUE), Some((after, 4)), "{place}");
         }
     }
@@ -746,9 +818,15 @@ fn pictures_in_hidden_elements_leave_the_room_to_the_others() {
     let unused = "<style>.none, .none::before { content: ''; background: url(one.png) }</style>\
         <img src=solid.png>";
     assert_eq!(found(unused), solid);
-    // One that shows does take it.
-    let shown = "<img src=one.png style='position: absolute; top: 500px'><img src=solid.png>";
-    assert_eq!(found(shown), None);
+    // So do those that are far from the screen. One on it does take it.
+    let after = |top: u32| {
+        found(&format!(
+            "<img src=one.png style='position: absolute; top: {top}px'>\
+             <img src=solid.png style='position: absolute; top: 0; left: 0'>"
+        ))
+    };
+    assert_eq!(after(500), solid);
+    assert_eq!(after(50), None);
 }
 
 #[test]
@@ -775,7 +853,7 @@ fn many_and_huge_pictures_draw_what_shows_in_reasonable_time() {
         let mut page = load_with(&contents, files);
         for _ in 0..3 {
             draw(&mut page);
-            page.input(Input::Wheel { y: 30.0 });
+            page.input(Input::Wheel { x: 0.0, y: 30.0 });
         }
     }
     let took = start.elapsed();

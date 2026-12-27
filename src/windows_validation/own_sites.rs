@@ -22,9 +22,13 @@ use windows::Win32::{
 
 #[path = "own_beside.rs"]
 mod beside;
+#[path = "own_finding.rs"]
+mod finding;
 #[allow(dead_code, reason = "it can do more than this test needs")]
 #[path = "../../fetching/tests/server/mod.rs"]
 mod server;
+#[path = "own_ways.rs"]
+mod ways;
 
 /// In the page's and its style sheet's own text and nowhere else, so that a copy kept on disk shows.
 const MARK: &str = "marmalade-7f3e19";
@@ -161,6 +165,7 @@ fn start_site() -> Site {
                 let head = "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: 9000\r\n\r\n";
                 Reply::Stall([head, html].concat().into_bytes())
             }
+            "/find" => finding::answer(),
             "/words" => answer("text/plain", b"Only words"),
             "/to-quince" => moved(REMEMBERED),
             "/quince-4c81d2" => page("Quince 4c81d2", "/blue.css", ""),
@@ -284,7 +289,7 @@ fn toolbar_shows(p: &mut Probe, loading: bool, address: &str) -> Result<bool, St
     Ok(false)
 }
 
-fn expect(what: &str, is: bool) -> Result<(), String> {
+pub(super) fn expect(what: &str, is: bool) -> Result<(), String> {
     is.then_some(()).ok_or_else(|| what.to_owned())
 }
 

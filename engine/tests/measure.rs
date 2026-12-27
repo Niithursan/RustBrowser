@@ -1,10 +1,12 @@
-//! How long each shipped test page takes and how much memory it needs at most.
+//! How long each shipped test page takes and how much memory it needs at most, and in an
+//! optimised build the same for a book with many large pictures.
 //!
 //! The memory limit is enforced; the times are only reported, because they
 //! depend on the machine. Each page is measured in a process of its own, with
 //! nothing else in it. An optimised run on GitHub Actions also adds the report to the
 //! job summary: `cargo test --release -p own-engine --test measure`.
 
+mod book;
 mod shipped;
 
 use own_engine::{
@@ -29,6 +31,7 @@ const SCREEN: Viewport = Viewport {
     width: 1920,
     height: 1080,
     scale: 1.0,
+    scrollbar: 15,
 };
 
 /// How many scroll, resize, zoom and marking steps are measured.
@@ -93,7 +96,7 @@ fn measured_page() {
     let scroll = (0..STEPS)
         .map(|_| {
             let start = Instant::now();
-            page.input(Input::Wheel { y: 100.0 });
+            page.input(Input::Wheel { x: 0.0, y: 100.0 });
             page.draw(&mut picture).unwrap();
             milliseconds(start.elapsed())
         })
@@ -231,7 +234,7 @@ fn load_while_scrolling() -> Loading {
         let unseen = milliseconds(piece.elapsed());
         if seen.first > 0.0 {
             // A turn of the wheel that came just when that piece began.
-            page.input(Input::Wheel { y: 100.0 });
+            page.input(Input::Wheel { x: 0.0, y: 100.0 });
             page.draw(&mut picture);
             seen.unseen = seen.unseen.max(unseen);
             seen.longest = seen.longest.max(milliseconds(piece.elapsed()));
@@ -271,6 +274,73 @@ fn measured_loading() {
         to its picture was {longest:.0} ms ({unseen:.0} ms before it was looked at); it should \
         be at most 100 ms."
     );
+}
+
+/// The most memory a process that shows the illustrated book may ever have used, in MiB,
+/// with its 25 MB of files and one picture of the screen.
+const MOST_FOR_BOOK: f64 = 160.0;
+
+/// Reads the illustrated book from its start to its end, as the page process shows it: it
+/// decodes the next plates between two turns of the wheel.
+#[test]
+#[ignore = "Started by every_page_stays_within_its_memory_limit"]
+fn measured_book() {
+    let scale = std::env::var("MEASURE_PAGE").unwrap().parse().unwrap();
+    let size = Viewport { scale, ..SCREEN };
+    let mut plates = book::plates();
+    let mut page = Page::open(book::ADDRESS, Sent::default(), fonts());
+    assert!(page.set_viewport(size));
+    let mut picture = Picture::new(size.width, size.height).unwrap();
+    let start = Instant::now();
+    page.add(book::page().as_bytes());
+    page.end();
+    let mut done = false;
+    while !done {
+        page.work(Duration::from_millis(8));
+        while let Some(event) = page.next_event() {
+            match event {
+                Event::Complete => done = true,
+                Event::Wanted(wanted) => {
+                    // Handed over, as the memory that is measured is this whole process's.
+                    let at = plates
+                        .iter()
+                        .position(|file| file.address == wanted.address);
+                    let plate = plates.swap_remove(at.unwrap()).bytes;
+                    assert!(page.deliver(wanted.file, Delivery::Picture(plate)));
+                }
+                Event::Ready | Event::Changed => {
+                    page.draw(&mut picture).unwrap();
+                }
+                _ => {}
+            }
+        }
+    }
+    page.draw(&mut picture).unwrap();
+    let open = milliseconds(start.elapsed());
+    let (mut steps, mut longest, mut most, mut y) = (Vec::new(), 0.0_f64, 0, -1.0);
+    loop {
+        let start = Instant::now();
+        while page.resumes_in().is_some() {
+            page.work(Duration::ZERO);
+        }
+        assert_eq!(page.next_event(), None, "a plate came after it was seen");
+        longest = longest.max(milliseconds(start.elapsed()));
+        let start = Instant::now();
+        let events = page.input(Input::Wheel { x: 0.0, y: 100.0 });
+        page.draw(&mut picture).unwrap();
+        let Some(Event::Scrolled { y: now, .. }) = events.first() else {
+            break;
+        };
+        steps.push(milliseconds(start.elapsed()));
+        most = most.max(page.picture_memory());
+        y = *now;
+    }
+    assert!(y > 100_000.0, "it is as long as the book: {y}");
+    let turns = steps.len();
+    let [half, within] = half_and_95(steps);
+    let most = most as f64 / f64::from(1 << 20);
+    let memory = peak_memory().unwrap_or(0.0);
+    println!("measured: {memory} {open} {turns} {half} {within} {longest} {most}");
 }
 
 /// Has a process of its own measure something, and gives what it says of it.
@@ -346,6 +416,32 @@ fn every_page_stays_within_its_memory_limit() {
         }
     }
     report += &format!("\n{}\n", measured("measured_loading", ""));
+    // Without optimisation that takes minutes and says nothing about the times.
+    let scales: &[&str] = if cfg!(debug_assertions) {
+        &[]
+    } else {
+        &["1", "1.5"]
+    };
+    for scale in scales {
+        let line = measured("measured_book", scale);
+        let numbers: Vec<f64> = line.split(' ').map(|n| n.parse().unwrap()).collect();
+        let [memory, open, turns, half, most, longest, pictures] = numbers[..] else {
+            panic!("{line}");
+        };
+        report += &format!(
+            "\nThe illustrated book ({} pictures of 439 MiB decoded) at scale {scale}: whole \
+            after {open:.0} ms, read to its end in {turns} turns of the wheel of {half:.1} ms \
+            (half) and {most:.1} ms (95%; at most 7 ms), with at most {longest:.0} ms of \
+            decoding between two. Peak memory {memory:.1} MiB (limit {MOST_FOR_BOOK}), decoded \
+            pictures at most {pictures:.1} MiB.\n",
+            book::PLATES,
+        );
+        if memory > MOST_FOR_BOOK {
+            over.push(format!(
+                "book at {scale}: {memory:.1}, not {MOST_FOR_BOOK} MiB"
+            ));
+        }
+    }
     println!("{report}");
     // Times of a build that is not optimised would only mislead there.
     let summary = std::env::var_os("GITHUB_STEP_SUMMARY").filter(|_| !cfg!(debug_assertions));

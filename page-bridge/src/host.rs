@@ -29,11 +29,11 @@ use crate::windows::ContainerDetails;
 use crate::{
     conversation::{Conversation, Incoming, Wake},
     message::{
-        Button, FONT_FILES, FilePart, Key, MAX_PIECE, Modifiers, Notice, Opening, Opens, Reader,
-        Sent, SheetProblem, Size, ToBrowser, ToPage, Writer,
+        Button, FONT_FILES, FilePart, Found, Key, MAX_PIECE, Modifiers, Notice, Opening, Opens,
+        Reader, Sent, SheetProblem, Size, ToBrowser, ToPage, Writer,
     },
     outgoing::{Message, Waiting},
-    session::{Fault, Outcome, Session},
+    session::{Fault, Outcome, Session, TooLong},
     windows::{Child, Ending, Launcher, LockdownError, OUT_OF_MEMORY, Program, SharedMemory},
 };
 
@@ -46,7 +46,7 @@ use std::{
 };
 
 pub use crate::conversation::{HANG, TICK};
-pub use crate::session::{FileId, Wanted};
+pub use crate::session::{COPY_WAIT, FileId, MenuAbout, Wanted};
 
 /// The largest page area side, in screen pixels.
 pub const MAX_SIDE: u32 = 16_384;
@@ -123,12 +123,21 @@ pub enum Status {
     Stopped(Stop),
 }
 
+/// Why nothing was copied although the person asked for it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NotCopied {
+    /// The page process did not give the text within [`COPY_WAIT`].
+    NoAnswer,
+    /// It is longer than [`MAX_COPIED`](crate::message::MAX_COPIED).
+    TooLong,
+}
+
 /// What changed in one [`PageProcess::pump`].
 #[derive(Clone, Debug, PartialEq)]
 pub enum Change {
     Picture,
-    /// The page is scrolled this many CSS pixels down.
-    Scrolled(f32),
+    /// The page is scrolled this many CSS pixels to the right and down.
+    Scrolled([f32; 2]),
     Title(String),
     /// A link to this address was clicked. Only a request: whoever shows the
     /// page checks the address and decides what opens.
@@ -136,9 +145,17 @@ pub enum Change {
         address: String,
         opens: Opens,
     },
-    /// The menu asked for last ([`PageProcess::ask_menu`]) can open, and is about a link to
-    /// this address or about none. As with a link that is only what the page process says.
-    MenuAt(Option<String>),
+    /// The menu asked for last ([`PageProcess::ask_menu`]) can open, and is about this. As
+    /// with a link that is only what the page process says.
+    MenuAt(MenuAbout),
+    /// The text to copy, never empty ([`PageProcess::copy`]). It may hold any characters.
+    Copied(String),
+    NotCopied(NotCopied),
+    /// What is marked, to look for it ([`PageProcess::ask_marked_line`]): one line without
+    /// control characters, empty if there is none.
+    MarkedLine(String),
+    /// How often the words looked for are in the page now ([`PageProcess::find`]).
+    Found(Found),
     /// The page needs this file: [`PageProcess::tell`] it what comes of it. Only a
     /// request, too; all that is checked is that the address is `https`, or belongs to
     /// the browser and is asked for by a page of the browser.
@@ -242,10 +259,10 @@ pub struct PageProcess {
     picture: Option<Picture>,
     /// Whether the page area has the keyboard.
     focused: bool,
-    /// How far down the page is scrolled, in CSS pixels, as last reported.
-    scroll: f32,
+    /// How far to the right and down the page is scrolled, in CSS pixels, as last reported.
+    scroll: [f32; 2],
     /// The same of the page shown until the latest is ready.
-    scroll_before: f32,
+    scroll_before: [f32; 2],
     /// What the page still asks for is missing.
     cut_off: bool,
     /// Not yet handed out by [`PageProcess::pump`].
@@ -298,8 +315,8 @@ impl PageProcess {
             area: None,
             picture: None,
             focused: false,
-            scroll: 0.0,
-            scroll_before: 0.0,
+            scroll: [0.0; 2],
+            scroll_before: [0.0; 2],
             cut_off: false,
             changes: Vec::new(),
             next_tick: Instant::now() + TICK,
@@ -333,6 +350,13 @@ impl PageProcess {
     #[cfg(feature = "misbehave")]
     pub fn suspend_for_tests(&self, suspend: bool) -> std::io::Result<()> {
         self.child.suspend_for_tests(suspend)
+    }
+
+    /// The most memory the page process has used so far, shared memory included, in bytes.
+    /// `None` once it has ended. Only the check of the saved pages asks this: the browser
+    /// never does, and no budget ends a page.
+    pub fn most_memory(&self) -> Option<u64> {
+        self.child.most_memory()
     }
 
     /// The memory the page process uses, shared memory included, for tests.
@@ -411,8 +435,8 @@ impl PageProcess {
         self.picture.as_ref()
     }
 
-    /// How far down the page is scrolled, in CSS pixels.
-    pub fn scroll(&self) -> f32 {
+    /// How far to the right and down the page is scrolled, in CSS pixels.
+    pub fn scroll(&self) -> [f32; 2] {
         self.scroll
     }
 
@@ -422,7 +446,8 @@ impl PageProcess {
     pub fn open(&mut self, opening: Opening) {
         let scroll = self.scroll;
         let has_way_back = self.session.keeps_before();
-        self.scroll = opening.scroll.unwrap_or(0.0);
+        self.close_find();
+        self.scroll = opening.scroll.unwrap_or_default();
         self.cut_off = false;
         self.since_picture = None;
         let number = self.session.next_page(&opening.address);
@@ -458,6 +483,7 @@ impl PageProcess {
     /// Shows the page before again, scrolled as it was, in place of the latest, which has not
     /// shown yet; nothing more of either is loaded. Returns false if there is none.
     pub fn go_back(&mut self) -> bool {
+        self.close_find();
         let Some(number) = self.session.go_back() else {
             return false;
         };
@@ -551,9 +577,16 @@ impl PageProcess {
         }
     }
 
-    /// Sets the page area's size in screen pixels and its scale. The page
-    /// process draws a new picture for it; pictures for earlier sizes are ignored.
-    pub fn resize(&mut self, width: u32, height: u32, scale: f32) -> std::io::Result<()> {
+    /// Sets the page area's size in screen pixels, its scale and how wide the page's
+    /// scrollbars are, in screen pixels too: with 0 it has none. The page process draws a
+    /// new picture for it; pictures for earlier sizes are ignored.
+    pub fn resize(
+        &mut self,
+        width: u32,
+        height: u32,
+        scale: f32,
+        scrollbar: u32,
+    ) -> std::io::Result<()> {
         let bytes = (width as usize)
             .checked_mul(height as usize)
             .and_then(|n| n.checked_mul(4))
@@ -561,7 +594,8 @@ impl PageProcess {
         let usable = (1..=MAX_SIDE).contains(&width)
             && (1..=MAX_SIDE).contains(&height)
             && scale.is_finite()
-            && scale > 0.0;
+            && scale > 0.0
+            && scrollbar <= MAX_SIDE;
         let Some(bytes) = bytes.filter(|_| usable) else {
             return Err(std::io::ErrorKind::InvalidInput.into());
         };
@@ -574,6 +608,7 @@ impl PageProcess {
             width,
             height,
             scale,
+            scrollbar,
             buffer: 0,
         };
         self.area = Some(Area { size, memory });
@@ -613,10 +648,10 @@ impl PageProcess {
         }
     }
 
-    /// The wheel turned, asking to go `y` CSS pixels down the page.
-    pub fn wheel(&mut self, y: f32) {
+    /// The wheel turned, asking to go `x` CSS pixels to the right and `y` down the page.
+    pub fn wheel(&mut self, x: f32, y: f32) {
         if self.takes_input() {
-            self.session.wheel(y);
+            self.session.wheel(x, y);
             self.send_motion();
         }
     }
@@ -678,6 +713,60 @@ impl PageProcess {
         self.session.forget_menu();
     }
 
+    /// The person asked to copy what is marked: [`Change::Copied`] or [`Change::NotCopied`]
+    /// follows, unless nothing is marked or the page is hidden or another by then.
+    pub fn copy(&mut self) {
+        if !self.session.confirmed() || matches!(self.status, Status::Stopped(_)) {
+            return;
+        }
+        let now = Instant::now();
+        if self.hung {
+            // Input would only pile up there.
+            self.session.await_copy(now);
+        } else {
+            let number = self.session.ask_copy(now);
+            self.send_in_order(ToPage::CopyAsked { number });
+        }
+        self.conversation.wake_in(COPY_WAIT);
+    }
+
+    /// Asks what is marked, for the find bar: [`Change::MarkedLine`] follows, unless the page
+    /// is hidden or another by then. Whether the page could be asked.
+    pub fn ask_marked_line(&mut self) -> bool {
+        if !self.takes_input() {
+            return false;
+        }
+        let number = self.session.ask_marked_line(Instant::now());
+        self.send_in_order(ToPage::MarkedLineAsked { number });
+        true
+    }
+
+    /// Looks for words in the latest page and marks them: [`Change::Found`] follows, and again
+    /// whenever that changes, until [`PageProcess::close_find`] or another page is opened.
+    pub fn find(&mut self, words: String) {
+        self.session.find(words);
+        self.send_find();
+    }
+
+    /// Goes to the next match, or the one before.
+    pub fn find_next(&mut self, forward: bool) {
+        self.session.find_next(forward);
+        self.send_find();
+    }
+
+    fn send_find(&mut self) {
+        if let Some(question) = self.session.find_due() {
+            self.send_or_keep(question);
+        }
+    }
+
+    /// The person looks for nothing any more; the page process forgets the words.
+    pub fn close_find(&mut self) {
+        if self.session.close_find() {
+            self.send_or_keep(ToPage::FindClosed);
+        }
+    }
+
     /// Sends input after the moves and turns that came before it.
     fn send_in_order(&mut self, input: ToPage) {
         if self.takes_input() {
@@ -699,6 +788,7 @@ impl PageProcess {
     /// Handles what the page process sent since the last call. If that is more than one
     /// call handles, `wake` is called for the rest.
     pub fn pump(&mut self) -> Vec<Change> {
+        self.allow_for_absence(Instant::now());
         self.conversation.look();
         while !matches!(self.status, Status::Stopped(_)) {
             let Some(incoming) = self.conversation.next() else {
@@ -734,6 +824,18 @@ impl PageProcess {
         }
     }
 
+    /// Time in which the browser did not look is not held against the page process: its
+    /// answer may wait, or it may have to wait itself until the browser takes its messages.
+    fn allow_for_absence(&mut self, now: Instant) {
+        let not_looked = now.saturating_duration_since(self.last_look);
+        let not_looked = not_looked.saturating_sub(TICK);
+        self.last_look = now;
+        for since in self.awaited().into_iter().flatten() {
+            *since = (*since + not_looked).min(now);
+        }
+        self.session.not_looked(not_looked, now);
+    }
+
     /// Once a [`TICK`]: asks "are you still there?". Then decides whether the
     /// page process is hung. One the memory check ended is stopped here if its
     /// pipe has not told so yet.
@@ -753,15 +855,11 @@ impl PageProcess {
                 self.since_question = Some(now);
             }
         }
-        // Time in which the browser did not look is not held against it: its answer may
-        // wait, or it may have to wait itself until the browser takes its messages.
-        let not_looked = now.saturating_duration_since(self.last_look);
-        let not_looked = not_looked.saturating_sub(TICK);
-        self.last_look = now;
-        for since in self.awaited().into_iter().flatten() {
-            *since = (*since + not_looked).min(now);
+        if self.session.copy_is_over(now) {
+            self.changes.push(Change::NotCopied(NotCopied::NoAnswer));
+        } else if let Some(left) = self.session.copy_wait(now) {
+            self.conversation.wake_in(left);
         }
-        self.session.not_looked(not_looked);
         let hung = [self.since_start, self.since_question, self.since_picture]
             .into_iter()
             .flatten()
@@ -828,13 +926,16 @@ impl PageProcess {
                 self.changes.push(Change::Picture);
                 self.conversation.leave_the_rest();
             }
-            Outcome::Late | Outcome::Opened => {}
+            // It may have been the answer that the next question waits for.
+            Outcome::Late => self.send_find(),
+            Outcome::Opened | Outcome::MoreText => {}
             Outcome::Ready => {
                 self.since_picture = self.area.is_some().then(Instant::now);
                 self.changes.push(Change::Ready);
             }
             Outcome::Complete => self.changes.push(Change::Complete),
             Outcome::NoText => {
+                self.close_find();
                 self.is_back();
                 self.changes.push(Change::NoText);
             }
@@ -855,15 +956,29 @@ impl PageProcess {
                     self.changes.push(Change::LinkFollowed { address, opens });
                 }
             }
-            Outcome::MenuAt(link) => {
+            Outcome::MenuAt(about) => {
                 if self.session.take_menu(Instant::now()) {
-                    self.changes.push(Change::MenuAt(link));
+                    self.changes.push(Change::MenuAt(about));
                 }
             }
+            Outcome::Copied(copied) => {
+                let in_time = self.session.take_copy(Instant::now());
+                self.changes.extend(match copied {
+                    _ if !in_time => Some(Change::NotCopied(NotCopied::NoAnswer)),
+                    Ok(text) if text.is_empty() => None,
+                    Ok(text) => Some(Change::Copied(text)),
+                    Err(TooLong) => Some(Change::NotCopied(NotCopied::TooLong)),
+                });
+            }
+            Outcome::MarkedLine(line) => self.changes.push(Change::MarkedLine(line)),
+            Outcome::Found(found) => {
+                self.changes.push(Change::Found(found));
+                self.send_find();
+            }
             Outcome::StillHere => self.since_question = None,
-            Outcome::Scrolled(y) => {
-                self.scroll = y;
-                self.changes.push(Change::Scrolled(y));
+            Outcome::Scrolled(to) => {
+                self.scroll = to;
+                self.changes.push(Change::Scrolled(to));
             }
             Outcome::MotionHandled => self.send_motion(),
             Outcome::Title(title) => self.changes.push(Change::Title(title)),

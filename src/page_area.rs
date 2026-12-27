@@ -41,13 +41,14 @@ use windows::{
                 CreateWindowExW, DefWindowProcW, DestroyWindow, GA_ROOT, GWLP_USERDATA,
                 GetAncestor, GetClientRect, GetMessageTime, GetParent, GetSystemMetrics,
                 GetWindowLongPtrW, IDC_ARROW, KillTimer, LoadCursorW, RegisterClassExW,
-                SM_CXDOUBLECLK, SM_CYDOUBLECLK, SPI_GETWHEELSCROLLLINES, SW_HIDE, SW_SHOWNA,
-                SWP_NOACTIVATE, SWP_NOZORDER, SetTimer, SetWindowLongPtrW, SetWindowPos,
-                ShowWindow, SystemParametersInfoW, WINDOW_EX_STYLE, WM_CAPTURECHANGED, WM_CHAR,
-                WM_CONTEXTMENU, WM_ERASEBKGND, WM_KEYDOWN, WM_KEYUP, WM_KILLFOCUS, WM_LBUTTONDOWN,
-                WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL,
-                WM_NCDESTROY, WM_PAINT, WM_RBUTTONDOWN, WM_SETFOCUS, WM_SYSCHAR, WM_SYSKEYDOWN,
-                WM_TIMER, WNDCLASSEXW, WS_CHILD, WS_CLIPSIBLINGS, WS_POPUP,
+                SM_CXDOUBLECLK, SM_CYDOUBLECLK, SPI_GETWHEELSCROLLCHARS, SPI_GETWHEELSCROLLLINES,
+                SW_HIDE, SW_SHOWNA, SWP_NOACTIVATE, SWP_NOZORDER, SetTimer, SetWindowLongPtrW,
+                SetWindowPos, ShowWindow, SystemParametersInfoW, WINDOW_EX_STYLE,
+                WM_CAPTURECHANGED, WM_CHAR, WM_CONTEXTMENU, WM_ERASEBKGND, WM_KEYDOWN, WM_KEYUP,
+                WM_KILLFOCUS, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP,
+                WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCDESTROY, WM_PAINT,
+                WM_RBUTTONDOWN, WM_SETFOCUS, WM_SYSCHAR, WM_SYSKEYDOWN, WM_TIMER, WNDCLASSEXW,
+                WS_CHILD, WS_CLIPSIBLINGS, WS_POPUP,
             },
         },
     },
@@ -65,15 +66,18 @@ pub enum Input {
         modifiers: Modifiers,
     },
     Text(String),
-    /// Also outside the area while the main button is `held` down. Above and below it that
-    /// comes again and again, so that the page goes on scrolling.
+    /// The person asked for what is marked. A key that is held down asks once.
+    Copy,
+    /// Also outside the area while the main button is `held` down. Past its edges that comes
+    /// again and again, so that the page goes on scrolling.
     PointerMoved {
         x: f32,
         y: f32,
         held: bool,
     },
-    /// How far down the page the turn asks to go.
+    /// How far to the right and down the page the turn asks to go.
     Wheel {
+        x: f32,
         y: f32,
     },
     /// A button went down or came up at this point.
@@ -87,6 +91,15 @@ pub enum Input {
         at: Option<(f32, f32)>,
     },
     Focus(bool),
+}
+
+/// Whether this key copies, as in every Windows program.
+fn copies(key: Key, modifiers: Modifiers) -> bool {
+    let control = Modifiers {
+        control: true,
+        ..Modifiers::default()
+    };
+    modifiers == control && matches!(key, Key::Character('c') | Key::Insert)
 }
 
 /// What the page area tells the browser as it happens, on the window's thread.
@@ -153,15 +166,38 @@ impl Click {
     }
 }
 
-/// The timer that repeats where the pointer is while text is marked past the edge, and how
-/// often, in milliseconds.
+/// The timer that repeats where the pointer is while text is marked past the edge or a
+/// scrollbar is held, and how often, in milliseconds.
 const PAST_EDGE_TIMER: usize = 1;
 const PAST_EDGE_PACE: u32 = 16;
 
-/// Whether a point of an area this tall is above or below it. Its first and last row count
-/// too: on a full screen the pointer cannot go further.
-fn is_past_edge(y: i16, height: i32) -> bool {
-    y < 1 || i32::from(y) >= height - 1
+/// How wide the page's scrollbars are at 100%, in logical pixels: as wide as Edge's.
+const SCROLLBAR: f64 = 15.0;
+
+/// The same in screen pixels at this display scale, whatever the zoom.
+pub fn scrollbar(scale: f64) -> u32 {
+    (SCROLLBAR * scale).round().max(1.0) as u32
+}
+
+/// Whether a point is above, below or beside an area of this size. Its outermost rows and
+/// columns count too: on a full screen the pointer cannot go further. So does where it can
+/// have a scrollbar, as nobody here knows whether it has one.
+fn is_past_edge(at: (i16, i16), size: (i32, i32), scrollbar: u32) -> bool {
+    at.0 < 1 || at.1 < 1 || is_on_bar(at, size, scrollbar)
+}
+
+/// The width and height of what can be drawn on in a window.
+fn client_size(hwnd: HWND) -> (i32, i32) {
+    let mut client = RECT::default();
+    // SAFETY: only reads the size of a window, into this variable; it stays 0 on failure.
+    let _ = unsafe { GetClientRect(hwnd, &mut client) };
+    (client.right, client.bottom)
+}
+
+/// Whether a point is where the page can have a scrollbar, or further that way.
+fn is_on_bar(at: (i16, i16), (width, height): (i32, i32), scrollbar: u32) -> bool {
+    let is_beyond = |at: i16, side: i32| i64::from(at) >= i64::from(side) - i64::from(scrollbar);
+    is_beyond(at.0, width) || is_beyond(at.1, height)
 }
 
 /// The bits of a mouse message that say that the main button, Shift and Ctrl are held.
@@ -255,15 +291,26 @@ fn zoom_steps(before: i32, turned: i16) -> (i32, i32) {
     (turn / NOTCH, turn % NOTCH)
 }
 
-/// How far one notch of the wheel asks to go, in CSS pixels, in an area `height`
-/// CSS pixels tall: Windows' setting in lines (3 unless changed, 100 pixels as
+/// How far one notch of the wheel asks to go, in CSS pixels, in an area of `side` CSS
+/// pixels that way: Windows' setting in lines or letters (3 unless changed, 100 pixels as
 /// in other browsers), or a screen at a time.
-fn notch(lines: u32, height: f32) -> f32 {
+fn notch(lines: u32, side: f32) -> f32 {
     if lines == u32::MAX {
-        height * 0.875
+        side * 0.875
     } else {
         lines.min(100) as f32 * 100.0 / 3.0
     }
+}
+
+/// Where in a window a point of the screen is.
+fn on_area(hwnd: HWND, (x, y): (i16, i16)) -> (i16, i16) {
+    let mut at = POINT {
+        x: x.into(),
+        y: y.into(),
+    };
+    // SAFETY: only reads where the window is, and turns this variable into a point in it.
+    let _ = unsafe { ScreenToClient(hwnd, &mut at) };
+    (at.x as i16, at.y as i16)
 }
 
 /// The signed halves of a message's parameter.
@@ -717,6 +764,7 @@ unsafe extern "system" fn procedure(
                     let click = Click::after(shared.click.get(), time, at, within, size);
                     shared.click.set(Some(click));
                     shared.held_at.set(Some(at));
+                    let (area, bar) = (client_size(hwnd), scrollbar(shared.frame.borrow().scale));
                     let (x, y) = shared.point(at);
                     let press = Press {
                         clicks: click.count,
@@ -727,12 +775,23 @@ unsafe extern "system" fn procedure(
                         y,
                         button: Button::Down(press),
                     });
+                    // Held beside the thumb of a scrollbar, the page goes on.
+                    if is_on_bar(at, area, bar) {
+                        shared.repeats.set(true);
+                        SetTimer(Some(hwnd), PAST_EDGE_TIMER, PAST_EDGE_PACE, None);
+                    }
                 }
                 LRESULT(0)
             }
             WM_LBUTTONUP => {
                 if let Some(shared) = shared {
-                    shared.held_at.set(None);
+                    if let Some(at) = shared.held_at.take()
+                        && shared.repeats.get()
+                    {
+                        // Where it was last, which the timer may not have said yet.
+                        let (x, y) = shared.point(at);
+                        shared.push(Input::PointerMoved { x, y, held: true });
+                    }
                     let (x, y) = shared.point(halves(lparam.0));
                     let control = wparam.0 & CONTROL != 0;
                     let button = Button::Up { control };
@@ -756,15 +815,8 @@ unsafe extern "system" fn procedure(
                 if let Some(shared) = shared
                     && shared.held_at.get().is_none()
                 {
-                    let (x, y) = halves(lparam.0);
-                    let at = ((x, y) != (-1, -1)).then(|| {
-                        let mut at = POINT {
-                            x: x.into(),
-                            y: y.into(),
-                        };
-                        let _ = ScreenToClient(hwnd, &mut at);
-                        shared.point((at.x as i16, at.y as i16))
-                    });
+                    let at = halves(lparam.0);
+                    let at = (at != (-1, -1)).then(|| shared.point(on_area(hwnd, at)));
                     shared.push(Input::Menu { at });
                 }
                 LRESULT(0)
@@ -830,8 +882,14 @@ unsafe extern "system" fn procedure(
                         }
                         return LRESULT(0);
                     }
-                    if let Some(key) = key(code) {
-                        shared.push(Input::Key { key, modifiers });
+                    match key(code) {
+                        Some(key) if copies(key, modifiers) => {
+                            if !repeats {
+                                shared.push(Input::Copy);
+                            }
+                        }
+                        Some(key) => shared.push(Input::Key { key, modifiers }),
+                        None => {}
                     }
                 }
                 // Windows' own keys with Alt, such as Alt+F4.
@@ -867,13 +925,12 @@ unsafe extern "system" fn procedure(
                         return LRESULT(0);
                     }
                     let held = last.is_some();
-                    let mut client = RECT::default();
-                    let _ = GetClientRect(hwnd, &mut client);
-                    let is_past = held && is_past_edge(at.1, client.bottom);
+                    let (size, bar) = (client_size(hwnd), scrollbar(shared.frame.borrow().scale));
+                    let is_past = held && is_past_edge(at, size, bar);
                     if held {
                         shared.held_at.set(Some(at));
                     }
-                    // There the timer sets the pace of scrolling, not the hand.
+                    // There, and on scrollbars, the timer sets the pace, not the hand.
                     if shared.repeats.replace(is_past) != is_past {
                         if is_past {
                             SetTimer(Some(hwnd), PAST_EDGE_TIMER, PAST_EDGE_PACE, None);
@@ -888,14 +945,18 @@ unsafe extern "system" fn procedure(
                 }
                 LRESULT(0)
             }
-            WM_MOUSEWHEEL => {
+            WM_MOUSEWHEEL | WM_MOUSEHWHEEL => {
                 let (keys, turned) = halves(wparam.0 as isize);
                 // With Ctrl the wheel zooms: the browser's Ctrl and plus or minus.
                 const PLUS: u32 = 0xBB;
                 const MINUS: u32 = 0xBD;
+                let is_sideways = message == WM_MOUSEHWHEEL;
                 if let Some(shared) = shared
                     && keys as usize & CONTROL != 0
                 {
+                    if is_sideways {
+                        return LRESULT(0);
+                    }
                     let control = Modifiers {
                         control: true,
                         ..Modifiers::default()
@@ -908,9 +969,16 @@ unsafe extern "system" fn procedure(
                     }
                 } else if let Some(shared) = shared {
                     shared.zoom_turn.set(0);
+                    // Shift turns the wheel sideways, as in other browsers.
+                    let across = is_sideways || keys as usize & SHIFT != 0;
+                    let setting = if across {
+                        SPI_GETWHEELSCROLLCHARS
+                    } else {
+                        SPI_GETWHEELSCROLLLINES
+                    };
                     let mut lines = 3u32;
                     let _ = SystemParametersInfoW(
-                        SPI_GETWHEELSCROLLLINES,
+                        setting,
                         0,
                         Some((&raw mut lines).cast()),
                         Default::default(),
@@ -921,10 +989,23 @@ unsafe extern "system" fn procedure(
                         let frame = shared.frame.borrow();
                         (frame.scale as f32, frame.zoom as f32)
                     };
+                    let side = if across { client.right } else { client.bottom };
+                    let turned = f32::from(turned) / 120.0;
                     // As far on the screen at every zoom.
-                    let height = client.bottom as f32 / scale;
-                    shared.push(Input::Wheel {
-                        y: f32::from(turned) / -120.0 * notch(lines, height) / zoom,
+                    let by = turned * notch(lines, side as f32 / scale) / zoom;
+                    // The box there scrolls, also if the page has scrolled below the pointer
+                    // since it last moved. A drag says itself where it is.
+                    if shared.held_at.get().is_none() {
+                        let (x, y) = shared.point(on_area(hwnd, halves(lparam.0)));
+                        let held = false;
+                        shared.push(Input::PointerMoved { x, y, held });
+                    }
+                    // Away from the hand is up or left, but a wheel that turns sideways
+                    // counts to the right.
+                    shared.push(match (is_sideways, across) {
+                        (true, _) => Input::Wheel { x: by, y: 0.0 },
+                        (false, true) => Input::Wheel { x: -by, y: 0.0 },
+                        (false, false) => Input::Wheel { x: 0.0, y: -by },
                     });
                 }
                 LRESULT(0)
@@ -948,6 +1029,17 @@ mod tests {
         assert_eq!(notch(0, 500.0), 0.0);
         // "One screen at a time".
         assert_eq!(notch(u32::MAX, 800.0), 700.0);
+    }
+
+    #[test]
+    fn past_the_edge_starts_where_a_scrollbar_can_be() {
+        assert_eq!([1.0, 1.25, 1.5, 2.0].map(scrollbar), [15, 19, 23, 30]);
+        let past = |x, y| is_past_edge((x, y), (400, 300), 15);
+        assert!(!past(1, 1) && !past(384, 284));
+        assert!(past(0, 100) && past(100, 0) && past(385, 100) && past(100, 285));
+        assert!(past(-50, 100) && past(100, 900));
+        let on_bar = |x, y| is_on_bar((x, y), (400, 300), 15);
+        assert!(on_bar(385, 0) && on_bar(0, 285) && !on_bar(0, 0) && !on_bar(384, 284));
     }
 
     #[test]

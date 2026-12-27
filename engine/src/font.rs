@@ -143,6 +143,17 @@ impl Fonts {
         }
     }
 
+    /// The shipped fonts, read from the folder they are in.
+    #[cfg(feature = "layout-tests")]
+    pub fn from_folder(folder: &std::path::Path) -> Result<Fonts, String> {
+        let mut files = Fonts::NAMES.map(|_| Vec::new());
+        for (file, name) in files.iter_mut().zip(Fonts::NAMES) {
+            let path = folder.join(name);
+            *file = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        }
+        Ok(Fonts::new(files))
+    }
+
     /// These fonts and Ahem, whose letters are solid squares, for pages that
     /// name it. Only the public layout tests do.
     #[cfg(feature = "layout-tests")]

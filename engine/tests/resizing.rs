@@ -35,7 +35,12 @@ fn shown(page: &mut Page, size: Viewport) -> Vec<(Picture, Vec<Event>, Vec<Optio
         key,
         modifiers: Modifiers::default(),
     };
-    let mut scrolled = [key(Key::Home), Input::Wheel { y: 333.0 }, key(Key::End)].map(|input| {
+    let mut scrolled = [
+        key(Key::Home),
+        Input::Wheel { x: 0.0, y: 333.0 },
+        key(Key::End),
+    ]
+    .map(|input| {
         let events = page.input(input);
         let mut picture = Picture::new(size.width, size.height).unwrap();
         page.draw(&mut picture).unwrap();
@@ -73,6 +78,7 @@ fn resized_is_fresh(name: &str, html: &[u8], resources: &Resources) {
             width,
             height,
             scale,
+            scrollbar: (15.0 * scale).round() as u32,
         };
         let resized = shown(&mut page, size);
         let fresh = shown(&mut load(html, resources), size);
@@ -111,7 +117,7 @@ impl Random {
 
 /// What can make lines depend on the size of the page area, on what is beside
 /// them and on what is in them.
-const STYLES: [&str; 49] = [
+const STYLES: [&str; 53] = [
     "width: 200px",
     "width: 50%",
     "width: 33.3%",
@@ -125,6 +131,10 @@ const STYLES: [&str; 49] = [
     "display: inline-block; vertical-align: top",
     "display: flow-root",
     "overflow: hidden; height: 40px",
+    "overflow: auto; height: 60px",
+    "overflow: auto; max-height: 70px; width: 40%",
+    "overflow: scroll hidden; max-width: 50%",
+    "overflow: auto; float: left; height: 90px",
     "position: relative; top: 10%; left: 5%",
     "position: absolute; right: 5px",
     "height: 50%",
@@ -255,6 +265,7 @@ fn nested_page(seed: u64, levels: usize) -> String {
             "display: flow-root; max-width: 300px",
             "overflow: hidden; margin-top: 4px",
             "overflow: hidden; min-width: 70%",
+            "overflow: auto; min-width: 70%; height: 30px",
         ]);
         let text = random.one_of(&[
             "a",

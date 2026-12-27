@@ -22,7 +22,8 @@ fn load(contents: &str) -> Page {
     assert!(page.set_viewport(Viewport {
         width: WIDTH as u32,
         height: HEIGHT as u32,
-        scale: 1.0
+        scale: 1.0,
+        scrollbar: 0
     }));
     page
 }
@@ -496,10 +497,15 @@ fn what_stands_in_for_an_object_or_media_shows() {
         "<p>instead",
     );
     same("<object>instead</object>", "instead");
-    same("<video controls src=film.mp4>instead</video>", "instead");
+    // In the box of a film, which is as large as in other browsers.
+    let film = "<div style='width: 300px; height: 150px'>";
     same(
-        "<video controls><source src=film.mp4><track src=words.vtt><p>instead</video>",
-        "<p>instead",
+        "<video style='display: block' src=film.mp4>instead</video>",
+        &format!("{film}instead</div>"),
+    );
+    same(
+        "<video style='display: block'><source src=film.mp4><track src=words.vtt><p>instead</video>",
+        &format!("{film}<div style='display: flow-root'><p>instead</div></div>"),
     );
     same("<audio controls src=song.mp3>instead</audio>", "instead");
     same("<audio src=song.mp3>instead</audio>", "instead");

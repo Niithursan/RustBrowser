@@ -39,6 +39,11 @@ jobs:
           BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
           HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
         run: python3 .github/scripts/ci_scope.py scope
+      - name: Let no saved page stop counting without a reason
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: python3 .github/scripts/counting_pages.py
 
   # The portable core (and, once it exists, the Linux build) on Ubuntu with WebKitGTK.
   linux:
@@ -274,6 +279,8 @@ jobs:
           cargo test --locked --bin rust-browser native_own_engine_stops_opening_websites_when_a_public_build_is_old -- --ignored --test-threads=1
           cargo test --locked --bin rust-browser native_own_engine_follows_links_across_sites -- --ignored --test-threads=1
           cargo test --locked --bin rust-browser native_own_engine_opens_links_beside_and_has_menus -- --ignored --test-threads=1
+          cargo test --locked --bin rust-browser native_own_engine_ways_in_and_out -- --ignored --test-threads=1
+          cargo test --locked --bin rust-browser native_private_windows_have_no_way_into_the_own_engine -- --ignored --test-threads=1
           cargo test --locked --bin rust-browser native_own_engine_says_why_a_website_does_not_open -- --ignored --test-threads=1
           cargo test --locked --bin rust-browser native_own_engine_says_what_is_missing_from_a_page -- --ignored --test-threads=1
           cargo test --locked --bin rust-browser native_own_engine_remembers_only_history_and_session -- --ignored --test-threads=1
@@ -282,7 +289,11 @@ jobs:
           cargo test --locked --bin rust-browser native_own_engine_hang_prompt_wait_and_close -- --ignored --test-threads=1
           cargo test --locked --bin rust-browser native_own_engine_low_memory_ends_hidden_pages_first -- --ignored --test-threads=1
           cargo test --locked --bin rust-browser native_own_engine_scrolls_and_resizes -- --ignored --test-threads=1
+          cargo test --locked --bin rust-browser native_own_engine_scrollbars_drag_and_scroll_sideways -- --ignored --test-threads=1
+          cargo test --locked --bin rust-browser native_own_engine_scrolls_the_box_under_the_pointer -- --ignored --test-threads=1
           cargo test --locked --bin rust-browser native_own_engine_marks_text -- --ignored --test-threads=1
+          cargo test --locked --bin rust-browser native_own_engine_copies_text -- --ignored --test-threads=1
+          cargo test --locked --bin rust-browser native_own_engine_finds_in_a_page -- --ignored --test-threads=1
           cargo test --locked --bin rust-browser native_own_engine_links_and_history -- --ignored --test-threads=1
           cargo test --locked --bin rust-browser native_own_engine_shows_the_pictures_page -- --ignored --test-threads=1
           cargo test --locked --bin rust-browser native_own_engine_warns_of_partial_results -- --ignored --test-threads=1
@@ -395,8 +406,9 @@ jobs:
   # The own engine's package (engine/), the page program (page/) and what it
   # shares with the browser (page-bridge/), the reader of web addresses
   # (web-address/), the rules for requests (request-rules/), the library that
-  # fetches (fetching/) and the network program (network/), on their own: they need no
-  # WebKitGTK or WebView2. The engine's picture tests compare exact pixels, the same on
+  # fetches (fetching/), the network program (network/) and the program that saves real
+  # pages (engine/saved-pages/), on their own: they need no WebKitGTK, and WebView2 only
+  # for one test of that program on Windows. The engine's picture tests compare exact pixels, the same on
   # both systems; on Windows the page and network programs also run locked down.
   engine-linux:
     name: Engine (Linux)
@@ -411,9 +423,11 @@ jobs:
       - name: Install Rust tools
         run: rustup toolchain install 1.99.1 --profile minimal --component rustfmt --component clippy
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - run: cargo fmt -p own-engine -p own-engine-layout-tests -p page-bridge -p rust-browser-page -p web-address -p request-rules -p fetching -p rust-browser-network -- --check
-      - run: cargo clippy -p own-engine -p own-engine-layout-tests -p page-bridge -p rust-browser-page -p web-address -p request-rules -p fetching -p rust-browser-network --locked --all-targets -- -D warnings
-      - run: cargo test -p own-engine -p own-engine-layout-tests -p page-bridge -p rust-browser-page -p web-address -p request-rules -p fetching -p rust-browser-network --locked
+      - run: cargo fmt -p own-engine -p own-engine-layout-tests -p own-engine-saved-pages -p page-bridge -p rust-browser-page -p web-address -p request-rules -p fetching -p rust-browser-network -- --check
+      - run: cargo clippy -p own-engine -p own-engine-layout-tests -p own-engine-saved-pages -p page-bridge -p rust-browser-page -p web-address -p request-rules -p fetching -p rust-browser-network --locked --all-targets -- -D warnings
+      - run: cargo test -p own-engine -p own-engine-layout-tests -p own-engine-saved-pages -p page-bridge -p rust-browser-page -p web-address -p request-rules -p fetching -p rust-browser-network --locked
+      # As the saved pages are checked below: without the system engine's side.
+      - run: cargo clippy -p own-engine-saved-pages --no-default-features --locked --all-targets -- -D warnings
       # Another build of the library that fetches, and the only kind that may talk to
       # our own test server on this machine; the one above shows that it may not.
       - run: cargo clippy -p fetching --features test-server --locked --all-targets -- -D warnings
@@ -445,6 +459,12 @@ jobs:
       # Only the memory limits can fail it.
       - name: Measure the test pages
         run: cargo test --release -p own-engine --test measure --locked
+      # The saved pages of real sites. What this prints is public and has nothing from them.
+      - name: Compare the saved pages with the system engine
+        uses: ./.github/actions/saved-pages
+        with:
+          key: ${{ secrets.SAVED_PAGES_KEY }}
+          without-key: ${{ github.event_name == 'pull_request' && 'skip' || 'fail' }}
       - if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -467,11 +487,11 @@ jobs:
       - name: Install Rust tools
         run: rustup toolchain install 1.99.1 --profile minimal --component rustfmt --component clippy
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - run: cargo fmt -p own-engine -p own-engine-layout-tests -p page-bridge -p rust-browser-page -p web-address -p request-rules -p fetching -p rust-browser-network -- --check
-      - run: cargo clippy -p own-engine -p own-engine-layout-tests -p page-bridge -p rust-browser-page -p web-address -p request-rules -p fetching -p rust-browser-network --locked --all-targets -- -D warnings
+      - run: cargo fmt -p own-engine -p own-engine-layout-tests -p own-engine-saved-pages -p page-bridge -p rust-browser-page -p web-address -p request-rules -p fetching -p rust-browser-network -- --check
+      - run: cargo clippy -p own-engine -p own-engine-layout-tests -p own-engine-saved-pages -p page-bridge -p rust-browser-page -p web-address -p request-rules -p fetching -p rust-browser-network --locked --all-targets -- -D warnings
       # Page and network processes start under a standard AppContainer here; LPAC is checked
       # on a real machine before each release (owner checklist).
-      - run: cargo test -p own-engine -p own-engine-layout-tests -p page-bridge -p rust-browser-page -p web-address -p request-rules -p fetching -p rust-browser-network --locked
+      - run: cargo test -p own-engine -p own-engine-layout-tests -p own-engine-saved-pages -p page-bridge -p rust-browser-page -p web-address -p request-rules -p fetching -p rust-browser-network --locked
         env:
           PAGE_LOCKDOWN: appcontainer
       # Another build of the library that fetches, and the only kind that may talk to
@@ -495,6 +515,12 @@ jobs:
           key: wpt-windows-${{ hashFiles('engine/tests/wpt-layout/commit.txt', 'engine/layout-tests/src/checkout.rs') }}
       - name: Layout tests and the must-pass list
         run: cargo run --release --locked -p own-engine-layout-tests -- --fetch
+      # The saved pages of real sites. What this prints is public and has nothing from them.
+      - name: Compare the saved pages with the system engine
+        uses: ./.github/actions/saved-pages
+        with:
+          key: ${{ secrets.SAVED_PAGES_KEY }}
+          without-key: ${{ github.event_name == 'pull_request' && 'skip' || 'fail' }}
       - if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

@@ -15,6 +15,7 @@ const SCREEN: Viewport = Viewport {
     width: 500,
     height: 400,
     scale: 1.25,
+    scrollbar: 19,
 };
 
 /// The smallest piece of work there is.
@@ -78,7 +79,7 @@ fn see(page: &mut Page, before: Vec<Event>) -> Seen {
         pixels: Vec::new(),
     };
     for down in [0.0, 170.0, 1e9] {
-        page.input(Input::Wheel { y: down });
+        page.input(Input::Wheel { x: 0.0, y: down });
         let mut picture = Picture::new(SCREEN.width, SCREEN.height).unwrap();
         seen.drawn.push(page.draw(&mut picture));
         seen.pixels.push(picture.pixels().to_vec());
@@ -256,7 +257,7 @@ fn every_test_page_ends_the_same_in_pieces() {
 
 /// A page made of parts that pieces could cut in a bad place.
 fn generated(seed: u64) -> (String, Resources) {
-    const PARTS: [&str; 34] = [
+    const PARTS: [&str; 35] = [
         "<p>caf\u{e9} \u{1F600} \u{4e2d}\u{6587}</p>",
         "<p>a&notin;b &amp; c&not d &CounterClockwiseContourIntegral; &#x1F600; &#65",
         "\r\n\r<pre>\r\n one\r\n\rtwo\r</pre>",
@@ -277,6 +278,7 @@ fn generated(seed: u64) -> (String, Resources) {
         "<img src=gone.png alt='not here'><img src=damaged.png>",
         "<div style='background: url(other.png); width: 40px; height: 9px'></div>",
         "<div style='float: left; width: 60px'>float</div>",
+        "<div style='overflow: auto; width: 90px; height: 50px'>a box that <b>scrolls</b> down</div>",
         "<div style='position: absolute; right: 0; top: 30px'>out <b>of</b> the flow</div>",
         "<div style='display: inline-block; border: 1px solid'>block <i>in</i> line</div>",
         "<ol reversed><li>one<li>two<ul><li>three</ul></ol>",

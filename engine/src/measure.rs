@@ -5,7 +5,10 @@
 use crate::Page;
 use crate::css::{parser, selector};
 use crate::dom::{Namespace, NodeId};
+use crate::flow::Source;
 use crate::lines::Piece;
+use crate::paint::Clip;
+use crate::planes::{ScrollBox, Unscrolled};
 use crate::style::matching::{Context, Positions, Siblings};
 use crate::style::{BOTTOM, LEFT, Position, RIGHT, TOP};
 use std::collections::HashMap;
@@ -24,7 +27,7 @@ pub struct Measured {
     /// The border box.
     pub width: f32,
     pub height: f32,
-    /// The padding box, and how far it is inside the border box. All 0 for
+    /// The padding box without scrollbars, and how far it is inside the border box. All 0 for
     /// inline elements; the root element has the page area's size.
     pub client_left: f32,
     pub client_top: f32,
@@ -34,7 +37,7 @@ pub struct Measured {
 
 /// An element's border box on the page, all its parts together.
 #[derive(Clone, Copy, Debug)]
-struct Shape {
+pub struct Shape {
     /// The corner of its first part, which offsets are measured from.
     first: (f32, f32),
     left: f32,
@@ -44,9 +47,17 @@ struct Shape {
     /// By side, with the left and top ones those of the first part.
     border: [f32; 4],
     inline: bool,
+    /// What cuts its first part.
+    pub clip: Option<Clip>,
 }
 
 impl Shape {
+    /// Left, top, width and height.
+    pub fn at(&self) -> [f32; 4] {
+        let size = [self.right - self.left, self.bottom - self.top];
+        [self.left, self.top, size[0], size[1]]
+    }
+
     fn with(self, other: Shape) -> Shape {
         Shape {
             left: self.left.min(other.left),
@@ -104,8 +115,9 @@ impl Page {
     }
 
     /// Where the boxes of every element are.
-    fn shapes_by_node(&self) -> Option<HashMap<NodeId, Shape>> {
+    pub(crate) fn shapes_by_node(&self) -> Option<HashMap<NodeId, Shape>> {
         let tree = &self.drawing.as_ref()?.tree;
+        let unscrolled = Unscrolled::new(&tree.scroll_boxes, self.viewport?.scale);
         let mut shapes: HashMap<NodeId, Shape> = HashMap::new();
         let mut add = |node: NodeId, shape: Shape| {
             shapes
@@ -113,7 +125,9 @@ impl Page {
                 .and_modify(|known| *known = known.with(shape))
                 .or_insert(shape);
         };
-        for (block, place) in tree.boxes.iter().zip(tree.places()) {
+        for (index, (block, place)) in tree.boxes.iter().zip(tree.places()).enumerate() {
+            let inner_plane = tree.inner_plane(index, place.plane);
+            let inner_clip = unscrolled.cut(inner_plane, place.inner_clip);
             if block.pseudo.is_none() {
                 let shape = Shape {
                     first: (place.left, place.top),
@@ -123,6 +137,7 @@ impl Page {
                     bottom: place.top + block.height,
                     border: block.border.map(|side| side.width),
                     inline: false,
+                    clip: unscrolled.cut(place.plane, place.clip),
                 };
                 add(block.node, shape);
             }
@@ -142,12 +157,20 @@ impl Page {
                         bottom: top + part.height,
                         border: part.border.map(|side| side.width),
                         inline: true,
+                        clip: inner_clip,
                     };
                     add(part.source.node, shape);
                 }
             }
         }
         Some(shapes)
+    }
+
+    /// The room that the scrollbars of an element's box take on the right and at the bottom.
+    fn bars_of(&self, node: NodeId) -> [f32; 2] {
+        let boxes = self.drawing.iter().flat_map(|d| &d.tree.scroll_boxes);
+        let mut own = boxes.filter(|shown| shown.source == Source { node, pseudo: None });
+        own.next().map_or([0.0; 2], ScrollBox::right_and_bottom_bar)
     }
 
     fn measured(&self, node: NodeId, shapes: &HashMap<NodeId, Shape>) -> Option<Measured> {
@@ -179,8 +202,10 @@ impl Page {
             let border = shape.border;
             measured.client_left = border[LEFT];
             measured.client_top = border[TOP];
-            measured.client_width = (measured.width - border[LEFT] - border[RIGHT]).max(0.0);
-            measured.client_height = (measured.height - border[TOP] - border[BOTTOM]).max(0.0);
+            let [right, bottom] = self.bars_of(node);
+            let width = measured.width - border[LEFT] - border[RIGHT] - right;
+            let height = measured.height - border[TOP] - border[BOTTOM] - bottom;
+            (measured.client_width, measured.client_height) = (width.max(0.0), height.max(0.0));
         }
         if let Some(viewport) = self.viewport.filter(|_| self.is_root(node)) {
             measured.client_width = viewport.width as f32 / viewport.scale;
@@ -252,6 +277,7 @@ mod tests {
             width: 800,
             height: 600,
             scale: 1.0,
+            scrollbar: 15,
         });
         let measured = page.measure(selectors)?.into_iter();
         Some(measured.map(|m| (m.data[0].1.clone(), m)).collect())
@@ -281,6 +307,19 @@ mod tests {
         assert_eq!((hidden.width, hidden.offset_left), (0.0, 0.0));
         let root = measure("<html data-n>x", "html").unwrap().remove(0).1;
         assert_eq!((root.client_width, root.client_height), (800.0, 600.0));
+    }
+
+    #[test]
+    fn scrollbars_are_no_part_of_the_client_size() {
+        let size = |overflow: &str| {
+            let style = "width: 100px; height: 60px; border: 2px solid; padding: 1px";
+            let m = one(&format!("<div data-n style='{style}; {overflow}'>x</div>"));
+            assert_eq!((m.width, m.height), (106.0, 66.0));
+            (m.client_width, m.client_height)
+        };
+        assert_eq!(size("overflow: auto"), (102.0, 62.0));
+        assert_eq!(size("overflow: scroll"), (87.0, 47.0));
+        assert_eq!(size("overflow: hidden scroll"), (87.0, 62.0));
     }
 
     #[test]

@@ -5,9 +5,10 @@
 use crate::messages::{PROCESS, with_headers};
 use page_bridge::{
     message::{
-        FileKind, FilePart, HEADER, MAX_FILES, MAX_TITLE, Notice, ReadError, Reader, ToBrowser,
+        FileKind, FilePart, HEADER, MARKED_LINE, MAX_COPIED, MAX_FILES, MAX_TITLE, MOST_FOUND,
+        Notice, ReadError, Reader, ToBrowser,
     },
-    session::{ACCESS_DENIED, Outcome, Session, Wanted},
+    session::{ACCESS_DENIED, MenuAbout, Outcome, Session, Wanted},
 };
 
 /// Reads the bytes twice: as they are, and as short messages whose headers are right.
@@ -32,6 +33,10 @@ struct Page {
     own: bool,
     clicks: u32,
     asked_menu: bool,
+    /// It was asked for the marked text and has not answered.
+    asked_copy: bool,
+    /// The same for the marked line, for the find bar.
+    asked_line: bool,
     opened: bool,
     files: u32,
     waits_for_a_picture: bool,
@@ -56,7 +61,7 @@ impl Browser {
         browser.size = browser.session.next_size();
         browser.open("https://a.example/");
         browser.session.next_ping();
-        browser.session.wheel(1.0);
+        browser.session.wheel(1.0, 1.0);
         browser.session.motion_due();
         browser
     }
@@ -67,6 +72,8 @@ impl Browser {
             own: address.starts_with("rust-browser:"),
             clicks: 1,
             asked_menu: true,
+            asked_copy: true,
+            asked_line: true,
             ..Page::default()
         };
         self.page.keeps_before = self.session.keeps_before();
@@ -77,6 +84,11 @@ impl Browser {
         self.page.stopped = self.page.own;
         self.session.clicked(std::time::Instant::now());
         self.session.ask_menu(std::time::Instant::now());
+        self.session.ask_copy(std::time::Instant::now());
+        self.session.ask_marked_line(std::time::Instant::now());
+        self.session.find("words".into());
+        self.session.find_next(true);
+        self.session.find_due();
     }
 
     fn hear(&mut self, mut said: &[u8]) {
@@ -111,6 +123,14 @@ impl Browser {
         match outcome {
             Outcome::Confirmed | Outcome::StillHere | Outcome::MotionHandled => {}
             Outcome::Late => {}
+            Outcome::MarkedLine(line) => {
+                assert!(page.opened && std::mem::take(&mut page.asked_line));
+                assert!(line.len() <= MARKED_LINE && !line.contains(char::is_control));
+            }
+            Outcome::Found(found) => {
+                assert!(page.opened && found.current <= found.count && found.count <= MOST_FOUND);
+                self.session.find_due();
+            }
             Outcome::Opened => {
                 assert!(!page.opened);
                 page.opened = true;
@@ -129,23 +149,33 @@ impl Browser {
                 assert!(page.opened);
                 assert!(file.is_none_or(|file| (1..=page.files).contains(&file.number())));
             }
-            Outcome::Scrolled(y) => assert!(page.opened && y >= 0.0 && y.is_finite()),
+            Outcome::Scrolled(to) => {
+                assert!(page.opened && to.iter().all(|at| *at >= 0.0 && at.is_finite()));
+            }
             Outcome::LinkFollowed { .. } => {
                 assert!(page.opened && page.ready && page.clicks > 0);
                 page.clicks -= 1;
             }
             // The one question it was asked.
-            Outcome::MenuAt(link) => {
+            Outcome::MenuAt(MenuAbout { marked, link }) => {
                 assert!(page.opened && page.asked_menu);
-                assert!(link.is_none() || page.ready);
+                assert!(link.is_none() && !marked || page.ready);
                 page.asked_menu = false;
+            }
+            Outcome::MoreText => assert!(page.opened && page.ready && page.asked_copy),
+            Outcome::Copied(copied) => {
+                assert!(page.opened && page.asked_copy);
+                let length = copied.map_or(0, |text| text.len());
+                assert!(length == 0 || page.ready && length <= MAX_COPIED);
+                page.asked_copy = false;
             }
             Outcome::Wanted(Wanted {
                 file,
                 kind,
                 address,
             }) => {
-                assert!(page.opened && !page.complete);
+                // Also once it is complete: another size can need other pictures.
+                assert!(page.opened);
                 page.files += 1;
                 assert_eq!(file.number(), page.files);
                 assert!(page.files as usize <= MAX_FILES);

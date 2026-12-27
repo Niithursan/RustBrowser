@@ -20,6 +20,7 @@ const SIZE: Viewport = Viewport {
     width: 300,
     height: 200,
     scale: 1.0,
+    scrollbar: 0,
 };
 
 fn fonts() -> Fonts {
@@ -157,11 +158,11 @@ fn a_selection_stays_on_its_text_when_the_page_is_scrolled_resized_or_zoomed() {
     drag(&mut page, (0.0, 65.0), (24.0, 65.0));
     assert_eq!(rows(&draw(&mut page, SIZE), 0, BLUE), Some((60, 80)));
     assert_eq!(
-        page.input(Input::Wheel { y: 30.0 }),
-        [Event::Scrolled { y: 30.0 }]
+        page.input(Input::Wheel { x: 0.0, y: 30.0 }),
+        [Event::Scrolled { x: 0.0, y: 30.0 }]
     );
     assert_eq!(rows(&draw(&mut page, SIZE), 0, BLUE), Some((30, 50)));
-    page.input(Input::Wheel { y: -30.0 });
+    page.input(Input::Wheel { x: 0.0, y: -30.0 });
     // Lines of 25 letters: "here" is the seventh.
     let narrow = Viewport { width: 150, ..SIZE };
     assert_eq!(rows(&draw(&mut page, narrow), 0, BLUE), Some((120, 140)));
@@ -169,6 +170,7 @@ fn a_selection_stays_on_its_text_when_the_page_is_scrolled_resized_or_zoomed() {
         width: 600,
         height: 400,
         scale: 2.0,
+        scrollbar: 0,
     };
     let zoomed = draw(&mut page, large);
     assert_eq!(rows(&zoomed, 0, BLUE), Some((120, 160)));
@@ -184,7 +186,7 @@ fn a_drag_past_the_edge_scrolls_further_the_further_it_is_and_goes_on_marking() 
     let step = |page: &mut Page, y: f32| {
         let events = go(page, 100.0, y);
         events.iter().find_map(|event| match event {
-            Event::Scrolled { y } => Some(*y),
+            Event::Scrolled { y, .. } => Some(*y),
             _ => None,
         })
     };
@@ -224,7 +226,8 @@ fn a_drag_on_the_last_row_of_pixels_scrolls_at_every_scale() {
             assert!(page.set_viewport(Viewport {
                 width,
                 height,
-                scale
+                scale,
+                scrollbar: 0
             }));
             press(&mut page, 0.0, 5.0);
             let scrolls = |page: &mut Page, row: u32| {
@@ -264,8 +267,8 @@ fn a_turn_of_the_wheel_during_a_drag_goes_on_marking() {
     press(&mut page, 0.0, 5.0);
     go(&mut page, 0.0, 45.0);
     assert_eq!(
-        page.input(Input::Wheel { y: 60.0 }),
-        [Event::Scrolled { y: 60.0 }, Event::Changed]
+        page.input(Input::Wheel { x: 0.0, y: 60.0 }),
+        [Event::Scrolled { x: 0.0, y: 60.0 }, Event::Changed]
     );
     assert_eq!(rows(&draw(&mut page, SIZE), 0, BLUE), Some((0, 40)));
     page.input(Input::PointerReleased {
@@ -274,8 +277,8 @@ fn a_turn_of_the_wheel_during_a_drag_goes_on_marking() {
         control: false,
     });
     assert_eq!(
-        page.input(Input::Wheel { y: -60.0 }),
-        [Event::Scrolled { y: 0.0 }]
+        page.input(Input::Wheel { x: 0.0, y: -60.0 }),
+        [Event::Scrolled { x: 0.0, y: 0.0 }]
     );
     assert_eq!(rows(&draw(&mut page, SIZE), 0, BLUE), Some((0, 100)));
 }

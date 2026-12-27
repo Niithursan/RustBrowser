@@ -8,11 +8,14 @@
 //! `sqrt` are used, which IEEE 754 defines exactly, so the same input gives the
 //! same pixels on every system.
 
+use crate::bars::{BarPart, DOWN};
 use crate::display::round::Filled;
 use crate::display::{DrawingList, Edges, GLYPH_REACH, RoundClip, Step, Window};
+use crate::finding::Highlights;
 use crate::font::{self, Fonts};
-use crate::image::{ImageId, Images, Scaled, Side};
+use crate::image::{ImageId, Images, decoded::Decoded};
 use crate::paint::MOST_ROUND;
+use crate::planes::{Plane, Positions};
 use crate::selection::Marked;
 use crate::shapes::{Key, Shapes};
 use crate::style::{Color, Repeat};
@@ -36,26 +39,37 @@ const SUBPIXEL: f32 = 4.0;
 pub struct Supplies<'a> {
     pub fonts: &'a Fonts,
     pub images: &'a Images,
-    /// The letters and the scaled pictures drawn, kept for the next time.
+    /// The letters drawn, kept for the next time.
     pub shapes: &'a mut Shapes,
-    pub scaled: &'a mut Scaled,
+    /// The pictures decoded for this drawing.
+    pub decoded: &'a mut Decoded,
     /// What a person marked, and the colour behind it.
     pub marked: Option<(Marked<'a>, Color)>,
+    /// Where the words are that a person looks for.
+    pub found: Option<&'a Highlights>,
 }
 
-/// Draws the part of the page that starts `scroll` whole screen pixels down.
+/// Draws the part of the page that shows when everything is at these positions. Only the
+/// first `shows` pixels across and down of the picture show it.
 pub fn draw(
     list: &DrawingList,
     mut supplies: Supplies<'_>,
-    scroll: f32,
+    positions: &Positions<'_>,
+    shows: [u32; 2],
     picture: &mut Picture,
 ) -> Drawn {
+    let whole = picture.area();
+    let limits = Area {
+        right: whole.right.min(shows[0].into()),
+        bottom: whole.bottom.min(shows[1].into()),
+        ..whole
+    };
     let mut canvas = Canvas {
-        limits: picture.area(),
-        cut: picture.area(),
+        limits,
+        cut: limits,
         picture,
-        page_scroll: scroll,
-        scroll,
+        positions,
+        scroll: positions.of(Plane::PAGE).by,
         window: Window::default(),
         rounds: &list.rounds,
         veil: Veil::default(),
@@ -91,14 +105,14 @@ impl Area {
         self.left >= self.right || self.top >= self.bottom
     }
 
-    /// The part of it inside `edges`, which are `scroll` pixels further down.
-    fn cut(self, edges: Edges, scroll: f32) -> Area {
+    /// The part of it inside `edges`, which are `right` and `down` pixels further.
+    fn cut(self, edges: Edges, [right, down]: [f32; 2]) -> Area {
         // Nonsense becomes 0, and what is too far out the furthest there is.
         Area {
-            left: self.left.max(edges.left.floor() as i64),
-            top: self.top.max((edges.top - scroll).floor() as i64),
-            right: self.right.min(edges.right.ceil() as i64),
-            bottom: self.bottom.min((edges.bottom - scroll).ceil() as i64),
+            left: self.left.max((edges.left - right).floor() as i64),
+            top: self.top.max((edges.top - down).floor() as i64),
+            right: self.right.min((edges.right - right).ceil() as i64),
+            bottom: self.bottom.min((edges.bottom - down).ceil() as i64),
         }
     }
 
@@ -130,9 +144,9 @@ enum Group {
 /// A picture being drawn, and what holds for the next step.
 struct Canvas<'a> {
     picture: &'a mut Picture,
-    page_scroll: f32,
-    /// The same, or 0 while what is drawn does not scroll.
-    scroll: f32,
+    positions: &'a Positions<'a>,
+    /// How far the plane is scrolled that is drawn on.
+    scroll: [f32; 2],
     window: Window,
     /// What the group being drawn may draw on.
     limits: Area,
@@ -151,24 +165,22 @@ struct Canvas<'a> {
 
 impl Canvas<'_> {
     fn update(&mut self) {
-        self.scroll = if self.window.fixed {
-            0.0
-        } else {
-            self.page_scroll
-        };
+        let moved = self.positions.of(self.window.plane);
+        self.scroll = moved.by;
+        let limits = self.limits;
+        let limits = moved.cut.map_or(limits, |cut| limits.cut(cut, [0.0; 2]));
         let clip = self.window.clip;
-        self.cut = clip.map_or(self.limits, |clip| self.limits.cut(clip, self.scroll));
+        self.cut = clip.map_or(limits, |clip| limits.cut(clip, self.scroll));
         let around = |round: &usize| self.rounds.get(*round)?.around;
         let rounds = std::iter::successors(self.window.round, around).take(MOST_ROUND);
         // Boxes in the same box follow each other, so most of the corners stay the same.
         let mut before = std::mem::take(&mut self.veil.0);
         for round in rounds {
-            let place = (round, self.window.fixed);
-            let known = before.iter().position(|corners| corners.place == place);
+            let known = before.iter().position(|corners| corners.round == round);
             let corners = match known {
                 Some(at) => before.swap_remove(at),
                 None => Corners {
-                    place,
+                    round,
                     masks: self.corners(round),
                 },
             };
@@ -179,35 +191,34 @@ impl Canvas<'_> {
     /// The coverage of the corners of [`DrawingList::rounds`]' `round`, as far as they are
     /// in the picture.
     fn corners(&mut self, round: usize) -> Vec<Mask> {
-        let Some(shape) = self.rounds.get(round).map(|round| round.shape) else {
+        let Some(&RoundClip { shape, plane, .. }) = self.rounds.get(round) else {
             return Vec::new();
         };
+        // It can be around the box that scrolls what is drawn.
+        let scroll = self.positions.of(plane).by;
         let picture = self.picture.area();
         let areas = [0, 1, 2, 3].map(|corner| shape.corner_area(corner));
         let areas = areas.into_iter().flatten();
-        let areas = areas.map(|area| picture.cut(area, self.scroll));
+        let areas = areas.map(|area| picture.cut(area, scroll));
         let mut shown = areas.filter(|area| !area.is_empty()).peekable();
         if shown.peek().is_none() {
             return Vec::new();
         }
         let outline = shape.outline(shape.fineness());
         shown
-            .filter_map(|area| {
-                self.filler
-                    .fill(edges(&outline, self.scroll), area)
-                    .cloned()
-            })
+            .filter_map(|area| self.filler.fill(edges(&outline, scroll), area).cloned())
             .collect()
     }
 
     fn start_fade(&mut self, opacity: f32, [scrolled, fixed]: [Option<Edges>; 2]) {
         // What is too faint to see is not drawn at all.
         let alpha = (opacity.clamp(0.0, 1.0) * 255.0).round() as u8;
-        let within = |edges: Option<Edges>, scroll: f32| {
+        let within = |edges: Option<Edges>, scroll: [f32; 2]| {
             let area = edges.map(|edges| self.limits.cut(edges, scroll));
             area.filter(|area| alpha != 0 && !area.is_empty())
         };
-        let area = match (within(scrolled, self.page_scroll), within(fixed, 0.0)) {
+        let page = self.positions.of(Plane::PAGE).by;
+        let area = match (within(scrolled, page), within(fixed, [0.0; 2])) {
             (Some(a), Some(b)) => Area {
                 left: a.left.min(b.left),
                 top: a.top.min(b.top),
@@ -264,20 +275,12 @@ impl Canvas<'_> {
         pinned: bool,
         supplies: &mut Supplies<'_>,
     ) {
-        let Some(bitmap) = supplies.images.get(image) else {
-            return;
-        };
         let mut shown = self.cut.cut(area, self.scroll);
         // Far enough out that nothing shows, and that nothing overflows.
         const FAR: f32 = (1u64 << 40) as f32;
-        let scroll = if pinned { 0.0 } else { self.scroll };
-        let [left, top] = [tile.left, tile.top - scroll].map(|at| at.clamp(-FAR, FAR) as i64);
-        let side = |length: f32, repeats: bool| Side {
-            length: length as u32,
-            repeats,
-        };
-        let across = side(tile.right - tile.left, repeat.across);
-        let down = side(tile.bottom - tile.top, repeat.down);
+        let [right, down] = if pinned { [0.0; 2] } else { self.scroll };
+        let [left, top] = [tile.left - right, tile.top - down].map(|at| at.clamp(-FAR, FAR) as i64);
+        let [across, down] = tile.sides(repeat);
         if !repeat.across {
             shown.left = shown.left.max(left);
             shown.right = shown.right.min(left + i64::from(across.length));
@@ -289,16 +292,18 @@ impl Canvas<'_> {
         if shown.is_empty() || across.length == 0 || down.length == 0 {
             return;
         }
-        let places = |from: i64, to: i64, start: i64, side: Side| -> Vec<u32> {
+        let places = |from: i64, to: i64, start: i64, side: crate::image::Side| -> Vec<u32> {
             let length = i64::from(side.length);
             let place = |at: i64| (at - start).rem_euclid(length) as u32;
             (from..to).map(place).collect()
         };
         let columns = places(shown.left, shown.right, left, across);
         let rows = places(shown.top, shown.bottom, top, down);
-        let tile = supplies
-            .scaled
-            .tile(image, bitmap, [across, down], columns, rows);
+        let sides = [across, down];
+        let image = (supplies.images, image);
+        let Some(tile) = supplies.decoded.tile(image, sides, columns, rows) else {
+            return;
+        };
         // In 255ths, as each pixel's own opacity.
         let fade = (self.fade * 255.0).round() as u32;
         let mut veiled = Vec::new();
@@ -334,10 +339,12 @@ impl Canvas<'_> {
 
     /// Fills whole pixels between these edges on the page.
     fn fill_rect(&mut self, edges: Edges, color: Color) {
+        let [right, down] = self.scroll;
         let edges = Edges {
-            top: edges.top - self.scroll,
-            bottom: edges.bottom - self.scroll,
-            ..edges
+            left: edges.left - right,
+            top: edges.top - down,
+            right: edges.right - right,
+            bottom: edges.bottom - down,
         };
         self.picture.fill_rect(edges, color, self.cut, &self.veil);
     }
@@ -350,11 +357,12 @@ impl Canvas<'_> {
             right,
             bottom,
         } = self.cut;
+        let [across, down] = self.scroll;
         Edges {
-            left: left as f32,
-            top: top as f32 + self.scroll,
-            right: right as f32,
-            bottom: bottom as f32 + self.scroll,
+            left: left as f32 + across,
+            top: top as f32 + down,
+            right: right as f32 + across,
+            bottom: bottom as f32 + down,
         }
     }
 
@@ -362,8 +370,8 @@ impl Canvas<'_> {
     /// page does not, so this is asked before anything else.
     fn may_show(&self, top: f32, bottom: f32) -> bool {
         // A pixel more on each side, for what rounding does. Nonsense may show.
-        let above = bottom - self.scroll + 1.0 < self.cut.top as f32;
-        let below = top - self.scroll - 1.0 > self.cut.bottom as f32;
+        let above = bottom - self.scroll[DOWN] + 1.0 < self.cut.top as f32;
+        let below = top - self.scroll[DOWN] - 1.0 > self.cut.bottom as f32;
         !above && !below
     }
 
@@ -407,6 +415,12 @@ impl Canvas<'_> {
                 repeat,
                 pinned,
             } => self.draw_image(*image, (*area, *tile), *repeat, *pinned, supplies),
+            Step::Bars { number, .. } => {
+                for BarPart { area, color: rgb } in self.positions.bars(*number) {
+                    let [r, g, b] = rgb;
+                    self.fill_rect(area, color(&Color { r, g, b, a: 255 }));
+                }
+            }
             Step::Polygon { points, color: own } => self.fill_polygon(points, color(own)),
             Step::Pattern(pattern) => {
                 let own = color(&pattern.color);
@@ -453,16 +467,44 @@ impl Canvas<'_> {
                     };
                     self.fill_rect(edges, color(behind));
                 }
+                let mut found = Vec::new();
+                if let Some(highlights) = supplies.found
+                    && let [top, bottom] = glyphs.line()
+                    && self.may_show(top, bottom)
+                    && let Some(bytes) = glyphs.bytes()
+                {
+                    let from = highlights.from(*node, *pseudo, bytes.start);
+                    for (part, behind) in from.take_while(|(part, _)| part.start < bytes.end) {
+                        let Some([left, right]) = glyphs.extent(part) else {
+                            continue;
+                        };
+                        let edges = Edges {
+                            left,
+                            top,
+                            right,
+                            bottom,
+                        };
+                        self.fill_rect(edges, color(&behind));
+                        found.push([left, right]);
+                    }
+                }
                 // Text far above or below what shows is not worth filling.
                 let reach = GLYPH_REACH * size;
-                let seen = baseline - self.scroll;
+                let [across, down] = self.scroll;
+                let seen = baseline - down;
                 let (top, bottom) = (self.cut.top as f32, self.cut.bottom as f32);
                 if !seen.is_finite() || seen + reach < top || seen - reach > bottom {
                     return;
                 }
                 let own = color(own);
+                let on_highlight = color(&Color::BLACK);
                 for (glyph, x, y) in glyphs.placed() {
-                    let at = (x * SUBPIXEL).round() / SUBPIXEL;
+                    // Black is readable on the highlight, whatever the page's colours are.
+                    let last = found.partition_point(|[left, _]| *left <= x + 0.5);
+                    let highlight = last.checked_sub(1).and_then(|last| found.get(last));
+                    let is_found = highlight.is_some_and(|[_, right]| x + 0.5 < *right);
+                    let own = if is_found { on_highlight } else { own };
+                    let at = (x * SUBPIXEL).round() / SUBPIXEL - across;
                     let whole = at.floor();
                     // Only for a shape that is not kept, as reading the font takes
                     // longer than drawing a word.
@@ -479,7 +521,7 @@ impl Canvas<'_> {
                         }
                         Some(pen)
                     };
-                    let baseline = y.round() - self.scroll;
+                    let baseline = y.round() - down;
                     if *size > LARGEST_KEPT {
                         let edges = outline(at).map(|pen| pen.edges).unwrap_or_default();
                         let edges = edges.iter();
@@ -508,11 +550,14 @@ impl Canvas<'_> {
     }
 }
 
-/// The edges of a polygon on the page, which is scrolled `scroll` down.
-fn edges(points: &[(f32, f32)], scroll: f32) -> impl Iterator<Item = [(f32, f32); 2]> + Clone + '_ {
+/// The edges of a polygon on the page, which is scrolled `right` and `down`.
+fn edges(
+    points: &[(f32, f32)],
+    [right, down]: [f32; 2],
+) -> impl Iterator<Item = [(f32, f32); 2]> + Clone + '_ {
     points.iter().enumerate().map(move |(i, &a)| {
         let b = points[(i + 1) % points.len()];
-        [(a.0, a.1 - scroll), (b.0, b.1 - scroll)]
+        [a, b].map(|(x, y)| (x - right, y - down))
     })
 }
 
@@ -523,8 +568,8 @@ struct Veil(Vec<Corners>);
 
 /// Of one shape in [`DrawingList::rounds`].
 struct Corners {
-    /// Which it is, and whether it stays in place when the page scrolls.
-    place: (usize, bool),
+    /// Which it is.
+    round: usize,
     masks: Vec<Mask>,
 }
 
@@ -607,7 +652,7 @@ impl Filler {
             right,
             bottom,
         };
-        let area = area.cut(shape, 0.0);
+        let area = area.cut(shape, [0.0; 2]);
         if area.is_empty() {
             return None;
         }
@@ -993,7 +1038,7 @@ impl Picture {
             right: edges.right.round(),
             bottom: edges.bottom.round(),
         };
-        let area = area.cut(edges, 0.0);
+        let area = area.cut(edges, [0.0; 2]);
         if area.is_empty() || color.a == 0 {
             return;
         }

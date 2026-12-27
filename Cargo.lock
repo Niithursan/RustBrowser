@@ -2159,6 +2159,7 @@ dependencies = [
  "encoding_rs",
  "gif",
  "harfrust",
+ "icu_normalizer",
  "icu_segmenter",
  "miniz_oxide 0.9.1",
  "png",
@@ -2179,6 +2180,25 @@ dependencies = [
  "serde",
  "serde_json",
  "url",
+]
+
+[[package]]
+name = "own-engine-saved-pages"
+version = "0.1.0"
+dependencies = [
+ "fetching",
+ "miniz_oxide 0.9.1",
+ "own-engine",
+ "page-bridge",
+ "request-rules",
+ "serde",
+ "serde_json",
+ "sha2",
+ "web-address",
+ "webview2-com",
+ "windows",
+ "winit",
+ "wry",
 ]
 
 [[package]]

@@ -1,7 +1,8 @@
 name: Engine nightly
 # The own engine's slow checks: every public page that runs no script, and
-# fuzzing. Also its requests to our own test server once more, and whether Windows
-# refuses revoked certificates in the network process's lockdown. No other workflow waits
+# fuzzing. Also the saved pages of real sites and their memory, the own engine's requests to our own test
+# server once more, and whether Windows refuses revoked certificates in the network
+# process's lockdown. No other workflow waits
 # for this one and it is not a required check, so a failure blocks nothing and opens no
 # issue: it shows in the Actions tab.
 # For a pull request, choose Run workflow and its branch there, or
@@ -39,12 +40,38 @@ jobs:
       # the job summary (engine/tests/wpt-layout/README.md).
       - name: All layout tests, and every other page for crashes and hangs
         run: cargo run --release --locked -p own-engine-layout-tests -- --fetch --full
+      # The saved pages of real sites. What this prints is public and has nothing from them.
+      - name: Compare the saved pages with the system engine
+        uses: ./.github/actions/saved-pages
+        with:
+          key: ${{ secrets.SAVED_PAGES_KEY }}
+          without-key: fail
       - if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: engine-full-run
           path: target/layout-tests/
           if-no-files-found: ignore
+
+  # The saved pages once more in page processes, which are only there on Windows: the memory
+  # they take, at 100% and at 150% zoom (engine/tests/saved-pages/README.md).
+  memory:
+    name: Memory of the saved pages (Windows)
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Rust
+        run: rustup toolchain install 1.99.1 --profile minimal
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Compare the saved pages with the system engine
+        uses: ./.github/actions/saved-pages
+        with:
+          key: ${{ secrets.SAVED_PAGES_KEY }}
+          without-key: fail
+          both-zooms: 'true'
 
   requests:
     name: Requests to our own test server (${{ matrix.os }})

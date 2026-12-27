@@ -6,7 +6,8 @@
 //! could send stops the session for good.
 
 use crate::message::{
-    FileKind, FilePart, MAX_FILES, Notice, Opens, SheetProblem, ToBrowser, ToPage,
+    FileKind, FilePart, Found, MAX_COPIED, MAX_FILES, Notice, Opens, SheetProblem, ToBrowser,
+    ToPage,
 };
 use std::{
     collections::VecDeque,
@@ -22,6 +23,8 @@ pub const ACCESS_DENIED: u32 = 5;
 /// may be busy before it counts as hung. Without an end, one that was taken over could
 /// keep a click and move its tab when nobody looks.
 const LONGEST_CLICK: Duration = Duration::from_secs(5);
+/// How long after the person asked to copy the text may still reach the clipboard.
+pub const COPY_WAIT: Duration = Duration::from_secs(2);
 
 /// The browser's "are you still there?". It asks again only once the last one was
 /// answered, so at most one is ever unanswered.
@@ -49,15 +52,68 @@ impl Questions {
     }
 }
 
-/// The browser's "what is at this point?" for a menu. Unlike [`Questions`] the person may
-/// ask again before the last one was answered.
+/// The browser's questions for the person: "what is at this point?" for a menu, "what is
+/// marked?" for the clipboard. Unlike with [`Questions`] the person may ask again before the
+/// last one was answered; only the answer to the latest counts.
 #[derive(Debug, Default)]
-struct MenuQuestions {
+struct PersonsQuestions {
     /// The numbers of the latest one asked and the latest one answered, 0 before the first.
     asked: u32,
     answered: u32,
-    /// When the latest was asked, while its answer still opens a menu.
+    /// The number and time of the latest, while its answer still counts.
+    awaited: Option<(u32, Instant)>,
+}
+
+impl PersonsQuestions {
+    fn ask(&mut self, now: Instant) -> u32 {
+        self.asked += 1;
+        self.awaited = Some((self.asked, now));
+        self.asked
+    }
+
+    /// Whether an answer with this number can come now. They come in order, one to each.
+    fn is_next(&self, number: u32) -> bool {
+        number == self.answered + 1 && number <= self.asked
+    }
+
+    fn is_awaited(&self, number: u32) -> bool {
+        self.awaited.is_some_and(|(awaited, _)| awaited == number)
+    }
+}
+
+/// What the person looks for in the page. At most one question about it is unanswered: what
+/// they do meanwhile waits, so nothing piles up at a page that is slow to search.
+#[derive(Debug, Default)]
+struct FindQuestions {
+    open: bool,
+    /// The numbers of the latest question asked and the latest answered, 0 before the first.
+    asked: u32,
+    answered: u32,
+    /// What waits: the latest words, and then steps to the next match or the one before.
+    words: Option<String>,
+    steps: VecDeque<bool>,
+}
+
+/// How many steps from match to match wait at most; more are dropped.
+const MOST_STEPS: usize = 10;
+
+impl FindQuestions {
+    fn close(&mut self) -> bool {
+        self.words = None;
+        self.steps.clear();
+        std::mem::replace(&mut self.open, false)
+    }
+}
+
+/// Text on its way to the clipboard.
+#[derive(Debug, Default)]
+struct Copying {
+    questions: PersonsQuestions,
+    /// When the person asked last, until the text came or they waited too long. They may
+    /// have asked without a question to a page process that does not answer.
     since: Option<Instant>,
+    /// What came of the latest answer so far.
+    text: String,
 }
 
 /// Why a locked-down process was stopped by its messages.
@@ -112,9 +168,16 @@ pub enum Outcome {
         address: String,
         opens: Opens,
     },
-    /// Where the link leads that the latest menu is about, if it is about one. Only what the
-    /// page process says.
-    MenuAt(Option<String>),
+    /// The latest menu can open. Only what the page process says of it.
+    MenuAt(MenuAbout),
+    /// Some of the text to copy came; the rest follows.
+    MoreText,
+    /// All the text that is marked, or that it is too long.
+    Copied(Result<String, TooLong>),
+    /// What is marked, to look for it: empty unless that is a short text in one line.
+    MarkedLine(String),
+    /// How often the words looked for last are in the page. Only what the page process says.
+    Found(Found),
     Title(String),
     Notice(Notice),
     /// The page does without this style sheet, named at its top. No file is one that the
@@ -125,13 +188,26 @@ pub enum Outcome {
     },
     /// The answer to the latest "are you still there?".
     StillHere,
-    /// The page is scrolled this many CSS pixels down.
-    Scrolled(f32),
+    /// The page is scrolled this many CSS pixels to the right and down.
+    Scrolled([f32; 2]),
     /// A pointer move or wheel turn was handled; the ones merged since may go.
     MotionHandled,
     /// End the page process.
     Stop(Fault),
 }
+
+/// What a menu is about.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct MenuAbout {
+    /// It was opened on marked text.
+    pub marked: bool,
+    /// Where the link there leads, if there is one.
+    pub link: Option<String>,
+}
+
+/// The marked text is longer than [`MAX_COPIED`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TooLong;
 
 /// A file that a page asked for. No two files of one page process have the same.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -258,7 +334,10 @@ pub struct Session {
     /// The same of every click that opens a link behind the page, from the oldest: they
     /// leave the page where it is, so the person can go on to the next link at once.
     fresh_beside: VecDeque<Instant>,
-    menus: MenuQuestions,
+    menus: PersonsQuestions,
+    copying: Copying,
+    marked_lines: PersonsQuestions,
+    finding: FindQuestions,
 }
 
 /// Pointer moves and wheel turns, which can come far faster than a page is
@@ -267,7 +346,7 @@ pub struct Session {
 #[derive(Debug, Default)]
 struct Motion {
     pointer: Option<(f32, f32, bool)>,
-    wheel: Option<f32>,
+    wheel: Option<[f32; 2]>,
     unanswered: u32,
 }
 
@@ -292,7 +371,10 @@ impl Session {
             clicks: 0,
             fresh_click: None,
             fresh_beside: VecDeque::new(),
-            menus: MenuQuestions::default(),
+            menus: PersonsQuestions::default(),
+            copying: Copying::default(),
+            marked_lines: PersonsQuestions::default(),
+            finding: FindQuestions::default(),
         }
     }
 
@@ -329,7 +411,10 @@ impl Session {
         self.clicks = 0;
         self.fresh_click = None;
         self.fresh_beside.clear();
-        self.menus.since = None;
+        self.menus.awaited = None;
+        self.marked_lines.awaited = None;
+        self.finding.close();
+        self.forget_copy();
         self.motion.pointer = None;
         self.motion.wheel = None;
         self.page
@@ -441,10 +526,12 @@ impl Session {
     }
 
     /// The browser did not look for this long, in which a link may have waited for it.
-    pub fn not_looked(&mut self, time: Duration) {
-        let waiting = [&mut self.fresh_click, &mut self.menus.since];
+    pub fn not_looked(&mut self, time: Duration, now: Instant) {
+        let menu = self.menus.awaited.as_mut().map(|(_, at)| at);
+        let waiting = [self.fresh_click.as_mut(), menu, self.copying.since.as_mut()];
         for at in waiting.into_iter().flatten().chain(&mut self.fresh_beside) {
-            *at += time;
+            // What was asked only now did not wait.
+            *at = (*at + time).min(now);
         }
     }
 
@@ -453,25 +540,121 @@ impl Session {
         self.fresh_click = None;
         self.fresh_beside.clear();
         self.forget_menu();
+        self.marked_lines.awaited = None;
+        self.forget_copy();
+    }
+
+    /// Numbers a new question for what is marked, to look for it.
+    pub fn ask_marked_line(&mut self, now: Instant) -> u32 {
+        self.marked_lines.ask(now)
+    }
+
+    /// The person looks for these words now: [`Session::find_due`] says when to ask.
+    pub fn find(&mut self, words: String) {
+        self.finding.open = true;
+        self.finding.steps.clear();
+        self.finding.words = Some(words);
+    }
+
+    /// The person wants the next match, or the one before.
+    pub fn find_next(&mut self, forward: bool) {
+        if self.finding.open && self.finding.steps.len() < MOST_STEPS {
+            self.finding.steps.push_back(forward);
+        }
+    }
+
+    /// The question to ask now, if one waits and all before it are answered.
+    pub fn find_due(&mut self) -> Option<ToPage> {
+        let finding = &mut self.finding;
+        if finding.answered < finding.asked {
+            return None;
+        }
+        let number = finding.asked + 1;
+        let question = match finding.words.take() {
+            Some(words) => ToPage::Find { number, words },
+            None => ToPage::FindNext {
+                number,
+                forward: finding.steps.pop_front()?,
+            },
+        };
+        finding.asked = number;
+        Some(question)
+    }
+
+    /// The person looks for nothing any more. Whether they did.
+    pub fn close_find(&mut self) -> bool {
+        self.finding.close()
     }
 
     /// Numbers a new question what a menu is about; only the latest one opens a menu.
     pub fn ask_menu(&mut self, now: Instant) -> u32 {
-        self.menus.asked += 1;
-        self.menus.since = Some(now);
-        self.menus.asked
+        self.menus.ask(now)
     }
 
     /// The person did something else: no menu opens for an answer that still comes.
     pub fn forget_menu(&mut self) {
-        self.menus.since = None;
+        self.menus.awaited = None;
     }
 
     /// Whether the answer that came now still opens a menu: as with a link, not when the
     /// person asked too long ago.
     pub fn take_menu(&mut self, now: Instant) -> bool {
-        let since = self.menus.since.take();
-        since.is_some_and(|at| now.saturating_duration_since(at) <= LONGEST_CLICK)
+        let awaited = self.menus.awaited.take();
+        awaited.is_some_and(|(_, at)| now.saturating_duration_since(at) <= LONGEST_CLICK)
+    }
+
+    /// Numbers a new question for the marked text; only the answer to the latest one counts.
+    pub fn ask_copy(&mut self, now: Instant) -> u32 {
+        self.forget_menu();
+        self.await_copy(now);
+        self.copying.questions.ask(now)
+    }
+
+    /// The person asked to copy, but the page process is not asked, as it does not answer.
+    /// Answers to what it was asked before are late.
+    pub fn await_copy(&mut self, now: Instant) {
+        self.forget_copy();
+        self.copying.since = Some(now);
+    }
+
+    /// No text that still comes reaches the clipboard.
+    fn forget_copy(&mut self) {
+        self.copying.questions.awaited = None;
+        self.copying.since = None;
+        self.copying.text = String::new();
+    }
+
+    /// Whether the answer that came now still counts.
+    pub fn take_copy(&mut self, now: Instant) -> bool {
+        let left = self.copy_wait(now);
+        self.forget_copy();
+        left.is_some_and(|left| !left.is_zero())
+    }
+
+    /// How much longer the answer still counts, if one is awaited.
+    pub fn copy_wait(&self, now: Instant) -> Option<Duration> {
+        let since = self.copying.since?;
+        Some(COPY_WAIT.saturating_sub(now.saturating_duration_since(since)))
+    }
+
+    /// Whether the person has waited too long for the text by now. Said once; whatever still
+    /// comes is late.
+    pub fn copy_is_over(&mut self, now: Instant) -> bool {
+        let is_over = self.copy_wait(now) == Some(Duration::ZERO);
+        if is_over {
+            self.forget_copy();
+        }
+        is_over
+    }
+
+    /// Whether a message about the marked text is about the latest question, or late. It is
+    /// neither if none like it can come now.
+    fn is_copy_awaited(&self, number: u32) -> Result<bool, Fault> {
+        let questions = &self.copying.questions;
+        if !questions.is_next(number) {
+            return Err(Fault::BadMessage("text to copy that was not asked for"));
+        }
+        Ok(questions.is_awaited(number) && self.opened == self.page)
     }
 
     /// The pointer moved to this point, with its main button `held` down or not.
@@ -479,9 +662,11 @@ impl Session {
         self.motion.pointer = Some((x, y, held));
     }
 
-    /// The wheel turned, asking to go `y` CSS pixels down the page.
-    pub fn wheel(&mut self, y: f32) {
-        *self.motion.wheel.get_or_insert(0.0) += y;
+    /// The wheel turned, asking to go `x` CSS pixels to the right and `y` down the page.
+    pub fn wheel(&mut self, x: f32, y: f32) {
+        let sum = self.motion.wheel.get_or_insert_default();
+        sum[0] += x;
+        sum[1] += y;
     }
 
     /// The merged pointer move and wheel turn to send now: none while the last
@@ -500,7 +685,7 @@ impl Session {
         let due: Vec<ToPage> = pointer
             .map(|(x, y, held)| ToPage::PointerMoved { x, y, held })
             .into_iter()
-            .chain(wheel.map(|y| ToPage::Wheel { y }))
+            .chain(wheel.map(|[x, y]| ToPage::Wheel { x, y }))
             .collect();
         self.motion.unanswered += due.len() as u32;
         due
@@ -603,11 +788,40 @@ impl Session {
                 }
                 Outcome::BeforeGone
             }
-            (Phase::Running, ToBrowser::MenuAt { number, link }) => {
-                let MenuQuestions {
-                    asked, answered, ..
-                } = self.menus;
-                if number != answered + 1 || number > asked {
+            (Phase::Running, ToBrowser::MarkedLine { number, text }) => {
+                if !self.marked_lines.is_next(number) {
+                    let what = "a marked line never asked for";
+                    return Outcome::Stop(Fault::BadMessage(what));
+                }
+                self.marked_lines.answered = number;
+                if self.opened != self.page || !self.marked_lines.is_awaited(number) {
+                    return Outcome::Late;
+                }
+                self.marked_lines.awaited = None;
+                Outcome::MarkedLine(text)
+            }
+            (Phase::Running, ToBrowser::Found { number, found }) => {
+                let finding = &mut self.finding;
+                if number == 0 || !(finding.answered..=finding.asked).contains(&number) {
+                    let what = "a number of matches never asked for";
+                    return Outcome::Stop(Fault::BadMessage(what));
+                }
+                finding.answered = number;
+                let counts = finding.open && number == finding.asked && finding.words.is_none();
+                if self.opened != self.page || !counts {
+                    return Outcome::Late;
+                }
+                Outcome::Found(found)
+            }
+            (
+                Phase::Running,
+                ToBrowser::MenuAt {
+                    number,
+                    marked,
+                    link,
+                },
+            ) => {
+                if !self.menus.is_next(number) {
                     let what = "an answer about a menu never asked for";
                     return Outcome::Stop(Fault::BadMessage(what));
                 }
@@ -615,14 +829,42 @@ impl Session {
                 if self.opened != self.page {
                     return Outcome::Late;
                 }
-                if link.is_some() && !self.loading.ready {
-                    let what = "a menu about a link of a page that is not ready";
+                if (link.is_some() || marked) && !self.loading.ready {
+                    let what = "a menu about something of a page that is not ready";
                     return Outcome::Stop(Fault::BadMessage(what));
                 }
-                if number < asked || self.menus.since.is_none() {
+                if !self.menus.is_awaited(number) {
                     return Outcome::Late;
                 }
-                Outcome::MenuAt(link)
+                Outcome::MenuAt(MenuAbout { marked, link })
+            }
+            (Phase::Running, ToBrowser::CopiedText { number, text }) => {
+                match self.is_copy_awaited(number) {
+                    Err(fault) => Outcome::Stop(fault),
+                    Ok(false) => Outcome::Late,
+                    Ok(true) if !self.loading.ready => Outcome::Stop(Fault::BadMessage(
+                        "text to copy of a page that is not ready",
+                    )),
+                    Ok(true) if self.copying.text.len() + text.len() > MAX_COPIED => {
+                        Outcome::Stop(Fault::BadMessage("more text to copy than there may be"))
+                    }
+                    Ok(true) => {
+                        self.copying.text += &text;
+                        Outcome::MoreText
+                    }
+                }
+            }
+            (Phase::Running, ToBrowser::CopyEnd { number, whole }) => {
+                let is_awaited = match self.is_copy_awaited(number) {
+                    Err(fault) => return Outcome::Stop(fault),
+                    Ok(is_awaited) => is_awaited,
+                };
+                self.copying.questions.answered = number;
+                let text = std::mem::take(&mut self.copying.text);
+                if !is_awaited {
+                    return Outcome::Late;
+                }
+                Outcome::Copied(whole.then_some(text).ok_or(TooLong))
             }
             (
                 Phase::Running,
@@ -718,7 +960,7 @@ impl Session {
                     problem,
                 }
             }
-            (Phase::Running, ToBrowser::Scrolled { y }) => Outcome::Scrolled(y),
+            (Phase::Running, ToBrowser::Scrolled { x, y }) => Outcome::Scrolled([x, y]),
             (Phase::Running, ToBrowser::MotionHandled) => {
                 match self.motion.unanswered.checked_sub(1) {
                     Some(left) => {
@@ -1014,8 +1256,8 @@ mod tests {
         assert!(session.ready() && !session.takes_contents());
         let copied = session.receive(picture_for(1));
         assert!(matches!(copied, Outcome::Copy { .. }));
-        let scrolled = session.receive(ToBrowser::Scrolled { y: 1.0 });
-        assert_eq!(scrolled, Outcome::Scrolled(1.0));
+        let scrolled = session.receive(ToBrowser::Scrolled { x: 0.0, y: 1.0 });
+        assert_eq!(scrolled, Outcome::Scrolled([0.0, 1.0]));
         session.clicked(Instant::now());
         assert!(matches!(
             session.receive(link()),
@@ -1315,10 +1557,10 @@ mod tests {
     fn moves_and_wheel_turns_merge_until_the_last_ones_are_answered() {
         let mut session = running();
         assert_eq!(session.motion_due(), []);
-        session.wheel(100.0);
-        assert_eq!(session.motion_due(), [ToPage::Wheel { y: 100.0 }]);
-        session.wheel(100.0);
-        session.wheel(-30.0);
+        session.wheel(0.0, 100.0);
+        assert_eq!(session.motion_due(), [ToPage::Wheel { x: 0.0, y: 100.0 }]);
+        session.wheel(0.0, 100.0);
+        session.wheel(8.0, -30.0);
         session.pointer_moved(1.0, 2.0, false);
         session.pointer_moved(3.0, 4.0, true);
         assert_eq!(session.motion_due(), []);
@@ -1334,21 +1576,21 @@ mod tests {
                     y: 4.0,
                     held: true
                 },
-                ToPage::Wheel { y: 70.0 }
+                ToPage::Wheel { x: 8.0, y: 70.0 }
             ]
         );
         // Both have to be answered before the next.
-        session.wheel(5.0);
+        session.wheel(0.0, 5.0);
         session.receive(ToBrowser::MotionHandled);
         assert_eq!(session.motion_due(), []);
         // A key does not wait, nor does what came before it.
-        assert_eq!(session.motion_now(), [ToPage::Wheel { y: 5.0 }]);
+        assert_eq!(session.motion_now(), [ToPage::Wheel { x: 0.0, y: 5.0 }]);
     }
 
     #[test]
     fn an_answer_to_input_never_sent_stops_the_page() {
         let mut session = running();
-        session.wheel(1.0);
+        session.wheel(0.0, 1.0);
         session.motion_due();
         session.receive(ToBrowser::MotionHandled);
         assert!(matches!(
@@ -1360,8 +1602,8 @@ mod tests {
     #[test]
     fn the_scroll_position_passes_once_running() {
         assert_eq!(
-            running().receive(ToBrowser::Scrolled { y: 40.0 }),
-            Outcome::Scrolled(40.0)
+            running().receive(ToBrowser::Scrolled { x: 7.0, y: 40.0 }),
+            Outcome::Scrolled([7.0, 40.0])
         );
     }
 
@@ -1375,6 +1617,7 @@ mod tests {
     fn menu(number: u32) -> ToBrowser {
         ToBrowser::MenuAt {
             number,
+            marked: false,
             link: Some(PAGE.into()),
         }
     }
@@ -1383,7 +1626,12 @@ mod tests {
     fn a_menu_is_about_what_the_latest_question_asked() {
         let now = Instant::now();
         let after = |seconds| now + Duration::from_secs(seconds);
-        let opens = || Outcome::MenuAt(Some(PAGE.into()));
+        let opens = || {
+            Outcome::MenuAt(MenuAbout {
+                marked: false,
+                link: Some(PAGE.into()),
+            })
+        };
 
         let mut session = ready();
         assert!(stops(&mut session, menu(1)), "never asked");
@@ -1419,16 +1667,242 @@ mod tests {
         // The browser was busy itself.
         let mut session = ready();
         session.ask_menu(now);
-        session.not_looked(Duration::from_secs(20));
+        session.not_looked(Duration::from_secs(20), after(20));
         assert!(session.take_menu(after(25)));
 
         // Of a page that does not show there is no link to know of, but there is a menu.
         let mut session = opened(PAGE);
         let number = session.ask_menu(now);
-        let none = ToBrowser::MenuAt { number, link: None };
-        assert_eq!(session.receive(none), Outcome::MenuAt(None));
+        let on = |number, marked| ToBrowser::MenuAt {
+            number,
+            marked,
+            link: None,
+        };
+        let about = Outcome::MenuAt(MenuAbout::default());
+        assert_eq!(session.receive(on(number, false)), about);
+        let number = session.ask_menu(now);
+        assert!(stops(&mut session, on(number, true)));
+        let mut session = opened(PAGE);
         let number = session.ask_menu(now);
         assert!(stops(&mut session, menu(number)));
+    }
+
+    fn found(number: u32, count: u32) -> ToBrowser {
+        let found = matches(count);
+        ToBrowser::Found { number, found }
+    }
+
+    fn matches(count: u32) -> Found {
+        Found {
+            current: count.min(1),
+            count,
+            more: false,
+        }
+    }
+
+    #[test]
+    fn one_question_about_words_is_asked_at_a_time() {
+        let find = |number, words: &str| {
+            let words = words.into();
+            Some(ToPage::Find { number, words })
+        };
+        let next = |number, forward| Some(ToPage::FindNext { number, forward });
+
+        let mut session = ready();
+        assert!(stops(&mut session, found(0, 0)));
+        assert!(stops(&mut ready(), found(1, 1)), "never asked");
+
+        let mut session = ready();
+        session.find_next(true);
+        assert_eq!(session.find_due(), None, "the bar is not open");
+        session.find("w".into());
+        assert_eq!(session.find_due(), find(1, "w"));
+        // Typed on before the answer: only the latest words are asked for, and what the
+        // answer says of the ones before does not count.
+        session.find("wo".into());
+        session.find_next(true);
+        session.find("wor".into());
+        session.find_next(false);
+        assert_eq!(session.find_due(), None);
+        assert_eq!(session.receive(found(1, 9)), Outcome::Late);
+        assert_eq!(session.find_due(), find(2, "wor"));
+        assert_eq!(session.receive(found(2, 3)), Outcome::Found(matches(3)));
+        assert_eq!(session.find_due(), next(3, false));
+        assert_eq!(session.find_due(), None);
+        // More of the page came before the page process heard that.
+        assert_eq!(session.receive(found(2, 4)), Outcome::Late);
+        assert_eq!(session.receive(found(3, 4)), Outcome::Found(matches(4)));
+        assert_eq!(session.receive(found(3, 5)), Outcome::Found(matches(5)));
+        assert!(stops(&mut session, found(2, 4)), "it had answered the next");
+
+        // Of a held key only so many steps wait.
+        let mut session = ready();
+        session.find("w".into());
+        for _ in 0..100 {
+            session.find_next(true);
+        }
+        let mut asked = 0;
+        while session.find_due().is_some() {
+            asked += 1;
+            session.receive(found(asked, 3));
+        }
+        assert_eq!(asked as usize, 1 + MOST_STEPS);
+
+        // Closed, and on another page.
+        let mut session = ready();
+        session.find("w".into());
+        session.find_due();
+        session.find_next(true);
+        assert!(session.close_find() && !session.close_find());
+        assert_eq!(session.receive(found(1, 1)), Outcome::Late);
+        assert_eq!(session.find_due(), None);
+        session.find("x".into());
+        session.find_due();
+        let number = session.next_page(PAGE);
+        assert!(!session.close_find());
+        assert_eq!(session.receive(found(2, 1)), Outcome::Late);
+        session.receive(ToBrowser::PageOpened { number });
+        assert_eq!(session.receive(found(2, 1)), Outcome::Late);
+    }
+
+    #[test]
+    fn a_marked_line_is_the_one_answer_to_the_latest_question() {
+        let line = |number, text: &str| ToBrowser::MarkedLine {
+            number,
+            text: text.into(),
+        };
+        let now = Instant::now();
+        assert!(stops(&mut ready(), line(1, "")));
+        let mut session = ready();
+        session.ask_marked_line(now);
+        session.ask_marked_line(now);
+        assert_eq!(session.receive(line(1, "old")), Outcome::Late);
+        let new = Outcome::MarkedLine("new".into());
+        assert_eq!(session.receive(line(2, "new")), new);
+        assert!(stops(&mut session, line(2, "new")));
+        let mut session = ready();
+        session.ask_marked_line(now);
+        session.hidden();
+        assert_eq!(session.receive(line(1, "late")), Outcome::Late);
+    }
+
+    fn piece(number: u32, text: &str) -> ToBrowser {
+        ToBrowser::CopiedText {
+            number,
+            text: text.into(),
+        }
+    }
+
+    fn copy_end(number: u32) -> ToBrowser {
+        let whole = true;
+        ToBrowser::CopyEnd { number, whole }
+    }
+
+    #[test]
+    fn text_to_copy_is_the_one_answer_to_the_latest_question() {
+        let now = Instant::now();
+        let after = |millis| now + Duration::from_millis(millis);
+        let copied = |text: &str| Outcome::Copied(Ok(text.into()));
+
+        // Nobody asked.
+        assert!(stops(&mut ready(), piece(1, "a")));
+        assert!(stops(&mut ready(), copy_end(1)));
+
+        // Once, in time.
+        let mut session = ready();
+        let first = session.ask_copy(now);
+        assert_eq!(session.receive(piece(first, "one ")), Outcome::MoreText);
+        assert_eq!(session.receive(piece(first, "two")), Outcome::MoreText);
+        assert_eq!(session.receive(copy_end(first)), copied("one two"));
+        assert!(session.take_copy(after(1999)));
+        assert!(!session.copy_is_over(after(5000)));
+        assert!(stops(&mut session, piece(first, "again")));
+        let mut session = ready();
+        let first = session.ask_copy(now);
+        assert_eq!(session.receive(copy_end(first)), copied(""));
+        assert!(!session.take_copy(after(2000)));
+        assert!(stops(&mut session, copy_end(first)), "answered twice");
+
+        // The person asked again: only that answer counts.
+        let mut session = ready();
+        let first = session.ask_copy(now);
+        assert_eq!(session.receive(piece(first, "old")), Outcome::MoreText);
+        let second = session.ask_copy(after(1000));
+        assert_eq!(session.receive(piece(first, "old")), Outcome::Late);
+        assert_eq!(session.receive(copy_end(first)), Outcome::Late);
+        assert_eq!(session.receive(piece(second, "new")), Outcome::MoreText);
+        assert_eq!(session.receive(copy_end(second)), copied("new"));
+
+        // Too long to wait for, which is said once.
+        let mut session = ready();
+        let number = session.ask_copy(now);
+        assert!(!session.copy_is_over(after(1999)));
+        assert!(session.copy_is_over(after(2000)) && !session.copy_is_over(after(2001)));
+        assert_eq!(session.receive(piece(number, "late")), Outcome::Late);
+        assert_eq!(session.receive(copy_end(number)), Outcome::Late);
+        // It was the browser that was busy.
+        let mut session = ready();
+        session.ask_copy(now);
+        session.not_looked(Duration::from_secs(3), after(3500));
+        assert!(!session.copy_is_over(after(4900)) && session.copy_is_over(after(5000)));
+        // Before the person asked.
+        let mut session = ready();
+        session.ask_copy(now);
+        session.not_looked(Duration::from_secs(3), now);
+        assert!(session.copy_is_over(after(2000)));
+        // Nor can the page process that does not answer be asked.
+        let mut session = ready();
+        session.await_copy(now);
+        assert!(session.copy_is_over(after(2000)));
+        // What it was asked before is late, even if the person asks again meanwhile.
+        let mut session = ready();
+        let number = session.ask_copy(now);
+        session.receive(piece(number, "old "));
+        assert!(session.copy_is_over(after(2000)));
+        session.await_copy(after(6000));
+        assert_eq!(session.receive(piece(number, "text")), Outcome::Late);
+        assert_eq!(session.receive(copy_end(number)), Outcome::Late);
+        assert!(session.copy_is_over(after(8000)));
+
+        // Nobody looks at the page any more, or it is another.
+        type Does = fn(&mut Session);
+        let others: [Does; 2] = [Session::hidden, |session| {
+            session.next_page(PAGE);
+        }];
+        for other in others {
+            let mut session = ready();
+            let number = session.ask_copy(now);
+            session.receive(piece(number, "one"));
+            other(&mut session);
+            assert_eq!(session.receive(piece(number, "two")), Outcome::Late);
+            assert_eq!(session.receive(copy_end(number)), Outcome::Late);
+            assert!(!session.copy_is_over(after(9000)));
+        }
+
+        // A page that does not show has nothing marked.
+        let mut session = opened(PAGE);
+        let number = session.ask_copy(now);
+        assert!(stops(&mut session, piece(number, "a")));
+        let mut session = opened(PAGE);
+        let number = session.ask_copy(now);
+        assert_eq!(session.receive(copy_end(number)), copied(""));
+    }
+
+    #[test]
+    fn text_to_copy_has_a_limit() {
+        let mut session = ready();
+        let number = session.ask_copy(Instant::now());
+        let long = "x".repeat(crate::message::COPIED_PIECE);
+        for _ in 0..MAX_COPIED / long.len() {
+            assert_eq!(session.receive(piece(number, &long)), Outcome::MoreText);
+        }
+        assert!(stops(&mut session, piece(number, "x")));
+
+        let mut session = ready();
+        let number = session.ask_copy(Instant::now());
+        let whole = false;
+        let too_long = ToBrowser::CopyEnd { number, whole };
+        assert_eq!(session.receive(too_long), Outcome::Copied(Err(TooLong)));
     }
 
     #[test]
@@ -1475,7 +1949,7 @@ mod tests {
         session.hidden();
         assert!(!session.take_click_beside(clicked));
         session.clicked(clicked);
-        session.not_looked(Duration::from_secs(20));
+        session.not_looked(Duration::from_secs(20), after(20));
         assert!(session.take_click(after(25)));
         session.clicked(clicked);
         session.hidden();
@@ -1505,7 +1979,7 @@ mod tests {
         for late in [
             link(),
             ToBrowser::Title("Before".into()),
-            ToBrowser::Scrolled { y: 5.0 },
+            ToBrowser::Scrolled { x: 0.0, y: 5.0 },
             ToBrowser::Notice(Notice::BrokenStructure),
         ] {
             assert_eq!(session.receive(late), Outcome::Late);
@@ -1529,9 +2003,9 @@ mod tests {
     fn moves_and_turns_waiting_for_the_page_before_never_reach_the_next() {
         let mut session = running();
         session.next_page(PAGE);
-        session.wheel(10.0);
-        assert_eq!(session.motion_due(), [ToPage::Wheel { y: 10.0 }]);
-        session.wheel(100.0);
+        session.wheel(0.0, 10.0);
+        assert_eq!(session.motion_due(), [ToPage::Wheel { x: 0.0, y: 10.0 }]);
+        session.wheel(0.0, 100.0);
         session.pointer_moved(1.0, 2.0, false);
         session.next_page(PAGE);
         // The turn sent before is still answered.

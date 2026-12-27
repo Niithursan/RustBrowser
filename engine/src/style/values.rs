@@ -13,8 +13,8 @@
 //! `text-transform`, solid `text-decoration` lines, `white-space`, `word-break`,
 //! `overflow-wrap`, `vertical-align`), the box model (`width`, `height` and their minimums and
 //! maximums, margins, padding, borders, `border-radius`, `box-sizing`), positioning (`position`
-//! with `sticky` as `static`, `top`, `right`, `bottom`, `left`, `z-index`, `float`,
-//! `clear`), `opacity`, `visibility`, `overflow` (`visible` and `hidden`),
+//! with a `sticky` that never moves, `top`, `right`, `bottom`, `left`, `z-index`, `float`,
+//! `clear`), `opacity`, `visibility`, `overflow` and its two longhands,
 //! backgrounds with CSS 2's values (a colour and one picture, its repeat,
 //! position and attachment), lists
 //! (`list-style` with CSS 2's types, but no picture), `counter-reset`,
@@ -32,6 +32,7 @@
 //! ([`super::variables`]).
 
 use super::grid::{self, Areas, GridFlow, GridLine, TrackList, TrackSize};
+use super::transform;
 use super::variables::Pending;
 use super::{BOTTOM, LEFT, RIGHT, TOP};
 use crate::css::color;
@@ -104,6 +105,12 @@ impl Display {
         matches!(self, Display::Row | Display::Cell | Display::Caption)
             || self.is_row_group()
             || self.is_column()
+    }
+
+    /// Whether it places what is directly in it itself, so that white space there does not
+    /// count.
+    pub fn places_children(self) -> bool {
+        self.holds_items() || self.is_table() || self.is_row_group() || self == Display::Row
     }
 
     pub fn is_row_group(self) -> bool {
@@ -205,12 +212,18 @@ pub enum WhiteSpace {
     NoWrap,
     PreWrap,
     PreLine,
+    /// Like `PreWrap`, but spaces also take their room at the end of a line, and a line
+    /// may end after each of them.
+    BreakSpaces,
 }
 
 impl WhiteSpace {
     /// Runs of spaces and tabs show as one space.
     pub fn collapses(self) -> bool {
-        !matches!(self, WhiteSpace::Pre | WhiteSpace::PreWrap)
+        !matches!(
+            self,
+            WhiteSpace::Pre | WhiteSpace::PreWrap | WhiteSpace::BreakSpaces
+        )
     }
 
     /// A line feed in the text ends the line.
@@ -224,6 +237,18 @@ impl WhiteSpace {
     }
 }
 
+impl Overflow {
+    pub fn name(self) -> &'static str {
+        match self {
+            Overflow::Visible => "visible",
+            Overflow::Hidden => "hidden",
+            Overflow::Clip => "clip",
+            Overflow::Scroll => "scroll",
+            Overflow::Auto => "auto",
+        }
+    }
+}
+
 /// Where a line may end inside words, and whether it may between them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum WordBreak {
@@ -234,6 +259,18 @@ pub enum WordBreak {
     KeepAll,
     /// The old name for `overflow-wrap: anywhere`.
     BreakWord,
+}
+
+/// What becomes of the contents that reach out of a box in one direction.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Overflow {
+    Visible,
+    Hidden,
+    /// As hidden, but the box does nothing else that one that hides does.
+    Clip,
+    Scroll,
+    /// They can be scrolled to if there are any.
+    Auto,
 }
 
 /// Whether a word that a whole line is too short for is broken.
@@ -280,13 +317,14 @@ pub enum BoxSizing {
     BorderBox,
 }
 
-/// `sticky` acts as `static`: the box stays where it is in the page.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Position {
     Static,
     Relative,
     Absolute,
     Fixed,
+    /// The box stays where it is in the page, whatever its offsets say.
+    Sticky,
 }
 
 impl Position {
@@ -573,9 +611,13 @@ pub enum Property {
     Float,
     Clear,
     Opacity,
+    Transform,
+    BoxOrient,
+    LineClamp,
     Visibility,
     UserSelect,
-    Overflow,
+    OverflowX,
+    OverflowY,
     ListStyleType,
     ListStylePosition,
     Quotes,
@@ -649,6 +691,7 @@ const FLEX: [Property; 3] = [
     Property::FlexBasis,
 ];
 const FLEX_FLOW: [Property; 2] = [Property::FlexDirection, Property::FlexWrap];
+const OVERFLOWS: [Property; 2] = [Property::OverflowX, Property::OverflowY];
 const GAPS: [Property; 2] = [Property::RowGap, Property::ColumnGap];
 const PLACE_ITEMS: [Property; 2] = [Property::AlignItems, Property::JustifyItems];
 const PLACE_SELF: [Property; 2] = [Property::AlignSelf, Property::JustifySelf];
@@ -675,7 +718,7 @@ pub const RADII: [Property; 4] = [
 ];
 
 impl Property {
-    pub const COUNT: usize = 101;
+    pub const COUNT: usize = 105;
 
     pub fn index(self) -> usize {
         self as usize
@@ -887,6 +930,18 @@ pub enum Declared {
     Clear(Clear),
     /// 0 to 1.
     Opacity(f32),
+    /// `display: -webkit-box` or `-webkit-inline-box`: what it is depends on other properties.
+    OldBox {
+        is_inline: bool,
+    },
+    /// `-webkit-box-orient`.
+    BoxOrient {
+        vertical: bool,
+    },
+    /// `-webkit-line-clamp`, `None` for `none`.
+    LineClamp(Option<u32>),
+    /// How far each function of a `transform` moves the box to the right and down.
+    Moves(Option<Vec<[Length; 2]>>),
     Visibility {
         visible: bool,
         /// `collapse`: a row or column takes no room.
@@ -894,9 +949,8 @@ pub enum Declared {
     },
     /// Whether a person can mark the text. `None` is `auto`: as around it.
     UserSelect(Option<bool>),
-    Overflow {
-        hidden: bool,
-    },
+    /// In one direction.
+    Overflow(Overflow),
     ListStyle(ListStyle),
     /// `list-style-position`.
     MarkerInside(bool),
@@ -974,15 +1028,17 @@ pub type ImageAt<'a> = &'a mut dyn FnMut(&str) -> ImageId;
 /// from left to right and down in every page: `margin-inline-start` is `margin-left`.
 /// What is no such name comes back as it is.
 fn physical(name: &str) -> Cow<'_, str> {
-    let corner = match name {
+    let other = match name {
         "border-start-start-radius" => "border-top-left-radius",
         "border-start-end-radius" => "border-top-right-radius",
         "border-end-end-radius" => "border-bottom-right-radius",
         "border-end-start-radius" => "border-bottom-left-radius",
+        "overflow-inline" => "overflow-x",
+        "overflow-block" => "overflow-y",
         _ => "",
     };
-    if !corner.is_empty() {
-        return Cow::Borrowed(corner);
+    if !other.is_empty() {
+        return Cow::Borrowed(other);
     }
     // What they were called before the standard had them.
     let old = ["-webkit-margin-", "-webkit-padding-", "-webkit-border-"];
@@ -1050,7 +1106,7 @@ pub fn read(
     image: ImageAt<'_>,
 ) -> Result<Vec<(Property, Declared)>, Dropped> {
     let name = declaration.name.to_ascii_lowercase();
-    // The names flexbox and round corners had at first, and the one most pages still use
+    // The names flexbox, round corners and `transform` had at first, and the one most pages still use
     // for `user-select`.
     let name = match name.strip_prefix("-webkit-") {
         Some(
@@ -1066,6 +1122,7 @@ pub fn read(
             | "align-content"
             | "align-items"
             | "align-self"
+            | "transform"
             | "user-select"
             | "border-top-left-radius"
             | "border-top-right-radius"
@@ -1143,9 +1200,13 @@ pub fn read(
         "float" => Property::Float,
         "clear" => Property::Clear,
         "opacity" => Property::Opacity,
+        "transform" => Property::Transform,
+        "-webkit-box-orient" => Property::BoxOrient,
+        "-webkit-line-clamp" => Property::LineClamp,
         "visibility" => Property::Visibility,
         "user-select" => Property::UserSelect,
-        "overflow" => Property::Overflow,
+        "overflow-x" => Property::OverflowX,
+        "overflow-y" => Property::OverflowY,
         "list-style-type" => Property::ListStyleType,
         "list-style-position" => Property::ListStylePosition,
         "quotes" => Property::Quotes,
@@ -1204,6 +1265,7 @@ pub fn read(
         | "background"
         | "flex"
         | "flex-flow"
+        | "overflow"
         | "gap"
         | "grid-gap"
         | "place-content"
@@ -1312,9 +1374,14 @@ pub fn read(
         Property::Float => single(&values).and_then(float),
         Property::Clear => single(&values).and_then(clear),
         Property::Opacity => one(&values).and_then(opacity),
+        Property::Transform => transform::read(&values),
+        Property::BoxOrient => single(&values).and_then(box_orient),
+        Property::LineClamp => one(&values).and_then(line_clamp),
         Property::Visibility => single(&values).and_then(visibility),
         Property::UserSelect => single(&values).and_then(user_select),
-        Property::Overflow => single(&values).and_then(overflow),
+        Property::OverflowX | Property::OverflowY => {
+            single(&values).and_then(overflow).map(Declared::Overflow)
+        }
         Property::ListStyleType => single(&values)
             .and_then(list_style)
             .map(Declared::ListStyle),
@@ -1526,6 +1593,7 @@ fn white_space(value: &Value) -> Option<Declared> {
         "nowrap" => WhiteSpace::NoWrap,
         "pre-wrap" => WhiteSpace::PreWrap,
         "pre-line" => WhiteSpace::PreLine,
+        "break-spaces" => WhiteSpace::BreakSpaces,
         _ => return None,
     }))
 }
@@ -1552,10 +1620,11 @@ fn vertical_align(item: Sibling<'_>) -> Option<Declared> {
 
 fn position(value: &Value) -> Option<Declared> {
     Some(Declared::Position(match keyword(value).as_str() {
-        "static" | "sticky" | "-webkit-sticky" => Position::Static,
+        "static" => Position::Static,
         "relative" => Position::Relative,
         "absolute" => Position::Absolute,
         "fixed" => Position::Fixed,
+        "sticky" | "-webkit-sticky" => Position::Sticky,
         _ => return None,
     }))
 }
@@ -1578,6 +1647,23 @@ pub fn integer((value, inner): Sibling<'_>) -> Option<i32> {
             _ => None,
         },
     }
+}
+
+fn box_orient(value: &Value) -> Option<Declared> {
+    let vertical = match keyword(value).as_str() {
+        "horizontal" | "inline-axis" => false,
+        "vertical" | "block-axis" => true,
+        _ => return None,
+    };
+    Some(Declared::BoxOrient { vertical })
+}
+
+fn line_clamp(value: Sibling<'_>) -> Option<Declared> {
+    if keyword(value.0) == "none" {
+        return Some(Declared::LineClamp(None));
+    }
+    let lines = u32::try_from(integer(value)?).ok()?;
+    (lines > 0).then_some(Declared::LineClamp(Some(lines)))
 }
 
 fn flex_direction(value: &Value) -> Option<Declared> {
@@ -1894,14 +1980,16 @@ fn of_table(property: Property, keyword: &str) -> Option<Declared> {
     })
 }
 
-/// Boxes that scroll inside the page are not supported.
-fn overflow(value: &Value) -> Option<Declared> {
-    let hidden = match keyword(value).as_str() {
-        "visible" => false,
-        "hidden" => true,
+fn overflow(value: &Value) -> Option<Overflow> {
+    Some(match keyword(value).as_str() {
+        "visible" => Overflow::Visible,
+        "hidden" => Overflow::Hidden,
+        "clip" => Overflow::Clip,
+        "scroll" => Overflow::Scroll,
+        // The second is an old name for it.
+        "auto" | "overlay" => Overflow::Auto,
         _ => return None,
-    };
-    Some(Declared::Overflow { hidden })
+    })
 }
 
 fn list_style(value: &Value) -> Option<ListStyle> {
@@ -2430,6 +2518,7 @@ fn shorthand(
         "list-style" => vec![Property::ListStyleType, Property::ListStylePosition],
         "flex" => FLEX.to_vec(),
         "flex-flow" => FLEX_FLOW.to_vec(),
+        "overflow" => OVERFLOWS.to_vec(),
         "gap" | "grid-gap" => GAPS.to_vec(),
         "place-content" => vec![Property::AlignContent, Property::JustifyContent],
         "place-items" => PLACE_ITEMS.to_vec(),
@@ -2485,6 +2574,15 @@ fn shorthand(
                     .zip([row.clone(), column.clone()])
                     .collect(),
             )
+        }
+        "overflow" => {
+            let (across, down) = match whole[..] {
+                [(both, _)] => (both, both),
+                [(across, _), (down, _)] => (across, down),
+                _ => return None,
+            };
+            let values = [overflow(across)?, overflow(down)?].map(Declared::Overflow);
+            Some(OVERFLOWS.into_iter().zip(values).collect())
         }
         "place-content" => place_content(&whole),
         "place-items" => place_item(PLACE_ITEMS, &whole),
@@ -2547,6 +2645,8 @@ fn display(values: &[Sibling<'_>]) -> Option<Declared> {
             "inline-block" => Display::InlineBlock,
             "flex" | "-webkit-flex" => Display::Flex,
             "inline-flex" | "-webkit-inline-flex" => Display::InlineFlex,
+            "-webkit-box" => return Some(Declared::OldBox { is_inline: false }),
+            "-webkit-inline-box" => return Some(Declared::OldBox { is_inline: true }),
             "grid" => Display::Grid,
             "inline-grid" => Display::InlineGrid,
             "table" => Display::Table,
@@ -3162,7 +3262,18 @@ mod tests {
             "text-indent: 1em hanging",
             "letter-spacing: 10%",
             "text-transform: full-width",
-            "white-space: break-spaces",
+            "white-space: break-words",
+            "transform: rotate(9deg)",
+            "transform: translate(5px) scale(2)",
+            "transform: translate(5px, 5px, 5px)",
+            "transform: translate(5px 5px)",
+            "transform: translate()",
+            "transform: translateX(5)",
+            "transform: translate(auto)",
+            "transform: 5px",
+            "-webkit-line-clamp: 0",
+            "-webkit-line-clamp: 2px",
+            "-webkit-box-orient: up",
             "vertical-align: upper",
         ] {
             assert!(parse(dropped).is_err(), "{dropped}");
@@ -3287,7 +3398,6 @@ mod tests {
                 collapses: true
             }
         );
-        assert_eq!(one("overflow: hidden"), Declared::Overflow { hidden: true });
         for dropped in [
             "top: 3",
             "z-index: 1.5",
@@ -3295,12 +3405,29 @@ mod tests {
             "float: center",
             "clear: all",
             "opacity: half",
-            "overflow: scroll",
-            "overflow: auto",
-            "overflow: hidden visible",
+            "overflow: none",
+            "overflow: auto auto auto",
+            "overflow-x: auto hidden",
         ] {
             assert!(parse(dropped).is_err(), "{dropped}");
         }
+    }
+
+    #[test]
+    fn overflow_is_said_for_both_directions_or_each() {
+        let read = |text: &str| parse(text).unwrap();
+        let of = |x, y| {
+            let [x, y] = [x, y].map(Declared::Overflow);
+            vec![(Property::OverflowX, x), (Property::OverflowY, y)]
+        };
+        use Overflow::{Auto, Clip, Hidden, Scroll, Visible};
+        assert_eq!(read("overflow: hidden"), of(Hidden, Hidden));
+        assert_eq!(read("overflow: visible scroll"), of(Visible, Scroll));
+        assert_eq!(read("overflow: clip overlay"), of(Clip, Auto));
+        assert_eq!(read("overflow-x: auto"), of(Auto, Auto)[..1]);
+        assert_eq!(read("overflow-y: hidden"), of(Hidden, Hidden)[1..]);
+        assert_eq!(read("overflow-inline: auto"), read("overflow-x: auto"));
+        assert_eq!(read("overflow-block: clip"), read("overflow-y: clip"));
     }
 
     #[test]

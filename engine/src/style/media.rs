@@ -474,7 +474,7 @@ fn resolution((value, _): Sibling<'_>) -> Option<f64> {
 
 impl Test {
     fn answer(&self, viewport: Viewport) -> Option<bool> {
-        let area = viewport.area();
+        let area = viewport.css_area();
         match self {
             Test::Fixed(answer) => *answer,
             Test::Length(side, relation, length) => {
@@ -566,7 +566,7 @@ impl Sides {
 
     /// Whether what goes by them is the same in both page areas.
     pub fn same_in(self, one: Viewport, other: Viewport) -> bool {
-        let (one, other) = (one.area(), other.area());
+        let (one, other) = (one.css_area(), other.css_area());
         (!self.width || one.width == other.width) && (!self.height || one.height == other.height)
     }
 }
@@ -589,6 +589,7 @@ mod tests {
             width: 800,
             height: 600,
             scale,
+            scrollbar: 0,
         })
     }
 

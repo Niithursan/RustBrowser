@@ -24,6 +24,7 @@ was taken over.
 | Sites recognise the person or learn what else they read | No cookies, no referring page, the same few headers for everyone, though the browser's rare name is among them (see below). Connections and files kept for later belong to one tab and one site, and Windows' check of certificates remembers nothing a site could use as a mark | `a_page_arrives_and_its_request_says_only_what_the_spec_lists`, `tabs_and_sites_share_no_connection`, `files_are_kept_only_while_the_tab_stays_on_the_site`, `whatever_a_tab_found_the_next_one_asks_for_the_same_again` |
 | One site reads another's pages or files | A page process holds one exact site; another gets a new one. A file whose server keeps it to its own site is missing elsewhere | `native_own_engine_follows_links_across_sites`, `a_file_that_another_site_keeps_to_itself_is_missing` |
 | A page uses up memory or time, or never answers | Limits on every size and number; 1 GiB for a page process and 256 MiB for the network process, checked every 10 ms; a page that does not answer for 5 seconds can be closed, and the browser never waits for one. Some pages still load for minutes or take one tab down (#297 to #299, and rules that look at the elements around many others) | `just_below_the_limit_a_page_process_stays_and_just_above_it_is_ended`, `past_256_mib_it_is_ended_whichever_memory_it_is`, `engine/tests/limits.rs`, `request-rules/tests/loader.rs`, `native_own_engine_flood_holds_nothing_up` |
+| A page puts something on the clipboard unasked | Text gets there only as the single answer to the person's own copy, from the tab being looked at, within 2 seconds and at most 8 MiB, without control characters | `text_that_a_page_process_must_not_send_is_never_copied`, `native_own_engine_copies_text` |
 | A page poses as the browser, or leads around a refusal | Refusal and stopped pages are the browser's own, with nothing from the page process on them. A link is only a request, judged like a typed address, and the tab goes by the address of the page it shows until the other site answers; a real site cannot open the browser's own pages, and nothing in the system engine by itself. The menus of a page and its links are the browser's own too | `native_own_engine_says_why_a_website_does_not_open`, `native_own_engine_stopped_page_and_reload`, `native_own_engine_follows_links_across_sites`, `native_own_engine_opens_links_beside_and_has_menus` |
 | What only tests may do reaches people | The way to our test server is left out when a build is compiled, and a release build with it fails. Packaging refuses programs with the test-only modes | `fetching/tests/shipped.rs`, `the_page_program_with_test_only_modes_says_so_to_the_packaging`, `the_network_program_with_test_only_modes_says_so_to_the_packaging` |
 | A library has a flaw or was tampered with | Exact versions with checksums in `Cargo.lock`; each library in the programs has a published review or a record of ours (`docs/library-records.md`), checked by `cargo vet`; known flaws are looked for every day, also in the newest published version | `security.yml`, `validation/test_library_records.py`, `validation/test_published_audit.py` |
@@ -327,8 +328,9 @@ each time an address is opened, Try again included, before anything is looked up
 Every website address that is not opened gives a refusal page with a reason of its own
 (`Refusal` in `src/own_place.rs`, which also lists the buttons of each). The browser writes
 all of it; a site decides only which reason it is and, if it forwarded, the address shown as
-text, without a username or password. "Open in system engine" works only where the page shown
-offers it, so a refusal page for a bad certificate leads nowhere else. The menu of a page or a
+text, without a username or password. "Open in system engine" is in the site panel, the tab
+menu and the prompt for a page that hangs too, but on a refusal page only where that page
+offers it, so one for a bad certificate leads nowhere else. The menu of a page or a
 link can open its address in the system engine too, before the own engine has asked that
 site for anything; the system engine then checks the certificate itself. That menu closes as soon as
 a refusal page shows. A site that cannot be reached, also
@@ -423,11 +425,12 @@ How each page process is kept apart and held to its limits:
 - **Picture files.** The browser hands over the bytes of the PNG, JPEG and GIF files a
   page asks for and never decodes them itself: only the page process does, behind its
   lockdown. It reads the headers of all pictures first and checks the size each claims
-  (16,384 a side, 64 megapixels, 256 MiB for all of a page's pictures). Large ones are
-  decoded one at a time, and only if the memory worked out from the header fits beside
+  (16,384 a side, 64 megapixels). Only pictures near the screen are kept decoded, 256 MiB
+  for all of them at once. They are decoded one at a time, and only if the memory worked out from the header fits beside
   the page's boxes and text, which come first: a picture never ends the page or cuts its
-  text, and neither do the words that stand for one. Damaged pictures count too, up to 512
-  MiB of pixels for all that are tried, and a large JPEG file has at most 20 scans. A picture
+  text, and neither do the words that stand for one. While a page loads, up to 512
+  MiB of pixels are decoded to find the damaged ones; any others are only found when they
+  are about to be seen, and leave their space empty. Also, a large JPEG file has at most 20 scans. A picture
   can still keep the page process from answering for more than 5 seconds (#298). Compressed text and colour profiles are skipped. A file that a decoder refuses, or
   panics on, shows as missing; the panic is caught there and the page goes on.
 - **Pictures written into an address (`data:`).** The page process reads these itself, and
@@ -529,8 +532,8 @@ How each page process is kept apart and held to its limits:
   to another page and back, when the two may have crossed. Why a file was not loaded
   stays in the browser. A page process that was taken over could at most show or keep back
   one of the notices, or the refusal page for a connection that broke off, whose texts and buttons are the browser's; **Open in system engine**
-  opens the address the browser itself knows for the tab, and only while such a notice or a
-  refusal page offers it.
+  opens the address the browser itself knows for the tab, and over a refusal or stopped page
+  only if that page offers it.
 - **Misbehaving mode (tests only).** The page program can crash, send text that is
   not UTF-8, a picture for a size never set or a message out of order, ask for a file on the
   computer, report a
@@ -581,19 +584,42 @@ How each page process is kept apart and held to its limits:
   therefore gives no more than a link to it on the page would: a new tab opens it under every rule above, the
   system engine opens only websites, and what is copied is a whole address without a
   username or password.
+- **Copying.** A page process cannot reach the clipboard, and nothing it sends gets there by
+  itself. When the person presses Ctrl+C or chooses Copy, the browser asks for the marked text in a
+  numbered question and takes one answer to the latest one, within 2 seconds, in pieces of at most
+  8 KiB and 8 MiB together, and only while that tab is selected and the person is still in the window they
+  copied in, so that a page cannot replace what they copy elsewhere meanwhile. Time in which the browser itself was
+  too busy to look is not counted. Hiding the tab or opening another page
+  ends the question, and so does asking again while the page does not answer. An answer that comes late or to an older question is dropped; one that nobody asked for,
+  a second one, one over the limit or one that is not UTF-8 ends the process. The browser removes control characters
+  but tabs and line feeds, and writes plain text only. When nothing comes or the text is too long, a notice says so
+  and the clipboard keeps what it had. What the text says is still the page's: it can differ
+  from what the page shows, as with any copied text. Page processes with a test-only mode try each of
+  these (`text_that_a_page_process_must_not_send_is_never_copied`).
+- **Finding.** The words in the find bar go to the page process of the page being searched and to
+  no other, only while the bar is open, and are never written to disk, to the session or the
+  diagnostics; the tab keeps the last ones in memory. The bar closes before a page that was typed or
+  gone back to is asked for, and before any other opens, so no page gets words that were meant
+  for the one before. The page process answers each numbered question with three numbers: which match
+  is the current one, how many there are (at most 1,000), and whether there are more. The browser writes "Searching…" and "in the part
+  shown" from what it knows itself, so a false answer gives a wrong count and nothing else. An answer
+  to no question, or with numbers that cannot be, ends the process. When the bar opens the browser also asks
+  for the marked text, once, and takes at most 200 bytes without control characters; the toolbar page only ever puts
+  them into its text field. That text is the page's choice, and it is searched for in the same page.
 - **Input.** The page area has the keyboard while its tab is in use. Each key is
   offered to the browser's shortcuts first; those never reach the page. The page
   process gets only what is done in its own page area: keys, typed text (at most
   4,096 bytes of UTF-8), pointer positions, clicks (how many in a row, up to three, and
-  whether Shift or Ctrl is held) and those of the middle button, where a menu was asked for, wheel turns and whether the area has the
+  whether Shift or Ctrl is held) and those of the middle button, where a menu was asked for, wheel turns (after where the pointer was then) and whether the area has the
   keyboard, each in a checked message. While the main button is held down it also gets
-  positions outside its area, as text is marked past the edge; they stop when the button
+  positions outside its area, as text is marked past the edge and scrollbars are dragged
+  there, at the pace of a timer; they stop when the button
   comes up, another window takes the pointer or the tab is hidden. Which text is marked
-  stays in the page process: the browser is only sent the picture. Nothing is sent before its lockdown is
+  stays in the page process until the person copies it: the browser is only sent the picture. Nothing is sent before its lockdown is
   confirmed. Pointer moves and wheel turns are merged until the last ones were
   answered, and once the page counts as hung only a change of focus is still sent,
   so little waits for a page that does not answer. What comes back is the
-  scroll position (a finite number, not negative) and the background colour sent with
+  scroll position (two finite numbers, neither negative) and the background colour sent with
   each picture; an answer to input that was never sent ends the process.
 - **`unsafe`.** The engine forbids it and the page program forbids it. It is in
   `page-bridge/src/windows.rs` with its folder, and in the page area window (`src/page_area.rs`:
@@ -1068,7 +1094,7 @@ already filtered.
 
 ## v0.16 content tools and recovery
 
-Find, zoom and print target a visible website content controller. They are refused
+In website tabs, find, zoom and print target a visible website content controller. They are refused
 on the local new-tab/library/settings panels. Native browser accelerators, zoom
 and context menus are disabled on the trusted toolbar; custom shortcuts route to
 content. No privileged IPC, host object, permission grant or TLS bypass is added

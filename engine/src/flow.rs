@@ -56,7 +56,7 @@ pub mod table;
 use table::{Grid, Kind};
 
 /// An element, or what its `::before`, `::after` or marker generates.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Source {
     pub node: NodeId,
     pub pseudo: Option<PseudoElement>,
@@ -97,6 +97,11 @@ pub struct FlowTree {
 }
 
 impl FlowTree {
+    /// Whether its boxes are in another order than the page's elements.
+    pub fn is_reordered(&self) -> bool {
+        self.reordered
+    }
+
     /// Whether it holds any visible text of the page's own, or the words of a control. What
     /// style sheets make and what stands for a missing picture are neither.
     pub fn has_text(&self, styles: &Styles) -> bool {
@@ -135,6 +140,8 @@ const ITEM_MEMORY: usize = 2000;
 /// on top of any other element: it is laid out on its own and paints what is behind it.
 const MISSING_PART_MEMORY: usize = 3000;
 const CELL_MEMORY: usize = 1300;
+/// About the most a box that scrolls on its own takes on top of any other element.
+const SCROLL_BOX_MEMORY: usize = 500;
 /// The most places ([`Grid::places`]) in all tables of a page together that share their
 /// borders; a table of ordinary cells has two for each. The borders of a table past it, or
 /// of one that they do not fit in memory for, stand beside each other.
@@ -144,12 +151,12 @@ const PLACE_MEMORY: usize = 250;
 /// About the most each byte of text takes in all of them, lists that grow
 /// included.
 const BYTE_MEMORY: usize = 130;
-/// The same where a line may end after every letter.
+/// The same where a line may end after every letter, or every space.
 const APART_MEMORY: usize = 230;
 
 /// About the most each byte of a text in `style` takes.
 fn byte_memory(style: &ComputedStyle) -> usize {
-    if style.word_break == WordBreak::BreakAll {
+    if style.word_break == WordBreak::BreakAll || style.white_space == WhiteSpace::BreakSpaces {
         APART_MEMORY
     } else {
         BYTE_MEMORY
@@ -285,7 +292,7 @@ impl Picture {
 pub enum Containing {
     /// The page area.
     Page,
-    /// The padding box of a positioned box, by its place in
+    /// The padding box of a positioned box or one with a `transform`, by its place in
     /// [`FlowTree::boxes`].
     Box(usize),
     /// A positioned inline element, by its place in [`FlowTree::layers`].
@@ -293,7 +300,7 @@ pub enum Containing {
 }
 
 /// An element that paints on its own, over what is around it in the page: a
-/// positioned or translucent one.
+/// positioned or translucent one, or one with a `transform`.
 #[derive(Clone, Debug)]
 pub struct Layer {
     pub source: Source,
@@ -549,6 +556,9 @@ struct Around {
     context: usize,
     /// What contains the boxes `position: absolute` takes out of the flow.
     containing: Containing,
+    /// The same for `position: fixed`: the page area, but for what is in a box with a
+    /// `transform`.
+    fixed: Containing,
     /// The innermost layer among the inline elements, inside the block
     /// container.
     layer: Option<usize>,
@@ -687,6 +697,7 @@ impl Building {
                 around: Around {
                     context: 0,
                     containing: Containing::Page,
+                    fixed: Containing::Page,
                     layer: None,
                 },
                 added: Added::No,
@@ -825,7 +836,8 @@ impl Building {
                                 reading.picture(source, style, picture);
                             }
                             Seen::Awaited => {
-                                let (width, height) = style::stated_size(e).unwrap_or_default();
+                                let stated = styles.stated_size(document, source.node, e);
+                                let (width, height) = stated.unwrap_or_default();
                                 let space = Picture {
                                     image: None,
                                     width,
@@ -838,7 +850,8 @@ impl Building {
                                     Missing::Broken => None,
                                     Missing::Space(Some(size)) => Some(Picture::new(None, size)),
                                     Missing::Space(None) => {
-                                        style::stated_size(e).map(|(width, height)| Picture {
+                                        let stated = styles.stated_size(document, source.node, e);
+                                        stated.map(|(width, height)| Picture {
                                             image: None,
                                             width,
                                             height,
@@ -896,6 +909,14 @@ impl Building {
                         continue;
                     }
                     reading.open(source, style);
+                    if embedded::is_film(e) {
+                        let stated = styles.stated_size(document, source.node, e);
+                        let own = OwnSize {
+                            ratio: stated.map(|(width, height)| width / height),
+                            ..embedded::OWN_SIZE
+                        };
+                        reading.stands_for(own, None, false);
+                    }
                     reading.marker(source, style, counters);
                     counters.enter(Some(e));
                     walk.push(Walk::Close(source));
@@ -1067,7 +1088,24 @@ impl Breaks {
                     })
             }));
         }
+        let text = paragraph.text.as_bytes();
+        for run in &paragraph.runs {
+            if style_of(run.source).white_space == WhiteSpace::BreakSpaces {
+                // A forced break ends the line that the last space before it is on.
+                places.extend(
+                    run.text
+                        .clone()
+                        .filter(|&at| {
+                            let next = text.get(at + 1);
+                            matches!(text.get(at), Some(b' ' | b'\t'))
+                                && next.is_some_and(|c| *c != b'\n')
+                        })
+                        .map(|at| at + 1),
+                );
+            }
+        }
         places.sort_unstable();
+        places.dedup();
         places
     }
 }
@@ -1084,6 +1122,9 @@ impl Reading<'_> {
     fn add(&mut self, source: Source, style: &ComputedStyle) {
         if style.display == Display::Cell {
             self.room.take_made(CELL_MEMORY);
+        }
+        if style.scrolls() != [false; 2] {
+            self.room.take_made(SCROLL_BOX_MEMORY);
         }
         if let Some(grid) = style.grid.as_ref().filter(|_| style.display.is_grid()) {
             self.room.take_made(grid.memory());
@@ -1296,6 +1337,7 @@ impl Reading<'_> {
             Around {
                 context: 0,
                 containing: Containing::Page,
+                fixed: Containing::Page,
                 layer: None,
             },
             |container| {
@@ -1339,7 +1381,7 @@ impl Reading<'_> {
             layer,
             inside: around.layer,
             containing: match style.position {
-                Position::Fixed => Containing::Page,
+                Position::Fixed => around.fixed,
                 _ => around.containing,
             },
             marker: None,
@@ -1562,13 +1604,17 @@ impl Reading<'_> {
         let positioned = style.positioned();
         // A flex or grid item has a `z-index` also without a position.
         let ordered = style.z_index.filter(|_| positioned || item);
-        if !positioned && ordered.is_none() && style.opacity >= 1.0 {
+        let moves = flow.is_some() && style.is_moved_box();
+        if !positioned && !moves && ordered.is_none() && style.opacity >= 1.0 {
             return None;
         }
         self.tree.layers.push(Layer {
             source,
             flow,
-            stacks: style.opacity < 1.0 || style.position == Position::Fixed || ordered.is_some(),
+            stacks: style.opacity < 1.0
+                || moves
+                || matches!(style.position, Position::Fixed | Position::Sticky)
+                || ordered.is_some(),
             context: around.context,
             z: ordered.unwrap_or(0),
             opacity: style.opacity,
@@ -1588,11 +1634,13 @@ impl Reading<'_> {
         own: Option<Containing>,
     ) -> Around {
         let stacks = |at: &usize| self.tree.layers.get(*at).is_some_and(|l| l.stacks);
+        let moves = matches!(own, Some(Containing::Box(_))) && style.is_moved_box();
         Around {
             context: layer.filter(stacks).unwrap_or(around.context),
             containing: own
-                .filter(|_| style.positioned())
+                .filter(|_| style.positioned() || moves)
                 .unwrap_or(around.containing),
+            fixed: own.filter(|_| moves).unwrap_or(around.fixed),
             layer: layer.or(around.layer),
         }
     }
@@ -1997,7 +2045,7 @@ impl Container {
 
 /// White space the CSS standard collapses: not the no-break space, nor any
 /// other wide or narrow space.
-fn is_white_space(c: char) -> bool {
+pub fn is_white_space(c: char) -> bool {
     matches!(c, ' ' | '\t' | '\n' | '\r')
 }
 
@@ -2386,7 +2434,7 @@ impl Cutter {
             let (to, end) = cut.unwrap_or((letters.len(), run.text.end));
             let taken = &letters[from..to];
             // Spaces kept exactly as written never go away.
-            let spaces = if white_space == WhiteSpace::Pre {
+            let spaces = if matches!(white_space, WhiteSpace::Pre | WhiteSpace::BreakSpaces) {
                 0
             } else {
                 taken
@@ -2521,6 +2569,7 @@ mod tests {
         assert_eq!(with("pre"), " a  b/| c ");
         assert_eq!(with("pre-wrap"), " |a  |b/| |c ");
         assert_eq!(with("pre-line"), "a |b/|c ");
+        assert_eq!(with("break-spaces"), " |a | |b/| |c ");
     }
 
     #[test]

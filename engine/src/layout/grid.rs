@@ -22,6 +22,7 @@ mod tracks;
 
 use super::item::{Body, spread, within};
 use super::{Alone, Cost, Frame, Layout, Out, Space, Walk};
+use crate::bars::{ACROSS, DOWN};
 use crate::controls::Shrinks;
 use crate::flow::Content;
 use crate::style::grid::{GridStyle, TrackList, Tracks};
@@ -664,6 +665,8 @@ impl Layout {
             self.boxes[parent].children.push(made.alone.index);
             *item_top = y;
         }
+        let end = |axis: &Axis| axis.line(axis.tracks(), true) as f32;
+        self.tracks_end = Some([left + end(&grid.columns), top + end(&grid.rows)]);
         self.flow.first_baseline = grid.baseline(false, &tops);
         self.flow.baseline = grid.baseline(true, &tops);
         self.flow.cursor = top + height;
@@ -737,11 +740,12 @@ impl Layout {
             return [0.0; 4];
         };
         let border = |side: usize| block.border[side].width;
+        let bars = self.bar_room(frame.flow);
         [
             border(LEFT),
             border(TOP),
-            block.width - border(RIGHT),
-            frame.above + height + frame.below - border(BOTTOM),
+            block.width - border(RIGHT) - bars[DOWN],
+            frame.above + height + frame.below - border(BOTTOM) - bars[ACROSS],
         ]
     }
 
