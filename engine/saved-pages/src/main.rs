@@ -2,8 +2,8 @@
 //! `engine/tests/saved-pages/README.md` explains it.
 
 use own_engine_saved_pages::folder::Folder;
-use own_engine_saved_pages::judge;
 use own_engine_saved_pages::list::{self, Entry};
+use own_engine_saved_pages::{answers, judge, tasks};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -16,6 +16,10 @@ saved-pages COMMAND [NAME...]
             (every system). Prints names and numbers only
       --details      also say what counts, with text of the pages: only on your computer
       --update-list  let the pages that pass count from now on
+  tasks     Do the reading tasks on the pages in the own engine and compare with what the
+            system engine answered (every system). Prints names and numbers only
+      --details      also say what went wrong, with text of the pages: only on your computer
+      --update-list  let the tasks that pass count from now on
   memory    Open the pages in page processes and compare the most memory they take with
             their budgets (Windows, after `cargo build --release -p rust-browser-page`).
             Prints names and numbers only
@@ -25,6 +29,7 @@ saved-pages COMMAND [NAME...]
   by-hand   The same for pages that a person has to open, in a window
   record    Record the system engine's layout again, of the pages as they are
   compare   Record it again and compare with what was recorded, changing nothing
+  answers   Record what the system engine answers to the reading tasks
   measure   Measure the system engine's memory and times; use the computer for nothing else
 
 Without names, `save` and `by-hand` take the pages that are not there yet, and the others
@@ -34,6 +39,10 @@ folder that SAVED_PAGES_LISTS names.";
 
 /// Which pages count, and which have to meet their memory budget.
 const COUNTING: &str = "counting.txt";
+/// Which reading tasks have to go well.
+const TASKS: &str = "tasks.txt";
+/// The checksums of what the system engine answered to the reading tasks.
+const ANSWERS: &str = "answers.txt";
 #[cfg(windows)]
 const MEMORY: &str = "memory.txt";
 
@@ -154,6 +163,52 @@ impl Work {
         Ok(())
     }
 
+    /// Does the reading tasks in the own engine.
+    fn tasks(&self, arguments: &[String]) -> Result<(), String> {
+        let ([with_details, updates], names) = options(arguments, ["--details", "--update-list"])?;
+        if with_details && is_public() {
+            return Err("--details shows text of the pages, and CI's logs are public".to_owned());
+        }
+        if !with_details {
+            judge::keep_crashes_quiet();
+        }
+        let list = read_list(TASKS)?;
+        let sums = answers::read_list(&read_list(ANSWERS)?);
+        let jobs = self.named(&names, |_| true)?.into_iter().map(|page| {
+            let entry = &self.entries[page];
+            let to = tasks::WAYS.iter().filter(|(from, _)| *from == entry.name);
+            let address = |name: &str| self.entries.iter().find(|e| e.name == name);
+            tasks::Job {
+                entry: entry.clone(),
+                folder: self.folder(entry),
+                answers: answers::path(&self.root, &entry.name),
+                listed: sums.get(&entry.name).cloned(),
+                ways: to
+                    .filter_map(|(_, to)| address(to).map(|e| e.address.clone()))
+                    .collect(),
+            }
+        });
+        let report = tasks::check(jobs.collect(), &list, with_details)
+            .map_err(|why| format!("{TASKS}: {why}"))?;
+        for line in report.0.iter().flat_map(|page| &page.details) {
+            say(line);
+        }
+        publish(&report.text())?;
+        if updates {
+            std::fs::write(list_at(TASKS), report.updated(&list))
+                .map_err(|e| format!("{TASKS}: {e}"))?;
+        }
+        if !report.is_good() {
+            return Err("a task went worse or could not be tried; see above".to_owned());
+        }
+        if !updates && report.updated(&list) != list {
+            return Err(format!(
+                "{TASKS} does not have every task, or not every one that passes"
+            ));
+        }
+        Ok(())
+    }
+
     /// Compares the memory that the pages take in page processes with their budgets.
     #[cfg(windows)]
     fn memory(&self, arguments: &[String]) -> Result<(), String> {
@@ -249,6 +304,7 @@ fn say(line: &str) {
 #[cfg(all(windows, feature = "system-engine"))]
 mod system_engine {
     use super::Work;
+    use own_engine_saved_pages::answers;
     use own_engine_saved_pages::client::{Client, Internet};
     use own_engine_saved_pages::folder::{Folder, Wanted};
     use own_engine_saved_pages::list::{self, today};
@@ -341,6 +397,30 @@ mod system_engine {
             all_well(pages.len() - saved.len())
         }
 
+        /// Asks the system engine what the reading tasks give on these pages.
+        fn answers(&self, pages: &[usize]) -> Result<(), String> {
+            let folders: Vec<Folder> = self.wanted(pages).into_iter().map(|p| p.folder).collect();
+            let mut failed = 0;
+            for (folder, answers) in folders.iter().zip(windows::answer_each(&folders)) {
+                let name = folder.name();
+                match answers {
+                    Ok(answers) => {
+                        let sum = answers.write(&answers::path(&self.root, &name))?;
+                        let list = super::read_list(super::ANSWERS)?;
+                        let list = answers::with_checksum(&list, &name, &sum);
+                        std::fs::write(super::list_at(super::ANSWERS), list)
+                            .map_err(|e| format!("{}: {e}", super::ANSWERS))?;
+                        println!("{name:24} answered");
+                    }
+                    Err(why) => {
+                        failed += 1;
+                        println!("{name:24} not answered: {why}");
+                    }
+                }
+            }
+            all_well(failed)
+        }
+
         fn measure(&self, pages: &[usize]) -> Result<(), String> {
             let wanted = self.wanted(pages);
             let folders: Vec<Folder> = wanted.into_iter().map(|page| page.folder).collect();
@@ -410,6 +490,10 @@ mod system_engine {
                 let recordings = windows::record(&Folder::at(path.as_ref()), &views)?;
                 return say(serde_json::to_string(&recordings));
             }
+            ("answers-run", [path]) => {
+                let answers = windows::answer(&Folder::at(path.as_ref()))?;
+                return say(serde_json::to_string(&answers));
+            }
             ("memory-run", [path, zoom]) => {
                 let zoom = zoom.parse().map_err(|_| "no zoom")?;
                 let run = windows::memory_run(&Folder::at(path.as_ref()), zoom)?;
@@ -435,6 +519,7 @@ mod system_engine {
             "record" => work.record(&work.named(names, there)?)?,
             "compare" => work.compare(&work.named(names, there)?)?,
             "measure" => work.measure(&work.named(names, there)?)?,
+            "answers" => work.answers(&work.named(names, there)?)?,
             _ => return Ok(false),
         }
         Ok(true)
@@ -445,7 +530,7 @@ mod system_engine {
 mod system_engine {
     pub fn run(command: &str, _: &[String]) -> Result<bool, String> {
         match command {
-            "save" | "by-hand" | "record" | "compare" | "measure" => Err(
+            "save" | "by-hand" | "record" | "compare" | "measure" | "answers" => Err(
                 "the system engine is WebView2, which is only there on Windows, and only in a \
                      program with the feature system-engine"
                     .to_owned(),
@@ -467,6 +552,9 @@ fn main() -> ExitCode {
             .map(|()| true),
         "judge" => Work::read()
             .and_then(|work| work.judge(names))
+            .map(|()| true),
+        "tasks" => Work::read()
+            .and_then(|work| work.tasks(names))
             .map(|()| true),
         "memory" => Work::read()
             .and_then(|work| work.memory(names))

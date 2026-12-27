@@ -82,6 +82,10 @@ pub enum Trouble {
     NothingShown,
     Crashed,
     TooSlow,
+    NotAnswered,
+    OtherAnswers,
+    OldAnswers,
+    OtherText,
 }
 
 impl Trouble {
@@ -94,6 +98,12 @@ impl Trouble {
             Trouble::NothingShown => "shows nothing in the own engine",
             Trouble::Crashed => "crashes the own engine",
             Trouble::TooSlow => "is not done after two minutes",
+            Trouble::NotAnswered => "has no answers of the system engine that can be read",
+            Trouble::OtherAnswers => {
+                "has other answers than the list: their checksum is another one"
+            }
+            Trouble::OldAnswers => "has answers for another copy of the page",
+            Trouble::OtherText => "has other texts in the own engine than in the recording",
         }
     }
 }
@@ -156,45 +166,17 @@ pub fn judge(
     folder: impl Fn(&Entry) -> Folder,
     with_details: bool,
 ) -> Report {
-    let jobs = thread::available_parallelism().map_or(1, usize::from);
-    let work: Vec<(Entry, Folder)> = pages
+    let work = pages
         .iter()
-        .map(|(entry, _)| (entry.clone(), folder(entry)))
-        .collect();
-    let mut results: Vec<Option<Done>> = pages.iter().map(|_| None).collect();
-    let shared = Arc::new((work, AtomicUsize::new(0)));
-    let (sender, receiver) = channel();
-    for _ in 0..jobs.min(MOST_AT_ONCE).min(pages.len()) {
-        let (shared, sender) = (shared.clone(), sender.clone());
-        // A thread that hangs is left behind when the program ends. One that cannot start
-        // leaves its pages to the others.
-        let _ = thread::Builder::new().stack_size(STACK).spawn(move || {
-            loop {
-                let number = shared.1.fetch_add(1, Ordering::Relaxed);
-                let next = shared.0.get(number).cloned();
-                let Some((entry, folder)) = next else { break };
-                let done = thread::Builder::new()
-                    .stack_size(STACK)
-                    .spawn(move || look_at(&entry, &folder, with_details))
-                    .ok()
-                    .and_then(|page| page.join().ok())
-                    .unwrap_or((Err(Trouble::Crashed), Vec::new()));
-                if sender.send((number, done)).is_err() {
-                    break;
-                }
-            }
-        });
-    }
-    drop(sender);
-    // Ends when all are done, or when none was for too long.
-    while let Ok((number, done)) = receiver.recv_timeout(LIMIT) {
-        results[number] = Some(done);
-    }
+        .map(|(entry, _)| (entry.clone(), folder(entry)));
+    let results = each(work.collect(), move |(entry, folder)| {
+        look_at(entry, folder, with_details)
+    });
     let judged = pages.into_iter().zip(results);
     Report(
         judged
             .map(|((entry, standing), done)| {
-                let (result, details) = done.unwrap_or((Err(Trouble::TooSlow), Vec::new()));
+                let (result, details) = done.unwrap_or_else(|why| (Err(why), Vec::new()));
                 Judged {
                     name: entry.name,
                     standing,
@@ -204,6 +186,49 @@ pub fn judge(
             })
             .collect(),
     )
+}
+
+/// Does something with each of these, several at once, and gives the results in their order,
+/// or that it crashed or took too long.
+pub(crate) fn each<Job: Send + Sync + 'static, Done: Send + 'static>(
+    jobs: Vec<Job>,
+    work: impl Fn(&Job) -> Done + Send + Sync + 'static,
+) -> Vec<Result<Done, Trouble>> {
+    let cores = thread::available_parallelism().map_or(1, usize::from);
+    let count = jobs.len();
+    let mut results: Vec<Result<Done, Trouble>> = Vec::new();
+    results.resize_with(count, || Err(Trouble::TooSlow));
+    let shared = Arc::new((jobs, work, AtomicUsize::new(0)));
+    let (sender, receiver) = channel();
+    for _ in 0..cores.min(MOST_AT_ONCE).min(count) {
+        let (shared, sender) = (shared.clone(), sender.clone());
+        // A thread that hangs is left behind when the program ends. One that cannot start
+        // leaves its pages to the others.
+        let _ = thread::Builder::new().stack_size(STACK).spawn(move || {
+            loop {
+                let number = shared.2.fetch_add(1, Ordering::Relaxed);
+                if number >= shared.0.len() {
+                    break;
+                }
+                let one = shared.clone();
+                let done = thread::Builder::new()
+                    .stack_size(STACK)
+                    .spawn(move || (one.1)(&one.0[number]))
+                    .ok()
+                    .and_then(|page| page.join().ok())
+                    .ok_or(Trouble::Crashed);
+                if sender.send((number, done)).is_err() {
+                    break;
+                }
+            }
+        });
+    }
+    drop(sender);
+    // Ends when all are done, or when none was for too long.
+    while let Ok((number, done)) = receiver.recv_timeout(LIMIT) {
+        results[number] = done;
+    }
+    results
 }
 
 type Done = (Result<Vec<Seen>, Trouble>, Vec<String>);
