@@ -256,11 +256,22 @@ pub fn settle(
             (out[ACROSS] - outer.left).max(of.reach[ACROSS] - (outer.left - place.left)),
             (out[DOWN] - outer.top).max(of.reach[DOWN] - (outer.top - place.top)),
         ];
-        let reach = reach.map(|reach| if reach.is_finite() { reach } else { 0.0 });
         let found = bars.found.get(&of.flow).copied().unwrap_or_default();
         let has = [ACROSS, DOWN]
             .map(|way| bars.scrollbar > 0 && (found[way] || of.overflow[way] == Overflow::Scroll));
         let pixels = Edges::of(outer, bars.scale);
+        // On the screen the box can be a pixel larger or smaller than its size says, by where
+        // its edges are. As in Edge that makes no difference to how far it scrolls.
+        let whole = |reach: f32, size: f32, shown: f32| {
+            let beside = (reach * bars.scale).round() - (size * bars.scale).round();
+            let reach = (shown + beside) / bars.scale;
+            if reach.is_finite() { reach } else { 0.0 }
+        };
+        let (width, height) = (outer.right - outer.left, outer.bottom - outer.top);
+        let reach = [
+            whole(reach[ACROSS], width, pixels.right - pixels.left),
+            whole(reach[DOWN], height, pixels.bottom - pixels.top),
+        ];
         let area = Viewport {
             width: (pixels.right - pixels.left).max(1.0) as u32,
             height: (pixels.bottom - pixels.top).max(1.0) as u32,

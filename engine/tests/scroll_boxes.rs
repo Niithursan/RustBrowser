@@ -511,6 +511,28 @@ fn a_drag_past_the_page_area_scrolls_the_box_before_the_page() {
     );
 }
 
+/// Such a box can be a pixel smaller on the screen than its size says. What fills it does not
+/// stick out for that.
+#[test]
+fn a_box_at_a_fraction_of_a_pixel_needs_no_other_bar() {
+    let (across, down) = ([92, 50], [50, 92]);
+    for (left, width) in [(0.0, 100.0), (0.25, 100.25), (0.5, 100.5), (0.75, 100.5)] {
+        let place = format!("margin-left: {left}px; width: {width}px; height: 100px");
+        let mut shown = |inside: &str| {
+            let html = format!("<div class=box style='{place}'><p style='{inside}'></p></div>");
+            let picture = draw(&mut load(&html), SIZE);
+            [across, down].map(|[x, y]| pixel(&picture, x, y) != [255; 3])
+        };
+        assert_eq!(shown("height: 300px"), [true, false], "{left} {width}");
+        assert_eq!(shown("height: 100px"), [false, false], "{left} {width}");
+        assert_eq!(
+            shown("height: 9px; width: 300px"),
+            [false, true],
+            "{left} {width}"
+        );
+    }
+}
+
 #[test]
 fn only_what_is_cut_in_one_direction_without_scrolling_is_named_as_ignored() {
     let ignored =

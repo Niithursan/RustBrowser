@@ -403,6 +403,45 @@ fn wheel_and_keys_scroll_the_page_and_a_new_size_keeps_the_position() {
 }
 
 #[test]
+fn the_wheel_scrolls_the_box_at_the_latest_place_of_the_pointer() {
+    let launcher = launcher();
+    let fonts = shared_fonts();
+    let signal = Arc::new(Signal::default());
+    let mut process = PageProcess::start(&launcher, &fonts, signal.wake()).unwrap();
+    let page = content("scrolling");
+    signal.load(&mut process, page.clone(), 0.0);
+    process.resize(1200, 600, 1.0, 15).unwrap();
+    signal.loaded(&mut process, (1200, 600));
+    let area = Viewport {
+        width: 1200,
+        height: 600,
+        scale: 1.0,
+        scrollbar: 15,
+    };
+    // In the second box of the page, which has far less than this to scroll to.
+    let (x, y) = (430.0, 200.0);
+    let turns = |count: usize| {
+        let turn = Input::Wheel { x: 0.0, y: 500.0 };
+        std::iter::once(Input::PointerMoved { x, y, held: false })
+            .chain(std::iter::repeat_n(turn, count))
+    };
+    let shows = |process: &PageProcess, count: usize| {
+        let wanted = engine_picture_in(&page, area, turns(count));
+        process.picture().is_some_and(|p| p.pixels == wanted)
+    };
+    process.pointer_moved(10.0, 10.0, false);
+    process.pointer_moved(x, y, false);
+    process.wheel(0.0, 500.0);
+    signal.until(&mut process, |p, _| shows(p, 1));
+    assert_eq!(process.scroll(), [0.0; 2], "only the box");
+    // It is at its end, so the page is next.
+    process.wheel(0.0, 500.0);
+    signal.until(&mut process, |p, _| shows(p, 2));
+    assert!(process.scroll()[1] > 0.0);
+    assert_eq!(process.status(), &Status::Running);
+}
+
+#[test]
 fn scrollbars_scroll_the_page_both_ways() {
     let launcher = launcher();
     let fonts = shared_fonts();
