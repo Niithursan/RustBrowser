@@ -15,8 +15,8 @@ use own_engine::{
     Viewport, Wanted,
 };
 use page_bridge::message::{
-    self, Button, FONT_FILES, FileKind, FilePart, Key, Modifiers, Notice, Opening, Opens, Press,
-    ReadError, Reader, SheetProblem, Size, ToBrowser, ToPage, Writer,
+    self, Button, FONT_FILES, FileKind, FilePart, Found, Key, Modifiers, Notice, Opening, Opens,
+    Press, ReadError, Reader, SheetProblem, Size, ToBrowser, ToPage, Writer,
 };
 use std::{
     collections::BTreeMap,
@@ -29,6 +29,10 @@ use web_address::WebAddress;
 // The engine asks only for files whose addresses fit into a message.
 const _: () = assert!(own_engine::MAX_ADDRESS == message::MAX_ADDRESS);
 const _: () = assert!(own_engine::MAX_COPIED == message::MAX_COPIED);
+const _: () = assert!(own_engine::MOST_FOUND == message::MOST_FOUND as usize);
+const _: () = assert!(own_engine::LONGEST_LINE == message::MARKED_LINE);
+// A letter takes at most 4 bytes.
+const _: () = assert!(own_engine::MOST_LOOKED_FOR * 4 <= message::MAX_FIND);
 
 /// How long the loop works on loading a page before it looks for a message again.
 const SLICE: Duration = Duration::from_millis(8);
@@ -217,6 +221,9 @@ struct Loop<'a, W: Write, M: Memory> {
     before: Option<Opened>,
     /// The page before was given up early, for its memory: there is no way back to it.
     gave_up_before: bool,
+    /// The number of the latest question about words in the latest page, 0 if the person
+    /// looks for none.
+    looks_for: u32,
     /// The page area has the keyboard.
     focused: bool,
     area: Option<Area<M::Picture>>,
@@ -278,6 +285,7 @@ fn run<M: Memory>(
         opened: None,
         before: None,
         gave_up_before: false,
+        looks_for: 0,
         focused: false,
         area: None,
         dirty: false,
@@ -442,6 +450,7 @@ impl<W: Write, M: Memory> Loop<'_, W, M> {
         } else {
             self.drop_before();
         }
+        self.looks_for = 0;
         // A latest page that is not kept gives up its memory first.
         self.opened = None;
         self.say(&ToBrowser::PageOpened { number })?;
@@ -491,6 +500,7 @@ impl<W: Write, M: Memory> Loop<'_, W, M> {
     }
 
     fn go_back(&mut self) {
+        self.looks_for = 0;
         self.opened = self.before.take();
         self.gave_up_before = false;
         self.dirty = true;
@@ -698,6 +708,26 @@ impl<W: Write, M: Memory> Loop<'_, W, M> {
                     }
                 }
             }
+            ToPage::MarkedLineAsked { number } => {
+                let latest = self.opened.as_mut();
+                let line = latest.and_then(|opened| opened.page.marked_line());
+                let text = line.unwrap_or_default();
+                self.say(&ToBrowser::MarkedLine { number, text })?;
+            }
+            ToPage::Find { number, words } => {
+                self.find(number, |page| page.find_text(&words))?;
+            }
+            ToPage::FindNext { number, forward } => {
+                self.find(number, |page| page.find_next(forward))?;
+            }
+            ToPage::FindClosed => {
+                self.looks_for = 0;
+                let latest = self.opened.as_mut();
+                let events = latest.map(|opened| opened.page.close_find());
+                for event in events.unwrap_or_default() {
+                    self.report(event)?;
+                }
+            }
             // Nothing is drawn without an area; the next size brings one.
             ToPage::Hidden => {
                 self.area = None;
@@ -722,6 +752,34 @@ impl<W: Write, M: Memory> Loop<'_, W, M> {
             ToPage::Close => return Ok(false),
         }
         Ok(true)
+    }
+
+    /// Looks for something in the latest page and answers the question with this number.
+    fn find(
+        &mut self,
+        number: u32,
+        look: impl FnOnce(&mut Page) -> Vec<Event>,
+    ) -> Result<(), Exit> {
+        self.looks_for = number;
+        let events = self.opened.as_mut().map(|opened| look(&mut opened.page));
+        for event in events.unwrap_or_default() {
+            self.report(event)?;
+        }
+        self.say_found()
+    }
+
+    /// Says how often the words looked for last are in the page.
+    fn say_found(&mut self) -> Result<(), Exit> {
+        let latest = self.opened.as_ref();
+        let found = latest.and_then(|opened| opened.page.found());
+        let found = found.unwrap_or_default();
+        let found = Found {
+            current: found.current.map_or(0, |at| at as u32 + 1),
+            count: found.count as u32,
+            more: found.more,
+        };
+        let number = self.looks_for;
+        self.say(&ToBrowser::Found { number, found })
     }
 
     /// Gives input to the page, if there is one, and reports what it caused.
@@ -947,6 +1005,8 @@ impl<W: Write, M: Memory> Loop<'_, W, M> {
             Event::Wanted(wanted) => return self.want(&wanted),
             Event::Ready if self.stays_hidden() => return Ok(()),
             Event::Ready => return self.ready(),
+            Event::Found if self.looks_for > 0 => return self.say_found(),
+            Event::Found => return Ok(()),
             Event::Changed => {
                 let is_ready = self.opened.as_ref().is_some_and(|opened| opened.ready);
                 if !is_ready && !self.stays_hidden() {
@@ -1707,6 +1767,78 @@ mod tests {
                 boxes(Opens::Behind),
                 menu_at(2, Some("rust-browser:test/boxes")),
                 menu_at(3, None),
+            ]
+        );
+    }
+
+    #[test]
+    fn words_are_looked_for_until_the_bar_closes_or_another_page_opens() {
+        let find = |number, words: &str| {
+            let words = words.into();
+            Does::Says(ToPage::Find { number, words })
+        };
+        let next = |number| {
+            Does::Says(ToPage::FindNext {
+                number,
+                forward: true,
+            })
+        };
+        let line = |number| Does::Says(ToPage::MarkedLineAsked { number });
+        let page = Content {
+            html: b"<!DOCTYPE html><title>T</title><p>one two one".to_vec(),
+            ..content()
+        };
+        let mut memory = memory_with(&[(7, 40 * 100 * 4)]);
+        let (exit, sent) = run(
+            &mut memory,
+            &[
+                // Every question is answered, also without a page.
+                find(1, "one"),
+                line(1),
+                fonts_message(),
+                size(1, 40, 100, 7),
+                open(1, page.clone()),
+                find(2, "one"),
+                next(3),
+                ToPage::FindClosed.into(),
+                next(4),
+                line(2),
+                find(5, "one"),
+                // Drawn again with the matches.
+                ToPage::BufferBack { size: 1 }.into(),
+                ToPage::BufferBack { size: 1 }.into(),
+                open(2, page),
+                next(6),
+            ],
+        );
+        assert_eq!(exit, Exit::Closed);
+        let is_answer = |said: &ToBrowser| {
+            matches!(said, ToBrowser::Found { .. } | ToBrowser::MarkedLine { .. })
+        };
+        let said: Vec<_> = sent.into_iter().filter(is_answer).collect();
+        let found = |number, current, count| {
+            let found = Found {
+                current,
+                count,
+                more: false,
+            };
+            ToBrowser::Found { number, found }
+        };
+        let marked = |number, text: &str| ToBrowser::MarkedLine {
+            number,
+            text: text.into(),
+        };
+        assert_eq!(
+            said,
+            [
+                found(1, 0, 0),
+                marked(1, ""),
+                found(2, 1, 2),
+                found(3, 2, 2),
+                found(4, 0, 0),
+                marked(2, "one"),
+                found(5, 1, 2),
+                found(6, 0, 0),
             ]
         );
     }

@@ -246,6 +246,8 @@ pub enum Command {
     Forward,
     Reload,
     Stop,
+    /// The Escape key: closes an own-engine tab's find bar, or else stops loading.
+    Escape,
     FocusAddress,
     FocusTabs,
     FocusPage,
@@ -290,16 +292,25 @@ pub enum Command {
     SetHistoryEnabled(bool),
     CancelDownload(u64),
     OpenDownloadFolder(u64),
-    /// The find bar (Linux; WebView2 has its own): find `text` in the page, or
-    /// move to the next (`forward`) or previous match of the same text.
-    #[cfg(target_os = "linux")]
+    /// The find bar (Linux and own-engine tabs; WebView2 has its own): find `text` in the
+    /// page. On Linux the same text again moves to the next (`forward`) or previous match.
     FindText {
         text: String,
+        #[cfg_attr(windows, allow(dead_code))]
         forward: bool,
     },
+    /// Own-engine tabs: move to the next match, or the one before. F3 on the page too.
+    FindNext(bool),
     /// The find bar closed: stop highlighting matches.
-    #[cfg(target_os = "linux")]
     CloseFind,
+    /// Where an own-engine tab's find bar is drawn, in logical pixels of the toolbar view.
+    SetFindArea {
+        x: f64,
+        y: f64,
+        width: f64,
+        height: f64,
+        radius: f64,
+    },
 }
 
 #[derive(Default, Serialize)]
@@ -527,6 +538,52 @@ pub struct ToolbarState<'a> {
     /// The page or link that the menu over an own-engine page is about is still there: the
     /// toolbar closes that menu when it is not.
     pub page_menu: bool,
+    /// The selected own-engine tab's page can be searched.
+    pub can_find: bool,
+    /// Its find bar, if that is open. The words are not in it: this goes to every view of the
+    /// window and is kept.
+    pub find: Option<FindBar>,
+}
+
+/// An own-engine tab's open find bar.
+#[cfg_attr(not(windows), allow(dead_code))]
+#[derive(Serialize)]
+pub struct FindBar {
+    pub tab: TabId,
+    /// The top and right edge of the page area in the toolbar view.
+    pub top: f64,
+    pub right: f64,
+    /// The words were looked for; the numbers are of them.
+    pub searched: bool,
+    /// Which match is the current one, counted from 1; 0 for none, or for one past those that
+    /// are counted.
+    pub current: u32,
+    pub count: u32,
+    /// There are more matches than are counted.
+    pub more: bool,
+    /// More of the page is still to come.
+    pub loading: bool,
+    /// Some of the page is missing.
+    pub part: bool,
+}
+
+/// The script that puts a tab's words into its find bar.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn find_words_script(words: &str) -> String {
+    call_with("findWords", words)
+}
+
+/// The script that offers the marked line to a find bar that was just opened. It is the
+/// page's text: the toolbar only ever takes it as the value of its field.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn marked_line_script(line: &str) -> String {
+    call_with("fillFind", line)
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+fn call_with(function: &str, text: &str) -> String {
+    let json = serde_json::to_string(text).unwrap_or_else(|_| "\"\"".into());
+    format!("window.{function}&&{function}({json})")
 }
 
 /// One shortcut map for WebView2 controllers and the parent window's focus fallback.
@@ -573,7 +630,7 @@ pub fn shortcut(key: u32, ctrl: bool, alt: bool, shift: bool) -> Option<Command>
         (0x52, true, _) | (0x74, _, _) => Some(Command::Reload),
         (0x25, _, true) => Some(Command::Back),
         (0x27, _, true) => Some(Command::Forward),
-        (0x1b, _, _) => Some(Command::Stop),
+        (0x1b, _, _) => Some(Command::Escape),
         (0x54, true, _) => Some(Command::NewTab),
         (0x57, true, _) => Some(Command::CloseActive),
         (0x09, true, _) => Some(Command::CycleTab(shift)),
@@ -612,6 +669,7 @@ pub struct OpenPageMenu {
     pub back: bool,
     pub forward: bool,
     pub select_all: bool,
+    pub find: bool,
     #[serde(flatten)]
     pub offers: rust_browser::own_place::MenuOffers,
 }

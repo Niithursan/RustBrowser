@@ -5,8 +5,8 @@
 use crate::messages::{PROCESS, with_headers};
 use page_bridge::{
     message::{
-        FileKind, FilePart, HEADER, MAX_COPIED, MAX_FILES, MAX_TITLE, Notice, ReadError, Reader,
-        ToBrowser,
+        FileKind, FilePart, HEADER, MARKED_LINE, MAX_COPIED, MAX_FILES, MAX_TITLE, MOST_FOUND,
+        Notice, ReadError, Reader, ToBrowser,
     },
     session::{ACCESS_DENIED, MenuAbout, Outcome, Session, Wanted},
 };
@@ -35,6 +35,8 @@ struct Page {
     asked_menu: bool,
     /// It was asked for the marked text and has not answered.
     asked_copy: bool,
+    /// The same for the marked line, for the find bar.
+    asked_line: bool,
     opened: bool,
     files: u32,
     waits_for_a_picture: bool,
@@ -71,6 +73,7 @@ impl Browser {
             clicks: 1,
             asked_menu: true,
             asked_copy: true,
+            asked_line: true,
             ..Page::default()
         };
         self.page.keeps_before = self.session.keeps_before();
@@ -82,6 +85,10 @@ impl Browser {
         self.session.clicked(std::time::Instant::now());
         self.session.ask_menu(std::time::Instant::now());
         self.session.ask_copy(std::time::Instant::now());
+        self.session.ask_marked_line(std::time::Instant::now());
+        self.session.find("words".into());
+        self.session.find_next(true);
+        self.session.find_due();
     }
 
     fn hear(&mut self, mut said: &[u8]) {
@@ -116,6 +123,14 @@ impl Browser {
         match outcome {
             Outcome::Confirmed | Outcome::StillHere | Outcome::MotionHandled => {}
             Outcome::Late => {}
+            Outcome::MarkedLine(line) => {
+                assert!(page.opened && std::mem::take(&mut page.asked_line));
+                assert!(line.len() <= MARKED_LINE && !line.contains(char::is_control));
+            }
+            Outcome::Found(found) => {
+                assert!(page.opened && found.current <= found.count && found.count <= MOST_FOUND);
+                self.session.find_due();
+            }
             Outcome::Opened => {
                 assert!(!page.opened);
                 page.opened = true;

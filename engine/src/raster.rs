@@ -11,6 +11,7 @@
 use crate::bars::{BarPart, DOWN};
 use crate::display::round::Filled;
 use crate::display::{DrawingList, Edges, GLYPH_REACH, RoundClip, Step, Window};
+use crate::finding::Highlights;
 use crate::font::{self, Fonts};
 use crate::image::{ImageId, Images, decoded::Decoded};
 use crate::paint::MOST_ROUND;
@@ -34,6 +35,13 @@ const MAX_SAVED: usize = 256 * 1024 * 1024;
 /// Horizontal positions are rounded to this fraction of a pixel.
 const SUBPIXEL: f32 = 4.0;
 
+const BLACK: Color = Color {
+    r: 0,
+    g: 0,
+    b: 0,
+    a: 255,
+};
+
 /// What a page draws with.
 pub struct Supplies<'a> {
     pub fonts: &'a Fonts,
@@ -44,6 +52,8 @@ pub struct Supplies<'a> {
     pub decoded: &'a mut Decoded,
     /// What a person marked, and the colour behind it.
     pub marked: Option<(Marked<'a>, Color)>,
+    /// Where the words are that a person looks for.
+    pub found: Option<&'a Highlights>,
 }
 
 /// Draws the part of the page that shows when everything is at these positions. Only the
@@ -464,6 +474,27 @@ impl Canvas<'_> {
                     };
                     self.fill_rect(edges, color(behind));
                 }
+                let mut found = Vec::new();
+                if let Some(highlights) = supplies.found
+                    && let [top, bottom] = glyphs.line()
+                    && self.may_show(top, bottom)
+                    && let Some(bytes) = glyphs.bytes()
+                {
+                    let from = highlights.from(*node, *pseudo, bytes.start);
+                    for (part, behind) in from.take_while(|(part, _)| part.start < bytes.end) {
+                        let Some([left, right]) = glyphs.extent(part) else {
+                            continue;
+                        };
+                        let edges = Edges {
+                            left,
+                            top,
+                            right,
+                            bottom,
+                        };
+                        self.fill_rect(edges, color(&behind));
+                        found.push([left, right]);
+                    }
+                }
                 // Text far above or below what shows is not worth filling.
                 let reach = GLYPH_REACH * size;
                 let [across, down] = self.scroll;
@@ -473,7 +504,13 @@ impl Canvas<'_> {
                     return;
                 }
                 let own = color(own);
+                let on_highlight = color(&BLACK);
                 for (glyph, x, y) in glyphs.placed() {
+                    // Black is readable on the highlight, whatever the page's colours are.
+                    let last = found.partition_point(|[left, _]| *left <= x + 0.5);
+                    let highlight = last.checked_sub(1).and_then(|last| found.get(last));
+                    let is_found = highlight.is_some_and(|[_, right]| x + 0.5 < *right);
+                    let own = if is_found { on_highlight } else { own };
                     let at = (x * SUBPIXEL).round() / SUBPIXEL - across;
                     let whole = at.floor();
                     // Only for a shape that is not kept, as reading the font takes

@@ -1,4 +1,4 @@
-# Owner checklist (about 189 minutes)
+# Owner checklist (about 192 minutes)
 
 Checks only a person can do. Automated tests cover the rest (see
 [VALIDATION.md](../VALIDATION.md)). Do them on the build under review, note
@@ -744,6 +744,19 @@ Continue from item 57. The automated test chooses from WebView2's menu without o
 engine", and each opens a new tab in front that says the own engine does not open websites yet.
 Step 2 opens the page in a new ordinary tab. Step 3 says that printing is not available yet.
 The first tab never changes.
+
+## 59. Find in an own-engine page (3 minutes, owner build only)
+
+Continue from item 58, on the Article test page, with Narrator on for step 2.
+
+1. Press Ctrl+F, type `the`, and press Enter a few times and Shift+Enter once.
+2. Listen to what Narrator says while you type and after Enter.
+3. Click the page, scroll with the wheel, press F3, look at another tab and come back.
+4. Press Escape.
+
+**Pass:** every match is yellow and the current one orange, and the page scrolls to it. Narrator
+names the field and reads the count. The bar stays open through step 3 and is there again
+with its words. Escape closes it and leaves the last match marked.
 
 ## Reporting
 

@@ -49,7 +49,7 @@ use crate::{
 };
 use page_bridge::{
     host::{Change, MenuAbout, PageProcess, Picture as PagePicture, SharedFonts, Stop, Wanted},
-    message::{Button, FileKind, FilePart, Opening, Sent},
+    message::{Button, FileKind, FilePart, Found, Opening, Sent},
     windows::Launcher,
 };
 use request_rules::Load;
@@ -67,8 +67,8 @@ use std::{
 use web_address::{Site, WebAddress};
 use windows::Win32::{Foundation::HWND, UI::WindowsAndMessaging::GetForegroundWindow};
 
-/// What the find command says in an own-engine tab.
-pub const NO_FIND: &str = "The own engine cannot find in a page yet";
+/// What the find command says before anything of the page shows.
+pub const NOTHING_TO_SEARCH: &str = "There is no page to search yet.";
 /// What a copy that brought nothing says, as the clipboard keeps what it had.
 pub const NOT_COPIED: &str = "The page did not answer, so nothing was copied.";
 pub const TOO_LONG_TO_COPY: &str = "The selected text is over 8 MB, so nothing was copied.";
@@ -234,6 +234,7 @@ pub struct OwnTab {
     /// the next [`OwnTab::pump`].
     pending: RefCell<Vec<Change>>,
     menu_at: Cell<(f64, f64)>,
+    find: RefCell<FindBar>,
     area: PageAreaWindow,
     /// Screen pixels per logical pixel: the window's display scale.
     scale: Cell<f64>,
@@ -325,6 +326,28 @@ enum Who {
     Page,
 }
 
+/// The find bar of a tab. Its words stay in memory, for the next time it opens.
+#[derive(Default)]
+struct FindBar {
+    is_open: bool,
+    words: String,
+    /// The page process was given the words since the bar opened.
+    is_asked: bool,
+    /// What it said last of them.
+    found: Option<Found>,
+}
+
+/// What an open find bar says beside its words.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Finding {
+    /// `None` until the words were looked for.
+    pub found: Option<Found>,
+    /// More of the page is still to come.
+    pub is_loading: bool,
+    /// Some of the page is missing from what is searched.
+    pub is_only_part: bool,
+}
+
 /// Whether the browser shows a tab's page area. When memory runs low, page
 /// processes of tabs that are not shown are ended first.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -380,6 +403,7 @@ impl OwnTab {
             partial: RefCell::new(Partial::default()),
             pending: RefCell::new(Vec::new()),
             menu_at: Cell::new(KEYBOARD_MENU_AT),
+            find: RefCell::new(FindBar::default()),
             area,
             scale: Cell::new(1.0),
             zoom: Cell::new(1.0),
@@ -435,6 +459,7 @@ impl OwnTab {
         load: Load,
         list: Option<History>,
     ) -> Result<(), String> {
+        self.close_find();
         let opening = Opening {
             address,
             sent,
@@ -509,6 +534,7 @@ impl OwnTab {
     /// again, whose list this returns.
     fn give_up_opened(&self) -> Option<History> {
         let before = self.before.take()?;
+        self.close_find();
         let is_there = match self.process.borrow_mut().as_mut() {
             Some(process) if before.process.is_none() => process.go_back(),
             _ => before.process.is_some(),
@@ -709,6 +735,9 @@ impl OwnTab {
         let is_reload = load == Load::Reload;
         let is_there = |list: &History| list.current().place == self.place();
         let goes_by_page = who == Who::Page || is_reload && list.as_ref().is_some_and(is_there);
+        if !goes_by_page {
+            self.close_find();
+        }
         if !keeps_page {
             self.leave_page();
         } else if !self.complete.get() {
@@ -759,6 +788,7 @@ impl OwnTab {
     }
 
     fn leave_page(&self) {
+        self.close_find();
         self.end_process();
         self.close_before();
         // Nothing about the page before is left to tell.
@@ -974,6 +1004,13 @@ impl OwnTab {
                     // The person is in another program or window by now, where they may have
                     // copied something else.
                     Change::Copied(_) if window_in_front() != self.copied_in.get() => {}
+                    Change::Found(found) => {
+                        let mut find = self.find.borrow_mut();
+                        if find.is_open {
+                            find.found = Some(found);
+                            changes.push(change);
+                        }
+                    }
                     change => changes.push(change),
                 }
             }
@@ -1039,6 +1076,71 @@ impl OwnTab {
         if self.takes_input() {
             self.tell(PageProcess::select_all);
         }
+    }
+
+    /// Whether the find bar can open: something of the page shows, and the tab goes by it.
+    pub fn can_find(&self) -> bool {
+        self.process.borrow().is_some() && self.takes_input()
+    }
+
+    /// Opens the find bar, or stays with the open one. Returns whether the page process was
+    /// asked what is marked, which is what to look for next ([`Change::MarkedLine`]).
+    /// Without a page to search it opens none.
+    pub fn open_find(&self) -> Option<bool> {
+        if !self.can_find() {
+            return None;
+        }
+        self.find.borrow_mut().is_open = true;
+        let mut process = self.process.borrow_mut();
+        Some(process.as_mut().is_some_and(PageProcess::ask_marked_line))
+    }
+
+    /// The words in the find bar: the page process gets them while the bar is open, and at
+    /// no other time.
+    pub fn look_for(&self, words: String) {
+        let mut find = self.find.borrow_mut();
+        if find.is_open {
+            find.words.clone_from(&words);
+            find.is_asked = true;
+            self.tell(|process| process.find(words));
+        }
+    }
+
+    /// Goes to the next match, or the one before. False if nothing is looked for.
+    pub fn find_next(&self, forward: bool) -> bool {
+        let find = self.find.borrow();
+        let looks = find.is_open && find.is_asked && !find.words.is_empty();
+        if looks {
+            self.tell(|process| process.find_next(forward));
+        }
+        looks
+    }
+
+    /// Closes the find bar, if it is open: the current match becomes marked text.
+    pub fn close_find(&self) -> bool {
+        let mut find = self.find.borrow_mut();
+        find.is_asked = false;
+        find.found = None;
+        let was_open = std::mem::take(&mut find.is_open);
+        if was_open {
+            self.tell(PageProcess::close_find);
+        }
+        was_open
+    }
+
+    /// What was looked for last in this tab.
+    pub fn last_words(&self) -> String {
+        self.find.borrow().words.clone()
+    }
+
+    /// What the find bar says, if it is open.
+    pub fn finding(&self) -> Option<Finding> {
+        let find = self.find.borrow();
+        find.is_open.then(|| Finding {
+            found: find.found,
+            is_loading: !self.complete.get(),
+            is_only_part: self.partial.borrow().is_only_part(),
+        })
     }
 
     /// The person asked for a menu at this point, or with the keyboard. Whether the page
@@ -1131,6 +1233,7 @@ impl OwnTab {
                     self.loading.set(false);
                     self.shows.set(false);
                     if let Some(cause) = Cause::of(stop) {
+                        self.close_find();
                         self.close_before();
                         self.stopped.set(Some(cause));
                         self.forget_loads();
@@ -1172,6 +1275,7 @@ impl OwnTab {
     /// The page opened last was stopped and has no text: the page before is the tab's again.
     /// Whether the page process that said so has ended with this.
     fn return_to_before(&self) -> bool {
+        self.close_find();
         let before = self.before.take();
         let has_ended = before.as_ref().is_none_or(|b| b.process.is_some());
         match before {
@@ -1243,7 +1347,9 @@ impl OwnTab {
             Change::LinkFollowed { .. }
             | Change::MenuAt(_)
             | Change::Copied(_)
-            | Change::NotCopied(_) => goes_by_page,
+            | Change::NotCopied(_)
+            | Change::Found(_)
+            | Change::MarkedLine(_) => goes_by_page,
             _ => false,
         });
     }

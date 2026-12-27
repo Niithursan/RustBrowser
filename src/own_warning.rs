@@ -44,6 +44,8 @@ pub struct Partial {
     files_left_out: bool,
     /// Its contents ended too early.
     broke_off: bool,
+    /// Its contents were not all there when they ended, also because the person stopped them.
+    ends_early: bool,
     /// The status with which its site refused it, and sent this page instead.
     refused_with: Option<u16>,
     /// What is wrong with the style sheets named at its top.
@@ -66,6 +68,7 @@ impl Partial {
 
     /// The page's contents ended like this. Returns whether they broke off.
     pub fn ended(&mut self, end: End) -> bool {
+        self.ends_early = end != End::Whole;
         match end {
             End::Whole | End::Incomplete(Failure::Ended) => {}
             End::TooLong => self.only_beginning = true,
@@ -135,6 +138,11 @@ impl Partial {
 
     pub fn broke_off(&self) -> bool {
         self.broke_off
+    }
+
+    /// Whether some of the page's text may be missing from what it shows.
+    pub fn is_only_part(&self) -> bool {
+        self.ends_early || self.broke_off || self.only_beginning || self.drawing_cut_short
     }
 
     pub fn is_stopped(&self) -> bool {
