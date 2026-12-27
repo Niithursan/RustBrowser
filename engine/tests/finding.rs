@@ -414,7 +414,15 @@ fn more_is_found_while_the_page_loads_and_the_current_match_stays() {
     let mut page = Page::open("", Sent::default(), fonts());
     page.set_viewport(SCREEN);
     let work = |page: &mut Page| {
-        while page.work(Duration::ZERO) || page.resumes_in().is_some_and(|t| !t.is_zero()) {}
+        // As long at a time as the page process works.
+        loop {
+            if !page.work(Duration::from_millis(8)) {
+                match page.resumes_in() {
+                    Some(wait) => std::thread::sleep(wait),
+                    None => break,
+                }
+            }
+        }
         std::iter::from_fn(|| page.next_event()).collect::<Vec<_>>()
     };
     page.find_text("word");
