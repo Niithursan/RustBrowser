@@ -2,7 +2,9 @@
 //! `engine/tests/saved-pages/README.md` explains it.
 
 use own_engine_saved_pages::folder::Folder;
+use own_engine_saved_pages::judge;
 use own_engine_saved_pages::list::{self, Entry};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -10,6 +12,10 @@ const HELP: &str = "\
 saved-pages COMMAND [NAME...]
 
   check     Compare the checksums of the pages with the list (every system)
+  judge     Open the pages in the own engine and compare them with what was recorded
+            (every system). Prints names and numbers only
+      --details      also say what counts, with text of the pages: only on your computer
+      --update-list  let the pages that pass count from now on
   save      Fetch pages slowly, and record what the system engine shows
   by-hand   The same for pages that a person has to open, in a window
   record    Record the system engine's layout again, of the pages as they are
@@ -18,7 +24,25 @@ saved-pages COMMAND [NAME...]
 
 Without names, `save` and `by-hand` take the pages that are not there yet, and the others
 all pages. The pages lie in target/saved-pages, a clone of the private repository, or in
-the folder that SAVED_PAGES names.";
+the folder that SAVED_PAGES names. The lists are in engine/tests/saved-pages, or in the
+folder that SAVED_PAGES_LISTS names.";
+
+/// Which pages count.
+const COUNTING: &str = "counting.txt";
+
+/// A list in this public repository.
+fn list_at(name: &str) -> PathBuf {
+    let folder = std::env::var_os("SAVED_PAGES_LISTS").map(PathBuf::from);
+    folder.map_or_else(
+        || list::path().with_file_name(name),
+        |folder| folder.join(name),
+    )
+}
+
+fn read_list(name: &str) -> Result<String, String> {
+    let path = list_at(name);
+    std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))
+}
 
 struct Work {
     root: PathBuf,
@@ -31,8 +55,7 @@ impl Work {
             || Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/saved-pages"),
             PathBuf::from,
         );
-        let path = list::path();
-        let list = std::fs::read_to_string(&path).map_err(|e| format!("{path:?}: {e}"))?;
+        let list = read_list("pages.txt")?;
         let entries = list::read(&list)?;
         if !root.is_dir() {
             return Err(format!("{} is not there; see the README", root.display()));
@@ -84,9 +107,72 @@ impl Work {
         }
         Ok(())
     }
+
+    /// Compares the own engine with the recordings.
+    fn judge(&self, arguments: &[String]) -> Result<(), String> {
+        let (options, names): (Vec<String>, Vec<String>) = arguments
+            .iter()
+            .cloned()
+            .partition(|argument| argument.starts_with("--"));
+        let (mut with_details, mut updates) = (false, false);
+        for option in &options {
+            match option.as_str() {
+                "--details" => with_details = true,
+                "--update-list" => updates = true,
+                _ => return Err(format!("unknown option {option}")),
+            }
+        }
+        if with_details && is_public() {
+            return Err("--details shows text of the pages, and CI's logs are public".to_owned());
+        }
+        if !with_details {
+            judge::keep_crashes_quiet();
+        }
+        let counting = read_list(COUNTING)?;
+        let standings = judge::standings(&counting, &self.entries)
+            .map_err(|why| format!("{COUNTING}: {why}"))?;
+        let numbers = self.named(&names, |_| true)?;
+        let pages = numbers.into_iter();
+        let pages = pages.map(|page| (self.entries[page].clone(), standings[page].clone()));
+        let report = judge::judge(pages.collect(), |entry| self.folder(entry), with_details);
+        for line in report.0.iter().flat_map(|page| &page.details) {
+            say(line);
+        }
+        let text = report.text();
+        say(&text);
+        if let Some(summary) = std::env::var_os("GITHUB_STEP_SUMMARY") {
+            let file = std::fs::File::options()
+                .append(true)
+                .create(true)
+                .open(summary);
+            file.and_then(|mut file| writeln!(file, "{text}"))
+                .map_err(|e| format!("the job summary: {e}"))?;
+        }
+        if updates {
+            let counting = judge::with_counting(&counting, &report.newly_passing());
+            std::fs::write(list_at(COUNTING), counting).map_err(|e| format!("{COUNTING}: {e}"))?;
+        }
+        if !report.is_good() {
+            return Err("a page got worse or could not be compared; see above".to_owned());
+        }
+        if !updates && !report.newly_passing().is_empty() {
+            return Err(format!("{COUNTING} does not have every page that passes"));
+        }
+        Ok(())
+    }
 }
 
-#[cfg(windows)]
+/// Whether strangers can read what this prints.
+fn is_public() -> bool {
+    std::env::var_os("CI").is_some_and(|value| !value.is_empty())
+}
+
+/// Prints a line. Whoever reads them may stop early, as `head` does.
+fn say(line: &str) {
+    let _ = writeln!(std::io::stdout(), "{line}");
+}
+
+#[cfg(all(windows, feature = "system-engine"))]
 mod system_engine {
     use super::Work;
     use own_engine_saved_pages::client::{Client, Internet};
@@ -281,13 +367,15 @@ mod system_engine {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(not(all(windows, feature = "system-engine")))]
 mod system_engine {
     pub fn run(command: &str, _: &[String]) -> Result<bool, String> {
         match command {
-            "save" | "by-hand" | "record" | "compare" | "measure" => {
-                Err("the system engine is WebView2, which is only there on Windows".to_owned())
-            }
+            "save" | "by-hand" | "record" | "compare" | "measure" => Err(
+                "the system engine is WebView2, which is only there on Windows, and only in a \
+                     program with the feature system-engine"
+                    .to_owned(),
+            ),
             _ => Ok(false),
         }
     }
@@ -302,6 +390,9 @@ fn main() -> ExitCode {
     let done = match command.as_str() {
         "check" => Work::read()
             .and_then(|work| work.check(names))
+            .map(|()| true),
+        "judge" => Work::read()
+            .and_then(|work| work.judge(names))
             .map(|()| true),
         _ => system_engine::run(command, names),
     };

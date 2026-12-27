@@ -7,9 +7,9 @@
 //! comes back. All three are plain values, because that library runs in a process of
 //! its own (`network/`).
 
-mod content_type;
+pub mod content_type;
 mod exchange;
-mod first_bytes;
+pub mod first_bytes;
 mod kept;
 mod loader;
 mod public;

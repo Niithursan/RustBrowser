@@ -7,8 +7,9 @@ license = "MIT"
 publish = false
 
 [features]
-# What the layout test runner (layout-tests/) needs and the browser does not:
-# pages whose tree another reader built, and the Ahem test font.
+# What the layout test runner (layout-tests/) and the check of the saved pages
+# (saved-pages/) need and the browser does not: pages whose tree another reader built, the
+# Ahem test font, and where everything on a page is and whether it shows.
 layout-tests = []
 
 [dependencies]

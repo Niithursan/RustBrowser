@@ -301,6 +301,12 @@ jobs:
       # peak memory, the only thing here that can fail.
       - name: Measure the test pages
         run: cargo test --release -p own-engine --test measure --locked
+      # The saved pages of real sites. What this prints is public and has nothing from them.
+      - name: Compare the saved pages with the system engine
+        uses: ./.github/actions/saved-pages
+        with:
+          key: ${{ secrets.SAVED_PAGES_KEY }}
+          without-key: fail
       - if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

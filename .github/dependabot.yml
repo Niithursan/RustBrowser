@@ -43,7 +43,8 @@ updates:
     commit-message:
       prefix: 'chore(deps)'
   - package-ecosystem: github-actions
-    directory: /
+    # The workflows, and the action that they share.
+    directories: ['/', '/.github/actions/saved-pages']
     schedule:
       interval: weekly
     open-pull-requests-limit: 1

@@ -38,6 +38,8 @@ mod measure;
 mod pace;
 mod paint;
 mod raster;
+#[cfg(feature = "layout-tests")]
+mod seen;
 mod selection;
 mod shapes;
 mod style;
@@ -54,6 +56,8 @@ pub use html::named_reference;
 pub use loading::{Delivery, FileId, FileKind, MOST_FILES, Wanted};
 #[cfg(feature = "layout-tests")]
 pub use measure::Measured;
+#[cfg(feature = "layout-tests")]
+pub use seen::{EmptyBoxes, SeenPage, SeenPicture, SeenPlace, SeenText, SeenWord, Sight};
 pub use style::sheets::PageFile;
 #[cfg(feature = "layout-tests")]
 pub use tree::{ElementKind, Tree, TreeAttribute};

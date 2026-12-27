@@ -6,6 +6,7 @@ use crate::Page;
 use crate::css::{parser, selector};
 use crate::dom::{Namespace, NodeId};
 use crate::lines::Piece;
+use crate::paint::Clip;
 use crate::style::matching::{Context, Positions};
 use crate::style::{BOTTOM, LEFT, Position, RIGHT, TOP};
 use std::collections::HashMap;
@@ -34,7 +35,7 @@ pub struct Measured {
 
 /// An element's border box on the page, all its parts together.
 #[derive(Clone, Copy, Debug)]
-struct Shape {
+pub struct Shape {
     /// The corner of its first part, which offsets are measured from.
     first: (f32, f32),
     left: f32,
@@ -44,9 +45,17 @@ struct Shape {
     /// By side, with the left and top ones those of the first part.
     border: [f32; 4],
     inline: bool,
+    /// What cuts its first part.
+    pub clip: Option<Clip>,
 }
 
 impl Shape {
+    /// Left, top, width and height.
+    pub fn at(&self) -> [f32; 4] {
+        let size = [self.right - self.left, self.bottom - self.top];
+        [self.left, self.top, size[0], size[1]]
+    }
+
     fn with(self, other: Shape) -> Shape {
         Shape {
             left: self.left.min(other.left),
@@ -102,7 +111,7 @@ impl Page {
     }
 
     /// Where the boxes of every element are.
-    fn shapes_by_node(&self) -> Option<HashMap<NodeId, Shape>> {
+    pub(crate) fn shapes_by_node(&self) -> Option<HashMap<NodeId, Shape>> {
         let tree = &self.drawing.as_ref()?.tree;
         let mut shapes: HashMap<NodeId, Shape> = HashMap::new();
         let mut add = |node: NodeId, shape: Shape| {
@@ -121,6 +130,7 @@ impl Page {
                     bottom: place.top + block.height,
                     border: block.border.map(|side| side.width),
                     inline: false,
+                    clip: place.clip,
                 };
                 add(block.node, shape);
             }
@@ -140,6 +150,7 @@ impl Page {
                         bottom: top + part.height,
                         border: part.border.map(|side| side.width),
                         inline: true,
+                        clip: place.inner_clip,
                     };
                     add(part.source.node, shape);
                 }
