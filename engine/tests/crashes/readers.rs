@@ -220,33 +220,84 @@ pub fn encoding(bytes: &[u8]) {
     whole_and_in_pieces(&sent, lines.next().unwrap_or_default());
 }
 
-/// Reads these bytes as a page and as a style sheet that are packed with gzip. The sum and
-/// length at the end are made right first if they are where the simplest file has them:
-/// fuzzing hardly ever hits them, and a style sheet with wrong ones is missing.
+/// The most that a packed file may become to be tried. A few hundred bytes can become 500 KB,
+/// and as each is shown several times, that takes too long. It is more than the unpacker keeps
+/// at once (`WINDOW` in `engine/src/gzip.rs`); `engine/tests/gzip.rs` has the large ones.
+const MOST_UNPACKED: usize = 96 << 10;
+
+/// Reads these bytes as a page and as a style sheet that are packed with gzip, unless they
+/// become too much. They are also read with the right sum and length at the end if those are
+/// where the simplest file has them: fuzzing hardly ever hits them, and a style sheet with
+/// wrong ones is missing.
 pub fn gzip(bytes: &[u8]) {
+    if unpacks_to_much(bytes) {
+        return;
+    }
     let sent = Sent {
         encoding: None,
         gzip: true,
     };
     whole_and_in_pieces(&sent, bytes);
-    if let Some(right) = with_right_end(bytes) {
+    if let Some(right) = with_right_end(bytes)
+        && right != bytes
+    {
         whole_and_in_pieces(&sent, &right);
     }
+}
+
+/// Whether all the packed files in these bytes together become more than `MOST_UNPACKED`.
+fn unpacks_to_much(bytes: &[u8]) -> bool {
+    let mut contents = vec![0; MOST_UNPACKED];
+    let (mut rest, mut left) = (bytes, MOST_UNPACKED);
+    while let Some(packed) = after_header(rest) {
+        let (status, read, size) = unpack(packed, &mut contents[..left]);
+        if status != TINFLStatus::Done {
+            return status == TINFLStatus::HasMoreOutput;
+        }
+        left -= size;
+        // The sum and length come after it.
+        rest = packed.get(read + 8..).unwrap_or_default();
+    }
+    false
+}
+
+/// What comes after the header of a gzip file (RFC 1952, section 2.3).
+fn after_header(file: &[u8]) -> Option<&[u8]> {
+    let (header, mut rest) = file.split_at_checked(10)?;
+    if !header.starts_with(b"\x1f\x8b") {
+        return None;
+    }
+    let flags = header[3];
+    if flags & 4 != 0 {
+        let (length, after) = rest.split_first_chunk::<2>()?;
+        rest = after.get(usize::from(u16::from_le_bytes(*length))..)?;
+    }
+    for text in [8, 16] {
+        if flags & text != 0 {
+            let end = rest.iter().position(|&byte| byte == 0)?;
+            rest = &rest[end + 1..];
+        }
+    }
+    if flags & 2 != 0 {
+        rest.get(2..)
+    } else {
+        Some(rest)
+    }
+}
+
+/// Unpacks what is between the header and the end of a gzip file: how that went, how much was
+/// read and how much came of it.
+fn unpack(packed: &[u8], contents: &mut [u8]) -> (TINFLStatus, usize, usize) {
+    let flags = TINFL_FLAG_USING_NON_WRAPPING_OUTPUT_BUF;
+    decompress(&mut DecompressorOxide::new(), packed, contents, 0, flags)
 }
 
 /// The gzip file with a header of ten bytes and the right end, if what is between them can
 /// be unpacked.
 fn with_right_end(file: &[u8]) -> Option<Vec<u8>> {
     const HEADER: usize = 10;
-    const LARGEST: usize = 1 << 20;
-    let mut contents = vec![0; LARGEST];
-    let (status, read, size) = decompress(
-        &mut DecompressorOxide::new(),
-        file.get(HEADER..)?,
-        &mut contents,
-        0,
-        TINFL_FLAG_USING_NON_WRAPPING_OUTPUT_BUF,
-    );
+    let mut contents = vec![0; MOST_UNPACKED];
+    let (status, read, size) = unpack(file.get(HEADER..)?, &mut contents);
     if status != TINFLStatus::Done {
         return None;
     }
