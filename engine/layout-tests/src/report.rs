@@ -89,6 +89,7 @@ pub struct Report {
     /// The names of all that passed.
     pub passing: BTreeSet<String>,
     pub picture_areas: BTreeMap<String, Area>,
+    pub column_areas: BTreeMap<String, Area>,
     pub check_areas: BTreeMap<String, Area>,
     pub crash_tests: usize,
     /// Pages that were only drawn.
@@ -129,12 +130,11 @@ impl Report {
                     report.supported_checks.add(passed);
                 }
                 &mut report.check_areas
+            } else if test.is_of_columns() {
+                report.of_columns.add(passed);
+                &mut report.column_areas
             } else {
-                if test.is_of_columns() {
-                    report.of_columns.add(passed);
-                } else {
-                    report.pictures.add(passed);
-                }
+                report.pictures.add(passed);
                 if test.in_milestone_1 {
                     report.in_milestone_1.add(passed);
                 }
@@ -235,6 +235,12 @@ impl Report {
             &self.new,
         );
         table(&mut out, "Failures by area", "Blank", &self.picture_areas);
+        table(
+            &mut out,
+            "Tests that need columns too that fail, by area",
+            "Blank",
+            &self.column_areas,
+        );
         table(
             &mut out,
             "Size and position checks that fail, by area",
