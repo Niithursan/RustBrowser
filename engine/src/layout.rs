@@ -3796,7 +3796,7 @@ mod tests {
             overflow: hidden; width: 30px";
         // What the box says besides, what is in it, and the top and height of each element.
         type Place<'a> = (&'a str, [f32; 2]);
-        let cases: [(&str, &str, &[Place]); 27] = [
+        let cases: [(&str, &str, &[Place]); 38] = [
             ("", "aaa bbb ccc ddd", &[("x", [0.0, 20.0])]),
             ("", "aaa bbb", &[("x", [0.0, 20.0])]),
             ("", "aaa", &[("x", [0.0, 10.0])]),
@@ -3884,6 +3884,57 @@ mod tests {
                 "<div id=a style='padding-bottom: 3px'><p style='margin-bottom: 9px'>aaa bbb</p>\
                  </div>",
                 &[("x", [0.0, 32.0]), ("a", [0.0, 32.0])],
+            ),
+            (
+                "",
+                "<p style='margin-bottom: 9px'>aaa bbb</p><div style='display: flow-root'>q</div>",
+                &[("x", [0.0, 20.0])],
+            ),
+            (
+                "",
+                "<p style='margin-bottom: 9px'>aaa bbb</p><div style='display: flex'></div>",
+                &[("x", [0.0, 20.0])],
+            ),
+            (
+                "",
+                "<div style='padding-bottom: 3px'><p style='margin-bottom: 9px'>aaa bbb</p></div><p>q</p>",
+                &[("x", [0.0, 23.0])],
+            ),
+            (
+                "",
+                "<p style='margin-bottom: 9px'>aaa bbb</p> <!-- --> ",
+                &[("x", [0.0, 29.0])],
+            ),
+            ("", "aaa<br>bbb<br>", &[("x", [0.0, 20.0])]),
+            (
+                "",
+                "aaa bbb<p style='margin: 9px 0'></p>",
+                &[("x", [0.0, 20.0])],
+            ),
+            (
+                "",
+                "<p style='margin-bottom: 9px'>aaa bbb</p><p style='float: left'>q</p><p>q</p>",
+                &[("x", [0.0, 20.0])],
+            ),
+            (
+                "",
+                "<p style='margin-bottom: 9px'>aaa bbb</p><p style='float: left'>q</p>q",
+                &[("x", [0.0, 20.0])],
+            ),
+            (
+                "",
+                "<p style='margin-bottom: 9px'>aaa bbb</p><p style='position: absolute'>q</p><p>q</p>",
+                &[("x", [0.0, 20.0])],
+            ),
+            (
+                "",
+                "<div><p style='margin-bottom: 9px'>aaa bbb</p><p style='float: left'>q</p></div><p>q</p>",
+                &[("x", [0.0, 20.0])],
+            ),
+            (
+                "",
+                "<p style='margin-bottom: 9px'>aaa bbb</p><table><td>q</table>",
+                &[("x", [0.0, 20.0])],
             ),
             // Not those of a box that is laid out on its own.
             (
