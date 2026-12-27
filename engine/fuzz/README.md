@@ -11,7 +11,9 @@ seconds. The nightly workflow
 
 An input for the encoding reader is the encoding a server names, a new line, and a page or
 style sheet; one for the gzip reader is a packed file. Each is shown as a page at once and
-byte by byte, which must look and report the same, and as a style sheet.
+byte by byte, which must look and report the same, and as a style sheet. Packed files that
+become more than 96 KiB are left out: each would take seconds, and the engine's own tests have
+them.
 
 An input for the JPEG and GIF readers is a file; those that say they are larger than about a
 million pixels are left out, because each would take a second, and the engine's own tests

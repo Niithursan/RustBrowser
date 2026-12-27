@@ -174,7 +174,8 @@ impl Browser {
                 kind,
                 address,
             }) => {
-                assert!(page.opened && !page.complete);
+                // Also once it is complete: another size can need other pictures.
+                assert!(page.opened);
                 page.files += 1;
                 assert_eq!(file.number(), page.files);
                 assert!(page.files as usize <= MAX_FILES);
