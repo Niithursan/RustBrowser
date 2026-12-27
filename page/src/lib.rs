@@ -1652,6 +1652,36 @@ mod tests {
     }
 
     #[test]
+    fn a_jump_to_a_part_that_never_comes_is_answered_when_the_page_is_complete() {
+        let mut memory = memory_with(&[(7, 40 * 100 * 4)]);
+        let (exit, ..) = converse(&mut memory, None, |browser| {
+            browser.does(&fonts_message());
+            browser.does(&size(1, 40, 100, 7));
+            browser.say(&start(1, 0.0, "rust-browser:test/x"));
+            let html = "<!DOCTYPE html><p>text</p><div style='height: 500px'></div>";
+            let html = html.to_owned() + &" ".repeat(100);
+            browser.say(&ToPage::Contents(html.into_bytes()));
+            browser.hear_until(&ToBrowser::Ready);
+            browser.say(&ToPage::GoTo {
+                number: 1,
+                address: "rust-browser:test/x#late".into(),
+                scroll: None,
+            });
+            // Answers after what was said before it.
+            browser.say(&ToPage::Ping { number: 1 });
+            let heard = browser.hear_until(&ToBrowser::StillHere { number: 1 });
+            let is_position = |m: &ToBrowser| matches!(m, ToBrowser::Scrolled { .. });
+            assert!(!heard.iter().any(is_position), "{heard:?}");
+            browser.say(&ToPage::BufferBack { size: 1 });
+            browser.say(&ToPage::End);
+            let mut heard = browser.hear_until(&ToBrowser::Complete);
+            heard.retain(is_position);
+            assert_eq!(heard, [scrolled_after(1, 0.0)]);
+        });
+        assert_eq!(exit, Exit::Closed);
+    }
+
+    #[test]
     fn scrolling_reports_the_position_and_draws_once_for_everything_handled_meanwhile() {
         let picture = || ToBrowser::Picture {
             size: 1,

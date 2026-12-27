@@ -750,3 +750,14 @@ fn a_part_that_has_not_come_yet_has_no_position_to_remember() {
     tab.end();
     assert!(tab.has(&at[0]));
 }
+
+#[test]
+fn a_page_opened_at_something_that_stays_in_place_says_where_it_is() {
+    let mut tab = Tab::open("https://a.example/#fixed");
+    tab.add(&format!(
+        "<p id=fixed style='position: fixed'>fixed</p>{}",
+        paragraphs(40)
+    ));
+    tab.end();
+    assert!(tab.has(&Event::Scrolled { x: 0.0, y: 0.0 }));
+}

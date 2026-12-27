@@ -442,6 +442,32 @@ fn a_page_goes_to_its_parts_and_back_without_being_opened_again() {
 }
 
 #[test]
+fn a_page_opened_at_a_part_it_lacks_can_be_gone_back_to() {
+    let launcher = launcher();
+    let fonts = shared_fonts();
+    let signal = Arc::new(Signal::default());
+    let mut process = PageProcess::start(&launcher, &fonts, signal.wake()).unwrap();
+    process.resize(1200, 820, 1.0, 15).unwrap();
+    let page = content("sections");
+    let nowhere = "rust-browser:test/sections#nowhere";
+    process.open(Opening {
+        address: nowhere.into(),
+        sent: Sent::default(),
+        scroll: None,
+    });
+    process.add(&page.html);
+    process.end();
+    *signal.page.lock().unwrap() = page;
+    let top = Change::Scrolled([0.0; 2]);
+    signal.until(&mut process, |_, changes| changes.contains(&top));
+    process.go_to("rust-browser:test/sections#tides".into(), None);
+    signal.until(&mut process, |p, _| p.scroll()[1] > 300.0);
+    // The browser goes back to what it was told.
+    process.go_to(nowhere.into(), Some([0.0; 2]));
+    signal.until(&mut process, |p, _| p.scroll() == [0.0; 2]);
+}
+
+#[test]
 fn the_wheel_scrolls_the_box_at_the_latest_place_of_the_pointer() {
     let launcher = launcher();
     let fonts = shared_fonts();

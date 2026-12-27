@@ -931,8 +931,12 @@ impl Page {
             _ => None,
         };
         self.is_there = reached.is_some() || self.goal.is_none() || is_whole;
-        if reached.is_none() && matches!(self.goal, Some(Goal::Section(_))) {
-            // Nobody has been told where a page is that lacks the part it was to go to.
+        let is_moved = reached
+            .as_ref()
+            .is_some_and(|reached| reached.page.is_some());
+        if !is_moved && matches!(self.goal, Some(Goal::Section(_))) {
+            // Nobody has been told where a page is that does not scroll for the part it was
+            // to go to, or lacks it.
             self.reported = None;
         }
         let to = match (reached, &self.goal) {
