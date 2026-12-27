@@ -118,6 +118,7 @@ pub fn hints(
         "img" | "input" | "iframe" | "embed" | "object" => {
             hints.embedded(page.quirks, page.sized_by);
         }
+        "video" => hints.sides(element),
         "table" => {
             // In quirks mode a table takes no colour from what is around it (the Quirks
             // Mode standard).
@@ -327,17 +328,22 @@ impl Hints<'_> {
         }
     }
 
+    /// The `width` and `height` that `sized_by` says.
+    fn sides(&mut self, sized_by: &Element) {
+        for (name, property) in [("width", Property::Width), ("height", Property::Height)] {
+            if let Some(length) = sized_by.attribute(name).and_then(dimension) {
+                self.set(property, Declared::Size(SizeValue::Length(length)));
+            }
+        }
+    }
+
     /// A picture, an embedded page, or what stands for one.
     fn embedded(&mut self, quirks: bool, sized_by: &Element) {
         let name = self.element.name.as_str();
         if name == "input" && !super::is_picture(self.element) {
             return;
         }
-        for (name, property) in [("width", Property::Width), ("height", Property::Height)] {
-            if let Some(length) = sized_by.attribute(name).and_then(dimension) {
-                self.set(property, Declared::Size(SizeValue::Length(length)));
-            }
-        }
+        self.sides(sized_by);
         let align = self.lower("align");
         match align.as_deref() {
             Some("left") => self.float(Float::Left),

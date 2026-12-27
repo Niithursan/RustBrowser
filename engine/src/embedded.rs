@@ -1,5 +1,7 @@
 //! Pages inside a page (`<iframe>`, `<object>`, `<embed>`): the engine never
-//! fetches them. Their box keeps its place and holds a link to them.
+//! fetches them. Their box keeps its place and holds a link to them. The box of a film
+//! (`<video>`) keeps its place too, and holds what the page has for browsers that cannot
+//! play it.
 
 use crate::address::Base;
 use crate::controls::{OwnHeight, OwnSize, Shrinks};
@@ -20,9 +22,14 @@ pub struct Embedded<'a> {
 pub const OWN_SIZE: OwnSize = OwnSize {
     width: Some(300.0),
     height: Some(OwnHeight::Px(150.0)),
+    ratio: None,
     centred: false,
     shrinks: Shrinks::Never,
 };
+
+pub fn is_film(element: &Element) -> bool {
+    element.is(Namespace::Html, "video")
+}
 
 impl<'a> Embedded<'a> {
     /// What the element at `node` embeds, if it does. An `<object>` that is not

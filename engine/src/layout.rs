@@ -1568,6 +1568,13 @@ impl Layout {
             sizing.fit(picture);
         }
         if let Some(own) = self.own(flow) {
+            if let (Some(width), Some(ratio)) = (own.width, own.ratio) {
+                sizing.fit(&Picture {
+                    image: None,
+                    width,
+                    height: width / ratio,
+                });
+            }
             sizing.width = sizing.width.or(own.width);
             let resolve = |height: OwnHeight| {
                 let style = self.style(flow);
@@ -3720,6 +3727,55 @@ mod tests {
         let page = "<img src=wide.png width=60 height=20 align=left><i id=x></i>";
         assert_rects(page, &[("x", [60.0, 0.0, 100.0, 10.0])]);
         assert_quirks_rects(page, &[("x", [63.0, 0.0, 100.0, 10.0])]);
+    }
+
+    /// The sizes are Edge's.
+    #[test]
+    fn a_film_has_a_box_of_its_own_size() {
+        let cases = [
+            ("", [300.0, 150.0]),
+            ("width=100", [100.0, 150.0]),
+            ("width=50% height=100", [150.0, 100.0]),
+            ("width=20 height=20 hspace=4 border=3", [20.0, 20.0]),
+            ("style='width: 100px'", [100.0, 150.0]),
+            ("style='height: 75px'", [300.0, 75.0]),
+            ("style='max-width: 100px'", [100.0, 150.0]),
+            ("style='min-height: 200px'", [300.0, 200.0]),
+            (
+                "width=5 height=7 style='display: block; width: 100px'",
+                [100.0, 7.0],
+            ),
+            // One side follows from the other only by what both attributes say.
+            (
+                "width=100 height=50 style='width: 200px; height: auto'",
+                [200.0, 100.0],
+            ),
+            (
+                "width=200 height=50 style='max-width: 100px; height: auto'",
+                [100.0, 25.0],
+            ),
+            ("width=200 height=50 style='width: auto'", [200.0, 50.0]),
+            (
+                "width=200 height=50 style='width: auto; height: auto'",
+                [300.0, 75.0],
+            ),
+            ("width=50% height=50 style='height: auto'", [150.0, 150.0]),
+            (
+                "width=200 height=50 style='height: auto; padding: 3px; border: 1px solid'",
+                [208.0, 58.0],
+            ),
+        ];
+        for (attributes, size) in cases {
+            for contents in ["", "<source src=a><p>words in its place</p>"] {
+                let page = format!(
+                    "{BARE}<div style='width: 300px'><video id=x {attributes}>{contents}</video>"
+                );
+                let [_, _, width, height] = rect(&page, "x");
+                assert_eq!([width, height], size, "{attributes} {contents}");
+            }
+        }
+        let flex = format!("{BARE}<div style='display: flex; width: 100px'><video id=x>");
+        assert_eq!(rect(&flex, "x")[2..], [300.0, 150.0]);
     }
 
     /// The places are Edge's.

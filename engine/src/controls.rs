@@ -44,6 +44,8 @@ pub struct OwnSize {
     pub width: Option<f32>,
     /// Without one it is as tall as its contents.
     pub height: Option<OwnHeight>,
+    /// How many times as wide as tall it is, where one side follows from the other.
+    pub ratio: Option<f32>,
     /// Its contents are in the middle when it is taller than they are.
     pub centred: bool,
     pub shrinks: Shrinks,

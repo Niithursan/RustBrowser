@@ -28,7 +28,7 @@ use crate::css::color as css_color;
 use crate::css::math::{self, Area, Math, Unit, Units};
 use crate::css::selector::{MissingPart, PseudoElement};
 use crate::dom::{Document, Element, Namespace, NodeData, NodeId};
-use crate::embedded::Embedded;
+use crate::embedded::{self, Embedded};
 use crate::flow::table::{self, Kind};
 use crate::font::{self, Face, Family, Fonts};
 use crate::image::{ImageId, Images, Missing, Seen};
@@ -1741,6 +1741,10 @@ impl Computing {
                     styles.dress_embedded(id, &mut style, &embedded);
                     // What is in it only shows in browsers that know no such boxes.
                     hidden[id.index()] = true;
+                }
+                if shown && embedded::is_film(element) {
+                    style.display = on_its_own_without_items(style.display);
+                    style.clips = true;
                 }
                 if controls::option_label(element).is_some() {
                     let label = ComputedStyle::inherited_from(&style);

@@ -904,6 +904,14 @@ impl Building {
                         continue;
                     }
                     reading.open(source, style);
+                    if embedded::is_film(e) {
+                        let stated = styles.stated_size(document, source.node, e);
+                        let own = OwnSize {
+                            ratio: stated.map(|(width, height)| width / height),
+                            ..embedded::OWN_SIZE
+                        };
+                        reading.stands_for(own, None, false);
+                    }
                     reading.marker(source, style, counters);
                     counters.enter(Some(e));
                     walk.push(Walk::Close(source));
