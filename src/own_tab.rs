@@ -1904,12 +1904,21 @@ mod tests {
             tab.area().take_input();
             send(WM_MOUSEWHEEL, (-120i16 as u16 as usize) << 16);
             match tab.area().take_input()[..] {
-                [Input::Wheel { x: 0.0, y }] => y,
+                // The box where the pointer is scrolls.
+                [
+                    Input::PointerMoved {
+                        x: 0.0,
+                        y: pointer,
+                        held: false,
+                    },
+                    Input::Wheel { x: 0.0, y },
+                ] => [pointer, y],
                 ref other => panic!("{other:?}"),
             }
         };
         let (near, far) = (turned(2.0), turned(1.0));
-        assert_eq!(near * 2.0, far);
+        assert_eq!(near.map(|y| y * 2.0), far);
+        assert!(far[0] < 0.0, "the screen's corner is above the area");
         tab.set_zoom(2.0).unwrap();
 
         // Stopped before it shows, a page with text shows what there is of it; after that
