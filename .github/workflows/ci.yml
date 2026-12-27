@@ -295,6 +295,7 @@ jobs:
           cargo test --locked --bin rust-browser native_own_engine_copies_text -- --ignored --test-threads=1
           cargo test --locked --bin rust-browser native_own_engine_finds_in_a_page -- --ignored --test-threads=1
           cargo test --locked --bin rust-browser native_own_engine_links_and_history -- --ignored --test-threads=1
+          cargo test --locked --bin rust-browser native_own_engine_goes_to_parts_of_a_page -- --ignored --test-threads=1
           cargo test --locked --bin rust-browser native_own_engine_shows_the_pictures_page -- --ignored --test-threads=1
           cargo test --locked --bin rust-browser native_own_engine_warns_of_partial_results -- --ignored --test-threads=1
           cargo test --locked --bin rust-browser native_own_engine_zoom_hiding_dropdown_and_fullscreen -- --ignored --test-threads=1

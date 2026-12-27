@@ -39,5 +39,6 @@ rules: 3
     selector ::nonsense
     value color: greem
 scrolling: 0
+sections: 0
 start: 0
 tables: 0

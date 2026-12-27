@@ -41,6 +41,7 @@ fn page_html(name: &str) -> Option<&'static [u8]> {
         "rules" => include_bytes!("../engine/pages/rules.html"),
         "grid" => include_bytes!("../engine/pages/grid.html"),
         "scrolling" => include_bytes!("../engine/pages/scrolling.html"),
+        "sections" => include_bytes!("../engine/pages/sections.html"),
         "tables" => include_bytes!("../engine/pages/tables.html"),
         _ => return None,
     })

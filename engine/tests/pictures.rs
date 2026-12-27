@@ -254,6 +254,19 @@ fn pictures_page_at_scale_2() {
     check_sized("pictures", 2, PICTURES_HEIGHT);
 }
 
+/// And the Sections page.
+const SECTIONS_HEIGHT: u32 = 1900;
+
+#[test]
+fn sections_page_at_scale_1() {
+    check_sized("sections", 1, SECTIONS_HEIGHT);
+}
+
+#[test]
+fn sections_page_at_scale_2() {
+    check_sized("sections", 2, SECTIONS_HEIGHT);
+}
+
 /// And the Broken page, which shows how far each kind of damage reaches.
 const BROKEN_HEIGHT: u32 = 1210;
 

@@ -10,6 +10,7 @@ use crate::message::{
     ToPage,
 };
 use std::{
+    cmp::Ordering,
     collections::VecDeque,
     time::{Duration, Instant},
 };
@@ -338,6 +339,8 @@ pub struct Session {
     copying: Copying,
     marked_lines: PersonsQuestions,
     finding: FindQuestions,
+    /// The number of the latest jump within a page, 0 before the first.
+    jump: u32,
 }
 
 /// Pointer moves and wheel turns, which can come far faster than a page is
@@ -375,6 +378,7 @@ impl Session {
             copying: Copying::default(),
             marked_lines: PersonsQuestions::default(),
             finding: FindQuestions::default(),
+            jump: 0,
         }
     }
 
@@ -426,6 +430,14 @@ impl Session {
         self.loading = self.before.take()?.loading;
         self.went_back = true;
         Some(self.number_page())
+    }
+
+    /// Numbers a jump to another part of the latest page. What the page process said of
+    /// its scroll position before it heard of this is about the place that was left.
+    pub fn next_jump(&mut self) -> u32 {
+        self.forget_menu();
+        self.jump += 1;
+        self.jump
     }
 
     /// The latest page is shown, so none before it is kept. Whether there was one.
@@ -960,7 +972,13 @@ impl Session {
                     problem,
                 }
             }
-            (Phase::Running, ToBrowser::Scrolled { x, y }) => Outcome::Scrolled([x, y]),
+            (Phase::Running, ToBrowser::Scrolled { after, x, y }) => match after.cmp(&self.jump) {
+                Ordering::Less => Outcome::Late,
+                Ordering::Equal => Outcome::Scrolled([x, y]),
+                Ordering::Greater => {
+                    Outcome::Stop(Fault::BadMessage("a scroll position after no jump"))
+                }
+            },
             (Phase::Running, ToBrowser::MotionHandled) => {
                 match self.motion.unanswered.checked_sub(1) {
                     Some(left) => {
@@ -986,6 +1004,30 @@ mod tests {
     use super::*;
 
     const PAGE: &str = "https://a.example/page";
+
+    fn scrolled(after: u32, y: f32) -> ToBrowser {
+        ToBrowser::Scrolled { after, x: 0.0, y }
+    }
+
+    #[test]
+    fn a_position_from_before_a_jump_is_late() {
+        let mut session = running();
+        assert_eq!(
+            session.receive(scrolled(0, 5.0)),
+            Outcome::Scrolled([0.0, 5.0])
+        );
+        assert_eq!((session.next_jump(), session.next_jump()), (1, 2));
+        for before in [0, 1] {
+            assert_eq!(session.receive(scrolled(before, 7.0)), Outcome::Late);
+        }
+        for y in [9.0, 10.0] {
+            assert_eq!(session.receive(scrolled(2, y)), Outcome::Scrolled([0.0, y]));
+        }
+        // They are counted on over the pages of a page process.
+        session.next_page(PAGE);
+        assert_eq!(session.next_jump(), 3);
+        assert!(stops(&mut running(), scrolled(1, 0.0)));
+    }
 
     fn running() -> Session {
         let mut session = Session::new();
@@ -1256,7 +1298,7 @@ mod tests {
         assert!(session.ready() && !session.takes_contents());
         let copied = session.receive(picture_for(1));
         assert!(matches!(copied, Outcome::Copy { .. }));
-        let scrolled = session.receive(ToBrowser::Scrolled { x: 0.0, y: 1.0 });
+        let scrolled = session.receive(scrolled(0, 1.0));
         assert_eq!(scrolled, Outcome::Scrolled([0.0, 1.0]));
         session.clicked(Instant::now());
         assert!(matches!(
@@ -1602,7 +1644,11 @@ mod tests {
     #[test]
     fn the_scroll_position_passes_once_running() {
         assert_eq!(
-            running().receive(ToBrowser::Scrolled { x: 7.0, y: 40.0 }),
+            running().receive(ToBrowser::Scrolled {
+                after: 0,
+                x: 7.0,
+                y: 40.0
+            }),
             Outcome::Scrolled([7.0, 40.0])
         );
     }
@@ -1979,7 +2025,7 @@ mod tests {
         for late in [
             link(),
             ToBrowser::Title("Before".into()),
-            ToBrowser::Scrolled { x: 0.0, y: 5.0 },
+            scrolled(0, 5.0),
             ToBrowser::Notice(Notice::BrokenStructure),
         ] {
             assert_eq!(session.receive(late), Outcome::Late);

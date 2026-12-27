@@ -551,9 +551,10 @@ How each page process is kept apart and held to its limits:
   its own (`src/page_area.rs`), placed and stacked like a website's view. The page
   process never receives that window or any other handle.
 - **Links.** A followed link is only a request: the page process sends an address,
-  and the browser alone decides where it leads (`Place::linked` in `src/own_place.rs`, and
-  `Place::linked_beside` for another tab). In the same tab another part of the page is not gone
-  to yet; in another tab it opens like any page. Any other
+  and the browser alone decides where it leads (`Place::linked` in `src/own_place.rs`). A link to a
+  part of the page shown is an entry in the tab's list, and the browser tells the page process to go
+  there with a numbered message; nothing is asked for. It is one only if the rest of the
+  address is that of the page the browser shows. Any other
   `https` or `http` address without a username or password is opened like a typed one, under every rule
   above, and gives a refusal page where one forbids it. Only a test page leads to test
   pages: a real site can open none of the browser's own pages, by a link or a redirect. Anything
@@ -619,7 +620,8 @@ How each page process is kept apart and held to its limits:
   confirmed. Pointer moves and wheel turns are merged until the last ones were
   answered, and once the page counts as hung only a change of focus is still sent,
   so little waits for a page that does not answer. What comes back is the
-  scroll position (two finite numbers, neither negative) and the background colour sent with
+  scroll position (two finite numbers, neither negative, with the number of the last jump to a part
+  of the page that it knew, so that one from before a jump is ignored) and the background colour sent with
   each picture; an answer to input that was never sent ends the process.
 - **`unsafe`.** The engine forbids it and the page program forbids it. It is in
   `page-bridge/src/windows.rs` with its folder, and in the page area window (`src/page_area.rs`:

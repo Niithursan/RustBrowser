@@ -2968,7 +2968,7 @@ impl Session {
                         links.push(place.linked(&address));
                     // The person has gone on to another tab, which nothing may push aside.
                     } else if is_selected {
-                        match place.linked_beside(&address) {
+                        match place.linked(&address) {
                             Ok(place) => beside.push((place, opens)),
                             Err(refused) => links.push(Err(refused)),
                         }
@@ -4593,7 +4593,7 @@ impl Session {
             // The page an engine starts on is no loss.
             let is_worth_reopening = match &kept {
                 KeptTab::System(url) => url != navigation::HOME && navigation::address(url).is_ok(),
-                KeptTab::Own(place) => *place != Place::TestPage(test_pages::START),
+                KeptTab::Own(place) => *place != Place::test_page(test_pages::START),
             };
             if is_worth_reopening {
                 self.closed.push(kept);
@@ -5583,7 +5583,7 @@ impl Session {
             }
             Command::NewOwnEngineTab => {
                 self.panel = None;
-                self.open_own_tab(Place::TestPage(test_pages::START))?;
+                self.open_own_tab(Place::test_page(test_pages::START))?;
                 self.activate()?;
                 self.command(Command::FocusAddress)?;
             }

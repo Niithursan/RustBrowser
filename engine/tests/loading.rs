@@ -677,3 +677,87 @@ fn what_is_at_the_top_does_not_depend_on_what_arrives_first() {
         assert_eq!(missing_at_top(&tab), [expected], "{top_last}");
     }
 }
+
+const RED_PART: &str = "<div id=part style='background: red; height: 30px'></div>";
+
+#[test]
+fn a_link_followed_while_the_page_loads_leads_to_a_part_that_comes_later() {
+    let mut tab = Tab::with(&format!(
+        "<body style='margin: 0'><img src=above.png style='display: block'>{}<p>text</p>",
+        block("green", 400)
+    ));
+    assert_eq!(tab.page.go_to("https://a.example/#part", None), None);
+    assert_eq!(tab.rows(GREEN), Some((0, 200)), "it is not there yet");
+    tab.add(&format!("{RED_PART}{}", paragraphs(40)));
+    assert_eq!(tab.rows(RED), Some((0, 30)));
+    tab.picture("above.png", (10, 50), [0, 0, 255]);
+    assert_eq!(tab.rows(RED), Some((0, 30)));
+    tab.end();
+    assert_eq!(tab.rows(RED), Some((0, 30)));
+}
+
+#[test]
+fn a_person_who_scrolls_is_not_taken_to_the_part_that_comes_later() {
+    let mut tab = Tab::with(&format!(
+        "<body style='margin: 0'>{}{}",
+        block("green", 400),
+        paragraphs(20)
+    ));
+    tab.page.go_to("https://a.example/#part", None);
+    tab.page.input(Input::Wheel { x: 0.0, y: 50.0 });
+    tab.add(&format!("{RED_PART}{}", paragraphs(40)));
+    tab.end();
+    assert_eq!(tab.rows(RED), None);
+    let to_top = tab.page.input(Input::Wheel { x: 0.0, y: -50.0 });
+    assert_eq!(to_top, [Event::Scrolled { x: 0.0, y: 0.0 }]);
+}
+
+#[test]
+fn a_part_that_has_not_come_yet_has_no_position_to_remember() {
+    let page = format!(
+        "<body style='margin: 0'><a href='#part'>part</a>{}",
+        paragraphs(40)
+    );
+    let mut tab = Tab::with(&page);
+    assert_eq!(tab.page.go_to("https://a.example/#late", None), None);
+    // Whoever leaves it by a link comes back to where it is now.
+    let at = [Event::Scrolled { x: 0.0, y: 0.0 }];
+    let press = Input::PointerPressed {
+        x: 5.0,
+        y: 8.0,
+        clicks: 1,
+        shift: false,
+    };
+    tab.page.input(press);
+    let release = Input::PointerReleased {
+        x: 5.0,
+        y: 8.0,
+        control: false,
+    };
+    let events = tab.page.input(release);
+    assert_eq!(events[..1], at);
+    assert!(matches!(events[1], Event::LinkFollowed { .. }));
+    // Once the page is complete it is known that the part never comes.
+    tab.page.go_to("https://a.example/#late", None);
+    tab.events.clear();
+    tab.end();
+    assert!(tab.has(&at[0]) && tab.has(&Event::Complete));
+
+    // The same for a page that was opened at one.
+    let mut tab = Tab::open("https://a.example/#late");
+    tab.add(&page);
+    assert!(!tab.has(&at[0]));
+    tab.end();
+    assert!(tab.has(&at[0]));
+}
+
+#[test]
+fn a_page_opened_at_something_that_stays_in_place_says_where_it_is() {
+    let mut tab = Tab::open("https://a.example/#fixed");
+    tab.add(&format!(
+        "<p id=fixed style='position: fixed'>fixed</p>{}",
+        paragraphs(40)
+    ));
+    tab.end();
+    assert!(tab.has(&Event::Scrolled { x: 0.0, y: 0.0 }));
+}
