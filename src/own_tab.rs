@@ -871,6 +871,9 @@ impl OwnTab {
     ) -> Result<(), String> {
         let before = self.list_shown();
         let mut list = before.clone();
+        if let Some(process) = self.process.borrow().as_ref() {
+            list.reached_by(process.jump());
+        }
         match step(&mut list) {
             Some(Step::Jump) if self.shows_page() && self.goes_by_page() => {
                 if let Some(asking) = self.asking.take() {
@@ -896,7 +899,10 @@ impl OwnTab {
             let Entry { place, scroll, .. } = history.current();
             (place.address(), *scroll)
         };
-        self.tell(|process| process.go_to(address, scroll));
+        self.tell(|process| {
+            process.go_to(address, scroll);
+            self.history.borrow_mut().reached_by(process.jump());
+        });
     }
 
     /// The list, or while a link of the page shown or that page again is waited for, the list
@@ -1222,6 +1228,9 @@ impl OwnTab {
         for change in changes {
             match &change {
                 Change::Scrolled(to) => self.history.borrow_mut().scrolled(*to),
+                Change::ScrolledBefore { jump, to } => {
+                    self.history.borrow_mut().scrolled_before(*jump, *to);
+                }
                 Change::Title(title) => {
                     self.titled.set(true);
                     if self.before.borrow().is_some() {
@@ -1375,6 +1384,17 @@ impl OwnTab {
                 && goes_by_page
             {
                 self.scrolled_while_asking(*to);
+            }
+            if let Change::ScrolledBefore { jump, to } = change {
+                if let Some(list) = self
+                    .asking
+                    .borrow_mut()
+                    .as_mut()
+                    .and_then(|a| a.list.as_mut())
+                {
+                    list.scrolled_before(*jump, *to);
+                }
+                self.history.borrow_mut().scrolled_before(*jump, *to);
             }
         }
         changes.retain(|change| match change {

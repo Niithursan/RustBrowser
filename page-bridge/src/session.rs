@@ -191,6 +191,12 @@ pub enum Outcome {
     StillHere,
     /// The page is scrolled this many CSS pixels to the right and down.
     Scrolled([f32; 2]),
+    /// Where the place that was left with a later jump was scrolled to, which the jump with
+    /// this number had led to (0: opening the page).
+    ScrolledBefore {
+        jump: u32,
+        to: [f32; 2],
+    },
     /// A pointer move or wheel turn was handled; the ones merged since may go.
     MotionHandled,
     /// End the page process.
@@ -437,6 +443,11 @@ impl Session {
     pub fn next_jump(&mut self) -> u32 {
         self.forget_menu();
         self.jump += 1;
+        self.jump
+    }
+
+    /// The number of the latest jump, 0 before the first.
+    pub fn jump(&self) -> u32 {
         self.jump
     }
 
@@ -973,7 +984,10 @@ impl Session {
                 }
             }
             (Phase::Running, ToBrowser::Scrolled { after, x, y }) => match after.cmp(&self.jump) {
-                Ordering::Less => Outcome::Late,
+                Ordering::Less => Outcome::ScrolledBefore {
+                    jump: after,
+                    to: [x, y],
+                },
                 Ordering::Equal => Outcome::Scrolled([x, y]),
                 Ordering::Greater => {
                     Outcome::Stop(Fault::BadMessage("a scroll position after no jump"))
@@ -1010,7 +1024,7 @@ mod tests {
     }
 
     #[test]
-    fn a_position_from_before_a_jump_is_late() {
+    fn a_position_from_before_a_jump_is_of_the_place_left() {
         let mut session = running();
         assert_eq!(
             session.receive(scrolled(0, 5.0)),
@@ -1018,7 +1032,11 @@ mod tests {
         );
         assert_eq!((session.next_jump(), session.next_jump()), (1, 2));
         for before in [0, 1] {
-            assert_eq!(session.receive(scrolled(before, 7.0)), Outcome::Late);
+            let of_before = Outcome::ScrolledBefore {
+                jump: before,
+                to: [0.0, 7.0],
+            };
+            assert_eq!(session.receive(scrolled(before, 7.0)), of_before);
         }
         for y in [9.0, 10.0] {
             assert_eq!(session.receive(scrolled(2, y)), Outcome::Scrolled([0.0, y]));
