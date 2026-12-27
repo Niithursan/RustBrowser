@@ -2369,6 +2369,10 @@ mod tests {
             browser.say(&ToPage::Wheel { x: 0.0, y: 100.0 });
             browser.hear_until(&ToBrowser::MotionHandled);
             browser.does(&size(2, 50, 30, 8));
+            // A slow computer may not have come to the style sheet yet, and an answer to
+            // no request ends the page process.
+            let asks = |message: &ToBrowser| matches!(message, ToBrowser::Wanted { .. });
+            while !browser.heard.iter().any(asks) && browser.hear().is_some() {}
             browser.say(&told(1, FilePart::Missing));
             browser.say(&ToPage::Ping { number: 4 });
             browser.hear_until(&ToBrowser::Complete);
