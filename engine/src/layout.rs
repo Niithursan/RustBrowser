@@ -3704,6 +3704,72 @@ mod tests {
         assert_quirks_rects(page, &[("x", [63.0, 0.0, 100.0, 10.0])]);
     }
 
+    /// Every space takes its room, also at the end of a line, and a line may end after each.
+    /// The heights, widths and places are Edge's.
+    #[test]
+    fn break_spaces_gives_every_space_its_room() {
+        let mono = "font: 10px/10px monospace; white-space: break-spaces";
+        for (width, text, height) in [
+            (21, "aaa bbbc", 20.0),
+            (27, "aaa   bbbc", 30.0),
+            (27, "aaa      c", 30.0),
+            (27, "aa aaa c", 30.0),
+            (21, "aaa \nbc", 20.0),
+            (21, "aaa  \nbc", 30.0),
+            (27, "aaa   ", 20.0),
+            (27, "aaa \n", 10.0),
+            (33, "a\tbc", 20.0),
+            (63, "a\tbc", 10.0),
+            (27, "  aaac", 20.0),
+            (27, "aaa <br>bc", 20.0),
+            (27, "aaa &nbsp; bc", 20.0),
+        ] {
+            let page = format!("{BARE}<div id=x style='{mono}; width: {width}px'>{text}</div>");
+            assert_eq!(rect(&page, "x")[3], height, "{text:?} in {width}");
+        }
+        for (style, text, width, height) in [
+            ("width: min-content", "aaa bb", 24.02, 20.0),
+            ("width: min-content", "aaa  ", 24.02, 20.0),
+            ("width: min-content", "  a", 6.02, 30.0),
+            ("float: left", "aaa bb  ", 48.02, 10.0),
+        ] {
+            // The least width is that of a cell without room.
+            let page = if style == "float: left" {
+                format!("{BARE}<div id=x style='{mono}; {style}'>{text}</div>")
+            } else {
+                format!(
+                    "{BARE}<table cellspacing=0 style='width: 0'><td id=x \
+                     style='{mono}; padding: 0'>{text}</table>"
+                )
+            };
+            let [_, _, right, down] = rect(&page, "x");
+            assert!((right - width).abs() < 0.05, "{text:?}: {right}");
+            assert_eq!(down, height, "{text:?}");
+        }
+        for (width, text, left) in [
+            (27, "aaa <u id=y>b</u>", 20.98),
+            (39, "aaa <u id=y>b</u>  c", 26.97),
+        ] {
+            let page = format!(
+                "{BARE}<style>u {{ display: inline-block }}</style>\
+                 <div style='{mono}; text-align: right; width: {width}px'>{text}</div>"
+            );
+            let x = rect(&page, "y")[0];
+            assert!((x - left).abs() < 0.05, "{text:?}: {x}");
+        }
+    }
+
+    /// Menus that open with a click stand on pages like this.
+    #[test]
+    fn a_closed_menu_makes_the_page_no_longer() {
+        let menu = "<div style='position: absolute; height: 0; visibility: hidden; \
+                    overflow: hidden auto'><div style='height: 9000px'>a</div></div>";
+        assert_eq!(
+            page_height(&format!("<div style='height: 50px'></div>{menu}")),
+            50.0
+        );
+    }
+
     fn page_height(page: &str) -> f32 {
         laid_out(&format!("{BARE}{page}"), 1.0).0.reach[1]
     }

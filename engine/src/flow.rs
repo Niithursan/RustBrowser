@@ -146,12 +146,12 @@ const PLACE_MEMORY: usize = 250;
 /// About the most each byte of text takes in all of them, lists that grow
 /// included.
 const BYTE_MEMORY: usize = 130;
-/// The same where a line may end after every letter.
+/// The same where a line may end after every letter, or every space.
 const APART_MEMORY: usize = 230;
 
 /// About the most each byte of a text in `style` takes.
 fn byte_memory(style: &ComputedStyle) -> usize {
-    if style.word_break == WordBreak::BreakAll {
+    if style.word_break == WordBreak::BreakAll || style.white_space == WhiteSpace::BreakSpaces {
         APART_MEMORY
     } else {
         BYTE_MEMORY
@@ -1069,7 +1069,24 @@ impl Breaks {
                     })
             }));
         }
+        let text = paragraph.text.as_bytes();
+        for run in &paragraph.runs {
+            if style_of(run.source).white_space == WhiteSpace::BreakSpaces {
+                // A forced break ends the line that the last space before it is on.
+                places.extend(
+                    run.text
+                        .clone()
+                        .filter(|&at| {
+                            let next = text.get(at + 1);
+                            matches!(text.get(at), Some(b' ' | b'\t'))
+                                && next.is_some_and(|c| *c != b'\n')
+                        })
+                        .map(|at| at + 1),
+                );
+            }
+        }
         places.sort_unstable();
+        places.dedup();
         places
     }
 }
@@ -2393,7 +2410,7 @@ impl Cutter {
             let (to, end) = cut.unwrap_or((letters.len(), run.text.end));
             let taken = &letters[from..to];
             // Spaces kept exactly as written never go away.
-            let spaces = if white_space == WhiteSpace::Pre {
+            let spaces = if matches!(white_space, WhiteSpace::Pre | WhiteSpace::BreakSpaces) {
                 0
             } else {
                 taken
@@ -2528,6 +2545,7 @@ mod tests {
         assert_eq!(with("pre"), " a  b/| c ");
         assert_eq!(with("pre-wrap"), " |a  |b/| |c ");
         assert_eq!(with("pre-line"), "a |b/|c ");
+        assert_eq!(with("break-spaces"), " |a | |b/| |c ");
     }
 
     #[test]

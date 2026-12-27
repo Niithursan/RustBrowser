@@ -211,12 +211,18 @@ pub enum WhiteSpace {
     NoWrap,
     PreWrap,
     PreLine,
+    /// Like `PreWrap`, but spaces also take their room at the end of a line, and a line
+    /// may end after each of them.
+    BreakSpaces,
 }
 
 impl WhiteSpace {
     /// Runs of spaces and tabs show as one space.
     pub fn collapses(self) -> bool {
-        !matches!(self, WhiteSpace::Pre | WhiteSpace::PreWrap)
+        !matches!(
+            self,
+            WhiteSpace::Pre | WhiteSpace::PreWrap | WhiteSpace::BreakSpaces
+        )
     }
 
     /// A line feed in the text ends the line.
@@ -1564,6 +1570,7 @@ fn white_space(value: &Value) -> Option<Declared> {
         "nowrap" => WhiteSpace::NoWrap,
         "pre-wrap" => WhiteSpace::PreWrap,
         "pre-line" => WhiteSpace::PreLine,
+        "break-spaces" => WhiteSpace::BreakSpaces,
         _ => return None,
     }))
 }
@@ -3213,7 +3220,7 @@ mod tests {
             "text-indent: 1em hanging",
             "letter-spacing: 10%",
             "text-transform: full-width",
-            "white-space: break-spaces",
+            "white-space: break-words",
             "vertical-align: upper",
         ] {
             assert!(parse(dropped).is_err(), "{dropped}");
