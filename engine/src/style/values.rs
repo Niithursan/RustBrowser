@@ -3550,6 +3550,69 @@ mod tests {
         }
     }
 
+    /// As `CSS.supports` answers in Edge, but for what is not built: `column-span`.
+    #[test]
+    fn values_for_columns_are_those_that_edge_reads() {
+        for (name, kept, dropped) in [
+            (
+                "column-count",
+                "1|auto|calc(2)|calc(1.6)|calc(0)",
+                "0|2.5|-1",
+            ),
+            ("column-width", "0|0px|auto|3em", "10%|-1px|3"),
+            (
+                "columns",
+                "auto|0|2|3em|2 3em|3em 2|auto 3em|auto auto",
+                "2 2|3em 3em|2 3em auto",
+            ),
+            ("column-fill", "auto|balance", "none"),
+            (
+                "column-rule",
+                "solid|1px solid red|red|thin red dotted|none|0",
+                "solid solid|1px 2px",
+            ),
+            ("column-gap", "normal|2em|10%", "auto|-1px"),
+            (
+                "break-before",
+                "auto|avoid|avoid-page|page|left|right|recto|verso|avoid-column|column",
+                "always",
+            ),
+            (
+                "break-inside",
+                "auto|avoid|avoid-page|avoid-column",
+                "column|always",
+            ),
+            (
+                "page-break-after",
+                "auto|avoid|always|left|right",
+                "column|page",
+            ),
+            ("page-break-inside", "auto|avoid", "always"),
+            ("-webkit-column-break-after", "auto|avoid|always", "column"),
+            ("-webkit-column-break-inside", "auto|avoid", "always"),
+            ("-webkit-columns", "3|3em", "2 2"),
+            ("-webkit-column-count", "3", "0"),
+            ("-webkit-column-rule", "1px solid", "1px 2px"),
+            ("orphans", "1|3", "0|-1|1.5|auto"),
+            ("widows", "1|3", "0|-1|1.5|auto"),
+            ("column-span", "", "all|none"),
+            ("-webkit-column-fill", "", "auto"),
+        ] {
+            for value in kept.split('|').filter(|value| !value.is_empty()) {
+                assert!(
+                    parse(&format!("{name}: {value}")).is_ok(),
+                    "{name}: {value}"
+                );
+            }
+            for value in dropped.split('|') {
+                assert!(
+                    parse(&format!("{name}: {value}")).is_err(),
+                    "{name}: {value}"
+                );
+            }
+        }
+    }
+
     #[test]
     fn flex_values_that_do_not_exist_are_dropped() {
         for kept in [

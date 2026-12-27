@@ -254,6 +254,19 @@ fn pictures_page_at_scale_2() {
     check_sized("pictures", 2, PICTURES_HEIGHT);
 }
 
+/// And the Columns page.
+const COLUMNS_HEIGHT: u32 = 940;
+
+#[test]
+fn columns_page_at_scale_1() {
+    check_sized("columns", 1, COLUMNS_HEIGHT);
+}
+
+#[test]
+fn columns_page_at_scale_2() {
+    check_sized("columns", 2, COLUMNS_HEIGHT);
+}
+
 /// And the Sections page.
 const SECTIONS_HEIGHT: u32 = 1900;
 

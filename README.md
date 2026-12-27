@@ -1203,7 +1203,10 @@ other. Rules inside other rules, `@layer` and `@container` are ignored. Properti
 `align-self`, `align-content`, `place-content`, `place-items`, `place-self` and the old
 `-webkit-` names), grid (`grid` and `grid-template` with their parts, `grid-auto-rows`,
 `grid-auto-columns`, `grid-auto-flow`, `grid-area` with its parts, `justify-items` and
-`justify-self`, which also moves blocks outside a grid), `color`, text (`font` and its family, size, weight,
+`justify-self`, which also moves blocks outside a grid), columns (`columns` with its parts,
+`column-gap`, `column-fill`, `column-rule` with its parts, `break-before`, `break-after` and
+`break-inside` with their old `page-break-` and `-webkit-column-break-` names, `orphans` and
+`widows`, but not `column-span`), `color`, text (`font` and its family, size, weight,
 style and line height, `text-align` with `justify` and the `-webkit-` values that also move blocks, `text-indent`, `letter-spacing`,
 `word-spacing`, `text-transform`, `text-decoration` with its line and colour,
 `white-space` (with `break-spaces`), `word-break`, `overflow-wrap`, `vertical-align`), the box model (`width`,
@@ -1251,6 +1254,12 @@ finding room for the items of one grid is limited: past that, which takes many h
 items of different sizes, they go side by side below the rest. `subgrid`
 and masonry are ignored, `justify-self: baseline` counts as `start`, and a tick box stays
 square where Edge stretches its box.
+Columns follow Edge: they are as low as their contents allow, or filled one after the other
+with `column-fill: auto` in a box of a set height, and lines, list items and blocks go on in
+the next one. A divided box shows its upper edge in its first column and its lower edge in its
+last. Tables, floats, flex containers, grids, boxes that scroll and boxes with columns of their
+own stay whole, where Edge divides some of them. All boxes of a page together have at most
+100,000 columns, and divided boxes at most 200,000 parts.
 Tables follow the standard and Edge too: parts that the page leaves out are
 made up, a column that is not shown (`visibility: collapse`) takes no room, and pages in
 quirks mode get the cell heights and margins that Edge gives them. A cell spans at most
@@ -1291,7 +1300,8 @@ white space, long words and inline blocks, Magazine (`magazine.html`) shows floa
 and overlapping boxes, opacity and a header that stays in place, Flexbox (`flexbox.html`) shows rows and
 columns that share their room, wrap and line up, Grid (`grid.html`) shows rows and columns
 that share their sizes, with names, spans and alignment, Tables (`tables.html`) shows column widths,
-cells over several rows and columns, captions and shared borders, Scrolling boxes
+cells over several rows and columns, captions and shared borders, Columns (`columns.html`) shows text and boxes
+divided between columns, Scrolling boxes
 (`scrolling.html`) shows boxes that scroll on their own, in each other and sideways too, Discussion
 (`discussion.html`) shows replies in nested tables, laid out by old attributes, Lists
 (`lists.html`) shows nested lists, numbers and bullets, counters, quotes and text that

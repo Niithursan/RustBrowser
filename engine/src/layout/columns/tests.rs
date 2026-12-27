@@ -3,9 +3,9 @@ use crate::layout::LayoutTree;
 use crate::layout::tests::laid_out_in;
 use crate::paint::Part;
 
-/// Pages with what Edge 159 makes of them on Windows 11. How they were measured is in the
-/// README beside the script that did it, `engine/tests/edge-columns`.
-const EDGE: &str = include_str!("edge.txt");
+/// Pages with what Edge 159 makes of them on Windows 11. How they were measured is in
+/// `engine/tests/edge-columns/README.md`.
+const EDGE: &str = include_str!("../../../tests/edge-columns/cases.txt");
 
 const START: &str = "<!DOCTYPE html><style>body { margin: 0; font: 10px/20px 'Liberation Mono' }
     p, ul, ol { margin: 0; padding: 0 }</style>";
@@ -97,5 +97,78 @@ fn columns_are_where_edge_has_them() {
         "{} differ:\n{}",
         wrong.len(),
         wrong.join("\n")
+    );
+}
+
+/// How long a page takes to lay out.
+fn time(html: String) -> std::time::Duration {
+    let started = std::time::Instant::now();
+    page(&html);
+    started.elapsed()
+}
+
+/// Pages that would take long if anything in a box were looked at again for each column,
+/// for each box around it or for each break that is not allowed.
+#[test]
+fn the_time_for_columns_grows_with_the_page() {
+    type Make = fn(usize) -> String;
+    let pages: [(&str, usize, Make); 6] = [
+        ("thousands of columns", 500, |n| {
+            let lines = "<p>x</p>".repeat(n);
+            format!("<div style='columns: 1px; column-gap: 0; height: 1px'>{lines}</div>")
+        }),
+        ("a break before each", 500, |n| {
+            let lines = "<p style='break-before: column'>x</p>".repeat(n);
+            format!("<div style='columns: 3'>{lines}</div>")
+        }),
+        ("no break anywhere", 500, |n| {
+            let lines = "<p style='break-before: avoid'>x</p>".repeat(n);
+            format!("<div style='columns: 3; height: 200px'>{lines}</div>")
+        }),
+        ("more orphans than lines", 500, |n| {
+            let lines = "x<br>".repeat(n);
+            format!("<div style='columns: 3; height: 200px; orphans: 99999999'>{lines}</div>")
+        }),
+        ("many boxes with columns", 200, |n| {
+            "<div style='columns: 99999; height: 20px'>a<br>b<br>c</div>".repeat(n)
+        }),
+        ("columns in columns", 20, |n| {
+            let inner = "<div style='columns: 2'>".repeat(40) + "word word" + &"</div>".repeat(40);
+            format!("<div style='columns: 2'>{}</div>", inner.repeat(n))
+        }),
+    ];
+    for (name, few, make) in pages {
+        println!("{name}");
+        crate::pace::grows_with(few, |n| time(make(n)));
+    }
+}
+
+/// All boxes of a page together have no more columns and parts than the limits.
+#[test]
+fn columns_and_parts_have_a_limit() {
+    let slices = |boxes: usize, around: usize, height: u32| {
+        let inside = "<div>".repeat(around)
+            + &format!("<div style='height: {height}px'></div>")
+            + &"</div>".repeat(around);
+        let one = format!(
+            "<div style='columns: 1px; column-gap: 0; height: 1px; column-fill: auto'>{inside}</div>"
+        );
+        let (tree, _) = page(&one.repeat(boxes));
+        tree.boxes
+            .iter()
+            .map(|block| block.parts().count())
+            .sum::<usize>()
+    };
+    let few = 90_000..=super::MOST_COLUMNS + 300;
+    let one = slices(1, 0, 90_000);
+    assert!(few.contains(&one), "{one}");
+    let taller = slices(1, 0, 9_000_000);
+    assert!(few.contains(&taller), "{taller}");
+    let many = slices(50, 0, 9_000_000);
+    assert!(few.contains(&many), "{many}");
+    let deep = slices(1, 200, 9_000);
+    assert!(
+        (150_000..=super::MOST_PARTS + 300).contains(&deep),
+        "{deep}"
     );
 }

@@ -138,13 +138,13 @@ text 0 4; 0 24; 0 59; 110 4; 110 39; 110 59; 220 4; 220 24
 <div id=c style='width:320px;column-count:3;column-gap:10px;'><div id=d style='height:100px'></div></div>
 c 0 0 320 33.34
 d 0 0 100 33.34; 110 0 100 33.34; 220 0 100 33.31
-text 
+text
 
 # empty tall fixed
 <div id=c style='width:320px;column-count:3;column-gap:10px;height:30px'><div id=d style='height:100px'></div></div>
 c 0 0 320 30
 d 0 0 100 30; 110 0 100 30; 220 0 100 30; 330 0 100 10
-text 
+text
 
 # force
 <div id=c style='width:320px;column-count:3;column-gap:10px;orphans:1;widows:1;'><p id=p0>a<br></p><p id=p1 style='break-before:column;margin-top:10px'>a<br>b<br>c<br></p><p id=p2>a<br></p></div>
@@ -343,7 +343,7 @@ z0 0 0 100 0
 z1 0 0 100 0
 z2 0 0 100 0
 z3 0 0 100 0
-text 
+text
 
 # trailing margin
 <div id=c style='width:320px;column-count:3;column-gap:10px;orphans:1;widows:1;'><p id=p0 style='margin-bottom:50px'>a<br>b<br>c<br></p></div>
@@ -627,7 +627,7 @@ text 0 4; 0 24; 0 44
 <div id=c style='width:210px;columns:2;column-gap:10px;height:60px'><div id=d style='width:50%;height:50%'></div></div>
 c 0 0 210 60
 d 0 0 50 15; 110 0 50 15
-text 
+text
 
 # margins 2nd col forced h
 <div id=c style='width:210px;columns:2;column-gap:10px;height:60px;column-fill:auto'><p id=p style='height:50px'></p><p id=q style='margin:20px 0'>a</p></div>
@@ -654,7 +654,7 @@ c 0 0 210 40
 d 0 0 100 40; 110 0 100 40
 e 110 0 5 5
 g 0 0 100 40; 110 0 100 40
-text 
+text
 
 # li inside
 <div id=c style='width:210px;columns:2;column-gap:10px'><ul style='padding-left:20px'><li id=l><ul id=u><li id=k0>a<br></li><li id=k1>a<br></li><li id=k2>a<br></li><li id=k3>a<br></li><li id=k4>a<br></li></ul></li></ul></div>
@@ -1010,13 +1010,13 @@ text 0 19; 110 4; 110 24; 220 4
 <div id=c style='width:320px;columns:3;column-gap:10px;columns:40;column-gap:0'><div id=d style='height:30px'></div></div>
 c 0 0 320 0.75
 d 0 0 8 1; 8 0 8 1; 16 0 8 1; 24 0 8 1; 32 0 8 1; 40 0 8 1; 48 0 8 1; 56 0 8 1; 64 0 8 1; 72 0 8 1; 80 0 8 1; 88 0 8 1; 96 0 8 1; 104 0 8 1; 112 0 8 1; 120 0 8 1; 128 0 8 1; 136 0 8 1; 144 0 8 1; 152 0 8 1; 160 0 8 1; 168 0 8 1; 176 0 8 1; 184 0 8 1; 192 0 8 1; 200 0 8 1; 208 0 8 1; 216 0 8 1; 224 0 8 1; 232 0 8 1
-text 
+text
 
 # small blank
 <div id=c style='width:320px;columns:3;column-gap:10px;columns:4;column-gap:0'><div id=d style='height:2px'></div></div>
 c 0 0 320 0.5
 d 0 0 80 1; 80 0 80 1
-text 
+text
 
 # low height parts
 <div id=c style='width:320px;columns:3;column-gap:10px;height:5px'><div id=d>a<br>b<br>c<br></div></div>
@@ -1035,19 +1035,19 @@ text 110 4; 110 24
 <div id=c style='width:320px;columns:3;column-gap:10px;height:100px;column-fill:auto;'><div style='height:95px'></div><div id=d style='border:10px solid;height:80px'></div></div>
 c 0 0 320 100
 d 110 0 100 100
-text 
+text
 
 # padding at end
 <div id=c style='width:320px;columns:3;column-gap:10px;height:100px;column-fill:auto;'><div style='height:95px'></div><div id=d style='padding:10px;height:80px'></div></div>
 c 0 0 320 100
 d 110 0 100 100
-text 
+text
 
 # border fits
 <div id=c style='width:320px;columns:3;column-gap:10px;height:100px;column-fill:auto;'><div style='height:90px'></div><div id=d style='border:10px solid;height:80px'></div></div>
 c 0 0 320 100
 d 0 90 100 10; 110 0 100 90
-text 
+text
 
 # border fits and line not
 <div id=c style='width:320px;columns:3;column-gap:10px;height:100px;column-fill:auto;'><div style='height:75px'></div><div id=d style='border:10px solid'>a<br>b<br>c<br></div></div>
@@ -1072,33 +1072,33 @@ text 120 14; 120 34; 120 54; 120 74
 c 0 0 320 100
 d 110 0 100 90
 e 120 10 80 70
-text 
+text
 
 # empty with break after
 <div id=c style='width:320px;columns:3;column-gap:10px;height:100px;column-fill:auto;'><div style='break-after:column'></div><div id=d style='height:99px'></div></div>
 c 0 0 320 100
 d 110 0 100 99
-text 
+text
 
 # empty with break before
 <div id=c style='width:320px;columns:3;column-gap:10px;height:100px;column-fill:auto;'><div style='break-before:column'></div><div id=d style='height:99px'></div></div>
 c 0 0 320 100
 d 0 0 100 99
-text 
+text
 
 # empty between with break
 <div id=c style='width:320px;columns:3;column-gap:10px;height:100px;column-fill:auto;'><div id=e style='height:20px'></div><div style='break-after:column'></div><div id=d style='height:59px'></div></div>
 c 0 0 320 100
 e 0 0 100 20
 d 110 0 100 59
-text 
+text
 
 # empty between with break before
 <div id=c style='width:320px;columns:3;column-gap:10px;height:100px;column-fill:auto;'><div id=e style='height:20px'></div><div style='break-before:column'></div><div id=d style='height:59px'></div></div>
 c 0 0 320 100
 e 0 0 100 20
 d 110 0 100 59
-text 
+text
 
 # widows 3 of 9
 <div id=c style='width:430px;columns:4;column-gap:10px;height:80px;column-fill:auto;'><p style='orphans:3;widows:3'>a<br>b<br>c<br>d<br>e<br>f<br>g<br>h<br>i<br></p></div>
@@ -1143,7 +1143,7 @@ text 0 94; 110 4
 <div id=c style='width:320px;columns:3;column-gap:10px;height:100px;column-fill:auto;'><div style='height:60px'></div><div id=d style='border:5px solid;break-inside:avoid;height:50px'></div></div>
 c 0 0 320 100
 d 110 0 100 60
-text 
+text
 
 # blank then lines
 <div id=c style='width:320px;columns:3;column-gap:10px;height:100px;column-fill:auto;'><div id=d style='height:130px'></div><p id=p>a<br>b<br>c<br></p></div>
@@ -1176,7 +1176,7 @@ text 110 4; 110 24
 c 0 0 320 100
 e 110 0 100 20
 d 110 0 100 20
-text 
+text
 
 # border bottom two
 <div id=c style='width:320px;columns:3;column-gap:10px;height:100px;column-fill:auto;'><div id=d style='border:10px solid'>a<br>b<br>c<br>d<br>e<br></div></div>

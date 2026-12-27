@@ -961,9 +961,9 @@ mod tests {
     #[test]
     fn columns_are_apart_from_the_milestones() {
         let page = "<style>p { columns: 2; column-gap: 1px; column-rule-style: solid; \
-                    break-inside: avoid; widows: 1 }</style>";
+                    break-inside: avoid }</style>";
         let lacking = unsupported_by(Milestone::Two, page);
-        assert_eq!(lacking.len(), 4, "{lacking:?}");
+        assert_eq!(lacking.len(), 3, "{lacking:?}");
         assert!(lacking.iter().all(|feature| is_of_columns(feature)));
         assert!(!is_of_columns("prop:column-gap") && !is_of_columns("pseudo:first-letter"));
     }

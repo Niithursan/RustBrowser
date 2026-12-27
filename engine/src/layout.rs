@@ -172,15 +172,22 @@ impl BlockBox {
             })
     }
 
+    /// How far up from its corner any part of it reaches: a part in the next column can be
+    /// higher than the first.
+    pub fn highest(&self) -> f32 {
+        let tops = self.parts().map(|part| part.y + part.from);
+        tops.fold(0.0, f32::min)
+    }
+
     /// Where a place is, from the corner of the box, that is so far from the top of all its
     /// parts together.
-    fn from_whole(&self, (x, y): (f32, f32)) -> (f32, f32) {
+    fn place_in_parts(&self, (x, y): (f32, f32)) -> (f32, f32) {
         let part = self.parts().take_while(|part| part.from <= y).last();
         part.map_or((x, y), |part| (x + part.x, y + part.y))
     }
 
     /// The reverse of that.
-    fn to_whole(&self, (x, y): (f32, f32)) -> (f32, f32) {
+    fn place_in_whole(&self, (x, y): (f32, f32)) -> (f32, f32) {
         let part = self.parts().take_while(|part| part.x <= x + SLACK).last();
         part.map_or((x, y), |part| (x - part.x, y - part.y))
     }
@@ -3092,7 +3099,7 @@ impl Layout {
         }
         // Its area is that of all parts of a box that is divided, as if it was not.
         if let Some(block) = self.boxes.get(parent).filter(|block| block.is_divided()) {
-            (x, y) = block.to_whole((x + left, y + top));
+            (x, y) = block.place_in_whole((x + left, y + top));
             (x, y) = (x - left, y - top);
         }
 
@@ -3180,7 +3187,7 @@ impl Layout {
         // In a box that is divided it goes into the part that it is at.
         let around = self.boxes.get(open.parent);
         let around = around.filter(|around| around.is_divided());
-        let corner = corner.map(|at| around.map_or(at, |around| around.from_whole(at)));
+        let corner = corner.map(|at| around.map_or(at, |around| around.place_in_parts(at)));
         self.finish(open.first, open.outs);
         if let Some(block) = self.boxes.get_mut(open.first)
             && let Some(corner) = corner

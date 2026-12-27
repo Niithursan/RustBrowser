@@ -1,16 +1,17 @@
 //! Columns (CSS Multi-column Layout and CSS Fragmentation).
 //!
 //! What is in a box with columns is first laid out as one strip, as wide as one column
-//! ([`Strip`]). Once all of it is there, [`Strip::divide`] finds how tall the columns are and
+//! ([`Strip`]). Once all of it is there, [`Layout::divide`] finds how tall the columns are and
 //! where the strip is cut, and lines and boxes go to their columns. Nothing is laid out
 //! again for that, so another height costs only another look at the list of what cannot be
 //! cut ([`Contents`]).
 //!
 //! What the standard leaves open follows Edge, measured, as do the numbers in the tests:
 //!
-//! - Lines are never cut, and neither is what is laid out on its own: floats, flex containers, grids,
-//!   tables, boxes that cut or scroll what is in them, pictures and boxes with columns of their
-//!   own. Edge divides some of those, which this does not.
+//! - Lines are never cut, and neither is what is laid out on its own: floats, flex containers,
+//!   grids, tables, boxes out of the flow, boxes that cut or scroll what is in them, pictures
+//!   and boxes with columns of their own. Edge divides some of those, which this does not. All
+//!   that is different on purpose is in `engine/tests/edge-columns/README.md`.
 //! - A cut leaves out the margins it falls into, but for the margin after a forced break.
 //! - Balanced columns are as tall as a share of the strip if everything fits then, and
 //!   otherwise as low as they can be.
@@ -28,8 +29,8 @@ use crate::style::{ComputedStyle, Display};
 /// parts their contents can be divided. Each box with columns has its share, whatever the
 /// others need, so that how it looks goes by the page alone. In the last column that a box
 /// can have is all that is left, and a box past the parts is drawn only where it starts.
-const MOST_COLUMNS: usize = 200_000;
-const MOST_PARTS: usize = 500_000;
+const MOST_COLUMNS: usize = 100_000;
+const MOST_PARTS: usize = 200_000;
 
 /// How often a height is tried before the columns are as low as they will be: enough for the
 /// last bit of any.
@@ -613,8 +614,9 @@ impl Division {
         self.shift(self.column(y))
     }
 
-    /// The parts of a box that is `height` tall at `y`, if it is in more than one column.
-    fn slices(&self, y: f32, height: f32) -> Option<Vec<Slice>> {
+    /// The parts of a box that is `height` tall at `y`, if it is in more than one column. Only
+    /// the first if there are more than `most`.
+    fn slices(&self, y: f32, height: f32, most: usize) -> Option<Vec<Slice>> {
         let first = self.column(y);
         let bottom = y + height;
         let after = self
@@ -624,6 +626,7 @@ impl Division {
         if last <= first {
             return None;
         }
+        let shown = if last - first < most { last } else { first };
         let corner = y + self.shift(first).1;
         let mut from = 0.0;
         let slice = |column: usize| {
@@ -645,7 +648,7 @@ impl Division {
             from = slice.to;
             slice
         };
-        Some((first..=last).map(slice).collect())
+        Some((first..=shown).map(slice).collect())
     }
 }
 
@@ -968,16 +971,15 @@ impl Layout {
             Part::Open { .. } => {}
             Part::Close { index, .. } => {
                 let block = self.boxes.get_mut(index)?;
-                let slices = division.slices(block.y, block.height);
+                let slices = division.slices(block.y, block.height, *parts_left);
                 let shift = division.shift_at(block.y);
                 (block.x, block.y) = (block.x + shift.0, block.y + shift.1);
                 let slices = slices?;
-                if slices.len() > *parts_left {
-                    block.height = slices.first()?.to;
+                block.height = slices.last()?.to;
+                if slices.len() < 2 {
                     return None;
                 }
                 *parts_left -= slices.len();
-                block.height = slices.last()?.to;
                 block.in_columns().slices = slices.into();
             }
             Part::Lines {
