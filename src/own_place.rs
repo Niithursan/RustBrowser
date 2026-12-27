@@ -754,6 +754,8 @@ pub struct Entry {
     pub scroll: Option<[f32; 2]>,
     /// A number for the page, the same for all entries that are parts of it.
     page: u32,
+    /// The jump of the page process that led to it last, if a position may still come for it.
+    jump: Option<u32>,
 }
 
 /// An own-engine tab's back/forward list. The browser keeps it; a page process
@@ -785,6 +787,7 @@ impl History {
                 place,
                 scroll: None,
                 page: 0,
+                jump: None,
             }],
             at: 0,
             pages: 0,
@@ -804,6 +807,24 @@ impl History {
     /// The current page reported how far to the right and down it is scrolled.
     pub fn scrolled(&mut self, to: [f32; 2]) {
         self.entries[self.at].scroll = Some(to);
+    }
+
+    /// The page process counts what it says of the current entry to the jump with this number.
+    /// Only one entry has a number, as a new page process starts at 0 again.
+    pub fn reached_by(&mut self, jump: u32) {
+        for entry in &mut self.entries {
+            entry.jump.take_if(|of| *of == jump);
+        }
+        self.entries[self.at].jump = Some(jump);
+    }
+
+    /// The page process reported how far the entry was scrolled that this jump had led to,
+    /// after the list went on to another.
+    pub fn scrolled_before(&mut self, jump: u32, to: [f32; 2]) {
+        let mut entries = self.entries.iter_mut();
+        if let Some(entry) = entries.find(|entry| entry.jump == Some(jump)) {
+            entry.scroll = Some(to);
+        }
     }
 
     /// The current page turned out to be at this address.
@@ -839,6 +860,7 @@ impl History {
             place,
             scroll: None,
             page,
+            jump: None,
         });
         if self.entries.len() > MAX_ENTRIES {
             self.entries.remove(0);
@@ -990,6 +1012,42 @@ mod tests {
         );
         let ways = Refusal::GateShut.page().ways;
         assert_eq!(ways, [WayOn::OpenInSystemEngine]);
+    }
+
+    #[test]
+    fn a_late_position_goes_to_the_entry_that_was_left() {
+        let page = |part: &str| typed(&format!("https://a.example/page{part}"));
+        let scrolls = |history: &History| -> Vec<_> {
+            let entries = history.entries.iter();
+            entries.map(|entry| entry.scroll.map(|[_, y]| y)).collect()
+        };
+        let mut history = History::new(page(""));
+        history.reached_by(0);
+        for (jump, part) in [(1, "#x"), (2, "#y")] {
+            assert_eq!(history.follow(page(part)), Step::Jump);
+            history.reached_by(jump);
+        }
+        history.scrolled_before(0, [0.0, 40.0]);
+        history.scrolled_before(1, [0.0, 50.0]);
+        history.scrolled([0.0, 60.0]);
+        assert_eq!(scrolls(&history), [Some(40.0), Some(50.0), Some(60.0)]);
+
+        // Once gone to again, an entry takes nothing from the time before.
+        assert_eq!(history.back(), Some(Step::Jump));
+        history.reached_by(3);
+        history.scrolled_before(1, [0.0, 7.0]);
+        assert_eq!(scrolls(&history), [Some(40.0), Some(50.0), Some(60.0)]);
+
+        // The numbers of a new page process are none of the one before.
+        assert_eq!(history.follow(typed("https://b.example/")), Step::Load);
+        history.reached_by(0);
+        history.follow(typed("https://b.example/#z"));
+        history.reached_by(1);
+        history.scrolled_before(0, [0.0, 80.0]);
+        assert_eq!(
+            scrolls(&history),
+            [Some(40.0), Some(50.0), Some(80.0), None]
+        );
     }
 
     #[test]

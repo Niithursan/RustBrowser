@@ -2935,7 +2935,7 @@ impl Session {
         let same_warning = own.warning() == warning;
         let only_page = |change: &Change| match change {
             Change::Picture | Change::Complete => settled,
-            Change::Scrolled(_) | Change::Ready => true,
+            Change::Scrolled(_) | Change::ScrolledBefore { .. } | Change::Ready => true,
             _ => false,
         };
         // The rules for real sites can find something missing that the page never hears of.
@@ -2955,7 +2955,10 @@ impl Session {
                         tab.content.state.message.clear();
                     }
                 }
-                Change::Picture | Change::Complete | Change::Scrolled(_) => {}
+                Change::Picture
+                | Change::Complete
+                | Change::Scrolled(_)
+                | Change::ScrolledBefore { .. } => {}
                 // Its tab gives it its files.
                 Change::Ready | Change::Wanted(_) => {}
                 // The tab returned to that page (`moved`), or can no more.
