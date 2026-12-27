@@ -365,6 +365,12 @@ impl PageProcess {
         self.child.most_memory()
     }
 
+    /// How many processor cycles the page process has used so far: it is at rest for as long
+    /// as that stays the same. Only the timing of the saved pages asks this.
+    pub fn cycles(&self) -> Option<u64> {
+        self.child.cycles()
+    }
+
     /// The memory the page process uses, shared memory included, for tests.
     #[cfg(feature = "misbehave")]
     pub fn memory_for_tests(&self) -> Option<u64> {

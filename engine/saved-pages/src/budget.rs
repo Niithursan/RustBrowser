@@ -7,9 +7,9 @@
 //! from the public list, numbers and fixed texts.
 
 use crate::folder::{Folder, Got, SavedPage};
-use crate::judge::{Standing, Trouble, saved_files, standings};
+use crate::judge::{Standing, measured_page, standings};
 use crate::list::Entry;
-use crate::recording::{MEASURES, Measures, View, middle};
+use crate::recording::{Measures, View, middle};
 use std::fmt::Write;
 use std::sync::Mutex;
 use std::sync::PoisonError;
@@ -49,7 +49,7 @@ pub enum Failed {
 }
 
 impl Failed {
-    fn text(self) -> &'static str {
+    pub(crate) fn text(self) -> &'static str {
         match self {
             Failed::NotStarted => "could not be opened in a page process",
             Failed::Ended => "ends its page process",
@@ -62,7 +62,7 @@ impl Failed {
     }
 
     /// It may be this computer's fault and not the page's, so it is worth another try.
-    fn may_pass(self) -> bool {
+    pub(crate) fn may_pass(self) -> bool {
         matches!(
             self,
             Failed::NotStarted | Failed::LowMemory | Failed::TooSlow
@@ -224,14 +224,8 @@ fn look_at(
     folder: &Folder,
     measure: &mut impl FnMut(&SavedPage, &[Got], View) -> Result<u64, Failed>,
 ) -> Result<Figures, &'static str> {
-    let files = saved_files(&listed.page, folder).map_err(Trouble::text)?;
-    let unreadable = |_| Trouble::Unreadable.text();
-    let page = folder.page().map_err(unreadable)?;
-    let mut budget = None;
-    if folder.path().join(MEASURES).exists() {
-        let measures: Measures = folder.read(MEASURES).map_err(unreadable)?;
-        budget = self::budget(listed.page(), &measures, listed.view);
-    }
+    let (page, files, measures) = measured_page(&listed.page, folder)?;
+    let budget = measures.and_then(|m| budget(listed.page(), &m, listed.view));
     let budget = budget.ok_or("has no budget: the system engine was not measured")?;
     let in_mib = || measure(&page, &files, listed.view).map(|bytes| bytes as f64 / MIB);
     let most = measured(&listed.standing, budget, in_mib).map_err(Failed::text)?;

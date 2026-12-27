@@ -1,5 +1,7 @@
 //! Opens a saved page in a real page process, as the browser does, and says how much memory
-//! that took at most.
+//! that took at most, or how long it took (`times.rs`).
+
+mod times;
 
 use crate::budget::Failed;
 use crate::folder::{Got, SavedPage};
@@ -57,6 +59,26 @@ impl PageProcesses {
     /// shared, with the browser's copy of the page's picture.
     pub fn most_memory(&self, page: &SavedPage, files: &[Got], view: View) -> Result<u64, Failed> {
         let first = files.first().ok_or(Failed::Incomplete)?;
+        let mut tab = self.tab(page, files, view)?;
+        tab.open(first);
+        tab.until(|change| *change == Change::Complete)?;
+        tab.rest(AFTER_OPENING)?;
+        let screen = view.height as f32 / scale(view);
+        while tab.scroll(screen)?.is_some() {
+            tab.rest(AFTER_A_STEP)?;
+        }
+        let picture = tab.process.picture().filter(|picture| picture.complete);
+        let picture = picture.ok_or(Failed::Incomplete)?.pixels.len() as u64;
+        Ok(tab.process.most_memory().ok_or(Failed::Ended)? + picture)
+    }
+
+    /// Starts a page process for this page, with a page area. It is not opened yet.
+    fn tab<'a>(
+        &self,
+        page: &'a SavedPage,
+        files: &'a [Got],
+        view: View,
+    ) -> Result<Tab<'a>, Failed> {
         let bell = Arc::new(Bell::default());
         let rings = Arc::clone(&bell);
         let process =
@@ -66,29 +88,16 @@ impl PageProcesses {
             files: files.iter().map(|f| (f.address.as_str(), f)).collect(),
             left_out: page.left_out.iter().map(|l| l.address.as_str()).collect(),
             bell,
+            is_complete: false,
         };
-        let scale = view.zoom as f32 / 100.0;
         tab.process.set_shown(true);
-        let sized = tab
-            .process
-            .resize(view.width, view.height, scale, own::SCROLLBAR);
-        sized.map_err(|_| Failed::NotStarted)?;
-        tab.process.open(Opening {
-            address: own::address(first).to_owned(),
-            sent: as_message(own::sent(first, "text/html")),
-            scroll: None,
-        });
-        tab.process.add(&first.bytes);
-        tab.process.end();
-        tab.until(|change| *change == Change::Complete)?;
-        tab.rest(AFTER_OPENING)?;
-        while tab.scroll(view.height as f32 / scale)? {
-            tab.rest(AFTER_A_STEP)?;
-        }
-        let picture = tab.process.picture().filter(|picture| picture.complete);
-        let picture = picture.ok_or(Failed::Incomplete)?.pixels.len() as u64;
-        Ok(tab.process.most_memory().ok_or(Failed::Ended)? + picture)
+        tab.size(view)?;
+        Ok(tab)
     }
+}
+
+fn scale(view: View) -> f32 {
+    view.zoom as f32 / 100.0
 }
 
 /// The browser's side of one page.
@@ -98,22 +107,50 @@ struct Tab<'a> {
     /// What was not saved on purpose and is missing to the page.
     left_out: HashSet<&'a str>,
     bell: Arc<Bell>,
+    /// The page has said that it is.
+    is_complete: bool,
 }
 
 impl Tab<'_> {
-    /// Scrolls down this far. False at the end of the page.
-    fn scroll(&mut self, by: f32) -> Result<bool, Failed> {
+    /// Gives the page area this size and zoom.
+    fn size(&mut self, view: View) -> Result<(), Failed> {
+        let View { width, height, .. } = view;
+        let sized = self
+            .process
+            .resize(width, height, scale(view), own::SCROLLBAR);
+        sized.map_err(|_| Failed::NotStarted)
+    }
+
+    /// Hands over all of the page itself.
+    fn open(&mut self, page: &Got) {
+        self.process.open(Opening {
+            address: own::address(page).to_owned(),
+            sent: as_message(own::sent(page, "text/html")),
+            scroll: None,
+        });
+        self.process.add(&page.bytes);
+        self.process.end();
+    }
+
+    /// Scrolls down this far, or up, and says when the picture of that was there. Nothing at
+    /// the end of the page.
+    fn scroll(&mut self, by: f32) -> Result<Option<Instant>, Failed> {
         self.process.wheel(0.0, by);
         // Answered once the wheel was, so that what has not moved by then is at its end.
         if !self.process.ask_menu(0.0, 0.0) {
             return Err(Failed::TooSlow);
         }
-        let mut moved = false;
+        let (mut answered, mut moved, mut shown) = (false, false, None);
         self.until(|change| {
-            moved |= matches!(change, Change::Scrolled(_));
-            matches!(change, Change::MenuAt(_))
+            match change {
+                Change::Scrolled(_) => (moved, shown) = (true, None),
+                Change::Picture if moved => shown = shown.or_else(|| Some(Instant::now())),
+                Change::MenuAt(_) => answered = true,
+                _ => {}
+            }
+            answered && (!moved || shown.is_some())
         })?;
-        Ok(moved)
+        Ok(shown)
     }
 
     /// Serves the page until this change.
@@ -146,6 +183,7 @@ impl Tab<'_> {
         let mut found = false;
         for change in self.process.pump() {
             found |= is_it(&change);
+            self.is_complete |= change == Change::Complete;
             match change {
                 Change::Wanted(wanted) => self.give(&wanted)?,
                 Change::Stopped(Stop::OverMemory) => return Err(Failed::OverLimit),
