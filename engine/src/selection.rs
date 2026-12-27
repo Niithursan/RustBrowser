@@ -199,6 +199,15 @@ impl Selection {
         }
     }
 
+    /// The text from a byte of a node's text to one of another, or of the same.
+    pub fn between(start: (NodeId, usize), end: (NodeId, usize)) -> Selection {
+        Selection {
+            unit: Unit::Letter,
+            first: [Place::byte(start.0, start.1); 2],
+            last: [Place::byte(end.0, end.1); 2],
+        }
+    }
+
     pub fn unit(&self) -> Unit {
         self.unit
     }
@@ -993,6 +1002,12 @@ impl Page {
         self.marking.drag = None;
         let is_shown = self.shows();
         is_shown.then(|| self.mark(Some(Selection::all(&self.document))))?
+    }
+
+    /// Marks something in place of what is marked.
+    pub(crate) fn select(&mut self, selection: Selection) -> Option<Event> {
+        self.marking.drag = None;
+        self.mark(Some(selection))
     }
 
     /// The text of what is marked, as other browsers put it on the clipboard.

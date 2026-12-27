@@ -1,0 +1,45 @@
+<!DOCTYPE html><meta charset=utf-8><pre id=out></pre><script>
+const C=new Intl.Collator('en',{sensitivity:'base',ignorePunctuation:false,usage:'search'});
+// Generates `engine/src/finding/folds.rs`: see README.md.
+const eq=(a,b)=>C.compare(a,b)===0;
+const cps=[];for(let n=0x20;n<0x20000;n++){if(n>=0xd800&&n<0xe000||n>=0xac00&&n<0xd7a4||n>=0x3400&&n<0xa000)continue;const c=String.fromCodePoint(n);if(!/\p{Assigned}/u.test(c)||/\p{Co}/u.test(c))continue;cps.push(c)}
+const cp=c=>c.codePointAt(0);
+const KANAMARK=new Set(['\u3099','\u309a']);
+const isIgn=c=>!KANAMARK.has(c)&&eq(c,'');
+const ign=[];for(let n=1;n<0x20000;n++){if(n>=0xd800&&n<0xe000)continue;const c=String.fromCodePoint(n);if(/\p{Assigned}/u.test(c)&&!/\s/.test(c)&&isIgn(c)){const z=ign.at(-1);if(z&&z[1]===n-1)z[1]=n;else ign.push([n,n])}}
+const extra=new Map();
+const isKana=c=>/[\u3041-\u3096\u30a1-\u30fa\u31f0-\u31ff\uff66-\uff9d]/.test(c);
+for(let n=0x30a1;n<=0x30f6;n++)extra.set(String.fromCodePoint(n),String.fromCodePoint(n-0x60));
+extra.set('\ufffc','\ufffc');extra.set('\u013f','l');extra.set('\u0140','l');
+const fold=c=>{if(extra.has(c))return extra.get(c);let r='';for(const d of c.normalize('NFKD'))for(const l of d.toLowerCase())for(const e of l.normalize('NFKD')){if(isIgn(e))continue;r+=extra.has(e)?extra.get(e):e}return r};
+// overrides where folding loses a primary difference
+for(const c of cps)if(!isIgn(c)&&!isKana(c)&&!KANAMARK.has(c)&&!'\u309d\u309e\u30fd\u30fe\u013f\u0140'.includes(c)){const f=fold(c);if(!eq(c,f)&&![...c.normalize('NFKD')].some(isKana))extra.set(c,c)}
+const nOver=extra.size;
+// classes
+const vis=cps.filter(c=>!isIgn(c)&&!KANAMARK.has(c)&&!'\u309d\u309e\u30fd\u30fe\u013f\u0140'.includes(c)&&!isKana(c)&&![...c.normalize('NFKD')].some(isKana));
+vis.sort((a,b)=>C.compare(a,b));
+let i=0;const odd=[];while(i<vis.length){let j=i;const keys=new Map();while(j<vis.length&&eq(vis[i],vis[j])){const f=fold(vis[j]);if(!keys.has(f))keys.set(f,[]);keys.get(f).push(vis[j]);j++}
+if(keys.size>1){let ks=[...keys.keys()];ks.sort((a,b)=>[...b].length-[...a].length||cp(a)-cp(b));const rep=ks[0];for(const k of ks.slice(1)){if([...k].length===1){extra.set(k,rep);}else for(const c of keys.get(k))extra.set(c,rep)}}i=j}
+// overridden chars whose class got a new rep
+for(const[c,r]of extra)if(r!==c&&[...r].length===1&&extra.has(r)&&extra.get(r)!==r)odd.push('CHAIN'+c+r+extra.get(r));
+// verify
+const bad=[];const v2=vis.slice();i=0;const seen=new Map();while(i<v2.length){let j=i;const s=new Set();while(j<v2.length&&eq(v2[i],v2[j])){s.add(fold(v2[j]));j++}if(s.size>1)bad.push('SPLIT '+[...s].join('/')+' '+v2[i]);for(const f of s){if(seen.has(f))bad.push('JOIN '+f+' '+seen.get(f)+' '+v2[i]);seen.set(f,v2[i])}i=j}
+
+// Letters that count as two or three: every representative against all pairs of its script's.
+const pairs=[];
+for(const sc of ['Latin','Greek','Cyrillic','Hebrew','Arabic','Armenian']){
+ const re=new RegExp('^\\p{Script='+sc+'}$','u');
+ const all=cps.filter(c=>re.test(c)&&!isIgn(c));
+ const reps=[...new Set(all.map(fold).filter(f=>[...f].length===1&&re.test(f)))];
+ const list=[];for(const a of reps)for(const b of reps)list.push(a+b);
+ if(sc==='Latin')for(const a of 'abcdefghijklmnopqrstuvwxyz')for(const b of 'abcdefghijklmnopqrstuvwxyz')for(const c of 'abcdefghijklmnopqrstuvwxyz')list.push(a+b+c);
+ list.sort((a,b)=>C.compare(a,b));
+ for(const c of all){const f=fold(c);if([...f].length!==1)continue;let lo=0,hi=list.length;while(lo<hi){const m=lo+hi>>1;if(C.compare(list[m],c)<0)lo=m+1;else hi=m}
+  if(lo<list.length&&eq(list[lo],c)){let best=list[lo];for(let k=lo;k<list.length&&eq(list[k],c);k++)if([...fold(list[k])].length>=2&&(list[k]<best))best=list[k];extra.set(c,best);pairs.push([cp(c),best])}}
+}
+{const c='\ufeff';if(eq(c,'')&&!ign.some(z=>z[0]<=0xfeff&&z[1]>=0xfeff)){ign.push([0xfeff,0xfeff]);ign.sort((a,b)=>a[0]-b[0])}}
+for(const[n]of pairs){const c=String.fromCodePoint(n);extra.set(c,[...extra.get(c)].map(fold).join(''))}
+const wrong=[];for(const c of cps)if(!isIgn(c)&&!KANAMARK.has(c)&&!isKana(c)&&!'\u309d\u309e\u30fd\u30fe\u013f\u0140'.includes(c)&&![...c.normalize('NFKD')].some(isKana)&&!eq(c,fold(c)))wrong.push([cp(c),fold(c)]);
+const st=[...extra].filter(([c])=>!(cp(c)>=0x30a1&&cp(c)<=0x30f6)&&c!=='\ufffc').sort((a,b)=>cp(a[0])-cp(b[0]));
+document.getElementById('out').textContent=JSON.stringify({pairs,wrong,ign,over:nOver,extra:st.map(([a,b])=>[cp(a),[...b].map(cp)]),bad:bad.slice(0,200),nbad:bad.length,odd});
+</script>

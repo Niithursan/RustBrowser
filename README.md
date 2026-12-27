@@ -348,8 +348,9 @@ thin strip at the top of the tab strip.
 | Focus/select address | Ctrl+L, Alt+D, F6 |
 | Back / forward | Buttons or Alt+Left / Alt+Right |
 | Reload | Button, Ctrl+R or F5 |
-| Stop | × button or Escape |
-| Find in the visible website | Ctrl+F or Menu (⋮) → Find in page; uses WebView2's native find bar |
+| Stop | × button or Escape (in an own-engine tab Escape closes an open find bar first) |
+| Find in the visible website | Ctrl+F or Menu (⋮) → Find in page; uses WebView2's native find bar, or in an own-engine tab the browser's own |
+| Next / previous match in an own-engine tab | F3 or Enter / Shift+F3 or Shift+Enter |
 | Zoom in / out | Ctrl+plus (or Ctrl+equals) / Ctrl+minus, Ctrl+wheel over content, or Menu (⋮) → Zoom + / Zoom - |
 | Reset zoom | Ctrl+0, Menu (⋮) → Reset zoom (100%), or the percentage/reset button shown away from 100% |
 | Print preview | Ctrl+P or Menu (⋮) → Print; choose output and confirm in WebView2's preview, or cancel |
@@ -1408,8 +1409,21 @@ break more or less at the start or end of a few pages: cells of a table are
 separated by tabs, `pre` keeps its spaces, capitals are as the page wrote them, and descriptions of pictures and what
 is in form fields come along. Unlike in Edge, soft hyphens are left out and non-breaking spaces become ordinary ones. If the page
 does not answer within 2 seconds or the text is over 8 MB, a notice says that nothing was copied. Text cannot be marked with the
-arrow keys yet. Find and print are not
-available yet; Ctrl+P says so and offers **Open in system engine** for a website (on a stopped or refusal page, all three require a website page). An own-engine tab never sleeps: hidden, it keeps its page process and gives up
+arrow keys yet.
+
+Ctrl+F, the Menu and **Find in page** in the menu of a right-click on the page open a find bar at the
+top right of the page, with the marked text if that is one short line, or else what was last looked for in that
+tab. Matches are yellow and the current one orange, and the bar says which of how many it is. The search ignores
+capitals and accents ("cafe" finds "café", "strasse" finds "straße"), goes on over the ends of lines but not of
+paragraphs, and finds what Edge finds; text that a page keeps from being marked is found and
+coloured too. Enter and F3 go to the next match, with Shift to the one before, round and round. More than 1,000
+matches are not counted ("1,000+") or coloured, but Next still reaches them. While a page loads, the bar
+searches what has arrived and says "Searching…" as long as that has no match; when part of the page is missing, the
+count says "in the part shown". The bar stays open while you scroll, click, zoom or look at another tab. Escape, its × or another
+page close it, and the current match is then marked. The words are kept in memory only, for that tab.
+
+Printing is not
+available yet; Ctrl+P says so and offers **Open in system engine** for a website (on a stopped or refusal page, find, zoom and print all require a website page). An own-engine tab never sleeps: hidden, it keeps its page process and gives up
 the memory of its picture and of the decoded pictures on its page, which come back when the tab is shown. A click
 on a link opens that test page in the same tab, with its address and title, and Back and Forward return to where each page was scrolled to. A link to a
 website is treated like a typed address, so for now it shows the refusal page. A link to

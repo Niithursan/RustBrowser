@@ -29,8 +29,8 @@ use crate::windows::ContainerDetails;
 use crate::{
     conversation::{Conversation, Incoming, Wake},
     message::{
-        Button, FONT_FILES, FilePart, Key, MAX_PIECE, Modifiers, Notice, Opening, Opens, Reader,
-        Sent, SheetProblem, Size, ToBrowser, ToPage, Writer,
+        Button, FONT_FILES, FilePart, Found, Key, MAX_PIECE, Modifiers, Notice, Opening, Opens,
+        Reader, Sent, SheetProblem, Size, ToBrowser, ToPage, Writer,
     },
     outgoing::{Message, Waiting},
     session::{Fault, Outcome, Session, TooLong},
@@ -151,6 +151,11 @@ pub enum Change {
     /// The text to copy, never empty ([`PageProcess::copy`]). It may hold any characters.
     Copied(String),
     NotCopied(NotCopied),
+    /// What is marked, to look for it ([`PageProcess::ask_marked_line`]): one line without
+    /// control characters, empty if there is none.
+    MarkedLine(String),
+    /// How often the words looked for are in the page now ([`PageProcess::find`]).
+    Found(Found),
     /// The page needs this file: [`PageProcess::tell`] it what comes of it. Only a
     /// request, too; all that is checked is that the address is `https`, or belongs to
     /// the browser and is asked for by a page of the browser.
@@ -441,6 +446,7 @@ impl PageProcess {
     pub fn open(&mut self, opening: Opening) {
         let scroll = self.scroll;
         let has_way_back = self.session.keeps_before();
+        self.close_find();
         self.scroll = opening.scroll.unwrap_or_default();
         self.cut_off = false;
         self.since_picture = None;
@@ -477,6 +483,7 @@ impl PageProcess {
     /// Shows the page before again, scrolled as it was, in place of the latest, which has not
     /// shown yet; nothing more of either is loaded. Returns false if there is none.
     pub fn go_back(&mut self) -> bool {
+        self.close_find();
         let Some(number) = self.session.go_back() else {
             return false;
         };
@@ -723,6 +730,43 @@ impl PageProcess {
         self.conversation.wake_in(COPY_WAIT);
     }
 
+    /// Asks what is marked, for the find bar: [`Change::MarkedLine`] follows, unless the page
+    /// is hidden or another by then. Whether the page could be asked.
+    pub fn ask_marked_line(&mut self) -> bool {
+        if !self.takes_input() {
+            return false;
+        }
+        let number = self.session.ask_marked_line(Instant::now());
+        self.send_in_order(ToPage::MarkedLineAsked { number });
+        true
+    }
+
+    /// Looks for words in the latest page and marks them: [`Change::Found`] follows, and again
+    /// whenever that changes, until [`PageProcess::close_find`] or another page is opened.
+    pub fn find(&mut self, words: String) {
+        self.session.find(words);
+        self.send_find();
+    }
+
+    /// Goes to the next match, or the one before.
+    pub fn find_next(&mut self, forward: bool) {
+        self.session.find_next(forward);
+        self.send_find();
+    }
+
+    fn send_find(&mut self) {
+        if let Some(question) = self.session.find_due() {
+            self.send_or_keep(question);
+        }
+    }
+
+    /// The person looks for nothing any more; the page process forgets the words.
+    pub fn close_find(&mut self) {
+        if self.session.close_find() {
+            self.send_or_keep(ToPage::FindClosed);
+        }
+    }
+
     /// Sends input after the moves and turns that came before it.
     fn send_in_order(&mut self, input: ToPage) {
         if self.takes_input() {
@@ -882,13 +926,16 @@ impl PageProcess {
                 self.changes.push(Change::Picture);
                 self.conversation.leave_the_rest();
             }
-            Outcome::Late | Outcome::Opened | Outcome::MoreText => {}
+            // It may have been the answer that the next question waits for.
+            Outcome::Late => self.send_find(),
+            Outcome::Opened | Outcome::MoreText => {}
             Outcome::Ready => {
                 self.since_picture = self.area.is_some().then(Instant::now);
                 self.changes.push(Change::Ready);
             }
             Outcome::Complete => self.changes.push(Change::Complete),
             Outcome::NoText => {
+                self.close_find();
                 self.is_back();
                 self.changes.push(Change::NoText);
             }
@@ -922,6 +969,11 @@ impl PageProcess {
                     Ok(text) => Some(Change::Copied(text)),
                     Err(TooLong) => Some(Change::NotCopied(NotCopied::TooLong)),
                 });
+            }
+            Outcome::MarkedLine(line) => self.changes.push(Change::MarkedLine(line)),
+            Outcome::Found(found) => {
+                self.changes.push(Change::Found(found));
+                self.send_find();
             }
             Outcome::StillHere => self.since_question = None,
             Outcome::Scrolled(to) => {

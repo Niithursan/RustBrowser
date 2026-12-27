@@ -1,7 +1,7 @@
 //! The engine a tab's page is drawn by. A tab keeps its engine for its whole life.
 //!
 //! Everything both engines share goes through [`ContentEngine`]; anything only
-//! WebView2 has (extensions, find, zoom, print, sleeping, script calls) goes
+//! WebView2 has (extensions, print, sleeping, script calls) goes
 //! through [`TabEngine::system`], so every such use already decides what a tab
 //! without it does.
 use crate::{engine::Engine, own_tab::OwnTab};
