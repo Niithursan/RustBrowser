@@ -432,6 +432,7 @@ struct Measures {
     height: Option<u32>,
     /// Percentages in it are of that height.
     definite: bool,
+    measures: bool,
     min_height: u32,
     max_height: u32,
 }
@@ -443,6 +444,7 @@ impl Measures {
             padding: sizing.padding.map(f32::to_bits),
             height: sizing.height.map(f32::to_bits),
             definite: sizing.definite,
+            measures: sizing.measures,
             min_height: sizing.min_height.to_bits(),
             max_height: sizing.max_height.to_bits(),
         }
@@ -526,6 +528,8 @@ struct Frame {
     margin_bottom: Margin,
     /// How far the marker of the list item it is in moves it down.
     pushed: f32,
+    /// [`Sizing::measures`].
+    measures: bool,
     /// Its padding on the right and at the bottom.
     padding_end: [f32; 2],
 }
@@ -836,6 +840,7 @@ impl Layout {
                 max_height: f32::INFINITY,
                 margin_bottom: Margin::default(),
                 pushed: 0.0,
+                measures: false,
                 padding_end: [0.0; 2],
             }],
             flow: Flow::default(),
@@ -1038,7 +1043,8 @@ fn line_reach(line: &Line) -> (f32, f32) {
                 height = height.max(shape.y + shape.height);
             }
             Piece::Text(text) => right = right.max(text.x + text.width),
-            Piece::Inline(_) | Piece::Block { .. } => {}
+            Piece::Block { end, .. } => right = right.max(*end),
+            Piece::Inline(_) => {}
         }
     }
     (right, height)
@@ -1101,6 +1107,10 @@ struct Sizing {
     /// Percentages in it are of that height. An item can be made as tall as this
     /// and still count as one that is as tall as its contents.
     definite: bool,
+    /// A cell that is laid out to see how tall it is, before it gets its height. As the
+    /// standard for tables has it, what scrolls in it says nothing about that if it is a
+    /// part of that height itself.
+    measures: bool,
     min_height: f32,
     max_height: f32,
 }
@@ -1174,6 +1184,7 @@ impl Sizing {
             max_width: across(&style.max_width).unwrap_or(f32::INFINITY),
             height: down(&style.height),
             definite: true,
+            measures: false,
             min_height: least(&style.min_height, containing_height, less_height),
             max_height: down(&style.max_height).unwrap_or(f32::INFINITY),
         }
@@ -1575,6 +1586,14 @@ impl Layout {
             sizing.width = Some(self.shrink_in(flow, &sizing, width));
         }
         sizing
+    }
+
+    /// The same for a block in this box.
+    fn child_sizing(&self, flow: usize, parent: &Frame) -> Sizing {
+        let style = self.style(flow);
+        let (width, height) = parent.containing();
+        let scrolls = parent.measures && style.scrolls()[DOWN] && style.height.has_percentage();
+        self.block_sizing(flow, (width, height.or(scrolls.then_some(0.0))))
     }
 
     /// [`FlowBox::aligned`] of a box of the flow tree.
@@ -2114,6 +2133,7 @@ impl Layout {
             max_height: sizing.max_height,
             margin_bottom: self.margin_bottom(flow, containing.0),
             pushed: 0.0,
+            measures: sizing.measures,
             padding_end: [sizing.padding[RIGHT], sizing.padding[BOTTOM]],
         });
         index
@@ -2330,7 +2350,8 @@ impl Layout {
         let frame = self.frames.pop()?;
         let floats = self.flow.floats.bottom(Clear::BOTH);
         let quirky = self.drops_quirky_margins(frame.flow);
-        let bottom = (self.flow.cursor + self.flow.pending.total_inside(quirky)).max(floats);
+        let in_flow = self.flow.cursor + self.flow.pending.total_inside(quirky);
+        let bottom = in_flow.max(floats);
         let used = frame.clamp(frame.height.unwrap_or(bottom - frame.above));
         let own = self.own(frame.flow).copied();
         // A flex container and a grid say themselves where their items go.
@@ -2352,7 +2373,7 @@ impl Layout {
         }
         let height = block.height;
         let contents = bottom.max(frame.above) + frame.below;
-        self.note_in_flow(&frame, bottom);
+        self.note_in_flow(&frame, in_flow);
         let inner = std::mem::replace(&mut self.flow, self.outer.pop().unwrap_or_default());
         // A control without a line stands on the bottom of its content box.
         let bare = own.map(|_| frame.above + used.max(0.0));
@@ -2470,7 +2491,7 @@ impl Layout {
                 floats.add(&float, left, right, y);
             }
         }
-        let sizing = self.block_sizing(flow, parent.containing());
+        let sizing = self.child_sizing(flow, parent);
         matches!(self.beside(&floats, flow, &sizing, y, 0.0), Fit::Lower(_))
     }
 
@@ -2514,7 +2535,7 @@ impl Layout {
             return;
         };
         let containing = parent.containing();
-        let sizing = self.block_sizing(spot.flow, containing);
+        let sizing = self.child_sizing(spot.flow, parent);
         let height = spot.height.unwrap_or(0.0);
         let (x, width) = loop {
             match self.beside(&self.flow.floats, spot.flow, &sizing, spot.y, height) {
@@ -2994,6 +3015,7 @@ impl Layout {
                         index,
                         x: left,
                         y: top,
+                        ..
                     } = piece
                         && let Some(block) = self.boxes.get_mut(*index)
                     {

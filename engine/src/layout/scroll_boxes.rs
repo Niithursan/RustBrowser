@@ -9,13 +9,13 @@ use super::{Frame, Layout, LayoutTree, line_reach, reach};
 use crate::Viewport;
 use crate::bars::{ACROSS, Bars, DOWN};
 use crate::display::Edges;
-use crate::flow::Source;
+use crate::flow::{Content, Source};
 use crate::lines::Piece;
 use crate::paint::Clip;
 use crate::planes::{Plane, ScrollBox};
 use crate::style::values::Overflow;
 use crate::style::{BOTTOM, LEFT, RIGHT, TOP};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// The scrollbars that a layout gives the boxes of a page.
 #[derive(Clone, Debug)]
@@ -137,28 +137,48 @@ impl Layout {
                 index,
                 source: self.tree.boxes.get(flow)?.source,
                 overflow: self.style(flow).overflow,
-                reach: self.in_flow_reach(index),
+                reach: self.in_flow_reach(flow, index),
             })
         });
         scrolling.collect()
     }
 
-    fn in_flow_reach(&self, index: usize) -> [f32; 2] {
+    fn in_flow_reach(&self, flow: usize, index: usize) -> [f32; 2] {
         let in_flow = self.in_flow.get(&index).copied().unwrap_or_default();
         let mut end = in_flow.end;
         let Some(block) = self.boxes.get(index) else {
             return end;
         };
-        let pieces = block.lines.iter().flat_map(|line| line.pieces.iter());
+        // Lines beside blocks are in a box of their own in Edge, so there is no padding after
+        // what sticks out of them.
+        let is_block = |&child: &usize| {
+            let child = self.boxes.get(child);
+            child.is_some_and(|child| !child.floats && !child.item)
+        };
+        let beside_blocks = block.children.iter().any(is_block);
+        let lines = if beside_blocks { &[][..] } else { &block.lines };
+        let pieces = lines.iter().flat_map(|line| line.pieces.iter());
         let on_lines = pieces.filter_map(|piece| match piece {
             Piece::Block { index, .. } => Some(*index),
             _ => None,
         });
+        // The margins of a float count only if no text or the like is before it, as in Edge.
+        let contents = self.tree.boxes.get(flow).map(|holder| &holder.contents);
+        let first_floats = contents
+            .into_iter()
+            .flatten()
+            .filter_map(|content| match content {
+                Content::Float(flow) => self.box_at(*flow),
+                _ => None,
+            });
+        let first_floats: HashSet<usize> = first_floats.collect();
         for child in block.children.iter().copied().chain(on_lines) {
             let (Some(inner), Some(shift)) = (self.boxes.get(child), self.shifts.get(child)) else {
                 continue;
             };
-            if inner.width <= 0.0 || inner.height <= 0.0 {
+            // Any other counts even if there is nothing to see of it, as in Edge.
+            let is_flat = inner.width <= 0.0 || inner.height <= 0.0;
+            if inner.floats && (is_flat || !first_floats.contains(&child)) {
                 continue;
             }
             let source = Source {
@@ -175,7 +195,7 @@ impl Layout {
                 end[DOWN] = end[DOWN].max(inner.y - shift.1 + inner.height + margin(BOTTOM));
             }
         }
-        for line in &block.lines {
+        for line in lines {
             end[ACROSS] = end[ACROSS].max(line.x + line_reach(line).0);
         }
         [ACROSS, DOWN].map(|way| end[way] + in_flow.padding[way])
@@ -1005,5 +1025,141 @@ mod tests {
                 assert_eq!(shown.furthest, furthest, "{style}");
             }
         }
+    }
+
+    /// A box in a cell that scrolls down and says its height in percent makes the cell no taller,
+    /// if the cell or its table has a height. Any other makes it as tall as its contents.
+    #[test]
+    fn what_scrolls_in_a_cell_does_not_stretch_it() {
+        assert_boxes(&[
+            (
+                "<table id=t style='height:100%'><td id=c><div id=a style='width:100px;min-height:100px;height:100%;overflow-y:scroll'><div id=b style='height:200px'></div></div></td></table>",
+                &[
+                    ("c", [2.0, 2.0, 102.0, 102.0]),
+                    ("a", [3.0, 3.0, 100.0, 100.0]),
+                ],
+                [85.0, 100.0],
+                [0.0, 100.0],
+            ),
+            (
+                "<table id=t style='height:50px'><td id=c><div id=a style='width:100px;height:100%;overflow-y:scroll'><div id=b style='height:200px'></div></div></td></table>",
+                &[
+                    ("c", [2.0, 2.0, 102.0, 46.0]),
+                    ("a", [3.0, 3.0, 100.0, 44.0]),
+                ],
+                [85.0, 44.0],
+                [0.0, 156.0],
+            ),
+            (
+                "<table id=t><td id=c style='height:50px'><div id=a style='width:100px;height:100%;overflow-y:scroll'><div id=b style='height:200px'></div></div></td></table>",
+                &[
+                    ("c", [2.0, 2.0, 102.0, 52.0]),
+                    ("a", [3.0, 3.0, 100.0, 50.0]),
+                ],
+                [85.0, 50.0],
+                [0.0, 150.0],
+            ),
+            (
+                "<table id=t style='height:60px'><td id=c><div id=a style='width:100px;height:50%;overflow-y:scroll'><div id=b style='height:200px'></div></div>x</td></table>",
+                &[
+                    ("c", [2.0, 2.0, 102.0, 56.0]),
+                    ("a", [3.0, 10.5, 100.0, 27.0]),
+                ],
+                [85.0, 27.0],
+                [0.0, 173.0],
+            ),
+            (
+                "<table id=t style='height:60px'><td id=c><div id=a style='width:100px;height:calc(100% - 10px);overflow:auto'><div id=b style='height:200px'></div></div></td></table>",
+                &[
+                    ("c", [2.0, 2.0, 102.0, 56.0]),
+                    ("a", [3.0, 8.0, 100.0, 44.0]),
+                ],
+                [85.0, 44.0],
+                [0.0, 156.0],
+            ),
+            (
+                "<table id=t style='height:50px'><td id=c><div><div id=a style='width:100px;height:100%;overflow-y:scroll'><div id=b style='height:200px'></div></div></div></td></table>",
+                &[
+                    ("c", [2.0, 2.0, 102.0, 202.0]),
+                    ("a", [3.0, 3.0, 100.0, 200.0]),
+                ],
+                [85.0, 200.0],
+                [0.0, 0.0],
+            ),
+            (
+                "<table id=t><td id=c><div id=a style='width:100px;height:100%;overflow-y:scroll'><div id=b style='height:200px'></div></div></td></table>",
+                &[
+                    ("c", [2.0, 2.0, 102.0, 202.0]),
+                    ("a", [3.0, 3.0, 100.0, 200.0]),
+                ],
+                [85.0, 200.0],
+                [0.0, 0.0],
+            ),
+            (
+                "<table id=t style='height:60px'><td id=c><div id=a style='float:left;width:100px;height:100%;overflow:auto'><div id=b style='height:200px'></div></div></td></table>",
+                &[
+                    ("c", [2.0, 2.0, 102.0, 202.0]),
+                    ("a", [3.0, 3.0, 100.0, 200.0]),
+                ],
+                [100.0, 200.0],
+                [0.0, 0.0],
+            ),
+        ]);
+    }
+
+    /// Boxes with nothing to see of them count, unless they float, and so do margins at the end
+    /// of a line. Floats have no padding after them.
+    #[test]
+    fn flat_boxes_and_margins_count() {
+        assert_boxes(&[
+            (
+                "<div id=a class=auto style='width:100px;height:50px;padding:5px'><div style='width:150px;height:0'></div>x</div>",
+                &[("a", [0.0, 0.0, 110.0, 60.0])],
+                [110.0, 45.0],
+                [50.0, 0.0],
+            ),
+            (
+                "<div id=a class=auto style='width:100px;height:50px'><div style='float:left;width:150px;height:0'></div>x</div>",
+                &[("a", [0.0, 0.0, 100.0, 50.0])],
+                [100.0, 50.0],
+                [0.0, 0.0],
+            ),
+            (
+                "<div id=a class=auto style='width:100px;height:50px;display:flex;padding:5px'><div style='flex:none;width:150px;height:0'></div></div>",
+                &[("a", [0.0, 0.0, 110.0, 60.0])],
+                [110.0, 45.0],
+                [50.0, 0.0],
+            ),
+            (
+                "<div id=a class=auto style='width:100px;height:50px'><div style='display:inline-block;width:150px;height:0'></div></div>",
+                &[("a", [0.0, 0.0, 100.0, 50.0])],
+                [100.0, 35.0],
+                [50.0, 0.0],
+            ),
+            (
+                "<div id=a class=auto style='width:100px;height:50px'><div><div style='width:150px;height:0'></div></div>x</div>",
+                &[("a", [0.0, 0.0, 100.0, 50.0])],
+                [100.0, 50.0],
+                [0.0, 0.0],
+            ),
+            (
+                "<div id=a class=auto style='width:100px;height:50px'><div>x<div style='display:inline-block;width:95px;height:9px;margin-right:30px'></div></div></div>",
+                &[("a", [0.0, 0.0, 100.0, 50.0])],
+                [100.0, 35.0],
+                [25.0, 0.0],
+            ),
+            (
+                "<div id=a class=auto style='width:100px;height:90px'><div style='float:left;width:95px;height:9px;margin-right:30px'></div>x</div>",
+                &[],
+                [100.0, 75.0],
+                [25.0, 0.0],
+            ),
+            (
+                "<div id=a class=auto style='width:100px;height:90px'>x<div style='float:left;width:95px;height:9px;margin-right:30px'></div></div>",
+                &[],
+                [100.0, 90.0],
+                [0.0, 0.0],
+            ),
+        ]);
     }
 }

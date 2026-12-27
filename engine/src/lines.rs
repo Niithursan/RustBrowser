@@ -53,6 +53,8 @@ pub enum Piece {
         index: usize,
         x: f32,
         y: f32,
+        /// Where its margin box ends.
+        end: f32,
     },
 }
 
@@ -1355,6 +1357,7 @@ impl Maker<'_> {
                                 index: *flow,
                                 x: x + block.left,
                                 y: 0.0,
+                                end: x + block.width,
                             },
                             owner: *inline,
                             run: None,
