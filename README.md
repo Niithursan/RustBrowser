@@ -1211,8 +1211,9 @@ style and line height, `text-align` with `justify` and the `-webkit-` values tha
 `margin-inline-start`, `block-size` or `inset`), `position` with its offsets and `z-index`
 (a `sticky` box stays in its place and never sticks), `float`,
 `clear`, `overflow` with `overflow-x`, `overflow-y` and their logical names (on the root
-element or the body every value, which goes to the page area; other boxes cut what reaches
-out only with `hidden` or `clip` in both directions, and show it otherwise), `opacity`, `visibility`,
+element or the body every value, which goes to the page area; other boxes scroll on their
+own with `auto` and `scroll` and cut with `hidden`, each direction by itself, but `clip` in
+one direction beside `visible` in the other cuts nothing), `opacity`, `visibility`,
 `background` (its colour, and one picture with `background-repeat`,
 `background-position` and `background-attachment`), `list-style` (the types of CSS 2,
 but no pictures), and generated text (`content` with strings, `counter()`, `counters()`, `attr()` and quote
@@ -1287,7 +1288,8 @@ white space, long words and inline blocks, Magazine (`magazine.html`) shows floa
 and overlapping boxes, opacity and a header that stays in place, Flexbox (`flexbox.html`) shows rows and
 columns that share their room, wrap and line up, Grid (`grid.html`) shows rows and columns
 that share their sizes, with names, spans and alignment, Tables (`tables.html`) shows column widths,
-cells over several rows and columns, captions and shared borders, Discussion
+cells over several rows and columns, captions and shared borders, Scrolling boxes
+(`scrolling.html`) shows boxes that scroll on their own, in each other and sideways too, Discussion
 (`discussion.html`) shows replies in nested tables, laid out by old attributes, Lists
 (`lists.html`) shows nested lists, numbers and bullets, counters, quotes and text that
 only the style sheet adds, Pictures (`pictures.html`) shows PNG, JPEG and GIF
@@ -1380,8 +1382,12 @@ scrollbar for that, as wide as Edge's at every display scale and zoom, in one pl
 that pages cannot change. Drag its thumb, also with the pointer outside the page, or press
 beside the thumb and hold to go on a screen at a time. Sideways a page also scrolls with
 Shift and the wheel, a wheel that turns sideways, and the Left and Right keys. Boxes inside
-a page that scroll by themselves (`overflow: auto` and `scroll`) are not supported yet and
-show all they contain. Resizing lays the page out again and keeps its scroll position. Zoom works as in website tabs, in the
+a page that scroll on their own (`overflow: auto` and `scroll`) have the same bars. The wheel
+scrolls the innermost box under the pointer that can still go that way, then the box around
+it and at last the page. Marking text past the edge of a box scrolls it too, and a page
+opened at a `#section` scrolls the boxes around that section. The keys scroll only the page,
+so such boxes cannot be scrolled with the keyboard yet, and Back returns to the page's
+position but not to that of its boxes. Resizing lays the page out again and keeps its scroll position. Zoom works as in website tabs, in the
 same steps from 25% to 500%, with the keys, Ctrl with the wheel and the Menu. The text at
 the top of the window stays in place, and the zoom belongs to the tab: it stays through
 links, Back and Reload, and is 100% again after a restart.

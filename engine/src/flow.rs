@@ -56,7 +56,7 @@ pub mod table;
 use table::{Grid, Kind};
 
 /// An element, or what its `::before`, `::after` or marker generates.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Source {
     pub node: NodeId,
     pub pseudo: Option<PseudoElement>,
@@ -135,6 +135,8 @@ const ITEM_MEMORY: usize = 2000;
 /// on top of any other element: it is laid out on its own and paints what is behind it.
 const MISSING_PART_MEMORY: usize = 3000;
 const CELL_MEMORY: usize = 1300;
+/// About the most a box that scrolls on its own takes on top of any other element.
+const SCROLL_BOX_MEMORY: usize = 500;
 /// The most places ([`Grid::places`]) in all tables of a page together that share their
 /// borders; a table of ordinary cells has two for each. The borders of a table past it, or
 /// of one that they do not fit in memory for, stand beside each other.
@@ -1084,6 +1086,9 @@ impl Reading<'_> {
     fn add(&mut self, source: Source, style: &ComputedStyle) {
         if style.display == Display::Cell {
             self.room.take_made(CELL_MEMORY);
+        }
+        if style.scrolls() != [false; 2] {
+            self.room.take_made(SCROLL_BOX_MEMORY);
         }
         if let Some(grid) = style.grid.as_ref().filter(|_| style.display.is_grid()) {
             self.room.take_made(grid.memory());

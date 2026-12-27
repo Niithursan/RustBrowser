@@ -37,7 +37,9 @@ mod lookup;
 mod measure;
 mod pace;
 mod paint;
+mod planes;
 mod raster;
+mod scrolling;
 #[cfg(feature = "layout-tests")]
 mod seen;
 mod selection;
@@ -63,15 +65,17 @@ pub use style::sheets::PageFile;
 pub use tree::{ElementKind, Tree, TreeAttribute};
 pub use web_address::MAX_ADDRESS;
 
-use bars::{ACROSS, Bars, DOWN, Hold, Scrolled};
+use bars::{ACROSS, Bars, DOWN, Scrolled};
 use css::selector::PseudoElement;
 use embedded::Embedded;
+use flow::Source;
 use image::decoded::{Decoded, Screen};
 use layout::LayoutTree;
 use layout::beside_bars::{BesideBars, Sources};
 use loading::Made;
 use pace::Pace;
-use std::collections::VecDeque;
+use scrolling::Held;
+use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -123,7 +127,8 @@ impl Viewport {
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub enum Input {
-    /// A wheel turn: how far to the right and down the page it asks to go.
+    /// A wheel turn: how far to the right and down it asks to go. It scrolls the innermost
+    /// box where the pointer was last that still goes that way, or else the page.
     Wheel { x: f32, y: f32 },
     /// A key went down. What it types, if anything, comes as [`Input::Text`].
     Key { key: Key, modifiers: Modifiers },
@@ -152,6 +157,20 @@ pub enum Input {
     MiddleReleased { x: f32, y: f32 },
     /// The page area gained or lost the keyboard, which the colour of a selection shows.
     Focus(bool),
+}
+
+impl Input {
+    /// Where the pointer was for it.
+    fn pointer(&self) -> Option<(f32, f32)> {
+        match *self {
+            Input::PointerPressed { x, y, .. }
+            | Input::PointerMoved { x, y, .. }
+            | Input::PointerReleased { x, y, .. }
+            | Input::MiddlePressed { x, y }
+            | Input::MiddleReleased { x, y } => Some((x, y)),
+            Input::Wheel { .. } | Input::Key { .. } | Input::Text(_) | Input::Focus(_) => None,
+        }
+    }
 }
 
 /// A key, by what it does rather than where it is.
@@ -358,6 +377,8 @@ struct Drawing {
     furthest: [f32; 2],
     /// The scrollbars it is laid out beside.
     bars: Bars,
+    /// How far each box in [`LayoutTree::scroll_boxes`] is scrolled, in CSS pixels.
+    box_scrolls: Vec<[f32; 2]>,
 }
 
 impl Drawing {
@@ -365,6 +386,7 @@ impl Drawing {
         Drawing {
             list: display::build(&tree, images, bars.room().scale),
             furthest: bars.furthest(tree.reach),
+            box_scrolls: vec![[0.0; 2]; tree.scroll_boxes.len()],
             bars,
             tree,
         }
@@ -413,6 +435,11 @@ pub struct Page {
     /// To the right and down, in CSS pixels, kept apart from the drawing list, which has
     /// page positions.
     scroll: [f32; 2],
+    /// The same for the boxes that a person scrolled on their own, or a section in them was
+    /// gone to. A box can be too short for that now, and gets back there once it is not.
+    box_scrolls: HashMap<Source, [f32; 2]>,
+    /// Where the pointer was last, in CSS pixels in the page area.
+    pointer: Option<(f32, f32)>,
     /// The text that stays where it is while the scale changes, or while more of the page
     /// arrives, from the first change until the page is scrolled: zoomed in and out again,
     /// it is where it was.
@@ -428,7 +455,7 @@ pub struct Page {
     middle_pressed: Option<NodeId>,
     marking: selection::Marking,
     /// What the main button holds of a scrollbar while it is down.
-    hold: Option<Hold>,
+    hold: Option<Held>,
     /// The canvas colour of the last layout, opaque.
     background: [u8; 3],
     events: VecDeque<Event>,
@@ -475,14 +502,15 @@ impl Goal {
         (!fragment.is_empty()).then(|| Goal::Section(percent_decoded(fragment)))
     }
 
-    /// The scroll position, if there is one yet in what is drawn of the page.
-    fn position(&self, drawing: &Drawing, page: &dom::Document) -> Option<Target> {
+    /// The scroll position, if there is one yet in what is drawn of the page, and how far
+    /// boxes are scrolled then, by their place in [`LayoutTree::scroll_boxes`].
+    fn position(&self, drawing: &Drawing, page: &dom::Document) -> Option<Reached> {
         let (tree, furthest) = (&drawing.tree, drawing.furthest);
         match self {
             Goal::Position(to) => {
                 // Sideways as far as it goes: the page may never be as wide again.
                 let is_there = to[DOWN] <= furthest[DOWN];
-                is_there.then_some(Target::both(*to))
+                is_there.then(|| (Target::both(*to), Vec::new()))
             }
             Goal::Section(id) => {
                 let named = |node| {
@@ -491,11 +519,16 @@ impl Goal {
                 };
                 let mut boxes = tree.boxes.iter().zip(tree.places());
                 let found = boxes.find(|(shown, _)| shown.pseudo.is_none() && named(shown.node));
-                found.map(|(_, place)| Target::down(place.top.min(furthest[DOWN])))
+                let (shown, place) = found?;
+                let (top, boxes) = drawing.bring_into_view(shown, &place);
+                Some((Target::down(top.min(furthest[DOWN])), boxes))
             }
         }
     }
 }
+
+/// Where a goal is: for the page, and for boxes on it.
+type Reached = (Target, Vec<(usize, [f32; 2])>);
 
 /// Where to scroll to.
 #[derive(Clone, Copy, Debug)]
@@ -571,6 +604,8 @@ impl Page {
             viewport: None,
             drawing: None,
             scroll: [0.0; 2],
+            box_scrolls: HashMap::new(),
+            pointer: None,
             held: None,
             held_across: 0.0,
             goal: None,
@@ -700,11 +735,14 @@ impl Page {
         };
         // First, as a new layout can move the scroll position.
         self.lay_out();
+        if let Some(at) = input.pointer() {
+            self.pointer = Some(at);
+        }
         let height = |drawing: &Drawing| drawing.bars.room().height;
         let screen = self.drawing.as_ref().map_or(0.0, height) * SCREEN;
         let [x, y] = self.scroll;
         let to = match input {
-            Input::Wheel { x: right, y: down } => [x + right, y + down],
+            Input::Wheel { x: right, y: down } => return self.turn_wheel([right, down]),
             Input::Key { key, modifiers } => {
                 let Modifiers {
                     shift,
@@ -742,7 +780,7 @@ impl Page {
             }
             Input::PointerMoved { x, y, held } => {
                 return match self.hold {
-                    Some(hold) if held => self.drag_bar(hold, x, y),
+                    Some(held_bar) if held => self.drag_bar(held_bar, x, y),
                     Some(_) => self.let_go_of_bar(),
                     None => self.drag_to(x, y, held),
                 };
@@ -771,112 +809,6 @@ impl Page {
         let scrolled = self.scroll_by_hand(to);
         // A selection being made goes on to what is at the pointer now.
         scrolled.into_iter().chain(self.reach()).collect()
-    }
-
-    /// The main button went down: gives what that did if it was on a scrollbar.
-    fn press_bar(&mut self, x: f32, y: f32) -> Option<Vec<Event>> {
-        let scale = self.viewport?.scale;
-        let drawing = self.drawing.as_ref()?;
-        let scrolled = drawing.scrolled(self.scroll);
-        self.hold = drawing.bars.hold([x * scale, y * scale], scrolled);
-        let hold = self.hold?;
-        // Nothing on the page is held any more, if something still was.
-        self.pressed = None;
-        self.release();
-        Some(match hold {
-            Hold::Thumb { .. } => vec![Event::Changed],
-            Hold::Beside { .. } => self
-                .go_on_beside_thumb(bars::FIRST_WAIT)
-                .into_iter()
-                .collect(),
-            Hold::Nothing => Vec::new(),
-        })
-    }
-
-    /// The pointer moved while the button holds something of a scrollbar, wherever it is
-    /// now.
-    fn drag_bar(&mut self, hold: Hold, x: f32, y: f32) -> Vec<Event> {
-        let (Some(viewport), Some(drawing)) = (self.viewport, &self.drawing) else {
-            return Vec::new();
-        };
-        let pointer = [x * viewport.scale, y * viewport.scale];
-        match hold {
-            // A page that moved by itself, or by the wheel, stays there until the pointer
-            // does move along the bar.
-            Hold::Thumb { way, at, .. } if at == pointer[way] => Vec::new(),
-            Hold::Thumb {
-                way, from_start, ..
-            } => {
-                let at = pointer[way];
-                self.hold = Some(Hold::Thumb {
-                    way,
-                    from_start,
-                    at,
-                });
-                let scrolled = drawing.scrolled(self.scroll)[way];
-                let Some(to) = drawing.bars.scroll_for(way, at - from_start, scrolled) else {
-                    return Vec::new();
-                };
-                let mut scroll = self.scroll;
-                scroll[way] = to;
-                self.scroll_by_hand(scroll).into_iter().collect()
-            }
-            Hold::Beside {
-                way, back, next, ..
-            } => {
-                self.hold = Some(Hold::Beside {
-                    way,
-                    back,
-                    at: pointer[way],
-                    next,
-                });
-                let is_due = next <= Instant::now();
-                let scrolled = is_due.then(|| self.go_on_beside_thumb(bars::NEXT_WAIT));
-                scrolled.flatten().into_iter().collect()
-            }
-            Hold::Nothing => Vec::new(),
-        }
-    }
-
-    fn let_go_of_bar(&mut self) -> Vec<Event> {
-        match self.hold.take() {
-            // It looks different while it is held.
-            Some(Hold::Thumb { .. }) => vec![Event::Changed],
-            _ => Vec::new(),
-        }
-    }
-
-    /// Goes a screen towards the pointer that is held beside a thumb, unless the thumb is
-    /// there, and not again before `wait` is over.
-    fn go_on_beside_thumb(&mut self, wait: Duration) -> Option<Event> {
-        let Some(Hold::Beside {
-            way,
-            back,
-            at,
-            next,
-        }) = &mut self.hold
-        else {
-            return None;
-        };
-        *next = Instant::now() + wait;
-        let (way, back, at) = (*way, *back, *at);
-        let drawing = self.drawing.as_ref()?;
-        let thumb = drawing
-            .bars
-            .thumb(way, drawing.scrolled(self.scroll)[way])?;
-        let is_there = if back {
-            at >= thumb.start
-        } else {
-            at < thumb.end
-        };
-        if is_there {
-            return None;
-        }
-        let room = drawing.bars.room();
-        let screen = [room.width, room.height][way] * SCREEN;
-        let mut to = self.scroll;
-        to[way] += if back { -screen } else { screen };
-        self.scroll_by_hand(to)
     }
 
     /// Scrolls because a person asked for it.
@@ -1010,6 +942,7 @@ impl Page {
     fn show(&mut self, drawing: Drawing, held: Option<f32>, is_whole: bool) {
         let goal = self.goal.as_ref();
         let reached = goal.and_then(|goal| goal.position(&drawing, &self.document));
+        let (reached, boxes) = reached.unzip();
         // A whole page that is shorter than it was goes as far as it reaches.
         let nearest = match goal {
             Some(Goal::Position(to)) if is_whole => Some(Target::both(*to)),
@@ -1020,6 +953,10 @@ impl Page {
         let canvas = display::over_white(drawing.tree.canvas.color);
         self.background = [canvas.r, canvas.g, canvas.b];
         self.drawing = Some(drawing);
+        self.scroll_boxes_back();
+        for (number, to) in boxes.unwrap_or_default() {
+            self.scroll_box(number, to);
+        }
         // A page that got shorter may no longer reach the scroll position.
         self.scroll_to(to.unwrap_or(Target::down(self.scroll[DOWN])));
         if is_whole {
@@ -1058,14 +995,16 @@ impl Page {
         self.whatever_is_at(x, y)
     }
 
-    /// The same also outside the page area, for what is there of the page.
+    /// The same, but nothing where a scrollbar is, of the page or of a box.
+    fn find_beside_bars(&mut self, x: f32, y: f32) -> Option<lookup::Found> {
+        self.find(x, y).filter(|found| found.bar.is_none())
+    }
+
+    /// What is at a point also outside the page area, if it is there on the page.
     fn whatever_is_at(&mut self, x: f32, y: f32) -> Option<lookup::Found> {
-        let viewport = self.viewport?;
         self.lay_out();
         let tree = &self.drawing.as_ref()?.tree;
-        // Where the picture shows the page, which is on a whole screen pixel.
-        let scroll = self.scroll_pixels(viewport).map(|at| at / viewport.scale);
-        lookup::at(tree, &self.document, (x, y), scroll)
+        lookup::at(tree, &self.document, (x, y), &self.positions()?)
     }
 
     /// A button came up at a point after it went down on the link `pressed`, if on any.
@@ -1095,13 +1034,13 @@ impl Page {
             changed,
             link: self.link_at(x, y).map(|link| link.address),
             // Not over a scrollbar.
-            marked: self.marked_ends().is_some() && self.find(x, y).is_some(),
+            marked: self.marked_ends().is_some() && self.find_beside_bars(x, y).is_some(),
         }
     }
 
     /// The link at a point of the page area.
     fn link_at(&mut self, x: f32, y: f32) -> Option<LinkAt> {
-        let lookup::Found { hit, pseudo, .. } = self.find(x, y)?;
+        let lookup::Found { hit, pseudo, .. } = self.find_beside_bars(x, y)?;
         let (node, written) = match Embedded::of(&self.document, hit.node, &self.base) {
             // Its words are the link, not all of its box.
             Some(embedded) => {
@@ -1155,13 +1094,15 @@ impl Page {
         self.lay_out();
         let scroll = self.scroll_pixels(viewport);
         let ends = self.marked_ends();
-        let Drawing { list, bars, .. } = self.drawing.as_ref()?;
+        let drawing = self.drawing.as_ref()?;
+        let Drawing { list, bars, .. } = drawing;
+        let positions = drawing.positions(scroll, self.hold);
         let screen = Screen {
-            scroll,
+            positions: &positions,
             size: bars.pixels().map(|side| side as f32),
         };
         self.decoded
-            .prepare(&self.images, &list.pictures, screen, self.is_whole);
+            .prepare(&self.images, &list.pictures, &screen, self.is_whole);
         let supplies = raster::Supplies {
             fonts: &self.fonts,
             images: &self.images,
@@ -1169,9 +1110,13 @@ impl Page {
             decoded: &mut self.decoded,
             marked: ends.and_then(|ends| self.marking.show(ends, &self.styles)),
         };
-        let drawn = raster::draw(list, supplies, scroll, bars.pixels(), picture);
-        let scrolled = self.drawing.as_ref()?.scrolled(self.scroll);
-        bars.draw(scrolled, self.hold, picture);
+        let drawn = raster::draw(list, supplies, &positions, bars.pixels(), picture);
+        let hold = self.hold.filter(|held| held.on.is_none());
+        bars.draw(
+            drawing.scrolled(self.scroll),
+            hold.map(|held| held.hold),
+            picture,
+        );
         if let Some(loading) = &mut self.loading {
             loading.drew(started.elapsed());
         }

@@ -9,12 +9,15 @@ use crate::bars::{ACROSS, DOWN};
 use crate::controls::Control;
 use crate::copying::{self, TooLong};
 use crate::dom::{Document, Namespace, Node, NodeData, NodeId};
+use crate::flow::Source;
 use crate::layout::{BlockBox, LayoutTree};
 use crate::lines::{Line, Piece, TextPiece};
+use crate::planes::{Plane, Positions};
 use crate::style::{Color, ComputedStyle, Display, Position, Styles};
 use crate::{Event, Page, lookup};
 use icu_segmenter::{WordSegmenter, options::WordBreakInvariantOptions};
 use std::ops::Range;
+use std::time::{Duration, Instant};
 
 /// How much of a paragraph is looked at on each side of a place for the word there, in
 /// bytes. A page can have a word of any length, and the pointer moves often.
@@ -293,11 +296,12 @@ fn pressing_on(document: &Document, styles: &Styles, node: NodeId) -> Pressing {
 }
 
 /// A page to find places in.
-#[derive(Clone, Copy)]
 pub struct Places<'a> {
     pub document: &'a Document,
     pub styles: &'a Styles,
     pub tree: &'a LayoutTree,
+    /// Where everything is in the page area.
+    pub positions: Positions<'a>,
 }
 
 /// The nearest place to a point.
@@ -332,7 +336,7 @@ const BEFORE: (f32, f32) = (-1e6, -1e6);
 const AFTER: (f32, f32) = (1e6, 1e6);
 
 impl Places<'_> {
-    /// A selection that begins at a point, as [`Places::nearest`] takes it.
+    /// A selection that begins at a point of the page area.
     pub fn select(&self, unit: Unit, holder: usize, point: (f32, f32)) -> Selection {
         let nearest = self.nearest(holder, point);
         Selection {
@@ -395,17 +399,22 @@ impl Places<'_> {
     }
 
     /// The place in or beside the text of a box, or the boxes in it, that is nearest to a
-    /// point on the page, or in the page area for a box that does not scroll.
+    /// point of the page area.
     fn nearest(&self, holder: usize, (mut x, mut y): (f32, f32)) -> Nearest {
         let mut at = holder;
+        let mut plane = None;
         // A box comes after its parent, so this ends.
         while let Some(block) = self.tree.boxes.get(at) {
             (x, y) = (x - block.x, y - block.y);
             if at == 0 {
                 break;
             }
+            let around = || self.tree.scroll_box_at(block.parent).map(Plane::inside);
+            let own = || block.fixed.then_some(Plane::FIXED).or_else(around);
+            plane = plane.or_else(own);
             at = block.parent;
         }
+        (x, y) = self.positions.on(plane.unwrap_or(Plane::PAGE), (x, y));
         let mut at = holder;
         let mut nearest = Place::start(self.document.root);
         let mut after_empty_line = false;
@@ -415,6 +424,9 @@ impl Places<'_> {
             } else {
                 Place::end(block.node)
             };
+            if let Some(number) = self.tree.scroll_box_at(at) {
+                (x, y) = self.positions.inside(number, (x, y));
+            }
             let next = self.next(block, (x, y));
             after_empty_line |= next.is_some_and(|(_, point)| point == BEFORE);
             let next = match next {
@@ -903,6 +915,52 @@ struct Drag {
     from: (f32, f32),
     to: (f32, f32),
     does: Dragging,
+    /// The innermost box around where it went down that scrolls on its own.
+    inside: Option<Source>,
+    /// When that may scroll again because the pointer is past its edge.
+    next: Instant,
+}
+
+/// How far a drag scrolls whose pointer is `at` a place, in screen pixels: nothing between
+/// `start` and `end`. The outermost pixels of the page area, which is `side` long, count as
+/// past what reaches up to them, as there is nothing beyond them on a full screen.
+pub(crate) fn past_edge(at: f32, [start, end]: [f32; 2], side: u32) -> f32 {
+    // It was divided by the scale and is a whole pixel again.
+    let at = at.round();
+    let (first, last, side) = (1.0, side as f32 - 1.0, side as f32);
+    let start = if start == 0.0 { first } else { start };
+    let end = if end == side { last } else { end };
+    if at >= end {
+        at - end + PAST_EDGE
+    } else if at < start {
+        at - start - PAST_EDGE
+    } else {
+        0.0
+    }
+}
+
+impl Marking {
+    /// Text is being marked: the box that scrolls in which that began, if in any, and where
+    /// the pointer is.
+    pub(crate) fn marks_from(&self) -> Option<(Source, (f32, f32))> {
+        let drag = self
+            .drag
+            .filter(|drag| matches!(drag.does, Dragging::Marks))?;
+        // Until it moves it is no drag, wherever it is.
+        let moved = drag.from != drag.to;
+        Some((drag.inside.filter(|_| moved)?, drag.to))
+    }
+
+    pub(crate) fn next_scroll(&self) -> Option<Instant> {
+        self.drag.map(|drag| drag.next)
+    }
+
+    /// Whether a box may scroll again; if so, not again before `wait` is over.
+    pub(crate) fn goes_on_after(&mut self, wait: Duration) -> bool {
+        let now = Instant::now();
+        let due = self.drag.as_mut().filter(|drag| drag.next <= now);
+        due.map(|drag| drag.next = now + wait).is_some()
+    }
 }
 
 /// What moving the pointer with the button down does.
@@ -965,11 +1023,17 @@ impl Page {
         let found = self.find(x, y)?;
         let pressing = pressing_on(&self.document, &self.styles, found.hit.node);
         let from = (x, y);
+        let around = self.positions()?.around(found.plane).next();
+        let boxes = &self.drawing.as_ref()?.tree.scroll_boxes;
+        let inside = around.and_then(|number| Some(boxes.get(number)?.source));
+        let next = Instant::now();
         if is_link && pressing != Pressing::Starts {
             self.marking.drag = Some(Drag {
                 from,
                 to: from,
                 does: Dragging::LeavesLink(None),
+                inside,
+                next,
             });
         }
         match pressing {
@@ -986,8 +1050,8 @@ impl Page {
             Unit::of_clicks(clicks)
         };
         let selection = match self.marking.selection.filter(|_| shift && !is_link) {
-            Some(old) => places.extend(old, found.holder, found.point),
-            None => places.select(unit, found.holder, found.point),
+            Some(old) => places.extend(old, found.holder, from),
+            None => places.select(unit, found.holder, from),
         };
         self.marking.drag = Some(Drag {
             from,
@@ -997,6 +1061,8 @@ impl Page {
             } else {
                 Dragging::Marks
             },
+            inside,
+            next,
         });
         if is_link {
             return None;
@@ -1019,24 +1085,13 @@ impl Page {
             // It did not move yet, and is no drag, wherever it is.
             return Vec::new();
         }
-        // The outermost pixels count as past the edge, as there is nothing beyond them on
-        // a full screen. Half a pixel makes up for rounding, as `at` was divided too.
-        let past_edge = |at: f32, side: u32| {
-            let last = (side - 1) as f32 * pixel;
-            if at >= last - pixel / 2.0 {
-                (at - last).max(0.0) + PAST_EDGE * pixel
-            } else if at < pixel {
-                at - pixel - PAST_EDGE * pixel
-            } else {
-                0.0
-            }
-        };
         let Some(drawing) = &self.drawing else {
             return Vec::new();
         };
         // The scrollbars are not the page any more.
         let [width, height] = drawing.bars.pixels();
-        let past = [past_edge(x, width), past_edge(y, height)];
+        let past = [(x, width), (y, height)]
+            .map(|(at, side)| past_edge(at * viewport.scale, [0.0, side as f32], side) * pixel);
         let scrolls = past.iter().zip(drawing.furthest);
         let scrolls = scrolls.map(|(past, furthest)| *past != 0.0 && furthest > 0.0);
         let scrolls = scrolls.fold(false, |any, scrolls| any | scrolls);
@@ -1056,9 +1111,15 @@ impl Page {
             drag.does = Dragging::Marks;
         }
         self.marking.drag = Some(drag);
+        // The page waits until the box is at its end.
+        let waits = self.box_past_edge().map_or([0.0; 2], |(_, by)| by);
+        let in_box = self.scroll_past_edge();
+        let past = [ACROSS, DOWN].map(|way| if waits[way] == 0.0 { past[way] } else { 0.0 });
+        let scrolls = scrolls && past != [0.0; 2];
         let scrolled = scrolls
             .then(|| self.scroll_by_hand([ACROSS, DOWN].map(|way| self.scroll[way] + past[way])));
-        scrolled.flatten().into_iter().chain(self.reach()).collect()
+        let marked = self.reach().or(in_box);
+        scrolled.flatten().into_iter().chain(marked).collect()
     }
 
     /// Marks up to where the pointer is, if it is marking.
@@ -1068,7 +1129,7 @@ impl Page {
         let selection = self.marking.selection?;
         let found = self.whatever_is_at(drag.to.0, drag.to.1)?;
         let places = self.places()?;
-        self.mark(Some(places.extend(selection, found.holder, found.point)))
+        self.mark(Some(places.extend(selection, found.holder, drag.to)))
     }
 
     /// The button came up.
@@ -1084,9 +1145,9 @@ impl Page {
     /// A menu opened at a point: what is marked stays only if it is there.
     pub(crate) fn unmark_beside(&mut self, x: f32, y: f32) -> Option<Event> {
         let [start, end] = self.marked_ends()?;
-        let found = self.find(x, y)?;
+        let found = self.find_beside_bars(x, y)?;
         let there = self.places()?;
-        let there = there.select(Unit::Letter, found.holder, found.point);
+        let there = there.select(Unit::Letter, found.holder, (x, y));
         let order = self.marking.order.as_ref()?;
         let there = order.key(&self.document, there.first[0])?;
         if (start..=end).contains(&there) {
@@ -1112,6 +1173,7 @@ impl Page {
             document: &self.document,
             styles: &self.styles,
             tree: &self.drawing.as_ref()?.tree,
+            positions: self.positions()?,
         })
     }
 }

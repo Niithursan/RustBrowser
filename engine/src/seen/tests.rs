@@ -119,6 +119,29 @@ fn a_word_says_why_nobody_sees_it() {
 }
 
 #[test]
+fn what_shows_only_once_a_box_is_scrolled_is_cut_off() {
+    let page = seen(
+        "<div style='width: 100px; height: 45px; overflow: auto'><p>First</p><p>Second</p>\
+         <p>Third</p><div style='height: 20px; overflow: hidden scroll'>Inner</div>\
+         <img src=a.png width=9 height=9></div>\
+         <div style='width: 60px; height: 40px; overflow: scroll hidden; white-space: nowrap'>\
+         <img src=a.png width=9 height=4> Near <span>Aside</span></div><p>After</p>",
+    );
+    for (word, expected) in [
+        ("First", Sight::Shown),
+        ("Second", Sight::Shown),
+        ("Third", Sight::Cut),
+        ("Inner", Sight::Cut),
+        ("Aside", Sight::Cut),
+        ("After", Sight::Shown),
+    ] {
+        assert_eq!(sight(&page, word), Some(expected), "{word}");
+    }
+    let pictures: Vec<Sight> = page.pictures.iter().map(|p| p.place.sight).collect();
+    assert_eq!(pictures, [Sight::Cut, Sight::Shown]);
+}
+
+#[test]
 fn text_stands_out_from_the_colours_behind_it() {
     let page = seen(
         "<style>#dark { background: #000; color: #fff } #dark p { background: none }</style>\

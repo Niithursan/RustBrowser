@@ -8,6 +8,7 @@ use crate::dom::{Document, Namespace, NodeId};
 use crate::layout::LayoutTree;
 use crate::lines::TextPiece;
 use crate::paint::{MOST_ROUND, Painted, Part, RoundNumber};
+use crate::planes::{Plane, Positions};
 use crate::{Hit, layout};
 use std::cmp::Ordering;
 use std::collections::HashSet;
@@ -17,33 +18,37 @@ use std::collections::HashSet;
 pub struct Found {
     pub hit: Hit,
     pub pseudo: Option<PseudoElement>,
-    /// The box it is or is in, in [`LayoutTree::boxes`], and the point where that is
-    /// painted: on the page, or in the page area if it does not scroll.
+    /// The box it is or is in, in [`LayoutTree::boxes`].
     pub holder: usize,
-    pub point: (f32, f32),
+    /// What the wheel scrolls there: the innermost box that scrolls and is or holds it, or
+    /// else what that is on.
+    pub plane: Plane,
+    /// It is a scrollbar of that box, by its place in [`LayoutTree::scroll_boxes`].
+    pub bar: Option<usize>,
 }
 
 /// What is at (`x`, `y`) in the page area, in CSS pixels from its top-left
-/// corner, when the page is scrolled `scroll` to the right and down: the text or box
-/// painted last there, or else the root element.
+/// corner, when everything is at these positions: the text or box painted last there, or
+/// else the root element.
 pub fn at(
     tree: &LayoutTree,
     document: &Document,
     in_area: (f32, f32),
-    [right, down]: [f32; 2],
+    positions: &Positions<'_>,
 ) -> Option<Found> {
-    let on_page = (in_area.0 + right, in_area.1 + down);
     let mut found = None;
     let rounds = tree.boxes.iter().any(|block| block.corners.is_some());
     let places = if rounds { tree.places() } else { Vec::new() };
     // Whether the round corners of the boxes around something leave this point.
-    let left_by = |round: Option<RoundNumber>, x: f32, y: f32| {
+    let left_by = |round: Option<RoundNumber>| {
         let around = |number: &RoundNumber| places.get(number.index())?.round;
         let boxes = std::iter::successors(round, around).take(MOST_ROUND);
-        let mut shapes = boxes
-            .map(RoundNumber::index)
-            .filter_map(|index| tree.cutting_shape(index, places.get(index)?, Edges::from, 1.0));
-        shapes.all(|shape| shape.contains(x, y))
+        let mut shapes = boxes.map(RoundNumber::index).filter_map(|index| {
+            let place = places.get(index)?;
+            let shape = tree.cutting_shape(index, place, Edges::from, 1.0)?;
+            Some((shape, positions.on(place.plane, in_area)))
+        });
+        shapes.all(|(shape, (x, y))| shape.contains(x, y))
     };
     for item in tree.painted() {
         let Painted {
@@ -52,11 +57,11 @@ pub fn at(
             top,
             clip,
             round,
-            fixed,
+            plane,
             holder,
         } = item;
-        let (x, y) = if fixed { in_area } else { on_page };
-        if clip.is_some_and(|clip| !clip.contains(x, y)) {
+        let (x, y) = positions.on(plane, in_area);
+        if clip.is_some_and(|clip| !clip.contains(x, y)) || !positions.shows(plane, in_area) {
             continue;
         }
         let within = |width: f32, height: f32| {
@@ -108,13 +113,17 @@ pub fn at(
             }
         };
         if let Some((node, offset, pseudo)) = hit
-            && left_by(round, x, y)
+            && left_by(round)
         {
+            // What is in a box that scrolls is on another plane than the box.
+            let own = tree.scroll_box_at(holder);
+            let own = own.filter(|&number| Plane::inside(number) != plane);
             found = Some(Found {
                 hit: Hit { node, offset },
                 pseudo,
                 holder,
-                point: (x, y),
+                plane: own.map_or(plane, Plane::inside),
+                bar: own.filter(|&number| positions.is_on_bar(number, in_area)),
             });
         }
     }
@@ -124,7 +133,8 @@ pub fn at(
             hit: Hit { node, offset: None },
             pseudo: None,
             holder: 0,
-            point: on_page,
+            plane: Plane::PAGE,
+            bar: None,
         })
     })
 }
@@ -224,8 +234,8 @@ pub fn text_at_top(tree: &LayoutTree, scroll: f32) -> Option<HeldText> {
     })
 }
 
-/// The page's own text that scrolls with it and can be seen, with each piece's top on
-/// the page.
+/// The page's own text that scrolls with it, and not in a box, and can be seen, with each
+/// piece's top on the page.
 fn texts(tree: &LayoutTree) -> impl Iterator<Item = (&TextPiece, f32)> {
     tree.painted().into_iter().filter_map(|item| {
         let Part::Text(piece, _) = item.part else {
@@ -237,7 +247,7 @@ fn texts(tree: &LayoutTree) -> impl Iterator<Item = (&TextPiece, f32)> {
         let cut_away = item.clip.is_some_and(|clip| {
             clip.right <= left || clip.left >= right || clip.bottom <= top || clip.top >= bottom
         });
-        let own = !item.fixed && piece.pseudo.is_none();
+        let own = item.plane == Plane::PAGE && piece.pseudo.is_none();
         (own && right > 0.0 && !cut_away).then_some((piece, top))
     })
 }

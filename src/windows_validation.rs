@@ -11054,6 +11054,8 @@ fn own_engine_restart_child() {
 mod own_copying;
 #[path = "windows_validation/own_marking.rs"]
 mod own_marking;
+#[path = "windows_validation/own_scroll_boxes.rs"]
+mod own_scroll_boxes;
 #[path = "windows_validation/own_scrollbars.rs"]
 mod own_scrollbars;
 #[path = "windows_validation/own_sites.rs"]

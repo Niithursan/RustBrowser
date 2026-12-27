@@ -38,5 +38,6 @@ rules: 3
     @import after other rules
     selector ::nonsense
     value color: greem
+scrolling: 0
 start: 0
 tables: 0

@@ -49,7 +49,7 @@ use crate::{
 };
 use page_bridge::{
     host::{Change, MenuAbout, PageProcess, Picture as PagePicture, SharedFonts, Stop, Wanted},
-    message::{FileKind, FilePart, Opening, Sent},
+    message::{Button, FileKind, FilePart, Opening, Sent},
     windows::Launcher,
 };
 use request_rules::Load;
@@ -933,6 +933,15 @@ impl OwnTab {
                 }
                 (_, None) => {}
                 (Input::Focus(gained), Some(process)) => process.set_focused(gained),
+                // A box would go on scrolling by itself if the page did not hear of this.
+                (
+                    Input::PointerButton {
+                        x,
+                        y,
+                        button: Button::Up { .. },
+                    },
+                    Some(process),
+                ) if !takes_input => process.pointer_moved(x, y, false),
                 // Meant for the picture of the page before: it must not
                 // move the next page from where it was left.
                 _ if !takes_input => {}
@@ -1895,12 +1904,21 @@ mod tests {
             tab.area().take_input();
             send(WM_MOUSEWHEEL, (-120i16 as u16 as usize) << 16);
             match tab.area().take_input()[..] {
-                [Input::Wheel { x: 0.0, y }] => y,
+                // The box where the pointer is scrolls.
+                [
+                    Input::PointerMoved {
+                        x: 0.0,
+                        y: pointer,
+                        held: false,
+                    },
+                    Input::Wheel { x: 0.0, y },
+                ] => [pointer, y],
                 ref other => panic!("{other:?}"),
             }
         };
         let (near, far) = (turned(2.0), turned(1.0));
-        assert_eq!(near * 2.0, far);
+        assert_eq!(near.map(|y| y * 2.0), far);
+        assert!(far[0] < 0.0, "the screen's corner is above the area");
         tab.set_zoom(2.0).unwrap();
 
         // Stopped before it shows, a page with text shows what there is of it; after that

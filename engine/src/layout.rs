@@ -38,6 +38,7 @@
 //! collapse through it are settled; they are made relative to the parent box
 //! at the end.
 
+use crate::bars::{ACROSS, DOWN};
 use crate::controls::{Mark, OwnHeight, OwnSize};
 use crate::corners::{Corners, Rounded};
 use crate::css::selector::PseudoElement;
@@ -49,13 +50,15 @@ use crate::font::Fonts;
 use crate::image::ImageId;
 use crate::lines::{self, InlineBlock, Line, Piece, Room, SLACK, Setup};
 use crate::pace::{Pace, Progress};
-use crate::paint::Clip;
+use crate::paint::{Clip, Place};
+use crate::planes::{Plane, ScrollBox};
 use crate::shapes::Quick;
 use crate::style::{
     Align, Alignment, BOTTOM, BackgroundImage, Border, BoxSizing, Clear, Color, ComputedStyle,
     Display, Float, LEFT, Overflow, Position, RIGHT, Size, Styles, TOP, TextAlign,
 };
 use item::spread;
+use scroll_boxes::{BoxBars, Needed};
 use std::collections::{HashMap, hash_map::Entry};
 use std::sync::Arc;
 pub use table::borders::{SharedBorder, SharedBorders};
@@ -64,6 +67,7 @@ pub mod beside_bars;
 mod flex;
 mod grid;
 mod item;
+pub mod scroll_boxes;
 mod table;
 
 /// Lengths are in CSS pixels.
@@ -215,6 +219,8 @@ pub struct LayoutTree {
     /// lower end and anything sticking out of its box included; 0 where the page does
     /// not scroll (`overflow: hidden` on the root element).
     pub reach: [f32; 2],
+    /// The boxes that scroll on their own, in the order of `boxes`.
+    pub scroll_boxes: Vec<ScrollBox>,
 }
 
 /// The size of the area the page is laid out in, and how many screen pixels
@@ -233,7 +239,10 @@ pub struct Area {
 pub struct LayoutCache {
     /// The scale it was all made at, as bits.
     scale: u32,
-    /// [`Layout::extremes`]. They depend on nothing but the page and the scale.
+    /// The bars of boxes that take room beside their contents: `extremes`, `widest` and
+    /// `collapsed` were made with them.
+    beside: scroll_boxes::Beside,
+    /// [`Layout::extremes`]. They depend on nothing else but the page and the scale.
     extremes: Vec<(f32, f32)>,
     /// [`Layout::widest`] and [`Layout::collapsed`], the same.
     widest: HashMap<usize, f32>,
@@ -284,7 +293,7 @@ impl Trial {
 
 impl LayoutCache {
     /// Drops what does not hold for a layout at `scale`.
-    fn start(&mut self, flow: &FlowTree, scale: f32) {
+    fn start(&mut self, flow: &FlowTree, scale: f32, bars: &BoxBars) {
         if self.scale != scale.to_bits() {
             *self = LayoutCache {
                 scale: scale.to_bits(),
@@ -294,6 +303,13 @@ impl LayoutCache {
             };
         }
         self.lines.resize_with(flow.paragraphs, || None);
+        let beside = bars.beside();
+        if self.beside != beside {
+            self.beside = beside;
+            self.extremes = Vec::new();
+            self.widest = HashMap::new();
+            self.collapsed = table::AllCollapsed::default();
+        }
     }
 }
 
@@ -416,6 +432,8 @@ struct Measures {
     height: Option<u32>,
     /// Percentages in it are of that height.
     definite: bool,
+    /// [`Sizing::finds_height`].
+    finds_height: bool,
     min_height: u32,
     max_height: u32,
 }
@@ -427,6 +445,7 @@ impl Measures {
             padding: sizing.padding.map(f32::to_bits),
             height: sizing.height.map(f32::to_bits),
             definite: sizing.definite,
+            finds_height: sizing.finds_height,
             min_height: sizing.min_height.to_bits(),
             max_height: sizing.max_height.to_bits(),
         }
@@ -510,6 +529,10 @@ struct Frame {
     margin_bottom: Margin,
     /// How far the marker of the list item it is in moves it down.
     pushed: f32,
+    /// [`Sizing::finds_height`].
+    finds_height: bool,
+    /// Its padding on the right and at the bottom.
+    padding_end: [f32; 2],
 }
 
 impl Frame {
@@ -736,10 +759,10 @@ impl Layout {
         styles: Arc<Styles>,
         flow: Arc<FlowTree>,
         fonts: &Fonts,
-        area: Area,
+        (area, bars): (Area, BoxBars),
         mut cache: LayoutCache,
     ) -> Layout {
-        cache.start(&flow, area.scale);
+        cache.start(&flow, area.scale, &bars);
         let no_border = Border {
             width: 0.0,
             style: crate::style::BorderStyle::None,
@@ -818,6 +841,8 @@ impl Layout {
                 max_height: f32::INFINITY,
                 margin_bottom: Margin::default(),
                 pushed: 0.0,
+                finds_height: false,
+                padding_end: [0.0; 2],
             }],
             flow: Flow::default(),
             outer: Vec::new(),
@@ -858,6 +883,10 @@ impl Layout {
             propagated: background,
             overflow_of,
             overflow,
+            bars,
+            scrolling: Vec::new(),
+            in_flow: HashMap::with_hasher(Quick::new()),
+            tracks_end: None,
         }
     }
 
@@ -908,7 +937,8 @@ impl Layout {
     }
 
     /// The layout once it is done, and what it leaves for the next.
-    pub fn into_tree(self) -> (LayoutTree, LayoutCache) {
+    pub fn into_tree(mut self) -> (LayoutTree, Needed, LayoutCache) {
+        let scrolling = self.take_scrolling();
         let layers = self.tree.layers.iter().enumerate().map(|(index, layer)| {
             PaintLayer {
                 // The page's own layer is the page's root box.
@@ -938,8 +968,10 @@ impl Layout {
             canvas,
             area: (self.area.width, self.area.height),
             reach: [0.0; 2],
+            scroll_boxes: Vec::new(),
         };
-        let reach = reach(&tree);
+        let beside = self.bars.beside();
+        let (reach, needed) = scroll_boxes::settle(&mut tree, scrolling, self.bars);
         for ((of_tree, reach), overflow) in tree.reach.iter_mut().zip(reach).zip(self.overflow) {
             if overflow != Overflow::Hidden {
                 *of_tree = reach;
@@ -947,6 +979,7 @@ impl Layout {
         }
         let cache = LayoutCache {
             scale: self.area.scale.to_bits(),
+            beside,
             extremes: self.extremes,
             widest: self.widest,
             collapsed: self.collapsed,
@@ -954,16 +987,18 @@ impl Layout {
             #[cfg(test)]
             trial: self.trial,
         };
-        (tree, cache)
+        (tree, needed, cache)
     }
 }
 
-/// The furthest right and lowest edges of any box or line that scrolls with the page, as
-/// far as nothing cuts them.
-fn reach(tree: &LayoutTree) -> [f32; 2] {
-    let boxes = tree.boxes.iter().zip(tree.places());
-    let mut furthest = [0.0_f32; 2];
-    let mut add = |right: f32, bottom: f32, clip: Option<Clip>| {
+/// Moves `furthest`, which each plane has, out to the furthest right and lowest edges of any
+/// box or line on it, as far as nothing on it cuts them.
+fn reach(tree: &LayoutTree, places: &[Place], furthest: &mut [[f32; 2]]) {
+    let boxes = tree.boxes.iter().enumerate().zip(places);
+    let mut add = |plane: Plane, right: f32, bottom: f32, clip: Option<Clip>| {
+        let Some(furthest) = furthest.get_mut(plane.index()) else {
+            return;
+        };
         let corner = match clip {
             // Nothing in it shows.
             Some(clip) if clip.bottom <= clip.top || clip.right <= clip.left => return,
@@ -976,36 +1011,44 @@ fn reach(tree: &LayoutTree) -> [f32; 2] {
             }
         }
     };
-    for (block, place) in boxes.filter(|(_, place)| !place.fixed) {
+    for ((index, block), place) in boxes {
         // One that takes no room is no reason to scroll.
         if block.width > 0.0 && block.height > 0.0 {
             add(
+                place.plane,
                 place.left + block.width,
                 place.top + block.height,
                 place.clip,
             );
         }
         for line in &block.lines {
-            let (mut right, mut height) = (0.0_f32, line.height);
-            for piece in line.pieces.iter() {
-                match piece {
-                    // Elements on a line can reach further down than it does.
-                    Piece::Inline(shape) if shape.width > 0.0 => {
-                        right = right.max(shape.x + shape.width);
-                        height = height.max(shape.y + shape.height);
-                    }
-                    Piece::Text(text) => right = right.max(text.x + text.width),
-                    Piece::Inline(_) | Piece::Block { .. } => {}
-                }
-            }
+            let (right, height) = line_reach(line);
             add(
+                tree.inner_plane(index, place.plane),
                 place.left + line.x + right,
                 place.top + line.y + height,
                 place.inner_clip,
             );
         }
     }
-    furthest
+}
+
+/// How far what is on a line reaches from its corner.
+fn line_reach(line: &Line) -> (f32, f32) {
+    let (mut right, mut height) = (0.0_f32, line.height);
+    for piece in line.pieces.iter() {
+        match piece {
+            // Elements on a line can reach further down than it does.
+            Piece::Inline(shape) if shape.width > 0.0 => {
+                right = right.max(shape.x + shape.width);
+                height = height.max(shape.y + shape.height);
+            }
+            Piece::Text(text) => right = right.max(text.x + text.width),
+            Piece::Block { end, .. } => right = right.max(*end),
+            Piece::Inline(_) => {}
+        }
+    }
+    (right, height)
 }
 
 /// How far `position: relative` moves a box from its place in the flow, in a
@@ -1054,7 +1097,9 @@ fn limit(size: &Size, of: Option<f32>) -> Option<f32> {
 struct Sizing {
     border: [Border; 4],
     padding: [f32; 4],
-    /// The borders and padding on the left and right together.
+    /// What its scrollbars take of its right and bottom sides, by the way they scroll.
+    bars: [f32; 2],
+    /// The borders, the padding and any scrollbar on the left and right together.
     horizontal: f32,
     width: Option<f32>,
     min_width: f32,
@@ -1063,6 +1108,10 @@ struct Sizing {
     /// Percentages in it are of that height. An item can be made as tall as this
     /// and still count as one that is as tall as its contents.
     definite: bool,
+    /// A cell that is laid out to see how tall it is, before it gets its height. As the
+    /// standard for tables has it, what scrolls in it says nothing about that if it is a
+    /// part of that height itself.
+    finds_height: bool,
     min_height: f32,
     max_height: f32,
 }
@@ -1079,13 +1128,15 @@ impl Sizing {
     /// Percentages are of the containing block's width, or of its height, where
     /// those are known. Elsewhere they are of 0 in a minimum and an edge, and make
     /// any other size `auto`. `shared` is what the
-    /// borders take that a table shares with its cells.
+    /// borders take that a table shares with its cells, and `bars` how wide the scrollbars
+    /// are that it has.
     fn of(
         style: &ComputedStyle,
         containing: Option<f32>,
         containing_height: Option<f32>,
         scale: f32,
         shared: Option<&[f32; 4]>,
+        mut bars: [f32; 2],
     ) -> Sizing {
         let mut border = snapped_borders(style, scale);
         let mut padding = style
@@ -1111,22 +1162,34 @@ impl Sizing {
             BoxSizing::ContentBox => (0.0, 0.0),
             BoxSizing::BorderBox => (horizontal, edge(TOP) + edge(BOTTOM)),
         };
-        let across = |size: &Size| limit(size, containing).map(|w| (w - less_width).max(0.0));
-        let down = |size: &Size| limit(size, containing_height).map(|h| (h - less_height).max(0.0));
+        let most = |size: &Size, of: Option<f32>, less: f32| {
+            limit(size, of).map(|length| (length - less).max(0.0))
+        };
+        let own_width = most(&style.width, containing, less_width);
+        let own_height = most(&style.height, containing_height, less_height);
+        // A bar takes its room from the contents, and no more than they have.
+        for (way, size) in [(DOWN, own_width), (ACROSS, own_height)] {
+            bars[way] = size.map_or(bars[way], |size| size.min(bars[way]));
+        }
+        let (less_width, less_height) = (less_width + bars[DOWN], less_height + bars[ACROSS]);
+        let horizontal = horizontal + bars[DOWN];
         let least = |size: &Size, of: Option<f32>, less: f32| {
             (size.resolve(of.unwrap_or(0.0)) - less).max(0.0)
         };
         Sizing {
             border,
             padding,
+            bars,
             horizontal,
-            width: across(&style.width),
+            width: most(&style.width, containing, less_width),
             min_width: least(&style.min_width, containing, less_width),
-            max_width: across(&style.max_width).unwrap_or(f32::INFINITY),
-            height: down(&style.height),
+            max_width: most(&style.max_width, containing, less_width).unwrap_or(f32::INFINITY),
+            height: most(&style.height, containing_height, less_height),
             definite: true,
+            finds_height: false,
             min_height: least(&style.min_height, containing_height, less_height),
-            max_height: down(&style.max_height).unwrap_or(f32::INFINITY),
+            max_height: most(&style.max_height, containing_height, less_height)
+                .unwrap_or(f32::INFINITY),
         }
     }
 
@@ -1184,9 +1247,14 @@ impl Sizing {
         }
     }
 
-    /// The border and padding on one side.
+    /// The border, padding and scrollbar on one side.
     fn edge(&self, side: usize) -> f32 {
-        self.border[side].width + self.padding[side]
+        let bar = match side {
+            RIGHT => self.bars[DOWN],
+            BOTTOM => self.bars[ACROSS],
+            _ => 0.0,
+        };
+        self.border[side].width + self.padding[side] + bar
     }
 
     fn clamp_width(&self, width: f32) -> f32 {
@@ -1319,6 +1387,15 @@ pub struct Layout {
     /// The element whose `overflow` the page area took, and what that makes of it.
     overflow_of: Option<NodeId>,
     overflow: [Overflow; 2],
+    /// The scrollbars of boxes, which take room beside their contents.
+    bars: BoxBars,
+    /// The boxes laid out so far that scroll on their own, by their place in the flow tree
+    /// and in the order of `boxes`.
+    scrolling: Vec<usize>,
+    /// Of each of those, by its place in `boxes`, what in it is in the flow.
+    in_flow: HashMap<usize, scroll_boxes::InFlow, Quick>,
+    /// Where the tracks of the grid that was laid out last end, until its box is closed.
+    tracks_end: Option<[f32; 2]>,
 }
 
 /// What floats leave of a paragraph's block container.
@@ -1488,7 +1565,8 @@ impl Layout {
     fn plain_sizing(&self, flow: usize, width: Option<f32>, height: Option<f32>) -> Sizing {
         let shared = self.collapsed.edges.get(&flow);
         let style = self.style(flow);
-        let mut sizing = Sizing::of(style, width, height, self.area.scale, shared);
+        let bars = self.bar_room(flow);
+        let mut sizing = Sizing::of(style, width, height, self.area.scale, shared, bars);
         let content = style.box_sizing == BoxSizing::ContentBox;
         if self.quirks && content && style.display == Display::Cell {
             // The height of a cell is of its border box in quirks mode.
@@ -1511,6 +1589,14 @@ impl Layout {
             sizing.width = Some(self.shrink_in(flow, &sizing, width));
         }
         sizing
+    }
+
+    /// The same for a block in this box.
+    fn child_sizing(&self, flow: usize, parent: &Frame) -> Sizing {
+        let style = self.style(flow);
+        let (width, height) = parent.containing();
+        let scrolls = parent.finds_height && style.scrolls()[DOWN] && style.height.has_percentage();
+        self.block_sizing(flow, (width, height.or(scrolls.then_some(0.0))))
     }
 
     /// [`FlowBox::aligned`] of a box of the flow tree.
@@ -2050,6 +2136,8 @@ impl Layout {
             max_height: sizing.max_height,
             margin_bottom: self.margin_bottom(flow, containing.0),
             pushed: 0.0,
+            finds_height: sizing.finds_height,
+            padding_end: [sizing.padding[RIGHT], sizing.padding[BOTTOM]],
         });
         index
     }
@@ -2134,6 +2222,9 @@ impl Layout {
             self.alone.push(alone);
             self.shifts.push(shift);
             self.box_of[flow] = Some(index);
+            if self.scrolls(flow).is_some() {
+                self.scrolling.push(flow);
+            }
         }
         index
     }
@@ -2262,7 +2353,8 @@ impl Layout {
         let frame = self.frames.pop()?;
         let floats = self.flow.floats.bottom(Clear::BOTH);
         let quirky = self.drops_quirky_margins(frame.flow);
-        let bottom = (self.flow.cursor + self.flow.pending.total_inside(quirky)).max(floats);
+        let in_flow = self.flow.cursor + self.flow.pending.total_inside(quirky);
+        let bottom = in_flow.max(floats);
         let used = frame.clamp(frame.height.unwrap_or(bottom - frame.above));
         let own = self.own(frame.flow).copied();
         // A flex container and a grid say themselves where their items go.
@@ -2284,6 +2376,7 @@ impl Layout {
         }
         let height = block.height;
         let contents = bottom.max(frame.above) + frame.below;
+        self.note_in_flow(&frame, in_flow);
         let inner = std::mem::replace(&mut self.flow, self.outer.pop().unwrap_or_default());
         // A control without a line stands on the bottom of its content box.
         let bare = own.map(|_| frame.above + used.max(0.0));
@@ -2401,7 +2494,7 @@ impl Layout {
                 floats.add(&float, left, right, y);
             }
         }
-        let sizing = self.block_sizing(flow, parent.containing());
+        let sizing = self.child_sizing(flow, parent);
         matches!(self.beside(&floats, flow, &sizing, y, 0.0), Fit::Lower(_))
     }
 
@@ -2445,7 +2538,7 @@ impl Layout {
             return;
         };
         let containing = parent.containing();
-        let sizing = self.block_sizing(spot.flow, containing);
+        let sizing = self.child_sizing(spot.flow, parent);
         let height = spot.height.unwrap_or(0.0);
         let (x, width) = loop {
             match self.beside(&self.flow.floats, spot.flow, &sizing, spot.y, height) {
@@ -2773,8 +2866,9 @@ impl Layout {
                 let index = self.box_at(flow)?;
                 let block = self.boxes.get(index)?;
                 let edge = |side: usize| block.border[side].width;
-                let right = block.width - edge(RIGHT);
-                let bottom = block.height - edge(BOTTOM);
+                let bars = self.bar_room(flow);
+                let right = (block.width - edge(RIGHT) - bars[DOWN]).max(edge(LEFT));
+                let bottom = (block.height - edge(BOTTOM) - bars[ACROSS]).max(edge(TOP));
                 let padding = [edge(LEFT), edge(TOP), right, bottom];
                 Some((index, self.grid_area(flow, out.flow, padding), padding))
             }
@@ -2924,6 +3018,7 @@ impl Layout {
                         index,
                         x: left,
                         y: top,
+                        ..
                     } = piece
                         && let Some(block) = self.boxes.get_mut(*index)
                     {
@@ -3163,6 +3258,17 @@ mod tests {
     /// Each element box with an `id`: its border box on the page. `wide.png` is
     /// a picture of 40 by 20 pixels.
     pub(super) fn laid_out(page: &str, scale: f32) -> (LayoutTree, Vec<(String, [f32; 4])>) {
+        let [width, height] = [800.0, 600.0].map(|side: f32| (side * scale) as u32);
+        let area = Viewport {
+            width,
+            height,
+            scale,
+            scrollbar: 0,
+        };
+        laid_out_in(page, area)
+    }
+
+    pub(super) fn laid_out_in(page: &str, area: Viewport) -> (LayoutTree, Vec<(String, [f32; 4])>) {
         let wide = PageFile {
             address: "rust-browser:test/wide.png".into(),
             bytes: opaque(40, 20),
@@ -3172,13 +3278,7 @@ mod tests {
             ..resources()
         };
         let mut page = Page::load(page.as_bytes(), "rust-browser:test/t", resources);
-        let [width, height] = [800.0, 600.0].map(|side: f32| (side * scale) as u32);
-        assert!(page.set_viewport(Viewport {
-            width,
-            height,
-            scale,
-            scrollbar: 0
-        }));
+        assert!(page.set_viewport(area));
         page.lay_out();
         let tree = page.drawing.take().unwrap().tree;
         let document = page.document;
@@ -3608,7 +3708,7 @@ mod tests {
         laid_out(&format!("{BARE}{page}"), 1.0).0.reach[1]
     }
 
-    const BARE: &str = "<!DOCTYPE html><style>body { margin: 0 }\
+    pub(super) const BARE: &str = "<!DOCTYPE html><style>body { margin: 0 }\
         .l { float: left } .r { float: right } .a { position: absolute }\
         .s { width: 60px; height: 20px } .t { width: 10px; height: 10px }\
         i { display: inline-block; width: 100px; height: 10px; vertical-align: top }</style>";
@@ -4680,8 +4780,9 @@ mod tests {
         style.height = Size::Percent(0.5);
         style.min_height = Size::Percent(0.25);
         style.max_height = Size::Percent(0.75);
-        let at =
-            |height: Option<f32>| Measures::new(&Sizing::of(&style, None, height, 1.0, None), 10.0);
+        let at = |height: Option<f32>| {
+            Measures::new(&Sizing::of(&style, None, height, 1.0, None, [0.0; 2]), 10.0)
+        };
         let (one, other) = (at(Some(100.0)), at(Some(200.0)));
         assert_eq!(one, at(Some(100.0)));
         assert_ne!(one.height, other.height);

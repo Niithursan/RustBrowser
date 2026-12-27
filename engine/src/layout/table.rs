@@ -641,12 +641,14 @@ impl Layout {
         let across = (last.whole - before.whole - gap).max(0.0) as f32;
         let holder = self.tree.boxes.get(cell.flow);
         let matters = holder.is_some_and(|holder| holder.height_matters);
+        let goes_by_height = matters && (height.is_some() || set_height);
+        sizing.finds_height = goes_by_height;
         Laid {
             width: (across - sizing.horizontal).max(0.0),
             sizing,
             align: Align::of(style),
             height,
-            goes_by_height: matters && (height.is_some() || set_height),
+            goes_by_height,
             first: None,
             now: None,
         }
@@ -662,12 +664,14 @@ impl Layout {
         let sizing = Sizing {
             border: [no_border; 4],
             padding: [0.0; 4],
+            bars: [0.0; 2],
             horizontal: 0.0,
             width: None,
             min_width: 0.0,
             max_width: f32::INFINITY,
             height: None,
             definite: false,
+            finds_height: false,
             min_height: 0.0,
             max_height: f32::INFINITY,
         };
@@ -839,6 +843,7 @@ impl Layout {
             let sizing = &mut table.cells[at].sizing;
             let edges = sizing.edge(TOP) + sizing.edge(BOTTOM);
             sizing.height = Some((height as f32 - edges).max(0.0));
+            sizing.finds_height = false;
             walk.push(Walk::Table(Step::Cell(at, Height::Known)));
         }
     }

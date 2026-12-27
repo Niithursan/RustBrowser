@@ -302,6 +302,17 @@ fn notch(lines: u32, side: f32) -> f32 {
     }
 }
 
+/// Where in a window a point of the screen is.
+fn on_area(hwnd: HWND, (x, y): (i16, i16)) -> (i16, i16) {
+    let mut at = POINT {
+        x: x.into(),
+        y: y.into(),
+    };
+    // SAFETY: only reads where the window is, and turns this variable into a point in it.
+    let _ = unsafe { ScreenToClient(hwnd, &mut at) };
+    (at.x as i16, at.y as i16)
+}
+
 /// The signed halves of a message's parameter.
 fn halves(value: isize) -> (i16, i16) {
     (value as i16, (value >> 16) as i16)
@@ -804,15 +815,8 @@ unsafe extern "system" fn procedure(
                 if let Some(shared) = shared
                     && shared.held_at.get().is_none()
                 {
-                    let (x, y) = halves(lparam.0);
-                    let at = ((x, y) != (-1, -1)).then(|| {
-                        let mut at = POINT {
-                            x: x.into(),
-                            y: y.into(),
-                        };
-                        let _ = ScreenToClient(hwnd, &mut at);
-                        shared.point((at.x as i16, at.y as i16))
-                    });
+                    let at = halves(lparam.0);
+                    let at = (at != (-1, -1)).then(|| shared.point(on_area(hwnd, at)));
                     shared.push(Input::Menu { at });
                 }
                 LRESULT(0)
@@ -989,6 +993,13 @@ unsafe extern "system" fn procedure(
                     let turned = f32::from(turned) / 120.0;
                     // As far on the screen at every zoom.
                     let by = turned * notch(lines, side as f32 / scale) / zoom;
+                    // The box there scrolls, also if the page has scrolled below the pointer
+                    // since it last moved. A drag says itself where it is.
+                    if shared.held_at.get().is_none() {
+                        let (x, y) = shared.point(on_area(hwnd, halves(lparam.0)));
+                        let held = false;
+                        shared.push(Input::PointerMoved { x, y, held });
+                    }
                     // Away from the hand is up or left, but a wheel that turns sideways
                     // counts to the right.
                     shared.push(match (is_sideways, across) {

@@ -13,6 +13,7 @@ use crate::lines::{Piece, TextPiece};
 use crate::lookup;
 use crate::measure::Shape;
 use crate::paint::{Clip, Painted, Part};
+use crate::planes::Unscrolled;
 use crate::style::values::Color;
 use crate::style::{Styles, is_picture};
 use skrifa::MetadataProvider;
@@ -114,7 +115,8 @@ impl Page {
         let room = drawing.bars.room();
         let area = [room.width, room.height];
         let page = [0, 1].map(|way| area[way] + drawing.furthest[way]);
-        let look = Look::new(self, &drawing.tree, page);
+        let unscrolled = Unscrolled::new(&drawing.tree.scroll_boxes, self.viewport?.scale);
+        let look = Look::new(self, &drawing.tree, &unscrolled, page);
         let (texts, pictures) = look.all(&self.shapes_by_node()?);
         Some(SeenPage {
             quirks: self.document.in_quirks_mode(),
@@ -170,7 +172,12 @@ struct Look<'a> {
 }
 
 impl<'a> Look<'a> {
-    fn new(page: &'a Page, tree: &'a LayoutTree, size: [f32; 2]) -> Look<'a> {
+    fn new(
+        page: &'a Page,
+        tree: &'a LayoutTree,
+        unscrolled: &Unscrolled,
+        size: [f32; 2],
+    ) -> Look<'a> {
         let mut look = Look {
             document: &page.document,
             styles: &page.styles,
@@ -186,7 +193,8 @@ impl<'a> Look<'a> {
         };
         let mut opacities = HashMap::new();
         let mut painted_at = HashMap::new();
-        for (order, item) in tree.painted().into_iter().enumerate() {
+        for (order, mut item) in tree.painted().into_iter().enumerate() {
+            item.clip = unscrolled.cut(item.plane, item.clip);
             if let Part::Text(piece, _) = item.part {
                 painted_at.insert(std::ptr::from_ref(piece), order);
             } else {
@@ -208,7 +216,9 @@ impl<'a> Look<'a> {
                 band.push(number);
             }
         }
-        for (block, place) in tree.boxes.iter().zip(tree.places()) {
+        for (index, (block, place)) in tree.boxes.iter().zip(tree.places()).enumerate() {
+            let inner_plane = tree.inner_plane(index, place.plane);
+            let clip = unscrolled.cut(inner_plane, place.inner_clip);
             for line in &block.lines {
                 for piece in line.pieces.iter() {
                     let Piece::Text(piece) = piece else { continue };
@@ -219,7 +229,7 @@ impl<'a> Look<'a> {
                         piece,
                         left: place.left + line.x + piece.x,
                         top: place.top + line.y + piece.baseline - piece.ascent,
-                        clip: place.inner_clip,
+                        clip,
                         order: painted_at.get(&std::ptr::from_ref(piece)).copied(),
                     };
                     look.fragments.entry(piece.node).or_default().push(fragment);

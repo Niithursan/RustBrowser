@@ -8,12 +8,13 @@
 //! `sqrt` are used, which IEEE 754 defines exactly, so the same input gives the
 //! same pixels on every system.
 
-use crate::bars::DOWN;
+use crate::bars::{BarPart, DOWN};
 use crate::display::round::Filled;
 use crate::display::{DrawingList, Edges, GLYPH_REACH, RoundClip, Step, Window};
 use crate::font::{self, Fonts};
 use crate::image::{ImageId, Images, decoded::Decoded};
 use crate::paint::MOST_ROUND;
+use crate::planes::{Plane, Positions};
 use crate::selection::Marked;
 use crate::shapes::{Key, Shapes};
 use crate::style::{Color, Repeat};
@@ -45,12 +46,12 @@ pub struct Supplies<'a> {
     pub marked: Option<(Marked<'a>, Color)>,
 }
 
-/// Draws the part of the page that starts `scroll` whole screen pixels to the right and
-/// down. Only the first `shows` pixels across and down of the picture show it.
+/// Draws the part of the page that shows when everything is at these positions. Only the
+/// first `shows` pixels across and down of the picture show it.
 pub fn draw(
     list: &DrawingList,
     mut supplies: Supplies<'_>,
-    scroll: [f32; 2],
+    positions: &Positions<'_>,
     shows: [u32; 2],
     picture: &mut Picture,
 ) -> Drawn {
@@ -64,8 +65,8 @@ pub fn draw(
         limits,
         cut: limits,
         picture,
-        page_scroll: scroll,
-        scroll,
+        positions,
+        scroll: positions.of(Plane::PAGE).by,
         window: Window::default(),
         rounds: &list.rounds,
         veil: Veil::default(),
@@ -140,8 +141,8 @@ enum Group {
 /// A picture being drawn, and what holds for the next step.
 struct Canvas<'a> {
     picture: &'a mut Picture,
-    page_scroll: [f32; 2],
-    /// The same, or 0 while what is drawn does not scroll.
+    positions: &'a Positions<'a>,
+    /// How far the plane is scrolled that is drawn on.
     scroll: [f32; 2],
     window: Window,
     /// What the group being drawn may draw on.
@@ -161,24 +162,22 @@ struct Canvas<'a> {
 
 impl Canvas<'_> {
     fn update(&mut self) {
-        self.scroll = if self.window.fixed {
-            [0.0; 2]
-        } else {
-            self.page_scroll
-        };
+        let moved = self.positions.of(self.window.plane);
+        self.scroll = moved.by;
+        let limits = self.limits;
+        let limits = moved.cut.map_or(limits, |cut| limits.cut(cut, [0.0; 2]));
         let clip = self.window.clip;
-        self.cut = clip.map_or(self.limits, |clip| self.limits.cut(clip, self.scroll));
+        self.cut = clip.map_or(limits, |clip| limits.cut(clip, self.scroll));
         let around = |round: &usize| self.rounds.get(*round)?.around;
         let rounds = std::iter::successors(self.window.round, around).take(MOST_ROUND);
         // Boxes in the same box follow each other, so most of the corners stay the same.
         let mut before = std::mem::take(&mut self.veil.0);
         for round in rounds {
-            let place = (round, self.window.fixed);
-            let known = before.iter().position(|corners| corners.place == place);
+            let known = before.iter().position(|corners| corners.round == round);
             let corners = match known {
                 Some(at) => before.swap_remove(at),
                 None => Corners {
-                    place,
+                    round,
                     masks: self.corners(round),
                 },
             };
@@ -189,24 +188,22 @@ impl Canvas<'_> {
     /// The coverage of the corners of [`DrawingList::rounds`]' `round`, as far as they are
     /// in the picture.
     fn corners(&mut self, round: usize) -> Vec<Mask> {
-        let Some(shape) = self.rounds.get(round).map(|round| round.shape) else {
+        let Some(&RoundClip { shape, plane, .. }) = self.rounds.get(round) else {
             return Vec::new();
         };
+        // It can be around the box that scrolls what is drawn.
+        let scroll = self.positions.of(plane).by;
         let picture = self.picture.area();
         let areas = [0, 1, 2, 3].map(|corner| shape.corner_area(corner));
         let areas = areas.into_iter().flatten();
-        let areas = areas.map(|area| picture.cut(area, self.scroll));
+        let areas = areas.map(|area| picture.cut(area, scroll));
         let mut shown = areas.filter(|area| !area.is_empty()).peekable();
         if shown.peek().is_none() {
             return Vec::new();
         }
         let outline = shape.outline(shape.fineness());
         shown
-            .filter_map(|area| {
-                self.filler
-                    .fill(edges(&outline, self.scroll), area)
-                    .cloned()
-            })
+            .filter_map(|area| self.filler.fill(edges(&outline, scroll), area).cloned())
             .collect()
     }
 
@@ -217,7 +214,8 @@ impl Canvas<'_> {
             let area = edges.map(|edges| self.limits.cut(edges, scroll));
             area.filter(|area| alpha != 0 && !area.is_empty())
         };
-        let area = match (within(scrolled, self.page_scroll), within(fixed, [0.0; 2])) {
+        let page = self.positions.of(Plane::PAGE).by;
+        let area = match (within(scrolled, page), within(fixed, [0.0; 2])) {
             (Some(a), Some(b)) => Area {
                 left: a.left.min(b.left),
                 top: a.top.min(b.top),
@@ -414,6 +412,12 @@ impl Canvas<'_> {
                 repeat,
                 pinned,
             } => self.draw_image(*image, (*area, *tile), *repeat, *pinned, supplies),
+            Step::Bars { number, .. } => {
+                for BarPart { area, color: rgb } in self.positions.bars(*number) {
+                    let [r, g, b] = rgb;
+                    self.fill_rect(area, color(&Color { r, g, b, a: 255 }));
+                }
+            }
             Step::Polygon { points, color: own } => self.fill_polygon(points, color(own)),
             Step::Pattern(pattern) => {
                 let own = color(&pattern.color);
@@ -534,8 +538,8 @@ struct Veil(Vec<Corners>);
 
 /// Of one shape in [`DrawingList::rounds`].
 struct Corners {
-    /// Which it is, and whether it stays in place when the page scrolls.
-    place: (usize, bool),
+    /// Which it is.
+    round: usize,
     masks: Vec<Mask>,
 }
 

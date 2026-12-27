@@ -10,10 +10,11 @@ use crate::corners::Rounded;
 use crate::display::Edges;
 use crate::layout::{BlockBox, LayoutTree, PlacedPicture};
 use crate::lines::{InlineBox, Piece, TextPiece};
+use crate::planes::Plane;
 use crate::style::{BOTTOM, LEFT, RIGHT, TOP};
 
-/// A rectangle that cuts what is painted, in CSS pixels on the page.
-#[derive(Clone, Copy, Debug, PartialEq)]
+/// A rectangle that cuts what is painted, in CSS pixels on the plane it is in.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Clip {
     pub left: f32,
     pub top: f32,
@@ -22,7 +23,7 @@ pub struct Clip {
 }
 
 impl Clip {
-    fn within(self, outer: Option<Clip>) -> Clip {
+    pub fn within(self, outer: Option<Clip>) -> Clip {
         outer.map_or(self, |outer| Clip {
             left: self.left.max(outer.left),
             top: self.top.max(outer.top),
@@ -58,7 +59,7 @@ pub const MOST_ROUND: usize = 16;
 pub struct RoundNumber(NonZeroU32);
 
 impl RoundNumber {
-    fn new(index: usize) -> Option<Self> {
+    pub fn new(index: usize) -> Option<Self> {
         u32::try_from(index)
             .ok()
             .and_then(NonZeroU32::new)
@@ -73,17 +74,19 @@ impl RoundNumber {
 /// Where a box is, and what cuts it.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Place {
-    /// On the page, or in the page area when it is `fixed`.
+    /// On its `plane`.
     pub left: f32,
     pub top: f32,
-    /// What cuts the box itself, and what cuts its contents.
+    /// What cuts the box itself, and what cuts its contents, as far as it is on the same
+    /// plane: a box that scrolls cuts its contents itself.
     pub clip: Option<Clip>,
     pub inner_clip: Option<Clip>,
     /// The innermost box with round corners that cut the box itself, and its contents.
     pub round: Option<RoundNumber>,
     pub inner_round: Option<RoundNumber>,
-    /// It stays where it is when the page scrolls.
-    pub fixed: bool,
+    /// What it scrolls with. Its contents do too, unless it scrolls them itself
+    /// ([`LayoutTree::inner_plane`]).
+    pub plane: Plane,
 }
 
 /// Something to paint, and where its top-left corner is.
@@ -95,8 +98,8 @@ pub struct Painted<'a> {
     pub clip: Option<Clip>,
     /// The innermost box whose round corners cut it, for [`LayoutTree::cutting_shape`].
     pub round: Option<RoundNumber>,
-    /// Its position is in the page area: it does not scroll.
-    pub fixed: bool,
+    /// What it scrolls with.
+    pub plane: Plane,
     /// The box it belongs to, or whose line it is on, in [`LayoutTree::boxes`].
     pub holder: usize,
 }
@@ -171,6 +174,11 @@ impl LayoutTree {
         let mut places: Vec<Place> = Vec::with_capacity(self.boxes.len());
         for block in &self.boxes {
             let around = places.get(block.parent).copied().unwrap_or_default();
+            let plane = if block.fixed {
+                Plane::FIXED
+            } else {
+                self.inner_plane(block.parent, around.plane)
+            };
             let (left, top) = (around.left + block.x, around.top + block.y);
             let clip = around.inner_clip;
             let edges = cut_inside(block);
@@ -189,7 +197,8 @@ impl LayoutTree {
                     right: left + block.width - edge(RIGHT),
                     bottom: top + block.height - edge(BOTTOM),
                 };
-                Some(padding_box.within(clip))
+                let scrolls = self.scroll_box_at(places.len()).is_some();
+                (!scrolls).then(|| padding_box.within(clip))
             } else {
                 clip
             };
@@ -200,10 +209,25 @@ impl LayoutTree {
                 inner_clip,
                 round: around.inner_round,
                 inner_round,
-                fixed: around.fixed || block.fixed,
+                plane,
             });
         }
         places
+    }
+
+    /// The place in [`LayoutTree::scroll_boxes`] of the box at `index`, if it scrolls.
+    pub fn scroll_box_at(&self, index: usize) -> Option<usize> {
+        // Hardly any box does.
+        self.boxes.get(index).filter(|block| block.clips)?;
+        let boxes = &self.scroll_boxes;
+        boxes
+            .binary_search_by_key(&index, |scrolls| scrolls.index)
+            .ok()
+    }
+
+    /// The plane of what is in the box at `index`, which is on `plane` itself.
+    pub fn inner_plane(&self, index: usize, plane: Plane) -> Plane {
+        self.scroll_box_at(index).map_or(plane, Plane::inside)
     }
 
     /// The shape that the box at `index` cuts its contents to: that of its padding box.
@@ -437,6 +461,7 @@ impl LayoutTree {
                     let cut = place
                         .filter(|place| place.inner_round.map(RoundNumber::index) == Some(index));
                     painting.extend(paint.map(|paint| match (paint, cut) {
+                        // A table never scrolls.
                         (Paint::Item(item), Some(place)) => Paint::Item(Painted {
                             clip: place.inner_clip,
                             round: place.inner_round,
@@ -480,7 +505,7 @@ impl LayoutTree {
                 top: place.top,
                 clip: place.clip,
                 round: place.round,
-                fixed: place.fixed,
+                plane: place.plane,
                 holder: index,
             }))
     }
@@ -521,7 +546,7 @@ impl LayoutTree {
             top,
             clip: place.inner_clip,
             round: place.inner_round,
-            fixed: place.fixed,
+            plane: self.inner_plane(index, place.plane),
             holder: index,
         }));
     }

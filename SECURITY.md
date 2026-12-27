@@ -600,7 +600,7 @@ How each page process is kept apart and held to its limits:
   offered to the browser's shortcuts first; those never reach the page. The page
   process gets only what is done in its own page area: keys, typed text (at most
   4,096 bytes of UTF-8), pointer positions, clicks (how many in a row, up to three, and
-  whether Shift or Ctrl is held) and those of the middle button, where a menu was asked for, wheel turns and whether the area has the
+  whether Shift or Ctrl is held) and those of the middle button, where a menu was asked for, wheel turns (after where the pointer was then) and whether the area has the
   keyboard, each in a checked message. While the main button is held down it also gets
   positions outside its area, as text is marked past the edge and scrollbars are dragged
   there, at the pace of a timer; they stop when the button

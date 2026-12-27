@@ -293,6 +293,19 @@ fn grid_page_at_scale_2() {
     check_sized("grid", 2, GRID_HEIGHT);
 }
 
+/// And the Scrolling boxes page.
+const SCROLLING_HEIGHT: u32 = 1020;
+
+#[test]
+fn scrolling_page_at_scale_1() {
+    check_sized("scrolling", 1, SCROLLING_HEIGHT);
+}
+
+#[test]
+fn scrolling_page_at_scale_2() {
+    check_sized("scrolling", 2, SCROLLING_HEIGHT);
+}
+
 /// And the Tables page.
 const TABLES_HEIGHT: u32 = 1160;
 
