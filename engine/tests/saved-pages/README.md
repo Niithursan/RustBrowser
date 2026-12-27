@@ -66,8 +66,8 @@ does in every view. It fails if any of this is true (issue #190):
 Backgrounds, drawings (`<svg>`) and the title are not compared. A picture of a kind that
 the own engine does not have (SVG, WebP) only has to keep its place and size (issue #187).
 
-Accepted exceptions, each counted in a column of its own, in words but for the last. A new one needs the
-owner's agreement and a written reason:
+Accepted exceptions, each counted in a column of its own, in words but for the last. A new
+one needs the owner's agreement and a written reason:
 
 - GOV.UK's footer may have its links in one column: what is in a `<footer>` there may stand
   at the left edge of its first column and below the text before it, but not be missing.
@@ -80,8 +80,8 @@ owner's agreement and a written reason:
   the system engine, and all of them can be reached. A word cut by any other box still fails.
 - A picture of a kind the own engine does not have may be missing or have another size if the
   page does not give both its width and height (owner decision 2026-12-26). Its size is only in
-  the file, which a page process never gets for such kinds (issue #185). The text around it
-  is compared as ever.
+  the file, which a page process never gets for such kinds (issue #185). If it shows, it
+  still has to be in its place and not be cut. The text around it is compared as ever.
 
 `counting.txt` has a line for every page. `counts` means that it passed once: a change that
 makes it fail is held up. `waits` means that it never passed yet; once it does, `judge` fails
@@ -159,10 +159,10 @@ without them it takes as much.
 - One request at a time, with at least 2 seconds between two to the same server, or as long
   as its `robots.txt` asks (30 seconds for Hacker News). What `robots.txt` does not allow
   programs is left out and named in the page's `page.json`. The system engine was told that
-  such a file failed, so `judge` tells the own engine the same, which then shows a missing
-  picture as broken also if its name says that it is of a kind we do not have. A page of which something else
-  did not arrive is not saved, nor is one that has moved: its new address belongs in the
-  list.
+  such a file failed, so `judge` tells the own engine the same (owner decision 2026-12-27).
+  It then shows a missing picture as broken also if its name says that it is of a kind we do
+  not have, for which the browser leaves an empty space. A page of which something else did
+  not arrive is not saved, nor is one that has moved: its new address belongs in the list.
 - The program calls itself `GenericReader/1.0`. Only Wikimedia's servers, which ask programs
   for a contact, are also given the address of this repository.
 - What was fetched for any page on the same day is not fetched again, so saving a page twice
