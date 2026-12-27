@@ -294,7 +294,7 @@ version = "2.5.0"
 criteria = "listed"
 
 [[exemptions.field-offset]]
-version = "0.3.6"
+version = "0.3.8"
 criteria = "listed"
 
 [[exemptions.foreign-types-macros]]
