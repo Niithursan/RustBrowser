@@ -167,8 +167,22 @@ const NO_SYSTEM_TAB: &str = "This needs a tab showing a website.";
 /// The saved title of an own-engine tab that comes back on another page than it shows.
 const OWN_ENGINE_TAB: &str = "Own engine";
 
+const VK_F3: u32 = 0x72;
+
 /// What find, zoom and print say where there is no website page to act on.
 const NEEDS_WEBSITE_PAGE: &str = "Find, zoom and print require a website page.";
+
+/// Where the toolbar page says that a dropdown or the find bar is, if that can be.
+fn clip_area([x, y, width, height]: [f64; 4], radius: f64) -> Option<engine::ClipArea> {
+    let is_finite = [x, y, width, height, radius].iter().all(|v| v.is_finite());
+    (is_finite && width > 0.0 && height > 0.0).then(|| engine::ClipArea {
+        x,
+        y,
+        width,
+        height,
+        radius: radius.clamp(0.0, 32.0),
+    })
+}
 
 /// The address the page's engine reports for it.
 fn page_url(engine: &TabEngine) -> Option<String> {
@@ -678,6 +692,10 @@ struct WindowState {
     /// Where the open dropdown is drawn (logical pixels in the toolbar view),
     /// once the toolbar has placed it.
     menu_area: Option<engine::ClipArea>,
+    /// The tab whose find bar the toolbar page was last told to show.
+    find_shown: Cell<Option<TabId>>,
+    /// Where it is drawn, once the toolbar has placed it.
+    find_area: Cell<Option<engine::ClipArea>>,
     /// When the open dropdown opened. Closing the previous one hands focus back to
     /// the page, and that page's focus event can arrive just after a new dropdown
     /// opened; it must not close the new one.
@@ -1960,6 +1978,8 @@ impl Session {
             focus_pending: false,
             menu_open: false,
             menu_area: None,
+            find_shown: Cell::new(None),
+            find_area: Cell::new(None),
             menu_opened_at: None,
             page_menu: None,
             not_printed: None,
@@ -2579,6 +2599,8 @@ impl Session {
             focus_pending: false,
             menu_open: false,
             menu_area: None,
+            find_shown: Cell::new(None),
+            find_area: Cell::new(None),
             menu_opened_at: None,
             page_menu: None,
             not_printed: None,
@@ -2775,10 +2797,17 @@ impl Session {
         let listener = Listener {
             // The same shortcuts as in a website's view, Escape included.
             shortcut: Box::new(move |key, held, repeats| {
-                let Some(command) = ui::shortcut(key, held.control, held.alt, held.shift) else {
+                // Only here: in a website's view the system engine has its own F3.
+                let finds = key == VK_F3 && !held.control && !held.alt;
+                let command = if finds {
+                    Some(Command::FindNext(!held.shift))
+                } else {
+                    ui::shortcut(key, held.control, held.alt, held.shift)
+                };
+                let Some(command) = command else {
                     return false;
                 };
-                if !repeats || ui::repeatable(&command) {
+                if finds || !repeats || ui::repeatable(&command) {
                     let _ = keys.send_event(Event::Command(command));
                 }
                 true
@@ -2889,6 +2918,7 @@ impl Session {
         let mut beside = Vec::new();
         let mut menu = None;
         let mut copied = None;
+        let mut marked_line = None;
         let mut causes = Vec::new();
         let warning = own.warning();
         let changes = own.pump();
@@ -2953,6 +2983,9 @@ impl Session {
                 Change::Copied(text) if is_selected && is_focused => copied = Some(Ok(text)),
                 Change::NotCopied(why) if is_selected => copied = Some(Err(why)),
                 Change::Copied(_) | Change::NotCopied(_) => {}
+                Change::MarkedLine(line) if is_selected => marked_line = Some(line),
+                // The find bar tells what was found, as long as it is open.
+                Change::MarkedLine(_) | Change::Found(_) => {}
                 // The tab warns of it as long as it shows the page.
                 Change::Notice(_) | Change::StyleSheetMissing { .. } => {}
                 // The page area dims itself; the toolbar asks whether to wait.
@@ -3046,6 +3079,9 @@ impl Session {
         if let Some((menu, at)) = menu {
             self.open_page_menu(id, menu, at);
         }
+        if let Some(line) = marked_line {
+            let _ = self.toolbar.evaluate_script(&ui::marked_line_script(&line));
+        }
         // The title is saved with the session.
         self.persist();
         self.render();
@@ -3131,6 +3167,7 @@ impl Session {
             return;
         };
         let (back, forward) = tab.content.engine.history();
+        let own = tab.content.engine.own();
         let plan = self.current_layout();
         // Something else is in the page area's place.
         if self.effective_panel().is_some() {
@@ -3143,11 +3180,8 @@ impl Session {
             bottom: page.1 + page.3 - plan.toolbar.1,
             back,
             forward,
-            select_all: tab
-                .content
-                .engine
-                .own()
-                .is_some_and(crate::own_tab::OwnTab::is_ready),
+            select_all: own.is_some_and(crate::own_tab::OwnTab::is_ready),
+            find: own.is_some_and(crate::own_tab::OwnTab::can_find),
             offers: menu.offers(),
         });
         self.page_menu = Some((id, menu));
@@ -3859,6 +3893,8 @@ impl Session {
             Full::Dropdown
         } else if matches!(panel, Some(Panel::NewTab | Panel::Instead)) {
             Full::NewTab
+        } else if self.find_bar().is_some() {
+            Full::Dropdown
         } else if fullscreen {
             Full::Bare
         } else {
@@ -3875,6 +3911,40 @@ impl Session {
                 .map(|_| window.library_width),
             full,
         )
+    }
+
+    /// The selected own-engine tab whose find bar shows. One of another tab waits there, and
+    /// one behind a panel comes back with the page.
+    fn find_bar(&self) -> Option<(TabId, &crate::own_tab::OwnTab)> {
+        if self.effective_panel().is_some() || self.fullscreen.is_some() {
+            return None;
+        }
+        let tab = self.tabs.active()?;
+        let own = tab.content.engine.own()?;
+        own.finding().map(|_| (tab.id, own))
+    }
+
+    /// Lays the window out again if the find bar came or went, and gives the toolbar page the
+    /// words of a tab whose bar it did not show before.
+    fn show_find_bar(&self) {
+        let window = &self.windows[self.current];
+        let bar = self.find_bar();
+        let id = bar.map(|(id, _)| id);
+        let before = window.find_shown.replace(id);
+        if before == id {
+            return;
+        }
+        if id.is_none() {
+            window.find_area.set(None);
+        }
+        let mut worked = before.is_some() == id.is_some() || self.resize().is_ok();
+        if let Some((_, own)) = bar {
+            let words = ui::find_words_script(&own.last_words());
+            worked &= self.toolbar.evaluate_script(&words).is_ok();
+        }
+        if !worked {
+            self.diagnostics.record(DiagnosticCode::CommandFailed);
+        }
     }
 
     fn resize(&self) -> Result<(), Box<dyn std::error::Error>> {
@@ -4012,7 +4082,11 @@ impl Session {
     /// dropdown (in its rounded shape); anywhere else it is unclipped.
     fn clip_toolbar(&self, plan: &Layout) {
         let window = &self.windows[self.current];
-        let clip = window.menu_open && plan.page.is_some() && plan.toolbar.3 > self.chrome_height;
+        let finds = self.find_bar().is_some();
+        let clip = (window.menu_open || finds)
+            && plan.page.is_some()
+            && plan.toolbar.3 > self.chrome_height;
+        let find_area = window.find_area.get().filter(|_| finds);
         let notice = self.fullscreen_notice_shown(plan);
         let areas = notice.map(|area| vec![area]).or_else(|| {
             clip.then(|| {
@@ -4023,7 +4097,7 @@ impl Session {
                     height: self.chrome_height,
                     radius: 0.0,
                 };
-                [Some(chrome), window.menu_area]
+                [Some(chrome), window.menu_area, find_area]
                     .into_iter()
                     .flatten()
                     .collect::<Vec<_>>()
@@ -4361,6 +4435,28 @@ impl Session {
                 .own()
                 .and_then(crate::own_tab::OwnTab::forwarded_to),
             page_menu: self.page_menu_now().is_some(),
+            can_find: self.effective_panel().is_none()
+                && active
+                    .content
+                    .engine
+                    .own()
+                    .is_some_and(crate::own_tab::OwnTab::can_find),
+            find: self.find_bar().and_then(|(tab, own)| {
+                let page = layout.page?;
+                let finding = own.finding()?;
+                let found = finding.found.unwrap_or_default();
+                Some(ui::FindBar {
+                    tab,
+                    top: page.1 - layout.toolbar.1,
+                    right: page.0 + page.2 - layout.toolbar.0,
+                    searched: finding.is_asked,
+                    current: found.current,
+                    count: finding.found.map(|found| found.count),
+                    more: found.more,
+                    loading: finding.is_loading,
+                    part: finding.is_only_part,
+                })
+            }),
             menu_open: self.windows[self.current].menu_open,
             library_panel: self.windows[self.current].library_panel,
             vertical_tabs: layout.tabs.is_some(),
@@ -4453,6 +4549,7 @@ impl Session {
             }
             Err(_) => self.diagnostics.record(DiagnosticCode::ToolbarFailed),
         }
+        self.show_find_bar();
         let prefix = if self.private {
             "Private - "
         } else if active.content.state.loading {
@@ -4524,6 +4621,20 @@ impl Session {
         Ok(())
     }
 
+    /// Opens the selected own-engine tab's find bar, or gives the keyboard back to it.
+    fn open_find(&mut self) -> Result<(), Box<dyn std::error::Error>> {
+        let own = self.tabs.active().and_then(|tab| tab.content.engine.own());
+        let Some(is_asked) = own.and_then(crate::own_tab::OwnTab::open_find) else {
+            return Err(crate::own_tab::NOTHING_TO_SEARCH.into());
+        };
+        // Only a field shown can take the keyboard.
+        self.render();
+        self.toolbar.focus()?;
+        self.toolbar
+            .evaluate_script(&format!("window.openFindBar&&openFindBar({is_asked})"))?;
+        Ok(())
+    }
+
     fn command(&mut self, command: Command) -> Result<(), Box<dyn std::error::Error>> {
         if self.clearing.is_some() {
             return Err("Data clearing is in progress; wait for its result.".into());
@@ -4565,7 +4676,7 @@ impl Session {
                             self.not_printed = page.map(|page| (tab.id, page));
                             self.inform(crate::own_tab::NO_PRINT.into());
                         }
-                        _ => return Err(crate::own_tab::NO_FIND.into()),
+                        _ => return self.open_find(),
                     }
                     self.render();
                     return Ok(());
@@ -4977,6 +5088,56 @@ impl Session {
             Command::OpenExtensionPopup { id, right, top } => {
                 self.open_extension_popup(id, right, top);
             }
+            Command::FindText { text, tab, .. } => {
+                if text.chars().count() > ui::MOST_FIND_LETTERS {
+                    return Err("Find takes at most 1000 characters.".into());
+                }
+                let searched = self.tabs.items.iter().find(|open| Some(open.id) == tab);
+                if let Some(own) = searched.and_then(|tab| tab.content.engine.own()) {
+                    own.look_for(text);
+                }
+                return Ok(());
+            }
+            Command::FindNext(forward) => {
+                let searches = self
+                    .find_bar()
+                    .is_some_and(|(_, own)| own.find_next(forward));
+                let is_own = |tab: &Tab<Page>| tab.content.engine.own().is_some();
+                if !searches && self.tabs.active().is_some_and(is_own) {
+                    return self.command(Command::FindInPage);
+                }
+                return Ok(());
+            }
+            Command::CloseFind => {
+                if self.find_bar().is_some_and(|(_, own)| own.close_find()) {
+                    self.focus_active()?;
+                }
+                return Ok(());
+            }
+            Command::Escape => {
+                if self.find_bar().is_none() {
+                    return self.command(Command::Stop);
+                }
+                // An open dropdown closes first, which its page does by itself.
+                if !self.menu_open {
+                    return self.command(Command::CloseFind);
+                }
+                return Ok(());
+            }
+            Command::SetFindArea {
+                x,
+                y,
+                width,
+                height,
+                radius,
+            } => {
+                let area = clip_area([x, y, width, height], radius);
+                let shown = &self.windows[self.current].find_area;
+                if area.is_some() && self.find_bar().is_some() && shown.replace(area) != area {
+                    self.resize()?;
+                }
+                return Ok(());
+            }
             Command::SetMenuOpen(open) => {
                 // A dropdown and an extension popup are never open together.
                 if open {
@@ -4999,22 +5160,12 @@ impl Session {
                 height,
                 radius,
             } => {
-                let area = engine::ClipArea {
-                    x,
-                    y,
-                    width,
-                    height,
-                    radius: radius.clamp(0.0, 32.0),
-                };
-                if !self.menu_open
-                    || ![x, y, width, height, radius].iter().all(|v| v.is_finite())
-                    || width <= 0.0
-                    || height <= 0.0
-                {
+                let area = clip_area([x, y, width, height], radius);
+                if !self.menu_open || area.is_none() {
                     return Ok(());
                 }
-                if self.menu_area != Some(area) {
-                    self.menu_area = Some(area);
+                if self.menu_area != area {
+                    self.menu_area = area;
                     self.resize()?;
                 }
             }
@@ -5587,6 +5738,7 @@ impl Session {
             }
             Command::Ready => {
                 self.last_render.borrow_mut().clear();
+                self.find_shown.set(None);
                 let window = &self.windows[self.current];
                 for side in [&window.tabs_view, &window.library_view]
                     .into_iter()

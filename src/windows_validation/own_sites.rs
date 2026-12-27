@@ -22,6 +22,8 @@ use windows::Win32::{
 
 #[path = "own_beside.rs"]
 mod beside;
+#[path = "own_finding.rs"]
+mod finding;
 #[allow(dead_code, reason = "it can do more than this test needs")]
 #[path = "../../fetching/tests/server/mod.rs"]
 mod server;
@@ -163,6 +165,7 @@ fn start_site() -> Site {
                 let head = "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: 9000\r\n\r\n";
                 Reply::Stall([head, html].concat().into_bytes())
             }
+            "/find" => finding::answer(),
             "/words" => answer("text/plain", b"Only words"),
             "/to-quince" => moved(REMEMBERED),
             "/quince-4c81d2" => page("Quince 4c81d2", "/blue.css", ""),

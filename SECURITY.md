@@ -596,6 +596,16 @@ How each page process is kept apart and held to its limits:
   and the clipboard keeps what it had. What the text says is still the page's: it can differ
   from what the page shows, as with any copied text. Page processes with a test-only mode try each of
   these (`text_that_a_page_process_must_not_send_is_never_copied`).
+- **Finding.** The words in the find bar go to the page process of the page being searched and to
+  no other, only while the bar is open, and are never written to disk, to the session or the
+  diagnostics; the tab keeps the last ones in memory. The bar closes before a page that was typed or
+  gone back to is asked for, and before any other opens, so no page gets words that were meant
+  for the one before. The page process answers each numbered question with three numbers: which match
+  is the current one, how many there are (at most 1,000), and whether there are more. The browser writes "Searching…" and "in the part
+  shown" from what it knows itself, so a false answer gives a wrong count and nothing else. An answer
+  to no question, or with numbers that cannot be, ends the process. When the bar opens the browser also asks
+  for the marked text, once, and takes at most 200 bytes without control characters; the toolbar page only ever puts
+  them into its text field. That text is the page's choice, and it is searched for in the same page.
 - **Input.** The page area has the keyboard while its tab is in use. Each key is
   offered to the browser's shortcuts first; those never reach the page. The page
   process gets only what is done in its own page area: keys, typed text (at most
@@ -1084,7 +1094,7 @@ already filtered.
 
 ## v0.16 content tools and recovery
 
-Find, zoom and print target a visible website content controller. They are refused
+In website tabs, find, zoom and print target a visible website content controller. They are refused
 on the local new-tab/library/settings panels. Native browser accelerators, zoom
 and context menus are disabled on the trusted toolbar; custom shortcuts route to
 content. No privileged IPC, host object, permission grant or TLS bypass is added

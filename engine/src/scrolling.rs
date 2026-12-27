@@ -127,6 +127,7 @@ impl Page {
     /// The same because a person asked for it.
     fn scroll_box_by_hand(&mut self, number: usize, to: [f32; 2]) -> Option<Event> {
         self.goal = None;
+        self.stay_where_scrolled();
         self.scroll_box(number, to).then_some(Event::Changed)
     }
 

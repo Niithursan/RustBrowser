@@ -97,6 +97,11 @@ pub struct FlowTree {
 }
 
 impl FlowTree {
+    /// Whether its boxes are in another order than the page's elements.
+    pub fn is_reordered(&self) -> bool {
+        self.reordered
+    }
+
     /// Whether it holds any visible text of the page's own, or the words of a control. What
     /// style sheets make and what stands for a missing picture are neither.
     pub fn has_text(&self, styles: &Styles) -> bool {

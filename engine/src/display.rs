@@ -124,6 +124,12 @@ impl Glyphs {
         })
     }
 
+    /// The bytes of the node's text that the letters start at, from the first to past the last.
+    pub fn bytes(&self) -> Option<Range<usize>> {
+        let (first, last) = (self.letters.first()?, self.letters.last()?);
+        Some(first.0..last.0 + 1)
+    }
+
     /// The top and bottom of their line, in whole screen pixels.
     pub fn line(&self) -> [f32; 2] {
         self.line.map(|y| (y * self.scale).round())

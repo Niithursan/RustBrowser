@@ -23,6 +23,7 @@ mod display;
 mod dom;
 mod embedded;
 mod encoding;
+mod finding;
 mod floats;
 mod flow;
 mod font;
@@ -52,6 +53,7 @@ mod tree;
 pub use copying::{MAX_COPIED, TooLong};
 pub use display::MAX_STEPS as MAX_DRAWING_STEPS;
 pub use dom::NodeId;
+pub use finding::{Found, LONGEST_LINE, MOST_FOUND, MOST_LOOKED_FOR};
 pub use font::Fonts;
 #[cfg(feature = "layout-tests")]
 pub use html::named_reference;
@@ -243,6 +245,9 @@ pub enum Event {
     /// new size of the page area are there, something else is marked or a picture on the
     /// screen was decoded late: draw it again. That can also come after `Complete`.
     Changed,
+    /// The words looked for are found more or less often than before, or another match is
+    /// the current one, because the page changed: see [`Page::found`].
+    Found,
     /// The page is loaded: all its contents and files are in it, but for those that
     /// are missing.
     Complete,
@@ -454,6 +459,8 @@ pub struct Page {
     /// The same for the middle button.
     middle_pressed: Option<NodeId>,
     marking: selection::Marking,
+    /// What a person looks for in it.
+    finding: Option<Box<finding::Finding>>,
     /// What the main button holds of a scrollbar while it is down.
     hold: Option<Held>,
     /// The canvas colour of the last layout, opaque.
@@ -613,6 +620,7 @@ impl Page {
             pressed: None,
             middle_pressed: None,
             marking: selection::Marking::default(),
+            finding: None,
             hold: None,
             background: [255; 3],
             events: VecDeque::new(),
@@ -815,6 +823,7 @@ impl Page {
     fn scroll_by_hand(&mut self, to: [f32; 2]) -> Option<Event> {
         // Even if there is nowhere to go: the page must not jump under the person's hands.
         self.goal = None;
+        self.stay_where_scrolled();
         let before = self.scroll[DOWN];
         self.scroll_to(Target::both(to));
         if self.scroll[DOWN] != before {
@@ -917,6 +926,7 @@ impl Page {
             Event::Ready
         };
         self.events.push_back(event);
+        self.find_again();
         before
     }
 
@@ -1109,6 +1119,7 @@ impl Page {
             shapes: &mut self.shapes,
             decoded: &mut self.decoded,
             marked: ends.and_then(|ends| self.marking.show(ends, &self.styles)),
+            found: self.finding.as_ref().map(|finding| finding.highlights()),
         };
         let drawn = raster::draw(list, supplies, &positions, bars.pixels(), picture);
         let hold = self.hold.filter(|held| held.on.is_none());
@@ -1163,6 +1174,19 @@ mod tests {
         let blue = [0, 0, 255, 255];
         assert!(picture.pixels().chunks(4).all(|pixel| pixel == blue));
         assert_eq!(page.input(Input::Wheel { x: 0.0, y: 10.0 }), []);
+    }
+
+    #[test]
+    fn words_looked_for_in_a_draft_given_up_are_nowhere() {
+        let mut page = Page::load(b"<p>cat cat</p>", "", Resources::default());
+        assert!(page.set_viewport(viewport()));
+        page.find_text("cat");
+        assert_eq!(page.found().map(|found| found.count), Some(2));
+        page.give_up_draft();
+        assert_eq!(page.find_next(true), []);
+        page.find_text("cat");
+        assert_eq!(page.found().map(|found| found.count), Some(0));
+        assert_eq!(page.close_find(), []);
     }
 
     /// A window that is dragged gives many sizes, each before the styles for the last are there.

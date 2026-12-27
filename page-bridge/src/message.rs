@@ -47,6 +47,15 @@ const LINK_ADDRESS: usize = MAX_ADDRESS + 4;
 pub const MAX_COPIED: usize = 8 << 20;
 /// The most of it in one message, about as long as the longest others.
 pub const COPIED_PIECE: usize = 8 << 10;
+/// The longest words to look for in a page, in bytes: longer ones are cut. A page process
+/// takes them all (`own_engine::MOST_LOOKED_FOR` letters).
+pub const MAX_FIND: usize = 4000;
+/// The most matches that are counted (`own_engine::MOST_FOUND`; the page program's tests
+/// check that they agree).
+pub const MOST_FOUND: u32 = 1000;
+/// The longest marked line that the find bar takes, in bytes (`own_engine::LONGEST_LINE`,
+/// checked in the same way).
+pub const MARKED_LINE: usize = 200;
 /// The most files one page asks for (`own_engine::MOST_FILES`; the page program's tests
 /// check that they agree).
 pub const MAX_FILES: usize = 4096;
@@ -88,6 +97,10 @@ pub enum Kind {
     BrokeOff = 23,
     MenuAsked = 24,
     CopyAsked = 25,
+    MarkedLineAsked = 26,
+    Find = 27,
+    FindNext = 28,
+    FindClosed = 29,
     Started = 101,
     Picture = 102,
     Title = 103,
@@ -106,10 +119,12 @@ pub enum Kind {
     MenuAt = 116,
     CopiedText = 117,
     CopyEnd = 118,
+    MarkedLine = 119,
+    Found = 120,
 }
 
 impl Kind {
-    const ALL: [Kind; 43] = [
+    const ALL: [Kind; 49] = [
         Kind::Fonts,
         Kind::Open,
         Kind::Size,
@@ -135,6 +150,10 @@ impl Kind {
         Kind::BrokeOff,
         Kind::MenuAsked,
         Kind::CopyAsked,
+        Kind::MarkedLineAsked,
+        Kind::Find,
+        Kind::FindNext,
+        Kind::FindClosed,
         Kind::Started,
         Kind::Picture,
         Kind::Title,
@@ -153,6 +172,8 @@ impl Kind {
         Kind::MenuAt,
         Kind::CopiedText,
         Kind::CopyEnd,
+        Kind::MarkedLine,
+        Kind::Found,
     ];
 
     /// The longest contents of any message to the browser.
@@ -202,7 +223,10 @@ impl MessageKind for Kind {
             Kind::FileWhole | Kind::FileMissing | Kind::GoBack => 4,
             Kind::Stopped | Kind::DropBefore | Kind::BrokeOff => 0,
             Kind::MenuAsked => 12,
-            Kind::CopyAsked => 4,
+            Kind::CopyAsked | Kind::MarkedLineAsked => 4,
+            Kind::Find => 8 + MAX_FIND,
+            Kind::FindNext => 5,
+            Kind::FindClosed => 0,
             Kind::Started => 4,
             Kind::Picture => 8,
             Kind::Title => 4 + MAX_TITLE,
@@ -222,6 +246,8 @@ impl MessageKind for Kind {
             Kind::MenuAt => 10 + LINK_ADDRESS,
             Kind::CopiedText => 8 + COPIED_PIECE,
             Kind::CopyEnd => 5,
+            Kind::MarkedLine => 8 + MARKED_LINE,
+            Kind::Found => 13,
         }
     }
 }
@@ -500,6 +526,23 @@ pub enum ToPage {
     CopyAsked {
         number: u32,
     },
+    /// The find bar opens: answered with [`ToBrowser::MarkedLine`], to look for that.
+    MarkedLineAsked {
+        number: u32,
+    },
+    /// The person looks for these words, at most [`MAX_FIND`] bytes. Answered with
+    /// [`ToBrowser::Found`], as is [`ToPage::FindNext`].
+    Find {
+        number: u32,
+        words: String,
+    },
+    /// On to the next match, or back to the one before.
+    FindNext {
+        number: u32,
+        forward: bool,
+    },
+    /// The find bar was closed: the page process forgets the words.
+    FindClosed,
     /// The page area is hidden: the page process gives up the latest size's
     /// memory and its own picture, and draws nothing until the next
     /// [`ToPage::Size`], which is sent when the page is shown again.
@@ -629,6 +672,37 @@ pub enum ToBrowser {
         number: u32,
         whole: bool,
     },
+    /// The answer to [`ToPage::MarkedLineAsked`] with this number: what is marked, if that is
+    /// a short text in one line, or else nothing.
+    MarkedLine {
+        number: u32,
+        text: String,
+    },
+    /// How often the words looked for are in what there is of the page. The answer to the
+    /// question with this number, and again when it changes because more of the page came.
+    Found {
+        number: u32,
+        found: Found,
+    },
+}
+
+/// How often words were found.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Found {
+    /// Which of them is the current match, counted from 1, or 0 if there is none or it
+    /// comes after those that are counted.
+    pub current: u32,
+    /// At most [`MOST_FOUND`].
+    pub count: u32,
+    /// There are more than that.
+    pub more: bool,
+}
+
+impl Found {
+    fn is_possible(self) -> bool {
+        let is_full = self.count == MOST_FOUND;
+        self.count <= MOST_FOUND && self.current <= self.count && (is_full || !self.more)
+    }
 }
 
 /// Writes messages from one side, numbering them.
@@ -753,6 +827,21 @@ impl Writer {
                 out.extend(number.to_le_bytes());
                 Kind::CopyAsked
             }
+            ToPage::MarkedLineAsked { number } => {
+                out.extend(number.to_le_bytes());
+                Kind::MarkedLineAsked
+            }
+            ToPage::Find { number, words } => {
+                out.extend(number.to_le_bytes());
+                put_text(&mut out, shortened(words, MAX_FIND));
+                Kind::Find
+            }
+            ToPage::FindNext { number, forward } => {
+                out.extend(number.to_le_bytes());
+                out.push(u8::from(*forward));
+                Kind::FindNext
+            }
+            ToPage::FindClosed => Kind::FindClosed,
             ToPage::Hidden => Kind::Hidden,
             ToPage::Stopped => Kind::Stopped,
             ToPage::BrokeOff => Kind::BrokeOff,
@@ -857,6 +946,18 @@ impl Writer {
                 out.extend(number.to_le_bytes());
                 out.push(u8::from(*whole));
                 Kind::CopyEnd
+            }
+            ToBrowser::MarkedLine { number, text } => {
+                out.extend(number.to_le_bytes());
+                put_text(&mut out, shortened(text, MARKED_LINE));
+                Kind::MarkedLine
+            }
+            ToBrowser::Found { number, found } => {
+                for word in [*number, found.current, found.count] {
+                    out.extend(word.to_le_bytes());
+                }
+                out.push(u8::from(found.more));
+                Kind::Found
             }
         };
         self.0.write(kind, &out)
@@ -1074,6 +1175,18 @@ fn read_to_page(kind: Kind, contents: &[u8]) -> Result<ToPage, Refused> {
         Kind::CopyAsked => ToPage::CopyAsked {
             number: fields.word()?,
         },
+        Kind::MarkedLineAsked => ToPage::MarkedLineAsked {
+            number: fields.word()?,
+        },
+        Kind::Find => ToPage::Find {
+            number: fields.word()?,
+            words: fields.text(MAX_FIND)?,
+        },
+        Kind::FindNext => ToPage::FindNext {
+            number: fields.word()?,
+            forward: fields.flag()?,
+        },
+        Kind::FindClosed => ToPage::FindClosed,
         Kind::Hidden => ToPage::Hidden,
         Kind::Stopped => ToPage::Stopped,
         Kind::BrokeOff => ToPage::BrokeOff,
@@ -1166,6 +1279,22 @@ fn read_to_browser(kind: Kind, contents: &[u8]) -> Result<ToBrowser, Refused> {
         Kind::CopyEnd => ToBrowser::CopyEnd {
             number: fields.word()?,
             whole: fields.flag()?,
+        },
+        Kind::MarkedLine => ToBrowser::MarkedLine {
+            number: fields.word()?,
+            text: Some(fields.text(MARKED_LINE)?)
+                .filter(|text| !text.chars().any(char::is_control))
+                .ok_or(Refused::BadValue)?,
+        },
+        Kind::Found => ToBrowser::Found {
+            number: fields.word()?,
+            found: Some(Found {
+                current: fields.word()?,
+                count: fields.word()?,
+                more: fields.flag()?,
+            })
+            .filter(|found| found.is_possible())
+            .ok_or(Refused::BadValue)?,
         },
         _ => return Err(Refused::WrongDirection),
     };
@@ -1296,6 +1425,16 @@ mod tests {
                 y: 40.5,
             },
             ToPage::CopyAsked { number: 7 },
+            ToPage::MarkedLineAsked { number: 7 },
+            ToPage::Find {
+                number: 7,
+                words: "straße".into(),
+            },
+            ToPage::FindNext {
+                number: 8,
+                forward: false,
+            },
+            ToPage::FindClosed,
             ToPage::Hidden,
             ToPage::Stopped,
             ToPage::BrokeOff,
@@ -1644,6 +1783,46 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn an_impossible_answer_to_finding_is_refused() {
+        let found = |current, count, more| {
+            let found = Found {
+                current,
+                count,
+                more,
+            };
+            read_changed(&ToBrowser::Found { number: 1, found }, |_| {})
+        };
+        for (current, count, more) in [(0, 0, false), (3, 3, false), (0, MOST_FOUND, true)] {
+            assert!(found(current, count, more).is_ok());
+        }
+        for (current, count, more) in [
+            (4, 3, false),
+            (1, 3, true),
+            (0, MOST_FOUND + 1, true),
+            (u32::MAX, u32::MAX, false),
+        ] {
+            assert_eq!(refused(found(current, count, more)), Refused::BadValue);
+        }
+
+        let line = |text: &str| ToBrowser::MarkedLine {
+            number: 1,
+            text: text.into(),
+        };
+        assert!(read_changed(&line(""), |_| {}).is_ok());
+        for text in ["two\nlines", "a\tb", "\0"] {
+            assert_eq!(
+                refused(read_changed(&line(text), |_| {})),
+                Refused::BadValue
+            );
+        }
+        let too_long = |b: &mut Vec<u8>| set_word(b, 16, 9 + MARKED_LINE as u32);
+        assert_eq!(
+            refused(read_changed(&line("ab"), too_long)),
+            Refused::TooLong
+        );
     }
 
     #[test]

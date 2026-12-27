@@ -796,6 +796,53 @@ fn is_about_copy(change: &Change) -> bool {
 }
 
 #[test]
+fn words_are_found_until_the_bar_closes_or_another_page_opens() {
+    let launcher = launcher();
+    let fonts = shared_fonts();
+    let signal = Arc::new(Signal::default());
+    let mut process = PageProcess::start(&launcher, &fonts, signal.wake()).unwrap();
+    let page = content("article");
+    signal.load(&mut process, page.clone(), 0.0);
+    let size = (600, 450);
+    process.resize(size.0, size.1, 1.0, 0).unwrap();
+    signal.loaded(&mut process, size);
+    let plain = process.picture().unwrap().pixels.clone();
+    let is_found = |change: &Change| matches!(change, Change::Found(_));
+    let next = |process: &mut PageProcess| {
+        let changes = signal.until(process, |_, changes| changes.iter().any(is_found));
+        let mut found = changes.into_iter().rev().find_map(|change| match change {
+            Change::Found(found) => Some((found.current, found.count, found.more)),
+            _ => None,
+        });
+        found.take().unwrap()
+    };
+
+    process.find("the".into());
+    let (current, count, more) = next(&mut process);
+    assert!(current == 1 && count > 2 && !more, "{current} of {count}");
+    process.find_next(false);
+    assert_eq!(next(&mut process), (count, count, false));
+    process.find_next(true);
+    assert_eq!(next(&mut process), (1, count, false));
+    process.find("no such words".into());
+    assert_eq!(next(&mut process), (0, 0, false));
+    // Nothing is marked, so the picture is as it was.
+    process.close_find();
+    signal.until(&mut process, |p, _| {
+        p.picture().is_some_and(|p| p.pixels == plain)
+    });
+
+    // Words asked for just before another page opens are not looked for there.
+    process.find("the".into());
+    signal.load(&mut process, page, 0.0);
+    let changes = signal.until(&mut process, |_, changes| {
+        changes.contains(&Change::Complete)
+    });
+    assert!(!changes.iter().any(is_found));
+    assert_eq!(process.status(), &Status::Running);
+}
+
+#[test]
 fn marked_text_is_copied_and_a_menu_knows_of_it() {
     let launcher = launcher();
     let fonts = shared_fonts();

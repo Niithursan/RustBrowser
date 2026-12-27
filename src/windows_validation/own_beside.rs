@@ -234,7 +234,7 @@ fn steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
         21 if offers(
             p,
             "Page",
-            &["(Back)", "Forward", "Reload", "Select all"],
+            &["(Back)", "Forward", "Reload", "Select all", "Find in page"],
             (8.0, 8.0),
         )? =>
         {
@@ -313,11 +313,12 @@ fn steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
     Ok(())
 }
 
-const PAGE_MENU: [&str; 5] = [
+const PAGE_MENU: [&str; 6] = [
     "Back",
     "(Forward)",
     "Reload",
     "Select all",
+    "Find in page",
     "Open page in system engine",
 ];
 

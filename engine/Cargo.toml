@@ -17,6 +17,8 @@ harfrust = "0.16"
 # Line breaks and graphemes from tables alone: no dictionaries or models for
 # languages whose words are not separated (and no floating-point code).
 icu_segmenter = { version = "2.4", default-features = false, features = ["compiled_data"] }
+# Takes letters apart, so that "e" finds "é"; "web-address" uses it already.
+icu_normalizer = { version = "2.4", default-features = false, features = ["compiled_data"] }
 png = "0.18"
 # JPEG and GIF, without "zune-jpeg"'s processor-specific code: that is where its only
 # "unsafe" is, and pictures have to come out the same everywhere. Its releases are weeks

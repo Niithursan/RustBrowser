@@ -150,6 +150,11 @@ pub struct HeldText {
 }
 
 impl HeldText {
+    /// The node, and the byte of its text.
+    pub fn place(&self) -> (NodeId, usize) {
+        (self.node, self.at)
+    }
+
     /// The scroll position at which the text is where it was, in this layout. `None` if
     /// the text is not in it.
     pub fn scroll_position(&self, tree: &LayoutTree) -> Option<f32> {

@@ -6,7 +6,8 @@
 //! could send stops the session for good.
 
 use crate::message::{
-    FileKind, FilePart, MAX_COPIED, MAX_FILES, Notice, Opens, SheetProblem, ToBrowser, ToPage,
+    FileKind, FilePart, Found, MAX_COPIED, MAX_FILES, Notice, Opens, SheetProblem, ToBrowser,
+    ToPage,
 };
 use std::{
     collections::VecDeque,
@@ -80,6 +81,30 @@ impl PersonsQuestions {
     }
 }
 
+/// What the person looks for in the page. At most one question about it is unanswered: what
+/// they do meanwhile waits, so nothing piles up at a page that is slow to search.
+#[derive(Debug, Default)]
+struct FindQuestions {
+    open: bool,
+    /// The numbers of the latest question asked and the latest answered, 0 before the first.
+    asked: u32,
+    answered: u32,
+    /// What waits: the latest words, and then steps to the next match or the one before.
+    words: Option<String>,
+    steps: VecDeque<bool>,
+}
+
+/// How many steps from match to match wait at most; more are dropped.
+const MOST_STEPS: usize = 10;
+
+impl FindQuestions {
+    fn close(&mut self) -> bool {
+        self.words = None;
+        self.steps.clear();
+        std::mem::replace(&mut self.open, false)
+    }
+}
+
 /// Text on its way to the clipboard.
 #[derive(Debug, Default)]
 struct Copying {
@@ -149,6 +174,10 @@ pub enum Outcome {
     MoreText,
     /// All the text that is marked, or that it is too long.
     Copied(Result<String, TooLong>),
+    /// What is marked, to look for it: empty unless that is a short text in one line.
+    MarkedLine(String),
+    /// How often the words looked for last are in the page. Only what the page process says.
+    Found(Found),
     Title(String),
     Notice(Notice),
     /// The page does without this style sheet, named at its top. No file is one that the
@@ -307,6 +336,8 @@ pub struct Session {
     fresh_beside: VecDeque<Instant>,
     menus: PersonsQuestions,
     copying: Copying,
+    marked_lines: PersonsQuestions,
+    finding: FindQuestions,
 }
 
 /// Pointer moves and wheel turns, which can come far faster than a page is
@@ -342,6 +373,8 @@ impl Session {
             fresh_beside: VecDeque::new(),
             menus: PersonsQuestions::default(),
             copying: Copying::default(),
+            marked_lines: PersonsQuestions::default(),
+            finding: FindQuestions::default(),
         }
     }
 
@@ -379,6 +412,8 @@ impl Session {
         self.fresh_click = None;
         self.fresh_beside.clear();
         self.menus.awaited = None;
+        self.marked_lines.awaited = None;
+        self.finding.close();
         self.forget_copy();
         self.motion.pointer = None;
         self.motion.wheel = None;
@@ -505,7 +540,50 @@ impl Session {
         self.fresh_click = None;
         self.fresh_beside.clear();
         self.forget_menu();
+        self.marked_lines.awaited = None;
         self.forget_copy();
+    }
+
+    /// Numbers a new question for what is marked, to look for it.
+    pub fn ask_marked_line(&mut self, now: Instant) -> u32 {
+        self.marked_lines.ask(now)
+    }
+
+    /// The person looks for these words now: [`Session::find_due`] says when to ask.
+    pub fn find(&mut self, words: String) {
+        self.finding.open = true;
+        self.finding.steps.clear();
+        self.finding.words = Some(words);
+    }
+
+    /// The person wants the next match, or the one before.
+    pub fn find_next(&mut self, forward: bool) {
+        if self.finding.open && self.finding.steps.len() < MOST_STEPS {
+            self.finding.steps.push_back(forward);
+        }
+    }
+
+    /// The question to ask now, if one waits and all before it are answered.
+    pub fn find_due(&mut self) -> Option<ToPage> {
+        let finding = &mut self.finding;
+        if finding.answered < finding.asked {
+            return None;
+        }
+        let number = finding.asked + 1;
+        let question = match finding.words.take() {
+            Some(words) => ToPage::Find { number, words },
+            None => ToPage::FindNext {
+                number,
+                forward: finding.steps.pop_front()?,
+            },
+        };
+        finding.asked = number;
+        Some(question)
+    }
+
+    /// The person looks for nothing any more. Whether they did.
+    pub fn close_find(&mut self) -> bool {
+        self.finding.close()
     }
 
     /// Numbers a new question what a menu is about; only the latest one opens a menu.
@@ -709,6 +787,31 @@ impl Session {
                     return Outcome::PageGone;
                 }
                 Outcome::BeforeGone
+            }
+            (Phase::Running, ToBrowser::MarkedLine { number, text }) => {
+                if !self.marked_lines.is_next(number) {
+                    let what = "a marked line never asked for";
+                    return Outcome::Stop(Fault::BadMessage(what));
+                }
+                self.marked_lines.answered = number;
+                if self.opened != self.page || !self.marked_lines.is_awaited(number) {
+                    return Outcome::Late;
+                }
+                self.marked_lines.awaited = None;
+                Outcome::MarkedLine(text)
+            }
+            (Phase::Running, ToBrowser::Found { number, found }) => {
+                let finding = &mut self.finding;
+                if number == 0 || !(finding.answered..=finding.asked).contains(&number) {
+                    let what = "a number of matches never asked for";
+                    return Outcome::Stop(Fault::BadMessage(what));
+                }
+                finding.answered = number;
+                let counts = finding.open && number == finding.asked && finding.words.is_none();
+                if self.opened != self.page || !counts {
+                    return Outcome::Late;
+                }
+                Outcome::Found(found)
             }
             (
                 Phase::Running,
@@ -1582,6 +1685,105 @@ mod tests {
         let mut session = opened(PAGE);
         let number = session.ask_menu(now);
         assert!(stops(&mut session, menu(number)));
+    }
+
+    fn found(number: u32, count: u32) -> ToBrowser {
+        let found = matches(count);
+        ToBrowser::Found { number, found }
+    }
+
+    fn matches(count: u32) -> Found {
+        Found {
+            current: count.min(1),
+            count,
+            more: false,
+        }
+    }
+
+    #[test]
+    fn one_question_about_words_is_asked_at_a_time() {
+        let find = |number, words: &str| {
+            let words = words.into();
+            Some(ToPage::Find { number, words })
+        };
+        let next = |number, forward| Some(ToPage::FindNext { number, forward });
+
+        let mut session = ready();
+        assert!(stops(&mut session, found(0, 0)));
+        assert!(stops(&mut ready(), found(1, 1)), "never asked");
+
+        let mut session = ready();
+        session.find_next(true);
+        assert_eq!(session.find_due(), None, "the bar is not open");
+        session.find("w".into());
+        assert_eq!(session.find_due(), find(1, "w"));
+        // Typed on before the answer: only the latest words are asked for, and what the
+        // answer says of the ones before does not count.
+        session.find("wo".into());
+        session.find_next(true);
+        session.find("wor".into());
+        session.find_next(false);
+        assert_eq!(session.find_due(), None);
+        assert_eq!(session.receive(found(1, 9)), Outcome::Late);
+        assert_eq!(session.find_due(), find(2, "wor"));
+        assert_eq!(session.receive(found(2, 3)), Outcome::Found(matches(3)));
+        assert_eq!(session.find_due(), next(3, false));
+        assert_eq!(session.find_due(), None);
+        // More of the page came before the page process heard that.
+        assert_eq!(session.receive(found(2, 4)), Outcome::Late);
+        assert_eq!(session.receive(found(3, 4)), Outcome::Found(matches(4)));
+        assert_eq!(session.receive(found(3, 5)), Outcome::Found(matches(5)));
+        assert!(stops(&mut session, found(2, 4)), "it had answered the next");
+
+        // Of a held key only so many steps wait.
+        let mut session = ready();
+        session.find("w".into());
+        for _ in 0..100 {
+            session.find_next(true);
+        }
+        let mut asked = 0;
+        while session.find_due().is_some() {
+            asked += 1;
+            session.receive(found(asked, 3));
+        }
+        assert_eq!(asked as usize, 1 + MOST_STEPS);
+
+        // Closed, and on another page.
+        let mut session = ready();
+        session.find("w".into());
+        session.find_due();
+        session.find_next(true);
+        assert!(session.close_find() && !session.close_find());
+        assert_eq!(session.receive(found(1, 1)), Outcome::Late);
+        assert_eq!(session.find_due(), None);
+        session.find("x".into());
+        session.find_due();
+        let number = session.next_page(PAGE);
+        assert!(!session.close_find());
+        assert_eq!(session.receive(found(2, 1)), Outcome::Late);
+        session.receive(ToBrowser::PageOpened { number });
+        assert_eq!(session.receive(found(2, 1)), Outcome::Late);
+    }
+
+    #[test]
+    fn a_marked_line_is_the_one_answer_to_the_latest_question() {
+        let line = |number, text: &str| ToBrowser::MarkedLine {
+            number,
+            text: text.into(),
+        };
+        let now = Instant::now();
+        assert!(stops(&mut ready(), line(1, "")));
+        let mut session = ready();
+        session.ask_marked_line(now);
+        session.ask_marked_line(now);
+        assert_eq!(session.receive(line(1, "old")), Outcome::Late);
+        let new = Outcome::MarkedLine("new".into());
+        assert_eq!(session.receive(line(2, "new")), new);
+        assert!(stops(&mut session, line(2, "new")));
+        let mut session = ready();
+        session.ask_marked_line(now);
+        session.hidden();
+        assert_eq!(session.receive(line(1, "late")), Outcome::Late);
     }
 
     fn piece(number: u32, text: &str) -> ToBrowser {

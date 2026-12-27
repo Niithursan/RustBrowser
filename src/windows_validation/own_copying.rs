@@ -105,7 +105,7 @@ fn steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
             })?;
             ask_toolbar(p, OPEN_MENU)?;
         }
-        3 if is_open(p, "Page:Back,Forward,Reload,Select all")? => {
+        3 if is_open(p, "Page:Back,Forward,Reload,Select all,Find in page")? => {
             expect("Nothing was copied", clipboard()? == BEFORE)?;
             choose(p, "page-menu-all")?;
         }

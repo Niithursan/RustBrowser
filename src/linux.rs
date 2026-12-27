@@ -3364,6 +3364,8 @@ impl Browser {
             instead_page: None,
             instead_forwarded_to: None,
             page_menu: false,
+            can_find: false,
+            find: None,
         };
         if let Ok(json) = serde_json::to_string(&state) {
             let sides = [&self.tabs_view, &self.library_view]
@@ -3672,6 +3674,8 @@ impl Browser {
             | Command::ClosePage
             | Command::OpenInSystemEngine
             | Command::OpenInOtherEngine(_)
+            | Command::FindNext(_)
+            | Command::SetFindArea { .. }
             | Command::PageMenu(
                 ui::PageMenuItem::OpenLink
                 | ui::PageMenuItem::CopyLink
@@ -3741,14 +3745,18 @@ impl Browser {
                 }
                 self.persist();
             }
-            Command::Back | Command::Forward | Command::Reload | Command::Stop => {
+            Command::Back
+            | Command::Forward
+            | Command::Reload
+            | Command::Stop
+            | Command::Escape => {
                 let tab = self.tabs.active().ok_or("No tab is selected.")?;
                 let engine = tab.content.awake()?.webview();
                 match command {
                     Command::Back if engine.can_go_back() => engine.go_back(),
                     Command::Forward if engine.can_go_forward() => engine.go_forward(),
                     Command::Reload if navigation::allowed(&tab.url) => engine.reload(),
-                    Command::Stop => engine.stop_loading(),
+                    Command::Stop | Command::Escape => engine.stop_loading(),
                     _ => {}
                 }
             }
@@ -3779,8 +3787,8 @@ impl Browser {
                 self.toolbar
                     .evaluate_script("typeof openFind==='function'&&openFind()")?;
             }
-            Command::FindText { text, forward } => {
-                if text.is_empty() || text.chars().count() > 1000 {
+            Command::FindText { text, forward, .. } => {
+                if text.is_empty() || text.chars().count() > ui::MOST_FIND_LETTERS {
                     return Err("Find needs 1 to 1000 characters.".into());
                 }
                 let tab = self.tabs.active().ok_or("No tab is selected.")?;
@@ -5820,7 +5828,7 @@ mod tests {
         ));
         assert!(matches!(
             ui::shortcut(virtual_key(0xff1b), false, false, false),
-            Some(Command::Stop)
+            Some(Command::Escape)
         ));
         assert!(matches!(
             ui::shortcut(virtual_key(0xfe20), true, false, true),
