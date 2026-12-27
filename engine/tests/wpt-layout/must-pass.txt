@@ -1,3 +1,4 @@
+compat/webkit-box-z-index.html
 css/CSS2/abspos/abspos-containing-block-initial-004a.xht
 css/CSS2/abspos/abspos-containing-block-initial-004b.xht
 css/CSS2/abspos/abspos-containing-block-initial-004c.xht
@@ -6336,6 +6337,7 @@ css/css-sizing/intrinsic-percent-non-replaced-001.html
 css/css-sizing/intrinsic-percent-non-replaced-002.html
 css/css-sizing/intrinsic-percent-non-replaced-003.html
 css/css-sizing/intrinsic-percent-replaced-028.html
+css/css-sizing/intrinsic-size-fallback-video.html
 css/css-sizing/margin-collapse-with-indefinite-block-size-001.html
 css/css-sizing/min-max-width-contribution-box-sizing.html
 css/css-sizing/percentage-width-subpixels.tentative.html
