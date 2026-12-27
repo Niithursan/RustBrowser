@@ -1332,6 +1332,12 @@ impl Child {
         }
     }
 
+    /// The most memory it has used so far, its own and shared, in bytes. `None` once it has
+    /// ended.
+    pub fn most_memory(&self) -> Option<u64> {
+        self.process.most_memory()
+    }
+
     /// The memory the page process uses, its own and shared, for tests.
     #[cfg(feature = "misbehave")]
     pub fn memory_for_tests(&self) -> Option<u64> {

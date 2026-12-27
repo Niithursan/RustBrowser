@@ -2188,6 +2188,7 @@ dependencies = [
  "fetching",
  "miniz_oxide 0.9.1",
  "own-engine",
+ "page-bridge",
  "request-rules",
  "serde",
  "serde_json",

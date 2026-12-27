@@ -14,7 +14,7 @@ use std::path::Path;
 use std::time::Duration;
 
 /// How wide the browser makes a scrollbar at a display scale of 1 (`src/page_area.rs`).
-const SCROLLBAR: u32 = 15;
+pub(crate) const SCROLLBAR: u32 = 15;
 /// The kinds of picture the own engine has.
 const PICTURES: [&str; 4] = ["image/png", "image/jpeg", "image/jpg", "image/gif"];
 
@@ -114,7 +114,7 @@ fn work(page: &mut Page, files: &HashMap<&str, &Got>) -> bool {
 
 /// What the browser hands the page of a file: a style sheet by its declared type, a picture
 /// by its first bytes, as in `request-rules/`.
-fn deliver(file: &Got, kind: FileKind) -> Delivery {
+pub(crate) fn deliver(file: &Got, kind: FileKind) -> Delivery {
     if file.status != 200 {
         return Delivery::Missing;
     }
@@ -141,7 +141,7 @@ fn is_other_picture(file: &Got) -> bool {
     file.status == 200 && is_picture && !is_ours
 }
 
-fn address(file: &Got) -> &str {
+pub(crate) fn address(file: &Got) -> &str {
     file.moved_to.as_ref().unwrap_or(&file.address)
 }
 
@@ -151,7 +151,7 @@ fn declared(file: &Got, kind: &str) -> Option<Declared> {
     content_type::only(kind, header.into_iter())
 }
 
-fn sent(file: &Got, kind: &str) -> Sent {
+pub(crate) fn sent(file: &Got, kind: &str) -> Sent {
     let packing = file.header("content-encoding").map(str::trim);
     Sent {
         encoding: declared(file, kind).and_then(|declared| declared.charset),

@@ -606,6 +606,35 @@ fn a_hidden_page_gives_up_its_picture_memory_and_comes_back_as_it_was() {
 }
 
 #[test]
+fn the_most_memory_a_page_process_used_is_known_after_it_gave_it_up() {
+    /// One picture of the area, in bytes.
+    const PICTURE: u64 = 4000 * 3000 * 4;
+    let launcher = launcher();
+    let fonts = shared_fonts();
+    let signal = Arc::new(Signal::default());
+    let mut process = PageProcess::start(&launcher, &fonts, signal.wake()).unwrap();
+    signal.load(&mut process, content("boxes"), 0.0);
+    process.resize(4000, 3000, 2.0, 0).unwrap();
+    signal.loaded(&mut process, (4000, 3000));
+    // Its own picture and the shared one are both in it.
+    let shown = process.memory_for_tests().unwrap();
+    assert!(shown > 2 * PICTURE);
+
+    process.hide();
+    signal.until(&mut process, |p, _| {
+        p.memory_for_tests().unwrap() + 2 * PICTURE <= shown
+    });
+    let most = process.most_memory().unwrap();
+    assert!(most >= shown, "{most} after {shown}");
+    // Nothing is counted twice: loading this page takes much less than another picture.
+    assert!(most < shown + PICTURE, "{most} after {shown}");
+
+    process.close();
+    assert!(process.has_ended(WAIT));
+    assert_eq!(process.most_memory(), None);
+}
+
+#[test]
 fn a_hidden_page_gives_up_its_decoded_pictures_and_comes_back_as_it_was() {
     let _turn = much_memory();
     const AREA: (u32, u32) = (800, 600);

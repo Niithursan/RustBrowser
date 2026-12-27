@@ -29,8 +29,10 @@ fetching = { path = "../../fetching", optional = true }
 request-rules = { path = "../../request-rules" }
 web-address = { path = "../../web-address" }
 
-# The system engine, in the releases the browser uses.
 [target.'cfg(windows)'.dependencies]
+# Starts page processes, whose memory is measured.
+page-bridge = { path = "../../page-bridge" }
+# The system engine, in the releases the browser uses.
 winit = { version = "0.30", optional = true }
 wry = { version = "0.57.1", optional = true }
 webview2-com = { version = "0.39.1", optional = true }

@@ -347,6 +347,12 @@ impl PageProcess {
         self.child.suspend_for_tests(suspend)
     }
 
+    /// The most memory the page process has used so far, shared memory included, in bytes.
+    /// `None` once it has ended.
+    pub fn most_memory(&self) -> Option<u64> {
+        self.child.most_memory()
+    }
+
     /// The memory the page process uses, shared memory included, for tests.
     #[cfg(feature = "misbehave")]
     pub fn memory_for_tests(&self) -> Option<u64> {
