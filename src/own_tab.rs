@@ -67,8 +67,9 @@ use std::{
 use web_address::{Site, WebAddress};
 use windows::Win32::{Foundation::HWND, UI::WindowsAndMessaging::GetForegroundWindow};
 
-/// What the find command says before anything of the page shows.
-pub const NOTHING_TO_SEARCH: &str = "There is no page to search yet.";
+/// What the find command says while no page shows, it does not answer, or the tab goes by the
+/// next one already.
+pub const NOTHING_TO_SEARCH: &str = "This page cannot be searched right now.";
 /// What a copy that brought nothing says, as the clipboard keeps what it had.
 pub const NOT_COPIED: &str = "The page did not answer, so nothing was copied.";
 pub const TOO_LONG_TO_COPY: &str = "The selected text is over 8 MB, so nothing was copied.";
@@ -339,8 +340,10 @@ struct FindBar {
 
 /// What an open find bar says beside its words.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Finding {
-    /// `None` until the words were looked for.
+pub struct FindStatus {
+    /// The page process was given the words.
+    pub is_asked: bool,
+    /// `None` until it answered.
     pub found: Option<Found>,
     /// More of the page is still to come.
     pub is_loading: bool,
@@ -1102,6 +1105,8 @@ impl OwnTab {
         if find.is_open {
             find.words.clone_from(&words);
             find.is_asked = true;
+            // What it said was about other words.
+            find.found = None;
             self.tell(|process| process.find(words));
         }
     }
@@ -1116,7 +1121,9 @@ impl OwnTab {
         looks
     }
 
-    /// Closes the find bar, if it is open: the current match becomes marked text.
+    /// Closes the find bar, if it is open: the current match becomes marked text. Whatever has
+    /// the tab go by another page must call this first, so that no page gets words that were
+    /// meant for the one before.
     pub fn close_find(&self) -> bool {
         let mut find = self.find.borrow_mut();
         find.is_asked = false;
@@ -1134,9 +1141,10 @@ impl OwnTab {
     }
 
     /// What the find bar says, if it is open.
-    pub fn finding(&self) -> Option<Finding> {
+    pub fn finding(&self) -> Option<FindStatus> {
         let find = self.find.borrow();
-        find.is_open.then(|| Finding {
+        find.is_open.then(|| FindStatus {
+            is_asked: find.is_asked,
             found: find.found,
             is_loading: !self.complete.get(),
             is_only_part: self.partial.borrow().is_only_part(),

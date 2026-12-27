@@ -35,13 +35,6 @@ const MAX_SAVED: usize = 256 * 1024 * 1024;
 /// Horizontal positions are rounded to this fraction of a pixel.
 const SUBPIXEL: f32 = 4.0;
 
-const BLACK: Color = Color {
-    r: 0,
-    g: 0,
-    b: 0,
-    a: 255,
-};
-
 /// What a page draws with.
 pub struct Supplies<'a> {
     pub fonts: &'a Fonts,
@@ -504,7 +497,7 @@ impl Canvas<'_> {
                     return;
                 }
                 let own = color(own);
-                let on_highlight = color(&BLACK);
+                let on_highlight = color(&Color::BLACK);
                 for (glyph, x, y) in glyphs.placed() {
                     // Black is readable on the highlight, whatever the page's colours are.
                     let last = found.partition_point(|[left, _]| *left <= x + 0.5);

@@ -84,7 +84,7 @@ impl PersonsQuestions {
 /// What the person looks for in the page. At most one question about it is unanswered: what
 /// they do meanwhile waits, so nothing piles up at a page that is slow to search.
 #[derive(Debug, Default)]
-struct Finding {
+struct FindQuestions {
     open: bool,
     /// The numbers of the latest question asked and the latest answered, 0 before the first.
     asked: u32,
@@ -97,7 +97,7 @@ struct Finding {
 /// How many steps from match to match wait at most; more are dropped.
 const MOST_STEPS: usize = 10;
 
-impl Finding {
+impl FindQuestions {
     fn close(&mut self) -> bool {
         self.words = None;
         self.steps.clear();
@@ -337,7 +337,7 @@ pub struct Session {
     menus: PersonsQuestions,
     copying: Copying,
     marked_lines: PersonsQuestions,
-    finding: Finding,
+    finding: FindQuestions,
 }
 
 /// Pointer moves and wheel turns, which can come far faster than a page is
@@ -374,7 +374,7 @@ impl Session {
             menus: PersonsQuestions::default(),
             copying: Copying::default(),
             marked_lines: PersonsQuestions::default(),
-            finding: Finding::default(),
+            finding: FindQuestions::default(),
         }
     }
 

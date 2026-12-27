@@ -3787,8 +3787,8 @@ impl Browser {
                 self.toolbar
                     .evaluate_script("typeof openFind==='function'&&openFind()")?;
             }
-            Command::FindText { text, forward } => {
-                if text.is_empty() || text.chars().count() > 1000 {
+            Command::FindText { text, forward, .. } => {
+                if text.is_empty() || text.chars().count() > ui::MOST_FIND_LETTERS {
                     return Err("Find needs 1 to 1000 characters.".into());
                 }
                 let tab = self.tabs.active().ok_or("No tab is selected.")?;

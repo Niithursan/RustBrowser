@@ -3,7 +3,13 @@
 use super::super::own_marking::{control, send};
 use super::*;
 use crate::own_tab::NOTHING_TO_SEARCH;
-use windows::Win32::UI::WindowsAndMessaging::{WM_RBUTTONDOWN, WM_RBUTTONUP};
+use windows::Win32::{
+    Foundation::{LPARAM, WPARAM},
+    UI::WindowsAndMessaging::{
+        GUITHREADINFO, GetGUIThreadInfo, GetParent, IsChild, PostMessageW, WM_KEYUP,
+        WM_RBUTTONDOWN, WM_RBUTTONUP,
+    },
+};
 
 const FIND: &str = "https://page.example/find";
 const VK_ESCAPE: usize = 0x1B;
@@ -86,6 +92,29 @@ fn press_in_field(p: &mut Probe, key: &str, shift: bool) -> Result<(), String> {
         ),
     )?;
     ask_toolbar(p, BAR)
+}
+
+/// Presses Escape as the person does: the browser gets the key before the toolbar page.
+fn press_escape_in_front(s: &Session) -> Result<(), String> {
+    let mut front = GUITHREADINFO {
+        cbSize: size_of::<GUITHREADINFO>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: reads which window has the keyboard; the key goes only to one inside this
+    // fixture's own window.
+    unsafe {
+        GetGUIThreadInfo(0, &mut front).map_err(|e| e.to_string())?;
+        let focus = front.hwndFocus;
+        let window = GetParent(own(s, |own| own.area().hwnd())?).map_err(|e| e.to_string())?;
+        expect(
+            "The toolbar page lost the keyboard to another program",
+            IsChild(window, focus).as_bool(),
+        )?;
+        let key = WPARAM(VK_ESCAPE);
+        PostMessageW(Some(focus), WM_KEYDOWN, key, LPARAM(0x0001_0001))
+            .and_then(|()| PostMessageW(Some(focus), WM_KEYUP, key, LPARAM(0xC001_0001)))
+            .map_err(|e| e.to_string())
+    }
 }
 
 /// The colour behind a letter of the first line, just below the line's top.
@@ -178,39 +207,64 @@ fn steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
             p.command(el, 0, Command::CycleTab(true))?;
             ask_toolbar(p, BAR)?;
         }
+        // Words typed just before the tab was left still belong to its page.
         15 if is_closed(p)? => {
+            let tab = p.s()?.tabs.items.iter().find(|tab| tab.title == "Find");
+            let tab = Some(tab.ok_or("No tab with the page")?.id);
+            let (text, forward) = ("DOG".into(), true);
+            p.command(el, 0, Command::FindText { text, tab, forward })?;
             p.command(el, 0, Command::CycleTab(true))?;
             ask_toolbar(p, BAR)?;
         }
-        // Escape on the page closes the bar, and only the next one stops the page.
-        16 if says(p, "cat", "2 of 3")? && has_keyboard(p.s()?)? => {
+        // Escape on the page closes the bar, as it does in its field, and only the next one
+        // stops the page.
+        16 if says(p, "DOG", "1 of 1")? && has_keyboard(p.s()?)? => {
             own(p.s()?, |own| {
                 send(own, 1.0, WM_KEYDOWN, VK_ESCAPE, (0.0, 0.0))
             })?;
             ask_toolbar(p, BAR)?;
         }
+        // The match is marked text now, which is what to look for next.
         17 if is_closed(p)? => {
-            expect("It was stopped", own(p.s()?, |own| own.loading())?)?;
             expect("The page lost the keyboard", has_keyboard(p.s()?)?)?;
+            p.command(el, 0, Command::FindInPage)?;
+            ask_toolbar(p, BAR)?;
+        }
+        18 if says(p, "dog", "1 of 1")? => {
+            press_escape_in_front(p.s()?)?;
+            ask_toolbar(p, BAR)?;
+        }
+        19 if is_closed(p)? && has_keyboard(p.s()?)? => {
+            expect("It was stopped", own(p.s()?, |own| own.loading())?)?;
             own(p.s()?, |own| {
                 send(own, 1.0, WM_KEYDOWN, VK_ESCAPE, (0.0, 0.0))
             })?;
         }
-        // The match is marked text now, which is what to look for next.
-        18 if !own(p.s()?, |own| own.loading())? => {
+        20 if !own(p.s()?, |own| own.loading())? => {
             own(p.s()?, |own| control(own, u16::from(b'F')))?;
             ask_toolbar(p, BAR)?;
         }
-        19 if says(p, "Cat", "1 of 3 in the part shown")? => {
+        // Words for a page that does not answer say nothing until it does.
+        21 if says(p, "dog", "1 of 1 in the part shown")? => {
+            own(p.s()?, |own| own.suspend_for_tests(true))?;
+            type_words(p, "cat")?;
+        }
+        22 if own(p.s()?, |own| own.hung())? && says(p, "cat", "")? => {
+            expect("No question about the page", p.s()?.menu_open)?;
+            own(p.s()?, |own| own.suspend_for_tests(false))?;
+            ask_toolbar(p, BAR)?;
+        }
+        // On from the match that was in view.
+        23 if !p.s()?.menu_open && says(p, "cat", "3 of 3 in the part shown")? => {
             type_words(p, "dog")?;
         }
-        20 if says(p, "dog", "1 of 1 in the part shown")? => {
+        24 if says(p, "dog", "1 of 1 in the part shown")? => {
             hold_back(true);
             go(p, "https://page.example/held-page")?;
             ask_toolbar(p, BAR)?;
         }
         // At once, before that answers.
-        21 if is_closed(p)? => {
+        25 if is_closed(p)? => {
             p.command(el, 0, Command::FindInPage)?;
             let notice = &p.s()?.notice;
             expect(notice, notice.contains(NOTHING_TO_SEARCH))?;
@@ -220,13 +274,13 @@ fn steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
             p.command(el, 0, Command::FindInPage)?;
             ask_toolbar(p, BAR)?;
         }
-        22 if says(p, "dog", "1 of 1 in the part shown")? => {
+        26 if says(p, "dog", "1 of 1 in the part shown")? => {
             hold_back(false);
             p.command(el, 0, Command::Reload)?;
             ask_toolbar(p, BAR)?;
         }
-        23 if is_closed(p)? => go(p, "https://nowhere.test/")?,
-        24 if own(p.s()?, |own| own.refused())? == Some(Refusal::NameNotFound) => {
+        27 if is_closed(p)? => go(p, "https://nowhere.test/")?,
+        28 if own(p.s()?, |own| own.refused())? == Some(Refusal::NameNotFound) => {
             p.command(el, 0, Command::FindInPage)?;
             expect(
                 "No notice",

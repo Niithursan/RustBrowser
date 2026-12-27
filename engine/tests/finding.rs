@@ -300,7 +300,7 @@ fn the_search_starts_at_the_top_of_the_screen_and_scrolls_only_as_needed() {
     page.input(Input::Wheel { x: 0.0, y: 600.0 });
     assert_eq!(page.find_text("word"), [Event::Changed]);
     assert_eq!(found(&page).current, Some(50));
-    // More of the word stays where it is; other words start over from there.
+    // Fewer letters stay where they are, and other words go on from there.
     page.find_text("wor");
     assert_eq!(found(&page).current, Some(50));
     for _ in 0..9 {
@@ -317,6 +317,16 @@ fn the_search_starts_at_the_top_of_the_screen_and_scrolls_only_as_needed() {
     page.close_find();
     page.find_text("word");
     assert_eq!(found(&page).current, Some(90));
+
+    // Once the match before is out of view, other words start at the top of the screen.
+    page.input(Input::Wheel { x: 0.0, y: -1e6 });
+    page.input(Input::Wheel { x: 0.0, y: 600.0 });
+    page.find_text("ord");
+    assert_eq!(found(&page).current, Some(50));
+    // The same place keeps the match, wherever the page is.
+    page.input(Input::Wheel { x: 0.0, y: -1e6 });
+    page.find_text("or");
+    assert_eq!(found(&page).current, Some(50));
 }
 
 #[test]

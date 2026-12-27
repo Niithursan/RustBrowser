@@ -167,9 +167,22 @@ const NO_SYSTEM_TAB: &str = "This needs a tab showing a website.";
 /// The saved title of an own-engine tab that comes back on another page than it shows.
 const OWN_ENGINE_TAB: &str = "Own engine";
 
-/// What find, zoom and print say where there is no website page to act on.
 const VK_F3: u32 = 0x72;
+
+/// What find, zoom and print say where there is no website page to act on.
 const NEEDS_WEBSITE_PAGE: &str = "Find, zoom and print require a website page.";
+
+/// Where the toolbar page says that a dropdown or the find bar is, if that can be.
+fn clip_area([x, y, width, height]: [f64; 4], radius: f64) -> Option<engine::ClipArea> {
+    let is_finite = [x, y, width, height, radius].iter().all(|v| v.is_finite());
+    (is_finite && width > 0.0 && height > 0.0).then(|| engine::ClipArea {
+        x,
+        y,
+        width,
+        height,
+        radius: radius.clamp(0.0, 32.0),
+    })
+}
 
 /// The address the page's engine reports for it.
 fn page_url(engine: &TabEngine) -> Option<String> {
@@ -4436,9 +4449,9 @@ impl Session {
                     tab,
                     top: page.1 - layout.toolbar.1,
                     right: page.0 + page.2 - layout.toolbar.0,
-                    searched: finding.found.is_some(),
+                    searched: finding.is_asked,
                     current: found.current,
-                    count: found.count,
+                    count: finding.found.map(|found| found.count),
                     more: found.more,
                     loading: finding.is_loading,
                     part: finding.is_only_part,
@@ -5075,11 +5088,12 @@ impl Session {
             Command::OpenExtensionPopup { id, right, top } => {
                 self.open_extension_popup(id, right, top);
             }
-            Command::FindText { text, .. } => {
-                if text.chars().count() > 1000 {
+            Command::FindText { text, tab, .. } => {
+                if text.chars().count() > ui::MOST_FIND_LETTERS {
                     return Err("Find takes at most 1000 characters.".into());
                 }
-                if let Some((_, own)) = self.find_bar() {
+                let searched = self.tabs.items.iter().find(|open| Some(open.id) == tab);
+                if let Some(own) = searched.and_then(|tab| tab.content.engine.own()) {
                     own.look_for(text);
                 }
                 return Ok(());
@@ -5117,19 +5131,9 @@ impl Session {
                 height,
                 radius,
             } => {
-                let is_area = [x, y, width, height, radius].iter().all(|v| v.is_finite())
-                    && width > 0.0
-                    && height > 0.0;
-                if is_area && self.find_bar().is_some() {
-                    self.windows[self.current]
-                        .find_area
-                        .set(Some(engine::ClipArea {
-                            x,
-                            y,
-                            width,
-                            height,
-                            radius: radius.clamp(0.0, 32.0),
-                        }));
+                let area = clip_area([x, y, width, height], radius);
+                let shown = &self.windows[self.current].find_area;
+                if area.is_some() && self.find_bar().is_some() && shown.replace(area) != area {
                     self.resize()?;
                 }
                 return Ok(());
@@ -5156,22 +5160,12 @@ impl Session {
                 height,
                 radius,
             } => {
-                let area = engine::ClipArea {
-                    x,
-                    y,
-                    width,
-                    height,
-                    radius: radius.clamp(0.0, 32.0),
-                };
-                if !self.menu_open
-                    || ![x, y, width, height, radius].iter().all(|v| v.is_finite())
-                    || width <= 0.0
-                    || height <= 0.0
-                {
+                let area = clip_area([x, y, width, height], radius);
+                if !self.menu_open || area.is_none() {
                     return Ok(());
                 }
-                if self.menu_area != Some(area) {
-                    self.menu_area = Some(area);
+                if self.menu_area != area {
+                    self.menu_area = area;
                     self.resize()?;
                 }
             }

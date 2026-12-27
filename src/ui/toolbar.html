@@ -1513,16 +1513,18 @@ const height=Math.min(320,Math.ceil(byId('chrome').getBoundingClientRect().heigh
 {const panel=byId('find-panel'),query=byId('find-query'),count=byId('find-count');
  // Open but not yet looking: the page is asked for its marked line, which goes first.
  let bar=null,asks=0,area='';
- const look=()=>{clearTimeout(asks);asks=0;send('find_text',{text:query.value,forward:true})};
+ const look=()=>{clearTimeout(asks);asks=0;send('find_text',{text:query.value,forward:true,tab:bar.tab})};
  const find=forward=>{
   if(bar){if(asks||!bar.searched)look();else send('find_next',forward);return}
   const text=query.value;if(!text){count.textContent='';send('close_find');return}send('find_text',{text,forward})};
  query.addEventListener('input',()=>bar?look():find(true));
- query.addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();find(!e.shiftKey)}});
+ query.addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();find(!e.shiftKey)}
+  // The browser closes the bar; the field must not empty itself, as its words are kept.
+  else if(bar&&e.key==='Escape')e.preventDefault()});
  panel.addEventListener('keydown',e=>{if(bar&&e.key==='F3'){e.preventDefault();find(!e.shiftKey)}});
  byId('find-next').onclick=()=>find(true);byId('find-prev').onclick=()=>find(false);byId('find-close').onclick=()=>bar?send('close_find'):closeDropdown(true);
  const says=f=>{
-  if(!query.value||!f.searched)return'';
+  if(!query.value||f.count===null)return'';
   const all=f.count.toLocaleString('en')+(f.more?'+':'');
   const text=!f.count?(f.loading?'Searching…':'No matches'):f.current?f.current.toLocaleString('en')+' of '+all:f.count===1?'1 match':all;
   return f.part&&!f.loading?text+' in the part shown':text};

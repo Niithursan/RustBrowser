@@ -134,7 +134,7 @@ impl Finding {
     }
 
     /// The first match that does not start before a place, or else the first of all.
-    fn from(&mut self, page: &Text<'_>, at: At) -> Option<Match> {
+    fn first_from(&mut self, page: &Text<'_>, at: At) -> Option<Match> {
         let kept = self.matches.partition_point(|found| found.at < at);
         if let Some(found) = self.matches.get(kept) {
             return Some(found.clone());
@@ -153,7 +153,7 @@ impl Finding {
     }
 
     /// The last match that starts before a place, or else the last of all.
-    fn before(&mut self, page: &Text<'_>, at: At) -> Option<Match> {
+    fn last_before(&mut self, page: &Text<'_>, at: At) -> Option<Match> {
         let kept = self.matches.partition_point(|found| found.at < at);
         let past_kept = self.more && kept == self.matches.len();
         if kept > 0 && !past_kept {
@@ -784,8 +784,8 @@ impl Drawing {
 
 impl Page {
     /// Looks for words in all there is of the page, and marks where they are: the current
-    /// match is the one it had if the words are still there, or else the first from the top of
-    /// the page area on. Comes into view if it is not. See [`Page::found`].
+    /// match is the first from the one before on, if that is in view or has the words too, or
+    /// else the first from the top of the page area on. Comes into view if it is not. See [`Page::found`].
     pub fn find_text(&mut self, words: &str) -> Vec<Event> {
         self.lay_out();
         let before = self.finding.take();
@@ -804,17 +804,18 @@ impl Page {
         let text = self.text();
         finding.paragraphs = text.paragraphs();
         finding.search(&text);
-        let from = current.map(|current| current.at);
-        let from = from.unwrap_or_else(|| self.top_of_screen(&finding.paragraphs));
-        finding.current = finding.from(&text, from);
+        let before = current.and_then(|current| {
+            let next = finding.first_from(&text, current.at)?;
+            (next.at == current.at || self.is_in_view(&current)).then_some(next)
+        });
+        finding.current = before.or_else(|| {
+            let top = self.top_of_screen(&finding.paragraphs);
+            finding.first_from(&text, top)
+        });
         finding.waits = finding.current.is_none();
         finding.mark();
         self.finding = Some(Box::new(finding));
-        let mut events = self.go_to_match();
-        if self.shows() && !events.contains(&Event::Changed) {
-            events.push(Event::Changed);
-        }
-        events
+        self.show_match()
     }
 
     /// Goes to the next match, or the one before, past the end to the other end.
@@ -827,9 +828,9 @@ impl Page {
         let at = finding.current.as_ref().map(|current| current.at);
         let next = at.and_then(|(paragraph, byte)| {
             if forward {
-                finding.from(&text, (paragraph, byte + 1))
+                finding.first_from(&text, (paragraph, byte + 1))
             } else {
-                finding.before(&text, (paragraph, byte))
+                finding.last_before(&text, (paragraph, byte))
             }
         });
         let is_there = next.is_some();
@@ -839,11 +840,7 @@ impl Page {
         if !is_there {
             return Vec::new();
         }
-        let mut events = self.go_to_match();
-        if self.shows() && !events.contains(&Event::Changed) {
-            events.push(Event::Changed);
-        }
-        events
+        self.show_match()
     }
 
     /// Stops looking. The current match becomes what is marked, if that is text of the page.
@@ -897,7 +894,7 @@ impl Page {
             text.place(&finding.paragraphs, part.source, part.bytes.start)
         });
         let from = start.unwrap_or_else(|| self.top_of_screen(&finding.paragraphs));
-        finding.current = finding.from(&text, from);
+        finding.current = finding.first_from(&text, from);
         let goes = finding.waits && finding.current.is_some();
         finding.waits &= !goes;
         finding.mark();
@@ -938,6 +935,28 @@ impl Page {
             self.text().place(paragraphs, source, byte)
         });
         at.unwrap_or_default()
+    }
+
+    /// Whether a match can be seen without scrolling.
+    fn is_in_view(&self, found: &Match) -> bool {
+        let shown = self.drawing.as_ref().filter(|_| self.shows());
+        shown.is_some_and(|drawing| {
+            let way = drawing.reveal(found, self.scroll);
+            way.is_some_and(|Way { page, boxes }| {
+                let stays =
+                    |(number, to): &(usize, _)| drawing.box_scrolls.get(*number) == Some(to);
+                page == self.scroll && boxes.iter().all(stays)
+            })
+        })
+    }
+
+    /// Scrolls the current match into view and has the page drawn with its new marks.
+    fn show_match(&mut self) -> Vec<Event> {
+        let mut events = self.go_to_match();
+        if self.shows() && !events.contains(&Event::Changed) {
+            events.push(Event::Changed);
+        }
+        events
     }
 
     /// Scrolls the current match into view.

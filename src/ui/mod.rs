@@ -296,6 +296,11 @@ pub enum Command {
     /// page. On Linux the same text again moves to the next (`forward`) or previous match.
     FindText {
         text: String,
+        /// The own-engine tab whose bar has the words: another can be selected by the time
+        /// this arrives. The selected tab on Linux.
+        #[serde(default)]
+        #[cfg_attr(not(windows), allow(dead_code))]
+        tab: Option<TabId>,
         #[cfg_attr(windows, allow(dead_code))]
         forward: bool,
     },
@@ -545,6 +550,9 @@ pub struct ToolbarState<'a> {
     pub find: Option<FindBar>,
 }
 
+/// The most letters the find bar takes: what its field takes, and what a page looks for.
+pub const MOST_FIND_LETTERS: usize = 1000;
+
 /// An own-engine tab's open find bar.
 #[cfg_attr(not(windows), allow(dead_code))]
 #[derive(Serialize)]
@@ -553,12 +561,13 @@ pub struct FindBar {
     /// The top and right edge of the page area in the toolbar view.
     pub top: f64,
     pub right: f64,
-    /// The words were looked for; the numbers are of them.
+    /// The page process was given the words.
     pub searched: bool,
     /// Which match is the current one, counted from 1; 0 for none, or for one past those that
     /// are counted.
     pub current: u32,
-    pub count: u32,
+    /// `None` until the page process answered.
+    pub count: Option<u32>,
     /// There are more matches than are counted.
     pub more: bool,
     /// More of the page is still to come.
