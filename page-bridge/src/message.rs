@@ -304,9 +304,13 @@ pub struct Size {
     pub scale: f32,
     /// How wide the page's scrollbars are, in screen pixels.
     pub scrollbar: u32,
-    /// The page process's handle to memory of `width * height * 4` bytes.
+    /// The page process's handle to memory of `width * height * 4` bytes, or [`KEPT`].
     pub buffer: u64,
 }
+
+/// In place of a handle: the picture of a new size goes into the memory of the size before,
+/// which is large enough for it.
+pub const KEPT: u64 = 0;
 
 /// A key, by what it does rather than where it is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

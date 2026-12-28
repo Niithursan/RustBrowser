@@ -29,8 +29,8 @@ use crate::windows::ContainerDetails;
 use crate::{
     conversation::{Conversation, Incoming, Wake},
     message::{
-        Button, FONT_FILES, FilePart, Found, Key, MAX_PIECE, Modifiers, Notice, Opening, Opens,
-        Reader, Sent, SheetProblem, Size, ToBrowser, ToPage, Writer,
+        Button, FONT_FILES, FilePart, Found, KEPT, Key, MAX_PIECE, Modifiers, Notice, Opening,
+        Opens, Reader, Sent, SheetProblem, Size, ToBrowser, ToPage, Writer,
     },
     outgoing::{Message, Waiting},
     session::{Fault, Outcome, Session, TooLong},
@@ -249,6 +249,21 @@ impl Message for ToPage {
 struct Area {
     size: Size,
     memory: SharedMemory,
+    /// The page process has it already.
+    is_given: bool,
+}
+
+impl Area {
+    /// Whether the picture of another size goes into this memory too, without wasting most
+    /// of it. Making and filling new memory takes longer than drawing many a page, and
+    /// pictures of the size before are ignored, so nothing is read that is half written.
+    fn holds(&self, bytes: usize) -> bool {
+        (self.memory.len() / 2..=self.memory.len()).contains(&bytes)
+    }
+
+    fn picture_bytes(&self) -> usize {
+        self.size.width as usize * self.size.height as usize * 4
+    }
 }
 
 pub struct PageProcess {
@@ -640,7 +655,10 @@ impl PageProcess {
         if matches!(self.status, Status::Stopped(_)) {
             return Ok(());
         }
-        let memory = SharedMemory::new(bytes)?;
+        let (memory, is_given) = match self.area.take_if(|area| area.holds(bytes)) {
+            Some(area) => (area.memory, area.is_given),
+            None => (SharedMemory::new(bytes)?, false),
+        };
         let size = Size {
             number: self.session.next_size(),
             width,
@@ -649,7 +667,11 @@ impl PageProcess {
             scrollbar,
             buffer: 0,
         };
-        self.area = Some(Area { size, memory });
+        self.area = Some(Area {
+            size,
+            memory,
+            is_given,
+        });
         if self.session.confirmed() {
             self.send_area();
         } else {
@@ -949,7 +971,7 @@ impl PageProcess {
                     complete: true,
                     background,
                 });
-                picture.pixels.resize(area.memory.len(), 0);
+                picture.pixels.resize(area.picture_bytes(), 0);
                 area.memory.copy_to(&mut picture.pixels);
                 picture.size = size;
                 picture.width = area.size.width;
@@ -1042,9 +1064,15 @@ impl PageProcess {
     }
 
     fn send_area(&mut self) {
-        let Some(area) = &self.area else { return };
-        match self.child.give(&area.memory, true) {
+        let Some(area) = &mut self.area else { return };
+        let buffer = if area.is_given {
+            Ok(KEPT)
+        } else {
+            self.child.give(&area.memory, true)
+        };
+        match buffer {
             Ok(buffer) => {
+                area.is_given = true;
                 let size = Size {
                     buffer,
                     ..area.size

@@ -173,6 +173,8 @@ impl Misbehaviour {
 struct Area<P> {
     size: Size,
     memory: P,
+    /// How many bytes that has.
+    room: usize,
     picture: Picture,
     /// True while the browser has not copied the last picture.
     lent: bool,
@@ -597,24 +599,34 @@ impl<W: Write, M: Memory> Loop<'_, W, M> {
             }
             ToPage::File { number, part } => self.opened()?.file(number, part)?,
             ToPage::Size(size) => {
-                // The old memory is released before the new one is mapped.
-                self.area = None;
                 let length = (size.width as usize) * (size.height as usize) * 4;
-                let picture = Picture::new(size.width, size.height)
-                    .ok_or(Exit::BadMessage("a size the engine does not draw"))?;
+                // Unless it is kept, the old memory is released before the new is mapped.
+                let kept = self.area.take().filter(|_| size.buffer == message::KEPT);
+                let (mut picture, kept) = match kept {
+                    Some(kept) => (kept.picture, Some((kept.memory, kept.room))),
+                    None => (Picture::default(), None),
+                };
+                if !picture.resize(size.width, size.height) {
+                    return Err(Exit::BadMessage("a size the engine does not draw"));
+                }
                 for opened in [&mut self.opened, &mut self.before].into_iter().flatten() {
                     set_viewport(&mut opened.page, size)?;
                     opened.page.set_hidden(false);
                     // Its styles may go by the size.
                     opened.busy = true;
                 }
-                let memory = self
-                    .memory
-                    .picture(size.buffer, length)
-                    .ok_or(Exit::BadMessage("picture memory that cannot be mapped"))?;
+                let (memory, room) = if size.buffer == message::KEPT {
+                    kept.filter(|&(_, room)| room >= length)
+                        .ok_or(Exit::BadMessage("no picture memory for a size"))?
+                } else {
+                    let memory = self.memory.picture(size.buffer, length);
+                    let cannot = Exit::BadMessage("picture memory that cannot be mapped");
+                    (memory.ok_or(cannot)?, length)
+                };
                 self.area = Some(Area {
                     size,
                     memory,
+                    room,
                     picture,
                     lent: false,
                 });
@@ -1193,7 +1205,7 @@ mod tests {
 
     impl PictureMemory for TestPicture {
         fn write(&mut self, bytes: &[u8]) {
-            self.0.lock().unwrap().copy_from_slice(bytes);
+            self.0.lock().unwrap()[..bytes.len()].copy_from_slice(bytes);
         }
     }
 
@@ -1481,6 +1493,42 @@ mod tests {
                 .collect(),
             fonts: Some(fonts()),
         }
+    }
+
+    #[test]
+    fn the_picture_of_a_smaller_size_goes_into_the_same_memory() {
+        let mut memory = memory_with(&[(7, 60 * 40 * 4)]);
+        let shared = Arc::clone(&memory.pictures[&7]);
+        let is_picture = |message: &ToBrowser| matches!(message, ToBrowser::Picture { .. });
+        let (exit, ..) = converse(&mut memory, None, |browser| {
+            browser.does(&fonts_message());
+            browser.does(&size(1, 60, 40, 7));
+            browser.does(&open(1, content()));
+            for (number, width, height) in [(2, 50, 40), (3, 40, 60), (4, 60, 40)] {
+                browser.does(&size(number, width, height, message::KEPT));
+                while browser.hear().is_some_and(|message| !is_picture(&message)) {}
+                let wanted = engine_picture(width, height);
+                assert!(shared.lock().unwrap()[..wanted.len()] == wanted);
+            }
+        });
+        assert_eq!(exit, Exit::Closed);
+    }
+
+    #[test]
+    fn a_size_without_memory_or_with_too_little_ends_the_page_process() {
+        let ends = Exit::BadMessage("no picture memory for a size");
+        let mut memory = memory_with(&[(7, 20 * 10 * 4)]);
+        let first = size(1, 20, 10, message::KEPT);
+        assert_eq!(run(&mut memory, &[fonts_message(), first]).0, ends);
+        let sizes = [size(1, 20, 10, 7), size(2, 20, 11, message::KEPT)];
+        assert_eq!(run(&mut memory, &sizes).0, ends);
+        // Hidden, it gave it up.
+        let hidden = [
+            size(1, 20, 10, 7),
+            Does::Says(ToPage::Hidden),
+            size(2, 20, 10, message::KEPT),
+        ];
+        assert_eq!(run(&mut memory, &hidden).0, ends);
     }
 
     fn engine_picture(width: u32, height: u32) -> Vec<u8> {
