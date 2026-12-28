@@ -829,35 +829,88 @@ fn pictures_in_hidden_elements_leave_the_room_to_the_others() {
     assert_eq!(after(50), None);
 }
 
-#[test]
-fn many_and_huge_pictures_draw_what_shows_in_reasonable_time() {
+/// How long this page with pictures takes to load and to draw at three places.
+fn time_to_show(contents: &str) -> Duration {
+    let mut files = images();
+    files.push(PageFile {
+        address: "rust-browser:test/dot.png".into(),
+        bytes: png(1, 1, |_, _| opaque(RED)),
+    });
     let start = Instant::now();
-    for contents in [
-        "<img src=tile.png>".repeat(20_000),
-        "<img src=none.png alt=x>".repeat(20_000),
-        "<img src=tile.png width=900000 height=900000>".repeat(50),
-        // Each in its own size, so none can be used again.
-        (1..500)
-            .map(|side| format!("<img src=solid.png width={side} height=1000 style='position: absolute; left: 0; top: 0'>"))
-            .collect(),
-        "<div style='width: 900000px; height: 900000px; background: url(dot.png)'>".into(),
-        "<div style='height: 5px; background: url(dot.png) fixed 33.3% 12.7%'></div>".repeat(5_000),
-        "<div style='margin-left: -900000px; width: 1800000px; height: 90px; background: url(tile.png) -700000.3px 1e6px'>".into(),
-        format!("<b style='background: url(tile.png)'>{}</b>", "x ".repeat(20_000)),
-    ] {
-        let mut files = images();
-        files.push(PageFile {
-            address: "rust-browser:test/dot.png".into(),
-            bytes: png(1, 1, |_, _| opaque(RED)),
-        });
-        let mut page = load_with(&contents, files);
-        for _ in 0..3 {
-            draw(&mut page);
-            page.input(Input::Wheel { x: 0.0, y: 30.0 });
+    let mut page = load_with(contents, files);
+    for _ in 0..3 {
+        draw(&mut page);
+        page.input(Input::Wheel { x: 0.0, y: 30.0 });
+    }
+    start.elapsed()
+}
+
+/// Checks that a page takes less than this many times as long as another one. How long it
+/// takes does not count, so that a slow machine passes, nor does one slow run.
+fn takes_less_than(times: u32, other: &str, contents: &str) {
+    let least = (0..3).map(|_| time_to_show(other)).min().unwrap();
+    let mut took = Vec::new();
+    for _ in 0..3 {
+        took.push(time_to_show(contents));
+        if took.last().is_some_and(|took| *took < least * times) {
+            return;
         }
     }
-    let took = start.elapsed();
-    assert!(took.as_secs() < 30, "{took:?}");
+    let page: String = contents.chars().take(80).collect();
+    panic!("{least:?} became {took:?}: {page}");
+}
+
+/// Eight times as many take about eight times as long. Comparing each with all the others
+/// would take 64 times as long, and more than 16 even beside the work that each one needs.
+#[test]
+fn the_time_for_pictures_grows_with_how_many_there_are() {
+    let tiles = |many| "<img src=tile.png>".repeat(many);
+    let missing = |many| "<img src=none.png alt=x>".repeat(many);
+    // Each in its own size, so none can be used again. Few or many, they are as large on average.
+    let sizes = |many: usize| {
+        (1..=many)
+            .map(|nth| {
+                let width = nth * 496 / many;
+                format!("<img src=solid.png width={width} height=1000 style='position: absolute; left: 0; top: 0'>")
+            })
+            .collect::<String>()
+    };
+    let fixed = |many| {
+        "<div style='height: 5px; background: url(dot.png) fixed 33.3% 12.7%'></div>".repeat(many)
+    };
+    let lines = |many| {
+        format!(
+            "<b style='background: url(tile.png)'>{}</b>",
+            "x ".repeat(many)
+        )
+    };
+    takes_less_than(16, &tiles(2_500), &tiles(20_000));
+    takes_less_than(16, &missing(2_500), &missing(20_000));
+    takes_less_than(16, &sizes(62), &sizes(496));
+    takes_less_than(16, &fixed(625), &fixed(5_000));
+    takes_less_than(16, &lines(2_500), &lines(20_000));
+}
+
+/// Only what shows of a picture is drawn, so one thousands of times as large as the screen
+/// takes about as long as one that fits it.
+#[test]
+fn huge_pictures_take_as_long_as_what_shows_of_them() {
+    for (ordinary, huge) in [
+        (
+            "<img src=tile.png width=200 height=100>".repeat(50),
+            "<img src=tile.png width=900000 height=900000>".repeat(50),
+        ),
+        (
+            "<div style='width: 200px; height: 200px; background: url(dot.png)'>".into(),
+            "<div style='width: 900000px; height: 900000px; background: url(dot.png)'>".into(),
+        ),
+        (
+            "<div style='width: 200px; height: 90px; background: url(tile.png) -7.3px 10px'>".into(),
+            "<div style='margin-left: -900000px; width: 1800000px; height: 90px; background: url(tile.png) -700000.3px 1e6px'>".into(),
+        ),
+    ] {
+        takes_less_than(10, &ordinary, &huge);
+    }
 }
 
 /// What stands after a picture of this markup: where `solid.png` is, and how many pixels
