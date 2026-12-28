@@ -452,11 +452,16 @@ pub struct Lines {
     /// clearing floats.
     pub end: f32,
     pub anchors: Vec<Anchor>,
+    /// What they count toward the most that a page may have.
+    pub count: usize,
+    /// It would have had more than it was allowed.
+    pub is_cut: bool,
 }
 
 /// Breaks the paragraph into lines and places the floats in it.
 ///
-/// Makes at most `most` lines.
+/// Makes at most `most` lines. Two inline boxes that go on from the line before count as one
+/// line more, as each has a part on every line.
 pub fn lines(setup: &Setup<'_>, room: &mut dyn Room, most: usize) -> Lines {
     let initial = ComputedStyle::initial();
     let mut inlines: Vec<Inline<'_>> = Vec::with_capacity(setup.paragraph.inlines.len());
@@ -837,7 +842,9 @@ impl Maker<'_> {
         let mut y = 0.0;
         let mut at = Start::default();
         let mut floats = Floats::default();
-        while at.chunk < chunks.len() && lines.len() < most {
+        let mut count = 0;
+        while at.chunk < chunks.len() && count < most {
+            count += 1 + open.len() / 2;
             let mut height = self.root.above + self.root.below;
             let mut tries = 0;
             let mut clear = Clear::default();
@@ -885,6 +892,8 @@ impl Maker<'_> {
             lines,
             end: y,
             anchors,
+            count,
+            is_cut: at.chunk < chunks.len(),
         }
     }
 
@@ -1540,7 +1549,7 @@ impl Maker<'_> {
         ) else {
             return;
         };
-        let place = |at: usize| u32::try_from(at).unwrap_or(u32::MAX);
+        let place = crate::flow::narrow;
         if piece.letters.range.is_empty()
             && let Some(first) = letters.first()
         {

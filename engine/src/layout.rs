@@ -419,6 +419,8 @@ impl LayoutCache {
 struct CachedLines {
     made_from: MadeFrom,
     lines: Box<[Line]>,
+    /// See [`lines::Lines::count`].
+    count: usize,
 }
 
 /// All that decides the lines of a paragraph without floats beside it, besides
@@ -1476,7 +1478,7 @@ pub struct Layout {
     collapsed: table::AllCollapsed,
     /// [`LayoutCache::lines`].
     cached_lines: Vec<Option<CachedLines>>,
-    /// How many lines each paragraph has, and all of them.
+    /// What the lines of each paragraph count, and all of them ([`lines::Lines::count`]).
     line_counts: Vec<usize>,
     lines_made: usize,
     is_cut: bool,
@@ -1924,13 +1926,22 @@ impl Layout {
         let cached = slot.and_then(|slot| {
             // Lines made from anything else are of no more use, and the old layout
             // is gone: they go before new ones take up memory.
-            slot.take_if(|cached| made_from.as_ref() != Some(&cached.made_from))
-                .map_or(slot.as_ref(), |_| None)
+            // Neither are more than there is room for by now.
+            let is_stale = |cached: &mut CachedLines| {
+                made_from.as_ref() != Some(&cached.made_from) || cached.count > most
+            };
+            slot.take_if(is_stale).map_or(slot.as_ref(), |_| None)
         });
-        let (mut lines, end, anchors, placed) = if let Some(cached) = cached {
+        let (mut lines, end, anchors, placed, count) = if let Some(cached) = cached {
             // No floats are beside them, so they end where the last one does.
             let end = cached.lines.last().map_or(0.0, |last| last.y + last.height);
-            (cached.lines.to_vec(), end, Vec::new(), Vec::new())
+            (
+                cached.lines.to_vec(),
+                end,
+                Vec::new(),
+                Vec::new(),
+                cached.count,
+            )
         } else {
             let mut room = Beside {
                 floats: std::mem::take(&mut self.flow.floats),
@@ -1946,24 +1957,26 @@ impl Layout {
                 lines,
                 end,
                 anchors,
+                count,
+                is_cut,
             } = lines::lines(&setup, &mut room, most);
             let Beside { floats, placed, .. } = room;
             self.flow.floats = floats;
+            self.is_cut |= is_cut;
             if let Some(slot) = self.cached_lines.get_mut(paragraph.number) {
                 // Others go by how many lines there were before them.
-                let made_from = made_from.filter(|_| lines.len() < most);
+                let made_from = made_from.filter(|_| !is_cut);
                 *slot = made_from.map(|made_from| CachedLines {
                     made_from,
                     lines: lines.as_slice().into(),
+                    count,
                 });
             }
-            (lines, end, anchors, placed)
+            (lines, end, anchors, placed, count)
         };
-        self.is_cut |= lines.len() >= most;
-        lines.truncate(most);
-        self.lines_made += lines.len();
-        if let Some(count) = self.line_counts.get_mut(paragraph.number) {
-            *count = lines.len();
+        self.lines_made += count;
+        if let Some(of_paragraph) = self.line_counts.get_mut(paragraph.number) {
+            *of_paragraph = count;
         }
         if let Some(line) = lines.first() {
             let y = top + line.y;

@@ -1333,7 +1333,7 @@ named in the same list. Elements nest at most
 would take more than about 850 MiB, and a picture stops at 1 million drawing steps: in
 both cases the page shows what it has, and the browser's notice bar says so until the tab
 moves to another page (see "Notices about a page" below). Attributes count toward the
-nodes, style rules take at most about 300 MiB, a rule with 100,000 selectors or more is
+nodes, style rules take at most about 300 MiB, a rule with more than 100,000 selectors is
 ignored, and a page shows at most its first 500,000 lines of text. Past 256 MiB of copies for
 nested `opacity`, each thing fades on its own instead of as a group. Style sheets add
 at most 1 MiB of text to a page with `content`, and a `counter-reset` or

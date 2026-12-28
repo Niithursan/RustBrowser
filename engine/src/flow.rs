@@ -478,7 +478,7 @@ pub struct Chunk {
 
 /// A place in one of a paragraph's lists, of which a long page has very many: no text that
 /// fits into a page has more than these can say.
-fn narrow(place: usize) -> u32 {
+pub(crate) fn narrow(place: usize) -> u32 {
     u32::try_from(place).unwrap_or(u32::MAX)
 }
 
@@ -2240,7 +2240,7 @@ impl Builder {
     fn push(&mut self, c: char, from: usize) {
         let at = self.paragraph.text.len();
         self.paragraph.text.push(c);
-        let place = |at: usize| u32::try_from(at).unwrap_or(u32::MAX);
+        let place = narrow;
         let goes_on = |&(last, source): &(u32, u32)| at - last as usize + source as usize == from;
         if !self.paragraph.sources.last().is_some_and(goes_on) {
             self.paragraph.sources.push((place(at), place(from)));

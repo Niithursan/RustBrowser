@@ -268,6 +268,8 @@ pub struct Images {
     to_try_first: usize,
     /// The bytes that the files take.
     held: usize,
+    /// The most that any of them takes with decoding.
+    largest: usize,
     /// What is left of the page's memory for pixels, with what decoding takes.
     memory: usize,
     /// The most that decoding one of them takes.
@@ -302,6 +304,7 @@ impl Default for Images {
             to_try: MAX_TRIED,
             to_try_first: MAX_TRIED_FIRST,
             held: 0,
+            largest: 0,
             memory: usize::MAX,
             working: 0,
             address_room: MAX_ADDRESSES,
@@ -471,6 +474,7 @@ impl Images {
             *image = match header {
                 Some(header) if header.within_limits() => {
                     self.to_check.push_back(id);
+                    self.largest = self.largest.max(header.takes());
                     Image::Sized(Arc::clone(file), header)
                 }
                 header => {
@@ -486,14 +490,14 @@ impl Images {
     /// Finds out whether the next picture that the page shows can be had, after all headers
     /// were read. `memory` is what all pictures may take together, with what decoding takes
     /// and their files. Pixels are kept in `decoded` for a page area that is this `width`.
-    /// Unless `all` are to be tried now, those past the first are left to
-    /// [`Images::try_next`]. Returns false when there is none left.
+    /// Unless nobody works on the page after this (`is_last`), those past the first are
+    /// left to [`Images::try_next`]. Returns false when there is none left.
     pub fn check_next(
         &mut self,
         memory: usize,
         decoded: &mut Decoded,
         width: Option<u32>,
-        all: bool,
+        is_last: bool,
     ) -> bool {
         let Some(id) = self.to_check.pop_front() else {
             return false;
@@ -509,9 +513,11 @@ impl Images {
             } else {
                 self.to_try -= header.bytes();
                 let first = self.to_try_first.checked_sub(header.bytes());
-                // Later there has to be room for it beside all that shows by then.
-                let can_wait = self.held + header.takes() + MAX_DECODED <= memory;
-                if !all && file.is_good.get().is_none() && first.is_none() && can_wait {
+                // Later there has to be room for it beside all that shows by then. There has
+                // to be enough for any other as well: whether one has room must not go by
+                // which damaged ones were found before.
+                let can_wait = self.held + self.largest + MAX_DECODED <= memory;
+                if !is_last && file.is_good.get().is_none() && first.is_none() && can_wait {
                     self.untried.push_back(id);
                     None
                 } else {

@@ -128,6 +128,29 @@ fn rules_attributes_and_lines_that_do_not_fit_in_memory_say_so() {
         assert_eq!(page.next_event(), too_large, "{what}");
         assert_eq!(pixel(&picture, 20, 20), BLUE, "{what}");
     }
+    // Selectors inside others count too, and so do the parts of inline boxes on each line.
+    for (what, page) in [
+        (
+            "selectors",
+            style(format!("b:not({}i){{top:0}}", "i,".repeat(50_000)).repeat(20)),
+        ),
+        (
+            "open boxes",
+            format!(
+                "{start}<p style='width: 0'>{}{}",
+                "<b>".repeat(100),
+                "a ".repeat(20_000)
+            ),
+        ),
+    ] {
+        let mut page = load(&page);
+        draw(&mut page);
+        assert_eq!(page.next_event(), too_large, "{what}");
+    }
+    // As many lines as there may be are not too many.
+    let mut page = load(&(start.clone() + "<pre>" + &"a\n".repeat(500_000)));
+    draw(&mut page);
+    assert_eq!(page.next_event(), None);
     // A rule of very many selectors is left out whole, and the page has all else.
     let mut page = load(&style("b,".repeat(100_000) + "p { background: red }"));
     assert_eq!(page.next_event(), None);

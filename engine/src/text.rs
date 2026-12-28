@@ -6,6 +6,7 @@
 //! shape. All text is shaped left to right: right-to-left text comes out in
 //! the wrong order, which milestone 1 accepts.
 
+use crate::flow::narrow;
 use crate::font::{Face, Fonts};
 use crate::shapes::Quick;
 use crate::style::ComputedStyle;
@@ -84,7 +85,7 @@ impl Glyphs {
 
     fn push(&mut self, glyph: Glyph) {
         if (glyph.x, glyph.y) != (0.0, 0.0) {
-            let at = u32::try_from(self.ids.len()).unwrap_or(u32::MAX);
+            let at = narrow(self.ids.len());
             self.moved.push((at, [glyph.x, glyph.y]));
         }
         self.ids
@@ -140,8 +141,9 @@ fn is_mark(c: char) -> bool {
     unicode::combining_class(c.into()) != 0
 }
 
-/// The most words that are kept for one font, in bytes. Then all are forgotten: a page has
-/// this many different ones only if it means to.
+/// The most words that are kept for one font in one script, in bytes. Then all are forgotten:
+/// a page has this many different ones only if it means to. What all fonts together keep is
+/// within what the flow tree counts for each byte of text, and goes once it is made.
 const MOST_KEPT: usize = 2 << 20;
 /// A longer word is shaped each time.
 const LONGEST_KEPT: usize = 64;
@@ -199,7 +201,7 @@ impl Shaping<'_, '_> {
         if harfrust::shape(self.font, self.buffer, options).is_err() {
             return;
         }
-        let start = u32::try_from(start).unwrap_or(u32::MAX);
+        let start = narrow(start);
         let shapes = self.buffer.glyph_infos().iter();
         shaped.extend(
             shapes
@@ -253,7 +255,7 @@ impl Shaping<'_, '_> {
             known.words.insert(word.into(), at.clone());
             at
         });
-        let start = u32::try_from(start).unwrap_or(u32::MAX);
+        let start = narrow(start);
         let shapes = known.shapes.get(at).unwrap_or_default();
         shaped.extend(shapes.iter().map(|shape| Shape {
             from: start.saturating_add(shape.from),
@@ -418,9 +420,7 @@ impl<'a> Shaper<'a> {
                 pen += shape.advance as f32 * scale;
             }
             // No text that fits into a page has so many.
-            let glyph_end = u32::try_from(glyphs.len())
-                .unwrap_or(u32::MAX)
-                .min(SPACE - 1);
+            let glyph_end = narrow(glyphs.len()).min(SPACE - 1);
             if members == 0 {
                 drawn += pen;
                 if let Some(letter) = letters.last_mut() {
@@ -445,7 +445,7 @@ impl<'a> Shaper<'a> {
                     advance += style.word_spacing;
                 }
                 letters.push(Letter {
-                    at: u32::try_from(start + at).unwrap_or(u32::MAX),
+                    at: narrow(start + at),
                     advance,
                     packed: glyph_end
                         | if letter > first { JOINED } else { 0 }

@@ -59,9 +59,10 @@ const BEFORE_GOING_WITHOUT: Duration = Duration::from_millis(if cfg!(fuzzing) { 
 /// About the most memory a draft takes, its pictures included. The page itself is made
 /// while the last one shows, and both have to fit.
 const DRAFT_MEMORY: usize = 200 << 20;
-/// A page that is still being read is copied for a draft, up to this many nodes.
+/// A page that is still being read is copied for a draft, up to this many nodes,
+/// its attributes counted as more of them.
 const MOST_COPIED: usize = 400_000;
-/// A page of more nodes needs the memory of whatever else is there.
+/// A page of more nodes, counted in the same way, needs the memory of whatever else is there.
 const MANY_NODES: usize = 200_000;
 
 /// How long the first picture of a page at a new size may wait for its styles for that size,
@@ -925,7 +926,7 @@ impl Loading {
     /// See [`Page::needs_room`].
     pub fn needs_room(&self) -> bool {
         let nodes = match &self.page.stage {
-            Stage::Reading(reading) => reading.reader.nodes(),
+            Stage::Reading(reading) => reading.reader.weight(),
             _ => self.page.made.document.nodes.weight(),
         };
         nodes > MANY_NODES || self.page.memory_left() < flow::MOST_MEMORY - DRAFT_MEMORY
@@ -1088,7 +1089,7 @@ impl Loading {
     fn draft_due(&self, page: &Page) -> Option<Duration> {
         let drafts = self.drafts.as_ref()?;
         let too_long = match &self.page.stage {
-            Stage::Reading(reading) => reading.reader.nodes() > MOST_COPIED,
+            Stage::Reading(reading) => reading.reader.weight() > MOST_COPIED,
             _ => false,
         };
         let unseen = page.viewport.is_none() || (page.shown && page.hidden);
@@ -1171,8 +1172,11 @@ impl Loading {
             Stage::Reading(reading) => Some(&reading.reader),
             _ => None,
         };
-        // Another draft was first, or the page itself soon is.
-        if page.shown || (reading.is_none() && !self.is_long) {
+        // Another draft was first, or the page itself soon is. Without a page area until now,
+        // much more may have been read: that is for the other drafts, which have limits.
+        let is_past = reading.is_some_and(|reader| reader.nodes() > START_NODES * 2);
+        let is_copied = matches!(drafts.start, Start::Copied(_));
+        if page.shown || (reading.is_none() && !self.is_long) || (is_past && !is_copied) {
             drafts.start = Start::Over;
             return false;
         }

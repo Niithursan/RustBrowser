@@ -537,6 +537,19 @@ const SIMPLE_MEMORY: usize = size_of::<Simple>() + 60;
 /// The same for each variable that a rule sets, besides what is written.
 const VARIABLE_MEMORY: usize = 250;
 
+/// What a selector takes, with those inside its `:not()`, which go only a few levels deep.
+fn selector_memory(selector: &Selector) -> usize {
+    let simple = |simple: &Simple| match simple {
+        Simple::Not(list) => list.iter().map(selector_memory).sum(),
+        _ => 0,
+    };
+    let compounds = selector.compounds.iter().map(|compound| {
+        let inside = compound.0.iter().map(simple).sum::<usize>();
+        (compound.0.len() + 1) * SIMPLE_MEMORY + inside
+    });
+    SELECTOR_MEMORY + compounds.sum::<usize>()
+}
+
 /// What an `@media` rule, or a style sheet with a `media`, asks for.
 #[derive(Debug)]
 struct Media {
@@ -648,11 +661,7 @@ impl RuleSet {
                 Some(hint) => self.by_hint.entry(hint).or_default().push(index),
                 None => self.other.push(index),
             }
-            let simple = selector
-                .compounds
-                .iter()
-                .map(|compound| compound.0.len() + 1);
-            self.memory += SELECTOR_MEMORY + simple.sum::<usize>() * SIMPLE_MEMORY;
+            self.memory += selector_memory(&selector);
             let ancestor_hints = ancestor_hints(&selector);
             self.rules.push(Rule {
                 selector,

@@ -122,8 +122,13 @@ impl Reader {
         self.builder.too_large
     }
 
-    /// How large the page is so far, see [`NodeTable::weight`](crate::dom::NodeTable::weight).
+    /// How many nodes there are so far.
     pub fn nodes(&self) -> usize {
+        self.builder.nodes.len()
+    }
+
+    /// How large the page is so far, see [`NodeTable::weight`](crate::dom::NodeTable::weight).
+    pub fn weight(&self) -> usize {
         self.builder.nodes.weight()
     }
 

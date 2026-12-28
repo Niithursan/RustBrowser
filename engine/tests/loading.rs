@@ -811,10 +811,15 @@ fn a_page_whose_files_take_longer_shows_without_them() {
 /// A page that is all there at once, but for a style sheet at its top, with so much that
 /// does not show in it.
 fn all_at_once(unseen: usize) -> Tab {
+    all_at_once_with("", unseen)
+}
+
+/// The same with `head` before the style sheet.
+fn all_at_once_with(head: &str, unseen: usize) -> Tab {
     let mut tab = Tab::open("https://a.example/");
     let rest = "<p title=".to_owned() + &"x".repeat(1000) + ">more</p>";
     let page = format!(
-        "{TOP}{}{}{}",
+        "{head}{TOP}{}{}{}",
         block("red", 20),
         "<i></i>".repeat(4000),
         rest.repeat(unseen / 1000)
@@ -826,7 +831,13 @@ fn all_at_once(unseen: usize) -> Tab {
 
 #[test]
 fn the_start_of_a_long_page_shows_before_the_rest_is_ready() {
-    let mut tab = all_at_once(1 << 20);
+    the_start_shows_first(all_at_once(1 << 20));
+    // An address that is as long as the start of the page does not stand for it.
+    let icon = format!("<link rel=icon href='data:,{}'>", "x".repeat(1 << 20));
+    the_start_shows_first(all_at_once_with(&icon, 1 << 20));
+}
+
+fn the_start_shows_first(mut tab: Tab) {
     work_on(&mut tab);
     assert!(!tab.has(&Event::Ready), "the style sheet is not here");
     let sheet = Delivery::StyleSheet {

@@ -1519,6 +1519,9 @@ struct Repeats {
 
 /// How many styles of elements are remembered before all are forgotten.
 const MOST_REPEATS: usize = 4096;
+/// The style of an element that more rules are about is not, so that remembering them takes
+/// little memory.
+const MOST_RULES_REPEATED: usize = 500;
 
 /// What a style is made from: the one around it, the number of the variables there, and the
 /// declarations, by where they are in the rules.
@@ -2104,16 +2107,15 @@ impl<'a> Cascade<'a> {
             &self.attribute.important,
         ];
         let rules = self.found.iter().filter(|found| found.pseudo.is_none());
-        own.iter()
-            .all(|written| written.is_empty())
-            .then(|| MadeOf {
-                parent,
-                variables,
-                quirky,
-                declarations: rules
-                    .map(|found| std::ptr::from_ref(found.declarations).addr())
-                    .collect(),
-            })
+        let is_only_rules = own.iter().all(|written| written.is_empty());
+        (is_only_rules && self.found.len() <= MOST_RULES_REPEATED).then(|| MadeOf {
+            parent,
+            variables,
+            quirky,
+            declarations: rules
+                .map(|found| std::ptr::from_ref(found.declarations).addr())
+                .collect(),
+        })
     }
 
     /// Whether any rule is for this pseudo-element.
