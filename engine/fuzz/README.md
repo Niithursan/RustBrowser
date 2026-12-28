@@ -15,9 +15,10 @@ byte by byte, which must look and report the same, and as a style sheet. Packed 
 become more than 96 KiB are left out: each would take seconds, and the engine's own tests have
 them.
 
-An input for the JPEG and GIF readers is a file; those that say they are larger than about a
-million pixels are left out, because each would take a second, and the engine's own tests
-have them. One for the `data` reader is what comes after `data:` in the address of a picture.
+An input for the PNG, JPEG and GIF readers is a file. The engine goes by how a file starts, so
+each of the three also tries the other kinds. JPEG and GIF files that say they are larger than
+about a million pixels are left out whichever reader is fuzzed, because each would take
+seconds, and the engine's own tests have them. One for the `data` reader is what comes after `data:` in the address of a picture.
 
 An input for the address reader is an address and one written on the page there; what is
 read must mean the same when it is read again. One for the answer reader is what a server
