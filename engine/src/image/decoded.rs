@@ -13,7 +13,7 @@ use crate::second_core::Job;
 use super::{Bitmap, File, Header, ImageId, Images, Scaled, ScaledKey, Side, Tile, scale};
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 /// What the pixels of one page's pictures may take together, in bytes, those included that
 /// are scaled to the exact size. Pictures on the screen that do not fit stay empty.
@@ -213,9 +213,10 @@ struct Settled {
 struct Early {
     file: Arc<File>,
     header: Header,
-    /// How large it shows at most, once that is known.
-    shown: Option<[u32; 2]>,
-    job: Job<Option<Bitmap>>,
+    /// How large it shows at most, once that is known: mostly while it is being decoded.
+    shown: Arc<OnceLock<[u32; 2]>>,
+    /// Its pixels, and how often they were halved already.
+    job: Job<Option<(Bitmap, u8)>>,
 }
 
 /// The decoded pictures of a page.
@@ -553,7 +554,7 @@ impl Decoded {
         &mut self,
         file: &Arc<File>,
         header: &Header,
-        shown: Option<[u32; 2]>,
+        at_most: Option<[u32; 2]>,
     ) -> bool {
         let is_other = |early: &Early| early.file.number != file.number;
         if self.early.as_ref().is_none_or(is_other) {
@@ -561,18 +562,28 @@ impl Decoded {
                 return false;
             }
             let (of, header) = (Arc::clone(file), *header);
-            let Some(job) = Job::start(move || super::decode(&of.bytes, &header)) else {
+            let shown = Arc::new(OnceLock::<[u32; 2]>::new());
+            let known = Arc::clone(&shown);
+            let work = move || {
+                let bitmap = super::decode(&of.bytes, &header)?;
+                let level = known
+                    .get()
+                    .map_or(0, |&[across, down]| level(header.size(), across, down));
+                Some((bitmap.halved_times(level), level))
+            };
+            let Some(job) = Job::start(work) else {
                 return false;
             };
             self.early = Some(Early {
                 file: Arc::clone(file),
                 header,
-                shown: None,
+                shown,
                 job,
             });
         }
-        if let Some(early) = &mut self.early {
-            early.shown = shown.or(early.shown);
+        if let (Some(early), Some(shown)) = (&self.early, at_most) {
+            // It is said once.
+            let _ = early.shown.set(shown);
         }
         true
     }
@@ -580,7 +591,8 @@ impl Decoded {
     /// Takes over the pixels that the second core decoded, once it is known how large they
     /// show, and waits for them if it `must`.
     pub fn take_early(&mut self, must: bool) {
-        let is_there = |early: &mut Early| must || early.shown.is_some() && early.job.is_done();
+        let is_there =
+            |early: &mut Early| must || early.shown.get().is_some() && early.job.is_done();
         let Some(early) = self.early.take_if(is_there) else {
             return;
         };
@@ -588,7 +600,8 @@ impl Decoded {
         // The first time counts, and it is the same every time.
         let _ = early.file.is_good.set(bitmap.is_some());
         if let Some(bitmap) = bitmap {
-            self.keep_early(&early.file, &early.header, early.shown, bitmap);
+            let shown = early.shown.get().copied();
+            self.keep_early(&early.file, &early.header, shown, bitmap);
         }
     }
 
@@ -604,14 +617,15 @@ impl Decoded {
         file: &File,
         header: &Header,
         shown: Option<[u32; 2]>,
-        bitmap: Bitmap,
+        (bitmap, halved): (Bitmap, u8),
     ) {
         if let Some([across, down]) = shown {
             let level = level(header.size(), across, down);
             let most = MOST_KEPT_EARLY.min(self.room.unwrap_or(usize::MAX));
             if self.bytes() + bytes_at(header.size(), level) <= most {
                 let file = file.number;
-                self.hold(Key { file, level }, bitmap.halved_times(level));
+                let bitmap = bitmap.halved_times(level.saturating_sub(halved));
+                self.hold(Key { file, level }, bitmap);
             }
         }
     }
@@ -625,8 +639,10 @@ impl Decoded {
         shown: Option<[u32; 2]>,
     ) -> bool {
         let number = file.number;
-        if let Some(early) = self.early.as_mut().filter(|e| e.file.number == number) {
-            early.shown = early.shown.or(shown);
+        if let Some(early) = self.early.as_ref().filter(|e| e.file.number == number) {
+            if let Some(shown) = shown {
+                let _ = early.shown.set(shown);
+            }
             self.take_early(true);
         }
         if let Some(is_good) = file.is_good.get() {
@@ -635,7 +651,7 @@ impl Decoded {
         let Some(bitmap) = file.decode(header) else {
             return false;
         };
-        self.keep_early(file, header, shown, bitmap);
+        self.keep_early(file, header, shown, (bitmap, 0));
         true
     }
 
