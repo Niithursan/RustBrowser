@@ -255,6 +255,15 @@ pub enum Seen {
     Missing(Missing),
 }
 
+/// What pictures are looked at for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CheckedFor {
+    Draft,
+    Page,
+    /// Nobody works on the page any more once it is complete.
+    LastPage,
+}
+
 /// A page's pictures, by the addresses the page names them with.
 #[derive(Clone, Debug)]
 pub struct Images {
@@ -490,14 +499,14 @@ impl Images {
     /// Finds out whether the next picture that the page shows can be had, after all headers
     /// were read. `memory` is what all pictures may take together, with what decoding takes
     /// and their files. Pixels are kept in `decoded` for a page area that is this `width`.
-    /// Unless nobody works on the page after this (`is_last`), those past the first are
+    /// Unless `checked_for` a page that nobody works on after this, those past the first are
     /// left to [`Images::try_next`]. Returns false when there is none left.
     pub fn check_next(
         &mut self,
         memory: usize,
         decoded: &mut Decoded,
         width: Option<u32>,
-        is_last: bool,
+        checked_for: CheckedFor,
     ) -> bool {
         let Some(id) = self.to_check.pop_front() else {
             return false;
@@ -516,8 +525,13 @@ impl Images {
                 // Later there has to be room for it beside all that shows by then. There has
                 // to be enough for any other as well: whether one has room must not go by
                 // which damaged ones were found before.
-                let can_wait = self.held + self.largest + MAX_DECODED <= memory;
-                if !is_last && file.is_good.get().is_none() && first.is_none() && can_wait {
+                let can_wait = match checked_for {
+                    // The page itself does not go by what a draft found missing.
+                    CheckedFor::Draft => true,
+                    CheckedFor::Page => self.held + self.largest + MAX_DECODED <= memory,
+                    CheckedFor::LastPage => false,
+                };
+                if file.is_good.get().is_none() && first.is_none() && can_wait {
                     self.untried.push_back(id);
                     None
                 } else {
@@ -1160,7 +1174,7 @@ pub mod tests {
     }
 
     fn check(images: &mut Images, memory: usize) -> bool {
-        images.check_next(memory, &mut Decoded::default(), None, true)
+        images.check_next(memory, &mut Decoded::default(), None, CheckedFor::LastPage)
     }
 
     #[test]

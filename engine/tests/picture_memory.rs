@@ -48,14 +48,14 @@ fn whole(html: &str, images: &[PageFile]) -> Page {
     Page::load(html.as_bytes(), &address("page"), resources)
 }
 
-/// Loads a page in pieces as the page process does, with `size` for its page area.
+/// Loads a page in the smallest pieces, until it is complete and no further, with `size` for its page area.
 fn open(html: &str, images: &[PageFile], size: Viewport) -> Page {
     let mut page = Page::open(&address("page"), Sent::default(), Fonts::default());
     assert!(page.set_viewport(size));
     page.add(html.as_bytes());
     page.end();
     loop {
-        let more = page.work(Duration::from_secs(1));
+        let more = page.work(Duration::ZERO);
         let mut asked = false;
         while let Some(event) = page.next_event() {
             match event {
@@ -82,9 +82,7 @@ fn draw(page: &mut Page, size: Viewport) -> Picture {
 
 /// Does what there is to do until the next input. Whether the page looks different now.
 fn rest(page: &mut Page) -> bool {
-    while page.resumes_in().is_some() {
-        page.work(Duration::ZERO);
-    }
+    while page.work(Duration::ZERO) || page.resumes_in().is_some() {}
     std::iter::from_fn(|| page.next_event()).any(|event| event == Event::Changed)
 }
 

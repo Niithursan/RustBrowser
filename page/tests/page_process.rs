@@ -366,6 +366,28 @@ fn a_picture_for_an_old_size_is_ignored() {
     assert_eq!(process.status(), &Status::Running);
 }
 
+/// The memory of a picture is used again for another size, but only for as much as the page
+/// process knows of: sizes set before it runs are only sent once it is confirmed.
+#[test]
+fn an_area_that_shrinks_before_the_page_process_runs_may_grow_again() {
+    let launcher = launcher();
+    let fonts = shared_fonts();
+    let signal = Arc::new(Signal::default());
+    let mut process = PageProcess::start(&launcher, &fonts, signal.wake()).unwrap();
+    let page = content("boxes");
+    signal.load(&mut process, page.clone(), 0.0);
+    process.resize(500, 320, 1.0, 0).unwrap();
+    process.resize(400, 300, 1.0, 0).unwrap();
+    signal.loaded(&mut process, (400, 300));
+    for (width, height) in [(500, 320), (400, 300), (480, 320), (900, 700), (700, 600)] {
+        process.resize(width, height, 1.0, 0).unwrap();
+        signal.until(&mut process, |p, _| picture_of(p, (width, height)));
+        let picture = process.picture().unwrap();
+        assert!(picture.pixels == engine_picture(&page, width, height, 1.0));
+    }
+    assert_eq!(process.status(), &Status::Running);
+}
+
 #[test]
 fn wheel_and_keys_scroll_the_page_and_a_new_size_keeps_the_position() {
     let launcher = launcher();

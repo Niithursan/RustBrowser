@@ -24,7 +24,7 @@ use crate::bars::Bars;
 use crate::dom::{self, Document};
 use crate::flow::{self, FlowTree};
 use crate::html::{self, Parsed, tree_builder::Copy};
-use crate::image::{File, Images, Missing, Seen, decoded::Decoded};
+use crate::image::{CheckedFor, File, Images, Missing, Seen, decoded::Decoded};
 use crate::layout::beside_bars::{BesideBars, Sources};
 use crate::layout::{LayoutCache, LayoutTree};
 use crate::pace::{Pace, Progress};
@@ -430,8 +430,7 @@ struct Around<'a> {
     decoded: &'a mut Decoded,
     /// Nobody sees the page.
     hidden: bool,
-    /// Nobody works on the page any more once it is complete.
-    is_last: bool,
+    checked_for: CheckedFor,
 }
 
 /// Decodes a page's first picture, which is often large, before the page has any boxes: there
@@ -613,7 +612,7 @@ impl Making {
                 let width = area.map(|area| area.width);
                 if made
                     .images
-                    .check_next(memory, around.decoded, width, around.is_last)
+                    .check_next(memory, around.decoded, width, around.checked_for)
                 {
                     return (stage, Progress::Done);
                 }
@@ -941,7 +940,11 @@ impl Loading {
             hidden: page.hidden,
             all_here: self.files.open == 0,
             kept_files: self.page.rules.as_ref().map_or(0, |_| self.files.size()),
-            is_last: page.is_whole,
+            checked_for: if page.is_whole {
+                CheckedFor::LastPage
+            } else {
+                CheckedFor::Page
+            },
         };
         let stage = std::mem::replace(&mut self.page.stage, Stage::Done);
         let (stage, progress) = match stage {
@@ -1304,7 +1307,7 @@ impl Loading {
                     hidden: page.hidden,
                     all_here: false,
                     kept_files: 0,
-                    is_last: false,
+                    checked_for: CheckedFor::Draft,
                 };
                 draft.after(stage, &mut self.sheets, &mut around, pace)
             }
@@ -1445,7 +1448,9 @@ impl Page {
         let progress = self.go_on(pace);
         if progress != Progress::More {
             self.decode_pictures(false, pace);
-            self.try_pictures(pace);
+            if self.try_pictures(pace) {
+                return true;
+            }
         }
         progress == Progress::More || self.has_more_to_decode()
     }
@@ -1456,14 +1461,15 @@ impl Page {
     }
 
     /// Looks for damaged pictures among those that were not tried while the page loaded, once
-    /// there is nothing else to do. The page is made again without them.
-    fn try_pictures(&mut self, pace: &mut Pace) {
+    /// there is nothing else to do. The page is made again without them: returns whether that
+    /// was started.
+    fn try_pictures(&mut self, pace: &mut Pace) -> bool {
         if self.loading.is_some() || self.decoded.awaits(false) || self.untried.is_none() {
-            return;
+            return false;
         }
         while self.images.has_untried() {
             if pace.ends_before_long_step() {
-                return;
+                return false;
             }
             self.images.try_next();
         }
@@ -1471,7 +1477,9 @@ impl Page {
             && self.images.has_damaged()
         {
             self.loading = Some(Box::new(Loading::without_damaged(self, untried)));
+            return true;
         }
+        false
     }
 
     /// Decodes the pictures that are still to come for what was drawn last, or only those

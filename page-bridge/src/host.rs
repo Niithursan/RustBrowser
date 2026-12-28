@@ -260,8 +260,10 @@ impl Area {
     /// Whether the picture of another size goes into this memory too, without wasting most
     /// of it. Making and filling new memory takes longer than drawing many a page, and
     /// pictures of the size before are ignored, so nothing is read that is half written.
+    /// Not before the page process has it: it takes the first size it gets with it for all
+    /// the room there is.
     fn holds(&self, bytes: usize) -> bool {
-        (self.memory.len() / 2..=self.memory.len()).contains(&bytes)
+        self.is_given && (self.memory.len() / 2..=self.memory.len()).contains(&bytes)
     }
 
     fn picture_bytes(&self) -> usize {
@@ -658,9 +660,11 @@ impl PageProcess {
         if matches!(self.status, Status::Stopped(_)) {
             return Ok(());
         }
-        let (memory, is_given) = match self.area.take_if(|area| area.holds(bytes)) {
-            Some(area) => (area.memory, area.is_given),
-            None => (SharedMemory::new(bytes)?, false),
+        let kept = self.area.take_if(|area| area.holds(bytes));
+        let is_given = kept.is_some();
+        let memory = match kept {
+            Some(area) => area.memory,
+            None => SharedMemory::new(bytes)?,
         };
         let size = Size {
             number: self.session.next_size(),
