@@ -323,7 +323,7 @@ pub enum Drawn {
 }
 
 /// RGBA pixels, four bytes each, row by row from the top-left corner.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Picture {
     width: u32,
     height: u32,
@@ -333,14 +333,22 @@ pub struct Picture {
 impl Picture {
     /// A white picture, or `None` for a size the engine does not draw.
     pub fn new(width: u32, height: u32) -> Option<Picture> {
-        if !(1..=MAX_PICTURE_SIDE).contains(&width) || !(1..=MAX_PICTURE_SIDE).contains(&height) {
-            return None;
+        let mut picture = Picture::default();
+        picture.resize(width, height).then_some(picture)
+    }
+
+    /// Gives it another size, for a page to draw all of it anew: what it shows until then is
+    /// left over from before. That is quicker than a new one. Returns false, changing
+    /// nothing, for a size the engine does not draw.
+    pub fn resize(&mut self, width: u32, height: u32) -> bool {
+        let sides = 1..=MAX_PICTURE_SIDE;
+        if !sides.contains(&width) || !sides.contains(&height) {
+            return false;
         }
-        Some(Picture {
-            width,
-            height,
-            pixels: vec![255; width as usize * height as usize * 4],
-        })
+        (self.width, self.height) = (width, height);
+        self.pixels
+            .resize(width as usize * height as usize * 4, 255);
+        true
     }
 
     pub fn width(&self) -> u32 {
@@ -489,6 +497,8 @@ pub struct Page {
     loading: Option<Box<loading::Loading>>,
     /// What the latter takes, for a page whose styles go by that size.
     kept: Option<Box<loading::Kept>>,
+    /// While some of its pictures were not tried yet.
+    untried: Option<loading::Untried>,
     /// How long it took the last time.
     restyling_took: Duration,
     /// All files there are for a page that was loaded whole, if it needs them again.
@@ -553,6 +563,7 @@ impl Page {
             missing: Vec::new(),
             loading: None,
             kept: None,
+            untried: None,
             restyling_took: Duration::ZERO,
             resources: None,
             is_whole: false,

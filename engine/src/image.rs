@@ -29,10 +29,13 @@ use std::sync::{Arc, LazyLock, OnceLock};
 pub const MAX_SIDE: u32 = 16_384;
 /// The most pixels of a picture in a file.
 pub const MAX_PIXELS: u32 = 64 * 1024 * 1024;
-/// How many bytes of pixels are decoded while a page loads, to find out which pictures are
-/// damaged: a page can have very many that take long. Any others are taken to be good, and
-/// stay empty if they are not.
+/// How many bytes of pixels are decoded to find out which pictures of a page are damaged: it
+/// can have very many that take long. Any others are taken to be good, and stay empty if they
+/// are not.
 const MAX_TRIED: usize = 2 * MAX_DECODED;
+/// How many of those are decoded before the page is complete, which is about what a screen
+/// shows. The others are tried after that, and the page changes if one is damaged.
+const MAX_TRIED_FIRST: usize = 8 * 1024 * 1024;
 /// What the addresses of one page's pictures may take together, in bytes: a page
 /// can name very many, each as long as an address may be. `data:` addresses do not count:
 /// they are part of the page or style sheet, which has a limit of its own.
@@ -257,6 +260,8 @@ pub struct Images {
     elements: HashMap<NodeId, ImageId>,
     /// The bytes of pixels that may still be decoded to find the damaged ones.
     to_try: usize,
+    /// The same before the page is complete.
+    to_try_first: usize,
     /// The bytes that the files take.
     held: usize,
     /// What is left of the page's memory for pixels, with what decoding takes.
@@ -272,6 +277,8 @@ pub struct Images {
     to_read: VecDeque<ImageId>,
     /// The same for those that are not looked at for damage yet.
     to_check: VecDeque<ImageId>,
+    /// Those that are taken to be good until the page is complete.
+    untried: VecDeque<ImageId>,
     /// Those whose header was good and that turned out to be missing after all.
     lost: Vec<ImageId>,
 }
@@ -289,6 +296,7 @@ impl Default for Images {
             ],
             elements: HashMap::new(),
             to_try: MAX_TRIED,
+            to_try_first: MAX_TRIED_FIRST,
             held: 0,
             memory: usize::MAX,
             working: 0,
@@ -296,6 +304,7 @@ impl Default for Images {
             wanted: Vec::new(),
             to_read: VecDeque::new(),
             to_check: VecDeque::new(),
+            untried: VecDeque::new(),
             lost: Vec::new(),
         }
     }
@@ -473,8 +482,15 @@ impl Images {
     /// Finds out whether the next picture that the page shows can be had, after all headers
     /// were read. `memory` is what all pictures may take together, with what decoding takes
     /// and their files. Pixels are kept in `decoded` for a page area that is this `width`.
-    /// Returns false when there is none left.
-    pub fn check_next(&mut self, memory: usize, decoded: &mut Decoded, width: Option<u32>) -> bool {
+    /// Unless `all` are to be tried now, those past the first are left to
+    /// [`Images::try_next`]. Returns false when there is none left.
+    pub fn check_next(
+        &mut self,
+        memory: usize,
+        decoded: &mut Decoded,
+        width: Option<u32>,
+        all: bool,
+    ) -> bool {
         let Some(id) = self.to_check.pop_front() else {
             return false;
         };
@@ -488,8 +504,17 @@ impl Images {
                 None
             } else {
                 self.to_try -= header.bytes();
-                let is_good = decoded.check(file, header, width);
-                (!is_good).then_some(Missing::Broken)
+                let first = self.to_try_first.checked_sub(header.bytes());
+                // Later there has to be room for it beside all that shows by then.
+                let can_wait = self.held + header.takes() + MAX_DECODED <= memory;
+                if !all && file.is_good.get().is_none() && first.is_none() && can_wait {
+                    self.untried.push_back(id);
+                    None
+                } else {
+                    self.to_try_first = first.unwrap_or(0);
+                    let is_good = decoded.check(file, header, width);
+                    (!is_good).then_some(Missing::Broken)
+                }
             };
             match lost {
                 Some(missing) => {
@@ -501,6 +526,30 @@ impl Images {
             }
         }
         true
+    }
+
+    /// Whether there are pictures left for [`Images::try_next`].
+    pub fn has_untried(&self) -> bool {
+        !self.untried.is_empty()
+    }
+
+    /// Finds out whether the next picture is damaged that nobody tried before the page was
+    /// complete. If it is, it has to be checked again, which takes no time then.
+    pub fn try_next(&mut self) {
+        if let Some(id) = self.untried.pop_front()
+            && let Some((file, header)) = self.file(id)
+            && file.is_good.get().is_none_or(|is_good| !is_good)
+            && file.decode(header).is_none()
+        {
+            // It is not counted twice.
+            self.to_try += header.bytes();
+            self.to_check.push_back(id);
+        }
+    }
+
+    /// Whether some have to be checked again.
+    pub fn has_damaged(&self) -> bool {
+        !self.to_check.is_empty()
     }
 
     /// The bytes that their files take, with what decoding the next one does.
@@ -1063,7 +1112,7 @@ pub mod tests {
     }
 
     fn check(images: &mut Images, memory: usize) -> bool {
-        images.check_next(memory, &mut Decoded::default(), None)
+        images.check_next(memory, &mut Decoded::default(), None, true)
     }
 
     #[test]

@@ -53,6 +53,9 @@ const BETWEEN_DRAFTS: Duration = Duration::from_millis(if cfg!(fuzzing) { 0 } el
 /// How long after the site's answer the first draft may start. A page that is all there by
 /// then shows only once, not first in part. Fuzzing does not wait for either.
 const BEFORE_DRAFTS: Duration = Duration::from_millis(if cfg!(fuzzing) { 0 } else { 100 });
+/// How long a page that is all read waits for a file before a draft shows it without. Files
+/// that are nearly there are not worth one: it would only hold up the page itself.
+const BEFORE_GOING_WITHOUT: Duration = Duration::from_millis(if cfg!(fuzzing) { 0 } else { 30 });
 /// About the most memory a draft takes, its pictures included. The page itself is made
 /// while the last one shows, and both have to fit.
 const DRAFT_MEMORY: usize = 200 << 20;
@@ -64,6 +67,12 @@ const MANY_NODES: usize = 200_000;
 /// How long the first picture of a page at a new size may wait for its styles for that size,
 /// so that most pages show both at once. Larger ones show their old styles meanwhile.
 const RESTYLED_AT_ONCE: Duration = Duration::from_millis(100);
+/// Of a page longer than this, unpacked, the start shows as soon as the style sheets at its
+/// top are there, however quickly the rest came: making all of it takes longer than a person
+/// should see nothing.
+const LONG_PAGE: usize = if cfg!(fuzzing) { 64 } else { 768 << 10 };
+/// How many nodes that start has, which fill more than a screen.
+const START_NODES: usize = if cfg!(fuzzing) { 8 } else { 3000 };
 
 /// A file that a page asked for. A page numbers them from 1 on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -314,6 +323,10 @@ pub struct Kept {
     missing: Vec<String>,
 }
 
+/// What a complete page keeps until all its pictures were tried: those that are not hidden.
+#[derive(Debug)]
+pub struct Untried(Vec<ShownPicture>);
+
 impl std::fmt::Debug for Kept {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Kept").finish_non_exhaustive()
@@ -344,6 +357,18 @@ struct Drafts {
     next: Instant,
     /// Something arrived since the last one started.
     is_new: bool,
+    /// The first, of nothing but the page's start.
+    start: Start,
+}
+
+/// The draft of the start of a page, in case that turns out to be long.
+enum Start {
+    /// The page has not come so far.
+    ToCome,
+    /// It is copied, and waits until the page is known to be long and its style sheets came.
+    Copied(Box<Making>),
+    /// It was made, or is not needed.
+    Over,
 }
 
 /// What is left of loading a page.
@@ -354,10 +379,14 @@ pub struct Loading {
     drafts: Option<Drafts>,
     sheets: Sheets,
     files: Files,
+    /// More was read of it than [`LONG_PAGE`].
+    is_long: bool,
     /// The addresses of the style sheets that are missing.
     missing: Vec<String>,
     /// The last title that was reported.
     title: Option<String>,
+    /// Since when the stage the page is in has waited for files.
+    waits_since: Option<Instant>,
     /// What the page showed before the last draft or before all of it, not dropped yet.
     before: Option<Before>,
     /// The page itself is shown, and only its end is not reported yet.
@@ -398,6 +427,8 @@ struct Around<'a> {
     decoded: &'a mut Decoded,
     /// Nobody sees the page.
     hidden: bool,
+    /// Nobody works on the page any more once it is complete.
+    is_last: bool,
 }
 
 impl Making {
@@ -555,7 +586,10 @@ impl Making {
                 // Pixels are kept only for a page that is about to be drawn.
                 let area = around.viewport.filter(|_| !around.hidden);
                 let width = area.map(|area| area.width);
-                if made.images.check_next(memory, around.decoded, width) {
+                if made
+                    .images
+                    .check_next(memory, around.decoded, width, around.is_last)
+                {
                     return (stage, Progress::Done);
                 }
                 let lost = made.images.take_lost();
@@ -668,12 +702,13 @@ impl Making {
 
 impl Loading {
     pub fn new(address: &str, sent: &Sent) -> Loading {
-        let reading = Reading {
+        let mut reading = Reading {
             reader: html::Reader::new(sent),
             base: Base::at(address),
             has_base: false,
             goes_on: false,
         };
+        reading.reader.stop_at(START_NODES);
         let mut loading = Loading::at(address, Stage::Reading(Box::new(reading)));
         let ignored = &mut loading.page.made.ignored;
         ignored.note_encoding(sent.encoding.as_deref());
@@ -684,6 +719,7 @@ impl Loading {
             took: Duration::ZERO,
             next: now + BEFORE_DRAFTS,
             is_new: false,
+            start: Start::ToCome,
         });
         loading
     }
@@ -701,8 +737,10 @@ impl Loading {
             drafts: None,
             sheets: Sheets::default(),
             files: Files::default(),
+            is_long: false,
             missing: Vec::new(),
             title: None,
+            waits_since: None,
             before: None,
             is_shown_whole: false,
             shown_memory: DRAFT_MEMORY,
@@ -735,12 +773,47 @@ impl Loading {
                 took: Duration::ZERO,
                 next: now,
                 is_new: true,
+                start: Start::Over,
             }),
             files,
             missing,
             shown_memory: page.takes().max(DRAFT_MEMORY),
             again: Some(Again::default()),
             ..Loading::at("", Stage::Unstyled)
+        }
+    }
+
+    /// Makes a complete page again from its boxes on, some of whose pictures turned out to be
+    /// damaged.
+    fn without_damaged(page: &mut Page, untried: Untried) -> Loading {
+        let mut making = Making::new(Stage::Checking, false);
+        making.made = Made {
+            document: Arc::clone(&page.document),
+            base: page.base.clone(),
+            styles: Arc::clone(&page.styles),
+            flow: Arc::clone(&page.flow),
+            images: page.images.clone(),
+            ignored: page.ignored.clone(),
+            drawing: None,
+        };
+        making.pictures = untried.0;
+        let (mut files, mut missing) = (Files::default(), page.missing.clone());
+        if let Some(kept) = page.kept.take() {
+            making.rules = Some(kept.rules);
+            (files, missing) = (kept.files, kept.missing);
+        }
+        Loading {
+            page: making,
+            files,
+            missing,
+            shown_memory: page.takes().max(DRAFT_MEMORY),
+            // A drawing does not wait for it.
+            again: Some(Again {
+                is_drawn: true,
+                ..Again::default()
+            }),
+            area: page.viewport,
+            ..Loading::at("", Stage::Checking)
         }
     }
 
@@ -790,13 +863,17 @@ impl Loading {
                 continue;
             }
             let is_read = !matches!(self.page.stage, Stage::Reading(_));
-            if !is_read && self.start_draft(page) {
+            if self.show_start(page) || (!is_read && self.start_draft(page)) {
                 continue;
             }
             match self.step(page, pace) {
                 Progress::More => return Progress::More,
-                Progress::Waiting if self.start_draft(page) => {}
-                Progress::Waiting => return Progress::Waiting,
+                Progress::Waiting => {
+                    self.waits_since.get_or_insert_with(Instant::now);
+                    if !self.start_draft(page) {
+                        return Progress::Waiting;
+                    }
+                }
                 Progress::Done if matches!(self.page.stage, Stage::Done) => {
                     if page.stopped {
                         page.ignored = std::mem::take(&mut self.page.made.ignored);
@@ -806,7 +883,7 @@ impl Loading {
                     self.before = Some(page.show_made(made, true));
                     self.is_shown_whole = true;
                 }
-                Progress::Done => {}
+                Progress::Done => self.waits_since = None,
             }
         }
     }
@@ -834,6 +911,7 @@ impl Loading {
             hidden: page.hidden,
             all_here: self.files.open == 0,
             kept_files: self.page.rules.as_ref().map_or(0, |_| self.files.size()),
+            is_last: page.is_whole,
         };
         let stage = std::mem::replace(&mut self.page.stage, Stage::Done);
         let (stage, progress) = match stage {
@@ -903,6 +981,7 @@ impl Loading {
             self.arrived();
         }
         reading.goes_on = progress == Progress::More;
+        self.is_long = reading.reader.size() > LONG_PAGE;
         let Reading {
             reader,
             base,
@@ -974,6 +1053,12 @@ impl Loading {
             return None;
         }
         let mut at = drafts.next;
+        if let (Some(since), false) = (
+            self.waits_since,
+            matches!(self.page.stage, Stage::Reading(_)),
+        ) {
+            at = at.max(since + BEFORE_GOING_WITHOUT);
+        }
         if !page.shown && self.sheets.top_waiting() {
             at = at.max(drafts.answered + LONGEST_WAIT);
         }
@@ -1026,6 +1111,59 @@ impl Loading {
             drafts.took = Duration::ZERO;
         }
         true
+    }
+
+    /// Copies the start of the page once that is there, and starts to make a draft of it
+    /// once it is known that the page needs one. Says whether there is such a draft now.
+    fn show_start(&mut self, page: &Page) -> bool {
+        let Some(drafts) = &mut self.drafts else {
+            return false;
+        };
+        if matches!(drafts.start, Start::Over) {
+            return false;
+        }
+        let reading = match &self.page.stage {
+            Stage::Reading(reading) => Some(&reading.reader),
+            _ => None,
+        };
+        // Another draft was first, or the page itself soon is.
+        if page.shown || (reading.is_none() && !self.is_long) {
+            drafts.start = Start::Over;
+            return false;
+        }
+        if page.viewport.is_none() || page.hidden {
+            return false;
+        }
+        match &drafts.start {
+            Start::ToCome => {
+                let Some(reader) = reading.filter(|reader| reader.nodes() >= START_NODES) else {
+                    return false;
+                };
+                let mut copy = Copy::default();
+                // So few that it needs no breaks.
+                if reader.copy(&mut copy, &mut Pace::unlimited()) != Progress::Done {
+                    return false;
+                }
+                drafts.start = Start::Over;
+                if let Some(mut document) = copy.finish() {
+                    open_details(&mut document);
+                    let mut draft = Box::new(Making::new(Stage::Links, true));
+                    draft.made.base = Base::of_page(&document, &self.address);
+                    draft.made.document = Arc::new(document);
+                    self.sheets.want_all(&draft.made.document, &draft.made.base);
+                    drafts.start = Start::Copied(draft);
+                }
+                false
+            }
+            Start::Copied(_) if self.is_long && !self.sheets.top_waiting() => {
+                if let Start::Copied(draft) = std::mem::replace(&mut drafts.start, Start::Over) {
+                    drafts.making = Some(draft);
+                    drafts.took = Duration::ZERO;
+                }
+                true
+            }
+            _ => false,
+        }
     }
 
     /// Works on the draft being made, and shows it when it is done.
@@ -1117,6 +1255,7 @@ impl Loading {
                     hidden: page.hidden,
                     all_here: false,
                     kept_files: 0,
+                    is_last: false,
                 };
                 draft.after(stage, &mut self.sheets, &mut around, pace)
             }
@@ -1257,8 +1396,33 @@ impl Page {
         let progress = self.go_on(pace);
         if progress != Progress::More {
             self.decode_pictures(false, pace);
+            self.try_pictures(pace);
         }
-        progress == Progress::More || self.decoded.awaits(false)
+        progress == Progress::More || self.has_more_to_decode()
+    }
+
+    /// Whether there is something to do right away though the page is complete.
+    fn has_more_to_decode(&self) -> bool {
+        self.decoded.awaits(false) || (self.untried.is_some() && self.loading.is_none())
+    }
+
+    /// Looks for damaged pictures among those that were not tried while the page loaded, once
+    /// there is nothing else to do. The page is made again without them.
+    fn try_pictures(&mut self, pace: &mut Pace) {
+        if self.loading.is_some() || self.decoded.awaits(false) || self.untried.is_none() {
+            return;
+        }
+        while self.images.has_untried() {
+            if pace.ends_before_long_step() {
+                return;
+            }
+            self.images.try_next();
+        }
+        if let Some(untried) = self.untried.take()
+            && self.images.has_damaged()
+        {
+            self.loading = Some(Box::new(Loading::without_damaged(self, untried)));
+        }
     }
 
     /// Decodes the pictures that are still to come for what was drawn last, or only those
@@ -1276,7 +1440,7 @@ impl Page {
     /// How long until there is something to do although nothing arrived: call
     /// [`Page::work`] again after that. `None` if there is nothing before then.
     pub fn resumes_in(&self) -> Option<Duration> {
-        if self.decoded.awaits(false) {
+        if self.has_more_to_decode() {
             return Some(Duration::ZERO);
         }
         let draft = self.loading.as_ref().and_then(|l| l.draft_due(self));
@@ -1339,6 +1503,8 @@ impl Page {
             Some(again) => self.restyling_took = again.took,
             None => self.events.push_back(Event::Complete),
         }
+        let has_untried = self.images.has_untried();
+        self.untried = has_untried.then_some(Untried(page.pictures));
         self.kept = page.rules.map(|rules| {
             Box::new(Kept {
                 rules,

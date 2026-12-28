@@ -55,6 +55,8 @@ pub struct Parsed {
 pub struct Reader {
     tokenizer: Tokenizer,
     builder: TreeBuilder,
+    /// See [`Reader::stop_at`].
+    stops_at: Option<usize>,
 }
 
 impl Reader {
@@ -62,7 +64,13 @@ impl Reader {
         Reader {
             tokenizer: Tokenizer::new(),
             builder: TreeBuilder::new(limits),
+            stops_at: None,
         }
+    }
+
+    /// Has [`Reader::read`] end once as soon as there are so many nodes.
+    pub fn stop_at(&mut self, nodes: usize) {
+        self.stops_at = Some(nodes);
     }
 
     pub fn add(&mut self, text: &str) {
@@ -79,7 +87,12 @@ impl Reader {
     pub fn read(&mut self, pace: &mut Pace) -> Progress {
         // Past the limit everything else is passed over.
         while !self.builder.too_large {
-            if pace.ends_before_step() {
+            if self
+                .stops_at
+                .take_if(|nodes| self.builder.nodes.len() >= *nodes)
+                .is_some()
+                || pace.ends_before_step()
+            {
                 return Progress::More;
             }
             self.tokenizer

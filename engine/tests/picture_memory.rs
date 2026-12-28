@@ -391,3 +391,34 @@ fn a_small_page_needs_no_room_at_any_moment_of_its_loading() {
         }
     }
 }
+
+/// Only the first pictures are tried before the page is complete. A damaged one further down
+/// is found soon after, and the page ends as if it had been known from the start.
+#[test]
+fn a_damaged_picture_far_down_is_found_after_the_page_is_complete() {
+    const COUNT: u32 = 24;
+    let mut files: Vec<PageFile> = (0..COUNT).map(|n| striped(n, 700, 700)).collect();
+    let damaged = &mut files[20].bytes;
+    damaged.truncate(damaged.len() / 2);
+    let html: String = (0..COUNT)
+        .map(|n| format!("<p>Before {n}<br><img src={n}.png>"))
+        .collect();
+    let mut page = open(&html, &files, SCREEN);
+    draw(&mut page, SCREEN);
+    scroll(&mut page, 6000.0);
+    draw(&mut page, SCREEN);
+    assert!(
+        rest(&mut page),
+        "nothing changed after the page was complete"
+    );
+    let mut expected = whole(&html, &files);
+    assert!(expected.set_viewport(SCREEN));
+    scroll(&mut expected, 6000.0);
+    for _ in 0..16 {
+        let (ours, theirs) = (draw(&mut page, SCREEN), draw(&mut expected, SCREEN));
+        assert!(ours.pixels() == theirs.pixels());
+        scroll(&mut page, 1000.0);
+        scroll(&mut expected, 1000.0);
+        rest(&mut page);
+    }
+}
