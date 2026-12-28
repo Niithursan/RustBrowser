@@ -1024,6 +1024,7 @@ impl<W: Write, M: Memory> Loop<'_, W, M> {
                     },
                 }
             }
+            Event::Forwards(address) => ToBrowser::Forwards { address },
             Event::Wanted(wanted) => return self.want(&wanted),
             Event::Ready if self.stays_hidden() => return Ok(()),
             Event::Ready => return self.ready(),
@@ -1466,6 +1467,7 @@ mod tests {
                 message,
                 ToBrowser::Wanted { .. }
                     | ToBrowser::StyleSheetMissing { .. }
+                    | ToBrowser::Forwards { .. }
                     | ToBrowser::Ready
                     | ToBrowser::Complete
             )
@@ -2678,6 +2680,24 @@ mod tests {
         let problem = SheetProblem::Missing;
         let missing = ToBrowser::StyleSheetMissing { number: 0, problem };
         assert!(sent.contains(&missing), "{sent:?}");
+    }
+
+    #[test]
+    fn a_page_that_forwards_stays_and_says_where_to() {
+        let mut memory = memory_with(&[(7, 40 * 30 * 4)]);
+        let (_, sent, _) = converse(&mut memory, None, |browser| {
+            browser.does(&fonts_message());
+            browser.does(&size(1, 40, 30, 7));
+            browser.say(&start(1, 0.0, "https://a.example/"));
+            let html = b"<meta http-equiv=refresh content='0; url=/next'><p>Text";
+            browser.say(&ToPage::Contents(html.to_vec()));
+            browser.say(&ToPage::End);
+            browser.hear_until(&ToBrowser::Complete);
+        });
+        let address = "https://a.example/next".to_owned();
+        let forwards = ToBrowser::Forwards { address };
+        let said = sent.iter().filter(|message| **message == forwards);
+        assert_eq!(said.count(), 1, "{sent:?}");
     }
 
     #[test]

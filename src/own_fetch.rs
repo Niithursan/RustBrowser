@@ -191,6 +191,8 @@ pub enum ForPage {
         sent: Sent,
         /// What the server answered with, which the page process is not told.
         status: u16,
+        /// Where a header of the answer would forward the page to, which it is not told either.
+        forwards_to: Option<String>,
     },
     Contents(Vec<u8>),
     /// The page's contents end here, which may not have been all of them.
@@ -477,13 +479,18 @@ impl SiteLoads {
                 }
                 None
             }
-            Step::Page { text, status } => {
+            Step::Page {
+                text,
+                status,
+                forwards_to,
+            } => {
                 self.has_page = true;
                 let (address, sent) = opening(text);
                 Some(ForPage::Open {
                     address,
                     sent,
                     status,
+                    forwards_to: forwards_to.map(|to| to.as_str().to_owned()),
                 })
             }
             Step::PageContents(piece) => Some(ForPage::Contents(piece)),

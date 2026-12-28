@@ -278,6 +278,8 @@ struct Reading {
     base: Base,
     /// There was a `<base>` already.
     has_base: bool,
+    /// It said where it forwards to.
+    forwards: bool,
     /// The last look at it ended before all that is there was read.
     goes_on: bool,
 }
@@ -672,6 +674,7 @@ impl Loading {
             reader: html::Reader::new(sent),
             base: Base::at(address),
             has_base: false,
+            forwards: false,
             goes_on: false,
         };
         let mut loading = Loading::at(address, Stage::Reading(Box::new(reading)));
@@ -907,12 +910,22 @@ impl Loading {
             reader,
             base,
             has_base,
+            forwards,
             ..
         } = &mut *reading;
-        reader.found(|element, in_head| match element.attribute("href") {
-            Some(written) if element.name == "base" => {
-                if !std::mem::replace(has_base, true) {
+        reader.found(|element, in_head| match element.name.as_str() {
+            "base" => {
+                if let Some(written) = element.attribute("href")
+                    && !std::mem::replace(has_base, true)
+                {
                     *base = base.with(written);
+                }
+            }
+            "meta" if *forwards => {}
+            "meta" => {
+                if let Some(to) = base.forward(element, &self.address) {
+                    *forwards = true;
+                    page.events.push_back(Event::Forwards(to));
                 }
             }
             _ => self.sheets.want_linked(element, base, in_head),

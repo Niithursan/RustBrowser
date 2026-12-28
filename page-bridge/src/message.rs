@@ -122,10 +122,11 @@ pub enum Kind {
     CopyEnd = 118,
     MarkedLine = 119,
     Found = 120,
+    Forwards = 121,
 }
 
 impl Kind {
-    const ALL: [Kind; 50] = [
+    const ALL: [Kind; 51] = [
         Kind::Fonts,
         Kind::Open,
         Kind::Size,
@@ -176,6 +177,7 @@ impl Kind {
         Kind::CopyEnd,
         Kind::MarkedLine,
         Kind::Found,
+        Kind::Forwards,
     ];
 
     /// The longest contents of any message to the browser.
@@ -252,6 +254,7 @@ impl MessageKind for Kind {
             Kind::CopyEnd => 5,
             Kind::MarkedLine => 8 + MARKED_LINE,
             Kind::Found => 13,
+            Kind::Forwards => 4 + MAX_ADDRESS,
         }
     }
 }
@@ -667,6 +670,11 @@ pub enum ToBrowser {
         number: u32,
         problem: SheetProblem,
     },
+    /// The page would go to this address by itself. It says so once, and goes nowhere: the
+    /// browser asks the person.
+    Forwards {
+        address: String,
+    },
     /// The answer to [`ToPage::MenuAsked`] with this number: whether that point is on marked
     /// text, and where the link there leads, if there is one.
     MenuAt {
@@ -945,6 +953,10 @@ impl Writer {
                 out.extend(number.to_le_bytes());
                 out.push(*problem as u8);
                 Kind::StyleSheetMissing
+            }
+            ToBrowser::Forwards { address } => {
+                put_text(&mut out, address);
+                Kind::Forwards
             }
             ToBrowser::MenuAt {
                 number,
@@ -1302,6 +1314,9 @@ fn read_to_browser(kind: Kind, contents: &[u8]) -> Result<ToBrowser, Refused> {
                 _ => return Err(Refused::BadValue),
             },
         },
+        Kind::Forwards => ToBrowser::Forwards {
+            address: fields.text(MAX_ADDRESS)?,
+        },
         Kind::MenuAt => ToBrowser::MenuAt {
             number: fields.word()?,
             marked: fields.flag()?,
@@ -1501,6 +1516,9 @@ mod tests {
     fn every_message_to_the_browser() -> Vec<ToBrowser> {
         vec![
             ToBrowser::Started { refused: 5 },
+            ToBrowser::Forwards {
+                address: "mailto:é@a.example".into(),
+            },
             ToBrowser::Picture {
                 size: 3,
                 complete: true,

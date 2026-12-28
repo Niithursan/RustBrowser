@@ -135,7 +135,7 @@ impl Reader {
         Progress::Done
     }
 
-    /// Goes through the `<base>` and `<link>` elements read since this was last
+    /// Goes through the `<base>`, `<link>` and `<meta>` elements read since this was last
     /// called, in order, without those in templates, and says of each whether it is in
     /// the page's `<head>`.
     pub fn found(&mut self, mut each: impl FnMut(&Element, bool)) {
@@ -658,7 +658,7 @@ impl TreeBuilder {
         let id = self.element_from_tag(tag, Namespace::Html)?;
         let place = self.insertion_place(None);
         self.insert_at(place, id);
-        if matches!(tag.name.as_str(), "base" | "link") && !self.has_template_on_stack() {
+        if matches!(tag.name.as_str(), "base" | "link" | "meta") && !self.has_template_on_stack() {
             self.found.push(id);
         }
         Some(id)

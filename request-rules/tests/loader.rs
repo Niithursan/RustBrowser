@@ -1061,9 +1061,54 @@ fn a_page_is_told_with_the_status_of_its_last_answer() {
         let id = tab.sent_to("a.example/there").id;
         tab.end(id);
         let told = tab.said.iter().find_map(|step| match step {
-            Step::Page { text, status } => Some((text.address.as_str(), *status)),
+            Step::Page { text, status, .. } => Some((text.address.as_str(), *status)),
             _ => None,
         });
         assert_eq!(told, Some(("https://a.example/there", status)));
+    }
+}
+
+/// A page that forwards by a header is a page like any other, and only told of.
+#[test]
+fn a_page_is_told_with_where_its_header_forwards_to() {
+    let from = "https://a.example/there?a";
+    for (header, address) in [
+        ("0; url=/next", Some("https://a.example/next")),
+        (
+            "300;https://b.example/#part",
+            Some("https://b.example/#part"),
+        ),
+        ("5; url='http://b.example'", Some("http://b.example/")),
+        ("0; url=/ü", Some("https://a.example/%C3%BC")),
+        ("0; url=mailto:x@b.example", Some("mailto:x@b.example")),
+        // It loads itself again.
+        ("300", None),
+        ("0; url=", None),
+        ("0; url=?a", None),
+        ("0; url=#part", None),
+        ("0; url=http://a.example/there?a", None),
+        // These say nothing.
+        ("", None),
+        ("/next", None),
+        ("0; url=https://a b/", None),
+    ] {
+        let mut tab = Tab::on("https://a.example/");
+        // Only the last answer is a page.
+        let away = [("location", "/there?a"), ("refresh", "0; url=/other")];
+        tab.answer("a.example/", 302, &away);
+        let html = [("content-type", "text/html"), ("refresh", header)];
+        tab.answer("a.example/there?a", 200, &html);
+        let id = tab.sent_to("a.example/there?a").id;
+        tab.end(id);
+        let told = tab.said.iter().find_map(|step| match step {
+            Step::Page {
+                text, forwards_to, ..
+            } => Some((text.address.as_str(), forwards_to.as_ref())),
+            _ => None,
+        });
+        let (shown, forwards_to) = told.unwrap();
+        assert_eq!(shown, from);
+        assert_eq!(forwards_to.map(WebAddress::as_str), address, "{header}");
+        assert_eq!(tab.sent, 2, "{header}: it was followed");
     }
 }
