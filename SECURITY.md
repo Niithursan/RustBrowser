@@ -521,10 +521,12 @@ How each page process is kept apart and held to its limits:
   it is asked, looks whether every page process could be read in the last round, and
   tells the two cases apart. With either, test pages still open; real sites, once they
   exist, must not.
-- **Pages that are too large.** The engine stops reading at 2 million nodes, stops making
-  boxes and text at about 850 MiB of estimated memory, styles and the tracks of grids included, and stops a picture at 1 million
-  drawing steps. Style rules are not in that estimate, so a page with very many can still be
-  ended at 1 GiB (#299). The page then shows what it has and the browser's own notice bar says
+- **Pages that are too large.** The engine stops reading at 2 million nodes, of which
+  attributes count as more, stops making boxes and text at about 850 MiB of estimated
+  memory, styles and the tracks of grids included, leaves out style rules past 300 MiB of
+  their own and lines of text past 500,000, and stops a picture at 1 million drawing steps.
+  Pages made to have as much as possible of one thing took at most 834 MiB of the 1 GiB in a
+  real page process (2026-12-27), and tests hold several of them below 900. The page then shows what it has and the browser's own notice bar says
   so, in the browser's words; the page process sends only a code.
 - **What is missing from a page.** The page process says that a style sheet named at the
   page's top is missing, damaged or too large, by the number it asked for it with. A number
