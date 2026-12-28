@@ -58,6 +58,63 @@ pub struct Glyph {
     pub y: f32,
 }
 
+/// The shapes of a paragraph. Nearly all stand where the pen is, so that is said only of
+/// the others: a long page has very many.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Glyphs {
+    /// Their numbers in the font, which has no larger ones.
+    ids: Vec<u16>,
+    /// Which stand beside the pen, in their order, and where.
+    moved: Vec<(u32, [f32; 2])>,
+}
+
+impl Glyphs {
+    pub fn len(&self) -> usize {
+        self.ids.len()
+    }
+
+    fn reserve(&mut self, more: usize) {
+        self.ids.reserve(more);
+    }
+
+    pub fn shrink_to_fit(&mut self) {
+        self.ids.shrink_to_fit();
+        self.moved.shrink_to_fit();
+    }
+
+    fn push(&mut self, glyph: Glyph) {
+        if (glyph.x, glyph.y) != (0.0, 0.0) {
+            let at = u32::try_from(self.ids.len()).unwrap_or(u32::MAX);
+            self.moved.push((at, [glyph.x, glyph.y]));
+        }
+        self.ids
+            .push(u16::try_from(glyph.id.to_u32()).unwrap_or_default());
+    }
+
+    /// Those in this range; none if it is not all there.
+    pub fn range(&self, range: Range<usize>) -> impl Iterator<Item = Glyph> + '_ {
+        let first = self
+            .moved
+            .partition_point(|&(at, _)| (at as usize) < range.start);
+        let mut moved = self
+            .moved
+            .get(first..)
+            .unwrap_or_default()
+            .iter()
+            .peekable();
+        let ids = self.ids.get(range.clone()).unwrap_or_default();
+        range.zip(ids).map(move |(at, &id)| {
+            let place = moved.next_if(|(moved, _)| *moved as usize == at);
+            let [x, y] = place.map_or([0.0, 0.0], |&(_, place)| place);
+            Glyph {
+                id: GlyphId::new(u32::from(id)),
+                x,
+                y,
+            }
+        })
+    }
+}
+
 /// The hyphen drawn where a line ends at a soft hyphen.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Hyphen {
@@ -256,7 +313,7 @@ impl<'a> Shaper<'a> {
         script: Option<Script>,
         style: &ComputedStyle,
         letters: &mut Vec<Letter>,
-        glyphs: &mut Vec<Glyph>,
+        glyphs: &mut Glyphs,
     ) {
         let Some(file) = self.fonts.shaping(style.face()) else {
             return;
@@ -319,7 +376,7 @@ impl<'a> Shaper<'a> {
         scale: f32,
         style: &ComputedStyle,
         letters: &mut Vec<Letter>,
-        glyphs: &mut Vec<Glyph>,
+        glyphs: &mut Glyphs,
     ) {
         // Every grapheme starts a letter. Most text has one for each byte.
         let starts: Option<Vec<usize>> = (!text.is_ascii()).then(|| {
@@ -420,9 +477,10 @@ mod tests {
         let mut style = ComputedStyle::initial();
         style.font_size = 18.0;
         change(&mut style);
-        let (mut letters, mut glyphs) = (Vec::new(), Vec::new());
+        let (mut letters, mut glyphs) = (Vec::new(), Glyphs::default());
         let script = text.chars().find_map(script);
         Shaper::new(&fonts).shape(text, 0, script, &style, &mut letters, &mut glyphs);
+        let glyphs = glyphs.range(0..glyphs.len()).collect();
         (letters, glyphs)
     }
 

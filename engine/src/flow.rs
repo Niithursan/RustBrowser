@@ -45,7 +45,7 @@ use crate::style::{
     self, Align, Alignment, BOTTOM, Clear, ComputedStyle, Display, Float, LEFT, Position, RIGHT,
     Size, Styles, TOP, TextTransform, WhiteSpace, WordBreak,
 };
-use crate::text::{self, Glyph, Hyphen, Letter, Shaper};
+use crate::text::{self, Glyphs, Hyphen, Letter, Shaper};
 use icu_segmenter::options::{LineBreakOptions, LineBreakWordOption};
 use icu_segmenter::{LineSegmenter, LineSegmenterBorrowed};
 use std::borrow::Cow;
@@ -358,7 +358,7 @@ pub struct Paragraph {
     /// The tokens between two places where a line may end.
     pub chunks: Vec<Chunk>,
     pub letters: Vec<Letter>,
-    pub glyphs: Vec<Glyph>,
+    pub glyphs: Glyphs,
     /// Its first line is its block container's first, which `text-indent`
     /// moves.
     pub first: bool,
@@ -1407,7 +1407,7 @@ impl Reading<'_> {
 
     /// How wide a text is on one line.
     fn width(&mut self, text: &str, style: &ComputedStyle) -> f32 {
-        let (mut letters, mut glyphs) = (Vec::new(), Vec::new());
+        let (mut letters, mut glyphs) = (Vec::new(), Glyphs::default());
         let text = &*in_case(text, style.text_transform);
         let script = text.chars().find_map(text::script);
         self.shaper

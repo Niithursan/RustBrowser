@@ -855,6 +855,18 @@ impl Tile<'_> {
     }
 }
 
+impl Bitmap {
+    /// These columns and rows of it as it is.
+    fn whole(&self, (columns, rows): (Vec<u32>, Vec<u32>)) -> Tile<'_> {
+        Tile {
+            pixels: self.pixels.as_slice().into(),
+            stride: self.width as usize,
+            columns,
+            rows,
+        }
+    }
+}
+
 impl Scaled {
     /// Drops those that are not to stay.
     fn retain(&mut self, stays: impl Fn(&ScaledKey) -> bool) {
@@ -864,6 +876,14 @@ impl Scaled {
 
     fn has(&self, key: ScaledKey) -> bool {
         self.kept.iter().any(|(kept, _)| *kept == key)
+    }
+
+    /// Gives one away, if it is there.
+    fn take(&mut self, key: ScaledKey) -> Option<Vec<u8>> {
+        let at = self.kept.iter().position(|(kept, _)| *kept == key)?;
+        let (_, pixels) = self.kept.remove(at);
+        self.used -= pixels.len();
+        Some(pixels)
     }
 
     /// Makes one before it is drawn, if there is room for it beside the others: all that
@@ -898,12 +918,7 @@ impl Scaled {
         let [across, down] = sides;
         let (width, height) = (across.length as usize, down.length as usize);
         if (across.length, down.length) == (bitmap.width, bitmap.height) {
-            return Tile {
-                pixels: bitmap.pixels.as_slice().into(),
-                stride: width,
-                columns,
-                rows,
-            };
+            return bitmap.whole((columns, rows));
         }
         let cost = width.saturating_mul(height).saturating_mul(4);
         // The whole is worth making when most of it is drawn anyway.

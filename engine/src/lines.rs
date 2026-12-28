@@ -194,11 +194,11 @@ impl Letters {
             .map_or(0, |letter| letter.glyphs());
         let shapes = self.placed().flat_map(move |(letter, left)| {
             let to = letter.glyphs();
-            let shapes = self.paragraph.glyphs.get(from..to).unwrap_or_default();
+            let shapes = self.paragraph.glyphs.range(from..to);
             from = to;
-            shapes.iter().map(move |shape| Glyph {
+            shapes.map(move |shape| Glyph {
                 x: left + shape.x,
-                ..*shape
+                ..shape
             })
         });
         let hyphen = self.hyphen.map(|(id, x)| Glyph { id, x, y: 0.0 });

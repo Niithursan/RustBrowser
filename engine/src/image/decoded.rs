@@ -196,11 +196,23 @@ struct Awaited {
     rank: Rank,
 }
 
+/// All that is left of a picture past the edge of the screen: its pixels at the one size that
+/// the page shows it at, which mostly take much less than what they were made from.
+#[derive(Debug)]
+struct Settled {
+    sides: [Side; 2],
+    bitmap: Bitmap,
+    /// The page shows it at another size by now. It only stands for the right one.
+    is_old: bool,
+}
+
 /// The decoded pictures of a page.
 #[derive(Debug, Default)]
 pub struct Decoded {
     held: HashMap<Key, Bitmap>,
-    /// What those take.
+    /// Those of which only one size is left. None of them is held too.
+    settled: HashMap<Key, Settled>,
+    /// What both take.
     bytes: usize,
     scaled: Scaled,
     /// The pictures that are not too far away from what was drawn last.
@@ -209,8 +221,13 @@ pub struct Decoded {
     awaited: VecDeque<Awaited>,
     /// The exact sizes of those that are needed.
     sizes: HashSet<ScaledKey>,
+    /// Those that are needed at more than one.
+    mixed: HashSet<Key>,
     /// Those that are to be scaled to them once all are decoded, so that no drawing has to.
     to_scale: Vec<ScaledKey>,
+    /// One past the edge of the screen that was just decoded. It settles before the next one
+    /// is, so that they are never all there in full.
+    fresh: Option<Key>,
     /// What there is for pixels, with what decoding takes.
     memory: usize,
     /// The same as long as the page loads.
@@ -252,6 +269,7 @@ impl Decoded {
     pub fn stop(&mut self) {
         self.awaited.clear();
         self.to_scale.clear();
+        self.fresh = None;
     }
 
     /// Finds out what is to be decoded for a drawing, and decodes what it shows: all of it,
@@ -260,6 +278,7 @@ impl Decoded {
         self.memory = images.memory();
         self.needed.clear();
         self.sizes.clear();
+        self.mixed.clear();
         self.stop();
         for (place, shown) in uses.iter().enumerate() {
             let distance = shown.distance(screen);
@@ -274,8 +293,13 @@ impl Decoded {
                 level: shown.level,
             };
             let size = (key, shown.sides);
-            if self.sizes.insert(size) && distance <= NEAR && !self.scaled.has(size) {
-                self.to_scale.push(size);
+            if self.sizes.insert(size) {
+                if self.needed.contains_key(&key) {
+                    self.mixed.insert(key);
+                }
+                if distance <= NEAR && (distance > 0.0 || !self.scaled.has(size)) {
+                    self.to_scale.push(size);
+                }
             }
             let rank = Rank { distance, place };
             let first = self.needed.entry(key).or_insert(Rank::LAST);
@@ -290,10 +314,16 @@ impl Decoded {
                 *first = rank;
             }
         }
+        for (key, settled) in &mut self.settled {
+            let size = (*key, settled.sides);
+            settled.is_old = self.mixed.contains(key) || !self.sizes.contains(&size);
+        }
+        let (needed, settled) = (&self.needed, &self.settled);
+        let is_settled = |key: &Key| settled.get(key).is_some_and(|settled| !settled.is_old);
         // Only the nearest place of each counts.
-        let needed = &self.needed;
         self.awaited
-            .retain(|next| needed.get(&next.key) == Some(&next.rank));
+            .retain(|next| needed.get(&next.key) == Some(&next.rank) && !is_settled(&next.key));
+        self.to_scale.retain(|(key, _)| !is_settled(key));
         let awaited = self.awaited.make_contiguous();
         awaited.sort_by(|a, b| a.rank.order(&b.rank));
         self.drop_the_rest();
@@ -326,12 +356,16 @@ impl Decoded {
     /// Decodes the next one, if there is memory for it, or scales one when all are decoded.
     /// Whether the screen looks different with it.
     pub fn go_on(&mut self, images: &Images) -> bool {
+        if let Some(fresh) = self.fresh.take()
+            && let Some(at) = self.to_scale.iter().position(|(key, _)| *key == fresh)
+        {
+            let size = self.to_scale.swap_remove(at);
+            self.scale(size);
+            return false;
+        }
         let Some(next) = self.awaited.pop_front() else {
-            if let Some(size) = self.to_scale.pop()
-                && let Some(bitmap) = self.held.get(&size.0)
-            {
-                let most = self.most_scaled();
-                self.scaled.make_early(size, bitmap, most);
+            if let Some(size) = self.to_scale.pop() {
+                self.scale(size);
             }
             return false;
         };
@@ -339,11 +373,64 @@ impl Decoded {
         let is_seen = bitmap.is_some() && next.rank.distance == 0.0;
         if let Some(bitmap) = bitmap {
             self.hold(next.key, bitmap);
+            self.fresh = (next.rank.distance > 0.0).then_some(next.key);
         }
         if self.awaited.is_empty() {
             self.drop_the_rest();
         }
         is_seen
+    }
+
+    /// Makes the copy of a picture at the exact size. Past the edge of the screen that is all
+    /// that is kept of it, if it takes less.
+    fn scale(&mut self, size: ScaledKey) {
+        let (key, sides) = size;
+        let Some(bitmap) = self.held.get(&key) else {
+            return;
+        };
+        let [width, height] = sides.map(|side| side.length);
+        let is_smaller = super::bytes_of(width, height) < bitmap.pixels.len();
+        if !is_smaller || self.mixed.contains(&key) || self.rank(&key).distance == 0.0 {
+            let most = self.most_scaled();
+            self.scaled.make_early(size, bitmap, most);
+            return;
+        }
+        let pixels = self.scaled.take(size).unwrap_or_else(|| {
+            let [columns, rows] = sides.map(|side| (0..side.length).collect::<Vec<u32>>());
+            scale(bitmap, sides, &columns, &rows)
+        });
+        self.let_go(&key);
+        self.bytes += pixels.len();
+        let bitmap = Bitmap {
+            width,
+            height,
+            pixels,
+        };
+        let is_old = false;
+        let settled = Settled {
+            sides,
+            bitmap,
+            is_old,
+        };
+        self.settled.insert(key, settled);
+    }
+
+    /// Lets go of the pixels of one picture.
+    fn let_go(&mut self, key: &Key) {
+        let held = self.held.remove(key);
+        let settled = self.settled.remove(key).map(|settled| settled.bitmap);
+        for gone in held.into_iter().chain(settled) {
+            self.bytes -= gone.pixels.len();
+        }
+    }
+
+    /// All that are there, with what they take.
+    fn all(&self) -> impl Iterator<Item = (&Key, usize)> {
+        let settled = self.settled.iter();
+        let settled = settled.map(|(key, settled)| (key, settled.bitmap.pixels.len()));
+        let held = self.held.iter();
+        held.map(|(key, bitmap)| (key, bitmap.pixels.len()))
+            .chain(settled)
     }
 
     fn make(&mut self, images: &Images, next: &Awaited) -> Option<Bitmap> {
@@ -373,10 +460,9 @@ impl Decoded {
     }
 
     fn hold(&mut self, key: Key, bitmap: Bitmap) {
+        self.let_go(&key);
         self.bytes += bitmap.pixels.len();
-        if let Some(before) = self.held.insert(key, bitmap) {
-            self.bytes -= before.pixels.len();
-        }
+        self.held.insert(key, bitmap);
     }
 
     /// How much the others may take beside `bytes` more that take `working` until they are
@@ -388,9 +474,9 @@ impl Decoded {
         if self.bytes() <= most {
             return Some(most);
         }
-        let first = self.held.iter();
+        let first = self.all();
         let first = first.filter(|(key, _)| self.rank(key).order(&rank).is_le());
-        let first: usize = first.map(|(_, bitmap)| bitmap.pixels.len()).sum();
+        let first: usize = first.map(|(_, bytes)| bytes).sum();
         (first <= most).then_some(most)
     }
 
@@ -425,14 +511,12 @@ impl Decoded {
             return;
         }
         self.scaled = Scaled::default();
-        let mut keys: Vec<Key> = self.held.keys().copied().collect();
+        let mut keys: Vec<Key> = self.all().map(|(key, _)| *key).collect();
         keys.sort_by(|a, b| self.rank(a).order(&self.rank(b)));
         while self.bytes > most
             && let Some(key) = keys.pop()
         {
-            if let Some(gone) = self.held.remove(&key) {
-                self.bytes -= gone.pixels.len();
-            }
+            self.let_go(&key);
         }
     }
 
@@ -441,13 +525,10 @@ impl Decoded {
     fn drop_the_rest(&mut self) {
         let awaited: HashSet<u64> = self.awaited.iter().map(|next| next.key.file).collect();
         let needed = &self.needed;
-        let mut bytes = 0;
-        self.held.retain(|key, bitmap| {
-            let stays = needed.contains_key(key) || awaited.contains(&key.file);
-            bytes += if stays { bitmap.pixels.len() } else { 0 };
-            stays
-        });
-        self.bytes = bytes;
+        let stays = |key: &Key| needed.contains_key(key) || awaited.contains(&key.file);
+        self.held.retain(|key, _| stays(key));
+        self.settled.retain(|key, _| stays(key));
+        self.bytes = self.all().map(|(_, bytes)| bytes).sum();
         let (held, sizes) = (&self.held, &self.sizes);
         self.scaled
             .retain(|size| sizes.contains(size) && held.contains_key(&size.0));
@@ -488,12 +569,27 @@ impl Decoded {
         let level = level(header.size(), across.length, down.length);
         let file = file.number;
         let exact = Key { file, level };
+        let settled = self.settled.get(&exact);
+        if let Some(settled) = settled.filter(|settled| settled.sides == sides) {
+            return Some(settled.bitmap.whole((columns, rows)));
+        }
         let key = if self.held.contains_key(&exact) {
             exact
         } else {
             let smaller = (level..=MOST_HALVED).map(|level| Key { file, level });
             let mut smaller = smaller.filter(|key| self.held.contains_key(key));
-            self.larger(exact).or_else(|| smaller.next())?
+            match self.larger(exact).or_else(|| smaller.next()) {
+                Some(key) => key,
+                None => {
+                    // What is left of it at another size stands for it, but is not kept.
+                    let levels = (0..=MOST_HALVED).map(|level| Key { file, level });
+                    let (key, settled) = levels
+                        .into_iter()
+                        .find_map(|key| Some((key, self.settled.get(&key)?)))?;
+                    let bitmap = &settled.bitmap;
+                    return Some(self.scaled.tile(key, bitmap, sides, (columns, rows), 0));
+                }
+            }
         };
         let most = self.most_scaled();
         let bitmap = self.held.get(&key)?;

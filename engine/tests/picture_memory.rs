@@ -250,8 +250,8 @@ fn a_picture_below_the_screen_is_scaled_to_its_exact_size_before_it_is_seen() {
     let mut page = open(&html, &images, SCREEN);
     draw(&mut page, SCREEN);
     assert!(!rest(&mut page));
-    let ready = (300 * 200 + 210 * 140) * 4;
-    assert_eq!(page.picture_memory(), ready);
+    // What it was made from is gone.
+    assert_eq!(page.picture_memory(), 210 * 140 * 4);
     // At another size, the copy for the size before goes.
     let zoomed = Viewport {
         scale: 1.2,
@@ -260,7 +260,40 @@ fn a_picture_below_the_screen_is_scaled_to_its_exact_size_before_it_is_seen() {
     assert!(page.set_viewport(zoomed));
     draw(&mut page, zoomed);
     assert!(!rest(&mut page));
-    assert_eq!(page.picture_memory(), (300 * 200 + 252 * 168) * 4);
+    assert_eq!(page.picture_memory(), 252 * 168 * 4);
+}
+
+#[test]
+fn a_picture_looks_the_same_from_the_copy_that_is_kept_past_the_edge() {
+    let images = [striped(1, 300, 200)];
+    let page = |below: &str| {
+        format!("{BLOCKS}<div style='height: 400px'></div><img src=1.png width=210>{below}")
+    };
+    // Alone it is one copy; shown at two sizes, what both are made from stays too.
+    for below in ["", "<img src=1.png width=190>"] {
+        let html = page(&format!("{below}<div style='height: 2000px'></div>"));
+        let mut scrolled = open(&html, &images, SCREEN);
+        draw(&mut scrolled, SCREEN);
+        while rest(&mut scrolled) {}
+        let mut at_once = whole(&html, &images);
+        at_once.set_viewport(SCREEN);
+        for y in [300.0, 200.0, 100.0, -150.0] {
+            scroll(&mut scrolled, y);
+            scroll(&mut at_once, y);
+            let [one, other] = [&mut scrolled, &mut at_once].map(|page| draw(page, SCREEN));
+            assert!(one.pixels() == other.pixels(), "{below} {y}");
+        }
+        // The same when it shows at another size than the one that was kept.
+        let zoomed = Viewport {
+            scale: 1.2,
+            ..SCREEN
+        };
+        for page in [&mut scrolled, &mut at_once] {
+            page.set_viewport(zoomed);
+        }
+        let [one, other] = [&mut scrolled, &mut at_once].map(|page| draw(page, zoomed));
+        assert!(one.pixels() == other.pixels(), "{below}");
+    }
 }
 
 #[test]
