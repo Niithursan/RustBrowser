@@ -524,7 +524,8 @@ How each page process is kept apart and held to its limits:
 - **Pages that are too large.** The engine stops reading at 2 million nodes, of which
   attributes count as more, stops making boxes and text at about 850 MiB of estimated
   memory, styles and the tracks of grids included, leaves out style rules past 300 MiB of
-  their own and lines of text past 500,000 (fewer if many inline boxes go on over them), and stops a picture at 1 million drawing steps.
+  their own and lines of text past 500,000
+  (fewer if many inline boxes go on over them), and stops a picture at 1 million drawing steps.
   Pages made to have as much as possible of one thing took at most 834 MiB of the 1 GiB in a
   real page process (2026-12-27), and tests hold several of them below 900. The page then shows what it has and the browser's own notice bar says
   so, in the browser's words; the page process sends only a code.
