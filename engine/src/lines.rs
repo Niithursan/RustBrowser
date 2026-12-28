@@ -19,7 +19,8 @@ use crate::style::{
     AlignKeyword, BOTTOM, BackgroundImage, Border, BulletShape, Clear, Color, ComputedStyle, LEFT,
     LineHeight, OverflowWrap, RIGHT, Styles, TOP, TextAlign, VerticalAlign,
 };
-use crate::text::Glyph;
+use crate::text::{Glyph, Letter};
+use skrifa::GlyphId;
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::ops::{ControlFlow, Range};
@@ -115,16 +116,94 @@ pub struct TextPiece {
     pub face: Face,
     pub size: f32,
     pub color: Color,
-    /// Each letter: the byte of the node's text it starts at, and its left
-    /// edge from the piece's. The last one ends at the end of `range`, at
-    /// `width`. The drawing list shares them, as it does `glyphs`.
-    pub letters: Arc<Vec<(usize, f32)>>,
-    /// Each shape, from the piece's left edge and baseline, `y` pointing up.
-    pub glyphs: Arc<Vec<Glyph>>,
+    pub letters: Letters,
     /// Lines drawn along it.
     pub strokes: Vec<Stroke>,
     /// Drawn instead of letters: a list item's bullet.
     pub bullet: Option<Bullet>,
+}
+
+/// The letters of a piece, which are some of its paragraph's. Where they go is worked out
+/// when it is asked for: a long page has very many, and most of them are never looked at.
+#[derive(Clone, Debug)]
+pub struct Letters {
+    paragraph: Arc<Paragraph>,
+    /// In [`Paragraph::letters`].
+    range: Range<u32>,
+    /// How much wider each space is.
+    widen: f32,
+    /// Drawn after the last one, this far from the piece's left edge.
+    hyphen: Option<(GlyphId, f32)>,
+    /// In place of all these a tab or a bullet, at this byte of the node's text.
+    alone: Option<usize>,
+}
+
+impl Letters {
+    fn none(paragraph: &Arc<Paragraph>) -> Letters {
+        Letters {
+            paragraph: Arc::clone(paragraph),
+            range: 0..0,
+            widen: 0.0,
+            hyphen: None,
+            alone: None,
+        }
+    }
+
+    fn range(&self) -> Range<usize> {
+        self.range.start as usize..self.range.end as usize
+    }
+
+    /// The paragraph's letters among them, each with its left edge from the piece's.
+    fn placed(&self) -> impl Iterator<Item = (&Letter, f32)> {
+        let mut x = 0.0;
+        let letters = self.paragraph.letters.get(self.range());
+        letters.unwrap_or_default().iter().map(move |letter| {
+            let left = x;
+            x += letter.advance;
+            if letter.is_space() {
+                x += self.widen;
+            }
+            (letter, left)
+        })
+    }
+
+    /// Each letter: the byte of the node's text it starts at, and its left edge from the
+    /// piece's. The last one ends at the end of the piece's `range`, at its `width`.
+    pub fn edges(&self) -> impl Iterator<Item = (usize, f32)> {
+        let source = |letter: &Letter| self.paragraph.source_of(letter.at as usize);
+        let alone = self.alone.map(|at| (at, 0.0));
+        let placed = self.placed().map(move |(letter, x)| (source(letter), x));
+        alone.into_iter().chain(placed)
+    }
+
+    /// The bytes that they start at, from the first to past the last.
+    pub fn bytes(&self) -> Option<Range<usize>> {
+        if let Some(at) = self.alone {
+            return Some(at..at + 1);
+        }
+        let letters = self.paragraph.letters.get(self.range())?;
+        let source = |letter: &Letter| self.paragraph.source_of(letter.at as usize);
+        Some(source(letters.first()?)..source(letters.last()?) + 1)
+    }
+
+    /// Each shape, from the piece's left edge and baseline, `y` pointing up.
+    pub fn glyphs(&self) -> impl Iterator<Item = Glyph> {
+        let before = (self.range.start as usize).checked_sub(1);
+        let mut from = before
+            .and_then(|before| self.paragraph.letters.get(before))
+            .map_or(0, |letter| letter.glyphs());
+        let shapes = self.placed().flat_map(move |(letter, left)| {
+            let to = letter.glyphs();
+            let shapes = self.paragraph.glyphs.get(from..to).unwrap_or_default();
+            from = to;
+            shapes.iter().map(move |shape| Glyph {
+                x: left + shape.x,
+                ..*shape
+            })
+        });
+        let hyphen = self.hyphen.map(|(id, x)| Glyph { id, x, y: 0.0 });
+        shapes.chain(hyphen)
+    }
 }
 
 /// A list item's bullet: a shape in a square at the left edge of its piece.
@@ -189,7 +268,7 @@ pub struct InlineBlock {
 /// What the lines of one paragraph are made from.
 pub struct Setup<'a> {
     pub tree: &'a FlowTree,
-    pub paragraph: &'a Paragraph,
+    pub paragraph: &'a Arc<Paragraph>,
     pub styles: &'a Styles,
     pub fonts: &'a Fonts,
     /// The block container's style.
@@ -430,19 +509,19 @@ pub fn extremes(setup: &Setup<'_>, mut beside: Row) -> (f32, f32) {
     let mut x = indent;
     let mut first = indent;
     for chunk in &setup.paragraph.chunks {
-        for token in setup.tokens(&chunk.tokens) {
+        for token in setup.tokens(&chunk.tokens()) {
             if let Token::Float(flow) = token {
                 let width = (setup.inline_blocks)(*flow).map_or(0.0, |float| float.width);
                 narrowest = narrowest.max(width);
                 beside.add(setup.style_of(*flow).unwrap_or(&initial), width);
             }
         }
-        let measured = setup.measure(&chunk.tokens, 0, x, &|inline| edges.get(inline));
+        let measured = setup.measure(&chunk.tokens(), 0, x, &|inline| edges.get(inline));
         // Where the last part starts that cannot be broken.
         let mut from = -std::mem::take(&mut first);
         if breaks {
             let edges = |inline| edges.get(inline);
-            setup.each_cut(&chunk.tokens, 0, 0.0, &edges, &anywhere, &mut |cut, _| {
+            setup.each_cut(&chunk.tokens(), 0, 0.0, &edges, &anywhere, &mut |cut, _| {
                 if let Some(cut) = cut {
                     narrowest = narrowest.max(cut.x - from);
                     from = cut.x;
@@ -558,16 +637,13 @@ impl<'a> Setup<'a> {
             let Some(Token::Text(text)) = tokens.get_mut(at) else {
                 continue;
             };
-            let start = text.letters.start;
             if let Some(to) = to.filter(|_| at == last) {
-                text.letters.end = text.letters.end.min(start + to);
-                (text.spaces, text.spaces_width, text.hyphen) = (0, 0.0, None);
+                text.end_at(to);
             }
             if at == 0 {
-                text.letters.start = text.letters.end.min(start + from);
-                text.spaces = text.spaces.min(text.letters.len());
+                text.start_at(from);
             }
-            let letters = self.paragraph.letters.get(text.letters.clone());
+            let letters = self.paragraph.letters.get(text.letters());
             text.width = letters.unwrap_or(&[]).iter().map(|l| l.advance).sum();
             if last == 0 {
                 break;
@@ -621,9 +697,9 @@ impl<'a> Setup<'a> {
                 }
                 continue;
             };
-            let breaks = self.run(text.run).is_some_and(|(_, style)| breaks(style));
+            let breaks = self.run(text.run()).is_some_and(|(_, style)| breaks(style));
             let skipped = if at == tokens.start { from } else { 0 };
-            let letters = self.paragraph.letters.get(text.letters.clone());
+            let letters = self.paragraph.letters.get(text.letters());
             for (index, letter) in letters.unwrap_or(&[]).iter().enumerate().skip(skipped) {
                 let here = self.paragraph.text.get(letter.at as usize..);
                 let is = |letters: &[char]| here.is_some_and(|text| text.starts_with(letters));
@@ -635,13 +711,13 @@ impl<'a> Setup<'a> {
                     reached = measured.width;
                 }
                 // Spaces and soft hyphens go with what they are after.
-                let goes_along = letter.joined || is_space || is(&['\u{ad}']);
+                let goes_along = letter.is_joined() || is_space || is(&['\u{ad}']);
                 let before = cut.take().filter(|_| !goes_along);
                 if !is_space && see(before, x + measured.width).is_break() {
                     return;
                 }
                 if breaks {
-                    let letters = Some(index + 1).filter(|&n| n < text.letters.len());
+                    let letters = Some(index + 1).filter(|&n| n < text.letters().len());
                     cut = Some(Cut {
                         end: at + 1,
                         letters,
@@ -670,7 +746,7 @@ impl<'a> Setup<'a> {
             Token::Break(_) | Token::Float(_) | Token::Out(_) => {}
             Token::Text(text) => {
                 measured.width += text.width;
-                measured.spaces = if text.spaces == text.letters.len() {
+                measured.spaces = if text.spaces() == text.letters().len() {
                     measured.spaces + text.spaces_width
                 } else {
                     text.spaces_width
@@ -911,11 +987,11 @@ impl Maker<'_> {
                 } else {
                     Start {
                         chunk: end,
-                        token: chunk.tokens.start,
+                        token: chunk.start(),
                         letters: 0,
                     }
                 };
-                let rest = start.token..chunk.tokens.end;
+                let rest = start.token..chunk.end();
                 let content = self.setup.tokens(&rest).iter().any(Token::is_content);
                 // Only the first word on a line is broken: another goes on to the next one.
                 let is_first = used.is_none();
@@ -979,7 +1055,7 @@ impl Maker<'_> {
                 let closed = is_first && room.closed(*y, height);
                 // What is left of a word can be long, so it is measured only once it fits.
                 let mut broken = None;
-                if start.token > chunk.tokens.start || start.letters > 0 {
+                if start.token > chunk.start() || start.letters > 0 {
                     broken = cut(free);
                 }
                 let mut measured = Measured::default();
@@ -1024,7 +1100,7 @@ impl Maker<'_> {
             }
             // The next chunk starts where the last one on the line ends.
             let before = end.checked_sub(1).and_then(|at| chunks.get(at));
-            let stop = before.map_or(first.token, |chunk| chunk.tokens.end);
+            let stop = before.map_or(first.token, |chunk| chunk.end());
             let span = Span {
                 tokens: first.token..stop,
                 from: first.letters,
@@ -1165,7 +1241,7 @@ impl Maker<'_> {
             if !text.kept {
                 continue;
             }
-            let hidden = letters.get(text.letters.start + *shown..text.letters.end);
+            let hidden = letters.get(text.letters().start + *shown..text.letters().end);
             for letter in hidden.unwrap_or(&[]) {
                 if x + letter.advance > span.width + SLACK {
                     return;
@@ -1184,9 +1260,9 @@ impl Maker<'_> {
                 Token::Open(inline) => self.edge(*inline, LEFT),
                 Token::Close(inline) => self.edge(*inline, RIGHT),
                 Token::Break(_) | Token::Float(_) | Token::Out(_) => 0.0,
-                Token::Text(text) if shown < text.letters.len() => {
+                Token::Text(text) if shown < text.letters().len() => {
                     let letters = &self.setup.paragraph.letters;
-                    let hidden = letters.get(text.letters.start + shown..text.letters.end);
+                    let hidden = letters.get(text.letters().start + shown..text.letters().end);
                     text.width - hidden.unwrap_or(&[]).iter().map(|l| l.advance).sum::<f32>()
                 }
                 Token::Text(text) => text.width,
@@ -1229,9 +1305,9 @@ impl Maker<'_> {
             .zip(shown)
             .map(|(token, &shown)| match token {
                 Token::Text(text) => {
-                    let range = text.letters.start..text.letters.start + shown;
+                    let range = text.letters().start..text.letters().start + shown;
                     let letters = self.setup.paragraph.letters.get(range).unwrap_or(&[]);
-                    letters.iter().filter(|l| l.space).count()
+                    letters.iter().filter(|l| l.is_space()).count()
                 }
                 _ => 0,
             })
@@ -1297,9 +1373,17 @@ impl Maker<'_> {
                     if shown == 0 {
                         continue;
                     }
-                    let grows = |p: &Placed| p.grows && p.run == Some(text.run);
+                    let goes_on = |piece: &Piece| {
+                        let Piece::Text(piece) = piece else {
+                            return false;
+                        };
+                        let range = piece.letters.range();
+                        range.is_empty() || range.end == text.letters().start
+                    };
+                    let grows =
+                        |p: &Placed| p.grows && p.run == Some(text.run()) && goes_on(&p.piece);
                     if !placed.last().is_some_and(grows) {
-                        let Some(new) = self.text_piece(text.run, x) else {
+                        let Some(new) = self.text_piece(text.run(), x) else {
                             continue;
                         };
                         placed.push(new);
@@ -1311,11 +1395,7 @@ impl Maker<'_> {
                     {
                         self.add_letters(piece, text, shown, widen);
                         if let Some(hyphen) = hyphen.take_if(|_| last == Some(at)) {
-                            Arc::make_mut(&mut piece.glyphs).push(Glyph {
-                                id: hyphen.glyph,
-                                x: piece.width,
-                                y: 0.0,
-                            });
+                            piece.letters.hyphen = Some((hyphen.glyph, piece.width));
                             piece.width += hyphen.advance;
                         }
                         x = piece.x + piece.width;
@@ -1327,7 +1407,7 @@ impl Maker<'_> {
                         if let Piece::Text(piece) = &mut tab.piece {
                             let from = self.setup.paragraph.source_of(*at);
                             piece.range = from..from + 1;
-                            Arc::make_mut(&mut piece.letters).push((from, 0.0));
+                            piece.letters.alone = Some(from);
                             piece.width = width;
                         }
                         tab.grows = false;
@@ -1341,7 +1421,7 @@ impl Maker<'_> {
                     };
                     if let Some(mut placed_bullet) = self.text_piece(*run, x) {
                         if let Piece::Text(piece) = &mut placed_bullet.piece {
-                            Arc::make_mut(&mut piece.letters).push((0, 0.0));
+                            piece.letters.alone = Some(0);
                             piece.width = bullet.advance;
                             piece.bullet = Some(bullet);
                         }
@@ -1438,8 +1518,7 @@ impl Maker<'_> {
                 face: style.face(),
                 size: style.font_size,
                 color: style.color,
-                letters: Arc::default(),
-                glyphs: Arc::default(),
+                letters: Letters::none(self.setup.paragraph),
                 strokes: Vec::new(),
                 bullet: None,
             }),
@@ -1452,38 +1531,25 @@ impl Maker<'_> {
     /// Adds the first `shown` letters of `text` to the piece.
     fn add_letters(&self, piece: &mut TextPiece, text: &TextToken, shown: usize, widen: f32) {
         let paragraph = self.setup.paragraph;
-        let range = text.letters.start..text.letters.start + shown;
+        let range = text.letters().start..text.letters().start + shown;
         let (Some(run), Some(letters)) = (
-            paragraph.runs.get(text.run),
+            paragraph.runs.get(text.run()),
             paragraph.letters.get(range.clone()),
         ) else {
             return;
         };
-        let mut glyph = range
-            .start
-            .checked_sub(1)
-            .and_then(|before| paragraph.letters.get(before))
-            .map_or(0, |letter| letter.glyphs as usize);
-        if piece.letters.is_empty()
+        let place = |at: usize| u32::try_from(at).unwrap_or(u32::MAX);
+        if piece.letters.range.is_empty()
             && let Some(first) = letters.first()
         {
             piece.range.start = paragraph.source_of(first.at as usize);
+            piece.letters.range.start = place(range.start);
         }
-        // Nothing shares them yet, so nothing is copied.
-        let glyphs = Arc::make_mut(&mut piece.glyphs);
-        let edges = Arc::make_mut(&mut piece.letters);
+        piece.letters.range.end = place(range.end);
+        piece.letters.widen = widen;
         for letter in letters {
-            edges.push((paragraph.source_of(letter.at as usize), piece.width));
-            let end = letter.glyphs as usize;
-            for shape in paragraph.glyphs.get(glyph..end).unwrap_or(&[]) {
-                glyphs.push(Glyph {
-                    x: piece.width + shape.x,
-                    ..*shape
-                });
-            }
-            glyph = end;
             piece.width += letter.advance;
-            if letter.space {
+            if letter.is_space() {
                 piece.width += widen;
             }
         }
@@ -1749,7 +1815,7 @@ fn trim(tokens: &[Token]) -> Vec<usize> {
     let mut shown: Vec<usize> = tokens
         .iter()
         .map(|token| match token {
-            Token::Text(text) => text.letters.len(),
+            Token::Text(text) => text.letters().len(),
             _ => 0,
         })
         .collect();
@@ -1761,7 +1827,7 @@ fn trim(tokens: &[Token]) -> Vec<usize> {
             | Token::Float(_)
             | Token::Out(_) => {}
             Token::Text(text) => {
-                *shown -= text.spaces.min(*shown);
+                *shown -= text.spaces().min(*shown);
                 if *shown > 0 {
                     break;
                 }
@@ -2148,7 +2214,7 @@ mod tests {
             panic!()
         };
         // Two spaces share the 12 pixels left over.
-        let at: Vec<f32> = first.letters.iter().map(|l| l.1.round()).collect();
+        let at: Vec<f32> = first.letters.edges().map(|l| l.1.round()).collect();
         assert_eq!(at, [0.0, 6.0, 18.0, 24.0, 30.0, 42.0, 48.0, 54.0]);
     }
 
@@ -2161,7 +2227,7 @@ mod tests {
         assert_eq!(texts, ["a\u{e9} ", "b", "c ", "generated", "d", "efgh ij"]);
         // Every letter starts where the one before ends, in bytes and pixels.
         let letters = painted(&page).into_iter().find_map(|p| match p.part {
-            Part::Text(t, _) => Some(t.letters.clone()),
+            Part::Text(t, _) => Some(t.letters.edges().collect::<Vec<_>>()),
             _ => None,
         });
         let first = letters.unwrap();

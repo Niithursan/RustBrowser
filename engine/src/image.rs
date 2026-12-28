@@ -36,6 +36,8 @@ const MAX_TRIED: usize = 2 * MAX_DECODED;
 /// How many of those are decoded before the page is complete, which is about what a screen
 /// shows. The others are tried after that, and the page changes if one is damaged.
 const MAX_TRIED_FIRST: usize = 8 * 1024 * 1024;
+/// What decoding the first picture may take for that to be done before the page has boxes.
+const MAX_DECODED_EARLY: usize = 64 * 1024 * 1024;
 /// What the addresses of one page's pictures may take together, in bytes: a page
 /// can name very many, each as long as an address may be. `data:` addresses do not count:
 /// they are part of the page or style sheet, which has a limit of its own.
@@ -183,7 +185,9 @@ pub struct File {
 }
 
 impl File {
-    pub fn new(bytes: Vec<u8>) -> Arc<File> {
+    pub fn new(mut bytes: Vec<u8>) -> Arc<File> {
+        // It came in pieces, and stays for as long as the page does.
+        bytes.shrink_to_fit();
         static NEXT: AtomicU64 = AtomicU64::new(0);
         Arc::new(File {
             bytes,
@@ -512,7 +516,8 @@ impl Images {
                     None
                 } else {
                     self.to_try_first = first.unwrap_or(0);
-                    let is_good = decoded.check(file, header, width);
+                    let shown = width.map(|width| [width, 1]);
+                    let is_good = decoded.check(file, header, shown);
                     (!is_good).then_some(Missing::Broken)
                 }
             };
@@ -526,6 +531,28 @@ impl Images {
             }
         }
         true
+    }
+
+    /// Finds out early whether the picture of this `<img>` can be decoded, and keeps its
+    /// pixels for how large its style says that it shows, in screen pixels, if it says so.
+    pub fn check_early(
+        &self,
+        node: NodeId,
+        decoded: &mut Decoded,
+        sides: [Option<f32>; 2],
+        width: u32,
+    ) {
+        let id = self.elements.get(&node).copied().unwrap_or(ImageId::NONE);
+        let Some((file, header)) = self.file(id) else {
+            return;
+        };
+        if header.takes() <= MAX_DECODED_EARLY {
+            let shown = match sides {
+                [None, None] => [width, 1],
+                sides => sides.map(|side| side.map_or(1, |side| side.round().max(1.0) as u32)),
+            };
+            decoded.check(file, header, Some(shown));
+        }
     }
 
     /// Whether there are pictures left for [`Images::try_next`].

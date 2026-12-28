@@ -50,6 +50,7 @@ use icu_segmenter::options::{LineBreakOptions, LineBreakWordOption};
 use icu_segmenter::{LineSegmenter, LineSegmenterBorrowed};
 use std::borrow::Cow;
 use std::ops::Range;
+use std::sync::Arc;
 
 pub mod table;
 
@@ -226,7 +227,7 @@ pub struct FlowBox {
     /// the flow.
     pub containing: Containing,
     /// What stands beside it when it is a list item: one line of text.
-    pub marker: Option<Paragraph>,
+    pub marker: Option<Arc<Paragraph>>,
     /// It shows this picture, and has no contents.
     pub picture: Option<Picture>,
     /// It stands on the line in it even when it cuts what it holds.
@@ -330,7 +331,7 @@ pub struct Layer {
 pub enum Content {
     /// A block box, by its place in [`FlowTree::boxes`].
     Block(usize),
-    Lines(Paragraph),
+    Lines(Arc<Paragraph>),
     Float(usize),
     /// Where a box taken out of the flow would stand.
     Out(usize),
@@ -348,8 +349,9 @@ pub struct Paragraph {
     /// What the runs show, with a line feed for each forced line break and
     /// U+FFFC for each inline block.
     pub text: String,
-    /// For each byte of `text`, the byte of the node's text it came from.
-    sources: Vec<u32>,
+    /// Which bytes of the node's text those of `text` came from: a byte of `text` and its
+    /// source, wherever that is not simply the one after the last.
+    sources: Vec<(u32, u32)>,
     pub runs: Vec<Run>,
     pub inlines: Vec<Inline>,
     pub tokens: Vec<Token>,
@@ -439,13 +441,14 @@ impl Token {
 
 #[derive(Clone, Debug)]
 pub struct TextToken {
-    pub run: usize,
-    /// In [`Paragraph::letters`].
-    pub letters: Range<usize>,
+    run: u32,
+    /// Where its letters are in [`Paragraph::letters`].
+    from: u32,
+    to: u32,
     pub width: f32,
     /// How many spaces at its end disappear when a line ends there, and how
     /// wide they are.
-    pub spaces: usize,
+    spaces: u32,
     pub spaces_width: f32,
     /// Its spaces are kept as written (`pre-wrap`): at the end of a line that a
     /// forced break or the paragraph's end ends, they hang only as far as they
@@ -457,9 +460,59 @@ pub struct TextToken {
 
 #[derive(Clone, Debug)]
 pub struct Chunk {
-    pub tokens: Range<usize>,
+    /// Where its tokens are in [`Paragraph::tokens`].
+    start: u32,
+    end: u32,
     /// Ends with a forced line break.
     pub forced: bool,
+}
+
+/// A place in one of a paragraph's lists, of which a long page has very many: no text that
+/// fits into a page has more than these can say.
+fn narrow(place: usize) -> u32 {
+    u32::try_from(place).unwrap_or(u32::MAX)
+}
+
+impl TextToken {
+    /// Its place in [`Paragraph::runs`].
+    pub fn run(&self) -> usize {
+        self.run as usize
+    }
+
+    /// In [`Paragraph::letters`].
+    pub fn letters(&self) -> Range<usize> {
+        self.from as usize..self.to as usize
+    }
+
+    pub fn spaces(&self) -> usize {
+        self.spaces as usize
+    }
+
+    /// Without the letters past the first `count`, so that it ends in none that disappear.
+    pub fn end_at(&mut self, count: usize) {
+        self.to = self.to.min(self.from.saturating_add(narrow(count)));
+        (self.spaces, self.spaces_width, self.hyphen) = (0, 0.0, None);
+    }
+
+    /// Without the first `count` letters.
+    pub fn start_at(&mut self, count: usize) {
+        self.from = self.to.min(self.from.saturating_add(narrow(count)));
+        self.spaces = self.spaces.min(self.to - self.from);
+    }
+}
+
+impl Chunk {
+    pub fn start(&self) -> usize {
+        self.start as usize
+    }
+
+    pub fn end(&self) -> usize {
+        self.end as usize
+    }
+
+    pub fn tokens(&self) -> Range<usize> {
+        self.start()..self.end()
+    }
 }
 
 impl Paragraph {
@@ -490,7 +543,14 @@ impl Paragraph {
     /// The byte in the node's text where the letter at byte `at` of the
     /// paragraph's text starts.
     pub fn source_of(&self, at: usize) -> usize {
-        self.sources.get(at).map_or(0, |&at| at as usize)
+        if at >= self.text.len() {
+            return 0;
+        }
+        let after = self
+            .sources
+            .partition_point(|&(from, _)| from as usize <= at);
+        let known = after.checked_sub(1).and_then(|last| self.sources.get(last));
+        known.map_or(0, |&(from, source)| source as usize + at - from as usize)
     }
 
     /// Where what `run` shows before byte `at` ends in the node's text.
@@ -1637,7 +1697,7 @@ impl Reading<'_> {
         builder.marker(source, &text, own, None);
         let marker = builder.finish(self.styles, &mut self.shaper, self.breaks);
         if let Some(holder) = self.tree.boxes.get_mut(container.flow) {
-            holder.marker = Some(marker);
+            holder.marker = Some(Arc::new(marker));
         }
     }
 
@@ -1974,7 +2034,7 @@ impl Reading<'_> {
             paragraph.first = !holder.contents.iter().any(before);
             paragraph.number = self.tree.paragraphs;
             self.tree.paragraphs += 1;
-            holder.contents.push(Content::Lines(paragraph));
+            holder.contents.push(Content::Lines(Arc::new(paragraph)));
         }
     }
 }
@@ -2169,11 +2229,13 @@ impl Builder {
     }
 
     fn push(&mut self, c: char, from: usize) {
+        let at = self.paragraph.text.len();
         self.paragraph.text.push(c);
-        let from = u32::try_from(from).unwrap_or(u32::MAX);
-        self.paragraph
-            .sources
-            .extend(std::iter::repeat_n(from, c.len_utf8()));
+        let place = |at: usize| u32::try_from(at).unwrap_or(u32::MAX);
+        let goes_on = |&(last, source): &(u32, u32)| at - last as usize + source as usize == from;
+        if !self.paragraph.sources.last().is_some_and(goes_on) {
+            self.paragraph.sources.push((place(at), place(from)));
+        }
     }
 
     fn line_break(&mut self, from: usize, clear: Clear) {
@@ -2209,7 +2271,6 @@ impl Builder {
         };
         // At most what is needed for text whose case stays as it is.
         self.paragraph.text.reserve(text.len());
-        self.paragraph.sources.reserve(text.len());
         let mut before: Option<char> = None;
         for (at, c) in text.char_indices() {
             let end = at + c.len_utf8();
@@ -2387,10 +2448,10 @@ impl Builder {
             token => token.is_content(),
         };
         if let [.., before, last] = &mut paragraph.chunks[..]
-            && let Some(tokens) = paragraph.tokens.get(last.tokens.clone())
+            && let Some(tokens) = paragraph.tokens.get(last.tokens())
             && !tokens.iter().any(shows)
         {
-            before.tokens.end = last.tokens.end;
+            before.end = last.end;
             paragraph.chunks.pop();
         }
         paragraph.shrink();
@@ -2437,7 +2498,7 @@ impl Cutter {
             && let Some(last) = self.chunks.last_mut()
             && last.forced
         {
-            last.tokens.end += 1;
+            last.end += 1;
             self.chunk += 1;
         }
     }
@@ -2446,7 +2507,8 @@ impl Cutter {
         self.may_end = false;
         if self.tokens.len() > self.chunk {
             self.chunks.push(Chunk {
-                tokens: self.chunk..self.tokens.len(),
+                start: narrow(self.chunk),
+                end: narrow(self.tokens.len()),
                 forced,
             });
             self.chunk = self.tokens.len();
@@ -2476,7 +2538,7 @@ impl Cutter {
                         if place > from
                             && letters
                                 .get(place)
-                                .is_some_and(|l| l.at as usize == at && !l.joined)
+                                .is_some_and(|l| l.at as usize == at && !l.is_joined())
                         {
                             break Some((place, at));
                         }
@@ -2503,10 +2565,11 @@ impl Cutter {
                 .is_some_and(|text| text.ends_with('\u{AD}'));
             self.add(
                 Token::Text(TextToken {
-                    run: index,
-                    letters: run.letters.start + from..run.letters.start + to,
+                    run: narrow(index),
+                    from: narrow(run.letters.start + from),
+                    to: narrow(run.letters.start + to),
                     width: width(taken),
-                    spaces,
+                    spaces: narrow(spaces),
                     spaces_width: width(&taken[taken.len() - spaces..]),
                     kept: white_space == WhiteSpace::PreWrap,
                     hyphen: soft_hyphen.then(hyphen).flatten(),
@@ -2565,16 +2628,16 @@ mod tests {
             .iter()
             .map(|chunk| {
                 let mut out = String::new();
-                for token in &paragraph.tokens[chunk.tokens.clone()] {
+                for token in &paragraph.tokens[chunk.tokens()] {
                     match token {
                         Token::Open(_) => out.push('<'),
                         Token::Close(_) => out.push('>'),
                         Token::Text(t) => {
-                            let run = &paragraph.runs[t.run];
-                            let start = paragraph.letters[t.letters.start].at as usize;
+                            let run = &paragraph.runs[t.run()];
+                            let start = paragraph.letters[t.letters().start].at as usize;
                             let end = paragraph
                                 .letters
-                                .get(t.letters.end)
+                                .get(t.letters().end)
                                 .map_or(run.text.end, |l| (l.at as usize).min(run.text.end));
                             let end = if end <= start { run.text.end } else { end };
                             out.push_str(&paragraph.text[start..end]);

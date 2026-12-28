@@ -14,7 +14,7 @@ use crate::font::Face;
 use crate::image::decoded::{self, Use};
 use crate::image::{ImageId, Images, Side};
 use crate::layout::{BlockBox, Canvas, LayoutTree};
-use crate::lines::{Bullet, TextPiece};
+use crate::lines::{Bullet, Letters, TextPiece};
 use crate::paint::{Clip, Paint, Painted, Part, Place, RoundNumber};
 use crate::planes::{Plane, ScrollBox};
 use crate::selection;
@@ -22,12 +22,10 @@ use crate::style::{
     BOTTOM, BackgroundImage, Border, BorderStyle, BulletShape, CONTROL_LINE, Color, LEFT, RIGHT,
     Repeat, Size, TOP,
 };
-use crate::text::Glyph;
 use round::{Round, RoundBox};
 use skrifa::GlyphId;
 use std::collections::HashMap;
 use std::ops::Range;
-use std::sync::Arc;
 
 pub mod round;
 
@@ -101,10 +99,8 @@ pub enum Step {
 /// drawn, as most of a long page is not on the screen.
 #[derive(Debug)]
 pub struct Glyphs {
-    /// In CSS pixels from `left`, `y` pointing up from the baseline.
-    shapes: Arc<Vec<Glyph>>,
-    /// [`TextPiece::letters`], and where the last one ends.
-    letters: Arc<Vec<(usize, f32)>>,
+    letters: Letters,
+    /// Where the last one ends, in CSS pixels from `left`.
     width: f32,
     /// In CSS pixels.
     left: f32,
@@ -118,7 +114,7 @@ pub struct Glyphs {
 impl Glyphs {
     /// Each shape and where its left edge and baseline go, in screen pixels.
     pub fn placed(&self) -> impl Iterator<Item = (GlyphId, f32, f32)> {
-        self.shapes.iter().map(|glyph| {
+        self.letters.glyphs().map(|glyph| {
             let x = (self.left + glyph.x) * self.scale;
             (glyph.id, x, self.baseline - glyph.y * self.scale)
         })
@@ -126,8 +122,7 @@ impl Glyphs {
 
     /// The bytes of the node's text that the letters start at, from the first to past the last.
     pub fn bytes(&self) -> Option<Range<usize>> {
-        let (first, last) = (self.letters.first()?, self.letters.last()?);
-        Some(first.0..last.0 + 1)
+        self.letters.bytes()
     }
 
     /// The top and bottom of their line, in whole screen pixels.
@@ -135,10 +130,14 @@ impl Glyphs {
         self.line.map(|y| (y * self.scale).round())
     }
 
-    /// Where the letters whose bytes are in `part` start and end, in whole screen pixels.
-    pub fn extent(&self, part: &Range<usize>) -> Option<[f32; 2]> {
-        let extent = selection::extent(&self.letters, self.width, part)?;
-        Some(extent.map(|x| ((self.left + x) * self.scale).round()))
+    /// Tells where the letters whose bytes are in a part start and end, in whole screen
+    /// pixels. Finding out where all of them are is worth it only once for many parts.
+    pub fn extents(&self) -> impl Fn(&Range<usize>) -> Option<[f32; 2]> {
+        let edges: Vec<(usize, f32)> = self.letters.edges().collect();
+        move |part| {
+            let extent = selection::extent(&edges, self.width, part)?;
+            Some(extent.map(|x| ((self.left + x) * self.scale).round()))
+        }
     }
 }
 
@@ -822,7 +821,6 @@ fn text(
         color: piece.color,
         baseline,
         glyphs: Glyphs {
-            shapes: piece.glyphs.clone(),
             letters: piece.letters.clone(),
             width: piece.width,
             left,

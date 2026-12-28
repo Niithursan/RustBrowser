@@ -29,7 +29,7 @@ use crate::layout::beside_bars::{BesideBars, Sources};
 use crate::layout::{LayoutCache, LayoutTree};
 use crate::pace::{Pace, Progress};
 use crate::style::sheets::{Arrived, Collector, MOST_WANTED, RuleSet, Sheets};
-use crate::style::{self, Computing, Ignored, ShownPicture, Styles};
+use crate::style::{self, Computing, Ignored, ShownPicture, Size, Styles};
 use crate::{Before, Drawing, Event, Fonts, Notice, Page, Resources, Sent, SheetProblem, Viewport};
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
@@ -431,6 +431,23 @@ struct Around<'a> {
     is_last: bool,
 }
 
+/// Decodes a page's first picture, which is often large, before the page has any boxes: there
+/// is the most room for it then. Not for a page that already takes much, or that nobody sees.
+fn check_early(first: &ShownPicture, made: &mut Made, around: &mut Around<'_>) {
+    let takes = flow::memory_before(&made.document, made.styles.memory());
+    let area = around.viewport.filter(|_| !around.hidden);
+    if let Some(area) = area.filter(|_| takes < flow::MOST_MEMORY / 2)
+        && let Some(style) = made.styles.of(first.node)
+    {
+        let sides = [&style.width, &style.height].map(|size| match size {
+            Size::Px(length) => Some(length * area.scale),
+            _ => None,
+        });
+        let images = &made.images;
+        images.check_early(first.node, around.decoded, sides, area.width);
+    }
+}
+
 impl Making {
     fn new(stage: Stage, is_draft: bool) -> Making {
         Making {
@@ -558,6 +575,11 @@ impl Making {
                 let styles = Arc::make_mut(&mut made.styles);
                 for picture in &self.pictures {
                     styles.set_picture(picture, &made.document, &made.images, false);
+                }
+                if !self.is_draft
+                    && let [first, ..] = &self.pictures[..]
+                {
+                    check_early(first, made, around);
                 }
                 (self.start_flow(), Progress::Done)
             }

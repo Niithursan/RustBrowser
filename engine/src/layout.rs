@@ -1873,7 +1873,7 @@ impl Layout {
     fn setup<'s>(
         &'s self,
         flow: usize,
-        paragraph: &'s Paragraph,
+        paragraph: &'s Arc<Paragraph>,
         (width, height): ContainingSize,
         inline_blocks: &'s dyn Fn(usize) -> Option<InlineBlock>,
     ) -> Setup<'s> {
@@ -1893,7 +1893,7 @@ impl Layout {
     /// Adds a paragraph's lines to the innermost box. Lines settle the margins
     /// above them.
     /// `walk` is what is still to do after them.
-    fn add_lines(&mut self, paragraph: &Paragraph, walk: &[Walk]) {
+    fn add_lines(&mut self, paragraph: &Arc<Paragraph>, walk: &[Walk]) {
         self.count(paragraph.chunks.len());
         let top = self.settle();
         let Some(frame) = self.frames.last() else {
@@ -3468,7 +3468,7 @@ fn push_contents(walk: &mut Vec<Walk>, tree: &FlowTree, flow: usize) {
 }
 
 /// A paragraph by its box in the flow tree and its place there.
-fn paragraph(tree: &FlowTree, flow: usize, at: usize) -> Option<&Paragraph> {
+fn paragraph(tree: &FlowTree, flow: usize, at: usize) -> Option<&Arc<Paragraph>> {
     match tree.boxes.get(flow)?.contents.get(at)? {
         Content::Lines(paragraph) => Some(paragraph),
         Content::Block(_) | Content::Float(_) | Content::Out(_) => None,

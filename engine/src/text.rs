@@ -24,13 +24,30 @@ pub struct Letter {
     pub at: u32,
     /// How far it moves the pen, the page's spacing included.
     pub advance: f32,
-    /// Where its shapes end in the paragraph's list; they start where the
-    /// letter before ends.
-    pub glyphs: u32,
-    /// Drawn as one shape with the letter before.
-    pub joined: bool,
-    /// A space between words, which justified lines widen.
-    pub space: bool,
+    /// [`Letter::glyphs`], with the other two in its highest bits: a long page has very
+    /// many letters.
+    packed: u32,
+}
+
+/// Drawn as one shape with the letter before.
+const JOINED: u32 = 1 << 31;
+/// A space between words, which justified lines widen.
+const SPACE: u32 = 1 << 30;
+
+impl Letter {
+    /// Where its shapes end in the paragraph's list; they start where the letter before
+    /// ends.
+    pub fn glyphs(&self) -> usize {
+        (self.packed & !(JOINED | SPACE)) as usize
+    }
+
+    pub fn is_joined(&self) -> bool {
+        self.packed & JOINED != 0
+    }
+
+    pub fn is_space(&self) -> bool {
+        self.packed & SPACE != 0
+    }
 }
 
 /// A letter shape and where it is drawn from the pen, `y` pointing up.
@@ -343,12 +360,15 @@ impl<'a> Shaper<'a> {
                 });
                 pen += shape.advance as f32 * scale;
             }
-            let glyph_end = u32::try_from(glyphs.len()).unwrap_or(u32::MAX);
+            // No text that fits into a page has so many.
+            let glyph_end = u32::try_from(glyphs.len())
+                .unwrap_or(u32::MAX)
+                .min(SPACE - 1);
             if members == 0 {
                 drawn += pen;
                 if let Some(letter) = letters.last_mut() {
                     letter.advance += pen;
-                    letter.glyphs = glyph_end;
+                    letter.packed = letter.packed & (JOINED | SPACE) | glyph_end;
                 }
                 continue;
             }
@@ -370,9 +390,9 @@ impl<'a> Shaper<'a> {
                 letters.push(Letter {
                     at: u32::try_from(start + at).unwrap_or(u32::MAX),
                     advance,
-                    glyphs: glyph_end,
-                    joined: letter > first,
-                    space,
+                    packed: glyph_end
+                        | if letter > first { JOINED } else { 0 }
+                        | if space { SPACE } else { 0 },
                 });
             }
         }
@@ -517,11 +537,11 @@ mod tests {
             s.word_spacing = 5.0;
         });
         assert!((width(&spaced) - width(&plain) - 13.0).abs() < 0.001);
-        assert!(spaced[1].space && !spaced[0].space);
+        assert!(spaced[1].is_space() && !spaced[0].is_space());
         // No ligature: every letter has its own shape.
         let (letters, glyphs) = shaped("fi", |s| s.letter_spacing = 1.0);
         assert_eq!((letters.len(), glyphs.len()), (2, 2));
-        assert!(!letters[1].joined);
+        assert!(!letters[1].is_joined());
     }
 
     #[test]

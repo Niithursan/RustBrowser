@@ -454,17 +454,16 @@ impl Decoded {
     }
 
     /// Whether the pixels of a file can be decoded. They are kept for the first drawing if
-    /// they are not many, for a page area that is this wide.
-    pub(super) fn check(&mut self, file: &File, header: &Header, width: Option<u32>) -> bool {
+    /// they are not many, for one that shows at most this large.
+    pub(super) fn check(&mut self, file: &File, header: &Header, shown: Option<[u32; 2]>) -> bool {
         if let Some(is_good) = file.is_good.get() {
             return *is_good;
         }
         let Some(bitmap) = file.decode(header) else {
             return false;
         };
-        if let Some(width) = width {
-            // Most are shown at most that wide.
-            let level = level(header.size(), width, 1);
+        if let Some([across, down]) = shown {
+            let level = level(header.size(), across, down);
             let most = MOST_KEPT_EARLY.min(self.room.unwrap_or(usize::MAX));
             if self.bytes() + bytes_at(header.size(), level) <= most {
                 let file = file.number;

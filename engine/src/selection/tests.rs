@@ -110,7 +110,7 @@ fn marked(page: &mut Page) -> String {
             continue;
         };
         let (from, to) = (range.start.max(part.start), range.end.min(part.end));
-        if from >= to || glyphs.extent(&part).is_none() {
+        if from >= to || glyphs.extents()(&part).is_none() {
             continue;
         }
         if line.is_some_and(|line| line != glyphs.line()) {
