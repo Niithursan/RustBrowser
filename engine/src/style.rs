@@ -34,6 +34,7 @@ use crate::flow::table::{self, Kind};
 use crate::font::{self, Face, Family, Fonts};
 use crate::image::{ImageId, Images, Missing, Seen};
 use crate::pace::{Pace, Progress};
+use crate::shapes::Quick;
 use columns::ColumnStyle;
 pub use grid::GridStyle;
 use matching::{Context, Positions, Siblings};
@@ -164,7 +165,7 @@ impl BackgroundImage {
 
 /// Which vertical margins of an element are the usual ones of its kind, and are left
 /// out at the edges of a cell or the body in quirks mode, as old browsers did.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct QuirkyMargins {
     pub top: bool,
     pub bottom: bool,
@@ -856,13 +857,13 @@ const PLACEHOLDER: Color = Color {
 };
 
 /// Index into [`Styles::shared`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct StyleId(u32);
 
 #[derive(Clone, Debug, Default)]
 pub struct Styles {
-    shared: Vec<ComputedStyle>,
-    interned: HashMap<ComputedStyle, StyleId>,
+    shared: Vec<Arc<ComputedStyle>>,
+    interned: HashMap<Arc<ComputedStyle>, StyleId>,
     /// Every different size that is worked out in the layout.
     math: HashMap<Math, Arc<MathSize>>,
     /// How many bytes those take.
@@ -941,14 +942,21 @@ impl Styles {
     }
 
     pub fn of(&self, node: NodeId) -> Option<&ComputedStyle> {
-        let id = (*self.by_node.get(node.index())?)?;
+        self.shared(self.id_of(node)?).map(Arc::as_ref)
+    }
+
+    fn id_of(&self, node: NodeId) -> Option<StyleId> {
+        *self.by_node.get(node.index())?
+    }
+
+    fn shared(&self, id: StyleId) -> Option<&Arc<ComputedStyle>> {
         self.shared.get(id.0 as usize)
     }
 
     /// The style of an element's `::before`, `::after` or marker, if it has one.
     pub fn of_pseudo(&self, node: NodeId, pseudo: PseudoElement) -> Option<&ComputedStyle> {
         let id = self.pseudo.get(&(node, pseudo))?;
-        self.shared.get(id.0 as usize)
+        self.shared(*id).map(Arc::as_ref)
     }
 
     /// Whether they are the same for a page area of this size. `rules` are the page's.
@@ -1376,7 +1384,8 @@ impl Styles {
         let moves = style.moves.as_ref().map_or(0, |_| MOVES_MEMORY);
         let more = grid + corners + moves;
         self.memory = self.memory.saturating_add(STYLE_MEMORY + more);
-        self.shared.push(style.clone());
+        let style = Arc::new(style);
+        self.shared.push(Arc::clone(&style));
         self.interned.insert(style, id);
         Some(id)
     }
@@ -1485,7 +1494,8 @@ pub struct Computing {
     quirks: bool,
     order: Vec<(NodeId, usize)>,
     at: usize,
-    initial: ComputedStyle,
+    initial: Arc<ComputedStyle>,
+    repeats: Repeats,
     root_font_size: f32,
     body: attributes::BodyColors,
     /// What the attributes of tables say about their cells.
@@ -1496,6 +1506,56 @@ pub struct Computing {
     hidden: Vec<bool>,
     /// The pictures that show, and whether each has an address.
     pictures: Vec<(NodeId, bool)>,
+}
+
+/// Styles worked out before, for what gets the same one again: most of a page.
+#[derive(Default)]
+struct Repeats {
+    /// Of the text in an element, by the element's style.
+    text: Vec<Option<StyleId>>,
+    /// Of elements that nothing but declarations decides about.
+    elements: HashMap<MadeOf, StyleId, Quick>,
+}
+
+/// How many styles of elements are remembered before all are forgotten.
+const MOST_REPEATS: usize = 4096;
+
+/// What a style is made from: the one around it, the number of the variables there, and the
+/// declarations, by where they are in the rules.
+#[derive(PartialEq, Eq, Hash)]
+struct MadeOf {
+    parent: Option<StyleId>,
+    variables: u64,
+    declarations: Vec<usize>,
+    quirky: QuirkyMargins,
+}
+
+impl Repeats {
+    fn of_text(&mut self, styles: &mut Styles, parent: Option<StyleId>) -> Option<StyleId> {
+        let parent = parent?;
+        let at = parent.0 as usize;
+        if let Some(Some(known)) = self.text.get(at) {
+            return Some(*known);
+        }
+        let made = ComputedStyle::inherited_from(styles.shared(parent)?);
+        let id = styles.intern(made)?;
+        if self.text.len() <= at {
+            self.text.resize(at + 1, None);
+        }
+        self.text[at] = Some(id);
+        Some(id)
+    }
+
+    fn of(&self, made_of: &MadeOf) -> Option<StyleId> {
+        self.elements.get(made_of).copied()
+    }
+
+    fn remember(&mut self, made_of: MadeOf, id: StyleId) {
+        if self.elements.len() >= MOST_REPEATS {
+            self.elements.clear();
+        }
+        self.elements.insert(made_of, id);
+    }
 }
 
 /// An `<img>` that is not hidden.
@@ -1531,7 +1591,8 @@ impl Computing {
             quirks: document.in_quirks_mode(),
             order: document.in_order(),
             at: 0,
-            initial: ComputedStyle::initial(),
+            initial: Arc::new(ComputedStyle::initial()),
+            repeats: Repeats::default(),
             root_font_size: ComputedStyle::INITIAL_FONT_SIZE,
             body: attributes::BodyColors::default(),
             tables: attributes::Tables::default(),
@@ -1611,6 +1672,7 @@ impl Computing {
             positions,
             siblings,
             initial,
+            repeats,
             root_font_size,
             ancestors,
             hidden,
@@ -1631,14 +1693,16 @@ impl Computing {
         let Some(node) = document.nodes.get(id) else {
             return;
         };
-        let parent = node
-            .parent
-            .and_then(|p| styles.of(p))
-            .unwrap_or(initial)
-            .clone();
+        let parent_id = node.parent.and_then(|p| styles.id_of(p));
+        let parent = parent_id.and_then(|p| styles.shared(p)).unwrap_or(initial);
+        let parent = Arc::clone(parent);
+        let mut hints = Vec::new();
         hidden[id.index()] = node.parent.is_some_and(|parent| hidden[parent.index()]);
+        // What the style is made from and is then, unless something else changes it.
+        let (mut made_of, mut known) = (None, None);
         let style = match &node.data {
             NodeData::Element(element) if element.namespace == Namespace::Html => {
+                hints = sheets::hints_of(element);
                 let parent_is_document = node
                     .parent
                     .and_then(|p| document.nodes.get(p))
@@ -1651,7 +1715,8 @@ impl Computing {
                     styles.sources.extend(source.map(|source| (id, source)));
                 }
                 let media = &styles.made_for.media;
-                let mut cascade = Cascade::new(&mut context, ancestors, (page_rules, media), id);
+                let mut cascade =
+                    Cascade::new(&mut context, ancestors, (page_rules, media), (id, &hints));
                 // The words in a header cell are in the middle unless something around
                 // it says where text goes.
                 if element.name == "th" && parent.text_align == TextAlign::Start {
@@ -1688,14 +1753,31 @@ impl Computing {
                     images,
                     ignored,
                 };
-                let (mut style, own) =
-                    cascade.computed(None, (&parent, &around), of, fonts, &mut resolving);
+                let quirky = if *quirks {
+                    cascade.quirky_margins(&element.name)
+                } else {
+                    QuirkyMargins::default()
+                };
+                // What the root element says decides how large a rem is.
+                made_of = (!parent_is_document)
+                    .then(|| cascade.made_of(parent_id, around.number(), quirky))
+                    .flatten();
+                known = made_of.as_ref().and_then(|of| repeats.of(of));
+                let (mut style, own) = match known.and_then(|id| styles.shared(id)) {
+                    Some(style) => (Arc::clone(style), Arc::clone(&around)),
+                    None => {
+                        let (mut style, own) =
+                            cascade.computed(None, (&parent, &around), of, fonts, &mut resolving);
+                        style.quirky = quirky;
+                        (Arc::new(style), own)
+                    }
+                };
+                // One that sets variables counts toward how many there may be.
+                made_of = made_of.filter(|_| own.number() == around.number());
+                let before = Arc::clone(&style);
                 // A table stands where such an alignment says, but does not pass it on.
                 if element.name == "table" && style.text_align.moves_blocks() {
-                    style.text_align = TextAlign::Start;
-                }
-                if *quirks {
-                    style.quirky = cascade.quirky_margins(&element.name);
+                    Arc::make_mut(&mut style).text_align = TextAlign::Start;
                 }
                 if element.name == "body" {
                     *body = attributes::BodyColors::new(element, style.color);
@@ -1703,11 +1785,13 @@ impl Computing {
                 if parent_is_document {
                     *root_font_size = style.font_size;
                     if style.display.is_table_part() || style.display.is_table() {
+                        let style = Arc::make_mut(&mut style);
                         style.display = style.display.as_block();
                     }
                 }
                 // What is not made of boxes is no table and no part of one.
                 if picture && (style.display.is_table_part() || style.display.is_table()) {
+                    let style = Arc::make_mut(&mut style);
                     style.display = on_its_own(style.display);
                 }
                 hidden[id.index()] |= style.display == Display::None;
@@ -1729,12 +1813,16 @@ impl Computing {
                     images.want(image);
                 }
                 for pseudo in [PseudoElement::Before, PseudoElement::After] {
+                    // Without `content` there is none.
+                    if !cascade.is_about(pseudo) {
+                        continue;
+                    }
                     let mut resolving = Resolving {
                         variables,
                         images,
                         ignored,
                     };
-                    let around = (&style, &own);
+                    let around = (&*style, &own);
                     let (generated, _) =
                         cascade.computed(Some(pseudo), around, of, fonts, &mut resolving);
                     if generated.generates().is_none() {
@@ -1754,7 +1842,7 @@ impl Computing {
                 if let Some(control) = Control::of(element).filter(|_| shown) {
                     let plain = !cascade.page_sets(Property::draws_box);
                     let label = control.label(document, id, element);
-                    styles.dress_control(id, &mut style, (control, label), plain);
+                    styles.dress_control(id, Arc::make_mut(&mut style), (control, label), plain);
                     hidden[id.index()] |= !control.shows_contents();
                     if control == Control::Blank {
                         let kind = element.attribute("type").unwrap_or_default();
@@ -1762,11 +1850,12 @@ impl Computing {
                     }
                 }
                 if shown && let Some(embedded) = Embedded::of(document, id, base) {
-                    styles.dress_embedded(id, &mut style, &embedded);
+                    styles.dress_embedded(id, Arc::make_mut(&mut style), &embedded);
                     // What is in it only shows in browsers that know no such boxes.
                     hidden[id.index()] = true;
                 }
                 if shown && embedded::is_film(element) {
+                    let style = Arc::make_mut(&mut style);
                     style.display = on_its_own_without_items(style.display);
                     style.clips = true;
                 }
@@ -1784,6 +1873,9 @@ impl Computing {
                     self.pictures.push((id, source.is_some()));
                 }
                 variables.enter(depth, &own);
+                if !Arc::ptr_eq(&style, &before) {
+                    (made_of, known) = (None, None);
+                }
                 style
             }
             // SVG and MathML are read but not drawn yet.
@@ -1792,17 +1884,18 @@ impl Computing {
                     ignored.note(format!("element {}", element.name));
                 }
                 hidden[id.index()] = true;
-                ComputedStyle {
+                Arc::new(ComputedStyle {
                     display: Display::None,
                     ..ComputedStyle::inherited_from(&parent)
-                }
+                })
             }
             NodeData::Text(text) => {
                 let shows = |c: char| !matches!(c, ' ' | '\t' | '\n' | '\r');
                 if let Some(holder) = node.parent.filter(|_| text.contains(shows)) {
                     styles.add_missing_parts(holder, None, &parent, Display::Inline);
                 }
-                ComputedStyle::inherited_from(&parent)
+                styles.by_node[id.index()] = repeats.of_text(styles, parent_id);
+                return;
             }
             // Not drawn, so without a style.
             NodeData::Document { .. }
@@ -1814,7 +1907,11 @@ impl Computing {
         if let Some(holder) = node.parent.filter(|_| document.element(id).is_some()) {
             styles.add_missing_parts(holder, None, &parent, style.display);
         }
-        styles.by_node[id.index()] = styles.intern(style);
+        let at = known.or_else(|| styles.intern(Arc::unwrap_or_clone(style)));
+        styles.by_node[id.index()] = at;
+        if let (Some(made_of), None, Some(at)) = (made_of, known, at) {
+            repeats.remember(made_of, at);
+        }
         if std::mem::take(&mut styles.math_left_out) {
             ignored.note("sizes to work out past the limit".to_owned());
         }
@@ -1822,7 +1919,11 @@ impl Computing {
             ignored.note("searches among siblings past the limit".to_owned());
         }
         if let Some(element) = document.element(id) {
-            ancestors.enter(depth, element);
+            // Those of SVG and MathML have no style of their own to look for.
+            if hints.is_empty() {
+                hints = sheets::hints_of(element);
+            }
+            ancestors.enter(depth, hints);
         }
     }
 }
@@ -1881,7 +1982,7 @@ fn stated_size(element: &Element) -> Option<(f32, f32)> {
 /// counted, so that rules needing an ancestor that is not there are skipped.
 #[derive(Default)]
 struct Ancestors {
-    counts: HashMap<u64, u32>,
+    counts: HashMap<u64, u32, Quick>,
     /// (depth, the element's hints)
     open: Vec<(usize, Vec<u64>)>,
 }
@@ -1904,21 +2005,8 @@ impl Ancestors {
         }
     }
 
-    fn enter(&mut self, depth: usize, element: &Element) {
-        let mut hints = vec![sheets::hint(sheets::HINT_TYPE, &element.name)];
-        if let Some(id) = element.attribute("id") {
-            hints.push(sheets::hint(sheets::HINT_ID, id));
-        }
-        if let Some(classes) = element.attribute("class") {
-            hints.extend(
-                classes
-                    .split(['\t', '\n', '\x0C', '\r', ' '])
-                    .filter(|c| !c.is_empty())
-                    .map(|c| sheets::hint(sheets::HINT_CLASS, c)),
-            );
-        }
-        hints.sort_unstable();
-        hints.dedup();
+    /// Goes into an element with these hints.
+    fn enter(&mut self, depth: usize, hints: Vec<u64>) {
         for &hint in &hints {
             *self.counts.entry(hint).or_default() += 1;
         }
@@ -1956,7 +2044,7 @@ impl<'a> Cascade<'a> {
         context: &mut Context,
         ancestors: &Ancestors,
         (page_rules, media): (&'a RuleSet, &[bool]),
-        id: NodeId,
+        (id, hints): (NodeId, &[u64]),
     ) -> Cascade<'a> {
         let mut found = Vec::new();
         let mut sides = Sides::default();
@@ -1965,7 +2053,7 @@ impl<'a> Cascade<'a> {
         let default = default.map(|rules| (rules, Tier::DefaultNormal, Tier::DefaultImportant));
         let page = (page_rules, Tier::PageNormal, Tier::PageImportant);
         for (rules, normal, important) in default.chain([page]) {
-            for index in rules.candidates(context.document, id) {
+            for index in rules.candidates(hints) {
                 let Some(rule) = rules.rules.get(index as usize) else {
                     continue;
                 };
@@ -2001,6 +2089,36 @@ impl<'a> Cascade<'a> {
             hints: Written::default(),
             attribute: Block::default(),
         }
+    }
+
+    /// What the element's style is made from, if that is only rules.
+    fn made_of(
+        &self,
+        parent: Option<StyleId>,
+        variables: u64,
+        quirky: QuirkyMargins,
+    ) -> Option<MadeOf> {
+        let own = [
+            &self.hints,
+            &self.attribute.normal,
+            &self.attribute.important,
+        ];
+        let rules = self.found.iter().filter(|found| found.pseudo.is_none());
+        own.iter()
+            .all(|written| written.is_empty())
+            .then(|| MadeOf {
+                parent,
+                variables,
+                quirky,
+                declarations: rules
+                    .map(|found| std::ptr::from_ref(found.declarations).addr())
+                    .collect(),
+            })
+    }
+
+    /// Whether any rule is for this pseudo-element.
+    fn is_about(&self, pseudo: PseudoElement) -> bool {
+        self.found.iter().any(|found| found.pseudo == Some(pseudo))
     }
 
     /// The sides of the page area that units in any declaration here go by.
@@ -3011,6 +3129,31 @@ mod tests {
         let r = style_of(&document, &styles, "r");
         assert_eq!((r.display, r.z_index), (Display::Inline, Some(2)));
         assert!(!style_of(&document, &styles, "d").from_line);
+    }
+
+    /// Styles are taken over from elements that the same rules match, unless something else
+    /// than the rules makes a difference.
+    #[test]
+    fn elements_that_the_same_rules_match_differ_by_what_else_there_is() {
+        let (document, styles, _) = styled(
+            "<style>.a { width: 1em; color: var(--c, green) } .b { --c: red }
+                .c { font-size: 20px } i:not([title]) { left: 1px }</style>
+            <div class=c><i class=a id=large></i></div>
+            <div><i class=a id=plain></i><i class=a id=again></i>
+                <i class=a id=own style='width: 5px'></i><i class=a id=titled title=t></i></div>
+            <div class=b><i class=a id=red></i></div>
+            <p id=p>a</p><div id=block>b</div><table><td id=cell nowrap><td id=wraps></table>",
+        );
+        let of = |id| style_of(&document, &styles, id);
+        let width = |id| of(id).width.clone();
+        assert_eq!(width("large"), Size::Px(20.0));
+        assert_eq!(width("plain"), Size::Px(16.0));
+        assert_eq!(width("own"), Size::Px(5.0));
+        assert!(of("plain") == of("again"));
+        assert!(of("plain") != of("titled"));
+        assert!(of("red").color != of("plain").color);
+        assert!(of("p").quirky != of("block").quirky);
+        assert!(of("cell").white_space != of("wraps").white_space);
     }
 
     #[test]

@@ -382,6 +382,13 @@ pub struct Map {
     own: HashMap<Arc<str>, Option<Arc<str>>>,
 }
 
+impl Map {
+    /// Tells it apart from every other.
+    pub fn number(&self) -> u64 {
+        self.number
+    }
+}
+
 /// What a pending declaration turned out to set, which is nothing if it is not valid.
 type Outcome = Arc<Vec<(Property, Declared)>>;
 
