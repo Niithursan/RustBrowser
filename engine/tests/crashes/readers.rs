@@ -124,29 +124,45 @@ pub fn png(bytes: &[u8]) {
     picture(&with_checksums(bytes));
 }
 
-/// The most pixels of a file that is tried: more take long and find nothing else.
+/// Reads these bytes as a picture.
+pub fn jpeg(bytes: &[u8]) {
+    picture(bytes);
+}
+
+/// The same for a GIF file.
+pub fn gif(bytes: &[u8]) {
+    picture(bytes);
+}
+
+/// The most pixels of a JPEG or GIF file that is tried: more take long and find nothing else.
 const MOST_PIXELS: u32 = 1 << 20;
 
-/// Reads these bytes as a picture, unless anything in them could make it a large one.
-pub fn jpeg(bytes: &[u8]) {
-    let large = bytes.windows(9).any(|part| match *part {
+/// Whether anything in these bytes could make them a large picture. That goes by how they
+/// start, as in the engine, and not by the fuzz target: each has files of every kind among
+/// its seeds.
+fn could_be_large(bytes: &[u8]) -> bool {
+    if bytes.starts_with(&[0xff, 0xd8]) {
+        could_be_large_jpeg(bytes)
+    } else {
+        bytes.starts_with(b"GIF8") && could_be_large_gif(bytes)
+    }
+}
+
+fn could_be_large_jpeg(bytes: &[u8]) -> bool {
+    bytes.windows(9).any(|part| match *part {
         // The start of a frame: the length, the depth, the height and the width.
         [0xff, 0xc0..=0xcf, _, _, _, a, b, c, d] => {
             let side = |high, low| u32::from(u16::from_be_bytes([high, low]));
             side(a, b) * side(c, d) > MOST_PIXELS
         }
         _ => false,
-    });
-    if !large {
-        picture(bytes);
-    }
+    })
 }
 
-/// The same for a GIF file.
-pub fn gif(bytes: &[u8]) {
+fn could_be_large_gif(bytes: &[u8]) -> bool {
     let side = |bytes: &[u8]| u32::from(u16::from_le_bytes([bytes[0], bytes[1]]));
     let screen = bytes.get(6..10).unwrap_or(&[0; 4]);
-    let large = bytes.windows(9).any(|part| {
+    bytes.windows(9).any(|part| {
         // The start of a picture: its left and top edge, its width and its height.
         part[0] == b',' && {
             let width = side(&part[1..]) + side(&part[5..]);
@@ -156,10 +172,7 @@ pub fn gif(bytes: &[u8]) {
                 .saturating_mul(height.max(side(&screen[2..])))
                 > MOST_PIXELS
         }
-    });
-    if !large {
-        picture(bytes);
-    }
+    })
 }
 
 /// Reads these bytes as what comes after `data:` in the address of a picture, a
@@ -176,8 +189,12 @@ pub fn data(bytes: &[u8]) {
     show(page.as_bytes(), None, None);
 }
 
-/// Shows a file as a picture in its own size, smaller, larger and as a background.
+/// Shows a file as a picture in its own size, smaller, larger and as a background, unless it
+/// could be a large one.
 fn picture(file: &[u8]) {
+    if could_be_large(file) {
+        return;
+    }
     const PAGE: &str = "<!DOCTYPE html><style>body { background: url(a.png) 30% 3px }</style>\
         <img src=a.png><img src=a.png width=13 height=5><img src=a.png width=150 height=90>";
     show(PAGE.as_bytes(), None, Some(("test:/a.png", file)));
