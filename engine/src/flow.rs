@@ -1040,6 +1040,34 @@ impl Breaks {
         })
     }
 
+    /// The places in text of nothing but signs of ASCII and spaces, where the Unicode
+    /// standard's rules come to little: a line may end after spaces, but not after an
+    /// opening bracket before them or before a sign that ends something. `None` for any
+    /// other text.
+    fn in_plain_text(text: &str) -> Option<Vec<usize>> {
+        let bytes = text.as_bytes();
+        if !bytes.iter().all(|b| matches!(b, b' '..=b'~')) {
+            return None;
+        }
+        // The last sign that is no space.
+        let mut last = b' ';
+        let inside = bytes.iter().enumerate().filter_map(|(at, &sign)| {
+            let after_space = at > 0 && bytes.get(at - 1) == Some(&b' ');
+            let before = last;
+            if sign == b' ' {
+                return None;
+            }
+            last = sign;
+            let ends = if after_space {
+                !b"([{".contains(&before) && !b"!),./:;?]}".contains(&sign)
+            } else {
+                Breaks::between_ascii(text, at, false) == Some(true)
+            };
+            ends.then_some(at)
+        });
+        Some([0].into_iter().chain(inside).chain([text.len()]).collect())
+    }
+
     /// The places in the paragraph's text where a line may end, in order. `joints` are
     /// [`Builder::joints`].
     fn places<'a>(
@@ -1069,12 +1097,20 @@ impl Breaks {
             let mut before = paragraph.runs.iter().peekable();
             let mut after = paragraph.runs.iter().peekable();
             let text = &paragraph.text;
-            let mut found: Vec<usize> = segmenter.segment_str(text).collect();
             let all = wanted == WordBreak::BreakAll;
             let between = |at: usize| Breaks::between_ascii(text, at, all);
-            found.retain(|&at| between(at).is_none());
-            found.extend((1..text.len()).filter(|&at| between(at) == Some(true)));
-            found.sort_unstable();
+            let plain = if wanted == WordBreak::Normal {
+                Breaks::in_plain_text(text)
+            } else {
+                None
+            };
+            let found = plain.unwrap_or_else(|| {
+                let mut found: Vec<usize> = segmenter.segment_str(text).collect();
+                found.retain(|&at| between(at).is_none());
+                found.extend((1..text.len()).filter(|&at| between(at) == Some(true)));
+                found.sort_unstable();
+                found
+            });
             places.extend(found.into_iter().filter(|&at| {
                 if at == 0 || paragraph.text.as_bytes().get(at - 1) == Some(&b'\n') {
                     return false;
@@ -2171,6 +2207,9 @@ impl Builder {
             decoration,
             letters: 0..0,
         };
+        // At most what is needed for text whose case stays as it is.
+        self.paragraph.text.reserve(text.len());
+        self.paragraph.sources.reserve(text.len());
         let mut before: Option<char> = None;
         for (at, c) in text.char_indices() {
             let end = at + c.len_utf8();
@@ -2282,10 +2321,11 @@ impl Builder {
         }
 
         let opportunities = breaks.places(&paragraph, &self.joints, &style_of);
+        let most = opportunities.len() + self.items.len();
         let mut cutter = Cutter {
             opportunities: opportunities.into_iter().peekable(),
-            tokens: Vec::new(),
-            chunks: Vec::new(),
+            tokens: Vec::with_capacity(most),
+            chunks: Vec::with_capacity(most),
             chunk: 0,
             may_end: false,
         };
@@ -2883,5 +2923,55 @@ mod tests {
     #[test]
     fn words_are_cut_at_soft_hyphens() {
         assert_eq!(one("<p>extra&shy;ordinary"), "extra\u{AD}|ordinary");
+    }
+}
+
+#[cfg(test)]
+mod plain_text {
+    use super::Breaks;
+
+    /// What the segmenter finds, with our own rule between two signs.
+    fn by_segmenter(text: &str) -> Vec<usize> {
+        let between = |at: usize| Breaks::between_ascii(text, at, false);
+        let mut found: Vec<usize> = Breaks::new().normal.segment_str(text).collect();
+        found.retain(|&at| between(at).is_none());
+        found.extend((1..text.len()).filter(|&at| between(at) == Some(true)));
+        found.sort_unstable();
+        found.dedup();
+        found
+    }
+
+    #[test]
+    fn lines_end_in_plain_text_where_the_segmenter_says() {
+        for a in ' '..='~' {
+            for b in ' '..='~' {
+                for text in [
+                    format!("{a} {b}"),
+                    format!("x{a}  {b}x"),
+                    format!(" {a}{b} 1"),
+                ] {
+                    let mut plain = Breaks::in_plain_text(&text).unwrap();
+                    plain.dedup();
+                    assert_eq!(plain, by_segmenter(&text), "{text:?}");
+                }
+            }
+        }
+        // Longer texts of signs that the rules treat in different ways.
+        let signs = b"  a1.,-(\"/$%:'!)";
+        let mut seed = 1_u32;
+        for _ in 0..20_000 {
+            let next = |_| {
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                char::from(signs[(seed >> 16) as usize % signs.len()])
+            };
+            let text: String = (0..9).map(next).collect();
+            assert_eq!(
+                Breaks::in_plain_text(&text).unwrap(),
+                by_segmenter(&text),
+                "{text:?}"
+            );
+        }
+        assert_eq!(Breaks::in_plain_text("a\u{A0}b"), None);
+        assert_eq!(Breaks::in_plain_text("a\nb"), None);
     }
 }

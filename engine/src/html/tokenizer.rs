@@ -13,6 +13,7 @@
 //! the standard says how to go on after each one.
 
 use std::collections::{HashSet, VecDeque};
+use std::ops::Range;
 
 use super::entities::NAMED;
 
@@ -496,6 +497,23 @@ impl Tokenizer {
         next
     }
 
+    /// Reads on over printable ASCII up to a reference or `end`, as far as it is there, and
+    /// says where in the input that was. Nothing in it is an error, so the states that keep
+    /// what they read need not look at each character.
+    fn plain(&mut self, end: u8) -> Range<usize> {
+        let rest = self.input.as_bytes().get(self.pos..).unwrap_or_default();
+        let is_plain = |b: &&u8| matches!(b, b' '..=b'~') && **b != b'&' && **b != end;
+        let length = rest.iter().take_while(is_plain).count();
+        let from = self.pos;
+        if let Some(last) = length.checked_sub(1).and_then(|at| rest.get(at)) {
+            self.current = Some(char::from(*last));
+            self.pos += length;
+            self.current_at = self.pos - 1;
+            self.checked_up_to = self.checked_up_to.max(self.pos);
+        }
+        from..self.pos
+    }
+
     fn check_input_character(&mut self, c: char) {
         let code = u32::from(c);
         if is_noncharacter(code) {
@@ -782,7 +800,12 @@ impl Tokenizer {
                     self.error(ErrorKind::UnexpectedNullCharacter);
                     self.emit_char('\0');
                 }
-                Some(c) => self.emit_char(c),
+                Some(c) => {
+                    self.emit_char(c);
+                    let plain = self.plain(b'<');
+                    self.text
+                        .push_str(self.input.get(plain).unwrap_or_default());
+                }
                 None => self.emit_eof(),
             },
             State::Rcdata => match c {
@@ -1708,7 +1731,14 @@ impl Tokenizer {
                 self.error(ErrorKind::UnexpectedNullCharacter);
                 self.attribute_value().push('\u{FFFD}');
             }
-            Some(c) => self.attribute_value().push(c),
+            Some(c) => {
+                self.attribute_value().push(c);
+                let plain = self.plain(if quote == '"' { b'"' } else { b'\'' });
+                if let Some(attribute) = self.tag.attributes.last_mut() {
+                    let plain = self.input.get(plain).unwrap_or_default();
+                    attribute.value.push_str(plain);
+                }
+            }
             None => self.eof_in_tag(),
         }
     }
