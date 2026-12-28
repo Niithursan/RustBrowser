@@ -29,10 +29,17 @@ use std::sync::{Arc, LazyLock, OnceLock};
 pub const MAX_SIDE: u32 = 16_384;
 /// The most pixels of a picture in a file.
 pub const MAX_PIXELS: u32 = 64 * 1024 * 1024;
-/// How many bytes of pixels are decoded while a page loads, to find out which pictures are
-/// damaged: a page can have very many that take long. Any others are taken to be good, and
-/// stay empty if they are not.
+/// How many bytes of pixels are decoded to find out which pictures of a page are damaged: it
+/// can have very many that take long. Any others are taken to be good, and stay empty if they
+/// are not.
 const MAX_TRIED: usize = 2 * MAX_DECODED;
+/// How many of those are decoded before the page is complete, which is about what a screen
+/// shows. The others are tried after that, and the page changes if one is damaged.
+const MAX_TRIED_FIRST: usize = 8 * 1024 * 1024;
+/// What decoding the first picture may take for that to be done before the page has boxes.
+const MAX_DECODED_EARLY: usize = 64 * 1024 * 1024;
+/// One with fewer bytes of pixels is not worth a second thread.
+const LEAST_DECODED_EARLY: usize = 1024 * 1024;
 /// What the addresses of one page's pictures may take together, in bytes: a page
 /// can name very many, each as long as an address may be. `data:` addresses do not count:
 /// they are part of the page or style sheet, which has a limit of its own.
@@ -180,7 +187,9 @@ pub struct File {
 }
 
 impl File {
-    pub fn new(bytes: Vec<u8>) -> Arc<File> {
+    pub fn new(mut bytes: Vec<u8>) -> Arc<File> {
+        // It came in pieces, and stays for as long as the page does.
+        bytes.shrink_to_fit();
         static NEXT: AtomicU64 = AtomicU64::new(0);
         Arc::new(File {
             bytes,
@@ -248,6 +257,15 @@ pub enum Seen {
     Missing(Missing),
 }
 
+/// What pictures are looked at for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CheckedFor {
+    Draft,
+    Page,
+    /// Nobody works on the page any more once it is complete.
+    LastPage,
+}
+
 /// A page's pictures, by the addresses the page names them with.
 #[derive(Clone, Debug)]
 pub struct Images {
@@ -257,8 +275,12 @@ pub struct Images {
     elements: HashMap<NodeId, ImageId>,
     /// The bytes of pixels that may still be decoded to find the damaged ones.
     to_try: usize,
+    /// The same before the page is complete.
+    to_try_first: usize,
     /// The bytes that the files take.
     held: usize,
+    /// The most that any of them takes with decoding.
+    largest: usize,
     /// What is left of the page's memory for pixels, with what decoding takes.
     memory: usize,
     /// The most that decoding one of them takes.
@@ -272,6 +294,8 @@ pub struct Images {
     to_read: VecDeque<ImageId>,
     /// The same for those that are not looked at for damage yet.
     to_check: VecDeque<ImageId>,
+    /// Those that are taken to be good until the page is complete.
+    untried: VecDeque<ImageId>,
     /// Those whose header was good and that turned out to be missing after all.
     lost: Vec<ImageId>,
 }
@@ -289,13 +313,16 @@ impl Default for Images {
             ],
             elements: HashMap::new(),
             to_try: MAX_TRIED,
+            to_try_first: MAX_TRIED_FIRST,
             held: 0,
+            largest: 0,
             memory: usize::MAX,
             working: 0,
             address_room: MAX_ADDRESSES,
             wanted: Vec::new(),
             to_read: VecDeque::new(),
             to_check: VecDeque::new(),
+            untried: VecDeque::new(),
             lost: Vec::new(),
         }
     }
@@ -458,6 +485,7 @@ impl Images {
             *image = match header {
                 Some(header) if header.within_limits() => {
                     self.to_check.push_back(id);
+                    self.largest = self.largest.max(header.takes());
                     Image::Sized(Arc::clone(file), header)
                 }
                 header => {
@@ -473,8 +501,15 @@ impl Images {
     /// Finds out whether the next picture that the page shows can be had, after all headers
     /// were read. `memory` is what all pictures may take together, with what decoding takes
     /// and their files. Pixels are kept in `decoded` for a page area that is this `width`.
-    /// Returns false when there is none left.
-    pub fn check_next(&mut self, memory: usize, decoded: &mut Decoded, width: Option<u32>) -> bool {
+    /// Unless `checked_for` a page that nobody works on after this, those past the first are
+    /// left to [`Images::try_next`]. Returns false when there is none left.
+    pub fn check_next(
+        &mut self,
+        memory: usize,
+        decoded: &mut Decoded,
+        width: Option<u32>,
+        checked_for: CheckedFor,
+    ) -> bool {
         let Some(id) = self.to_check.pop_front() else {
             return false;
         };
@@ -488,8 +523,25 @@ impl Images {
                 None
             } else {
                 self.to_try -= header.bytes();
-                let is_good = decoded.check(file, header, width);
-                (!is_good).then_some(Missing::Broken)
+                let first = self.to_try_first.checked_sub(header.bytes());
+                // Later there has to be room for it beside all that shows by then. There has
+                // to be enough for any other as well: whether one has room must not go by
+                // which damaged ones were found before.
+                let can_wait = match checked_for {
+                    // The page itself does not go by what a draft found missing.
+                    CheckedFor::Draft => true,
+                    CheckedFor::Page => self.held + self.largest + MAX_DECODED <= memory,
+                    CheckedFor::LastPage => false,
+                };
+                if file.is_good.get().is_none() && first.is_none() && can_wait {
+                    self.untried.push_back(id);
+                    None
+                } else {
+                    self.to_try_first = first.unwrap_or(0);
+                    let shown = width.map(|width| [width, 1]);
+                    let is_good = decoded.check(file, header, shown);
+                    (!is_good).then_some(Missing::Broken)
+                }
             };
             match lost {
                 Some(missing) => {
@@ -501,6 +553,67 @@ impl Images {
             }
         }
         true
+    }
+
+    /// Finds out early whether the picture of this `<img>` can be decoded, and keeps its
+    /// pixels for how large its style says that it shows, in screen pixels, if it says so.
+    pub fn check_early(
+        &self,
+        node: NodeId,
+        decoded: &mut Decoded,
+        sides: [Option<f32>; 2],
+        width: u32,
+    ) {
+        let id = self.elements.get(&node).copied().unwrap_or(ImageId::NONE);
+        let Some((file, header)) = self.file(id) else {
+            return;
+        };
+        if header.takes() <= MAX_DECODED_EARLY {
+            let shown = match sides {
+                [None, None] => [width, 1],
+                sides => sides.map(|side| side.map_or(1, |side| side.round().max(1.0) as u32)),
+            };
+            if !decoded.start_early(file, header, Some(shown)) {
+                decoded.check(file, header, Some(shown));
+            }
+        }
+    }
+
+    /// Has the second core decode what is probably the page's first picture as soon as its
+    /// file is here, if it is large enough for that to matter.
+    pub fn start_early(file: &Arc<File>, decoded: &mut Decoded) {
+        let header = guarded(|| Header::read(&file.bytes));
+        if let Some(header) = header
+            && header.within_limits()
+            && header.bytes() >= LEAST_DECODED_EARLY
+            && header.takes() <= MAX_DECODED_EARLY
+        {
+            decoded.start_early(file, &header, None);
+        }
+    }
+
+    /// Whether there are pictures left for [`Images::try_next`].
+    pub fn has_untried(&self) -> bool {
+        !self.untried.is_empty()
+    }
+
+    /// Finds out whether the next picture is damaged that nobody tried before the page was
+    /// complete. If it is, it has to be checked again, which takes no time then.
+    pub fn try_next(&mut self) {
+        if let Some(id) = self.untried.pop_front()
+            && let Some((file, header)) = self.file(id)
+            && file.is_good.get().is_none_or(|is_good| !is_good)
+            && file.decode(header).is_none()
+        {
+            // It is not counted twice.
+            self.to_try += header.bytes();
+            self.to_check.push_back(id);
+        }
+    }
+
+    /// Whether some have to be checked again.
+    pub fn has_damaged(&self) -> bool {
+        !self.to_check.is_empty()
     }
 
     /// The bytes that their files take, with what decoding the next one does.
@@ -541,7 +654,7 @@ impl Images {
     }
 
     /// The file of a picture; `None` for a missing one.
-    fn file(&self, id: ImageId) -> Option<(&File, &Header)> {
+    fn file(&self, id: ImageId) -> Option<(&Arc<File>, &Header)> {
         match self.images.get(id.0 as usize)? {
             Image::Sized(file, header) => Some((file, header)),
             _ => None,
@@ -779,6 +892,18 @@ impl Tile<'_> {
     }
 }
 
+impl Bitmap {
+    /// These columns and rows of it as it is.
+    fn whole(&self, (columns, rows): (Vec<u32>, Vec<u32>)) -> Tile<'_> {
+        Tile {
+            pixels: self.pixels.as_slice().into(),
+            stride: self.width as usize,
+            columns,
+            rows,
+        }
+    }
+}
+
 impl Scaled {
     /// Drops those that are not to stay.
     fn retain(&mut self, stays: impl Fn(&ScaledKey) -> bool) {
@@ -788,6 +913,14 @@ impl Scaled {
 
     fn has(&self, key: ScaledKey) -> bool {
         self.kept.iter().any(|(kept, _)| *kept == key)
+    }
+
+    /// Gives one away, if it is there.
+    fn take(&mut self, key: ScaledKey) -> Option<Vec<u8>> {
+        let at = self.kept.iter().position(|(kept, _)| *kept == key)?;
+        let (_, pixels) = self.kept.remove(at);
+        self.used -= pixels.len();
+        Some(pixels)
     }
 
     /// Makes one before it is drawn, if there is room for it beside the others: all that
@@ -822,12 +955,7 @@ impl Scaled {
         let [across, down] = sides;
         let (width, height) = (across.length as usize, down.length as usize);
         if (across.length, down.length) == (bitmap.width, bitmap.height) {
-            return Tile {
-                pixels: bitmap.pixels.as_slice().into(),
-                stride: width,
-                columns,
-                rows,
-            };
+            return bitmap.whole((columns, rows));
         }
         let cost = width.saturating_mul(height).saturating_mul(4);
         // The whole is worth making when most of it is drawn anyway.
@@ -1063,7 +1191,7 @@ pub mod tests {
     }
 
     fn check(images: &mut Images, memory: usize) -> bool {
-        images.check_next(memory, &mut Decoded::default(), None)
+        images.check_next(memory, &mut Decoded::default(), None, CheckedFor::LastPage)
     }
 
     #[test]

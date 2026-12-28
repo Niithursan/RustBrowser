@@ -55,6 +55,8 @@ pub struct Parsed {
 pub struct Reader {
     tokenizer: Tokenizer,
     builder: TreeBuilder,
+    /// See [`Reader::stop_at`].
+    stops_at: Option<usize>,
 }
 
 impl Reader {
@@ -62,7 +64,13 @@ impl Reader {
         Reader {
             tokenizer: Tokenizer::new(),
             builder: TreeBuilder::new(limits),
+            stops_at: None,
         }
+    }
+
+    /// Has [`Reader::read`] end once as soon as there are so many nodes.
+    pub fn stop_at(&mut self, nodes: usize) {
+        self.stops_at = Some(nodes);
     }
 
     pub fn add(&mut self, text: &str) {
@@ -79,7 +87,12 @@ impl Reader {
     pub fn read(&mut self, pace: &mut Pace) -> Progress {
         // Past the limit everything else is passed over.
         while !self.builder.too_large {
-            if pace.ends_before_step() {
+            if self
+                .stops_at
+                .take_if(|nodes| self.builder.nodes.len() >= *nodes)
+                .is_some()
+                || pace.ends_before_step()
+            {
                 return Progress::More;
             }
             self.tokenizer
@@ -112,6 +125,11 @@ impl Reader {
     /// How many nodes there are so far.
     pub fn nodes(&self) -> usize {
         self.builder.nodes.len()
+    }
+
+    /// How large the page is so far, see [`NodeTable::weight`](crate::dom::NodeTable::weight).
+    pub fn weight(&self) -> usize {
+        self.builder.nodes.weight()
     }
 
     /// Goes on copying the page as far as it is read into `copy`, which starts out
@@ -508,7 +526,7 @@ impl TreeBuilder {
     // Making and placing nodes.
 
     fn add_node(&mut self, data: NodeData) -> Option<NodeId> {
-        if self.nodes.len() >= self.limits.nodes {
+        if self.nodes.weight() >= self.limits.nodes {
             self.too_large = true;
             return None;
         }
@@ -1920,12 +1938,13 @@ impl TreeBuilder {
     }
 
     fn add_missing_attributes(&mut self, id: NodeId, tag: &Tag) {
-        let Some(NodeData::Element(element)) = self.nodes.get_mut(id).map(|n| &mut n.data) else {
+        let Some(NodeData::Element(element)) = self.nodes.get(id).map(|n| &n.data) else {
             return;
         };
         if tag.attributes.is_empty() {
             return;
         }
+        let mut missing = Vec::new();
         let names = self.attribute_names.entry(id).or_insert_with(|| {
             let own = element.attributes.iter();
             own.filter(|a| a.namespace.is_none())
@@ -1935,12 +1954,15 @@ impl TreeBuilder {
         for attribute in &tag.attributes {
             if !names.contains(&attribute.name) {
                 names.insert(attribute.name.clone());
-                element.attributes.push(Attribute {
+                missing.push(Attribute {
                     name: attribute.name.clone(),
                     value: attribute.value.clone(),
                     namespace: None,
                 });
             }
+        }
+        for attribute in missing {
+            self.nodes.add_attribute(id, attribute);
         }
     }
 

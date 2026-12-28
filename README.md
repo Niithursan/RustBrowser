@@ -1332,7 +1332,9 @@ named in the same list. Elements nest at most
 512 levels. A page stops loading at 2 million nodes, or earlier when its boxes, styles and text
 would take more than about 850 MiB, and a picture stops at 1 million drawing steps: in
 both cases the page shows what it has, and the browser's notice bar says so until the tab
-moves to another page (see "Notices about a page" below). Past 256 MiB of copies for
+moves to another page (see "Notices about a page" below). Attributes count toward the
+nodes, style rules take at most about 300 MiB, a rule with more than 100,000 selectors is
+ignored, and a page shows at most its first 500,000 lines of text. Past 256 MiB of copies for
 nested `opacity`, each thing fades on its own instead of as a group. Style sheets add
 at most 1 MiB of text to a page with `content`, and a `counter-reset` or
 `counter-increment` with more than 100 counters is ignored. A picture has at most 16,384
@@ -1341,7 +1343,8 @@ the page's text; a page uses at most 1,024 style sheets and
 shows at most its first 2,304 pictures.
 
 Only the pictures near the screen are decoded: those up to one screen away, before they are
-seen, and they are dropped when they are more than two screens away. The files stay in
+seen, and they are dropped when they are more than two screens away. Of those past the edge
+of the screen only the pixels at the size they show at are kept. The files stay in
 memory, so they come back when the page scrolls to them again. A picture that shows at half
 its size or smaller is kept at the smallest halving that is still as large as it shows, and
 decoded again when zooming or resizing needs more. All decoded pictures of a page and their
@@ -1359,7 +1362,11 @@ site's answer. Style sheets named further down and pictures never hold it back; 
 text shows with its first picture. A picture whose size the page states keeps its space from
 the start, any other takes none until it arrives, and what stands for a missing picture shows
 only once it failed. What arrives is shown together, at most about 4 times a second and in
-about half of the page process's time, and the finished page at once. The text at the top of
+about half of the page process's time, and the finished page at once. While a page waits for
+files, what stands without them shows after 30 ms. A page of more than 768 KiB shows its
+start first, before the rest of it is read. Large pictures below the first ones are tried
+for damage only once the page is complete, so one that turns out to be damaged is replaced a
+moment later. The text at the top of
 the window stays in place meanwhile, Back and Reload return to where the page was once it is
 that long, a `#section` is jumped to when it arrives, and none of this moves the page any more
 once a person scrolls. The measuring test loads a page of 2 MB while it scrolls all the time

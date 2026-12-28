@@ -33,8 +33,8 @@ gutenberg-details@100 counts
 gutenberg-details@150 counts
 gutenberg-frankenstein@100 counts
 gutenberg-frankenstein@150 counts
-gutenberg-pride@100 waits
-gutenberg-pride@150 waits
+gutenberg-pride@100 counts
+gutenberg-pride@150 counts
 
 gov-uk-vat@100 counts
 gov-uk-vat@150 counts

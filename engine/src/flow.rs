@@ -45,12 +45,15 @@ use crate::style::{
     self, Align, Alignment, BOTTOM, Clear, ComputedStyle, Display, Float, LEFT, Position, RIGHT,
     Size, Styles, TOP, TextTransform, WhiteSpace, WordBreak,
 };
-use crate::text::{self, Glyph, Hyphen, Letter, Shaper};
+use crate::text::{self, Glyphs, Hyphen, Learned, Letter, Shaper};
+use finishing::{Finishing, Place};
 use icu_segmenter::options::{LineBreakOptions, LineBreakWordOption};
 use icu_segmenter::{LineSegmenter, LineSegmenterBorrowed};
 use std::borrow::Cow;
 use std::ops::Range;
+use std::sync::Arc;
 
+mod finishing;
 pub mod table;
 
 use table::{Grid, Kind};
@@ -125,12 +128,10 @@ impl FlowTree {
 /// Only pages of hundreds of thousands of elements, or of several megabytes of
 /// text, come near it. The page's decoded pictures take what is left of it.
 pub const MOST_MEMORY: usize = 850 << 20;
-/// About what a node takes; styles are counted apart ([`Styles::memory`]).
-const NODE_MEMORY: usize = 300;
 
 /// About what a page takes before it has any boxes, with so much for its styles.
 pub fn memory_before(document: &Document, styles: usize) -> usize {
-    (document.nodes.len() * NODE_MEMORY).saturating_add(styles)
+    document.nodes.memory().saturating_add(styles)
 }
 /// About what an element or a piece of text that shows takes besides: here, in
 /// the layout and in the drawing list.
@@ -160,9 +161,20 @@ const BYTE_MEMORY: usize = 130;
 /// The same where a line may end after every letter, or every space.
 const APART_MEMORY: usize = 230;
 
-/// About the most each byte of a text in `style` takes.
-fn byte_memory(style: &ComputedStyle) -> usize {
-    if style.word_break == WordBreak::BreakAll || style.white_space == WhiteSpace::BreakSpaces {
+/// What a line feed that ends a line takes besides.
+const LINE_FEED_MEMORY: usize = 250;
+
+/// About the most each byte of `text` in `style` takes.
+fn byte_memory(text: &str, style: &ComputedStyle) -> usize {
+    let feeds = if style.white_space.keeps_line_feeds() {
+        text.bytes().filter(|&byte| byte == b'\n').count()
+    } else {
+        0
+    };
+    let more = (feeds * LINE_FEED_MEMORY).div_ceil(text.len().max(1));
+    more + if style.word_break == WordBreak::BreakAll
+        || style.white_space == WhiteSpace::BreakSpaces
+    {
         APART_MEMORY
     } else {
         BYTE_MEMORY
@@ -226,7 +238,7 @@ pub struct FlowBox {
     /// the flow.
     pub containing: Containing,
     /// What stands beside it when it is a list item: one line of text.
-    pub marker: Option<Paragraph>,
+    pub marker: Option<Arc<Paragraph>>,
     /// It shows this picture, and has no contents.
     pub picture: Option<Picture>,
     /// It stands on the line in it even when it cuts what it holds.
@@ -330,7 +342,7 @@ pub struct Layer {
 pub enum Content {
     /// A block box, by its place in [`FlowTree::boxes`].
     Block(usize),
-    Lines(Paragraph),
+    Lines(Arc<Paragraph>),
     Float(usize),
     /// Where a box taken out of the flow would stand.
     Out(usize),
@@ -348,20 +360,31 @@ pub struct Paragraph {
     /// What the runs show, with a line feed for each forced line break and
     /// U+FFFC for each inline block.
     pub text: String,
-    /// For each byte of `text`, the byte of the node's text it came from.
-    sources: Vec<u32>,
+    /// Which bytes of the node's text those of `text` came from: a byte of `text` and its
+    /// source, wherever that is not simply the one after the last.
+    sources: Vec<(u32, u32)>,
     pub runs: Vec<Run>,
     pub inlines: Vec<Inline>,
     pub tokens: Vec<Token>,
     /// The tokens between two places where a line may end.
     pub chunks: Vec<Chunk>,
     pub letters: Vec<Letter>,
-    pub glyphs: Vec<Glyph>,
+    pub glyphs: Glyphs,
     /// Its first line is its block container's first, which `text-indent`
     /// moves.
     pub first: bool,
     /// Its place among [`FlowTree::paragraphs`].
     pub number: usize,
+}
+
+/// Lists that one paragraph after the other is made in, so that each takes new memory only
+/// once, and no more than it needs.
+#[derive(Default)]
+struct Lists {
+    letters: Vec<Letter>,
+    glyphs: Glyphs,
+    tokens: Vec<Token>,
+    chunks: Vec<Chunk>,
 }
 
 /// Text from one node in one script.
@@ -439,13 +462,14 @@ impl Token {
 
 #[derive(Clone, Debug)]
 pub struct TextToken {
-    pub run: usize,
-    /// In [`Paragraph::letters`].
-    pub letters: Range<usize>,
+    run: u32,
+    /// Where its letters are in [`Paragraph::letters`].
+    from: u32,
+    to: u32,
     pub width: f32,
     /// How many spaces at its end disappear when a line ends there, and how
     /// wide they are.
-    pub spaces: usize,
+    spaces: u32,
     pub spaces_width: f32,
     /// Its spaces are kept as written (`pre-wrap`): at the end of a line that a
     /// forced break or the paragraph's end ends, they hang only as far as they
@@ -457,9 +481,59 @@ pub struct TextToken {
 
 #[derive(Clone, Debug)]
 pub struct Chunk {
-    pub tokens: Range<usize>,
+    /// Where its tokens are in [`Paragraph::tokens`].
+    start: u32,
+    end: u32,
     /// Ends with a forced line break.
     pub forced: bool,
+}
+
+/// A place in one of a paragraph's lists, of which a long page has very many: no text that
+/// fits into a page has more than these can say.
+pub(crate) fn narrow(place: usize) -> u32 {
+    u32::try_from(place).unwrap_or(u32::MAX)
+}
+
+impl TextToken {
+    /// Its place in [`Paragraph::runs`].
+    pub fn run(&self) -> usize {
+        self.run as usize
+    }
+
+    /// In [`Paragraph::letters`].
+    pub fn letters(&self) -> Range<usize> {
+        self.from as usize..self.to as usize
+    }
+
+    pub fn spaces(&self) -> usize {
+        self.spaces as usize
+    }
+
+    /// Without the letters past the first `count`, so that it ends in none that disappear.
+    pub fn end_at(&mut self, count: usize) {
+        self.to = self.to.min(self.from.saturating_add(narrow(count)));
+        (self.spaces, self.spaces_width, self.hyphen) = (0, 0.0, None);
+    }
+
+    /// Without the first `count` letters.
+    pub fn start_at(&mut self, count: usize) {
+        self.from = self.to.min(self.from.saturating_add(narrow(count)));
+        self.spaces = self.spaces.min(self.to - self.from);
+    }
+}
+
+impl Chunk {
+    pub fn start(&self) -> usize {
+        self.start as usize
+    }
+
+    pub fn end(&self) -> usize {
+        self.end as usize
+    }
+
+    pub fn tokens(&self) -> Range<usize> {
+        self.start()..self.end()
+    }
 }
 
 impl Paragraph {
@@ -474,23 +548,37 @@ impl Paragraph {
         (!self.tokens.iter().any(aside)).then_some(blocks)
     }
 
+    fn swap(&mut self, lists: &mut Lists) {
+        std::mem::swap(&mut self.letters, &mut lists.letters);
+        std::mem::swap(&mut self.glyphs, &mut lists.glyphs);
+        std::mem::swap(&mut self.tokens, &mut lists.tokens);
+        std::mem::swap(&mut self.chunks, &mut lists.chunks);
+    }
+
     /// Gives back the room its lists did not need, which in many short
-    /// paragraphs is most of what they take.
-    fn shrink(&mut self) {
+    /// paragraphs is most of what they take, and those that were lent to it.
+    fn shrink(&mut self, lists: &mut Lists) {
         self.text.shrink_to_fit();
         self.sources.shrink_to_fit();
         self.runs.shrink_to_fit();
         self.inlines.shrink_to_fit();
-        self.tokens.shrink_to_fit();
-        self.chunks.shrink_to_fit();
-        self.letters.shrink_to_fit();
-        self.glyphs.shrink_to_fit();
+        text::give_back(&mut self.tokens, &mut lists.tokens);
+        text::give_back(&mut self.chunks, &mut lists.chunks);
+        text::give_back(&mut self.letters, &mut lists.letters);
+        self.glyphs.give_back(&mut lists.glyphs);
     }
 
     /// The byte in the node's text where the letter at byte `at` of the
     /// paragraph's text starts.
     pub fn source_of(&self, at: usize) -> usize {
-        self.sources.get(at).map_or(0, |&at| at as usize)
+        if at >= self.text.len() {
+            return 0;
+        }
+        let after = self
+            .sources
+            .partition_point(|&(from, _)| from as usize <= at);
+        let known = after.checked_sub(1).and_then(|last| self.sources.get(last));
+        known.map_or(0, |&(from, source)| source as usize + at - from as usize)
     }
 
     /// Where what `run` shows before byte `at` ends in the node's text.
@@ -610,14 +698,17 @@ fn has_edge(style: &ComputedStyle, side: usize) -> bool {
     set(&style.margin[side]) || set(&style.padding[side]) || style.border[side].width > 0.0
 }
 
-/// Reads the page's boxes and text in order, and shapes the text. A paragraph is
-/// shaped in one go.
+/// Reads the page's boxes and text in order, and shapes the text, some paragraphs at a time.
+/// A paragraph is shaped in one go.
 pub struct Building {
     tree: FlowTree,
     containers: Vec<Container>,
     counters: Counters,
     walk: Vec<Walk>,
     room: Room,
+    finishing: Finishing,
+    /// What was learned of the page's text.
+    learned: Learned,
 }
 
 /// About the most that what stands for a missing picture takes: an icon, a frame and the
@@ -632,7 +723,7 @@ pub fn stand_in_memory(picture: &crate::dom::Element) -> usize {
 pub struct Sources<'a> {
     pub document: &'a Document,
     pub base: &'a Base,
-    pub styles: &'a Styles,
+    pub styles: &'a Arc<Styles>,
     pub fonts: &'a Fonts,
     pub images: &'a Images,
 }
@@ -649,8 +740,9 @@ fn push_children(walk: &mut Vec<Walk>, document: &Document, id: NodeId) {
 }
 
 impl Building {
-    /// `most` is the memory it may take, with the page's nodes.
-    pub fn new(document: &Document, styles: &Styles, most: usize) -> Building {
+    /// `most` is the memory it may take, with the page's nodes. A draft is left to one
+    /// thread: it is small, and the page itself needs the second core more.
+    pub fn new(document: &Document, styles: &Styles, most: usize, is_draft: bool) -> Building {
         let root = element(document.root);
         let mut walk = Vec::new();
         push_children(&mut walk, document, document.root);
@@ -714,15 +806,20 @@ impl Building {
             counters: Counters::new(document, styles),
             walk,
             room: Room(most.saturating_sub(read)),
+            finishing: Finishing::new(!is_draft),
+            learned: Default::default(),
         }
     }
 
     /// Builds as far as the pace allows.
     pub fn build(&mut self, sources: Sources<'_>, pace: &mut Pace) -> Progress {
+        let learned = std::mem::take(&mut self.learned);
         let mut reading = Reading {
             styles: sources.styles,
             document: sources.document,
-            shaper: Shaper::new(sources.fonts),
+            shaper: Shaper::new(sources.fonts, learned),
+            lists: Lists::default(),
+            finishing: std::mem::replace(&mut self.finishing, Finishing::new(false)),
             tree: std::mem::take(&mut self.tree),
             containers: std::mem::take(&mut self.containers),
             breaks: Breaks::new(),
@@ -732,6 +829,8 @@ impl Building {
         self.tree = reading.tree;
         self.containers = reading.containers;
         self.room = reading.room;
+        self.finishing = reading.finishing;
+        self.learned = reading.shaper.learned();
         progress
     }
 
@@ -769,7 +868,18 @@ impl Building {
             if pace.ends_before_long_step() {
                 return Progress::More;
             }
+            reading.finishing.start(sources, reading.breaks);
+            if reading.finishing.has_many() {
+                reading.finish_some();
+                continue;
+            }
             let Some(step) = walk.pop() else {
+                while !reading.containers.is_empty() {
+                    reading.close_box();
+                }
+                if reading.finish_some() {
+                    continue;
+                }
                 break;
             };
             let (source, closing) = match step {
@@ -804,7 +914,7 @@ impl Building {
                 };
                 counters.count(None, style);
                 let text = counters.text(parts, &style.quotes, document.element(source.node));
-                let Some(text) = reading.room.take(&text, byte_memory(style)) else {
+                let Some(text) = reading.room.take(&text, byte_memory(&text, style)) else {
                     reading.tree.too_large = true;
                     continue;
                 };
@@ -819,7 +929,7 @@ impl Building {
                 continue;
             };
             let text = document.text(source.node).unwrap_or_default();
-            let Some(fits) = reading.room.take(text, byte_memory(style)) else {
+            let Some(fits) = reading.room.take(text, byte_memory(text, style)) else {
                 reading.tree.too_large = true;
                 continue;
             };
@@ -938,9 +1048,6 @@ impl Building {
                 | NodeData::DocumentFragment => {}
             }
         }
-        while !reading.containers.is_empty() {
-            reading.close_box();
-        }
         if reading.tree.reordered {
             reading.tree.rank_layers();
         }
@@ -951,7 +1058,7 @@ impl Building {
 /// The flow tree at once.
 #[cfg(test)]
 pub fn build(sources: Sources<'_>) -> FlowTree {
-    let mut building = Building::new(sources.document, sources.styles, MOST_MEMORY);
+    let mut building = Building::new(sources.document, sources.styles, MOST_MEMORY, false);
     assert_eq!(
         building.build(sources, &mut Pace::unlimited()),
         Progress::Done
@@ -985,6 +1092,8 @@ struct Reading<'a> {
     styles: &'a Styles,
     document: &'a Document,
     shaper: Shaper<'a>,
+    lists: Lists,
+    finishing: Finishing,
     tree: FlowTree,
     containers: Vec<Container>,
     breaks: Breaks,
@@ -1040,6 +1149,34 @@ impl Breaks {
         })
     }
 
+    /// The places in text of nothing but signs of ASCII and spaces, where the Unicode
+    /// standard's rules come to little: a line may end after spaces, but not after an
+    /// opening bracket before them or before a sign that ends something. `None` for any
+    /// other text.
+    fn in_plain_text(text: &str) -> Option<Vec<usize>> {
+        let bytes = text.as_bytes();
+        if !bytes.iter().all(|b| matches!(b, b' '..=b'~')) {
+            return None;
+        }
+        // The last sign that is no space.
+        let mut last = b' ';
+        let inside = bytes.iter().enumerate().filter_map(|(at, &sign)| {
+            let after_space = at > 0 && bytes.get(at - 1) == Some(&b' ');
+            let before = last;
+            if sign == b' ' {
+                return None;
+            }
+            last = sign;
+            let ends = if after_space {
+                !b"([{".contains(&before) && !b"!),./:;?]}".contains(&sign)
+            } else {
+                Breaks::between_ascii(text, at, false) == Some(true)
+            };
+            ends.then_some(at)
+        });
+        Some([0].into_iter().chain(inside).chain([text.len()]).collect())
+    }
+
     /// The places in the paragraph's text where a line may end, in order. `joints` are
     /// [`Builder::joints`].
     fn places<'a>(
@@ -1069,12 +1206,20 @@ impl Breaks {
             let mut before = paragraph.runs.iter().peekable();
             let mut after = paragraph.runs.iter().peekable();
             let text = &paragraph.text;
-            let mut found: Vec<usize> = segmenter.segment_str(text).collect();
             let all = wanted == WordBreak::BreakAll;
             let between = |at: usize| Breaks::between_ascii(text, at, all);
-            found.retain(|&at| between(at).is_none());
-            found.extend((1..text.len()).filter(|&at| between(at) == Some(true)));
-            found.sort_unstable();
+            let plain = if wanted == WordBreak::Normal {
+                Breaks::in_plain_text(text)
+            } else {
+                None
+            };
+            let found = plain.unwrap_or_else(|| {
+                let mut found: Vec<usize> = segmenter.segment_str(text).collect();
+                found.retain(|&at| between(at).is_none());
+                found.extend((1..text.len()).filter(|&at| between(at) == Some(true)));
+                found.sort_unstable();
+                found
+            });
             places.extend(found.into_iter().filter(|&at| {
                 if at == 0 || paragraph.text.as_bytes().get(at - 1) == Some(&b'\n') {
                     return false;
@@ -1311,7 +1456,7 @@ impl Reading<'_> {
 
     /// How wide a text is on one line.
     fn width(&mut self, text: &str, style: &ComputedStyle) -> f32 {
-        let (mut letters, mut glyphs) = (Vec::new(), Vec::new());
+        let (mut letters, mut glyphs) = (Vec::new(), Glyphs::default());
         let text = &*in_case(text, style.text_transform);
         let script = text.chars().find_map(text::script);
         self.shaper
@@ -1599,9 +1744,13 @@ impl Reading<'_> {
         }
         let mut builder = Builder::new(false);
         builder.marker(source, &text, own, None);
-        let marker = builder.finish(self.styles, &mut self.shaper, self.breaks);
         if let Some(holder) = self.tree.boxes.get_mut(container.flow) {
-            holder.marker = Some(marker);
+            holder.marker = Some(Arc::default());
+            let place = Place {
+                flow: container.flow,
+                at: None,
+            };
+            self.finishing.add(place, builder);
         }
     }
 
@@ -1918,7 +2067,7 @@ impl Reading<'_> {
         let Some(container) = self.containers.last_mut() else {
             return;
         };
-        let Some(builder) = container.paragraph.take() else {
+        let Some(mut builder) = container.paragraph.take() else {
             return;
         };
         if !builder.solid {
@@ -1932,14 +2081,30 @@ impl Reading<'_> {
             }
             return;
         }
-        let mut paragraph = builder.finish(self.styles, &mut self.shaper, self.breaks);
+        let paragraph = &mut builder.paragraph;
         if let Some(holder) = self.tree.boxes.get_mut(container.flow) {
             let before = |c: &Content| matches!(c, Content::Block(_) | Content::Lines(_));
             paragraph.first = !holder.contents.iter().any(before);
             paragraph.number = self.tree.paragraphs;
             self.tree.paragraphs += 1;
-            holder.contents.push(Content::Lines(paragraph));
+            let place = Place {
+                flow: container.flow,
+                at: Some(holder.contents.len()),
+            };
+            holder.contents.push(Content::Lines(Arc::default()));
+            self.finishing.add(place, builder);
         }
+    }
+
+    /// Finishes some of the paragraphs that were read. Returns false once all are finished.
+    fn finish_some(&mut self) -> bool {
+        let Reading {
+            finishing, tree, ..
+        } = self;
+        let finish = |builder: Builder| {
+            builder.finish(self.styles, &mut self.shaper, self.breaks, &mut self.lists)
+        };
+        finishing.finish_some(tree, finish)
     }
 }
 
@@ -2133,11 +2298,13 @@ impl Builder {
     }
 
     fn push(&mut self, c: char, from: usize) {
+        let at = self.paragraph.text.len();
         self.paragraph.text.push(c);
-        let from = u32::try_from(from).unwrap_or(u32::MAX);
-        self.paragraph
-            .sources
-            .extend(std::iter::repeat_n(from, c.len_utf8()));
+        let place = narrow;
+        let goes_on = |&(last, source): &(u32, u32)| at - last as usize + source as usize == from;
+        if !self.paragraph.sources.last().is_some_and(goes_on) {
+            self.paragraph.sources.push((place(at), place(from)));
+        }
     }
 
     fn line_break(&mut self, from: usize, clear: Clear) {
@@ -2171,6 +2338,8 @@ impl Builder {
             decoration,
             letters: 0..0,
         };
+        // At most what is needed for text whose case stays as it is.
+        self.paragraph.text.reserve(text.len());
         let mut before: Option<char> = None;
         for (at, c) in text.char_indices() {
             let end = at + c.len_utf8();
@@ -2261,8 +2430,15 @@ impl Builder {
     }
 
     /// Shapes the runs and cuts them where a line may end.
-    fn finish(self, styles: &Styles, shaper: &mut Shaper<'_>, breaks: Breaks) -> Paragraph {
+    fn finish(
+        self,
+        styles: &Styles,
+        shaper: &mut Shaper<'_>,
+        breaks: Breaks,
+        lists: &mut Lists,
+    ) -> Paragraph {
         let mut paragraph = self.paragraph;
+        paragraph.swap(lists);
         let initial = ComputedStyle::initial();
         let style_of = |source: Source| source.style(styles).unwrap_or(&initial);
         for run in &mut paragraph.runs {
@@ -2284,8 +2460,8 @@ impl Builder {
         let opportunities = breaks.places(&paragraph, &self.joints, &style_of);
         let mut cutter = Cutter {
             opportunities: opportunities.into_iter().peekable(),
-            tokens: Vec::new(),
-            chunks: Vec::new(),
+            tokens: std::mem::take(&mut paragraph.tokens),
+            chunks: std::mem::take(&mut paragraph.chunks),
             chunk: 0,
             may_end: false,
         };
@@ -2347,13 +2523,13 @@ impl Builder {
             token => token.is_content(),
         };
         if let [.., before, last] = &mut paragraph.chunks[..]
-            && let Some(tokens) = paragraph.tokens.get(last.tokens.clone())
+            && let Some(tokens) = paragraph.tokens.get(last.tokens())
             && !tokens.iter().any(shows)
         {
-            before.tokens.end = last.tokens.end;
+            before.end = last.end;
             paragraph.chunks.pop();
         }
-        paragraph.shrink();
+        paragraph.shrink(lists);
         paragraph
     }
 }
@@ -2397,7 +2573,7 @@ impl Cutter {
             && let Some(last) = self.chunks.last_mut()
             && last.forced
         {
-            last.tokens.end += 1;
+            last.end += 1;
             self.chunk += 1;
         }
     }
@@ -2406,7 +2582,8 @@ impl Cutter {
         self.may_end = false;
         if self.tokens.len() > self.chunk {
             self.chunks.push(Chunk {
-                tokens: self.chunk..self.tokens.len(),
+                start: narrow(self.chunk),
+                end: narrow(self.tokens.len()),
                 forced,
             });
             self.chunk = self.tokens.len();
@@ -2436,7 +2613,7 @@ impl Cutter {
                         if place > from
                             && letters
                                 .get(place)
-                                .is_some_and(|l| l.at as usize == at && !l.joined)
+                                .is_some_and(|l| l.at as usize == at && !l.is_joined())
                         {
                             break Some((place, at));
                         }
@@ -2463,10 +2640,11 @@ impl Cutter {
                 .is_some_and(|text| text.ends_with('\u{AD}'));
             self.add(
                 Token::Text(TextToken {
-                    run: index,
-                    letters: run.letters.start + from..run.letters.start + to,
+                    run: narrow(index),
+                    from: narrow(run.letters.start + from),
+                    to: narrow(run.letters.start + to),
                     width: width(taken),
-                    spaces,
+                    spaces: narrow(spaces),
                     spaces_width: width(&taken[taken.len() - spaces..]),
                     kept: white_space == WhiteSpace::PreWrap,
                     hyphen: soft_hyphen.then(hyphen).flatten(),
@@ -2513,7 +2691,7 @@ mod tests {
         build(Sources {
             document: &document,
             base: &base,
-            styles: &styles,
+            styles: &Arc::new(styles),
             fonts: &fonts,
             images: &images,
         })
@@ -2525,16 +2703,16 @@ mod tests {
             .iter()
             .map(|chunk| {
                 let mut out = String::new();
-                for token in &paragraph.tokens[chunk.tokens.clone()] {
+                for token in &paragraph.tokens[chunk.tokens()] {
                     match token {
                         Token::Open(_) => out.push('<'),
                         Token::Close(_) => out.push('>'),
                         Token::Text(t) => {
-                            let run = &paragraph.runs[t.run];
-                            let start = paragraph.letters[t.letters.start].at as usize;
+                            let run = &paragraph.runs[t.run()];
+                            let start = paragraph.letters[t.letters().start].at as usize;
                             let end = paragraph
                                 .letters
-                                .get(t.letters.end)
+                                .get(t.letters().end)
                                 .map_or(run.text.end, |l| (l.at as usize).min(run.text.end));
                             let end = if end <= start { run.text.end } else { end };
                             out.push_str(&paragraph.text[start..end]);
@@ -2883,5 +3061,55 @@ mod tests {
     #[test]
     fn words_are_cut_at_soft_hyphens() {
         assert_eq!(one("<p>extra&shy;ordinary"), "extra\u{AD}|ordinary");
+    }
+}
+
+#[cfg(test)]
+mod plain_text {
+    use super::Breaks;
+
+    /// What the segmenter finds, with our own rule between two signs.
+    fn by_segmenter(text: &str) -> Vec<usize> {
+        let between = |at: usize| Breaks::between_ascii(text, at, false);
+        let mut found: Vec<usize> = Breaks::new().normal.segment_str(text).collect();
+        found.retain(|&at| between(at).is_none());
+        found.extend((1..text.len()).filter(|&at| between(at) == Some(true)));
+        found.sort_unstable();
+        found.dedup();
+        found
+    }
+
+    #[test]
+    fn lines_end_in_plain_text_where_the_segmenter_says() {
+        for a in ' '..='~' {
+            for b in ' '..='~' {
+                for text in [
+                    format!("{a} {b}"),
+                    format!("x{a}  {b}x"),
+                    format!(" {a}{b} 1"),
+                ] {
+                    let mut plain = Breaks::in_plain_text(&text).unwrap();
+                    plain.dedup();
+                    assert_eq!(plain, by_segmenter(&text), "{text:?}");
+                }
+            }
+        }
+        // Longer texts of signs that the rules treat in different ways.
+        let signs = b"  a1.,-(\"/$%:'!)";
+        let mut seed = 1_u32;
+        for _ in 0..20_000 {
+            let next = |_| {
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                char::from(signs[(seed >> 16) as usize % signs.len()])
+            };
+            let text: String = (0..9).map(next).collect();
+            assert_eq!(
+                Breaks::in_plain_text(&text).unwrap(),
+                by_segmenter(&text),
+                "{text:?}"
+            );
+        }
+        assert_eq!(Breaks::in_plain_text("a\u{A0}b"), None);
+        assert_eq!(Breaks::in_plain_text("a\nb"), None);
     }
 }

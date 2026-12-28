@@ -457,7 +457,7 @@ impl Canvas<'_> {
                     && let [top, bottom] = glyphs.line()
                     && self.may_show(top, bottom)
                     && let Some(part) = marked.part(*node)
-                    && let Some([left, right]) = glyphs.extent(&part)
+                    && let Some([left, right]) = glyphs.extents()(&part)
                 {
                     let edges = Edges {
                         left,
@@ -474,8 +474,10 @@ impl Canvas<'_> {
                     && let Some(bytes) = glyphs.bytes()
                 {
                     let from = highlights.from(*node, *pseudo, bytes.start);
+                    let mut extents = None;
                     for (part, behind) in from.take_while(|(part, _)| part.start < bytes.end) {
-                        let Some([left, right]) = glyphs.extent(part) else {
+                        let extent = extents.get_or_insert_with(|| glyphs.extents());
+                        let Some([left, right]) = extent(part) else {
                             continue;
                         };
                         let edges = Edges {

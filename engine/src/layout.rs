@@ -315,7 +315,14 @@ pub struct LayoutTree {
     pub reach: [f32; 2],
     /// The boxes that scroll on their own, in the order of `boxes`.
     pub scroll_boxes: Vec<ScrollBox>,
+    /// It has more than [`MOST_LINES`]; the end is left out.
+    pub is_cut: bool,
 }
+
+/// The most lines a page has. How much text is on one goes by the page area, so they are not
+/// part of what a page is estimated to take before it is laid out, but for ordinary ones. One
+/// takes about 450 bytes.
+const MOST_LINES: usize = 500_000;
 
 /// The size of the area the page is laid out in, and how many screen pixels
 /// make a CSS pixel, which border widths snap to.
@@ -412,6 +419,8 @@ impl LayoutCache {
 struct CachedLines {
     made_from: MadeFrom,
     lines: Box<[Line]>,
+    /// See [`lines::Lines::count`].
+    count: usize,
 }
 
 /// All that decides the lines of a paragraph without floats beside it, besides
@@ -965,6 +974,9 @@ impl Layout {
             },
             widest: cache.widest,
             collapsed: cache.collapsed,
+            line_counts: vec![0; cache.lines.len()],
+            lines_made: 0,
+            is_cut: false,
             cached_lines: cache.lines,
             kept: HashMap::with_hasher(Quick::new()),
             outs: Vec::new(),
@@ -1094,6 +1106,7 @@ impl Layout {
             area: (self.area.width, self.area.height),
             reach: [0.0; 2],
             scroll_boxes: Vec::new(),
+            is_cut: self.is_cut,
         };
         let beside = self.bars.beside();
         let (reach, needed) = scroll_boxes::settle(&mut tree, scrolling, self.bars);
@@ -1465,6 +1478,10 @@ pub struct Layout {
     collapsed: table::AllCollapsed,
     /// [`LayoutCache::lines`].
     cached_lines: Vec<Option<CachedLines>>,
+    /// What the lines of each paragraph count, and all of them ([`lines::Lines::count`]).
+    line_counts: Vec<usize>,
+    lines_made: usize,
+    is_cut: bool,
     /// How boxes laid out on their own came out, by their place in the flow tree.
     ///
     /// - A box is kept if it may be asked for again: its caller says so
@@ -1873,7 +1890,7 @@ impl Layout {
     fn setup<'s>(
         &'s self,
         flow: usize,
-        paragraph: &'s Paragraph,
+        paragraph: &'s Arc<Paragraph>,
         (width, height): ContainingSize,
         inline_blocks: &'s dyn Fn(usize) -> Option<InlineBlock>,
     ) -> Setup<'s> {
@@ -1893,7 +1910,7 @@ impl Layout {
     /// Adds a paragraph's lines to the innermost box. Lines settle the margins
     /// above them.
     /// `walk` is what is still to do after them.
-    fn add_lines(&mut self, paragraph: &Paragraph, walk: &[Walk]) {
+    fn add_lines(&mut self, paragraph: &Arc<Paragraph>, walk: &[Walk]) {
         self.count(paragraph.chunks.len());
         let top = self.settle();
         let Some(frame) = self.frames.last() else {
@@ -1901,17 +1918,30 @@ impl Layout {
         };
         let (parent, left, containing) = (frame.box_index, frame.content_left, frame.containing());
         let made_from = self.made_from(paragraph, (left, top), containing);
+        // Those it had when it was laid out before go.
+        let before = self.line_counts.get_mut(paragraph.number);
+        self.lines_made -= before.map_or(0, std::mem::take);
+        let most = MOST_LINES.saturating_sub(self.lines_made);
         let slot = self.cached_lines.get_mut(paragraph.number);
         let cached = slot.and_then(|slot| {
             // Lines made from anything else are of no more use, and the old layout
             // is gone: they go before new ones take up memory.
-            slot.take_if(|cached| made_from.as_ref() != Some(&cached.made_from))
-                .map_or(slot.as_ref(), |_| None)
+            // Neither are more than there is room for by now.
+            let is_stale = |cached: &mut CachedLines| {
+                made_from.as_ref() != Some(&cached.made_from) || cached.count > most
+            };
+            slot.take_if(is_stale).map_or(slot.as_ref(), |_| None)
         });
-        let (mut lines, end, anchors, placed) = if let Some(cached) = cached {
+        let (mut lines, end, anchors, placed, count) = if let Some(cached) = cached {
             // No floats are beside them, so they end where the last one does.
             let end = cached.lines.last().map_or(0.0, |last| last.y + last.height);
-            (cached.lines.to_vec(), end, Vec::new(), Vec::new())
+            (
+                cached.lines.to_vec(),
+                end,
+                Vec::new(),
+                Vec::new(),
+                cached.count,
+            )
         } else {
             let mut room = Beside {
                 floats: std::mem::take(&mut self.flow.floats),
@@ -1927,17 +1957,27 @@ impl Layout {
                 lines,
                 end,
                 anchors,
-            } = lines::lines(&setup, &mut room);
+                count,
+                is_cut,
+            } = lines::lines(&setup, &mut room, most);
             let Beside { floats, placed, .. } = room;
             self.flow.floats = floats;
+            self.is_cut |= is_cut;
             if let Some(slot) = self.cached_lines.get_mut(paragraph.number) {
+                // Others go by how many lines there were before them.
+                let made_from = made_from.filter(|_| !is_cut);
                 *slot = made_from.map(|made_from| CachedLines {
                     made_from,
                     lines: lines.as_slice().into(),
+                    count,
                 });
             }
-            (lines, end, anchors, placed)
+            (lines, end, anchors, placed, count)
         };
+        self.lines_made += count;
+        if let Some(of_paragraph) = self.line_counts.get_mut(paragraph.number) {
+            *of_paragraph = count;
+        }
         if let Some(line) = lines.first() {
             let y = top + line.y;
             self.first_line(y, y + line.baseline);
@@ -2055,7 +2095,10 @@ impl Layout {
             top: 0.0,
             placed: Vec::new(),
         };
-        let mut line = lines::lines(&setup, &mut room).lines.into_iter().next()?;
+        let mut line = lines::lines(&setup, &mut room, 1)
+            .lines
+            .into_iter()
+            .next()?;
         let width = |piece: &Piece| match piece {
             // A bullet keeps a distance of its own.
             Piece::Text(text) => text
@@ -3468,7 +3511,7 @@ fn push_contents(walk: &mut Vec<Walk>, tree: &FlowTree, flow: usize) {
 }
 
 /// A paragraph by its box in the flow tree and its place there.
-fn paragraph(tree: &FlowTree, flow: usize, at: usize) -> Option<&Paragraph> {
+fn paragraph(tree: &FlowTree, flow: usize, at: usize) -> Option<&Arc<Paragraph>> {
     match tree.boxes.get(flow)?.contents.get(at)? {
         Content::Lines(paragraph) => Some(paragraph),
         Content::Block(_) | Content::Float(_) | Content::Out(_) => None,

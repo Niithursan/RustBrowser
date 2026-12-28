@@ -92,6 +92,16 @@ impl Reader {
         self.tree.nodes()
     }
 
+    /// See [`tree_builder::Reader::weight`].
+    pub fn weight(&self) -> usize {
+        self.tree.weight()
+    }
+
+    /// See [`tree_builder::Reader::stop_at`].
+    pub fn stop_at(&mut self, nodes: usize) {
+        self.tree.stop_at(nodes);
+    }
+
     /// See [`tree_builder::Reader::copy`].
     pub fn copy(&self, copy: &mut tree_builder::Copy, pace: &mut Pace) -> Progress {
         self.tree.copy(copy, pace)

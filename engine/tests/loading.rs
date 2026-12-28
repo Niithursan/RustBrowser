@@ -762,6 +762,113 @@ fn a_page_opened_at_something_that_stays_in_place_says_where_it_is() {
     assert!(tab.has(&Event::Scrolled { x: 0.0, y: 0.0 }));
 }
 
+/// Works without waiting for anything, not even for as long as the page says.
+fn work_on(tab: &mut Tab) {
+    while tab.page.work(Duration::from_millis(8)) {}
+    tab.events
+        .extend(std::iter::from_fn(|| tab.page.next_event()));
+}
+
+/// A page whose style sheet comes when drafts may start already, and names a picture that
+/// is only asked for then.
+fn waits_for_a_late_picture() -> Tab {
+    let mut tab = Tab::with("<link rel=stylesheet href=a.css><p>Text");
+    tab.end();
+    std::thread::sleep(Duration::from_millis(120));
+    let sheet = Delivery::StyleSheet {
+        address: "https://a.example/a.css".to_owned(),
+        sent: Sent::default(),
+        bytes: b"p { background: url(b.png) }".to_vec(),
+    };
+    let file = tab.file("a.css").unwrap();
+    assert!(tab.page.deliver(file, sheet));
+    work_on(&mut tab);
+    tab
+}
+
+#[test]
+fn files_that_come_as_soon_as_they_are_asked_for_make_no_draft() {
+    let mut tab = waits_for_a_late_picture();
+    let file = tab.file("b.png").expect("the picture is wanted");
+    assert!(!tab.has(&Event::Ready), "it did not wait for the picture");
+    let picture = png(10, 10, GREEN);
+    assert!(tab.page.deliver(file, Delivery::Picture(picture)));
+    work_on(&mut tab);
+    assert!(tab.has(&Event::Ready) && tab.has(&Event::Complete));
+    assert!(!tab.has(&Event::Changed));
+}
+
+#[test]
+fn a_page_whose_files_take_longer_shows_without_them() {
+    let mut tab = waits_for_a_late_picture();
+    let soon = tab.page.resumes_in().expect("a draft is due");
+    assert!(soon <= Duration::from_millis(50), "{soon:?}");
+    std::thread::sleep(soon);
+    work_on(&mut tab);
+    assert!(tab.has(&Event::Ready) && !tab.has(&Event::Complete));
+}
+
+/// A page that is all there at once, but for a style sheet at its top, with so much that
+/// does not show in it.
+fn all_at_once(unseen: usize) -> Tab {
+    all_at_once_with("", unseen)
+}
+
+/// The same with `head` before the style sheet.
+fn all_at_once_with(head: &str, unseen: usize) -> Tab {
+    let mut tab = Tab::open("https://a.example/");
+    let rest = "<p title=".to_owned() + &"x".repeat(1000) + ">more</p>";
+    let page = format!(
+        "{head}{TOP}{}{}{}",
+        block("red", 20),
+        "<i></i>".repeat(4000),
+        rest.repeat(unseen / 1000)
+    );
+    tab.page.add(page.as_bytes());
+    tab.page.end();
+    tab
+}
+
+#[test]
+fn the_start_of_a_long_page_shows_before_the_rest_is_ready() {
+    the_start_shows_first(all_at_once(1 << 20));
+    // An address that is as long as the start of the page does not stand for it.
+    let icon = format!("<link rel=icon href='data:,{}'>", "x".repeat(1 << 20));
+    the_start_shows_first(all_at_once_with(&icon, 1 << 20));
+}
+
+fn the_start_shows_first(mut tab: Tab) {
+    work_on(&mut tab);
+    assert!(!tab.has(&Event::Ready), "the style sheet is not here");
+    let sheet = Delivery::StyleSheet {
+        address: "https://a.example/top.css".to_owned(),
+        sent: Sent::default(),
+        bytes: b"p { margin: 0; color: red }".to_vec(),
+    };
+    let file = tab.file("top.css").unwrap();
+    assert!(tab.page.deliver(file, sheet));
+    while !tab.has(&Event::Ready) {
+        assert!(tab.page.work(Duration::ZERO));
+        tab.events
+            .extend(std::iter::from_fn(|| tab.page.next_event()));
+    }
+    assert!(!tab.has(&Event::Complete));
+    assert_eq!(tab.rows(RED).map(|(from, _)| from), Some(0));
+    work_on(&mut tab);
+    assert_eq!(tab.events.last(), Some(&Event::Complete));
+    assert!(tab.page.lookup(5.0, 150.0).is_some());
+}
+
+#[test]
+fn a_page_of_an_ordinary_length_shows_only_once() {
+    let mut tab = all_at_once(1 << 18);
+    work_on(&mut tab);
+    tab.missing("top.css");
+    work_on(&mut tab);
+    assert!(tab.has(&Event::Ready) && tab.has(&Event::Complete));
+    assert!(!tab.has(&Event::Changed));
+}
+
 /// Where a page at `https://a.example/there?a` says that it forwards to.
 fn forwards(html: &str) -> Vec<String> {
     let mut tab = Tab::open("https://a.example/there?a");

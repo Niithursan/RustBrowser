@@ -19,6 +19,7 @@
 #[cfg(feature = "misbehave")]
 pub mod attack;
 mod container;
+mod cores;
 mod memory;
 mod program;
 mod retrieval;
@@ -699,6 +700,9 @@ impl Launcher {
         verify_token(&child.process.handle, self.lockdown)?;
         self.delete(&mut container)?;
         self.memory_check.watch(&child.process)?;
+        if program == Program::Page {
+            cores::prefer_whole_cores(&child.process.handle);
+        }
         // SAFETY: `thread` is the suspended main thread, owned above.
         if unsafe { ResumeThread(thread.as_raw_handle()) } == u32::MAX {
             return Err(failed("resume the process"));
@@ -866,9 +870,12 @@ fn pipe() -> Result<(OwnedHandle, OwnedHandle), LockdownError> {
         lpSecurityDescriptor: ptr::null_mut(),
         bInheritHandle: 1,
     };
+    // As much as many messages of the largest size, so that neither side waits for the other
+    // after each of them while a page's files are handed over.
+    const ROOM: u32 = 1 << 20;
     let (mut read, mut write) = (ptr::null_mut(), ptr::null_mut());
     // SAFETY: Windows writes two new handles, owned from here on.
-    let ok = unsafe { CreatePipe(&mut read, &mut write, &inherit, 1 << 16) } != 0;
+    let ok = unsafe { CreatePipe(&mut read, &mut write, &inherit, ROOM) } != 0;
     check(ok, "make a pipe")?;
     // SAFETY: both handles were just made and are not owned elsewhere.
     Ok(unsafe {
@@ -1527,16 +1534,16 @@ impl SharedMemory {
         unsafe { ptr::copy_nonoverlapping(bytes.as_ptr(), self.view.add(offset), bytes.len()) };
     }
 
-    /// Copies the memory into `out`, which must have its length. The page
+    /// Copies the start of the memory into `out`, which must not be longer. The page
     /// process may change it meanwhile: the copy then holds a mix of bytes, which
     /// only affects that page's own picture. No reference to the shared bytes
     /// is ever made, only this copy.
     pub fn copy_to(&self, out: &mut [u8]) {
-        assert_eq!(out.len(), self.length);
-        // SAFETY: the view is mapped for `length` bytes for as long as `self`;
+        assert!(out.len() <= self.length);
+        // SAFETY: the view is mapped for at least `out.len()` bytes for as long as `self`;
         // bytes have no invalid values, so whatever the page process wrote is a
         // valid `u8`.
-        unsafe { ptr::copy_nonoverlapping(self.view, out.as_mut_ptr(), self.length) };
+        unsafe { ptr::copy_nonoverlapping(self.view, out.as_mut_ptr(), out.len()) };
     }
 }
 

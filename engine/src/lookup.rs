@@ -260,7 +260,7 @@ fn texts(tree: &LayoutTree) -> impl Iterator<Item = (&TextPiece, f32)> {
 /// The position between two letters of the piece nearest to `x`, which is from
 /// the piece's left edge, as a byte position in the node's text.
 pub fn position(piece: &TextPiece, x: f32) -> Option<usize> {
-    let edges = piece.letters.iter().copied();
+    let edges = piece.letters.edges();
     edges
         .chain([(piece.range.end, piece.width)])
         .min_by(|(_, a), (_, b)| (a - x).abs().total_cmp(&(b - x).abs()))

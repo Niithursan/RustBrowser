@@ -48,14 +48,14 @@ fn whole(html: &str, images: &[PageFile]) -> Page {
     Page::load(html.as_bytes(), &address("page"), resources)
 }
 
-/// Loads a page in pieces as the page process does, with `size` for its page area.
+/// Loads a page in the smallest pieces, until it is complete and no further, with `size` for its page area.
 fn open(html: &str, images: &[PageFile], size: Viewport) -> Page {
     let mut page = Page::open(&address("page"), Sent::default(), Fonts::default());
     assert!(page.set_viewport(size));
     page.add(html.as_bytes());
     page.end();
     loop {
-        let more = page.work(Duration::from_secs(1));
+        let more = page.work(Duration::ZERO);
         let mut asked = false;
         while let Some(event) = page.next_event() {
             match event {
@@ -82,9 +82,7 @@ fn draw(page: &mut Page, size: Viewport) -> Picture {
 
 /// Does what there is to do until the next input. Whether the page looks different now.
 fn rest(page: &mut Page) -> bool {
-    while page.resumes_in().is_some() {
-        page.work(Duration::ZERO);
-    }
+    while page.work(Duration::ZERO) || page.resumes_in().is_some() {}
     std::iter::from_fn(|| page.next_event()).any(|event| event == Event::Changed)
 }
 
@@ -250,8 +248,8 @@ fn a_picture_below_the_screen_is_scaled_to_its_exact_size_before_it_is_seen() {
     let mut page = open(&html, &images, SCREEN);
     draw(&mut page, SCREEN);
     assert!(!rest(&mut page));
-    let ready = (300 * 200 + 210 * 140) * 4;
-    assert_eq!(page.picture_memory(), ready);
+    // What it was made from is gone.
+    assert_eq!(page.picture_memory(), 210 * 140 * 4);
     // At another size, the copy for the size before goes.
     let zoomed = Viewport {
         scale: 1.2,
@@ -260,7 +258,40 @@ fn a_picture_below_the_screen_is_scaled_to_its_exact_size_before_it_is_seen() {
     assert!(page.set_viewport(zoomed));
     draw(&mut page, zoomed);
     assert!(!rest(&mut page));
-    assert_eq!(page.picture_memory(), (300 * 200 + 252 * 168) * 4);
+    assert_eq!(page.picture_memory(), 252 * 168 * 4);
+}
+
+#[test]
+fn a_picture_looks_the_same_from_the_copy_that_is_kept_past_the_edge() {
+    let images = [striped(1, 300, 200)];
+    let page = |below: &str| {
+        format!("{BLOCKS}<div style='height: 400px'></div><img src=1.png width=210>{below}")
+    };
+    // Alone it is one copy; shown at two sizes, what both are made from stays too.
+    for below in ["", "<img src=1.png width=190>"] {
+        let html = page(&format!("{below}<div style='height: 2000px'></div>"));
+        let mut scrolled = open(&html, &images, SCREEN);
+        draw(&mut scrolled, SCREEN);
+        while rest(&mut scrolled) {}
+        let mut at_once = whole(&html, &images);
+        at_once.set_viewport(SCREEN);
+        for y in [300.0, 200.0, 100.0, -150.0] {
+            scroll(&mut scrolled, y);
+            scroll(&mut at_once, y);
+            let [one, other] = [&mut scrolled, &mut at_once].map(|page| draw(page, SCREEN));
+            assert!(one.pixels() == other.pixels(), "{below} {y}");
+        }
+        // The same when it shows at another size than the one that was kept.
+        let zoomed = Viewport {
+            scale: 1.2,
+            ..SCREEN
+        };
+        for page in [&mut scrolled, &mut at_once] {
+            page.set_viewport(zoomed);
+        }
+        let [one, other] = [&mut scrolled, &mut at_once].map(|page| draw(page, zoomed));
+        assert!(one.pixels() == other.pixels(), "{below}");
+    }
 }
 
 #[test]
@@ -389,5 +420,36 @@ fn a_small_page_needs_no_room_at_any_moment_of_its_loading() {
                 return;
             }
         }
+    }
+}
+
+/// Only the first pictures are tried before the page is complete. A damaged one further down
+/// is found soon after, and the page ends as if it had been known from the start.
+#[test]
+fn a_damaged_picture_far_down_is_found_after_the_page_is_complete() {
+    const COUNT: u32 = 24;
+    let mut files: Vec<PageFile> = (0..COUNT).map(|n| striped(n, 700, 700)).collect();
+    let damaged = &mut files[20].bytes;
+    damaged.truncate(damaged.len() / 2);
+    let html: String = (0..COUNT)
+        .map(|n| format!("<p>Before {n}<br><img src={n}.png>"))
+        .collect();
+    let mut page = open(&html, &files, SCREEN);
+    draw(&mut page, SCREEN);
+    scroll(&mut page, 6000.0);
+    draw(&mut page, SCREEN);
+    assert!(
+        rest(&mut page),
+        "nothing changed after the page was complete"
+    );
+    let mut expected = whole(&html, &files);
+    assert!(expected.set_viewport(SCREEN));
+    scroll(&mut expected, 6000.0);
+    for _ in 0..16 {
+        let (ours, theirs) = (draw(&mut page, SCREEN), draw(&mut expected, SCREEN));
+        assert!(ours.pixels() == theirs.pixels());
+        scroll(&mut page, 1000.0);
+        scroll(&mut expected, 1000.0);
+        rest(&mut page);
     }
 }

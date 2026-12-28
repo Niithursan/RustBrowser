@@ -225,18 +225,15 @@ Runs differ a little. Of three runs in a row on four processor cores at 100%, 20
 pages were within 0.5 MiB of each other, and four took about 4 MiB more in some runs. Two runs
 at 150% differed in the same way. The computer matters more: the linked Wikipedia page took
 60 MiB with all cores of the owner's PC and 70 with four, and Frankenstein between 70 and 74.
-The page closest to its budget has 13 MiB to spare.
+The page closest to its budget has 7 MiB to spare.
 So that one odd run decides nothing, a page is measured twice more, and the middle figure
 counts, unless the first one says what the list says and is at least 10 MiB away from the
 budget. A page process that could not start, was too slow or was ended because the computer
 ran low on memory gets one more try.
 
-On 2026-12-26 every page met its budget at both zooms, most of them with less than half of it,
-except the illustrated Pride and Prejudice, which took 167 MiB at 100% and 170 at 150%. Its
-pictures' files alone are 24 MiB. The page process holds about 130 MiB once the page is open
-and up to 142 while it is scrolled, and 29 MiB more for a moment as the page completes; the
-browser's copy comes on top. The drafts that show while a page loads are not the reason:
-without them it takes as much.
+On 2026-12-27 every page met its budget at both zooms, all but one with about half of it or
+less. The illustrated Pride and Prejudice took 101 MiB at 100% and 106 at 150% of its 114, 167
+and 170 before #255. Its pictures' files alone are 24 MiB.
 
 ## Speed
 
@@ -269,6 +266,13 @@ averaged across pages.
   its summary. It never fails, as GitHub's machines differ too much. If `main` cannot do this
   yet, or not every page could be timed there, it says so.
   `--save=FILE` and `--before=FILE` do the same by hand.
+
+On 2026-12-28 (#255) all 24 pages met every goal on the owner's PC, 18 before. The closest is
+the time until Pride and Prejudice is complete: 121 to 125 ms where the system engine takes
+127, and 575 before. It shows after 36 ms. On one core it took 204, so its text and its cover
+are now worked on by two (decision record 0007). On a computer with two processors for each
+core, runs differ by more if both threads end up on the same one, which the page process asks
+Windows to avoid.
 
 ## How pages are saved
 

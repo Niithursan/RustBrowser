@@ -37,6 +37,17 @@ impl Quick {
     pub fn new() -> Quick {
         Quick(RandomState::new().hash_one(0))
     }
+
+    /// One that gives the same numbers every time.
+    pub const fn known() -> Quick {
+        Quick(0x5851_F42D_4C95_7F2D)
+    }
+}
+
+impl Default for Quick {
+    fn default() -> Quick {
+        Quick::new()
+    }
 }
 
 impl BuildHasher for Quick {

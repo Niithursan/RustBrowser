@@ -366,6 +366,28 @@ fn a_picture_for_an_old_size_is_ignored() {
     assert_eq!(process.status(), &Status::Running);
 }
 
+/// The memory of a picture is used again for another size, but only for as much as the page
+/// process knows of: sizes set before it runs are only sent once it is confirmed.
+#[test]
+fn an_area_that_shrinks_before_the_page_process_runs_may_grow_again() {
+    let launcher = launcher();
+    let fonts = shared_fonts();
+    let signal = Arc::new(Signal::default());
+    let mut process = PageProcess::start(&launcher, &fonts, signal.wake()).unwrap();
+    let page = content("boxes");
+    signal.load(&mut process, page.clone(), 0.0);
+    process.resize(500, 320, 1.0, 0).unwrap();
+    process.resize(400, 300, 1.0, 0).unwrap();
+    signal.loaded(&mut process, (400, 300));
+    for (width, height) in [(500, 320), (400, 300), (480, 320), (900, 700), (700, 600)] {
+        process.resize(width, height, 1.0, 0).unwrap();
+        signal.until(&mut process, |p, _| picture_of(p, (width, height)));
+        let picture = process.picture().unwrap();
+        assert!(picture.pixels == engine_picture(&page, width, height, 1.0));
+    }
+    assert_eq!(process.status(), &Status::Running);
+}
+
 #[test]
 fn wheel_and_keys_scroll_the_page_and_a_new_size_keeps_the_position() {
     let launcher = launcher();
@@ -1610,6 +1632,35 @@ fn a_page_of_countless_drawing_steps_comes_cut_short_within_the_memory_limit() {
     let picture = process.picture().unwrap();
     assert!(!picture.complete);
     assert_eq!(picture.pixels[..4], [0, 0, 255, 255]);
+}
+
+/// Pages with far more of one thing than a page process has memory for show their start. The
+/// estimate of what they take has to stop them before the hard limit does.
+#[test]
+fn pages_of_too_much_of_anything_are_cut_short_within_the_memory_limit() {
+    let _turn = much_memory();
+    let html = "<!DOCTYPE html>";
+    for (what, page) in [
+        (
+            "words",
+            format!("{html}<p style='width: 0'>{}", "a ".repeat(6 << 20)),
+        ),
+        ("lines", format!("{html}<pre>{}", "a\n".repeat(6 << 20))),
+        (
+            "rules",
+            format!("{html}<style>{}", ".a{top:0}".repeat(900_000)),
+        ),
+        (
+            "attributes",
+            html.to_owned() + &"<i a b c d e f g h>".repeat(500_000),
+        ),
+    ] {
+        let (_launcher, process, _) = opened(page);
+        assert_eq!(process.status(), &Status::Running, "{what}");
+        let most = process.most_memory().unwrap() >> 20;
+        println!("{what}: {most} MiB");
+        assert!(most < 900, "{what}: {most} MiB");
+    }
 }
 
 /// A progressive JPEG file of 64 megapixels, the most there may be, whose three colours

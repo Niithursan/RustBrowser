@@ -24,10 +24,12 @@ use crate::encoding;
 use crate::gzip;
 use crate::image::Images;
 use crate::pace::{Pace, Progress};
+use crate::shapes::Quick;
 use crate::{Sent, SheetProblem, Viewport};
 use encoding_rs::Encoding;
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
+use std::hash::Hasher;
 use std::sync::Arc;
 
 /// A file handed to the page, by its address as `Page::missing_files` gives it.
@@ -417,8 +419,13 @@ pub struct Written {
 }
 
 impl Written {
-    fn is_empty(&self) -> bool {
+    pub fn is_empty(&self) -> bool {
         self.properties.is_empty() && self.variables.is_none()
+    }
+
+    /// How many variables it sets.
+    fn variables(&self) -> usize {
+        self.variables.as_ref().map_or(0, |list| list.len())
     }
 }
 
@@ -450,13 +457,28 @@ pub struct Rule {
 /// quirks mode needs no other: equal names give equal numbers, so a hint can
 /// only rule a rule out wrongly if no ancestor has the name in any case.
 pub fn hint(kind: u8, name: &str) -> u64 {
-    use std::hash::{DefaultHasher, Hash, Hasher};
-    let mut hasher = DefaultHasher::new();
-    kind.hash(&mut hasher);
+    // Everybody can work these out. Names chosen to have equal numbers only make rules be
+    // looked at that do not match, as one name for all of them does.
+    let mut hasher = Quick::known();
+    hasher.write_u8(kind);
     for byte in name.bytes() {
-        byte.to_ascii_lowercase().hash(&mut hasher);
+        hasher.write_u8(byte.to_ascii_lowercase());
     }
     hasher.finish()
+}
+
+/// The hints of an element's own ID, classes and type, each once.
+pub fn hints_of(element: &Element) -> Vec<u64> {
+    let mut hints = vec![hint(HINT_TYPE, &element.name)];
+    hints.extend(element.attribute("id").map(|id| hint(HINT_ID, id)));
+    if let Some(classes) = element.attribute("class") {
+        let classes = classes.split(['\t', '\n', '\x0C', '\r', ' ']);
+        let named = classes.filter(|class| !class.is_empty());
+        hints.extend(named.map(|class| hint(HINT_CLASS, class)));
+    }
+    hints.sort_unstable();
+    hints.dedup();
+    hints
 }
 
 pub const HINT_ID: u8 = 0;
@@ -497,17 +519,36 @@ pub struct RuleSet {
     media: Vec<Media>,
     // Rules by their subject's ID, class or type, in ASCII lower case; the
     // rest try every element.
-    by_id: HashMap<String, Vec<u32>>,
-    by_class: HashMap<String, Vec<u32>>,
-    by_type: HashMap<String, Vec<u32>>,
+    /// By the hint of the most selective thing that their subject needs.
+    by_hint: HashMap<u64, Vec<u32>, Quick>,
     other: Vec<u32>,
     memory: usize,
+    is_full: bool,
 }
+
+/// About the most memory that the rules of a page may take. Those past it are left out: a
+/// style sheet of the largest size has room for more than a page process does.
+const MOST_RULES: usize = 300 << 20;
 
 /// About how much memory a selector takes with its place among the rules, and each thing
 /// that it needs of an element.
 const SELECTOR_MEMORY: usize = size_of::<Rule>() + 100;
 const SIMPLE_MEMORY: usize = size_of::<Simple>() + 60;
+/// The same for each variable that a rule sets, besides what is written.
+const VARIABLE_MEMORY: usize = 250;
+
+/// What a selector takes, with those inside its `:not()`, which go only a few levels deep.
+fn selector_memory(selector: &Selector) -> usize {
+    let simple = |simple: &Simple| match simple {
+        Simple::Not(list) => list.iter().map(selector_memory).sum(),
+        _ => 0,
+    };
+    let compounds = selector.compounds.iter().map(|compound| {
+        let inside = compound.0.iter().map(simple).sum::<usize>();
+        (compound.0.len() + 1) * SIMPLE_MEMORY + inside
+    });
+    SELECTOR_MEMORY + compounds.sum::<usize>()
+}
 
 /// What an `@media` rule, or a style sheet with a `media`, asks for.
 #[derive(Debug)]
@@ -521,6 +562,11 @@ impl RuleSet {
     /// About how much memory they take.
     pub fn memory(&self) -> usize {
         self.memory
+    }
+
+    /// Whether rules were left out because there was no room for them.
+    pub fn is_full(&self) -> bool {
+        self.is_full
     }
 
     /// Which of the media that rules name hold in a page area.
@@ -549,23 +595,11 @@ impl RuleSet {
     }
 
     /// Every rule that could match `element`, in no set order, each once.
-    pub fn candidates(&self, document: &Document, element: NodeId) -> Vec<u32> {
+    /// `hints` are the element's own ([`hints_of`]).
+    pub fn candidates(&self, hints: &[u64]) -> Vec<u32> {
         let mut found = self.other.clone();
-        if let Some(e) = document.element(element) {
-            if let Some(rules) = e
-                .attribute("id")
-                .and_then(|id| self.by_id.get(&id.to_ascii_lowercase()))
-            {
-                found.extend_from_slice(rules);
-            }
-            if let Some(classes) = e.attribute("class") {
-                for class in classes.split(['\t', '\n', '\x0C', '\r', ' ']) {
-                    if let Some(rules) = self.by_class.get(&class.to_ascii_lowercase()) {
-                        found.extend_from_slice(rules);
-                    }
-                }
-            }
-            if let Some(rules) = self.by_type.get(&e.name.to_ascii_lowercase()) {
+        for hint in hints {
+            if let Some(rules) = self.by_hint.get(hint) {
                 found.extend_from_slice(rules);
             }
         }
@@ -582,6 +616,10 @@ impl RuleSet {
         images: &mut Images,
         ignored: &mut Ignored,
     ) {
+        if self.memory >= MOST_RULES {
+            self.is_full = true;
+            return;
+        }
         let selectors = match selector::parse_list(prelude) {
             Ok(list) => list,
             Err(Unsupported::Feature(feature)) => {
@@ -606,21 +644,24 @@ impl RuleSet {
             return;
         };
         let sets = block.normal.properties.len() + block.important.properties.len();
-        self.memory += size_of::<Block>() + sets * size_of::<(Property, Declared)>() + written;
+        let variables = [&block.normal, &block.important].map(Written::variables);
+        let variables = variables.into_iter().sum::<usize>() * VARIABLE_MEMORY;
+        self.memory += size_of::<Block>() + sets * size_of::<(Property, Declared)>();
+        self.memory += written + variables;
         self.blocks.push(block);
         for selector in std::iter::once(first).chain(selectors) {
+            if self.memory >= MOST_RULES {
+                self.is_full = true;
+                return;
+            }
             let Ok(index) = u32::try_from(self.rules.len()) else {
                 return;
             };
-            let bucket = bucket(&selector);
-            match bucket {
-                Some(Bucket::Id(key)) => self.by_id.entry(key).or_default().push(index),
-                Some(Bucket::Class(key)) => self.by_class.entry(key).or_default().push(index),
-                Some(Bucket::Type(key)) => self.by_type.entry(key).or_default().push(index),
+            match filed_under(&selector) {
+                Some(hint) => self.by_hint.entry(hint).or_default().push(index),
                 None => self.other.push(index),
             }
-            let simple = selector.compounds.iter().map(|compound| compound.0.len());
-            self.memory += SELECTOR_MEMORY + simple.sum::<usize>() * SIMPLE_MEMORY;
+            self.memory += selector_memory(&selector);
             let ancestor_hints = ancestor_hints(&selector);
             self.rules.push(Rule {
                 selector,
@@ -632,32 +673,25 @@ impl RuleSet {
         }
     }
 }
-
 /// Something that holds in no page area at all.
 struct Never;
 
-enum Bucket {
-    Id(String),
-    Class(String),
-    Type(String),
-}
-
-/// Where to file a rule: by the most selective thing its subject needs.
-fn bucket(selector: &Selector) -> Option<Bucket> {
+/// The hint to file a rule under: of the most selective thing its subject needs.
+fn filed_under(selector: &Selector) -> Option<u64> {
     let simple = &selector.subject().0;
     let id = simple.iter().find_map(|s| match s {
-        Simple::Id(id) => Some(Bucket::Id(id.to_ascii_lowercase())),
+        Simple::Id(id) => Some(hint(HINT_ID, id)),
         _ => None,
     });
     let class = || {
         simple.iter().find_map(|s| match s {
-            Simple::Class(class) => Some(Bucket::Class(class.to_ascii_lowercase())),
+            Simple::Class(class) => Some(hint(HINT_CLASS, class)),
             _ => None,
         })
     };
     let kind = || {
         simple.iter().find_map(|s| match s {
-            Simple::Type(name) => Some(Bucket::Type(name.lower.clone())),
+            Simple::Type(name) => Some(hint(HINT_TYPE, &name.lower)),
             _ => None,
         })
     };

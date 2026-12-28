@@ -438,9 +438,9 @@ impl<'a> Look<'a> {
                 break;
             }
             let edge = |byte: usize| {
-                let mut letters = piece.letters.iter();
+                let mut letters = piece.letters.edges();
                 let letter = letters.find(|(at, _)| *at >= byte);
-                letter.map_or(piece.width, |(_, x)| *x)
+                letter.map_or(piece.width, |(_, x)| x)
             };
             let (start, end) = (edge(word.start), edge(word.end));
             let at = [

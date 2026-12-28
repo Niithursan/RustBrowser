@@ -23,7 +23,7 @@ was taken over.
 | A page contacts servers in ways the person does not expect | Only style sheets and pictures are ever asked for; icons, `preload`, `preconnect` and `ping` cause no request | `a_page_causes_no_request_but_for_its_style_sheets_and_pictures` |
 | Sites recognise the person or learn what else they read | No cookies, no referring page, the same few headers for everyone, though the browser's rare name is among them (see below). Connections and files kept for later belong to one tab and one site, and Windows' check of certificates remembers nothing a site could use as a mark | `a_page_arrives_and_its_request_says_only_what_the_spec_lists`, `tabs_and_sites_share_no_connection`, `files_are_kept_only_while_the_tab_stays_on_the_site`, `whatever_a_tab_found_the_next_one_asks_for_the_same_again` |
 | One site reads another's pages or files | A page process holds one exact site; another gets a new one. A file whose server keeps it to its own site is missing elsewhere | `native_own_engine_follows_links_across_sites`, `a_file_that_another_site_keeps_to_itself_is_missing` |
-| A page uses up memory or time, or never answers | Limits on every size and number; 1 GiB for a page process and 256 MiB for the network process, checked every 10 ms; a page that does not answer for 5 seconds can be closed, and the browser never waits for one. Some pages still load for minutes or take one tab down (#297 to #299, and rules that look at the elements around many others) | `just_below_the_limit_a_page_process_stays_and_just_above_it_is_ended`, `past_256_mib_it_is_ended_whichever_memory_it_is`, `engine/tests/limits.rs`, `request-rules/tests/loader.rs`, `native_own_engine_flood_holds_nothing_up` |
+| A page uses up memory or time, or never answers | Limits on every size and number; 1 GiB for a page process and 256 MiB for the network process, checked every 10 ms; a page that does not answer for 5 seconds can be closed, and the browser never waits for one. Some pages still load for minutes or take one tab down (#297, #298, and rules that look at the elements around many others) | `just_below_the_limit_a_page_process_stays_and_just_above_it_is_ended`, `past_256_mib_it_is_ended_whichever_memory_it_is`, `engine/tests/limits.rs`, `request-rules/tests/loader.rs`, `native_own_engine_flood_holds_nothing_up` |
 | A page puts something on the clipboard unasked | Text gets there only as the single answer to the person's own copy, from the tab being looked at, within 2 seconds and at most 8 MiB, without control characters | `text_that_a_page_process_must_not_send_is_never_copied`, `native_own_engine_copies_text` |
 | A page poses as the browser, or leads around a refusal | Refusal and stopped pages are the browser's own, with nothing from the page process on them. A link is only a request, judged like a typed address, and the tab goes by the address of the page it shows until the other site answers; a real site cannot open the browser's own pages, and nothing in the system engine by itself. The menus of a page and its links are the browser's own too | `native_own_engine_says_why_a_website_does_not_open`, `native_own_engine_stopped_page_and_reload`, `native_own_engine_follows_links_across_sites`, `native_own_engine_opens_links_beside_and_has_menus` |
 | What only tests may do reaches people | The way to our test server is left out when a build is compiled, and a release build with it fails. Packaging refuses programs with the test-only modes | `fetching/tests/shipped.rs`, `the_page_program_with_test_only_modes_says_so_to_the_packaging`, `the_network_program_with_test_only_modes_says_so_to_the_packaging` |
@@ -521,10 +521,13 @@ How each page process is kept apart and held to its limits:
   it is asked, looks whether every page process could be read in the last round, and
   tells the two cases apart. With either, test pages still open; real sites, once they
   exist, must not.
-- **Pages that are too large.** The engine stops reading at 2 million nodes, stops making
-  boxes and text at about 850 MiB of estimated memory, styles and the tracks of grids included, and stops a picture at 1 million
-  drawing steps. Style rules are not in that estimate, so a page with very many can still be
-  ended at 1 GiB (#299). The page then shows what it has and the browser's own notice bar says
+- **Pages that are too large.** The engine stops reading at 2 million nodes, of which
+  attributes count as more, stops making boxes and text at about 850 MiB of estimated
+  memory, styles and the tracks of grids included, leaves out style rules past 300 MiB of
+  their own and lines of text past 500,000
+  (fewer if many inline boxes go on over them), and stops a picture at 1 million drawing steps.
+  Pages made to have as much as possible of one thing took at most 834 MiB of the 1 GiB in a
+  real page process (2026-12-27), and tests hold several of them below 900. The page then shows what it has and the browser's own notice bar says
   so, in the browser's words; the page process sends only a code.
 - **What is missing from a page.** The page process says that a style sheet named at the
   page's top is missing, damaged or too large, by the number it asked for it with. A number

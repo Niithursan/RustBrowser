@@ -264,6 +264,12 @@ pub struct CustomList {
     list: Vec<Custom>,
 }
 
+impl CustomList {
+    pub fn len(&self) -> usize {
+        self.list.len()
+    }
+}
+
 impl Hash for CustomList {
     fn hash<H: Hasher>(&self, state: &mut H) {
         self.hash.hash(state);
@@ -380,6 +386,13 @@ pub struct Map {
     around: Option<Arc<Map>>,
     /// Those that are something else than around it. `None` for one that is missing.
     own: HashMap<Arc<str>, Option<Arc<str>>>,
+}
+
+impl Map {
+    /// Tells it apart from every other.
+    pub fn number(&self) -> u64 {
+        self.number
+    }
 }
 
 /// What a pending declaration turned out to set, which is nothing if it is not valid.

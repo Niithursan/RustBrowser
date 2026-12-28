@@ -606,7 +606,7 @@ fn asides(paragraph: &Paragraph) -> Vec<usize> {
         for token in &paragraph.tokens {
             waiting |= is_aside(token);
             let at = match token {
-                Token::Text(text) => paragraph.letters.get(text.letters.start).map(|l| l.at),
+                Token::Text(text) => paragraph.letters.get(text.letters().start).map(|l| l.at),
                 Token::Tab { at, .. } => Some(*at as u32),
                 _ => None,
             };
@@ -720,7 +720,8 @@ impl Spot {
             if (piece.node, piece.pseudo) != (part.source.node, part.source.pseudo) {
                 return None;
             }
-            let [left, right] = selection::extent(&piece.letters, piece.width, &part.bytes)?;
+            let edges: Vec<_> = piece.letters.edges().collect();
+            let [left, right] = selection::extent(&edges, piece.width, &part.bytes)?;
             Some(Spot {
                 start: [item.left + left, item.top],
                 size: [right - left, height],
