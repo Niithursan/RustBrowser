@@ -267,11 +267,12 @@ averaged across pages.
   yet, or not every page could be timed there, it says so.
   `--save=FILE` and `--before=FILE` do the same by hand.
 
-On 2026-12-27 (#255) 23 of the 24 pages met every goal on the owner's PC, 18 before. The one
-goal missed is Pride and Prejudice's time until it is complete: 204 ms where the system engine
-takes 127, 575 before. It shows after 45 ms. About 75 ms of the rest is for shaping 700 KB of
-text and 45 for decoding pictures, almost all of it for the cover, one after the other on one
-core.
+On 2026-12-28 (#255) all 24 pages met every goal on the owner's PC, 18 before. The closest is
+the time until Pride and Prejudice is complete: 121 to 125 ms where the system engine takes
+127, and 575 before. It shows after 36 ms. On one core it took 204, so its text and its cover
+are now worked on by two (decision record 0007). On a computer with two processors for each
+core, runs differ by more if both threads end up on the same one, which the page process asks
+Windows to avoid.
 
 ## How pages are saved
 
