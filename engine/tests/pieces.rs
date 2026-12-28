@@ -605,7 +605,8 @@ fn pieces(html: &str) -> usize {
 
 /// A page process answers between two pieces, so none may grow with the page: twice the
 /// page takes about twice the pieces, in every stage. The numbers are what each kind of
-/// page takes at least; one falls when a stage does its work in one go.
+/// page takes at least; one falls when a stage does its work in one go. Short paragraphs are
+/// shaped several at a time, up to 4 KiB of text, so that is not among them.
 /// The encoding of such a page is known only at its end, and then all of it is there. It
 /// is gone through twice, and neither time in one go.
 #[test]
@@ -628,9 +629,9 @@ fn every_stage_of_loading_is_cut_into_pieces() {
     let rules = |n| format!("<style>{}</style>", "p{top:0}".repeat(n));
     let block = |n| format!("<style>@media all{{{}}}</style>", "p{top:0}".repeat(n));
     let expected: [(&str, usize, usize); 6] = [
-        ("paragraphs", grows(&paragraphs), 16),
-        ("paragraphs in a float", grows(&float), 17),
-        ("paragraphs out of the flow", grows(&out), 17),
+        ("paragraphs", grows(&paragraphs), 15),
+        ("paragraphs in a float", grows(&float), 16),
+        ("paragraphs out of the flow", grows(&out), 16),
         ("boxes out of the flow", grows(&boxes), 11),
         ("rules", grows(&rules), 6),
         ("rules in a block", grows(&block), 7),

@@ -41,6 +41,7 @@ mod paint;
 mod planes;
 mod raster;
 mod scrolling;
+mod second_core;
 mod sections;
 #[cfg(feature = "layout-tests")]
 mod seen;
@@ -61,6 +62,8 @@ pub use html::named_reference;
 pub use loading::{Delivery, FileId, FileKind, MOST_FILES, Wanted};
 #[cfg(feature = "layout-tests")]
 pub use measure::Measured;
+#[doc(hidden)]
+pub use second_core::SecondCore;
 #[cfg(feature = "layout-tests")]
 pub use seen::{EmptyBoxes, SeenPage, SeenPicture, SeenPlace, SeenText, SeenWord, Sight};
 pub use style::sheets::PageFile;

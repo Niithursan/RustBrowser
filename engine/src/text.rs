@@ -69,6 +69,19 @@ pub struct Glyphs {
     moved: Vec<(u32, [f32; 2])>,
 }
 
+/// Makes a list no larger than what is in it, and gives the one that was lent for it back to
+/// be used again, unless it became so long that copying it would take much room.
+pub fn give_back<T: Clone>(list: &mut Vec<T>, lent: &mut Vec<T>) {
+    const LONG: usize = 64 * 1024;
+    if list.len() > LONG {
+        list.shrink_to_fit();
+        return;
+    }
+    let exact = list.as_slice().to_vec();
+    *lent = std::mem::replace(list, exact);
+    lent.clear();
+}
+
 impl Glyphs {
     pub fn len(&self) -> usize {
         self.ids.len()
@@ -78,9 +91,10 @@ impl Glyphs {
         self.ids.reserve(more);
     }
 
-    pub fn shrink_to_fit(&mut self) {
-        self.ids.shrink_to_fit();
-        self.moved.shrink_to_fit();
+    /// See [`give_back`].
+    pub fn give_back(&mut self, lent: &mut Glyphs) {
+        give_back(&mut self.ids, &mut lent.ids);
+        give_back(&mut self.moved, &mut lent.moved);
     }
 
     fn push(&mut self, glyph: Glyph) {
@@ -181,6 +195,10 @@ pub struct Shaper<'a> {
     /// The shapes of the run being shaped.
     shaped: Vec<Shape>,
 }
+
+/// What a [`Shaper`] knows, for another one with the same fonts.
+#[derive(Default)]
+pub struct Learned(HashMap<(Face, Option<Tag>, bool), Known>);
 
 /// One font to shape text of one script with.
 struct Shaping<'s, 'f> {
@@ -295,14 +313,19 @@ fn has_plain_words(script: Option<Script>) -> bool {
 }
 
 impl<'a> Shaper<'a> {
-    pub fn new(fonts: &'a Fonts) -> Shaper<'a> {
+    pub fn new(fonts: &'a Fonts, learned: Learned) -> Shaper<'a> {
         Shaper {
             fonts,
             faces: HashMap::new(),
-            known: HashMap::new(),
+            known: learned.0,
             buffer: Buffer::new(),
             shaped: Vec::new(),
         }
+    }
+
+    /// Hands over what it learned. It would have to learn all of it again.
+    pub fn learned(&mut self) -> Learned {
+        Learned(std::mem::take(&mut self.known))
     }
 
     /// Shapes `text`, which starts at byte `start` of its paragraph, and adds
@@ -479,7 +502,14 @@ mod tests {
         change(&mut style);
         let (mut letters, mut glyphs) = (Vec::new(), Glyphs::default());
         let script = text.chars().find_map(script);
-        Shaper::new(&fonts).shape(text, 0, script, &style, &mut letters, &mut glyphs);
+        Shaper::new(&fonts, Learned::default()).shape(
+            text,
+            0,
+            script,
+            &style,
+            &mut letters,
+            &mut glyphs,
+        );
         let glyphs = glyphs.range(0..glyphs.len()).collect();
         (letters, glyphs)
     }
@@ -489,7 +519,7 @@ mod tests {
     #[test]
     fn words_shaped_apart_look_as_in_the_whole_text() {
         let fonts = crate::font::shipped();
-        let mut shaper = Shaper::new(&fonts);
+        let mut shaper = Shaper::new(&fonts, Learned::default());
         let signs = (' '..='~').chain('\u{A0}'..='\u{17F}');
         let signs = signs
             .chain('\u{370}'..='\u{45F}')
@@ -532,7 +562,7 @@ mod tests {
     #[test]
     fn a_page_of_countless_words_forgets_them() {
         let fonts = crate::font::shipped();
-        let mut shaper = Shaper::new(&fonts);
+        let mut shaper = Shaper::new(&fonts, Learned::default());
         let style = ComputedStyle::initial();
         let text: String = (0..60_000).map(|n| format!("w{n} ")).collect();
         shaper.find_shapes(&text, None, &style, true);

@@ -8,10 +8,12 @@
 
 use crate::display::Edges;
 use crate::planes::{Plane, Positions};
+use crate::second_core::Job;
 
 use super::{Bitmap, File, Header, ImageId, Images, Scaled, ScaledKey, Side, Tile, scale};
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::Arc;
 
 /// What the pixels of one page's pictures may take together, in bytes, those included that
 /// are scaled to the exact size. Pictures on the screen that do not fit stay empty.
@@ -206,9 +208,20 @@ struct Settled {
     is_old: bool,
 }
 
+/// The page's first picture, which is often large, while the second core decodes it.
+#[derive(Debug)]
+struct Early {
+    file: Arc<File>,
+    header: Header,
+    /// How large it shows at most, once that is known.
+    shown: Option<[u32; 2]>,
+    job: Job<Option<Bitmap>>,
+}
+
 /// The decoded pictures of a page.
 #[derive(Debug, Default)]
 pub struct Decoded {
+    early: Option<Early>,
     held: HashMap<Key, Bitmap>,
     /// Those of which only one size is left. None of them is held too.
     settled: HashMap<Key, Settled>,
@@ -534,15 +547,65 @@ impl Decoded {
             .retain(|size| sizes.contains(size) && held.contains_key(&size.0));
     }
 
-    /// Whether the pixels of a file can be decoded. They are kept for the first drawing if
-    /// they are not many, for one that shows at most this large.
-    pub(super) fn check(&mut self, file: &File, header: &Header, shown: Option<[u32; 2]>) -> bool {
-        if let Some(is_good) = file.is_good.get() {
-            return *is_good;
+    /// Has the second core decode this picture, if it is free and that was not done yet.
+    /// Returns false if it will not.
+    pub(super) fn start_early(
+        &mut self,
+        file: &Arc<File>,
+        header: &Header,
+        shown: Option<[u32; 2]>,
+    ) -> bool {
+        let is_other = |early: &Early| early.file.number != file.number;
+        if self.early.as_ref().is_none_or(is_other) {
+            if file.is_good.get().is_some() {
+                return false;
+            }
+            let (of, header) = (Arc::clone(file), *header);
+            let Some(job) = Job::start(move || super::decode(&of.bytes, &header)) else {
+                return false;
+            };
+            self.early = Some(Early {
+                file: Arc::clone(file),
+                header,
+                shown: None,
+                job,
+            });
         }
-        let Some(bitmap) = file.decode(header) else {
-            return false;
+        if let Some(early) = &mut self.early {
+            early.shown = shown.or(early.shown);
+        }
+        true
+    }
+
+    /// Takes over the pixels that the second core decoded, once it is known how large they
+    /// show, and waits for them if it `must`.
+    pub fn take_early(&mut self, must: bool) {
+        let is_there = |early: &mut Early| must || early.shown.is_some() && early.job.is_done();
+        let Some(early) = self.early.take_if(is_there) else {
+            return;
         };
+        let bitmap = early.job.wait();
+        // The first time counts, and it is the same every time.
+        let _ = early.file.is_good.set(bitmap.is_some());
+        if let Some(bitmap) = bitmap {
+            self.keep_early(&early.file, &early.header, early.shown, bitmap);
+        }
+    }
+
+    /// Drops what the second core decodes for a page that turned out not to show it.
+    pub fn drop_early(&mut self) {
+        self.early = None;
+    }
+
+    /// Keeps pixels for the first drawing if they are not many, for one that shows at most
+    /// this large.
+    fn keep_early(
+        &mut self,
+        file: &File,
+        header: &Header,
+        shown: Option<[u32; 2]>,
+        bitmap: Bitmap,
+    ) {
         if let Some([across, down]) = shown {
             let level = level(header.size(), across, down);
             let most = MOST_KEPT_EARLY.min(self.room.unwrap_or(usize::MAX));
@@ -551,6 +614,28 @@ impl Decoded {
                 self.hold(Key { file, level }, bitmap.halved_times(level));
             }
         }
+    }
+
+    /// Whether the pixels of a file can be decoded. They are kept for the first drawing if
+    /// they are not many, for one that shows at most this large.
+    pub(super) fn check(
+        &mut self,
+        file: &Arc<File>,
+        header: &Header,
+        shown: Option<[u32; 2]>,
+    ) -> bool {
+        let number = file.number;
+        if let Some(early) = self.early.as_mut().filter(|e| e.file.number == number) {
+            early.shown = early.shown.or(shown);
+            self.take_early(true);
+        }
+        if let Some(is_good) = file.is_good.get() {
+            return *is_good;
+        }
+        let Some(bitmap) = file.decode(header) else {
+            return false;
+        };
+        self.keep_early(file, header, shown, bitmap);
         true
     }
 

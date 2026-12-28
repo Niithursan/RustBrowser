@@ -8,6 +8,8 @@ The own engine works out styles and layout in the page process (see `GLOSSARY.md
 
 Amended on 2026-12-21, for real sites: milestone 2 also stays on one core, and the target now covers every saved page (see `GLOSSARY.md`) instead of only the largest test page. Measured that day on nine real pages, before tables, flexbox and grid exist, the slowest page resized in 25 ms in 95 of 100 steps, where the main thread of the system engine alone took 59 ms. Nothing yet shows a need for more cores.
 
+Amended on 2026-12-27, for #255: the engine may use one second core for shaping a page's text and for decoding its first picture, which the owner approved. The illustrated *Pride and Prejudice* of the saved pages needed it: with everything else made faster it was complete after 204 ms, where the system engine takes 127, and most of that was shaping 700 KB of text and decoding the cover, one after the other. Styles and layout stay on the page process's main thread. Only one second thread works at a time in a page process, and a page makes the same work alone if it is busy. The main thread waits at fixed places for what the other makes, so the page never depends on which was done first. `engine/tests/two_cores.rs` compares both ways exactly. On Windows a page process prefers one processor of each core, because two threads on the same core took up to half as long again.
+
 ## Considered Options
 
 - **Styles on several cores from the start**: rejected. It adds a thread library and work that cannot be measured yet. It would also have to be checked against the rule that results never depend on the processor.

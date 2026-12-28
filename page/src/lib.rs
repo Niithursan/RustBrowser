@@ -35,7 +35,7 @@ const _: () = assert!(own_engine::LONGEST_LINE == message::MARKED_LINE);
 const _: () = assert!(own_engine::MOST_LOOKED_FOR * 4 <= message::MAX_FIND);
 
 /// How long the loop works on loading a page before it looks for a message again.
-const SLICE: Duration = Duration::from_millis(8);
+const SLICE: Duration = Duration::from_millis(2);
 /// How many messages may wait for the loop. A page's contents are the largest, with at
 /// most 64 KiB each.
 const WAITING: usize = 16;

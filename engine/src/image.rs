@@ -38,6 +38,8 @@ const MAX_TRIED: usize = 2 * MAX_DECODED;
 const MAX_TRIED_FIRST: usize = 8 * 1024 * 1024;
 /// What decoding the first picture may take for that to be done before the page has boxes.
 const MAX_DECODED_EARLY: usize = 64 * 1024 * 1024;
+/// One with fewer bytes of pixels is not worth a second thread.
+const LEAST_DECODED_EARLY: usize = 1024 * 1024;
 /// What the addresses of one page's pictures may take together, in bytes: a page
 /// can name very many, each as long as an address may be. `data:` addresses do not count:
 /// they are part of the page or style sheet, which has a limit of its own.
@@ -571,7 +573,22 @@ impl Images {
                 [None, None] => [width, 1],
                 sides => sides.map(|side| side.map_or(1, |side| side.round().max(1.0) as u32)),
             };
-            decoded.check(file, header, Some(shown));
+            if !decoded.start_early(file, header, Some(shown)) {
+                decoded.check(file, header, Some(shown));
+            }
+        }
+    }
+
+    /// Has the second core decode what is probably the page's first picture as soon as its
+    /// file is here, if it is large enough for that to matter.
+    pub fn start_early(file: &Arc<File>, decoded: &mut Decoded) {
+        let header = guarded(|| Header::read(&file.bytes));
+        if let Some(header) = header
+            && header.within_limits()
+            && header.bytes() >= LEAST_DECODED_EARLY
+            && header.takes() <= MAX_DECODED_EARLY
+        {
+            decoded.start_early(file, &header, None);
         }
     }
 
@@ -637,7 +654,7 @@ impl Images {
     }
 
     /// The file of a picture; `None` for a missing one.
-    fn file(&self, id: ImageId) -> Option<(&File, &Header)> {
+    fn file(&self, id: ImageId) -> Option<(&Arc<File>, &Header)> {
         match self.images.get(id.0 as usize)? {
             Image::Sized(file, header) => Some((file, header)),
             _ => None,

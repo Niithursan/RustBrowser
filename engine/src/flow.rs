@@ -45,13 +45,15 @@ use crate::style::{
     self, Align, Alignment, BOTTOM, Clear, ComputedStyle, Display, Float, LEFT, Position, RIGHT,
     Size, Styles, TOP, TextTransform, WhiteSpace, WordBreak,
 };
-use crate::text::{self, Glyphs, Hyphen, Letter, Shaper};
+use crate::text::{self, Glyphs, Hyphen, Learned, Letter, Shaper};
+use finishing::{Finishing, Place};
 use icu_segmenter::options::{LineBreakOptions, LineBreakWordOption};
 use icu_segmenter::{LineSegmenter, LineSegmenterBorrowed};
 use std::borrow::Cow;
 use std::ops::Range;
 use std::sync::Arc;
 
+mod finishing;
 pub mod table;
 
 use table::{Grid, Kind};
@@ -375,6 +377,16 @@ pub struct Paragraph {
     pub number: usize,
 }
 
+/// Lists that one paragraph after the other is made in, so that each takes new memory only
+/// once, and no more than it needs.
+#[derive(Default)]
+struct Lists {
+    letters: Vec<Letter>,
+    glyphs: Glyphs,
+    tokens: Vec<Token>,
+    chunks: Vec<Chunk>,
+}
+
 /// Text from one node in one script.
 #[derive(Debug)]
 pub struct Run {
@@ -536,17 +548,24 @@ impl Paragraph {
         (!self.tokens.iter().any(aside)).then_some(blocks)
     }
 
+    fn swap(&mut self, lists: &mut Lists) {
+        std::mem::swap(&mut self.letters, &mut lists.letters);
+        std::mem::swap(&mut self.glyphs, &mut lists.glyphs);
+        std::mem::swap(&mut self.tokens, &mut lists.tokens);
+        std::mem::swap(&mut self.chunks, &mut lists.chunks);
+    }
+
     /// Gives back the room its lists did not need, which in many short
-    /// paragraphs is most of what they take.
-    fn shrink(&mut self) {
+    /// paragraphs is most of what they take, and those that were lent to it.
+    fn shrink(&mut self, lists: &mut Lists) {
         self.text.shrink_to_fit();
         self.sources.shrink_to_fit();
         self.runs.shrink_to_fit();
         self.inlines.shrink_to_fit();
-        self.tokens.shrink_to_fit();
-        self.chunks.shrink_to_fit();
-        self.letters.shrink_to_fit();
-        self.glyphs.shrink_to_fit();
+        text::give_back(&mut self.tokens, &mut lists.tokens);
+        text::give_back(&mut self.chunks, &mut lists.chunks);
+        text::give_back(&mut self.letters, &mut lists.letters);
+        self.glyphs.give_back(&mut lists.glyphs);
     }
 
     /// The byte in the node's text where the letter at byte `at` of the
@@ -679,14 +698,17 @@ fn has_edge(style: &ComputedStyle, side: usize) -> bool {
     set(&style.margin[side]) || set(&style.padding[side]) || style.border[side].width > 0.0
 }
 
-/// Reads the page's boxes and text in order, and shapes the text. A paragraph is
-/// shaped in one go.
+/// Reads the page's boxes and text in order, and shapes the text, some paragraphs at a time.
+/// A paragraph is shaped in one go.
 pub struct Building {
     tree: FlowTree,
     containers: Vec<Container>,
     counters: Counters,
     walk: Vec<Walk>,
     room: Room,
+    finishing: Finishing,
+    /// What was learned of the page's text.
+    learned: Learned,
 }
 
 /// About the most that what stands for a missing picture takes: an icon, a frame and the
@@ -701,7 +723,7 @@ pub fn stand_in_memory(picture: &crate::dom::Element) -> usize {
 pub struct Sources<'a> {
     pub document: &'a Document,
     pub base: &'a Base,
-    pub styles: &'a Styles,
+    pub styles: &'a Arc<Styles>,
     pub fonts: &'a Fonts,
     pub images: &'a Images,
 }
@@ -718,8 +740,9 @@ fn push_children(walk: &mut Vec<Walk>, document: &Document, id: NodeId) {
 }
 
 impl Building {
-    /// `most` is the memory it may take, with the page's nodes.
-    pub fn new(document: &Document, styles: &Styles, most: usize) -> Building {
+    /// `most` is the memory it may take, with the page's nodes. A draft is left to one
+    /// thread: it is small, and the page itself needs the second core more.
+    pub fn new(document: &Document, styles: &Styles, most: usize, is_draft: bool) -> Building {
         let root = element(document.root);
         let mut walk = Vec::new();
         push_children(&mut walk, document, document.root);
@@ -783,15 +806,20 @@ impl Building {
             counters: Counters::new(document, styles),
             walk,
             room: Room(most.saturating_sub(read)),
+            finishing: Finishing::new(!is_draft),
+            learned: Default::default(),
         }
     }
 
     /// Builds as far as the pace allows.
     pub fn build(&mut self, sources: Sources<'_>, pace: &mut Pace) -> Progress {
+        let learned = std::mem::take(&mut self.learned);
         let mut reading = Reading {
             styles: sources.styles,
             document: sources.document,
-            shaper: Shaper::new(sources.fonts),
+            shaper: Shaper::new(sources.fonts, learned),
+            lists: Lists::default(),
+            finishing: std::mem::replace(&mut self.finishing, Finishing::new(false)),
             tree: std::mem::take(&mut self.tree),
             containers: std::mem::take(&mut self.containers),
             breaks: Breaks::new(),
@@ -801,6 +829,8 @@ impl Building {
         self.tree = reading.tree;
         self.containers = reading.containers;
         self.room = reading.room;
+        self.finishing = reading.finishing;
+        self.learned = reading.shaper.learned();
         progress
     }
 
@@ -838,7 +868,18 @@ impl Building {
             if pace.ends_before_long_step() {
                 return Progress::More;
             }
+            reading.finishing.start(sources, reading.breaks);
+            if reading.finishing.has_many() {
+                reading.finish_some();
+                continue;
+            }
             let Some(step) = walk.pop() else {
+                while !reading.containers.is_empty() {
+                    reading.close_box();
+                }
+                if reading.finish_some() {
+                    continue;
+                }
                 break;
             };
             let (source, closing) = match step {
@@ -1007,9 +1048,6 @@ impl Building {
                 | NodeData::DocumentFragment => {}
             }
         }
-        while !reading.containers.is_empty() {
-            reading.close_box();
-        }
         if reading.tree.reordered {
             reading.tree.rank_layers();
         }
@@ -1020,7 +1058,7 @@ impl Building {
 /// The flow tree at once.
 #[cfg(test)]
 pub fn build(sources: Sources<'_>) -> FlowTree {
-    let mut building = Building::new(sources.document, sources.styles, MOST_MEMORY);
+    let mut building = Building::new(sources.document, sources.styles, MOST_MEMORY, false);
     assert_eq!(
         building.build(sources, &mut Pace::unlimited()),
         Progress::Done
@@ -1054,6 +1092,8 @@ struct Reading<'a> {
     styles: &'a Styles,
     document: &'a Document,
     shaper: Shaper<'a>,
+    lists: Lists,
+    finishing: Finishing,
     tree: FlowTree,
     containers: Vec<Container>,
     breaks: Breaks,
@@ -1704,9 +1744,13 @@ impl Reading<'_> {
         }
         let mut builder = Builder::new(false);
         builder.marker(source, &text, own, None);
-        let marker = builder.finish(self.styles, &mut self.shaper, self.breaks);
         if let Some(holder) = self.tree.boxes.get_mut(container.flow) {
-            holder.marker = Some(Arc::new(marker));
+            holder.marker = Some(Arc::default());
+            let place = Place {
+                flow: container.flow,
+                at: None,
+            };
+            self.finishing.add(place, builder);
         }
     }
 
@@ -2023,7 +2067,7 @@ impl Reading<'_> {
         let Some(container) = self.containers.last_mut() else {
             return;
         };
-        let Some(builder) = container.paragraph.take() else {
+        let Some(mut builder) = container.paragraph.take() else {
             return;
         };
         if !builder.solid {
@@ -2037,14 +2081,30 @@ impl Reading<'_> {
             }
             return;
         }
-        let mut paragraph = builder.finish(self.styles, &mut self.shaper, self.breaks);
+        let paragraph = &mut builder.paragraph;
         if let Some(holder) = self.tree.boxes.get_mut(container.flow) {
             let before = |c: &Content| matches!(c, Content::Block(_) | Content::Lines(_));
             paragraph.first = !holder.contents.iter().any(before);
             paragraph.number = self.tree.paragraphs;
             self.tree.paragraphs += 1;
-            holder.contents.push(Content::Lines(Arc::new(paragraph)));
+            let place = Place {
+                flow: container.flow,
+                at: Some(holder.contents.len()),
+            };
+            holder.contents.push(Content::Lines(Arc::default()));
+            self.finishing.add(place, builder);
         }
+    }
+
+    /// Finishes some of the paragraphs that were read. Returns false once all are finished.
+    fn finish_some(&mut self) -> bool {
+        let Reading {
+            finishing, tree, ..
+        } = self;
+        let finish = |builder: Builder| {
+            builder.finish(self.styles, &mut self.shaper, self.breaks, &mut self.lists)
+        };
+        finishing.finish_some(tree, finish)
     }
 }
 
@@ -2370,8 +2430,15 @@ impl Builder {
     }
 
     /// Shapes the runs and cuts them where a line may end.
-    fn finish(self, styles: &Styles, shaper: &mut Shaper<'_>, breaks: Breaks) -> Paragraph {
+    fn finish(
+        self,
+        styles: &Styles,
+        shaper: &mut Shaper<'_>,
+        breaks: Breaks,
+        lists: &mut Lists,
+    ) -> Paragraph {
         let mut paragraph = self.paragraph;
+        paragraph.swap(lists);
         let initial = ComputedStyle::initial();
         let style_of = |source: Source| source.style(styles).unwrap_or(&initial);
         for run in &mut paragraph.runs {
@@ -2391,11 +2458,10 @@ impl Builder {
         }
 
         let opportunities = breaks.places(&paragraph, &self.joints, &style_of);
-        let most = opportunities.len() + self.items.len();
         let mut cutter = Cutter {
             opportunities: opportunities.into_iter().peekable(),
-            tokens: Vec::with_capacity(most),
-            chunks: Vec::with_capacity(most),
+            tokens: std::mem::take(&mut paragraph.tokens),
+            chunks: std::mem::take(&mut paragraph.chunks),
             chunk: 0,
             may_end: false,
         };
@@ -2463,7 +2529,7 @@ impl Builder {
             before.end = last.end;
             paragraph.chunks.pop();
         }
-        paragraph.shrink();
+        paragraph.shrink(lists);
         paragraph
     }
 }
@@ -2625,7 +2691,7 @@ mod tests {
         build(Sources {
             document: &document,
             base: &base,
-            styles: &styles,
+            styles: &Arc::new(styles),
             fonts: &fonts,
             images: &images,
         })

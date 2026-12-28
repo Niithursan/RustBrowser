@@ -72,8 +72,8 @@ const RESTYLED_AT_ONCE: Duration = Duration::from_millis(100);
 /// top are there, however quickly the rest came: making all of it takes longer than a person
 /// should see nothing.
 const LONG_PAGE: usize = if cfg!(fuzzing) { 64 } else { 768 << 10 };
-/// How many nodes that start has, which fill more than a screen.
-const START_NODES: usize = if cfg!(fuzzing) { 8 } else { 3000 };
+/// How many nodes that start has, which fill a screen.
+const START_NODES: usize = if cfg!(fuzzing) { 8 } else { 1500 };
 
 /// A file that a page asked for. A page numbers them from 1 on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -594,6 +594,11 @@ impl Making {
                     images: &made.images,
                 };
                 let progress = building.build(sources, pace);
+                if !self.is_draft {
+                    // The boxes may need the room that decoding takes.
+                    let must = building.memory_left() < flow::MOST_MEMORY / 2;
+                    around.decoded.take_early(must);
+                }
                 if progress != Progress::Done {
                     return (Stage::Flow(building), progress);
                 }
@@ -620,6 +625,9 @@ impl Making {
                 if lost.is_empty() {
                     let left = memory.saturating_sub(made.images.held());
                     made.images.set_memory(left);
+                    if !self.is_draft {
+                        around.decoded.drop_early();
+                    }
                     return (Stage::Layout(None), Progress::Done);
                 }
                 // What stands for those is not in the flow yet. This happens once: there
@@ -682,7 +690,12 @@ impl Making {
     /// The stage in which the boxes are made.
     fn start_flow(&self) -> Stage {
         let made = &self.made;
-        let building = flow::Building::new(&made.document, &made.styles, self.most_memory());
+        let building = flow::Building::new(
+            &made.document,
+            &made.styles,
+            self.most_memory(),
+            self.is_draft,
+        );
         Stage::Flow(Box::new(building))
     }
 
@@ -1336,6 +1349,8 @@ impl Loading {
 
     fn deliver(&mut self, page: &mut Page, file: FileId, delivery: Delivery) -> bool {
         let at = (file.0 as usize).checked_sub(1);
+        let is_picture = |asked: &Asked| asked.kind == FileKind::Picture;
+        let is_first = self.files.asked.iter().position(is_picture) == at;
         let Some(asked) = at.and_then(|at| self.files.asked.get_mut(at)) else {
             return false;
         };
@@ -1380,6 +1395,10 @@ impl Loading {
             (FileKind::Picture, Delivery::Picture(bytes)) => {
                 let file = File::new(bytes);
                 asked.state = State::Here(Some(Arc::clone(&file)));
+                // Pixels are only kept for a page that is about to be drawn.
+                if is_first && page.viewport.is_some() && !page.hidden {
+                    Images::start_early(&file, &mut page.decoded);
+                }
                 let images = &mut self.page.made.images;
                 images.deliver_at(&asked.address, Some(file));
             }

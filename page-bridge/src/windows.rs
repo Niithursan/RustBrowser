@@ -19,6 +19,7 @@
 #[cfg(feature = "misbehave")]
 pub mod attack;
 mod container;
+mod cores;
 mod memory;
 mod program;
 mod retrieval;
@@ -699,6 +700,9 @@ impl Launcher {
         verify_token(&child.process.handle, self.lockdown)?;
         self.delete(&mut container)?;
         self.memory_check.watch(&child.process)?;
+        if program == Program::Page {
+            cores::prefer_whole_cores(&child.process.handle);
+        }
         // SAFETY: `thread` is the suspended main thread, owned above.
         if unsafe { ResumeThread(thread.as_raw_handle()) } == u32::MAX {
             return Err(failed("resume the process"));
