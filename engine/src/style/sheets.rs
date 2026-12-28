@@ -422,6 +422,11 @@ impl Written {
     pub fn is_empty(&self) -> bool {
         self.properties.is_empty() && self.variables.is_none()
     }
+
+    /// How many variables it sets.
+    fn variables(&self) -> usize {
+        self.variables.as_ref().map_or(0, |list| list.len())
+    }
 }
 
 /// One rule's declarations.
@@ -518,12 +523,19 @@ pub struct RuleSet {
     by_hint: HashMap<u64, Vec<u32>, Quick>,
     other: Vec<u32>,
     memory: usize,
+    is_full: bool,
 }
+
+/// About the most memory that the rules of a page may take. Those past it are left out: a
+/// style sheet of the largest size has room for more than a page process does.
+const MOST_RULES: usize = 300 << 20;
 
 /// About how much memory a selector takes with its place among the rules, and each thing
 /// that it needs of an element.
 const SELECTOR_MEMORY: usize = size_of::<Rule>() + 100;
 const SIMPLE_MEMORY: usize = size_of::<Simple>() + 60;
+/// The same for each variable that a rule sets, besides what is written.
+const VARIABLE_MEMORY: usize = 250;
 
 /// What an `@media` rule, or a style sheet with a `media`, asks for.
 #[derive(Debug)]
@@ -537,6 +549,11 @@ impl RuleSet {
     /// About how much memory they take.
     pub fn memory(&self) -> usize {
         self.memory
+    }
+
+    /// Whether rules were left out because there was no room for them.
+    pub fn is_full(&self) -> bool {
+        self.is_full
     }
 
     /// Which of the media that rules name hold in a page area.
@@ -586,6 +603,10 @@ impl RuleSet {
         images: &mut Images,
         ignored: &mut Ignored,
     ) {
+        if self.memory >= MOST_RULES {
+            self.is_full = true;
+            return;
+        }
         let selectors = match selector::parse_list(prelude) {
             Ok(list) => list,
             Err(Unsupported::Feature(feature)) => {
@@ -610,9 +631,16 @@ impl RuleSet {
             return;
         };
         let sets = block.normal.properties.len() + block.important.properties.len();
-        self.memory += size_of::<Block>() + sets * size_of::<(Property, Declared)>() + written;
+        let variables = [&block.normal, &block.important].map(Written::variables);
+        let variables = variables.into_iter().sum::<usize>() * VARIABLE_MEMORY;
+        self.memory += size_of::<Block>() + sets * size_of::<(Property, Declared)>();
+        self.memory += written + variables;
         self.blocks.push(block);
         for selector in std::iter::once(first).chain(selectors) {
+            if self.memory >= MOST_RULES {
+                self.is_full = true;
+                return;
+            }
             let Ok(index) = u32::try_from(self.rules.len()) else {
                 return;
             };
@@ -620,7 +648,10 @@ impl RuleSet {
                 Some(hint) => self.by_hint.entry(hint).or_default().push(index),
                 None => self.other.push(index),
             }
-            let simple = selector.compounds.iter().map(|compound| compound.0.len());
+            let simple = selector
+                .compounds
+                .iter()
+                .map(|compound| compound.0.len() + 1);
             self.memory += SELECTOR_MEMORY + simple.sum::<usize>() * SIMPLE_MEMORY;
             let ancestor_hints = ancestor_hints(&selector);
             self.rules.push(Rule {

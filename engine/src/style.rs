@@ -924,8 +924,8 @@ impl MadeFor {
     }
 }
 
-/// About the most each different style takes: here twice, and what the declarations it is
-/// made from say. One that says something about grids takes [`GRID_STYLE_MEMORY`] more.
+/// About the most each different style takes: here, where styles are looked up, and what the
+/// declarations it is made from say. One that says something about grids takes [`GRID_STYLE_MEMORY`] more.
 const STYLE_MEMORY: usize = 2000;
 const GRID_STYLE_MEMORY: usize = 800;
 /// The same for round corners.

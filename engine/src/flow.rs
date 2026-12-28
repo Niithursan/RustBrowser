@@ -126,12 +126,10 @@ impl FlowTree {
 /// Only pages of hundreds of thousands of elements, or of several megabytes of
 /// text, come near it. The page's decoded pictures take what is left of it.
 pub const MOST_MEMORY: usize = 850 << 20;
-/// About what a node takes; styles are counted apart ([`Styles::memory`]).
-const NODE_MEMORY: usize = 300;
 
 /// About what a page takes before it has any boxes, with so much for its styles.
 pub fn memory_before(document: &Document, styles: usize) -> usize {
-    (document.nodes.len() * NODE_MEMORY).saturating_add(styles)
+    document.nodes.memory().saturating_add(styles)
 }
 /// About what an element or a piece of text that shows takes besides: here, in
 /// the layout and in the drawing list.
@@ -161,9 +159,20 @@ const BYTE_MEMORY: usize = 130;
 /// The same where a line may end after every letter, or every space.
 const APART_MEMORY: usize = 230;
 
-/// About the most each byte of a text in `style` takes.
-fn byte_memory(style: &ComputedStyle) -> usize {
-    if style.word_break == WordBreak::BreakAll || style.white_space == WhiteSpace::BreakSpaces {
+/// What a line feed that ends a line takes besides.
+const LINE_FEED_MEMORY: usize = 250;
+
+/// About the most each byte of `text` in `style` takes.
+fn byte_memory(text: &str, style: &ComputedStyle) -> usize {
+    let feeds = if style.white_space.keeps_line_feeds() {
+        text.bytes().filter(|&byte| byte == b'\n').count()
+    } else {
+        0
+    };
+    let more = (feeds * LINE_FEED_MEMORY).div_ceil(text.len().max(1));
+    more + if style.word_break == WordBreak::BreakAll
+        || style.white_space == WhiteSpace::BreakSpaces
+    {
         APART_MEMORY
     } else {
         BYTE_MEMORY
@@ -864,7 +873,7 @@ impl Building {
                 };
                 counters.count(None, style);
                 let text = counters.text(parts, &style.quotes, document.element(source.node));
-                let Some(text) = reading.room.take(&text, byte_memory(style)) else {
+                let Some(text) = reading.room.take(&text, byte_memory(&text, style)) else {
                     reading.tree.too_large = true;
                     continue;
                 };
@@ -879,7 +888,7 @@ impl Building {
                 continue;
             };
             let text = document.text(source.node).unwrap_or_default();
-            let Some(fits) = reading.room.take(text, byte_memory(style)) else {
+            let Some(fits) = reading.room.take(text, byte_memory(text, style)) else {
                 reading.tree.too_large = true;
                 continue;
             };

@@ -315,7 +315,14 @@ pub struct LayoutTree {
     pub reach: [f32; 2],
     /// The boxes that scroll on their own, in the order of `boxes`.
     pub scroll_boxes: Vec<ScrollBox>,
+    /// It has more than [`MOST_LINES`]; the end is left out.
+    pub is_cut: bool,
 }
+
+/// The most lines a page has. How much text is on one goes by the page area, so they are not
+/// part of what a page is estimated to take before it is laid out, but for ordinary ones. One
+/// takes about 450 bytes.
+const MOST_LINES: usize = 500_000;
 
 /// The size of the area the page is laid out in, and how many screen pixels
 /// make a CSS pixel, which border widths snap to.
@@ -965,6 +972,9 @@ impl Layout {
             },
             widest: cache.widest,
             collapsed: cache.collapsed,
+            line_counts: vec![0; cache.lines.len()],
+            lines_made: 0,
+            is_cut: false,
             cached_lines: cache.lines,
             kept: HashMap::with_hasher(Quick::new()),
             outs: Vec::new(),
@@ -1094,6 +1104,7 @@ impl Layout {
             area: (self.area.width, self.area.height),
             reach: [0.0; 2],
             scroll_boxes: Vec::new(),
+            is_cut: self.is_cut,
         };
         let beside = self.bars.beside();
         let (reach, needed) = scroll_boxes::settle(&mut tree, scrolling, self.bars);
@@ -1465,6 +1476,10 @@ pub struct Layout {
     collapsed: table::AllCollapsed,
     /// [`LayoutCache::lines`].
     cached_lines: Vec<Option<CachedLines>>,
+    /// How many lines each paragraph has, and all of them.
+    line_counts: Vec<usize>,
+    lines_made: usize,
+    is_cut: bool,
     /// How boxes laid out on their own came out, by their place in the flow tree.
     ///
     /// - A box is kept if it may be asked for again: its caller says so
@@ -1901,6 +1916,10 @@ impl Layout {
         };
         let (parent, left, containing) = (frame.box_index, frame.content_left, frame.containing());
         let made_from = self.made_from(paragraph, (left, top), containing);
+        // Those it had when it was laid out before go.
+        let before = self.line_counts.get_mut(paragraph.number);
+        self.lines_made -= before.map_or(0, std::mem::take);
+        let most = MOST_LINES.saturating_sub(self.lines_made);
         let slot = self.cached_lines.get_mut(paragraph.number);
         let cached = slot.and_then(|slot| {
             // Lines made from anything else are of no more use, and the old layout
@@ -1927,10 +1946,12 @@ impl Layout {
                 lines,
                 end,
                 anchors,
-            } = lines::lines(&setup, &mut room);
+            } = lines::lines(&setup, &mut room, most);
             let Beside { floats, placed, .. } = room;
             self.flow.floats = floats;
             if let Some(slot) = self.cached_lines.get_mut(paragraph.number) {
+                // Others go by how many lines there were before them.
+                let made_from = made_from.filter(|_| lines.len() < most);
                 *slot = made_from.map(|made_from| CachedLines {
                     made_from,
                     lines: lines.as_slice().into(),
@@ -1938,6 +1959,12 @@ impl Layout {
             }
             (lines, end, anchors, placed)
         };
+        self.is_cut |= lines.len() >= most;
+        lines.truncate(most);
+        self.lines_made += lines.len();
+        if let Some(count) = self.line_counts.get_mut(paragraph.number) {
+            *count = lines.len();
+        }
         if let Some(line) = lines.first() {
             let y = top + line.y;
             self.first_line(y, y + line.baseline);
@@ -2055,7 +2082,10 @@ impl Layout {
             top: 0.0,
             placed: Vec::new(),
         };
-        let mut line = lines::lines(&setup, &mut room).lines.into_iter().next()?;
+        let mut line = lines::lines(&setup, &mut room, 1)
+            .lines
+            .into_iter()
+            .next()?;
         let width = |piece: &Piece| match piece {
             // A bullet keeps a distance of its own.
             Piece::Text(text) => text

@@ -103,6 +103,42 @@ fn a_page_that_does_not_fit_in_memory_says_so_and_shows_its_start() {
     assert_eq!(page("word-break: break-all").next_event(), too_large);
 }
 
+/// What a page has too much of besides boxes and text: rules, selectors, attributes and
+/// lines. It keeps the first of them.
+#[test]
+fn rules_attributes_and_lines_that_do_not_fit_in_memory_say_so() {
+    let start = dashed(0, ("", ""));
+    let style = |rules: String| format!("{start}<style>{rules}</style><p>a");
+    let too_large = Some(Event::Notice(Notice::TooLarge));
+    for (what, page) in [
+        ("rules", style("b{top:0}".repeat(900_000))),
+        ("variables", style("b{--a:0}".repeat(900_000))),
+        (
+            "attributes",
+            start.clone() + &"<i a b c d e f g h>".repeat(500_000),
+        ),
+        (
+            "lines",
+            start.clone() + "<p style='width: 0'>" + &"a ".repeat(600_000),
+        ),
+    ] {
+        let mut page = load(&page);
+        // How many lines there are is known once it has a page area.
+        let (_, picture) = draw(&mut page);
+        assert_eq!(page.next_event(), too_large, "{what}");
+        assert_eq!(pixel(&picture, 20, 20), BLUE, "{what}");
+    }
+    // A rule of very many selectors is left out whole, and the page has all else.
+    let mut page = load(&style("b,".repeat(100_000) + "p { background: red }"));
+    assert_eq!(page.next_event(), None);
+    assert_eq!(pixel(&draw(&mut page).1, 20, 20), BLUE);
+    let listed = page
+        .ignored()
+        .iter()
+        .any(|what| what.contains("too many selectors"));
+    assert!(listed);
+}
+
 /// Each line of a word that is broken goes through its own letters only, also when there is
 /// a float far behind them.
 #[test]

@@ -1612,6 +1612,35 @@ fn a_page_of_countless_drawing_steps_comes_cut_short_within_the_memory_limit() {
     assert_eq!(picture.pixels[..4], [0, 0, 255, 255]);
 }
 
+/// Pages with far more of one thing than a page process has memory for show their start. The
+/// estimate of what they take has to stop them before the hard limit does.
+#[test]
+fn pages_of_too_much_of_anything_are_cut_short_within_the_memory_limit() {
+    let _turn = much_memory();
+    let html = "<!DOCTYPE html>";
+    for (what, page) in [
+        (
+            "words",
+            format!("{html}<p style='width: 0'>{}", "a ".repeat(6 << 20)),
+        ),
+        ("lines", format!("{html}<pre>{}", "a\n".repeat(6 << 20))),
+        (
+            "rules",
+            format!("{html}<style>{}", ".a{top:0}".repeat(900_000)),
+        ),
+        (
+            "attributes",
+            html.to_owned() + &"<i a b c d e f g h>".repeat(500_000),
+        ),
+    ] {
+        let (_launcher, process, _) = opened(page);
+        assert_eq!(process.status(), &Status::Running, "{what}");
+        let most = process.most_memory().unwrap() >> 20;
+        println!("{what}: {most} MiB");
+        assert!(most < 900, "{what}: {most} MiB");
+    }
+}
+
 /// A progressive JPEG file of 64 megapixels, the most there may be, whose three colours
 /// all have as many samples: decoding it takes the most memory.
 fn largest_jpeg() -> PageFile {

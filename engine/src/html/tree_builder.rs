@@ -122,9 +122,9 @@ impl Reader {
         self.builder.too_large
     }
 
-    /// How many nodes there are so far.
+    /// How large the page is so far, see [`NodeTable::weight`](crate::dom::NodeTable::weight).
     pub fn nodes(&self) -> usize {
-        self.builder.nodes.len()
+        self.builder.nodes.weight()
     }
 
     /// Goes on copying the page as far as it is read into `copy`, which starts out
@@ -521,7 +521,7 @@ impl TreeBuilder {
     // Making and placing nodes.
 
     fn add_node(&mut self, data: NodeData) -> Option<NodeId> {
-        if self.nodes.len() >= self.limits.nodes {
+        if self.nodes.weight() >= self.limits.nodes {
             self.too_large = true;
             return None;
         }
@@ -1933,12 +1933,13 @@ impl TreeBuilder {
     }
 
     fn add_missing_attributes(&mut self, id: NodeId, tag: &Tag) {
-        let Some(NodeData::Element(element)) = self.nodes.get_mut(id).map(|n| &mut n.data) else {
+        let Some(NodeData::Element(element)) = self.nodes.get(id).map(|n| &n.data) else {
             return;
         };
         if tag.attributes.is_empty() {
             return;
         }
+        let mut missing = Vec::new();
         let names = self.attribute_names.entry(id).or_insert_with(|| {
             let own = element.attributes.iter();
             own.filter(|a| a.namespace.is_none())
@@ -1948,12 +1949,15 @@ impl TreeBuilder {
         for attribute in &tag.attributes {
             if !names.contains(&attribute.name) {
                 names.insert(attribute.name.clone());
-                element.attributes.push(Attribute {
+                missing.push(Attribute {
                     name: attribute.name.clone(),
                     value: attribute.value.clone(),
                     namespace: None,
                 });
             }
+        }
+        for attribute in missing {
+            self.nodes.add_attribute(id, attribute);
         }
     }
 

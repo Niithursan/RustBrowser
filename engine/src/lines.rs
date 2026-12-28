@@ -455,7 +455,9 @@ pub struct Lines {
 }
 
 /// Breaks the paragraph into lines and places the floats in it.
-pub fn lines(setup: &Setup<'_>, room: &mut dyn Room) -> Lines {
+///
+/// Makes at most `most` lines.
+pub fn lines(setup: &Setup<'_>, room: &mut dyn Room, most: usize) -> Lines {
     let initial = ComputedStyle::initial();
     let mut inlines: Vec<Inline<'_>> = Vec::with_capacity(setup.paragraph.inlines.len());
     for inline in &setup.paragraph.inlines {
@@ -482,7 +484,7 @@ pub fn lines(setup: &Setup<'_>, room: &mut dyn Room) -> Lines {
         initial: &initial,
         setup,
     };
-    maker.lines(room)
+    maker.lines(room, most)
 }
 
 /// The width of the paragraph's widest part that cannot be broken, and of its
@@ -827,7 +829,7 @@ struct Place {
 
 impl Maker<'_> {
     /// Puts as many chunks on each line as fit beside the floats.
-    fn lines(&self, room: &mut dyn Room) -> Lines {
+    fn lines(&self, room: &mut dyn Room, most: usize) -> Lines {
         let chunks = &self.setup.paragraph.chunks;
         let (mut lines, mut anchors) = (Vec::new(), Vec::new());
         // The inline boxes open where the line starts.
@@ -835,7 +837,7 @@ impl Maker<'_> {
         let mut y = 0.0;
         let mut at = Start::default();
         let mut floats = Floats::default();
-        while at.chunk < chunks.len() {
+        while at.chunk < chunks.len() && lines.len() < most {
             let mut height = self.root.above + self.root.below;
             let mut tries = 0;
             let mut clear = Clear::default();

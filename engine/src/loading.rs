@@ -701,6 +701,10 @@ impl Making {
                 let takes = flow::memory_before(&self.made.document, computing.memory());
                 self.most_memory().saturating_sub(takes)
             }
+            Stage::Rules(collector) => {
+                let takes = flow::memory_before(&self.made.document, collector.rules.memory());
+                self.most_memory().saturating_sub(takes)
+            }
             Stage::Flow(building) => building.memory_left(),
             Stage::Checking | Stage::Layout(_) | Stage::Listing(_) => {
                 let takes = self.made.images.takes();
@@ -919,7 +923,7 @@ impl Loading {
     pub fn needs_room(&self) -> bool {
         let nodes = match &self.page.stage {
             Stage::Reading(reading) => reading.reader.nodes(),
-            _ => self.page.made.document.nodes.len(),
+            _ => self.page.made.document.nodes.weight(),
         };
         nodes > MANY_NODES || self.page.memory_left() < flow::MOST_MEMORY - DRAFT_MEMORY
     }
@@ -964,6 +968,10 @@ impl Loading {
             // Drafts start with the styles from here on.
             Stage::Unstyled if progress == Progress::Done => {
                 self.say_missing_sheets(page);
+                let rules = self.page.rules.as_ref();
+                if rules.is_some_and(|rules| rules.set.is_full()) {
+                    page.too_large();
+                }
                 self.missing = std::mem::take(&mut self.sheets).missing();
             }
             Stage::Flow(_) | Stage::Checking => {
@@ -976,6 +984,8 @@ impl Loading {
                     page.too_large();
                 }
             }
+            // The next step says what is drawn.
+            Stage::Listing(ref laid_out) if laid_out.1.is_cut => page.too_large(),
             _ => {}
         }
         // Beside the page itself and what it shows now, without its pictures.
@@ -1283,8 +1293,8 @@ impl Loading {
             }
         };
         draft.stage = stage;
-        // Its styles alone can take more than a draft may; then no box would fit.
-        if matches!(draft.stage, Stage::Styles(..)) && draft.memory_left() == 0 {
+        // Its rules or styles alone can take more than a draft may; then no box would fit.
+        if matches!(draft.stage, Stage::Rules(..) | Stage::Styles(..)) && draft.memory_left() == 0 {
             draft.stage = Stage::Done;
             return Progress::Done;
         }
@@ -1609,7 +1619,7 @@ impl Page {
         }
     }
 
-    fn too_large(&mut self) {
+    pub(crate) fn too_large(&mut self) {
         if !std::mem::replace(&mut self.said_too_large, true) {
             self.events.push_back(Event::Notice(Notice::TooLarge));
         }

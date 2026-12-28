@@ -264,6 +264,12 @@ pub struct CustomList {
     list: Vec<Custom>,
 }
 
+impl CustomList {
+    pub fn len(&self) -> usize {
+        self.list.len()
+    }
+}
+
 impl Hash for CustomList {
     fn hash<H: Hasher>(&self, state: &mut H) {
         self.hash.hash(state);

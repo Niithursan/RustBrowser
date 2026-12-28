@@ -20,6 +20,9 @@ const MAX_NOT_DEPTH: usize = 8;
 /// A selector has at most this many compound selectors; matching recurses
 /// once per combinator.
 pub const MAX_COMPOUNDS: usize = 64;
+/// A rule has at most this many selectors: they are all read before any is kept, and take
+/// many times the memory of what is written.
+const MAX_SELECTORS: usize = 100_000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum PseudoElement {
@@ -258,6 +261,12 @@ pub enum Unsupported {
 
 /// Reads a rule's prelude as a selector list.
 pub fn parse_list(prelude: &[Value]) -> Result<Vec<Selector>, Unsupported> {
+    let commas = prelude.iter();
+    let commas = commas.filter(|value| matches!(value, Value::Token(Token::Comma)));
+    if commas.count() >= MAX_SELECTORS {
+        let feature = "list of too many selectors";
+        return Err(Unsupported::Feature(feature.into()));
+    }
     parse_list_at(prelude, 0, true)
 }
 

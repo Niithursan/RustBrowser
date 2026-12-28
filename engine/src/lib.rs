@@ -838,6 +838,9 @@ impl Page {
             return;
         };
         self.layout_cache = cache;
+        if tree.is_cut && self.is_shown_whole() {
+            self.too_large();
+        }
         let held = self.held.as_ref();
         let held = held.and_then(|held| held.scroll_position(&tree));
         let drawing = Drawing::new(tree, bars, &self.images);

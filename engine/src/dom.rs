@@ -177,6 +177,19 @@ pub struct BrokenStructure;
 #[derive(Debug, Default)]
 pub struct NodeTable {
     slots: Vec<Slot>,
+    /// About how many bytes the attributes of all elements take.
+    attributes: usize,
+}
+
+/// About how much memory a node takes, without its attributes, and an attribute besides what
+/// is written in it.
+const NODE_MEMORY: usize = 300;
+const ATTRIBUTE_MEMORY: usize = 150;
+
+impl Attribute {
+    fn memory(&self) -> usize {
+        ATTRIBUTE_MEMORY + self.name.len() + self.value.len()
+    }
 }
 
 impl NodeTable {
@@ -187,6 +200,7 @@ impl NodeTable {
                 generation: 0,
                 node: Some(Node::unlinked(root)),
             }],
+            attributes: 0,
         };
         let id = NodeId {
             index: 0,
@@ -197,6 +211,13 @@ impl NodeTable {
 
     pub fn add(&mut self, data: NodeData) -> Option<NodeId> {
         let index = u32::try_from(self.slots.len()).ok()?;
+        if let NodeData::Element(element) = &data {
+            self.attributes += element
+                .attributes
+                .iter()
+                .map(Attribute::memory)
+                .sum::<usize>();
+        }
         self.slots.push(Slot {
             generation: 0,
             node: Some(Node::unlinked(data)),
@@ -205,6 +226,25 @@ impl NodeTable {
             index,
             generation: 0,
         })
+    }
+
+    /// Gives an element that is in the table already one more attribute.
+    pub fn add_attribute(&mut self, id: NodeId, attribute: Attribute) {
+        if let Some(NodeData::Element(element)) = self.get_mut(id).map(|node| &mut node.data) {
+            let memory = attribute.memory();
+            element.attributes.push(attribute);
+            self.attributes += memory;
+        }
+    }
+
+    /// About how much memory all of them take, as a number of nodes without attributes.
+    pub fn weight(&self) -> usize {
+        self.slots.len() + self.attributes / NODE_MEMORY
+    }
+
+    /// The same in bytes.
+    pub fn memory(&self) -> usize {
+        self.slots.len() * NODE_MEMORY + self.attributes
     }
 
     pub fn get(&self, id: NodeId) -> Option<&Node> {
