@@ -353,8 +353,13 @@ impl Picture {
             return false;
         }
         (self.width, self.height) = (width, height);
-        self.pixels
-            .resize(width as usize * height as usize * 4, 255);
+        let length = width as usize * height as usize * 4;
+        if length > self.pixels.capacity() {
+            // Nothing is copied, and a build without optimisation is not slow.
+            self.pixels = vec![255; length];
+        } else {
+            self.pixels.resize(length, 255);
+        }
         true
     }
 
