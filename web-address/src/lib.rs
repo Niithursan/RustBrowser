@@ -5,6 +5,8 @@
 //! It only reads text. Which addresses may be opened or contacted is decided
 //! elsewhere.
 
+pub mod refresh;
+
 pub use url::Host;
 use url::{ParseError, Url};
 
@@ -91,6 +93,16 @@ impl WebAddress {
     pub fn without_fragment(mut self) -> WebAddress {
         self.0.set_fragment(None);
         self
+    }
+
+    /// Whether both are parts of one page. An `http` address is opened over HTTPS, so it
+    /// is that page too.
+    pub fn is_same_page(&self, other: &WebAddress) -> bool {
+        let page = |address: &WebAddress| {
+            let address = address.clone().without_fragment();
+            address.clone().over_https().unwrap_or(address)
+        };
+        page(self) == page(other)
     }
 
     /// This address, with the part of a page that `other` means if it means none
@@ -344,6 +356,25 @@ mod tests {
             read("https://a.example/b?c")
         );
         assert_eq!(file("https://a.example/b"), read("https://a.example/b"));
+    }
+
+    #[test]
+    fn a_page_is_the_same_whatever_part_of_it_is_meant_and_without_encryption() {
+        let page = read("https://a.example/b?c#d");
+        for same in ["https://a.example/b?c", "http://a.example/b?c#e"] {
+            assert!(page.is_same_page(&read(same)), "{same}");
+        }
+        for other in [
+            "https://a.example/b",
+            "https://a.example/b?C",
+            "https://b.example/b?c",
+            "http://a.example:8080/b?c",
+            "mailto:b?c",
+        ] {
+            assert!(!page.is_same_page(&read(other)), "{other}");
+        }
+        let own = read("rust-browser:test/start");
+        assert!(own.is_same_page(&read("rust-browser:test/start#a")));
     }
 
     #[test]

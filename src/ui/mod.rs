@@ -115,6 +115,9 @@ pub enum Command {
     /// responding" prompt: a new tab of the system engine. The browser knows the address;
     /// the toolbar does not say one.
     OpenInSystemEngine,
+    /// "Go to" beside the notice that the page of the selected own-engine tab wants to forward
+    /// the person. The browser knows where to; the toolbar does not say.
+    FollowForward,
     /// A tab's right-click menu: open tab `id`'s page in a new tab of the engine it is
     /// not in.
     OpenInOtherEngine(#[cfg_attr(not(windows), allow(dead_code))] TabId),
@@ -1215,6 +1218,10 @@ mod tests {
         assert!(matches!(
             parse(r#"{"action":"open_in_system_engine"}"#),
             Command::OpenInSystemEngine
+        ));
+        assert!(matches!(
+            parse(r#"{"action":"follow_forward"}"#),
+            Command::FollowForward
         ));
         assert!(matches!(
             parse(r#"{"action":"open_in_other_engine","value":3}"#),

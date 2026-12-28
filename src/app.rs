@@ -2990,7 +2990,7 @@ impl Session {
                 // The find bar tells what was found, as long as it is open.
                 Change::MarkedLine(_) | Change::Found(_) => {}
                 // The tab warns of it as long as it shows the page.
-                Change::Notice(_) | Change::StyleSheetMissing { .. } => {}
+                Change::Notice(_) | Change::StyleSheetMissing { .. } | Change::Forwards(_) => {}
                 // The page area dims itself; the toolbar asks whether to wait.
                 Change::Hung | Change::Responding => {}
                 Change::Stopped(stop) => {
@@ -3110,6 +3110,30 @@ impl Session {
             self.tabs.select(from);
         }
         self.show_selected()
+    }
+
+    /// Takes the selected own-engine tab somewhere, by a typed address or a forward.
+    fn go_in_own_engine(
+        &mut self,
+        go: impl FnOnce(&crate::own_tab::OwnTab) -> Result<(), String>,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        self.panel = None;
+        if let Some(tab) = self.tabs.active_mut()
+            && let Some(own) = tab.content.engine.own()
+        {
+            let gone = go(own);
+            follow_own_page(tab);
+            gone?;
+        }
+        self.activate()?;
+        // What was pressed or typed in still has the keyboard, or gets it back with the
+        // toolbar; a refusal page starts at its heading, also when the same address is
+        // refused again.
+        if self.effective_panel() == Some(Panel::Instead) {
+            self.render();
+            self.toolbar.evaluate_script("window.startInstead()")?;
+        }
+        Ok(())
     }
 
     /// The button beside the notice that a page cannot be printed: the system engine can.
@@ -5598,6 +5622,13 @@ impl Session {
                     self.open_in_system_engine(place.in_system_engine(search)?)?;
                 }
             }
+            // Only what the notice shown offers, by the rules for a link of the page.
+            Command::FollowForward => {
+                let Some(place) = self.own_warning().and_then(|(own, _)| own.way_forward()) else {
+                    return Ok(());
+                };
+                self.go_in_own_engine(|own| own.follow(place))?;
+            }
             // Asked again, as the tab may have gone on since its menu opened.
             Command::OpenInOtherEngine(id) => {
                 let search = self.settings.search_engine;
@@ -5669,22 +5700,7 @@ impl Session {
             {
                 let place = Place::typed(&input)?;
                 self.notice.clear();
-                self.panel = None;
-                if let Some(tab) = self.tabs.active_mut()
-                    && let Some(own) = tab.content.engine.own()
-                {
-                    let opened = own.open(place);
-                    follow_own_page(tab);
-                    opened?;
-                }
-                self.activate()?;
-                // The field that sent it still has the keyboard, or gets it back with
-                // the toolbar; a refusal page starts at its heading, also when the
-                // same address is refused again.
-                if self.effective_panel() == Some(Panel::Instead) {
-                    self.render();
-                    self.toolbar.evaluate_script("window.startInstead()")?;
-                }
+                self.go_in_own_engine(|own| own.open(place))?;
             }
             Command::Home
                 if self

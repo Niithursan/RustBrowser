@@ -5,8 +5,8 @@
 use crate::messages::{PROCESS, with_headers};
 use page_bridge::{
     message::{
-        FileKind, FilePart, HEADER, MARKED_LINE, MAX_COPIED, MAX_FILES, MAX_TITLE, MOST_FOUND,
-        Notice, ReadError, Reader, ToBrowser,
+        FileKind, FilePart, HEADER, MARKED_LINE, MAX_ADDRESS, MAX_COPIED, MAX_FILES, MAX_TITLE,
+        MOST_FOUND, Notice, ReadError, Reader, ToBrowser,
     },
     session::{ACCESS_DENIED, MenuAbout, Outcome, Session, Wanted},
 };
@@ -40,6 +40,7 @@ struct Page {
     opened: bool,
     files: u32,
     waits_for_a_picture: bool,
+    forwards: bool,
     ready: bool,
     complete: bool,
     /// It was stopped or broke off, so that it may give way to the page before.
@@ -149,6 +150,11 @@ impl Browser {
                 assert!(page.opened);
                 assert!(file.is_none_or(|file| (1..=page.files).contains(&file.number())));
             }
+            Outcome::Forwards(address) => {
+                assert!(page.opened && address.len() <= MAX_ADDRESS);
+                assert!(!page.complete || page.went_back);
+                assert!(!std::mem::replace(&mut page.forwards, true));
+            }
             Outcome::Scrolled(to) | Outcome::ScrolledBefore { to, .. } => {
                 assert!(page.opened && to.iter().all(|at| *at >= 0.0 && at.is_finite()));
             }
@@ -203,6 +209,7 @@ impl Browser {
                 assert!(page.stopped && page.opened && !page.ready && !page.went_back);
                 assert!(!page.waits_for_a_picture);
                 page.went_back = true;
+                page.forwards = false;
                 (page.ready, page.complete) = (page.keeps_before, true);
                 page.keeps_before = false;
             }

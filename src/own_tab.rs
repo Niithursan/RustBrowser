@@ -599,8 +599,8 @@ impl OwnTab {
         self.area.set_dimmed(false);
     }
 
-    /// What to warn of as long as the tab shows this page: that some of it is
-    /// missing, or else that websites soon open no more in this build.
+    /// What to warn of as long as the tab shows this page: that it wants to forward the
+    /// person, that some of it is missing, or else that websites soon open no more in this build.
     pub fn warning(&self) -> Option<Warning> {
         if self.stopped.get().is_some() || self.refused.get().is_some() {
             return None;
@@ -627,15 +627,22 @@ impl OwnTab {
         asking.as_ref().is_none_or(|asking| asking.goes_by_page)
     }
 
-    /// What is missing from the page shown. Its button is about where the tab goes by, so
-    /// there is none while that is another page: one opened that has not shown yet, or a
-    /// typed address that has not answered.
+    /// What is missing from the page shown, or where that wants to forward to. Its button is
+    /// about where the tab goes by, so there is none while that is another page: one opened
+    /// that has not shown yet, or a typed address that has not answered.
     fn page_warning(&self) -> Option<Warning> {
         if !self.shows.get() || !self.goes_by_page() {
             return None;
         }
-        let is_test_page = matches!(self.place_shown(), Place::TestPage { .. });
-        self.partial.borrow().warning(is_test_page)
+        self.partial.borrow().warning(&self.place_shown())
+    }
+
+    /// Where "Go to" leads, while the notice with that button shows: to [`OwnTab::follow`],
+    /// like a link of the page shown.
+    pub fn way_forward(&self) -> Option<Place> {
+        let is_offered = self.warning()?.way == Some(WayOn::GoTo);
+        let forward = self.partial.borrow().forward(&self.place_shown());
+        forward.filter(|_| is_offered)?.ok()
     }
 
     /// The person put the warning away. One about the page stays away until the next
@@ -1238,7 +1245,7 @@ impl OwnTab {
                         continue;
                     }
                 }
-                Change::Notice(_) | Change::StyleSheetMissing { .. } => {
+                Change::Notice(_) | Change::StyleSheetMissing { .. } | Change::Forwards(_) => {
                     self.partial.borrow_mut().hear(&change);
                 }
                 Change::Ready => self.ready.set(true),
@@ -1437,10 +1444,12 @@ impl OwnTab {
                     address,
                     sent,
                     status,
+                    forwards_to,
                 } => {
                     self.is_error.set(is_error_page(status));
                     self.answered(&address, sent);
-                    self.partial.borrow_mut().answered(status);
+                    let mut partial = self.partial.borrow_mut();
+                    partial.answered(status, forwards_to);
                 }
                 ForPage::Nothing(NoPage { why, forwarded_to }) => {
                     self.refuse(why, forwarded_to);

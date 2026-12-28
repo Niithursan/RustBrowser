@@ -866,9 +866,12 @@ fn pipe() -> Result<(OwnedHandle, OwnedHandle), LockdownError> {
         lpSecurityDescriptor: ptr::null_mut(),
         bInheritHandle: 1,
     };
+    // As much as many messages of the largest size, so that neither side waits for the other
+    // after each of them while a page's files are handed over.
+    const ROOM: u32 = 1 << 20;
     let (mut read, mut write) = (ptr::null_mut(), ptr::null_mut());
     // SAFETY: Windows writes two new handles, owned from here on.
-    let ok = unsafe { CreatePipe(&mut read, &mut write, &inherit, 1 << 20) } != 0;
+    let ok = unsafe { CreatePipe(&mut read, &mut write, &inherit, ROOM) } != 0;
     check(ok, "make a pipe")?;
     // SAFETY: both handles were just made and are not owned elsewhere.
     Ok(unsafe {

@@ -187,6 +187,9 @@ pub enum Change {
         file: Option<FileId>,
         problem: SheetProblem,
     },
+    /// The page would go to this address by itself, which it never does. Whoever shows the
+    /// page checks the address and asks the person. Comes once for a page at most.
+    Forwards(String),
     /// It has not answered within [`HANG`].
     Hung,
     /// It answers again, or the browser chose to wait for it.
@@ -1048,6 +1051,7 @@ impl PageProcess {
             // The engine stopped the page: it will draw nothing more.
             Outcome::Notice(Notice::BrokenStructure) => self.stop(Stop::BrokenStructure),
             Outcome::Notice(notice) => self.changes.push(Change::Notice(notice)),
+            Outcome::Forwards(address) => self.changes.push(Change::Forwards(address)),
             Outcome::StyleSheetMissing { file, problem } => {
                 let missing = Change::StyleSheetMissing { file, problem };
                 self.changes.push(missing);

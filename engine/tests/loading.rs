@@ -857,3 +857,87 @@ fn a_page_of_an_ordinary_length_shows_only_once() {
     assert!(tab.has(&Event::Ready) && tab.has(&Event::Complete));
     assert!(!tab.has(&Event::Changed));
 }
+
+/// Where a page at `https://a.example/there?a` says that it forwards to.
+fn forwards(html: &str) -> Vec<String> {
+    let mut tab = Tab::open("https://a.example/there?a");
+    tab.add(html);
+    tab.end();
+    assert!(tab.has(&Event::Complete), "{html}");
+    let forwards = tab.events.into_iter().filter_map(|event| match event {
+        Event::Forwards(address) => Some(address),
+        _ => None,
+    });
+    forwards.collect()
+}
+
+#[test]
+fn a_page_says_once_where_it_forwards_to() {
+    let meta = |content: &str| format!("<meta http-equiv=refresh content=\"{content}\">");
+    let to = |address: &str| meta(&format!("0; url={address}"));
+    let next = to("next");
+    for (html, address) in [
+        (next.clone(), "https://a.example/next"),
+        (
+            meta("300;URL='https://b.example/#part'"),
+            "https://b.example/#part",
+        ),
+        (
+            "<META HTTP-EQUIV=Refresh CONTENT='5, /up'>".to_owned(),
+            "https://a.example/up",
+        ),
+        (to("mailto:x@b.example"), "mailto:x@b.example"),
+        (to("javascript:go()"), "javascript:go()"),
+        // Wherever it is on the page.
+        (format!("<body>Text{next}"), "https://a.example/next"),
+        (
+            format!("<noscript>{next}</noscript>"),
+            "https://a.example/next",
+        ),
+        // From the base that the page has by then.
+        (
+            format!("<base href=/deep/>{next}"),
+            "https://a.example/deep/next",
+        ),
+        (
+            format!("{next}<base href=/deep/>"),
+            "https://a.example/next",
+        ),
+        // Only the first one that leads elsewhere.
+        (format!("{next}{}", to("other")), "https://a.example/next"),
+        (
+            format!("{}{}{next}", meta("300"), to("https://a b/")),
+            "https://a.example/next",
+        ),
+    ] {
+        assert_eq!(forwards(&format!("{html}<p>Text")), [address], "{html}");
+    }
+    for html in [
+        // It loads itself again.
+        meta("300"),
+        meta("0; url="),
+        to("https://a.example/there?a"),
+        to("http://a.example/there?a#part"),
+        format!("<base href=/deep/>{}", to("/there?a")),
+        // These say nothing.
+        meta("next"),
+        "<meta http-equiv=refresh>".to_owned(),
+        "<meta name=refresh content='0; url=next'>".to_owned(),
+        format!("<template>{next}</template>"),
+        format!("<!-- {next} -->"),
+        format!("<title>{next}</title>"),
+    ] {
+        assert_eq!(forwards(&format!("{html}<p>Text")), [""; 0], "{html}");
+    }
+}
+
+#[test]
+fn a_page_says_where_it_forwards_to_as_soon_as_that_is_read() {
+    let mut tab = Tab::with("<meta http-equiv=refresh content='0; url=next'><p>Text");
+    let forwards = Event::Forwards("https://a.example/next".to_owned());
+    assert!(tab.has(&forwards));
+    assert!(!tab.has(&Event::Complete));
+    tab.end();
+    let said = tab.events.iter().filter(|event| **event == forwards);
+    assert_eq!(said.count(), 1);
+}

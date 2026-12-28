@@ -8674,6 +8674,7 @@ fn instead_page_reads(
         WayOn::TryAgain => "Try again",
         WayOn::OpenInSystemEngine => "Open in system engine",
         WayOn::SearchInSystemEngine => "Search in system engine",
+        WayOn::GoTo => "Go to",
     };
     let expected = serde_json::json!({
         "title": page.title,

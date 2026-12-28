@@ -1,5 +1,6 @@
 //! What an own-engine tab says in the notice bar beside its page: that some of the page is
-//! missing, and what the person can do about it. All of it is the browser's own text.
+//! missing, or that it wants to forward them, and what the person can do about it. All of it
+//! is the browser's own text.
 //!
 //! What is missing is known in three places. The rules for real sites know how the page's
 //! contents ended and why a file was not loaded, which no page process is told. The page
@@ -11,7 +12,7 @@ use page_bridge::{
     message::{Notice, SheetProblem},
 };
 use request_rules::{End, Failure, Reason};
-use rust_browser::own_place::WayOn;
+use rust_browser::own_place::{Place, WayOn};
 use std::{borrow::Cow, collections::HashMap};
 
 const TOO_LARGE: &str = "This page is too large for the own engine. Only its beginning is shown.";
@@ -19,6 +20,10 @@ const FILES_LEFT_OUT: &str =
     "This page has more files than the own engine loads. Some pictures or styles are missing.";
 const BROKE_OFF: &str = "The connection broke off, so this page is incomplete.";
 const STYLES_MISSING: &str = "Some of this page's styles could not be loaded.";
+const FORWARDS_ELSEWHERE: &str =
+    "This page wants to forward you to an address that the own engine cannot open.";
+/// The most characters of an address in a notice.
+const LONGEST_ADDRESS: usize = 200;
 
 /// The statuses with which a server refuses who asks, not what is asked for: it wants a
 /// login, forbids it, or takes no such browser or so many requests.
@@ -32,8 +37,8 @@ pub struct Warning {
     pub way: Option<WayOn>,
 }
 
-/// What is missing from the page an own-engine tab shows, which it warns of until the tab
-/// moves to another page.
+/// What is missing from the page an own-engine tab shows and where that wants to forward to,
+/// which it tells of until the tab moves to another page.
 #[derive(Clone, Debug, Default)]
 pub struct Partial {
     /// Only the page's beginning was read.
@@ -56,6 +61,10 @@ pub struct Partial {
     /// Why files were not loaded, by their numbers in the page, for when the page process says
     /// which of them count.
     reasons: HashMap<u32, Reason>,
+    /// Where it would forward to by itself, as its server or the page process says.
+    forwards_to: Option<String>,
+    /// The notice about that was put away by hand.
+    forward_dismissed: bool,
     /// The person stopped it: what never came for that is no news.
     stopped: bool,
     /// The warning was put away by hand.
@@ -63,8 +72,9 @@ pub struct Partial {
 }
 
 impl Partial {
-    /// The site answered with this status.
-    pub fn answered(&mut self, status: u16) {
+    /// The site answered with this status, and a header that forwards to this address.
+    pub fn answered(&mut self, status: u16, forwards_to: Option<String>) {
+        self.forwards_to = forwards_to;
         self.refused_with = REFUSALS.contains(&status).then_some(status);
         self.awaits_end = true;
     }
@@ -93,6 +103,10 @@ impl Partial {
             Change::Notice(notice) => self.noticed(*notice),
             Change::StyleSheetMissing { file, problem } => {
                 self.lacks_sheet(file.map(FileId::number), *problem);
+            }
+            // The first counts, and the server's comes before the page.
+            Change::Forwards(address) => {
+                self.forwards_to.get_or_insert_with(|| address.clone());
             }
             _ => {}
         }
@@ -137,9 +151,21 @@ impl Partial {
         self.drawing_cut_short = !complete;
     }
 
-    /// The person put the warning away.
+    /// The person put the notice away that [`Partial::warning`] gives. One about something
+    /// else can follow it.
     pub fn dismiss(&mut self) {
-        self.dismissed = true;
+        if self.forwards_to.is_some() && !self.forward_dismissed {
+            self.forward_dismissed = true;
+        } else {
+            self.dismissed = true;
+        }
+    }
+
+    /// Where the page at `page` wants to forward to, unless that notice was put away: by the
+    /// rules for its links, because it is no more than one.
+    pub fn forward(&self, page: &Place) -> Option<Result<Place, &'static str>> {
+        let address = self.forwards_to.as_ref()?;
+        (!self.forward_dismissed).then(|| page.linked(address))
     }
 
     pub fn broke_off(&self) -> bool {
@@ -155,8 +181,22 @@ impl Partial {
         self.stopped
     }
 
-    /// The one notice for all of it. No other engine can open a test page.
-    pub fn warning(&self, is_test_page: bool) -> Option<Warning> {
+    /// The one notice for all of it, beside the page at `page`. No other engine can open a
+    /// test page.
+    pub fn warning(&self, page: &Place) -> Option<Warning> {
+        // First, because the page may be there for nothing else.
+        if let Some(to) = self.forward(page) {
+            return Some(match to {
+                Ok(to) => Warning {
+                    text: format!("This page wants to forward you to {}.", name(&to, page)).into(),
+                    way: Some(WayOn::GoTo),
+                },
+                Err(_) => Warning {
+                    text: FORWARDS_ELSEWHERE.into(),
+                    way: None,
+                },
+            });
+        }
         if self.dismissed {
             return None;
         }
@@ -178,6 +218,7 @@ impl Partial {
         } else {
             return None;
         };
+        let is_test_page = matches!(page, Place::TestPage { .. });
         let leads_nowhere = is_test_page && way == WayOn::OpenInSystemEngine;
         Some(Warning {
             text,
@@ -186,14 +227,35 @@ impl Partial {
     }
 }
 
+/// How a notice beside the page at `page` calls another place: by its host, or if that is the
+/// same by its address, as far as there is room.
+fn name(to: &Place, page: &Place) -> String {
+    let host = |place: &Place| match place {
+        Place::Address(address) | Place::WithLogin(address) => Some(address.host().to_owned()),
+        _ => None,
+    };
+    if let Some(name) = host(to).filter(|name| host(page).as_ref() != Some(name)) {
+        return name;
+    }
+    let address = to.text();
+    match address.char_indices().nth(LONGEST_ADDRESS) {
+        Some((end, _)) => format!("{}…", &address[..end]),
+        None => address,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use request_rules::Refusal;
-    use rust_browser::own_place::WayOn::{OpenInSystemEngine, TryAgain};
+    use rust_browser::own_place::WayOn::{GoTo, OpenInSystemEngine, TryAgain};
+
+    fn site() -> Place {
+        Place::website("https://a.example/page?x").unwrap()
+    }
 
     fn shown(partial: &Partial) -> Option<(String, WayOn)> {
-        let warning = partial.warning(false)?;
+        let warning = partial.warning(&site())?;
         Some((warning.text.into_owned(), warning.way.unwrap()))
     }
 
@@ -204,18 +266,18 @@ mod tests {
     #[test]
     fn a_page_with_everything_has_no_notice() {
         let mut partial = Partial::default();
-        partial.answered(200);
+        partial.answered(200, None);
         partial.ended(End::Whole);
         partial.drawn(true);
-        assert_eq!(partial.warning(false), None);
+        assert_eq!(partial.warning(&site()), None);
         // An error page of the site is a page like any other.
         for status in [400, 404, 410, 500, 503] {
-            partial.answered(status);
-            assert_eq!(partial.warning(false), None, "{status}");
+            partial.answered(status, None);
+            assert_eq!(partial.warning(&site()), None, "{status}");
         }
         // The stopped page tells of this.
         partial.noticed(Notice::BrokenStructure);
-        assert_eq!(partial.warning(false), None);
+        assert_eq!(partial.warning(&site()), None);
     }
 
     #[test]
@@ -227,7 +289,7 @@ mod tests {
         assert_eq!(shown(&partial), told(STYLES_MISSING, TryAgain));
         sheet(&mut partial, SheetProblem::TooLarge);
         assert_eq!(shown(&partial), told(STYLES_MISSING, OpenInSystemEngine));
-        partial.answered(403);
+        partial.answered(403, None);
         let refused = "This site refused the request (403). It may not accept the own engine.";
         assert_eq!(shown(&partial), told(refused, OpenInSystemEngine));
         assert!(partial.ended(End::Incomplete(Failure::BrokeOff)));
@@ -248,7 +310,87 @@ mod tests {
             cut(&mut partial);
             assert_eq!(shown(&partial), told(TOO_LARGE, OpenInSystemEngine));
             partial.dismiss();
-            assert_eq!(partial.warning(false), None);
+            assert_eq!(partial.warning(&site()), None);
+        }
+    }
+
+    fn forwards(address: &str) -> Change {
+        Change::Forwards(address.to_owned())
+    }
+
+    #[test]
+    fn a_forward_is_told_before_anything_missing_and_put_away_alone() {
+        let mut partial = Partial::default();
+        partial.noticed(Notice::TooLarge);
+        partial.hear(&forwards("https://b.example/next"));
+        let forward = "This page wants to forward you to b.example.";
+        assert_eq!(shown(&partial), told(forward, GoTo));
+        // The first one counts.
+        partial.hear(&forwards("https://c.example/"));
+        assert_eq!(shown(&partial), told(forward, GoTo));
+        partial.dismiss();
+        assert_eq!(partial.forward(&site()), None);
+        assert_eq!(shown(&partial), told(TOO_LARGE, OpenInSystemEngine));
+        partial.dismiss();
+        assert_eq!(partial.warning(&site()), None);
+
+        // The other way round, a new one is still told.
+        let mut partial = Partial::default();
+        partial.noticed(Notice::TooLarge);
+        partial.dismiss();
+        partial.hear(&forwards("https://b.example/next"));
+        assert_eq!(shown(&partial), told(forward, GoTo));
+
+        // The server's comes before the page's.
+        let mut partial = Partial::default();
+        partial.answered(200, Some("https://b.example/".to_owned()));
+        partial.hear(&forwards("https://c.example/"));
+        assert_eq!(shown(&partial), told(forward, GoTo));
+    }
+
+    #[test]
+    fn a_forward_is_named_by_where_it_leads_and_judged_like_a_link() {
+        let notice = |page: &Place, address: &str| {
+            let mut partial = Partial::default();
+            partial.hear(&forwards(address));
+            partial.warning(page).unwrap()
+        };
+        let leads = |page: &Place, address: &str, name: &str| {
+            let text = format!("This page wants to forward you to {name}.");
+            let expected = Warning {
+                text: text.into(),
+                way: Some(GoTo),
+            };
+            assert_eq!(notice(page, address), expected);
+        };
+        let start = Place::test_page("start");
+        leads(&site(), "http://b.example/x", "b.example");
+        // What stands before an "@" is no host, and never shown.
+        leads(&site(), "https://a.example@b.example/", "b.example");
+        leads(
+            &site(),
+            "https://name:word@a.example/x",
+            "https://a.example/x",
+        );
+        // The refusal page says why not.
+        leads(&site(), "https://localhost/", "localhost");
+        leads(&site(), "https://a.example/next", "https://a.example/next");
+        let long = format!("https://a.example/{}", "x".repeat(300));
+        leads(&site(), &long, &format!("{}…", &long[..200]));
+        leads(&start, "https://a.example/next", "a.example");
+        leads(&start, "rust-browser:test/boxes", "rust-browser:test/boxes");
+        for (page, address) in [
+            (site(), "mailto:x@b.example"),
+            (site(), "javascript:go()"),
+            (site(), "data:text/html,x"),
+            (site(), "rust-browser:test/boxes"),
+            (start, "rust-browser:new-tab"),
+        ] {
+            let nowhere = Warning {
+                text: FORWARDS_ELSEWHERE.into(),
+                way: None,
+            };
+            assert_eq!(notice(&page, address), nowhere, "{address}");
         }
     }
 
@@ -256,7 +398,7 @@ mod tests {
     fn a_test_page_is_never_offered_to_the_system_engine() {
         let mut partial = Partial::default();
         partial.lacks_sheet(None, SheetProblem::Missing);
-        let ways = |partial: &Partial| partial.warning(true).unwrap().way;
+        let ways = |partial: &Partial| partial.warning(&Place::test_page("start")).unwrap().way;
         assert_eq!(ways(&partial), Some(TryAgain));
         partial.noticed(Notice::TooLarge);
         assert_eq!(ways(&partial), None);
@@ -269,7 +411,7 @@ mod tests {
         let lacks = |why, problem| {
             let mut partial = Partial::default();
             partial.not_loaded(file, why);
-            assert!(why == Reason::TooMuch || partial.warning(false).is_none());
+            assert!(why == Reason::TooMuch || partial.warning(&site()).is_none());
             partial.lacks_sheet(Some(file), problem);
             shown(&partial)
         };
@@ -294,14 +436,14 @@ mod tests {
         // A test page is always there as a whole.
         partial.stop();
         assert!(!partial.is_only_part());
-        partial.answered(200);
+        partial.answered(200, None);
         partial.stop();
         assert!(partial.is_only_part());
         assert!(!partial.ended(End::Incomplete(Failure::Ended)));
         assert!(partial.is_only_part());
         partial.noticed(Notice::Incomplete);
         partial.lacks_sheet(None, SheetProblem::Missing);
-        assert_eq!(partial.warning(false), None);
+        assert_eq!(partial.warning(&site()), None);
         // What came is still too much, or damaged.
         partial.lacks_sheet(None, SheetProblem::Damaged);
         assert_eq!(shown(&partial), told(STYLES_MISSING, TryAgain));
