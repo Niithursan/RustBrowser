@@ -1,8 +1,8 @@
 # Security
 
-## Own engine: threat list (in progress, no build opens a real site yet)
+## Own engine: threat list (development builds only)
 
-What the own engine defends against once it opens real websites, what stops each threat,
+What the own engine defends against when it opens real websites, what stops each threat,
 and which tests show it. The three sections after this one have the details. Nobody outside
 the project has reviewed any of it. Agents that had not written it attacked it on 2026-12-23;
 what they tried and found is in `docs/research/engine-attack-review.md`.
@@ -63,9 +63,9 @@ The owner agreed to these. The decision records are in `docs/adr/`.
   engine while it runs no scripts and is off by default. Agents that did not write the code
   attacked it before the opening gate, which is not an independent review by a person
   (0014).
-- **Once text can be selected and searched** in the own engine, which it cannot yet: a page
-  process that was taken over could hand over other text than what is highlighted, and tell
-  its own site the words searched for on its page (issue #198).
+- **When text is copied or searched** in the own engine, a page process that was taken over
+  can hand over other text than what is highlighted, and tell its own site the words searched
+  for on its page (issue #198).
 
 **Not decided yet:** the memory check cannot see shared memory that a page process keeps
 without a handle or a view (see "What the memory check cannot do" below). The owner accepts
@@ -89,16 +89,43 @@ known flaws in the libraries of the newest published version, not only in those 
 (`.github/scripts/published_audit.py`). It stays red until a version without the flaw is out,
 unless `.github/published-advisories.toml` says why the flaw does not affect that version.
 
-## Own engine requests (in progress, no build opens a real site yet)
+### Shutting the opening gate again
 
-What will fetch real sites for the own engine is two packages. `request-rules/` is the
+A flaw that breaks one of the gate's promises shuts it: a process that escapes its lockdown or
+is taken over, a message that harms the browser, a bad certificate accepted, a forbidden address
+contacted, or two sites in one page process. An ordinary crash or hang inside a page process
+does not. Shutting comes first, on `main`, before the fix and before the flaw is described in
+public:
+
+1. On a new branch from `main`, set `OPENING_GATE_PASSED` in `src/own_place.rs` to `false`.
+   Nothing else has to change: the tests pass either way.
+2. Run `cargo test --lib own_place` and, on Windows, the native test
+   `native_own_engine_refuses_typed_addresses`. Start a build of it with the own engine
+   switched on and open an address there: it has to say "The own engine does not open websites
+   yet", and the diagnostics in Settings > System count `refused_gate_shut`.
+3. Merge that pull request with the owner's approval as soon as its checks pass. Its
+   description says only that the gate is shut, not how the flaw works.
+4. Whoever runs a build from source has to update and build again: a build that was made before
+   keeps opening websites until then, or until the switch in Settings > System is turned off.
+   Public releases have no switch so far.
+5. Only then fix the flaw, with a test that fails without the fix. A pull request of its own
+   opens the gate again, with new evidence for every condition that the flaw or its fix touches,
+   and the owner approves it.
+
+Steps 1 and 2 were tried on 2026-12-29 on Windows 11, before the gate was opened: with only the
+constant changed the tests passed, and a build started with a saved own-engine tab at a made-up
+address refused it, counted `refused_gate_shut`, and had no page or network process running.
+
+## Own engine requests (development builds only)
+
+What fetches real sites for the own engine is two packages. `request-rules/` is the
 browser's side and decides; `fetching/` does what it is told, with `ureq` and `rustls`
 (`docs/library-records.md`), in the network process described below. They share only plain
 values. The rules touch no network: `request_rules::Loader` says for one tab what to ask for
 and what to pass on, and `src/own_fetch.rs` in the browser does that for every own-engine
-tab. While the opening gate is shut (below) every address is refused before it gets there,
-in every build: only tests, compiled with `cargo test`, open pages this way, and only from
-our own test server.
+tab. While the opening gate is shut (below) every address is refused before it gets there.
+Tests, compiled with `cargo test`, open pages this way only from our own test server, whether
+the gate is open or not.
 
 - **What is asked for.** Only `https`, on port 443; `http` is tried as `https`. Refused
   before anything is looked up: a username or password in the address, `localhost` and
@@ -226,7 +253,7 @@ our own test server.
   other server.
 - **`unsafe`.** Both packages forbid it. The libraries' records say where they have it.
 
-## Own engine network process (in progress, no build opens a real site yet)
+## Own engine network process (Windows, development builds only)
 
 `fetching/` runs in a network process (`network/`, `rust-browser-network.exe`), one for each
 running browser profile (decision record 0008). It is started, locked down, confirmed, watched
@@ -271,29 +298,31 @@ more; test pages never start it. What differs:
   certificate its issuer withdrew, shows that the real process refuses them. It runs every
   night in a standard AppContainer and before a release in the full lockdown (owner
   checklist). `example.com` has to be accepted beside them.
-- **What is given to people.** The Windows packages contain the program, though no browser
-  build starts it while the opening gate is shut. Its cryptography is assembled from source with a pinned NASM
+- **What is given to people.** The Windows packages contain the program, though public
+  releases have no own-engine tabs that could start it. Its cryptography is assembled from source with a pinned NASM
   (`packaging/windows/install-nasm.ps1`), and packaging refuses one with the test-only modes.
 - **VPN.** With NordVPN connected (NordLynx, 2026-12-22) it reached real sites through the VPN
   and refused withdrawn certificates as before.
 - **Not tested.** Other VPNs, Windows 10, computers managed by a company, and whether Windows'
   own download of issuers it does not know yet still works through our function.
 
-## Own engine page process (in progress, Windows, development builds only)
+## Own engine page process (Windows, development builds only)
 
 The own engine (`engine/`) draws pages only inside a page process: the page
 program `rust-browser-page.exe` (`page/`), one per tab. The only way to open one is
 Menu > New own engine tab, shown once Settings > System > Own engine
 (experimental) is on. That switch is off by default, never offered in private
 windows, and compiled out of public releases (`RUST_BROWSER_PUBLIC_RELEASE` in
-the release workflow; `src/test_pages.rs`). An own-engine tab opens only the test
-pages built into the browser (`engine/pages/`, addresses `rust-browser:test/<name>`):
-one constant, `OPENING_GATE_PASSED` in `src/own_place.rs`, keeps the opening gate
-(decision record 0014) shut. An address typed there gives a refusal page of the
-browser's own before anything is looked up or requested, and without a page process or
-network process; `native_own_engine_refuses_typed_addresses` checks that a server at
-the typed address gets no connection. In tests a tab opens addresses only once it was given
-the test server, by code that is compiled only into tests. Only a press on that page's button opens the address, in a
+the release workflow; `src/test_pages.rs`). An own-engine tab opens the test
+pages built into the browser (`engine/pages/`, addresses `rust-browser:test/<name>`) and,
+since the opening gate was passed (decision record 0014, issue #221), websites. One constant,
+`OPENING_GATE_PASSED` in `src/own_place.rs`, opens and shuts that gate. An address that is
+refused, for whatever reason and also while the gate is shut, gives a refusal page of the
+browser's own; with the gate shut that is before anything is looked up or requested, and
+without a page process or network process. `native_own_engine_refuses_typed_addresses` checks
+that a server at the typed address then gets no connection. In tests the gate is always shut
+until a tab was given the test server, by code that is compiled only into tests, so no test
+opens a real site. Only a press on that page's button opens the address, in a
 new tab with the system engine; the toolbar page sends no address with it, because the
 browser knows the one it refused. The toolbar page cannot ask for a refusal page. A saved own-engine tab must name a
 shipped page or a website's address, without a username or password; anything else makes the
@@ -304,7 +333,7 @@ title are written to disk, in the browser history and the session;
 `native_own_engine_remembers_only_history_and_session` looks through the whole profile folder
 for more, and again after Clear browsing data.
 
-More rules in `src/own_place.rs` are in place for when the gate opens. They are asked
+More rules in `src/own_place.rs` are asked
 each time an address is opened, Try again included, before anything is looked up:
 
 - **Expiry.** `RUST_BROWSER_PUBLIC_RELEASE` holds the time of the build, so a public build
@@ -519,8 +548,7 @@ How each page process is kept apart and held to its limits:
   shared memory out of the reading without saying so, and a reading can fail.
   `Launcher::memory_reading` tries one on shared memory of the browser's own each time
   it is asked, looks whether every page process could be read in the last round, and
-  tells the two cases apart. With either, test pages still open; real sites, once they
-  exist, must not.
+  tells the two cases apart. With either, test pages still open; real sites do not.
 - **Pages that are too large.** The engine stops reading at 2 million nodes, of which
   attributes count as more, stops making boxes and text at about 850 MiB of estimated
   memory, styles and the tracks of grids included, leaves out style rules past 300 MiB of

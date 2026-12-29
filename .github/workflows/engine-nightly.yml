@@ -12,6 +12,11 @@ on:
   schedule:
     - cron: '17 4 * * *'
   workflow_dispatch:
+    inputs:
+      fuzz_seconds:
+        description: Seconds of fuzzing for each reader, on 4 processors (10800 are 12 processor-hours)
+        type: number
+        default: 300
 permissions:
   contents: read
 concurrency:
@@ -129,7 +134,8 @@ jobs:
   fuzz:
     name: Fuzzing (${{ matrix.reader }})
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    # Five hours are enough for the longest run, 3 hours of fuzzing.
+    timeout-minutes: ${{ inputs.fuzz_seconds > 300 && 300 || 25 }}
     strategy:
       # A crash in one reader must not stop the others.
       fail-fast: false
@@ -137,6 +143,7 @@ jobs:
         reader: [html, css, png, jpeg, gif, data, address, encoding, gzip, answer, picture, network, page]
     env:
       READER: ${{ matrix.reader }}
+      SECONDS_EACH: ${{ inputs.fuzz_seconds || 300 }}
       CARGO_FUZZ_VERSION: 0.13.2
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -155,8 +162,10 @@ jobs:
           path: engine/fuzz/corpus/${{ matrix.reader }}
           key: fuzz-corpus-${{ matrix.reader }}-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: fuzz-corpus-${{ matrix.reader }}-
-      - name: Fuzz for 5 minutes
-        run: sh engine/fuzz/run.sh "$READER" 300
+      - name: Fuzz for 5 minutes, or as long as was asked for
+        run: |
+          echo "$READER: $SECONDS_EACH seconds on $(nproc) processors, commit $GITHUB_SHA" | tee -a "$GITHUB_STEP_SUMMARY"
+          sh engine/fuzz/run.sh "$READER" "$SECONDS_EACH"
       - if: ${{ !cancelled() }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:

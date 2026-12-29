@@ -241,12 +241,19 @@ impl OwnEngine {
         let launcher = Launcher::new(lockdown(), &programs).map_err(|e| e.to_string())?;
         let fonts = SharedFonts::new(FONTS)
             .map_err(|e| format!("The own engine's fonts could not be shared ({e})."))?;
+        let sites = Sites::of_this_build(windows_build());
+        // No test may open a real site: only a server of its own opens the gate for it.
+        #[cfg(test)]
+        let sites = Sites {
+            gate_passed: false,
+            ..sites
+        };
         let own_engine = OwnEngine {
             starter: Rc::new(Starter {
                 launcher,
                 fonts,
                 fetching: Fetching::new(wake),
-                sites: Cell::new(Sites::of_this_build(windows_build())),
+                sites: Cell::new(sites),
                 proxy: Cell::new(native_proxy::read),
                 expiry_dismissed: Cell::new(false),
             }),
@@ -265,7 +272,7 @@ impl OwnEngine {
         &self.starter.fetching
     }
 
-    /// Opens addresses although the gate is shut, but only from this server of a test:
+    /// Opens addresses although the gate is shut in tests, but only from this server of a test:
     /// the network program needs its feature `test-server` for that, and reaches nothing
     /// else then.
     #[cfg(test)]

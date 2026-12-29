@@ -8,6 +8,9 @@ network process and its page processes (`page-bridge/`)
 millions of made-up inputs, looking for one that crashes it or takes longer than 10
 seconds. The nightly workflow
 (`.github/workflows/engine-nightly.yml`) does this for 5 minutes for each reader.
+Started by hand it takes as long as `fuzz_seconds` says, on 4 processors; 12 processor-hours
+for each reader, which the opening gate asks for (decision record 0014), are
+`gh workflow run engine-nightly.yml --ref BRANCH -f fuzz_seconds=10800`.
 
 An input for the encoding reader is the encoding a server names, a new line, and a page or
 style sheet; one for the gzip reader is a packed file. Each is shown as a page at once and
