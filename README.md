@@ -1206,7 +1206,8 @@ other. Rules inside other rules, `@layer` and `@container` are ignored. Properti
 `justify-self`, which also moves blocks outside a grid), columns (`columns` with its parts,
 `column-gap`, `column-fill`, `column-rule` with its parts, `break-before`, `break-after` and
 `break-inside` with their old `page-break-` and `-webkit-column-break-` names, `orphans` and
-`widows`, but not `column-span`), `color`, text (`font` and its family, size, weight,
+`widows`, but not `column-span`), `color` (also by the names of system colours, such as
+`ButtonText`, with the same values on every computer), text (`font` and its family, size, weight,
 style and line height, `text-align` with `justify` and the `-webkit-` values that also move blocks, `text-indent`, `letter-spacing`,
 `word-spacing`, `text-transform`, `text-decoration` with its line and colour,
 `white-space` (with `break-spaces`), `word-break`, `overflow-wrap`, `vertical-align`), the box model (`width`,
@@ -1262,7 +1263,9 @@ own stay whole, where Edge divides some of them. All boxes of a page together ha
 100,000 columns, and divided boxes at most 200,000 parts, in equal shares but at least two for each.
 Tables follow the standard and Edge too: parts that the page leaves out are
 made up, a column that is not shown (`visibility: collapse`) takes no room, and pages in
-quirks mode get the cell heights and margins that Edge gives them. A cell spans at most
+quirks mode get the cell heights and margins that Edge gives them. Their percentage
+heights look past boxes without a height, the page fills its window, and lines are only as
+tall as what is on them. A cell spans at most
 1,000 columns and 65,534 rows. The cells of one page share borders in at most about a
 million places (a table of ordinary cells takes two for each cell); the borders of a table
 past that stand beside each other. Where countless cells span countless rows, a cell makes
