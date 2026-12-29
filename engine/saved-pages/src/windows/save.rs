@@ -11,13 +11,55 @@ use std::rc::Rc;
 use std::time::Duration;
 
 /// A page of many files on a site that wants long pauses.
-const LONGEST: Duration = Duration::from_secs(3600);
+pub const LONGEST: Duration = Duration::from_secs(3600);
 
+/// What a page asked for.
 #[derive(Default)]
-struct Collected {
-    files: Vec<Got>,
-    left_out: Vec<LeftOut>,
-    failed: Vec<LeftOut>,
+pub struct Collected {
+    /// The page itself comes first.
+    pub files: Vec<Got>,
+    pub left_out: Vec<LeftOut>,
+    pub failed: Vec<LeftOut>,
+}
+
+/// Has the client fetch what the browser asks for from now on, each file once.
+pub fn collect<N: Network + 'static>(
+    browser: &Browser,
+    client: &Rc<RefCell<Client<N>>>,
+) -> Rc<RefCell<Collected>> {
+    let collected = Rc::new(RefCell::new(Collected::default()));
+    let (asking, kept) = (client.clone(), collected.clone());
+    // This holds up the window while a file is on its way. Nobody uses it.
+    browser.answer_with(Box::new(move |address: &str, kind: Kind| {
+        let mut kept = kept.borrow_mut();
+        if let Some(got) = kept.files.iter().find(|got| got.address == address) {
+            return Some(got.clone());
+        }
+        let mut missing = kept.left_out.iter().chain(&kept.failed);
+        if missing.any(|left| left.address == address) {
+            return None;
+        }
+        // Of a page that is gone or has moved nothing more is needed.
+        let page = kept.files.first();
+        if page.is_some_and(|page| page.status != 200 || page.moved_to.is_some()) {
+            return None;
+        }
+        let left = |reason: &String| LeftOut {
+            address: address.to_owned(),
+            reason: reason.clone(),
+        };
+        let got = asking.borrow_mut().get(address, kind);
+        match &got {
+            Ok(got) => kept.files.push(got.clone()),
+            Err(Missing::NotAsked(why)) => {
+                eprintln!("    left out: {address} ({why})");
+                kept.left_out.push(left(why));
+            }
+            Err(Missing::Failed(why)) => kept.failed.push(left(why)),
+        }
+        got.ok()
+    }));
+    collected
 }
 
 /// Saves each page with everything the system engine wants for it, and gives those that are
@@ -57,33 +99,7 @@ fn save_one<N: Network + 'static>(
     day: &str,
 ) -> Result<()> {
     let address = &page.address;
-    let collected = Rc::new(RefCell::new(Collected::default()));
-    let (asking, kept) = (client.clone(), collected.clone());
-    // This holds up the window while a file is on its way. Nobody uses it.
-    browser.answer_with(Box::new(move |address: &str, kind: Kind| {
-        let mut kept = kept.borrow_mut();
-        if let Some(got) = kept.files.iter().find(|got| got.address == address) {
-            return Some(got.clone());
-        }
-        let mut missing = kept.left_out.iter().chain(&kept.failed);
-        if missing.any(|left| left.address == address) {
-            return None;
-        }
-        let left = |reason: &String| LeftOut {
-            address: address.to_owned(),
-            reason: reason.clone(),
-        };
-        let got = asking.borrow_mut().get(address, kind);
-        match &got {
-            Ok(got) => kept.files.push(got.clone()),
-            Err(Missing::NotAsked(why)) => {
-                eprintln!("    left out: {address} ({why})");
-                kept.left_out.push(left(why));
-            }
-            Err(Missing::Failed(why)) => kept.failed.push(left(why)),
-        }
-        got.ok()
-    }));
+    let collected = collect(browser, client);
     // Opened anew at the zoom its memory is read at, as it may then ask for other files
     // than when it is zoomed later.
     let opened = [View::ZOOMED, View::WIDE].iter().try_for_each(|&view| {

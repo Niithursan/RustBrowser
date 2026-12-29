@@ -62,9 +62,13 @@ pub fn answer_from(browser: &Browser, folder: &Folder) -> Result<Unknown> {
 
 /// Waits until nothing on the page moves any more.
 pub fn settle(browser: &mut Browser, address: &str) -> Result<()> {
+    settle_within(browser, address, LOADING)
+}
+
+fn settle_within(browser: &mut Browser, address: &str, longest: Duration) -> Result<()> {
     let mut last = String::new();
     let start = Instant::now();
-    while start.elapsed() < LOADING {
+    while start.elapsed() < longest {
         browser.wait(Duration::from_millis(100));
         let now = browser.ask(READY)?;
         if now.starts_with("[true") && now == last {
@@ -121,12 +125,24 @@ pub fn record_in(browser: &mut Browser, folder: &Folder, views: &[View]) -> Resu
     browser.without_cache()?;
     let unknown = answer_from(browser, folder)?;
     let address = folder.page()?.address;
+    let recordings = record_open(browser, &address, views, LOADING)?;
+    unknown.none().map_err(|e| format!("{address}: {e}"))?;
+    Ok(recordings)
+}
+
+/// Opens the page anew in each view, wherever its files come from, and records it.
+pub fn record_open(
+    browser: &mut Browser,
+    address: &str,
+    views: &[View],
+    longest: Duration,
+) -> Result<Vec<Recording>> {
     let engine = engine_version()?;
     let mut recordings = Vec::new();
     for &view in views {
         browser.set_view(view)?;
-        browser.load(&address, LOADING)?;
-        settle(browser, &address)?;
+        browser.load(address, longest)?;
+        settle_within(browser, address, longest)?;
         let found = browser.ask(include_str!("../layout.js"))?;
         let layout: Option<Layout> = serde_json::from_str(&found).map_err(|e| e.to_string())?;
         recordings.push(Recording {
@@ -135,7 +151,6 @@ pub fn record_in(browser: &mut Browser, folder: &Folder, views: &[View]) -> Resu
             layout: layout.ok_or_else(|| format!("{address}: layout.js failed"))?,
         });
     }
-    unknown.none().map_err(|e| format!("{address}: {e}"))?;
     Ok(recordings)
 }
 

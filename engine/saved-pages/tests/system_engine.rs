@@ -5,11 +5,15 @@
 use own_engine_saved_pages::answers::{Answers, Landing, Word};
 use own_engine_saved_pages::client::{Client, Network};
 use own_engine_saved_pages::compare::compare;
-use own_engine_saved_pages::folder::{Folder, Wanted};
+use own_engine_saved_pages::folder::{Folder, Got, SavedPage, Wanted};
+use own_engine_saved_pages::live::{Found, NotCompared, Verdict};
 use own_engine_saved_pages::own;
 use own_engine_saved_pages::recording::{PictureKind, Recording, Shown, Text, View, differences};
-use own_engine_saved_pages::windows::{Browser, Use, answer_in, record_in, save_in};
+use own_engine_saved_pages::windows::{Browser, Use, answer_in, record_in, save_in, visit_in};
 use request_rules::{Answer, Request};
+use std::cell::RefCell;
+use std::path::Path;
+use std::rc::Rc;
 use std::time::Duration;
 
 const PAGE: &str = "<!doctype html><title>Ours</title><link rel=stylesheet href=/a.css>
@@ -38,6 +42,11 @@ const DOT: &[u8] = b"GIF89a\x01\x00\x01\x00\x80\x00\x00\x00\x00\x00\xff\xff\xff,
 /// Without a doctype, as Hacker News is.
 const OLD: &str =
     "<title>Old</title><body bgcolor=white><p>High</p><p style='margin-top: 3000px'>Low</p>";
+
+/// A page whose contents change by the day.
+const NEWS: &str = "<!doctype html><title>News</title><link rel=stylesheet href=/news.css>
+<p>Always here</p><main><h1>Monday news</h1><p>What happened on Monday</p>
+<img src=/dot.gif width=40 height=30></main>";
 
 /// For the reading tasks. The texts are numbered from 0, that in the closed part included.
 const TASKS: &str =
@@ -144,6 +153,144 @@ fn check_answers(answers: &Answers) {
         .find(|found| found.words == "word")
         .unwrap();
     assert_eq!(word.count, 5);
+}
+
+/// The same site some days later.
+struct Later {
+    asked: Rc<RefCell<Vec<String>>>,
+}
+
+impl Network for Later {
+    fn fetch(&mut self, request: &Request) -> Result<(Answer, Vec<u8>), String> {
+        let path = request.target.as_str();
+        self.asked.borrow_mut().push(path.to_owned());
+        let answer = |status, headers: &[(&str, &str)], contents: &str| {
+            let headers = headers.iter();
+            let headers = headers
+                .map(|(name, value)| ((*name).to_owned(), value.as_bytes().to_vec()))
+                .collect();
+            Ok((Answer { status, headers }, contents.as_bytes().to_vec()))
+        };
+        let html = &[("content-type", "text/html")][..];
+        match path {
+            "/news" => answer(200, html, &NEWS.replace("Monday", "Friday")),
+            "/moved" => answer(301, &[("location", "/new-place")], ""),
+            "/new-place" => answer(200, html, "<img src=/not-needed.gif>"),
+            "/restyled" => answer(200, html, NEWS),
+            "/news.css" if self.asked.borrow().contains(&"/restyled".to_owned()) => answer(
+                200,
+                &[("content-type", "text/css")],
+                "main { margin-left: 500px }",
+            ),
+            "/busy" => answer(503, &[], ""),
+            "/unfinished" => answer(200, html, "<link rel=stylesheet href=/fails.css>"),
+            "/fails.css" => Err("no answer".to_owned()),
+            "/refused" => panic!("robots.txt does not allow it"),
+            "/robots.txt" => answer(200, &[], "User-agent: *\nDisallow: /refused"),
+            _ => Site.fetch(request),
+        }
+    }
+
+    fn pause(&mut self, _: Duration) {}
+}
+
+/// Each kind of answer that a site can give after its page was saved.
+fn check_visit(browser: &mut Browser, pages: &Path) {
+    let wanted = |name: &str| Wanted {
+        folder: Folder::new(pages, name),
+        address: format!("https://ours.example/{name}"),
+        views: vec![View::WIDE, View::NARROW],
+    };
+    let names = [
+        "news",
+        "gone",
+        "moved",
+        "busy",
+        "unfinished",
+        "refused",
+        "restyled",
+    ];
+    let all = names.map(wanted);
+    let page = |address: &str| {
+        let got = |address: &str, kind: &str, bytes: &[u8]| Got {
+            address: address.to_owned(),
+            moved_to: None,
+            status: 200,
+            headers: vec![("content-type".to_owned(), kind.to_owned())],
+            bytes: bytes.to_vec(),
+        };
+        [
+            got(address, "text/html", NEWS.as_bytes()),
+            got("https://ours.example/news.css", "text/css", b""),
+            got("https://ours.example/dot.gif", "image/gif", DOT),
+        ]
+    };
+    for one in &all {
+        let saved = SavedPage {
+            address: one.address.clone(),
+            saved: "2026-12-26".to_owned(),
+            by_hand: false,
+            files: vec![],
+            left_out: vec![],
+        };
+        one.folder.save(saved, &page(&one.address)).unwrap();
+    }
+    let sums = || all.each_ref().map(|one| one.folder.checksum().unwrap());
+    let before = sums();
+
+    let asked = Rc::new(RefCell::new(Vec::new()));
+    let later = Later {
+        asked: asked.clone(),
+    };
+    let mut found = Vec::new();
+    visit_in(browser, Client::new(later), &all, |page, visited| {
+        assert_eq!(page, found.len());
+        found.push(visited.found);
+    })
+    .unwrap();
+    let Found::Drifted(_, news) = &found[0] else {
+        panic!("{found:?}")
+    };
+    assert_eq!(news.verdict(), Verdict::NewContents);
+    let expected = [
+        Found::Gone(404),
+        Found::MovedTo("https://ours.example/new-place".to_owned()),
+        Found::NotCompared(NotCompared::NotArrived),
+        Found::NotCompared(NotCompared::NotArrived),
+        Found::NotCompared(NotCompared::NotAllowed),
+    ];
+    assert_eq!(found[1..6], expected);
+    // The style sheet came from the site the first time it was wanted, and then no more.
+    let asked = asked.take();
+    for once in [
+        "/robots.txt",
+        "/news",
+        "/news.css",
+        "/restyled",
+        "/moved",
+        "/gone",
+    ] {
+        let times = asked.iter().filter(|path| *path == once).count();
+        assert_eq!(times, 1, "{once}: {asked:?}");
+    }
+    for never in ["/dot.gif", "/not-needed.gif"] {
+        assert!(!asked.iter().any(|path| path == never), "{asked:?}");
+    }
+    assert_eq!(sums(), before, "a visit changes no saved page");
+
+    // With another client, so that the new style sheet is asked for.
+    let later = Later {
+        asked: Rc::default(),
+    };
+    visit_in(browser, Client::new(later), &all[6..], |_, visited| {
+        let Found::Drifted(_, drift) = visited.found else {
+            panic!("{:?}", visited.found)
+        };
+        assert!(drift.same_contents);
+        assert_eq!(drift.verdict(), Verdict::ChangedLayout);
+        assert_eq!((visited.saved.len(), visited.live.len()), (2, 2));
+    })
+    .unwrap();
 }
 
 #[test]
@@ -331,6 +478,8 @@ fn a_page_is_saved_and_recorded_the_same_twice() {
     folder.write("page.json", &without).unwrap();
     let error = record_in(&mut browser, &folder, &views[..1]).unwrap_err();
     assert!(error.contains("dot.gif"), "{error}");
+
+    check_visit(&mut browser, &pages);
     drop(browser);
     let _ = std::fs::remove_dir_all(&pages);
 }
