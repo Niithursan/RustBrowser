@@ -639,6 +639,8 @@ struct Frame {
     /// The content height `height` asks for, and the limits.
     height: Option<f32>,
     min_height: f32,
+    /// The same without what makes it fill the page in quirks mode.
+    own_min_height: f32,
     max_height: f32,
     margin_bottom: Margin,
     /// How far the marker of the list item it is in moves it down.
@@ -669,8 +671,6 @@ struct Fill {
     /// Where the margins above it start, and how tall it is with those and the ones below.
     from: f32,
     height: f32,
-    /// Its own `min-height`.
-    least: f32,
 }
 
 /// Where a box has to start to be below the floats it clears.
@@ -972,6 +972,7 @@ impl Layout {
                 below: 0.0,
                 height: None,
                 min_height: 0.0,
+                own_min_height: 0.0,
                 max_height: f32::INFINITY,
                 margin_bottom: Margin::default(),
                 pushed: 0.0,
@@ -2430,6 +2431,7 @@ impl Layout {
             below: sizing.edge(BOTTOM),
             height: sizing.height,
             min_height: sizing.min_height.max(sizing.fills.unwrap_or(0.0)),
+            own_min_height: sizing.min_height,
             max_height: sizing.max_height,
             margin_bottom: self.margin_bottom(flow, containing.0),
             pushed: 0.0,
@@ -2773,7 +2775,6 @@ impl Layout {
         let fill = sizing.fills.and(containing.1).map(|height| Fill {
             from: above_margins,
             height,
-            least: sizing.min_height,
         });
         let own = self.aligned(flow);
         if own.is_some() && sizing.width.is_none() {
@@ -3135,7 +3136,7 @@ impl Layout {
             margins.add(frame.margin_bottom);
             let bottom = fill.from + fill.height - margins.total();
             let inner = bottom - top - frame.above - frame.below;
-            frame.min_height = fill.least.max(inner.min(frame.max_height));
+            frame.min_height = frame.own_min_height.max(inner.min(frame.max_height));
         }
         let content_top = top + frame.above;
         // The last child's bottom margin collapses with this box's own unless
@@ -4776,6 +4777,78 @@ mod tests {
             &page,
             &[("a", [0.0, 0.0, 9.0, 0.0]), ("x", [0.0, 0.0, 9.0, 0.0])],
         );
+        // The same in a body, which is as tall as the page area.
+        for (body, item, height) in [
+            (COLUMN, "", 24.0),
+            (COLUMN, "flex:1", 24.0),
+            (ROW, "", 600.0),
+            (GRID, "", 600.0),
+        ] {
+            let page = format!(
+                "<body style='{body}'><div id=a style='width:9px;{item}'>\
+                    <table id=x cellspacing=0 cellpadding=0 height='100%'>\
+                    <td style='width:5px'><div style='height:24px'>"
+            );
+            let expected = [
+                ("a", [0.0, 0.0, 9.0, height]),
+                ("x", [0.0, 0.0, 5.0, height]),
+            ];
+            assert_quirks_rects(&page, &expected);
+        }
+    }
+
+    #[test]
+    fn a_column_does_not_share_out_the_height_that_fills_the_page_in_quirks_mode() {
+        // The style of the body and of the item, and where the item is in Edge.
+        for (body, item, top, height) in [
+            ("flex-direction:column", "flex:1", 0.0, 24.0),
+            (
+                "flex-direction:column;justify-content:center",
+                "",
+                0.0,
+                24.0,
+            ),
+            (
+                "flex-direction:column;justify-content:flex-end",
+                "",
+                0.0,
+                24.0,
+            ),
+            ("flex-direction:column", "margin-top:auto", 0.0, 24.0),
+            ("flex-direction:column-reverse", "", 0.0, 24.0),
+            (
+                "flex-flow:column wrap",
+                "height:200px;flex:1 0 auto",
+                0.0,
+                200.0,
+            ),
+            // Its own least height it does share out, and percentages are of the page's.
+            (
+                "flex-direction:column;min-height:100px;justify-content:center",
+                "",
+                38.0,
+                24.0,
+            ),
+            ("flex-direction:column", "height:50%", 0.0, 300.0),
+            ("flex-direction:column", "flex-basis:50%", 0.0, 300.0),
+            ("flex-direction:column", "min-height:50%", 0.0, 300.0),
+            // Rows and grids go by the height of the page.
+            ("align-items:center", "", 288.0, 24.0),
+            ("flex-wrap:wrap;align-content:center", "", 288.0, 24.0),
+            ("display:grid", "", 0.0, 600.0),
+            ("display:grid;align-content:center", "", 288.0, 24.0),
+            ("display:grid;grid-template-rows:50%", "", 0.0, 300.0),
+        ] {
+            let page = format!(
+                "<body id=body style='display:flex;{body}'><div id=a style='width:9px;{item}'>\
+                    <div style='height:24px'>"
+            );
+            let expected = [
+                ("body", [0.0, 0.0, 800.0, 600.0]),
+                ("a", [0.0, top, 9.0, height]),
+            ];
+            assert_quirks_rects(&page, &expected);
+        }
     }
 
     #[test]
