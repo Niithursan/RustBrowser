@@ -16,9 +16,11 @@ use url::Url;
 
 /// The opening gate (decision record 0014). While this is false every build, the
 /// owner's included, refuses real addresses before anything is looked up or
-/// requested. Only a pull request of its own, with the evidence for each of the
-/// gate's conditions and the owner's approval, may turn it on.
-pub const OPENING_GATE_PASSED: bool = false;
+/// requested. A flaw that breaks one of the gate's promises turns it off first, before
+/// the fix ("Shutting the opening gate again" in `SECURITY.md`). Only a pull request of
+/// its own, with the evidence for each of the gate's conditions and the owner's approval,
+/// may turn it on.
+pub const OPENING_GATE_PASSED: bool = true;
 
 /// When this public build was made, in seconds since 1970 (UTC); `None` in a build
 /// from source. The release workflow gives it as `RUST_BROWSER_PUBLIC_RELEASE`, which
@@ -64,7 +66,8 @@ pub enum Proxy {
 /// all, whatever the address.
 #[derive(Clone, Copy, Debug)]
 pub struct Sites {
-    /// [`OPENING_GATE_PASSED`] in every build but a test with a server of its own.
+    /// [`OPENING_GATE_PASSED`] in every build but tests, where only a server of their own
+    /// opens it.
     pub gate_passed: bool,
     /// [`BUILT`] everywhere but in tests.
     pub built: Option<u64>,
@@ -913,6 +916,12 @@ mod tests {
         reads_memory: true,
     };
 
+    /// The same with the gate shut.
+    const SHUT: Sites = Sites {
+        gate_passed: false,
+        ..OPEN
+    };
+
     /// A test page scrolled this far, as [`now`] gives it.
     fn at(name: &'static str, scroll: impl Into<Option<[f32; 2]>>) -> (Place, Option<[f32; 2]>) {
         (Place::test_page(name), scroll.into())
@@ -988,11 +997,7 @@ mod tests {
             ("localhost:8080", "https://localhost:8080/", "localhost"),
         ] {
             let place = typed(input);
-            assert_eq!(
-                place.refusal(Sites::of_this_build(Some(WINDOWS_11)), NOW),
-                Some(Refusal::GateShut),
-                "{input}"
-            );
+            assert_eq!(place.refusal(SHUT, NOW), Some(Refusal::GateShut), "{input}");
             assert_eq!(place.text(), address);
             assert_eq!(place.address(), address);
             assert_eq!(place.title(), host);
@@ -1014,6 +1019,19 @@ mod tests {
         );
         let ways = Refusal::GateShut.page().ways;
         assert_eq!(ways, [WayOn::OpenInSystemEngine]);
+    }
+
+    /// The constant alone opens and shuts it.
+    #[test]
+    fn this_build_opens_websites_only_if_the_opening_gate_is_passed() {
+        let looked_up = Sites {
+            proxy: Proxy::None,
+            reads_memory: true,
+            ..Sites::of_this_build(Some(WINDOWS_11))
+        };
+        let shut = (!OPENING_GATE_PASSED).then_some(Refusal::GateShut);
+        let now = BUILT.unwrap_or(NOW);
+        assert_eq!(typed("https://a.example/").refusal(looked_up, now), shut);
     }
 
     #[test]

@@ -8,17 +8,22 @@ network process and its page processes (`page-bridge/`)
 millions of made-up inputs, looking for one that crashes it or takes longer than 10
 seconds. The nightly workflow
 (`.github/workflows/engine-nightly.yml`) does this for 5 minutes for each reader.
+Started by hand it takes as long as `fuzz_seconds` says, on 4 processors; 12 processor-hours
+for each reader, which the opening gate asks for (decision record 0014), are
+`gh workflow run engine-nightly.yml --ref BRANCH -f fuzz_seconds=10800`.
 
 An input for the encoding reader is the encoding a server names, a new line, and a page or
 style sheet; one for the gzip reader is a packed file. Each is shown as a page at once and
 byte by byte, which must look and report the same, and as a style sheet. Packed files that
 become more than 96 KiB are left out: each would take seconds, and the engine's own tests have
-them.
+them. So are pages with too many tags for their size, which can become as many lines and boxes
+as the engine makes at most (`MOST_STARTED` in `engine/tests/crashes/readers.rs`).
 
 An input for the PNG, JPEG and GIF readers is a file. The engine goes by how a file starts, so
 each of the three also tries the other kinds. JPEG and GIF files that say they are larger than
 about a million pixels are left out whichever reader is fuzzed, because each would take
-seconds, and the engine's own tests have them. One for the `data` reader is what comes after `data:` in the address of a picture.
+seconds, and the engine's own tests have them. So are JPEG files with many scans for their size
+(`MOST_SCANNED`): what those cost the engine is #298. One for the `data` reader is what comes after `data:` in the address of a picture.
 
 An input for the address reader is an address and one written on the page there; what is
 read must mean the same when it is read again. One for the answer reader is what a server

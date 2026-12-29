@@ -1173,9 +1173,9 @@ encodings (`engine/src/encoding.rs`, on the `encoding_rs` library; html5lib's en
 are in `engine/tests/html5lib/`) and packed with gzip, up to 16 MiB for a page. Links, style sheets, `@import` and pictures resolve their
 addresses by the URL standard, `<base>` included (`web-address/`, on the `url` library;
 its record is in `docs/library-records.md`), and pass its public tests
-(`web-address/tests/wpt-url/`). Each README lists the exceptions. Fetching pages with
-their style sheets and pictures from real servers has begun, though no build opens a real
-site yet: the browser holds the rules for what is asked for and accepted
+(`web-address/tests/wpt-url/`). Each README lists the exceptions. In
+development builds on Windows it fetches pages with their style sheets and pictures from real
+servers: the browser holds the rules for what is asked for and accepted
 (`request-rules/`), and the library that connects (`fetching/`) runs in a process of its
 own; see `SECURITY.md`. Pages are styled
 by the cascade: the browser's default style sheet (`engine/src/style/default.css`,
@@ -1393,10 +1393,12 @@ Menu's New group in normal windows. It opens a tab, its address field ready for 
 in which the own engine draws the
 Start test page in a locked-down page process (`rust-browser-page.exe`, beside
 `rust-browser.exe`), which runs in a Windows container of its own that is deleted
-before the process runs. The own engine does not open websites yet: an address typed
-there, or chosen from the suggestions, shows a refusal page with the address and **Open
-in system engine**, which opens it in a new tab. Nothing is looked up or sent before
-that. Anything that is not a website's address or words, such as `file:`, is an error as in
+before the process runs. An address typed there, or chosen from the suggestions, opens
+the website over `https`, without scripts and cookies. Many pages will look wrong or stay
+empty without their scripts. A website that the own engine does not open, for example because
+of its certificate, a proxy set in Windows or a Windows before 11, shows a refusal page with
+the reason and, where that is safe, **Open in system engine**, which opens it in a new tab.
+Anything that is not a website's address or words, such as `file:`, is an error as in
 other tabs. A website's address with a username or password in it is refused for that, and is shown and
 opened without them. If it is unclear where the password ends, because of a `/` or `?` in
 it or another `@` further on, a notice refuses it instead of a page. An address that is over 8,192 bytes long is refused without a button,
@@ -1511,20 +1513,22 @@ fully locked-down page process; nothing restarts by itself or falls back to the 
 engine. The page program and the Liberation fonts'
 licence (`LICENSE-LIBERATION-FONTS.txt`) ship in the ZIP and Setup; public releases
 are built with `RUST_BROWSER_PUBLIC_RELEASE` set to the time of the build (seconds since
-1970, UTC), which removes the switch. Once websites open in the own engine, a public
-build opens them for 60 days after that time, by the PC's clock, because nothing updates
-Rust Browser by itself: during the last 14 days a notice on websites says so, and after them,
-or while the clock is set to before the build, a refusal page does, with **Open in system
-engine**. Builds from source have no such end. Websites will also stay closed in the own engine while
+1970, UTC), which removes the switch. A public build that had it would open
+websites in the own engine for 60 days after that time, by the PC's clock, because nothing updates
+Rust Browser by itself: during the last 14 days a notice on websites would say so, and after them,
+or while the clock is set to before the build, a refusal page would, with **Open in system
+engine**. Builds from source have no such end. Websites also stay closed in the own engine while
 Windows is set to use a proxy or a proxy script (**Automatically detect settings** alone does
 not count), and each reason why one does not open has a refusal page of its own: the site has
 no secure connection, a certificate that is not valid (that page offers only **Try again**),
-no answer, a file instead of a page, and so on. In every build websites will need Windows 11
+no answer, a file instead of a page, and so on. In every build websites need Windows 11
 or later, where the lockdown was tested against attacks. Test pages and everything else are
-not affected. From source, build the page program next to the browser first:
+not affected. From source, build the page program and, for websites, the
+network program next to the browser first:
 
 ```powershell
 cargo build -p rust-browser-page
+cargo build -p rust-browser-network
 cargo run
 ```
 
@@ -1551,7 +1555,7 @@ Microsoft about an issuer of certificates it does not know, which a few tests sh
 
 `fetching/` runs in the network program (`network/`, `rust-browser-network.exe`), which the
 browser starts locked down for the first real site in an own-engine tab. It is packaged
-already, but no build opens real sites yet. On Windows its tests start it for real. In the
+already, but public releases have no own-engine tabs to start it. On Windows its tests start it for real. In the
 browser itself eight tests do, which open pages from the test server in a window. The first
 of these three follows links within a site and to another, goes back and forward and reloads;
 the second opens links in new tabs and goes through the menus of a link and of a page; the

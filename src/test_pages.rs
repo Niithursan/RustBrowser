@@ -1,6 +1,6 @@
 //! The own engine's test pages: pages written by this project that ship with the
-//! browser and are the only pages an own-engine tab opens while the opening gate is
-//! shut (`own_place::OPENING_GATE_PASSED`).
+//! browser. An own-engine tab opens them also while the opening gate is shut
+//! (`own_place::OPENING_GATE_PASSED`).
 //!
 //! A test page's address is `rust-browser:test/<name>`. It is an internal
 //! identity like the new-tab page's: never a website address, never handed to

@@ -17,7 +17,7 @@ Opening real websites means reading bytes from anyone. We decided on two gates (
 
 ## Consequences
 
-- One constant in the code holds the opening gate shut. A single pull request turns it on, with the evidence for each condition on its exact commit, and the owner approves it. A flaw that breaks one of the gate's promises turns it off on `main` first; the fix and its test come after that.
+- One constant in the code holds the opening gate shut. A single pull request turns it on, with the evidence for each condition on its exact commit, and the owner approves it. A flaw that breaks one of the gate's promises turns it off on `main` first; the fix and its test come after that. (Passed with issue #221, whose pull request has the evidence. How to shut it again is in `SECURITY.md`, "Shutting the opening gate again".)
 - Once a public release contains the switch, the next release has to follow within 60 days, or real sites stop opening in the own engine for everyone. A notice says so during the last 14 days. The rest of the browser is not affected, and test pages still open. The expiry goes by the PC's own clock.
 - In a public release, real sites open only on Windows versions on which the attack tests passed under the full lockdown. Today that is Windows 11. This narrows decision record 0011. (Amended on 2026-12-23, when it was built (#229): the rule holds in every build, also from source, and is "Windows 11 or later": later versions need no new test, because the lockdown is confirmed at every start.)
 - While the PC's clock is set to a time before the build, no real site opens either, because the build's age is then unknown. The refusal page says that the clock is wrong. (Added on 2026-12-23, #229.)

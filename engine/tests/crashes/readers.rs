@@ -4,7 +4,6 @@
 //! so that a file fuzzing found does the same thing as a crash test.
 
 use miniz_oxide::inflate::TINFLStatus;
-use miniz_oxide::inflate::core::inflate_flags::TINFL_FLAG_USING_NON_WRAPPING_OUTPUT_BUF;
 use miniz_oxide::inflate::core::{DecompressorOxide, decompress};
 use own_engine::{
     Delivery, Event, Fonts, Input, Key, Modifiers, Page, PageFile, Picture, Resources, Sent,
@@ -148,12 +147,24 @@ fn could_be_large(bytes: &[u8]) -> bool {
     }
 }
 
+/// The most pixels of a JPEG file that is tried times its scans, as each scan goes through all
+/// of them. The engine takes 0.24 seconds for nine times as many, but it decodes a picture
+/// several times here, and far slower with the address sanitizer.
+const MOST_SCANNED: usize = 8 << 20;
+
 fn could_be_large_jpeg(bytes: &[u8]) -> bool {
+    let scans = bytes
+        .windows(2)
+        .filter(|part| *part == [0xff, 0xda])
+        .count();
     bytes.windows(9).any(|part| match *part {
+        // Tables, whose numbers are no sides.
+        [0xff, 0xc4 | 0xc8 | 0xcc, ..] => false,
         // The start of a frame: the length, the depth, the height and the width.
         [0xff, 0xc0..=0xcf, _, _, _, a, b, c, d] => {
             let side = |high, low| u32::from(u16::from_be_bytes([high, low]));
-            side(a, b) * side(c, d) > MOST_PIXELS
+            let pixels = side(a, b) * side(c, d);
+            pixels > MOST_PIXELS || pixels as usize * scans > MOST_SCANNED
         }
         _ => false,
     })
@@ -242,12 +253,20 @@ pub fn encoding(bytes: &[u8]) {
 /// at once (`WINDOW` in `engine/src/gzip.rs`); `engine/tests/gzip.rs` has the large ones.
 const MOST_UNPACKED: usize = 96 << 10;
 
+/// The most that the page in a packed file may ask for to be tried: its bytes times its tags,
+/// without the first four, which a plain page has too.
+/// Every byte can be a line of its own, on which each element around it starts again. 136 bytes
+/// can become 36 KB inside 500 elements, more than the engine lays out (`MOST_LINES`). It stops
+/// there after half a second, but with the address sanitizer and shown six times that takes
+/// half a minute. The `html` reader has pages like it.
+const MOST_STARTED: usize = 128 << 10;
+
 /// Reads these bytes as a page and as a style sheet that are packed with gzip, unless they
-/// become too much. They are also read with the right sum and length at the end if those are
+/// become too much to try. They are also read with the right sum and length at the end if those are
 /// where the simplest file has them: fuzzing hardly ever hits them, and a style sheet with
 /// wrong ones is missing.
 pub fn gzip(bytes: &[u8]) {
-    if unpacks_to_much(bytes) {
+    if takes_too_long(bytes) {
         return;
     }
     let sent = Sent {
@@ -257,25 +276,32 @@ pub fn gzip(bytes: &[u8]) {
     whole_and_in_pieces(&sent, bytes);
     if let Some(right) = with_right_end(bytes)
         && right != bytes
+        // A file that was none before may be one now.
+        && !takes_too_long(&right)
     {
         whole_and_in_pieces(&sent, &right);
     }
 }
 
-/// Whether all the packed files in these bytes together become more than `MOST_UNPACKED`.
-fn unpacks_to_much(bytes: &[u8]) -> bool {
-    let mut contents = vec![0; MOST_UNPACKED];
-    let (mut rest, mut left) = (bytes, MOST_UNPACKED);
+/// Whether all the packed files in these bytes together become more than `MOST_UNPACKED`, or
+/// a page that asks for more than `MOST_STARTED`.
+fn takes_too_long(bytes: &[u8]) -> bool {
+    let (mut rest, mut size, mut tags) = (bytes, 0, 0);
     while let Some(packed) = after_header(rest) {
-        let (status, read, size) = unpack(packed, &mut contents[..left]);
-        if status != TINFLStatus::Done {
-            return status == TINFLStatus::HasMoreOutput;
+        let (status, read, contents) = unpack(packed);
+        size += contents.len();
+        tags += contents.iter().filter(|&&byte| byte == b'<').count();
+        if status == TINFLStatus::HasMoreOutput || size > MOST_UNPACKED {
+            return true;
         }
-        left -= size;
+        // What comes before the damage in a damaged file is shown.
+        if status != TINFLStatus::Done {
+            break;
+        }
         // The sum and length come after it.
         rest = packed.get(read + 8..).unwrap_or_default();
     }
-    false
+    tags.saturating_sub(4) * size > MOST_STARTED
 }
 
 /// What comes after the header of a gzip file (RFC 1952, section 2.3).
@@ -304,25 +330,28 @@ fn after_header(file: &[u8]) -> Option<&[u8]> {
 
 /// Unpacks what is between the header and the end of a gzip file: how that went, how much was
 /// read and how much came of it.
-fn unpack(packed: &[u8], contents: &mut [u8]) -> (TINFLStatus, usize, usize) {
-    let flags = TINFL_FLAG_USING_NON_WRAPPING_OUTPUT_BUF;
-    decompress(&mut DecompressorOxide::new(), packed, contents, 0, flags)
+fn unpack(packed: &[u8]) -> (TINFLStatus, usize, Vec<u8>) {
+    // As in the engine, what repeats something from before the start has zeros there. That
+    // needs a power of two.
+    let mut contents = vec![0; MOST_UNPACKED.next_power_of_two()];
+    let (status, read, size) =
+        decompress(&mut DecompressorOxide::new(), packed, &mut contents, 0, 0);
+    contents.truncate(size);
+    (status, read, contents)
 }
 
 /// The gzip file with a header of ten bytes and the right end, if what is between them can
 /// be unpacked.
 fn with_right_end(file: &[u8]) -> Option<Vec<u8>> {
     const HEADER: usize = 10;
-    let mut contents = vec![0; MOST_UNPACKED];
-    let (status, read, size) = unpack(file.get(HEADER..)?, &mut contents);
+    let (status, read, contents) = unpack(file.get(HEADER..)?);
     if status != TINFLStatus::Done {
         return None;
     }
-    let contents = contents.get(..size)?;
     let mut right = b"\x1f\x8b\x08\0\0\0\0\0\0\xff".to_vec();
     right.extend(file.get(HEADER..HEADER + read)?);
-    right.extend(crc32(contents).to_le_bytes());
-    right.extend((size as u32).to_le_bytes());
+    right.extend(crc32(&contents).to_le_bytes());
+    right.extend((contents.len() as u32).to_le_bytes());
     Some(right)
 }
 

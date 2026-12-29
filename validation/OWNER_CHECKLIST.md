@@ -611,21 +611,23 @@ limit of 1 GiB. The tests take up to about 1.5 GiB of memory at a time.
 ## 49. Own-engine tabs (4 minutes, owner build only)
 
 Public releases leave this out; use the owner build or a source build with
-`cargo build -p rust-browser-page` first.
+`cargo build -p rust-browser-page` and `cargo build -p rust-browser-network` first.
+Step 3 needs the internet.
 
 1. Settings > System: turn on **Own engine (experimental)**. Open Menu > **New
    own engine tab**.
 2. Compare the tab with Edge showing `engine/pages/start.html`: a warm off-white
    page with a heading and a card for each of the other test pages. Resize the
    window and switch to another tab and back.
-3. Type `example.com` in the address field and press Enter, then press **Open in
-   system engine**. Go back to the first tab and press Back.
+3. Type `example.com` in the address field and press Enter. Then type `rust web browser`
+   there, press Enter and press **Search in system engine**. Go back to the first tab and
+   press Back twice.
 4. Exit and start the browser: the test page tab returns. Turn the switch off,
    exit and start again: the tab is gone and the other tabs are kept.
 
 **Pass:** the page appears within a second, follows the window size without
-flicker, the typed address shows "The own engine does not open websites yet" and its
-button opens the site in a new tab, Back shows the test page again, and the tab returns
+flicker, the typed address shows the website, the words show "That is not a web address" and
+their button searches in a new tab, Back shows the website and then the test page again, and the tab returns
 and leaves as described.
 The menu item and switch are absent from private windows.
 
@@ -732,7 +734,7 @@ Narrator reads "Page menu" and each item, and after Escape the page scrolls.
 
 ## 58. Into the own engine and back out (3 minutes, owner build only)
 
-Continue from item 57. The automated test chooses from WebView2's menu without opening it.
+Continue from item 57, with the internet. The automated test chooses from WebView2's menu without opening it.
 
 1. Open `https://example.com` in an ordinary tab. Right-click its link, then an empty place,
    then the tab itself, and choose the own engine's item each time.
@@ -741,7 +743,7 @@ Continue from item 57. The automated test chooses from WebView2's menu without o
 3. Press Ctrl+P in an own-engine tab that shows a test page.
 
 **Pass:** the items read "Open link in own engine", "Open page in own engine" and "Open in own
-engine", and each opens a new tab in front that says the own engine does not open websites yet.
+engine", and each opens a new tab in front with that page in the own engine.
 Step 2 opens the page in a new ordinary tab. Step 3 says that printing is not available yet.
 The first tab never changes.
 

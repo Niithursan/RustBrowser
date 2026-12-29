@@ -78,9 +78,14 @@ class FuzzTests(unittest.TestCase):
         fuzz = job('fuzz')
         readers = re.search(r'reader: \[([^\]]*)\]', fuzz).group(1)
         self.assertEqual({name.strip() for name in readers.split(',')}, READERS)
-        self.assertIn('sh engine/fuzz/run.sh "$READER" 300', fuzz)
+        self.assertIn('sh engine/fuzz/run.sh "$READER" "$SECONDS_EACH"', fuzz)
         manifest = (FUZZ / 'Cargo.toml').read_text(encoding='utf-8')
         self.assertEqual(set(re.findall(r'^path = "targets/(\w+)\.rs"', manifest, re.M)), READERS)
+
+    def test_a_run_started_by_hand_can_fuzz_for_longer(self):
+        fuzz = job('fuzz')
+        self.assertIn('SECONDS_EACH: ${{ inputs.fuzz_seconds || 300 }}', fuzz)
+        self.assertIn('timeout-minutes: ${{ inputs.fuzz_seconds > 300 && 300 || 25 }}', fuzz)
 
     def test_the_corpus_is_cached_and_crashes_are_kept(self):
         fuzz = job('fuzz')
