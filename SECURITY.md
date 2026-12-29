@@ -98,7 +98,9 @@ does not. Shutting comes first, on `main`, before the fix and before the flaw is
 public:
 
 1. On a new branch from `main`, set `OPENING_GATE_PASSED` in `src/own_place.rs` to `false`.
-   Nothing else has to change: the tests pass either way.
+   No other code has to change: the tests pass either way. The README and the text of the
+   switch in Settings (`src/ui/toolbar.html`) then say too much, which can wait for a later
+   pull request.
 2. Run `cargo test --lib own_place` and, on Windows, the native test
    `native_own_engine_refuses_typed_addresses`. Start a build of it with the own engine
    switched on and open an address there: it has to say "The own engine does not open websites
@@ -309,9 +311,9 @@ more; test pages never start it. What differs:
 ## Own engine page process (Windows, development builds only)
 
 The own engine (`engine/`) draws pages only inside a page process: the page
-program `rust-browser-page.exe` (`page/`), one per tab. The only way to open one is
-Menu > New own engine tab, shown once Settings > System > Own engine
-(experimental) is on. That switch is off by default, never offered in private
+program `rust-browser-page.exe` (`page/`), one per tab. Every way to an own-engine tab (the
+Menu item, the right-click menus of pages, links and tabs, links opened beside a page, and
+saved tabs) is there only while Settings > System > Own engine (experimental) is on. That switch is off by default, never offered in private
 windows, and compiled out of public releases (`RUST_BROWSER_PUBLIC_RELEASE` in
 the release workflow; `src/test_pages.rs`). An own-engine tab opens the test
 pages built into the browser (`engine/pages/`, addresses `rust-browser:test/<name>`) and,
@@ -320,11 +322,11 @@ since the opening gate was passed (decision record 0014, issue #221), websites. 
 refused, for whatever reason and also while the gate is shut, gives a refusal page of the
 browser's own; with the gate shut that is before anything is looked up or requested, and
 without a page process or network process. `native_own_engine_refuses_typed_addresses` checks
-that a server at the typed address then gets no connection. In tests the gate is always shut
-until a tab was given the test server, by code that is compiled only into tests, so no test
-opens a real site. Only a press on that page's button opens the address, in a
-new tab with the system engine; the toolbar page sends no address with it, because the
-browser knows the one it refused. The toolbar page cannot ask for a refusal page. A saved own-engine tab must name a
+that a server at the typed address then gets no connection. Only a press on that page's button
+opens the address, in a new tab with the system engine; the toolbar page sends no address with
+it, because the browser knows the one it refused. The toolbar page cannot ask for a refusal
+page. In tests the gate is always shut until a tab was given the test server, by code that is
+compiled only into tests, so no own-engine tab in a test opens a real site. A saved own-engine tab must name a
 shipped page or a website's address, without a username or password; anything else makes the
 saved session invalid. With the switch off they are dropped at start, and with it on each goes
 through every check again. They are saved apart from the other tabs' addresses, so that no version

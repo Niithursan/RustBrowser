@@ -1513,20 +1513,22 @@ fully locked-down page process; nothing restarts by itself or falls back to the 
 engine. The page program and the Liberation fonts'
 licence (`LICENSE-LIBERATION-FONTS.txt`) ship in the ZIP and Setup; public releases
 are built with `RUST_BROWSER_PUBLIC_RELEASE` set to the time of the build (seconds since
-1970, UTC), which removes the switch. Once websites open in the own engine, a public
-build opens them for 60 days after that time, by the PC's clock, because nothing updates
-Rust Browser by itself: during the last 14 days a notice on websites says so, and after them,
-or while the clock is set to before the build, a refusal page does, with **Open in system
-engine**. Builds from source have no such end. Websites will also stay closed in the own engine while
+1970, UTC), which removes the switch. A public build that had it would open
+websites in the own engine for 60 days after that time, by the PC's clock, because nothing updates
+Rust Browser by itself: during the last 14 days a notice on websites would say so, and after them,
+or while the clock is set to before the build, a refusal page would, with **Open in system
+engine**. Builds from source have no such end. Websites also stay closed in the own engine while
 Windows is set to use a proxy or a proxy script (**Automatically detect settings** alone does
 not count), and each reason why one does not open has a refusal page of its own: the site has
 no secure connection, a certificate that is not valid (that page offers only **Try again**),
-no answer, a file instead of a page, and so on. In every build websites will need Windows 11
+no answer, a file instead of a page, and so on. In every build websites need Windows 11
 or later, where the lockdown was tested against attacks. Test pages and everything else are
-not affected. From source, build the page program next to the browser first:
+not affected. From source, build the page program and, for websites, the
+network program next to the browser first:
 
 ```powershell
 cargo build -p rust-browser-page
+cargo build -p rust-browser-network
 cargo run
 ```
 

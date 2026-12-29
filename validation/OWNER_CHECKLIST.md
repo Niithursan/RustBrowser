@@ -611,7 +611,8 @@ limit of 1 GiB. The tests take up to about 1.5 GiB of memory at a time.
 ## 49. Own-engine tabs (4 minutes, owner build only)
 
 Public releases leave this out; use the owner build or a source build with
-`cargo build -p rust-browser-page` first.
+`cargo build -p rust-browser-page` and `cargo build -p rust-browser-network` first.
+Step 3 needs the internet.
 
 1. Settings > System: turn on **Own engine (experimental)**. Open Menu > **New
    own engine tab**.
@@ -733,7 +734,7 @@ Narrator reads "Page menu" and each item, and after Escape the page scrolls.
 
 ## 58. Into the own engine and back out (3 minutes, owner build only)
 
-Continue from item 57. The automated test chooses from WebView2's menu without opening it.
+Continue from item 57, with the internet. The automated test chooses from WebView2's menu without opening it.
 
 1. Open `https://example.com` in an ordinary tab. Right-click its link, then an empty place,
    then the tab itself, and choose the own engine's item each time.
