@@ -33,6 +33,8 @@ pub(super) struct Body {
     pub height: Option<f32>,
     /// Percentages in it are of its height.
     pub definite: bool,
+    /// [`Sizing::passes_on`], which can change once the rows of a grid have their heights.
+    pub passes_on: Option<f32>,
     /// It has to be laid out again to have another height.
     pub height_matters: bool,
     clips: bool,
@@ -46,6 +48,7 @@ pub(super) struct Made {
     width: f32,
     height: Option<f32>,
     definite: bool,
+    passes_on: Option<f32>,
     /// Its boxes in the layout tree are from this time.
     pub whole: bool,
 }
@@ -159,6 +162,7 @@ impl Layout {
             width: 0.0,
             height: None,
             definite: true,
+            passes_on: None,
             height_matters: holder.is_some_and(|holder| {
                 let shares_out = holder.items.is_some() || holder.table.is_some();
                 shares_out || holder.height_matters || holder.picture.is_some()
@@ -224,6 +228,7 @@ impl Layout {
             width: body.width,
             height: body.height,
             definite: body.definite,
+            passes_on: body.passes_on,
             whole,
         });
     }
@@ -238,7 +243,9 @@ impl Layout {
             return true;
         }
         let Some(height) = body.height else {
-            return made.width != body.width;
+            let passes_other = body.height_matters && made.passes_on != body.passes_on;
+            return made.width != body.width
+                || (passes_other && self.may_repeat(made.alone.cost.boxes));
         };
         let outer = height + body.edges.1;
         let as_before = made.height == body.height && made.definite == body.definite;

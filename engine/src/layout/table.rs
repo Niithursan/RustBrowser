@@ -672,6 +672,8 @@ impl Layout {
             height: None,
             definite: false,
             finds_height: false,
+            passes_on: None,
+            fills: None,
             min_height: 0.0,
             max_height: f32::INFINITY,
         };

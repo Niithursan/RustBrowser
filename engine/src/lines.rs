@@ -16,13 +16,13 @@ use crate::floats::Row;
 use crate::flow::{FlowTree, Paragraph, Run, Source, TextToken, Token};
 use crate::font::{self, Face, Fonts, LineMetrics};
 use crate::style::{
-    AlignKeyword, BOTTOM, BackgroundImage, Border, BulletShape, Clear, Color, ComputedStyle, LEFT,
-    LineHeight, OverflowWrap, RIGHT, Styles, TOP, TextAlign, VerticalAlign,
+    AlignKeyword, BOTTOM, BackgroundImage, Border, BulletShape, Clear, Color, ComputedStyle,
+    Display, LEFT, LineHeight, OverflowWrap, RIGHT, Styles, TOP, TextAlign, VerticalAlign,
 };
 use crate::text::{Glyph, Letter};
 use skrifa::GlyphId;
 use std::borrow::Cow;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ops::{ControlFlow, Range};
 use std::sync::Arc;
 
@@ -279,6 +279,8 @@ pub struct Setup<'a> {
     pub height: Option<f32>,
     /// Screen pixels to a CSS pixel.
     pub scale: f32,
+    /// Only what is on a line makes it taller, not the block around it, as in quirks mode.
+    pub quirky: bool,
     /// The paragraph's inline blocks and floats, by their place in the flow
     /// tree.
     pub inline_blocks: &'a dyn Fn(usize) -> Option<InlineBlock>,
@@ -683,7 +685,7 @@ impl<'a> Setup<'a> {
         for (at, token) in tokens.clone().zip(self.tokens(tokens)) {
             let Token::Text(text) = token else {
                 if token.is_content()
-                    && !matches!(token, Token::Break(_))
+                    && !matches!(token, Token::Break(..))
                     && see(cut.take(), x + measured.width).is_break()
                 {
                     return;
@@ -750,7 +752,7 @@ impl<'a> Setup<'a> {
         match token {
             Token::Open(inline) => measured.width += edge(*inline, LEFT),
             Token::Close(inline) => measured.width += edge(*inline, RIGHT),
-            Token::Break(_) | Token::Float(_) | Token::Out(_) => {}
+            Token::Break(..) | Token::Float(_) | Token::Out(_) => {}
             Token::Text(text) => {
                 measured.width += text.width;
                 measured.spaces = if text.spaces() == text.letters().len() {
@@ -817,12 +819,52 @@ struct Placed {
     grows: bool,
 }
 
+/// What is on a line but not seen, by the inline boxes it is in.
+#[derive(Default)]
+struct Unseen {
+    /// What broke the line, with the `<br>` if one did.
+    broken: Option<(Option<usize>, Option<NodeId>)>,
+    /// Spaces past its end that the page keeps.
+    spaces: Vec<Option<usize>>,
+}
+
+/// What makes a line taller, by its inline boxes, and the line itself as `None`. In
+/// quirks mode those without text on the line do not, unless their sides show.
+struct Counting {
+    /// `None` if all count.
+    only: Option<HashSet<Option<usize>>>,
+    /// The break that ends the line, if it counts, and the inline box it is in.
+    alone: Option<(Option<usize>, Strut)>,
+}
+
+impl Counting {
+    fn counts(&self, inline: Option<usize>) -> bool {
+        self.only.as_ref().is_none_or(|only| only.contains(&inline))
+    }
+}
+
 /// Boxes moved up or down together: the line's own, and those of each box
 /// aligned to the line's top or bottom.
 struct Group {
     above: f32,
     below: f32,
     align: AlignKeyword,
+}
+
+impl Group {
+    /// One with nothing in it yet.
+    fn new(align: AlignKeyword) -> Group {
+        Group {
+            above: f32::NEG_INFINITY,
+            below: f32::NEG_INFINITY,
+            align,
+        }
+    }
+
+    fn make_room(&mut self, above: f32, below: f32) {
+        self.above = self.above.max(above);
+        self.below = self.below.max(below);
+    }
 }
 
 /// Where a box's baseline is: in which group, and how far below its baseline.
@@ -869,7 +911,7 @@ impl Maker<'_> {
                     Token::Close(_) => {
                         open.pop();
                     }
-                    Token::Break(floats) => clear = *floats,
+                    Token::Break(floats, _) => clear = *floats,
                     _ => {}
                 }
             }
@@ -1034,7 +1076,7 @@ impl Maker<'_> {
                         self.setup.measure_one(&mut before, token, x, &edges);
                         inside |= token.is_content();
                         opened |= matches!(token, Token::Open(_));
-                        ended |= matches!(token, Token::Break(_));
+                        ended |= matches!(token, Token::Break(..));
                     }
                     looked = at;
                     let on = if inside {
@@ -1208,8 +1250,8 @@ impl Maker<'_> {
             }
         }
         let mut stood = Vec::new();
-        let placed = self.place(tokens, &shown, span, start, widen, &mut stood);
-        let line = self.stack(placed, span.left, y);
+        let (placed, unseen) = self.place(tokens, &shown, span, start, widen, &mut stood);
+        let line = self.stack(placed, unseen, span.left, y);
         outs.extend(stood.into_iter().map(|out| Anchor {
             flow: out.flow,
             x: out.x,
@@ -1270,7 +1312,7 @@ impl Maker<'_> {
             x += match token {
                 Token::Open(inline) => self.edge(*inline, LEFT),
                 Token::Close(inline) => self.edge(*inline, RIGHT),
-                Token::Break(_) | Token::Float(_) | Token::Out(_) => 0.0,
+                Token::Break(..) | Token::Float(_) | Token::Out(_) => 0.0,
                 Token::Text(text) if shown < text.letters().len() => {
                     let letters = &self.setup.paragraph.letters;
                     let hidden = letters.get(text.letters().start + shown..text.letters().end);
@@ -1335,7 +1377,8 @@ impl Maker<'_> {
         mut x: f32,
         widen: f32,
         outs: &mut Vec<Stood>,
-    ) -> Vec<Placed> {
+    ) -> (Vec<Placed>, Unseen) {
+        let mut unseen = Unseen::default();
         let mut placed: Vec<Placed> = Vec::new();
         // Where each open inline box is in `placed`.
         let mut open: Vec<usize> = Vec::new();
@@ -1374,7 +1417,11 @@ impl Maker<'_> {
                     }
                     x += edges.margin[1];
                 }
-                Token::Break(_) => broken = true,
+                Token::Break(_, node) => {
+                    broken = true;
+                    let inline = open.last().and_then(|&at| placed.get(at)?.owner);
+                    unseen.broken = Some((inline, *node));
+                }
                 Token::Float(_) => {}
                 Token::Out(flow) => {
                     let empty = first.is_none_or(|first| at < first);
@@ -1382,6 +1429,10 @@ impl Maker<'_> {
                 }
                 Token::Text(text) => {
                     if shown == 0 {
+                        let run = self.setup.run(text.run());
+                        if let Some((run, _)) = run.filter(|(_, s)| !s.white_space.collapses()) {
+                            unseen.spaces.push(run.inline);
+                        }
                         continue;
                     }
                     let goes_on = |piece: &Piece| {
@@ -1469,7 +1520,7 @@ impl Maker<'_> {
                 shape.width = x - shape.x;
             }
         }
-        placed
+        (placed, unseen)
     }
 
     /// The part on this line of an inline box, whose width comes later.
@@ -1582,13 +1633,86 @@ impl Maker<'_> {
             .map_or(self.setup.style, |inline| inline.style)
     }
 
+    /// What makes a line with this on it taller.
+    fn counting(&self, placed: &[Placed], unseen: Unseen) -> Counting {
+        if !self.setup.quirky {
+            return Counting {
+                only: None,
+                alone: None,
+            };
+        }
+        let mut only: HashSet<_> = unseen.spaces.into_iter().collect();
+        // The lines of a list item always count, as in browsers.
+        if self.setup.style.display == Display::ListItem {
+            only.insert(None);
+        }
+        for item in placed {
+            let shows = match &item.piece {
+                Piece::Text(_) => true,
+                Piece::Inline(shape) => {
+                    item.owner
+                        .and_then(|at| self.inlines.get(at))
+                        .is_some_and(|inline| {
+                            (shape.ends[0] && inline.edges.inner(LEFT) != 0.0)
+                                || inline.edges.inner(RIGHT) != 0.0
+                        })
+                }
+                Piece::Block { .. } => false,
+            };
+            if shows {
+                only.insert(item.owner);
+            }
+        }
+        // The break itself counts where there is nothing else: on the line, or in the
+        // inline box it is in.
+        let alone = unseen.broken.and_then(|(inline, node)| {
+            let is_in = |mut at: Option<usize>| {
+                while at != inline
+                    && let Some(index) = at
+                {
+                    let read = self.setup.paragraph.inlines.get(index);
+                    at = read.and_then(|read| read.parent);
+                }
+                at == inline
+            };
+            let has = |item: &Placed| match &item.piece {
+                Piece::Inline(_) => false,
+                Piece::Text(_) => is_in(item.owner),
+                Piece::Block { index, .. } => {
+                    let align = self
+                        .setup
+                        .style_of(*index)
+                        .map(|style| &style.vertical_align);
+                    let aside = matches!(
+                        align,
+                        Some(VerticalAlign::Keyword(
+                            AlignKeyword::Top | AlignKeyword::Bottom
+                        ))
+                    );
+                    is_in(item.owner) && (inline.is_none() || !aside)
+                }
+            };
+            if placed.iter().any(has) || (inline.is_none() && !only.is_empty()) {
+                return None;
+            }
+            let source = node.map(|node| Source { node, pseudo: None });
+            let style = source.and_then(|source| source.style(self.setup.styles));
+            let own = style.map(|style| strut(self.setup.fonts, style, self.setup.scale));
+            Some((inline, own.unwrap_or(self.strut_of(inline))))
+        });
+        Counting {
+            only: Some(only),
+            alone,
+        }
+    }
+
     /// Gives everything on the line its height, and the line its own.
-    fn stack(&self, placed: Vec<Placed>, x: f32, y: f32) -> Line {
-        let mut groups = vec![Group {
-            above: self.root.above,
-            below: self.root.below,
-            align: AlignKeyword::Baseline,
-        }];
+    fn stack(&self, placed: Vec<Placed>, unseen: Unseen, x: f32, y: f32) -> Line {
+        let counting = self.counting(&placed, unseen);
+        let mut groups = vec![Group::new(AlignKeyword::Baseline)];
+        if counting.counts(None) {
+            groups[0].make_room(self.root.above, self.root.below);
+        }
         // By inline box.
         let mut places: HashMap<usize, Place> = HashMap::new();
         let place_of = |places: &HashMap<usize, Place>, inline: Option<usize>| {
@@ -1615,9 +1739,9 @@ impl Maker<'_> {
                         &self.style_of(item.owner).vertical_align,
                         strut.above + strut.below,
                         (strut.above, strut.below),
-                        parent,
-                        around,
+                        (parent, around),
                         &mut groups,
+                        counting.counts(item.owner),
                     );
                     places.extend(item.owner.map(|index| (index, place)));
                     place
@@ -1643,13 +1767,24 @@ impl Maker<'_> {
                         &style.vertical_align,
                         line_height(style, &metrics, self.setup.scale),
                         (above, below),
-                        item.owner,
-                        place_of(&places, item.owner),
+                        (item.owner, place_of(&places, item.owner)),
                         &mut groups,
+                        true,
                     )
                 }
             };
             at.push(place);
+        }
+        if let Some((inline, strut)) = counting.alone {
+            let place = place_of(&places, inline);
+            if let Some(group) = groups.get_mut(place.group) {
+                group.make_room(strut.above - place.shift, strut.below + place.shift);
+            }
+        }
+        for group in &mut groups {
+            if group.above + group.below == f32::NEG_INFINITY {
+                (group.above, group.below) = (0.0, 0.0);
+            }
         }
         // Boxes aligned to the line's top or bottom only make it taller.
         let (mut above, mut below) = (groups[0].above, groups[0].below);
@@ -1720,9 +1855,9 @@ impl Maker<'_> {
         align: &VerticalAlign,
         line_height: f32,
         (above, below): (f32, f32),
-        parent: Option<usize>,
-        around: Place,
+        (parent, around): (Option<usize>, Place),
         groups: &mut Vec<Group>,
+        counts: bool,
     ) -> Place {
         let outer = self.strut_of(parent).metrics;
         let outer_size = self.style_of(parent).font_size;
@@ -1740,11 +1875,11 @@ impl Maker<'_> {
                 AlignKeyword::TextTop => above - outer.ascent,
                 AlignKeyword::TextBottom => outer.descent - below,
                 AlignKeyword::Top | AlignKeyword::Bottom => {
-                    groups.push(Group {
-                        above,
-                        below,
-                        align: *keyword,
-                    });
+                    let mut group = Group::new(*keyword);
+                    if counts {
+                        group.make_room(above, below);
+                    }
+                    groups.push(group);
                     return Place {
                         group: groups.len() - 1,
                         shift: 0.0,
@@ -1756,9 +1891,8 @@ impl Maker<'_> {
             group: around.group,
             shift: around.shift + down,
         };
-        if let Some(group) = groups.get_mut(place.group) {
-            group.above = group.above.max(above - place.shift);
-            group.below = group.below.max(below + place.shift);
+        if let Some(group) = groups.get_mut(place.group).filter(|_| counts) {
+            group.make_room(above - place.shift, below + place.shift);
         }
         place
     }
@@ -1834,7 +1968,7 @@ fn trim(tokens: &[Token]) -> Vec<usize> {
         match token {
             Token::Open(_)
             | Token::Close(_)
-            | Token::Break(_)
+            | Token::Break(..)
             | Token::Float(_)
             | Token::Out(_) => {}
             Token::Text(text) => {

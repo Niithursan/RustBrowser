@@ -463,6 +463,7 @@ impl Layout {
         let style = self.style(flow);
         let auto = item.body.auto;
         let mut sizing = self.plain_sizing(flow, Some(item.area.0), item.area.1);
+        item.body.passes_on = sizing.passes_on;
         let stretches = |axis: usize, size: &Size, sides: [usize; 2]| {
             let at = item.align[axis].at;
             at == Align::Stretch && *size == Size::Auto && !sides.iter().any(|&side| auto[side])

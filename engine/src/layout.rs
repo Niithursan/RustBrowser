@@ -45,7 +45,9 @@ use crate::css::selector::PseudoElement;
 use crate::display::Edges;
 use crate::dom::{Document, Namespace, NodeId};
 use crate::floats::{FloatBox, Floats, Row};
-use crate::flow::{Containing, Content, FlowTree, Items, Paragraph, Picture, Source, Token};
+use crate::flow::{
+    Containing, Content, FlowTree, Items, Paragraph, Picture, Source, Token, passes_height_on,
+};
 use crate::font::Fonts;
 use crate::image::ImageId;
 use crate::lines::{self, InlineBlock, Line, Piece, Room, SLACK, Setup};
@@ -537,6 +539,9 @@ struct Measures {
     definite: bool,
     /// [`Sizing::finds_height`].
     finds_height: bool,
+    /// [`Sizing::passes_on`] and [`Sizing::fills`].
+    passes_on: Option<u32>,
+    fills: Option<u32>,
     min_height: u32,
     max_height: u32,
 }
@@ -549,6 +554,8 @@ impl Measures {
             height: sizing.height.map(f32::to_bits),
             definite: sizing.definite,
             finds_height: sizing.finds_height,
+            passes_on: sizing.passes_on.map(f32::to_bits),
+            fills: sizing.fills.map(f32::to_bits),
             min_height: sizing.min_height.to_bits(),
             max_height: sizing.max_height.to_bits(),
         }
@@ -622,6 +629,10 @@ struct Frame {
     /// The content box's height when it is known before the contents, for
     /// percentages.
     definite_height: Option<f32>,
+    /// [`Sizing::passes_on`].
+    passes_on: Option<f32>,
+    /// Of a body that fills the page area.
+    fill: Option<Fill>,
     /// The border and padding above and below the content.
     above: f32,
     below: f32,
@@ -649,6 +660,17 @@ impl Frame {
     fn containing(&self) -> ContainingSize {
         (self.content_width, self.definite_height)
     }
+}
+
+/// What makes the body as tall as the page area in quirks mode, if its margins are not
+/// kept apart from those of what is in it: how tall is only known at its end then.
+#[derive(Clone, Copy)]
+struct Fill {
+    /// Where the margins above it start, and how tall it is with those and the ones below.
+    from: f32,
+    height: f32,
+    /// Its own `min-height`.
+    least: f32,
 }
 
 /// Where a box has to start to be below the floats it clears.
@@ -944,6 +966,8 @@ impl Layout {
                 content_left: 0.0,
                 content_width: area.width,
                 definite_height: Some(area.height),
+                passes_on: None,
+                fill: None,
                 above: 0.0,
                 below: 0.0,
                 height: None,
@@ -994,6 +1018,7 @@ impl Layout {
             root,
             body,
             quirks: document.in_quirks_mode(),
+            quirky_lines: document.has_quirky_lines(),
             propagated: background,
             overflow_of,
             overflow,
@@ -1251,6 +1276,12 @@ struct Sizing {
     /// standard for tables has it, what scrolls in it says nothing about that if it is a
     /// part of that height itself.
     finds_height: bool,
+    /// The height that percentages in it are of in quirks mode when it has none of its
+    /// own: that of a box around it.
+    passes_on: Option<f32>,
+    /// How tall the page area makes its contents in quirks mode: the root element and
+    /// the body.
+    fills: Option<f32>,
     min_height: f32,
     max_height: f32,
 }
@@ -1326,6 +1357,8 @@ impl Sizing {
             height: most(&style.height, containing_height, less_height),
             definite: true,
             finds_height: false,
+            passes_on: None,
+            fills: None,
             min_height: least(&style.min_height, containing_height, less_height),
             max_height: most(&style.max_height, containing_height, less_height)
                 .unwrap_or(f32::INFINITY),
@@ -1525,6 +1558,8 @@ pub struct Layout {
     body: Option<NodeId>,
     /// The page is in quirks mode.
     quirks: bool,
+    /// [`Setup::quirky`].
+    quirky_lines: bool,
     /// The element whose background the canvas took.
     propagated: Option<NodeId>,
     /// The element whose `overflow` the page area took, and what that makes of it.
@@ -1725,6 +1760,9 @@ impl Layout {
             let edges = sizing.edge(TOP) + sizing.edge(BOTTOM);
             sizing.height = sizing.height.map(|height| (height - edges).max(0.0));
         }
+        if self.quirks && sizing.height.is_none() && passes_height_on(style) {
+            sizing.passes_on = height;
+        }
         if self.is_table(flow) {
             // It is never narrower than what is in it.
             let (least, _) = self.extremes.get(flow).copied().unwrap_or_default();
@@ -1733,10 +1771,59 @@ impl Layout {
         sizing
     }
 
+    /// The same for a box in this one. In quirks mode its percentages of a height can be
+    /// of a box further out, and the page area can be its least height.
+    fn sizing_in(&self, flow: usize, parent: &Frame, height: Option<f32>) -> Sizing {
+        let style = self.style(flow);
+        let around = height.or(parent.passes_on);
+        // The standard has only a `height` look past boxes without one.
+        let known = if style.height.has_percentage() {
+            around
+        } else {
+            height
+        };
+        let mut sizing = self.sizing(flow, Some(parent.content_width), known);
+        // What is of the height of a cell is right in it.
+        let in_cell = self.style(parent.flow).display == Display::Cell;
+        let passes_on = self.quirks && sizing.height.is_none() && passes_height_on(style);
+        sizing.passes_on = around.filter(|_| passes_on && !in_cell);
+        if self.fills_page(flow)
+            && sizing.height.is_none()
+            && let Some(height) = around
+        {
+            let margins =
+                [TOP, BOTTOM].map(|side| style.margin[side].resolve(parent.content_width));
+            let edges = sizing.edge(TOP) + sizing.edge(BOTTOM);
+            let fill = height - margins[0] - margins[1] - edges;
+            let fill = sizing.clamp_height(fill.max(0.0));
+            (sizing.fills, sizing.passes_on) = (Some(fill), None);
+        }
+        sizing
+    }
+
+    /// Whether this is the root element or the body and as tall as the page area in quirks
+    /// mode, unless it has a height.
+    fn fills_page(&self, flow: usize) -> bool {
+        let Some(source) = self.tree.boxes.get(flow).map(|holder| holder.source) else {
+            return false;
+        };
+        let style = self.style(flow);
+        self.quirks
+            && source.pseudo.is_none()
+            && (self.root == Some(source.node) || self.body == Some(source.node))
+            && style.float == Float::None
+            && !style.position.out_of_flow()
+            && !style.display.is_table()
+            && style.display.as_block() == style.display
+    }
+
     /// The same for a block in the flow. One that stands for a control is only
     /// as wide as it needs to be.
     fn block_sizing(&self, flow: usize, (width, height): ContainingSize) -> Sizing {
-        let mut sizing = self.sizing(flow, Some(width), height);
+        self.shrink_block(flow, width, self.sizing(flow, Some(width), height))
+    }
+
+    fn shrink_block(&self, flow: usize, width: f32, mut sizing: Sizing) -> Sizing {
         if sizing.width.is_none() && (self.aligned(flow).is_some() || self.own(flow).is_some()) {
             sizing.width = Some(self.shrink_in(flow, &sizing, width));
         }
@@ -1748,7 +1835,8 @@ impl Layout {
         let style = self.style(flow);
         let (width, height) = parent.containing();
         let scrolls = parent.finds_height && style.scrolls()[DOWN] && style.height.has_percentage();
-        self.block_sizing(flow, (width, height.or(scrolls.then_some(0.0))))
+        let sizing = self.sizing_in(flow, parent, height.or(scrolls.then_some(0.0)));
+        self.shrink_block(flow, width, sizing)
     }
 
     /// [`FlowBox::aligned`] of a box of the flow tree.
@@ -1903,6 +1991,7 @@ impl Layout {
             width,
             height,
             scale: self.area.scale,
+            quirky: self.quirky_lines,
             inline_blocks,
         }
     }
@@ -2330,11 +2419,14 @@ impl Layout {
             definite_height: sizing
                 .height
                 .filter(|_| sizing.definite)
-                .map(|h| sizing.clamp_height(h)),
+                .map(|h| sizing.clamp_height(h))
+                .or(sizing.fills),
+            passes_on: sizing.passes_on,
+            fill: None,
             above: sizing.edge(TOP),
             below: sizing.edge(BOTTOM),
             height: sizing.height,
-            min_height: sizing.min_height,
+            min_height: sizing.min_height.max(sizing.fills.unwrap_or(0.0)),
             max_height: sizing.max_height,
             margin_bottom: self.margin_bottom(flow, containing.0),
             pushed: 0.0,
@@ -2649,6 +2741,7 @@ impl Layout {
             quirky: style.quirky.top,
         };
         let clear = style.clear;
+        let above_margins = self.flow.cursor;
         let alone = parent_index == 0 || self.stands_alone(flow);
         let cleared = self.clearance(clear, margin_top);
         let separated = alone && cleared.is_none() && self.loses_margin(flow, margin_top);
@@ -2670,7 +2763,15 @@ impl Layout {
             return;
         }
         let style = self.style(flow);
-        let mut sizing = self.sizing(flow, Some(containing.0), containing.1);
+        let Some(parent) = self.frames.last() else {
+            return;
+        };
+        let mut sizing = self.sizing_in(flow, parent, containing.1);
+        let fill = sizing.fills.and(containing.1).map(|height| Fill {
+            from: above_margins,
+            height,
+            least: sizing.min_height,
+        });
         let own = self.aligned(flow);
         if own.is_some() && sizing.width.is_none() {
             sizing.width = Some(self.shrink_in(flow, &sizing, containing.0));
@@ -2682,6 +2783,7 @@ impl Layout {
         self.note_open(index, flow, margin_top.size);
         if let Some(frame) = self.frames.last_mut() {
             frame.cleared = cleared;
+            frame.fill = fill;
             // A border or padding above the contents keeps the first child's
             // margin apart: the box's top is settled now.
             let above = frame.above;
@@ -2936,7 +3038,7 @@ impl Layout {
             return;
         };
         let containing = parent.containing();
-        let sizing = self.sizing(flow, Some(containing.0), containing.1);
+        let sizing = self.sizing_in(flow, parent, containing.1);
         let shrunk = || self.shrink_in(flow, &sizing, containing.0);
         let width = sizing.width.unwrap_or_else(shrunk);
         let width = sizing.clamp_width(width);
@@ -3018,10 +3120,20 @@ impl Layout {
                 self.flow.pending = margins;
             }
         }
-        let Some(frame) = self.frames.pop() else {
+        let Some(mut frame) = self.frames.pop() else {
             return;
         };
         let top = frame.top.unwrap_or(self.flow.cursor);
+        if let Some(fill) = frame.fill {
+            let mut margins = Margins::default();
+            if frame.below <= 0.0 {
+                margins = self.flow.pending;
+            }
+            margins.add(frame.margin_bottom);
+            let bottom = fill.from + fill.height - margins.total();
+            let inner = bottom - top - frame.above - frame.below;
+            frame.min_height = fill.least.max(inner.min(frame.max_height));
+        }
         let content_top = top + frame.above;
         // The last child's bottom margin collapses with this box's own unless
         // something holds them apart.
@@ -3571,6 +3683,9 @@ mod tests {
         }
         (tree, found)
     }
+
+    /// The `id` of an element and where its box is: left, top, width and height.
+    type Named = (&'static str, [f32; 4]);
 
     /// Checks where boxes are, all from one layout. The numbers are Edge's.
     pub(super) fn assert_rects(page: &str, expected: &[(&str, [f32; 4])]) {
@@ -4423,6 +4538,651 @@ mod tests {
     }
 
     const PAGE: &str = "<!DOCTYPE html><style>body { margin: 0 } div { height: 10px }</style>";
+
+    #[test]
+    fn the_page_area_is_the_least_height_of_the_root_and_the_body_in_quirks_mode() {
+        let pages: &[(&str, &[Named])] = &[
+            (
+                "<html id=h><body id=b style='margin:10px'><div class=t></div>",
+                &[
+                    ("h", [0.0, 0.0, 800.0, 600.0]),
+                    ("b", [10.0, 10.0, 780.0, 580.0]),
+                ],
+            ),
+            (
+                "<html id=h style='height:200px'><body id=b style='margin:10px'><div id=x style='height:50%'>",
+                &[
+                    ("h", [0.0, 0.0, 800.0, 200.0]),
+                    ("b", [10.0, 10.0, 780.0, 180.0]),
+                    ("x", [10.0, 10.0, 780.0, 90.0]),
+                ],
+            ),
+            (
+                "<html id=h style='margin:5px;border:3px solid;padding:2px'><body id=b style='border:1px solid;padding:4px'><div id=x style='height:50%'>",
+                &[
+                    ("h", [5.0, 5.0, 790.0, 590.0]),
+                    ("b", [10.0, 10.0, 780.0, 580.0]),
+                    ("x", [15.0, 15.0, 770.0, 285.0]),
+                ],
+            ),
+            (
+                "<html id=h><body id=b style='max-height:100px'><div id=x style='height:50%'>",
+                &[
+                    ("h", [0.0, 0.0, 800.0, 600.0]),
+                    ("b", [0.0, 0.0, 800.0, 100.0]),
+                    ("x", [0.0, 0.0, 800.0, 50.0]),
+                ],
+            ),
+            (
+                "<html id=h style='max-height:100px'><body id=b><div id=x style='height:50%'>",
+                &[
+                    ("h", [0.0, 0.0, 800.0, 100.0]),
+                    ("b", [0.0, 0.0, 800.0, 100.0]),
+                    ("x", [0.0, 0.0, 800.0, 50.0]),
+                ],
+            ),
+            (
+                "<html id=h><body id=b style='float:left'><div id=x style='height:50%;width:5px'>",
+                &[
+                    ("h", [0.0, 0.0, 800.0, 600.0]),
+                    ("b", [0.0, 0.0, 5.0, 300.0]),
+                    ("x", [0.0, 0.0, 5.0, 300.0]),
+                ],
+            ),
+            (
+                "<html id=h><body id=b style='position:absolute'><div id=x style='height:50%;width:5px'>",
+                &[
+                    ("h", [0.0, 0.0, 800.0, 600.0]),
+                    ("b", [0.0, 0.0, 5.0, 0.0]),
+                    ("x", [0.0, 0.0, 5.0, 0.0]),
+                ],
+            ),
+            (
+                "<html id=h><body id=b style='display:inline-block'><div id=x style='height:50%;width:5px'>",
+                &[
+                    ("h", [0.0, 0.0, 800.0, 600.0]),
+                    ("b", [0.0, 0.0, 5.0, 300.0]),
+                    ("x", [0.0, 0.0, 5.0, 300.0]),
+                ],
+            ),
+            (
+                "<html id=h><body id=b style='display:flex'><div id=x style='height:50%;width:5px'>",
+                &[
+                    ("h", [0.0, 0.0, 800.0, 600.0]),
+                    ("b", [0.0, 0.0, 800.0, 600.0]),
+                    ("x", [0.0, 0.0, 5.0, 300.0]),
+                ],
+            ),
+            (
+                "<html id=h><body id=b style='display:flow-root;margin:9px'><div id=x style='height:50%;width:5px'>",
+                &[
+                    ("h", [0.0, 0.0, 800.0, 600.0]),
+                    ("b", [9.0, 9.0, 782.0, 582.0]),
+                    ("x", [9.0, 9.0, 5.0, 291.0]),
+                ],
+            ),
+            (
+                "<html id=h><body id=b style='margin:8px'><div id=x style='margin:30px 0;height:20px'></div>",
+                &[
+                    ("h", [0.0, 0.0, 800.0, 600.0]),
+                    ("b", [8.0, 30.0, 784.0, 540.0]),
+                    ("x", [8.0, 30.0, 784.0, 20.0]),
+                ],
+            ),
+            (
+                "<html id=h><body id=b style='box-sizing:border-box;padding:10px'><div id=x style='height:100%'>",
+                &[
+                    ("h", [0.0, 0.0, 800.0, 600.0]),
+                    ("b", [0.0, 0.0, 800.0, 600.0]),
+                    ("x", [10.0, 10.0, 780.0, 580.0]),
+                ],
+            ),
+            (
+                "<html id=h><body id=b style='position:relative'><div id=x style='position:relative;top:50%;height:20px'>",
+                &[
+                    ("h", [0.0, 0.0, 800.0, 600.0]),
+                    ("b", [0.0, 0.0, 800.0, 600.0]),
+                    ("x", [0.0, 300.0, 800.0, 20.0]),
+                ],
+            ),
+            (
+                "<html id=h><body id=b><div id=a><div id=x style='position:relative;top:50%;height:20px'>",
+                &[
+                    ("h", [0.0, 0.0, 800.0, 600.0]),
+                    ("b", [0.0, 0.0, 800.0, 600.0]),
+                    ("a", [0.0, 0.0, 800.0, 20.0]),
+                    ("x", [0.0, 0.0, 800.0, 20.0]),
+                ],
+            ),
+            (
+                "<html id=h><body id=b style='display:flex;align-items:center'><div id=x style='height:20px;width:5px'>",
+                &[
+                    ("h", [0.0, 0.0, 800.0, 600.0]),
+                    ("b", [0.0, 0.0, 800.0, 600.0]),
+                    ("x", [0.0, 290.0, 5.0, 20.0]),
+                ],
+            ),
+            (
+                "<html id=h><body id=b style='display:grid'><div id=x style='width:5px'>",
+                &[
+                    ("h", [0.0, 0.0, 800.0, 600.0]),
+                    ("b", [0.0, 0.0, 800.0, 600.0]),
+                    ("x", [0.0, 0.0, 5.0, 600.0]),
+                ],
+            ),
+            (
+                "<html id=h><body id=b style='display:table'><div id=x style='height:50%;width:5px'>",
+                &[
+                    ("h", [0.0, 0.0, 800.0, 600.0]),
+                    ("b", [0.0, 0.0, 5.0, 0.0]),
+                    ("x", [0.0, 0.0, 5.0, 0.0]),
+                ],
+            ),
+            (
+                "<html id=h style='display:flex'><body id=b><div id=x style='height:50%;width:5px'>",
+                &[
+                    ("h", [0.0, 0.0, 800.0, 600.0]),
+                    ("b", [0.0, 0.0, 5.0, 600.0]),
+                    ("x", [0.0, 0.0, 5.0, 300.0]),
+                ],
+            ),
+            (
+                "<html id=h><body id=b style='margin:0 0 30px'><p id=p style='margin:0 0 50px'>x",
+                &[
+                    ("h", [0.0, 0.0, 800.0, 600.0]),
+                    ("b", [0.0, 0.0, 800.0, 550.0]),
+                    ("p", [0.0, 0.0, 800.0, 18.0]),
+                ],
+            ),
+            (
+                "<html id=h><body id=b style='margin:0 0 30px;padding-bottom:1px'><p id=p style='margin:0 0 50px'>x",
+                &[
+                    ("h", [0.0, 0.0, 800.0, 600.0]),
+                    ("b", [0.0, 0.0, 800.0, 570.0]),
+                    ("p", [0.0, 0.0, 800.0, 18.0]),
+                ],
+            ),
+            (
+                "<html id=h><body id=b style='columns:2;column-gap:0'><div id=x style='height:50%'>",
+                &[
+                    ("h", [0.0, 0.0, 800.0, 600.0]),
+                    ("b", [0.0, 0.0, 800.0, 600.0]),
+                ],
+            ),
+            (
+                "<html id=h><body id=b><fieldset id=a style='border:0;margin:0;padding:0'><div id=x style='height:50%'>",
+                &[
+                    ("h", [0.0, 0.0, 800.0, 600.0]),
+                    ("b", [0.0, 0.0, 800.0, 600.0]),
+                    ("a", [0.0, 0.0, 800.0, 300.0]),
+                    ("x", [0.0, 0.0, 800.0, 300.0]),
+                ],
+            ),
+        ];
+        for (page, expected) in pages {
+            assert_quirks_rects(page, expected);
+        }
+    }
+
+    /// `quirks/percentage-height-quirk-min-height-002.html` of the public tests. Edge has
+    /// it otherwise.
+    #[test]
+    fn only_a_height_looks_past_boxes_without_one_in_quirks_mode() {
+        for limit in ["min-height", "max-height"] {
+            let page = format!(
+                "<div style='height:200px'><div><div id=x style='height:30px;{limit}:10%'>"
+            );
+            assert_quirks_rects(&page, &[("x", [0.0, 0.0, 800.0, 30.0])]);
+        }
+    }
+
+    #[test]
+    fn only_what_is_on_a_line_makes_it_taller_in_quirks_mode() {
+        // How tall the block is in Edge, at a line height of its own for each element.
+        const STYLE: &str = "<style>body { margin: 0; font: 16px/20px serif }\
+            i { display: inline-block; width: 10px; height: 10px; vertical-align: top }</style>";
+        // An old doctype that asks for these lines only.
+        const OLD: &str = "<!DOCTYPE HTML PUBLIC '-//W3C//DTD XHTML 1.0 Transitional//EN' \
+            'http://www.w3.org/TR/xhtml1/DTD/xhtml1-transitional.dtd'>";
+        for (height, page) in [
+            (
+                20.0,
+                "<div id=a style='line-height:40px'><span style='line-height:20px'>x</span></div>",
+            ),
+            (
+                40.0,
+                "<div id=a style='line-height:40px'><span style='line-height:20px'>x</span> y</div>",
+            ),
+            (10.0, "<div id=a style='line-height:40px'><i></i></div>"),
+            (
+                40.0,
+                "<div id=a style='line-height:40px'> <i></i> <i></i> </div>",
+            ),
+            (
+                40.0,
+                "<div id=a style='line-height:40px'><i></i>&nbsp;</div>",
+            ),
+            (40.0, "<div id=a style='line-height:40px'><br></div>"),
+            (
+                20.0,
+                "<div id=a style='line-height:40px'><span style='line-height:20px'><br></span></div>",
+            ),
+            (
+                20.0,
+                "<div id=a style='line-height:40px'><span style='line-height:20px'>x<br></span></div>",
+            ),
+            (
+                20.0,
+                "<div id=a style='line-height:40px'><span style='line-height:20px'>x</span><br></div>",
+            ),
+            (
+                40.0,
+                "<div id=a style='line-height:40px'><span style='line-height:20px'>x</span><br><span style='line-height:20px'>x</span></div>",
+            ),
+            (
+                20.0,
+                "<div id=a style='line-height:20px'><span style='line-height:60px'><span style='line-height:20px'>x</span></span></div>",
+            ),
+            (
+                20.0,
+                "<div id=a style='line-height:20px'><span style='line-height:60px'></span>x</div>",
+            ),
+            (
+                60.0,
+                "<div id=a style='line-height:20px'><span style='line-height:60px;padding-left:1px'></span>x</div>",
+            ),
+            (
+                20.0,
+                "<div id=a style='line-height:20px'><span style='line-height:60px;padding-top:1px'></span>x</div>",
+            ),
+            (
+                20.0,
+                "<div id=a style='line-height:20px'><span style='line-height:60px;margin-left:1px'></span>x</div>",
+            ),
+            (
+                60.0,
+                "<div id=a style='line-height:20px'><span style='line-height:60px;border-left:1px solid'></span></div>",
+            ),
+            (
+                20.0,
+                "<div id=a style='line-height:20px'>x<span style='line-height:60px'> </span></div>",
+            ),
+            (
+                60.0,
+                "<div id=a style='line-height:20px'>x<span style='line-height:60px'> </span>y</div>",
+            ),
+            (
+                40.0,
+                "<div id=a style='line-height:20px;width:5px'>x<span style='line-height:60px'> </span>y</div>",
+            ),
+            (
+                60.0,
+                "<div id=a style='line-height:20px'><br style='line-height:60px'></div>",
+            ),
+            (
+                20.0,
+                "<div id=a style='line-height:20px'>x<br style='line-height:60px'></div>",
+            ),
+            (
+                20.0,
+                "<div id=a style='line-height:60px'><span style='line-height:20px'>x<i></i></span></div>",
+            ),
+            (
+                100.0,
+                "<pre id=a style='margin:0;line-height:60px'><span style='line-height:20px'>x</span>\n\n<span style='line-height:20px'>x</span></pre>",
+            ),
+            (
+                20.0,
+                "<div id=a style='line-height:60px'><span style='line-height:20px;vertical-align:super'>x</span></div>",
+            ),
+            (
+                20.0,
+                "<div id=a style='line-height:60px;vertical-align:top'><span style='line-height:20px;vertical-align:middle'>x</span></div>",
+            ),
+            (
+                20.0,
+                "<div id=a style='line-height:60px'><span style='line-height:20px;vertical-align:top'>x</span></div>",
+            ),
+            (
+                10.0,
+                "<div id=a style='line-height:20px'><span style='line-height:60px'><i></i></span></div>",
+            ),
+            (
+                10.0,
+                "<div id=a style='line-height:60px'><i style='vertical-align:baseline'></i></div>",
+            ),
+            (
+                10.0,
+                "<div id=a style='line-height:60px'><i style='vertical-align:middle'></i></div>",
+            ),
+            (
+                20.0,
+                "<div id=a style='line-height:60px'><i></i><br><i></i></div>",
+            ),
+            (10.0, "<div id=a style='line-height:60px'><i></i><br></div>"),
+            (60.0, "<div id=a style='line-height:60px'>&#x200b;</div>"),
+            (
+                60.0,
+                "<div id=a style='line-height:60px'><span style='line-height:20px'>x</span>&#x200b;</div>",
+            ),
+            (
+                20.0,
+                "<div id=a style='line-height:20px'><span style='font-size:40px;line-height:normal'></span>x</div>",
+            ),
+            (
+                10.0,
+                "<table cellpadding=0 cellspacing=0><td id=a style='line-height:60px'><i></i></table>",
+            ),
+            (
+                60.0,
+                "<div id=a style='display:list-item;line-height:60px'><i></i></div>",
+            ),
+            (
+                20.0,
+                "<div id=a style='line-height:20px'><span style='line-height:60px'></span><br></div>",
+            ),
+            (
+                60.0,
+                "<div id=a style='line-height:20px'><span style='line-height:60px;padding-left:1px'></span><br></div>",
+            ),
+            (
+                20.0,
+                "<div id=a style='line-height:20px'><b style='float:left'>x</b><br></div>",
+            ),
+            (
+                80.0,
+                "<div id=a style='line-height:20px;white-space:pre-wrap;width:9px'>x<span style='line-height:60px'> </span>y</div>",
+            ),
+            (
+                60.0,
+                "<div id=a style='line-height:20px;white-space:pre'>x<span style='line-height:60px'> </span></div>",
+            ),
+            (
+                60.0,
+                "<div id=a style='line-height:20px;white-space:pre'>x<span style='line-height:60px'>\n</span></div>",
+            ),
+            (
+                80.0,
+                "<div id=a style='line-height:20px;white-space:pre'>x<span style='line-height:60px'>\n</span>x</div>",
+            ),
+            (
+                60.0,
+                "<div id=a style='line-height:20px;white-space:pre'><i></i><span style='line-height:60px'>\n</span></div>",
+            ),
+            (
+                60.0,
+                "<div id=a style='line-height:20px;white-space:pre'><span style='line-height:60px'>\n</span></div>",
+            ),
+            (
+                30.0,
+                "<div id=a style='line-height:60px'><i style='vertical-align:top'></i><b style='display:inline-block;width:9px;height:30px;vertical-align:bottom'></b></div>",
+            ),
+            (
+                30.0,
+                "<div id=a style='line-height:60px'><span style='line-height:20px;vertical-align:-10px'>x</span><span style='line-height:20px;'>x</span></div>",
+            ),
+            (
+                20.0,
+                "<div id=a style='line-height:60px'><span style='line-height:20px;vertical-align:10px'>x<i style='vertical-align:baseline'></i></span></div>",
+            ),
+            (
+                30.0,
+                "<div id=a style='line-height:60px'><span style='line-height:20px;vertical-align:middle'><i style='vertical-align:baseline;height:30px'></i></span></div>",
+            ),
+            (
+                60.0,
+                "<div id=a style='line-height:60px'><span style='line-height:20px;vertical-align:text-top'><i style='vertical-align:baseline;height:30px'></i></span>x</div>",
+            ),
+            (
+                60.0,
+                "<div id=a style='line-height:60px'><span style='line-height:20px;vertical-align:top'><i style='vertical-align:baseline;height:30px'></i></span>x</div>",
+            ),
+            (
+                90.0,
+                "<div id=a style='line-height:60px'><span style='line-height:20px;vertical-align:bottom'><i style='vertical-align:baseline;height:90px'></i></span><u id=u>x</u></div>",
+            ),
+            (
+                10.0,
+                "<div id=a style='line-height:60px'><i style='vertical-align:baseline'></i><i></i><br clear=all></div>",
+            ),
+            (
+                20.0,
+                "<div id=a style='line-height:60px'><button id=x style='padding:0;border:0;height:20px'></button></div>",
+            ),
+            (
+                10.0,
+                "<fieldset style='margin:0;padding:0;border:0;line-height:60px' id=a><i></i></fieldset>",
+            ),
+            (
+                60.0,
+                "<div id=a style='line-height:20px'><span style='line-height:60px;border-right:1px solid'></span></div>",
+            ),
+            (
+                120.0,
+                "<div id=a style='line-height:20px'><span style='line-height:60px;padding-right:1px'>x<br>x</span></div>",
+            ),
+            (
+                120.0,
+                "<div id=a style='line-height:20px'><span style='line-height:60px;padding-right:1px'><i></i><br><i></i></span></div>",
+            ),
+            (
+                70.0,
+                "<div id=a style='line-height:20px'><span style='line-height:60px;padding-left:1px'><i></i><br><i></i></span></div>",
+            ),
+            (
+                60.0,
+                "<ul><li id=a style='line-height:60px'><span style='line-height:20px'>x</span></ul>",
+            ),
+            (
+                120.0,
+                "<ul><li id=a style='line-height:60px;list-style:none'><span style='line-height:20px'>x<br>x</span></ul>",
+            ),
+            (
+                60.0,
+                "<div id=a style='line-height:20px'>x<span style='line-height:60px'><br></span></div>",
+            ),
+            (
+                60.0,
+                "<div id=a style='line-height:20px'><i></i><span style='line-height:60px'><br></span></div>",
+            ),
+            (
+                60.0,
+                "<div id=a style='line-height:20px'><span style='line-height:60px'><i></i><br></span></div>",
+            ),
+            (
+                20.0,
+                "<div id=a style='line-height:60px'><span style='line-height:20px'><i></i><br></span></div>",
+            ),
+            (
+                40.0,
+                "<div id=a style='line-height:20px'><span style='line-height:60px'><br style='line-height:40px'></span></div>",
+            ),
+            (
+                60.0,
+                "<div id=a style='line-height:20px;white-space:pre'>x<span style='line-height:60px'>\n</span></div>",
+            ),
+            (
+                20.0,
+                "<div id=a style='line-height:60px;white-space:pre'><span style='line-height:20px'>x</span>\n</div>",
+            ),
+            (
+                10.0,
+                "<div id=a style='line-height:60px;white-space:pre'><i></i>\n</div>",
+            ),
+            (
+                20.0,
+                "<div id=a style='line-height:60px;white-space:pre'><span style='line-height:20px'>\n</span></div>",
+            ),
+            (
+                20.0,
+                "<div id=a style='line-height:20px;white-space:pre'><span style='line-height:60px'><b style='line-height:20px'>x</b>\n</span></div>",
+            ),
+            (
+                60.0,
+                "<div id=a style='line-height:20px;white-space:pre'><span style='line-height:60px'><i></i>\n</span></div>",
+            ),
+            (
+                80.0,
+                "<div id=a style='line-height:20px;white-space:pre'><span style='line-height:60px'><i></i>\n</span>\n</div>",
+            ),
+            (
+                100.0,
+                "<div id=a style='line-height:60px;white-space:pre'><span style='line-height:20px'>x</span>\n\n<span style='line-height:20px'>x</span></div>",
+            ),
+            (
+                20.0,
+                "<div id=a style='line-height:60px;white-space:pre-line'><span style='line-height:20px'>x</span>\n</div>",
+            ),
+            (
+                60.0,
+                "<div id=a style='line-height:60px;white-space:pre'><span style='line-height:20px'>x</span> \n</div>",
+            ),
+        ] {
+            for doctype in ["", OLD] {
+                let got = rect(&format!("{doctype}{STYLE}{page}"), "a")[3];
+                assert_eq!(got, height, "{doctype}{page}");
+            }
+        }
+    }
+
+    #[test]
+    fn percentage_heights_look_past_boxes_without_a_height_in_quirks_mode() {
+        let pages: &[(&str, &[Named])] = &[
+            (
+                "<div style='height:200px'><div id=a style='margin:10px;padding:5px'><div id=x style='height:50%'>",
+                &[
+                    ("a", [10.0, 10.0, 780.0, 110.0]),
+                    ("x", [15.0, 15.0, 770.0, 100.0]),
+                ],
+            ),
+            (
+                "<div style='height:200px'><div id=a><div id=c><div id=x style='height:50%'>",
+                &[
+                    ("a", [0.0, 0.0, 800.0, 100.0]),
+                    ("c", [0.0, 0.0, 800.0, 100.0]),
+                    ("x", [0.0, 0.0, 800.0, 100.0]),
+                ],
+            ),
+            (
+                "<div style='height:200px'><div id=a style='display:flow-root'><div id=x style='height:50%'>",
+                &[
+                    ("a", [0.0, 0.0, 800.0, 100.0]),
+                    ("x", [0.0, 0.0, 800.0, 100.0]),
+                ],
+            ),
+            (
+                "<div style='height:200px'><div id=a style='float:left'><div id=x style='height:50%;width:5px'>",
+                &[("a", [0.0, 0.0, 5.0, 100.0]), ("x", [0.0, 0.0, 5.0, 100.0])],
+            ),
+            (
+                "<div style='height:200px'><div id=a style='display:inline-block;vertical-align:top'><div id=x style='height:50%;width:5px'>",
+                &[("a", [0.0, 0.0, 5.0, 100.0]), ("x", [0.0, 0.0, 5.0, 100.0])],
+            ),
+            (
+                "<div style='height:200px;position:relative'><div id=a style='position:absolute'><div id=x style='height:50%;width:5px'>",
+                &[("a", [0.0, 0.0, 5.0, 0.0]), ("x", [0.0, 0.0, 5.0, 0.0])],
+            ),
+            (
+                "<div style='height:200px'><div id=a style='display:flex'><div id=x style='height:50%;width:5px'>",
+                &[("a", [0.0, 0.0, 800.0, 0.0]), ("x", [0.0, 0.0, 5.0, 0.0])],
+            ),
+            (
+                "<div style='height:200px'><div id=a style='display:grid'><div id=x style='height:50%;width:5px'>",
+                &[("a", [0.0, 0.0, 800.0, 0.0]), ("x", [0.0, 0.0, 5.0, 0.0])],
+            ),
+            (
+                "<div style='height:200px;display:flex;align-items:start'><div id=a><div id=x style='height:50%;width:5px'>",
+                &[("a", [0.0, 0.0, 5.0, 100.0]), ("x", [0.0, 0.0, 5.0, 100.0])],
+            ),
+            (
+                "<div style='height:200px;display:grid;align-items:start'><div id=a><div id=x style='height:50%;width:5px'>",
+                &[
+                    ("a", [0.0, 0.0, 800.0, 100.0]),
+                    ("x", [0.0, 0.0, 5.0, 100.0]),
+                ],
+            ),
+            (
+                "<div style='height:200px'><div id=a style='display:flex'><div id=c><div id=x style='height:50%;width:5px'>",
+                &[
+                    ("a", [0.0, 0.0, 800.0, 0.0]),
+                    ("c", [0.0, 0.0, 5.0, 0.0]),
+                    ("x", [0.0, 0.0, 5.0, 0.0]),
+                ],
+            ),
+            (
+                "<div style='height:200px'><div id=a><table id=x style='height:50%'><td>",
+                &[
+                    ("a", [0.0, 0.0, 800.0, 100.0]),
+                    ("x", [0.0, 0.0, 6.0, 100.0]),
+                ],
+            ),
+            (
+                "<div style='height:200px'><table id=a cellpadding=0 cellspacing=0><td><div id=c><div id=x style='height:50%;width:5px'>",
+                &[
+                    ("a", [0.0, 0.0, 5.0, 0.0]),
+                    ("c", [0.0, 0.0, 5.0, 0.0]),
+                    ("x", [0.0, 0.0, 5.0, 0.0]),
+                ],
+            ),
+            (
+                "<div style='height:200px'><div id=a><b id=x style='float:left;height:50%;width:5px'></b>",
+                &[("a", [0.0, 0.0, 800.0, 0.0]), ("x", [0.0, 0.0, 5.0, 100.0])],
+            ),
+            (
+                "<div style='height:200px'><div id=a><div id=x style='position:relative;top:50%;height:20px'>",
+                &[
+                    ("a", [0.0, 0.0, 800.0, 20.0]),
+                    ("x", [0.0, 0.0, 800.0, 20.0]),
+                ],
+            ),
+            (
+                "<div id=a><div id=c><div id=x style='height:50%'>",
+                &[
+                    ("a", [0.0, 0.0, 800.0, 300.0]),
+                    ("c", [0.0, 0.0, 800.0, 300.0]),
+                    ("x", [0.0, 0.0, 800.0, 300.0]),
+                ],
+            ),
+            (
+                "<div style='height:200px'><div id=a style='height:50%'><div id=c><div id=x style='height:50%'>",
+                &[
+                    ("a", [0.0, 0.0, 800.0, 100.0]),
+                    ("c", [0.0, 0.0, 800.0, 50.0]),
+                    ("x", [0.0, 0.0, 800.0, 50.0]),
+                ],
+            ),
+            (
+                "<div style='height:200px'><div id=a style='columns:2;column-gap:0'><div id=x style='height:50%'>",
+                &[("a", [0.0, 0.0, 800.0, 0.0]), ("x", [0.0, 0.0, 400.0, 0.0])],
+            ),
+            (
+                "<table cellpadding=0 cellspacing=0><td id=a style='height:200px;padding:0'><div id=c><div id=x style='height:50%;width:5px'>",
+                &[
+                    ("a", [0.0, 0.0, 5.0, 200.0]),
+                    ("c", [0.0, 100.0, 5.0, 0.0]),
+                    ("x", [0.0, 100.0, 5.0, 0.0]),
+                ],
+            ),
+            (
+                "<table cellpadding=0 cellspacing=0 style='height:200px'><td id=a><div id=x style='height:50%;width:5px'>",
+                &[
+                    ("a", [0.0, 0.0, 5.0, 200.0]),
+                    ("x", [0.0, 50.0, 5.0, 100.0]),
+                ],
+            ),
+            (
+                "<table cellpadding=0 cellspacing=0 style='height:50%'><td id=a><div id=c><div id=x style='height:50%;width:5px'>",
+                &[
+                    ("a", [0.0, 0.0, 5.0, 300.0]),
+                    ("c", [0.0, 150.0, 5.0, 0.0]),
+                    ("x", [0.0, 150.0, 5.0, 0.0]),
+                ],
+            ),
+        ];
+        for (page, expected) in pages {
+            assert_quirks_rects(page, expected);
+        }
+    }
 
     #[test]
     fn auto_widths_fill_the_containing_block_less_margins_border_and_padding() {
