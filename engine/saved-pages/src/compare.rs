@@ -720,12 +720,8 @@ fn judge_pictures(
         };
         let is_unsized = is_unsized(&picture.address);
         let (system, own) = (system.place.at, picture.place.at);
-        let is_sized = |side: usize| {
-            let apart = (own[side] - system[side]).abs();
-            apart <= 8.0 || apart <= system[side] / 10.0
-        };
         let is_placed = sideways(system, own) <= MOVED && drift(system, own, both) <= PICTURE_MOVED;
-        let is_sized = is_sized(2) && is_sized(3);
+        let is_sized = !is_resized(system[2], own[2]) && !is_resized(system[3], own[3]);
         // Another size moves its left edge if it stands on the right, and its top on a line.
         let end = |place: Rect| [place[0], place[1] + place[3], place[2], 0.0];
         let is_beside = is_placed
@@ -740,6 +736,12 @@ fn judge_pictures(
             ));
         }
     }
+}
+
+/// Whether the side of a picture has another length.
+pub(crate) fn is_resized(before: f64, now: f64) -> bool {
+    let apart = (now - before).abs();
+    apart > 8.0 && apart > before / 10.0
 }
 
 /// How much further up or down a picture is from the text that is nearest to it.

@@ -5,17 +5,20 @@
 //! numbers are of the letters that begin a line or a column: where text inside a line is
 //! goes by the words before it.
 
-use crate::compare::{MOST_OUT_OF_PLACE, MOVED, Rect, around, goes_on, has_moved};
-use crate::recording::{Layout, PictureKind, Recording, Shown, View};
-use std::collections::{BTreeMap, HashMap};
+use crate::compare::{MOST_OUT_OF_PLACE, MOVED, Rect, around, goes_on, has_moved, is_resized};
+use crate::recording::{Layout, Picture, PictureKind, Recording, Shown, Text, View};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 /// Text that both have says how the layout is only if it is at least this much of the saved
 /// page's, in percent. On pages of news it can be a few words.
 const LEAST_IN_COMMON: usize = 10;
 /// If more than this of the saved page's letters stood where the live page has nothing of
 /// their kind, its layout changed. Pages of one site with the same layout and other contents
-/// came to 23% at most, and those with another layout to 62% at least.
+/// came to 26% at most, and those with another layout to 82% at least.
 const MOST_PLACES_GONE: usize = 40;
+/// More than this of the content pictures that both have, in percent, moved sideways or got
+/// another size.
+const MOST_PICTURES_MOVED: usize = 25;
 /// How far apart the left edges of texts may be that stand in the same place.
 const NEAR: i64 = 8;
 
@@ -35,10 +38,14 @@ pub struct Drift {
     /// All that the saved page shows, and the live one.
     pub saved: usize,
     pub live: usize,
-    /// Of the saved page: what the live one has too, and what of that stands elsewhere, or
-    /// has another width or size.
+    /// Of the saved page: what the live one has too, and what of that stands elsewhere,
+    /// has another width or size, or shows in only one of them.
     pub in_common: usize,
     pub moved: usize,
+    /// Pictures of the contents that both have, and which of them stand elsewhere sideways,
+    /// have another size or show in only one of them.
+    pub pictures: usize,
+    pub pictures_moved: usize,
     /// Of the saved page: what stood where the live one has nothing of its kind.
     pub places_gone: usize,
     /// The other way round.
@@ -51,8 +58,19 @@ struct Start<'a> {
     letters: usize,
     /// Around its words.
     at: Rect,
-    /// The element it is in, the size of its letters in tenths of a pixel, and its left edge.
-    place: (&'a str, i64, i64),
+    place: Place<'a>,
+    /// Whether it goes on in another line, and so is about as wide as its column.
+    wraps: bool,
+}
+
+/// Where a kind of text stands. The order is that of the fields, so that places of one kind
+/// are sorted by their left edges.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct Place<'a> {
+    element: &'a str,
+    /// Of its letters, in tenths of a pixel.
+    size: i64,
+    left: i64,
 }
 
 fn starts(layout: &Layout) -> Vec<Start<'_>> {
@@ -76,8 +94,13 @@ fn starts(layout: &Layout) -> Vec<Start<'_>> {
         starts.push(Start {
             letters: words.iter().map(|word| word.chars().count()).sum(),
             words,
+            wraps: shown.iter().any(|word| word[1] >= first[1] + first[3]),
             at: around(shown.into_iter()),
-            place: (&text.element, size.round() as i64, first[0].round() as i64),
+            place: Place {
+                element: &text.element,
+                size: size.round() as i64,
+                left: first[0].round() as i64,
+            },
         });
     }
     starts
@@ -102,28 +125,106 @@ fn letters<'s, 'a: 's>(starts: impl IntoIterator<Item = &'s Start<'a>>) -> usize
     starts.into_iter().map(|start| start.letters).sum()
 }
 
-/// The letters of the first that stand where the others have nothing of their kind.
+/// The width of the column at each place, as far as text there fills it.
+fn columns<'a>(starts: &[Start<'a>]) -> BTreeMap<Place<'a>, f64> {
+    let mut columns = BTreeMap::new();
+    for start in starts {
+        let width = columns.entry(start.place).or_insert(0.0);
+        if start.wraps {
+            *width = start.at[2].max(*width);
+        }
+    }
+    columns
+}
+
+/// The letters of the first that stand where the others have nothing of their kind, or have
+/// a column of another width.
 fn nowhere_in(starts: &[Start], others: &[Start]) -> usize {
-    let mut places: BTreeMap<(&str, i64, i64), ()> = BTreeMap::new();
-    places.extend(others.iter().map(|other| (other.place, ())));
+    let (ours, theirs) = (columns(starts), columns(others));
+    let widest = |columns: &BTreeMap<Place, f64>, place: Place| {
+        let at = |left| Place { left, ..place };
+        let near = columns.range(at(place.left - NEAR)..=at(place.left + NEAR));
+        near.map(|(_, width)| *width).reduce(f64::max)
+    };
     let is_new = |start: &&Start| {
-        let (element, size, left) = start.place;
-        let near = (element, size, left - NEAR)..=(element, size, left + NEAR);
-        places.range(near).next().is_none()
+        let Some(theirs) = widest(&theirs, start.place) else {
+            return true;
+        };
+        let ours = widest(&ours, start.place).unwrap_or_default();
+        let both_filled = ours > 0.0 && theirs > 0.0;
+        both_filled && has_moved([0.0, 0.0, ours, 0.0], [0.0, 0.0, theirs, 0.0], 0.0)
     };
     letters(starts.iter().filter(is_new))
 }
 
+/// The letters of the starts whose text is in the other layout too, but does not show there.
+fn hidden_in(starts: &[Start], other: &Layout) -> usize {
+    let is_shown = |text: &&Text| {
+        let mut places = text.words.iter().filter_map(|(_, place)| *place);
+        places.any(|place| place.shown == Shown::Yes)
+    };
+    let (shown, hidden): (Vec<&Text>, Vec<&Text>) = other.texts.iter().partition(is_shown);
+    let written =
+        |texts: Vec<&'_ Text>| -> HashSet<Vec<String>> { texts.into_iter().map(written).collect() };
+    let (shown, hidden) = (written(shown), written(hidden));
+    let is_hidden = |start: &&Start| {
+        let words: Vec<String> = start.words.iter().map(|word| (*word).to_owned()).collect();
+        hidden.contains(&words) && !shown.contains(&words)
+    };
+    letters(starts.iter().filter(is_hidden))
+}
+
+fn written(text: &Text) -> Vec<String> {
+    let words = text.words.iter().map(|(word, _)| word.clone());
+    words.filter(|word| !word.is_empty()).collect()
+}
+
+/// Every content picture that a page has once, by its address, with its place if it shows.
+fn pictures(layout: &Layout) -> HashMap<&str, Option<Rect>> {
+    let mut found: HashMap<&str, Vec<&Picture>> = HashMap::new();
+    let images = layout.pictures.iter();
+    for picture in images.filter(|picture| picture.kind == PictureKind::Image) {
+        found.entry(&picture.address).or_default().push(picture);
+    }
+    let found = found.into_iter();
+    found
+        .filter_map(|(address, pictures)| match pictures[..] {
+            [one] => {
+                let is_shown = one.place.shown == Shown::Yes;
+                Some((address, is_shown.then_some(one.place.at)))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// How many content pictures both have, and how many of them are elsewhere or changed.
+fn moved_pictures(saved: &Layout, live: &Layout) -> (usize, usize) {
+    let (before, now) = (pictures(saved), pictures(live));
+    let (mut both, mut moved) = (0, 0);
+    for (address, before) in &before {
+        let Some(now) = now.get(address) else {
+            continue;
+        };
+        both += 1;
+        moved += usize::from(match (before, now) {
+            (None, None) => false,
+            (Some(before), Some(now)) => {
+                let resized = |side: usize| is_resized(before[side], now[side]);
+                has_moved(*before, *now, 0.0) || resized(2) || resized(3)
+            }
+            _ => true,
+        });
+    }
+    (both, moved)
+}
+
 fn has_same_contents(saved: &Layout, live: &Layout) -> bool {
     let texts = |layout: &Layout| -> Vec<(Vec<String>, Option<String>)> {
-        let texts = layout.texts.iter().map(|text| {
-            let words = text.words.iter().map(|(word, _)| word.clone());
-            (
-                words.filter(|word| !word.is_empty()).collect(),
-                text.link.clone(),
-            )
-        });
-        texts.collect()
+        let texts = layout.texts.iter();
+        texts
+            .map(|text| (written(text), text.link.clone()))
+            .collect()
     };
     let pictures = |layout: &Layout| -> Vec<(String, Option<String>)> {
         let pictures = layout.pictures.iter();
@@ -148,25 +249,41 @@ impl Drift {
             // New contents above a text move it down, and those say nothing.
             let is_lower = (now.at[1] - before.at[1]).abs() > MOVED;
             has_moved(before.at, now.at, 0.0)
-                || before.place.1 != now.place.1
+                || before.place.size != now.place.size
                 || (same_contents && is_lower)
         };
+        let hidden = hidden_in(&before, live);
+        let shown_now = hidden_in(&now, saved);
+        let (pictures, pictures_moved) = moved_pictures(saved, live);
         Drift {
             same_contents,
+            pictures,
+            pictures_moved,
             saved: letters(&before),
             live: letters(&now),
-            in_common: letters(both.iter().map(|(before, _)| *before)),
-            moved: letters(both.iter().filter(is_elsewhere).map(|(before, _)| *before)),
+            in_common: letters(both.iter().map(|(before, _)| *before)) + hidden + shown_now,
+            moved: letters(both.iter().filter(is_elsewhere).map(|(before, _)| *before))
+                + hidden
+                + shown_now,
             places_gone: nowhere_in(&before, &now),
             places_new: nowhere_in(&now, &before),
         }
+    }
+
+    /// How much of the text moved or lost its place, in thousandths.
+    fn extent(&self) -> usize {
+        let share = |part: usize, all: usize| part * 1000 / all.max(1);
+        share(self.moved, self.in_common)
+            .max(share(self.places_gone, self.saved))
+            .max(share(self.pictures_moved, self.pictures))
     }
 
     pub fn verdict(&self) -> Verdict {
         let says_enough = self.in_common * 100 >= self.saved * LEAST_IN_COMMON;
         let has_moved = self.moved * 100 > self.in_common * MOST_OUT_OF_PLACE;
         let is_another = self.places_gone * 100 > self.saved * MOST_PLACES_GONE;
-        if (says_enough && has_moved) || is_another {
+        let have_pictures_moved = self.pictures_moved * 100 > self.pictures * MOST_PICTURES_MOVED;
+        if (says_enough && has_moved) || is_another || have_pictures_moved {
             Verdict::ChangedLayout
         } else if self.same_contents {
             Verdict::Same
@@ -179,7 +296,7 @@ impl Drift {
 /// Why nobody knows how a live page is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NotCompared {
-    /// Its server gave neither the page nor said that it is gone.
+    /// Its server neither gave the page nor said that it is gone, such as with 403.
     Status(u16),
     /// Its `robots.txt` does not allow programs to ask for it.
     NotAllowed,
@@ -187,6 +304,8 @@ pub enum NotCompared {
     NotArrived,
     /// The system engine did not show the live page or its saved copy.
     NotRecorded,
+    /// The last visit had nothing to keep of it: it was gone, not compared, or not visited.
+    NotKept,
 }
 
 /// What a visit found out about a page.
@@ -212,7 +331,8 @@ impl Found {
                 return Found::NotCompared(NotCompared::NotRecorded);
             };
             let drift = Drift::between(&before.layout, &now.layout);
-            let is_worse = |(_, other): &(View, Drift)| drift.verdict() > other.verdict();
+            let rank = |drift: &Drift| (drift.verdict(), drift.extent());
+            let is_worse = |(_, other): &(View, Drift)| rank(&drift) > rank(other);
             if worst.as_ref().is_none_or(is_worse) {
                 worst = Some((before.view, drift));
             }
@@ -244,6 +364,7 @@ impl Found {
                     NotCompared::NotRecorded => {
                         "the system engine did not show both copies".to_owned()
                     }
+                    NotCompared::NotKept => "the last visit kept nothing of it".to_owned(),
                 };
                 format!("not compared: {why}")
             }
@@ -264,19 +385,21 @@ impl Report {
     pub fn text(&self) -> String {
         let mut text =
             "| Page | Live, compared with the saved copy | Text in common | of that moved \
-             | Places gone | Places new |\n| --- | --- | ---: | ---: | ---: | ---: |\n"
+             | Pictures moved | Places gone | Places new |\n\
+             | --- | --- | ---: | ---: | ---: | ---: | ---: |\n"
                 .to_owned();
         for row in &self.0 {
             let numbers = match &row.found {
                 Found::Drifted(_, drift) => [
                     (drift.in_common, drift.saved),
                     (drift.moved, drift.in_common),
+                    (drift.pictures_moved, drift.pictures),
                     (drift.places_gone, drift.saved),
                     (drift.places_new, drift.live),
                 ]
                 .map(|(part, all)| format!("{}%", (part * 100).div_ceil(all.max(1))))
                 .join(" | "),
-                _ => " | | | ".to_owned(),
+                _ => " | | | | ".to_owned(),
             };
             let found = row.found.text(&row.address);
             text += &format!("| {} | {found} | {numbers} |\n", row.name);

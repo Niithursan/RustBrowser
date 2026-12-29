@@ -47,16 +47,22 @@ pub fn visit_in<N: Network + 'static>(
     let client = Rc::new(RefCell::new(client));
     for (number, page) in pages.iter().enumerate() {
         eprintln!("  {}", page.address);
+        let files = match page.folder.files() {
+            Ok(files) => files.into_iter(),
+            Err(why) => {
+                visited(number, not_recorded("its saved copy", &why).into());
+                continue;
+            }
+        };
         // Pictures seldom change without another address. So most of a page's files are not
         // asked for, and its style sheets always are.
-        let saved = page.folder.files().unwrap_or_default().into_iter();
         let is_picture = |kind: &str| kind.starts_with("image/");
         client.borrow_mut().know(
-            saved.filter(|got| {
+            files.filter(|got| {
                 got.status == 200 && got.header("content-type").is_some_and(is_picture)
             }),
         );
-        visited(number, visit_one(browser, &client, page)?);
+        visited(number, visit_one(browser, &client, page));
     }
     Ok(())
 }
@@ -65,29 +71,40 @@ fn visit_one<N: Network + 'static>(
     browser: &mut Browser,
     client: &Rc<RefCell<Client<N>>>,
     page: &Wanted,
-) -> Result<Visited> {
-    browser.without_cache()?;
+) -> Visited {
+    if let Err(why) = browser.without_cache() {
+        return not_recorded("the live page", &why).into();
+    }
     let collected = collect(browser, client);
-    let live = record_open(browser, &page.address, &page.views, LONGEST);
-    let not_live = trouble(&collected.take());
-    let not_recorded = |what: &str, why: String| {
-        eprintln!("    {what} was not recorded: {why}");
-        Found::NotCompared(NotCompared::NotRecorded)
-    };
-    let live = match (not_live, live) {
-        (Some(why), _) => return Ok(why.into()),
-        (None, Err(why)) => return Ok(not_recorded("the live page", why).into()),
-        (None, Ok(live)) => live,
+    // Once to fetch its files, which takes long because of the pauses, and once with all of
+    // them at hand, as its saved copy has them: a font that comes late may never be shown.
+    let mut open = || record_open(browser, &page.address, &page.views, LONGEST);
+    let fetched = open();
+    if let Some(why) = trouble(&collected.borrow()) {
+        return why.into();
+    }
+    let live = fetched.and_then(|_| open());
+    if let Some(why) = trouble(&collected.take()) {
+        return why.into();
+    }
+    let live = match live {
+        Ok(live) => live,
+        Err(why) => return not_recorded("the live page", &why).into(),
     };
     // Anew, as WebView2 may have become another since the copy was saved.
-    Ok(match record_in(browser, &page.folder, &page.views) {
-        Err(why) => not_recorded("its saved copy", why).into(),
+    match record_in(browser, &page.folder, &page.views) {
+        Err(why) => not_recorded("its saved copy", &why).into(),
         Ok(saved) => Visited {
             found: Found::between(&saved, &live),
             saved,
             live,
         },
-    })
+    }
+}
+
+fn not_recorded(what: &str, why: &str) -> Found {
+    eprintln!("    {what} was not recorded: {why}");
+    Found::NotCompared(NotCompared::NotRecorded)
 }
 
 /// Why what the browser shows is not the page.

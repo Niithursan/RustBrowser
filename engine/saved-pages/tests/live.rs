@@ -14,14 +14,20 @@ fn layout(html: &str) -> Layout {
          .side {{ float: left; width: 300px }} .main {{ margin-left: 400px; width: 800px }}
          h2 {{ font-size: 24px }}</style>{html}"
     );
-    let file = Got {
-        address: ADDRESS.into(),
+    let file = |address: &str, kind: &str, bytes: &[u8]| Got {
+        address: address.into(),
         moved_to: None,
         status: 200,
-        headers: vec![("content-type".into(), "text/html".into())],
-        bytes: html.into_bytes(),
+        headers: vec![("content-type".into(), kind.into())],
+        bytes: bytes.to_vec(),
     };
-    let opened = own::open(&[file], View::WIDE, own::fonts().unwrap()).unwrap();
+    let picture = include_bytes!("../../pages/pictures-scene.png");
+    let files = [
+        file(ADDRESS, "text/html", html.as_bytes()),
+        file("https://ours.example/a.png", "image/png", picture),
+        file("https://ours.example/b.png", "image/png", picture),
+    ];
+    let opened = own::open(&files, View::WIDE, own::fonts().unwrap()).unwrap();
     assert!(opened.is_whole);
     opened.layout
 }
@@ -102,6 +108,52 @@ fn a_column_that_moved_is_a_changed_layout_with_new_stories_too() {
     assert_eq!(verdict(&news("monday"), &friday), Verdict::ChangedLayout);
 }
 
+/// Nothing says so but its lines: it begins at the same edge, and no story is an old one.
+#[test]
+fn a_narrower_column_of_new_stories_is_a_changed_layout() {
+    let long = |day: &str| {
+        let words = format!("{day}word ").repeat(60);
+        format!("{SIDE}<div class=main><p>{words}</p><p>{words} more</p></div>")
+    };
+    let narrow = long("friday") + "<style>.main { width: 400px }</style>";
+    assert_eq!(
+        verdict(&long("monday"), &long("friday")),
+        Verdict::NewContents
+    );
+    assert_eq!(verdict(&long("monday"), &narrow), Verdict::ChangedLayout);
+}
+
+#[test]
+fn text_that_only_one_copy_shows_is_a_changed_layout() {
+    let open = news("monday");
+    let hidden = format!("{open}<style>h2 {{ display: none }}</style>");
+    assert_eq!(verdict(&open, &hidden), Verdict::ChangedLayout);
+    assert_eq!(verdict(&hidden, &open), Verdict::ChangedLayout);
+}
+
+#[test]
+fn a_picture_that_moved_or_has_another_size_is_a_changed_layout() {
+    let page = |style: &str| {
+        let pictures = "<img src=/a.png alt=A width=90 height=60><br>
+             <img src=/b.png alt=B width=90 height=60>";
+        format!(
+            "{}{pictures}<style>img {{ {style} }}</style>",
+            news("monday")
+        )
+    };
+    let old = page("");
+    for style in ["width: 200px", "margin-left: 90px", "visibility: hidden"] {
+        assert_eq!(
+            verdict(&old, &page(style)),
+            Verdict::ChangedLayout,
+            "{style}"
+        );
+    }
+    assert_eq!(verdict(&old, &page("margin-left: 9px")), Verdict::Same);
+    // Without a box it is in no recording, as if the page had it no more.
+    assert_eq!(verdict(&old, &page("display: none")), Verdict::NewContents);
+}
+
 /// With new contents above it everything moves down, which says nothing. Without any, only a
 /// style can have done it.
 #[test]
@@ -153,6 +205,16 @@ fn the_view_that_changed_most_decides_for_a_page() {
         (view, drift.verdict()),
         (View::NARROW, Verdict::ChangedLayout)
     );
+    // Also if none of them changed enough to say so: the report has its numbers.
+    let little = old.replace("<p>Archive", "<p style='margin-left: 90px'>Archive");
+    let live = [
+        recording(View::WIDE, &old),
+        recording(View::NARROW, &little),
+    ];
+    let Found::Drifted(view, drift) = Found::between(&saved, &live) else {
+        panic!()
+    };
+    assert_eq!((view, drift.verdict()), (View::NARROW, Verdict::Same));
     // A view that was not opened on the live site is not passed over.
     let found = Found::between(&saved, &live[..1]);
     assert_eq!(found, Found::NotCompared(NotCompared::NotRecorded));
@@ -205,11 +267,11 @@ fn the_report_has_names_numbers_and_addresses_and_no_text_of_a_page() {
     assert!(report.is_whole());
     report
         .0
-        .push(row("busy", Found::NotCompared(NotCompared::Status(503))));
+        .push(row("busy", Found::NotCompared(NotCompared::Status(403))));
     assert!(
         report
             .text()
-            .contains("not compared: its server answers 503")
+            .contains("not compared: its server answers 403")
     );
     assert!(!report.is_whole(), "nobody knows how that page is");
 }
@@ -238,7 +300,10 @@ fn ci_refuses_to_visit_and_no_workflow_asks_it_to() {
             let path = entry.unwrap().path();
             if path.is_dir() {
                 folders.push(path);
-            } else if path.extension().is_some_and(|ending| ending == "yml") {
+            } else if path
+                .extension()
+                .is_some_and(|ending| ending == "yml" || ending == "yaml")
+            {
                 let text = std::fs::read_to_string(&path).unwrap();
                 let mut lines = text.lines();
                 let asks = |line: &str| {

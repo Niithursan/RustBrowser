@@ -48,6 +48,13 @@ const NEWS: &str = "<!doctype html><title>News</title><link rel=stylesheet href=
 <p>Always here</p><main><h1>Monday news</h1><p>What happened on Monday</p>
 <img src=/dot.gif width=40 height=30></main>";
 
+/// With a font of its own, which the system engine does without if it comes late.
+const LETTERED: &str = "<!doctype html><title>Letters</title><style>
+@font-face { font-family: Wide; src: url(/wide.ttf); font-display: fallback }
+p { font: 40px Wide, serif; width: 600px }</style><p>iiii iiii iiii iiii iiii iiii iiii iiii</p>
+<p>What stands below it</p>";
+const FONT: &[u8] = include_bytes!("../../fonts/LiberationMono-Regular.ttf");
+
 /// For the reading tasks. The texts are numbered from 0, that in the closed part included.
 const TASKS: &str =
     "<!doctype html><title>Tasks</title><style>body { margin: 0; font: 16px/20px sans-serif }
@@ -176,6 +183,19 @@ impl Network for Later {
             "/news" => answer(200, html, &NEWS.replace("Monday", "Friday")),
             "/moved" => answer(301, &[("location", "/new-place")], ""),
             "/new-place" => answer(200, html, "<img src=/not-needed.gif>"),
+            "/lettered" => answer(200, html, LETTERED),
+            "/wide.ttf" => {
+                // Longer than the system engine waits for a font of this kind.
+                std::thread::sleep(Duration::from_secs(4));
+                let headers = vec![("content-type".to_owned(), b"font/ttf".to_vec())];
+                Ok((
+                    Answer {
+                        status: 200,
+                        headers,
+                    },
+                    FONT.to_vec(),
+                ))
+            }
             "/restyled" => answer(200, html, NEWS),
             "/news.css" if self.asked.borrow().contains(&"/restyled".to_owned()) => answer(
                 200,
@@ -277,6 +297,27 @@ fn check_visit(browser: &mut Browser, pages: &Path) {
         assert!(!asked.iter().any(|path| path == never), "{asked:?}");
     }
     assert_eq!(sums(), before, "a visit changes no saved page");
+
+    let lettered = wanted("lettered");
+    let mut files = page(&lettered.address);
+    files[0].bytes = LETTERED.as_bytes().to_vec();
+    files[1].address = "https://ours.example/wide.ttf".to_owned();
+    files[1].headers[0].1 = "font/ttf".to_owned();
+    files[1].bytes = FONT.to_vec();
+    let saved = all[0].folder.page().unwrap();
+    let saved = SavedPage {
+        address: lettered.address.clone(),
+        ..saved
+    };
+    lettered.folder.save(saved, &files).unwrap();
+    let later = Later {
+        asked: Rc::default(),
+    };
+    visit_in(browser, Client::new(later), &[lettered], |_, visited| {
+        let differ = differences(&visited.saved[0], &visited.live[0]);
+        assert_eq!(differ, Vec::<String>::new(), "slow files change nothing");
+    })
+    .unwrap();
 
     // With another client, so that the new style sheet is asked for.
     let later = Later {

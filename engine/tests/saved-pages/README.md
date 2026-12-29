@@ -354,7 +354,9 @@ judging, so that a redesign is known before then. It changes no saved page.
 
 - **How it visits:** as pages are saved (above): WebView2 with scripts off, one request at a
   time, with the pauses and the rules of each site. A picture that was saved with the page
-  is not asked for again, so one that changed at the same address is not noticed.
+  is not asked for again, so one that changed at the same address is not noticed. The page
+  is recorded only once all its files are there: with a font that comes late, WebView2 shows
+  another one.
 - **What a person opens:** the pages of Project Gutenberg and lite.cnn.com, which want no
   programs. The command lists them, and asks those sites for nothing. Open each one and look
   whether its reading tasks (issue #182) still work as before.
@@ -365,24 +367,27 @@ judging, so that a redesign is known before then. It changes no saved page.
 | --- | --- |
 | The same | Every word, link and content picture is as it was, and so is the layout |
 | New contents only | Something of that is another, but it looks as before. New stories, comments and edits are no reason to do anything |
-| Changed layout | More than 10% of the letters that both copies have moved sideways by more than 24 pixels, got another size, or are in a column more than a quarter and 40 pixels wider or narrower. Or more than 40% of the saved copy's letters stood where the live page has nothing of their kind: the same element, with letters of the same size, within 8 pixels of the same left edge |
+| Changed layout | More than 10% of the letters that both copies have moved sideways by more than 24 pixels, got another size, or are in a column more than a quarter and 40 pixels wider or narrower. Or more than 40% of the saved copy's letters stood where the live page has nothing of their kind: the same element, with letters of the same size, within 8 pixels of the same left edge. Or more than 25% of the content pictures that both have moved or got another size |
 | Gone | Its server answers 404 or 410, or leads to another address, which is named |
 | Not compared | The site answered something else, refuses programs, or a file did not arrive. The command then fails. Try that page again later, by its name |
 
 Only text that begins a line or a column counts, as the place of any other goes by the
 words before it. Text that both copies have counts only if it is at least 10% of the saved
-one. Text that moved down counts only if the contents are the same, because new contents
-move everything below them. The 40% comes from the saved pages themselves: two pages of one
-site with the same layout and other contents came to 23% at most, and two with another
-layout to 62% at least.
+one. Text that only one of them shows counts as moved, and a column has to be about as wide
+as before to be in its place. Text that moved down counts only if the contents are the same,
+because new contents move everything below them. The 40% and the 25% come from the saved
+pages themselves: two pages of one site with the same layout and other contents came to 26%
+of places gone and 23% of pictures moved at most, and two with another layout to 82% of
+places gone at least.
 
 So the verdict is a hint, and a person decides. The numbers behind it are in the report:
 look at a page also if a few percent of its text moved, as a menu or a column at the side
 has little text. Colours, drawings, backgrounds and text that a style sheet makes are not
-compared.
+compared, and a picture that is not displayed at all counts as other contents.
 
 What it saw is kept in `target/live-pages` until the next visit, and `live --kept` compares
-that once more without asking the sites. It has text of the pages, so never publish it. The
+that once more without asking the sites. Of a page that was gone or not compared nothing is
+kept, and `--kept` says so. The folder has text of the pages, so never publish it. The
 report has only names, addresses and numbers, and may be written on an issue.
 
 ## Replacing a page
@@ -396,13 +401,17 @@ engine:
 
 1. If the page has another address now, write that into `pages.txt`.
 2. Save and record it with `save NAME`, or `by-hand NAME` for Project Gutenberg and
-   lite.cnn.com. That removes the old copy with its recordings, budget and times.
+   lite.cnn.com. That removes the old copy with its recordings, budget and times. If the
+   page is the first of a pair in `tasks::WAYS`, such as `hacker-news-front`, save the page
+   that its link leads to in the same change, because a new front page has other links.
 3. Measure it with `measure NAME`, with nothing else running, and ask for its answers with
    `answers NAME`.
-4. Run `check`, `judge`, `tasks`, `memory --both-zooms` and `speed` for it.
+4. Run `check`, `judge`, `tasks`, `memory --both-zooms` and `speed` for it. If `tasks` finds
+   a task that the list does not have, `tasks --update-list` adds it.
 5. If it fails any of the first ones, write `left REASON` in its line in `counting.txt`,
    `tasks.txt` or `memory.txt`, and open an issue. It has to pass again before the final
-   judging.
+   judging. Then set its line back to `counts` by hand, as `--update-list` leaves a line
+   with `left` alone.
 6. Commit the page's folder and its file in `answers/` to the private repository, with the
    reason. Its history keeps the old copy.
 7. Commit the lists here, with the same reason, open a pull request, and push both

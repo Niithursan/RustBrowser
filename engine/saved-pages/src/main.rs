@@ -229,7 +229,7 @@ impl Work {
     /// Where what the system engine showed for this page in the last visit is kept: the
     /// saved copy and the live page. It has text of the page, so it is beside the private
     /// repository and not in this one.
-    fn visited(&self, entry: &Entry) -> [Folder; 2] {
+    fn kept_from_visit(&self, entry: &Entry) -> [Folder; 2] {
         let page = self.root.with_file_name("live-pages").join(&entry.name);
         ["saved", "live"].map(|copy| Folder::at(&page.join(copy)))
     }
@@ -267,14 +267,14 @@ impl Work {
             if entry.by_hand() {
                 return Found::ByHand;
             }
-            let read = self.visited(entry).map(|copy| {
+            let read = self.kept_from_visit(entry).map(|copy| {
                 let views = entry.views().into_iter();
                 let recordings = views.map(|view| copy.read(&view.file()));
                 recordings.collect::<Result<Vec<Recording>, String>>()
             });
             match read {
                 [Ok(saved), Ok(live)] => Found::between(&saved, &live),
-                _ => Found::NotCompared(NotCompared::NotRecorded),
+                _ => Found::NotCompared(NotCompared::NotKept),
             }
         };
         let rows = pages.iter();
@@ -536,22 +536,22 @@ mod system_engine {
             let (by_hand, asked): (Vec<usize>, Vec<usize>) =
                 pages.iter().partition(|page| is_by_hand(page));
             let mut rows = Vec::new();
-            let mut not_kept = Ok(());
             let client = Client::new(Internet::default());
             windows::visit(client, &self.wanted(&asked), |number, visited| {
                 let page = asked[number];
-                let kept = self.keep_visit(page, &visited);
-                not_kept = std::mem::replace(&mut not_kept, Ok(())).and(kept);
+                // The report still counts, and nobody should have to visit again for it.
+                if let Err(why) = self.keep_visit(page, &visited) {
+                    eprintln!("    what was seen could not be kept: {why}");
+                }
                 rows.push(self.row(page, visited.found));
             })?;
-            not_kept?;
             rows.extend(by_hand.iter().map(|&page| self.row(page, Found::ByHand)));
             Ok(Report(rows))
         }
 
         /// In place of what the visit before saw.
         fn keep_visit(&self, page: usize, visited: &windows::Visited) -> Result<(), String> {
-            let copies = self.visited(&self.entries[page]);
+            let copies = self.kept_from_visit(&self.entries[page]);
             for (copy, recordings) in copies.iter().zip([&visited.saved, &visited.live]) {
                 if copy.path().exists() {
                     std::fs::remove_dir_all(copy.path())
