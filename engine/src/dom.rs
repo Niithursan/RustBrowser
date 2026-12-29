@@ -468,9 +468,19 @@ impl Document {
 
     /// It has no doctype, or an old one, and so follows the rules of old browsers.
     pub fn in_quirks_mode(&self) -> bool {
-        let root = self.nodes.get(self.root).map(|node| &node.data);
-        let quirks = QuirksMode::Quirks;
-        matches!(root, Some(NodeData::Document { quirks: mode }) if *mode == quirks)
+        self.quirks_mode() == QuirksMode::Quirks
+    }
+
+    /// Its lines are as tall as old browsers had them, which some old doctypes ask for too.
+    pub fn has_quirky_lines(&self) -> bool {
+        self.quirks_mode() != QuirksMode::NoQuirks
+    }
+
+    fn quirks_mode(&self) -> QuirksMode {
+        match self.nodes.get(self.root).map(|node| &node.data) {
+            Some(NodeData::Document { quirks }) => *quirks,
+            _ => QuirksMode::NoQuirks,
+        }
     }
 
     /// Every node in document order, without recursion. Template contents are

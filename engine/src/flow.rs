@@ -432,8 +432,9 @@ pub enum Token {
     },
     /// The bullet of a list item, by its run.
     Bullet(usize),
-    /// A forced line break. What comes after it goes below these floats.
-    Break(Clear),
+    /// A forced line break. What comes after it goes below these floats. A `<br>` says
+    /// which one it is.
+    Break(Clear, Option<NodeId>),
     InlineBlock {
         /// In [`FlowTree::boxes`].
         flow: usize,
@@ -453,7 +454,7 @@ impl Token {
             Token::Text(_)
             | Token::Tab { .. }
             | Token::Bullet(_)
-            | Token::Break(_)
+            | Token::Break(..)
             | Token::InlineBlock { .. } => true,
             Token::Open(_) | Token::Close(_) | Token::Float(_) | Token::Out(_) => false,
         }
@@ -601,7 +602,7 @@ enum Item {
         at: usize,
     },
     Bullet(usize),
-    Break(Clear),
+    Break(Clear, Option<NodeId>),
     /// A zero-width space of no run, for `<wbr>`.
     WordBreak,
     InlineBlock {
@@ -939,7 +940,7 @@ impl Building {
                 NodeData::Element(e) => {
                     counters.count(Some((source.node, e)), style);
                     if e.is(Namespace::Html, "br") {
-                        reading.line_break(style.clear);
+                        reading.line_break(style.clear, Some(source.node));
                         continue;
                     }
                     if e.is(Namespace::Html, "wbr") {
@@ -1436,7 +1437,7 @@ impl Reading<'_> {
             made.keeps_baseline = true;
         }
         if text.is_empty() {
-            self.line_break(Clear::default());
+            self.line_break(Clear::default(), None);
         } else {
             self.words(source, pseudo, text);
         }
@@ -1940,6 +1941,15 @@ impl Reading<'_> {
         }
         let source = self.tree.boxes.get(closed.flow).map(|b| b.source);
         let style = source.and_then(|source| source.style(self.styles));
+        if self.document.in_quirks_mode()
+            && self.tree.boxes[closed.flow].height_matters
+            && style.is_some_and(passes_height_on)
+            && let Some(around) = self.containers.last()
+            && let Some(around) = self.tree.boxes.get_mut(around.flow)
+        {
+            // What goes by this one's height goes by the one around it.
+            around.height_matters = true;
+        }
         if style.is_some_and(|style| style.display.is_table()) {
             let boxes = &self.tree.boxes;
             let nested = self.nested();
@@ -1991,15 +2001,18 @@ impl Reading<'_> {
         let holder = self.tree.boxes.get(container.flow);
         let bare = holder.is_some_and(|h| h.marker.is_some() && h.contents.iter().all(aside));
         if bare && container.paragraph.as_ref().is_none_or(|p| !p.solid) {
-            container.paragraph().0.line_break(0, Clear::default());
+            container
+                .paragraph()
+                .0
+                .line_break(0, Clear::default(), None);
         }
     }
 
-    fn line_break(&mut self, clear: Clear) {
+    fn line_break(&mut self, clear: Clear, node: Option<NodeId>) {
         self.open_text_item();
         self.make_way(Kind::Content);
         if let Some(container) = self.containers.last_mut() {
-            container.paragraph().0.line_break(0, clear);
+            container.paragraph().0.line_break(0, clear, node);
         }
     }
 
@@ -2120,6 +2133,16 @@ fn goes_by_height(style: &ComputedStyle) -> bool {
     let offsets = [&style.offset[TOP], &style.offset[BOTTOM]];
     heights.into_iter().any(Size::has_percentage)
         || (moved && offsets.into_iter().any(Size::has_percentage))
+}
+
+/// Whether percentages in such a box without a height are of the height of the box around
+/// it in quirks mode.
+pub fn passes_height_on(style: &ComputedStyle) -> bool {
+    style.height == Size::Auto
+        && style.display != Display::Cell
+        && !style.display.holds_items()
+        && !style.position.out_of_flow()
+        && !style.columns.divides()
 }
 
 impl FlowTree {
@@ -2307,10 +2330,10 @@ impl Builder {
         }
     }
 
-    fn line_break(&mut self, from: usize, clear: Clear) {
+    fn line_break(&mut self, from: usize, clear: Clear, node: Option<NodeId>) {
         self.content();
         self.push('\n', from);
-        self.items.push(Item::Break(clear));
+        self.items.push(Item::Break(clear, node));
         self.after_space = true;
         self.in_word = false;
     }
@@ -2346,7 +2369,7 @@ impl Builder {
             let mut shown = c;
             if is_white_space(c) {
                 if c == '\n' && space.keeps_line_feeds() {
-                    self.line_break(at, Clear::default());
+                    self.line_break(at, Clear::default(), None);
                     open = false;
                     before = Some(c);
                     continue;
@@ -2475,9 +2498,9 @@ impl Builder {
             match item {
                 Item::Open(inline) => cutter.add(Token::Open(inline), reached),
                 Item::Close(inline) => cutter.close(inline),
-                Item::Break(clear) => {
+                Item::Break(clear, node) => {
                     reached = after('\n', reached);
-                    cutter.add(Token::Break(clear), reached);
+                    cutter.add(Token::Break(clear, node), reached);
                     cutter.end_chunk(true);
                 }
                 Item::WordBreak => {
@@ -2719,7 +2742,7 @@ mod tests {
                         }
                         Token::Tab { .. } => out.push('\t'),
                         Token::Bullet(_) => out.push('*'),
-                        Token::Break(_) => out.push('/'),
+                        Token::Break(..) => out.push('/'),
                         Token::InlineBlock { .. } => out.push('#'),
                         Token::Float(_) => out.push('~'),
                         Token::Out(_) => out.push('^'),

@@ -32,8 +32,8 @@ Run the release build: the time limit is meant for it. `--help` lists every opti
 The report gives the share of milestone 2's picture tests that passes, milestone 1's
 share beside it, the tests that also need columns and the size and position checks apart from both, what crashed or hung, what was lost from the
 must-pass list, what newly passes, and the failures by area. In CI it is also in the job
-summary. `target/layout-tests/` then holds `results.tsv`, with each test's result and
-what the engine ignored on its page, and `pictures/`, with the test, its reference and
+summary. `target/layout-tests/` then holds `results.tsv`, with each test's result,
+what the engine ignored on its page and which share it counts in, and `pictures/`, with the test, its reference and
 the difference (red) of each failing test that was asked for or that is on the must-pass
 list.
 

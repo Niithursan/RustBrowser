@@ -1,4 +1,4 @@
-//! Colours as CSS writes them: the named colours, `transparent`,
+//! Colours as CSS writes them: the named and system colours, `transparent`,
 //! `currentcolor`, `#` with 3, 4, 6 or 8 hex digits, and `rgb()`/`rgba()` in
 //! both their comma and their space-separated forms, with transparency.
 
@@ -85,16 +85,19 @@ fn keyword(name: &str) -> Option<Color> {
         }
         _ => {}
     }
-    named(&lower)
+    named(&lower).or_else(|| find(SYSTEM, &lower))
 }
 
 /// The colour of a name, in any case.
 pub fn named(name: &str) -> Option<Color> {
-    let lower = name.to_ascii_lowercase();
-    let at = NAMED
-        .binary_search_by(|(name, _)| name.cmp(&lower.as_str()))
+    find(NAMED, &name.to_ascii_lowercase())
+}
+
+fn find(sorted: &[(&str, u32)], lower: &str) -> Option<Color> {
+    let at = sorted
+        .binary_search_by(|(name, _)| (*name).cmp(lower))
         .ok()?;
-    let rgb = NAMED[at].1;
+    let rgb = sorted[at].1;
     Some(Color::opaque(
         (rgb >> 16) as u8,
         (rgb >> 8) as u8,
@@ -225,6 +228,58 @@ fn rgb(contents: &[Value]) -> Option<Color> {
         alpha: alpha.clamp(0.0, 1.0) as f32,
     })
 }
+
+/// The system colours of CSS Color 4 and the older ones that stand for them, as
+/// Edge has them in a light page, sorted by name. They are the same on every
+/// computer, so that a page cannot learn a person's settings from them. Only
+/// `InactiveCaptionText` is not Edge's (808080) but `GrayText`, which CSS Color 4 has it
+/// stand for.
+const SYSTEM: &[(&str, u32)] = &[
+    ("-webkit-activelink", 0xFF0000),
+    ("-webkit-link", 0x0000EE),
+    ("accentcolor", 0x0075FF),
+    ("accentcolortext", 0x000000),
+    ("activeborder", 0x000000),
+    ("activecaption", 0xFFFFFF),
+    ("activetext", 0x0066CC),
+    ("appworkspace", 0xFFFFFF),
+    ("background", 0xFFFFFF),
+    ("buttonborder", 0x000000),
+    ("buttonface", 0xF0F0F0),
+    ("buttonhighlight", 0xF0F0F0),
+    ("buttonshadow", 0xF0F0F0),
+    ("buttontext", 0x000000),
+    ("canvas", 0xFFFFFF),
+    ("canvastext", 0x000000),
+    ("captiontext", 0x000000),
+    ("field", 0xFFFFFF),
+    ("fieldtext", 0x000000),
+    ("graytext", 0x6D6D6D),
+    ("highlight", 0x0078D4),
+    ("highlighttext", 0xFFFFFF),
+    ("inactiveborder", 0x000000),
+    ("inactivecaption", 0xFFFFFF),
+    ("inactivecaptiontext", 0x6D6D6D),
+    ("infobackground", 0xFFFFFF),
+    ("infotext", 0x000000),
+    ("linktext", 0x0066CC),
+    ("mark", 0xFFFF00),
+    ("marktext", 0x000000),
+    ("menu", 0xFFFFFF),
+    ("menutext", 0x000000),
+    ("scrollbar", 0xFFFFFF),
+    ("selecteditem", 0x1967D2),
+    ("selecteditemtext", 0xFFFFFF),
+    ("threeddarkshadow", 0x000000),
+    ("threedface", 0xF0F0F0),
+    ("threedhighlight", 0x000000),
+    ("threedlightshadow", 0x000000),
+    ("threedshadow", 0x000000),
+    ("visitedtext", 0x0066CC),
+    ("window", 0xFFFFFF),
+    ("windowframe", 0x000000),
+    ("windowtext", 0x000000),
+];
 
 /// The named colours of CSS Color 4, sorted by name, as `0xRRGGBB`.
 const NAMED: &[(&str, u32)] = &[
@@ -391,6 +446,33 @@ mod tests {
     fn the_named_colours_are_sorted_for_searching() {
         assert!(NAMED.windows(2).all(|w| w[0].0 < w[1].0));
         assert_eq!(NAMED.len(), 148);
+    }
+
+    /// Edge's values in a light page, measured on Windows 11.
+    #[test]
+    fn system_colours_are_the_light_ones_of_edge() {
+        assert!(SYSTEM.windows(2).all(|w| w[0].0 < w[1].0));
+        for (names, expected) in [
+            ("Canvas Field Window Menu Scrollbar", "rgb(255, 255, 255)"),
+            (
+                "CanvasText FieldText ButtonText ButtonBorder",
+                "rgb(0, 0, 0)",
+            ),
+            ("ThreeDShadow WindowFrame infotext", "rgb(0, 0, 0)"),
+            ("buttonface THREEDFACE ButtonShadow", "rgb(240, 240, 240)"),
+            ("GrayText InactiveCaptionText", "rgb(109, 109, 109)"),
+            ("LinkText VisitedText ActiveText", "rgb(0, 102, 204)"),
+            ("Highlight", "rgb(0, 120, 212)"),
+            ("Mark", "rgb(255, 255, 0)"),
+            ("-webkit-link", "rgb(0, 0, 238)"),
+        ] {
+            for name in names.split(' ') {
+                assert_eq!(read(name).as_deref(), Some(expected), "{name}");
+            }
+        }
+        assert_eq!(read("CanvasTexts"), None);
+        // HTML's old attributes know only the names of CSS.
+        assert_eq!(named("window"), None);
     }
 
     #[test]

@@ -282,15 +282,16 @@ fn say_why_not(tests: &[&Test]) {
     }
 }
 
-/// Writes one line for each test: its name, how it ended, and what the engine
-/// ignored on its page.
+/// Writes one line for each test: its name, how it ended, what the engine
+/// ignored on its page, and which share it counts in.
 fn write_results(out: &Path, tests: &[&Test], answers: &[Answer]) -> Result<(), String> {
-    let mut text = "test\tresult\tignored\n".to_owned();
+    let mut text = "test\tresult\tignored\tcounts in\n".to_owned();
     for (test, answer) in tests.iter().zip(answers) {
         let line = [
             test.name.clone(),
             report::says(&answer.outcome),
             answer.ignored.join(", "),
+            test.counted_in().to_owned(),
         ];
         let line = line.map(|field| field.replace(['\t', '\n', '\r'], " "));
         text.push_str(&line.join("\t"));

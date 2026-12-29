@@ -476,7 +476,13 @@ impl Layout {
             wraps: style.wrap.wraps,
             width: frame.content_width,
             height: frame.height.map(|height| frame.clamp(height).max(0.0)),
-            limits: (frame.min_height, frame.max_height),
+            // As in Edge, a column does not share out what only makes the body as tall as
+            // the page in quirks mode.
+            limits: if column {
+                (frame.own_min_height, frame.max_height)
+            } else {
+                (frame.min_height, frame.max_height)
+            },
             percent_height: frame.definite_height,
             gap,
             line_gap,
@@ -679,6 +685,8 @@ impl Layout {
             // Its height is within its limits already, or the one of its contents is
             // what is asked for.
             (sizing.min_height, sizing.max_height) = (0.0, f32::INFINITY);
+            // So nothing in it looks past it, also in quirks mode.
+            sizing.passes_on = None;
         }
         sizing
     }

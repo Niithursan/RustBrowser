@@ -1206,7 +1206,8 @@ other. Rules inside other rules, `@layer` and `@container` are ignored. Properti
 `justify-self`, which also moves blocks outside a grid), columns (`columns` with its parts,
 `column-gap`, `column-fill`, `column-rule` with its parts, `break-before`, `break-after` and
 `break-inside` with their old `page-break-` and `-webkit-column-break-` names, `orphans` and
-`widows`, but not `column-span`), `color`, text (`font` and its family, size, weight,
+`widows`, but not `column-span`), `color` (also by the names of system colours, such as
+`ButtonText`, with the same values on every computer), text (`font` and its family, size, weight,
 style and line height, `text-align` with `justify` and the `-webkit-` values that also move blocks, `text-indent`, `letter-spacing`,
 `word-spacing`, `text-transform`, `text-decoration` with its line and colour,
 `white-space` (with `break-spaces`), `word-break`, `overflow-wrap`, `vertical-align`), the box model (`width`,
@@ -1254,6 +1255,9 @@ finding room for the items of one grid is limited: past that, which takes many h
 items of different sizes, they go side by side below the rest. `subgrid`
 and masonry are ignored, `justify-self: baseline` counts as `start`, and a tick box stays
 square where Edge stretches its box.
+Pages in quirks mode (without a doctype, or with an old one) follow Edge as a whole too:
+percentage heights look past boxes without a height, the page fills its window, and lines
+are only as tall as what is on them, the last also in limited quirks mode.
 Columns follow Edge: they are as low as their contents allow, or filled one after the other
 with `column-fill: auto` in a box of a set height, and lines, list items and blocks go on in
 the next one. A divided box shows its upper edge in its first column and its lower edge in its

@@ -111,3 +111,96 @@ that the run reported differed, by their text). It would have needed
 a hinting instance kept for each font and size, and new pictures approved beside
 Edge. The owner decided on 2026-12-17 not to fit letter edges to whole pixels, so
 the engine keeps drawing letters unhinted.
+
+## Milestone 2 (#200): public layout tests
+
+Measured on 2026-12-28 for #256, on `feat/engine-public-tests-share`. The rest of
+milestone 2's result (saved pages, memory, speed) is in
+`engine/tests/saved-pages/README.md`.
+
+The 7,695 picture tests of web-platform-tests that milestone 2 counts, milestone 1's
+4,526 among them, at the pinned commit in `engine/tests/wpt-layout/commit.txt`, by the
+runner's `--full` mode on the owner's PC (Windows 11) and in the Linux container (Ubuntu
+24.04).
+
+| | Own engine | Edge |
+| --- | ---: | ---: |
+| Picture tests passed | 7,067 of 7,695 (91.8%) | 7,434 of 7,695 (96.6%) |
+| Those of milestone 1 alone | 4,162 of 4,526 (92.0%) | 4,343 of 4,526 (96.0%) |
+| Passed by both | 6,984 | 6,984 |
+| Tests that need columns too, not part of the share | 317 of 949 (33.4%) | 943 of 949 (99.4%) |
+| Script-free size and position checks that need only milestone 2's features | 88 of 105 (83.8%) | 105 of 105 |
+| All script-free size and position checks | 217 of 578 (37.5%) | 543 of 578 (93.9%) |
+| Pages that crashed or hung (654 crash tests and 14,033 other script-free pages beside the tests) | 0 | not measured |
+
+- The two systems give the same result for every test and page (23,909 lines compared).
+- Milestone 2's target was 80%. It was already met when #256 started, with 7,029 (91.3%).
+  #256 added 38: the system colours (23 tests), and the heights and line heights of quirks
+  mode. They were chosen as causes that the engine can fix within milestone 2's features and
+  that Edge passes.
+- **How Edge's figure was measured:** as for milestone 1, from Edge's own result on
+  [wpt.fyi](https://wpt.fyi) of 2026-12-11 (Edge 159.0.4402.55, WPT `9145fa2dc4`), for the
+  same test paths. A size and position check counts as passed there when all its subtests
+  pass.
+- 83 picture tests pass in our engine and fail in Edge.
+
+### What still fails, by cause
+
+628 picture tests fail. Each is counted once, under the first cause that applies.
+
+| Cause | Tests | In milestone 2? |
+| --- | ---: | --- |
+| Edge fails them too | 178 | Mixed |
+| The reference is blank, which the runner always fails | 21 | The runner's rule |
+| Letter shapes are not fitted to whole pixels (see milestone 1) | 80 | No: owner decision of 2026-12-17 |
+| Letters start at another quarter of a pixel, sideways, than those of the reference | 20 | Text is |
+| The test or its reference shows an SVG picture | 60 | No |
+| Sizes by the contents (`min-content` and its like) or `stretch` where only `width` or nothing has them | 31 | No |
+| `flex-wrap: balance` and `flex-line-count` | 23 | No |
+| `subgrid` | 21 | No |
+| `content` with a picture or with `attr()` of a type | 15 | No |
+| Several background pictures and other values of backgrounds | 12 | Only one picture was chosen |
+| `:nth-child(... of S)` | 12 | No |
+| `text-fit` | 6 | No |
+| `@media` with `sign()` or `calc()` of resolutions | 6 | No |
+| Other values, properties and rules that the engine lists as ignored | 17 | No |
+| Other differences from Edge | 126 | Mixed: see below |
+
+The 126 other differences, by area:
+
+- White space and line breaking: tabs and spaces kept by `pre-wrap`, line feeds between
+  Chinese or Japanese letters, places to break beside inline blocks and pictures: 14.
+- `@supports` with `at-rule()`, `font-format()`, `font-tech()` and pseudo-elements that the
+  engine does not have, and says so: 14.
+- Language-dependent text: quote marks (7) and `text-transform` (6): 13.
+- Fonts: web fonts other than Ahem, metric overrides, emoji, kerning across elements and
+  `system-ui`: 13.
+- Text encodings that the runner does not hand over
+  (`engine/tests/wpt-layout/README.md`): 12.
+- Pictures: percentage sizes in boxes that go by their contents (5) and colour profiles
+  (4): 9.
+- Floats and clearance in rare margin cases: 8.
+- Alignment of boxes out of the flow and of block containers (`align-content`): 7.
+- Tables as flex items that are stretched: 4.
+- Percentage offsets of a positioned table row: 3.
+- HTML list items whose list is not their parent: 3.
+- Single cases: 26.
+
+Of the 17 failing checks that need only milestone 2's features, 7 need `subgrid`, 3 need
+sizes by the contents or `stretch`, 3 ask for something the engine cannot say yet (scrolled
+sizes, padding), one says no size at all, and 3 are single cases.
+
+### Quirks mode
+
+Percentage heights look past boxes without a height, the root element and the body are at
+least as tall as the page area, and only what is on a line makes it taller (also in limited
+quirks mode). Known differences from Edge, measured on small pages:
+
+- `min-height` and `max-height` look past such boxes only beside a percentage `height`, as
+  the Quirks Mode standard names only `height`; in Edge they always do.
+- `<wbr>` does not make a line taller.
+- A body that is a table does not fill the page area.
+- A list item whose first line is in a box inside it can be less tall.
+- An inline element that holds a `<br>` of another line height can be less tall.
+- `quirks/line-height-preserved-segment-break` fails, in Edge too, and
+  `quirks/text-decoration-doesnt-propagate-into-tables/quirks` fails.
