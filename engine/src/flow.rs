@@ -1947,6 +1947,7 @@ impl Reading<'_> {
             && let Some(around) = self.containers.last()
             && let Some(around) = self.tree.boxes.get_mut(around.flow)
         {
+            // What goes by this one's height goes by the one around it.
             around.height_matters = true;
         }
         if style.is_some_and(|style| style.display.is_table()) {

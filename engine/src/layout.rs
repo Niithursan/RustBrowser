@@ -1760,15 +1760,18 @@ impl Layout {
             let edges = sizing.edge(TOP) + sizing.edge(BOTTOM);
             sizing.height = sizing.height.map(|height| (height - edges).max(0.0));
         }
-        if self.quirks && sizing.height.is_none() && passes_height_on(style) {
-            sizing.passes_on = height;
-        }
+        sizing.passes_on = height.filter(|_| self.passes_on(style, &sizing));
         if self.is_table(flow) {
             // It is never narrower than what is in it.
             let (least, _) = self.extremes.get(flow).copied().unwrap_or_default();
             sizing.min_width = sizing.min_width.max(least);
         }
         sizing
+    }
+
+    /// Whether percentages in a box of this size are of the height of the box around it.
+    fn passes_on(&self, style: &ComputedStyle, sizing: &Sizing) -> bool {
+        self.quirks && sizing.height.is_none() && passes_height_on(style)
     }
 
     /// The same for a box in this one. In quirks mode its percentages of a height can be
@@ -1785,8 +1788,7 @@ impl Layout {
         let mut sizing = self.sizing(flow, Some(parent.content_width), known);
         // What is of the height of a cell is right in it.
         let in_cell = self.style(parent.flow).display == Display::Cell;
-        let passes_on = self.quirks && sizing.height.is_none() && passes_height_on(style);
-        sizing.passes_on = around.filter(|_| passes_on && !in_cell);
+        sizing.passes_on = around.filter(|_| !in_cell && self.passes_on(style, &sizing));
         if self.fills_page(flow)
             && sizing.height.is_none()
             && let Some(height) = around
@@ -1817,12 +1819,13 @@ impl Layout {
             && style.display.as_block() == style.display
     }
 
-    /// The same for a block in the flow. One that stands for a control is only
+    /// [`Layout::sizing`] of a block in the flow. One that stands for a control is only
     /// as wide as it needs to be.
     fn block_sizing(&self, flow: usize, (width, height): ContainingSize) -> Sizing {
         self.shrink_block(flow, width, self.sizing(flow, Some(width), height))
     }
 
+    /// Makes a block without a width only as wide as it needs to be, if it is one of those.
     fn shrink_block(&self, flow: usize, width: f32, mut sizing: Sizing) -> Sizing {
         if sizing.width.is_none() && (self.aligned(flow).is_some() || self.own(flow).is_some()) {
             sizing.width = Some(self.shrink_in(flow, &sizing, width));
@@ -1830,7 +1833,7 @@ impl Layout {
         sizing
     }
 
-    /// The same for a block in this box.
+    /// [`Layout::block_sizing`] of a block in this box.
     fn child_sizing(&self, flow: usize, parent: &Frame) -> Sizing {
         let style = self.style(flow);
         let (width, height) = parent.containing();

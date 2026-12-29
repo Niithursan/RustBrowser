@@ -1255,6 +1255,9 @@ finding room for the items of one grid is limited: past that, which takes many h
 items of different sizes, they go side by side below the rest. `subgrid`
 and masonry are ignored, `justify-self: baseline` counts as `start`, and a tick box stays
 square where Edge stretches its box.
+Pages in quirks mode (without a doctype, or with an old one) follow Edge as a whole too:
+percentage heights look past boxes without a height, the page fills its window, and lines
+are only as tall as what is on them, the last also in limited quirks mode.
 Columns follow Edge: they are as low as their contents allow, or filled one after the other
 with `column-fill: auto` in a box of a set height, and lines, list items and blocks go on in
 the next one. A divided box shows its upper edge in its first column and its lower edge in its
@@ -1263,9 +1266,7 @@ own stay whole, where Edge divides some of them. All boxes of a page together ha
 100,000 columns, and divided boxes at most 200,000 parts, in equal shares but at least two for each.
 Tables follow the standard and Edge too: parts that the page leaves out are
 made up, a column that is not shown (`visibility: collapse`) takes no room, and pages in
-quirks mode get the cell heights and margins that Edge gives them. Their percentage
-heights look past boxes without a height, the page fills its window, and lines are only as
-tall as what is on them. A cell spans at most
+quirks mode get the cell heights and margins that Edge gives them. A cell spans at most
 1,000 columns and 65,534 rows. The cells of one page share borders in at most about a
 million places (a table of ordinary cells takes two for each cell); the borders of a table
 past that stand beside each other. Where countless cells span countless rows, a cell makes

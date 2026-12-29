@@ -1782,6 +1782,7 @@ impl Maker<'_> {
             }
         }
         for group in &mut groups {
+            // Nothing in it counted.
             if group.above + group.below == f32::NEG_INFINITY {
                 (group.above, group.below) = (0.0, 0.0);
             }

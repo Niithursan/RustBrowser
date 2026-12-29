@@ -269,7 +269,9 @@ averaged across pages.
 
 On 2026-12-28 (#255) all 24 pages met every goal on the owner's PC, 18 before. The closest is
 the time until Pride and Prejudice is complete: 121 to 125 ms where the system engine takes
-127, and 575 before. It shows after 36 ms. On one core it took 204, so its text and its cover
+126.9, and 575 before. After #256 it takes 126.9 (median of 108 openings), so it misses the
+goal in about half the runs. That comes from where the compiler puts the code, not from more
+work: built as one unit, the engine takes the same time before and after. It shows after 36 ms. On one core it took 204, so its text and its cover
 are now worked on by two (decision record 0007). On a computer with two processors for each
 core, runs differ by more if both threads end up on the same one, which the page process asks
 Windows to avoid.
