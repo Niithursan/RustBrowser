@@ -264,6 +264,8 @@ pub fn gzip(bytes: &[u8]) {
     whole_and_in_pieces(&sent, bytes);
     if let Some(right) = with_right_end(bytes)
         && right != bytes
+        // A file that was none before may be one now.
+        && !takes_too_long(&right)
     {
         whole_and_in_pieces(&sent, &right);
     }
