@@ -261,6 +261,31 @@ fn a_picture_below_the_screen_is_scaled_to_its_exact_size_before_it_is_seen() {
     assert_eq!(page.picture_memory(), 252 * 168 * 4);
 }
 
+/// Whoever draws a page again and again would otherwise never be done with it.
+#[test]
+fn drawing_a_page_again_leaves_nothing_new_to_do() {
+    let images = [striped(1, 300, 200)];
+    let below = [
+        // Smaller, at its own size, larger, too large for a copy, and at two sizes.
+        "<img src=1.png width=210>",
+        "<img src=1.png>",
+        "<img src=1.png width=450>",
+        "<img src=1.png width=9000 height=9000>",
+        "<img src=1.png width=210><img src=1.png width=190>",
+        // Its icon.
+        "<img src=missing.png width=60 height=60>",
+    ];
+    for below in below {
+        let html = format!("{BLOCKS}<div style='height: 310px'></div>{below}");
+        let mut page = open(&html, &images, SCREEN);
+        draw(&mut page, SCREEN);
+        rest(&mut page);
+        draw(&mut page, SCREEN);
+        assert_eq!(page.resumes_in(), None, "{below}");
+        assert!(!page.work(Duration::ZERO), "{below}");
+    }
+}
+
 #[test]
 fn a_picture_looks_the_same_from_the_copy_that_is_kept_past_the_edge() {
     let images = [striped(1, 300, 200)];

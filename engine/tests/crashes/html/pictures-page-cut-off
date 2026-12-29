@@ -1,0 +1,44 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Pictures</title>
+<style>
+html { background: #f3f1ec url(pictures-strip.png) repeat-x }
+body { font: 15px/1.5 Arial, sans-serif; color: #222; margin: 32px auto 40px; width: 1080px }
+h1 { font-size: 28px; line-height: 1.2; margin: 0 0 8px }
+h2 { font-size: 18px; line-height: 1.3; margin: 0 0 10px; color: #1f4f82 }
+p { margin: 0 0 12px }
+a { color: #1f4f82 }
+.card { float: left; height: 278px; margin: 0 18px 18px 0; padding: 14px 18px; border: 1px solid #c9c2b4; background: #fff; box-sizing: border-box; width: 348px }
+.third { margin-right: 0 }
+.row { clear: both }
+.name { font-size: 12px; line-height: 16px; color: #555 }
+
+.frame { float: left; margin: 0 10px 10px 0 }
+.frame img { display: block }
+.frame .name { display: block; padding-top: 3px }
+
+.ground { float: left; width: 96px; height: 128px; margin-right: 11px; text-align: center }
+.ground img { margin-top: 8px }
+.last { margin-right: 0 }
+.ground .name { display: block; margin-top: 8px }
+
+.tiled { float: left; box-sizing: border-box; width: 150px; height: 84px; margin: 0 10px 10px 0; border: 1px solid #c9c2b4; padding: 2px 6px; background: #f7f5ef url(pictures-leaves.png) }
+.even { margin-right: 0 }
+.tiled .name { background: #fff; padding: 0 3px }
+
+.window { height: 84px; margin: 0 0 10px; border: 2px solid #8a3b2e; background: #cfe0ea url(pictures-scene.png) no-repeat fixed 88% 88% }
+.word { background: url(pictures-leaves.png) 0 50%; padding: 5px 4px; border: 1px solid #4d7a4a }
+.text img { margin: 0 2px }
+</style>
+</head>
+<body>
+<h1>Pictures</h1>
+<p>PNG, JPEG and GIF files as pictures and as backgrounds. Each is decoded in the page process,
+and one that cannot be shows as missing. <a href="rust-browser:test/start">All test pages</a></p>
+
+<div class="card">
+<h4>Sizes</h2>
+<div class="frame"><img src="pictures-scene.png" width="160" alt="Hills at sunset"><span class="name">width 160, height from its shape</span></div>
+<div class="frame last"><img src="pictures-scene.png" width="60" height=
