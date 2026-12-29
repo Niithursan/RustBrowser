@@ -923,20 +923,24 @@ impl Scaled {
         Some(pixels)
     }
 
-    /// Makes one before it is drawn, if there is room for it beside the others: all that
-    /// are kept take at most `most` bytes.
-    fn make_early(&mut self, key: ScaledKey, bitmap: &Bitmap, most: usize) {
-        let (_, sides) = key;
-        let [width, height] = sides.map(|side| side.length);
+    /// Whether one is worth making before it is drawn, and there is room for it beside the
+    /// others: all that are kept take at most `most` bytes.
+    fn has_use_for(&self, key: ScaledKey, bitmap: &Bitmap, most: usize) -> bool {
+        let [width, height] = key.1.map(|side| side.length);
         let cost = bytes_of(width, height);
         let most = most.min(MAX_SCALED);
         let is_exact = (width, height) == (bitmap.width, bitmap.height);
-        if is_exact || cost > most / 2 || cost > most.saturating_sub(self.used) {
-            return;
-        }
-        if self.kept.len() < MOST_SCALED && !self.has(key) {
+        let fits = cost <= most / 2 && cost <= most.saturating_sub(self.used);
+        !is_exact && fits && self.kept.len() < MOST_SCALED && !self.has(key)
+    }
+
+    /// Makes one before it is drawn, if there is [a use for it](Scaled::has_use_for).
+    fn make_early(&mut self, key: ScaledKey, bitmap: &Bitmap, most: usize) {
+        if self.has_use_for(key, bitmap, most) {
+            let (_, sides) = key;
+            let [width, height] = sides.map(|side| side.length);
             let [columns, rows] = sides.map(|side| (0..side.length).collect::<Vec<u32>>());
-            self.used += cost;
+            self.used += bytes_of(width, height);
             self.kept.push((key, scale(bitmap, sides, &columns, &rows)));
         }
     }

@@ -341,6 +341,10 @@ impl Decoded {
         let awaited = self.awaited.make_contiguous();
         awaited.sort_by(|a, b| a.rank.order(&b.rank));
         self.drop_the_rest();
+        let mut to_scale = std::mem::take(&mut self.to_scale);
+        let awaited: HashSet<Key> = self.awaited.iter().map(|next| next.key).collect();
+        to_scale.retain(|size| awaited.contains(&size.0) || self.is_to_scale(size));
+        self.to_scale = to_scale;
 
         let mut left = match std::mem::take(&mut self.was_hidden) {
             _ if all => usize::MAX,
@@ -395,6 +399,23 @@ impl Decoded {
         is_seen
     }
 
+    /// Whether the copy at the exact size of a picture that is here is still to be made.
+    /// Otherwise every drawing would list it again.
+    fn is_to_scale(&self, size: &ScaledKey) -> bool {
+        self.held.get(&size.0).is_some_and(|bitmap| {
+            self.is_to_settle(size, bitmap)
+                || self.scaled.has_use_for(*size, bitmap, self.most_scaled())
+        })
+    }
+
+    /// Whether the copy at the exact size is all that is to be kept of a picture: past the
+    /// edge of the screen, if it takes less.
+    fn is_to_settle(&self, (key, sides): &ScaledKey, bitmap: &Bitmap) -> bool {
+        let [width, height] = sides.map(|side| side.length);
+        let is_smaller = super::bytes_of(width, height) < bitmap.pixels.len();
+        is_smaller && !self.mixed.contains(key) && self.rank(key).distance > 0.0
+    }
+
     /// Makes the copy of a picture at the exact size. Past the edge of the screen that is all
     /// that is kept of it, if it takes less.
     fn scale(&mut self, size: ScaledKey) {
@@ -402,9 +423,7 @@ impl Decoded {
         let Some(bitmap) = self.held.get(&key) else {
             return;
         };
-        let [width, height] = sides.map(|side| side.length);
-        let is_smaller = super::bytes_of(width, height) < bitmap.pixels.len();
-        if !is_smaller || self.mixed.contains(&key) || self.rank(&key).distance == 0.0 {
+        if !self.is_to_settle(&size, bitmap) {
             let most = self.most_scaled();
             self.scaled.make_early(size, bitmap, most);
             return;
@@ -413,6 +432,7 @@ impl Decoded {
             let [columns, rows] = sides.map(|side| (0..side.length).collect::<Vec<u32>>());
             scale(bitmap, sides, &columns, &rows)
         });
+        let [width, height] = sides.map(|side| side.length);
         self.let_go(&key);
         self.bytes += pixels.len();
         let bitmap = Bitmap {
