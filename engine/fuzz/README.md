@@ -16,7 +16,8 @@ An input for the encoding reader is the encoding a server names, a new line, and
 style sheet; one for the gzip reader is a packed file. Each is shown as a page at once and
 byte by byte, which must look and report the same, and as a style sheet. Packed files that
 become more than 96 KiB are left out: each would take seconds, and the engine's own tests have
-them.
+them. So are pages with too many tags for their size, which can become as many lines and boxes
+as the engine makes at most (`MOST_STARTED` in `engine/tests/crashes/readers.rs`).
 
 An input for the PNG, JPEG and GIF readers is a file. The engine goes by how a file starts, so
 each of the three also tries the other kinds. JPEG and GIF files that say they are larger than

@@ -53,6 +53,10 @@ The owner agreed to these. The decision records are in `docs/adr/`.
   some pages can be read only from where the person is (0010).
 - **A hostile page can take much memory** for the few milliseconds until it is ended, and
   disturb the whole computer (0011).
+- **The memory check cannot see everything.** A page process that was taken over can keep
+  shared memory without a handle or a view, which is not counted and comes back only when the
+  process ends. When memory then runs low, other pages may be ended first (0011; see "What the
+  memory check cannot do" below).
 - **The browser's name almost identifies the person,** because so few people use it. Every
   request carries it, with the major and minor version. A site also sees the internet address,
   and a server that several sites use can guess from both what the same person reads (issue
@@ -66,10 +70,6 @@ The owner agreed to these. The decision records are in `docs/adr/`.
 - **When text is copied or searched** in the own engine, a page process that was taken over
   can hand over other text than what is highlighted, and tell its own site the words searched
   for on its page (issue #198).
-
-**Not decided yet:** the memory check cannot see shared memory that a page process keeps
-without a handle or a view (see "What the memory check cannot do" below). The owner accepts
-this, or not, before the opening gate is passed (issue #221).
 
 ### How soon a serious flaw is fixed
 
