@@ -20,7 +20,7 @@
 mod place;
 mod tracks;
 
-use super::item::{Body, spread, within};
+use super::item::{Body, Made, spread, within};
 use super::{Alone, Cost, Frame, Layout, Out, Space, Walk};
 use crate::bars::{ACROSS, DOWN};
 use crate::controls::Shrinks;
@@ -494,7 +494,11 @@ impl Layout {
         let limits = (sizing.min_height, sizing.max_height);
         // Limits that were not known when its contents were laid out.
         let limited = style.min_height.has_percentage() || style.max_height.has_percentage();
-        let made = item.body.made.as_ref().filter(|_| limited);
+        // In quirks mode those can go by the height of the area, which was not known either:
+        // then the item is made again, with its limits.
+        let holds =
+            |made: &&Made| !item.body.height_matters || made.passes_on == item.body.passes_on;
+        let made = item.body.made.as_ref().filter(|_| limited).filter(holds);
         let made = made.map(|made| made.alone.height - item.body.edges.1);
         let height = sizing.height.or(made);
         item.body.height = height.map(|height| within(height, limits));

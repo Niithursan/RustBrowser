@@ -231,7 +231,9 @@ fn rgb(contents: &[Value]) -> Option<Color> {
 
 /// The system colours of CSS Color 4 and the older ones that stand for them, as
 /// Edge has them in a light page, sorted by name. They are the same on every
-/// computer, so that a page cannot learn a person's settings from them.
+/// computer, so that a page cannot learn a person's settings from them. Only
+/// `InactiveCaptionText` is not Edge's (808080) but `GrayText`, which CSS Color 4 has it
+/// stand for.
 const SYSTEM: &[(&str, u32)] = &[
     ("-webkit-activelink", 0xFF0000),
     ("-webkit-link", 0x0000EE),

@@ -4740,6 +4740,45 @@ mod tests {
     }
 
     #[test]
+    fn percentage_heights_in_flex_and_grid_items_look_past_them_in_quirks_mode() {
+        // The style of the container and of the item, and how tall the item and what asks
+        // for half in it are. An item of a column says itself how tall it is.
+        const COLUMN: &str = "display:flex;flex-direction:column";
+        const WRAPS: &str = "display:flex;flex-flow:column wrap";
+        const ROW: &str = "display:flex;align-items:start";
+        const GRID: &str = "display:grid;align-items:start";
+        for (container, item, heights) in [
+            (COLUMN, "", [0.0, 0.0]),
+            (COLUMN, "flex:none", [0.0, 0.0]),
+            (WRAPS, "", [0.0, 0.0]),
+            (COLUMN, "flex:1", [200.0, 100.0]),
+            (COLUMN, "min-height:30px", [30.0, 15.0]),
+            (COLUMN, "height:40%", [80.0, 40.0]),
+            (ROW, "", [100.0, 100.0]),
+            (GRID, "", [100.0, 100.0]),
+            (GRID, "min-height:10px", [100.0, 100.0]),
+            (GRID, "min-height:10%", [100.0, 100.0]),
+            (GRID, "min-height:80%", [160.0, 100.0]),
+            (GRID, "max-height:90%", [100.0, 100.0]),
+            (GRID, "max-height:20%", [40.0, 100.0]),
+        ] {
+            let page = format!(
+                "<div style='height:200px;{container}'><div id=a style='width:9px;{item}'>\
+                    <div id=x style='height:50%;width:5px'>"
+            );
+            let [a, x] = heights;
+            let expected = [("a", [0.0, 0.0, 9.0, a]), ("x", [0.0, 0.0, 5.0, x])];
+            assert_quirks_rects(&page, &expected);
+        }
+        let within = "<div id=a style='width:9px'><div><div id=x style='height:50%'>";
+        let page = format!("<div style='height:200px;{COLUMN}'>{within}");
+        assert_quirks_rects(
+            &page,
+            &[("a", [0.0, 0.0, 9.0, 0.0]), ("x", [0.0, 0.0, 9.0, 0.0])],
+        );
+    }
+
+    #[test]
     fn only_what_is_on_a_line_makes_it_taller_in_quirks_mode() {
         // How tall the block is in Edge, at a line height of its own for each element.
         const STYLE: &str = "<style>body { margin: 0; font: 16px/20px serif }\

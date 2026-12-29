@@ -135,7 +135,9 @@ runner's `--full` mode on the owner's PC (Windows 11) and in the Linux container
 
 - The two systems give the same result for every test and page (23,909 lines compared).
 - Milestone 2's target was 80%. It was already met when #256 started, with 7,029 (91.3%).
-  #256 added 38: the system colours, and the heights and line heights of quirks mode.
+  #256 added 38: the system colours (23 tests), and the heights and line heights of quirks
+  mode. They were chosen as causes that the engine can fix within milestone 2's features and
+  that Edge passes.
 - **How Edge's figure was measured:** as for milestone 1, from Edge's own result on
   [wpt.fyi](https://wpt.fyi) of 2026-12-11 (Edge 159.0.4402.55, WPT `9145fa2dc4`), for the
   same test paths. A size and position check counts as passed there when all its subtests
@@ -194,8 +196,8 @@ Percentage heights look past boxes without a height, the root element and the bo
 least as tall as the page area, and only what is on a line makes it taller (also in limited
 quirks mode). Known differences from Edge, measured on small pages:
 
-- Only `height` looks past such boxes, as the Quirks Mode standard says; in Edge
-  `min-height` and `max-height` do too.
+- `min-height` and `max-height` look past such boxes only beside a percentage `height`, as
+  the Quirks Mode standard names only `height`; in Edge they always do.
 - `<wbr>` does not make a line taller.
 - A body that is a table does not fill the page area.
 - A list item whose first line is in a box inside it can be less tall.

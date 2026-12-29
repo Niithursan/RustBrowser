@@ -48,7 +48,7 @@ pub(super) struct Made {
     width: f32,
     height: Option<f32>,
     definite: bool,
-    passes_on: Option<f32>,
+    pub passes_on: Option<f32>,
     /// Its boxes in the layout tree are from this time.
     pub whole: bool,
 }

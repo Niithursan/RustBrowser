@@ -679,6 +679,8 @@ impl Layout {
             // Its height is within its limits already, or the one of its contents is
             // what is asked for.
             (sizing.min_height, sizing.max_height) = (0.0, f32::INFINITY);
+            // So nothing in it looks past it, also in quirks mode.
+            sizing.passes_on = None;
         }
         sizing
     }
