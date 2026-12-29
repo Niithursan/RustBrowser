@@ -12,7 +12,7 @@ which have to meet their memory budget; `tasks.txt`: which reading tasks have to
 The program in `engine/saved-pages/` saves the pages and records beside each what the
 system engine (WebView2) shows for it with scripts off. Saving and recording work on
 Windows only; reading, checking and comparing work everywhere. Nothing in CI saves a page
-or visits a site. CI tests the program with pages of our own, and compares the own engine
+or visits a site, and `live` refuses to run there. CI tests the program with pages of our own, and compares the own engine
 with the recordings (below).
 
 ## Using it
@@ -45,6 +45,9 @@ cargo run --release -p own-engine-saved-pages -- by-hand
 
 # Ask the system engine about the reading tasks (after saving or recording a page).
 cargo run --release -p own-engine-saved-pages -- answers
+
+# Open the pages on their sites and say which still look as they did (below).
+cargo run --release -p own-engine-saved-pages -- live
 
 # Record all pages again and compare: nothing may differ. Changes nothing.
 cargo run --release -p own-engine-saved-pages -- compare
@@ -343,8 +346,73 @@ Beside `pages/`, `answers/NAME.json` has what the system engine answers to the r
 The checksum is SHA-256 over one line for each file of the folder, sorted by name: the
 file's SHA-256, two spaces, its name with `/`, and a line feed. It covers the recordings.
 
+## Comparing with the live sites
+
+`live` opens each page of the list once on its site and says how it differs from the saved
+copy (issue #253). A person runs it about once a month, and again shortly before the final
+judging, so that a redesign is known before then. It changes no saved page.
+
+- **How it visits:** as pages are saved (above): WebView2 with scripts off, one request at a
+  time, with the pauses and the rules of each site. A picture that was saved with the page
+  is not asked for again, so one that changed at the same address is not noticed. The page
+  is recorded only once all its files are there: with a font that comes late, WebView2 shows
+  another one.
+- **What a person opens:** the pages of Project Gutenberg and lite.cnn.com, which want no
+  programs. The command lists them, and asks those sites for nothing. Open each one and look
+  whether its reading tasks (issue #182) still work as before.
+- **What is compared:** the live page and the saved copy, both as this computer's WebView2
+  shows them now, in every view that is recorded. The view that changed most decides.
+
+| It says | When |
+| --- | --- |
+| The same | Every word, link and content picture is as it was, and so is the layout |
+| New contents only | Something of that is another, but it looks as before. New stories, comments and edits are no reason to do anything |
+| Changed layout | More than 10% of the letters that both copies have moved sideways by more than 24 pixels, got another size, or are in a column more than a quarter and 40 pixels wider or narrower. Or more than 40% of the saved copy's letters stood where the live page has nothing of their kind: the same element, with letters of the same size, within 8 pixels of the same left edge. Or more than 25% of the content pictures that both have moved or got another size |
+| Gone | Its server answers 404 or 410, or leads to another address, which is named |
+| Not compared | The site answered something else, refuses programs, or a file did not arrive. The command then fails. Try that page again later, by its name |
+
+Only text that begins a line or a column counts, as the place of any other goes by the
+words before it. Text that both copies have counts only if it is at least 10% of the saved
+one. Text that only one of them shows counts as moved, and a column has to be about as wide
+as before to be in its place. Text that moved down counts only if the contents are the same,
+because new contents move everything below them. The 40% and the 25% come from the saved
+pages themselves: two pages of one site with the same layout and other contents came to 26%
+of places gone and 23% of pictures moved at most, and two with another layout to 82% of
+places gone at least.
+
+So the verdict is a hint, and a person decides. The numbers behind it are in the report:
+look at a page also if a few percent of its text moved, as a menu or a column at the side
+has little text. Colours, drawings, backgrounds and text that a style sheet makes are not
+compared, and a picture that is not displayed at all counts as other contents.
+
+What it saw is kept in `target/live-pages` until the next visit, and `live --kept` compares
+that once more without asking the sites. Of a page that was gone or not compared nothing is
+kept, and `--kept` says so. The folder has text of the pages, so never publish it. The
+report has only names, addresses and numbers, and may be written on an issue.
+
 ## Replacing a page
 
 Only on purpose (issue #190): a redesign that affects a reading task, or a page that is
-gone. Saving a page removes its old recordings, so record and measure it and ask for its
-answers in the same change, with the reason, and never together with a change of the engine.
+gone. New stories are no reason. For a page that is gone, a similar one of the same site
+takes its place without asking; only the owner drops a site or takes another.
+
+It is a change of its own with the reason in it, never together with a change of the
+engine:
+
+1. If the page has another address now, write that into `pages.txt`.
+2. Save and record it with `save NAME`, or `by-hand NAME` for Project Gutenberg and
+   lite.cnn.com. That removes the old copy with its recordings, budget and times. If the
+   page is the first of a pair in `tasks::WAYS`, such as `hacker-news-front`, save the page
+   that its link leads to in the same change, because a new front page has other links.
+3. Measure it with `measure NAME`, with nothing else running, and ask for its answers with
+   `answers NAME`.
+4. Run `check`, `judge`, `tasks`, `memory --both-zooms` and `speed` for it. If `tasks` finds
+   a task that the list does not have, `tasks --update-list` adds it.
+5. If it fails any of the first ones, write `left REASON` in its line in `counting.txt`,
+   `tasks.txt` or `memory.txt`, and open an issue. It has to pass again before the final
+   judging. Then set its line back to `counts` by hand, as `--update-list` leaves a line
+   with `left` alone.
+6. Commit the page's folder and its file in `answers/` to the private repository, with the
+   reason. Its history keeps the old copy.
+7. Commit the lists here, with the same reason, open a pull request, and push both
+   together: until this one is merged, other branches have the old checksum and fail.

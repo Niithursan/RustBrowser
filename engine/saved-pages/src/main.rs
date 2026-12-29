@@ -3,6 +3,8 @@
 
 use own_engine_saved_pages::folder::Folder;
 use own_engine_saved_pages::list::{self, Entry};
+use own_engine_saved_pages::live::{Found, NotCompared, Report, Row};
+use own_engine_saved_pages::recording::Recording;
 use own_engine_saved_pages::{answers, judge, tasks};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -30,6 +32,11 @@ saved-pages COMMAND [NAME...]
       --report-only  do not fail for a goal that is missed
       --save=FILE    keep the times in this file
       --before=FILE  show the times kept there beside these
+  live      Open the pages on their sites, once and slowly, and say which still look as
+            they did when they were saved. Changes nothing. Only a person runs it, about
+            once a month. Prints names, addresses and numbers only
+      --kept         compare what the last visit saw once more, without a visit (every
+                     system)
   save      Fetch pages slowly, and record what the system engine shows
   by-hand   The same for pages that a person has to open, in a window
   record    Record the system engine's layout again, of the pages as they are
@@ -219,6 +226,69 @@ impl Work {
         Ok(())
     }
 
+    /// Where what the system engine showed for this page in the last visit is kept: the
+    /// saved copy and the live page. It has text of the page, so it is beside the private
+    /// repository and not in this one.
+    fn kept_from_visit(&self, entry: &Entry) -> [Folder; 2] {
+        let page = self.root.with_file_name("live-pages").join(&entry.name);
+        ["saved", "live"].map(|copy| Folder::at(&page.join(copy)))
+    }
+
+    /// Compares the live pages with their saved copies, or what the last visit saw of them.
+    fn live(&self, arguments: &[String]) -> Result<(), String> {
+        let ([only_kept], names) = options(arguments, ["--kept"])?;
+        let pages = self.named(&names, |entry| entry.saved.is_some())?;
+        let report = if only_kept {
+            self.last_visit(&pages)
+        } else if is_public() {
+            return Err("only a person visits the sites, and not CI".to_owned());
+        } else {
+            self.visit(&pages)?
+        };
+        // Not into the summary of a job: no job runs this.
+        say(&report.text());
+        if !report.is_whole() {
+            return Err("not every page could be compared; see above".to_owned());
+        }
+        Ok(())
+    }
+
+    fn row(&self, page: usize, found: Found) -> Row {
+        let entry = &self.entries[page];
+        Row {
+            name: entry.name.clone(),
+            address: entry.address.clone(),
+            found,
+        }
+    }
+
+    fn last_visit(&self, pages: &[usize]) -> Report {
+        let found = |entry: &Entry| {
+            if entry.by_hand() {
+                return Found::ByHand;
+            }
+            let read = self.kept_from_visit(entry).map(|copy| {
+                let views = entry.views().into_iter();
+                let recordings = views.map(|view| copy.read(&view.file()));
+                recordings.collect::<Result<Vec<Recording>, String>>()
+            });
+            match read {
+                [Ok(saved), Ok(live)] => Found::between(&saved, &live),
+                _ => Found::NotCompared(NotCompared::NotKept),
+            }
+        };
+        let rows = pages.iter();
+        Report(
+            rows.map(|&page| self.row(page, found(&self.entries[page])))
+                .collect(),
+        )
+    }
+
+    #[cfg(not(all(windows, feature = "system-engine")))]
+    fn visit(&self, _: &[usize]) -> Result<Report, String> {
+        Err(system_engine::NOT_THERE.to_owned())
+    }
+
     /// Compares the memory that the pages take in page processes with their budgets.
     #[cfg(windows)]
     fn memory(&self, arguments: &[String]) -> Result<(), String> {
@@ -382,6 +452,7 @@ mod system_engine {
     use own_engine_saved_pages::client::{Client, Internet};
     use own_engine_saved_pages::folder::{Folder, Wanted};
     use own_engine_saved_pages::list::{self, today};
+    use own_engine_saved_pages::live::{Found, Report};
     use own_engine_saved_pages::recording::{MEASURES, View, differences};
     use own_engine_saved_pages::windows;
 
@@ -457,6 +528,40 @@ mod system_engine {
             }
             let saved = windows::save(client, &self.wanted(pages), &day)?;
             self.kept(pages, &saved)
+        }
+
+        /// Opens these pages on their sites, but for those that a person has to open.
+        pub fn visit(&self, pages: &[usize]) -> Result<Report, String> {
+            let is_by_hand = |page: &usize| self.entries[*page].by_hand();
+            let (by_hand, asked): (Vec<usize>, Vec<usize>) =
+                pages.iter().partition(|page| is_by_hand(page));
+            let mut rows = Vec::new();
+            let client = Client::new(Internet::default());
+            windows::visit(client, &self.wanted(&asked), |number, visited| {
+                let page = asked[number];
+                // The report still counts, and nobody should have to visit again for it.
+                if let Err(why) = self.keep_visit(page, &visited) {
+                    eprintln!("    what was seen could not be kept: {why}");
+                }
+                rows.push(self.row(page, visited.found));
+            })?;
+            rows.extend(by_hand.iter().map(|&page| self.row(page, Found::ByHand)));
+            Ok(Report(rows))
+        }
+
+        /// In place of what the visit before saw.
+        fn keep_visit(&self, page: usize, visited: &windows::Visited) -> Result<(), String> {
+            let copies = self.kept_from_visit(&self.entries[page]);
+            for (copy, recordings) in copies.iter().zip([&visited.saved, &visited.live]) {
+                if copy.path().exists() {
+                    std::fs::remove_dir_all(copy.path())
+                        .map_err(|e| format!("{}: {e}", copy.path().display()))?;
+                }
+                for recording in recordings {
+                    copy.write(&recording.view.file(), recording)?;
+                }
+            }
+            Ok(())
         }
 
         fn by_hand(&self, pages: &[usize]) -> Result<(), String> {
@@ -602,13 +707,14 @@ mod system_engine {
 
 #[cfg(not(all(windows, feature = "system-engine")))]
 mod system_engine {
+    pub const NOT_THERE: &str = "the system engine is WebView2, which is only there on \
+         Windows, and only in a program with the feature system-engine";
+
     pub fn run(command: &str, _: &[String]) -> Result<bool, String> {
         match command {
-            "save" | "by-hand" | "record" | "compare" | "measure" | "answers" => Err(
-                "the system engine is WebView2, which is only there on Windows, and only in a \
-                     program with the feature system-engine"
-                    .to_owned(),
-            ),
+            "save" | "by-hand" | "record" | "compare" | "measure" | "answers" => {
+                Err(NOT_THERE.to_owned())
+            }
             _ => Ok(false),
         }
     }
@@ -629,6 +735,9 @@ fn main() -> ExitCode {
             .map(|()| true),
         "tasks" => Work::read()
             .and_then(|work| work.tasks(names))
+            .map(|()| true),
+        "live" => Work::read()
+            .and_then(|work| work.live(names))
             .map(|()| true),
         "memory" => Work::read()
             .and_then(|work| work.memory(names))

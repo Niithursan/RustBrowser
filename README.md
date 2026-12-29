@@ -1604,6 +1604,9 @@ page processes, after `cargo build --release -p rust-browser-page`, and compares
 memory each takes with its budget: what WebView2 needs for the same page. How is in
 `engine/tests/saved-pages/README.md`. `speed` times each page on Windows and compares with
 the goals; pull requests show the times before and after the change and never fail for them.
+About once a month a person runs `cargo run --release -p own-engine-saved-pages -- live` on
+Windows, which opens the pages on their sites once, slowly, and says which are the same, have
+new contents only, a changed layout, or are gone. Nothing scheduled runs it.
 
 Every night a workflow on `main` also draws the other 14,982 public pages that run no
 script, and fuzzes the HTML, CSS, PNG, JPEG, GIF, `data:` and web address readers, the reader of servers'

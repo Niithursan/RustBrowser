@@ -10,12 +10,12 @@ use crate::recording::{Layout, Picture, PictureKind, Shown, Text};
 use own_engine::EmptyBoxes;
 
 /// More than this of the page's letters out of place, in percent, fails it.
-const MOST_OUT_OF_PLACE: usize = 10;
+pub(crate) const MOST_OUT_OF_PLACE: usize = 10;
 /// The same for letters that are hard to see.
 const MOST_HARD_TO_SEE: usize = 5;
 
 /// A text is out of place if it moved sideways by more than this, in CSS pixels, ...
-const MOVED: f64 = 24.0;
+pub(crate) const MOVED: f64 = 24.0;
 /// ... or if its width changed by more than this and more than a quarter. As in the
 /// research that chose the 10% (issue #177).
 const WIDER: f64 = 40.0;
@@ -122,7 +122,7 @@ fn is_gov_uk(address: &str) -> bool {
 }
 
 /// Left, top, width and height.
-type Rect = [f64; 4];
+pub(crate) type Rect = [f64; 4];
 
 fn right(rect: Rect) -> f64 {
     rect[0] + rect[2]
@@ -460,7 +460,7 @@ fn had_to_wrap(run: Rect, before: Rect, word: Rect, other: Rect) -> bool {
 
 /// Whether a word is on the same line right after another, with no more than a wide space
 /// between them.
-fn goes_on(before: Rect, word: Rect) -> bool {
+pub(crate) fn goes_on(before: Rect, word: Rect) -> bool {
     let gap = word[0] - right(before);
     on_one_line(before, word) && (-2.0..=before[3].max(word[3])).contains(&gap)
 }
@@ -532,7 +532,7 @@ fn judge_places(
 }
 
 /// The rectangle around these.
-fn around(places: impl Iterator<Item = Rect>) -> Rect {
+pub(crate) fn around(places: impl Iterator<Item = Rect>) -> Rect {
     let edges = places.map(|at| [at[0], at[1], right(at), bottom(at)]);
     let edges = edges.reduce(|a, b| {
         [
@@ -549,7 +549,7 @@ fn around(places: impl Iterator<Item = Rect>) -> Rect {
 /// Whether something is elsewhere sideways, or much wider or narrower: more than by the
 /// `slack`. Text at the right or in the middle keeps its right edge or middle when another
 /// font makes it wider.
-fn has_moved(system: Rect, own: Rect, slack: f64) -> bool {
+pub(crate) fn has_moved(system: Rect, own: Rect, slack: f64) -> bool {
     let wider = (own[2] - system[2]).abs() - slack;
     sideways(system, own) > MOVED || (wider > WIDER && wider > system[2] / 4.0)
 }
@@ -720,12 +720,8 @@ fn judge_pictures(
         };
         let is_unsized = is_unsized(&picture.address);
         let (system, own) = (system.place.at, picture.place.at);
-        let is_sized = |side: usize| {
-            let apart = (own[side] - system[side]).abs();
-            apart <= 8.0 || apart <= system[side] / 10.0
-        };
         let is_placed = sideways(system, own) <= MOVED && drift(system, own, both) <= PICTURE_MOVED;
-        let is_sized = is_sized(2) && is_sized(3);
+        let is_sized = !is_resized(system[2], own[2]) && !is_resized(system[3], own[3]);
         // Another size moves its left edge if it stands on the right, and its top on a line.
         let end = |place: Rect| [place[0], place[1] + place[3], place[2], 0.0];
         let is_beside = is_placed
@@ -740,6 +736,12 @@ fn judge_pictures(
             ));
         }
     }
+}
+
+/// Whether the side of a picture has another length.
+pub(crate) fn is_resized(before: f64, now: f64) -> bool {
+    let apart = (now - before).abs();
+    apart > 8.0 && apart > before / 10.0
 }
 
 /// How much further up or down a picture is from the text that is nearest to it.

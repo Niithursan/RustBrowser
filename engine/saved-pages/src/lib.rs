@@ -20,6 +20,7 @@ pub mod failed;
 pub mod folder;
 pub mod judge;
 pub mod list;
+pub mod live;
 pub mod own;
 #[cfg(windows)]
 pub mod page_process;
