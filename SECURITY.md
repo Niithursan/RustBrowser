@@ -108,7 +108,8 @@ public:
 3. Merge that pull request with the owner's approval as soon as its checks pass. Its
    description says only that the gate is shut, not how the flaw works.
 4. Whoever runs a build from source has to update and build again: a build that was made before
-   keeps opening websites until then, or until the switch in Settings > System is turned off.
+   keeps opening websites. Until then the way to stop it is to turn the switch in Settings >
+   System off and start the browser again, as own-engine tabs that are open stay open.
    Public releases have no switch so far.
 5. Only then fix the flaw, with a test that fails without the fix. A pull request of its own
    opens the gate again, with new evidence for every condition that the flaw or its fix touches,
