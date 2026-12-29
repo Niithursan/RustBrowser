@@ -75,6 +75,19 @@ impl Test {
             Kind::Crash => false,
         }
     }
+
+    /// Which share of the report it counts in, in words, for the results file.
+    pub fn counted_in(&self) -> &'static str {
+        match self.kind {
+            Kind::Crash => "crash tests",
+            _ if !self.counts() => "none",
+            Kind::Check if self.unsupported.is_empty() => "checks of milestone 2",
+            Kind::Check => "checks",
+            Kind::Layout if self.is_of_columns() => "columns",
+            Kind::Layout if self.in_milestone_1 => "milestone 1",
+            Kind::Layout => "milestone 2",
+        }
+    }
 }
 
 /// The tests of a checkout, sorted by name.
@@ -410,5 +423,43 @@ mod tests {
             assert!(is_reference_name(path), "{path}");
         }
         assert!(!is_reference_name("css/prefer-ref2x.html"));
+    }
+
+    #[test]
+    fn a_test_counts_in_one_share_by_its_kind_and_what_it_needs() {
+        let test = |kind, path: &str, needs: &[&str], in_milestone_1| Test {
+            kind,
+            name: path.to_owned(),
+            path: path.to_owned(),
+            references: Vec::new(),
+            selectors: Vec::new(),
+            unsupported: needs.iter().map(|&need| need.to_owned()).collect(),
+            in_milestone_1,
+        };
+        let (picture, check) = ("css/a/b.html", "css/css-grid/b.html");
+        for (test, counted_in) in [
+            (test(Kind::Layout, picture, &[], true), "milestone 1"),
+            (test(Kind::Layout, picture, &[], false), "milestone 2"),
+            (
+                test(Kind::Layout, picture, &["prop:columns"], false),
+                "columns",
+            ),
+            (
+                test(Kind::Layout, picture, &["prop:direction"], false),
+                "none",
+            ),
+            (
+                test(Kind::Check, check, &[], false),
+                "checks of milestone 2",
+            ),
+            (
+                test(Kind::Check, check, &["prop:direction"], false),
+                "checks",
+            ),
+            (test(Kind::Check, picture, &[], false), "none"),
+            (test(Kind::Crash, picture, &[], true), "crash tests"),
+        ] {
+            assert_eq!(test.counted_in(), counted_in, "{test:?}");
+        }
     }
 }
