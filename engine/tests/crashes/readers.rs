@@ -147,12 +147,24 @@ fn could_be_large(bytes: &[u8]) -> bool {
     }
 }
 
+/// The most pixels of a JPEG file that is tried times its scans, as each scan goes through all
+/// of them. The engine takes 0.24 seconds for nine times as many, but it decodes a picture
+/// several times here, and far slower with the address sanitizer.
+const MOST_SCANNED: usize = 8 << 20;
+
 fn could_be_large_jpeg(bytes: &[u8]) -> bool {
+    let scans = bytes
+        .windows(2)
+        .filter(|part| *part == [0xff, 0xda])
+        .count();
     bytes.windows(9).any(|part| match *part {
+        // Tables, whose numbers are no sides.
+        [0xff, 0xc4 | 0xc8 | 0xcc, ..] => false,
         // The start of a frame: the length, the depth, the height and the width.
         [0xff, 0xc0..=0xcf, _, _, _, a, b, c, d] => {
             let side = |high, low| u32::from(u16::from_be_bytes([high, low]));
-            side(a, b) * side(c, d) > MOST_PIXELS
+            let pixels = side(a, b) * side(c, d);
+            pixels > MOST_PIXELS || pixels as usize * scans > MOST_SCANNED
         }
         _ => false,
     })
