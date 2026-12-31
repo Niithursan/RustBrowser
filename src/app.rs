@@ -800,12 +800,14 @@ struct Session {
     next_background: Instant,
     last_background: Instant,
     last_snapshot: RefCell<Option<Snapshot>>,
-    /// For saving when nothing but titles changed.
+    /// For saving when nothing but titles changed, or when saving failed before.
     titles_saved: Turns,
-    /// How often the toolbar was told something new, and how often a session was given to
-    /// be saved.
+    /// How often the toolbar was told something new.
     #[cfg(test)]
-    told_and_saved: Cell<[usize; 2]>,
+    times_told: Cell<usize>,
+    /// How often a session was given to be saved.
+    #[cfg(test)]
+    times_saved: Cell<usize>,
     /// Windows left out of the last save because of the size limit, already
     /// announced to the user (so the notice is shown once).
     unsaved_windows: Vec<WindowId>,
@@ -2679,7 +2681,9 @@ impl Session {
             last_snapshot: RefCell::new(None),
             titles_saved: Turns::new(&TITLES_SAVED),
             #[cfg(test)]
-            told_and_saved: Cell::default(),
+            times_told: Cell::default(),
+            #[cfg(test)]
+            times_saved: Cell::default(),
             unsaved_windows: Vec::new(),
             pending_extension: None,
             extensions: Vec::new(),
@@ -4338,7 +4342,8 @@ impl Session {
 
     /// Save every normal window: the most recently focused one in the format 1
     /// fields (what 0.17 restores), the others in `other_windows`, which is left
-    /// out if it would make the file larger than every version accepts.
+    /// out if it would make the file larger than every version accepts. If only titles
+    /// changed, this may put the save off until its turn.
     fn persist(&mut self) {
         if self.private || self.clearing.is_some() {
             return;
@@ -4381,10 +4386,11 @@ impl Session {
         self.unsaved_windows = ids;
         if let Some(snapshot) = privacy::persistent_snapshot(snapshot, self.private) {
             let mut last = self.last_snapshot.borrow_mut();
-            let only_titles = last
+            // There is no last one after a save that failed, and the next may fail as well.
+            let can_wait = last
                 .as_ref()
-                .is_some_and(|last| last.differs_only_in_titles(&snapshot));
-            if only_titles && !self.titles_saved.take(Instant::now()) {
+                .is_none_or(|last| last.differs_only_in_titles(&snapshot));
+            if can_wait && !self.titles_saved.take(Instant::now()) {
                 // Saved in its turn, from the titles there are then (`pass_titles_on`).
                 return;
             }
@@ -4392,10 +4398,7 @@ impl Session {
             if last.as_ref() != Some(&snapshot) {
                 store.queue(snapshot.clone());
                 #[cfg(test)]
-                {
-                    let [told, saved] = self.told_and_saved.get();
-                    self.told_and_saved.set([told, saved + 1]);
-                }
+                self.times_saved.set(self.times_saved.get() + 1);
                 *last = Some(snapshot);
             }
         }
@@ -4605,8 +4608,7 @@ impl Session {
                 let changed = *self.last_render.borrow() != json;
                 #[cfg(test)]
                 if changed {
-                    let [told, saved] = self.told_and_saved.get();
-                    self.told_and_saved.set([told + 1, saved]);
+                    self.times_told.set(self.times_told.get() + 1);
                 }
                 if changed
                     && self
@@ -7266,26 +7268,13 @@ impl ApplicationHandler<Event> for App {
                 .iter()
                 .filter_map(|w| w.toolbar_probe.map(|(at, _)| at))
                 .min();
-            let recording = match (session.record_navigation_failures(false), probes) {
-                (Some(a), Some(b)) => Some(a.min(b)),
-                (a, b) => a.or(b),
-            };
-            let retiring = match (session.reap_retired(), recording) {
-                (Some(a), Some(b)) => Some(a.min(b)),
-                (a, b) => a.or(b),
-            };
-            let retiring = match (session.expire_fullscreen_notices(), retiring) {
-                (Some(a), Some(b)) => Some(a.min(b)),
-                (a, b) => a.or(b),
-            };
-            let retiring = match (session.finish_handovers(), retiring) {
-                (Some(a), Some(b)) => Some(a.min(b)),
-                (a, b) => a.or(b),
-            };
-            let retiring = match (session.pass_titles_on(), retiring) {
-                (Some(a), Some(b)) => Some(a.min(b)),
-                (a, b) => a.or(b),
-            };
+            let recording = session.record_navigation_failures(false);
+            let retiring = session.reap_retired();
+            let notices = session.expire_fullscreen_notices();
+            let handovers = session.finish_handovers();
+            let titles = session.pass_titles_on();
+            let next = [probes, recording, retiring, notices, handovers, titles];
+            let next = next.into_iter().flatten().min();
             session.popups.borrow_mut().expire();
             if session.background_tick() {
                 session.render_all();
@@ -7318,7 +7307,7 @@ impl ApplicationHandler<Event> for App {
                 None
             };
             // Wake for whichever comes first; idle sessions still wait without polling.
-            event_loop.set_control_flow(match (periodic, retiring) {
+            event_loop.set_control_flow(match (periodic, next) {
                 (Some(a), Some(b)) => ControlFlow::WaitUntil(a.min(b)),
                 (Some(at), None) | (None, Some(at)) => ControlFlow::WaitUntil(at),
                 (None, None) => ControlFlow::Wait,

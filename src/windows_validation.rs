@@ -9878,7 +9878,8 @@ fn own_engine_flood_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), Str
                 && s.last_title.borrow().starts_with(LAST);
             let saved = std::fs::read_to_string(s.profile.join("session.json"));
             if is_told && saved.is_ok_and(|saved| saved.contains(LAST)) {
-                s.told_and_saved.set([0; 2]);
+                s.times_told.set(0);
+                s.times_saved.set(0);
                 let own = s.tabs.active().and_then(|tab| tab.content.engine.own());
                 // More than are handled in `STALLED`, but not without end, so that a browser
                 // that does nothing else meanwhile fails this test and does not stop it.
@@ -9891,10 +9892,15 @@ fn own_engine_flood_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), Str
             }
         }
         3 => {
+            if p.at.elapsed() > WATCHED / 2 {
+                // As after a save that failed, which must not end the limit.
+                *p.s()?.last_snapshot.borrow_mut() = None;
+            }
             if flooding(p.s()?).is_some() && p.at.elapsed() > WATCHED {
                 let waited = IdleTimer::longest_wait(p.at);
                 p.log.push(format!("longest wait of a timer: {waited:?}"));
-                let [told, saved] = p.s()?.told_and_saved.get();
+                let s = p.s()?;
+                let (told, saved) = (s.times_told.get(), s.times_saved.get());
                 p.log.push(format!(
                     "told the toolbar {told} times, saved {saved} times"
                 ));
