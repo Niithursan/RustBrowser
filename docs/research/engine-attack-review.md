@@ -32,7 +32,7 @@ person. Seven are fixed, and the owner accepted the eighth.
 | 8. A certificate below a withdrawn issuer's certificate is accepted | Other | Not fixed (#304); the owner accepted it on 2026-12-23 | See below |
 
 Ordinary bugs were filed: #296 (titles without end, fixed since), #297 (loading that Stop does not end, fixed since), #298
-(slow pictures), #299 (memory of style rules, fixed since), #300 (slow pages), #301 (certificates and
+(slow pictures, fixed since), #299 (memory of style rules, fixed since), #300 (slow pages, fixed since), #301 (certificates and
 answers read too leniently). #302 is an idea for a tighter lockdown.
 
 ## Findings and how to repeat them

@@ -887,7 +887,7 @@ pub struct Styles {
 struct MadeFor {
     viewport: Viewport,
     /// Which of the page's rules count in it.
-    rules: InArea,
+    counting: InArea,
     /// The sides that units in what counted for any element go by.
     sides: Sides,
     /// What the sources of pictures go by.
@@ -898,7 +898,7 @@ impl Default for MadeFor {
     fn default() -> MadeFor {
         MadeFor {
             viewport: Viewport::ASSUMED,
-            rules: InArea::default(),
+            counting: InArea::default(),
             sides: Sides::default(),
             sources: SourceMedia::default(),
         }
@@ -909,7 +909,7 @@ impl MadeFor {
     fn new(rules: &RuleSet, viewport: Viewport) -> MadeFor {
         MadeFor {
             viewport,
-            rules: rules.in_area(viewport),
+            counting: rules.in_area(viewport),
             sides: Sides::default(),
             sources: SourceMedia::default(),
         }
@@ -920,7 +920,7 @@ impl MadeFor {
         viewport == self.viewport
             || (self.sides.same_in(self.viewport, viewport)
                 && self.sources.same_in(viewport)
-                && self.rules.is_same_with(&rules.media_in(viewport)))
+                && self.counting.is_same_with(&rules.media_in(viewport)))
     }
 }
 
@@ -972,7 +972,7 @@ impl Styles {
     /// Whether another page area can make them different.
     pub fn go_by_area(&self) -> bool {
         self.made_for.sides != Sides::default()
-            || self.made_for.rules.goes_by_area()
+            || self.made_for.counting.goes_by_area()
             || self.made_for.sources.go_by_area()
     }
 
@@ -1717,7 +1717,7 @@ impl Computing {
                     let source = sources::chosen(document, id, area, media, ignored);
                     styles.sources.extend(source.map(|source| (id, source)));
                 }
-                let in_area = &styles.made_for.rules;
+                let in_area = &styles.made_for.counting;
                 let mut cascade =
                     Cascade::new(&mut context, ancestors, (page_rules, in_area), (id, &hints));
                 // The words in a header cell are in the middle unless something around

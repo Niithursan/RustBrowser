@@ -1866,8 +1866,12 @@ fn a_page_past_two_million_nodes_shows_what_it_has_with_a_notice() {
 }
 
 /// Opens a page with this style sheet, which it links to this many times. Gives also the most
-/// memory that took, in MiB, and how long.
-fn opened_with_sheet(sheet: Vec<u8>, times: usize) -> (PageProcess, Vec<Change>, u64, Duration) {
+/// memory that took, in MiB, and how long. The launcher comes first, as in
+/// [`first_picture_then`].
+fn opened_with_sheet(
+    sheet: Vec<u8>,
+    times: usize,
+) -> (Launcher, PageProcess, Vec<Change>, u64, Duration) {
     let page = "<!DOCTYPE html><style>body { margin: 0; background: blue }</style>".to_owned()
         + &"<link rel=stylesheet href=s.css>".repeat(times)
         + "<b>b</b>";
@@ -1876,20 +1880,21 @@ fn opened_with_sheet(sheet: Vec<u8>, times: usize) -> (PageProcess, Vec<Change>,
         address: "rust-browser:test/s.css".into(),
         bytes: sheet,
     };
-    let (_launcher, process, changes) = opened_with_files(launcher(), page, vec![sheet], vec![]);
+    let (launcher, process, changes) = opened_with_files(launcher(), page, vec![sheet], vec![]);
     let most = process.most_memory().unwrap() >> 20;
-    (process, changes, most, since.elapsed())
+    (launcher, process, changes, most, since.elapsed())
 }
 
 #[test]
-fn a_style_sheet_of_countless_selectors_is_cut_short_within_the_memory_limit() {
+fn countless_selectors_are_cut_short_within_the_memory_limit() {
     // One rule may have 100,000, and is left out as a whole past them. More fit into several.
-    for (selectors, rules, is_cut) in [(2_000_000, 1, false), (90_000, 23, true)] {
+    for (selectors, rules) in [(2_000_000, 1), (90_000, 23)] {
         let rule = "a,".repeat(selectors) + "b{top:0}";
-        let (process, changes, most, _) = opened_with_sheet(rule.repeat(rules).into_bytes(), 1);
+        let (_launcher, process, changes, most, _) =
+            opened_with_sheet(rule.repeat(rules).into_bytes(), 1);
         assert_eq!(process.status(), &Status::Running);
         let says_so = changes.contains(&Change::Notice(Notice::TooLarge));
-        assert_eq!(says_so, is_cut, "{changes:?}");
+        assert!(says_so, "{changes:?}");
         assert!(most < 850, "{most} MiB");
         assert_eq!(process.picture().unwrap().pixels[..4], [0, 0, 255, 255]);
     }
@@ -1898,8 +1903,8 @@ fn a_style_sheet_of_countless_selectors_is_cut_short_within_the_memory_limit() {
 #[test]
 fn a_large_style_sheet_linked_again_and_again_takes_what_it_takes_once() {
     let sheet = ".a{top:0;left:0}".repeat(900_000 / 16).into_bytes();
-    let (_, _, once, first) = opened_with_sheet(sheet.clone(), 1);
-    let (process, changes, most, took) = opened_with_sheet(sheet, 256);
+    let (_launcher, _process, _, once, first) = opened_with_sheet(sheet.clone(), 1);
+    let (_launcher, process, changes, most, took) = opened_with_sheet(sheet, 256);
     println!("{once} and {most} MiB, {first:?} and {took:?}");
     assert_eq!(process.status(), &Status::Running);
     assert!(

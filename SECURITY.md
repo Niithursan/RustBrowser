@@ -487,8 +487,8 @@ How each page process is kept apart and held to its limits:
   for pages and style sheets; the browser hands over the bytes as the server sent them, with
   the encoding it named. A small packed file can become a thousand times as large, so
   unpacking stops at 16 MiB for a page, which then shows its beginning, at 4 MiB for a style
-  sheet and at 32 MiB for a page and its style sheets together, each counted once however
-  often the page uses it (once for each encoding that its uses give it); a style sheet past a limit, damaged or cut off is missing. One stays packed
+  sheet and at 32 MiB for a page and its style sheets together. Each counts once however often
+  the page uses it, or once for each encoding that its uses give it. A style sheet past a limit, damaged or cut off is missing. One stays packed
   until the page uses it. Both readers are fuzzed every night.
 - **Stopped page.** A page process that ends by itself, sends a message that
   fails a check, cannot be locked down, or whose engine stopped the page (broken
