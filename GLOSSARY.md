@@ -69,7 +69,7 @@ How the own engine shows a website before it has JavaScript: any page may open, 
 _Avoid_: Script-free site, reader mode, no-JS mode
 
 **Page before**:
-The page an own-engine tab still shows after another was opened in it, until that one has something to show. Stop returns to it if no text of the new one has arrived.
+The page an own-engine tab still shows after another was opened in it, until that one has something to show. Stop returns to it if no text of the new one has arrived, or if that one still shows nothing 5 seconds later.
 _Avoid_: Old page, previous page, last page
 
 **Reading list**:

@@ -212,6 +212,9 @@ pub struct Launcher {
     /// How the programs are asked to misbehave, for tests.
     #[cfg(feature = "misbehave")]
     misbehaviour: Option<&'static str>,
+    /// The only program asked to, if it is not both.
+    #[cfg(feature = "misbehave")]
+    misbehaving_program: Option<Program>,
     /// What the network program is told of the test server.
     #[cfg(feature = "misbehave")]
     test_server: Option<TestServer>,
@@ -294,6 +297,8 @@ impl Launcher {
             #[cfg(feature = "misbehave")]
             misbehaviour: None,
             #[cfg(feature = "misbehave")]
+            misbehaving_program: None,
+            #[cfg(feature = "misbehave")]
             test_server: None,
             #[cfg(feature = "misbehave")]
             hole: Mutex::new(None),
@@ -360,6 +365,14 @@ impl Launcher {
     #[cfg(feature = "misbehave")]
     pub fn misbehave(&mut self, how: &'static str) {
         self.misbehaviour = Some(how);
+        self.misbehaving_program = None;
+    }
+
+    /// The same for the processes of one program only.
+    #[cfg(feature = "misbehave")]
+    pub fn misbehave_only(&mut self, program: Program, how: &'static str) {
+        self.misbehaviour = Some(how);
+        self.misbehaving_program = Some(program);
     }
 
     /// Tells the network processes started from now on to use this server in place of the
@@ -604,7 +617,9 @@ impl Launcher {
             self.sentinel.display(),
         ));
         #[cfg(feature = "misbehave")]
-        if let Some(how) = self.misbehaviour {
+        if let Some(how) = self.misbehaviour
+            && self.misbehaving_program.is_none_or(|only| only == program)
+        {
             command.pop();
             command.extend(wide(&format!(" {MISBEHAVE}{how}")));
         }

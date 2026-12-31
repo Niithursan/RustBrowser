@@ -20,6 +20,9 @@ pub const TEST_ONLY_MODES: &str = "rust-browser-network: built with test-only mo
 /// An order in [`Misbehaviour::Attack`]: contents that fill all the room for an answer.
 pub const ALL_THERE_IS_ROOM_FOR: &str = "contents";
 
+/// The target of a request in [`Misbehaviour::Silent`] whose answer starts and never goes on.
+pub const BEGUN: &str = "/begun";
+
 /// Done once the browser asks for something, unless it says otherwise.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Misbehaviour {
@@ -45,6 +48,9 @@ pub enum Misbehaviour {
     Crash,
     /// Stops answering.
     Hang,
+    /// Goes on answering "are you still there?", but says nothing about any request: not even
+    /// that there is an answer, unless its target is [`BEGUN`].
+    Silent,
     /// Takes more memory of its own than its job allows.
     GrowMemory,
     /// Makes shared memory past its limit, which its job does not count.
@@ -55,7 +61,7 @@ pub enum Misbehaviour {
 }
 
 impl Misbehaviour {
-    pub const ALL: [Misbehaviour; 14] = [
+    pub const ALL: [Misbehaviour; 15] = [
         Misbehaviour::Early,
         Misbehaviour::NeverStarts,
         Misbehaviour::BadMessage,
@@ -67,6 +73,7 @@ impl Misbehaviour {
         Misbehaviour::HangsUp,
         Misbehaviour::Crash,
         Misbehaviour::Hang,
+        Misbehaviour::Silent,
         Misbehaviour::GrowMemory,
         Misbehaviour::GrowSharedMemory,
         Misbehaviour::Attack,
@@ -86,6 +93,7 @@ impl Misbehaviour {
             Misbehaviour::HangsUp => "hangs-up",
             Misbehaviour::Crash => "crash",
             Misbehaviour::Hang => "hang",
+            Misbehaviour::Silent => "silent",
             Misbehaviour::GrowMemory => "grow-memory",
             Misbehaviour::GrowSharedMemory => "grow-shared-memory",
             Misbehaviour::Attack => "attack",
@@ -168,6 +176,8 @@ pub fn serve(
                 say(&answered);
                 (0..=WINDOW).for_each(|_| say(&piece(1)));
             }
+            Misbehaviour::Silent if request.target == BEGUN => say(&answered),
+            Misbehaviour::Silent => {}
             Misbehaviour::HangsUp => return Then::Do(how),
             Misbehaviour::Crash
             | Misbehaviour::Hang

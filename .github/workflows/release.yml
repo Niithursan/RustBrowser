@@ -87,7 +87,7 @@ jobs:
           # Last, because its page program has the test-only modes.
           cargo build --locked -p rust-browser-page --features misbehave
           if ($LASTEXITCODE -ne 0) { throw 'Page program build with test-only modes failed' }
-          foreach ($test in @('native_own_engine_flood_holds_nothing_up')) {
+          foreach ($test in @('native_own_engine_stop_ends_a_page_that_never_shows', 'native_own_engine_flood_holds_nothing_up')) {
             cargo test --locked --bin rust-browser $test -- --ignored --test-threads=1
             if ($LASTEXITCODE -ne 0) { throw "Native regression failed: $test" }
           }

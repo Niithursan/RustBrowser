@@ -10,7 +10,8 @@
 //!
 //! A page is sent in pieces, as it arrives, and says which files it needs
 //! ([`Change::Wanted`]). Loading takes as long as it takes: only a page that says it can
-//! be shown owes a picture, and one that waits for the network is not hung.
+//! be shown owes a picture, and one that waits for the network is not hung. Once the person
+//! has stopped it, it has [`AFTER_STOP`] left ([`PageProcess::limit_loading`]).
 //!
 //! `wake` is also called once a second. Each pump then asks the page
 //! process "are you still there?" (once the last question was answered). A page
@@ -42,7 +43,7 @@ use std::{
         Arc,
         atomic::{AtomicU32, Ordering},
     },
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 pub use crate::conversation::{HANG, TICK};
@@ -50,6 +51,8 @@ pub use crate::session::{COPY_WAIT, FileId, MenuAbout, Wanted};
 
 /// The largest page area side, in screen pixels.
 pub const MAX_SIDE: u32 = 16_384;
+/// How long a page that the person stopped may go on loading what it has.
+pub const AFTER_STOP: Duration = Duration::from_secs(5);
 /// The most memory one picture may take.
 pub const MAX_PICTURE_BYTES: usize = 256 << 20;
 
@@ -190,6 +193,9 @@ pub enum Change {
     /// The page would go to this address by itself, which it never does. Whoever shows the
     /// page checks the address and asks the person. Comes once for a page at most.
     Forwards(String),
+    /// The page may not be complete although the person stopped it [`AFTER_STOP`] ago
+    /// ([`PageProcess::limit_loading`]).
+    LoadsTooLong,
     /// It has not answered within [`HANG`].
     Hung,
     /// It answers again, or the browser chose to wait for it.
@@ -302,6 +308,8 @@ pub struct PageProcess {
     since_start: Option<Instant>,
     since_question: Option<Instant>,
     since_picture: Option<Instant>,
+    /// Since when the latest page is stopped, until [`Change::LoadsTooLong`]. That is no hang.
+    since_stop: Option<Instant>,
     hung: bool,
 }
 
@@ -350,6 +358,7 @@ impl PageProcess {
             since_start: Some(Instant::now()),
             since_question: None,
             since_picture: None,
+            since_stop: None,
             hung: false,
         })
     }
@@ -483,6 +492,7 @@ impl PageProcess {
         self.scroll = opening.scroll.unwrap_or_default();
         self.cut_off = false;
         self.since_picture = None;
+        self.since_stop = None;
         let number = self.session.next_page(&opening.address);
         if !has_way_back {
             self.scroll_before = scroll;
@@ -554,6 +564,7 @@ impl PageProcess {
     /// The page before is the latest again, and drawn once more.
     fn is_back(&mut self) {
         self.scroll = self.scroll_before;
+        self.since_stop = None;
         let owed = self.session.ready() && self.area.is_some();
         self.since_picture = owed.then(Instant::now);
     }
@@ -576,6 +587,13 @@ impl PageProcess {
             self.send_or_keep(ToPage::Stopped);
         }
         self.cut_off();
+    }
+
+    /// The person stopped the page, so it has only [`AFTER_STOP`] left to load what it has:
+    /// then [`Change::LoadsTooLong`] follows, unless another page is opened or shown again
+    /// before. Asked for again, it is still that long after the first time.
+    pub fn limit_loading(&mut self) {
+        self.since_stop.get_or_insert_with(Instant::now);
     }
 
     /// Adds the next contents of the page, however many. After their end none are sent.
@@ -897,9 +915,9 @@ impl PageProcess {
         let not_looked = now.saturating_duration_since(self.last_look);
         let not_looked = not_looked.saturating_sub(TICK);
         self.last_look = now;
-        for since in self.awaited().into_iter().flatten() {
-            *since = (*since + not_looked).min(now);
-        }
+        let later = |since: &mut Instant| *since = (*since + not_looked).min(now);
+        self.awaited().into_iter().flatten().for_each(later);
+        self.since_stop.iter_mut().for_each(later);
         self.session.not_looked(not_looked, now);
     }
 
@@ -926,6 +944,10 @@ impl PageProcess {
             self.changes.push(Change::NotCopied(NotCopied::NoAnswer));
         } else if let Some(left) = self.session.copy_wait(now) {
             self.conversation.wake_in(left);
+        }
+        let is_over = |since: &mut Instant| now.saturating_duration_since(*since) >= AFTER_STOP;
+        if self.since_stop.take_if(is_over).is_some() {
+            self.changes.push(Change::LoadsTooLong);
         }
         let hung = [self.since_start, self.since_question, self.since_picture]
             .into_iter()
@@ -1108,6 +1130,7 @@ impl PageProcess {
         self.child.kill();
         self.conversation.end();
         self.hung = false;
+        self.since_stop = None;
         self.area = None;
         self.pending = Waiting::new();
         self.status = Status::Stopped(stop.clone());

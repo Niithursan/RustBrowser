@@ -29,6 +29,8 @@ mod forwards;
 #[allow(dead_code, reason = "it can do more than this test needs")]
 #[path = "../../fetching/tests/server/mod.rs"]
 mod server;
+#[path = "own_stalls.rs"]
+mod stalls;
 #[path = "own_ways.rs"]
 mod ways;
 
@@ -132,6 +134,7 @@ fn start_site() -> Site {
                 "<img src=/held.png><img style=left:500px src=http://127.0.0.1/no.png>",
             ),
             "/second" => page("Second", "/blue.css", ""),
+            "/never-ready" | "/never-complete" => page("Never", "/blue.css", ""),
             "/held-page" => page("Late", "/blue.css", ""),
             "/broken-off" => page("Broken off", "/blue.css", "<img src=/held-too.png>"),
             // Only half of it ever comes. Its last words are not read before its end.

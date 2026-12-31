@@ -98,6 +98,13 @@ pub const WRONG_TEXT: &str = "must not be copied";
 #[cfg(feature = "misbehave")]
 pub const TEST_ONLY_MODES: &str = "rust-browser-page: built with test-only modes";
 
+/// How the address of a page ends that never shows in [`Misbehaviour::Stall`].
+#[cfg(feature = "misbehave")]
+pub const NEVER_READY: &str = "/never-ready";
+/// The same of one that shows but is never complete.
+#[cfg(feature = "misbehave")]
+pub const NEVER_COMPLETE: &str = "/never-complete";
+
 /// The misbehaving mode, in test builds only. Each is something no correct
 /// page process does, done in place of sending its first picture unless it says
 /// otherwise, so tests can see the browser stop the page for the right cause.
@@ -118,6 +125,10 @@ pub enum Misbehaviour {
     NoPicture,
     /// Asks for a file on the computer as soon as its first page is open.
     ImpossibleFile,
+    /// Goes on answering, but never says that a page can be shown, or anything else about it,
+    /// if its address ends in [`NEVER_READY`], nor that it is complete if that ends in
+    /// [`NEVER_COMPLETE`].
+    Stall,
     /// Sends its first picture, then stops answering.
     Hang,
     /// Sends its first picture, then takes more memory of its own than its
@@ -134,7 +145,7 @@ pub enum Misbehaviour {
 
 #[cfg(feature = "misbehave")]
 impl Misbehaviour {
-    pub const ALL: [Misbehaviour; 11] = [
+    pub const ALL: [Misbehaviour; 12] = [
         Misbehaviour::Crash,
         Misbehaviour::BadMessage,
         Misbehaviour::PictureNotFit,
@@ -142,6 +153,7 @@ impl Misbehaviour {
         Misbehaviour::BrokenStructure,
         Misbehaviour::NoPicture,
         Misbehaviour::ImpossibleFile,
+        Misbehaviour::Stall,
         Misbehaviour::Hang,
         Misbehaviour::GrowMemory,
         Misbehaviour::GrowSharedMemory,
@@ -158,6 +170,7 @@ impl Misbehaviour {
             Misbehaviour::BrokenStructure => "broken-structure",
             Misbehaviour::NoPicture => "no-picture",
             Misbehaviour::ImpossibleFile => "impossible-file",
+            Misbehaviour::Stall => "stall",
             Misbehaviour::Hang => "hang",
             Misbehaviour::GrowMemory => "grow-memory",
             Misbehaviour::GrowSharedMemory => "grow-shared-memory",
@@ -203,6 +216,9 @@ struct Opened {
     files: Vec<FileId>,
     /// What has come of files so far.
     arriving: BTreeMap<u32, Arriving>,
+    /// What it never says about this page ([`Misbehaviour::Stall`]).
+    #[cfg(feature = "misbehave")]
+    stalls: Option<&'static str>,
 }
 
 #[derive(Default)]
@@ -381,6 +397,10 @@ impl<W: Write, M: Memory> Loop<'_, W, M> {
             && let Some(opened) = &mut self.opened
             && std::mem::take(&mut opened.complete)
         {
+            #[cfg(feature = "misbehave")]
+            if opened.stalls == Some(NEVER_COMPLETE) {
+                return Ok(true);
+            }
             let sent = self.send(&ToBrowser::Complete);
             return sent.then_some(true).ok_or(Exit::Broken);
         }
@@ -411,6 +431,13 @@ impl<W: Write, M: Memory> Loop<'_, W, M> {
 
     /// Works on loading the page and on decoding its pictures for a moment.
     fn load(&mut self) -> Result<(), Exit> {
+        #[cfg(feature = "misbehave")]
+        if let Some(opened) = &mut self.opened
+            && opened.stalls == Some(NEVER_READY)
+        {
+            opened.busy = false;
+            return Ok(());
+        }
         if let Some(opened) = &mut self.opened {
             opened.busy = opened.page.work(SLICE);
             // Together they could take more than the page process may.
@@ -478,6 +505,10 @@ impl<W: Write, M: Memory> Loop<'_, W, M> {
             busy: false,
             files: Vec::new(),
             arriving: BTreeMap::new(),
+            #[cfg(feature = "misbehave")]
+            stalls: [NEVER_READY, NEVER_COMPLETE].into_iter().find(|name| {
+                self.misbehave == Some(Misbehaviour::Stall) && opening.address.ends_with(name)
+            }),
         });
         #[cfg(feature = "misbehave")]
         if self.misbehave == Some(Misbehaviour::ImpossibleFile) {
@@ -854,7 +885,7 @@ impl<W: Write, M: Memory> Loop<'_, W, M> {
         self.report_events()?;
         self.dirty = false;
         #[cfg(feature = "misbehave")]
-        if let Some(how) = self.misbehave.take() {
+        if let Some(how) = self.misbehave.take_if(|how| *how != Misbehaviour::Stall) {
             return self.misbehave(how, picture);
         }
         if self.send(&picture) {
@@ -978,6 +1009,8 @@ impl<W: Write, M: Memory> Loop<'_, W, M> {
             }
             // Done before any picture.
             Misbehaviour::ImpossibleFile => self.writer.to_browser(&picture),
+            // Goes by the page, and is never given up.
+            Misbehaviour::Stall => self.writer.to_browser(&picture),
             // The memory stays lent, so nothing is drawn after it either.
             Misbehaviour::NoPicture => return Ok(()),
             Misbehaviour::Hang | Misbehaviour::GrowMemory | Misbehaviour::GrowSharedMemory => {
@@ -2271,6 +2304,12 @@ mod tests {
                             ToBrowser::Title("cannot find x".into())
                         ]
                     );
+                    assert_eq!(refused, None);
+                }
+                // Only for some addresses, which are not this page's.
+                Misbehaviour::Stall => {
+                    assert_eq!(exit, Exit::Closed);
+                    assert!(matches!(sent[3..], [ToBrowser::Picture { size: 1, .. }]));
                     assert_eq!(refused, None);
                 }
                 // A page's own requests are left out of `sent`, so this is its own test below.

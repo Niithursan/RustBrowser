@@ -2966,7 +2966,9 @@ impl Session {
         for change in changes {
             match change {
                 // It can show long before all of it is there.
-                Change::Picture | Change::Complete if own.stopped().is_none() => {
+                Change::Picture | Change::Complete | Change::LoadsTooLong
+                    if own.stopped().is_none() =>
+                {
                     tab.content.state.loading = own.loading();
                     tab.content.state.failed = false;
                     if !own.loading() {
@@ -2975,6 +2977,7 @@ impl Session {
                 }
                 Change::Picture
                 | Change::Complete
+                | Change::LoadsTooLong
                 | Change::Scrolled(_)
                 | Change::ScrolledBefore { .. } => {}
                 // Its tab gives it its files.
