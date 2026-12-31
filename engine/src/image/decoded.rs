@@ -10,7 +10,7 @@ use crate::display::Edges;
 use crate::planes::{Plane, Positions};
 use crate::second_core::Job;
 
-use super::{Bitmap, File, Header, ImageId, Images, Scaled, ScaledKey, Side, Tile, scale};
+use super::{Bitmap, File, Header, ImageId, Images, Scaled, ScaledKey, Side, Tile, cost, scale};
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, OnceLock};
@@ -26,6 +26,12 @@ const MOST_KEPT_EARLY: usize = 32 * 1024 * 1024;
 const MOST_AT_ONCE: usize = 32 * 1024 * 1024;
 /// How many bytes a picture counts there at least, as very small ones take their time too.
 const LEAST_COUNTED: usize = 16 * 1024;
+/// How many pixels one drawing may read and make to scale pictures, as [`cost`]
+/// counts them: at least six times all of a 4K screen. The others that show are scaled in the
+/// cheapest way, whichever copies are kept, so that a page always looks the same; only
+/// one that was scaled before it was seen, and is not there in full any more, stays as it is.
+/// Few in tests, which would take minutes.
+const MOST_MIXED: usize = if cfg!(test) { 1 } else { 256 } * 1024 * 1024;
 /// No side is so long that it can be halved more often.
 const MOST_HALVED: u8 = super::MAX_SIDE.ilog2() as u8 + 1;
 /// How far from the screen pictures are decoded before they are seen, and how far away they
@@ -128,10 +134,16 @@ pub fn level((mut width, mut height): (u32, u32), across: u32, down: u32) -> u8 
     level
 }
 
-/// The bytes of a picture that was halved this often.
-fn bytes_at((width, height): (u32, u32), level: u8) -> usize {
+/// The size of a picture that was halved this often.
+fn size_at((width, height): (u32, u32), level: u8) -> (u32, u32) {
     let halved = |side: u32| (0..level).fold(side, |side, _| half(side));
-    super::bytes_of(halved(width), halved(height))
+    (halved(width), halved(height))
+}
+
+/// The bytes that it takes.
+fn bytes_at(size: (u32, u32), level: u8) -> usize {
+    let (width, height) = size_at(size, level);
+    super::bytes_of(width, height)
 }
 
 impl Bitmap {
@@ -239,6 +251,8 @@ pub struct Decoded {
     mixed: HashSet<Key>,
     /// Those that are to be scaled to them once all are decoded, so that no drawing has to.
     to_scale: Vec<ScaledKey>,
+    /// What is left of [`MOST_MIXED`] for the drawing.
+    mixing_left: usize,
     /// One past the edge of the screen that was just decoded. It settles before the next one
     /// is, so that they are never all there in full.
     fresh: Option<Key>,
@@ -294,6 +308,7 @@ impl Decoded {
         self.sizes.clear();
         self.mixed.clear();
         self.stop();
+        self.mixing_left = MOST_MIXED;
         for (place, shown) in uses.iter().enumerate() {
             let distance = shown.distance(screen);
             if distance > FAR {
@@ -355,7 +370,7 @@ impl Decoded {
             && let Some(next) = self.awaited.front()
         {
             let cost = match images.file(next.image) {
-                Some((_, header)) if self.larger(next.key).is_none() => header.bytes(),
+                Some((_, header)) if self.larger(next.key).is_none() => header.time(),
                 _ => 0,
             };
             let Some(after) = left.checked_sub(cost.max(LEAST_COUNTED)) else {
@@ -677,7 +692,7 @@ impl Decoded {
 
     /// The pixels of a picture scaled to `sides` that are in these columns and rows of it,
     /// or of another level of it as long as the right one is still to be decoded. `None` if
-    /// there are none.
+    /// there are none. A drawing that asks for too much gets the rest in the cheapest way.
     pub fn tile(
         &mut self,
         (images, image): (&Images, ImageId),
@@ -692,30 +707,47 @@ impl Decoded {
         let exact = Key { file, level };
         let settled = self.settled.get(&exact);
         if let Some(settled) = settled.filter(|settled| settled.sides == sides) {
+            // It costs what it would if it were made now, so that what is left for the others
+            // does not go by what was drawn before.
+            let cost = cost(
+                size_at(header.size(), level),
+                sides,
+                columns.len(),
+                rows.len(),
+            );
+            spend(&mut self.mixing_left, cost);
             return Some(settled.bitmap.whole((columns, rows)));
         }
-        let key = if self.held.contains_key(&exact) {
-            exact
-        } else {
-            let smaller = (level..=MOST_HALVED).map(|level| Key { file, level });
-            let mut smaller = smaller.filter(|key| self.held.contains_key(key));
-            match self.larger(exact).or_else(|| smaller.next()) {
-                Some(key) => key,
-                None => {
-                    // What is left of it at another size stands for it, but is not kept.
-                    let levels = (0..=MOST_HALVED).map(|level| Key { file, level });
-                    let (key, settled) = levels
-                        .into_iter()
-                        .find_map(|key| Some((key, self.settled.get(&key)?)))?;
-                    let bitmap = &settled.bitmap;
-                    return Some(self.scaled.tile(key, bitmap, sides, (columns, rows), 0));
-                }
+        let smaller = (level..=MOST_HALVED).map(|level| Key { file, level });
+        let held = (self.held.contains_key(&exact).then_some(exact))
+            .or_else(|| self.larger(exact))
+            .or_else(|| smaller.into_iter().find(|key| self.held.contains_key(key)));
+        let (key, bitmap, most) = match held {
+            Some(key) => (key, self.held.get(&key)?, self.most_scaled()),
+            None => {
+                // What is left of it at another size stands for it, but is not kept.
+                let mut levels = (0..=MOST_HALVED).map(|level| Key { file, level });
+                let (key, settled) = levels.find_map(|key| Some((key, self.settled.get(&key)?)))?;
+                (key, &settled.bitmap, 0)
             }
         };
-        let most = self.most_scaled();
-        let bitmap = self.held.get(&key)?;
+        let size = (bitmap.width, bitmap.height);
+        let cost = cost(size, sides, columns.len(), rows.len());
+        if !spend(&mut self.mixing_left, cost) {
+            // The next drawing would not use copies that are made early, and list them again.
+            self.to_scale.clear();
+            return Some(bitmap.nearest(sides, (columns, rows)));
+        }
         Some(self.scaled.tile(key, bitmap, sides, (columns, rows), most))
     }
+}
+
+/// Takes a cost from what is left, and says whether there was enough. Otherwise nothing is
+/// left for what comes after it either.
+fn spend(left: &mut usize, cost: usize) -> bool {
+    let after = left.checked_sub(cost);
+    *left = after.unwrap_or(0);
+    after.is_some()
 }
 
 #[cfg(test)]
@@ -827,5 +859,198 @@ mod tests {
         assert_eq!(distance([500.0, 1000.0, 600.0, 1100.0], false), 1.0);
         assert!(distance([0.0, 0.0, 200.0, 1000.0], false) > 0.0);
         assert_eq!(distance([0.0, 0.0, 10.0, 10.0], true), 0.0);
+    }
+
+    #[test]
+    fn a_drawing_scales_only_so_much_and_the_same_every_time() {
+        let page = |width: u32| {
+            let sides = [width, 100].map(|length| Side {
+                length,
+                repeats: false,
+            });
+            (sides, (0..width).collect::<Vec<_>>())
+        };
+        let mut images = Images::default();
+        let id = images.at("a");
+        images.want(id);
+        images.deliver(id, Some(File::new(crate::image::tests::opaque(200, 100))));
+        while images.read_next() {}
+        let (file, _) = images.file(id).unwrap();
+        let key = Key {
+            file: file.number,
+            level: 0,
+        };
+        let mut decoded = Decoded {
+            memory: usize::MAX,
+            ..Decoded::default()
+        };
+        decoded.hold(key, bitmap(200, &vec![[200; 4]; 20_000]));
+        // Each reads 20,000 pixels and makes at least 10,100. One that has the size of the
+        // picture already costs nothing.
+        const LEFT: usize = 1_000_000;
+        let mut drawing = |widths: &[u32]| -> Vec<bool> {
+            decoded.mixing_left = LEFT;
+            decoded.to_scale = vec![(key, page(199).0)];
+            let mixed = widths.iter().map(|&width| {
+                let (sides, columns) = page(width);
+                let rows = (0..100).collect();
+                let tile = decoded.tile((&images, id), sides, columns, rows).unwrap();
+                assert_eq!(tile.row(99).last(), Some([200; 4]));
+                // The cheap ones are read from the picture itself.
+                tile.stride != 200
+            });
+            let mixed = mixed.collect();
+            // No copies are made for a drawing that would not use them.
+            assert_eq!(decoded.to_scale.is_empty(), decoded.mixing_left == 0);
+            mixed
+        };
+        let widths: Vec<u32> = (101..200).collect();
+        let first = drawing(&widths);
+        let count = first.iter().filter(|mixed| **mixed).count();
+        assert!((25..=LEFT / 30_100).contains(&count), "{count}");
+        assert!(
+            first.is_sorted_by(|a, b| a >= b),
+            "the first ones look best"
+        );
+        assert_eq!(drawing(&widths), first);
+        assert_eq!(drawing(&widths[89..]), [true; 10]);
+        assert_eq!(drawing(&widths), first);
+        drawing(&[200; 200]);
+        assert_eq!((decoded.mixing_left, decoded.to_scale.len()), (LEFT, 1));
+    }
+
+    #[test]
+    fn a_drawing_decodes_fewer_pictures_that_take_long() {
+        let mut images = Images::default();
+        let uses: Vec<Use> = (0..6)
+            .map(|name| {
+                let image = images.at(&name.to_string());
+                images.want(image);
+                let file = File::new(crate::image::jpeg::tests::slow(1024));
+                images.deliver(image, Some(file));
+                Use {
+                    image,
+                    level: 0,
+                    sides: [1024; 2].map(|length| Side {
+                        length,
+                        repeats: false,
+                    }),
+                    reach: [0.0, 0.0, 1024.0, 1024.0],
+                    plane: Plane::PAGE,
+                }
+            })
+            .collect();
+        while images.read_next() {}
+        let positions = Positions::new([0.0; 2], (&[], &[]), 1.0, None);
+        let screen = Screen {
+            positions: &positions,
+            size: [1000.0; 2],
+        };
+        let mut decoded = Decoded::default();
+        decoded.prepare(&images, &uses, &screen, false);
+        assert_eq!((decoded.held.len(), decoded.awaited.len()), (0, 6));
+        // One step of work is one of them.
+        decoded.go_on(&images);
+        assert_eq!((decoded.held.len(), decoded.awaited.len()), (1, 5));
+        // Many more are decoded at once for a page that nobody saw meanwhile, but not all.
+        decoded.hide();
+        decoded.prepare(&images, &uses, &screen, false);
+        let left = decoded.awaited.len();
+        assert_eq!((decoded.held.len(), left), (5, 1));
+    }
+
+    #[test]
+    fn a_picture_that_was_scaled_early_leaves_as_much_for_the_others() {
+        let mut images = Images::default();
+        let id = images.at("a");
+        images.want(id);
+        images.deliver(id, Some(File::new(crate::image::tests::opaque(200, 100))));
+        while images.read_next() {}
+        let file = images.file(id).unwrap().0.number;
+        let key = Key { file, level: 0 };
+        let sides = [150, 90].map(|length| Side {
+            length,
+            repeats: false,
+        });
+        let left = |settles: bool| {
+            let mut decoded = Decoded {
+                memory: usize::MAX,
+                mixing_left: MOST_MIXED,
+                ..Decoded::default()
+            };
+            decoded.hold(key, bitmap(200, &vec![[200; 4]; 20_000]));
+            if settles {
+                let rank = Rank {
+                    distance: 0.5,
+                    place: 0,
+                };
+                decoded.needed.insert(key, rank);
+                decoded.scale((key, sides));
+                assert!(decoded.settled.contains_key(&key));
+            }
+            let (columns, rows) = ((0..150).collect(), (0..90).collect());
+            assert!(decoded.tile((&images, id), sides, columns, rows).is_some());
+            decoded.mixing_left
+        };
+        assert!(left(true) < MOST_MIXED);
+        assert_eq!(left(true), left(false));
+    }
+
+    /// More sizes of one picture than copies are kept of, and than one drawing scales well.
+    #[test]
+    fn a_page_of_countless_sizes_looks_the_same_every_time_and_comes_to_rest() {
+        use crate::{Delivery, Event, Fonts, Input, Page, Picture, Sent, Viewport};
+        let sizes = (0..300).map(|at| {
+            let [width, height] = [61 + at % 30, 51 + at / 30];
+            let [left, top] = [at * 7 % 100, at % 90];
+            format!("<img src=a.png style='left:{left}px;top:{top}px;width:{width}px;height:{height}px'>")
+        });
+        let style = "body { margin: 0; height: 900px } img { position: absolute }";
+        let html = format!("<!DOCTYPE html><style>{style}</style>");
+        let html = html + &sizes.collect::<String>();
+        let mut page = Page::open("https://a.example/", Sent::default(), Fonts::default());
+        assert!(page.set_viewport(Viewport {
+            width: 160,
+            height: 120,
+            scale: 1.0,
+            scrollbar: 0,
+        }));
+        page.add(html.as_bytes());
+        page.end();
+        let pixels: Vec<u8> = (0..120 * 100 * 3).map(|at| (at * 31 % 251) as u8).collect();
+        let file = crate::image::tests::coloured(120, 100, &pixels);
+        let rest = |page: &mut Page| {
+            for _ in 0..100_000 {
+                let more = page.work(std::time::Duration::ZERO);
+                while let Some(event) = page.next_event() {
+                    if let Event::Wanted(wanted) = event {
+                        page.deliver(wanted.file, Delivery::Picture(file.clone()));
+                    }
+                }
+                if !more && page.resumes_in().is_none() {
+                    return;
+                }
+            }
+            panic!("there is always something to do");
+        };
+        let look = |page: &mut Page, scrolled: f32| {
+            page.input(Input::Wheel {
+                x: 0.0,
+                y: scrolled,
+            });
+            // Whoever shows a page draws after every piece of work.
+            let mut picture = Picture::new(160, 120).unwrap();
+            for _ in 0..2 {
+                rest(page);
+                assert!(page.draw(&mut picture).is_some());
+            }
+            assert!(page.resumes_in().is_none());
+            assert_eq!(page.decoded.mixing_left, 0, "it asks for too much");
+            picture.pixels().to_vec()
+        };
+        let first = look(&mut page, 0.0);
+        assert!(look(&mut page, 0.0) == first);
+        assert!(look(&mut page, 20.0) != first);
+        assert!(look(&mut page, -20.0) == first);
     }
 }

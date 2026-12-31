@@ -38,6 +38,7 @@ pub fn header(file: &[u8]) -> Option<Header> {
         height,
         orientation: Orientation::default(),
         working: usize::MAX,
+        coefficients: 0,
     };
     if width.max(height) > u32::from(u16::MAX) {
         // Far past the limits. The decoder is not made to work anything out from that.

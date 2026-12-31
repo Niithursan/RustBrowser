@@ -23,7 +23,7 @@ An input for the PNG, JPEG and GIF readers is a file. The engine goes by how a f
 each of the three also tries the other kinds. JPEG and GIF files that say they are larger than
 about a million pixels are left out whichever reader is fuzzed, because each would take
 seconds, and the engine's own tests have them. So are JPEG files with many scans for their size
-(`MOST_SCANNED`): what those cost the engine is #298. One for the `data` reader is what comes after `data:` in the address of a picture.
+(`MOST_SCANNED`): the engine limits what those cost, but a fuzzing build is far slower. One for the `data` reader is what comes after `data:` in the address of a picture.
 
 An input for the address reader is an address and one written on the page there; what is
 read must mean the same when it is read again. One for the answer reader is what a server

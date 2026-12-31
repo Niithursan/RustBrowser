@@ -103,6 +103,9 @@ struct Header {
     orientation: Orientation,
     /// The most memory that decoding it takes at once, in bytes, its pixels included.
     working: usize,
+    /// How many coefficients decoding goes through, if the file has it go through them more
+    /// than once.
+    coefficients: usize,
 }
 
 impl Header {
@@ -132,6 +135,13 @@ impl Header {
 
     fn bytes(&self) -> usize {
         bytes_of(self.width, self.height)
+    }
+
+    /// How long decoding it takes, in bytes of pixels that take as long. Files as programs
+    /// make them go by their size alone: with three colours in ten scans, a pixel has 7.6
+    /// coefficients to go through, and four bytes.
+    fn time(&self) -> usize {
+        self.bytes().max(self.coefficients / 2)
     }
 
     /// The most memory that decoding and halving it takes at once.
@@ -856,6 +866,39 @@ const MOST_SCALED: usize = 256;
 
 type ScaledKey = (Key, [Side; 2]);
 
+/// Whether the whole of a scaled picture of so many bytes is worth making, which is when most
+/// of it is drawn anyway, if all that are kept take at most `most`.
+fn is_made_whole(whole: usize, shown: usize, most: usize) -> bool {
+    whole <= most / 2 && whole / 4 <= shown
+}
+
+/// What finding out which pixels make up one column or row takes, in pixels.
+const EACH_LINE: usize = 16;
+
+/// How many pixels are read and made at most to scale a picture of this size to `sides` for a
+/// tile of so many columns and rows. It does not go by which copies are kept.
+fn cost(own: (u32, u32), [across, down]: [Side; 2], columns: usize, rows: usize) -> usize {
+    if (across.length, down.length) == own {
+        return 0;
+    }
+    let whole = bytes_of(across.length, down.length);
+    let shown = columns.saturating_mul(rows).saturating_mul(4);
+    let is_whole = is_made_whole(whole, shown, MAX_SCALED);
+    let side = |of: Side, own: u32, asked: usize| {
+        let length = of.length as usize;
+        let made = if is_whole { length } else { asked.min(length) };
+        // Those under them.
+        let read = made.saturating_mul(own as usize).div_ceil(length.max(1));
+        [made, read.max(made)]
+    };
+    let [wide, wide_read] = side(across, own.0, columns);
+    let [high, high_read] = side(down, own.1, rows);
+    let read = wide_read.saturating_mul(high_read);
+    let lines = wide.saturating_add(high).saturating_mul(EACH_LINE);
+    read.saturating_add(wide.saturating_mul(high))
+        .saturating_add(lines)
+}
+
 /// The scaled pictures a page has drawn, kept for the next drawing. The ones not
 /// used for longest go first.
 #[derive(Debug, Default)]
@@ -901,6 +944,22 @@ impl Bitmap {
             columns,
             rows,
         }
+    }
+
+    /// The same as [`Scaled::tile`] in the cheapest way: for each pixel the nearest one of
+    /// this picture.
+    fn nearest(&self, sides: [Side; 2], (columns, rows): (Vec<u32>, Vec<u32>)) -> Tile<'_> {
+        let [across, down] = sides;
+        let nearest = |mut places: Vec<u32>, own: u32, length: u32| {
+            for place in &mut places {
+                let middle = (2 * u64::from(*place) + 1) * u64::from(own);
+                *place = (middle / (2 * u64::from(length.max(1)))) as u32;
+            }
+            places
+        };
+        let columns = nearest(columns, self.width, across.length);
+        let rows = nearest(rows, self.height, down.length);
+        self.whole((columns, rows))
     }
 }
 
@@ -962,11 +1021,10 @@ impl Scaled {
             return bitmap.whole((columns, rows));
         }
         let cost = width.saturating_mul(height).saturating_mul(4);
-        // The whole is worth making when most of it is drawn anyway.
         let shown = columns.len().saturating_mul(rows.len()).saturating_mul(4);
         let most = most.min(MAX_SCALED);
         let key = (key, sides);
-        if cost > most / 2 || (cost / 4 > shown && !self.has(key)) {
+        if !is_made_whole(cost, shown, most) && !(cost <= most / 2 && self.has(key)) {
             let (wide, columns) = distinct(columns);
             let (high, rows) = distinct(rows);
             return Tile {
@@ -1017,9 +1075,13 @@ pub mod tests {
 
     /// A PNG file of this size, all in one opaque colour.
     pub fn opaque(width: u32, height: u32) -> Vec<u8> {
-        let pixels = vec![200; (width * height * 3) as usize];
+        coloured(width, height, &vec![200; (width * height * 3) as usize])
+    }
+
+    /// A PNG file of this size with the red, green and blue of each pixel.
+    pub fn coloured(width: u32, height: u32, pixels: &[u8]) -> Vec<u8> {
         let size = (width, height);
-        png_file(size, ::png::ColorType::Rgb, ::png::BitDepth::Eight, &pixels)
+        png_file(size, ::png::ColorType::Rgb, ::png::BitDepth::Eight, pixels)
     }
 
     /// A PNG file of `pixels`, whose colour type and depth are given.
@@ -1376,6 +1438,48 @@ pub mod tests {
         );
         let clear = rgba(2, 1, &[[255, 0, 0, 0], [0, 0, 255, 255]]);
         assert_eq!(scaled(&clear, (1, 1), false), [[0, 0, 255, 128]]);
+    }
+
+    #[test]
+    fn what_a_scaled_picture_costs_goes_by_what_is_read_and_made() {
+        let cost = |[width, height]: [u32; 2], columns, rows| {
+            let sides = [width, height].map(|length| Side {
+                length,
+                repeats: false,
+            });
+            cost((100, 100), sides, columns, rows)
+        };
+        let lines = |lines: usize| EACH_LINE * lines;
+        assert_eq!(cost([100, 100], 100, 100), 0);
+        assert_eq!(cost([50, 50], 50, 50), 100 * 100 + 50 * 50 + lines(100));
+        // All of it is read for one row.
+        assert_eq!(cost([100, 1], 100, 1), 100 * 100 + 100 + lines(101));
+        let twice = 2 * 200 * 200 + lines(400);
+        assert_eq!(cost([200, 200], 200, 200), twice);
+        // The whole is made when at least a quarter shows, and otherwise only that.
+        assert_eq!(cost([200, 200], 200, 50), twice);
+        assert_eq!(cost([200, 200], 200, 49), 2 * 200 * 49 + lines(249));
+        // One that repeats does not cost more for that.
+        assert_eq!(cost([200, 200], 5000, 5000), twice);
+        assert_eq!(cost([u32::MAX; 2], 1000, 1000), 2_000_000 + lines(2000));
+    }
+
+    #[test]
+    fn the_cheapest_way_of_scaling_takes_the_nearest_pixel() {
+        let four = [10, 20, 30, 40].map(|grey| [grey, grey, grey, 255]);
+        let four = rgba(4, 1, &four);
+        let greys = |width: u32| -> Vec<u8> {
+            let columns = (0..width).collect();
+            let sides = [width, u32::MAX].map(|length| Side {
+                length,
+                repeats: false,
+            });
+            let tile = four.nearest(sides, (columns, vec![0, u32::MAX - 1]));
+            tile.row(1).map(|pixel| pixel[0]).collect()
+        };
+        assert_eq!(greys(2), [20, 40]);
+        assert_eq!(greys(4), [10, 20, 30, 40]);
+        assert_eq!(greys(8), [10, 10, 20, 20, 30, 30, 40, 40]);
     }
 
     const ANY: Key = Key { file: 0, level: 0 };
