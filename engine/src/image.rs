@@ -902,6 +902,44 @@ impl Bitmap {
             rows,
         }
     }
+
+    /// How many pixels are read and made at most to scale it to `sides` for a tile of so many
+    /// columns and rows. It does not go by which copies are kept.
+    fn cost(&self, [across, down]: [Side; 2], columns: usize, rows: usize) -> usize {
+        if (across.length, down.length) == (self.width, self.height) {
+            return 0;
+        }
+        let whole = bytes_of(across.length, down.length);
+        let shown = columns.saturating_mul(rows).saturating_mul(4);
+        let is_whole = whole <= MAX_SCALED / 2 && whole / 4 <= shown;
+        let side = |of: Side, own: u32, asked: usize| {
+            let length = of.length as usize;
+            let made = if is_whole { length } else { asked.min(length) };
+            // Those under them.
+            let read = made.saturating_mul(own as usize).div_ceil(length.max(1));
+            [made, read.max(made)]
+        };
+        let [wide, wide_read] = side(across, self.width, columns);
+        let [high, high_read] = side(down, self.height, rows);
+        let read = wide_read.saturating_mul(high_read);
+        read.saturating_add(wide.saturating_mul(high))
+    }
+
+    /// The same as [`Scaled::tile`] in the cheapest way: for each pixel the nearest one of
+    /// this picture.
+    fn nearest(&self, sides: [Side; 2], (columns, rows): (Vec<u32>, Vec<u32>)) -> Tile<'_> {
+        let [across, down] = sides;
+        let nearest = |mut places: Vec<u32>, own: u32, length: u32| {
+            for place in &mut places {
+                let middle = (2 * u64::from(*place) + 1) * u64::from(own);
+                *place = (middle / (2 * u64::from(length.max(1)))) as u32;
+            }
+            places
+        };
+        let columns = nearest(columns, self.width, across.length);
+        let rows = nearest(rows, self.height, down.length);
+        self.whole((columns, rows))
+    }
 }
 
 impl Scaled {
@@ -1017,9 +1055,13 @@ pub mod tests {
 
     /// A PNG file of this size, all in one opaque colour.
     pub fn opaque(width: u32, height: u32) -> Vec<u8> {
-        let pixels = vec![200; (width * height * 3) as usize];
+        coloured(width, height, &vec![200; (width * height * 3) as usize])
+    }
+
+    /// A PNG file of this size with the red, green and blue of each pixel.
+    pub fn coloured(width: u32, height: u32, pixels: &[u8]) -> Vec<u8> {
         let size = (width, height);
-        png_file(size, ::png::ColorType::Rgb, ::png::BitDepth::Eight, &pixels)
+        png_file(size, ::png::ColorType::Rgb, ::png::BitDepth::Eight, pixels)
     }
 
     /// A PNG file of `pixels`, whose colour type and depth are given.
@@ -1376,6 +1418,47 @@ pub mod tests {
         );
         let clear = rgba(2, 1, &[[255, 0, 0, 0], [0, 0, 255, 255]]);
         assert_eq!(scaled(&clear, (1, 1), false), [[0, 0, 255, 128]]);
+    }
+
+    #[test]
+    fn what_a_scaled_picture_costs_goes_by_what_is_read_and_made() {
+        let picture = rgba(100, 100, &[[9; 4]; 10_000]);
+        let cost = |[width, height]: [u32; 2], columns, rows| {
+            let sides = [width, height].map(|length| Side {
+                length,
+                repeats: false,
+            });
+            picture.cost(sides, columns, rows)
+        };
+        assert_eq!(cost([100, 100], 100, 100), 0);
+        assert_eq!(cost([50, 50], 50, 50), 100 * 100 + 50 * 50);
+        // All of it is read for one row.
+        assert_eq!(cost([100, 1], 100, 1), 100 * 100 + 100);
+        assert_eq!(cost([200, 200], 200, 200), 2 * 200 * 200);
+        // The whole is made when at least a quarter shows, and otherwise only that.
+        assert_eq!(cost([200, 200], 200, 50), 2 * 200 * 200);
+        assert_eq!(cost([200, 200], 200, 49), 2 * 200 * 49);
+        // One that repeats does not cost more for that.
+        assert_eq!(cost([200, 200], 5000, 5000), 2 * 200 * 200);
+        assert_eq!(cost([u32::MAX, u32::MAX], 1000, 1000), 2 * 1000 * 1000);
+    }
+
+    #[test]
+    fn the_cheapest_way_of_scaling_takes_the_nearest_pixel() {
+        let four = [10, 20, 30, 40].map(|grey| [grey, grey, grey, 255]);
+        let four = rgba(4, 1, &four);
+        let greys = |width: u32| -> Vec<u8> {
+            let columns = (0..width).collect();
+            let sides = [width, u32::MAX].map(|length| Side {
+                length,
+                repeats: false,
+            });
+            let tile = four.nearest(sides, (columns, vec![0, u32::MAX - 1]));
+            tile.row(1).map(|pixel| pixel[0]).collect()
+        };
+        assert_eq!(greys(2), [20, 40]);
+        assert_eq!(greys(4), [10, 20, 30, 40]);
+        assert_eq!(greys(8), [10, 10, 20, 20, 30, 30, 40, 40]);
     }
 
     const ANY: Key = Key { file: 0, level: 0 };

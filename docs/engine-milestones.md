@@ -310,8 +310,7 @@ and 100 ms.
   causes listed under the public layout tests.
 - Printing, copying with formatting, copying pictures, and marking text with the keyboard.
 - HTTP/2, proxies, Brotli, and a cache on disk.
-- Open issues: an inline SVG takes no room (#338); a small JPEG, or a page of many picture sizes,
-  can take over 5 seconds in one step (#298); a style sheet that is used more than once is
+- Open issues: an inline SVG takes no room (#338); a style sheet that is used more than once is
   read again each time (#299); loading has no overall time limit (#297); titles sent without end keep the browser
   busy (#296); certificates and answers could be read more strictly (#301); three more Windows
   restrictions (#302); a withdrawn certificate of an issuer goes unnoticed, which the owner accepted
