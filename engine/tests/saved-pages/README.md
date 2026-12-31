@@ -279,6 +279,10 @@ are now worked on by two (decision record 0007). On a computer with two processo
 core, runs differ by more if both threads end up on the same one, which the page process asks
 Windows to avoid.
 
+On 2026-12-31 (#257) all 24 pages met every goal again. Pride and Prejudice was complete after
+120 ms in both runs of that day, so another build of the same code can be on either side of the
+goal. The figures are in `docs/engine-milestones.md`.
+
 ## How pages are saved
 
 - WebView2 opens the page with scripts off, and shows it in every window width and at every

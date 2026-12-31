@@ -10,7 +10,10 @@ An agent prepared this list and fills in the results; it judges nothing.
 ## Getting ready
 
 The three programs are built from `main` at `d6c8b84` and lie in `target/judging`, with a
-profile of their own, so your daily profile is not touched. Start the browser:
+profile of their own, so your daily profile is not touched. That folder is only on the owner's
+PC; for another commit, build in release mode (`rust-browser`, `rust-browser-page` and
+`rust-browser-network`) and copy the three programs there. Open a new PowerShell window in the
+repository's folder, use it for nothing else, and start the browser:
 
 ```powershell
 $env:RUST_BROWSER_PROFILE = "$PWD\target\judging\profile"; .\target\judging\rust-browser.exe
@@ -27,6 +30,12 @@ as the browser's ordinary tabs, which cannot turn scripts off:
 & "${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe" --user-data-dir="$PWD\target\judging\edge" --blink-settings=scriptEnabled=false --no-first-run
 ```
 
+To see that scripts are off, open this address in that Edge. It has to say "Scripts are off":
+
+```text
+data:text/html,<p>Scripts are off</p><script>document.body.textContent="Scripts are on"</script>
+```
+
 Set Edge to light colours too (Settings > Appearance), and close this Edge when you are done.
 
 Use your normal maximized window and display scale for everything but the last column.
@@ -41,13 +50,23 @@ off or hard to see. Pictures that belong to the contents are in place.
 - GOV.UK's footer links may stand in one column.
 - Letters that our fonts do not have are empty boxes, and Hebrew names can be in the wrong order.
 - Sections that are closed in Edge (`<details>`) are open.
-- Logos and pictures in formats we do not have yet (SVG, WebP) are missing, such as those of
-  LWN and the Rust blog.
+- Pictures in formats we do not have yet (SVG, WebP), such as the logos of LWN and the Rust
+  blog, are an empty space. Only where the page does not say how large the picture is may the
+  space be missing too.
 
-A site works only if every task on it succeeds. A site that turns the own engine away counts
-as not working. If a page is gone, take a similar one on the same site.
+A site works only if every task on it succeeds, as the site is on that day.
+
+- **A page is gone:** take a similar one on the same site.
+- **The site was redesigned** and needs something that is not in this milestone: you decide whether
+  to add that, take another site or drop this one.
+- **The site turns the own engine away:** it counts as not working, and you take another site or
+  drop it.
 
 ## The tasks
+
+A program compared six of the sites with their saved copies on 2026-12-31. Project Gutenberg
+and lite.cnn.com are for people only, so please say also whether either looks redesigned since
+2026-12-26, when their pages were saved.
 
 Write **pass** or **fail** for each, and one sentence for a fail.
 
@@ -135,7 +154,7 @@ the same as Edge's at that width.
 
 ## Known before the judging
 
-- **Copy all (Ctrl+A) on GOV.UK** loses one space beside a small drawing (issue #338). Copying a
+- **Copying a whole page of GOV.UK** (Ctrl+A, then Ctrl+C) loses one space beside a small drawing (issue #338). Copying a
   paragraph is not affected.
 - A hostile or very unusual JPEG can keep its tab busy for seconds (issue #298). The browser then
   asks whether to wait or close the page. If that happens on one of these sites, it is a fail.

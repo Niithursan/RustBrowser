@@ -220,7 +220,7 @@ result goes here.
 `saved-pages live` compared the live pages with the saved ones on 2026-12-31: of the 18 pages
 that a program may open, 9 are the same and 9 have new contents only. None changed its layout
 or is gone, so no saved page was replaced. The 4 pages of Project Gutenberg and the 2 of
-lite.cnn.com are for a person to open, which the judging does.
+lite.cnn.com are for a person to open. That is still to be done, as part of the judging.
 
 ### Saved pages
 
@@ -277,9 +277,11 @@ and 100 ms.
 
 - "none" means that the page was complete before the wheel could turn.
 - These are from the second of two full runs. In the first, 21 of 24 pages met every goal:
-  `wikipedia-linked`, `wikipedia-japan` and `hacker-news-item` were up to two and a half times as
-  slow. Other work on the computer is the likely cause, but was not caught in the act. Run again at
-  once, the three met their goals, as did all pages in the second full run.
+  `wikipedia-linked`, `wikipedia-japan` and `hacker-news-item` missed some, and many of the
+  pages timed early in that run were slower, up to 2.4 times. Other work on the computer is the likely cause, but was not caught in the act. Run again
+  soon after, the three met their goals, as did all pages in the second full run.
+- `gutenberg-pride` is the closest to its goal, 120 of 126.9 ms in both runs. After #256 it took
+  126.9 in another build, so where the compiler puts the code decides whether it meets it.
 - The goals are 100 ms for showing and completing a page and 16.7 ms for a resize or zoom
   step, or the system engine's time where that is longer (issue #195). So a page can meet
   its goal and still be slower than the system engine, as most small pages are when they open.
@@ -288,9 +290,10 @@ and 100 ms.
 
 - The opening gate was passed with #221 (PR #349). On this commit the attack and lockdown
   tests passed again on the owner's PC (69 of the page process, 26 of the network process),
-  and four public servers with revoked certificates were refused.
+  and all five public servers with revoked certificates were refused. In a run an hour earlier
+  only four of them were seen to be; why the fifth was not has not been looked into.
 - Of the 13 readers of hostile bytes, 12 had their 12 processor-hours of fuzzing before
-  the gate. The long run of the JPEG reader broke off after about half its time, without a
+  the opening gate. The long run of the JPEG reader broke off after about half its time, without a
   find, and was started again on 2026-12-31 (nightly workflow, run 52981187996).
 - Public releases still have no switch for the own engine: the release workflow builds with
   `RUST_BROWSER_PUBLIC_RELEASE`, and `a_public_build_has_its_time_and_no_switch` passes. The
