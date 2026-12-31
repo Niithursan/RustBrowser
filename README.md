@@ -1592,7 +1592,7 @@ Tests on the must-pass list (`engine/tests/wpt-layout/must-pass.txt`) have to pa
 no page may crash the engine or take longer than 10 seconds. How to run one area, see
 the pictures of a failing test and add tests to the list is in
 `engine/tests/wpt-layout/README.md`. What each engine milestone reached, beside Edge's
-result, is recorded in `docs/engine-milestones.md`. At the end of milestone 2 the owner judges
+result, is recorded in `docs/engine-milestones.md`. At the end of milestone 2 the owner judged
 the live sites by the list in `validation/ENGINE_MILESTONE_2.md`.
 
 Real sites are tested from saved pages, which lie in a private repository because they
