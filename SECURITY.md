@@ -503,18 +503,23 @@ How each page process is kept apart and held to its limits:
   work, between which the page process answers, so a large page or one that waits for a file
   is not taken for a hang.
   Time in which the browser itself was busy does not count, because the answer may wait.
-- **Floods.** A page process that sends without end fills no memory of the browser and keeps
-  it from nothing else, though titles without end keep the disk busy (#296)
-  (`page-bridge/src/conversation.rs`). At most 256 of its messages wait in the browser, about
-  2 MiB of the longest ones; then its pipe fills up and it has to wait. One look handles 64
-  messages and copies one picture. However much arrives, it puts one event in
-  the browser's queue until the browser looks, beside one a second from a clock, and after
-  a look the browser first does everything else that waits, such as
-  mouse, keyboard and timers, which Windows would otherwise hold back for as long as the
-  flood lasts. The message that gives picture memory back waits only once, so a page
-  process that sends pictures and reads nothing fills no memory either. The hang check, the
-  memory limit, closing the tab and other tabs go on working, which tests show with the real
-  page program. The network process has the same limits in numbers of
+- **Floods.** A page process that sends without end fills no memory of the browser and
+  keeps it from nothing else (`page-bridge/src/conversation.rs`). At most 256 of its
+  messages wait in the browser, about 2 MiB of the longest ones; then its pipe fills up
+  and it has to wait. One look handles 64 messages and copies one picture. However much
+  arrives, it puts one event in the browser's queue until the browser looks, beside one a
+  second from a clock, and after a look the browser first does everything else that waits,
+  such as mouse, keyboard and timers, which Windows would otherwise hold back for as long
+  as the flood lasts. On Windows, however often titles change, in tabs of either engine,
+  each window's toolbar and title bar are told of them at most 4 times at once and then 4
+  times a second, and the session is saved for titles alone at most once in 5 seconds and
+  when the browser closes; the last title is always passed on (`src/title_pace.rs`),
+  unless the browser is killed before its turn. What else a page process can change in the
+  toolbar has no such limit: whether its page was cut short, and the number of matches
+  while the find bar is open. The message that gives picture memory back waits only once,
+  so a page process that sends pictures and reads nothing fills no memory either. The hang
+  check, the memory limit, closing the tab and other tabs go on working, which tests show
+  with the real page program. The network process has the same limits in numbers of
   messages; its longest ones are 64 KiB, so about 16 MiB of them can wait.
 - **A process that does not read.** What the browser sends waits until the process reads it
   (`page-bridge/src/outgoing.rs`). A server decides how small the pieces of a page are, so

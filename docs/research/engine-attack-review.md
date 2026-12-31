@@ -31,7 +31,7 @@ person. Seven are fixed, and the owner accepted the eighth.
 | 7. A title can turn the direction of the browser's own text beside it | Other | Fixed | `a_title_cannot_turn_the_text_around_it` |
 | 8. A certificate below a withdrawn issuer's certificate is accepted | Other | Not fixed (#304); the owner accepted it on 2026-12-23 | See below |
 
-Ordinary bugs were filed: #296 (titles without end), #297 (loading without a limit), #298
+Ordinary bugs were filed: #296 (titles without end, fixed since), #297 (loading without a limit), #298
 (slow pictures), #299 (memory of style rules), #300 (slow pages), #301 (certificates and
 answers read too leniently). #302 is an idea for a tighter lockdown.
 

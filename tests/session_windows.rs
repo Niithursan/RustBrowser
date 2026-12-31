@@ -461,3 +461,26 @@ fn a_saved_own_engine_tab_must_be_one_page_over_a_new_tab_page() {
     changed.tabs[0] = "rust-browser:test/start".into();
     assert!(changed.validate().is_err());
 }
+
+/// Saving such a change may wait for its turn, any other may not.
+#[test]
+fn only_titles_differ_when_all_else_is_the_same() {
+    let titled = |main: &str, other: &str| Snapshot {
+        titles: vec![main.into()],
+        other_windows: vec![WindowSnapshot {
+            titles: vec![other.into()],
+            ..window(&[navigation::HOME], 0)
+        }],
+        ..Snapshot::default()
+    };
+    let before = titled("A", "B");
+    assert!(!before.differs_only_in_titles(&before.clone()));
+    assert!(before.differs_only_in_titles(&titled("C", "B")));
+    assert!(before.differs_only_in_titles(&titled("A", "C")));
+    let mut moved = titled("C", "B");
+    moved.tabs = vec!["https://example.com/".into()];
+    assert!(!before.differs_only_in_titles(&moved));
+    let mut other_moved = titled("A", "C");
+    other_moved.other_windows[0].tabs = moved.tabs.clone();
+    assert!(!before.differs_only_in_titles(&other_moved));
+}
