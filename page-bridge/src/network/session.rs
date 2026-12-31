@@ -19,7 +19,8 @@ pub const WINDOW: u32 = 16;
 /// How long the browser waits for the next word about a request before it ends it itself. The
 /// network process gives a server 30 seconds for the same (`fetching::Patience`) and says so
 /// when they are over; the rest is for what it does before it asks and for a busy computer.
-/// So only one that does not keep to its own limit gets here.
+/// Beside one that does not keep to that, only a server gets here that sends so little that
+/// no part of its answer can be passed on for so long: TLS decrypts whole records only.
 pub const LONGEST_SILENCE: Duration = Duration::from_secs(45);
 
 /// What the browser does with a message.

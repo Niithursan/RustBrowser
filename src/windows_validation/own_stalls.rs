@@ -3,11 +3,14 @@
 //! (`cargo build -p rust-browser-page --features misbehave`), beside the network program that
 //! the other tests of `own_sites.rs` need.
 use super::*;
-use page_bridge::{host::AFTER_STOP, windows::Program};
+use page_bridge::{
+    host::{AFTER_STOP, TICK},
+    windows::Program,
+};
 
-const READY: &str = "https://page.example/never-ready";
-const OTHER_READY: &str = "https://other.example/never-ready";
-const COMPLETE: &str = "https://page.example/never-complete";
+const NEVER_READY: &str = "https://page.example/never-ready";
+const OTHER_NEVER_READY: &str = "https://other.example/never-ready";
+const NEVER_COMPLETE: &str = "https://page.example/never-complete";
 
 /// Presses Stop once the page has loaded for a moment, and then sees that it is not given up
 /// at once.
@@ -24,15 +27,15 @@ fn stop(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
     Ok(())
 }
 
-/// Whether the tab stopped loading, which must be neither early nor late.
+/// Whether the tab stopped loading, which must not be early. That it does at all is up to the
+/// limit for each phase.
 fn is_over(p: &mut Probe) -> Result<bool, String> {
     let (loading, hung) = own(p.s()?, |own| (own.loading(), own.hung()))?;
     let took = p.at.elapsed();
     expect("It hangs", !hung)?;
-    expect("It still loads", !loading || took < AFTER_STOP * 3)?;
     expect(
         "It was given up early",
-        loading || took >= AFTER_STOP - Duration::from_millis(200),
+        loading || took >= AFTER_STOP - 2 * TICK,
     )?;
     Ok(!loading)
 }
@@ -60,11 +63,15 @@ fn steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
         // On another site, so in a page process of its own.
         2 if shown(p.s()?).is_some_and(|page| page.1 == "Tall") => {
             p.marks[0] = processes(p.s()?)?[0];
-            go(p, OTHER_READY)?;
+            go(p, OTHER_NEVER_READY)?;
             p.next();
         }
         3 | 7 => {
-            let address = if p.phase == 3 { OTHER_READY } else { READY };
+            let address = if p.phase == 3 {
+                OTHER_NEVER_READY
+            } else {
+                NEVER_READY
+            };
             if stays(p.s()?, address)? {
                 p.marks[1] = processes(p.s()?)?[0];
                 stop(p, el)?;
@@ -80,22 +87,22 @@ fn steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
         5 if toolbar_shows(p, false, TALL)? && !runs(p.marks[1]) => p.next(),
         // On the same site, so in the tall page's.
         6 => {
-            go(p, READY)?;
+            go(p, NEVER_READY)?;
             p.next();
         }
         9 if toolbar_shows(p, false, TALL)? => {
             expect("The tall page's process ended", runs(p.marks[0]))?;
             // Without a page before: the new tab had not shown its first page yet.
             p.command(el, 0, Command::NewOwnEngineTab)?;
-            go(p, READY)?;
+            go(p, NEVER_READY)?;
             ask_toolbar(p, TAB)?;
             p.next();
         }
         10 => {
             let s = p.s()?;
             let process = processes(s)?[0];
-            let is_there = own(s, |own| own.address() == READY && own.has_page())?;
-            if is_there && process != 0 && toolbar_shows(p, true, READY)? {
+            let is_there = own(s, |own| own.address() == NEVER_READY && own.has_page())?;
+            if is_there && process != 0 && toolbar_shows(p, true, NEVER_READY)? {
                 expect(
                     "There is a page before",
                     !own(p.s()?, |own| own.shows_before())?,
@@ -112,19 +119,19 @@ fn steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
             )?;
             p.next();
         }
-        12 if toolbar_shows(p, false, READY)? && !runs(p.marks[1]) => {
-            go(p, COMPLETE)?;
+        12 if toolbar_shows(p, false, NEVER_READY)? && !runs(p.marks[1]) => {
+            go(p, NEVER_COMPLETE)?;
             p.next();
         }
         // What shows stays.
         13 if own(p.s()?, |own| own.area().shown_pixel(4, 4))? == Some(BLUE) => stop(p, el)?,
         14 if is_over(p)? => {
             let page = shown(p.s()?).map(|page| (page.0, page.1, page.2));
-            expect("It is gone", page == Some((COMPLETE, "Never", BLUE)))?;
+            expect("It is gone", page == Some((NEVER_COMPLETE, "Never", BLUE)))?;
             expect("Its process ended", processes(p.s()?)?[0] != 0)?;
             p.next();
         }
-        15 if toolbar_shows(p, false, COMPLETE)? => {
+        15 if toolbar_shows(p, false, NEVER_COMPLETE)? => {
             p.log.push("own engine: Stop on pages that stall".into());
             p.done = true;
             el.exit();

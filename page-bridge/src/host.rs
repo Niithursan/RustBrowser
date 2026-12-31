@@ -10,7 +10,8 @@
 //!
 //! A page is sent in pieces, as it arrives, and says which files it needs
 //! ([`Change::Wanted`]). Loading takes as long as it takes: only a page that says it can
-//! be shown owes a picture, and one that waits for the network is not hung.
+//! be shown owes a picture, and one that waits for the network is not hung. Once the person
+//! has stopped it, it has [`AFTER_STOP`] left ([`PageProcess::limit_loading`]).
 //!
 //! `wake` is also called once a second. Each pump then asks the page
 //! process "are you still there?" (once the last question was answered). A page
@@ -914,12 +915,9 @@ impl PageProcess {
         let not_looked = now.saturating_duration_since(self.last_look);
         let not_looked = not_looked.saturating_sub(TICK);
         self.last_look = now;
-        for since in self.awaited().into_iter().flatten() {
-            *since = (*since + not_looked).min(now);
-        }
-        if let Some(since) = &mut self.since_stop {
-            *since = (*since + not_looked).min(now);
-        }
+        let later = |since: &mut Instant| *since = (*since + not_looked).min(now);
+        self.awaited().into_iter().flatten().for_each(later);
+        self.since_stop.iter_mut().for_each(later);
         self.session.not_looked(not_looked, now);
     }
 

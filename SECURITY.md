@@ -298,11 +298,14 @@ more; test pages never start it. What differs:
   request takes at most about 1 MiB (measured), and a tab makes 8 at once. Someone who can
   change unencrypted traffic could still end it with about 15 large lists of withdrawn
   certificates at once; loads then fail and nothing else happens.
-- **Requests it never answers.** It has 30 seconds of its own for a server that is silent. One
-  that does not keep to them, but goes on answering "are you still there?", cannot keep a
-  request open either: if it says nothing about one for 45 seconds, the browser ends that
-  request as if the server had been silent and tells it to stop. Other requests go on. Time in
-  which the browser did not look, or had no room for more of the answer, does not count.
+- **Requests it never answers.** It has 30 seconds of its own for a server that is silent. If
+  it does not keep to them, but goes on answering "are you still there?", the browser ends the
+  request: after 45 seconds in which it says nothing about that one, as if the server had been
+  silent. Other requests go on. Time in which the browser did not look, or had no room for more
+  of the answer, does not count. This also ends the request of a server that sends so slowly
+  that no part of its answer can be decrypted for 45 seconds, below about 360 bytes a second
+  for the largest TLS records. A process that was taken over can still keep a request open by
+  passing on a byte now and then, as a server can ("How long a page may load", below).
 - **Withdrawn certificates.** A test that visits servers kept for this purpose, each with a
   certificate its issuer withdrew, shows that the real process refuses them. It runs every
   night in a standard AppContainer and before a release in the full lockdown (owner
@@ -510,7 +513,8 @@ How each page process is kept apart and held to its limits:
   is not taken for a hang.
   Time in which the browser itself was busy does not count, because the answer may wait.
 - **How long a page may load.** Loading as a whole has no limit of its own (decided for issue
-  #297). A site that is slow but goes on sending would otherwise be cut off, and a page shows
+  #297). A site that is slow but goes on sending would otherwise be cut off (only one far slower
+  than any usual connection is, see "Requests it never answers" above), and a page shows
   what it has before all of it is there: it waits for its style sheets only until 3 seconds
   after the site's answer. What a page can take is limited in
   other ways: each request by silence, all of them by number and size, both processes by

@@ -1858,7 +1858,10 @@ impl ContentEngine for OwnTab {
                     self.tell(PageProcess::limit_loading);
                     self.load_site();
                     (self.wake)();
-                } else if !self.shows.get() && self.loading.replace(false) {
+                } else if self.shows.get() && self.loading.get() {
+                    // A test page, of which everything has been sent.
+                    self.tell(PageProcess::limit_loading);
+                } else if self.loading.replace(false) {
                     self.end_process();
                     *self.pending.borrow_mut() = self.missing_title().into_iter().collect();
                     self.area.clear();

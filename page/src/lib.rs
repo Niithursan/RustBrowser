@@ -1008,7 +1008,9 @@ impl<W: Write, M: Memory> Loop<'_, W, M> {
                 self.writer.to_browser(&picture)
             }
             // Done before any picture.
-            Misbehaviour::ImpossibleFile | Misbehaviour::Stall => self.writer.to_browser(&picture),
+            Misbehaviour::ImpossibleFile => self.writer.to_browser(&picture),
+            // Goes by the page, and is never given up.
+            Misbehaviour::Stall => self.writer.to_browser(&picture),
             // The memory stays lent, so nothing is drawn after it either.
             Misbehaviour::NoPicture => return Ok(()),
             Misbehaviour::Hang | Misbehaviour::GrowMemory | Misbehaviour::GrowSharedMemory => {
