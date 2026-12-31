@@ -7,6 +7,7 @@ use crate::{
     own_looks::{OwnLooks, Sender},
     page_area::Listener,
     tab_engine::{self, TabEngine},
+    title_pace::{TITLES_SAVED, ToldTitles, Turns},
     ui::{self, Command, OtherEngine, Panel, State, TabState, ToolbarState},
 };
 use base64::Engine as _;
@@ -727,6 +728,8 @@ struct WindowState {
     chrome_height: f64,
     last_render: RefCell<String>,
     last_title: RefCell<String>,
+    /// What the toolbar and the window's title bar say of its tabs' titles.
+    told_titles: RefCell<ToldTitles>,
     native_theme: Cell<Option<Theme>>,
 }
 
@@ -797,6 +800,12 @@ struct Session {
     next_background: Instant,
     last_background: Instant,
     last_snapshot: RefCell<Option<Snapshot>>,
+    /// For saving when nothing but titles changed.
+    titles_saved: Turns,
+    /// How often the toolbar was told something new, and how often a session was given to
+    /// be saved.
+    #[cfg(test)]
+    told_and_saved: Cell<[usize; 2]>,
     /// Windows left out of the last save because of the size limit, already
     /// announced to the user (so the notice is shown once).
     unsaved_windows: Vec<WindowId>,
@@ -1994,6 +2003,7 @@ impl Session {
             chrome_height: ui::HEIGHT,
             last_render: RefCell::new(String::new()),
             last_title: RefCell::new(String::new()),
+            told_titles: RefCell::default(),
             native_theme: Cell::new(None),
         });
         self.current = self.windows.len() - 1;
@@ -2615,6 +2625,7 @@ impl Session {
             chrome_height: ui::HEIGHT,
             last_render: RefCell::new(String::new()),
             last_title: RefCell::new(String::new()),
+            told_titles: RefCell::default(),
             native_theme: Cell::new(None),
         };
         let mut session = Self {
@@ -2666,6 +2677,9 @@ impl Session {
             next_background: Instant::now(),
             last_background: Instant::now(),
             last_snapshot: RefCell::new(None),
+            titles_saved: Turns::new(&TITLES_SAVED),
+            #[cfg(test)]
+            told_and_saved: Cell::default(),
             unsaved_windows: Vec::new(),
             pending_extension: None,
             extensions: Vec::new(),
@@ -4050,6 +4064,27 @@ impl Session {
         });
     }
 
+    /// Tells and saves the titles whose turn has come. Returns when the next one's comes.
+    fn pass_titles_on(&mut self) -> Option<Instant> {
+        let now = Instant::now();
+        let is_saved = self.titles_saved.has_come(now);
+        let mut is_told = false;
+        for window in &self.windows {
+            is_told |= window.told_titles.borrow_mut().turns.has_come(now);
+        }
+        if is_saved {
+            self.persist();
+        }
+        if is_saved || is_told {
+            self.render_all();
+        }
+        self.windows
+            .iter()
+            .filter_map(|window| window.told_titles.borrow().turns.due())
+            .chain(self.titles_saved.due())
+            .min()
+    }
+
     /// Hide the pages kept up for a tab switch once their time is up. Returns the
     /// next deadline.
     fn finish_handovers(&mut self) -> Option<Instant> {
@@ -4346,8 +4381,21 @@ impl Session {
         self.unsaved_windows = ids;
         if let Some(snapshot) = privacy::persistent_snapshot(snapshot, self.private) {
             let mut last = self.last_snapshot.borrow_mut();
+            let only_titles = last
+                .as_ref()
+                .is_some_and(|last| last.differs_only_in_titles(&snapshot));
+            if only_titles && !self.titles_saved.take(Instant::now()) {
+                // Saved in its turn, from the titles there are then (`pass_titles_on`).
+                return;
+            }
+            self.titles_saved.nothing_waits();
             if last.as_ref() != Some(&snapshot) {
                 store.queue(snapshot.clone());
+                #[cfg(test)]
+                {
+                    let [told, saved] = self.told_and_saved.get();
+                    self.told_and_saved.set([told, saved + 1]);
+                }
                 *last = Some(snapshot);
             }
         }
@@ -4398,6 +4446,11 @@ impl Session {
             .and_then(|_| url::Url::parse(&active.url).ok())
             .and_then(|url| url.host_str().map(str::to_string));
         let own_warning = self.own_warning().map(|(_, warning)| warning);
+        let tabs = self.tabs.items.iter();
+        let titles = self
+            .told_titles
+            .borrow_mut()
+            .tell(tabs.map(|tab| (tab.id, tab.title.as_str())), Instant::now());
         let state = ToolbarState {
             zoom_percent: match active.content.engine.own() {
                 // A refusal or stopped page does not zoom.
@@ -4530,9 +4583,10 @@ impl Session {
                 .tabs
                 .items
                 .iter()
-                .map(|tab| TabState {
+                .zip(&titles)
+                .map(|(tab, title)| TabState {
                     id: tab.id,
-                    title: &tab.title,
+                    title,
                     active: tab.id == active.id,
                     pinned: tab.pinned,
                     keep_awake: tab.keep_awake,
@@ -4549,6 +4603,11 @@ impl Session {
         match serde_json::to_string(&state) {
             Ok(json) => {
                 let changed = *self.last_render.borrow() != json;
+                #[cfg(test)]
+                if changed {
+                    let [told, saved] = self.told_and_saved.get();
+                    self.told_and_saved.set([told + 1, saved]);
+                }
                 if changed
                     && self
                         .toolbar
@@ -4584,7 +4643,7 @@ impl Session {
         } else {
             ""
         };
-        let page_title = active.title.trim();
+        let page_title = titles[self.tabs.active_index()].trim();
         // With more than one profile, the title (taskbar, Alt+Tab) names it.
         let app = match self.profile_name() {
             Some(name) => format!("Rust Browser - {name}"),
@@ -6681,6 +6740,8 @@ impl App {
             // Later launches then wait for the lock instead of being answered.
             session.handoff = None;
             session.record_navigation_failures(true);
+            // The last titles too, whenever others were saved.
+            session.titles_saved = Turns::new(&TITLES_SAVED);
             session.persist();
             for window in &session.windows {
                 window.window.set_visible(false);
@@ -7218,6 +7279,10 @@ impl ApplicationHandler<Event> for App {
                 (a, b) => a.or(b),
             };
             let retiring = match (session.finish_handovers(), retiring) {
+                (Some(a), Some(b)) => Some(a.min(b)),
+                (a, b) => a.or(b),
+            };
+            let retiring = match (session.pass_titles_on(), retiring) {
                 (Some(a), Some(b)) => Some(a.min(b)),
                 (a, b) => a.or(b),
             };

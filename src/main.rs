@@ -81,6 +81,8 @@ mod picker;
 mod servo_validation;
 #[cfg(windows)]
 mod tab_engine;
+#[cfg(windows)]
+mod title_pace;
 #[cfg(any(windows, target_os = "linux"))]
 mod ui;
 

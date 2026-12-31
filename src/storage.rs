@@ -227,6 +227,19 @@ impl Default for Snapshot {
 }
 
 impl Snapshot {
+    /// Whether these are the same tabs and settings with other titles.
+    pub fn differs_only_in_titles(&self, other: &Self) -> bool {
+        let without_titles = |snapshot: &Self| {
+            let mut snapshot = snapshot.clone();
+            snapshot.titles.clear();
+            for window in &mut snapshot.other_windows {
+                window.titles.clear();
+            }
+            snapshot
+        };
+        self != other && without_titles(self) == without_titles(other)
+    }
+
     /// What is saved of these windows, `main` being the one focused last.
     pub fn new(
         settings: Settings,

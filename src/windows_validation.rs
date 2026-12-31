@@ -9839,6 +9839,7 @@ impl Drop for IdleTimer {
 /// Seam 3 of a page process that sends titles without end: the browser goes on taking
 /// input, and its toolbar still closes the tab.
 fn own_engine_flood_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), String> {
+    use crate::title_pace::{Pace, TITLES_SAVED, TITLES_TOLD};
     /// How long the browser is watched under the flood.
     const WATCHED: Duration = Duration::from_secs(2);
     /// Without its turn a timer waits for as long as the flood lasts.
@@ -9861,16 +9862,51 @@ fn own_engine_flood_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), Str
         1 => {
             if let Some(tab) = start_page_shown(p.s()?) {
                 let own = tab.content.engine.own().ok_or("No own engine")?;
-                // More than are handled in `STALLED`, but not without end, so that a browser
-                // that does nothing else meanwhile fails this test and does not stop it.
-                own.order_for_tests("flood titles 4000000");
+                own.order_for_tests("flood titles 3000");
                 p.next();
             }
         }
+        // Nothing comes after the last title, which says that the order was carried out, and it
+        // is still the one told and saved.
         2 => {
+            const LAST: &str = "flood titles 3000: ";
+            let s = p.s()?;
+            let is_told = s
+                .last_render
+                .borrow()
+                .contains(&format!("\"title\":\"{LAST}"))
+                && s.last_title.borrow().starts_with(LAST);
+            let saved = std::fs::read_to_string(s.profile.join("session.json"));
+            if is_told && saved.is_ok_and(|saved| saved.contains(LAST)) {
+                s.told_and_saved.set([0; 2]);
+                let own = s.tabs.active().and_then(|tab| tab.content.engine.own());
+                // More than are handled in `STALLED`, but not without end, so that a browser
+                // that does nothing else meanwhile fails this test and does not stop it.
+                own.ok_or("No own engine")?
+                    .order_for_tests("flood titles 4000000");
+                let took = p.at.elapsed();
+                p.log
+                    .push(format!("told and saved the last title after {took:?}"));
+                p.next();
+            }
+        }
+        3 => {
             if flooding(p.s()?).is_some() && p.at.elapsed() > WATCHED {
                 let waited = IdleTimer::longest_wait(p.at);
                 p.log.push(format!("longest wait of a timer: {waited:?}"));
+                let [told, saved] = p.s()?.told_and_saved.get();
+                p.log.push(format!(
+                    "told the toolbar {told} times, saved {saved} times"
+                ));
+                let spent = p.at.elapsed().as_millis();
+                let most =
+                    |pace: &Pace| (spent / pace.every.as_millis()) as usize + pace.at_once as usize;
+                // One more for each, as something else can change meanwhile.
+                if told > most(&TITLES_TOLD) + 1 || saved > most(&TITLES_SAVED) + 1 {
+                    return Err(format!(
+                        "Told the toolbar {told} times and saved {saved} times in {spent} ms"
+                    ));
+                }
                 if waited > TOO_LONG {
                     return Err(format!("Nothing else was handled for {waited:?}"));
                 }
@@ -9885,7 +9921,7 @@ fn own_engine_flood_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), Str
             }
         }
         // The loop that sizes the window calls no steps, so this comes after it.
-        3 => {
+        4 => {
             if p.at.elapsed() < WATCHED / 2 {
                 return Ok(());
             }
@@ -9906,7 +9942,7 @@ fn own_engine_flood_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), Str
             ask_toolbar(p, close)?;
             p.next();
         }
-        4 => {
+        5 => {
             let s = p.s()?;
             let last = flooding(s);
             if s.tabs

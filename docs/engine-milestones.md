@@ -300,7 +300,7 @@ and 100 ms.
   only four of them were seen to be; why the fifth was not has not been looked into.
 - Of the 13 readers of hostile bytes, 12 had their 12 processor-hours of fuzzing before
   the opening gate. The long run of the JPEG reader broke off after about half its time, without a
-  find, and was started again on 2026-12-31 (nightly workflow, run 52981187996).
+  find. All 13 ran again on 2026-12-31 (nightly workflow, run 52981187996), without a find.
 - Public releases still have no switch for the own engine: the release workflow builds with
   `RUST_BROWSER_PUBLIC_RELEASE`, and `a_public_build_has_its_time_and_no_switch` passes. The
   latest release, v0.23.0, is from before the own engine.
