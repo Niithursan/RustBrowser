@@ -350,7 +350,7 @@ file's SHA-256, two spaces, its name with `/`, and a line feed. It covers the re
 
 `live` opens each page of the list once on its site and says how it differs from the saved
 copy (issue #253). A person runs it about once a month, and again shortly before the final
-judging, so that a redesign is known before then. It changes no saved page.
+judging (`validation/ENGINE_MILESTONE_2.md`), so that a redesign is known before then. It changes no saved page.
 
 - **How it visits:** as pages are saved (above): WebView2 with scripts off, one request at a
   time, with the pauses and the rules of each site. A picture that was saved with the page

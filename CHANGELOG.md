@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **Own engine milestone 2 measured (development):** `docs/engine-milestones.md` now has what the own engine reaches on the 24 saved pages of real sites, in layout, reading tasks, memory and speed, beside the system engine. Whether the eight live sites can be read is for the owner to judge, by the list in `validation/ENGINE_MILESTONE_2.md`.
 - **Websites in the own engine (Windows, development builds):** an own-engine tab now opens websites, over `https` and without scripts and cookies, in locked-down processes. Many pages look different or stay empty; **Open in system engine** shows the same page in the usual engine. The switch in Settings > System stays off by default, and public releases do not have it. `SECURITY.md` says how websites are shut out again if a serious flaw is found.
 - **No needless work for pictures below the screen (development builds):** the own engine no longer looks again after every drawing at pictures past the edge of the screen for which there is nothing left to do. The nightly fuzzing found it.
 - **Live sites compared with the saved pages (development):** one command, run by a person about once a month, opens each page of the own engine's reading list on its site in WebView2 with scripts off, once and as slowly as the site asks, and says whether it is the same, has new contents only, a changed layout, or is gone. New stories do not count as a change. It never asks Project Gutenberg or lite.cnn.com for anything, but lists their pages for a person to open. It refuses to run in CI and changes no saved page.
