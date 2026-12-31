@@ -1186,7 +1186,7 @@ impl OwnTab {
         find.is_open.then(|| FindStatus {
             is_asked: find.is_asked,
             found: find.found,
-            is_loading: !self.complete.get(),
+            is_loading: self.loading.get() && !self.complete.get(),
             is_only_part: self.partial.borrow().is_only_part(),
         })
     }
@@ -1276,6 +1276,14 @@ impl OwnTab {
                     }
                     continue;
                 }
+                Change::LoadsTooLong if !self.loading.get() => continue,
+                // It shows something, and that stays.
+                Change::LoadsTooLong if self.shows.get() => self.loading.set(false),
+                Change::LoadsTooLong => {
+                    self.give_up_stopped();
+                    // The rest is about the page that was given up.
+                    break;
+                }
                 Change::BeforeGone => {
                     // What the page area shows of it stays.
                     self.close_before();
@@ -1339,6 +1347,21 @@ impl OwnTab {
         }
         self.moved.set(true);
         has_ended
+    }
+
+    /// The page opened last still shows nothing a while after it was stopped: the page before is
+    /// the tab's again, or else the tab is without a page. The page process of the page opened
+    /// last ends, unless it is also the one of the page before, which then has to draw that one
+    /// or counts as hung.
+    fn give_up_stopped(&self) {
+        match self.give_up_opened() {
+            Some(list) => {
+                *self.history.borrow_mut() = list;
+                self.leave_site();
+            }
+            None => self.show_no_page(),
+        }
+        self.moved.set(true);
     }
 
     /// Hears the page before, if it has a page process of its own. It is only drawn for a new
@@ -1805,7 +1828,8 @@ impl ContentEngine for OwnTab {
     /// Reload always starts a fresh page process, whether or not the page
     /// stopped, and checks a refused place again. Stop keeps what there is: the page before
     /// until a real site has answered, and then what has arrived, or the page before if
-    /// there is no text in that or its page process hangs. Without a page before, a test page that has shown nothing
+    /// there is no text in that or its page process hangs. A page that shows nothing
+    /// [`AFTER_STOP`](page_bridge::host::AFTER_STOP) later is given up. Without a page before, a test page that has shown nothing
     /// yet ends with its page process, and the page area is empty until Reload or a move.
     fn navigate(&self, command: NavigationCommand) -> EngineResult<()> {
         match command {
@@ -1831,6 +1855,7 @@ impl ContentEngine for OwnTab {
                     if let Some(loads) = self.loads.borrow_mut().as_mut() {
                         loads.cut_off();
                     }
+                    self.tell(PageProcess::limit_loading);
                     self.load_site();
                     (self.wake)();
                 } else if !self.shows.get() && self.loading.replace(false) {

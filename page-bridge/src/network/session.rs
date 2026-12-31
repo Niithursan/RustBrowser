@@ -9,12 +9,18 @@
 use super::message::FromNetwork;
 use crate::session::{ACCESS_DENIED, Fault, Questions};
 use request_rules::{Answer, Failure};
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, time::Duration};
 
 /// The most pieces of one answer that may wait in the browser, or be on their way to
 /// it: 1 MiB. The network process reads no more from the server until the browser says
 /// that it has used one.
 pub const WINDOW: u32 = 16;
+
+/// How long the browser waits for the next word about a request before it ends it itself. The
+/// network process gives a server 30 seconds for the same (`fetching::Patience`) and says so
+/// when they are over; the rest is for what it does before it asks and for a busy computer.
+/// So only one that does not keep to its own limit gets here.
+pub const LONGEST_SILENCE: Duration = Duration::from_secs(45);
 
 /// What the browser does with a message.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -48,6 +54,8 @@ struct UnderWay {
     stopped: bool,
     /// Once its answer has started, how many more pieces may come.
     room: Option<u32>,
+    /// How long nothing was said about it although something could be.
+    silent: Duration,
 }
 
 #[derive(Debug)]
@@ -82,6 +90,7 @@ impl Session {
             connections,
             stopped: false,
             room: None,
+            silent: Duration::ZERO,
         };
         self.under_way.insert(id, request);
     }
@@ -98,6 +107,32 @@ impl Session {
         };
         *room += 1;
         true
+    }
+
+    /// The browser has looked at all that was said, this long after the last time. Gives what
+    /// it hears of the requests about which nothing was said for `longest`: they fail, and the
+    /// network process is to be told to stop each.
+    pub fn waited(&mut self, time: Duration, longest: Duration) -> Vec<(u64, Outcome)> {
+        if !self.confirmed() {
+            return Vec::new();
+        }
+        let mut failed = Vec::new();
+        for (&id, request) in &mut self.under_way {
+            // Without room it may say nothing.
+            if request.stopped || request.room == Some(0) {
+                continue;
+            }
+            request.silent += time;
+            if request.silent >= longest {
+                request.stopped = true;
+                let failure = match request.room {
+                    None => Failure::NoAnswer,
+                    Some(_) => Failure::FellSilent,
+                };
+                failed.push((id, request.failed(id, failure)));
+            }
+        }
+        failed
     }
 
     /// The browser wants nothing more of this request. Whether to say so.
@@ -176,6 +211,7 @@ impl Session {
                     return bad("a second answer to a request");
                 }
                 request.room = Some(WINDOW);
+                request.silent = Duration::ZERO;
                 Ok(request.unless_stopped(Outcome::Answered(id, Ok(answer))))
             }
             FromNetwork::Piece { id, bytes } => {
@@ -187,6 +223,7 @@ impl Session {
                     return bad("more contents than there was room for");
                 };
                 *room = left;
+                request.silent = Duration::ZERO;
                 Ok(request.unless_stopped(Outcome::Arrived(id, Ok(Some(bytes)))))
             }
             FromNetwork::Whole { id } => {
@@ -411,6 +448,66 @@ mod tests {
             assert!(matches!(session.receive(message), Outcome::Stop(_)));
             assert_eq!(session.all_failed().len(), 3);
         }
+    }
+
+    const SECOND: Duration = Duration::from_secs(1);
+
+    /// The seconds after which requests fail, as the browser looks once a second.
+    fn silent_for(session: &mut Session, seconds: u32) -> Vec<(u32, Outcome)> {
+        let looks = (1..=seconds).flat_map(|second| {
+            let failed = session.waited(SECOND, 10 * SECOND);
+            failed
+                .into_iter()
+                .map(move |(_, outcome)| (second, outcome))
+        });
+        looks.collect()
+    }
+
+    #[test]
+    fn a_request_of_which_nothing_is_heard_fails_and_no_other_does() {
+        let mut session = asking();
+        assert_eq!(silent_for(&mut session, 6), []);
+        session.receive(answered(1));
+        session.receive(answered(3));
+        assert_eq!(silent_for(&mut session, 3), []);
+        session.receive(piece(3));
+        let expected = [
+            (1, Outcome::Answered(2, Err(Failure::NoAnswer))),
+            (7, Outcome::Arrived(1, Err(Failure::FellSilent))),
+        ];
+        assert_eq!(silent_for(&mut session, 9), expected);
+        // Told once. The network process is told too, and may have said more meanwhile.
+        assert!(!session.stop(1) && !session.stop(2));
+        assert_eq!(session.receive(answered(2)), Outcome::Late);
+        assert_eq!(session.receive(piece(1)), Outcome::Late);
+        let ended = failed(1, Failure::Ended);
+        assert_eq!(session.receive(ended), Outcome::Late);
+        let contents = Outcome::Arrived(3, Ok(Some(b"x".to_vec())));
+        assert_eq!(session.receive(piece(3)), contents);
+    }
+
+    #[test]
+    fn what_the_network_process_cannot_say_yet_is_not_silence() {
+        // Before its lockdown is confirmed it was asked for nothing.
+        let mut session = Session::new();
+        session.ask(1, 7);
+        assert_eq!(silent_for(&mut session, 60), []);
+        session.receive(STARTED);
+        assert_eq!(silent_for(&mut session, 9), []);
+        // While the browser has no room it has to wait.
+        session.receive(answered(1));
+        (0..WINDOW).for_each(|_| drop(session.receive(piece(1))));
+        assert_eq!(silent_for(&mut session, 60), []);
+        session.go_on(1);
+        assert_eq!(silent_for(&mut session, 9), []);
+        // More room is nothing that it said.
+        session.go_on(1);
+        let silent = Outcome::Arrived(1, Err(Failure::FellSilent));
+        assert_eq!(silent_for(&mut session, 1), [(1, silent)]);
+        // Nobody waits for what was stopped.
+        session.ask(2, 7);
+        session.stop(2);
+        assert_eq!(silent_for(&mut session, 60), []);
     }
 
     #[test]

@@ -10,7 +10,9 @@
 //! until [`Network::pump`], and `wake` is called for it and once a second,
 //! so that somebody pumps. Each second it is asked "are you still there?"; one that
 //! does not answer for [`HANG`] is ended. A server that does not answer is no reason,
-//! because each request there has a thread of its own.
+//! because each request there has a thread of its own and a limit on its time. If nothing is
+//! said about a request for [`LONGEST_SILENCE`] all the same, the browser ends that request
+//! itself, and no other.
 
 #[cfg(feature = "misbehave")]
 use crate::windows::ContainerDetails;
@@ -18,7 +20,7 @@ use crate::{
     conversation::{Conversation, Incoming, Wake},
     network::{
         message::{FromNetwork, Reader, ToNetwork, Writer},
-        session::{Outcome, Session},
+        session::{LONGEST_SILENCE, Outcome, Session},
     },
     outgoing::Message,
     session::Fault,
@@ -75,6 +77,7 @@ pub struct Network {
     running: Option<Running>,
     wake: Wake,
     asked: u64,
+    longest_silence: Duration,
     /// Not yet handed out by [`Network::pump`].
     events: Vec<Event>,
 }
@@ -99,6 +102,7 @@ impl Network {
             running: None,
             wake,
             asked: 0,
+            longest_silence: LONGEST_SILENCE,
             events: Vec::new(),
         }
     }
@@ -207,12 +211,33 @@ impl Network {
                 }
             }
         }
-        if let Some(running) = &mut self.running
-            && let Some(why) = running.look(Instant::now())
-        {
-            self.end(why);
+        if let Some(running) = &mut self.running {
+            let now = Instant::now();
+            // Time in which the browser did not look is not held against it: it may have
+            // answered since, or not have been able to, because the computer slept.
+            let passed = now.saturating_duration_since(running.last_look).min(TICK);
+            running.last_look = now;
+            if let Some(why) = running.look(now, passed) {
+                self.end(why);
+            } else {
+                self.end_silent(passed);
+            }
         }
         mem::take(&mut self.events)
+    }
+
+    /// Ends the requests about which the network process said nothing for too long.
+    fn end_silent(&mut self, passed: Duration) {
+        let Some(running) = &mut self.running else {
+            return;
+        };
+        let silent = running.session.waited(passed, self.longest_silence);
+        for &(id, _) in &silent {
+            running.tell(ToNetwork::Stop { id });
+        }
+        for (_, failed) in silent {
+            self.report(failed);
+        }
     }
 
     fn handle(&mut self, message: FromNetwork) {
@@ -254,6 +279,12 @@ impl Network {
             }
             self.events.push(Event::Ended(why));
         }
+    }
+
+    /// Has the browser end requests itself after this much silence, for tests.
+    #[cfg(feature = "misbehave")]
+    pub fn end_requests_after(&mut self, silence: Duration) {
+        self.longest_silence = silence;
     }
 
     /// Ends the network process as a crash would, for tests: the browser finds out only
@@ -344,15 +375,11 @@ impl Running {
     }
 
     /// Asks "are you still there?" once a [`TICK`], if the last one was answered. Gives
-    /// why it has to end, or has ended.
-    fn look(&mut self, now: Instant) -> Option<Stop> {
+    /// why it has to end, or has ended. `passed` is the time since the last look.
+    fn look(&mut self, now: Instant, passed: Duration) -> Option<Stop> {
         if self.child.ended_by_check().is_some() {
             return Some(self.why_it_ended());
         }
-        // Time in which the browser did not look is not held against it: it may have
-        // answered since, or not have been able to, because the computer slept.
-        let passed = now.saturating_duration_since(self.last_look).min(TICK);
-        self.last_look = now;
         if !self.session.confirmed() || self.session.waiting_for_answer() {
             self.waited += passed;
             return (self.waited >= HANG).then_some(Stop::Hung);

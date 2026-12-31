@@ -1460,7 +1460,8 @@ heading leads to the heading itself and not to the space above it, `scroll-margi
 `scroll-padding` are ignored, and the keyboard does not follow to the part. Until everything has arrived the tab shows
 that it is loading. The page before stays in view until the new one has something to show;
 once the new one has answered, the address field shows its address and the page before takes
-no more input. Stop shows what has arrived, or stays on the page before if no text has. Ctrl and a click, or a middle-click, opens a link in a new own-engine tab behind the page,
+no more input. Stop shows what has arrived, or stays on the page before if no text has, or if the page still
+shows nothing 5 seconds later. Ctrl and a click, or a middle-click, opens a link in a new own-engine tab behind the page,
 and a link that asks for a new window opens one in front. Right-click a link for **Open link
 in new tab** (behind the page), **Open link in system engine** and **Copy link address**, and
 anywhere else, or press Shift+F10 or the Menu key, for **Back**, **Forward**, **Reload**, **Select all** and **Open

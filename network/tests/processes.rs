@@ -9,11 +9,11 @@
 mod common;
 
 use common::{Browser, WAIT, launcher, launcher_that};
-use network_program::misbehave::{ALL_THERE_IS_ROOM_FOR, Misbehaviour, TEST_ONLY_MODES};
+use network_program::misbehave::{ALL_THERE_IS_ROOM_FOR, BEGUN, Misbehaviour, TEST_ONLY_MODES};
 use page_bridge::{
     network::{
         host::{Event, HANG, Stop},
-        session::WINDOW,
+        session::{LONGEST_SILENCE, WINDOW},
     },
     windows::{Hole, Program, attack},
 };
@@ -259,6 +259,43 @@ fn it_is_ended_when_it_does_not_answer_for_5_seconds() {
         let took = since.elapsed();
         assert!(took >= HANG && took < HANG * 2, "{how:?}: {took:?}");
     }
+}
+
+/// It goes on answering, so it is not hung, and requests do not wait for each other.
+#[test]
+fn the_browser_ends_requests_that_the_network_process_never_answers() {
+    let mut browser = Browser::new(launcher_that(Misbehaviour::Silent));
+    let limit = HANG + Duration::from_secs(1);
+    browser.network.end_requests_after(limit);
+    let since = Instant::now();
+    let asked = browser.ask("a.example", "/");
+    let begun = browser.ask("a.example", BEGUN);
+    let mut events = Vec::new();
+    while events.len() < 3 {
+        assert!(since.elapsed() < WAIT, "still waiting: {events:?}");
+        events.extend(browser.pump());
+    }
+    assert!(since.elapsed() >= limit, "{:?}", since.elapsed());
+    let [Event::Answered(first, Ok(_)), rest @ ..] = &events[..] else {
+        panic!("{events:?}")
+    };
+    assert_eq!(*first, begun);
+    let silent = [
+        Event::Answered(asked, Err(Failure::NoAnswer)),
+        Event::Arrived(begun, Err(Failure::FellSilent)),
+    ];
+    assert!(silent.iter().all(|event| rest.contains(event)), "{rest:?}");
+    // The process runs on, and nothing more is heard of them.
+    browser.look_for(Duration::from_secs(2));
+    assert!(browser.network.is_running());
+}
+
+/// Or the browser would end requests to servers that still have time.
+#[test]
+fn the_browser_waits_longer_than_the_network_process() {
+    let patience = fetching::Patience::default();
+    let margin = Duration::from_secs(10);
+    assert!(LONGEST_SILENCE >= patience.answer.max(patience.silence) + margin);
 }
 
 #[test]

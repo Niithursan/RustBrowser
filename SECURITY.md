@@ -23,7 +23,7 @@ was taken over.
 | A page contacts servers in ways the person does not expect | Only style sheets and pictures are ever asked for; icons, `preload`, `preconnect` and `ping` cause no request | `a_page_causes_no_request_but_for_its_style_sheets_and_pictures` |
 | Sites recognise the person or learn what else they read | No cookies, no referring page, the same few headers for everyone, though the browser's rare name is among them (see below). Connections and files kept for later belong to one tab and one site, and Windows' check of certificates remembers nothing a site could use as a mark | `a_page_arrives_and_its_request_says_only_what_the_spec_lists`, `tabs_and_sites_share_no_connection`, `files_are_kept_only_while_the_tab_stays_on_the_site`, `whatever_a_tab_found_the_next_one_asks_for_the_same_again` |
 | One site reads another's pages or files | A page process holds one exact site; another gets a new one. A file whose server keeps it to its own site is missing elsewhere | `native_own_engine_follows_links_across_sites`, `a_file_that_another_site_keeps_to_itself_is_missing` |
-| A page uses up memory or time, or never answers | Limits on every size and number; 1 GiB for a page process and 256 MiB for the network process, checked every 10 ms; a page that does not answer for 5 seconds can be closed, and the browser never waits for one. Some pages still load for minutes or take one tab down (#297, thousands of pictures as large as the screen on top of each other, and rules that look at the elements around many others) | `just_below_the_limit_a_page_process_stays_and_just_above_it_is_ended`, `past_256_mib_it_is_ended_whichever_memory_it_is`, `engine/tests/limits.rs`, `request-rules/tests/loader.rs`, `native_own_engine_flood_holds_nothing_up` |
+| A page uses up memory or time, or never answers | Limits on every size and number; 1 GiB for a page process and 256 MiB for the network process, checked every 10 ms; a page that does not answer for 5 seconds can be closed, and the browser never waits for one. Some pages still load for minutes or take one tab down (many slow files, thousands of pictures as large as the screen on top of each other, and rules that look at the elements around many others) | `just_below_the_limit_a_page_process_stays_and_just_above_it_is_ended`, `past_256_mib_it_is_ended_whichever_memory_it_is`, `engine/tests/limits.rs`, `request-rules/tests/loader.rs`, `native_own_engine_flood_holds_nothing_up`, `the_browser_ends_requests_that_the_network_process_never_answers`, `native_own_engine_stop_ends_a_page_that_never_shows` |
 | A page puts something on the clipboard unasked | Text gets there only as the single answer to the person's own copy, from the tab being looked at, within 2 seconds and at most 8 MiB, without control characters | `text_that_a_page_process_must_not_send_is_never_copied`, `native_own_engine_copies_text` |
 | A page poses as the browser, or leads around a refusal | Refusal and stopped pages are the browser's own, with nothing from the page process on them. A link is only a request, judged like a typed address, and the tab goes by the address of the page it shows until the other site answers; a real site cannot open the browser's own pages, and nothing in the system engine by itself. The menus of a page and its links are the browser's own too | `native_own_engine_says_why_a_website_does_not_open`, `native_own_engine_stopped_page_and_reload`, `native_own_engine_follows_links_across_sites`, `native_own_engine_opens_links_beside_and_has_menus` |
 | What only tests may do reaches people | The way to our test server is left out when a build is compiled, and a release build with it fails. Packaging refuses programs with the test-only modes | `fetching/tests/shipped.rs`, `the_page_program_with_test_only_modes_says_so_to_the_packaging`, `the_network_program_with_test_only_modes_says_so_to_the_packaging` |
@@ -213,8 +213,9 @@ the gate is open or not.
   (429 or 503) names a wait of up to 10 seconds, and once when a kept connection ended
   before any answer.
 - **Limits.** An answer has to start within 30 seconds, counted from before the name is
-  looked up, and then never be silent for 30 seconds; the whole may take as long as it likes,
-  and the browser has no limit of its own (#297).
+  looked up, and then never be silent for 30 seconds. The browser counts too and ends a
+  request about which the network process says nothing for 45 seconds (below). Neither an
+  answer nor a page as a whole has a limit on its time ("How long a page may load", below).
   After those first 30 seconds the server is contacted no more for that request, though its
   thread lives on until a name lookup or certificate check under way ends. Such a check may
   still ask at further addresses the certificate names, for about 15 seconds in all
@@ -297,6 +298,11 @@ more; test pages never start it. What differs:
   request takes at most about 1 MiB (measured), and a tab makes 8 at once. Someone who can
   change unencrypted traffic could still end it with about 15 large lists of withdrawn
   certificates at once; loads then fail and nothing else happens.
+- **Requests it never answers.** It has 30 seconds of its own for a server that is silent. One
+  that does not keep to them, but goes on answering "are you still there?", cannot keep a
+  request open either: if it says nothing about one for 45 seconds, the browser ends that
+  request as if the server had been silent and tells it to stop. Other requests go on. Time in
+  which the browser did not look, or had no room for more of the answer, does not count.
 - **Withdrawn certificates.** A test that visits servers kept for this purpose, each with a
   certificate its issuer withdrew, shows that the real process refuses them. It runs every
   night in a standard AppContainer and before a release in the full lockdown (owner
@@ -503,6 +509,24 @@ How each page process is kept apart and held to its limits:
   work, between which the page process answers, so a large page or one that waits for a file
   is not taken for a hang.
   Time in which the browser itself was busy does not count, because the answer may wait.
+- **How long a page may load.** Loading as a whole has no limit of its own (decided for issue
+  #297). A site that is slow but goes on sending would otherwise be cut off, and a page shows
+  what it has before all of it is there: it waits for its style sheets only until 3 seconds
+  after the site's answer. What a page can take is limited in
+  other ways: each request by silence, all of them by number and size, both processes by
+  memory. So a site that sends a little at a time can keep its tab loading for as long as it
+  likes. That costs up to 8 connections and what the process does with the pieces, and the
+  person can end it at any time with Stop, another address, Reload or closing the tab.
+- **Stop always ends loading.** It ends the requests at once, and the page shows what has
+  arrived. Counted from the first press, the page process has 5 seconds for that, also if it
+  answers every "are you still there?". After that a tab that still loads
+  stops loading: a page that shows stays as it is, and one that shows nothing is given up. The
+  page before then comes back if there is one. Otherwise the tab is without a page until
+  Reload or another address. The page process of the page that was given up ends, unless it
+  also holds the page before, on the same site: ending it would lose that one too. It then
+  has to draw that page, or counts as hung after 5 seconds. A very large page that a
+  correct page process cannot show within that time is given up as well. Time in which the
+  browser itself was busy does not count here either.
 - **Floods.** A page process that sends without end fills no memory of the browser and
   keeps it from nothing else (`page-bridge/src/conversation.rs`). At most 256 of its
   messages wait in the browser, about 2 MiB of the longest ones; then its pipe fills up
@@ -590,7 +614,7 @@ How each page process is kept apart and held to its limits:
 - **Misbehaving mode (tests only).** The page program can crash, send text that is
   not UTF-8, a picture for a size never set or a message out of order, ask for a file on the
   computer, report a
-  broken structure, stop answering, or take as much memory of its own or shared memory
+  broken structure, stop answering, never say that a page can be shown or is complete, or take as much memory of its own or shared memory
   as a test asks for, so tests can check each case. Tests can also report low memory or
   an older Windows to the memory check without either being true. Native tests make a page process stop
   answering by suspending its threads, also only in test builds. It can also try

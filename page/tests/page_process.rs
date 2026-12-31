@@ -9,8 +9,8 @@
 use own_engine::{Fonts, Input, Page, PageFile, Picture, Resources, Viewport};
 use page_bridge::{
     host::{
-        COPY_WAIT, Change, HANG, MenuAbout, NotCopied, PageProcess, SharedFonts, Status, Stop,
-        TICK, Wanted,
+        AFTER_STOP, COPY_WAIT, Change, HANG, MenuAbout, NotCopied, PageProcess, SharedFonts,
+        Status, Stop, TICK, Wanted,
     },
     message::{
         Button, FONT_FILES, FileKind, FilePart, Key, Modifiers, Notice, Opening, Opens, Press,
@@ -18,7 +18,7 @@ use page_bridge::{
     },
     windows::{Launcher, Lockdown, MissingReading, Program, SETTLE, attack},
 };
-use page_program::Misbehaviour;
+use page_program::{Misbehaviour, NEVER_COMPLETE, NEVER_READY};
 use std::{
     path::{Path, PathBuf},
     sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError},
@@ -1385,6 +1385,81 @@ fn a_page_process_that_answers_is_never_hung() {
     });
     assert!(!changes.contains(&Change::Hung), "{changes:?}");
     assert!(!process.hung());
+    assert_eq!(process.status(), &Status::Running);
+}
+
+/// A page process that never says some things about pages with these addresses, and what opens
+/// a page there. The launcher comes first, as in [`first_picture_then`].
+fn stalling() -> (Launcher, PageProcess, Arc<Signal>) {
+    let mut launcher = launcher();
+    launcher.misbehave(Misbehaviour::Stall.name());
+    let signal = Arc::new(Signal::default());
+    let mut process = PageProcess::start(&launcher, &shared_fonts(), signal.wake()).unwrap();
+    process.resize(320, 200, 1.0, 0).unwrap();
+    (launcher, process, signal)
+}
+
+fn open_stalled(process: &mut PageProcess, end: &str) {
+    process.open(Opening {
+        address: format!("https://a.example{end}"),
+        sent: Sent::default(),
+        scroll: None,
+    });
+    process.add(b"<!DOCTYPE html><title>Next</title><p>Text");
+    process.end();
+}
+
+/// Everything that changes in this time.
+fn changes_in(time: Duration, process: &mut PageProcess, signal: &Signal) -> Vec<Change> {
+    let until = Instant::now() + time;
+    signal.until(process, |_, _| Instant::now() >= until)
+}
+
+fn is_late(changes: &[Change]) -> bool {
+    changes.contains(&Change::LoadsTooLong)
+}
+
+/// Stop gives it a few seconds. That it answers all the while does not help it.
+#[test]
+fn a_stopped_page_that_never_shows_is_reported_once() {
+    let (_launcher, mut process, signal) = stalling();
+    open_stalled(&mut process, NEVER_READY);
+    let since = Instant::now();
+    process.limit_loading();
+    changes_in(2 * TICK, &mut process, &signal);
+    // Time in which the browser does not look does not count.
+    std::thread::sleep(AFTER_STOP);
+    let changes = changes_in(Duration::from_millis(100), &mut process, &signal);
+    assert_eq!(changes, []);
+    // Pressed again, it is still counted from the first time.
+    process.limit_loading();
+    signal.until(&mut process, |_, changes| is_late(changes));
+    let took = since.elapsed() - AFTER_STOP;
+    assert!(took >= 3 * TICK && took < AFTER_STOP + 2 * TICK, "{took:?}");
+    assert_eq!(changes_in(AFTER_STOP + TICK, &mut process, &signal), []);
+    assert!(!process.hung());
+}
+
+#[test]
+fn only_the_page_that_was_stopped_has_a_limit() {
+    let (_launcher, mut process, signal) = stalling();
+    open_stalled(&mut process, NEVER_READY);
+    process.limit_loading();
+    changes_in(2 * TICK, &mut process, &signal);
+    // Without Stop the next one may take as long as it likes.
+    open_stalled(&mut process, NEVER_READY);
+    let changes = changes_in(AFTER_STOP + TICK, &mut process, &signal);
+    assert_eq!(changes, []);
+}
+
+#[test]
+fn a_stopped_page_that_shows_but_is_never_complete_is_reported_too() {
+    let (_launcher, mut process, signal) = stalling();
+    open_stalled(&mut process, NEVER_COMPLETE);
+    process.limit_loading();
+    let changes = signal.until(&mut process, |_, changes| is_late(changes));
+    assert!(changes.contains(&Change::Picture), "{changes:?}");
+    assert!(!changes.contains(&Change::Complete), "{changes:?}");
     assert_eq!(process.status(), &Status::Running);
 }
 

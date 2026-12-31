@@ -313,6 +313,13 @@ impl OwnEngine {
         starter.launcher.misbehave(how);
     }
 
+    /// The same for one program only.
+    #[cfg(test)]
+    pub fn misbehave_only(&mut self, program: Program, how: &'static str) {
+        let starter = Rc::get_mut(&mut self.starter).expect("a tab is open");
+        starter.launcher.misbehave_only(program, how);
+    }
+
     /// The staged copy of the page program, which a native test removes so
     /// that no page process can start.
     #[cfg(test)]
