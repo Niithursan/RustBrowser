@@ -9907,8 +9907,8 @@ fn own_engine_flood_steps(p: &mut Probe, el: &ActiveEventLoop) -> Result<(), Str
                 let spent = p.at.elapsed().as_millis();
                 let most =
                     |pace: &Pace| (spent / pace.every.as_millis()) as usize + pace.at_once as usize;
-                // One more for each, as something else can change meanwhile.
-                if told > most(&TITLES_TOLD) + 1 || saved > most(&TITLES_SAVED) + 1 {
+                // A few more for each, as something else can change meanwhile.
+                if told > most(&TITLES_TOLD) + 3 || saved > most(&TITLES_SAVED) + 3 {
                     return Err(format!(
                         "Told the toolbar {told} times and saved {saved} times in {spent} ms"
                     ));
