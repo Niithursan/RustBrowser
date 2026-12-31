@@ -115,8 +115,8 @@ the engine keeps drawing letters unhinted.
 ## Milestone 2 (#200): public layout tests
 
 Measured on 2026-12-28 for #256, on `feat/engine-public-tests-share`. The rest of
-milestone 2's result (saved pages, memory, speed) is in
-`engine/tests/saved-pages/README.md`.
+milestone 2's result (real sites, saved pages, memory, speed) is in the section after
+this one.
 
 The 7,695 picture tests of web-platform-tests that milestone 2 counts, milestone 1's
 4,526 among them, at the pinned commit in `engine/tests/wpt-layout/commit.txt`, by the
@@ -204,3 +204,117 @@ quirks mode). Known differences from Edge, measured on small pages:
 - An inline element that holds a `<br>` of another line height can be less tall.
 - `quirks/line-height-preserved-segment-break` fails, in Edge too, and
   `quirks/text-decoration-doesnt-propagate-into-tables/quirks` fails.
+
+## Milestone 2 (#200): real sites
+
+Measured on 2026-12-31 for #257 at `d6c8b84` on `main`, on the owner's PC (Windows 11,
+AMD Ryzen 5 5600), with release builds and page processes under the full lockdown (LPAC). The
+public layout tests above gave the same result again at this commit.
+
+### The live sites
+
+**Not judged yet.** Milestone 2 is done only once the owner has done every reading task of
+issue #182 on the eight live sites, by the list in `validation/ENGINE_MILESTONE_2.md`. The
+result goes here.
+
+`saved-pages live` compared the live pages with the saved ones on 2026-12-31: of the 18 pages
+that a program may open, 9 are the same and 9 have new contents only. None changed its layout
+or is gone, so no saved page was replaced. The 4 pages of Project Gutenberg and the 2 of
+lite.cnn.com are for a person to open. That is still to be done, as part of the judging.
+
+### Saved pages
+
+Compared with what the system engine (WebView2 159) showed with scripts off for the same files.
+What each figure means and what is excepted is in `engine/tests/saved-pages/README.md`.
+
+| | Own engine |
+| --- | ---: |
+| Pages that look right in every recorded view | 24 of 24 |
+| Reading tasks replayed with the system engine's answer | 146 of 149 |
+| Within the memory budget, at 100% and at 150% zoom | 48 of 48 |
+| Pages that meet every speed goal | 24 of 24 |
+
+- When the pages were first compared (#248), 12 of 24 looked right.
+- The three tasks that fail are copying the whole page on GOV.UK, where one space is missing
+  beside an inline SVG picture (issue #338).
+
+### Memory and speed beside the system engine's
+
+Each cell has the own engine's figure and then the system engine's. Memory is in MiB: the most
+a page process took while the page was opened and scrolled to its end, with the browser's copy
+of its picture, beside what the page adds to the system engine's first tab once it is at rest.
+That is the budget, except for `gutenberg-pride`, whose budget is 114. Times are in
+milliseconds: the middle of five openings, and what 95 of 100 steps stayed within. Scroll steps
+and the longest wait while loading were not measured for the system engine; their goals are 7
+and 100 ms.
+
+| Page | Memory at 100% | Memory at 150% | First show | Complete | Scroll step | Resize step | Zoom step | Longest wait |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| wikipedia-front | 42.8 / 103.4 | 44.7 / 102.8 | 50.7 / 49.8 | 50.7 / 51.8 | 3.2 | 7.3 / 10.3 | 21.7 / 118.4 | none |
+| wikipedia-web-browser | 43.6 / 129.2 | 43.8 / 141.7 | 58.1 / 60.4 | 58.1 / 279.1 | 3.0 | 11.2 / 19.6 | 41.3 / 261.4 | none |
+| wikipedia-linked | 54.3 / 126.7 | 56.4 / 130.1 | 80.1 / 69.8 | 80.1 / 87.8 | 3.1 | 12.3 / 21.6 | 39.6 / 267.5 | none |
+| wikipedia-article | 43.1 / 113.5 | 45.7 / 115.1 | 54.7 / 43.9 | 54.7 / 47.5 | 2.8 | 6.8 / 18.6 | 32.5 / 260.8 | none |
+| wikipedia-japan | 80.0 / 161.8 | 77.8 / 173.3 | 44.8 / 80.2 | 174.9 / 215.5 | 3.1 | 25.7 / 40.5 | 93.3 / 272.5 | 15.6 |
+| hacker-news-front | 31.7 / 88.9 | 31.9 / 94.0 | 16.1 / 14.5 | 16.1 / 15.1 | 2.5 | 2.6 / 9.6 | 6.5 / 13.9 | none |
+| hacker-news-next | 31.8 / 89.9 | 31.8 / 93.6 | 16.1 / 14.6 | 16.1 / 14.6 | 2.4 | 2.8 / 9.7 | 7.0 / 13.7 | none |
+| hacker-news-item | 45.1 / 106.0 | 45.0 / 103.5 | 46.2 / 50.7 | 46.2 / 50.7 | 2.9 | 7.2 / 22.9 | 29.6 / 49.1 | none |
+| lwn-front | 32.7 / 89.2 | 32.9 / 89.5 | 18.5 / 14.5 | 18.5 / 14.5 | 3.2 | 2.9 / 9.4 | 7.1 / 25.4 | none |
+| lwn-eevdf | 33.5 / 90.9 | 33.5 / 92.7 | 20.3 / 16.0 | 20.3 / 16.0 | 2.8 | 3.4 / 9.2 | 8.1 / 23.2 | none |
+| lwn-linked | 32.6 / 90.0 | 32.9 / 90.3 | 17.2 / 13.6 | 17.2 / 13.6 | 2.8 | 3.2 / 10.1 | 6.6 / 21.8 | none |
+| gutenberg-front | 39.2 / 92.4 | 39.5 / 95.7 | 36.5 / 14.9 | 36.5 / 14.9 | 2.9 | 6.8 / 9.7 | 13.6 / 314.9 | none |
+| gutenberg-details | 33.9 / 81.9 | 35.2 / 81.7 | 23.1 / 12.1 | 23.1 / 12.1 | 2.5 | 5.6 / 8.7 | 7.2 / 210.0 | none |
+| gutenberg-frankenstein | 49.1 / 87.7 | 49.1 / 93.3 | 47.2 / 52.4 | 47.2 / 52.4 | 3.9 | 9.2 / 32.8 | 14.3 / 64.5 | none |
+| gutenberg-pride | 102.0 / 114.0 | 105.6 / 114.0 | 36.2 / 126.9 | 120.1 / 126.9 | 4.5 | 18.2 / 60.3 | 54.1 / 124.9 | 15.7 |
+| gov-uk-vat | 35.6 / 97.4 | 35.7 / 94.6 | 36.6 / 12.3 | 36.6 / 12.5 | 2.0 | 2.1 / 8.3 | 5.1 / 11.5 | none |
+| gov-uk-income-tax | 36.2 / 94.2 | 36.1 / 96.6 | 38.0 / 14.4 | 38.0 / 14.7 | 2.0 | 2.1 / 8.3 | 6.2 / 12.7 | none |
+| gov-uk-goods | 39.3 / 102.5 | 39.8 / 101.7 | 46.8 / 23.8 | 46.8 / 24.2 | 2.0 | 3.3 / 9.5 | 13.5 / 23.8 | none |
+| rust-blog-front | 38.6 / 109.0 | 38.9 / 103.4 | 32.4 / 25.2 | 32.4 / 25.2 | 2.8 | 4.4 / 10.2 | 16.1 / 25.0 | none |
+| rust-blog-post | 35.4 / 126.2 | 35.5 / 122.6 | 24.7 / 18.9 | 24.7 / 18.9 | 2.2 | 7.7 / 9.5 | 8.1 / 29.5 | none |
+| cnn-front | 32.9 / 70.6 | 33.0 / 71.1 | 20.2 / 17.8 | 20.2 / 17.8 | 2.2 | 2.7 / 9.4 | 5.2 / 10.0 | none |
+| cnn-article | 37.1 / 73.9 | 37.1 / 75.3 | 36.8 / 23.8 | 36.8 / 23.8 | 2.6 | 4.3 / 8.9 | 5.0 / 11.5 | none |
+| danluu-front | 32.2 / 70.6 | 32.1 / 71.1 | 13.5 / 13.7 | 13.5 / 13.7 | 1.7 | 2.3 / 8.5 | 3.4 / 14.4 | none |
+| danluu-slow-device | 36.3 / 78.3 | 36.5 / 78.5 | 25.9 / 21.4 | 25.9 / 21.4 | 3.8 | 5.3 / 14.5 | 6.7 / 32.6 | none |
+
+- "none" means that the page was complete before the wheel could turn.
+- These are from the second of two full runs. In the first, 21 of 24 pages met every goal:
+  `wikipedia-linked`, `wikipedia-japan` and `hacker-news-item` missed some, and many of the
+  pages timed early in that run were slower, up to 2.4 times. Other work on the computer is the likely cause, but was not caught in the act. Run again
+  soon after, the three met their goals, as did all pages in the second full run.
+- `gutenberg-pride` is the closest to its goal, 120 of 126.9 ms in both runs. After #256 it took
+  126.9 in another build, so where the compiler puts the code decides whether it meets it.
+- The goals are 100 ms for showing and completing a page and 16.7 ms for a resize or zoom
+  step, or the system engine's time where that is longer (issue #195). So a page can meet
+  its goal and still be slower than the system engine, as most small pages are when they open.
+
+### Safety and releases
+
+- The opening gate was passed with #221 (PR #349). On this commit the attack and lockdown
+  tests passed again on the owner's PC (69 of the page process, 26 of the network process),
+  and all five public servers with revoked certificates were refused. In a run an hour earlier
+  only four of them were seen to be; why the fifth was not has not been looked into.
+- Of the 13 readers of hostile bytes, 12 had their 12 processor-hours of fuzzing before
+  the opening gate. The long run of the JPEG reader broke off after about half its time, without a
+  find, and was started again on 2026-12-31 (nightly workflow, run 52981187996).
+- Public releases still have no switch for the own engine: the release workflow builds with
+  `RUST_BROWSER_PUBLIC_RELEASE`, and `a_public_build_has_its_time_and_no_switch` passes. The
+  latest release, v0.23.0, is from before the own engine.
+- The hold on releases stands (owner decision of 2026-12-21), and the release gate of decision
+  record 0014 is not passed: it needs websites open in development builds for 60 days, which
+  count from 2026-12-29 at the earliest, and then the owner's 14 days with a candidate.
+
+### What is still missing
+
+- Scripts, forms, signing in and cookies, which most sites need. They were never part of this
+  milestone.
+- SVG, WebP and AVIF pictures, web fonts and installed fonts, right-to-left text, and the other
+  causes listed under the public layout tests.
+- Printing, copying with formatting, copying pictures, and marking text with the keyboard.
+- HTTP/2, proxies, Brotli, and a cache on disk.
+- Open issues: an inline SVG takes no room (#338); a small JPEG, or a page of many picture sizes,
+  can take over 5 seconds in one step (#298); a style sheet that is used more than once is
+  read again each time (#299); loading has no overall time limit (#297); titles sent without end keep the browser
+  busy (#296); certificates and answers could be read more strictly (#301); three more Windows
+  restrictions (#302); a withdrawn certificate of an issuer goes unnoticed, which the owner accepted
+  (#304).
+- Windows 10 and computers managed by a company are untested. Linux has no own engine in the
+  browser.

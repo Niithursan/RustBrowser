@@ -279,6 +279,10 @@ are now worked on by two (decision record 0007). On a computer with two processo
 core, runs differ by more if both threads end up on the same one, which the page process asks
 Windows to avoid.
 
+On 2026-12-31 (#257) all 24 pages met every goal again. Pride and Prejudice was complete after
+120 ms in both runs of that day, so another build of the same code can be on either side of the
+goal. The figures are in `docs/engine-milestones.md`.
+
 ## How pages are saved
 
 - WebView2 opens the page with scripts off, and shows it in every window width and at every
@@ -350,7 +354,7 @@ file's SHA-256, two spaces, its name with `/`, and a line feed. It covers the re
 
 `live` opens each page of the list once on its site and says how it differs from the saved
 copy (issue #253). A person runs it about once a month, and again shortly before the final
-judging, so that a redesign is known before then. It changes no saved page.
+judging (`validation/ENGINE_MILESTONE_2.md`), so that a redesign is known before then. It changes no saved page.
 
 - **How it visits:** as pages are saved (above): WebView2 with scripts off, one request at a
   time, with the pauses and the rules of each site. A picture that was saved with the page

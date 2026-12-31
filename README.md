@@ -1450,7 +1450,7 @@ Printing is not
 available yet; Ctrl+P says so and offers **Open in system engine** for a website (on a stopped or refusal page, find, zoom and print all require a website page). An own-engine tab never sleeps: hidden, it keeps its page process and gives up
 the memory of its picture and of the decoded pictures on its page, which come back when the tab is shown. A click
 on a link opens that test page in the same tab, with its address and title, and Back and Forward return to where each page was scrolled to. A link to a
-website is treated like a typed address, so for now it shows the refusal page. A link to
+website is treated like a typed address, refusal pages included. A link to
 anything else, such as a mail address (`mailto:`), `javascript:`, `data:` or from a website one
 of the browser's own pages, opens nowhere, and a notice says so. A link to a part of
 the same page (`#part`, an `id` or an old `<a name>`) goes there without loading the page again,
@@ -1472,7 +1472,7 @@ session, website addresses included, and come back while the switch is on; turne
 are left out at the next start (a version that does not know such a tab opens a new-tab page
 in its place). A tab that comes back goes through every check again, so it may show a refusal
 page. Typed words, and an address that had a username or password in it or is too long, are
-not saved: such a tab comes back as the Start page. Once websites open, those that have
+not saved: such a tab comes back as the Start page. Websites that have
 shown are in the browser history under the same rules as in other tabs (addresses with a query
 and a site's error pages are left out), and refusal pages are not. Apart from the history and
 the session the own engine keeps nothing of a website on disk, and Clear browsing data
@@ -1592,7 +1592,8 @@ Tests on the must-pass list (`engine/tests/wpt-layout/must-pass.txt`) have to pa
 no page may crash the engine or take longer than 10 seconds. How to run one area, see
 the pictures of a failing test and add tests to the list is in
 `engine/tests/wpt-layout/README.md`. What each engine milestone reached, beside Edge's
-result, is recorded in `docs/engine-milestones.md`.
+result, is recorded in `docs/engine-milestones.md`. At the end of milestone 2 the owner judges
+the live sites by the list in `validation/ENGINE_MILESTONE_2.md`.
 
 Real sites are tested from saved pages, which lie in a private repository because they
 belong to their sites; `engine/tests/saved-pages/pages.txt` has only their addresses, days
