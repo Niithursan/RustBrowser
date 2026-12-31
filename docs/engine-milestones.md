@@ -213,14 +213,20 @@ public layout tests above gave the same result again at this commit.
 
 ### The live sites
 
-**Not judged yet.** Milestone 2 is done only once the owner has done every reading task of
-issue #182 on the eight live sites, by the list in `validation/ENGINE_MILESTONE_2.md`. The
-result goes here.
+**All eight sites pass.** The owner judged the reading tasks of issue #182 on 2026-12-31, by the
+list in `validation/ENGINE_MILESTONE_2.md`, with the build of `d6c8b84` in a maximized window at
+1920x1080 and 100% beside Edge without scripts. No task failed, so no issue came of it.
+
+- The verdicts are the owner's word. The history of the browser used shows that pages of all
+  eight sites were opened in it, and its local diagnostics have no stopped page. It cannot show
+  the comments on Hacker News, as addresses with a query are never kept, nor finding, copying,
+  zooming and the check at half a screen.
 
 `saved-pages live` compared the live pages with the saved ones on 2026-12-31: of the 18 pages
 that a program may open, 9 are the same and 9 have new contents only. None changed its layout
 or is gone, so no saved page was replaced. The 4 pages of Project Gutenberg and the 2 of
-lite.cnn.com are for a person to open. That is still to be done, as part of the judging.
+lite.cnn.com are for a person to open. The owner read both sites and named no fault; whether
+either was redesigned since its pages were saved was asked and not answered.
 
 ### Saved pages
 
